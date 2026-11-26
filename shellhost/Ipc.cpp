@@ -221,6 +221,15 @@ namespace dbx
                 Log(L"prefetch %zu item(s): resolve %.1f, classic %.1f, packaged %.1f, total %.1f ms",
                     r.items.size(), g_prefetched->msResolve, g_prefetched->msClassic, g_prefetched->msPackaged, g_prefetched->msTotal);
             }
+            else if (t == L"warm")
+            {
+                // A folder's or a picture's menu built at the host's start and dropped: its
+                // handlers' DLLs stay loaded and their class factories cached (GetCommand), so the
+                // first right-click on one only pays a warm build. The prefetch is left as it is.
+                MenuRequest r = Request(o);
+                auto m = BuildShellMenu(r);
+                Log(L"warm %zu item(s): classic %.1f, packaged %.1f, total %.1f ms", r.items.size(), m->msClassic, m->msPackaged, m->msTotal);
+            }
             else if (t == L"show")
             {
                 // A right-click elsewhere while a menu is open: that menu closes and the new one
@@ -454,6 +463,8 @@ namespace dbx
                     // quote is escaped, so it cannot match there.)
                     bool isPrefetch = body.find("\"t\":\"prefetch\"") != std::string::npos;
                     bool isShow = !isPrefetch && body.find("\"t\":\"show\"") != std::string::npos;
+                    // Warming (see "warm") is of no use once a menu is asked for: not built then.
+                    bool isWarm = !isPrefetch && !isShow && body.find("\"t\":\"warm\"") != std::string::npos;
                     uint64_t seq = isPrefetch ? ++g_prefetchSeq : 0;
                     if (isShow) ++g_showsWaiting;
                     std::wstring text = Utf8ToWide(body);
@@ -466,7 +477,7 @@ namespace dbx
                         try { Send(Msg(L"got", JsonObject::Parse(text).GetNamedNumber(L"id", 0))); }
                         catch (winrt::hresult_error const&) {}
                     }
-                    g_ui.TryEnqueue([text, isPrefetch, isShow, seq, at]
+                    g_ui.TryEnqueue([text, isPrefetch, isShow, isWarm, seq, at]
                     {
                         if (isShow) --g_showsWaiting;
                         // Time waited behind other work on the UI thread (a menu being built,
@@ -477,6 +488,11 @@ namespace dbx
                         if (isPrefetch && (seq != g_prefetchSeq.load() || g_showsWaiting.load() > 0))
                         {
                             Log(L"prefetch %llu skipped: %s came after it", seq, seq != g_prefetchSeq.load() ? L"a newer one" : L"a show");
+                            return;
+                        }
+                        if (isWarm && g_showsWaiting.load() > 0)
+                        {
+                            Log(L"warm skipped: a show came after it");
                             return;
                         }
                         try { Handle(JsonObject::Parse(text)); }

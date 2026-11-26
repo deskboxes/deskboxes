@@ -4930,8 +4930,26 @@ impl App {
             .take(3)
             .find_map(|(e, _)| files().find(|i| ext(&i.parsing_name).as_deref() == Some(e.as_str()) && std::path::Path::new(&i.parsing_name).is_file()))
             .map(|i| i.parsing_name.clone());
+        let main_ext = file.as_deref().and_then(ext);
+        // A folder's and a picture's handlers too (the first menu of each: +49 and +86 ms on the
+        // dev PC, other types +4-10 ms): built and dropped by the host ("warm"), which keeps the
+        // file's prefetch (sent first) for the first right-click.
+        const PICTURES: [&str; 9] = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "tif", "tiff"];
+        let desk = |i: &&Item| i.source != Source::Folder && !i.parsing_name.starts_with("::");
+        let folder = self.items.values().filter(desk).find(|i| i.is_folder()).map(|i| i.parsing_name.clone());
+        let picture = if main_ext.as_deref().map(|e| PICTURES.contains(&e)).unwrap_or(false) {
+            None
+        } else {
+            files().find(|i| ext(&i.parsing_name).map(|e| PICTURES.contains(&e.as_str())).unwrap_or(false)).map(|i| i.parsing_name.clone())
+        };
         if let Some(p) = file {
             self.send_prefetch(vec![p], false);
+        }
+        if let Some(h) = &self.host {
+            for p in folder.into_iter().chain(picture) {
+                let items = vec![p];
+                let _ = h.send("warm", json!({ "kind": "item", "items": items, "folder": self.folder_arg(), "shift": false, "extra": self.item_extra(&items) }));
+            }
         }
     }
 
