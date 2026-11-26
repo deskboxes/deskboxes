@@ -1,0 +1,163 @@
+{
+  "machine": {
+    "windows": "Windows 11 Pro 26H2 build 26300.9974",
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor (8 cores / 16 threads)",
+    "ramGb": 30.9,
+    "gpu": [
+      "AMD Radeon(TM) Graphics @  Hz",
+      "AMD Radeon RX 7900 XTX @ 144 Hz"
+    ],
+    "config": "release"
+  },
+  "n1000.cold": {
+    "firstPaintMs": 77.81,
+    "reconcileMs": 912.8077,
+    "items": 1000,
+    "privateMb": 178.95703125,
+    "workingSetMb": 138.23046875
+  },
+  "n1000.warm": {
+    "firstPaintMs": [
+      118.4,
+      118.9,
+      115.5,
+      116.1,
+      114.8
+    ],
+    "reconcileMs": [
+      142.0,
+      139.0,
+      135.5,
+      136.4,
+      135.1
+    ],
+    "medianFirstPaintMs": 116.1,
+    "medianReconcileMs": 136.4,
+    "medianPrivateMb": 190.4,
+    "medianWorkingSetMb": 125.9
+  },
+  "idleCpu": {
+    "cpuMsIn10s": 15.6,
+    "percentOfOneCore": 0.16,
+    "processes": [
+      "deskboxes",
+      "deskboxes-shellhost"
+    ]
+  },
+  "menu.oneItemMs": {
+    "noHold": [
+      182.6,
+      136.3,
+      122.0
+    ],
+    "rest300": [
+      53.6,
+      54.7,
+      55.8
+    ],
+    "hold100": [
+      52.0,
+      47.9,
+      48.7
+    ],
+    "menuKey": [
+      48.4,
+      46.8,
+      47.3
+    ],
+    "medianNoHold": 136.3,
+    "medianRest300": 54.7,
+    "medianHold100": 48.7,
+    "medianMenuKey": 47.3
+  },
+  "menu.manyItemsMs": {
+    "selected": 100,
+    "noHold": [
+      139.7,
+      135.4,
+      165.8
+    ],
+    "hold100": [
+      43.8,
+      44.9,
+      49.2
+    ],
+    "menuKey": [
+      42.6,
+      44.1,
+      47.8
+    ],
+    "medianNoHold": 139.7,
+    "medianHold100": 44.9,
+    "medianMenuKey": 44.1
+  },
+  "explorer.menuKeyMs": {
+    "oneItem": [
+      249.9,
+      64.4,
+      56.5
+    ],
+    "manyItems": [
+      55.2,
+      53.9,
+      53.6
+    ],
+    "selectedMany": 100,
+    "medianOne": 64.4,
+    "medianMany": 53.9
+  },
+  "fileChange": {
+    "createdMs": [
+      125.6,
+      94.9,
+      100.0
+    ],
+    "renamedMs": [
+      93.4,
+      94.6,
+      94.6
+    ],
+    "median": 94.6
+  },
+  "n1000.interactive.exit": "clean",
+  "n1000.interactive.stats": {
+    "privateMb": 151.62109375,
+    "workingSetMb": 124.07421875,
+    "drawCount": 433,
+    "drawMsP50": 2.392899990081787,
+    "drawMsP95": 2.9130001068115234,
+    "drawMsMax": 14.48900032043457,
+    "hostReadyMs": 119.8713
+  },
+  "n2000.cold": {
+    "firstPaintMs": 82.1374,
+    "reconcileMs": 1580.2037,
+    "items": 2000,
+    "privateMb": 225.390625
+  },
+  "n2000.items": 1660,
+  "n2000.rubber.exit": "clean",
+  "n2000.rubber": {
+    "frames": 270,
+    "drawMsP50": 2.562700033187866,
+    "drawMsP95": 2.9574999809265137,
+    "drawMsMax": 3.0961999893188477,
+    "intervalMsP50": 13.971599578857422,
+    "intervalMsP95": 34.773799896240234,
+    "intervalMsMax": 35.259300231933594,
+    "privateMb": 181.91796875
+  },
+  "n2000.frames": {
+    "screens": 1,
+    "frames": 311,
+    "frameMsP50": 2.674299955368042,
+    "frameMsP95": 7.036999702453613,
+    "frameMsP99": 13.344900131225586,
+    "frameMsMax": 20.55579948425293,
+    "inputs": 283,
+    "inputToFrameMsP50": 2.7016000747680664,
+    "inputToFrameMsP95": 3.2288999557495117,
+    "inputToFrameMsP99": 11.19219970703125,
+    "inputToFrameMsMax": 17.851499557495117
+  }
+}
