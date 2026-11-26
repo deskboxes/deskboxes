@@ -26,6 +26,9 @@ pub enum Req {
     Paste { folder: Option<String>, link: bool, pt: (i32, i32) },
     Clipboard { paths: Vec<String>, cut: bool },
     DropOnItem { target: String, paths: Vec<String>, copy: bool },
+    /// A right-drag's "Copy here" / "Create shortcuts here": onto an item (`item`: a folder, an
+    /// archive, a program), else into `folder` (None: the desktop).
+    DropWith { item: Option<String>, folder: Option<String>, paths: Vec<String>, link: bool },
     /// View > icon size: Explorer's desktop view gets it, then every icon is extracted again.
     IconSize { dip: u32, px: u32, explorer: bool },
     /// Explorer's tooltip text for an item.
@@ -1015,6 +1018,31 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         view::drop_on_item(&target, &paths, copy)
                     };
                     log::info!("drop {} item(s) on {target}: {r:?}", paths.len());
+                    post(Ev::Rescan);
+                }
+                Req::DropWith { item, folder, paths, link } => {
+                    if let Some(t) = item.as_deref().filter(|t| !std::path::Path::new(t).is_dir()) {
+                        // An archive or a program: its own drop target, offered that effect alone.
+                        let r = view::drop_with_effect(t, cfg.owner, &paths, link);
+                        log::info!("drop {} item(s) link={link} on {t}: {r:?}", paths.len());
+                    } else if let Some(dir) = item.or(folder).or_else(|| cfg.dirs.first().map(|d| d.path.display().to_string())) {
+                        // A folder (an icon, a folder box's, the desktop): done here, as for
+                        // DropOnItem: a folder's drop target driven from this worker returned
+                        // S_OK and made nothing (2026-11-26).
+                        if link {
+                            let made = fileops::make_links(&paths, &dir);
+                            log::info!("{} shortcut(s) made in {dir}", made.len());
+                        } else {
+                            let r = fileops::copy_here_logged(&paths, &dir, cfg.owner, cfg.no_ui);
+                            if let Ok(d) = &r {
+                                let v = moves(d);
+                                if !v.is_empty() {
+                                    post(Ev::FileDone { op: FileOp::Copied(v) });
+                                }
+                            }
+                            log::info!("copy {} item(s) into {dir}: {:?}", paths.len(), r.map(|_| ()));
+                        }
+                    }
                     post(Ev::Rescan);
                 }
             }
