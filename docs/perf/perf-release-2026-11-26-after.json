@@ -1,0 +1,163 @@
+﻿{
+    "machine":  {
+                    "windows":  "Windows 11 Pro 26H2 build 26300.9974",
+                    "cpu":  "AMD Ryzen 7 9800X3D 8-Core Processor (8 cores / 16 threads)",
+                    "ramGb":  30.9,
+                    "gpu":  [
+                                "AMD Radeon(TM) Graphics @  Hz",
+                                "AMD Radeon RX 7900 XTX @ 144 Hz"
+                            ],
+                    "config":  "release"
+                },
+    "n1000.cold":  {
+                       "firstPaintMs":  75.34009999999999,
+                       "reconcileMs":  1332.4226999999998,
+                       "items":  1000,
+                       "privateMb":  177.40625,
+                       "workingSetMb":  137.15625
+                   },
+    "n1000.warm":  {
+                       "firstPaintMs":  [
+                                            121.1,
+                                            115.9,
+                                            114.7,
+                                            114.0,
+                                            115.0
+                                        ],
+                       "reconcileMs":  [
+                                           144.9,
+                                           136.0,
+                                           135.2,
+                                           133.4,
+                                           135.6
+                                       ],
+                       "medianFirstPaintMs":  115,
+                       "medianReconcileMs":  135.6,
+                       "medianPrivateMb":  191.3,
+                       "medianWorkingSetMb":  128.2
+                   },
+    "idleCpu":  {
+                    "cpuMsIn10s":  0,
+                    "percentOfOneCore":  0,
+                    "processes":  [
+                                      "deskboxes",
+                                      "deskboxes-shellhost"
+                                  ]
+                },
+    "menu.oneItemMs":  {
+                           "noHold":  [
+                                          175.7,
+                                          120.7,
+                                          132.5
+                                      ],
+                           "rest300":  [
+                                           54.1,
+                                           51,
+                                           51.4
+                                       ],
+                           "hold100":  [
+                                           46,
+                                           48.2,
+                                           46.9
+                                       ],
+                           "menuKey":  [
+                                           46,
+                                           44.9,
+                                           46.5
+                                       ],
+                           "medianNoHold":  132.5,
+                           "medianRest300":  51.4,
+                           "medianHold100":  46.9,
+                           "medianMenuKey":  46
+                       },
+    "menu.manyItemsMs":  {
+                             "selected":  100,
+                             "noHold":  [
+                                            157.4,
+                                            161.2,
+                                            112.6
+                                        ],
+                             "hold100":  [
+                                             44.8,
+                                             46.7,
+                                             42.4
+                                         ],
+                             "menuKey":  [
+                                             45.3,
+                                             47.4,
+                                             41.6
+                                         ],
+                             "medianNoHold":  157.4,
+                             "medianHold100":  44.8,
+                             "medianMenuKey":  45.3
+                         },
+    "explorer.menuKeyMs":  {
+                               "oneItem":  [
+                                               244.2,
+                                               64.9,
+                                               63.9
+                                           ],
+                               "manyItems":  [
+                                                 54.7,
+                                                 53.7,
+                                                 53.5
+                                             ],
+                               "selectedMany":  100,
+                               "medianOne":  64.9,
+                               "medianMany":  53.7
+                           },
+    "fileChange":  {
+                       "createdMs":  [
+                                         126.8,
+                                         94.2,
+                                         108.9
+                                     ],
+                       "renamedMs":  [
+                                         112.5,
+                                         94.5,
+                                         93.5
+                                     ],
+                       "median":  94.5
+                   },
+    "n1000.interactive.exit":  "clean",
+    "n1000.interactive.stats":  {
+                                    "privateMb":  151.59375,
+                                    "workingSetMb":  120.0546875,
+                                    "drawCount":  329,
+                                    "drawMsP50":  2.3443000316619873,
+                                    "drawMsP95":  2.936500072479248,
+                                    "drawMsMax":  15.595000267028809,
+                                    "hostReadyMs":  148.4736
+                                },
+    "n2000.cold":  {
+                       "firstPaintMs":  74.4829,
+                       "reconcileMs":  2466.0548000000003,
+                       "items":  2000,
+                       "privateMb":  229.7421875
+                   },
+    "n2000.items":  1660,
+    "n2000.rubber.exit":  "clean",
+    "n2000.rubber":  {
+                         "frames":  270,
+                         "drawMsP50":  2.499500036239624,
+                         "drawMsP95":  2.9546000957489014,
+                         "drawMsMax":  3.1135001182556152,
+                         "intervalMsP50":  14.252799987792969,
+                         "intervalMsP95":  34.69289779663086,
+                         "intervalMsMax":  35.29600143432617,
+                         "privateMb":  184.30078125
+                     },
+    "n2000.frames":  {
+                         "screens":  1,
+                         "frames":  312,
+                         "frameMsP50":  2.6138999462127686,
+                         "frameMsP95":  6.653499603271484,
+                         "frameMsP99":  7.47320032119751,
+                         "frameMsMax":  19.356599807739258,
+                         "inputs":  285,
+                         "inputToFrameMsP50":  2.645599842071533,
+                         "inputToFrameMsP95":  6.016300201416016,
+                         "inputToFrameMsP99":  7.60699987411499,
+                         "inputToFrameMsMax":  8.648799896240234
+                     }
+}
