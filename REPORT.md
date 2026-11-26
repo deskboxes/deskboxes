@@ -694,3 +694,60 @@ Not changed: the first frame at sign-in waits for the graphics driver. `D3D11Cre
 37-53 ms warm and 135-767 ms in the sign-in starts in the dev PC's logs (wallpaper decode is no
 longer on that path since 0.1.7's cache). The menu view itself opens in ~20 ms (WinUI window and
 flyout); a prefetched item menu shows in ~20 ms, one built at show in 75-95 ms.
+
+## 23. Performance (2026-11-26, second pass): what a user feels
+
+Release builds, `tools/perf-check.ps1 -WindowOnly` (a Deskboxes ran on the real desktop, so
+desktop mode was not measured), generated fixtures of 1,000 and 2,000 items in `%TEMP%`, the dev
+PC of §3 with a 2560×1440 wallpaper. Menus also from `tools/ipc-smoke.ps1 -Repeat 6` against
+the Release host, two passes. Raw output: `docs/perf/perf-release-2026-11-26-before.json` and
+`-after.json`. Old and new builds were compared side by side (tag
+`backup/pre-perf-2026-11-26`).
+
+**Retained change: blurred backdrops made from the wallpaper as drawn.** The decoded wallpaper
+was kept beside the drawn full-screen copy only to remake the blurred backdrops; the drawn copy
+(the picture laid out 1:1 over its color) gives the same pixels. One full-screen bitmap less:
+14.7 MB at 2560×1440, ~33 MB at 4K, in both modes.
+
+| Private memory (MB, core) | Before | After |
+| --- | --- | --- |
+| 1,000 items, start, median of 5 | 204.0 | 191.3 |
+| 1,000 items, start, `memrun` 3-4 runs (range) | 201.0–203.0 | 187.0–188.8 |
+| 1,000 items, cold start | 192.7 | 177.4 |
+| 1,000 items, after menus and file changes | 165.7 | 151.6 |
+| 2,000 items, cold start | 248.9 | 229.7 |
+| 2,000 items, after rubber-band drags | 198.1 | 184.3 |
+
+Screenshots of the same layout (two glass boxes, blur 20 and 60) from the old and new build:
+0 of 1.6 M pixels differ. First paint, menus, drags and idle CPU unchanged within run-to-run
+noise (first paint median 115.3 → 115.0 ms; idle CPU 0 ms in 10 s both). Desktop mode not
+measured here; the same bitmap goes there (inferred, same code path).
+
+**Retained: the menu view logs where its opening time goes.** Prefetched menus open in 18 ms
+(ipc-smoke median, both passes): window 5.5 ms, commands and icons 2.6 ms, until loaded
+~14 ms, flyout ~4 ms more. An icon cache would save at most the 2.6 ms; not done.
+
+**Tried and reverted:** `ID2D1Device::ClearResources` after the first scan freed nothing at that
+moment and ended ~8 MB higher (Direct2D made its textures again).
+
+**Measured, not changed:**
+- Right-click → menu: 47 ms from button-up with a 100 ms press, 46 ms with the Menu key
+  (Explorer's own: 65 ms); 129–133 ms for a click 80 ms after the pointer arrives with no hold
+  (the build, ~45 ms for .txt warm, of which classic handlers ~35 ms, plus drawing). Item menus
+  in the dev PC's own sessions: median 93 ms, p90 124 ms (core log, `shown in`).
+- Startup at sign-in: first paint 402 ms, of which 235 ms waiting for `D3D11CreateDevice`.
+- Cold reconcile (no snapshot): 1,349 ms for 1,000 items, 2,486 ms for 2,000 — about twice
+  §3's numbers on the same PC; the time is in resolving items through the shell (icon
+  handlers), not in Deskboxes' code.
+- `core-check`: `keyboard.right` false in the old build too (the step reads the scene right
+  after the key without waiting).
+
+**Next measurements:**
+- Menu window reuse: the 5.5 ms window and part of the ~14 ms first layout happen on every
+  menu; a WPR trace of the host's UI thread during `ShowMenuView` would show how much a kept,
+  moved window saves, before touching the menu lifecycle (§5's WinUI popup faults).
+- Cold reconcile: a WPR CPU trace of the resolve threads on the 1,000-item fixture, to find which
+  shell handler doubled it since §3.
+- Classic handlers in item menus (~35 ms of a 45 ms build): per-handler timing
+  (`QueryContextMenu` under a stopwatch per shellex) to see whether one third-party handler
+  dominates.
