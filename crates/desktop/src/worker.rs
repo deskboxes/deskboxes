@@ -301,6 +301,10 @@ struct IconCache {
     /// Thumbnails and folder previews made ahead, in parallel (`prefetch_images`); `None` is a
     /// failed one (the item then gets its plain icon without trying again).
     prefetch: HashMap<String, Option<IconImage>>,
+    /// Icons of items whose icon is their own (shortcuts, programs) made ahead, in parallel
+    /// (`prefetch_item_icons`), with whether they get Windows' shield; `plain` takes them (a
+    /// failed one is tried again there).
+    item_prefetch: HashMap<String, (Option<IconImage>, bool)>,
 }
 
 /// Windows' UAC shield on a program's icon: in the bottom-right corner, about 0.44 of the icon
@@ -357,6 +361,20 @@ impl IconCache {
         self.prefetch.extend(made);
     }
 
+    /// The own icons (shortcuts, programs, .ico: `per_instance_icon`) of these items, made at once
+    /// on a few STA threads for `plain`, and whether each gets Windows' shield: one at a time on
+    /// the worker they took ~590 of a cold scan's 1,220 ms (153 shortcuts of 1,000 items).
+    fn prefetch_item_icons(&mut self, paths: &[&str]) {
+        if paths.len() < 8 {
+            return;
+        }
+        let px = self.px;
+        let t = Instant::now();
+        let made = on_sta_threads(paths, |p| (p.to_string(), (icons::item_icon(p, px), shield_candidate(p) && icons::needs_shield(p))));
+        log::info!("made {} own icon(s) ahead in {:.1} ms", made.len(), t.elapsed().as_secs_f64() * 1000.0);
+        self.item_prefetch.extend(made);
+    }
+
     /// The items of these that show a picture of their own (see `image_kind`).
     fn image_jobs<'a>(&mut self, items: &[(&'a str, u32)]) -> Vec<(&'a str, bool)> {
         items.iter().filter_map(|&(p, a)| self.image_kind(p, a).map(|t| (p, t))).collect()
@@ -411,7 +429,11 @@ impl IconCache {
                 return *id;
             }
         }
-        let mut img = icons::item_icon(parsing, self.px).unwrap_or_else(|| {
+        let (ahead, shield_ahead) = match self.item_prefetch.remove(parsing) {
+            Some((img, shield)) => (img, Some(shield)),
+            None => (None, None),
+        };
+        let mut img = ahead.or_else(|| icons::item_icon(parsing, self.px)).unwrap_or_else(|| {
             log::warn!("no icon for {parsing}; drawing an empty icon");
             IconImage {
                 w: self.px,
@@ -427,7 +449,7 @@ impl IconCache {
             }
         }
         // Programs (and shortcuts to them) that run as administrator get Windows' shield.
-        if !shared && shield_candidate(parsing) && icons::needs_shield(parsing) {
+        if !shared && shield_candidate(parsing) && shield_ahead.unwrap_or_else(|| icons::needs_shield(parsing)) {
             let px = self.px;
             if let Some(s) = self.shield.get_or_insert_with(|| icons::shield_image(px)).clone() {
                 add_shield(&mut img, &s);
@@ -449,22 +471,31 @@ fn make_images(jobs: &[(&str, bool)], px: u32) -> Vec<(String, Option<IconImage>
     if jobs.len() < 8 {
         return Vec::new();
     }
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6).min(jobs.len() / 4);
-    let at = std::sync::atomic::AtomicUsize::new(0);
     let t = Instant::now();
-    let made: Vec<(String, Option<IconImage>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..threads)
+    let made = on_sta_threads(jobs, |&(p, thumb)| (p.to_string(), if thumb { icons::thumbnail(p, px) } else { icons::folder_image(p, px) }));
+    log::info!("made {} picture(s) on {} threads in {:.1} ms", made.len(), sta_threads(jobs.len()), t.elapsed().as_secs_f64() * 1000.0);
+    made
+}
+
+/// How many threads `on_sta_threads` uses for `n` jobs.
+fn sta_threads(n: usize) -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6).min(n / 4).max(1)
+}
+
+/// `f` for each job on a few STA threads (shell image calls), the jobs taken in turn; results in
+/// no particular order.
+fn on_sta_threads<J: Sync, R: Send>(jobs: &[J], f: impl Fn(&J) -> R + Sync) -> Vec<R> {
+    let at = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..sta_threads(jobs.len()))
             .map(|_| {
-                let at = &at;
+                let (at, f) = (&at, &f);
                 s.spawn(move || {
                     use windows::Win32::System::Com::*;
                     let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                     let mut v = Vec::new();
-                    loop {
-                        let i = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&(p, thumb)) = jobs.get(i) else { break };
-                        let img = if thumb { icons::thumbnail(p, px) } else { icons::folder_image(p, px) };
-                        v.push((p.to_string(), img));
+                    while let Some(j) = jobs.get(at.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        v.push(f(j));
                     }
                     if init.is_ok() {
                         unsafe { CoUninitialize() };
@@ -474,9 +505,7 @@ fn make_images(jobs: &[(&str, bool)], px: u32) -> Vec<(String, Option<IconImage>
             })
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    });
-    log::info!("made {} picture(s) on {threads} threads in {:.1} ms", made.len(), t.elapsed().as_secs_f64() * 1000.0);
-    made
+    })
 }
 
 /// Thumbnails and folder previews for a scan already published, made on a few STA threads of
@@ -620,6 +649,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
         shield: None,
         next: cfg.first_icon_id,
         prefetch: HashMap::new(),
+        item_prefetch: HashMap::new(),
     };
     let mut sized: HashMap<u32, IconCache> = HashMap::new();
     // Items waiting for their picture (`spawn_pictures`): parsing name -> (the job it is in,
@@ -752,6 +782,15 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         picture_job += 1;
                     }
                     let pictured: std::collections::HashSet<&str> = if later { jobs.iter().map(|(p, _)| *p).collect() } else { Default::default() };
+                    // Items with an icon of their own (not a picture): made ahead together.
+                    let own_icons: Vec<&str> = todo
+                        .iter()
+                        .zip(&res)
+                        .map(|(&i, (_, sys))| (entries[i].path.as_str(), entries[i].attrs, sys.0))
+                        .filter(|&(p, a, ix)| !pictured.contains(p) && (ix < 0 || per_instance_icon(p)) && ic.image_kind(p, a).is_none())
+                        .map(|(p, ..)| p)
+                        .collect();
+                    ic.prefetch_item_icons(&own_icons);
                     for (&i, (mut it, sys)) in todo.iter().zip(res) {
                         let path = &entries[i].path;
                         it.icon = if pictured.contains(path.as_str()) {
@@ -762,6 +801,8 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         };
                         slots[i] = Some(it);
                     }
+                    // (Every one is taken by `plain`; none is kept past this scan.)
+                    ic.item_prefetch.clear();
                     if later {
                         let owned: Vec<(String, bool)> = jobs.iter().map(|(p, t)| (p.to_string(), *t)).collect();
                         picture_queues.retain(|q| !q.lock().map(|q| q.is_empty()).unwrap_or(true));
@@ -911,6 +952,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         shield: None,
                         next: ic.next,
                         prefetch: HashMap::new(),
+                        item_prefetch: HashMap::new(),
                     };
                     cache.clear();
                     sized.clear();
@@ -930,16 +972,25 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         shield: None,
                         next: ic.next,
                         prefetch: HashMap::new(),
+                        item_prefetch: HashMap::new(),
                     });
                     c.next = c.next.max(ic.next);
                     let mut fresh = Vec::new();
                     let mut map = Vec::with_capacity(items.len());
                     c.prefetch_images(&items.iter().map(|(_, p, a)| (p.as_str(), *a)).collect::<Vec<_>>());
-                    for (base, parsing, attrs) in items {
-                        let sys = icons::sys_index(&parsing);
+                    let syss: Vec<(i32, u32)> = items.iter().map(|(_, p, _)| icons::sys_index(p)).collect();
+                    let own_icons: Vec<&str> = items
+                        .iter()
+                        .zip(&syss)
+                        .filter(|((_, p, a), s)| (s.0 < 0 || per_instance_icon(p)) && c.image_kind(p, *a).is_none())
+                        .map(|((_, p, _), _)| p.as_str())
+                        .collect();
+                    c.prefetch_item_icons(&own_icons);
+                    for ((base, parsing, attrs), sys) in items.into_iter().zip(syss) {
                         map.push((base, c.get_with(&parsing, attrs, sys, &mut fresh)));
                     }
                     c.prefetch.clear();
+                    c.item_prefetch.clear();
                     ic.next = c.next;
                     post(Ev::IconsAt { px, map, icons: fresh });
                 }
