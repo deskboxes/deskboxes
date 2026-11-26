@@ -374,7 +374,12 @@ impl IDropTarget_Impl for DropTarget_Impl {
                     None => false,
                 };
                 if take {
-                    app.drop_items(keys, start, p);
+                    // Let go after a right-drag: the drop menu decides, once Windows' drag is over.
+                    if app.right_drag {
+                        app.right_drop = Some((keys, start, p));
+                    } else {
+                        app.drop_items(keys, start, p);
+                    }
                     app.hit_desk = false;
                     app.invalidate();
                     return true;

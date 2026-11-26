@@ -296,6 +296,14 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     point for the item that will appear.
   - Internal drag without a file-op modifier: metadata move only.
   - Drag image via `IDropTargetHelper`.
+- **Right-drag** (as Explorer's): the right button pressed on an icon and moved starts the same OLE drag. Let go
+  over another app, that app's own menu; let go on our surface, the drop target only records where
+  (`right_drop`), and once `SHDoDragDrop` returns our menu view shows the drop menu (Copy here, Move here, Create
+  shortcuts here, Cancel; onto the Recycle Bin only Move, onto a program Open with). Move = the left button's
+  drop. Copy into a folder (an icon, a folder box's, the desktop) goes through `IFileOperation` (undoable; into
+  its own folder renamed on collision, "a - Copy.txt"), shortcuts through `SHGetNewLinkInfo` names + `IShellLink`;
+  onto an archive or a program, its own `IDropTarget` offered that one effect. A folder's drop target driven from
+  the worker returned S_OK without doing anything, hence not used for folders.
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
   `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items

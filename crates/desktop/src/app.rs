@@ -241,6 +241,11 @@ pub enum Drag {
         /// Where it started: a box (selects only that box's icons) or the desktop.
         scope: Option<u32>,
     },
+    /// The right button pressed on an icon: let go there, its menu; moved, Windows' drag (as
+    /// with the left button), which ends in the drop menu (`show_drop_menu`).
+    RightPending {
+        start: Pt,
+    },
     /// Dragging along a box's A–Z index.
     Scrub {
         id: u32,
@@ -566,6 +571,11 @@ pub struct App {
     /// Page the settings window opens on next ("rules", "boxes", ...).
     pub settings_page: Option<&'static str>,
     pub pending_drop: Option<(Instant, Pt, Option<u32>)>,
+    /// The drag Windows runs for our icons now was started with the right button.
+    pub right_drag: bool,
+    /// Our icons right-dragged and let go on the surface: (keys, start, where), for the drop menu
+    /// shown once Windows' drag has ended, and then for the entry picked in it.
+    pub right_drop: Option<(Vec<ItemKey>, Pt, Pt)>,
     pub known_before_drop: BTreeSet<ItemKey>,
     pub stats: Stats,
     pub scanned_once: bool,
@@ -1388,6 +1398,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         pending_tab: None,
         settings_page: None,
         pending_drop: None,
+        right_drag: false,
+        right_drop: None,
         known_before_drop: BTreeSet::new(),
         stats: Stats::default(),
         scanned_once: false,
@@ -2646,10 +2658,24 @@ impl App {
         } else if self.settings.lock_all {
             return false;
         }
-        keys.iter().all(|k| match self.layout.boxes.iter().find(|b| b.tabs.iter().any(|t| t.items.contains(k))) {
+        let movable = |b: Option<&BoxModel>| match b {
             Some(b) => !self.locks(b).icons,
             None => !self.settings.lock_all,
-        })
+        };
+        if keys.len() <= 16 {
+            return keys.iter().all(|k| movable(self.layout.boxes.iter().find(|b| b.tabs.iter().any(|t| t.items.contains(k)))));
+        }
+        // A large selection (a menu for hundreds of icons): each key's box looked up once, not
+        // searched for through every tab (the first box that has it, as above).
+        let mut owner: HashMap<&ItemKey, &BoxModel> = HashMap::new();
+        for b in &self.layout.boxes {
+            for t in &b.tabs {
+                for k in &t.items {
+                    owner.entry(k).or_insert(b);
+                }
+            }
+        }
+        keys.iter().all(|k| movable(owner.get(k).copied()))
     }
 
     /// The custom color window for a box (tab None), one of its tabs (false), or the box's
@@ -4721,7 +4747,11 @@ impl App {
     /// same items stays valid).
     fn item_extra(&self, items: &[String]) -> Value {
         let mut v = vec![json!({ "separator": true, "placement": "beforeProperties" })];
-        let folder_items = items.iter().any(|p| self.items.values().any(|i| i.source == Source::Folder && i.parsing_name == *p));
+        // (One pass over the items, not one per selected path: 870 selected x 1,000 items before.)
+        let folder_items = {
+            let sel: std::collections::HashSet<&str> = items.iter().map(|s| s.as_str()).collect();
+            self.items.values().any(|i| i.source == Source::Folder && sel.contains(i.parsing_name.as_str()))
+        };
         if !folder_items {
             v.push(json!({ "id": "dbx.boxfromsel", "text": t(self.lang, S::BoxFromSelection), "glyph": "\u{E8A9}", "placement": "beforeProperties" }));
             if self.pages_on() && self.icons_movable(&self.selected_in_order(), None) {
@@ -5191,6 +5221,7 @@ impl App {
         };
         match cmd {
             c if c.starts_with("dbx.page") => self.page_command(c, box_id),
+            c if c.starts_with("dbx.rdrop:") => self.drop_menu_command(&c["dbx.rdrop:".len()..]),
             "rename" => {
                 if let Some(k) = self.selected_in_order().first().cloned() {
                     self.begin_rename(RenameTarget::Item(k));
@@ -6286,6 +6317,32 @@ impl App {
                     }
                 }
             }
+            Drag::RightPending { start } => {
+                if (p.x - start.x).abs() < cx && (p.y - start.y).abs() < cy {
+                    Drag::RightPending { start }
+                } else if !key_down(VK_RBUTTON) {
+                    Drag::None
+                } else {
+                    // Windows' drag, as for the left button (`Drag::Items`); its end on our
+                    // surface is held for the drop menu (droptarget.rs, `show_drop_menu`).
+                    let keys = self.selected_in_order();
+                    if keys.is_empty() {
+                        Drag::None
+                    } else {
+                        let paths: Vec<String> = keys.iter().filter_map(|k| self.items.get(k)).map(|i| i.parsing_name.clone()).collect();
+                        let ghost = self.ghost_pixels(&keys, start);
+                        self.own_drag = Some((keys, start));
+                        self.right_drag = true;
+                        self.right_drop = None;
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        self.drag = Drag::None;
+                        self.invalidate();
+                        return After::OleDrag(paths, ghost);
+                    }
+                }
+            }
             Drag::Rubber { start, base, ctrl, scope, .. } => {
                 let hit = self.band_hits(Rect::from_points(start, p), scope);
                 self.sel.rubber_band(&base, &hit, ctrl);
@@ -6754,6 +6811,97 @@ impl App {
         self.settle_dropped(&let_go);
     }
 
+    /// Where right-dragged icons let go at `at` would go, for the drop menu: onto an item (its
+    /// key), into a folder box (its id), or onto the desktop or a box (neither).
+    fn drop_menu_place(&self, at: Pt, keys: &[ItemKey]) -> (Option<ItemKey>, Option<u32>) {
+        if let Some(k) = self.drop_onto_item(at, keys) {
+            return (Some(k), None);
+        }
+        (None, self.drop_box(at).filter(|id| self.is_folder_box(*id)))
+    }
+
+    /// The menu Windows shows when icons are let go after a right-drag ("Copy here", "Move
+    /// here", "Create shortcuts here", "Cancel"), in our menu's look. Onto the Recycle Bin: Move
+    /// here; onto a program: Open with it.
+    pub fn show_drop_menu(&mut self, keys: Vec<ItemKey>, start: Pt, at: Pt) {
+        let l = self.lang;
+        let (onto, _) = self.drop_menu_place(at, &keys);
+        let target = onto.as_ref().and_then(|k| self.items.get(k));
+        let mut v = vec![];
+        match target {
+            Some(i) if is_recycle_bin(&i.parsing_name) => {
+                v.push(json!({ "id": "dbx.rdrop:move", "text": t(l, S::DropHereMove), "glyph": "\u{E74D}" }));
+            }
+            Some(i) if !(i.is_folder() || i.ext.eq_ignore_ascii_case("zip") || i.parsing_name.starts_with("::")) => {
+                let text = t(l, S::DropOpenWith).replace("%1", &i.display_name);
+                v.push(json!({ "id": "dbx.rdrop:move", "text": text, "glyph": "\u{E8E5}" }));
+            }
+            _ => {
+                v.push(json!({ "id": "dbx.rdrop:copy", "text": t(l, S::DropHereCopy), "glyph": "\u{E8C8}" }));
+                v.push(json!({ "id": "dbx.rdrop:move", "text": t(l, S::DropHereMove), "glyph": "\u{E8DE}" }));
+                v.push(json!({ "id": "dbx.rdrop:link", "text": t(l, S::DropHereLink), "glyph": "\u{E71B}" }));
+            }
+        }
+        v.push(json!({ "separator": true }));
+        v.push(json!({ "id": "dbx.rdrop:cancel", "text": t(l, S::DropHereCancel), "glyph": "\u{E711}" }));
+        log::info!("right-drag of {} icon(s) let go: drop menu", keys.len());
+        self.right_drop = Some((keys, start, at));
+        self.pages.menu_own = Some(v);
+        self.show_menu(Hit::Empty, at, false, None);
+    }
+
+    /// The entry picked in the drop menu. Move: what letting go with the left button does
+    /// (`drop_items`). Copy / Create shortcuts: into the folder icon, the folder box's folder or
+    /// the desktop where the icons were let go (Windows' copy engine, its shortcut names), or
+    /// onto an archive or a program, its own drop with that effect.
+    fn drop_menu_command(&mut self, what: &str) {
+        let Some((keys, start, at)) = self.right_drop.take() else { return };
+        if what == "move" {
+            self.drop_items(keys, start, at);
+            self.invalidate();
+            return;
+        }
+        if what != "copy" && what != "link" {
+            return;
+        }
+        let link = what == "link";
+        let paths: Vec<String> = keys
+            .iter()
+            .filter_map(|k| self.items.get(k))
+            .filter(|i| link || i.kind != ItemKind::Virtual)
+            .map(|i| i.parsing_name.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (onto, fbox) = self.drop_menu_place(at, &keys);
+        if let Some(t) = onto.and_then(|k| self.items.get(&k)).map(|i| i.parsing_name.clone()) {
+            // Into a folder: Windows' copy engine (undoable), as a Ctrl+drop; else its drop target.
+            if !link && std::path::Path::new(&t).is_dir() {
+                let _ = self.worker.send(Req::DropOnItem { target: t, paths, copy: true });
+            } else {
+                let _ = self.worker.send(Req::DropWith { item: Some(t), folder: None, paths, link });
+            }
+            return;
+        }
+        if let Some(id) = fbox {
+            let Some(folder) = self.box_by_id(id).map(|b| b.folder_now().to_string()) else { return };
+            if link {
+                let _ = self.worker.send(Req::DropWith { item: None, folder: Some(folder), paths, link });
+            } else {
+                self.drop_into_folder_box(&keys, id, true);
+            }
+            return;
+        }
+        // On the desktop (or into a box): the new icons go where they were let go.
+        let bx = self.drop_box(at);
+        self.pending_drop = Some((Instant::now(), at, bx));
+        self.pending_drop_page = Some(self.layout.page);
+        self.known_before_drop = self.items.keys().cloned().collect();
+        let folder = self.args.desktop_dir.as_ref().map(|d| d.display().to_string());
+        let _ = self.worker.send(Req::DropWith { item: None, folder, paths, link });
+    }
+
     /// Icons just dropped glide the last bit from where they were let go (the drag image showed
     /// them there) into their places, instead of jumping; on the desktop and in boxes alike.
     fn settle_dropped(&mut self, let_go: &[(ItemKey, Pt)]) {
@@ -6814,6 +6962,11 @@ impl App {
                 self.sel.focus = Some(key.clone());
             }
             self.prefetch(&hit);
+            // Moved before it is let go: a right-drag (Explorer's: Windows' drag, then a menu).
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.drag = Drag::RightPending { start: p };
         } else if let Hit::Empty | Hit::BoxBody { .. } = hit {
             // A band from the desktop selects loose icons; from inside a box, that box's (as the
             // left button's does).
@@ -7813,6 +7966,12 @@ unsafe fn ole_drag(h: HWND, paths: Vec<String>, ghost: Option<(u32, u32, Vec<u8>
             let r = windows::Win32::UI::Shell::SHDoDragDrop(Some(h), &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
             log::info!("OLE drag of {} item(s) -> {r:?}", paths.len());
             with(|app| {
+                app.right_drag = false;
+                // Let go with the right button on our surface: the drop menu, now that Windows'
+                // drag is over.
+                if let Some((keys, start, at)) = app.right_drop.clone() {
+                    app.show_drop_menu(keys, start, at);
+                }
                 app.own_drag = None;
                 app.ole_drag_over(None, None);
                 app.above_drag_end();
@@ -7824,6 +7983,11 @@ unsafe fn ole_drag(h: HWND, paths: Vec<String>, ghost: Option<(u32, u32, Vec<u8>
             // (Items Windows can't drag:) our own drag on the surface instead.
             log::warn!("drag data object: {e}");
             with(|app| {
+                // (A right-drag has no drag of our own to fall back on: it is called off.)
+                if std::mem::take(&mut app.right_drag) {
+                    app.own_drag = None;
+                    return;
+                }
                 if let Some((keys, start)) = app.own_drag.take() {
                     app.ole_fallback = true;
                     app.drag = Drag::Items { keys, start, cur: app.cursor_dip() };

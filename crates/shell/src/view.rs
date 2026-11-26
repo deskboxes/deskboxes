@@ -183,6 +183,30 @@ pub fn drop_on_item(target: &str, paths: &[String], copy: bool) -> windows::core
     }
 }
 
+/// Drop these items on an item's own drop target (an archive, a program) with one effect (copy
+/// or link), as Windows does for the entry picked in a right-drag's menu: the target is offered
+/// only that effect, with the keys that ask for it (Ctrl: copy, Ctrl+Shift: link), so it neither
+/// asks again nor picks another. Needs an OLE-initialized STA.
+pub fn drop_with_effect(target: &str, _hwnd: isize, paths: &[String], link: bool) -> windows::core::Result<()> {
+    unsafe {
+        let t = item_drop_target(target).ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+        let obj = crate::fileops::data_object(paths)?;
+        let want = if link { DROPEFFECT_LINK } else { DROPEFFECT_COPY };
+        let keys = MODIFIERKEYS_FLAGS(if link { 0x000C } else { 0x0008 }); // MK_CONTROL (| MK_SHIFT)
+        let p = POINTL { x: 0, y: 0 };
+        let mut eff = want;
+        t.DragEnter(&obj, keys, p, &mut eff)?;
+        if eff.0 & want.0 == 0 {
+            t.DragLeave()?;
+            return Err(windows::core::Error::from(E_ABORT));
+        }
+        eff = want;
+        t.DragOver(keys, p, &mut eff)?;
+        eff = want;
+        t.Drop(&obj, keys, p, &mut eff)
+    }
+}
+
 /// Plain text on the clipboard (CF_UNICODETEXT), for the box title field.
 pub fn clipboard_text(owner: isize) -> Option<String> {
     use windows::Win32::System::DataExchange::*;

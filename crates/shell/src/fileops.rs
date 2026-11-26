@@ -257,6 +257,67 @@ pub fn transfer_logged(parsing: &[String], dest_folder: &str, copy: bool, owner:
     })
 }
 
+/// Shortcuts to these items in `dir`, named as Explorer names them ("a.txt - Shortcut.lnk",
+/// localized, unique: SHGetNewLinkInfo with the "- Shortcut" form); for a shortcut, a copy of it, as there. Works for
+/// virtual items too (the target is its ID list). Returns the shortcuts made.
+pub fn make_links(parsing: &[String], dir: &str) -> Vec<String> {
+    use windows::core::{Interface, PCWSTR};
+    let d = wide(dir);
+    let mut out = vec![];
+    for p in parsing {
+        let made = unsafe {
+            let mut pidl = std::ptr::null_mut();
+            match SHParseDisplayName(pcw(&wide(p)), None, &mut pidl, 0, None) {
+                Err(e) => Err(e),
+                Ok(()) => {
+                    let r = (|| -> windows::core::Result<String> {
+                        let mut name = [0u16; 260];
+                        let mut must_copy = windows::core::BOOL(0);
+                        if !SHGetNewLinkInfoW(PCWSTR(pidl as *const u16), pcw(&d), &mut name, &mut must_copy, (SHGNLI_PIDL | SHGNLI_PREFIXNAME) as u32).as_bool() {
+                            return Err(windows::core::Error::from_thread());
+                        }
+                        let n = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())]);
+                        if must_copy.as_bool() {
+                            std::fs::copy(p, &n).map_err(|e| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), e.to_string()))?;
+                        } else {
+                            let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                            sl.SetIDList(pidl)?;
+                            let pf: IPersistFile = sl.cast()?;
+                            pf.Save(pcw(&wide(&n)), true)?;
+                        }
+                        Ok(n)
+                    })();
+                    CoTaskMemFree(Some(pidl as _));
+                    r
+                }
+            }
+        };
+        match made {
+            Ok(n) => out.push(n),
+            Err(e) => log::warn!("shortcut to {p} in {dir}: {e}"),
+        }
+    }
+    out
+}
+
+/// Copy into `dest_folder` as a right-drag's "Copy here" does: an item copied into its own
+/// folder gets a new name ("a - Copy.txt", as Explorer names it) instead of the conflict dialog.
+pub fn copy_here_logged(parsing: &[String], dest_folder: &str, owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
+    let fo = op(owner, no_ui, true)?;
+    let d = std::path::Path::new(dest_folder);
+    if parsing.iter().any(|p| std::path::Path::new(p).parent().is_some_and(|f| f.as_os_str().eq_ignore_ascii_case(d.as_os_str()))) {
+        let flags = FOF_ALLOWUNDO.0 | FOF_RENAMEONCOLLISION.0 | if no_ui { FOF_NO_UI.0 } else { 0 };
+        unsafe { fo.SetOperationFlags(FILEOPERATION_FLAGS(flags))? };
+    }
+    let dest = item(dest_folder)?;
+    run_logged(&fo, |fo| {
+        for p in parsing {
+            unsafe { fo.CopyItem(&item(p)?, &dest, None, None)? };
+        }
+        Ok(())
+    })
+}
+
 /// Move each `from` to the full path `to` (its folder and name): an undone move goes back.
 pub fn move_back(pairs: &[(String, String)], owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
     let fo = op(owner, no_ui, true)?;
