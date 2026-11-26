@@ -737,8 +737,10 @@ moment and ended ~8 MB higher (Direct2D made its textures again).
   in the dev PC's own sessions: median 93 ms, p90 124 ms (core log, `shown in`).
 - Startup at sign-in: first paint 402 ms, of which 235 ms waiting for `D3D11CreateDevice`.
 - Cold reconcile (no snapshot): 1,349 ms for 1,000 items, 2,486 ms for 2,000 — about twice
-  §3's numbers on the same PC; the time is in resolving items through the shell (icon
-  handlers), not in Deskboxes' code.
+  §3's numbers on the same PC (the fixture generator is unchanged since 2026-11-20). Of the
+  1,000-item scan's 1,253 ms, 653 ms resolve the items on 8 threads; ~600 ms follow on the worker
+  thread alone, giving the 161 new icon images to the items (`get_with` / `plain`); 539
+  thumbnails then come in 816 ms on 6 threads after the scan.
 - `core-check`: `keyboard.right` false in the old build too (the step reads the scene right
   after the key without waiting).
 
@@ -746,8 +748,9 @@ moment and ended ~8 MB higher (Direct2D made its textures again).
 - Menu window reuse: the 5.5 ms window and part of the ~14 ms first layout happen on every
   menu; a WPR trace of the host's UI thread during `ShowMenuView` would show how much a kept,
   moved window saves, before touching the menu lifecycle (§5's WinUI popup faults).
-- Cold reconcile: a WPR CPU trace of the resolve threads on the 1,000-item fixture, to find which
-  shell handler doubled it since §3.
+- Cold reconcile: time each step of the loop after `resolve_parallel` (the ~600 ms on one
+  thread) on the 1,000-item fixture; if the icon images dominate, they can be made on the
+  resolve threads.
 - Classic handlers in item menus (~35 ms of a 45 ms build): per-handler timing
   (`QueryContextMenu` under a stopwatch per shellex) to see whether one third-party handler
   dominates.
