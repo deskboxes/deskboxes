@@ -500,7 +500,17 @@ pub fn create_box(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyl
         folder_at: String::new(),
         view: String::new(),
         icon_size: 0,
+        widget: None,
     });
+    id
+}
+
+/// A widget at `rect` (a box with no icons that shows `w`).
+pub fn create_widget(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyle, w: Widget) -> u32 {
+    let id = create_box(l, rect, title, style);
+    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+        b.widget = Some(w);
+    }
     id
 }
 
@@ -696,6 +706,7 @@ pub fn split_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, rect: Rect) 
         folder_at: String::new(),
         view,
         icon_size,
+        widget: None,
     });
     Some(id)
 }

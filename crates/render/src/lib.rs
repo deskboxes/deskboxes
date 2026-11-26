@@ -89,6 +89,56 @@ pub fn decode_image_cpu(path: &str, scale_for: impl FnOnce(u32, u32) -> f32) -> 
     }
 }
 
+/// A photo for the photos widget, decoded like `decode_image_cpu` and turned upright as its EXIF
+/// orientation says (a phone's portrait shot is stored sideways).
+pub fn decode_photo_cpu(path: &str, scale_for: impl FnOnce(u32, u32) -> f32) -> R<IconImage> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let p = HSTRING::from(path);
+        let dec = wic.CreateDecoderFromFilename(PCWSTR(p.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let frame = dec.GetFrame(0)?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h)?;
+        let orient = (|| -> Option<u16> {
+            let q = frame.GetMetadataQueryReader().ok()?;
+            let mut pv = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+            q.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut pv).ok()?;
+            let v = &pv.Anonymous.Anonymous;
+            (v.vt == windows::Win32::System::Variant::VT_UI2).then(|| v.Anonymous.uiVal)
+        })()
+        .unwrap_or(1);
+        let scale = scale_for(w, h).min(1.0);
+        let mut src: IWICBitmapSource = frame.cast()?;
+        if scale < 0.999 {
+            let sc = wic.CreateBitmapScaler()?;
+            sc.Initialize(&src, ((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1), WICBitmapInterpolationModeFant)?;
+            src = sc.cast()?;
+        }
+        let t = match orient {
+            2 => Some(WICBitmapTransformFlipHorizontal),
+            3 => Some(WICBitmapTransformRotate180),
+            4 => Some(WICBitmapTransformFlipVertical),
+            5 => Some(WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0)),
+            6 => Some(WICBitmapTransformRotate90),
+            7 => Some(WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0)),
+            8 => Some(WICBitmapTransformRotate270),
+            _ => None,
+        };
+        if let Some(t) = t {
+            let fr = wic.CreateBitmapFlipRotator()?;
+            fr.Initialize(&src, t)?;
+            src = fr.cast()?;
+        }
+        let conv = wic.CreateFormatConverter()?;
+        conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+        let (mut sw, mut sh) = (0u32, 0u32);
+        conv.GetSize(&mut sw, &mut sh)?;
+        let mut bgra = vec![0u8; (sw as usize) * (sh as usize) * 4];
+        conv.CopyPixels(std::ptr::null(), sw * 4, &mut bgra)?;
+        Ok(IconImage { w: sw, h: sh, bgra })
+    }
+}
+
 /// The D3D11 device being made on a thread of its own (`start_device`).
 pub struct PendingDevice(std::thread::JoinHandle<R<SendDevice>>);
 struct SendDevice(ID3D11Device);
@@ -877,6 +927,76 @@ pub fn draw_bitmap_round(dc: &ID2D1DeviceContext, b: &Bitmap, dst: RectF, radius
         });
         br.SetOpacity(opacity.clamp(0.0, 1.0));
         dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dst, radiusX: radius, radiusY: radius }, &br);
+        Ok(())
+    }
+}
+
+/// A photo in `dst` with rounded corners: filling it (cropped to its middle) or, with `fit`,
+/// whole in it (centred).
+pub fn draw_bitmap_cover(dc: &ID2D1DeviceContext, b: &Bitmap, dst: RectF, radius: f32, opacity: f32, fit: bool) -> R<()> {
+    unsafe {
+        let sz = b.GetSize();
+        let (dw, dh) = (dst.right - dst.left, dst.bottom - dst.top);
+        if sz.width <= 0.0 || sz.height <= 0.0 || dw <= 0.0 || dh <= 0.0 {
+            return Ok(());
+        }
+        let (sx, sy) = (dw / sz.width, dh / sz.height);
+        let s = if fit { sx.min(sy) } else { sx.max(sy) };
+        let (w, h) = (sz.width * s, sz.height * s);
+        let (x, y) = (dst.left + (dw - w) / 2.0, dst.top + (dh - h) / 2.0);
+        let shown = if fit { RectF { left: x, top: y, right: x + w, bottom: y + h } } else { dst };
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
+        let br = dc.CreateBitmapBrush(b, Some(&props), None)?;
+        br.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: x, M32: y });
+        br.SetOpacity(opacity.clamp(0.0, 1.0));
+        dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: shown, radiusX: radius, radiusY: radius }, &br);
+        Ok(())
+    }
+}
+
+/// A rounded rectangle shading from `top` to `bottom` (a sky, a caption's backing).
+pub fn fill_round_gradient(dc: &ID2D1DeviceContext, r: RectF, radius: f32, top: Color, bottom: Color) -> R<()> {
+    unsafe {
+        let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: top }, D2D1_GRADIENT_STOP { position: 1.0, color: bottom }];
+        let coll = ID2D1RenderTarget::CreateGradientStopCollection(dc, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.left, Y: r.top }, endPoint: Vector2 { X: r.left, Y: r.bottom } };
+        let br = dc.CreateLinearGradientBrush(&props, None, &coll)?;
+        dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &br);
+        Ok(())
+    }
+}
+
+/// A line with round ends (clock hands, charts, weather icons).
+pub fn line(dc: &ID2D1DeviceContext, x0: f32, y0: f32, x1: f32, y1: f32, c: Color, width: f32) -> R<()> {
+    unsafe {
+        let b = brush(dc, c)?;
+        dc.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, &b, width, None);
+        // (Round ends: a dot at each.)
+        if width > 1.5 {
+            for (x, y) in [(x0, y0), (x1, y1)] {
+                dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: width / 2.0, radiusY: width / 2.0 }, &b);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn fill_ellipse(dc: &ID2D1DeviceContext, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) -> R<()> {
+    unsafe {
+        let b = brush(dc, c)?;
+        dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rx, radiusY: ry }, &b);
+        Ok(())
+    }
+}
+
+pub fn stroke_ellipse(dc: &ID2D1DeviceContext, cx: f32, cy: f32, rx: f32, ry: f32, c: Color, width: f32) -> R<()> {
+    unsafe {
+        let b = brush(dc, c)?;
+        dc.DrawEllipse(&D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: rx, radiusY: ry }, &b, width, None);
         Ok(())
     }
 }

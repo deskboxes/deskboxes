@@ -62,6 +62,10 @@ pub const T_ABOVE: usize = 16;
 pub const T_ABOVE_DRAG: usize = 19;
 /// A menu asked of the shell host has not shown in time: the host is stuck, start a new one.
 const T_MENU_WAIT: usize = 20;
+/// The widgets' clock: the time, fetching, the next photo (`widgets_tick`).
+pub const T_WIDGET: usize = 30;
+/// A city typed in the weather's place field: looked up once typing pauses.
+pub const T_WIDGET_GEO: usize = 31;
 /// How long a menu may take to show before the shell host counts as stuck, ms (a cold menu with
 /// slow shell extensions on a slow PC takes a few seconds; a stuck host never shows one).
 /// The stages of a menu's wait (`menu_wait_due`): the host's reader has it ("got"), its UI thread
@@ -303,6 +307,8 @@ pub struct BoxEdit {
     pub selecting: bool,
     /// First half of a surrogate pair typed (WM_CHAR delivers them one at a time).
     pub hi: Option<u16>,
+    /// A box title, or a widget's field (an event, a place, symbols).
+    pub purpose: crate::widgets::EditFor,
 }
 
 /// An icon's name being edited: Windows' own text box under the icon (as Explorer's desktop
@@ -522,6 +528,8 @@ pub struct App {
     /// "New" chosen in a menu: when, where (point, box), and the icons there were before.
     pub pending_new: Option<(Instant, Pt, Option<u32>, BTreeSet<ItemKey>)>,
     pub box_edit: Option<BoxEdit>,
+    /// The widgets' data and what they show (`widgets`).
+    pub wid: crate::widgets::State,
     /// What the settings window last got (boxes, styles, default style, language): resent when
     /// the layout changes it, so an open window stays current.
     settings_open_request: Option<u32>,
@@ -1373,6 +1381,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         pending_rename: None,
         pending_new: None,
         box_edit: None,
+        wid: Default::default(),
         settings_open_request: None,
         settings_sent: String::new(),
         settings_static_sent: None,
@@ -1528,6 +1537,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     }
     app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
     app.add_other_screens(monitors);
+    app.widgets_tick();
     app.folder_sync();
     let _ = app.worker.send(Req::Scan);
     deskboxes_shell::watch::watch(dirs.iter().map(|d| d.path.clone()).collect(), |d| events::post(Ev::DirChanged(d.display().to_string())));
@@ -2072,7 +2082,7 @@ impl App {
     /// Box under the pointer for a drop (body, header or one of its items).
     pub fn drop_box(&self, p: Pt) -> Option<u32> {
         match self.hit_test(p) {
-            Hit::BoxBody { id } | Hit::Header { id, .. } | Hit::Item { in_box: Some(id), .. } | Hit::Edge { id, .. } => Some(id),
+            Hit::BoxBody { id } | Hit::Header { id, .. } | Hit::Item { in_box: Some(id), .. } | Hit::Edge { id, .. } => Some(id).filter(|id| !self.is_widget_box(*id)),
             _ => None,
         }
     }
@@ -2307,6 +2317,9 @@ impl App {
     /// Rolls up while the pointer is away: rolled up by hand, or docked at the top or bottom
     /// screen edge (not the sides: a box there has nowhere to roll to).
     pub fn rolls_up(&self, b: &BoxModel) -> bool {
+        if b.is_widget() {
+            return false;
+        }
         let d = self.dock(b);
         b.rolled_up || (self.settings.rollup.edges && (d.top || d.bottom))
     }
@@ -2554,7 +2567,8 @@ impl App {
     }
 
     pub fn animating(&self) -> bool {
-        self.anim_roll
+        self.widgets_animating()
+            || self.anim_roll
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
             || self.tab_anim.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)
@@ -2602,7 +2616,7 @@ impl App {
     /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons),
     /// left of the magnifier and the lock.
     pub fn title_btn_rects(&self, b: &BoxModel) -> Option<[Rect; 2]> {
-        if !self.settings.look.title_buttons {
+        if !self.settings.look.title_buttons || b.is_widget() {
             return None;
         }
         let a = self.header_layout(b).add;
@@ -3108,7 +3122,7 @@ impl App {
             .boxes
             .iter()
             .rev()
-            .filter(|b| b.id != except && !self.locks(b).tabs)
+            .filter(|b| b.id != except && !self.locks(b).tabs && !b.is_widget() && !self.is_widget_box(except))
             .find(|b| {
                 let r = self.shown_rect(b);
                 Rect::new(r.x, r.y, r.w, header_h()).inflate(2.0).contains(p)
@@ -3335,6 +3349,10 @@ impl App {
             let lk = self.locks(b);
             if (l || t || rr || bb) && open && !lk.size {
                 return Hit::Edge { id: b.id, l, t, r: rr, b: bb };
+            }
+            // A widget is all handle (it has no icons to hit).
+            if b.is_widget() {
+                return Hit::Header { id: b.id, tab: None, add: false };
             }
             if p.y < r.y + header_h() {
                 let hl = self.header_layout(b);
@@ -4042,6 +4060,7 @@ impl App {
                     }
                     kf.push(json!({ "id": "dbx.fbchoose", "text": t(self.lang, S::FolderBoxChoose), "glyph": "\u{ED25}" }));
                     sub.push(json!({ "id": "dbx.newfolderbox", "text": t(self.lang, S::NewFolderBox), "glyph": "\u{E8B7}", "children": kf }));
+                    sub.push(self.add_widget_entry());
                     // Desktop pages: go to one, make, rename or delete one.
                     if self.pages_on() {
                         sub.push(json!({ "id": "dbx.pagesmenu", "text": t(self.lang, S::PagesMenu), "glyph": crate::pages::PAGES_GLYPH, "children": self.pages_menu_entries() }));
@@ -4773,7 +4792,8 @@ impl App {
 
     /// The box's own entries, at the top of its menu: rename, color, transparency, blur, roll up,
     /// detach tab, remove.
-    fn box_menu(&self, b: &BoxModel, at_tab: Option<usize>) -> Vec<Value> {
+    /// A box's Color, Transparency and Blur submenus' entries.
+    pub(crate) fn style_entries(&self, b: &BoxModel) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let l = self.lang;
         let st = &b.style;
         let mut colors = vec![json!({ "id": "dbx.color:auto", "text": t(l, S::ColorAuto), "radio": true, "checked": st.color.is_none() })];
@@ -4797,6 +4817,12 @@ impl App {
             .iter()
             .map(|(v, s)| json!({ "id": format!("dbx.blur:{v}"), "text": t(l, *s), "radio": true, "checked": st.blur.round() as i32 == *v }))
             .collect();
+        (colors, transp, blurs)
+    }
+
+    fn box_menu(&self, b: &BoxModel, at_tab: Option<usize>) -> Vec<Value> {
+        let l = self.lang;
+        let (colors, transp, blurs) = self.style_entries(b);
         // Everything about the box sits in one submenu at the top of its menu, in short groups:
         // the box and its tabs, then Look, Sorting and Lock, then delete and more settings.
         let palette = |prefix: &str, cur: Option<Rgba>| -> Vec<Value> {
@@ -5222,6 +5248,7 @@ impl App {
         match cmd {
             c if c.starts_with("dbx.page") => self.page_command(c, box_id),
             c if c.starts_with("dbx.rdrop:") => self.drop_menu_command(&c["dbx.rdrop:".len()..]),
+            c if c.starts_with("dbx.w.") => self.widget_command(&c["dbx.w.".len()..], box_id, at),
             "rename" => {
                 if let Some(k) = self.selected_in_order().first().cloned() {
                     self.begin_rename(RenameTarget::Item(k));
@@ -5820,7 +5847,18 @@ impl App {
                 caret_on: true,
                 selecting: false,
                 hi: None,
+                purpose: crate::widgets::EditFor::Title,
             });
+            self.focus_for_edit();
+            return;
+        }
+        let RenameTarget::Item(k) = target else { return };
+        self.begin_item_rename(k);
+    }
+
+    /// The in-place field takes the keyboard.
+    pub(crate) fn focus_for_edit(&mut self) {
+        {
             unsafe {
                 let root = GetAncestor(self.hwnd, GA_ROOT);
                 let _ = SetForegroundWindow(root);
@@ -5828,9 +5866,10 @@ impl App {
             }
             self.restart_caret();
             self.invalidate();
-            return;
         }
-        let RenameTarget::Item(k) = target else { return };
+    }
+
+    fn begin_item_rename(&mut self, k: ItemKey) {
         let Some(it) = self.items.get(&k) else { return };
         let Some((_, cell, bx)) = self.visible_cells().into_iter().find(|(x, _, _)| *x == k) else { return };
         let m = self.metrics_of(bx);
@@ -5948,6 +5987,13 @@ impl App {
     pub fn box_edit_layout(&self) -> Option<(Rect, TextLayout, f32)> {
         let be = self.box_edit.as_ref()?;
         let b = self.box_by_id(be.id)?;
+        if let Some(field) = self.widget_field(b, be.purpose) {
+            // A widget's field: its text from the left.
+            let l = self.gpu.label(&self.widget_field_font()?, &be.ed.string(), 10_000.0, 13.0 * 1.25, 0, false).ok()?;
+            let inner = field.w - 16.0;
+            let cx = deskboxes_render::caret_x(&l, be.ed.utf16_pos(be.ed.caret));
+            return Some((field, l, field.x + 8.0 - (cx - inner + 2.0).max(0.0)));
+        }
         let field = self.title_field(b, be.tab);
         let l = self.gpu.label(&self.title_tf_bold, &be.ed.string(), 10_000.0, self.title_line_h, 0, false).ok()?;
         let w = deskboxes_render::text_width(&l);
@@ -5972,6 +6018,9 @@ impl App {
     fn box_edit_key(&mut self, vk: VIRTUAL_KEY) {
         let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
         let owner = self.hwnd.0 as isize;
+        if self.widget_edit_key(vk.0) {
+            return;
+        }
         let Some(be) = self.box_edit.as_mut() else { return };
         let ed = &mut be.ed;
         match vk {
@@ -6006,6 +6055,7 @@ impl App {
             },
             _ => return, // characters arrive as WM_CHAR
         }
+        self.widget_edit_changed();
         self.restart_caret();
         self.invalidate();
     }
@@ -6023,6 +6073,7 @@ impl App {
         };
         if let Some(s) = s {
             be.ed.insert(&s);
+            self.widget_edit_changed();
             self.restart_caret();
             self.invalidate();
         }
@@ -6060,6 +6111,9 @@ impl App {
             }
             let text = be.ed.string().trim().to_string();
             let (id, tab) = (be.id, be.tab);
+            if be.purpose != crate::widgets::EditFor::Title {
+                return self.widget_edit_done(id, be.purpose, text, commit);
+            }
             let old = self.box_by_id(id).and_then(|b| b.tabs.get(tab)).map(|t| t.title.clone());
             if commit && !text.is_empty() && old.as_deref() != Some(text.as_str()) {
                 self.change_layout(|l, _| {
@@ -6133,6 +6187,10 @@ impl App {
             self.invalidate();
             return;
         }
+        if self.widget_edit_click(p) {
+            self.drag = Drag::None;
+            return;
+        }
         if let Some(id) = self.az_bar_at(p) {
             self.drag = Drag::Scrub { id };
             self.az_jump(id, p.x);
@@ -6148,7 +6206,19 @@ impl App {
         }
         self.end_rename(true);
         let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
-        if dbl {
+        // A widget: a double-click opens its photo; else it is two clicks (a calendar's arrows).
+        let widget_hit = match &hit {
+            Hit::Header { id, .. } if self.is_widget_box(*id) => Some(*id),
+            _ => None,
+        };
+        if let (Some(id), true) = (widget_hit, dbl) {
+            if self.widget_dblclick(id) {
+                self.drag = Drag::None;
+                self.invalidate();
+                return;
+            }
+        }
+        if dbl && widget_hit.is_none() {
             if let Hit::Item { key, .. } = &hit {
                 if !self.sel.is_selected(key) {
                     self.sel.select_only(key);
@@ -6604,7 +6674,8 @@ impl App {
         self.box_want = None;
         self.box_room = None;
         match drag {
-            Drag::Pending { hit, ctrl, shift, .. } => match hit {
+            Drag::Pending { hit, ctrl, shift, start, .. } => match hit {
+                Hit::Header { id, add: false, .. } if self.is_widget_box(id) => self.widget_click(id, start),
                 Hit::Item { key, .. } => {
                     if ctrl && !shift {
                         self.sel.toggle(&key);
@@ -7012,6 +7083,11 @@ impl App {
             _ => None,
         };
         self.invalidate();
+        if let Hit::Header { id, .. } = &hit {
+            if let Some(v) = self.widget_menu(*id, p) {
+                self.pages.menu_own = Some(v);
+            }
+        }
         self.show_menu(hit, p, false, new_rect);
     }
 
@@ -7022,6 +7098,9 @@ impl App {
         }
         // Alt+wheel: the pages.
         if self.page_wheel(delta) {
+            return;
+        }
+        if !ctrl && self.widget_wheel(p, delta) {
             return;
         }
         // Ctrl + wheel over a box: that box's view and icon size, a step per notch (as in a File
@@ -7717,6 +7796,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             let _ = PostMessageW(Some(app.msg_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                         Ev::Pictures { items, icons } => app.apply_pictures(items, icons),
+                        Ev::Widget(e) => app.on_widget_ev(e),
                         Ev::PicturesPending(on) => {
                             app.pictures_pending = on;
                             app.pictures_asked = 0;
@@ -7817,6 +7897,14 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         app.prep_more();
                     }
                     T_SAVE_SETTINGS => app.flush_settings(),
+                    T_WIDGET => {
+                        let _ = KillTimer(Some(h), T_WIDGET);
+                        app.widgets_tick();
+                    }
+                    T_WIDGET_GEO => {
+                        let _ = KillTimer(Some(h), T_WIDGET_GEO);
+                        app.widget_geo_due();
+                    }
                     T_TASKBAR => keep_taskbar_on_top(),
                     T_HIDE_RETRY => {
                         let _ = KillTimer(Some(h), T_HIDE_RETRY);

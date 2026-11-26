@@ -304,6 +304,13 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   its own folder renamed on collision, "a - Copy.txt"), shortcuts through `SHGetNewLinkInfo` names + `IShellLink`;
   onto an archive or a program, its own `IDropTarget` offered that one effect. A folder's drop target driven from
   the worker returned S_OK without doing anything, hence not used for folders.
+- **Widgets** (`widgets.rs`): a clock, calendar, weather, photo slideshow and stock prices. Each is a box with
+  `BoxModel::widget` set, so it moves, sizes, snaps, locks and changes page like a box, and holds no icons (its
+  whole rect hits as its header). `paint_box` hands it to `paint_widget` after the glass; styles clean, shaped,
+  bold. Options are in its own right-click menu (`dbx.w.*`); events and the holiday country are in
+  `Settings::calendar` (holidays computed in `core::cal`). One one-shot timer (`T_WIDGET`) redraws at the next
+  second or minute and fetches what is due on threads: Open-Meteo (weather, city search; first place = the time
+  zone's city via ICU) and Yahoo chart data, through `http::get_from` limited to those hosts.
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
   `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items
