@@ -88,15 +88,19 @@ namespace dbx
             hr = sel.parent->GetUIObjectOf(m.req.owner, (UINT)sel.children.size(), const_cast<LPCITEMIDLIST*>(sel.children.data()), IID_IContextMenu, nullptr, m.classic.put_void());
         }
         if (FAILED(hr)) { Log(L"classic IContextMenu failed 0x%08X", hr); return hr; }
+        auto tUi = NowMs();
 
         m.hmenu = CreatePopupMenu();
         UINT flags = CMF_NORMAL | (m.req.background ? 0 : (CMF_CANRENAME | CMF_ITEMMENU));
         if (m.req.shift) flags |= CMF_EXTENDEDVERBS;
         hr = m.classic->QueryContextMenu(m.hmenu, 0, m.idFirst, m.idLast, flags);
         if (FAILED(hr)) { Log(L"QueryContextMenu failed 0x%08X", hr); return hr; }
+        auto tQuery = NowMs();
         // Top level only here; submenus are initialised lazily (they can be slow: Open with, Send to).
         ReadClassicMenu(m.classic.get(), m.hmenu, m.idFirst, m.classicAll, 0);
         m.msClassic = NowMs() - t0;
+        Log(L"classic menu: IContextMenu %.1f ms, QueryContextMenu %.1f ms, %zu entries read in %.1f ms",
+            tUi - t0, tQuery - tUi, m.classicAll.size(), NowMs() - tQuery);
         return S_OK;
     }
 
