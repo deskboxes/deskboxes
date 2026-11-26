@@ -738,6 +738,31 @@ failed (old path kept). Same for `IconsAt` (items coming back on screen). 1,000-
 Screenshots pixel-identical (the 1,000-item fixture, and a fixture of regedit/notepad shortcuts
 for the shields); `core-check` passes as before; `cargo test --release -p deskboxes` 15 passed.
 
+**Retained: a new host warms a folder's and a picture's handlers.** The first menu of a type in
+a fresh host pays for loading its handlers (a new host is started at sign-in and after each
+recycle): measured per type, first vs second menu, the first file menu at all +76 ms (already
+prefetched for the desktop's most common type, §22), a picture +86 ms, a folder +49 ms, others
++4–10 ms. The core now also sends `warm` for one folder and one picture on the desktop; the host
+builds and drops those menus (the DLLs stay loaded and the class factories cached), keeps the
+prefetch it holds, and skips a warm once a show is waiting. First menu in a new host, without →
+with: folder 120–126 → 63–73 ms, picture 96–167 → 73–84 ms (two runs each).
+
+**Final run** (`perf-check -WindowOnly`, `docs/perf/perf-release-2026-11-26-final.json`; first
+run of the day → final):
+
+| What | First | Final |
+| --- | --- | --- |
+| Cold reconcile, 1,000 items | 1,332 ms | 913 ms |
+| Cold reconcile, 2,000 items | 2,466 ms | 1,580 ms |
+| Private memory, 1,000 items, warm start (median) | 204.0 MB | 190.4 MB |
+| Private memory, 2,000 items, cold | 248.9 MB | 225.4 MB |
+| First paint, warm start (median) | 115 ms | 116 ms |
+| Right-click held 100 ms → menu (from release) | 47 ms | 49 ms |
+| Menu key → menu | 46 ms | 47 ms |
+
+Menus, first paint, drags and file changes are unchanged within noise. Idle CPU read 15.6 ms in
+10 s in the final run (0 in the first); not looked into.
+
 **Tried and reverted:** `ID2D1Device::ClearResources` after the first scan freed nothing at that
 moment and ended ~8 MB higher (Direct2D made its textures again).
 
@@ -755,10 +780,19 @@ moment and ended ~8 MB higher (Direct2D made its textures again).
 - `core-check`: `keyboard.right` false in the old build too (the step reads the scene right
   after the key without waiting).
 
-**Next measurements:**
+**Remaining bottlenecks (measured, not changed):**
 - Menu window reuse: the 5.5 ms window and part of the ~14 ms first layout happen on every
   menu; a WPR trace of the host's UI thread during `ShowMenuView` would show how much a kept,
   moved window saves, before touching the menu lifecycle (§5's WinUI popup faults).
-- Classic handlers in item menus (~35 ms of a 45 ms build): per-handler timing
-  (`QueryContextMenu` under a stopwatch per shellex) to see whether one third-party handler
-  dominates.
+- Classic handlers in item menus: `QueryContextMenu` (the shell calling every registered
+  handler) is ~31 of a warm .txt menu's ~41 ms; making the `IContextMenu` and reading its
+  entries take under 1 ms (now logged per menu). Per-handler timing would need each shellex
+  created by hand; Explorer pays the same cost (its menu: 65 ms).
+- A right-click with no hold (122–136 ms from button-down on a warm type) is the ~50 ms build,
+  which cannot start before the press, plus what a prefetched menu takes (~48 ms). An earlier
+  hover prefetch (now 150 ms of rest) would cover more such clicks at the cost of more builds.
+- First paint of a warm start: 28 ms prepare (label shadows 12 ms, 314 icon uploads one by one
+  ~13 ms) and 14 ms paint; an icon atlas would remove most of the uploads.
+- Memory in these runs includes a 14.7 MB copy of the wallpaper held for the cache written
+  10 s after start (runs end at 2.5 s); with the cache present, a 10-item desktop measures
+  102.6 MB private against 117.5 MB without.
