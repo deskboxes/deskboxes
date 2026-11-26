@@ -727,6 +727,17 @@ measured here; the same bitmap goes there (inferred, same code path).
 (ipc-smoke median, both passes): window 5.5 ms, commands and icons 2.6 ms, until loaded
 ~14 ms, flyout ~4 ms more. An icon cache would save at most the 2.6 ms; not done.
 
+**Retained: shortcuts' own icons made ahead on STA threads in the cold scan.** Timing the loop
+after `resolve_parallel` showed 590 ms for 161 images: 153 `.lnk`/`.url` icons
+(`IShellItemImageFactory`) and their UAC-shield checks, one by one on the worker. They are now
+made before the loop on the thumbnails' STA thread pool (`on_sta_threads`, 2-6 threads); the
+loop takes what was made and falls back to the original per-item calls for anything missing or
+failed (old path kept). Same for `IconsAt` (items coming back on screen). 1,000-item fixture,
+3 runs each of the old and new exe: cold reconcile 1,305–1,313 → 856–872 ms, scan
+1,232–1,238 → 783–798 ms; the 153 icons take 91–113 ms on the pool, the loop ~30 ms.
+Screenshots pixel-identical (the 1,000-item fixture, and a fixture of regedit/notepad shortcuts
+for the shields); `core-check` passes as before; `cargo test --release -p deskboxes` 15 passed.
+
 **Tried and reverted:** `ID2D1Device::ClearResources` after the first scan freed nothing at that
 moment and ended ~8 MB higher (Direct2D made its textures again).
 
@@ -748,9 +759,6 @@ moment and ended ~8 MB higher (Direct2D made its textures again).
 - Menu window reuse: the 5.5 ms window and part of the ~14 ms first layout happen on every
   menu; a WPR trace of the host's UI thread during `ShowMenuView` would show how much a kept,
   moved window saves, before touching the menu lifecycle (§5's WinUI popup faults).
-- Cold reconcile: time each step of the loop after `resolve_parallel` (the ~600 ms on one
-  thread) on the 1,000-item fixture; if the icon images dominate, they can be made on the
-  resolve threads.
 - Classic handlers in item menus (~35 ms of a 45 ms build): per-handler timing
   (`QueryContextMenu` under a stopwatch per shellex) to see whether one third-party handler
   dominates.
