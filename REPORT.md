@@ -761,7 +761,8 @@ run of the day → final):
 | Menu key → menu | 46 ms | 47 ms |
 
 Menus, first paint, drags and file changes are unchanged within noise. Idle CPU read 15.6 ms in
-10 s in the final run (0 in the first); not looked into.
+10 s in the final run (0 in the first): one tick of `TotalProcessorTime`, which counts in
+15.6 ms steps; the window (4-14 s after start) holds the wallpaper cache's write at 10 s.
 
 **Tried and reverted:** `ID2D1Device::ClearResources` after the first scan freed nothing at that
 moment and ended ~8 MB higher (Direct2D made its textures again).
