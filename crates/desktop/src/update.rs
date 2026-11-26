@@ -465,7 +465,7 @@ fn sha256_file(p: &Path) -> Option<String> {
 }
 
 /// WinHTTP GET: the body in pieces to `sink`, at most `max` bytes.
-mod http {
+pub(crate) mod http {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
 
@@ -480,7 +480,24 @@ mod http {
         }
     }
 
+    /// From GitHub only (updates).
     pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+        let github = |host: &str| host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("api.github.com") || host.to_ascii_lowercase().ends_with(".githubusercontent.com");
+        fetch(url, max, &format!("Deskboxes-Updater/{}", super::current()), &github, "a GitHub address", sink)
+    }
+
+    /// The whole body (at most `max` bytes) over HTTPS from one of `hosts` only (widgets' data).
+    pub fn get_from(url: &str, hosts: &[&str], max: u64) -> Result<Vec<u8>, String> {
+        let mut body = vec![];
+        let allowed = |host: &str| hosts.iter().any(|h| host.eq_ignore_ascii_case(h));
+        fetch(url, max, &format!("Deskboxes/{}", super::current()), &allowed, "an allowed address", &mut |b| {
+            body.extend_from_slice(b);
+            Ok(())
+        })?;
+        Ok(body)
+    }
+
+    fn fetch(url: &str, max: u64, ua: &str, allowed: &dyn Fn(&str) -> bool, what: &str, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
             (true, r)
         } else if let Some(r) = url.strip_prefix("http://") {
@@ -497,11 +514,11 @@ mod http {
         if !secure && !local {
             return Err("updates are only downloaded over HTTPS".into());
         }
-        if !local && !(host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("api.github.com") || host.to_ascii_lowercase().ends_with(".githubusercontent.com")) {
-            return Err(format!("not a GitHub address: {host}"));
+        if !local && !allowed(host) {
+            return Err(format!("not {what}: {host}"));
         }
         unsafe {
-            let ua = HSTRING::from(format!("Deskboxes-Updater/{}", super::current()));
+            let ua = HSTRING::from(ua);
             let s = H(WinHttpOpen(PCWSTR(ua.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
             if s.0.is_null() {
                 return Err(format!("WinHttpOpen: {}", windows::core::Error::from_thread()));

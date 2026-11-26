@@ -1197,6 +1197,9 @@ impl App {
         if let Some(c) = border {
             r::stroke_round(dc, rf(body.inflate(-ow / 2.0)), (radius() - ow / 2.0 + 0.5).max(0.0), c, ow)?;
         }
+        if b.is_widget() {
+            return self.paint_widget(dc, b, rect, light);
+        }
         let th = Self::box_theme(light);
         let title_c = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
         // Header: one centered title, or tabs sized to their titles in the chosen style (with
@@ -1518,7 +1521,7 @@ impl App {
     /// A name being edited in place (box title or icon name): a Windows 11 text box, focused —
     /// rounded, the theme's field color, a hairline border and the accent underline — with
     /// selection and a blinking caret. It fades in.
-    fn paint_title_field(&self, dc: &Dc, light: bool) -> r::R<()> {
+    pub(crate) fn paint_title_field(&self, dc: &Dc, light: bool) -> r::R<()> {
         let (Some((field, l, x)), Some(be)) = (self.box_edit_layout(), self.box_edit.as_ref()) else {
             return Ok(());
         };

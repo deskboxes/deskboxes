@@ -124,6 +124,8 @@ pub enum Ev {
         items: Vec<(String, u32)>,
         icons: Vec<(u32, IconImage)>,
     },
+    /// A widget's data came (weather, prices, places, photos).
+    Widget(crate::widgets::WidgetEv),
 }
 
 static QUEUE: Mutex<Vec<Ev>> = Mutex::new(Vec::new());

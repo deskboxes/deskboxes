@@ -52,6 +52,7 @@ mod template;
 mod transfer;
 mod uia;
 mod views;
+mod widgets;
 mod wallcache;
 mod worker;
 
