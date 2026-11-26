@@ -1642,7 +1642,14 @@ impl App {
         self.backdrops.clear();
         *self.wall_grid.get_mut() = None;
         self.fx_cache.borrow_mut().clear();
-        self.wall_src = Some((img, bg, pos, mw, mh));
+        // The blurred copies are made from the wallpaper as drawn (`wall`: the picture laid out
+        // on the monitor at 1:1, over its color), not from the decoded picture: that was a second
+        // full-screen bitmap kept only for them (14.7 MB at 2560x1440, 33 MB at 4K). "Stretch"
+        // (2) lays `wall` out over the whole monitor, as it already is.
+        self.wall_src = match (&self.wall, img) {
+            (Some(w), Some(_)) => Some((Some((w.clone(), (mw, mh))), bg, 2, mw, mh)),
+            (_, img) => Some((img, bg, pos, mw, mh)),
+        };
         if let Some(s) = sig {
             self.wall_sig = s;
         } else if prefetched {
