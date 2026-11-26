@@ -350,6 +350,7 @@ namespace dbx
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer seenCheck{ nullptr };
         int unseen = 0;         // seenCheck ticks that found nothing of it on a screen
         bool closed = false;    // its Closed came
+        double t0 = 0, msWindow = 0, msCommands = 0, msLoaded = 0; // phases of opening (logged)
     };
     static std::shared_ptr<View> g_view;
     static void WatchDismiss(bool on);
@@ -795,6 +796,7 @@ namespace dbx
         v->m = menu;
         v->ev = std::move(events);
         auto t0 = NowMs();
+        v->t0 = t0;
 
         // Host window: a 1x1 context-menu window at the anchor point, fully transparent.
         v->window = mux::Window();
@@ -825,6 +827,7 @@ namespace dbx
         int dy = up && menu->row.empty() ? MulDiv(52, dpi ? dpi : 96, 96) : 0;
         aw.MoveAndResize({ pt.x, pt.y + dy, 1, 1 });
         v->iconPx = MulDiv(16, dpi ? dpi : 96, 96);
+        v->msWindow = NowMs() - t0;
 
         // The flyout.
         v->flyout = muxc::CommandBarFlyout();
@@ -849,6 +852,7 @@ namespace dbx
             if (e.separator) { v->flyout.SecondaryCommands().Append(muxc::AppBarSeparator()); continue; }
             v->flyout.SecondaryCommands().Append(MakeButton(&e, false));
         }
+        v->msCommands = NowMs() - t0 - v->msWindow;
         // Handlers hold the view weakly: the view holds the flyout and the window, and a strong
         // capture kept every closed menu alive with its XAML tree and shell handlers (the host
         // grew by tens of MB per menu; 2026-11-19).
@@ -859,7 +863,7 @@ namespace dbx
             if (!v || v->aborted) return;
             v->opened = true;
             double ms = NowMs() - t0;
-            Log(L"menu view opened in %.1f ms (model %.1f ms)", ms, v->m->msTotal);
+            Log(L"menu view opened in %.1f ms (model %.1f ms; window %.1f, commands %.1f, until loaded %.1f)", ms, v->m->msTotal, v->msWindow, v->msCommands, v->msLoaded);
             if (v->ev.opened) v->ev.opened(ms);
             // A moment later: is any of it on a screen (see MenuShowsNothing)? Asked twice, half
             // a second apart: a menu closed with Escape or a click hides its window before its
@@ -940,6 +944,7 @@ namespace dbx
             auto v = wv.lock();
             if (shown || !v || v->aborted) return;
             shown = true;
+            v->msLoaded = NowMs() - v->t0;
             mux::Controls::Primitives::FlyoutShowOptions o;
             o.Placement(place);
             o.ShowMode(mux::Controls::Primitives::FlyoutShowMode::Standard);
