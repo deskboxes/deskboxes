@@ -372,7 +372,10 @@ The **primary item** (the one the user right-clicked or focused) goes first: Win
   `HKCU\...\Explorer\ContextMenu\Preferences\extensions\<PackageFamilyName>\Enabled = 1`; otherwise it goes into
   **"App extensions"**, which always ends with **"Manage extensions"**.
 - Built-in verbs have their own toggles under `...\Preferences\verbs\<verb>`.
-- **Feature detection:** the `ContextMenu\Preferences` key exists, or the build is ≥ 26300.
+- **Feature detection:** Windows rolls the feature out per PC, so the build (the policy's 26200+) is not
+  enough. Its Settings page is listed with `IncludeWithFeature="60813048"`; the host reads that feature's
+  state (`RtlQueryFeatureConfiguration`, as ViVeTool does): on, or off; when it is not configured, the
+  `ContextMenu\DefaultState` key Explorer keeps decides. `DBX_CUSTOMIZE_MENU=0|1` forces it (tests).
   - Without the feature (the end user's current PC): everything is top level and **"Show more options"** is shown.
   - With it: **"App extensions"** and **"Customize menu"** are shown.
 

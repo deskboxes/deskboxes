@@ -486,13 +486,44 @@ namespace dbx
         return false;
     }
 
+    // Windows' feature (velocity) state, as ViVeTool reads it: 2 on, 1 off, 0 not configured,
+    // -1 unknown here (no such feature, or no such function before 20H1).
+    static int FeatureState(UINT32 id)
+    {
+        struct Config { UINT32 id; UINT32 bits; UINT32 payload; };
+        using Query = LONG(NTAPI*)(UINT32, int, UINT64*, Config*);
+        static auto q = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlQueryFeatureConfiguration"));
+        if (!q) return -1;
+        UINT64 stamp = 0; Config c{};
+        if (q(id, 1 /* runtime */, &stamp, &c) != 0) return -1;
+        return (int)((c.bits >> 4) & 3);
+    }
+
     bool CustomizableMenuPresent()
     {
-        if (!GetPolicy().customizable) return false;
-        HKEY k = nullptr;
-        // Evidence that this build has the feature even if the user never opened the page.
-        bool key = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ContextMenu", 0, KEY_READ, &k) == ERROR_SUCCESS;
-        if (k) RegCloseKey(k);
-        return key || GetPolicy().customizable;
+        // The policy's build (26200+) is not enough: Windows rolls "Customize menu" out per PC.
+        // Where it is not on, Explorer's menu has neither it nor "App extensions" (everything at
+        // the top level, "Show more options" last), and its Settings page is missing (the URI
+        // opened Settings' home page). The page is listed with IncludeWithFeature="60813048"
+        // (ImmersiveControlPanel\Settings\AllSystemSettings_*.xml, 26300): that feature decides.
+        // Not configured or unknown: the key Explorer keeps for the feature (DefaultState).
+        static const bool present = []
+        {
+            if (!GetPolicy().customizable) return false;
+            // Tests: DBX_CUSTOMIZE_MENU=0 or 1 plays a PC without or with the feature.
+            wchar_t forced[4]{};
+            if (GetEnvironmentVariableW(L"DBX_CUSTOMIZE_MENU", forced, 4)) return forced[0] == L'1';
+            int st = FeatureState(60813048);
+            bool on = st == 2;
+            if (st != 1 && st != 2)
+            {
+                HKEY k = nullptr;
+                on = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ContextMenu\\DefaultState", 0, KEY_READ, &k) == ERROR_SUCCESS;
+                if (k) RegCloseKey(k);
+            }
+            Log(L"Customize menu: %s (feature 60813048 state %d)", on ? L"present" : L"not on this PC", st);
+            return on;
+        }();
+        return present;
     }
 }
