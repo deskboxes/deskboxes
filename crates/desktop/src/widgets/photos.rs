@@ -1,11 +1,11 @@
 //! The photo frame: the pictures of a folder (the Pictures folder at first) one after another,
-//! crossfading. Borderless with a soft shadow, as a print on white paper, or on glass; the
-//! picture filling the frame or whole in it. Arrows on its sides when pointed at, the wheel,
-//! and a double-click opens the picture.
+//! crossfading, sliding, zooming, flipping or slowly drifting (Ken Burns). Borderless with a
+//! soft shadow, as a print on white paper, or on glass; the picture filling the frame or whole
+//! in it. Arrows on its sides when pointed at, the wheel, and a double-click opens the picture.
 
-use super::gfx::{self, alpha, linear, rf, Face};
-use super::{data, dims, on, tr, Look, Part, Photos};
-use crate::app::{radius, App};
+use super::gfx::{self, hash01, linear, rf, Face};
+use super::{data, dims, ease_in_out, on, tr, widget_radius, Look, Part, Photos};
+use crate::app::{ease_out, App};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Bitmap, Dc};
@@ -13,8 +13,44 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::*;
 
-pub const FADE_S: f32 = 0.7;
+/// The longest a change of picture takes (a Ken Burns crossfade).
+pub const FADE_S: f32 = 1.2;
 const INSET: f32 = 10.0;
+/// How far a picture drifts in (Ken Burns), over the time it is shown.
+const KB_ZOOM: f32 = 0.12;
+
+/// How a picture gives way to the next.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Fade,
+    Slide,
+    Zoom,
+    Flip,
+    KenBurns,
+    Cut,
+}
+
+fn change_of(w: &Widget) -> Change {
+    match w.opt("transition") {
+        "slide" => Change::Slide,
+        "zoom" => Change::Zoom,
+        "flip" => Change::Flip,
+        "kenburns" => Change::KenBurns,
+        "none" => Change::Cut,
+        _ => Change::Fade,
+    }
+}
+
+/// One picture of the moment: where, how opaque, moved and scaled how (`zoom` within its frame).
+struct Shown<'a> {
+    b: &'a Bitmap,
+    rc: Rect,
+    a: f32,
+    dx: f32,
+    sx: f32,
+    zoom: f32,
+    pan: (f32, f32),
+}
 
 /// `b` fitted in `dst` (`fill`: covering it, cut at its sides).
 fn fit_rect(b: &Bitmap, dst: Rect, fill: bool) -> Rect {
@@ -70,7 +106,9 @@ impl App {
 
     pub(super) fn paint_photos(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32, lift: f32) -> r::R<()> {
         let l = self.lang;
-        let rad = radius();
+        let rad = widget_radius(w);
+        // (Its shadow off: none resting, still one when picked up.)
+        let shade = if on(w, "shadow", true) { 1.0 } else { lift };
         let st = self.photos_of(w.id);
         let Some((path, bmp)) = st.and_then(|s| s.cur.as_ref()) else {
             // Nothing to show yet, or nothing there.
@@ -90,42 +128,122 @@ impl App {
         let st = st.unwrap();
         let frame = w.opt("frame");
         let fill = w.opt("fit") != "fit";
-        let fade = st.shown_at.map(|t| (t.elapsed().as_secs_f32() / FADE_S).min(1.0)).unwrap_or(1.0);
-        let t = crate::app::ease_out(fade);
+        // (Motion off: no sliding, zooming or flipping, only fading.)
+        let change = match change_of(w) {
+            Change::Cut => Change::Cut,
+            c if self.moves(w) => c,
+            _ => Change::Fade,
+        };
+        let dur = match change {
+            Change::Slide => 0.6,
+            Change::Zoom => 0.75,
+            Change::Flip => 0.7,
+            Change::KenBurns => FADE_S,
+            _ => 0.7,
+        };
+        let since = st.shown_at.map(|t| t.elapsed().as_secs_f32()).unwrap_or(f32::MAX);
+        let raw = if change == Change::Cut { 1.0 } else { (since / dur).min(1.0) };
+        let t = ease_out(raw);
         // The paper or glass it is on, and where the picture goes on it.
+        let print_rad = if w.opt("radius").is_empty() { 3.0 } else { rad };
         let inner = match frame {
             "print" => {
-                photo_shadow(dc, at, 3.0, 1.0, lift)?;
+                photo_shadow(dc, at, print_rad, shade, lift)?;
                 let paper = if self.light { rgba(0xFB, 0xFB, 0xF8, 1.0) } else { rgba(0xF2, 0xF1, 0xEC, 1.0) };
-                r::fill_round(dc, rf(at), 3.0, paper)?;
-                r::stroke_round(dc, rf(at.inflate(-0.5)), 2.5, rgba(0, 0, 0, 0.07), 1.0)?;
+                r::fill_round(dc, rf(at), print_rad, paper)?;
+                r::stroke_round(dc, rf(at.inflate(-0.5)), (print_rad - 0.5).max(0.0), rgba(0, 0, 0, 0.07), 1.0)?;
                 at.inflate(-INSET)
             }
             "glass" => {
-                gfx::lift_shadow(dc, at, rad, lift)?;
+                gfx::lift_shadow(dc, at, rad, if shade >= 1.0 { lift.max(super::REST_SHADOW) } else { lift })?;
                 self.glass(dc, at, rad, look)?;
                 at.inflate(-INSET)
             }
             _ => at,
         };
         let prad = match frame {
-            "print" => 1.5,
+            "print" => (print_rad / 2.0).min(1.5).max(print_rad - INSET),
             "glass" => (rad - INSET / 2.0).max(2.0),
             _ => rad,
         };
-        let shown = |b: &Bitmap| if fill { inner } else { fit_rect(b, inner, false) };
-        let prev = st.prev.as_ref().filter(|_| t < 1.0);
-        for (b, a) in prev.map(|b| (b, 1.0 - t)).into_iter().chain(std::iter::once((bmp, if prev.is_some() { t } else { 1.0 }))) {
-            let rc = shown(b);
-            if frame.is_empty() {
-                photo_shadow(dc, rc, prad, a, lift)?;
+        let place = |b: &Bitmap| if fill { inner } else { fit_rect(b, inner, false) };
+        let prev = st.prev.as_ref().filter(|_| raw < 1.0);
+        // Ken Burns: each picture drifts in slowly, its own way, the whole time it is shown.
+        let drift = |seed: u32, k: f32| {
+            let ang = hash01(seed, 31) * std::f32::consts::TAU;
+            (1.0 + KB_ZOOM * k, (ang.cos() * 0.03 * k, ang.sin() * 0.03 * k))
+        };
+        let dir = if st.dir < 0 { -1.0 } else { 1.0 };
+        let mut pics: Vec<Shown> = Vec::new();
+        let one = |b, a| Shown { b, rc: place(b), a, dx: 0.0, sx: 1.0, zoom: 1.0, pan: (0.0, 0.0) };
+        match (change, prev) {
+            (Change::KenBurns, p) => {
+                let k = (since / st.every.max(1) as f32).min(1.2);
+                if let Some(p) = p {
+                    let (z, pan) = drift(st.seeds.0, 1.0 + since / st.every.max(1) as f32);
+                    pics.push(Shown { zoom: z, pan, ..one(p, 1.0) });
+                }
+                let (z, pan) = drift(st.seeds.1, k);
+                pics.push(Shown { zoom: z, pan, ..one(bmp, if p.is_some() { t } else { 1.0 }) });
+            }
+            (_, None) | (Change::Cut, _) => pics.push(one(bmp, 1.0)),
+            (Change::Fade, Some(p)) => {
+                pics.push(one(p, 1.0));
+                pics.push(one(bmp, t));
+            }
+            (Change::Zoom, Some(p)) => {
+                pics.push(one(p, 1.0));
+                pics.push(Shown { zoom: 1.0 + 0.1 * (1.0 - t), ..one(bmp, ease_out((raw * 1.6).min(1.0))) });
+            }
+            (Change::Slide, Some(p)) => {
+                let e = ease_in_out(raw);
+                let span = inner.w + 16.0;
+                pics.push(Shown { dx: -dir * e * span, ..one(p, 1.0) });
+                pics.push(Shown { dx: dir * (1.0 - e) * span, ..one(bmp, 1.0) });
+            }
+            (Change::Flip, Some(p)) => {
+                // (Turned over as a card: the old one edge-on, then the new one turning in.)
+                let e = ease_in_out(raw);
+                if e < 0.5 {
+                    pics.push(Shown { sx: (1.0 - e * 2.0).max(0.001), ..one(p, 1.0) });
+                } else {
+                    pics.push(Shown { sx: ((e - 0.5) * 2.0).max(0.001), ..one(bmp, 1.0) });
+                }
             }
         }
-        if let Some(p) = prev {
-            draw_photo(dc, p, shown(p), prad, 1.0)?;
+        // Their shadows first (one's would darken the other), then the pictures.
+        if frame.is_empty() && shade > 0.0 {
+            for s in &pics {
+                let a = if change == Change::Slide { 1.0 } else { s.a };
+                let rc = if change == Change::Slide { place(bmp) } else { s.rc };
+                gfx::scaled(dc, rc.x + rc.w / 2.0, rc.y + rc.h / 2.0, s.sx, 1.0, || photo_shadow(dc, rc, prad, a * shade, lift))?;
+            }
         }
-        let rc = shown(bmp);
-        draw_photo(dc, bmp, rc, prad, if prev.is_some() { t } else { 1.0 })?;
+        let draw = || -> r::R<()> {
+            for s in &pics {
+                let (cx, cy) = (s.rc.x + s.rc.w / 2.0, s.rc.y + s.rc.h / 2.0);
+                r::translated(dc, s.dx, 0.0, || {
+                    gfx::scaled(dc, cx, cy, s.sx, 1.0, || {
+                        if s.zoom > 1.0 {
+                            // (Zoomed within its frame: the frame stays, the picture grows in it.)
+                            gfx::round_clipped(dc, &self.gpu.factory, s.rc, prad, || {
+                                let (px, py) = (cx + s.pan.0 * s.rc.w, cy + s.pan.1 * s.rc.h);
+                                gfx::scaled(dc, px, py, s.zoom, s.zoom, || draw_photo(dc, s.b, s.rc, 0.0, s.a))
+                            })
+                        } else {
+                            draw_photo(dc, s.b, s.rc, prad, s.a)
+                        }
+                    })
+                })?;
+            }
+            Ok(())
+        };
+        if change == Change::Slide && prev.is_some() {
+            gfx::round_clipped(dc, &self.gpu.factory, inner, prad, draw)?;
+        } else {
+            draw()?;
+        }
+        let rc = place(bmp);
         if frame.is_empty() {
             // (A hairline keeps a dark picture's edge on a dark wallpaper.)
             r::stroke_round(dc, rf(rc.inflate(-0.5)), (prad - 0.5).max(0.0), rgba(255, 255, 255, 0.08), 1.0)?;
@@ -147,7 +265,6 @@ impl App {
                 self.glyph(dc, g, 12.0, cx, my, rgba(255, 255, 255, 0.95 * hov))?;
             }
         }
-        let _ = alpha;
         Ok(())
     }
 
@@ -179,6 +296,7 @@ impl App {
         }
         let due = st.cur.is_none() || st.next_at.map(|t| Instant::now() >= t).unwrap_or(false);
         if due {
+            st.dir = 1;
             let i = if st.cur.is_none() { st.pos } else { (st.pos + 1) % st.files.len() };
             Self::photo_load(st, w.id, i);
         }
@@ -223,6 +341,7 @@ impl App {
             Some(b) => {
                 st.prev = st.cur.take().map(|(_, b)| b);
                 st.cur = Some((path, b));
+                st.seeds = (st.seeds.1, st.pos as u32 ^ (st.gen as u32).wrapping_mul(7919));
                 st.shown_at = Some(now);
                 st.next_at = Some(now + Duration::from_secs(st.every));
             }
@@ -240,6 +359,7 @@ impl App {
             return;
         }
         let i = (st.pos as i64 + by as i64).rem_euclid(n as i64) as usize;
+        st.dir = by.signum();
         Self::photo_load(st, id, i);
     }
 }

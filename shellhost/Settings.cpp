@@ -176,6 +176,29 @@ namespace dbx
             return L"<ComboBoxItem Tag=\"" + tag + L"\"" + Sel(sel) + L" Content=\"" + text + L"\"/>";
         }
 
+        // A text or accent color: Automatic, then bright colors that read on glass and wallpaper.
+        std::wstring PaletteBox(const std::wstring& name, const std::wstring& current)
+        {
+            static const std::pair<const wchar_t*, const wchar_t*> kColors[] = {
+                { L"#FFFFFF", L"tcWhite" }, { L"#000000", L"tcBlack" }, { L"#FFF1D6", L"tcCream" }, { L"#8CCBFF", L"tcSky" }, { L"#7FE8C0", L"tcMint" },
+                { L"#FFE066", L"tcLemon" }, { L"#FFB38A", L"tcPeach" }, { L"#FF7B72", L"tcCoral" }, { L"#FF9ACB", L"tcRose" }, { L"#C9A8FF", L"tcLilac" } };
+            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">";
+            x += L"<ComboBoxItem Tag=\"\"" + Sel(current.empty()) + L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><FontIcon Glyph=\"&#xE790;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"colorAuto") + L"\"/></StackPanel></ComboBoxItem>";
+            for (auto const& [rgb, key] : kColors)
+                x += L"<ComboBoxItem Tag=\"" + std::wstring(rgb) + L"\"" + Sel(_wcsicmp(rgb, current.c_str()) == 0) + L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><Ellipse Width=\"14\" Height=\"14\" Fill=\"" + rgb +
+                     L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/><TextBlock Text=\"" + Str(key) + L"\"/></StackPanel></ComboBoxItem>";
+            return x + L"</ComboBox>";
+        }
+
+        // A widget's font: the default, then a few of Windows' own, each shown in itself.
+        std::wstring FontBox(const std::wstring& name, const std::wstring& font)
+        {
+            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">" + Opt(L"", Str(L"fontDefault"), font.empty());
+            for (const wchar_t* f : { L"Bahnschrift", L"Georgia", L"Sitka Text", L"Consolas", L"Segoe Print", L"Ink Free", L"Comic Sans MS" })
+                x += L"<ComboBoxItem Tag=\"" + std::wstring(f) + L"\"" + Sel(font == f) + L"><TextBlock Text=\"" + f + L"\" FontFamily=\"" + f + L"\"/></ComboBoxItem>";
+            return x + L"</ComboBox>";
+        }
+
         std::wstring Label(const std::wstring& text)
         {
             return L"<TextBlock Text=\"" + text + L"\" VerticalAlignment=\"Center\"/>";
@@ -627,6 +650,8 @@ namespace dbx
             return L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" Margin=\"1," + std::wstring(first ? L"4" : L"16") + L",0,4\"/>";
         }
 
+        std::wstring SizePair(const std::wstring& name, double value, std::vector<std::pair<std::wstring, double>> const& presets, double mn, double mx);
+
         // One widget's group: what it shows, then how it looks (size, then its background as a
         // box's: color, transparency, blur), then lock and remove.
         std::wstring WidgetGroup(JsonObject const& o)
@@ -706,6 +731,7 @@ namespace dbx
                 int every = _wtoi(opt(L"every").c_str());
                 std::wstring ev = std::to_wstring(every <= 0 ? 60 : every);
                 x += Card(L"&#xE916;", Str(L"wEvery"), L"", WCombo(p + L"Every", ev, { { L"10", Str(L"wEvery10") }, { L"30", Str(L"wEvery30") }, { L"60", Str(L"wEvery60") }, { L"300", Str(L"wEvery300") }, { L"900", Str(L"wEvery900") }, { L"3600", Str(L"wEvery3600") } }));
+                x += Card(L"&#xE8AB;", Str(L"wTransition"), L"", WCombo(p + L"Transition", opt(L"transition"), { { L"", Str(L"wTrFade") }, { L"slide", Str(L"wTrSlide") }, { L"zoom", Str(L"wTrZoom") }, { L"flip", Str(L"wTrFlip") }, { L"kenburns", Str(L"wTrKen") }, { L"none", Str(L"wTrNone") } }));
                 x += Card(L"&#xE8B1;", Str(L"wShuffle"), L"", Toggle(p + L"Shuffle", flag(L"shuffle", true)));
                 x += Card(L"&#xE8B7;", Str(L"wSub"), L"", Toggle(p + L"Sub", flag(L"sub", true)));
                 look += Card(L"&#xEB9F;", Str(L"wFrame"), L"", WCombo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
@@ -723,16 +749,36 @@ namespace dbx
             x += WHead(Str(L"wHeadLook"));
             x += Card(L"&#xE740;", Str(L"wSize"), L"", WCombo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
             x += look;
+            // Its text: font, color, accent (what has one: the calendar's today, a hand's seconds).
+            if (kind != L"photos")
+            {
+                x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
+                x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
+                if (kind == L"calendar" || analog)
+                    x += Card(L"&#xE790;", Str(L"wAccent"), L"", PaletteBox(p + L"Accent", opt(L"accent")));
+            }
+            if (!analog)
+            {
+                std::wstring r = opt(L"radius");
+                double rad = r.empty() ? g.data.GetNamedObject(L"look", JsonObject()).GetNamedNumber(L"radius", 8) : _wtof(r.c_str());
+                x += Card(L"&#xE71A;", Str(L"corners"), L"",
+                          SizePair(p + L"Radius", rad, { { Str(L"cornerSquare"), 0 }, { Str(L"cornerSlight"), 4 }, { Str(L"cornerNormal"), 8 }, { Str(L"cornerRound"), 14 } }, 0, 32));
+            }
+            x += Card(L"&#xE7C4;", Str(L"wShadow"), L"", Toggle(p + L"Shadow", flag(L"shadow", true)));
             if (kind != L"photos")
             {
                 x += Card(L"&#xE771;", Str(L"wBg"), L"", Toggle(p + L"Bg", background));
                 if (background)
                 {
                     if (kind == L"weather")
+                    {
                         x += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", false)));
+                        x += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
+                    }
                     x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()));
                 }
             }
+            x += Card(L"&#xE768;", Str(L"wAnim"), Str(L"wAnimDesc"), Toggle(p + L"Anim", flag(L"anim", true)));
 
             x += L"<Rectangle Height=\"1\" Fill=\"{ThemeResource DividerStrokeColorDefaultBrush}\" Margin=\"0,12,0,8\"/>";
             x += Card(L"&#xE72E;", Str(L"wLock"), Str(L"wLockDesc"), Toggle(p + L"Lock", locked));
@@ -1804,7 +1850,7 @@ namespace dbx
                     b.BorderBrush(mux::Media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         }
 
-        void WireSizePair(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* key)
+        void WireSizePair(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* key, const wchar_t* scope = L"look", double id = 0)
         {
             auto sl = Find<muxc::Slider>(root, name + L"Slider");
             auto cb = Find<muxc::ComboBox>(root, name + L"Preset");
@@ -1822,10 +1868,12 @@ namespace dbx
                 *sync = false;
             });
             auto r = winrt::make_weak(root);
-            sl.ValueChanged([weakCombo = winrt::make_weak(cb), sync, key, r](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
+            bool look = wcscmp(scope, L"look") == 0;
+            sl.ValueChanged([weakCombo = winrt::make_weak(cb), sync, key, r, scope, id, look](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
             {
-                Send(L"look", 0, key, JsonValue::CreateNumberValue(e.NewValue()));
-                if (auto page = r.get()) UnmarkPresets(page);
+                Send(scope, id, key, JsonValue::CreateNumberValue(e.NewValue()));
+                if (look)
+                    if (auto page = r.get()) UnmarkPresets(page);
                 if (*sync) return;
                 *sync = true;
                 auto cb = weakCombo.get();
@@ -2569,11 +2617,13 @@ namespace dbx
                 using P = std::pair<const wchar_t*, const wchar_t*>;
                 for (auto [name, key] : { P{ L"Size", L"size" }, P{ L"Face", L"opt.face" }, P{ L"H24", L"opt.h24" }, P{ L"Weight", L"opt.weight" }, P{ L"Align", L"opt.align" },
                                           P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
-                                          P{ L"Fit", L"opt.fit" } })
+                                          P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" } })
                     OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
                 for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
-                                          P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" } })
+                                          P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" },
+                                          P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" } })
                     OnToggle(root, p + name, L"widget", key, id);
+                WireSizePair(root, p + L"Radius", L"opt.radius", L"widget", id);
                 OnText(root, p + L"Symbols", L"widget", id, L"symbols");
                 OnClick(root, p + L"Pick", L"widget", id, L"folder");
                 OnClick(root, p + L"Remove", L"widget", id, L"remove");

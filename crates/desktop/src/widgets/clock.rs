@@ -2,13 +2,26 @@
 //! analog (a dial of ticks, hands with round ends, an accent seconds hand).
 
 use super::gfx::{alpha, seg, Face};
-use super::{data, on, size_of, Bg, Look};
-use crate::app::App;
+use super::{analog, data, ease_out_back, on, size_of, Bg, Look};
+use crate::app::{ease_out, App};
+use std::time::Instant;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Dc};
 
 /// Of a line of Segoe UI Variable's digits: how high they stand above the baseline (em).
 const DIGIT_H: f32 = 0.71;
+
+/// How long changed digits take to roll in.
+pub const ROLL_S: f32 = 0.45;
+/// Marks the seconds' (and AM/PM's) roll apart from the time's, by widget.
+pub const TAIL: u32 = 1 << 31;
+/// How long the seconds hand takes to spring to its next second.
+const SPRING_S: f32 = 0.24;
+
+/// Whether an analog clock's seconds hand is springing to its second now.
+pub fn springing(w: &Widget) -> bool {
+    analog(w) && on(w, "seconds", true) && (data::now_in("").ms as f32) < SPRING_S * 1000.0 + 30.0
+}
 
 impl App {
     pub(super) fn paint_digital(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -89,14 +102,49 @@ impl App {
         }
         y += big * DIGIT_H;
         let x0 = x - tw * align;
-        let mw = self.text(dc, &time, Face::Display, big, weight, x0, y, 0.0, avail, text_c)?;
+        let mv = self.moves(w);
+        let mw = self.text_width(&time, Face::Display, big, weight).min(avail);
+        self.rolled_text(dc, mv, w.id, &time, big, weight, x0, y, avail, text_c)?;
         if !tail.is_empty() {
-            self.text(dc, &tail, Face::Display, big * 0.36, weight.min(600), x0 + mw + 3.0, y, 0.0, avail, soft)?;
+            self.rolled_text(dc, mv, w.id | TAIL, &tail, big * 0.36, weight.min(600), x0 + mw + 3.0, y, avail, soft)?;
         }
         if !date.is_empty() {
             y += gap2 + datesz * DIGIT_H;
             self.text(dc, &date, Face::Text, datesz, 500, x, y, align, avail, soft)?;
         }
+        Ok(())
+    }
+
+    /// `now` in the Display face from (`x`, baseline `y`); when it differs from what was shown,
+    /// the changed characters roll: the old ones up and out, the new ones up into place.
+    #[allow(clippy::too_many_arguments)]
+    fn rolled_text(&self, dc: &Dc, mv: bool, key: u32, now: &str, size: f32, weight: i32, x: f32, y: f32, max_w: f32, c: deskboxes_render::Color) -> r::R<()> {
+        let old = if mv {
+            let mut m = self.wid.shown.borrow_mut();
+            let e = m.entry(key).or_insert_with(|| (now.to_string(), now.to_string(), Instant::now()));
+            if e.1 != now {
+                *e = (std::mem::take(&mut e.1), now.to_string(), Instant::now());
+                crate::anim::request_frame();
+            }
+            let t = e.2.elapsed().as_secs_f32() / ROLL_S;
+            (t < 1.0 && e.0 != e.1).then(|| (e.0.clone(), t))
+        } else {
+            None
+        };
+        let Some((old, t)) = old else {
+            return self.text(dc, now, Face::Display, size, weight, x, y, 0.0, max_w, c).map(|_| ());
+        };
+        // What stays (the same first characters) stays; the rest rolls, kept to the line.
+        let same = old.chars().zip(now.chars()).take_while(|(a, b)| a == b).count();
+        let cut = now.char_indices().nth(same).map(|(i, _)| i).unwrap_or(now.len());
+        let cut_old = old.char_indices().nth(same).map(|(i, _)| i).unwrap_or(old.len());
+        let pw = if cut > 0 { self.text(dc, &now[..cut], Face::Display, size, weight, x, y, 0.0, max_w, c)? } else { 0.0 };
+        let e = ease_out(t);
+        let d = size * 0.55;
+        r::push_clip(dc, r::rect(x + pw - 1.0, y - size * (DIGIT_H + 0.22), max_w + size, size * (DIGIT_H + 0.44)));
+        self.text(dc, &old[cut_old..], Face::Display, size, weight, x + pw, y - e * d, 0.0, max_w, alpha(c, 1.0 - e))?;
+        self.text(dc, &now[cut..], Face::Display, size, weight, x + pw, y + (1.0 - e) * d, 0.0, max_w, alpha(c, e))?;
+        r::pop_clip(dc);
         Ok(())
     }
 
@@ -108,8 +156,8 @@ impl App {
         let sh = self.shapes();
         let st = &sh.round;
         let none = look.bg == Bg::None;
-        let fg = if none { rgba(255, 255, 255, 0.96) } else { look.fg };
-        let minor = if none { rgba(255, 255, 255, 0.55) } else { look.fg3 };
+        let fg = if none { alpha(look.fg, 0.96) } else { look.fg };
+        let minor = if none { alpha(look.fg, 0.55) } else { look.fg3 };
         let at = |deg: f32, r: f32| {
             let (s, c) = deg.to_radians().sin_cos();
             (cx + s * r, cy - c * r)
@@ -160,7 +208,9 @@ impl App {
         hand(mins, rad * 0.76, rad * 0.07, d * 0.024, fg)?;
         r::fill_round(dc, r::rect(cx - d * 0.034, cy - d * 0.034, d * 0.068, d * 0.068), d * 0.034, fg)?;
         if on(w, "seconds", true) {
-            let a = n.s as f32 * 6.0;
+            // (Each second it springs on, overshoots a little and settles, as a station clock's.)
+            let k = if self.moves(w) { ease_out_back(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
+            let a = (n.s as f32 - 1.0 + k) * 6.0;
             hand(a, rad * 0.84, rad * 0.18, (d * 0.008).max(1.6), look.accent)?;
             let k = d * 0.02;
             r::fill_round(dc, r::rect(cx - k, cy - k, 2.0 * k, 2.0 * k), k, look.accent)?;

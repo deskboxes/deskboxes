@@ -133,7 +133,14 @@ pub struct Photos {
     /// Seconds each one is shown.
     pub every: u64,
     pub shuffle: bool,
+    /// Which way the last step went (-1 back, else on): a slide comes from that side.
+    pub dir: i32,
+    /// Of the one before and the one shown: which way each drifts (Ken Burns).
+    pub seeds: (u32, u32),
 }
+
+/// Short animations running: (widget, what) → (started, seconds).
+type Anims = HashMap<(u32, &'static str), (Instant, f32)>;
 
 #[derive(Default)]
 pub struct WidState {
@@ -162,7 +169,16 @@ pub struct WidState {
     event_date: Option<String>,
     photo_gen: u64,
     armed: Option<Instant>,
+    /// Short animations: when each began and how long it lasts, by widget and what moves.
+    anims: RefCell<Anims>,
+    /// A price that just changed: when, and whether up (by symbol).
+    pub flash: HashMap<String, (Instant, bool)>,
+    /// What a digital clock showed and shows now, and since when (its digits roll).
+    pub shown: RefCell<HashMap<u32, (String, String, Instant)>>,
 }
+
+/// How long a price flashes after it changes.
+pub const FLASH_S: f32 = 1.4;
 
 pub fn default_size(kind: &str) -> &'static str {
     match kind {
@@ -213,6 +229,57 @@ pub fn bg_of(w: &Widget) -> Bg {
         // (A clock floats on the wallpaper; the others sit on the boxes' glass.)
         _ if w.kind == "clock" => Bg::None,
         _ => Bg::Boxes,
+    }
+}
+
+/// Its corners: its own, else the boxes'.
+pub fn widget_radius(w: &Widget) -> f32 {
+    w.opt("radius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| radius())
+}
+
+/// How long a new (or resized) widget takes to come in.
+const APPEAR_S: f32 = 0.42;
+
+/// Past its end and back (a spring settling): 0 → 1 with a slight overshoot.
+pub fn ease_out_back(t: f32) -> f32 {
+    let (c1, t) = (1.70158f32, t.clamp(0.0, 1.0) - 1.0);
+    1.0 + (c1 + 1.0) * t * t * t + c1 * t * t
+}
+
+/// Slow, then fast, then slow.
+pub fn ease_in_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// How lifted a widget on glass looks resting (its shadow on).
+const REST_SHADOW: f32 = 0.45;
+
+/// Whether moving effects should wait: a window filling this screen in front, a full-screen
+/// game or presentation, or Battery saver on.
+pub fn effects_paused_for(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsZoomed};
+    unsafe {
+        if let Ok(q) = SHQueryUserNotificationState() {
+            if q == QUNS_BUSY || q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE {
+                return true;
+            }
+        }
+        let mut ps = SYSTEM_POWER_STATUS::default();
+        if GetSystemPowerStatus(&mut ps).is_ok() && ps.SystemStatusFlag == 1 {
+            return true;
+        }
+        let fg = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        !fg.is_invalid() && pid != std::process::id() && IsZoomed(fg).as_bool() && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
     }
 }
 
@@ -270,7 +337,7 @@ impl App {
         let acc = rgba(ar, ag, ab, 1.0);
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
-        if light {
+        let mut lk = if light {
             Look {
                 bg,
                 tint,
@@ -305,13 +372,65 @@ impl App {
                 down: rgba(0xFF, 0x99, 0xA4, 1.0),
                 red: rgba(0xFF, 0x99, 0xA4, 1.0),
             }
+        };
+        // Its own text and accent colors, when chosen.
+        if let Some(c) = gfx::hex(w.opt("text")) {
+            (lk.fg, lk.fg2, lk.fg3, lk.line) = (c, gfx::alpha(c, 0.74), gfx::alpha(c, 0.5), gfx::alpha(c, 0.14));
         }
+        if let Some(c) = gfx::hex(w.opt("accent")) {
+            lk.accent = c;
+            lk.on_accent = if gfx::lum(c) > 0.6 { black } else { white };
+        }
+        lk
     }
 
     /// Every page's widgets' own blurs (for `ensure_backdrops`).
     pub fn widget_blurs(&self) -> Vec<i32> {
         let all = self.layout.widgets.iter().chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()));
         all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0).clamp(0.0, 200.0) as i32).collect()
+    }
+
+    pub(super) fn effects_paused(&self) -> bool {
+        effects_paused_for(self.hwnd)
+    }
+
+    /// Whether widget `w` moves: its Animations on, and Windows' animation effects.
+    pub(super) fn moves(&self, w: &Widget) -> bool {
+        on(w, "anim", true) && crate::pages::windows_animates()
+    }
+
+    /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
+    pub(super) fn anim_start(&self, id: u32, what: &'static str, dur: f32) {
+        self.wid.anims.borrow_mut().insert((id, what), (Instant::now(), dur));
+        crate::anim::request_frame();
+    }
+
+    /// How far along (0…1) animation `what` of widget `id` is: 1 when it isn't running.
+    pub(super) fn anim_t(&self, id: u32, what: &'static str) -> f32 {
+        self.wid.anims.borrow().get(&(id, what)).map(|(t0, d)| (t0.elapsed().as_secs_f32() / d).min(1.0)).unwrap_or(1.0)
+    }
+
+    /// What `f` draws, coming in (`e` 0…1): fading in from (`dx`, `dy`) away, kept to `at`.
+    pub(super) fn coming_in(&self, dc: &Dc, at: Rect, e: f32, dx: f32, dy: f32, f: impl FnOnce() -> r::R<()>) -> r::R<()> {
+        if e >= 1.0 {
+            return f();
+        }
+        if e <= 0.0 {
+            return Ok(());
+        }
+        r::push_layer(dc, rf(at), e)?;
+        let res = r::translated(dc, (1.0 - e) * dx, (1.0 - e) * dy, f);
+        r::pop_layer(dc);
+        res
+    }
+
+    /// Whether a digital clock's digits are rolling now.
+    fn rolling(&self, id: u32) -> bool {
+        self.wid.shown.borrow().iter().any(|(k, (_, _, t0))| (*k & !clock::TAIL) == id && t0.elapsed().as_secs_f32() < clock::ROLL_S)
+    }
+
+    fn anim_running(&self, id: u32) -> bool {
+        self.wid.anims.borrow().iter().any(|((i, _), (t0, d))| *i == id && t0.elapsed().as_secs_f32() < *d)
     }
 
     fn hover_alpha(&self, id: u32) -> f32 {
@@ -326,6 +445,10 @@ impl App {
         let fading = |h: Option<(u32, Instant)>| h.map(|(_, t0)| t0.elapsed().as_secs_f32() < HOVER_S).unwrap_or(false);
         fading(self.wid.hover)
             || fading(self.wid.unhover)
+            || self.wid.anims.borrow().values().any(|(t0, d)| t0.elapsed().as_secs_f32() < *d)
+            || self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S)
+            || self.wid.shown.borrow().values().any(|(_, _, t0)| t0.elapsed().as_secs_f32() < clock::ROLL_S)
+            || self.layout.widgets.iter().any(|w| clock::springing(w) && self.moves(w))
             || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false)
             || self.wid.photos.values().any(|p| p.shown_at.map(|t| t.elapsed().as_secs_f32() < photos::FADE_S).unwrap_or(false) && p.prev.is_some())
     }
@@ -346,14 +469,30 @@ impl App {
     }
 
     fn paint_widget(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
+        let t = if self.moves(w) { self.anim_t(w.id, "appear") } else { 1.0 };
+        if t >= 1.0 {
+            return self.paint_widget_now(dc, w, lift);
+        }
+        // Coming in: from a little smaller, fading in, settling with a slight overshoot.
+        let at = self.widget_rect(w);
+        let k = 0.9 + 0.1 * ease_out_back(t);
+        r::push_layer(dc, rf(at.inflate(40.0)), ease_out(t * 1.6).min(1.0))?;
+        let res = gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_widget_now(dc, w, lift));
+        r::pop_layer(dc);
+        res
+    }
+
+    fn paint_widget_now(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
         let at = self.widget_rect(w);
         let look = self.look(w);
         let hov = if self.paint_inactive { 0.0 } else { self.hover_alpha(w.id) };
+        self.set_font(w.opt("font"));
+        let shadow = on(w, "shadow", true);
         if w.kind == "photos" {
             return self.paint_photos(dc, w, at, &look, hov, lift);
         }
         let round = analog(w);
-        let rad = if round { at.w / 2.0 } else { radius() };
+        let rad = if round { at.w / 2.0 } else { widget_radius(w) };
         if look.bg == Bg::None {
             // Pointed at: a faint pane shows what can be picked up.
             let a = hov.max(lift);
@@ -362,14 +501,18 @@ impl App {
                 r::stroke_round(dc, rf(at.inflate(-0.5)), rad - 0.5, rgba(255, 255, 255, 0.16 * a), 1.0)?;
             }
         } else {
-            gfx::lift_shadow(dc, at, rad, lift)?;
+            // (Resting, a soft shadow; lifted, a deeper one.)
+            gfx::lift_shadow(dc, at, rad, if shadow { lift.max(REST_SHADOW) } else { lift })?;
             self.glass(dc, at, rad, &look)?;
             if w.kind == "weather" && !look.light && on(w, "sky", false) {
                 self.paint_sky(dc, w, at, rad)?;
             }
+            if self.weather_lives(w) && !self.effects_paused() {
+                self.paint_weather_fx(dc, w, at, rad, &look)?;
+            }
         }
         let local = Rect::new(0.0, 0.0, at.w, at.h);
-        if look.bg == Bg::None {
+        if look.bg == Bg::None && shadow {
             let sig = self.content_sig(w);
             self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))?;
         } else {
@@ -398,6 +541,8 @@ impl App {
             _ => format!("{}", n.day()),
         };
         let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
+        // (Moving: drawn again each frame.)
+        let t = if self.anim_running(w.id) || self.rolling(w.id) || clock::springing(w) { format!("{t}|{:?}", Instant::now()) } else { t };
         format!("{}|{t}|{}|{:?}|{:?}|{:?}|{:?}", self.wid.gen, size_of(w), dims(w), w.opts, self.lang, part)
     }
 
@@ -424,6 +569,7 @@ impl App {
 
     /// The part of widget `w` (at `at`) under `p`.
     fn part_at(&self, w: &Widget, at: Rect, p: Pt) -> Option<Part> {
+        self.set_font(w.opt("font"));
         let local = Pt { x: p.x - at.x, y: p.y - at.y };
         let rc = Rect::new(0.0, 0.0, at.w, at.h);
         let parts = match w.kind.as_str() {
@@ -554,6 +700,8 @@ impl App {
                 "stocks" => {
                     if let Part::Row(i) = part {
                         self.widget_set_opt(w.id, "pick", &i.to_string());
+                        self.anim_start(w.id, "chart", stocks::DRAW_S);
+                        self.anim_start(w.id, "head", 0.35);
                     }
                 }
                 _ => {}
@@ -680,6 +828,7 @@ impl App {
             l.widgets.push(w);
         });
         log::info!("widget {id} ({kind}) added");
+        self.anim_start(id, "appear", APPEAR_S);
         self.widget_changed(id);
     }
 
@@ -702,6 +851,7 @@ impl App {
                 w.rect = Rect::new(w.rect.x, w.rect.y, dw, dh).clamp_into(&wa);
             }
         });
+        self.anim_start(id, "appear", APPEAR_S);
         self.widget_changed(id);
     }
 
@@ -915,11 +1065,16 @@ impl App {
     /// Draw the clocks again, fetch what is due, show the next pictures; again when the next
     /// of those is due (the next second or minute at most).
     pub fn widget_tick(&mut self) {
-        let (mut any, mut secs) = (false, false);
+        let (mut any, mut secs, mut fx, mut slow, mut pulse) = (false, false, false, false, false);
         let mut visit = |a: &mut App| {
             a.widget_due();
             any |= !a.layout.widgets.is_empty();
             secs |= a.layout.widgets.iter().any(|w| w.kind == "clock" && on(w, "seconds", analog(w)));
+            // Moving pictures: the weather's effects, a slideshow's pan and zoom.
+            let shown = a.settings.show_icons && !a.is_above();
+            fx |= shown && a.layout.widgets.iter().any(|w| a.weather_lives(w));
+            slow |= shown && a.layout.widgets.iter().any(|w| w.kind == "photos" && w.opt("transition") == "kenburns" && a.moves(w));
+            pulse |= shown && a.layout.widgets.iter().any(|w| w.kind == "stocks" && a.moves(w) && a.stocks_live(w));
         };
         if self.multi_screen() {
             self.for_each_screen(&mut visit);
@@ -940,9 +1095,24 @@ impl App {
                 ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
             }
         }
+        // (About 30 frames a second for raindrops, 15 for a slow zoom; a look each second
+        // while something covers them.)
+        if fx || slow || pulse {
+            ms = ms.min(if effects_paused_for(self.hwnd) {
+                1000
+            } else if fx {
+                33
+            } else if pulse {
+                50
+            } else {
+                66
+            });
+        }
+        self.wid.anims.borrow_mut().retain(|_, (t0, d)| t0.elapsed().as_secs_f32() < *d);
+        self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         self.wid.armed = Some(now + Duration::from_millis(ms));
         unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), T_WIDGET, ms.clamp(50, 60_000) as u32, None);
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), T_WIDGET, ms.clamp(30, 60_000) as u32, None);
         }
         self.invalidate();
     }
@@ -1013,23 +1183,41 @@ impl App {
                 return;
             }
             Got::Weather { key, res } => {
-                let e = self.wid.weather.entry(key).or_default();
+                let e = self.wid.weather.entry(key.clone()).or_default();
                 e.busy = false;
                 match res {
                     Ok(w) => {
                         e.got = Some(w);
                         e.err = None;
+                        // (New weather: the forecast comes in again.)
+                        let ids: Vec<u32> = self.layout.widgets.iter().filter(|w| w.kind == "weather" && weather::key_of(w).map(|k| k.0).as_deref() == Some(key.as_str())).map(|w| w.id).collect();
+                        for id in ids {
+                            self.anim_start(id, "forecast", weather::IN_S);
+                        }
                     }
                     Err(x) => e.err = Some(x),
                 }
             }
             Got::Quotes { key, res } => {
-                let e = self.wid.quotes.entry(key).or_default();
+                let e = self.wid.quotes.entry(key.clone()).or_default();
                 e.busy = false;
+                let first = e.got.is_none();
                 match res {
                     Ok(q) => {
+                        let now = Instant::now();
+                        for n in &q {
+                            if let Some(o) = e.got.as_ref().and_then(|v| v.iter().find(|o| o.symbol == n.symbol)).filter(|o| (o.price - n.price).abs() > 1e-9) {
+                                self.wid.flash.insert(n.symbol.clone(), (now, n.price > o.price));
+                            }
+                        }
                         e.got = Some(q);
                         e.err = None;
+                        if first {
+                            let ids: Vec<u32> = self.layout.widgets.iter().filter(|w| w.kind == "stocks" && stocks::symbols(w).join(",") == key).map(|w| w.id).collect();
+                            for id in ids {
+                                self.anim_start(id, "chart", stocks::DRAW_S);
+                            }
+                        }
                     }
                     Err(x) => e.err = Some(x),
                 }
@@ -1074,6 +1262,9 @@ impl App {
                     "shuffle": on(w, "shuffle", true),
                     "sub": on(w, "sub", true),
                     "caption": on(w, "caption", false),
+                    "shadow": on(w, "shadow", true),
+                    "anim": on(w, "anim", true),
+                    "effects": on(w, "effects", true),
                     "weeks": on(w, "weeks", false),
                     "redDays": on(w, "red", true),
                     "units": weather::units(w),

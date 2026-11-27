@@ -5,7 +5,7 @@
 
 use super::gfx::{alpha, Face};
 use super::{data, on, size_of, tr, Look, Part};
-use crate::app::App;
+use crate::app::{ease_out, App};
 use deskboxes_core::cal;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Dc};
@@ -21,6 +21,8 @@ pub struct Item {
 const HEAD: f32 = 76.0;
 const FOOT: f32 = 40.0;
 const PAD: f32 = 14.0;
+/// How long another month takes to slide in.
+const MONTH_S: f32 = 0.34;
 
 /// An event's time ("18:00") as the user's clock shows it: "6:00 PM" on a 12-hour one.
 fn hm_text(t: &str) -> String {
@@ -157,6 +159,7 @@ impl App {
         let ((y, m), _) = self.cal_view(id);
         let (y, m) = cal::add_months(y, m, by);
         self.wid.cal.insert(id, ((y, m), None));
+        self.anim_start(id, if by > 0 { "month_next" } else { "month_prev" }, MONTH_S);
         self.widget_changed(id);
     }
 
@@ -223,9 +226,14 @@ impl App {
     fn cal_month(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let ((y, m), sel) = self.cal_view(w.id);
         let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
+        // Another month: it slides in from its side (its name and its days).
+        let (tn, tp) = if self.moves(w) { (self.anim_t(w.id, "month_next"), self.anim_t(w.id, "month_prev")) } else { (1.0, 1.0) };
+        let (t, dir) = if tn < 1.0 { (tn, 1.0) } else { (tp, -1.0) };
+        let e = ease_out(t);
+        let slide = |dc: &Dc, f: &dyn Fn() -> r::R<()>| self.coming_in(dc, rc, e, 40.0 * dir, 0.0, f);
         // The month, and the arrows to the months before and after.
         let title = format!("{} {}", data::month_name(m), y);
-        self.text(dc, &title, Face::Text, 17.0, 600, rc.x + PAD + 4.0, rc.y + 34.0, 0.0, rc.w - 130.0, look.fg)?;
+        slide(dc, &|| self.text(dc, &title, Face::Text, 17.0, 600, rc.x + PAD + 4.0, rc.y + 34.0, 0.0, rc.w - 130.0, look.fg).map(|_| ()))?;
         for (part, g, x) in [(Part::Prev, "\u{E70E}", rc.right() - 88.0), (Part::Next, "\u{E70D}", rc.right() - 56.0)] {
             if hov == Some(part) {
                 r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08))?;
@@ -243,6 +251,7 @@ impl App {
         let start = cal::grid_start(y, m, sunday_first);
         let weeks = on(w, "weeks", false);
         let rad = (cw.min(rh) / 2.0 - 2.5).max(8.0);
+        slide(dc, &|| {
         for i in 0..42i64 {
             let z = start + i;
             let (dy, dm, dd) = cal::date(z);
@@ -282,6 +291,8 @@ impl App {
                 dx += 7.0;
             }
         }
+        Ok(())
+        })?;
         // The picked day (or today): what is on it.
         let fy = rc.bottom() - FOOT;
         r::fill_rect(dc, r::rect(rc.x + PAD, fy, rc.w - 2.0 * PAD, 1.0), look.line)?;
