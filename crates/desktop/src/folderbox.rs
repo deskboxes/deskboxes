@@ -379,9 +379,6 @@ impl App {
 
     /// Where the picker starts: the box's folder, else Documents.
     pub fn pick_start(&self, r: &PickReq) -> String {
-        if let Some(f) = r.change.and_then(|id| self.widget_photos_folder(id)) {
-            return f;
-        }
         r.change
             .and_then(|id| self.box_by_id(id))
             .map(|b| b.folder_root().to_string())
@@ -391,9 +388,6 @@ impl App {
 
     /// The folder was picked: a new folder box for it, or the box shows it from now on.
     pub fn apply_pick(&mut self, r: PickReq, path: &str) {
-        if let Some(id) = r.change.filter(|id| self.is_widget_box(*id)) {
-            return self.set_widget_folder(id, path);
-        }
         if !self.can_show_folder(path) {
             log::info!("folder box: {path} can't be shown (a desktop folder, or not on this PC)");
             return;

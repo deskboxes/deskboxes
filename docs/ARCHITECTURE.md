@@ -304,16 +304,17 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   its own folder renamed on collision, "a - Copy.txt"), shortcuts through `SHGetNewLinkInfo` names + `IShellLink`;
   onto an archive or a program, its own `IDropTarget` offered that one effect. A folder's drop target driven from
   the worker returned S_OK without doing anything, hence not used for folders.
-- **Widgets** (`widgets/`): a clock, calendar, weather, photo slideshow and stock prices. Each is a box with
-  `BoxModel::widget` set, so it moves, sizes, snaps, locks and changes page like a box, and holds no icons (its
-  whole rect hits as its header). `paint_box` hands it to `paint_widget` (`paint.rs`) before anything of a box:
-  no glass, title band or outline; the widget draws its own surface (glass, solid or none, border, shadow) from
-  its options. Styles clean, shaped, bold. `panel.rs` is its customize panel (the hover gear, "Customize…", or
-  on adding one): a Look page and the kind's own, laid out and hit-tested from one row list; each change is one
-  undo step (a slider, at let go). Quick actions are in its right-click menu (`dbx.w.*`); events and the holiday country are in
-  `Settings::calendar` (holidays computed in `core::cal`). One one-shot timer (`T_WIDGET`) redraws at the next
-  second or minute and fetches what is due on threads: Open-Meteo (weather, city search; first place = the time
-  zone's city via ICU) and Yahoo chart data, through `http::get_from` limited to those hosts.
+- **Widgets** (`widgets/`): a clock (digital or analog, any time zone), a calendar (month, events, holidays),
+  weather, a photo slideshow and stock prices. Not boxes: `MonitorLayout::widgets` (a page's
+  `PageContent::widgets`) holds them, each a kind, a size (s/m/l; `dims` makes the rect) and options by name;
+  `layout::settle` keeps icons off them, and old widget boxes are moved over on load. Drawn in the hide-all layer
+  under the loose icons (`paint_widgets`), on the boxes' glass, a glass of their own, or right on the wallpaper
+  (white content over a soft shadow, recorded once per content as a command list: `gfx::shadowed`). Input reaches
+  them where no box is over them: drag with snapping, a calendar's days, a photo's arrows, the right-click menu
+  (`dbx.w.*`). Their options are on Settings › Widgets (scopes "widget" and "calendar"; a city search is answered
+  with a "places" message). One one-shot timer (`T_WIDGET`) redraws at the next second or minute and starts what is
+  due on threads (`data.rs`): Open-Meteo (weather, city search) and Yahoo's chart data through `update::web_get`
+  (only those hosts), WIC for the pictures; other time zones through ICU (`icu.dll`).
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
   `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items

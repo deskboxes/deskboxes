@@ -25,6 +25,9 @@ namespace dbx
     // { scope: "dialog", dialog, ok, value } (Esc, Cancel or closing: ok = false).
     void ShowDialog(winrt::Windows::Data::Json::JsonObject const& data,
                     std::function<void(winrt::Windows::Data::Json::JsonObject)> send);
+    // The places found for a widget's place search on Settings' Widgets page: `data` =
+    // { box (the widget), query, list: [{ name, area }] }. Shown as the search box's suggestions.
+    void ShowPlaces(winrt::Windows::Data::Json::JsonObject const& data);
     // Settings, a color picker or a dialog is open (the host is not recycled meanwhile).
     bool HostWindowsOpen();
 }

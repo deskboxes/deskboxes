@@ -34,7 +34,14 @@ namespace dbx
             std::vector<std::wstring> back, forward;
             bool historyMove = false;        // a page switch made by GoBack/GoForward
             std::set<long long> expanded;    // box groups open on the Boxes page
-            long long focusBox = 0;          // box to bring into view on the next build
+            std::wstring focusExp;           // a group (or card) to bring into view on the next build
+            std::set<long long> wexpanded;   // widget groups open on the Widgets page
+            std::wstring eventDate;          // the new event's day, from a calendar day's "Add event"
+            // A widget's place being looked for: the widget, the words and the places found.
+            double placeFor = 0;
+            std::wstring placeText;
+            std::vector<std::wstring> placeList;
+            winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer placeTimer{ nullptr };
             bool lookOpen = false;           // the Look entry is open in the navigation
             std::wstring lastSig;            // the data last built, without the download progress
             std::wstring shownXaml;          // the shown page's markup (standalone), see Refresh
@@ -109,15 +116,17 @@ namespace dbx
         }
 
         // One settings card: optional glyph, title and description on the left, control right.
-        std::wstring Card(const std::wstring& glyph, const std::wstring& title, const std::wstring& desc, const std::wstring& control)
+        // `descName`: the description's name, so a new one is set in place (see SyncValues).
+        std::wstring Card(const std::wstring& glyph, const std::wstring& title, const std::wstring& desc, const std::wstring& control, const std::wstring& descName = L"")
         {
             if (g.indexing) g.index.push_back({ g.indexPage, Unesc(title), Unesc(desc) });
             std::wstring x = LR"(<Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCornerRadius}" Padding="16,10" MinHeight="64">
   <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>)";
             if (!glyph.empty()) x += L"<FontIcon Glyph=\"" + glyph + L"\" FontSize=\"20\" VerticalAlignment=\"Center\"/>";
             x += L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + title + L"\"/>";
-            if (!desc.empty())
-                x += L"<TextBlock Text=\"" + desc + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\"/>";
+            if (!desc.empty() || !descName.empty())
+                x += L"<TextBlock" + (descName.empty() ? std::wstring() : L" x:Name=\"" + descName + L"\"") + L" Text=\"" + desc +
+                     L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\"/>";
             x += L"</StackPanel><Grid Grid.Column=\"2\" VerticalAlignment=\"Center\">" + control + L"</Grid></Grid></Border>";
             return x;
         }
@@ -483,6 +492,279 @@ namespace dbx
                 x += Card(L"&#xE74D;", Str(L"remove"), Str(L"removeDesc"), L"<Button x:Name=\"" + p + L"Remove\" Content=\"" + Str(L"removeButton") + L"\" MinWidth=\"120\"/>");
                 x += L"</StackPanel></Expander>";
             }
+            return x;
+        }
+
+        // ------------------------------------------------------------ widgets
+
+        // The kinds, as the desktop's menu names them (and with its glyphs).
+        struct WKind { const wchar_t* kind; const wchar_t* glyph; const wchar_t* name; const wchar_t* desc; };
+        const WKind kWKinds[] = {
+            { L"clock", L"&#xE823;", L"wClock", L"wClockDesc" },
+            { L"calendar", L"&#xE787;", L"wCalendar", L"wCalendarDesc" },
+            { L"weather", L"&#xE706;", L"wWeather", L"wWeatherDesc" },
+            { L"photos", L"&#xEB9F;", L"wPhotos", L"wPhotosDesc" },
+            { L"stocks", L"&#xE9D2;", L"wStocks", L"wStocksDesc" },
+        };
+
+        const WKind& WKindOf(const std::wstring& kind)
+        {
+            for (auto const& k : kWKinds)
+                if (kind == k.kind) return k;
+            return kWKinds[0];
+        }
+
+        // A combo box of (tag, string key) choices, `cur` picked.
+        std::wstring WCombo(const std::wstring& name, const std::wstring& cur, std::initializer_list<std::pair<const wchar_t*, std::wstring>> items)
+        {
+            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">";
+            for (auto const& [tag, text] : items) x += Opt(tag, text, cur == tag);
+            return x + L"</ComboBox>";
+        }
+
+        // Today's short weekday ("FRI") and day of the month, for the previews.
+        std::pair<std::wstring, std::wstring> TodayShort()
+        {
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            wchar_t wd[32] = {};
+            GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &st, L"ddd", wd, 32, nullptr);
+            CharUpperBuffW(wd, (DWORD)wcslen(wd));
+            return { Esc(wd), std::to_wstring(st.wDay) };
+        }
+
+        // A kind's picture on the add button: the widget, small, on a wallpaper.
+        std::wstring WPreview(const std::wstring& kind)
+        {
+            const std::wstring glass = L"Background=\"#B8202020\" BorderBrush=\"#30FFFFFF\" BorderThickness=\"1\" CornerRadius=\"7\"";
+            auto bar = [](int w, const wchar_t* fill)
+            {
+                return L"<Rectangle Width=\"" + std::to_wstring(w) + L"\" Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"" + fill + L"\" HorizontalAlignment=\"Left\"/>";
+            };
+            auto [wd, day] = TodayShort();
+            std::wstring m;
+            if (kind == L"clock")
+                m = L"<StackPanel><TextBlock Text=\"10:09\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"40\" FontWeight=\"SemiBold\" Foreground=\"White\" HorizontalAlignment=\"Center\"/>"
+                    L"<TextBlock Text=\"" + wd + L" " + day + L"\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"#E6FFFFFF\" HorizontalAlignment=\"Center\" Margin=\"0,-6,0,0\"/></StackPanel>";
+            else if (kind == L"calendar")
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L"><Grid ColumnSpacing=\"10\" Padding=\"10,0\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                    L"<StackPanel VerticalAlignment=\"Center\"><TextBlock Text=\"" + wd + L"\" FontSize=\"10\" FontWeight=\"SemiBold\" Foreground=\"#FFFF6B6B\" HorizontalAlignment=\"Center\"/>"
+                    L"<TextBlock Text=\"" + day + L"\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"28\" FontWeight=\"SemiBold\" Foreground=\"White\" HorizontalAlignment=\"Center\" Margin=\"0,-4,0,0\"/></StackPanel>"
+                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"7\">"
+                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"5\" Height=\"5\" Fill=\"#FF60CDFF\" VerticalAlignment=\"Center\"/>" + bar(36, L"#B3FFFFFF") + L"</StackPanel>"
+                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"5\" Height=\"5\" Fill=\"#FFFF6B6B\" VerticalAlignment=\"Center\"/>" + bar(28, L"#80FFFFFF") + L"</StackPanel>"
+                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"5\" Height=\"5\" Fill=\"#FF60CDFF\" VerticalAlignment=\"Center\"/>" + bar(32, L"#80FFFFFF") + L"</StackPanel>"
+                    L"</StackPanel></Grid></Border>";
+            else if (kind == L"weather")
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L"><Grid ColumnSpacing=\"8\" Padding=\"12,0\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                    L"<FontIcon Glyph=\"&#xE706;\" FontSize=\"30\" Foreground=\"#FFFFC83D\" VerticalAlignment=\"Center\"/>"
+                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"3\"><TextBlock Text=\"21&#x00B0;\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"28\" FontWeight=\"SemiBold\" Foreground=\"White\"/>" +
+                    bar(40, L"#99FFFFFF") + L"</StackPanel></Grid></Border>";
+            else if (kind == L"photos")
+                m = L"<Grid Width=\"124\" Height=\"76\" CornerRadius=\"7\" BorderBrush=\"#40FFFFFF\" BorderThickness=\"1\"><Grid.Background><LinearGradientBrush StartPoint=\"0,0\" EndPoint=\"0,1\">"
+                    L"<GradientStop Color=\"#FF6FA8DC\" Offset=\"0\"/><GradientStop Color=\"#FFF6D7A7\" Offset=\"0.85\"/></LinearGradientBrush></Grid.Background>"
+                    L"<Ellipse Width=\"16\" Height=\"16\" Fill=\"#FFFFF3D1\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Top\" Margin=\"0,12,22,0\"/>"
+                    L"<Polygon Points=\"0,76 0,52 26,34 48,50 72,28 102,48 124,40 124,76\" Fill=\"#FF3F6B57\"/>"
+                    L"<Polygon Points=\"0,76 0,62 34,52 66,64 98,54 124,60 124,76\" Fill=\"#FF2C4B3E\"/></Grid>";
+            else
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
+                    L"<TextBlock Text=\"AAPL\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
+                    L"<TextBlock Text=\"+1.24%\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"#FF6CCB5F\" HorizontalAlignment=\"Right\"/>"
+                    L"<Polyline Grid.Row=\"1\" Points=\"0,30 10,26 20,28 30,20 40,23 50,15 60,18 70,10 80,13 90,6 102,8\" Stroke=\"#FF6CCB5F\" StrokeThickness=\"1.6\" StrokeLineJoin=\"Round\" VerticalAlignment=\"Bottom\" Margin=\"0,0,0,2\"/></Grid></Border>";
+            return L"<Grid Height=\"104\" CornerRadius=\"5\"><Grid.Background><LinearGradientBrush StartPoint=\"0,0\" EndPoint=\"1,1\"><GradientStop Color=\"#FF2F4F7F\" Offset=\"0\"/><GradientStop Color=\"#FFB4643A\" Offset=\"1\"/></LinearGradientBrush></Grid.Background>"
+                   L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"8\">" + m + L"</Viewbox></Grid>";
+        }
+
+        std::wstring WAddButton(const WKind& k)
+        {
+            std::wstring name = Str(k.name);
+            return L"<Button x:Name=\"WAdd_" + std::wstring(k.kind) + L"\" AutomationProperties.Name=\"" + Str(L"wAdd") + L": " + name + L"\" Padding=\"6,6,6,10\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\""
+                   L" HorizontalContentAlignment=\"Stretch\" VerticalContentAlignment=\"Top\" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" CornerRadius=\"8\">"
+                   L"<StackPanel Spacing=\"2\">" + WPreview(k.kind) +
+                   L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\" HorizontalAlignment=\"Center\" Margin=\"0,8,0,0\"><FontIcon Glyph=\"&#xE710;\" FontSize=\"11\" VerticalAlignment=\"Center\"/>"
+                   L"<TextBlock Text=\"" + name + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\"/></StackPanel>"
+                   L"<TextBlock Text=\"" + Str(k.desc) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" MaxLines=\"2\"/>"
+                   L"</StackPanel></Button>";
+        }
+
+        // "18:00" in the user's own time format.
+        std::wstring TimeText(const std::wstring& hm)
+        {
+            SYSTEMTIME st{};
+            if (swscanf_s(hm.c_str(), L"%hu:%hu", &st.wHour, &st.wMinute) != 2 || st.wHour > 23 || st.wMinute > 59) return hm;
+            st.wYear = 2000; st.wMonth = 1; st.wDay = 1;
+            wchar_t b[64] = {};
+            return GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &st, nullptr, b, 64) ? b : hm;
+        }
+
+        // An event's day: its date, or for a yearly one the month and day.
+        std::wstring EventDay(const std::wstring& iso, bool yearly)
+        {
+            SYSTEMTIME st{};
+            if (iso.size() < 10 || swscanf_s(iso.c_str(), L"%hu-%hu-%hu", &st.wYear, &st.wMonth, &st.wDay) != 3) return iso;
+            // (DATE_MONTHDAY fails here: the locale's own month-and-day pattern instead.)
+            wchar_t pat[80] = {}, b[128] = {};
+            bool md = yearly && GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SMONTHDAY, pat, 80) > 0;
+            if (!GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, md ? 0 : DATE_LONGDATE, &st, md ? pat : nullptr, b, 128, nullptr)) return iso;
+            return b;
+        }
+
+        // Where a clock or weather widget is: what it shows now, and a search for another place.
+        std::wstring PlaceCard(const std::wstring& p, const std::wstring& now, bool clock)
+        {
+            std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\"><AutoSuggestBox x:Name=\"" + p + L"Place\" PlaceholderText=\"" + Str(L"wPlaceHint") +
+                               L"\" QueryIcon=\"Find\" Width=\"240\" VerticalAlignment=\"Center\" AutomationProperties.Name=\"" + Str(L"wPlace") + L"\"/>";
+            ctl += clock ? IconButton(p + L"PlaceClear", L"&#xE7F4;", Str(L"wPlaceClear"), true) : std::wstring();
+            ctl += L"</StackPanel>";
+            return Card(L"&#xE909;", Str(clock ? L"wZone" : L"wPlace"), now, ctl, p + L"PlaceNow");
+        }
+
+        // One widget's group: its name and what it is now, and every option it has.
+        std::wstring WidgetGroup(JsonObject const& o)
+        {
+            long long id = (long long)o.GetNamedNumber(L"id");
+            std::wstring p = L"W" + std::to_wstring(id);
+            std::wstring kind = o.GetNamedString(L"kind", L"").c_str();
+            auto const& k = WKindOf(kind);
+            auto opts = o.GetNamedObject(L"opts", JsonObject());
+            auto opt = [&](const wchar_t* key) { return std::wstring(opts.GetNamedString(key, L"").c_str()); };
+            auto flag = [&](const wchar_t* key, bool def) { return o.GetNamedBoolean(key, def); };
+            std::wstring size = o.GetNamedString(L"size", L"m").c_str();
+            std::wstring bg = o.GetNamedString(L"bg", L"boxes").c_str();
+            bool analog = o.GetNamedString(L"face", L"") == L"analog";
+            bool locked = o.GetNamedBoolean(L"locked", false);
+            std::wstring place = Esc(opt(L"place"));
+            std::wstring folder = o.GetNamedString(L"folder", L"").c_str();
+            std::wstring symbols = o.GetNamedString(L"symbols", L"").c_str();
+
+            // What it is, under its name: "Medium · Analog · Tokyo".
+            std::wstring sum = Str(size == L"s" ? L"wSizeS" : size == L"l" ? L"wSizeL" : L"wSizeM");
+            auto also = [&](const std::wstring& s) { if (!s.empty()) sum += L"  \x00B7  " + s; };
+            if (kind == L"clock") { also(Str(analog ? L"wAnalog" : L"wDigital")); also(place.empty() ? Str(L"wLocal") : place); }
+            else if (kind == L"weather") also(place.empty() ? Str(L"wNoPlace") : place);
+            else if (kind == L"photos") also(Esc(folder.substr(folder.find_last_of(L'\\') == std::wstring::npos ? 0 : folder.find_last_of(L'\\') + 1)));
+            else if (kind == L"stocks") also(Esc(symbols));
+            if (locked) also(Str(L"wLocked"));
+
+            std::wstring x = L"<Expander x:Name=\"" + p + L"Exp\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" Margin=\"0,0,0,2\"" + (g.wexpanded.count(id) ? L" IsExpanded=\"True\"" : L"") + L">";
+            x += L"<Expander.Header><Grid ColumnSpacing=\"16\" Padding=\"0,10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                 L"<FontIcon Glyph=\"" + std::wstring(k.glyph) + L"\" FontSize=\"20\"/><StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + Str(k.name) + L"\"/>"
+                 L"<TextBlock x:Name=\"" + p + L"Sum\" Text=\"" + sum + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextTrimming=\"CharacterEllipsis\"/></StackPanel></Grid></Expander.Header>";
+            x += L"<StackPanel Spacing=\"4\">";
+            x += Card(L"&#xE8E9;", Str(L"wSize"), L"", WCombo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
+            if (kind == L"clock")
+            {
+                x += Card(L"&#xE823;", Str(L"wFace"), L"", WCombo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
+                x += PlaceCard(p, place.empty() ? Str(L"wLocalDesc") : place, true);
+                if (analog)
+                {
+                    x += Card(L"&#xE916;", Str(L"wSecondsHand"), L"", Toggle(p + L"Seconds", flag(L"seconds", true)));
+                    x += Card(L"&#xE8D2;", Str(L"wNumbers"), Str(L"wNumbersDesc"), Toggle(p + L"Numbers", flag(L"numbers", false)));
+                    x += Card(L"&#xE7A8;", Str(L"wMarks"), L"", WCombo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
+                    x += Card(L"&#xE787;", Str(L"wDate"), Str(L"wDateAnalogDesc"), Toggle(p + L"Date", flag(L"date", true)));
+                }
+                else
+                {
+                    x += Card(L"&#xE823;", Str(L"wH24"), L"", WCombo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
+                    x += Card(L"&#xE916;", Str(L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", false)));
+                    x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
+                    x += Card(L"&#xE8DD;", Str(L"wWeight"), L"", WCombo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"regular", Str(L"wWeightRegular") }, { L"", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
+                    if (size != L"s")
+                        x += Card(L"&#xE8E3;", Str(L"wAlign"), L"", WCombo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
+                }
+            }
+            else if (kind == L"calendar")
+            {
+                x += Card(L"&#xE8FD;", Str(L"wWeeks"), Str(L"wWeeksDesc"), Toggle(p + L"Weeks", flag(L"weeks", false)));
+                x += Card(L"&#xE790;", Str(L"wRed"), L"", Toggle(p + L"Red", flag(L"redDays", true)));
+            }
+            else if (kind == L"weather")
+            {
+                x += PlaceCard(p, place.empty() ? Str(L"wNoPlace") : place, false);
+                std::wstring u = o.GetNamedString(L"units", L"c").c_str();
+                x += Card(L"&#xE706;", Str(L"wUnits"), L"", WCombo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
+                if (size == L"m")
+                    x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", WCombo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") } }));
+                x += Card(L"&#xE81E;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", false)));
+            }
+            else if (kind == L"photos")
+            {
+                x += Card(L"&#xE8B7;", Str(L"wFolder"), Esc(folder), L"<Button x:Name=\"" + p + L"Pick\" Content=\"" + Str(L"wFolderPick") + L"\" MinWidth=\"120\"/>", p + L"FolderNow");
+                int every = _wtoi(opt(L"every").c_str());
+                std::wstring ev = std::to_wstring(every <= 0 ? 60 : every);
+                x += Card(L"&#xE916;", Str(L"wEvery"), L"", WCombo(p + L"Every", ev, { { L"10", Str(L"wEvery10") }, { L"30", Str(L"wEvery30") }, { L"60", Str(L"wEvery60") }, { L"300", Str(L"wEvery300") }, { L"900", Str(L"wEvery900") }, { L"3600", Str(L"wEvery3600") } }));
+                x += Card(L"&#xE8B1;", Str(L"wShuffle"), L"", Toggle(p + L"Shuffle", flag(L"shuffle", true)));
+                x += Card(L"&#xE8B7;", Str(L"wSub"), L"", Toggle(p + L"Sub", flag(L"sub", true)));
+                x += Card(L"&#xEB9F;", Str(L"wFrame"), L"", WCombo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
+                x += Card(L"&#xE740;", Str(L"wFit"), L"", WCombo(p + L"Fit", opt(L"fit"), { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
+                x += Card(L"&#xE8EC;", Str(L"wCaption"), Str(L"wCaptionDesc"), Toggle(p + L"Caption", flag(L"caption", false)));
+            }
+            else if (kind == L"stocks")
+                x += Card(L"&#xE9D2;", Str(L"wSymbols"), Str(L"wSymbolsDesc"), L"<TextBox x:Name=\"" + p + L"Symbols\" Text=\"" + Esc(symbols) + L"\" Width=\"260\" PlaceholderText=\"AAPL, MSFT, ^GSPC\"/>");
+            // (A photo frame is its own background: its frame.)
+            if (kind != L"photos")
+            {
+                x += Card(L"&#xE771;", Str(L"wBg"), Str(L"wBgDesc"), WCombo(p + L"Bg", bg, { { L"boxes", Str(L"wBgBoxes") }, { L"glass", Str(L"wBgGlass") }, { L"none", Str(L"wBgNone") } }));
+                if (bg == L"glass") x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()));
+            }
+            x += Card(L"&#xE72E;", Str(L"wLock"), Str(L"wLockDesc"), Toggle(p + L"Lock", locked));
+            x += Card(L"&#xE74D;", Str(L"wRemove"), L"", L"<Button x:Name=\"" + p + L"Remove\" Content=\"" + Str(L"wRemoveButton") + L"\" MinWidth=\"120\"/>");
+            return x + L"</StackPanel></Expander>";
+        }
+
+        // Widgets: add one, each one's options, and the calendar's holidays and events.
+        std::wstring PageWidgets()
+        {
+            auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
+            auto list = wd.GetNamedArray(L"list", JsonArray());
+            std::wstring x = Section(Str(L"wAdd"));
+            x += L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions>";
+            for (size_t i = 0; i < std::size(kWKinds); i++) x += L"<ColumnDefinition Width=\"*\"/>";
+            x += L"</Grid.ColumnDefinitions>";
+            for (size_t i = 0; i < std::size(kWKinds); i++) x += L"<Grid Grid.Column=\"" + std::to_wstring(i) + L"\">" + WAddButton(kWKinds[i]) + L"</Grid>";
+            x += L"</Grid>";
+            x += L"<TextBlock Text=\"" + Str(L"wAddNote") + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\" Margin=\"1,4,0,0\"/>";
+            x += Section(Str(L"wYours"));
+            if (list.Size() == 0) x += Note(Str(L"wNone"));
+            bool anyCal = false;
+            for (auto const& v : list)
+            {
+                auto o = v.GetObject();
+                anyCal |= o.GetNamedString(L"kind", L"") == L"calendar";
+                x += WidgetGroup(o);
+            }
+            auto cal = wd.GetNamedObject(L"calendar", JsonObject());
+            auto events = cal.GetNamedArray(L"events", JsonArray());
+            if (!anyCal && events.Size() == 0) return x;
+            x += Section(Str(L"wCalHead"));
+            std::wstring hol = cal.GetNamedString(L"holidays", L"").c_str(), region = cal.GetNamedString(L"region", L"").c_str();
+            std::wstring here = region == L"PL" ? Str(L"wHolPL") : region == L"US" ? Str(L"wHolUS") : Esc(region);
+            x += Card(L"&#xE787;", Str(L"wHolidays"), Str(L"wHolidaysDesc"),
+                      WCombo(L"CalHolidays", hol, { { L"", Fill(Str(L"wHolRegion"), L"{r}", here) }, { L"PL", Str(L"wHolPL") }, { L"US", Str(L"wHolUS") }, { L"none", Str(L"wHolNone") } }));
+            x += Section(Str(L"wEvents"));
+            if (events.Size() == 0) x += Note(Str(L"wNoEvents"));
+            for (uint32_t i = 0; i < events.Size(); i++)
+            {
+                auto e = events.GetObjectAt(i);
+                bool yearly = e.GetNamedBoolean(L"yearly", false);
+                std::wstring when = EventDay(e.GetNamedString(L"date", L"").c_str(), yearly);
+                std::wstring tm = e.GetNamedString(L"time", L"").c_str();
+                if (!tm.empty()) when += L"  \x00B7  " + TimeText(tm);
+                when = Esc(when);
+                if (yearly) when += L"  \x00B7  " + Str(L"wYearly");
+                x += Card(yearly ? L"&#xE8EE;" : L"&#xE787;", Esc(std::wstring(e.GetNamedString(L"title", L"").c_str())), when, IconButton(L"CalDel" + std::to_wstring(i), L"&#xE74D;", Str(L"wEventDel"), true));
+            }
+            // A new event: what, the day, the time if it has one, and whether it comes back each year.
+            x += L"<Border x:Name=\"CalAdd\" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\" CornerRadius=\"{StaticResource ControlCornerRadius}\" Padding=\"16,12\" Margin=\"0,4,0,0\">"
+                 L"<Grid RowSpacing=\"10\" ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                 L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
+                 L"<FontIcon Glyph=\"&#xE710;\" FontSize=\"20\" VerticalAlignment=\"Center\"/>"
+                 L"<TextBox x:Name=\"CalTitle\" Grid.Column=\"1\" PlaceholderText=\"" + Str(L"wEventTitle") + L"\" AutomationProperties.Name=\"" + Str(L"wEventTitle") + L"\"/>"
+                 L"<Button x:Name=\"CalAddBtn\" Grid.Column=\"2\" Style=\"{StaticResource AccentButtonStyle}\" Content=\"" + Str(L"wEventAdd") + L"\" MinWidth=\"120\"/>"
+                 L"<StackPanel Grid.Row=\"1\" Grid.Column=\"1\" Grid.ColumnSpan=\"2\" Orientation=\"Horizontal\" Spacing=\"8\">"
+                 L"<CalendarDatePicker x:Name=\"CalDate\" PlaceholderText=\"" + Str(L"wEventDate") + L"\" MinWidth=\"170\" AutomationProperties.Name=\"" + Str(L"wEventDate") + L"\"/>"
+                 L"<TimePicker x:Name=\"CalTime\" MinWidth=\"0\" AutomationProperties.Name=\"" + Str(L"wEventTime") + L"\"/>"
+                 L"<CheckBox x:Name=\"CalYearly\" Content=\"" + Str(L"wYearly") + L"\" MinWidth=\"0\" Margin=\"8,0,0,0\"/></StackPanel></Grid></Border>";
             return x;
         }
 
@@ -1277,6 +1559,7 @@ namespace dbx
             { L"icons", L"pageIcons", L"&#xE8B9;", PageIcons, true, false, L"iconsDesc", L"icons" },
             { L"touches", L"pageTouches", L"&#xE945;", PageTouches, true, false, nullptr, nullptr },
             { L"boxes", L"pageBoxes", L"&#xE8A9;", PageBoxes, false, false, L"boxesDesc", L"boxes" },
+            { L"widgets", L"pageWidgets", L"&#xECA5;", PageWidgets, false, false, L"heroWidgets", nullptr },
             { L"tabs", L"pageTabs", L"&#xE8F1;", PageTabs, false, true, L"heroTabs", L"tabs" },
             { L"rollup", L"pageRollup", L"&#xE70E;", PageRollup, false, true, L"heroRollup", L"rollup" },
             { L"rules", L"pageRules", L"&#xE8CB;", PageRules, false, true, L"rulesIntro", L"rules" },
@@ -2146,7 +2429,7 @@ namespace dbx
                 if (auto b = Find<muxc::Button>(root, L"MapBox_" + std::to_wstring(id)))
                     b.Click([id](auto&&, auto&&)
                         {
-                            g.focusBox = id;
+                            g.focusExp = L"Box" + std::to_wstring(id) + L"Exp";
                             g.expanded.insert(id);
                             GoTo(L"boxes");
                         });
@@ -2187,8 +2470,165 @@ namespace dbx
                 });
         }
 
+        // A place search: the words are sent once typing pauses; the core answers with the places
+        // it found (ShowPlaces), and the one picked goes back by its number in that list.
+        void WirePlace(mux::FrameworkElement const& root, const std::wstring& p, double id)
+        {
+            auto box = Find<muxc::AutoSuggestBox>(root, p + L"Place");
+            if (!box) return;
+            box.TextChanged([id](muxc::AutoSuggestBox const& s, muxc::AutoSuggestBoxTextChangedEventArgs const& e)
+            {
+                if (e.Reason() != muxc::AutoSuggestionBoxTextChangeReason::UserInput) return;
+                std::wstring q = s.Text().c_str();
+                q.erase(0, q.find_first_not_of(L' '));
+                q.erase(q.find_last_not_of(L' ') + 1);
+                g.placeFor = id;
+                g.placeText = q;
+                g.placeList.clear();
+                if (g.placeTimer) g.placeTimer.Stop();
+                if (q.size() < 2) { s.ItemsSource(nullptr); return; }
+                if (!g.placeTimer)
+                {
+                    g.placeTimer = g.window.DispatcherQueue().CreateTimer();
+                    g.placeTimer.Interval(std::chrono::milliseconds(250));
+                    g.placeTimer.IsRepeating(false);
+                    g.placeTimer.Tick([](auto&&, auto&&) { Send(L"widget", g.placeFor, L"placeQuery", JsonValue::CreateStringValue(g.placeText)); });
+                }
+                g.placeTimer.Start();
+            });
+            box.QuerySubmitted([id](muxc::AutoSuggestBox const& s, muxc::AutoSuggestBoxQuerySubmittedEventArgs const& e)
+            {
+                if (g.placeFor != id || g.placeList.empty()) return;
+                int pick = 0;
+                if (auto c = e.ChosenSuggestion())
+                {
+                    std::wstring t = winrt::unbox_value_or<winrt::hstring>(c, L"").c_str();
+                    pick = -1;
+                    for (size_t i = 0; i < g.placeList.size(); i++)
+                        if (g.placeList[i] == t) { pick = (int)i; break; }
+                }
+                if (pick < 0) return;
+                Send(L"widget", id, L"place", JsonValue::CreateNumberValue(pick));
+                g.placeList.clear();
+                s.ItemsSource(nullptr);
+                s.Text(L"");
+            });
+        }
+
+        // "2026-11-27" as the date picker's value (at noon there, clear of a clock change).
+        winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::DateTime> PickerDate(const std::wstring& iso)
+        {
+            SYSTEMTIME st{};
+            if (swscanf_s(iso.c_str(), L"%hu-%hu-%hu", &st.wYear, &st.wMonth, &st.wDay) != 3) return nullptr;
+            st.wHour = 12;
+            FILETIME local{}, utc{};
+            if (!SystemTimeToFileTime(&st, &local) || !LocalFileTimeToFileTime(&local, &utc)) return nullptr;
+            auto dt = winrt::clock::from_file_time(winrt::file_time{ ((uint64_t)utc.dwHighDateTime << 32) | utc.dwLowDateTime });
+            return winrt::box_value(dt).as<winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::DateTime>>();
+        }
+
+        // Widgets: the add buttons, each widget's options, and the calendar's holidays and events.
+        void WireWidgets(mux::FrameworkElement const& root)
+        {
+            for (auto const& k : kWKinds)
+                if (auto b = Find<muxc::Button>(root, L"WAdd_" + std::wstring(k.kind)))
+                    b.Click([kind = std::wstring(k.kind)](auto&&, auto&&) { Send(L"widget", 0, L"add", JsonValue::CreateStringValue(kind)); });
+            auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
+            for (auto const& v : wd.GetNamedArray(L"list", JsonArray()))
+            {
+                double id = v.GetObject().GetNamedNumber(L"id");
+                std::wstring p = L"W" + std::to_wstring((long long)id);
+                using P = std::pair<const wchar_t*, const wchar_t*>;
+                for (auto [name, key] : { P{ L"Size", L"size" }, P{ L"Face", L"opt.face" }, P{ L"H24", L"opt.h24" }, P{ L"Weight", L"opt.weight" }, P{ L"Align", L"opt.align" },
+                                          P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
+                                          P{ L"Fit", L"opt.fit" }, P{ L"Bg", L"opt.bg" } })
+                    OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
+                for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
+                                          P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" } })
+                    OnToggle(root, p + name, L"widget", key, id);
+                OnText(root, p + L"Symbols", L"widget", id, L"symbols");
+                OnClick(root, p + L"Pick", L"widget", id, L"folder");
+                OnClick(root, p + L"Remove", L"widget", id, L"remove");
+                OnClick(root, p + L"PlaceClear", L"widget", id, L"clearPlace");
+                WireStyle(root, p, L"widget", id);
+                WirePlace(root, p, id);
+                if (auto ex = Find<muxc::Expander>(root, p + L"Exp"))
+                {
+                    long long key = (long long)id;
+                    ex.Expanding([key](auto&&, auto&&) { g.wexpanded.insert(key); });
+                    ex.Collapsed([key](auto&&, auto&&) { g.wexpanded.erase(key); });
+                }
+            }
+            OnCombo(root, L"CalHolidays", [](std::wstring v) { Send(L"calendar", 0, L"holidays", JsonValue::CreateStringValue(v)); });
+            auto events = wd.GetNamedObject(L"calendar", JsonObject()).GetNamedArray(L"events", JsonArray());
+            for (uint32_t i = 0; i < events.Size(); i++)
+                if (auto b = Find<muxc::Button>(root, L"CalDel" + std::to_wstring(i)))
+                    b.Click([i](auto&&, auto&&) { Send(L"calendar", 0, L"removeEvent", JsonValue::CreateNumberValue(i)); });
+            auto title = Find<muxc::TextBox>(root, L"CalTitle");
+            auto date = Find<muxc::CalendarDatePicker>(root, L"CalDate");
+            auto time = Find<muxc::TimePicker>(root, L"CalTime");
+            auto yearly = Find<muxc::CheckBox>(root, L"CalYearly");
+            auto addBtn = Find<muxc::Button>(root, L"CalAddBtn");
+            if (!title || !date || !time || !yearly || !addBtn) return;
+            // Opened from a day's "Add event" on the desktop: that day, and the title ready for typing.
+            if (!g.eventDate.empty())
+            {
+                if (auto d = PickerDate(g.eventDate)) date.Date(d);
+                g.eventDate.clear();
+                title.Loaded([](auto&& sender, auto&&) { sender.template as<muxc::TextBox>().Focus(mux::FocusState::Programmatic); });
+            }
+            auto add = [t = winrt::make_weak(title), d = winrt::make_weak(date), tm = winrt::make_weak(time), y = winrt::make_weak(yearly)]
+            {
+                auto title = t.get();
+                auto date = d.get();
+                auto time = tm.get();
+                auto yearly = y.get();
+                if (!title || !date || !time || !yearly) return;
+                std::wstring what = title.Text().c_str();
+                what.erase(0, what.find_first_not_of(L' '));
+                what.erase(what.find_last_not_of(L' ') + 1);
+                if (what.empty()) { title.Focus(mux::FocusState::Programmatic); return; }
+                // The day picked (today when none was), in this PC's time zone.
+                SYSTEMTIME st{};
+                if (auto v = date.Date())
+                {
+                    uint64_t ft = winrt::clock::to_file_time(v.Value()).value;
+                    FILETIME utc{ (DWORD)ft, (DWORD)(ft >> 32) }, local{};
+                    FileTimeToLocalFileTime(&utc, &local);
+                    FileTimeToSystemTime(&local, &st);
+                }
+                else
+                    GetLocalTime(&st);
+                wchar_t day[16];
+                swprintf_s(day, L"%04u-%02u-%02u", st.wYear, st.wMonth, st.wDay);
+                std::wstring hm;
+                if (auto v = time.SelectedTime())
+                {
+                    long long m = std::chrono::duration_cast<std::chrono::minutes>(v.Value()).count();
+                    wchar_t b[8];
+                    swprintf_s(b, L"%02lld:%02lld", (m / 60) % 24, m % 60);
+                    hm = b;
+                }
+                JsonObject e;
+                e.SetNamedValue(L"title", JsonValue::CreateStringValue(what));
+                e.SetNamedValue(L"date", JsonValue::CreateStringValue(day));
+                e.SetNamedValue(L"time", JsonValue::CreateStringValue(hm));
+                auto yv = yearly.IsChecked();
+                e.SetNamedValue(L"yearly", JsonValue::CreateBooleanValue(yv && yv.Value()));
+                Send(L"calendar", 0, L"addEvent", e);
+            };
+            addBtn.Click([add](auto&&, auto&&) { add(); });
+            title.KeyDown([add](auto&&, mux::Input::KeyRoutedEventArgs const& e)
+            {
+                if (e.Key() != winrt::Windows::System::VirtualKey::Enter) return;
+                e.Handled(true);
+                add();
+            });
+        }
+
         void Wire(mux::FrameworkElement const& root)
         {
+            WireWidgets(root);
             for (auto const& t : kTiles)
                 WireClip(root, Find<mux::FrameworkElement>(root, L"TileG_" + std::wstring(t.page)), Find<mux::FrameworkElement>(root, L"Clip_t_" + std::wstring(t.page)), false,
                          Find<muxc::Button>(root, L"Tile_" + std::wstring(t.page)));
@@ -2451,6 +2891,15 @@ namespace dbx
             return nullptr;
         }
 
+        // A group (or card) opened from the desktop, at the top of the page: all of it in view
+        // below its header, not just its edge at the bottom.
+        void BringToTop(mux::UIElement const& e)
+        {
+            mux::BringIntoViewOptions o;
+            o.VerticalAlignmentRatio(0.0);
+            e.StartBringIntoView(o);
+        }
+
         void ShowPage(mux::FrameworkElement page, bool anim)
         {
             if (!g.window) return;
@@ -2472,15 +2921,15 @@ namespace dbx
             g.shownXaml = PageXaml(CurrentPage(), false);
             nav.Content(page);
             Wire(page);
-            if (g.focusBox)
+            if (!g.focusExp.empty())
             {
-                winrt::weak_ref<muxc::Expander> focus{ Find<muxc::Expander>(page, L"Box" + std::to_wstring(g.focusBox) + L"Exp") };
-                g.focusBox = 0;
+                winrt::weak_ref<mux::FrameworkElement> focus{ Find<mux::FrameworkElement>(page, g.focusExp) };
+                g.focusExp.clear();
                 page.Loaded([focus](auto&& sender, auto&&)
                     {
                         sender.template as<mux::FrameworkElement>().DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [focus]
                             {
-                                if (auto f = focus.get()) f.StartBringIntoView();
+                                if (auto f = focus.get()) BringToTop(f);
                             });
                     });
             }
@@ -2720,15 +3169,15 @@ namespace dbx
             g.window.SetTitleBar(Find<mux::UIElement>(root, L"TitleBar"));
             Wire(root);
             WireHistory(root);
-            if (scroll == 0 && !g.focusBox) DeferLater(root);
-            // Opened from a box's menu: that box's group open and in view.
-            muxc::Expander focus{ nullptr };
-            if (g.focusBox)
-                focus = Find<muxc::Expander>(root, L"Box" + std::to_wstring(g.focusBox) + L"Exp");
-            g.focusBox = 0;
+            if (scroll == 0 && g.focusExp.empty()) DeferLater(root);
+            // Opened from a box's or a widget's menu: its group open and in view.
+            mux::FrameworkElement focus{ nullptr };
+            if (!g.focusExp.empty())
+                focus = Find<mux::FrameworkElement>(root, g.focusExp);
+            g.focusExp.clear();
             // Control events raised while the tree loads (initial selection) are not changes.
             winrt::weak_ref<mux::FrameworkElement> weakRoot{ root };
-            winrt::weak_ref<muxc::Expander> weakFocus{ focus };
+            winrt::weak_ref<mux::FrameworkElement> weakFocus{ focus };
             root.Loaded([weakRoot, scroll, weakFocus](auto&&, auto&&)
             {
                 auto root = weakRoot.get();
@@ -2738,7 +3187,7 @@ namespace dbx
                     sv.ChangeView(nullptr, scroll, nullptr, true);
                 root.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [weakFocus]
                 {
-                    if (auto focus = weakFocus.get()) focus.StartBringIntoView();
+                    if (auto focus = weakFocus.get()) BringToTop(focus);
                     g.wiring = false;
                 });
             });
@@ -3230,9 +3679,25 @@ namespace dbx
             }
             if (data.HasKey(L"focusBox") && data.GetNamedValue(L"focusBox").ValueType() == JsonValueType::Number)
             {
-                g.focusBox = (long long)data.GetNamedNumber(L"focusBox");
-                g.expanded.insert(g.focusBox);
+                long long id = (long long)data.GetNamedNumber(L"focusBox");
+                g.focusExp = L"Box" + std::to_wstring(id) + L"Exp";
+                g.expanded.insert(id);
                 g.page = L"boxes";
+            }
+            // A widget's "Customize": its group; a calendar day's "Add event": the new event, on that day.
+            auto wd = data.GetNamedObject(L"widgets", JsonObject());
+            if (wd.HasKey(L"focus") && wd.GetNamedValue(L"focus").ValueType() == JsonValueType::Number)
+            {
+                long long id = (long long)wd.GetNamedNumber(L"focus");
+                g.wexpanded.insert(id);
+                g.focusExp = L"W" + std::to_wstring(id) + L"Exp";
+                g.page = L"widgets";
+            }
+            if (wd.HasKey(L"eventDate") && wd.GetNamedValue(L"eventDate").ValueType() == JsonValueType::String)
+            {
+                g.eventDate = wd.GetNamedString(L"eventDate").c_str();
+                g.focusExp = L"CalAdd";
+                g.page = L"widgets";
             }
         }
         auto title = g.data.GetNamedObject(L"strings", JsonObject()).GetNamedString(L"title", L"Deskboxes");
@@ -3250,6 +3715,31 @@ namespace dbx
             TimeOpen(t0);
         }
         Log(L"settings %s (%u boxes) in %.0f ms", fresh ? L"opened" : L"refreshed", g.data.GetNamedArray(L"boxes", JsonArray()).Size(), NowMs() - t0);
+    }
+
+    void ShowPlaces(JsonObject const& data)
+    {
+        if (!g.window) return;
+        // (An answer to words typed before the last ones: the next answer is the one to show.)
+        double id = data.GetNamedNumber(L"box", 0);
+        if (id != g.placeFor || std::wstring(data.GetNamedString(L"query", L"").c_str()) != g.placeText) return;
+        auto root = g.window.Content().try_as<mux::FrameworkElement>();
+        auto nav = root ? Find<muxc::NavigationView>(root, L"Nav") : muxc::NavigationView{ nullptr };
+        auto page = nav ? nav.Content().try_as<mux::FrameworkElement>() : mux::FrameworkElement{ nullptr };
+        auto box = page ? Find<muxc::AutoSuggestBox>(page, L"W" + std::to_wstring((long long)id) + L"Place") : muxc::AutoSuggestBox{ nullptr };
+        if (!box) return;
+        g.placeList.clear();
+        auto items = winrt::single_threaded_vector<winrt::Windows::Foundation::IInspectable>();
+        for (auto const& v : data.GetNamedArray(L"list", JsonArray()))
+        {
+            auto o = v.GetObject();
+            std::wstring name = o.GetNamedString(L"name", L"").c_str(), area = o.GetNamedString(L"area", L"").c_str();
+            g.placeList.push_back(area.empty() ? name : name + L", " + area);
+            items.Append(winrt::box_value(winrt::hstring(g.placeList.back())));
+        }
+        if (g.placeList.empty()) items.Append(winrt::box_value(winrt::hstring(Unesc(Str(L"wPlaceNone")))));
+        box.ItemsSource(items);
+        box.IsSuggestionListOpen(true);
     }
 
     bool HostWindowsOpen() { return g.window || gp.window || gd.window; }
