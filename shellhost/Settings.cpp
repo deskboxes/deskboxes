@@ -609,17 +609,26 @@ namespace dbx
             return b;
         }
 
-        // Where a clock or weather widget is: what it shows now, and a search for another place.
-        std::wstring PlaceCard(const std::wstring& p, const std::wstring& now, bool clock)
+        // Where a clock or weather widget is: what it shows now, and a search for another place
+        // (a clock's own place can be reset to this PC's time zone).
+        std::wstring PlaceCard(const std::wstring& p, const std::wstring& now, bool clock, bool set)
         {
-            std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\"><AutoSuggestBox x:Name=\"" + p + L"Place\" PlaceholderText=\"" + Str(L"wPlaceHint") +
-                               L"\" QueryIcon=\"Find\" Width=\"240\" VerticalAlignment=\"Center\" AutomationProperties.Name=\"" + Str(L"wPlace") + L"\"/>";
-            ctl += clock ? IconButton(p + L"PlaceClear", L"&#xE7F4;", Str(L"wPlaceClear"), true) : std::wstring();
+            std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><AutoSuggestBox x:Name=\"" + p + L"Place\" PlaceholderText=\"" + Str(L"wPlaceHint") +
+                               L"\" QueryIcon=\"Find\" Width=\"240\" VerticalAlignment=\"Center\" AutomationProperties.Name=\"" + Str(clock ? L"wZone" : L"wPlace") + L"\"/>";
+            if (clock && set)
+                ctl += L"<Button x:Name=\"" + p + L"PlaceClear\" Content=\"" + Str(L"wPlaceClear") + L"\" ToolTipService.ToolTip=\"" + Str(L"wPlaceClearTip") + L"\" VerticalAlignment=\"Center\"/>";
             ctl += L"</StackPanel>";
             return Card(L"&#xE909;", Str(clock ? L"wZone" : L"wPlace"), now, ctl, p + L"PlaceNow");
         }
 
-        // One widget's group: its name and what it is now, and every option it has.
+        // A heading inside a widget's group.
+        std::wstring WHead(const std::wstring& title, bool first = false)
+        {
+            return L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" Margin=\"1," + std::wstring(first ? L"4" : L"16") + L",0,4\"/>";
+        }
+
+        // One widget's group: what it shows, then how it looks (size, then its background as a
+        // box's: color, transparency, blur), then lock and remove.
         std::wstring WidgetGroup(JsonObject const& o)
         {
             long long id = (long long)o.GetNamedNumber(L"id");
@@ -630,7 +639,7 @@ namespace dbx
             auto opt = [&](const wchar_t* key) { return std::wstring(opts.GetNamedString(key, L"").c_str()); };
             auto flag = [&](const wchar_t* key, bool def) { return o.GetNamedBoolean(key, def); };
             std::wstring size = o.GetNamedString(L"size", L"m").c_str();
-            std::wstring bg = o.GetNamedString(L"bg", L"boxes").c_str();
+            bool background = o.GetNamedBoolean(L"background", true);
             bool analog = o.GetNamedString(L"face", L"") == L"analog";
             bool locked = o.GetNamedBoolean(L"locked", false);
             std::wstring place = Esc(opt(L"place"));
@@ -651,62 +660,81 @@ namespace dbx
                  L"<FontIcon Glyph=\"" + std::wstring(k.glyph) + L"\" FontSize=\"20\"/><StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + Str(k.name) + L"\"/>"
                  L"<TextBlock x:Name=\"" + p + L"Sum\" Text=\"" + sum + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextTrimming=\"CharacterEllipsis\"/></StackPanel></Grid></Expander.Header>";
             x += L"<StackPanel Spacing=\"4\">";
-            x += Card(L"&#xE8E9;", Str(L"wSize"), L"", WCombo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
+
+            // What it shows.
+            std::wstring look;
             if (kind == L"clock")
             {
-                x += Card(L"&#xE823;", Str(L"wFace"), L"", WCombo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
-                x += PlaceCard(p, place.empty() ? Str(L"wLocalDesc") : place, true);
+                x += WHead(Str(L"wHeadTime"), true);
+                x += PlaceCard(p, place.empty() ? Str(L"wLocalDesc") : place, true, !place.empty());
+                if (!analog)
+                    x += Card(L"&#xE823;", Str(L"wH24"), L"", WCombo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
+                x += Card(L"&#xE916;", Str(analog ? L"wSecondsHand" : L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", analog)));
+                x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
+                look += Card(L"&#xE823;", Str(L"wFace"), L"", WCombo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
                 if (analog)
                 {
-                    x += Card(L"&#xE916;", Str(L"wSecondsHand"), L"", Toggle(p + L"Seconds", flag(L"seconds", true)));
-                    x += Card(L"&#xE8D2;", Str(L"wNumbers"), Str(L"wNumbersDesc"), Toggle(p + L"Numbers", flag(L"numbers", false)));
-                    x += Card(L"&#xE7A8;", Str(L"wMarks"), L"", WCombo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
-                    x += Card(L"&#xE787;", Str(L"wDate"), Str(L"wDateAnalogDesc"), Toggle(p + L"Date", flag(L"date", true)));
+                    look += Card(L"&#xE8D2;", Str(L"wNumbers"), L"", Toggle(p + L"Numbers", flag(L"numbers", false)));
+                    look += Card(L"&#xE7A8;", Str(L"wMarks"), L"", WCombo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
                 }
                 else
                 {
-                    x += Card(L"&#xE823;", Str(L"wH24"), L"", WCombo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
-                    x += Card(L"&#xE916;", Str(L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", false)));
-                    x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
-                    x += Card(L"&#xE8DD;", Str(L"wWeight"), L"", WCombo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"regular", Str(L"wWeightRegular") }, { L"", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
+                    look += Card(L"&#xE8DD;", Str(L"wWeight"), L"", WCombo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"regular", Str(L"wWeightRegular") }, { L"", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
                     if (size != L"s")
-                        x += Card(L"&#xE8E3;", Str(L"wAlign"), L"", WCombo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
+                        look += Card(L"&#xE8E3;", Str(L"wAlign"), L"", WCombo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
                 }
             }
             else if (kind == L"calendar")
             {
+                x += WHead(Str(L"wCalendar"), true);
                 x += Card(L"&#xE8FD;", Str(L"wWeeks"), Str(L"wWeeksDesc"), Toggle(p + L"Weeks", flag(L"weeks", false)));
                 x += Card(L"&#xE790;", Str(L"wRed"), L"", Toggle(p + L"Red", flag(L"redDays", true)));
             }
             else if (kind == L"weather")
             {
-                x += PlaceCard(p, place.empty() ? Str(L"wNoPlace") : place, false);
+                x += WHead(Str(L"wWeather"), true);
+                x += PlaceCard(p, place.empty() ? Str(L"wNoPlace") : place, false, !place.empty());
                 std::wstring u = o.GetNamedString(L"units", L"c").c_str();
-                x += Card(L"&#xE706;", Str(L"wUnits"), L"", WCombo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
+                x += Card(L"&#xE9CA;", Str(L"wUnits"), L"", WCombo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
                 if (size == L"m")
                     x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", WCombo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") } }));
-                x += Card(L"&#xE81E;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", false)));
             }
             else if (kind == L"photos")
             {
+                x += WHead(Str(L"wPhotos"), true);
                 x += Card(L"&#xE8B7;", Str(L"wFolder"), Esc(folder), L"<Button x:Name=\"" + p + L"Pick\" Content=\"" + Str(L"wFolderPick") + L"\" MinWidth=\"120\"/>", p + L"FolderNow");
                 int every = _wtoi(opt(L"every").c_str());
                 std::wstring ev = std::to_wstring(every <= 0 ? 60 : every);
                 x += Card(L"&#xE916;", Str(L"wEvery"), L"", WCombo(p + L"Every", ev, { { L"10", Str(L"wEvery10") }, { L"30", Str(L"wEvery30") }, { L"60", Str(L"wEvery60") }, { L"300", Str(L"wEvery300") }, { L"900", Str(L"wEvery900") }, { L"3600", Str(L"wEvery3600") } }));
                 x += Card(L"&#xE8B1;", Str(L"wShuffle"), L"", Toggle(p + L"Shuffle", flag(L"shuffle", true)));
                 x += Card(L"&#xE8B7;", Str(L"wSub"), L"", Toggle(p + L"Sub", flag(L"sub", true)));
-                x += Card(L"&#xEB9F;", Str(L"wFrame"), L"", WCombo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
-                x += Card(L"&#xE740;", Str(L"wFit"), L"", WCombo(p + L"Fit", opt(L"fit"), { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
-                x += Card(L"&#xE8EC;", Str(L"wCaption"), Str(L"wCaptionDesc"), Toggle(p + L"Caption", flag(L"caption", false)));
+                look += Card(L"&#xEB9F;", Str(L"wFrame"), L"", WCombo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
+                look += Card(L"&#xE9A6;", Str(L"wFit"), L"", WCombo(p + L"Fit", opt(L"fit"), { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
+                look += Card(L"&#xE8EC;", Str(L"wCaption"), L"", Toggle(p + L"Caption", flag(L"caption", false)));
             }
             else if (kind == L"stocks")
+            {
+                x += WHead(Str(L"wStocks"), true);
                 x += Card(L"&#xE9D2;", Str(L"wSymbols"), Str(L"wSymbolsDesc"), L"<TextBox x:Name=\"" + p + L"Symbols\" Text=\"" + Esc(symbols) + L"\" Width=\"260\" PlaceholderText=\"AAPL, MSFT, ^GSPC\"/>");
-            // (A photo frame is its own background: its frame.)
+            }
+
+            // How it looks: its size, its own options, and (a photo frame's frame is its
+            // background) a background as a box has, its color, transparency and blur under it.
+            x += WHead(Str(L"wHeadLook"));
+            x += Card(L"&#xE740;", Str(L"wSize"), L"", WCombo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
+            x += look;
             if (kind != L"photos")
             {
-                x += Card(L"&#xE771;", Str(L"wBg"), Str(L"wBgDesc"), WCombo(p + L"Bg", bg, { { L"boxes", Str(L"wBgBoxes") }, { L"glass", Str(L"wBgGlass") }, { L"none", Str(L"wBgNone") } }));
-                if (bg == L"glass") x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()));
+                x += Card(L"&#xE771;", Str(L"wBg"), L"", Toggle(p + L"Bg", background));
+                if (background)
+                {
+                    if (kind == L"weather")
+                        x += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", false)));
+                    x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()));
+                }
             }
+
+            x += L"<Rectangle Height=\"1\" Fill=\"{ThemeResource DividerStrokeColorDefaultBrush}\" Margin=\"0,12,0,8\"/>";
             x += Card(L"&#xE72E;", Str(L"wLock"), Str(L"wLockDesc"), Toggle(p + L"Lock", locked));
             x += Card(L"&#xE74D;", Str(L"wRemove"), L"", L"<Button x:Name=\"" + p + L"Remove\" Content=\"" + Str(L"wRemoveButton") + L"\" MinWidth=\"120\"/>");
             return x + L"</StackPanel></Expander>";
@@ -2541,10 +2569,10 @@ namespace dbx
                 using P = std::pair<const wchar_t*, const wchar_t*>;
                 for (auto [name, key] : { P{ L"Size", L"size" }, P{ L"Face", L"opt.face" }, P{ L"H24", L"opt.h24" }, P{ L"Weight", L"opt.weight" }, P{ L"Align", L"opt.align" },
                                           P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
-                                          P{ L"Fit", L"opt.fit" }, P{ L"Bg", L"opt.bg" } })
+                                          P{ L"Fit", L"opt.fit" } })
                     OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
                 for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
-                                          P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" } })
+                                          P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" } })
                     OnToggle(root, p + name, L"widget", key, id);
                 OnText(root, p + L"Symbols", L"widget", id, L"symbols");
                 OnClick(root, p + L"Pick", L"widget", id, L"folder");

@@ -308,8 +308,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   weather, a photo slideshow and stock prices. Not boxes: `MonitorLayout::widgets` (a page's
   `PageContent::widgets`) holds them, each a kind, a size (s/m/l; `dims` makes the rect) and options by name;
   `layout::settle` keeps icons off them, and old widget boxes are moved over on load. Drawn in the hide-all layer
-  under the loose icons (`paint_widgets`), on the boxes' glass, a glass of their own, or right on the wallpaper
-  (white content over a soft shadow, recorded once per content as a command list: `gfx::shadowed`). Input reaches
+  under the loose icons (`paint_widgets`), on glass (the boxes' default style until its color, transparency or blur
+  is changed in Settings, then its own) or, with Background off, right on the wallpaper (white content over a soft shadow, recorded once per content as a command list: `gfx::shadowed`). Input reaches
   them where no box is over them: drag with snapping, a calendar's days, a photo's arrows, the right-click menu
   (`dbx.w.*`). Their options are on Settings › Widgets (scopes "widget" and "calendar"; a city search is answered
   with a "places" message). One one-shot timer (`T_WIDGET`) redraws at the next second or minute and starts what is
