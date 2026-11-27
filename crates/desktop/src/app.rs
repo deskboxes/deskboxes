@@ -2694,7 +2694,7 @@ impl App {
 
     /// The custom color window for a box (tab None), one of its tabs (false), or the box's
     /// background behind one of its tabs (true).
-    fn open_color_picker(&mut self, id: u32, tab: Option<(usize, bool)>) {
+    pub(crate) fn open_color_picker(&mut self, id: u32, tab: Option<(usize, bool)>) {
         let Some(h) = self.host.clone() else { return };
         let Some(b) = self.box_by_id(id) else { return };
         let cur = match tab {
@@ -3332,7 +3332,7 @@ impl App {
     }
 
     pub fn hit_test(&self, p: Pt) -> Hit {
-        if !self.settings.show_icons || self.on_pill(p) {
+        if !self.settings.show_icons || self.on_pill(p) || self.on_widget_panel(p) {
             return Hit::Empty;
         }
         for b in self.layout.boxes.iter().rev() {
@@ -6191,6 +6191,10 @@ impl App {
             self.drag = Drag::None;
             return;
         }
+        if self.widget_panel_down(p) {
+            self.drag = Drag::None;
+            return;
+        }
         if let Some(id) = self.az_bar_at(p) {
             self.drag = Drag::Scrub { id };
             self.az_jump(id, p.x);
@@ -6290,6 +6294,10 @@ impl App {
     }
 
     fn on_mouse_move(&mut self, p: Pt) -> After {
+        self.widget_hover(p);
+        if self.widget_panel_move(p) {
+            return After::None;
+        }
         self.search_hover(p);
         let fb = self.folder_back_at(p);
         if fb != self.folder_back_hover {
@@ -6663,6 +6671,9 @@ impl App {
         }
         unsafe {
             let _ = ReleaseCapture();
+        }
+        if self.widget_panel_up() {
+            return;
         }
         if let Some(be) = self.box_edit.as_mut().filter(|b| b.selecting) {
             be.selecting = false;
@@ -7060,6 +7071,9 @@ impl App {
         unsafe {
             let _ = ReleaseCapture();
         }
+        if self.on_widget_panel(p) {
+            return;
+        }
         let mut hit = self.hit_test(p);
         if let Hit::Item { in_box, .. } = &hit {
             self.item_box = *in_box;
@@ -7138,6 +7152,9 @@ impl App {
         let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
         if ctrl && vk.0 == b'F' as u16 {
             self.open_search(None);
+            return true;
+        }
+        if vk == VK_ESCAPE && self.box_edit.is_none() && self.close_panel() {
             return true;
         }
         if vk == VK_ESCAPE && !self.search_query().trim().is_empty() {

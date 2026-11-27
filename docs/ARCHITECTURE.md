@@ -304,10 +304,13 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   its own folder renamed on collision, "a - Copy.txt"), shortcuts through `SHGetNewLinkInfo` names + `IShellLink`;
   onto an archive or a program, its own `IDropTarget` offered that one effect. A folder's drop target driven from
   the worker returned S_OK without doing anything, hence not used for folders.
-- **Widgets** (`widgets.rs`): a clock, calendar, weather, photo slideshow and stock prices. Each is a box with
+- **Widgets** (`widgets/`): a clock, calendar, weather, photo slideshow and stock prices. Each is a box with
   `BoxModel::widget` set, so it moves, sizes, snaps, locks and changes page like a box, and holds no icons (its
-  whole rect hits as its header). `paint_box` hands it to `paint_widget` after the glass; styles clean, shaped,
-  bold. Options are in its own right-click menu (`dbx.w.*`); events and the holiday country are in
+  whole rect hits as its header). `paint_box` hands it to `paint_widget` (`paint.rs`) before anything of a box:
+  no glass, title band or outline; the widget draws its own surface (glass, solid or none, border, shadow) from
+  its options. Styles clean, shaped, bold. `panel.rs` is its customize panel (the hover gear, "Customize…", or
+  on adding one): a Look page and the kind's own, laid out and hit-tested from one row list; each change is one
+  undo step (a slider, at let go). Quick actions are in its right-click menu (`dbx.w.*`); events and the holiday country are in
   `Settings::calendar` (holidays computed in `core::cal`). One one-shot timer (`T_WIDGET`) redraws at the next
   second or minute and fetches what is due on threads: Open-Meteo (weather, city search; first place = the time
   zone's city via ICU) and Yahoo chart data, through `http::get_from` limited to those hosts.
