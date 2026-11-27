@@ -22,7 +22,7 @@ use deskboxes_core::pages as pg;
 use deskboxes_core::*;
 use deskboxes_i18n::Lang;
 use deskboxes_render::{self as r, rgba, Color, Dc};
-use gfx::{alpha, mix, rf};
+use gfx::{mix, rf};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -85,7 +85,6 @@ pub struct Look {
 /// A part of a widget the pointer can press.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
-    More,
     Prev,
     Next,
     Today,
@@ -217,6 +216,11 @@ pub fn bg_of(w: &Widget) -> Bg {
     }
 }
 
+/// A box style's tint as Settings' color boxes name it ("" for the theme's).
+fn hex_of(st: &BoxStyle) -> String {
+    st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default()
+}
+
 fn on(w: &Widget, k: &str, default: bool) -> bool {
     match w.opt(k) {
         "1" | "true" => true,
@@ -346,8 +350,7 @@ impl App {
         let look = self.look(w);
         let hov = if self.paint_inactive { 0.0 } else { self.hover_alpha(w.id) };
         if w.kind == "photos" {
-            self.paint_photos(dc, w, at, &look, hov, lift)?;
-            return self.paint_more(dc, w, at, &look, hov);
+            return self.paint_photos(dc, w, at, &look, hov, lift);
         }
         let round = analog(w);
         let rad = if round { at.w / 2.0 } else { radius() };
@@ -372,7 +375,7 @@ impl App {
         } else {
             r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))?;
         }
-        self.paint_more(dc, w, at, &look, hov)
+        Ok(())
     }
 
     fn paint_kind(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -398,34 +401,6 @@ impl App {
         format!("{}|{t}|{}|{:?}|{:?}|{:?}|{:?}", self.wid.gen, size_of(w), dims(w), w.opts, self.lang, part)
     }
 
-    /// The "…" button at the top right, shown when the widget is pointed at.
-    fn more_rect(&self, w: &Widget, at: Rect) -> Rect {
-        let s = 28.0;
-        if analog(w) {
-            // (Beside a round clock's edge, where it is clear of the face.)
-            let k = at.w / 2.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
-            return Rect::new(at.right() - k - s * 0.6, at.y + k - s * 0.4, s, s);
-        }
-        Rect::new(at.right() - s - 8.0, at.y + 8.0, s, s)
-    }
-
-    fn paint_more(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32) -> r::R<()> {
-        if hov <= 0.01 || self.wid.press.as_ref().map(|p| p.moving.is_some()).unwrap_or(false) {
-            return Ok(());
-        }
-        let b = self.more_rect(w, at);
-        let on_it = self.wid.hover_part == Some(Part::More);
-        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        let on_glass = look.bg != Bg::None && w.kind != "photos";
-        let (fill, fg) = if on_glass {
-            (alpha(look.fg, if on_it { 0.12 } else { 0.06 }), look.fg2)
-        } else {
-            (rgba(0, 0, 0, if on_it { 0.5 } else { 0.34 }), rgba(255, 255, 255, 0.95))
-        };
-        r::fill_round(dc, rf(b), b.w / 2.0, alpha(fill, hov))?;
-        self.glyph(dc, "\u{E712}", 14.0, cx, cy, alpha(fg, hov))
-    }
-
     // ---------------------------------------------------------------- finding them
 
     /// The widget under `p` (on top first), if widgets are shown.
@@ -435,10 +410,6 @@ impl App {
         }
         for w in self.layout.widgets.iter().rev() {
             let at = self.widget_rect(w);
-            let hovered = self.wid.hover.map(|(h, _)| h == w.id).unwrap_or(false);
-            if hovered && self.more_rect(w, at).contains(p) {
-                return Some(w.id);
-            }
             if analog(w) {
                 let (dx, dy) = (p.x - (at.x + at.w / 2.0), p.y - (at.y + at.h / 2.0));
                 if dx * dx + dy * dy <= at.w * at.w / 4.0 {
@@ -453,9 +424,6 @@ impl App {
 
     /// The part of widget `w` (at `at`) under `p`.
     fn part_at(&self, w: &Widget, at: Rect, p: Pt) -> Option<Part> {
-        if self.wid.hover.map(|(h, _)| h == w.id).unwrap_or(false) && self.more_rect(w, at).contains(p) {
-            return Some(Part::More);
-        }
         let local = Pt { x: p.x - at.x, y: p.y - at.y };
         let rc = Rect::new(0.0, 0.0, at.w, at.h);
         let parts = match w.kind.as_str() {
@@ -484,7 +452,7 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
             windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
         }
-        if dbl && !matches!(part, Some(Part::More | Part::Prev | Part::Next)) {
+        if dbl && !matches!(part, Some(Part::Prev | Part::Next)) {
             self.widget_double(&w, part);
             return true;
         }
@@ -499,7 +467,7 @@ impl App {
             let id = pr.id;
             let locked = self.settings.lock_all || self.widget_by_id(id).map(|w| w.locked).unwrap_or(true);
             let far = (p.x - pr.start.x).abs().max((p.y - pr.start.y).abs()) > 4.0;
-            if pr.moving.is_none() && far && !locked && pr.part != Some(Part::More) {
+            if pr.moving.is_none() && far && !locked {
                 self.wid.press.as_mut().unwrap().moving = Some(Instant::now());
                 self.wid.hover_part = None;
             }
@@ -568,19 +536,14 @@ impl App {
         let Some(w) = self.widget_by_id(pr.id).cloned() else { return true };
         let at = self.widget_rect(&w);
         if let Some(part) = pr.part.filter(|pt| self.part_at(&w, at, p) == Some(*pt)) {
-            self.widget_click(&w, part, p);
+            self.widget_click(&w, part);
         }
         self.invalidate_local();
         true
     }
 
-    fn widget_click(&mut self, w: &Widget, part: Part, p: Pt) {
+    fn widget_click(&mut self, w: &Widget, part: Part) {
         match part {
-            Part::More => {
-                let b = self.more_rect(w, self.widget_rect(w));
-                self.widget_menu(w.id, Pt { x: b.x, y: b.bottom() + 2.0 });
-                let _ = p;
-            }
             Part::Setup => match w.kind.as_str() {
                 "photos" => self.widget_pick_folder(w.id),
                 _ => self.widget_customize(w.id),
@@ -839,7 +802,7 @@ impl App {
                 v.push(json!({ "id": c("today"), "text": tr(l, "Go to today", "Przejdź do dzisiaj"), "glyph": "\u{E8D1}" }));
             }
             "weather" => {
-                v.push(json!({ "id": c("place"), "text": tr(l, "Change place…", "Zmień miejsce…"), "glyph": "\u{E707}" }));
+                v.push(json!({ "id": c("place"), "text": tr(l, "Change location…", "Zmień lokalizację…"), "glyph": "\u{E707}" }));
                 v.push(json!({ "id": c("refresh"), "text": tr(l, "Refresh", "Odśwież"), "glyph": "\u{E72C}" }));
             }
             "photos" => {
@@ -860,7 +823,7 @@ impl App {
                 v.push(json!({ "id": c("pagemenu"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::MoveToPage), "glyph": crate::pages::PAGES_GLYPH, "children": ch }));
             }
         }
-        v.push(json!({ "id": c("lock"), "text": tr(l, "Lock in place", "Zablokuj położenie"), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
+        v.push(json!({ "id": c("lock"), "text": tr(l, "Lock position", "Zablokuj położenie"), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
         v.push(json!({ "separator": true }));
         v.push(json!({ "id": c("remove"), "text": tr(l, "Remove widget", "Usuń widżet"), "glyph": "\u{E74D}" }));
         self.pages.menu_own = Some(v);
@@ -1091,14 +1054,17 @@ impl App {
             .widgets
             .iter()
             .map(|w| {
-                let bg = match bg_of(w) {
-                    Bg::Boxes => "boxes",
-                    Bg::Glass => "glass",
-                    Bg::None => "none",
+                // (Until changed here, its glass is the boxes' default: shown as its own.)
+                let style = match bg_of(w) {
+                    Bg::Glass => json!({ "color": w.opt("color"), "opacity": w.opt("opacity").parse::<f32>().unwrap_or(0.6), "blur": w.opt("blur").parse::<f32>().unwrap_or(60.0) }),
+                    _ => {
+                        let st = &self.settings.default_style;
+                        json!({ "color": hex_of(st), "opacity": st.opacity, "blur": st.blur })
+                    }
                 };
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
                 json!({
-                    "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "bg": bg,
+                    "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "opts": w.opts,
                     "face": if analog(w) { "analog" } else { "digital" },
                     "seconds": on(w, "seconds", analog(w)),
@@ -1113,7 +1079,7 @@ impl App {
                     "units": weather::units(w),
                     "folder": folder,
                     "symbols": stocks::symbols(w).join(", "),
-                    "style": { "color": w.opt("color"), "opacity": w.opt("opacity").parse::<f32>().unwrap_or(0.6), "blur": w.opt("blur").parse::<f32>().unwrap_or(60.0) },
+                    "style": style,
                 })
             })
             .collect();
@@ -1172,9 +1138,19 @@ impl App {
                 let v: Vec<String> = s.split([',', ' ', ';']).map(|x| x.trim().to_uppercase()).filter(|x| !x.is_empty()).take(8).collect();
                 self.widget_set_opt(id, "symbols", &v.join(","));
             }
-            // (Glass of its own: color, transparency, blur.)
+            // On: its own glass again if it had one, else the boxes'.
+            "background" => {
+                let own = self.widget_by_id(id).map(|w| ["color", "opacity", "blur"].iter().any(|k| !w.opt(k).is_empty())).unwrap_or(false);
+                self.widget_set_opt(id, "bg", if s != "1" { "none" } else if own { "glass" } else { "boxes" });
+            }
+            // A change to the boxes' glass it had makes it its own (starting from theirs).
             "color" | "opacity" | "blur" => {
-                self.widget_set_opt(id, "bg", "glass");
+                if self.widget_by_id(id).map(bg_of) != Some(Bg::Glass) {
+                    let st = self.settings.default_style.clone();
+                    for (k, v) in [("color", hex_of(&st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("bg", "glass".into())] {
+                        self.widget_set_opt(id, k, &v);
+                    }
+                }
                 self.widget_set_opt(id, key, &s);
             }
             k if k.starts_with("opt.") => self.widget_set_opt(id, &k[4..], &s),
