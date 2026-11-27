@@ -361,6 +361,8 @@ pub struct Quote {
     pub currency: String,
     /// Today's prices, every 5 minutes.
     pub series: Vec<f32>,
+    /// Its market is open now (prices still coming).
+    pub live: bool,
 }
 
 impl Quote {
@@ -393,6 +395,9 @@ pub fn fetch_quotes(key: String, symbols: Vec<String>) {
                     };
                     let series: Vec<f32> = r["indicators"]["quote"][0]["close"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
                     let name = m["shortName"].as_str().or(m["longName"].as_str()).unwrap_or(s).to_string();
+                    let reg = &m["currentTradingPeriod"]["regular"];
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    let live = matches!((reg["start"].as_i64(), reg["end"].as_i64()), (Some(a), Some(b)) if now >= a && now < b);
                     out.push(Quote {
                         symbol: m["symbol"].as_str().unwrap_or(s).to_string(),
                         name,
@@ -400,6 +405,7 @@ pub fn fetch_quotes(key: String, symbols: Vec<String>) {
                         prev: m["chartPreviousClose"].as_f64().or(m["previousClose"].as_f64()).unwrap_or(price),
                         currency: m["currency"].as_str().unwrap_or("").to_string(),
                         series,
+                        live,
                     });
                 }
                 Err(e) => {

@@ -56,7 +56,7 @@ pub enum Face {
 }
 
 impl Face {
-    fn family(self) -> &'static str {
+    pub fn family(self) -> &'static str {
         match self {
             Face::Display => "Segoe UI Variable Display",
             Face::Text => "Segoe UI Variable Text",
@@ -66,37 +66,42 @@ impl Face {
     }
 }
 
-/// A line of text laid out: its width and where its baseline is from its top.
+/// A line of text laid out: its width, where its baseline is from its top, and the box its
+/// ink fills (left, top, right, bottom from its top-left: a glyph is centred by that).
 #[derive(Clone)]
 pub struct Line {
     pub l: TextLayout,
     pub w: f32,
     pub base: f32,
+    pub ink: (f32, f32, f32, f32),
 }
 
-type TextKey = (String, Face, u32, i32, u32);
+type TextKey = (String, String, u32, i32, u32);
 
 /// Text formats and laid-out lines, kept between frames (a clock lays out one new line a second).
 #[derive(Default)]
 pub struct TextCache {
-    formats: HashMap<(Face, u32, i32), IDWriteTextFormat>,
+    formats: HashMap<(String, u32, i32), IDWriteTextFormat>,
     lines: HashMap<TextKey, Line>,
+    /// The font the widget being drawn chose for its text ("" Windows' own).
+    font: String,
 }
 
 impl App {
     /// `s` on one line in `face` at `size` DIPs and `weight` (400 regular, 600 semibold …),
     /// cut with an ellipsis past `max_w`.
     pub(super) fn line(&self, s: &str, face: Face, size: f32, weight: i32, max_w: f32) -> Option<Line> {
-        let key = (s.to_string(), face, (size * 8.0).round() as u32, weight, max_w.max(0.0).round() as u32);
         let mut c = self.wid.text.borrow_mut();
+        let fam = if face == Face::Icons || c.font.is_empty() { face.family().to_string() } else { c.font.clone() };
+        let key = (s.to_string(), fam, (size * 8.0).round() as u32, weight, max_w.max(0.0).round() as u32);
         if let Some(l) = c.lines.get(&key) {
             return Some(l.clone());
         }
-        let fk = (face, key.2, weight);
+        let fk = (key.1.clone(), key.2, weight);
         let tf = match c.formats.get(&fk) {
             Some(tf) => tf.clone(),
             None => unsafe {
-                let fam = HSTRING::from(face.family());
+                let fam = HSTRING::from(fk.0.as_str());
                 let tf = self
                     .gpu
                     .dwrite
@@ -119,13 +124,24 @@ impl App {
             let mut lm = [DWRITE_LINE_METRICS::default(); 1];
             let mut n = 0u32;
             let _ = l.GetLineMetrics(Some(&mut lm), &mut n);
-            Line { l, w: m.width.min(max_w.max(1.0)), base: lm[0].baseline }
+            // (Overhangs are measured from the layout's box: its width and height as made.)
+            let o = l.GetOverhangMetrics().unwrap_or_default();
+            let ink = (-o.left, -o.top, max_w.max(1.0) + o.right, size * 3.0 + o.bottom);
+            Line { l, w: m.width.min(max_w.max(1.0)), base: lm[0].baseline, ink }
         };
         if c.lines.len() > 600 {
             c.lines.clear();
         }
         c.lines.insert(key, line.clone());
         Some(line)
+    }
+
+    /// The font the next text is laid out in (a widget's own; "" for Windows').
+    pub(super) fn set_font(&self, font: &str) {
+        let mut c = self.wid.text.borrow_mut();
+        if c.font != font {
+            c.font = font.to_string();
+        }
     }
 
     /// Draw `s` with its baseline at `y`: its left edge at `x` (`align` 0), its middle (0.5) or
@@ -144,12 +160,12 @@ impl App {
         self.line(s, face, size, weight, 10_000.0).map(|l| l.w).unwrap_or(0.0)
     }
 
-    /// A glyph of the icon font centred on (`cx`, `cy`).
+    /// A glyph of the icon font, its ink centred on (`cx`, `cy`) (an icon's drawing is not
+    /// always in the middle of its em square: a chevron leans to its point).
     pub(super) fn glyph(&self, dc: &Dc, g: &str, size: f32, cx: f32, cy: f32, c: Color) -> R<()> {
         let Some(l) = self.line(g, Face::Icons, size, 400, size * 4.0) else { return Ok(()) };
-        // (The icon font's glyphs fill the em square: its middle is half the size up from the
-        // baseline less the descent, about 0.15 em.)
-        r::draw_text(dc, &l.l, cx - l.w / 2.0, cy - l.base + size * 0.35, c)
+        let (x0, y0, x1, y1) = l.ink;
+        r::draw_text(dc, &l.l, cx - (x0 + x1) / 2.0, cy - (y0 + y1) / 2.0, c)
     }
 }
 
@@ -271,6 +287,52 @@ pub fn fill_round_b(dc: &Dc, rc: Rect, rad: f32, b: &ID2D1Brush) {
 
 pub fn fill_circle_b(dc: &Dc, cx: f32, cy: f32, rad: f32, b: &ID2D1Brush) {
     unsafe { dc.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: rad, radiusY: rad }, b) }
+}
+
+/// What `f` draws, kept inside the rounded rect `rc` (corners `rad`).
+pub fn round_clipped(dc: &Dc, f: &ID2D1Factory1, rc: Rect, rad: f32, draw: impl FnOnce() -> R<()>) -> R<()> {
+    unsafe {
+        let g: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast()?;
+        let p = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: rf(rc),
+            geometricMask: std::mem::ManuallyDrop::new(Some(g)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        dc.PushLayer(&p, None);
+        let res = draw();
+        dc.PopLayer();
+        // (The layer's parameters hold the mask: let it go.)
+        drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
+        res
+    }
+}
+
+/// What `f` draws, scaled by (`sx`, `sy`) about (`cx`, `cy`).
+pub fn scaled(dc: &Dc, cx: f32, cy: f32, sx: f32, sy: f32, f: impl FnOnce() -> R<()>) -> R<()> {
+    unsafe {
+        let mut old = Matrix3x2::identity();
+        dc.GetTransform(&mut old);
+        let m = Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: cx - sx * cx, M32: cy - sy * cy };
+        dc.SetTransform(&(m * old));
+        let res = f();
+        dc.SetTransform(&old);
+        res
+    }
+}
+
+/// A number 0…1 that stays the same for `i` (and `salt`): where a raindrop starts, how fast.
+pub fn hash01(i: u32, salt: u32) -> f32 {
+    let mut x = i.wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x & 0xFF_FFFF) as f32 / 16_777_216.0
 }
 
 /// A shadow under a card lifted off the desktop (`k` 0…1: how far lifted).
