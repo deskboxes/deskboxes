@@ -657,6 +657,7 @@ impl App {
         self.paint_page_edge(dc)?;
         self.paint_search(dc)?;
         self.paint_page_pill(dc)?;
+        self.paint_widget_overlays(dc)?;
         self.paint_tip(dc)?;
         if self.diag {
             self.paint_diagnostics(dc)?;
@@ -1087,6 +1088,10 @@ impl App {
     }
 
     fn paint_box(&self, dc: &Dc, b: &BoxModel) -> r::R<()> {
+        // A widget draws its own surface: no box glass, title band or outline.
+        if b.is_widget() {
+            return self.paint_widget(dc, b, self.shown_rect(b), false);
+        }
         let rect = self.shown_rect(b);
         let open = self.fully_open(b);
         // Sides touching the screen edge get square corners: draw past the edge there.
@@ -1196,9 +1201,6 @@ impl App {
         };
         if let Some(c) = border {
             r::stroke_round(dc, rf(body.inflate(-ow / 2.0)), (radius() - ow / 2.0 + 0.5).max(0.0), c, ow)?;
-        }
-        if b.is_widget() {
-            return self.paint_widget(dc, b, rect, light);
         }
         let th = Self::box_theme(light);
         let title_c = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);

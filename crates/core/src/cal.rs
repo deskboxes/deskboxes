@@ -56,6 +56,14 @@ pub fn grid_start(y: i32, m: u32, sunday_first: bool) -> i64 {
     first - back
 }
 
+/// The ISO 8601 week number of a day (weeks start on Monday; week 1 holds the year's first
+/// Thursday).
+pub fn iso_week(z: i64) -> u32 {
+    let (y, m, d) = date(z);
+    let thursday = z + 3 - weekday(y, m, d) as i64;
+    ((thursday - days(date(thursday).0, 1, 1)) / 7 + 1) as u32
+}
+
 /// Easter Sunday (anonymous Gregorian algorithm).
 pub fn easter(y: i32) -> (u32, u32) {
     let a = y % 19;
@@ -241,6 +249,14 @@ mod tests {
         assert!(pl.iter().any(|h| h.name == "Boże Ciało" && (h.m, h.d) == (6, 4)));
         assert!(pl.iter().any(|h| h.name == "Wigilia" && h.day_off));
         assert!(holidays("none", 2026, false).is_empty());
+    }
+
+    #[test]
+    fn iso_weeks() {
+        assert_eq!(iso_week(days(2026, 1, 1)), 1); // a Thursday
+        assert_eq!(iso_week(days(2027, 1, 1)), 53); // a Friday: 2026's last week
+        assert_eq!(iso_week(days(2024, 12, 30)), 1); // a Monday: 2025's first week
+        assert_eq!(iso_week(days(2026, 11, 27)), 48);
     }
 
     #[test]
