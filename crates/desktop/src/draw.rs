@@ -657,7 +657,6 @@ impl App {
         self.paint_page_edge(dc)?;
         self.paint_search(dc)?;
         self.paint_page_pill(dc)?;
-        self.paint_widget_overlays(dc)?;
         self.paint_tip(dc)?;
         if self.diag {
             self.paint_diagnostics(dc)?;
@@ -681,6 +680,8 @@ impl App {
             if ta < 0.998 {
                 r::push_layer(dc, all, ta)?;
             }
+            // The widgets, under the icons (which keep clear of them).
+            self.paint_widgets(dc)?;
             // Loose items (where they settle while a box is dragged, gliding there). The selected
             // icon's whole name goes over the icons below it, always (Explorer's): drawn last.
             let mut last = None;
@@ -1088,10 +1089,6 @@ impl App {
     }
 
     fn paint_box(&self, dc: &Dc, b: &BoxModel) -> r::R<()> {
-        // A widget draws its own surface: no box glass, title band or outline.
-        if b.is_widget() {
-            return self.paint_widget(dc, b, self.shown_rect(b), false);
-        }
         let rect = self.shown_rect(b);
         let open = self.fully_open(b);
         // Sides touching the screen edge get square corners: draw past the edge there.
@@ -1523,7 +1520,7 @@ impl App {
     /// A name being edited in place (box title or icon name): a Windows 11 text box, focused —
     /// rounded, the theme's field color, a hairline border and the accent underline — with
     /// selection and a blinking caret. It fades in.
-    pub(crate) fn paint_title_field(&self, dc: &Dc, light: bool) -> r::R<()> {
+    fn paint_title_field(&self, dc: &Dc, light: bool) -> r::R<()> {
         let (Some((field, l, x)), Some(be)) = (self.box_edit_layout(), self.box_edit.as_ref()) else {
             return Ok(());
         };

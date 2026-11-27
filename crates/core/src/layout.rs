@@ -27,10 +27,10 @@ fn occupied(l: &MonitorLayout) -> HashSet<Cell> {
     l.loose.values().copied().collect()
 }
 
-/// Grid cells covered by boxes are not used for loose icons.
+/// Grid cells covered by boxes or widgets are not used for loose icons.
 fn blocked_by_boxes(l: &MonitorLayout, g: &Grid, c: Cell) -> bool {
     let r = g.cell_rect(c).inflate(-4.0);
-    l.boxes.iter().any(|b| b.rect.intersects(&r))
+    l.boxes.iter().any(|b| b.rect.intersects(&r)) || l.widgets.iter().any(|w| w.rect.intersects(&r))
 }
 
 /// First free cell in column-major order, starting at `from` (inclusive).
@@ -500,17 +500,7 @@ pub fn create_box(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyl
         folder_at: String::new(),
         view: String::new(),
         icon_size: 0,
-        widget: None,
     });
-    id
-}
-
-/// A widget at `rect` (a box with no icons that shows `w`).
-pub fn create_widget(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyle, w: Widget) -> u32 {
-    let id = create_box(l, rect, title, style);
-    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-        b.widget = Some(w);
-    }
     id
 }
 
@@ -706,7 +696,6 @@ pub fn split_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, rect: Rect) 
         folder_at: String::new(),
         view,
         icon_size,
-        widget: None,
     });
     Some(id)
 }

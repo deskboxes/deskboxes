@@ -52,8 +52,8 @@ mod template;
 mod transfer;
 mod uia;
 mod views;
-mod widgets;
 mod wallcache;
+mod widgets;
 mod worker;
 
 use deskboxes_shell::hide;

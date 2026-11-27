@@ -464,8 +464,20 @@ fn sha256_file(p: &Path) -> Option<String> {
     Some(sha256::hex(&h.finish()))
 }
 
+/// A small HTTPS GET for the widgets (weather, stocks): the body (at most 2 MB) of `url`,
+/// which must be on one of `hosts`.
+pub fn web_get(url: &str, hosts: &[&str]) -> Result<Vec<u8>, String> {
+    let mut body = vec![];
+    let ok = |h: &str| hosts.iter().any(|a| h.eq_ignore_ascii_case(a));
+    http::fetch(url, &ok, &format!("Deskboxes/{}", current()), 2 << 20, &mut |b| {
+        body.extend_from_slice(b);
+        Ok(())
+    })?;
+    Ok(body)
+}
+
 /// WinHTTP GET: the body in pieces to `sink`, at most `max` bytes.
-pub(crate) mod http {
+mod http {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
 
@@ -480,24 +492,13 @@ pub(crate) mod http {
         }
     }
 
-    /// From GitHub only (updates).
     pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-        let github = |host: &str| host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("api.github.com") || host.to_ascii_lowercase().ends_with(".githubusercontent.com");
-        fetch(url, max, &format!("Deskboxes-Updater/{}", super::current()), &github, "a GitHub address", sink)
+        let github = |h: &str| h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
+        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), max, sink)
     }
 
-    /// The whole body (at most `max` bytes) over HTTPS from one of `hosts` only (widgets' data).
-    pub fn get_from(url: &str, hosts: &[&str], max: u64) -> Result<Vec<u8>, String> {
-        let mut body = vec![];
-        let allowed = |host: &str| hosts.iter().any(|h| host.eq_ignore_ascii_case(h));
-        fetch(url, max, &format!("Deskboxes/{}", super::current()), &allowed, "an allowed address", &mut |b| {
-            body.extend_from_slice(b);
-            Ok(())
-        })?;
-        Ok(body)
-    }
-
-    fn fetch(url: &str, max: u64, ua: &str, allowed: &dyn Fn(&str) -> bool, what: &str, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    /// GET `url` (HTTPS, on a host `allowed` takes; or this PC).
+    pub fn fetch(url: &str, allowed: &dyn Fn(&str) -> bool, agent: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
             (true, r)
         } else if let Some(r) = url.strip_prefix("http://") {
@@ -512,13 +513,13 @@ pub(crate) mod http {
         };
         let local = host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
         if !secure && !local {
-            return Err("updates are only downloaded over HTTPS".into());
+            return Err("only downloaded over HTTPS".into());
         }
         if !local && !allowed(host) {
-            return Err(format!("not {what}: {host}"));
+            return Err(format!("not an address allowed here: {host}"));
         }
         unsafe {
-            let ua = HSTRING::from(ua);
+            let ua = HSTRING::from(agent);
             let s = H(WinHttpOpen(PCWSTR(ua.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
             if s.0.is_null() {
                 return Err(format!("WinHttpOpen: {}", windows::core::Error::from_thread()));

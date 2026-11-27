@@ -353,6 +353,8 @@ namespace dbx
                     Send(m);
                 });
             }
+            else if (t == L"places")
+                ShowPlaces(o);
             else if (t == L"quit")
             {
                 Log(L"quit requested");

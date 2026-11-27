@@ -63,6 +63,7 @@ pub fn switch_to(l: &mut MonitorLayout, id: u32) -> bool {
     std::mem::swap(&mut next.boxes, &mut l.boxes);
     std::mem::swap(&mut next.loose, &mut l.loose);
     std::mem::swap(&mut next.homes, &mut l.homes);
+    std::mem::swap(&mut next.widgets, &mut l.widgets);
     l.parked.insert(l.page, std::sync::Arc::new(next));
     l.page = id;
     true
@@ -175,6 +176,10 @@ fn absorb(l: &mut MonitorLayout, c: PageContent, g: &Grid) {
         b.rect = clear_spot(l, b.rect, &bounds);
         l.boxes.push(b);
     }
+    for mut w in c.widgets {
+        w.rect = w.rect.clamp_into(&bounds);
+        l.widgets.push(w);
+    }
     let moves: Vec<(ItemKey, Cell)> = c.loose.into_iter().collect();
     if !moves.is_empty() {
         layout::move_to_grid_at(l, &moves, g);
@@ -223,6 +228,17 @@ pub fn move_box_to_page(l: &mut MonitorLayout, id: u32, to: u32, g: &Grid) -> bo
     }
     let Some(b) = take_box(l, id) else { return false };
     with_page(l, to, |l| absorb(l, PageContent { boxes: vec![b], ..Default::default() }, g));
+    true
+}
+
+/// Move widget `id` (on the page shown) to page `to`, where it keeps its place.
+pub fn move_widget_to_page(l: &mut MonitorLayout, id: u32, to: u32, g: &Grid) -> bool {
+    if to == l.page || !l.parked.contains_key(&to) {
+        return false;
+    }
+    let Some(i) = l.widgets.iter().position(|w| w.id == id) else { return false };
+    let w = l.widgets.remove(i);
+    with_page(l, to, |l| absorb(l, PageContent { widgets: vec![w], ..Default::default() }, g));
     true
 }
 

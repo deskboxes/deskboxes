@@ -234,28 +234,6 @@ pub struct BoxModel {
     /// Icon size in DIPs for the icons view; 0 = the desktop's size.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub icon_size: u32,
-    /// A widget (clock, calendar, weather, photos, stocks): drawn in the box's frame instead of a
-    /// title and icons, and holds no icons.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub widget: Option<Widget>,
-}
-
-/// What a widget box shows. `kind`: "clock", "calendar", "weather", "photos" or "stocks";
-/// `style`: "clean" (the frame and the facts), "shaped" (looks like the thing) or "bold" (the
-/// number is the design). `opts`: the kind's own settings (`widgets.rs` in the app reads them).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Widget {
-    pub kind: String,
-    pub style: String,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub opts: BTreeMap<String, String>,
-}
-
-impl Widget {
-    pub fn opt(&self, k: &str) -> &str {
-        self.opts.get(k).map(|s| s.as_str()).unwrap_or("")
-    }
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -286,9 +264,6 @@ impl BoxLocks {
 impl BoxModel {
     pub fn is_folder(&self) -> bool {
         !self.folder.is_empty()
-    }
-    pub fn is_widget(&self) -> bool {
-        self.widget.is_some()
     }
     pub fn view(&self) -> View {
         View::parse(&self.view)
@@ -408,6 +383,35 @@ pub struct MonitorLayout {
     /// pages to another one while it is gone, and back).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub screens: BTreeMap<String, ScreenInfo>,
+    /// The page shown's widgets (a clock, a calendar ...), bottom first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<Widget>,
+}
+
+/// A widget on the desktop: a clock, calendar, weather, photo frame or stock prices. It lies on
+/// the wallpaper under the boxes, and icons keep clear of it as they do of boxes. The app's
+/// `widgets` module draws it and keeps `rect`'s size to what `size` makes for its kind.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Widget {
+    pub id: u32,
+    /// "clock", "calendar", "weather", "photos" or "stocks".
+    pub kind: String,
+    /// Where it is, in DIPs (as a box's rect).
+    pub rect: Rect,
+    /// "s", "m" or "l" ("" = the kind's usual size).
+    pub size: String,
+    /// The kind's options, by name ("" or missing: the default).
+    pub opts: BTreeMap<String, String>,
+    /// Stays where it is (no dragging).
+    pub locked: bool,
+}
+
+impl Widget {
+    /// Option `k`, or "" when not set.
+    pub fn opt(&self, k: &str) -> &str {
+        self.opts.get(k).map(|s| s.as_str()).unwrap_or("")
+    }
 }
 
 /// A screen (monitor) as last seen: its size and work area in DIPs (from its top-left), its icon
@@ -450,6 +454,8 @@ pub struct PageContent {
     pub loose: BTreeMap<ItemKey, Cell>,
     #[serde(default)]
     pub homes: BTreeMap<ItemKey, Cell>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<Widget>,
 }
 
 impl PageContent {
@@ -538,22 +544,21 @@ pub struct Settings {
     pub update: UpdateSettings,
     /// Desktop pages.
     pub pages: PagesSettings,
-    /// The calendar widgets: your events and which holidays they show.
+    /// The calendar widgets' events and holidays.
     pub calendar: CalendarSettings,
 }
 
-/// The calendar widgets' events and holidays (one list for all of them, kept with the settings so
-/// they stay whatever layout the screens have).
+/// The calendar widgets' events and holidays: one list for all of them, kept with the settings
+/// so it stays whatever the screens' layouts are.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CalendarSettings {
-    /// Whose holidays: "" = the Windows region's, "PL", "US", "none" (any other: the few most
-    /// places keep, `cal::holidays`).
+    /// Whose public holidays: "" = the Windows region's, "PL", "US", or "none".
     pub holidays: String,
     pub events: Vec<CalEvent>,
 }
 
-/// An event added in a calendar widget.
+/// An event in the calendar.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CalEvent {

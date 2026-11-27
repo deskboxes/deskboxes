@@ -66,7 +66,9 @@ pub fn load_layout_checked(dir: &Path, topology: &str) -> Result<Option<MonitorL
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let l: Layout = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+    let mut v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+    widgets_out_of_boxes(&mut v["monitor"]);
+    let l: Layout = serde_json::from_value(v).map_err(|e| e.to_string())?;
     if l.schema != LAYOUT_SCHEMA {
         return Err(format!("schema {} (this version reads {LAYOUT_SCHEMA})", l.schema));
     }
@@ -75,6 +77,43 @@ pub fn load_layout_checked(dir: &Path, topology: &str) -> Result<Option<MonitorL
         b.own_folders();
     }
     Ok(Some(m))
+}
+
+/// Deskboxes 0.1.9's test builds kept a widget as a box with a `widget` field: each such box
+/// (on every page) becomes a widget where the box was, keeping its place, city, folder or
+/// symbols. Nothing else changes.
+fn widgets_out_of_boxes(m: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+    let convert = |c: &mut Value| {
+        let Some(boxes) = c.get_mut("boxes").and_then(|b| b.as_array_mut()) else { return };
+        let (old, keep): (Vec<Value>, Vec<Value>) = std::mem::take(boxes).into_iter().partition(|b| b.get("widget").map(|w| w.is_object()).unwrap_or(false));
+        *boxes = keep;
+        if old.is_empty() {
+            return;
+        }
+        let mut made: Vec<Value> = c.get("widgets").and_then(|w| w.as_array()).cloned().unwrap_or_default();
+        for b in old {
+            let w = &b["widget"];
+            let kind = w["kind"].as_str().unwrap_or("clock").to_string();
+            let mut opts = serde_json::Map::new();
+            for (from, to) in [("place", "place"), ("lat", "lat"), ("lon", "lon"), ("folder", "folder"), ("tickers", "symbols"), ("city", "city"), ("tz", "tz")] {
+                if let Some(s) = w["opts"][from].as_str().filter(|s| !s.is_empty()) {
+                    opts.insert(to.into(), json!(s));
+                }
+            }
+            made.push(json!({ "id": b["id"], "kind": kind, "rect": b["rect"], "opts": opts }));
+        }
+        c["widgets"] = Value::Array(made);
+    };
+    if !m.is_object() {
+        return;
+    }
+    convert(m);
+    if let Some(p) = m.get_mut("parked").and_then(|p| p.as_object_mut()) {
+        for c in p.values_mut() {
+            convert(c);
+        }
+    }
 }
 
 pub fn save_layout(dir: &Path, topology: &str, m: &MonitorLayout) -> std::io::Result<()> {
@@ -187,5 +226,26 @@ mod tests {
         save_layout(&dir, "sig", &m).unwrap();
         assert_eq!(load_layout(&dir, "sig"), Some(m));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn widget_boxes_become_widgets() {
+        let rect = serde_json::json!({ "x": 10.0, "y": 20.0, "w": 300.0, "h": 200.0 });
+        let plain = serde_json::json!({ "id": 1, "rect": rect, "style": {}, "tabs": [], "active_tab": 0 });
+        let mut clock = plain.clone();
+        clock["id"] = 5.into();
+        clock["widget"] = serde_json::json!({ "kind": "weather", "style": "bold", "opts": { "place": "Kraków", "lat": "50.06", "seconds": "1" } });
+        let mut parked = clock.clone();
+        parked["id"] = 7.into();
+        parked["widget"]["kind"] = "photos".into();
+        let mut m = serde_json::json!({ "boxes": [plain, clock], "loose": {}, "parked": { "3": { "boxes": [parked] } } });
+        widgets_out_of_boxes(&mut m);
+        let l: MonitorLayout = serde_json::from_value(m).unwrap();
+        assert_eq!(l.boxes.len(), 1);
+        assert_eq!(l.widgets.len(), 1);
+        let w = &l.widgets[0];
+        assert_eq!((w.id, w.kind.as_str(), w.rect.x, w.opt("place"), w.opt("lat"), w.opt("seconds")), (5, "weather", 10.0, "Kraków", "50.06", ""));
+        let p = &l.parked[&3];
+        assert!(p.boxes.is_empty());
+        assert_eq!(p.widgets[0].kind, "photos");
     }
 }
