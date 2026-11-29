@@ -300,7 +300,7 @@ pub fn virtual_items() -> Vec<Item> {
         .filter(|(clsid, def)| reg::get_dword(key, clsid).map(|v| v == 0).unwrap_or(*def))
         .filter_map(|(clsid, _)| {
             let parsing = format!("::{clsid}");
-            let name = display_name(&parsing)?;
+            let name = virtual_name(&parsing, clsid);
             Some(Item {
                 key: ItemKey::virtual_item(&parsing),
                 parsing_name: parsing,
@@ -318,8 +318,50 @@ pub fn virtual_items() -> Vec<Item> {
         .collect()
 }
 
+/// A virtual item's name: the shell's. One it cannot say right now is the last one it said, or
+/// the class's own (the item itself was left out: the Recycle Bin vanished until the next scan).
+fn virtual_name(parsing: &str, clsid: &str) -> String {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static KNOWN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(n) = display_name(parsing).filter(|n| !n.is_empty()) {
+        known.insert(clsid.to_string(), n.clone());
+        return n;
+    }
+    log::warn!("no name for {parsing} from the shell just now");
+    known.get(clsid).cloned().or_else(|| class_name(clsid)).unwrap_or_else(|| clsid.to_string())
+}
+
+/// A shell class's name in its registration ("@shell32.dll,-8964", in the user's language).
+fn class_name(clsid: &str) -> Option<String> {
+    use windows::Win32::System::Registry::*;
+    let key = wide(&format!(r"CLSID\{clsid}"));
+    let mut buf = [0u16; 512];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    unsafe {
+        RegGetValueW(HKEY_CLASSES_ROOT, pcw(&key), windows::core::w!("LocalizedString"), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size)).ok().ok()?;
+        let mut out = [0u16; 512];
+        SHLoadIndirectString(pcw(&wide(&from_buf(&buf))), &mut out, None).ok()?;
+        Some(from_buf(&out)).filter(|n| !n.is_empty())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_items_have_names() {
+        crate::com_sta();
+        assert!(class_name("{645FF040-5081-101B-9F08-00AA002F954E}").is_some());
+        assert!(!virtual_name("::{00000000-0000-0000-0000-000000000000}", "{645FF040-5081-101B-9F08-00AA002F954E}").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
     use super::*;
     use windows::core::Interface;
     use windows::Win32::System::Com::*;

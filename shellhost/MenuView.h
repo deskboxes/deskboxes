@@ -17,4 +17,6 @@ namespace dbx
     void ShowMenuView(std::shared_ptr<BuiltMenu> menu, MenuViewEvents events);
     // Close the open menu (as a click elsewhere would); its `done` follows.
     void HideMenuView();
+    // The process is about to end: an open menu is let go of as it is.
+    void EndMenuView();
 }

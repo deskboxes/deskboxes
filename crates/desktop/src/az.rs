@@ -4,8 +4,9 @@
 //!   the middle, or on the left). The letter you are at is bright with a short accent line under
 //!   it that glides when you scroll; the others are dim. Click a letter, or drag along the row,
 //!   to jump there.
-//! - letter tags: the first icon of each letter has the letter beside it, small and dim, so you
-//!   can see where each letter starts while scrolling.
+//! - letter dividers: each letter's icons start on a row of their own, under a divider with the
+//!   letter and a line across the box (as the Start menu's list of apps), so you can see where
+//!   each letter starts while scrolling.
 //! The icons keep the box's full width and even grid. Only the display is sorted: the box's own
 //! order is kept for when A–Z is turned off.
 
@@ -22,6 +23,36 @@ const STEP: f32 = 19.0;
 const DENSE_STEP: f32 = 11.0;
 /// The accent line gliding to another letter, s.
 const IND_SLIDE_S: f32 = 0.18;
+/// Height of a letter divider.
+pub const DIV_H: f32 = 26.0;
+
+/// One letter's icons in an A–Z box with dividers: shown indexes `start..end`, its divider `y`
+/// below the top of the icons (unscrolled).
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub letter: char,
+    pub start: usize,
+    pub end: usize,
+    pub y: f32,
+}
+
+/// Lays out letter sections: `firsts` (letter, first index) of `n` icons, `cols` a row.
+pub fn sections(firsts: &[(char, usize)], n: usize, cols: usize, cell_h: f32) -> Vec<Section> {
+    let cols = cols.max(1);
+    let mut y = 0.0;
+    let mut v = Vec::with_capacity(firsts.len());
+    for (i, (c, start)) in firsts.iter().enumerate() {
+        let end = firsts.get(i + 1).map(|f| f.1).unwrap_or(n).max(*start);
+        v.push(Section { letter: *c, start: *start, end, y });
+        y += DIV_H + (end - start).div_ceil(cols) as f32 * cell_h;
+    }
+    v
+}
+
+/// The height of laid-out sections.
+pub fn sections_h(s: &[Section], cols: usize, cell_h: f32) -> f32 {
+    s.last().map(|l| l.y + DIV_H + (l.end - l.start).div_ceil(cols.max(1)) as f32 * cell_h).unwrap_or(0.0)
+}
 
 static BAR: AtomicBool = AtomicBool::new(true);
 
@@ -132,12 +163,58 @@ impl App {
         (*self.shown(b, tab).1).clone()
     }
 
-    /// Indexes of the icons that carry a letter tag (the first of each letter).
-    pub fn az_tagged(&self, b: &BoxModel) -> Vec<(usize, char)> {
+    /// An A–Z box's letter sections when it shows dividers (Settings › A–Z index).
+    pub fn az_sections(&self, b: &BoxModel) -> Option<Vec<Section>> {
         if !b.az || !self.settings.az.letter_tags {
-            return vec![];
+            return None;
         }
-        self.az_firsts(b).into_iter().map(|(c, i)| (i, c)).collect()
+        let tab = b.active()?;
+        let (items, firsts) = self.shown(b, tab);
+        let items = match &self.box_room {
+            Some((id, _, order)) if *id == b.id => order.clone(),
+            _ => items,
+        };
+        if firsts.is_empty() {
+            return None;
+        }
+        Some(sections(&firsts, items.len(), self.box_cols(b), self.metrics(Some(b)).cell_h))
+    }
+
+    /// The letter dividers in view: the letter, then a thin line across the box.
+    pub fn paint_az_dividers(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, text: Color, shadow: bool, alpha: f32) -> r::R<()> {
+        let Some(secs) = self.az_sections(b) else { return Ok(()) };
+        let c = App::content_rect(b);
+        let top = c.y + 2.0 - self.shown_scroll(b.id) + dy;
+        let x0 = c.x + PAD + 4.0;
+        let x1 = c.right() - PAD - 4.0;
+        for s in &secs {
+            let y = top + s.y;
+            if y + DIV_H < vis.y || y > vis.bottom() {
+                continue;
+            }
+            let mid = y + DIV_H / 2.0;
+            let mut lx = x0;
+            // Privacy mode: the line only (no first letters of the names).
+            if !self.privacy_on() {
+                if let Ok(l) = self.gpu.label(&self.az_bar_on_tf, &s.letter.to_string(), 40.0, DIV_H, 0, true) {
+                    let h = r::text_height(&l);
+                    let w = r::text_width(&l);
+                    let col = Color { a: text.a * 0.9 * alpha, ..text };
+                    // (The label is centered in its 40: the letter itself starts at x0.)
+                    let x = x0 - (40.0 - w) / 2.0;
+                    if shadow {
+                        r::draw_text_soft(dc, &l, x, mid - h / 2.0 - 1.0, col)?;
+                    } else {
+                        r::draw_text(dc, &l, x, mid - h / 2.0 - 1.0, col)?;
+                    }
+                    lx = x0 + w + 8.0;
+                }
+            }
+            if x1 > lx {
+                r::fill_rect(dc, rf(Rect::new(lx, mid - 0.5, x1 - lx, 1.0)), Color { a: text.a * 0.28 * alpha, ..text })?;
+            }
+        }
+        Ok(())
     }
 
     /// The letter bar of an open A–Z box (in the box as it is laid out).
@@ -175,7 +252,10 @@ impl App {
         let Some((c, ix, _)) = letters.iter().min_by(|a, b| (a.2.x + a.2.w / 2.0 - x).abs().total_cmp(&(b.2.x + b.2.w / 2.0 - x).abs())).copied() else { return };
         let cols = self.box_cols(b);
         let max = self.max_scroll(b);
-        let s = ((ix / cols) as f32 * self.metrics(Some(b)).cell_h).clamp(0.0, max);
+        let s = match self.az_sections(b).and_then(|v| v.into_iter().find(|s| s.start == ix)) {
+            Some(sec) => sec.y.clamp(0.0, max),
+            None => ((ix / cols) as f32 * self.metrics(Some(b)).cell_h).clamp(0.0, max),
+        };
         self.scroll_to(id, s);
         self.set_az_letter(id, c);
         self.invalidate();
@@ -206,6 +286,9 @@ impl App {
         let b = self.box_by_id(id)?;
         let tab = b.active()?;
         let s = self.scroll.get(&id).copied().unwrap_or(0.0);
+        if let Some(secs) = self.az_sections(b) {
+            return secs.iter().rev().find(|x| x.y <= s + DIV_H / 2.0).or(secs.first()).map(|x| x.letter);
+        }
         let ch = self.metrics(Some(b)).cell_h.max(1.0);
         let row = ((s + ch * 0.5) / ch).floor() as usize;
         let items = self.shown_items(b, tab);
@@ -273,20 +356,5 @@ impl App {
             r::fill_round(dc, rf(Rect::new(x - w / 2.0, y, w, 2.0)), 1.0, rgba(ar, ag, ab, alpha))?;
         }
         Ok(())
-    }
-
-    /// A letter tag: the letter at the top left of its icon's cell, small and dim.
-    pub fn paint_az_tag(&self, dc: &Dc, c: char, cell: Rect, text: Color, shadow: bool, alpha: f32) -> r::R<()> {
-        // (Beside the icon; in a row view, at the row's left end.)
-        let icon = Rect::new(cell.x + (cell.w - self.icon_dip) / 2.0, cell.y + 7.0, self.icon_dip, self.icon_dip);
-        let w = (icon.x - cell.x - 2.0).max(12.0);
-        let Ok(l) = self.gpu.label(&self.az_tf, &c.to_string(), w, 14.0, 1, true) else { return Ok(()) };
-        let col = Color { a: text.a * 0.62 * alpha, ..text };
-        let (x, y) = (cell.x + 1.0, icon.y - 2.0);
-        if shadow {
-            r::draw_text_shadowed(dc, &l, x, y, col)
-        } else {
-            r::draw_text(dc, &l, x, y, col)
-        }
     }
 }

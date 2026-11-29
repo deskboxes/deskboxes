@@ -50,6 +50,7 @@ namespace dbx
             bool strsOk = false;             // `strs` is made from the strings in `data`
             mux::FrameworkElement movedNames{ nullptr };
             bool moved = false;              // cards moved in from another XAML document (see Refresh)
+            bool changedMeanwhile = false;   // the data changed while a page was being switched (see Update)
             // A page switch waiting for the old page to fade out (kept here: a timer nothing
             // holds is released at once and never ticks).
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer switchTimer{ nullptr };
@@ -64,34 +65,78 @@ namespace dbx
             int findTries = 0;
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer findTimer{ nullptr };
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer flashTimer{ nullptr };
+            std::function<void()> flashEnd;   // gives the outlined card its own border back
         };
         State g;
 
-        std::wstring Esc(const std::wstring& s)
+        // Tests (DBX_SETTINGS_TIMING=1): what took how long is logged.
+        bool Timing()
+        {
+            static const bool on = GetEnvironmentVariableW(L"DBX_SETTINGS_TIMING", nullptr, 0) != 0;
+            return on;
+        }
+
+        // Stands for a "{" that a text of the user's starts with, until the markup is read
+        // (LoadXaml): at the start of an attribute XAML takes it for a markup extension, and the
+        // page with it ("{Games" for a box's title) could not be read at all. A noncharacter: no
+        // text has it.
+        constexpr wchar_t kBrace = L'\xFDD0';
+
+        // `s` with what XML needs escaped. What XML cannot have at all (control characters, half
+        // of a surrogate pair) is left out: one in a file's name, and no page could be read.
+        std::wstring EscXml(const std::wstring& s)
         {
             std::wstring o;
-            for (wchar_t c : s)
+            o.reserve(s.size());
+            for (size_t i = 0; i < s.size(); i++)
             {
+                wchar_t c = s[i];
                 switch (c)
                 {
                 case L'&': o += L"&amp;"; break;
                 case L'<': o += L"&lt;"; break;
                 case L'>': o += L"&gt;"; break;
                 case L'"': o += L"&quot;"; break;
-                default: o += c;
+                default:
+                    if (IS_HIGH_SURROGATE(c) && i + 1 < s.size() && IS_LOW_SURROGATE(s[i + 1])) { o += c; o += s[++i]; }
+                    else if ((c >= 0x20 || c == L'\t' || c == L'\n' || c == L'\r') && !(c >= 0xD800 && c <= 0xDFFF) && c < 0xFFFE && c != kBrace) o += c;
                 }
             }
+            return o;
+        }
+
+        // A text that is not ours (a title, a path, what was typed), for markup.
+        std::wstring Esc(const std::wstring& s)
+        {
+            std::wstring o = EscXml(s);
+            if (!o.empty() && o[0] == L'{') o[0] = kBrace;
             return o;
         }
 
         // Esc's text back (for showing it outside XAML markup, and for comparing).
         std::wstring Unesc(std::wstring s)
         {
+            std::replace(s.begin(), s.end(), kBrace, L'{');
             const std::pair<const wchar_t*, const wchar_t*> ents[] = { { L"&lt;", L"<" }, { L"&gt;", L">" }, { L"&quot;", L"\"" }, { L"&apos;", L"'" }, { L"&amp;", L"&" } };
             for (auto const& [from, to] : ents)
                 for (size_t i = s.find(from); i != std::wstring::npos; i = s.find(from, i + wcslen(to)))
                     s.replace(i, wcslen(from), to);
             return s;
+        }
+
+        // The elements of `xaml`; throws when it cannot be read.
+        mux::FrameworkElement LoadXaml(std::wstring const& xaml)
+        {
+            std::wstring x;
+            x.reserve(xaml.size() + 16);
+            for (size_t i = 0; i < xaml.size(); i++)
+            {
+                if (xaml[i] != kBrace) { x += xaml[i]; continue; }
+                // ("{}" before it: what follows is no markup extension.)
+                bool starts = i > 1 && xaml[i - 1] == L'"' && xaml[i - 2] == L'=';
+                x += starts ? L"{}{" : L"{";
+            }
+            return mux::Markup::XamlReader::Load(x).as<mux::FrameworkElement>();
         }
 
         // A string of the core's table, escaped for markup. Read out of the JSON once per table (a
@@ -103,7 +148,7 @@ namespace dbx
                 g.strs.clear();
                 for (auto const& kv : g.data.GetNamedObject(L"strings", JsonObject()))
                     if (kv.Value().ValueType() == JsonValueType::String)
-                        g.strs.emplace(kv.Key().c_str(), Esc(std::wstring(kv.Value().GetString().c_str())));
+                        g.strs.emplace(kv.Key().c_str(), EscXml(std::wstring(kv.Value().GetString().c_str())));  // (no text of ours starts with a "{" but one Fill fills in)
                 g.strsOk = true;
             }
             auto it = g.strs.find(key);
@@ -115,93 +160,284 @@ namespace dbx
             wchar_t b[32]; swprintf_s(b, L"%g", v); return b;
         }
 
-        // One settings card: optional glyph, title and description on the left, control right.
+        // ------------------------------------------------------------ shared pieces
+        // Every page is made of these (docs/SETTINGS-DESIGN.md). Sizes are in DIPs.
+        constexpr int kCtlW = 260;       // a list, a text field; a slider and its value together
+
+        // A card of a setting gives its controls the card's title as their name (and its
+        // description as their help text), for Narrator.
+        std::wstring NameControls(std::wstring x, const std::wstring& title, const std::wstring& help)
+        {
+            for (const wchar_t* tag : { L"<ToggleSwitch ", L"<ComboBox ", L"<Slider ", L"<TextBox ", L"<NumberBox ", L"<AutoSuggestBox " })
+                for (size_t i = x.find(tag); i != std::wstring::npos; i = x.find(tag, i + 1))
+                {
+                    std::wstring el = x.substr(i, x.find(L'>', i) - i), add;
+                    if (el.find(L"AutomationProperties.Name") == std::wstring::npos) add += L"AutomationProperties.Name=\"" + title + L"\" ";
+                    if (!help.empty()) add += L"AutomationProperties.HelpText=\"" + help + L"\" ";
+                    x.insert(i + wcslen(tag), add);
+                }
+            for (size_t i = x.find(L"<Button "); i != std::wstring::npos; i = x.find(L"<Button ", i + 1))
+                if (x.substr(i, x.find(L'>', i) - i).find(L"AutomationProperties.") == std::wstring::npos)
+                    x.insert(i + 8, L"AutomationProperties.HelpText=\"" + title + L"\" ");
+            return x;
+        }
+
+        // One settings card: optional glyph, title and description on the left, control right (on
+        // a narrow page a wide control goes under the text, see Reflow).
         // `descName`: the description's name, so a new one is set in place (see SyncValues).
         std::wstring Card(const std::wstring& glyph, const std::wstring& title, const std::wstring& desc, const std::wstring& control, const std::wstring& descName = L"")
         {
             if (g.indexing) g.index.push_back({ g.indexPage, Unesc(title), Unesc(desc) });
-            std::wstring x = LR"(<Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCornerRadius}" Padding="16,10" MinHeight="64">
-  <Grid ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>)";
-            if (!glyph.empty()) x += L"<FontIcon Glyph=\"" + glyph + L"\" FontSize=\"20\" VerticalAlignment=\"Center\"/>";
-            x += L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + title + L"\"/>";
+            bool wide = false;
+            for (const wchar_t* tag : { L"<ComboBox ", L"<Slider ", L"<TextBox ", L"<AutoSuggestBox ", L"<NumberBox " }) wide |= control.find(tag) != std::wstring::npos;
+            size_t buttons = 0;
+            for (size_t i = control.find(L"<Button "); i != std::wstring::npos; i = control.find(L"<Button ", i + 1)) buttons++;
+            std::wstring x = L"<Border Style=\"{StaticResource DbxCardStyle}\"><Grid" + std::wstring(wide || buttons > 2 ? L" Tag=\"CardW\"" : control.find(L" MinWidth=\"120\"") != std::wstring::npos ? L" Tag=\"CardB\"" : L"") +
+                             L" ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                             L"<Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>";
+            if (!glyph.empty()) x += L"<FontIcon Glyph=\"" + glyph + L"\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"/>";
+            x += L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + title + L"\" TextWrapping=\"Wrap\"/>";
             if (!desc.empty() || !descName.empty())
-                x += L"<TextBlock" + (descName.empty() ? std::wstring() : L" x:Name=\"" + descName + L"\"") + L" Text=\"" + desc +
-                     L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\"/>";
-            x += L"</StackPanel><Grid Grid.Column=\"2\" VerticalAlignment=\"Center\">" + control + L"</Grid></Grid></Border>";
+                x += L"<TextBlock" + (descName.empty() ? std::wstring() : L" x:Name=\"" + descName + L"\"") + L" Text=\"" + desc + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\"/>";
+            x += L"</StackPanel><Grid Grid.Column=\"2\" VerticalAlignment=\"Center\" HorizontalAlignment=\"Right\">" + NameControls(control, title, descName.empty() ? desc : std::wstring()) + L"</Grid></Grid></Border>";
             return x;
         }
 
         std::wstring Section(const std::wstring& title)
         {
             if (g.indexing) g.index.push_back({ g.indexPage, Unesc(title), L"" });
-            return L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" Margin=\"1,24,0,6\"/>";
-        }
-
-        // Color picker: Automatic + the presets, each with its swatch. Tag = "" or "#RRGGBB".
-        std::wstring ColorBox(const std::wstring& name, const std::wstring& current)
-        {
-            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">";
-            x += L"<ComboBoxItem Tag=\"\"" + std::wstring(current.empty() ? L" IsSelected=\"True\"" : L"") + L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><FontIcon Glyph=\"&#xE790;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"colorAuto") + L"\"/></StackPanel></ComboBoxItem>";
-            for (auto const& c : g.data.GetNamedArray(L"colors", JsonArray()))
-            {
-                auto o = c.GetObject();
-                std::wstring rgb = o.GetNamedString(L"rgb").c_str();
-                x += L"<ComboBoxItem Tag=\"" + rgb + L"\"" + (_wcsicmp(rgb.c_str(), current.c_str()) == 0 ? L" IsSelected=\"True\"" : L"") +
-                     L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><Ellipse Width=\"14\" Height=\"14\" Fill=\"" + rgb +
-                     L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/><TextBlock Text=\"" + Esc(std::wstring(o.GetNamedString(L"name").c_str())) + L"\"/></StackPanel></ComboBoxItem>";
-            }
-            return x + L"</ComboBox>";
-        }
-
-        std::wstring SliderX(const std::wstring& name, double value, double max)
-        {
-            return L"<Slider x:Name=\"" + name + L"\" Minimum=\"0\" Maximum=\"" + Num(max) + L"\" StepFrequency=\"5\" TickFrequency=\"5\" SnapsTo=\"StepValues\" Width=\"220\" Value=\"" + Num(value) + L"\"/>";
-        }
-
-        // The three style cards (color, transparency, blur) for the default style or one box.
-        std::wstring StyleCards(const std::wstring& prefix, JsonObject const& st)
-        {
-            std::wstring color = st.GetNamedString(L"color", L"").c_str();
-            double transp = std::round((1.0 - st.GetNamedNumber(L"opacity", 0.6)) * 100.0);
-            double blur = st.GetNamedNumber(L"blur", 60);
-            return Card(L"&#xE790;", Str(L"color"), L"", ColorBox(prefix + L"Color", color)) +
-                   Card(L"&#xE81E;", Str(L"transparency"), L"", SliderX(prefix + L"Opacity", transp, 100)) +
-                   Card(L"&#xE8B9;", Str(L"blur"), L"", SliderX(prefix + L"Blur", blur, 80));
+            return L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource DbxSectionTextStyle}\" AutomationProperties.HeadingLevel=\"Level2\"/>";
         }
 
         std::wstring Sel(bool on) { return on ? L" IsSelected=\"True\"" : L""; }
 
+        // A list's row. (A long one ends in an ellipsis, with the whole text as its tooltip.)
         std::wstring Opt(const std::wstring& tag, const std::wstring& text, bool sel)
         {
-            return L"<ComboBoxItem Tag=\"" + tag + L"\"" + Sel(sel) + L" Content=\"" + text + L"\"/>";
+            if (text.size() <= 30) return L"<ComboBoxItem Tag=\"" + tag + L"\"" + Sel(sel) + L" Content=\"" + text + L"\"/>";
+            return L"<ComboBoxItem Tag=\"" + tag + L"\"" + Sel(sel) + L" AutomationProperties.Name=\"" + text + L"\" ToolTipService.ToolTip=\"" + text +
+                   L"\"><TextBlock Text=\"" + text + L"\" TextTrimming=\"CharacterEllipsis\"/></ComboBoxItem>";
         }
 
-        // A text or accent color: Automatic, then bright colors that read on glass and wallpaper.
-        std::wstring PaletteBox(const std::wstring& name, const std::wstring& current)
+        std::wstring ComboOf(const std::wstring& name, const std::wstring& items)
+        {
+            return L"<ComboBox x:Name=\"" + name + L"\" Width=\"" + std::to_wstring(kCtlW) + L"\" HorizontalAlignment=\"Right\">" + items + L"</ComboBox>";
+        }
+
+        // A list of (tag, text) choices, `cur` picked.
+        std::wstring Combo(const std::wstring& name, const std::wstring& cur, std::initializer_list<std::pair<const wchar_t*, std::wstring>> items)
+        {
+            std::wstring x;
+            for (auto const& [tag, text] : items) x += Opt(tag, text, cur == tag);
+            return ComboOf(name, x);
+        }
+
+        std::wstring TextField(const std::wstring& name, const std::wstring& text, const std::wstring& hint = L"")
+        {
+            return L"<TextBox x:Name=\"" + name + L"\" Text=\"" + text + L"\" Width=\"" + std::to_wstring(kCtlW) + L"\"" + (hint.empty() ? std::wstring() : L" PlaceholderText=\"" + hint + L"\"") + L"/>";
+        }
+
+        std::wstring Btn(const std::wstring& name, const std::wstring& text, bool enabled = true, bool accent = false)
+        {
+            return L"<Button x:Name=\"" + name + L"\" Content=\"" + text + L"\" MinWidth=\"120\"" + (accent ? L" Style=\"{StaticResource AccentButtonStyle}\"" : L"") + (enabled ? L"" : L" IsEnabled=\"False\"") + L"/>";
+        }
+
+        // A button that adds something, under the list it adds to.
+        std::wstring AddButton(const std::wstring& name, const std::wstring& text, bool enabled = true)
+        {
+            return L"<Button x:Name=\"" + name + L"\" Margin=\"0,4,0,0\" AutomationProperties.Name=\"" + text + L"\"" + (enabled ? L"" : L" IsEnabled=\"False\"") +
+                   L"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><FontIcon Glyph=\"&#xE710;\" FontSize=\"14\"/><TextBlock Text=\"" + text + L"\"/></StackPanel></Button>";
+        }
+
+        std::wstring Caption(const std::wstring& text, const wchar_t* margin = L"1,4,0,0")
+        {
+            return L"<TextBlock Text=\"" + text + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\" Margin=\"" + margin + L"\"/>";
+        }
+
+        // A color's row in a list, with its swatch.
+        struct Swatch { std::wstring tag, mark, text; };
+        std::wstring Dot(const std::wstring& fill) { return L"<Ellipse Width=\"14\" Height=\"14\" Fill=\"" + fill + L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/>"; }
+        std::wstring Mark(const wchar_t* glyph) { return L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"14\"/>"; }
+
+        // A color: the rows, then any color ("custom"); the picker's button, left of the list, is
+        // shown while that is picked (see WireColor).
+        std::wstring ColorField(const std::wstring& name, const std::wstring& cur, std::vector<Swatch> const& rows)
+        {
+            std::wstring x;
+            bool known = cur.empty() || cur[0] != L'#';
+            auto row = [&](Swatch const& s, bool sel)
+            {
+                x += L"<ComboBoxItem Tag=\"" + s.tag + L"\"" + Sel(sel) + L" AutomationProperties.Name=\"" + s.text + L"\"" + (s.text.size() > 26 ? L" ToolTipService.ToolTip=\"" + s.text + L"\"" : std::wstring()) +
+                     L"><Grid ColumnSpacing=\"10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" + s.mark + L"<TextBlock Grid.Column=\"1\" Text=\"" + s.text + L"\" TextTrimming=\"CharacterEllipsis\"/></Grid></ComboBoxItem>";
+            };
+            for (auto const& s : rows)
+            {
+                bool sel = _wcsicmp(s.tag.c_str(), cur.c_str()) == 0;
+                known |= sel;
+                row(s, sel);
+            }
+            row({ L"custom", Mark(L"&#xE790;"), Str(L"selCustom") }, !known);
+            return L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"32\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions><Button x:Name=\"" + name +
+                   L"Btn\" Padding=\"0\" Width=\"32\" Height=\"32\" Visibility=\"Collapsed\" ToolTipService.ToolTip=\"" + Str(L"selPick") + L"\" AutomationProperties.Name=\"" + Str(L"selPick") +
+                   L"\"><Border x:Name=\"" + name + L"Sw\" Width=\"18\" Height=\"18\" CornerRadius=\"4\"/></Button><Grid Grid.Column=\"1\">" + ComboOf(name, x) + L"</Grid></Grid>";
+        }
+
+        // The boxes' colors, as rows.
+        std::vector<Swatch> BoxSwatches()
+        {
+            std::vector<Swatch> v;
+            for (auto const& c : g.data.GetNamedArray(L"colors", JsonArray()))
+            {
+                auto o = c.GetObject();
+                std::wstring rgb = o.GetNamedString(L"rgb").c_str();
+                v.push_back({ rgb, Dot(rgb), Esc(std::wstring(o.GetNamedString(L"name").c_str())) });
+            }
+            return v;
+        }
+
+        // Bright colors that read on glass and wallpaper (texts, accents, marks).
+        void AddBright(std::vector<Swatch>& v)
         {
             static const std::pair<const wchar_t*, const wchar_t*> kColors[] = {
                 { L"#FFFFFF", L"tcWhite" }, { L"#000000", L"tcBlack" }, { L"#FFF1D6", L"tcCream" }, { L"#8CCBFF", L"tcSky" }, { L"#7FE8C0", L"tcMint" },
                 { L"#FFE066", L"tcLemon" }, { L"#FFB38A", L"tcPeach" }, { L"#FF7B72", L"tcCoral" }, { L"#FF9ACB", L"tcRose" }, { L"#C9A8FF", L"tcLilac" } };
-            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">";
-            x += L"<ComboBoxItem Tag=\"\"" + Sel(current.empty()) + L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><FontIcon Glyph=\"&#xE790;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"colorAuto") + L"\"/></StackPanel></ComboBoxItem>";
-            for (auto const& [rgb, key] : kColors)
-                x += L"<ComboBoxItem Tag=\"" + std::wstring(rgb) + L"\"" + Sel(_wcsicmp(rgb, current.c_str()) == 0) + L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><Ellipse Width=\"14\" Height=\"14\" Fill=\"" + rgb +
-                     L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/><TextBlock Text=\"" + Str(key) + L"\"/></StackPanel></ComboBoxItem>";
-            return x + L"</ComboBox>";
+            for (auto const& [rgb, key] : kColors) v.push_back({ rgb, Dot(rgb), Str(key) });
         }
 
-        // A widget's font: the default, then a few of Windows' own, each shown in itself.
+        Swatch AutoSwatch() { return { L"", Mark(L"&#xE790;"), Str(L"colorAuto") }; }
+
+        // A box's color: Automatic, then the box colors.
+        std::wstring ColorBox(const std::wstring& name, const std::wstring& current)
+        {
+            auto v = BoxSwatches();
+            v.insert(v.begin(), AutoSwatch());
+            return ColorField(name, current, v);
+        }
+
+        // A text or accent color: Automatic, then the bright colors.
+        std::wstring PaletteBox(const std::wstring& name, const std::wstring& current)
+        {
+            std::vector<Swatch> v{ AutoSwatch() };
+            AddBright(v);
+            return ColorField(name, current, v);
+        }
+
+        // Tint choices: for all boxes ("" = none) or one box ("" = as all boxes, "off" = none).
+        std::wstring TintBox(const std::wstring& name, const std::wstring& cur, bool perBox)
+        {
+            std::vector<Swatch> v;
+            if (perBox) v.push_back({ L"", Mark(L"&#xE8EE;"), Str(L"tintAll") });
+            v.push_back({ perBox ? L"off" : L"", Mark(L"&#xE738;"), Str(L"tintNone") });
+            v.push_back({ L"box", Mark(L"&#xE8A9;"), Str(L"tintBox") });
+            for (auto& c : BoxSwatches()) v.push_back(c);
+            return ColorField(name, cur, v);
+        }
+
+        // The selection's colors: gray, the accent, the box's, the bright ones.
+        std::wstring SelColorBox(const std::wstring& name, const std::wstring& cur, bool same)
+        {
+            std::vector<Swatch> v;
+            if (same) v.push_back({ L"same", Mark(L"&#xE8EE;"), Str(L"selSame") });
+            v.push_back({ L"", Dot(L"#FF9A9A9A"), Str(L"selGray") });
+            v.push_back({ L"accent", Dot(L"{ThemeResource SystemAccentColor}"), Str(L"outlineAccent") });
+            v.push_back({ L"box", Mark(L"&#xE8A9;"), Str(L"tintBox") });
+            AddBright(v);
+            return ColorField(name, cur, v);
+        }
+
+        // A number: a reset button (shown while it is not the default), the value with its unit
+        // ("60%", "8 px") and a slider. What is in the label and the default is kept out of the
+        // markup (as is whether it can be used), so a drag never makes the cards anew (see
+        // Refresh). Wired by OnSlider.
+        struct NumInfo { double def = 0; std::wstring unit; bool enabled = true; };
+        std::map<std::wstring, NumInfo> g_nums;
+        std::wstring NumSlider(const std::wstring& name, double value, double mn, double mx, double step, const wchar_t* unit, double def, bool enabled = true)
+        {
+            g_nums[name] = { def, unit, enabled };
+            return L"<Grid x:Name=\"" + name + L"Row\" ColumnSpacing=\"8\" Width=\"" + std::to_wstring(kCtlW + 40) + L"\" HorizontalAlignment=\"Right\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"32\"/><ColumnDefinition Width=\"48\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                   L"<Button Style=\"{StaticResource DbxIconButtonStyle}\" Visibility=\"Collapsed\" ToolTipService.ToolTip=\"" + Str(L"resetDefault") + L"\" AutomationProperties.Name=\"" + Str(L"resetDefault") +
+                   L"\"><FontIcon Glyph=\"&#xE777;\" FontSize=\"14\"/></Button>"
+                   L"<TextBlock Grid.Column=\"1\" VerticalAlignment=\"Center\" TextAlignment=\"Right\" AutomationProperties.AccessibilityView=\"Raw\"/>"
+                   L"<Slider x:Name=\"" + name + L"\" Grid.Column=\"2\" Minimum=\"" + Num(mn) + L"\" Maximum=\"" + Num(mx) + L"\" StepFrequency=\"" + Num(step) + L"\" SmallChange=\"" + Num(step) +
+                   L"\" SnapsTo=\"StepValues\" IsThumbToolTipEnabled=\"False\" VerticalAlignment=\"Center\" Value=\"" + Num(value) + L"\"/></Grid>";
+        }
+
+        // A share (0..1) as a slider of percents.
+        std::wstring Percent(const std::wstring& name, double share, double def, double mn = 0, double mx = 100, double step = 5, bool enabled = true)
+        {
+            return NumSlider(name, std::round(share * 100.0), mn, mx, step, L"%", std::round(def * 100.0), enabled);
+        }
+
+        // A setting's default ("defaults" in the data, from the core).
+        double Def(const wchar_t* group, const wchar_t* key, double fallback)
+        {
+            return g.data.GetNamedObject(L"defaults", JsonObject()).GetNamedObject(group, JsonObject()).GetNamedNumber(key, fallback);
+        }
+
+        // The three style cards (color, transparency, blur) for the default style or one box;
+        // `def` is the style the sliders' reset goes to.
+        std::wstring StyleCards(const std::wstring& prefix, JsonObject const& st, JsonObject const& def)
+        {
+            return Card(L"&#xE790;", Str(L"color"), L"", ColorBox(prefix + L"Color", st.GetNamedString(L"color", L"").c_str())) +
+                   Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(prefix + L"Opacity", 1.0 - st.GetNamedNumber(L"opacity", 0.6), 1.0 - def.GetNamedNumber(L"opacity", 0.6))) +
+                   Card(L"&#xE8B9;", Str(L"blur"), L"", NumSlider(prefix + L"Blur", st.GetNamedNumber(L"blur", 60), 0, 80, 5, L"px", def.GetNamedNumber(L"blur", 60)));
+        }
+
+        // A font: the default, then a few of Windows' own, each shown in itself.
         std::wstring FontBox(const std::wstring& name, const std::wstring& font)
         {
-            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">" + Opt(L"", Str(L"fontDefault"), font.empty());
-            for (const wchar_t* f : { L"Bahnschrift", L"Georgia", L"Sitka Text", L"Consolas", L"Segoe Print", L"Ink Free", L"Comic Sans MS" })
-                x += L"<ComboBoxItem Tag=\"" + std::wstring(f) + L"\"" + Sel(font == f) + L"><TextBlock Text=\"" + f + L"\" FontFamily=\"" + f + L"\"/></ComboBoxItem>";
-            return x + L"</ComboBox>";
+            std::wstring x = Opt(L"", Str(L"fontDefault"), font.empty());
+            for (const wchar_t* n : { L"Segoe UI Variable Display", L"Bahnschrift", L"Georgia", L"Sitka Text", L"Consolas", L"Segoe Print", L"Ink Free", L"Comic Sans MS" })
+                x += L"<ComboBoxItem Tag=\"" + std::wstring(n) + L"\"" + Sel(font == n) + L" AutomationProperties.Name=\"" + n + L"\"><TextBlock Text=\"" + n + L"\" FontFamily=\"" + n + L"\"/></ComboBoxItem>";
+            return ComboOf(name, x);
         }
 
-        std::wstring Label(const std::wstring& text)
+        // A heading inside a group.
+        const std::wstring kHeadEnd = L" AutomationProperties.HeadingLevel=\"Level3\"/></Border>";
+        std::wstring WHead(const std::wstring& title, bool first = false)
         {
-            return L"<TextBlock Text=\"" + text + L"\" VerticalAlignment=\"Center\"/>";
+            return L"<Border BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\"" + std::wstring(first ? L"" : L" BorderThickness=\"0,1,0,0\"") +
+                   L"><TextBlock Text=\"" + title + L"\" Style=\"{StaticResource DbxSubheadTextStyle}\"" + kHeadEnd;
+        }
+
+        // A note inside a group, in line with its heading.
+        std::wstring WNote(const std::wstring& text)
+        {
+            return L"<Border Padding=\"18,0,16,8\"><TextBlock Text=\"" + text + L"\" Style=\"{StaticResource DbxNoteTextStyle}\"/></Border>";
+        }
+
+        // An expandable group: its header is as tall as a card, and the cards in `body` become
+        // flat rows with a line above each (not under a heading, nor at the top).
+        std::wstring Group(const std::wstring& name, const std::wstring& glyph, const std::wstring& title, bool open, std::wstring body, const std::wstring& sub = L"", const std::wstring& subName = L"")
+        {
+            std::wstring x = L"<Expander x:Name=\"" + name + L"\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" Padding=\"0\" AutomationProperties.Name=\"" + title + L"\"" + (open ? L" IsExpanded=\"True\"" : L"") + L">"
+                             L"<Expander.Header><Grid ColumnSpacing=\"16\" MinHeight=\"66\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                             L"<FontIcon Glyph=\"" + glyph + L"\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"/><StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + title + L"\" TextTrimming=\"CharacterEllipsis\"/>";
+            if (!subName.empty())
+                x += L"<TextBlock x:Name=\"" + subName + L"\" Text=\"" + sub + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextTrimming=\"CharacterEllipsis\" TextWrapping=\"NoWrap\"/>";
+            const std::wstring card = L"<Border Style=\"{StaticResource DbxCardStyle}\"", row = L"<Border Style=\"{StaticResource DbxRowStyle}\"", noLine = L" BorderThickness=\"0\"";
+            for (size_t i = 0; (i = body.find(card, i)) != std::wstring::npos; i += row.size()) body.replace(i, card.size(), row);
+            if (body.rfind(row, 0) == 0) body.insert(row.size(), noLine);
+            for (size_t i = 0; (i = body.find(kHeadEnd + row, i)) != std::wstring::npos;)
+            {
+                i += kHeadEnd.size() + row.size();
+                body.insert(i, noLine);
+            }
+            return x + L"</StackPanel></Grid></Expander.Header><StackPanel>" + body + L"</StackPanel></Expander>";
+        }
+
+        // Pictures side by side, `perRow` of them where the page is wide; as few as fit at `minW`
+        // each where it is not (see Reflow).
+        std::wstring TileGrid(std::vector<std::wstring> const& tiles, int perRow, int minW)
+        {
+            std::wstring x = L"<Grid Tag=\"Tiles|" + std::to_wstring(perRow) + L"|" + std::to_wstring(minW) + L"\" ColumnSpacing=\"8\" RowSpacing=\"8\"><Grid.ColumnDefinitions>";
+            for (int i = 0; i < perRow; i++) x += L"<ColumnDefinition Width=\"*\"/>";
+            x += L"</Grid.ColumnDefinitions><Grid.RowDefinitions>";
+            for (size_t i = 0; i < (tiles.size() + perRow - 1) / perRow; i++) x += L"<RowDefinition Height=\"Auto\"/>";
+            x += L"</Grid.RowDefinitions>";
+            for (size_t i = 0; i < tiles.size(); i++)
+                x += L"<Grid Grid.Column=\"" + std::to_wstring(i % perRow) + L"\" Grid.Row=\"" + std::to_wstring(i / perRow) + L"\">" + tiles[i] + L"</Grid>";
+            return x + L"</Grid>";
         }
 
         // A switch as Windows Settings shows it: "On"/"Off" on its left, the switch at the card's
@@ -210,26 +446,45 @@ namespace dbx
         std::wstring Toggle(const std::wstring& name, bool on)
         {
             return L"<StackPanel Orientation=\"Horizontal\" Spacing=\"12\" HorizontalAlignment=\"Right\">"
-                   L"<TextBlock x:Name=\"" + name + L"State\" Text=\"" + Str(on ? L"toggleOn" : L"toggleOff") + L"\" VerticalAlignment=\"Center\"/>"
+                   L"<TextBlock x:Name=\"" + name + L"State\" Text=\"" + Str(on ? L"toggleOn" : L"toggleOff") + L"\" VerticalAlignment=\"Center\" AutomationProperties.AccessibilityView=\"Raw\"/>"
                    L"<ToggleSwitch x:Name=\"" + name + L"\" OnContent=\"\" OffContent=\"\" MinWidth=\"0\" Width=\"40\" Margin=\"0\"" +
                    (on ? L" IsOn=\"True\"" : L"") + L"/></StackPanel>";
         }
 
+        // Cards of the same setting for each box: `control` makes one box's.
+        std::wstring EachBox(const wchar_t* head, std::function<std::wstring(JsonObject const&, std::wstring const& id)> const& control)
+        {
+            std::wstring x = Section(Str(head));
+            auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
+            if (boxes.Size() == 0) x += L"<TextBlock Text=\"" + Str(L"noBoxes") + L"\" Style=\"{StaticResource DbxNoteTextStyle}\" Margin=\"1,0,0,8\"/>";
+            for (auto const& b : boxes)
+            {
+                auto o = b.GetObject();
+                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title", L"").c_str())), L"", control(o, std::to_wstring((long long)o.GetNamedNumber(L"id"))));
+            }
+            return x;
+        }
+
+        std::wstring VersionLine()
+        {
+            return Caption(L"Deskboxes " + Esc(std::wstring(g.data.GetNamedObject(L"app", JsonObject()).GetNamedString(L"version", L"").c_str())), L"1,12,0,0");
+        }
+
         std::wstring Note(const std::wstring& text)
         {
-            return L"<TextBlock Text=\"" + text + L"\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\" Margin=\"1,0,0,8\"/>";
+            return L"<TextBlock Text=\"" + text + L"\" Style=\"{StaticResource DbxNoteTextStyle}\" Margin=\"1,0,0,8\"/>";
         }
 
         std::wstring IconButton(const std::wstring& name, const wchar_t* glyph, const std::wstring& tip, bool enabled)
         {
-            return L"<Button x:Name=\"" + name + L"\" Background=\"Transparent\" BorderThickness=\"0\" Padding=\"9\" ToolTipService.ToolTip=\"" + tip + L"\"" +
+            return L"<Button x:Name=\"" + name + L"\" Style=\"{StaticResource DbxIconButtonStyle}\" ToolTipService.ToolTip=\"" + tip + L"\" AutomationProperties.Name=\"" + tip + L"\"" +
                    (enabled ? L"" : L" IsEnabled=\"False\"") + L"><FontIcon Glyph=\"" + glyph + L"\" FontSize=\"14\"/></Button>";
         }
 
         // Tabs icons can be sorted into (Tag = tab id).
         std::wstring TargetBox(const std::wstring& name, double current, const std::wstring& none)
         {
-            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"240\">";
+            std::wstring x;
             if (!none.empty()) x += Opt(L"0", none, current == 0);
             for (auto const& t : g.data.GetNamedArray(L"targets", JsonArray()))
             {
@@ -237,57 +492,80 @@ namespace dbx
                 double id = o.GetNamedNumber(L"id");
                 x += Opt(std::to_wstring((long long)id), Esc(std::wstring(o.GetNamedString(L"name").c_str())), id == current);
             }
-            return x + L"</ComboBox>";
+            return ComboOf(name, x);
         }
 
-        // One rule: [x] If <kind> <condition>   / put into <tab>          [up][down][delete]
+        // One rule: If <kind> <condition> / put into <tab>, its switch, up, down and delete.
         std::wstring RuleCard(JsonObject const& r, uint32_t idx, uint32_t n)
         {
             std::wstring p = L"R" + std::to_wstring((long long)r.GetNamedNumber(L"id"));
             std::wstring kind = r.GetNamedString(L"kind", L"type").c_str();
             std::wstring op = r.GetNamedString(L"op", L"").c_str();
             std::wstring val = Esc(std::wstring(r.GetNamedString(L"value", L"").c_str()));
-            std::wstring x = LR"(<Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="{StaticResource ControlCornerRadius}" Padding="14,10">
-  <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>)";
-            x += L"<CheckBox x:Name=\"" + p + L"On\" MinWidth=\"0\" VerticalAlignment=\"Center\"" + (r.GetNamedBoolean(L"enabled", true) ? L" IsChecked=\"True\"" : L"") + L"/>";
-            x += L"<StackPanel Grid.Column=\"1\" Spacing=\"8\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\">" + Label(Str(L"ruleIf"));
-            x += L"<ComboBox x:Name=\"" + p + L"Kind\" MinWidth=\"130\">" + Opt(L"type", Str(L"kindType"), kind == L"type") + Opt(L"name", Str(L"kindName"), kind == L"name") +
-                 Opt(L"link", Str(L"kindLink"), kind == L"link") + Opt(L"ext", Str(L"kindExt"), kind == L"ext") + Opt(L"age", Str(L"kindAge"), kind == L"age") +
-                 Opt(L"size", Str(L"kindSize"), kind == L"size") + L"</ComboBox>";
+            std::wstring name = Str(L"ruleIf"), then = Str(L"ruleThen");
+            auto list = [&](const wchar_t* part, int width, const std::wstring& items)
+            {
+                return L"<ComboBox x:Name=\"" + p + part + L"\" AutomationProperties.Name=\"" + name + L"\" HorizontalAlignment=\"Stretch\"" + (width ? L" MinWidth=\"" + std::to_wstring(width) + L"\"" : std::wstring()) + L">" + items + L"</ComboBox>";
+            };
+            auto text = [&](const std::wstring& hint, const std::wstring& tip)
+            {
+                return L"<TextBox x:Name=\"" + p + L"Val\" AutomationProperties.Name=\"" + name + L"\" PlaceholderText=\"" + hint + L"\"" + (tip.empty() ? std::wstring() : L" ToolTipService.ToolTip=\"" + tip + L"\"") + L" Text=\"" + val + L"\"/>";
+            };
+            auto number = [&](const std::wstring& unit)
+            {
+                return L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\" MinWidth=\"64\" MaxWidth=\"120\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions><NumberBox x:Name=\"" + p + L"Val\" AutomationProperties.Name=\"" + name + L", " + unit +
+                       L"\" Minimum=\"0\" SmallChange=\"1\" SpinButtonPlacementMode=\"Compact\" Value=\"" + Num(_wtof(val.c_str())) + L"\"/><TextBlock Grid.Column=\"1\" Text=\"" + unit + L"\" VerticalAlignment=\"Center\"/></Grid>";
+            };
+            std::vector<std::wstring> parts{ list(L"Kind", 150, Opt(L"type", Str(L"kindType"), kind == L"type") + Opt(L"name", Str(L"kindName"), kind == L"name") +
+                 Opt(L"link", Str(L"kindLink"), kind == L"link") + Opt(L"ext", Str(L"kindExt"), kind == L"ext") + Opt(L"age", Str(L"kindAge"), kind == L"age") + Opt(L"size", Str(L"kindSize"), kind == L"size")) };
             if (kind == L"name" || kind == L"link")
             {
                 bool link = kind == L"link";
-                x += L"<ComboBox x:Name=\"" + p + L"Op\" MinWidth=\"130\">" + Opt(L"contains", Str(L"opContains"), op == L"contains") + Opt(L"starts", Str(L"opStarts"), op == L"starts") +
-                     Opt(L"ends", Str(L"opEnds"), op == L"ends") + Opt(L"is", Str(L"opIs"), op == L"is") + L"</ComboBox>";
+                parts.push_back(list(L"Op", 130, Opt(L"contains", Str(L"opContains"), op == L"contains") + Opt(L"starts", Str(L"opStarts"), op == L"starts") + Opt(L"ends", Str(L"opEnds"), op == L"ends") + Opt(L"is", Str(L"opIs"), op == L"is")));
                 // (A shortcut target is hard to guess: the hover note shows what one looks like.)
-                x += L"<TextBox x:Name=\"" + p + L"Val\" Width=\"" + std::wstring(link ? L"200" : L"160") + L"\" PlaceholderText=\"" + Str(link ? L"linkHint" : L"textHint") + L"\"" +
-                     (link ? L" ToolTipService.ToolTip=\"" + Str(L"linkNote") + L"\"" : std::wstring()) + L" Text=\"" + val + L"\"/>";
+                parts.push_back(text(Str(link ? L"linkHint" : L"textHint"), link ? Str(L"linkNote") : std::wstring()));
             }
             else if (kind == L"ext")
-                x += L"<TextBox x:Name=\"" + p + L"Val\" Width=\"200\" PlaceholderText=\"" + Str(L"extHint") + L"\" Text=\"" + val + L"\"/>";
+                parts.push_back(text(Str(L"extHint"), L""));
             else if (kind == L"age")
             {
-                x += L"<ComboBox x:Name=\"" + p + L"Op\" MinWidth=\"120\">" + Opt(L"newer", Str(L"opNewer"), op != L"older") + Opt(L"older", Str(L"opOlder"), op == L"older") + L"</ComboBox>";
-                x += L"<TextBox x:Name=\"" + p + L"Val\" Width=\"64\" Text=\"" + val + L"\"/>" + Label(Str(op == L"older" ? L"days" : L"daysNewer"));
+                parts.push_back(list(L"Op", 130, Opt(L"newer", Str(L"opNewer"), op != L"older") + Opt(L"older", Str(L"opOlder"), op == L"older")));
+                parts.push_back(number(Str(op == L"older" ? L"days" : L"daysNewer")));
             }
             else if (kind == L"size")
             {
-                x += L"<ComboBox x:Name=\"" + p + L"Op\" MinWidth=\"120\">" + Opt(L"larger", Str(L"opLarger"), op != L"smaller") + Opt(L"smaller", Str(L"opSmaller"), op == L"smaller") + L"</ComboBox>";
-                x += L"<TextBox x:Name=\"" + p + L"Val\" Width=\"72\" Text=\"" + val + L"\"/>" + Label(Str(L"mb"));
+                parts.push_back(list(L"Op", 130, Opt(L"larger", Str(L"opLarger"), op != L"smaller") + Opt(L"smaller", Str(L"opSmaller"), op == L"smaller")));
+                parts.push_back(number(Str(L"mb")));
             }
             else
             {
-                x += L"<ComboBox x:Name=\"" + p + L"Op\" MinWidth=\"240\">";
+                std::wstring items;
                 for (auto const& c : g.data.GetNamedArray(L"categories", JsonArray()))
                 {
                     auto o = c.GetObject();
                     std::wstring id = o.GetNamedString(L"id").c_str();
-                    x += Opt(id, Esc(std::wstring(o.GetNamedString(L"name").c_str())), id == op);
+                    items += Opt(id, Esc(std::wstring(o.GetNamedString(L"name").c_str())), id == op);
                 }
-                x += L"</ComboBox>";
+                parts.push_back(list(L"Op", 0, items));
             }
-            x += L"</StackPanel><StackPanel Orientation=\"Horizontal\" Spacing=\"8\">" + Label(Str(L"ruleThen")) + TargetBox(p + L"Target", r.GetNamedNumber(L"target", 0), L"") + L"</StackPanel></StackPanel>";
-            x += L"<StackPanel Grid.Column=\"2\" Orientation=\"Horizontal\" VerticalAlignment=\"Center\">" + IconButton(p + L"Up", L"&#xE70E;", Str(L"moveUp"), idx > 0) +
+            // (As wide as the others where there is room, see the column.)
+            std::wstring target = NameControls(TargetBox(p + L"Target", r.GetNamedNumber(L"target", 0), L""), then, L"");
+            target.replace(target.find(L" Width=\""), target.find(L">") - target.find(L" Width=\""), L" HorizontalAlignment=\"Stretch\"");
+            std::wstring cols, rows, cells;
+            for (size_t i = 0; i < parts.size(); i++)
+            {
+                cols += i + 1 < parts.size() ? L"<ColumnDefinition Width=\"Auto\"/>" : L"<ColumnDefinition Width=\"*\"/>";
+                rows += L"<RowDefinition Height=\"Auto\"/>";
+                cells += L"<Grid Grid.Column=\"" + std::to_wstring(i) + L"\">" + parts[i] + L"</Grid>";
+            }
+            std::wstring x = L"<Border Style=\"{StaticResource DbxCardStyle}\"><Grid Tag=\"CardW\" ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                             L"<Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
+                             L"<Grid Grid.Column=\"1\" ColumnSpacing=\"12\" RowSpacing=\"8\" VerticalAlignment=\"Center\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                             L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
+                             L"<TextBlock Text=\"" + name + L"\" Margin=\"0,6,0,0\"/><Grid Grid.Column=\"1\" Tag=\"Flow\" ColumnSpacing=\"8\"><Grid.ColumnDefinitions>" + cols + L"</Grid.ColumnDefinitions><Grid.RowDefinitions>" + rows + L"</Grid.RowDefinitions>" + cells +
+                             L"</Grid><TextBlock Grid.Row=\"1\" Text=\"" + then + L"\" VerticalAlignment=\"Center\"/><Grid Grid.Row=\"1\" Grid.Column=\"1\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\" MaxWidth=\"" + std::to_wstring(kCtlW) + L"\"/></Grid.ColumnDefinitions>" + target + L"</Grid></Grid>";
+            x += L"<StackPanel Grid.Column=\"2\" Orientation=\"Horizontal\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Center\"><ToggleSwitch x:Name=\"" + p + L"On\" AutomationProperties.Name=\"" + Str(L"ruleOn") + L"\" ToolTipService.ToolTip=\"" + Str(L"ruleOn") +
+                 L"\" OnContent=\"\" OffContent=\"\" MinWidth=\"0\" Width=\"40\" Margin=\"0,0,12,0\" VerticalAlignment=\"Center\"" + (r.GetNamedBoolean(L"enabled", true) ? L" IsOn=\"True\"" : L"") + L"/>" + IconButton(p + L"Up", L"&#xE70E;", Str(L"moveUp"), idx > 0) +
                  IconButton(p + L"Down", L"&#xE70D;", Str(L"moveDown"), idx + 1 < n) + IconButton(p + L"Del", L"&#xE74D;", Str(L"deleteRule"), true) + L"</StackPanel>";
             return x + L"</Grid></Border>";
         }
@@ -298,11 +576,14 @@ namespace dbx
             std::wstring lang = app.GetNamedString(L"language", L"").c_str();
             std::wstring x;
             x += Card(L"&#xF2B7;", Str(L"language"), Str(L"languageDesc"),
-                      L"<ComboBox x:Name=\"Language\" MinWidth=\"220\">" + Opt(L"", Str(L"langAuto"), lang.empty()) + Opt(L"en", L"English", lang == L"en") + Opt(L"pl", L"Polski", lang == L"pl") + L"</ComboBox>");
+                      Combo(L"Language", lang, { { L"", Str(L"langAuto") }, { L"en", L"English" }, { L"pl", L"Polski" } }));
+            // Explorer's classic menus: with Nilesoft Shell installed, that is Shell's menu.
+            {
+                bool ns = app.GetNamedBoolean(L"nilesoftInstalled", false);
+                x += Card(L"&#xE8FD;", Str(ns ? L"nilesoft" : L"classicMenus"), Str(ns ? L"nilesoftDesc" : L"classicMenusDesc"), Toggle(L"ExplorerMenus", app.GetNamedBoolean(L"explorerMenus", false)));
+            }
             x += Card(L"&#xE823;", Str(L"autostart"), Str(L"autostartDesc"), Toggle(L"Autostart", app.GetNamedBoolean(L"autostart", false)));
-            x += Section(Str(L"about"));
-            x += Card(L"&#xE7E8;", Str(L"disable"), Str(L"disableDesc"), L"<Button x:Name=\"Disable\" Content=\"" + Str(L"disableButton") + L"\" MinWidth=\"120\"/>");
-            x += L"<TextBlock Text=\"Deskboxes " + Esc(std::wstring(app.GetNamedString(L"version", L"").c_str())) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" Margin=\"1,12,0,0\"/>";
+            x += Card(L"&#xE7E8;", Str(L"disable"), Str(L"disableDesc"), Btn(L"Disable", Str(L"disableButton")));
             return x;
         }
 
@@ -457,8 +738,8 @@ namespace dbx
                 const wchar_t* brush = ready ? L"AccentTextFillColorPrimaryBrush" : state == L"uptodate" ? L"SystemFillColorSuccessBrush" : state == L"error" ? L"SystemFillColorCautionBrush" : L"TextFillColorSecondaryBrush";
                 icon = std::wstring(L"<FontIcon Glyph=\"") + glyph + L"\" FontSize=\"36\" Foreground=\"{ThemeResource " + brush + L"}\"/>";
             }
-            std::wstring x = LR"(<Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="20,18">
-  <Grid ColumnSpacing="18"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>)";
+            std::wstring x = LR"(<Border Style="{StaticResource DbxPanelStyle}">
+  <Grid Tag="CardW" ColumnSpacing="16"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>)";
             x += L"<Grid Width=\"48\" Height=\"48\" VerticalAlignment=\"Center\">" + icon + L"</Grid>";
             x += L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"2\"><TextBlock Text=\"" + title + L"\" Style=\"{StaticResource SubtitleTextBlockStyle}\" TextWrapping=\"Wrap\"/>";
             if (!more.empty()) x += L"<TextBlock Text=\"" + more + L"\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\"/>";
@@ -470,9 +751,9 @@ namespace dbx
                      L"<ProgressBar x:Name=\"UpdBar\" Maximum=\"100\" Value=\"" + Num(pct) + L"\" VerticalAlignment=\"Center\"" + (pct <= 0 ? L" IsIndeterminate=\"True\"" : L"") + L"/>"
                      L"<TextBlock x:Name=\"UpdPct\" Grid.Column=\"1\" Text=\"" + Num(pct) + L"%\" Style=\"{StaticResource CaptionTextBlockStyle}\" MinWidth=\"32\" TextAlignment=\"Right\"/></Grid>";
             }
-            x += L"</StackPanel><StackPanel Grid.Column=\"2\" Orientation=\"Horizontal\" Spacing=\"8\" VerticalAlignment=\"Center\">";
-            if (ready) x += L"<Button x:Name=\"UpdateInstall\" Style=\"{StaticResource AccentButtonStyle}\" Content=\"" + Str(L"updRestart") + L"\" MinWidth=\"120\"/>";
-            else x += L"<Button x:Name=\"UpdateNow\" Content=\"" + Str(L"updNow") + L"\" MinWidth=\"120\"" + (dev || busy ? L" IsEnabled=\"False\"" : L"") + L"/>";
+            x += L"</StackPanel><StackPanel Grid.Column=\"2\" Orientation=\"Horizontal\" Spacing=\"8\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Center\">";
+            if (ready) x += Btn(L"UpdateInstall", Str(L"updRestart"), true, true);
+            else x += Btn(L"UpdateNow", Str(L"updNow"), !dev && !busy);
             x += L"</StackPanel></Grid></Border>";
 
             // What's new.
@@ -481,7 +762,7 @@ namespace dbx
             std::wstring date = LongDate(st.GetNamedString(L"notes_date", L"").c_str());
             std::wstring head = Str(L"updWhatsNew");
             x += Section(nv.empty() ? Str(L"updWhatsNewHead") : Fill(head, L"{v}", nv));
-            x += LR"(<Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="20,14,20,16"><StackPanel Spacing="6">)";
+            x += LR"(<Border Style="{StaticResource DbxPanelStyle}"><StackPanel Spacing="6">)";
             if (!date.empty()) x += L"<TextBlock Text=\"" + Esc(date) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\"/>";
             std::wstring body = NotesXaml(notes);
             x += body.empty() ? L"<TextBlock Text=\"" + Str(L"updNoNotes") + L"\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\"/>" : body;
@@ -506,14 +787,10 @@ namespace dbx
                 long long id = (long long)o.GetNamedNumber(L"id");
                 std::wstring p = L"Box" + std::to_wstring(id);
                 std::wstring title = Esc(std::wstring(o.GetNamedString(L"title", L"").c_str()));
-                x += L"<Expander x:Name=\"" + p + L"Exp\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" Margin=\"0,0,0,2\"" + (g.expanded.count(id) ? L" IsExpanded=\"True\"" : L"") + L">";
-                x += L"<Expander.Header><Grid ColumnSpacing=\"16\" Padding=\"0,10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                     L"<FontIcon Glyph=\"&#xE8A9;\" FontSize=\"20\"/><TextBlock Grid.Column=\"1\" Text=\"" + title + L"\" VerticalAlignment=\"Center\"/></Grid></Expander.Header>";
-                x += L"<StackPanel Spacing=\"4\">";
-                x += Card(L"&#xE8AC;", Str(L"boxTitle"), L"", L"<TextBox x:Name=\"" + p + L"Title\" Text=\"" + title + L"\" MinWidth=\"220\"/>");
-                x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()));
-                x += Card(L"&#xE74D;", Str(L"remove"), Str(L"removeDesc"), L"<Button x:Name=\"" + p + L"Remove\" Content=\"" + Str(L"removeButton") + L"\" MinWidth=\"120\"/>");
-                x += L"</StackPanel></Expander>";
+                std::wstring rows = Card(L"&#xE8AC;", Str(L"boxTitle"), L"", TextField(p + L"Title", title));
+                rows += StyleCards(p, o.GetNamedObject(L"style", JsonObject()), g.data.GetNamedObject(L"default", JsonObject()));
+                rows += Card(L"&#xE74D;", Str(L"remove"), Str(o.GetNamedBoolean(L"folder", false) ? L"removeDescFolder" : L"removeDesc"), Btn(p + L"Remove", Str(L"removeButton")));
+                x += Group(p + L"Exp", L"&#xE8A9;", title, g.expanded.count(id) > 0, rows);
             }
             return x;
         }
@@ -528,6 +805,10 @@ namespace dbx
             { L"weather", L"&#xE706;", L"wWeather", L"wWeatherDesc" },
             { L"photos", L"&#xEB9F;", L"wPhotos", L"wPhotosDesc" },
             { L"stocks", L"&#xE9D2;", L"wStocks", L"wStocksDesc" },
+            { L"notes", L"&#xE70B;", L"wNotes", L"wNotesDesc" },
+            { L"todo", L"&#xE73A;", L"wTodo", L"wTodoDesc" },
+            { L"system", L"&#xE9D9;", L"wSystem", L"wSystemDesc" },
+            { L"media", L"&#xE8D6;", L"wMedia", L"wMediaDesc" },
         };
 
         const WKind& WKindOf(const std::wstring& kind)
@@ -535,14 +816,6 @@ namespace dbx
             for (auto const& k : kWKinds)
                 if (kind == k.kind) return k;
             return kWKinds[0];
-        }
-
-        // A combo box of (tag, string key) choices, `cur` picked.
-        std::wstring WCombo(const std::wstring& name, const std::wstring& cur, std::initializer_list<std::pair<const wchar_t*, std::wstring>> items)
-        {
-            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"220\">";
-            for (auto const& [tag, text] : items) x += Opt(tag, text, cur == tag);
-            return x + L"</ComboBox>";
         }
 
         // Today's short weekday ("FRI") and day of the month, for the previews.
@@ -589,6 +862,36 @@ namespace dbx
                     L"<Ellipse Width=\"16\" Height=\"16\" Fill=\"#FFFFF3D1\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Top\" Margin=\"0,12,22,0\"/>"
                     L"<Polygon Points=\"0,76 0,52 26,34 48,50 72,28 102,48 124,40 124,76\" Fill=\"#FF3F6B57\"/>"
                     L"<Polygon Points=\"0,76 0,62 34,52 66,64 98,54 124,60 124,76\" Fill=\"#FF2C4B3E\"/></Grid>";
+            else if (kind == L"notes")
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,12\"><StackPanel Spacing=\"8\">" + bar(92, L"#E6FFFFFF") + bar(100, L"#99FFFFFF") + bar(64, L"#99FFFFFF") +
+                    L"</StackPanel></Border>";
+            else if (kind == L"todo")
+            {
+                auto row = [&](bool done, int w)
+                {
+                    std::wstring c = done ? L"<Grid Width=\"10\" Height=\"10\"><Ellipse Fill=\"#FF60CDFF\"/><FontIcon Glyph=\"&#xE73E;\" FontSize=\"7\" Foreground=\"#FF101010\"/></Grid>"
+                                          : L"<Ellipse Width=\"10\" Height=\"10\" Stroke=\"#B3FFFFFF\" StrokeThickness=\"1.2\"/>";
+                    return L"<StackPanel Orientation=\"Horizontal\" Spacing=\"7\">" + c + L"<Grid VerticalAlignment=\"Center\">" + bar(w, done ? L"#59FFFFFF" : L"#B3FFFFFF") + L"</Grid></StackPanel>";
+                };
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,10\"><StackPanel Spacing=\"7\">" + row(true, 60) + row(false, 76) + row(false, 50) + L"</StackPanel></Border>";
+            }
+            else if (kind == L"system")
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid ColumnSpacing=\"10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                    L"<StackPanel><TextBlock Text=\"23%\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"16\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
+                    L"<Polyline Points=\"0,24 8,20 16,22 24,12 32,16 40,8 48,14\" Stroke=\"#FF60CDFF\" StrokeThickness=\"1.6\" StrokeLineJoin=\"Round\" Margin=\"0,4,0,0\"/></StackPanel>"
+                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"9\">"
+                    L"<Grid><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#30FFFFFF\"/>" + bar(30, L"#FFC69CFF") + L"</Grid>"
+                    L"<Grid><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#30FFFFFF\"/>" + bar(20, L"#FF5ED6CC") + L"</Grid>"
+                    L"<Grid><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#30FFFFFF\"/>" + bar(12, L"#FF60CDFF") + L"</Grid>"
+                    L"</StackPanel></Grid></Border>";
+            else if (kind == L"media")
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"9\"><Grid ColumnSpacing=\"9\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                    L"<Border Width=\"52\" Height=\"52\" CornerRadius=\"5\" VerticalAlignment=\"Center\"><Border.Background><LinearGradientBrush StartPoint=\"0,0\" EndPoint=\"1,1\"><GradientStop Color=\"#FFFF7A9A\" Offset=\"0\"/><GradientStop Color=\"#FF7A5CFF\" Offset=\"1\"/></LinearGradientBrush></Border.Background>"
+                    L"<FontIcon Glyph=\"&#xE8D6;\" FontSize=\"18\" Foreground=\"#CCFFFFFF\"/></Border>"
+                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"6\">" + bar(44, L"#E6FFFFFF") + bar(30, L"#80FFFFFF") +
+                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"7\" Margin=\"0,3,0,0\"><FontIcon Glyph=\"&#xE892;\" FontSize=\"8\" Foreground=\"White\"/>"
+                    L"<Grid Width=\"16\" Height=\"16\"><Ellipse Fill=\"White\"/><FontIcon Glyph=\"&#xE768;\" FontSize=\"7\" Foreground=\"#FF101010\"/></Grid>"
+                    L"<FontIcon Glyph=\"&#xE893;\" FontSize=\"8\" Foreground=\"White\"/></StackPanel></StackPanel></Grid></Border>";
             else
                 m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
                     L"<TextBlock Text=\"AAPL\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
@@ -601,12 +904,10 @@ namespace dbx
         std::wstring WAddButton(const WKind& k)
         {
             std::wstring name = Str(k.name);
-            return L"<Button x:Name=\"WAdd_" + std::wstring(k.kind) + L"\" AutomationProperties.Name=\"" + Str(L"wAdd") + L": " + name + L"\" Padding=\"6,6,6,10\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\""
-                   L" HorizontalContentAlignment=\"Stretch\" VerticalContentAlignment=\"Top\" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" CornerRadius=\"8\">"
+            return L"<Button x:Name=\"WAdd_" + std::wstring(k.kind) + L"\" AutomationProperties.Name=\"" + Str(L"wAdd") + L": " + name + L"\" Style=\"{StaticResource DbxTileButtonStyle}\" Padding=\"6,6,6,10\" VerticalContentAlignment=\"Top\">"
                    L"<StackPanel Spacing=\"2\">" + WPreview(k.kind) +
-                   L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\" HorizontalAlignment=\"Center\" Margin=\"0,8,0,0\"><FontIcon Glyph=\"&#xE710;\" FontSize=\"11\" VerticalAlignment=\"Center\"/>"
-                   L"<TextBlock Text=\"" + name + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\"/></StackPanel>"
-                   L"<TextBlock Text=\"" + Str(k.desc) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" MaxLines=\"2\"/>"
+                   L"<TextBlock Style=\"{StaticResource BodyStrongTextBlockStyle}\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"0,8,0,0\"><Run FontFamily=\"{StaticResource SymbolThemeFontFamily}\" FontSize=\"11\" FontWeight=\"Normal\" Text=\"&#xE710;\"/><Run Text=\"&#xA0; " + name + L"\"/></TextBlock>"
+                   L"<TextBlock Text=\"" + Str(k.desc) + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\" TextAlignment=\"Center\" MaxLines=\"2\"/>"
                    L"</StackPanel></Button>";
         }
 
@@ -636,21 +937,40 @@ namespace dbx
         // (a clock's own place can be reset to this PC's time zone).
         std::wstring PlaceCard(const std::wstring& p, const std::wstring& now, bool clock, bool set)
         {
-            std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><AutoSuggestBox x:Name=\"" + p + L"Place\" PlaceholderText=\"" + Str(L"wPlaceHint") +
-                               L"\" QueryIcon=\"Find\" Width=\"240\" VerticalAlignment=\"Center\" AutomationProperties.Name=\"" + Str(clock ? L"wZone" : L"wPlace") + L"\"/>";
-            if (clock && set)
-                ctl += L"<Button x:Name=\"" + p + L"PlaceClear\" Content=\"" + Str(L"wPlaceClear") + L"\" ToolTipService.ToolTip=\"" + Str(L"wPlaceClearTip") + L"\" VerticalAlignment=\"Center\"/>";
-            ctl += L"</StackPanel>";
+            std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\">";
+            if (clock && set) ctl += IconButton(p + L"PlaceClear", L"&#xE777;", Str(L"wPlaceClearTip"), true);
+            ctl += L"<AutoSuggestBox x:Name=\"" + p + L"Place\" PlaceholderText=\"" + Str(L"wPlaceHint") + L"\" QueryIcon=\"Find\" Width=\"" + std::to_wstring(kCtlW) + L"\" VerticalAlignment=\"Center\"/></StackPanel>";
             return Card(L"&#xE909;", Str(clock ? L"wZone" : L"wPlace"), now, ctl, p + L"PlaceNow");
         }
 
-        // A heading inside a widget's group.
-        std::wstring WHead(const std::wstring& title, bool first = false)
+        // The widget sidebar: on, always visible or rolled up (and how it opens), its edge, its screen.
+        std::wstring WSidebar(JsonObject const& s)
         {
-            return L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" Margin=\"1," + std::wstring(first ? L"4" : L"16") + L",0,4\"/>";
+            bool on = s.GetNamedBoolean(L"on", false), pinned = s.GetNamedBoolean(L"pinned", false);
+            std::wstring x = Section(Str(L"wSide"));
+            x += Card(L"&#xE8A0;", Str(L"wSideOn"), Str(L"wSideOnDesc"), Toggle(L"SideOn", on));
+            if (!on) return x;
+            x += Card(L"&#xE718;", Str(L"wSidePinned"), Str(L"wSidePinnedDesc"), Toggle(L"SidePinned", pinned));
+            if (!pinned)
+                x += Card(L"&#xE8A7;", Str(L"wSideOpen"), Str(L"wSideOpenDesc"),
+                          Combo(L"SideOpen", s.GetNamedBoolean(L"click", false) ? L"click" : L"point", { { L"point", Str(L"wSidePoint") }, { L"click", Str(L"wSideClick") } }));
+            x += Card(L"&#xE8AB;", Str(L"wSideEdge"), L"",
+                      Combo(L"SideEdge", s.GetNamedBoolean(L"left", false) ? L"left" : L"right", { { L"left", Str(L"wSideLeft") }, { L"right", Str(L"wSideRight") } }));
+            auto screens = s.GetNamedArray(L"screens", JsonArray());
+            if (screens.Size() > 1)
+            {
+                std::wstring cur = std::to_wstring((long long)s.GetNamedNumber(L"screen", 0));
+                std::wstring c;
+                for (auto const& v : screens)
+                {
+                    auto o = v.GetObject();
+                    std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id", 0));
+                    c += Opt(id.c_str(), Esc(std::wstring(o.GetNamedString(L"name", L"").c_str())), id == cur);
+                }
+                x += Card(L"&#xE7F4;", Str(L"wSideScreen"), L"", ComboOf(L"SideScreen", c));
+            }
+            return x;
         }
-
-        std::wstring SizePair(const std::wstring& name, double value, std::vector<std::pair<std::wstring, double>> const& presets, double mn, double mx);
 
         // One widget's group: what it shows, then how it looks (size, then its background as a
         // box's: color, transparency, blur), then lock and remove.
@@ -678,35 +998,38 @@ namespace dbx
             else if (kind == L"weather") also(place.empty() ? Str(L"wNoPlace") : place);
             else if (kind == L"photos") also(Esc(folder.substr(folder.find_last_of(L'\\') == std::wstring::npos ? 0 : folder.find_last_of(L'\\') + 1)));
             else if (kind == L"stocks") also(Esc(symbols));
-            if (locked) also(Str(L"wLocked"));
-
-            std::wstring x = L"<Expander x:Name=\"" + p + L"Exp\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" Margin=\"0,0,0,2\"" + (g.wexpanded.count(id) ? L" IsExpanded=\"True\"" : L"") + L">";
-            x += L"<Expander.Header><Grid ColumnSpacing=\"16\" Padding=\"0,10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                 L"<FontIcon Glyph=\"" + std::wstring(k.glyph) + L"\" FontSize=\"20\"/><StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + Str(k.name) + L"\"/>"
-                 L"<TextBlock x:Name=\"" + p + L"Sum\" Text=\"" + sum + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextTrimming=\"CharacterEllipsis\"/></StackPanel></Grid></Expander.Header>";
-            x += L"<StackPanel Spacing=\"4\">";
+            else if (kind == L"notes")
+            {
+                std::wstring t = o.GetNamedString(L"notePlain", L"").c_str();
+                t = t.substr(0, t.find(L'\n'));
+                if (t.size() > 48) t = t.substr(0, 47) + L"\x2026";
+                also(Esc(t));
+            }
+            else if (kind == L"todo") also(Fill(Str(L"wLeft"), L"{n}", std::to_wstring((long long)o.GetNamedNumber(L"left", 0))));
+            if (o.GetNamedBoolean(L"inSidebar", false)) also(Str(L"wInSideShort"));
+            else if (locked) also(Str(L"wLocked"));
 
             // What it shows.
-            std::wstring look;
+            std::wstring x, look;
             if (kind == L"clock")
             {
                 x += WHead(Str(L"wHeadTime"), true);
                 x += PlaceCard(p, place.empty() ? Str(L"wLocalDesc") : place, true, !place.empty());
                 if (!analog)
-                    x += Card(L"&#xE823;", Str(L"wH24"), L"", WCombo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
+                    x += Card(L"&#xE823;", Str(L"wH24"), L"", Combo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
                 x += Card(L"&#xE916;", Str(analog ? L"wSecondsHand" : L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", analog)));
                 x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
-                look += Card(L"&#xE823;", Str(L"wFace"), L"", WCombo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
+                look += Card(L"&#xE823;", Str(L"wFace"), L"", Combo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
                 if (analog)
                 {
                     look += Card(L"&#xE8D2;", Str(L"wNumbers"), L"", Toggle(p + L"Numbers", flag(L"numbers", false)));
-                    look += Card(L"&#xE7A8;", Str(L"wMarks"), L"", WCombo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
+                    look += Card(L"&#xE7A8;", Str(L"wMarks"), L"", Combo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
                 }
                 else
                 {
-                    look += Card(L"&#xE8DD;", Str(L"wWeight"), L"", WCombo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"regular", Str(L"wWeightRegular") }, { L"", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
+                    look += Card(L"&#xE8DD;", Str(L"wWeight"), L"", Combo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"regular", Str(L"wWeightRegular") }, { L"", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
                     if (size != L"s")
-                        look += Card(L"&#xE8E3;", Str(L"wAlign"), L"", WCombo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
+                        look += Card(L"&#xE8E3;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
                 }
             }
             else if (kind == L"calendar")
@@ -720,49 +1043,88 @@ namespace dbx
                 x += WHead(Str(L"wWeather"), true);
                 x += PlaceCard(p, place.empty() ? Str(L"wNoPlace") : place, false, !place.empty());
                 std::wstring u = o.GetNamedString(L"units", L"c").c_str();
-                x += Card(L"&#xE9CA;", Str(L"wUnits"), L"", WCombo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
+                x += Card(L"&#xE9CA;", Str(L"wUnits"), L"", Combo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
                 if (size == L"m")
-                    x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", WCombo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") } }));
+                    x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") } }));
             }
             else if (kind == L"photos")
             {
                 x += WHead(Str(L"wPhotos"), true);
-                x += Card(L"&#xE8B7;", Str(L"wFolder"), Esc(folder), L"<Button x:Name=\"" + p + L"Pick\" Content=\"" + Str(L"wFolderPick") + L"\" MinWidth=\"120\"/>", p + L"FolderNow");
+                x += Card(L"&#xE8B7;", Str(L"wFolder"), Esc(folder), Btn(p + L"Pick", Str(L"wFolderPick")), p + L"FolderNow");
                 int every = _wtoi(opt(L"every").c_str());
                 std::wstring ev = std::to_wstring(every <= 0 ? 60 : every);
-                x += Card(L"&#xE916;", Str(L"wEvery"), L"", WCombo(p + L"Every", ev, { { L"10", Str(L"wEvery10") }, { L"30", Str(L"wEvery30") }, { L"60", Str(L"wEvery60") }, { L"300", Str(L"wEvery300") }, { L"900", Str(L"wEvery900") }, { L"3600", Str(L"wEvery3600") } }));
-                x += Card(L"&#xE8AB;", Str(L"wTransition"), L"", WCombo(p + L"Transition", opt(L"transition"), { { L"", Str(L"wTrFade") }, { L"slide", Str(L"wTrSlide") }, { L"zoom", Str(L"wTrZoom") }, { L"flip", Str(L"wTrFlip") }, { L"kenburns", Str(L"wTrKen") }, { L"none", Str(L"wTrNone") } }));
+                x += Card(L"&#xE916;", Str(L"wEvery"), L"", Combo(p + L"Every", ev, { { L"10", Str(L"wEvery10") }, { L"30", Str(L"wEvery30") }, { L"60", Str(L"wEvery60") }, { L"300", Str(L"wEvery300") }, { L"900", Str(L"wEvery900") }, { L"3600", Str(L"wEvery3600") } }));
+                x += Card(L"&#xE8AB;", Str(L"wTransition"), L"", Combo(p + L"Transition", opt(L"transition"), { { L"", Str(L"wTrFade") }, { L"slide", Str(L"wTrSlide") }, { L"zoom", Str(L"wTrZoom") }, { L"flip", Str(L"wTrFlip") }, { L"kenburns", Str(L"wTrKen") }, { L"none", Str(L"wTrNone") } }));
                 x += Card(L"&#xE8B1;", Str(L"wShuffle"), L"", Toggle(p + L"Shuffle", flag(L"shuffle", true)));
                 x += Card(L"&#xE8B7;", Str(L"wSub"), L"", Toggle(p + L"Sub", flag(L"sub", true)));
-                look += Card(L"&#xEB9F;", Str(L"wFrame"), L"", WCombo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
-                look += Card(L"&#xE9A6;", Str(L"wFit"), L"", WCombo(p + L"Fit", opt(L"fit"), { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
+                look += Card(L"&#xEB9F;", Str(L"wFrame"), L"", Combo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
+                look += Card(L"&#xE9A6;", Str(L"wFit"), L"", Combo(p + L"Fit", opt(L"fit"), { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
                 look += Card(L"&#xE8EC;", Str(L"wCaption"), L"", Toggle(p + L"Caption", flag(L"caption", false)));
             }
             else if (kind == L"stocks")
             {
                 x += WHead(Str(L"wStocks"), true);
-                x += Card(L"&#xE9D2;", Str(L"wSymbols"), Str(L"wSymbolsDesc"), L"<TextBox x:Name=\"" + p + L"Symbols\" Text=\"" + Esc(symbols) + L"\" Width=\"260\" PlaceholderText=\"AAPL, MSFT, ^GSPC\"/>");
+                x += Card(L"&#xE9D2;", Str(L"wSymbols"), Str(L"wSymbolsDesc"), TextField(p + L"Symbols", Esc(symbols), L"AAPL, MSFT, ^GSPC"));
+            }
+            else if (kind == L"notes")
+            {
+                x += WHead(Str(L"wNotes"), true);
+                x += WNote(Str(L"wNoteHint"));
+                x += Card(L"&#xE8AC;", Str(L"wNoteTitle"), Str(L"wNoteTitleDesc"), TextField(p + L"NoteTitle", Esc(opt(L"title")), Str(L"wNoteTitleHint")));
+                x += Card(L"&#xE823;", Str(L"wStamp"), Str(L"wStampDesc"), Toggle(p + L"Stamp", flag(L"stamp", false)));
+                look += Card(L"&#xE70B;", Str(L"wNoteStyle"), Str(L"wNoteStyleDesc"), Combo(p + L"NoteStyle", opt(L"notestyle"), { { L"", Str(L"wNotePlain") }, { L"sticky", Str(L"wNoteSticky") }, { L"lined", Str(L"wNoteLined") } }));
+                look += Card(L"&#xE790;", Str(L"wPaper"), Str(L"wPaperDesc"), Combo(p + L"Paper", opt(L"paper"), { { L"", Str(L"wPaperYellow") }, { L"orange", Str(L"wPaperOrange") }, { L"pink", Str(L"wPaperPink") }, { L"purple", Str(L"wPaperPurple") }, { L"blue", Str(L"wPaperBlue") }, { L"green", Str(L"wPaperGreen") } }));
+                look += Card(L"&#xE8E9;", Str(L"wFSize"), L"", NumSlider(p + L"FSize", o.GetNamedNumber(L"fsize", 14), 10, 28, 1, L"px", o.GetNamedNumber(L"fsizeDef", 14)));
+                look += Card(L"&#xE8DD;", Str(L"wWeight"), L"", Combo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"", Str(L"wWeightRegular") }, { L"semibold", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
+                look += Card(L"&#xE8E4;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"", Str(L"wAlignLeft") }, { L"center", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
+            }
+            else if (kind == L"todo")
+            {
+                x += WHead(Str(L"wTodo"), true);
+                x += Card(L"&#xE8AC;", Str(L"wTodoTitle"), Str(L"wTodoTitleDesc"), TextField(p + L"TodoTitle", Esc(opt(L"title")), Str(L"wTodoTitleHint")));
+                x += Card(L"&#xE8EF;", Str(L"wCount"), L"", Toggle(p + L"Count", flag(L"count", true)));
+                x += Card(L"&#xE73A;", Str(L"wHideDone"), Str(L"wHideDoneDesc"), Toggle(p + L"HideDone", flag(L"hidedone", false)));
+                x += Card(L"&#xE894;", Str(L"wClearDone"), Str(L"wClearDoneDesc"), Btn(p + L"ClearDone", Str(L"wClearDoneButton")));
+            }
+            else if (kind == L"system")
+            {
+                x += WHead(Str(L"wSystem"), true);
+                x += Card(L"&#xEDA2;", Str(L"wShowDisk"), Str(L"wShowDiskDesc"), Toggle(p + L"Disk", flag(L"disk", true)));
+                x += Card(L"&#xE968;", Str(L"wShowNet"), L"", Toggle(p + L"Net", flag(L"net", true)));
+                look += Card(L"&#xE950;", Str(L"wCpuColor"), Str(L"wAutoAccent"), PaletteBox(p + L"CpuColor", opt(L"cpucolor")));
+                look += Card(L"&#xE964;", Str(L"wMemColor"), L"", PaletteBox(p + L"MemColor", opt(L"memcolor")));
+                look += Card(L"&#xEDA2;", Str(L"wDiskColor"), L"", PaletteBox(p + L"DiskColor", opt(L"diskcolor")));
+                look += Card(L"&#xE968;", Str(L"wNetColor"), Str(L"wNetColorDesc"), PaletteBox(p + L"NetColor", opt(L"netcolor")));
+            }
+            else if (kind == L"media")
+            {
+                x += WHead(Str(L"wMedia"), true);
+                x += WNote(Str(L"wMediaHint"));
+                x += Card(L"&#xEB9F;", Str(L"wShowArt"), L"", Toggle(p + L"Art", flag(L"art", true)));
+                x += Card(L"&#xE916;", Str(L"wShowProgress"), Str(L"wShowProgressDesc"), Toggle(p + L"Progress", flag(L"progress", true)));
+                x += Card(L"&#xE71D;", Str(L"wShowApp"), L"", Toggle(p + L"AppName", flag(L"appname", true)));
+                look += Card(L"&#xE71A;", Str(L"wArtRadius"), Str(L"wArtRadiusDesc"),
+                             NumSlider(p + L"ArtRadius", o.GetNamedNumber(L"artradius", 6), 0, 32, 1, L"px", o.GetNamedNumber(L"artradiusDef", 6)));
             }
 
             // How it looks: its size, its own options, and (a photo frame's frame is its
             // background) a background as a box has, its color, transparency and blur under it.
             x += WHead(Str(L"wHeadLook"));
-            x += Card(L"&#xE740;", Str(L"wSize"), L"", WCombo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
+            x += Card(L"&#xE740;", Str(L"wSize"), L"", Combo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
             x += look;
             // Its text: font, color, accent (what has one: the calendar's today, a hand's seconds).
             if (kind != L"photos")
             {
                 x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
-                if (kind == L"calendar" || analog)
+                if (kind == L"calendar" || analog || kind == L"todo")
                     x += Card(L"&#xE790;", Str(L"wAccent"), L"", PaletteBox(p + L"Accent", opt(L"accent")));
             }
             if (!analog)
             {
                 std::wstring r = opt(L"radius");
-                double rad = r.empty() ? g.data.GetNamedObject(L"look", JsonObject()).GetNamedNumber(L"radius", 8) : _wtof(r.c_str());
-                x += Card(L"&#xE71A;", Str(L"corners"), L"",
-                          SizePair(p + L"Radius", rad, { { Str(L"cornerSquare"), 0 }, { Str(L"cornerSlight"), 4 }, { Str(L"cornerNormal"), 8 }, { Str(L"cornerRound"), 14 } }, 0, 32));
+                double boxes = g.data.GetNamedObject(L"look", JsonObject()).GetNamedNumber(L"radius", 8);
+                x += Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(p + L"Radius", r.empty() ? boxes : _wtof(r.c_str()), 0, 32, 1, L"px", boxes));
             }
             x += Card(L"&#xE7C4;", Str(L"wShadow"), L"", Toggle(p + L"Shadow", flag(L"shadow", true)));
             if (kind != L"photos")
@@ -775,15 +1137,16 @@ namespace dbx
                         x += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", false)));
                         x += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
                     }
-                    x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()));
+                    x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()), g.data.GetNamedObject(L"default", JsonObject()));
                 }
             }
             x += Card(L"&#xE768;", Str(L"wAnim"), Str(L"wAnimDesc"), Toggle(p + L"Anim", flag(L"anim", true)));
 
-            x += L"<Rectangle Height=\"1\" Fill=\"{ThemeResource DividerStrokeColorDefaultBrush}\" Margin=\"0,12,0,8\"/>";
-            x += Card(L"&#xE72E;", Str(L"wLock"), Str(L"wLockDesc"), Toggle(p + L"Lock", locked));
-            x += Card(L"&#xE74D;", Str(L"wRemove"), L"", L"<Button x:Name=\"" + p + L"Remove\" Content=\"" + Str(L"wRemoveButton") + L"\" MinWidth=\"120\"/>");
-            return x + L"</StackPanel></Expander>";
+            bool side = o.GetNamedBoolean(L"inSidebar", false);
+            x += Card(L"&#xE8A0;", Str(L"wInSide"), Str(L"wInSideDesc"), Toggle(p + L"Side", side));
+            if (!side) x += Card(L"&#xE72E;", Str(L"wLock"), Str(L"wLockDesc"), Toggle(p + L"Lock", locked));
+            x += Card(L"&#xE74D;", Str(L"wRemove"), L"", Btn(p + L"Remove", Str(L"wRemoveButton")));
+            return Group(p + L"Exp", k.glyph, Str(k.name), g.wexpanded.count(id) > 0, x, sum, p + L"Sum");
         }
 
         // Widgets: add one, each one's options, and the calendar's holidays and events.
@@ -792,12 +1155,10 @@ namespace dbx
             auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
             auto list = wd.GetNamedArray(L"list", JsonArray());
             std::wstring x = Section(Str(L"wAdd"));
-            x += L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions>";
-            for (size_t i = 0; i < std::size(kWKinds); i++) x += L"<ColumnDefinition Width=\"*\"/>";
-            x += L"</Grid.ColumnDefinitions>";
-            for (size_t i = 0; i < std::size(kWKinds); i++) x += L"<Grid Grid.Column=\"" + std::to_wstring(i) + L"\">" + WAddButton(kWKinds[i]) + L"</Grid>";
-            x += L"</Grid>";
-            x += L"<TextBlock Text=\"" + Str(L"wAddNote") + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\" Margin=\"1,4,0,0\"/>";
+            std::vector<std::wstring> adds;
+            for (auto const& k : kWKinds) adds.push_back(WAddButton(k));
+            x += TileGrid(adds, 5, 128) + Caption(Str(L"wAddNote"));
+            x += WSidebar(wd.GetNamedObject(L"sidebar", JsonObject()));
             x += Section(Str(L"wYours"));
             if (list.Size() == 0) x += Note(Str(L"wNone"));
             bool anyCal = false;
@@ -814,7 +1175,7 @@ namespace dbx
             std::wstring hol = cal.GetNamedString(L"holidays", L"").c_str(), region = cal.GetNamedString(L"region", L"").c_str();
             std::wstring here = region == L"PL" ? Str(L"wHolPL") : region == L"US" ? Str(L"wHolUS") : Esc(region);
             x += Card(L"&#xE787;", Str(L"wHolidays"), Str(L"wHolidaysDesc"),
-                      WCombo(L"CalHolidays", hol, { { L"", Fill(Str(L"wHolRegion"), L"{r}", here) }, { L"PL", Str(L"wHolPL") }, { L"US", Str(L"wHolUS") }, { L"none", Str(L"wHolNone") } }));
+                      Combo(L"CalHolidays", hol, { { L"", Fill(Str(L"wHolRegion"), L"{r}", here) }, { L"PL", Str(L"wHolPL") }, { L"US", Str(L"wHolUS") }, { L"none", Str(L"wHolNone") } }));
             x += Section(Str(L"wEvents"));
             if (events.Size() == 0) x += Note(Str(L"wNoEvents"));
             for (uint32_t i = 0; i < events.Size(); i++)
@@ -829,23 +1190,24 @@ namespace dbx
                 x += Card(yearly ? L"&#xE8EE;" : L"&#xE787;", Esc(std::wstring(e.GetNamedString(L"title", L"").c_str())), when, IconButton(L"CalDel" + std::to_wstring(i), L"&#xE74D;", Str(L"wEventDel"), true));
             }
             // A new event: what, the day, the time if it has one, and whether it comes back each year.
-            x += L"<Border x:Name=\"CalAdd\" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\" CornerRadius=\"{StaticResource ControlCornerRadius}\" Padding=\"16,12\" Margin=\"0,4,0,0\">"
-                 L"<Grid RowSpacing=\"10\" ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+            x += L"<Border x:Name=\"CalAdd\" Style=\"{StaticResource DbxCardStyle}\" Margin=\"0,4,0,0\">"
+                 L"<Grid RowSpacing=\"8\" ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
                  L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
-                 L"<FontIcon Glyph=\"&#xE710;\" FontSize=\"20\" VerticalAlignment=\"Center\"/>"
+                 L"<FontIcon Glyph=\"&#xE710;\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"/>"
                  L"<TextBox x:Name=\"CalTitle\" Grid.Column=\"1\" PlaceholderText=\"" + Str(L"wEventTitle") + L"\" AutomationProperties.Name=\"" + Str(L"wEventTitle") + L"\"/>"
-                 L"<Button x:Name=\"CalAddBtn\" Grid.Column=\"2\" Style=\"{StaticResource AccentButtonStyle}\" Content=\"" + Str(L"wEventAdd") + L"\" MinWidth=\"120\"/>"
-                 L"<StackPanel Grid.Row=\"1\" Grid.Column=\"1\" Grid.ColumnSpan=\"2\" Orientation=\"Horizontal\" Spacing=\"8\">"
+                 L"<Grid Grid.Column=\"2\">" + Btn(L"CalAddBtn", Str(L"wEventAdd"), true, true) + L"</Grid>"
+                 L"<Grid Tag=\"Flow\" Grid.Row=\"1\" Grid.Column=\"1\" Grid.ColumnSpan=\"2\" ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                 L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
                  L"<CalendarDatePicker x:Name=\"CalDate\" PlaceholderText=\"" + Str(L"wEventDate") + L"\" MinWidth=\"170\" AutomationProperties.Name=\"" + Str(L"wEventDate") + L"\"/>"
-                 L"<TimePicker x:Name=\"CalTime\" MinWidth=\"0\" AutomationProperties.Name=\"" + Str(L"wEventTime") + L"\"/>"
-                 L"<CheckBox x:Name=\"CalYearly\" Content=\"" + Str(L"wYearly") + L"\" MinWidth=\"0\" Margin=\"8,0,0,0\"/></StackPanel></Grid></Border>";
+                 L"<TimePicker x:Name=\"CalTime\" Grid.Column=\"1\" MinWidth=\"0\" AutomationProperties.Name=\"" + Str(L"wEventTime") + L"\"/>"
+                 L"<CheckBox x:Name=\"CalYearly\" Grid.Column=\"2\" Content=\"" + Str(L"wYearly") + L"\" MinWidth=\"0\"/></Grid></Grid></Border>";
             return x;
         }
 
         std::wstring PageColors()
         {
-            std::wstring x = StyleCards(L"Def", g.data.GetNamedObject(L"default", JsonObject()));
-            x += Card(L"&#xE8B3;", Str(L"applyAll"), Str(L"applyAllDesc"), L"<Button x:Name=\"ApplyAll\" Content=\"" + Str(L"apply") + L"\" MinWidth=\"120\"/>");
+            std::wstring x = StyleCards(L"Def", g.data.GetNamedObject(L"default", JsonObject()), g.data.GetNamedObject(L"defaults", JsonObject()).GetNamedObject(L"style", JsonObject()));
+            x += Card(L"&#xE8B3;", Str(L"applyAll"), Str(L"applyAllDesc"), Btn(L"ApplyAll", Str(L"apply")));
             return x;
         }
 
@@ -856,15 +1218,14 @@ namespace dbx
             std::wstring x;
             // Without rules, Sort now makes boxes by type (with a rule for each) instead of doing nothing.
             bool none = so.GetNamedArray(L"rules", JsonArray()).Size() == 0;
-            x += Card(L"&#xE8CB;", Str(none ? L"sortTemplate" : L"sortNow"), Str(none ? L"sortTemplateDesc" : L"sortNowDesc"), L"<Button x:Name=\"SortNow\" Style=\"{StaticResource AccentButtonStyle}\" Content=\"" + Str(none ? L"sortTemplateButton" : L"sortNowButton") + L"\" MinWidth=\"120\"/>");
+            x += Card(L"&#xE8CB;", Str(none ? L"sortTemplate" : L"sortNow"), Str(none ? L"sortTemplateDesc" : L"sortNowDesc"), Btn(L"SortNow", Str(none ? L"sortTemplateButton" : L"sortNowButton"), true, true));
             x += Card(L"&#xE72E;", Str(L"keepSorted"), Str(L"keepSortedDesc"), Toggle(L"KeepSorted", so.GetNamedBoolean(L"keep", false)));
             x += Card(L"&#xE8F4;", Str(L"newTo"), Str(L"newToDesc"), TargetBox(L"NewTo", so.GetNamedNumber(L"newTo", 0), Str(L"newToNone")));
             x += Section(Str(L"rulesList"));
             auto rules = so.GetNamedArray(L"rules", JsonArray());
             if (rules.Size() == 0) x += Note(Str(L"noRules"));
             for (uint32_t i = 0; i < rules.Size(); i++) x += RuleCard(rules.GetObjectAt(i), i, rules.Size());
-            x += L"<Button x:Name=\"AddRule\" Margin=\"0,8,0,0\"" + std::wstring(anyTarget ? L"" : L" IsEnabled=\"False\"") +
-                 L"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><FontIcon Glyph=\"&#xE710;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"addRule") + L"\"/></StackPanel></Button>";
+            x += AddButton(L"AddRule", Str(L"addRule"), anyTarget);
             return x;
         }
 
@@ -873,8 +1234,7 @@ namespace dbx
             auto tb = g.data.GetNamedObject(L"tabs", JsonObject());
             std::wstring ts = tb.GetNamedString(L"style", L"pills").c_str();
             std::wstring x = Card(L"&#xE771;", Str(L"tabStyle"), Str(L"tabStyleDesc"),
-                      L"<ComboBox x:Name=\"TabStyle\" MinWidth=\"220\">" + Opt(L"pills", Str(L"tabPills"), ts == L"pills") + Opt(L"underline", Str(L"tabUnderline"), ts == L"underline") +
-                          Opt(L"segments", Str(L"tabSegments"), ts == L"segments") + L"</ComboBox>");
+                      Combo(L"TabStyle", ts, { { L"pills", Str(L"tabPills") }, { L"underline", Str(L"tabUnderline") }, { L"segments", Str(L"tabSegments") } }));
             x += Card(L"&#xE7C9;", Str(L"tabHover"), Str(L"tabHoverDesc"), Toggle(L"TabHover", tb.GetNamedBoolean(L"hoverSwitch", false)));
             x += Card(L"&#xE71B;", Str(L"tabCombine"), Str(L"tabCombineDesc"), Toggle(L"TabCombine", tb.GetNamedBoolean(L"combine", true)));
             return x;
@@ -888,7 +1248,7 @@ namespace dbx
 
         // A tiny picture of a preset: two boxes on a wallpaper, one with a single title (its
         // position) and one with two tabs (the tab style), each with the title bar and corners.
-        std::wstring PresetPreview(JsonObject const& p, bool selected)
+        std::wstring PresetPreview(JsonObject const& p)
         {
             std::wstring id = p.GetNamedString(L"id").c_str();
             std::wstring bar = p.GetNamedString(L"titleBar").c_str();
@@ -911,18 +1271,19 @@ namespace dbx
             std::wstring single = L"<Grid Margin=\"6,0\">" + std::wstring(L"<TextBlock Text=\"") + Str(L"previewTab1") + L"\" FontSize=\"" + Num(fs) + L"\" FontWeight=\"SemiBold\" Foreground=\"White\" VerticalAlignment=\"Center\" HorizontalAlignment=\"" +
                                  (align == L"left" ? L"Left" : L"Center") + L"\"/></Grid>";
             std::wstring t1 = Str(L"previewTab1"), t2 = Str(L"previewTab2");
+            // (The tabs' corners follow the box's, as they do on the desktop.)
+            auto tabR = [&](double inset) { return Num(std::clamp((p.GetNamedNumber(L"radius") - inset) * 0.7, 0.0, 9.0)); };
             std::wstring tabRow;
             if (tabs == L"underline")
                 tabRow = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\" Margin=\"6,0\" VerticalAlignment=\"Center\"><Grid>" + text(t1, true, 1) +
                          L"<Rectangle Height=\"2\" RadiusX=\"1\" RadiusY=\"1\" VerticalAlignment=\"Bottom\" Margin=\"0,0,0,-4\" Fill=\"{ThemeResource AccentFillColorDefaultBrush}\"/></Grid>" + text(t2, false, 0.62) + L"</StackPanel>";
             else if (tabs == L"segments")
-                tabRow = L"<Border Background=\"#40000000\" CornerRadius=\"4\" Padding=\"2\" Margin=\"4,0\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Center\"><StackPanel Orientation=\"Horizontal\" Spacing=\"2\"><Border Background=\"#2EFFFFFF\" CornerRadius=\"3\" Padding=\"5,0\">" +
+                tabRow = L"<Border Background=\"#40000000\" CornerRadius=\"" + tabR(1) + L"\" Padding=\"2\" Margin=\"4,0\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Center\"><StackPanel Orientation=\"Horizontal\" Spacing=\"2\"><Border Background=\"#2EFFFFFF\" CornerRadius=\"" + tabR(3) + L"\" Padding=\"5,0\">" +
                          text(t1, true, 1) + L"</Border><Border Padding=\"5,0\">" + text(t2, false, 0.62) + L"</Border></StackPanel></Border>";
             else
-                tabRow = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"2\" Margin=\"4,0\" VerticalAlignment=\"Center\"><Border Background=\"#33FFFFFF\" CornerRadius=\"4\" Padding=\"5,1\">" + text(t1, true, 1) +
+                tabRow = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"2\" Margin=\"4,0\" VerticalAlignment=\"Center\"><Border Background=\"#33FFFFFF\" CornerRadius=\"" + tabR(2) + L"\" Padding=\"5,1\">" + text(t1, true, 1) +
                          L"</Border><Border Padding=\"5,1\">" + text(t2, false, 0.62) + L"</Border></StackPanel>";
-            std::wstring x = L"<Button x:Name=\"Preset_" + id + L"\" Padding=\"6\" Background=\"Transparent\" BorderThickness=\"2\" CornerRadius=\"8\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" BorderBrush=\"" +
-                             (selected ? L"{ThemeResource AccentFillColorDefaultBrush}" : L"Transparent") + L"\">";
+            std::wstring x = L"<Button x:Name=\"Preset_" + id + L"\" AutomationProperties.Name=\"" + Str((L"preset_" + id).c_str()) + L"\" Padding=\"6\" Background=\"Transparent\" BorderThickness=\"2\" CornerRadius=\"8\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" BorderBrush=\"Transparent\">";
             x += L"<StackPanel Spacing=\"6\"><Grid Height=\"92\" CornerRadius=\"5\" Padding=\"10\" ColumnSpacing=\"8\"><Grid.Background><LinearGradientBrush StartPoint=\"0,0\" EndPoint=\"1,1\"><GradientStop Color=\"#FF2F4F7F\" Offset=\"0\"/><GradientStop Color=\"#FFB4643A\" Offset=\"1\"/></LinearGradientBrush></Grid.Background>"
                  L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"1.25*\"/></Grid.ColumnDefinitions>";
             x += box(L"0", single) + box(L"1", tabRow);
@@ -930,72 +1291,32 @@ namespace dbx
             return x;
         }
 
-        // A size with presets: a slider for the exact value and a list of named sizes ("Custom"
-        // when the slider is between them).
-        std::wstring SizePair(const std::wstring& name, double value, std::vector<std::pair<std::wstring, double>> const& presets, double mn, double mx)
-        {
-            std::wstring items;
-            bool any = false;
-            for (auto const& p : presets)
-            {
-                bool s = std::fabs(p.second - value) < 0.01;
-                any |= s;
-                items += Opt(Num(p.second), p.first, s);
-            }
-            items += Opt(L"custom", Str(L"sizeCustom"), !any);
-            return L"<StackPanel Orientation=\"Horizontal\" Spacing=\"12\"><Slider x:Name=\"" + name + L"Slider\" Minimum=\"" + Num(mn) + L"\" Maximum=\"" + Num(mx) +
-                   L"\" StepFrequency=\"1\" SnapsTo=\"StepValues\" Width=\"160\" VerticalAlignment=\"Center\" Value=\"" + Num(value) + L"\"/><ComboBox x:Name=\"" + name + L"Preset\" MinWidth=\"190\">" + items + L"</ComboBox></StackPanel>";
-        }
-
         std::wstring PageLook()
         {
             auto lk = g.data.GetNamedObject(L"look", JsonObject());
-            std::wstring cur = lk.GetNamedString(L"preset", L"").c_str();
             std::wstring bar = lk.GetNamedString(L"titleBar", L"band").c_str();
             std::wstring align = lk.GetNamedString(L"align", L"center").c_str();
             auto presets = lk.GetNamedArray(L"presets", JsonArray());
-            std::wstring x = Note(Str(L"presetsDesc"));
-            uint32_t rows = (presets.Size() + 2) / 3;
-            x += L"<Grid ColumnSpacing=\"8\" RowSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions><Grid.RowDefinitions>";
-            for (uint32_t i = 0; i < rows; i++) x += L"<RowDefinition Height=\"Auto\"/>";
-            x += L"</Grid.RowDefinitions>";
-            for (uint32_t i = 0; i < presets.Size(); i++)
-            {
-                auto p = presets.GetObjectAt(i);
-                x += L"<Grid Grid.Row=\"" + std::to_wstring(i / 3) + L"\" Grid.Column=\"" + std::to_wstring(i % 3) + L"\">" + PresetPreview(p, cur == p.GetNamedString(L"id").c_str()) + L"</Grid>";
-            }
-            x += L"</Grid>";
+            std::wstring x = Section(Str(L"presets")) + Note(Str(L"presetsDesc"));
+            std::vector<std::wstring> tiles;
+            for (auto const& v : presets) tiles.push_back(PresetPreview(v.GetObject()));
+            x += TileGrid(tiles, 3, 150);
             x += Section(Str(L"fineTune"));
             x += Card(L"&#xE737;", Str(L"titleBar"), Str(L"titleBarDesc"),
-                      L"<ComboBox x:Name=\"LookBar\" MinWidth=\"220\">" + Opt(L"band", Str(L"barBand"), bar == L"band") + Opt(L"solid", Str(L"barSolid"), bar == L"solid") +
-                          Opt(L"line", Str(L"barLine"), bar == L"line") + Opt(L"clear", Str(L"barClear"), bar == L"clear") + L"</ComboBox>");
-            x += Card(L"&#xE706;", Str(L"bandStrength"), L"",
-                      L"<Slider x:Name=\"LookBand\" Minimum=\"0\" Maximum=\"60\" StepFrequency=\"2\" SnapsTo=\"StepValues\" Width=\"220\" Value=\"" + Num(std::round(lk.GetNamedNumber(L"band", 0.22) * 100.0)) + L"\"" +
-                          (bar == L"band" ? L"" : L" IsEnabled=\"False\"") + L"/>");
-            x += Card(L"&#xE8E3;", Str(L"titleAlign"), Str(L"titleAlignDesc"),
-                      L"<ComboBox x:Name=\"LookAlign\" MinWidth=\"220\">" + Opt(L"center", Str(L"alignCenter"), align == L"center") + Opt(L"left", Str(L"alignLeft"), align == L"left") + L"</ComboBox>");
-            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"),
-                      SizePair(L"LookSize", lk.GetNamedNumber(L"titleSize", 13), { { Str(L"sizeSmall"), 12 }, { Str(L"sizeNormal"), 13 }, { Str(L"sizeLarge"), 15 }, { Str(L"sizeXLarge"), 17 } }, 10, 22));
-            x += Card(L"&#xE71A;", Str(L"corners"), Str(L"cornersDesc"),
-                      SizePair(L"LookRadius", lk.GetNamedNumber(L"radius", 8), { { Str(L"cornerSquare"), 0 }, { Str(L"cornerSlight"), 4 }, { Str(L"cornerNormal"), 8 }, { Str(L"cornerRound"), 14 } }, 0, 20));
+                      Combo(L"LookBar", bar, { { L"band", Str(L"barBand") }, { L"solid", Str(L"barSolid") }, { L"line", Str(L"barLine") }, { L"clear", Str(L"barClear") } }));
+            x += Card(L"&#xE706;", Str(L"bandStrength"), L"", Percent(L"LookBand", lk.GetNamedNumber(L"band", 0.22), Def(L"look", L"band", 0.22), 0, 60, 1, bar == L"band"));
+            x += Card(L"&#xE8E3;", Str(L"titleAlign"), Str(L"titleAlignDesc"), Combo(L"LookAlign", align, { { L"center", Str(L"alignCenter") }, { L"left", Str(L"alignLeft") } }));
+            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"), NumSlider(L"LookSize", lk.GetNamedNumber(L"titleSize", 13), 10, 22, 1, L"px", Def(L"look", L"titleSize", 13)));
+            x += Card(L"&#xE71A;", Str(L"corners"), Str(L"cornersDesc"), NumSlider(L"LookRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", Def(L"look", L"radius", 8)));
             x += Card(L"&#xE7B3;", Str(L"titlesHover"), Str(L"titlesHoverDesc"), Toggle(L"TitlesHover", lk.GetNamedBoolean(L"titlesHover", false)));
             x += Card(L"&#xE8CB;", Str(L"scrollHover"), Str(L"scrollHoverDesc"), Toggle(L"ScrollHover", lk.GetNamedBoolean(L"scrollHover", false)));
             std::wstring font = lk.GetNamedString(L"titleFont", L"").c_str(), weight = lk.GetNamedString(L"titleWeight", L"semibold").c_str(), ol = lk.GetNamedString(L"outline", L"").c_str();
-            std::wstring fonts = L"<ComboBox x:Name=\"LookFont\" MinWidth=\"220\">" + Opt(L"", Str(L"fontDefault"), font.empty());
-            for (const wchar_t* f : { L"Segoe UI Variable Display", L"Bahnschrift", L"Georgia", L"Consolas", L"Segoe Print", L"Comic Sans MS" })
-                fonts += L"<ComboBoxItem Tag=\"" + std::wstring(f) + L"\"" + Sel(font == f) + L"><TextBlock Text=\"" + f + L"\" FontFamily=\"" + f + L"\"/></ComboBoxItem>";
-            fonts += L"</ComboBox>";
-            x += Card(L"&#xE8D2;", Str(L"titleFont"), Str(L"titleFontDesc"), fonts);
+            x += Card(L"&#xE8D2;", Str(L"titleFont"), Str(L"titleFontDesc"), FontBox(L"LookFont", font));
             x += Card(L"&#xE8DD;", Str(L"titleWeight"), Str(L"titleWeightDesc"),
-                      L"<ComboBox x:Name=\"LookWeight\" MinWidth=\"220\">" + Opt(L"light", Str(L"weightLight"), weight == L"light") + Opt(L"normal", Str(L"weightNormal"), weight == L"normal") +
-                          Opt(L"semibold", Str(L"weightSemibold"), weight == L"semibold") + Opt(L"bold", Str(L"weightBold"), weight == L"bold") + L"</ComboBox>");
+                      Combo(L"LookWeight", weight, { { L"light", Str(L"weightLight") }, { L"normal", Str(L"weightNormal") }, { L"semibold", Str(L"weightSemibold") }, { L"bold", Str(L"weightBold") } }));
             x += Card(L"&#xE739;", Str(L"outline"), Str(L"outlineDesc"),
-                      L"<ComboBox x:Name=\"LookOutline\" MinWidth=\"220\">" + Opt(L"", Str(L"outlineFaint"), ol.empty()) + Opt(L"none", Str(L"outlineNone"), ol == L"none") +
-                          Opt(L"accent", Str(L"outlineAccent"), ol == L"accent") + Opt(L"box", Str(L"outlineBox"), ol == L"box") + Opt(L"white", Str(L"outlineWhite"), ol == L"white") +
-                          Opt(L"black", Str(L"outlineBlack"), ol == L"black") + L"</ComboBox>");
-            x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"",
-                      L"<Slider x:Name=\"LookOutlineW\" Minimum=\"0.5\" Maximum=\"4\" StepFrequency=\"0.5\" SnapsTo=\"StepValues\" Width=\"220\" Value=\"" + Num(lk.GetNamedNumber(L"outlineW", 1.0)) + L"\"" +
-                          (ol == L"none" ? L" IsEnabled=\"False\"" : L"") + L"/>");
+                      Combo(L"LookOutline", ol, { { L"", Str(L"outlineFaint") }, { L"none", Str(L"outlineNone") }, { L"accent", Str(L"outlineAccent") }, { L"box", Str(L"outlineBox") }, { L"white", Str(L"outlineWhite") }, { L"black", Str(L"outlineBlack") } }));
+            x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", NumSlider(L"LookOutlineW", lk.GetNamedNumber(L"outlineW", 1.0), 0.5, 4, 0.5, L"px", Def(L"look", L"outlineW", 1), ol != L"none"));
             x += Card(L"&#xE712;", Str(L"titleButtons"), Str(L"titleButtonsDesc"), Toggle(L"TitleButtons", lk.GetNamedBoolean(L"titleButtons", false)));
             return x;
         }
@@ -1003,8 +1324,7 @@ namespace dbx
         std::wstring PageTouches()
         {
             auto ex = g.data.GetNamedObject(L"extras", JsonObject());
-            std::wstring x = Note(Str(L"touchesDesc"));
-            x += Card(L"&#xE8CB;", Str(L"smoothScroll"), Str(L"smoothScrollDesc"), Toggle(L"ExSmooth", ex.GetNamedBoolean(L"smoothScroll", true)));
+            std::wstring x = Card(L"&#xE8CB;", Str(L"smoothScroll"), Str(L"smoothScrollDesc"), Toggle(L"ExSmooth", ex.GetNamedBoolean(L"smoothScroll", true)));
             x += Card(L"&#xE8B3;", Str(L"dragCount"), Str(L"dragCountDesc"), Toggle(L"ExCount", ex.GetNamedBoolean(L"dragCount", true)));
             x += Card(L"&#xE7C4;", Str(L"liftBox"), Str(L"liftBoxDesc"), Toggle(L"ExLift", ex.GetNamedBoolean(L"liftBox", true)));
             x += Card(L"&#xE71E;", Str(L"ctrlWheel"), Str(L"ctrlWheelDesc"), Toggle(L"ExWheel", ex.GetNamedBoolean(L"ctrlWheel", true)));
@@ -1017,28 +1337,9 @@ namespace dbx
             std::wstring rv = ru.GetNamedString(L"reveal", L"hover").c_str();
             std::wstring x = Card(L"&#xE70E;", Str(L"rollupEdges"), Str(L"rollupEdgesDesc"), Toggle(L"RollEdges", ru.GetNamedBoolean(L"edges", true)));
             x += Card(L"&#xE8B0;", Str(L"reveal"), Str(L"revealDesc"),
-                      L"<ComboBox x:Name=\"RollReveal\" MinWidth=\"220\">" + Opt(L"hover", Str(L"revealHover"), rv == L"hover") + Opt(L"delay", Str(L"revealDelay"), rv == L"delay") +
-                          Opt(L"click", Str(L"revealClick"), rv == L"click") + L"</ComboBox>");
+                      Combo(L"RollReveal", rv, { { L"hover", Str(L"revealHover") }, { L"delay", Str(L"revealDelay") }, { L"click", Str(L"revealClick") } }));
             x += Card(L"&#xE8B5;", Str(L"dblclick"), Str(L"dblclickDesc"), Toggle(L"RollDbl", ru.GetNamedBoolean(L"doubleClick", true)));
             return x;
-        }
-
-        // Tint choices: for all boxes ("" = none) or one box ("" = as all boxes, "off" = none).
-        std::wstring TintBox(const std::wstring& name, const std::wstring& cur, bool perBox)
-        {
-            std::wstring x = L"<ComboBox x:Name=\"" + name + L"\" MinWidth=\"210\">";
-            if (perBox) x += Opt(L"", Str(L"tintAll"), cur.empty());
-            x += Opt(perBox ? L"off" : L"", Str(L"tintNone"), perBox ? cur == L"off" : cur.empty());
-            x += L"<ComboBoxItem Tag=\"box\"" + Sel(cur == L"box") + L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><FontIcon Glyph=\"&#xE8A9;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"tintBox") + L"\"/></StackPanel></ComboBoxItem>";
-            for (auto const& c : g.data.GetNamedArray(L"colors", JsonArray()))
-            {
-                auto o = c.GetObject();
-                std::wstring rgb = o.GetNamedString(L"rgb").c_str();
-                x += L"<ComboBoxItem Tag=\"" + rgb + L"\"" + Sel(_wcsicmp(rgb.c_str(), cur.c_str()) == 0) +
-                     L"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><Ellipse Width=\"14\" Height=\"14\" Fill=\"" + rgb +
-                     L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/><TextBlock Text=\"" + Esc(std::wstring(o.GetNamedString(L"name").c_str())) + L"\"/></StackPanel></ComboBoxItem>";
-            }
-            return x + L"</ComboBox>";
         }
 
         std::wstring PageIcons()
@@ -1046,17 +1347,121 @@ namespace dbx
             auto ic = g.data.GetNamedObject(L"icons", JsonObject());
             std::wstring x = Card(L"&#xE790;", Str(L"tint"), Str(L"tintDesc"), TintBox(L"IconTint", ic.GetNamedString(L"tint", L"").c_str(), false));
             x += Card(L"&#xE706;", Str(L"tintStrength"), L"",
-                      L"<Slider x:Name=\"IconTintS\" Minimum=\"10\" Maximum=\"100\" StepFrequency=\"5\" SnapsTo=\"StepValues\" Width=\"220\" Value=\"" + Num(std::round(ic.GetNamedNumber(L"tintStrength", 1.0) * 100.0)) + L"\"/>");
+                      Percent(L"IconTintS", ic.GetNamedNumber(L"tintStrength", 1.0), Def(L"icons", L"tintStrength", 1.0), 10));
             x += Card(L"&#xE7F4;", Str(L"iconsDesktop"), Str(L"iconsDesktopDesc"), Toggle(L"IconDesk", ic.GetNamedBoolean(L"desktop", false)));
-            x += Section(Str(L"eachBox"));
-            auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
-            if (boxes.Size() == 0) x += Note(Str(L"noBoxes"));
-            for (auto const& b : boxes)
+            x += EachBox(L"eachBox", [](JsonObject const& o, std::wstring const& id) { return TintBox(L"Tint" + id, o.GetNamedString(L"tint", L"").c_str(), true); });
+            return x;
+        }
+
+        // ------------------------------------------------------------ Look > Selection
+        // What the page shows is worked out here from the settings as sent by the core (`select`);
+        // a change made here is put into them at once, so the sample follows a slider.
+        JsonObject SelData() { return g.data.GetNamedObject(L"select", JsonObject()); }
+
+        std::wstring AccentRgb()
+        {
+            auto c = winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent);
+            wchar_t b[16]; swprintf_s(b, L"%02X%02X%02X", c.R, c.G, c.B); return b;
+        }
+
+        // A color setting as RRGGBB ("" for gray). "box" has no box here: the accent, as on the desktop.
+        std::wstring SelRgb(const std::wstring& pick)
+        {
+            if (pick.empty()) return L"";
+            return pick[0] == L'#' && pick.size() == 7 ? pick.substr(1) : AccentRgb();
+        }
+
+        // The mark of an icon pointed at or selected, as `paint_mark` (highlight.rs) draws it on
+        // the desktop: fill and line as #AARRGGBB.
+        struct SelMark { std::wstring fill, line; double width, radius; };
+        SelMark SelMarkOf(JsonObject const& s, bool selected, bool bright)
+        {
+            std::wstring color = s.GetNamedString(L"color", L"").c_str(), hover = s.GetNamedString(L"hoverColor", L"same").c_str();
+            std::wstring rgb = SelRgb(selected || hover == L"same" ? color : hover);
+            bool gray = rgb.empty();
+            double a = selected ? s.GetNamedNumber(L"strength", 0.25) : s.GetNamedNumber(L"hover", 0.12) * (gray ? 0.125 / 0.12 : 1.0);
+            if (selected && bright && s.GetNamedBoolean(L"brighten", true)) a += gray ? 0.075 : 0.08;
+            std::wstring ol = s.GetNamedString(L"outline", L"none").c_str();
+            bool line = ol == L"always" || (ol == L"selected" && selected);
+            double la = !line ? 0.0 : gray ? (selected ? 0.376 : 0.226) : (selected ? 0.9 : 0.55);
+            const wchar_t* c = gray ? L"FFFFFF" : rgb.c_str();
+            return { Argb(a, c), Argb(la, c), line ? s.GetNamedNumber(L"outlineW", 1.0) : 0.0, s.GetNamedNumber(L"radius", 8.0) };
+        }
+
+        std::wstring SelWallpaper()
+        {
+            return L"<Grid.Background><LinearGradientBrush StartPoint=\"0,0\" EndPoint=\"1,1\"><GradientStop Color=\"#FF2F4F7F\" Offset=\"0\"/><GradientStop Color=\"#FFB4643A\" Offset=\"1\"/></LinearGradientBrush></Grid.Background>";
+        }
+
+        const std::pair<const wchar_t*, const wchar_t*> kSelIcons[] = {
+            { L"&#xE91B;", L"#FF5DCAA5" }, { L"&#xE8B7;", L"#FFEF9F27" }, { L"&#xE70B;", L"#FFAFA9EC" }, { L"&#xE8D6;", L"#FFF0997B" }, { L"&#xE7FC;", L"#FF97C459" } };
+
+        std::wstring SelIcon(int i, double size, const std::wstring& name)
+        {
+            return L"<Border" + (name.empty() ? std::wstring() : L" x:Name=\"" + name + L"\"") + L" Width=\"" + Num(size) + L"\" Height=\"" + Num(size) + L"\" CornerRadius=\"" + Num(size / 6) + L"\" Background=\"" + kSelIcons[i].second +
+                   L"\" HorizontalAlignment=\"Center\"><FontIcon Glyph=\"" + kSelIcons[i].first + L"\" FontSize=\"" + Num(size * 0.55) + L"\" Foreground=\"#E6101820\"/></Border>";
+        }
+
+        // A preset: an icon pointed at and one selected.
+        std::wstring SelPresetPreview(JsonObject const& p)
+        {
+            std::wstring id = p.GetNamedString(L"id").c_str();
+            auto item = [&](int i, bool selected)
             {
-                auto o = b.GetObject();
-                std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id"));
-                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title", L"").c_str())), L"", TintBox(L"Tint" + id, o.GetNamedString(L"tint", L"").c_str(), true));
+                auto m = SelMarkOf(p, selected, false);
+                bool grow = !selected && p.GetNamedString(L"anim", L"") == L"grow";
+                return L"<Grid Width=\"46\" Height=\"54\"><Border CornerRadius=\"" + Num(m.radius * 0.75) + L"\" Background=\"" + m.fill + L"\" BorderBrush=\"" + m.line + L"\" BorderThickness=\"" + Num(m.width) +
+                       L"\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"6\">" + SelIcon(i, grow ? 29 : 26, L"") + L"<Border Width=\"26\" Height=\"4\" CornerRadius=\"2\" Background=\"#D9FFFFFF\"/></StackPanel></Grid>";
+            };
+            return L"<Button x:Name=\"SelPreset_" + id + L"\" Padding=\"6\" Background=\"Transparent\" BorderThickness=\"2\" BorderBrush=\"Transparent\" CornerRadius=\"8\" HorizontalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" AutomationProperties.Name=\"" +
+                   Str((L"selP_" + id).c_str()) + L"\"><StackPanel Spacing=\"6\"><Grid Height=\"84\" CornerRadius=\"5\">" + SelWallpaper() +
+                   L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">" + item(1, false) + item(0, true) + L"</StackPanel></Grid><TextBlock Text=\"" +
+                   Str((L"selP_" + id).c_str()) + L"\" HorizontalAlignment=\"Center\"/></StackPanel></Button>";
+        }
+
+        std::wstring PageSelect()
+        {
+            auto s = SelData();
+            auto pct = [&](const wchar_t* name, const wchar_t* key, double d) { return Percent(name, s.GetNamedNumber(key, d), Def(L"select", key, d), 0, 100, 1); };
+            auto px = [&](const wchar_t* name, const wchar_t* key, double d, double mn, double mx, double step) { return NumSlider(name, s.GetNamedNumber(key, d), mn, mx, step, L"px", Def(L"select", key, d)); };
+            // The sample: icons to point at and click.
+            std::wstring x = L"<Grid CornerRadius=\"8\" Height=\"148\" x:Name=\"SelSample\">" + SelWallpaper() + L"<Viewbox StretchDirection=\"DownOnly\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">";
+            for (int i = 0; i < 5; i++)
+            {
+                std::wstring n = std::to_wstring(i);
+                x += L"<Grid x:Name=\"SelItem" + n + L"\" Width=\"92\" Height=\"100\" Background=\"Transparent\"><Border x:Name=\"SelHov" + n + L"\" Opacity=\"0\"/><Border x:Name=\"SelOn" + n + L"\" Opacity=\"0\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"7\">" +
+                     SelIcon(i, 48, L"SelIcon" + n) + L"<TextBlock Text=\"" + Str((L"selS" + std::to_wstring(i + 1)).c_str()) + L"\" FontSize=\"12\" Foreground=\"White\" HorizontalAlignment=\"Center\"/></StackPanel></Grid>";
             }
+            x += L"</StackPanel></Viewbox></Grid>" + Caption(Str(L"selTry"), L"1,2,0,0");
+            x += Section(Str(L"selStyles"));
+            std::vector<std::wstring> tiles;
+            for (auto const& v : s.GetNamedArray(L"presets", JsonArray())) tiles.push_back(SelPresetPreview(v.GetObject()));
+            x += TileGrid(tiles, (int)(std::max)(tiles.size(), (size_t)1), 112);
+            std::wstring ol = s.GetNamedString(L"outline", L"none").c_str(), an = s.GetNamedString(L"anim", L"fade").c_str();
+            x += Section(Str(L"selSecHover"));
+            x += Card(L"&#xE7C9;", Str(L"selHoverColor"), L"", SelColorBox(L"SelHoverColor", s.GetNamedString(L"hoverColor", L"same").c_str(), true));
+            x += Card(L"&#xE706;", Str(L"selHoverS"), L"", pct(L"SelHover", L"hover", 0.12));
+            x += Section(Str(L"selSecSel"));
+            x += Card(L"&#xE790;", Str(L"selColor"), L"", SelColorBox(L"SelColor", s.GetNamedString(L"color", L"").c_str(), false));
+            x += Card(L"&#xE706;", Str(L"selStrength"), L"", pct(L"SelStrength", L"strength", 0.25));
+            x += Card(L"&#xE7C9;", Str(L"selBright"), L"", Toggle(L"SelBright", s.GetNamedBoolean(L"brighten", true)));
+            x += Section(Str(L"selSecShape"));
+            x += Card(L"&#xE71A;", Str(L"selRadius"), L"", px(L"SelRadius", L"radius", 8.0, 0, 20, 1));
+            x += Card(L"&#xE739;", Str(L"outline"), Str(L"selOutlineDesc"),
+                      Combo(L"SelOutline", ol, { { L"none", Str(L"outlineNone") }, { L"selected", Str(L"selOlSel") }, { L"always", Str(L"selOlAll") } }));
+            x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", px(L"SelOutlineW", L"outlineW", 1.0, 0.5, 4, 0.5));
+            x += Card(L"&#xE768;", Str(L"selAnim"), Str(L"selAnimDesc"),
+                      Combo(L"SelAnim", an, { { L"none", Str(L"tintNone") }, { L"fade", Str(L"selFade") }, { L"grow", Str(L"selGrow") } }));
+            x += Card(L"&#xE8B7;", Str(L"selDrop"), Str(L"selDropDesc"), Toggle(L"SelDrop", s.GetNamedBoolean(L"drop", true)));
+            // The rectangle: its own, with its own picture.
+            x += Section(Str(L"selSecBand")) + Note(Str(L"selBandNote"));
+            x += L"<Grid CornerRadius=\"8\" Height=\"112\" Margin=\"0,0,0,4\">" + SelWallpaper() + L"<Viewbox StretchDirection=\"DownOnly\"><Grid><StackPanel Orientation=\"Horizontal\" Spacing=\"44\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">";
+            for (int i = 0; i < 5; i++) x += SelIcon(i, 44, L"");
+            x += L"</StackPanel><Border x:Name=\"SelBandDemo\" Width=\"248\" Height=\"76\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\"/></Grid></Viewbox></Grid>";
+            x += Card(L"&#xE790;", Str(L"selBandColor"), L"", SelColorBox(L"SelBandColor", s.GetNamedString(L"bandColor", L"accent").c_str(), true));
+            x += Card(L"&#xE706;", Str(L"selBandStrength"), L"", pct(L"SelBandStrength", L"bandStrength", 0.30));
+            x += Card(L"&#xE71A;", Str(L"selBandRadius"), L"", px(L"SelBandRadius", L"bandRadius", 2.0, 0, 20, 1));
+            x += Card(L"&#xE739;", Str(L"selBandLine"), L"", Toggle(L"SelBandLine", s.GetNamedBoolean(L"bandLine", true)));
             return x;
         }
 
@@ -1067,33 +1472,25 @@ namespace dbx
             auto ic = g.data.GetNamedObject(L"icons", JsonObject());
             std::wstring x = Card(L"&#xE81E;", Str(L"blend"), Str(L"blendDesc"), Toggle(L"IconBlend", ic.GetNamedBoolean(L"blend", false)));
             x += Card(L"&#xE8B9;", Str(L"blendStrength"), L"",
-                      L"<Slider x:Name=\"IconBlendS\" Minimum=\"10\" Maximum=\"100\" StepFrequency=\"5\" SnapsTo=\"StepValues\" Width=\"220\" Value=\"" + Num(std::round(ic.GetNamedNumber(L"blendStrength", 0.8) * 100.0)) + L"\"/>");
+                      Percent(L"IconBlendS", ic.GetNamedNumber(L"blendStrength", 0.8), Def(L"icons", L"blendStrength", 0.8), 10));
             x += Card(L"&#xE7F4;", Str(L"iconsDesktop"), Str(L"iconsDesktopDesc"), Toggle(L"IconDesk", ic.GetNamedBoolean(L"desktop", false)));
             x += Card(L"&#xE8A9;", Str(L"blendBoxes"), Str(L"blendBoxesDesc"), Toggle(L"IconBlendBoxes", ic.GetNamedBoolean(L"blendBoxes", true)));
             x += Card(L"&#xE7C9;", Str(L"fullHover"), Str(L"fullHoverDesc"), Toggle(L"IconFullHover", ic.GetNamedBoolean(L"fullHover", true)));
             x += Card(L"&#xE7F8;", Str(L"fullActive"), Str(L"fullActiveDesc"), Toggle(L"IconFullActive", ic.GetNamedBoolean(L"fullActive", true)));
-            x += Section(Str(L"eachBox"));
-            auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
-            if (boxes.Size() == 0) x += Note(Str(L"noBoxes"));
-            for (auto const& b : boxes)
+            x += EachBox(L"eachBox", [](JsonObject const& o, std::wstring const& id)
             {
-                auto o = b.GetObject();
-                std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id"));
-                std::wstring bl = o.GetNamedString(L"blend", L"").c_str();
-                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title", L"").c_str())), L"",
-                          L"<ComboBox x:Name=\"Blend" + id + L"\" MinWidth=\"210\">" + Opt(L"", Str(L"blendAll"), bl.empty()) + Opt(L"on", Str(L"blendOn"), bl == L"on") + Opt(L"off", Str(L"blendOff"), bl == L"off") + L"</ComboBox>");
-            }
+                return Combo(L"Blend" + id, o.GetNamedString(L"blend", L"").c_str(), { { L"", Str(L"blendAll") }, { L"on", Str(L"blendOn") }, { L"off", Str(L"blendOff") } });
+            });
             return x;
         }
 
         // About: what Deskboxes is, how it works and why it is quick (round 11).
         std::wstring PageAbout()
         {
-            auto app = g.data.GetNamedObject(L"app", JsonObject());
-            std::wstring x = Note(Str(L"aboutIntro"));
+            std::wstring x;
             auto part = [&](const wchar_t* glyph, const wchar_t* head, const wchar_t* body)
             {
-                x += L"<Border Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\" CornerRadius=\"8\" Padding=\"20,16\">"
+                x += L"<Border Style=\"{StaticResource DbxPanelStyle}\">"
                      L"<Grid ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
                      L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"20\" VerticalAlignment=\"Top\" Margin=\"0,2,0,0\" Foreground=\"{ThemeResource AccentTextFillColorPrimaryBrush}\"/>"
                      L"<StackPanel Grid.Column=\"1\" Spacing=\"4\"><TextBlock Text=\"" + Str(head) + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\"/>"
@@ -1108,7 +1505,76 @@ namespace dbx
             part(L"&#xE9D9;", L"aboutGpuHead", L"aboutGpu");
             part(L"&#xE916;", L"aboutLazyHead", L"aboutLazy");
             part(L"&#xE72E;", L"aboutSafeHead", L"aboutSafe");
-            x += L"<TextBlock Text=\"Deskboxes " + Esc(std::wstring(app.GetNamedString(L"version", L"").c_str())) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" Margin=\"1,12,0,0\"/>";
+            x += VersionLine();
+            return x;
+        }
+
+        // Report a bug (round 20): the repository's bug form, opened with the version and Windows
+        // filled in, and the logs folder (what to attach).
+        std::wstring RegText(const wchar_t* value)
+        {
+            wchar_t buf[128]{};
+            DWORD sz = sizeof(buf);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", value, RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return L"";
+            return buf;
+        }
+
+        // As winver says it: "Windows 11 25H2 (OS Build 26200.7171)".
+        std::wstring WindowsText()
+        {
+            std::wstring build = RegText(L"CurrentBuild");
+            DWORD ubr = 0, sz = sizeof(ubr);
+            RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", RRF_RT_REG_DWORD, nullptr, &ubr, &sz);
+            std::wstring x = _wtoi(build.c_str()) >= 22000 ? L"Windows 11" : L"Windows 10";
+            std::wstring dv = RegText(L"DisplayVersion");
+            if (!dv.empty()) x += L" " + dv;
+            if (!build.empty()) x += L" (OS Build " + build + (ubr ? L"." + std::to_wstring(ubr) : std::wstring()) + L")";
+            return x;
+        }
+
+        std::wstring UrlPart(const std::wstring& s)
+        {
+            int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+            std::string u(n, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), u.data(), n, nullptr, nullptr);
+            const wchar_t* hex = L"0123456789ABCDEF";
+            std::wstring o;
+            for (unsigned char c : u)
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~')
+                    o += (wchar_t)c;
+                else
+                {
+                    o += L'%';
+                    o += hex[c >> 4];
+                    o += hex[c & 15];
+                }
+            }
+            return o;
+        }
+
+        std::wstring AppVersion()
+        {
+            return std::wstring(g.data.GetNamedObject(L"app", JsonObject()).GetNamedString(L"version", L"").c_str());
+        }
+
+        std::wstring BugUrl()
+        {
+            return L"https://github.com/deskboxes/deskboxes/issues/new?template=bug_report.yml&version=" + UrlPart(AppVersion()) + L"&windows=" + UrlPart(WindowsText());
+        }
+
+        std::wstring LogsDir()
+        {
+            wchar_t buf[MAX_PATH]{};
+            if (!GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH)) return L"";
+            return std::wstring(buf) + L"\\Deskboxes\\logs";
+        }
+
+        std::wstring PageBug()
+        {
+            std::wstring x = Card(L"&#xE8A7;", Str(L"bugForm"), Str(L"bugFormDesc"), Btn(L"BugForm", Str(L"bugFormButton"), true, true));
+            x += Card(L"&#xE8B7;", Str(L"bugLogs"), Str(L"bugLogsDesc"), Btn(L"BugLogs", Str(L"bugLogsButton")));
+            x += L"<TextBlock Text=\"Deskboxes " + Esc(AppVersion()) + L" · " + Esc(WindowsText()) + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\" Margin=\"1,12,0,0\" IsTextSelectionEnabled=\"True\"/>";
             return x;
         }
 
@@ -1117,15 +1583,7 @@ namespace dbx
             auto az = g.data.GetNamedObject(L"az", JsonObject());
             std::wstring x = Card(L"&#xE8C4;", Str(L"azBar"), Str(L"azBarDesc"), Toggle(L"AzBar", az.GetNamedBoolean(L"letterBar", true)));
             x += Card(L"&#xE8EC;", Str(L"azTags"), Str(L"azTagsDesc"), Toggle(L"AzTags", az.GetNamedBoolean(L"letterTags", true)));
-            x += Section(Str(L"azBoxes"));
-            auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
-            if (boxes.Size() == 0) x += Note(Str(L"noBoxes"));
-            for (auto const& b : boxes)
-            {
-                auto o = b.GetObject();
-                std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id"));
-                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title", L"").c_str())), L"", Toggle(L"Az" + id, o.GetNamedBoolean(L"az", false)));
-            }
+            x += EachBox(L"azBoxes", [](JsonObject const& o, std::wstring const& id) { return Toggle(L"Az" + id, o.GetNamedBoolean(L"az", false)); });
             return x;
         }
 
@@ -1133,15 +1591,7 @@ namespace dbx
         {
             auto h = g.data.GetNamedObject(L"hide", JsonObject());
             std::wstring x = Card(L"&#xE91B;", Str(L"hideDbl"), Str(L"hideDblDesc"), Toggle(L"HideDbl", h.GetNamedBoolean(L"doubleClick", false)));
-            x += Section(Str(L"hideBoxes"));
-            auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
-            if (boxes.Size() == 0) x += Note(Str(L"noBoxes"));
-            for (auto const& b : boxes)
-            {
-                auto o = b.GetObject();
-                std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id"));
-                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title", L"").c_str())), L"", Toggle(L"Stay" + id, o.GetNamedBoolean(L"stayVisible", false)));
-            }
+            x += EachBox(L"hideBoxes", [](JsonObject const& o, std::wstring const& id) { return Toggle(L"Stay" + id, o.GetNamedBoolean(L"stayVisible", false)); });
             return x;
         }
 
@@ -1154,7 +1604,7 @@ namespace dbx
             {
                 auto o = e.GetObject();
                 x += Card(L"&#xE8B7;", Esc(std::wstring(o.GetNamedString(L"name").c_str())), Esc(std::wstring(o.GetNamedString(L"path").c_str())),
-                          L"<Button x:Name=\"FbNew" + std::to_wstring(i++) + L"\" Content=\"" + Str(L"fbMake") + L"\" MinWidth=\"160\"/>");
+                          Btn(L"FbNew" + std::to_wstring(i++), Str(L"fbMake")));
             }
             x += Section(Str(L"fbList"));
             auto list = fb.GetNamedArray(L"list", JsonArray());
@@ -1171,18 +1621,16 @@ namespace dbx
         {
             auto a = g.data.GetNamedObject(L"above", JsonObject());
             std::wstring hk = a.GetNamedString(L"hotkey", L"win+shift+d").c_str(), corner = a.GetNamedString(L"corner", L"").c_str();
-            std::wstring keys = L"<ComboBox x:Name=\"AboveKey\" MinWidth=\"220\">" + Opt(L"", Str(L"aboveNone"), hk.empty()) +
-                                Opt(L"win+shift+d", L"Win + Shift + D", hk == L"win+shift+d") + Opt(L"ctrl+alt+d", L"Ctrl + Alt + D", hk == L"ctrl+alt+d") +
-                                Opt(L"ctrl+shift+space", L"Ctrl + Shift + Space", hk == L"ctrl+shift+space") + Opt(L"ctrl+alt+b", L"Ctrl + Alt + B", hk == L"ctrl+alt+b") + L"</ComboBox>";
+            std::wstring keys = Combo(L"AboveKey", hk, { { L"", Str(L"aboveNone") }, { L"win+shift+d", L"Win + Shift + D" }, { L"ctrl+alt+d", L"Ctrl + Alt + D" },
+                                                         { L"ctrl+shift+space", L"Ctrl + Shift + Space" }, { L"ctrl+alt+b", L"Ctrl + Alt + B" } });
             std::wstring x = Card(L"&#xE765;", Str(L"aboveKey"), Str(L"aboveKeyDesc"), keys);
             if (!hk.empty() && !a.GetNamedBoolean(L"hotkeyOk", true))
                 x += L"<InfoBar IsOpen=\"True\" IsClosable=\"False\" Severity=\"Warning\" Message=\"" + Str(L"aboveKeyTaken") + L"\"/>";
-            std::wstring corners = L"<ComboBox x:Name=\"AboveCorner\" MinWidth=\"220\">" + Opt(L"", Str(L"aboveNone"), corner.empty()) +
-                                   Opt(L"tl", Str(L"cornerTL"), corner == L"tl") + Opt(L"tr", Str(L"cornerTR"), corner == L"tr") +
-                                   Opt(L"bl", Str(L"cornerBL"), corner == L"bl") + Opt(L"br", Str(L"cornerBR"), corner == L"br") + L"</ComboBox>";
+            std::wstring corners = Combo(L"AboveCorner", corner, { { L"", Str(L"aboveNone") }, { L"tl", Str(L"cornerTL") }, { L"tr", Str(L"cornerTR") }, { L"bl", Str(L"cornerBL") }, { L"br", Str(L"cornerBR") } });
             x += Card(L"&#xE7C4;", Str(L"aboveCorner"), Str(L"aboveCornerDesc"), corners);
             x += Card(L"&#xE706;", Str(L"aboveDim"), Str(L"aboveDimDesc"), Toggle(L"AboveDim", a.GetNamedBoolean(L"dim", true)));
-            x += Card(L"&#xE768;", Str(L"aboveTry"), Str(L"aboveTryDesc"), L"<Button x:Name=\"AboveNow\" Style=\"{StaticResource AccentButtonStyle}\" Content=\"" + Str(L"aboveTry") + L"\" MinWidth=\"120\"/>");
+            x += Card(L"&#xE8A0;", Str(L"aboveSide"), Str(L"aboveSideDesc"), Toggle(L"AboveSide", a.GetNamedBoolean(L"sidebar", true)));
+            x += Card(L"&#xE768;", Str(L"aboveTry"), Str(L"aboveTryDesc"), Btn(L"AboveNow", Str(L"aboveTry"), true, true));
             return x;
         }
 
@@ -1204,8 +1652,8 @@ namespace dbx
                 std::wstring s = std::to_wstring((long long)id);
                 std::wstring desc = Fill(Fill(Str(L"pagesCount"), L"{b}", std::to_wstring((long long)o.GetNamedNumber(L"boxes"))), L"{i}", std::to_wstring((long long)o.GetNamedNumber(L"icons")));
                 if (id == cur) desc = Str(L"pagesCurrent") + L"  \x00B7  " + desc;
-                std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\">";
-                ctl += id == cur ? L"<Border Width=\"80\"/>" : L"<Button x:Name=\"PgGo" + s + L"\" Content=\"" + Str(L"pagesGo") + L"\" MinWidth=\"80\"/>";
+                std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\" HorizontalAlignment=\"Right\">";
+                ctl += id == cur ? std::wstring() : Btn(L"PgGo" + s, Str(L"pagesGo"));
                 ctl += IconButton(L"PgRen" + s, L"&#xE8AC;", Str(L"pagesRename"), true);
                 ctl += IconButton(L"PgUp" + s, L"&#xE70E;", Str(L"pagesUp"), i > 0);
                 ctl += IconButton(L"PgDown" + s, L"&#xE70D;", Str(L"pagesDown"), i + 1 < n);
@@ -1213,10 +1661,10 @@ namespace dbx
                 ctl += L"</StackPanel>";
                 x += Card(id == cur ? L"&#xE7C4;" : L"&#xE737;", std::to_wstring(i + 1) + L".  " + Esc(std::wstring(o.GetNamedString(L"name", L"").c_str())), desc, ctl);
             }
-            x += L"<Button x:Name=\"PgNew\" Margin=\"0,4,0,0\" Padding=\"14,8\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><FontIcon Glyph=\"&#xE710;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"pagesNew") + L"\"/></StackPanel></Button>";
+            x += AddButton(L"PgNew", Str(L"pagesNew"));
             std::wstring nf = p.GetNamedString(L"newFiles", L"current").c_str();
             x += Card(L"&#xE8E5;", Str(L"pagesNewFiles"), Str(L"pagesNewFilesDesc"),
-                      L"<ComboBox x:Name=\"PgNewFiles\" MinWidth=\"220\">" + Opt(L"current", Str(L"pagesNewCurrent"), nf != L"first") + Opt(L"first", Str(L"pagesNewFirst"), nf == L"first") + L"</ComboBox>");
+                      Combo(L"PgNewFiles", nf == L"first" ? L"first" : L"current", { { L"current", Str(L"pagesNewCurrent") }, { L"first", Str(L"pagesNewFirst") } }));
             // Going from page to page.
             x += Section(Str(L"pagesSwitch"));
             x += Card(L"&#xE765;", Str(L"pagesAltKeys"), Str(L"pagesAltKeysDesc"), Toggle(L"PgAlt", on(L"altKeys")));
@@ -1243,7 +1691,7 @@ namespace dbx
         std::wstring PageSaved()
         {
             auto sv = g.data.GetNamedObject(L"saved", JsonObject());
-            std::wstring x = Card(L"&#xE74E;", Str(L"saveNow"), Str(L"saveNowDesc"), L"<Button x:Name=\"SaveNow\" Style=\"{StaticResource AccentButtonStyle}\" Content=\"" + Str(L"saveNowButton") + L"\" MinWidth=\"120\"/>");
+            std::wstring x = Card(L"&#xE74E;", Str(L"saveNow"), Str(L"saveNowDesc"), Btn(L"SaveNow", Str(L"saveNowButton"), true, true));
             x += Card(L"&#xE700;", Str(L"savedInMenu"), Str(L"savedInMenuDesc"), Toggle(L"SavedMenu", sv.GetNamedBoolean(L"inMenu", true)));
             auto list = [&](const wchar_t* key, const wchar_t* title, bool del)
             {
@@ -1254,8 +1702,8 @@ namespace dbx
                 {
                     auto o = e.GetObject();
                     std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id"));
-                    std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\"><Button x:Name=\"Restore" + id + L"\" Content=\"" + Str(L"restoreButton") + L"\" MinWidth=\"120\"/>";
-                    ctl += del ? IconButton(L"DelSaved" + id, L"&#xE74D;", Str(L"deleteSaved"), true) : L"<Border Width=\"32\"/>";
+                    std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\">" + Btn(L"Restore" + id, Str(L"restoreButton"));
+                    if (del) ctl += IconButton(L"DelSaved" + id, L"&#xE74D;", Str(L"deleteSaved"), true);
                     ctl += L"</StackPanel>";
                     x += Card(L"&#xE81C;", Esc(std::wstring(o.GetNamedString(L"when").c_str())), Str(L"boxesN") + std::to_wstring((long long)o.GetNamedNumber(L"boxes")), ctl);
                 }
@@ -1264,8 +1712,8 @@ namespace dbx
             list(L"backups", L"backupsList", false);
             // Everything to one file, and back (another PC).
             x += Section(Str(L"transfer"));
-            x += Card(L"&#xEDE1;", Str(L"exportAll"), Str(L"exportAllDesc"), L"<Button x:Name=\"ExportAll\" Content=\"" + Str(L"exportButton") + L"\" MinWidth=\"120\"/>");
-            x += Card(L"&#xE8B5;", Str(L"importAll"), Str(L"importAllDesc"), L"<Button x:Name=\"ImportAll\" Content=\"" + Str(L"importButton") + L"\" MinWidth=\"120\"/>");
+            x += Card(L"&#xEDE1;", Str(L"exportAll"), Str(L"exportAllDesc"), Btn(L"ExportAll", Str(L"exportButton")));
+            x += Card(L"&#xE8B5;", Str(L"importAll"), Str(L"importAllDesc"), Btn(L"ImportAll", Str(L"importButton")));
             return x;
         }
 
@@ -1278,7 +1726,7 @@ namespace dbx
             x += Card(L"&#xED1A;", Str(L"searchHideToggle"), Str(L"searchHideToggleDesc"), Toggle(L"SearchHideToggle", se.GetNamedBoolean(L"hideToggle", true)));
             std::wstring pos = se.GetNamedString(L"position", L"bottom").c_str();
             x += Card(L"&#xE8A0;", Str(L"searchPosition"), Str(L"searchPositionDesc"),
-                      L"<ComboBox x:Name=\"SearchPosition\" MinWidth=\"220\">" + Opt(L"bottom", Str(L"searchBottom"), pos != L"top") + Opt(L"top", Str(L"searchTop"), pos == L"top") + L"</ComboBox>");
+                      Combo(L"SearchPosition", pos == L"top" ? L"top" : L"bottom", { { L"bottom", Str(L"searchBottom") }, { L"top", Str(L"searchTop") } }));
             return x;
         }
 
@@ -1392,10 +1840,9 @@ namespace dbx
                                 L"\" Style=\"{StaticResource SubtitleTextBlockStyle}\"/><TextBlock Text=\"" + Str(label) +
                                 L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextTrimming=\"CharacterEllipsis\"/></StackPanel>";
             if (!target)
-                return L"<Border" + pos + L" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\" CornerRadius=\"8\" Padding=\"16,8\">" + body + L"</Border>";
+                return L"<Border" + pos + L" Style=\"{StaticResource DbxTilePanelStyle}\" Padding=\"16,8\">" + body + L"</Border>";
             return L"<Button x:Name=\"Stat_" + std::wstring(target) + L"\"" + pos + L" AutomationProperties.Name=\"" + Str(label) +
-                   L"\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\" HorizontalContentAlignment=\"Stretch\" VerticalContentAlignment=\"Center\" Padding=\"16,8\""
-                   L" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" CornerRadius=\"8\">"
+                   L"\" Style=\"{StaticResource DbxTileButtonStyle}\" VerticalContentAlignment=\"Center\" Padding=\"16,8\">"
                    L"<Grid><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>" + body +
                    L"<FontIcon Grid.Column=\"1\" Glyph=\"&#xE76C;\" FontSize=\"12\" VerticalAlignment=\"Center\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\"/></Grid></Button>";
         }
@@ -1426,7 +1873,6 @@ namespace dbx
                              L"<Viewbox Stretch=\"Uniform\"><Grid Width=\"" + num(W) + L"\" Height=\"" + num(H) + L"\">"
                              L"<Border x:Name=\"MapWall\" Tag=\"" + Esc(std::wstring(desk.GetNamedString(L"wallpaper", L"").c_str())) + L"|" +
                              num(desk.GetNamedNumber(L"pos", 4)) + L"\"/><Canvas>";
-            auto def = g.data.GetNamedObject(L"default", JsonObject());
             auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
             for (auto const& v : boxes)
             {
@@ -1435,14 +1881,11 @@ namespace dbx
                 if (rc.Size() != 4) continue;
                 double bx = rc.GetNumberAt(0), by = rc.GetNumberAt(1), bw = rc.GetNumberAt(2), bh = rc.GetNumberAt(3);
                 if (bw < 1 || bh < 1) continue;
-                auto st = o.GetNamedObject(L"style", JsonObject());
-                std::wstring col = st.GetNamedString(L"color", L"").c_str();
-                if (col.empty()) col = def.GetNamedString(L"color", L"").c_str();
-                int r = 0x20, gr = 0x20, b = 0x20;
-                Rgb(col, r, gr, b);
-                double op = std::clamp(st.GetNamedNumber(L"opacity", def.GetNamedNumber(L"opacity", 0.8)), 0.0, 1.0);
-                int a = (int)std::lround(0x70 + op * 0x80);
-                bool lightBox = 0.2126 * r + 0.7152 * gr + 0.0722 * b > 150;
+                // The box's background as the desktop shows it (its open tab's color, the theme's).
+                unsigned argb = 0xD0202020;
+                swscanf_s(o.GetNamedString(L"fill", L"#D0202020").c_str(), L"#%x", &argb);
+                int a = argb >> 24, r = (argb >> 16) & 255, gr = (argb >> 8) & 255, b = argb & 255;
+                bool lightBox = o.GetNamedBoolean(L"light", false);
                 wchar_t fill[16], over[16];
                 swprintf_s(fill, L"#%02X%02X%02X%02X", a, r, gr, b);
                 swprintf_s(over, L"#%02X%02X%02X%02X", std::min(255, a + 0x30), std::min(255, r + 24), std::min(255, gr + 24), std::min(255, b + 24));
@@ -1459,7 +1902,32 @@ namespace dbx
                      L"<SolidColorBrush x:Key=\"ButtonBorderBrushPressed\" Color=\"#99FFFFFF\"/>"
                      L"<SolidColorBrush x:Key=\"ButtonForeground\" Color=\"" + text + L"\"/><SolidColorBrush x:Key=\"ButtonForegroundPointerOver\" Color=\"" + text + L"\"/>"
                      L"<SolidColorBrush x:Key=\"ButtonForegroundPressed\" Color=\"" + text + L"\"/>"
-                     L"</Button.Resources><TextBlock Text=\"" + title + L"\" FontSize=\"" + num(font) + L"\" FontWeight=\"SemiBold\" TextTrimming=\"CharacterEllipsis\"/></Button>";
+                     L"</Button.Resources>";
+                auto tabs = o.GetNamedArray(L"tabs", JsonArray());
+                if (tabs.Size() < 2)
+                    x += L"<TextBlock Text=\"" + title + L"\" FontSize=\"" + num(font) + L"\" FontWeight=\"SemiBold\" TextTrimming=\"CharacterEllipsis\"/></Button>";
+                else
+                {
+                    // Its tabs across its title, the open one filled.
+                    uint32_t active = (uint32_t)o.GetNamedNumber(L"active", 0);
+                    x += L"<Grid ColumnSpacing=\"" + num(font * 0.2) + L"\" Margin=\"" + num(-font * 0.3) + L"\"><Grid.ColumnDefinitions>";
+                    for (uint32_t i = 0; i < tabs.Size(); ++i) x += L"<ColumnDefinition Width=\"*\"/>";
+                    x += L"</Grid.ColumnDefinitions>";
+                    for (uint32_t i = 0; i < tabs.Size(); ++i)
+                    {
+                        auto tb = tabs.GetObjectAt(i);
+                        int tr = lightBox ? 0 : 255, tg = tr, tbv = tr;
+                        std::wstring tc = tb.GetNamedString(L"color", L"").c_str();
+                        bool own = Rgb(tc, tr, tg, tbv);
+                        wchar_t pill[16];
+                        swprintf_s(pill, L"#%02X%02X%02X%02X", own ? (i == active ? 0xE6 : 0x59) : i == active ? 0x33 : 0x10, tr, tg, tbv);
+                        bool onLight = own && i == active ? 0.2126 * tr + 0.7152 * tg + 0.0722 * tbv > 150 : lightBox;
+                        x += L"<Border Grid.Column=\"" + num(i) + L"\" Background=\"" + pill + L"\" CornerRadius=\"" + num(corner * 0.6) + L"\" Padding=\"" + num(font * 0.3) + L"," + num(font * 0.15) +
+                             L"\"><TextBlock Text=\"" + Esc(std::wstring(tb.GetNamedString(L"title", L"").c_str())) + L"\" FontSize=\"" + num(font * 0.78) + L"\" FontWeight=\"" + (i == active ? L"SemiBold" : L"Normal") +
+                             L"\" Opacity=\"" + (i == active ? L"1" : L"0.75") + L"\" Foreground=\"" + (onLight ? L"#E6000000" : L"#F2FFFFFF") + L"\" HorizontalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\"/></Border>";
+                    }
+                    x += L"</Grid></Button>";
+                }
             }
             x += L"</Canvas>";
             if (boxes.Size() == 0)
@@ -1493,11 +1961,12 @@ namespace dbx
             auto action = [](const wchar_t* name, const wchar_t* glyph, const wchar_t* text, bool accent)
             {
                 return std::wstring(L"<Button x:Name=\"") + name + L"\"" + (accent ? L" Style=\"{StaticResource AccentButtonStyle}\"" : L"") +
-                       L" Padding=\"14,8\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><FontIcon Glyph=\"" + glyph + L"\" FontSize=\"14\"/><TextBlock Text=\"" + Str(text) + L"\"/></StackPanel></Button>";
+                       L" AutomationProperties.Name=\"" + Str(text) + L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\"><FontIcon Glyph=\"" + glyph + L"\" FontSize=\"14\"/><TextBlock Text=\"" + Str(text) + L"\"/></StackPanel></Button>";
             };
             auto rules = g.data.GetNamedObject(L"sorting", JsonObject()).GetNamedArray(L"rules", JsonArray());
-            x += L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\" Margin=\"0,4,0,0\">" + action(L"HomeSort", L"&#xE8CB;", rules.Size() ? L"sortNowButtonLong" : L"sortTemplateButtonLong", true) +
-                 action(L"HomeSave", L"&#xE74E;", L"saveNow", false) + action(L"HomeRules", L"&#xE71C;", L"pageRules", false) + L"</StackPanel>";
+            x += L"<Grid Tag=\"Flow\" ColumnSpacing=\"8\" Margin=\"0,4,0,0\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                 L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions><Grid>" + action(L"HomeSort", L"&#xE8CB;", rules.Size() ? L"sortNowButtonLong" : L"sortTemplateButtonLong", true) +
+                 L"</Grid><Grid Grid.Column=\"1\">" + action(L"HomeSave", L"&#xE74E;", L"saveNow", false) + L"</Grid><Grid Grid.Column=\"2\">" + action(L"HomeRules", L"&#xE71C;", L"pageRules", false) + L"</Grid></Grid>";
             // Your desktop: the page's map and the counts (every page's boxes and icons).
             {
                 auto pages = g.data.GetNamedObject(L"pages", JsonObject());
@@ -1512,11 +1981,12 @@ namespace dbx
                 if (list.Size() == 0) nBoxes = g.data.GetNamedArray(L"boxes", JsonArray()).Size();
                 std::wstring map = DeskMap();
                 x += Section(Str(L"homeDesktop"));
-                x += L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"3*\"/><ColumnDefinition Width=\"2*\" MinWidth=\"180\"/></Grid.ColumnDefinitions>";
+                x += L"<Grid ColumnSpacing=\"8\"" + std::wstring(map.empty() ? L"" : L" Tag=\"Flow|476\"") + L"><Grid.ColumnDefinitions><ColumnDefinition Width=\"3*\"/><ColumnDefinition Width=\"2*\"/></Grid.ColumnDefinitions>"
+                     L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>";
                 if (!map.empty())
-                    x += L"<Border Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\" CornerRadius=\"8\" Padding=\"12\">"
+                    x += L"<Border Style=\"{StaticResource DbxTilePanelStyle}\" Padding=\"12\">"
                          L"<StackPanel Spacing=\"8\">" + map + (g.data.GetNamedArray(L"boxes", JsonArray()).Size() ? L"<TextBlock Text=\"" + Str(L"homeMapHint") +
-                         L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextWrapping=\"Wrap\"/>" : L"") + L"</StackPanel></Border>";
+                         L"\" Style=\"{StaticResource DbxCaptionTextStyle}\"/>" : L"") + L"</StackPanel></Border>";
                 x += std::wstring(L"<Grid Grid.Column=\"") + (map.empty() ? L"0\" Grid.ColumnSpan=\"2" : L"1") + L"\" RowSpacing=\"8\" ColumnSpacing=\"8\">"
                      L"<Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
                      L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
@@ -1550,8 +2020,7 @@ namespace dbx
                 if (!HasClip(clip.c_str())) clip = t.pic;
                 x += L"<Grid x:Name=\"TileG_" + tag + L"\" Margin=\"0,0,8,8\">"
                      L"<Button x:Name=\"Tile_" + tag + L"\" AutomationProperties.Name=\"" + title + L"\" AutomationProperties.HelpText=\"" + desc +
-                     L"\" Padding=\"0\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\""
-                     L" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" CornerRadius=\"8\"/>"
+                     L"\" Style=\"{StaticResource DbxTileButtonStyle}\" Padding=\"0\"/>"
                      L"<Grid Margin=\"1\"><Grid.RowDefinitions><RowDefinition Height=\"123\"/><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
                      L"<Grid IsHitTestVisible=\"False\">" + Pic(std::wstring(L"t_") + t.pic, L"", L"7,7,0,0", clip.c_str(), L"t_" + tag) + L"</Grid>"
                      L"<Grid Grid.Row=\"1\" Margin=\"14,10,10,0\" ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
@@ -1609,15 +2078,10 @@ namespace dbx
             if (g.data.GetNamedObject(L"pages", JsonObject()).GetNamedBoolean(L"enabled", true) && g.data.GetNamedObject(L"pages", JsonObject()).GetNamedBoolean(L"altKeys", true))
                 rows.push_back(row(Str(L"scPages"), Key(L"Alt") + Key(L"&#x2190;") + Key(L"&#x2192;")));
             rows.push_back(row(Str(L"scBoxMenu"), words(L"scBoxMenuHow")));
+            std::vector<std::wstring> cards;
+            for (auto const& c : rows) cards.push_back(L"<Border Style=\"{StaticResource DbxTilePanelStyle}\" Padding=\"16,12\">" + c + L"</Border>");
             x += L"<StackPanel x:Name=\"HomeMore\">" + Section(Str(L"shortcutsHead")) +
-                 L"<Grid ColumnSpacing=\"8\" RowSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions><Grid.RowDefinitions>";
-            for (size_t i = 0; i < (rows.size() + 1) / 2; i++) x += L"<RowDefinition Height=\"Auto\"/>";
-            x += L"</Grid.RowDefinitions>";
-            for (size_t i = 0; i < rows.size(); i++)
-                x += L"<Border Grid.Row=\"" + std::to_wstring(i / 2) + L"\" Grid.Column=\"" + std::to_wstring(i % 2) +
-                     L"\" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\" CornerRadius=\"8\" Padding=\"16,10\" MinHeight=\"48\">" +
-                     rows[i] + L"</Border>";
-            x += L"</Grid></StackPanel>";
+                 TileGrid(cards, 2, 220) + L"</StackPanel>";
             return x;
         }
 
@@ -1631,7 +2095,8 @@ namespace dbx
             { L"look", L"pageStyles", L"&#xE737;", PageLook, true, false, L"heroLook", L"look" },
             { L"colors", L"pageColors", L"&#xE790;", PageColors, true, false, L"colorsDesc", L"colors" },
             { L"icons", L"pageIcons", L"&#xE8B9;", PageIcons, true, false, L"iconsDesc", L"icons" },
-            { L"touches", L"pageTouches", L"&#xE945;", PageTouches, true, false, nullptr, nullptr },
+            { L"select", L"pageSelect", L"&#xE8B3;", PageSelect, true, false, L"heroSelect", nullptr },
+            { L"touches", L"pageTouches", L"&#xE945;", PageTouches, true, false, L"touchesDesc", nullptr },
             { L"boxes", L"pageBoxes", L"&#xE8A9;", PageBoxes, false, false, L"boxesDesc", L"boxes" },
             { L"widgets", L"pageWidgets", L"&#xECA5;", PageWidgets, false, false, L"heroWidgets", nullptr },
             { L"tabs", L"pageTabs", L"&#xE8F1;", PageTabs, false, true, L"heroTabs", L"tabs" },
@@ -1647,19 +2112,20 @@ namespace dbx
             { L"search", L"pageSearch", L"&#xE721;", PageSearch, false, true, L"heroSearch", L"search" },
             { L"locks", L"pageLocks", L"&#xE72E;", PageLocks, false, true, L"heroLocks", L"locks" },
             { L"privacy", L"pagePrivacy", L"&#xED1A;", PagePrivacy, false, true, L"heroPrivacy", L"privacy" },
-            { L"about", L"pageAbout", L"&#xE946;", PageAbout, false, false, nullptr, nullptr },
+            { L"bug", L"pageBug", L"&#xEBE8;", PageBug, false, false, L"bugIntro", nullptr },
+            { L"about", L"pageAbout", L"&#xE946;", PageAbout, false, false, L"aboutIntro", nullptr },
         };
 
         // A page's top: a picture of the feature on a desktop, and what it does beside it.
         std::wstring Hero(const Page* p)
         {
             if (!p->pic)
-                return L"<TextBlock Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" Margin=\"0,0,0,16\"/>";
+                return L"<TextBlock Text=\"" + Str(p->hero) + L"\" Style=\"{StaticResource DbxNoteTextStyle}\" Margin=\"1,0,0,16\"/>";
             // The picture as wide as the page (its clip playing; see WireClip), scaled down with
             // the window, and what the feature does under it.
-            return L"<StackPanel Spacing=\"14\" Margin=\"0,0,0,20\"><Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\" MaxWidth=\"928\">" +
+            return L"<StackPanel Spacing=\"12\" Margin=\"0,0,0,20\"><Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\" MaxWidth=\"928\">" +
                    Pic(p->pic, L"Width=\"928\" Height=\"522\"", L"8", p->pic, L"hero") +
-                   L"</Viewbox><Grid ColumnSpacing=\"14\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                   L"</Viewbox><Grid ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
                    L"<FontIcon Glyph=\"" + std::wstring(p->glyph) + L"\" FontSize=\"24\" VerticalAlignment=\"Top\" Margin=\"0,2,0,0\" Foreground=\"{ThemeResource AccentTextFillColorPrimaryBrush}\"/>"
                    L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Style=\"{StaticResource BodyTextBlockStyle}\"/></Grid></StackPanel>";
         }
@@ -1683,7 +2149,7 @@ namespace dbx
             std::wstring x = L"<Grid";
             x += L" xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"";
             x += L"><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
-                 L"<TextBlock x:Name=\"PageTitle\" Text=\"" + Str(cur->title) + L"\" Style=\"{StaticResource TitleTextBlockStyle}\" Margin=\"36,12,36,16\" MaxWidth=\"1000\" HorizontalAlignment=\"Stretch\" TextTrimming=\"CharacterEllipsis\"/>";
+                 L"<TextBlock x:Name=\"PageTitle\" Text=\"" + Str(cur->title) + L"\" Style=\"{StaticResource TitleTextBlockStyle}\" AutomationProperties.HeadingLevel=\"Level1\" Margin=\"36,12,36,16\" MaxWidth=\"1000\" HorizontalAlignment=\"Stretch\" TextTrimming=\"CharacterEllipsis\"/>";
             x += L"<ScrollViewer x:Name=\"Scroll\" Grid.Row=\"1\" VerticalScrollBarVisibility=\"Auto\" ZoomMode=\"Disabled\">";
             // In a Grid: straight in the ScrollViewer, a page narrower than MaxWidth was placed by
             // its own width and then stretched, so it sat off to the right in a wide window.
@@ -1702,10 +2168,15 @@ namespace dbx
         std::wstring BuildXaml(const std::wstring& page)
         {
             const Page* cur = CurrentPage();
+            // A build not published on GitHub says so beside the title (update.rs `beta`).
+            std::wstring beta;
+            if (g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"beta", false))
+                beta = L"<Border Background=\"#FFA500\" CornerRadius=\"4\" Padding=\"6,1,6,2\" VerticalAlignment=\"Center\">"
+                       L"<TextBlock Text=\"BETA\" Foreground=\"Black\" FontSize=\"11\" FontWeight=\"SemiBold\"/></Border>";
             std::wstring x = LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="48" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,0,0" VerticalAlignment="Center">
-<Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + Str(L"title") + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
+<Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + Str(L"title") + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>)" + beta + LR"(</StackPanel></Grid>
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" OpenPaneLength="250" IsTitleBarAutoPaddingEnabled="False">
 <NavigationView.AutoSuggestBox><AutoSuggestBox x:Name="Find" PlaceholderText=")" + Str(L"findPlaceholder") + LR"(" QueryIcon="Find" AutomationProperties.Name=")" + Str(L"findPlaceholder") + LR"("/></NavigationView.AutoSuggestBox>
 <NavigationView.MenuItems>)";
@@ -1735,13 +2206,13 @@ namespace dbx
                     headerDone = true;
                     x += L"<NavigationViewItemHeader Content=\"" + Str(L"navFeatures") + L"\"/>";
                 }
-                if (std::wstring(p.tag) == L"about") continue;
+                if (std::wstring(p.tag) == L"about" || std::wstring(p.tag) == L"bug") continue;
                 x += item(p);
             }
-            // About sits at the bottom of the pane, as in Windows' own apps.
+            // Report a bug and About sit at the bottom of the pane, as in Windows' own apps.
             x += L"</NavigationView.MenuItems><NavigationView.FooterMenuItems>";
             for (auto const& p : kPages)
-                if (std::wstring(p.tag) == L"about") x += item(p);
+                if (std::wstring(p.tag) == L"bug" || std::wstring(p.tag) == L"about") x += item(p);
             x += L"</NavigationView.FooterMenuItems>" + page + L"</NavigationView></Grid>";
             return x;
         }
@@ -1791,11 +2262,14 @@ namespace dbx
         {
             if (auto t = Find<muxc::ToggleSwitch>(root, name))
             {
-                auto state = Find<muxc::TextBlock>(root, name + L"State");
-                t.Toggled([weakState = winrt::make_weak(state), scope, key, id](auto&& sender, auto&&)
+                t.Toggled([scope, key, id](auto&& sender, auto&&)
                 {
                     auto t = sender.template as<muxc::ToggleSwitch>();
-                    if (auto state = weakState.get()) state.Text(winrt::hstring(Str(t.IsOn() ? L"toggleOn" : L"toggleOff")));
+                    // Its "On"/"Off" text, beside it (see Toggle). (Found again each time: a weak
+                    // reference to a text nothing else holds is empty by now, and the text stayed.)
+                    if (auto row = t.Parent().template try_as<muxc::StackPanel>(); row && row.Children().Size() > 0)
+                        if (auto state = row.Children().GetAt(0).template try_as<muxc::TextBlock>())
+                            state.Text(winrt::hstring(Str(t.IsOn() ? L"toggleOn" : L"toggleOff")));
                     Send(scope, id, key, JsonValue::CreateBooleanValue(t.IsOn()));
                 });
             }
@@ -1824,71 +2298,387 @@ namespace dbx
             t.KeyDown([commit](auto&& sender, mux::Input::KeyRoutedEventArgs const& e) { if (e.Key() == winrt::Windows::System::VirtualKey::Enter) commit(sender.template as<muxc::TextBox>()); });
         }
 
+        // ------------------------------------------------------------ numbers and colors
+        // The sliders of the shown page (NumSlider), by name; their label and reset button follow.
+        struct NumCtl { muxc::Grid row{ nullptr }; muxc::Slider slider{ nullptr }; };
+        std::map<std::wstring, NumCtl> g_sliders;
+
+        // A slider's value text ("60%", "8 px") and its reset button (shown off the default).
+        void PaintNum(const std::wstring& name)
+        {
+            auto it = g_nums.find(name);
+            auto at = g_sliders.find(name);
+            if (it == g_nums.end() || at == g_sliders.end()) return;
+            auto const& [row, s] = at->second;
+            auto const& n = it->second;
+            std::wstring text = Num(std::round(s.Value() * 100.0) / 100.0) + (n.unit == L"%" ? L"%" : L"\x00A0" + n.unit);
+            if (auto t = row.Children().GetAt(1).try_as<muxc::TextBlock>()) t.Text(winrt::hstring(text));
+            if (s.IsEnabled() != n.enabled) s.IsEnabled(n.enabled);
+            bool off = n.enabled && std::fabs(s.Value() - n.def) > 0.001;
+            if (auto b = row.Children().GetAt(0).try_as<muxc::Button>()) b.Visibility(off ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        }
+
+        void PaintNums()
+        {
+            for (auto const& [name, c] : g_sliders) PaintNum(name);
+        }
+
+        // `reset`: for an automatic number (one that follows another setting until it is set),
+        // what makes it automatic again; without it, a reset sets the default.
+        void OnSlider(mux::FrameworkElement const& root, const std::wstring& name, std::function<void(double)> f, std::function<void()> reset = nullptr)
+        {
+            auto s = Find<muxc::Slider>(root, name);
+            if (!s) return;
+            auto row = Find<muxc::Grid>(root, name + L"Row");
+            if (!row || row.Children().Size() < 3) return;
+            g_sliders.insert_or_assign(name, NumCtl{ row, s });
+            PaintNum(name);
+            s.ValueChanged([name, f](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
+            {
+                PaintNum(name);
+                if (!g.wiring) f(e.NewValue());
+            });
+            auto b = row.Children().GetAt(0).as<muxc::Button>();
+            b.Click([name, reset](auto&&, auto&&)
+            {
+                auto it = g_nums.find(name);
+                auto at = g_sliders.find(name);
+                if (it == g_nums.end() || at == g_sliders.end()) return;
+                auto s = at->second.slider;
+                // (The button goes away: the focus stays on the row.)
+                s.Focus(mux::FocusState::Programmatic);
+                if (!reset) { s.Value(it->second.def); return; }
+                bool was = g.wiring;
+                g.wiring = true;
+                s.Value(it->second.def);
+                g.wiring = was;
+                reset();
+            });
+        }
+
+        // A color field's rows and its picker's button (ColorField). `owner`: the data the color is
+        // in, under `key`; `set`: sends a pick.
+        using ColorOwner = std::function<JsonObject()>;
+        struct ColorCtl { std::wstring name; muxc::ComboBox list{ nullptr }; muxc::Button btn{ nullptr }; muxc::Border sw{ nullptr }; ColorOwner owner; std::wstring key; std::function<void(std::wstring)> set; };
+        std::vector<ColorCtl> g_colors;
+
+        winrt::Windows::UI::Color ArgbColor(const std::wstring& hex)
+        {
+            uint32_t v = (uint32_t)wcstoul(hex.c_str() + 1, nullptr, 16);
+            return { (uint8_t)(hex.size() > 7 ? v >> 24 : 255), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+        }
+
+        bool IsHex(const std::wstring& c) { return c.size() == 7 && c[0] == L'#'; }
+
+        // The frame of a preset in use.
+        mux::Media::Brush AccentBrush()
+        {
+            auto b = mux::Application::Current().Resources().TryLookup(winrt::box_value(L"AccentFillColorDefaultBrush")).try_as<mux::Media::Brush>();
+            return b ? b : mux::Media::SolidColorBrush(ArgbColor(L"#" + AccentRgb()));
+        }
+
+        void PaintColors()
+        {
+            for (auto const& c : g_colors)
+            {
+                std::wstring cur = c.owner().GetNamedString(c.key, L"").c_str();
+                c.btn.Visibility(IsHex(cur) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+                if (IsHex(cur)) c.sw.Background(mux::Media::SolidColorBrush(ArgbColor(cur)));
+            }
+        }
+
+        // A box or a widget in the data, or a part of it ("style", a widget's "opts").
+        ColorOwner ItemOwner(bool widget, double id, const wchar_t* part = nullptr)
+        {
+            return [widget, id, part]() -> JsonObject
+            {
+                auto list = widget ? g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedArray(L"list", JsonArray()) : g.data.GetNamedArray(L"boxes", JsonArray());
+                for (auto const& v : list)
+                    if (auto o = v.GetObject(); o.GetNamedNumber(L"id", 0) == id) return part ? o.GetNamedObject(part, JsonObject()) : o;
+                return JsonObject();
+            };
+        }
+
+        ColorCtl const* ColorNamed(const std::wstring& name)
+        {
+            for (auto const& c : g_colors)
+                if (c.name == name) return &c;
+            return nullptr;
+        }
+
+        // A color picked: into the shown data at once (the next refresh says the same), to the core.
+        void SetColor(const std::wstring& name, const std::wstring& v)
+        {
+            auto c = ColorNamed(name);
+            if (!c || g.wiring) return;
+            c->owner().SetNamedValue(c->key, JsonValue::CreateStringValue(v));
+            auto set = c->set;
+            set(v);
+            PaintColors();
+        }
+
+        // Any color, in a picker under the field's button (made when it is asked for: a page has
+        // dozens of color fields).
+        void PickColor(const std::wstring& name)
+        {
+            auto c = ColorNamed(name);
+            if (!c || !c->btn.IsLoaded() || c->btn.Visibility() != mux::Visibility::Visible) return;
+            muxc::ColorPicker cp;
+            cp.ColorSpectrumShape(muxc::ColorSpectrumShape::Ring);
+            cp.IsAlphaEnabled(false);
+            cp.IsMoreButtonVisible(false);
+            cp.IsColorChannelTextInputVisible(false);
+            std::wstring cur = c->owner().GetNamedString(c->key, L"").c_str();
+            if (IsHex(cur)) cp.Color(ArgbColor(cur));
+            cp.ColorChanged([name](auto&&, muxc::ColorChangedEventArgs const& e)
+            {
+                auto k = e.NewColor();
+                wchar_t h[16]; swprintf_s(h, L"#%02X%02X%02X", k.R, k.G, k.B);
+                SetColor(name, h);
+                // (A listed color changed with the button beside it is the person's own now.)
+                if (auto c = ColorNamed(name))
+                {
+                    int last = (int)c->list.Items().Size() - 1;
+                    if (!g.wiring && c->list.SelectedIndex() != last) { g.wiring = true; c->list.SelectedIndex(last); g.wiring = false; }
+                }
+            });
+            muxc::Flyout fl;
+            fl.Placement(muxc::Primitives::FlyoutPlacementMode::Bottom);
+            fl.Content(cp);
+            fl.ShowAt(c->btn);
+        }
+
+        void WireColor(mux::FrameworkElement const& root, const std::wstring& name, ColorOwner owner, const std::wstring& key, std::function<void(std::wstring)> set)
+        {
+            auto c = Find<muxc::ComboBox>(root, name);
+            auto b = Find<muxc::Button>(root, name + L"Btn");
+            auto sw = Find<muxc::Border>(root, name + L"Sw");
+            if (!c || !b || !sw) return;
+            g_colors.push_back({ name, c, b, sw, owner, key, set });
+            c.SelectionChanged([name, owner, key](auto&& sender, auto&&)
+            {
+                if (g.wiring) return;
+                std::wstring v = Tag(sender.template as<muxc::ComboBox>(), L"");
+                if (v != L"custom") { SetColor(name, v); return; }
+                // Any color: from the one there was (else the accent), its picker open.
+                auto o = owner();
+                std::wstring was = o.GetNamedString(key, L"").c_str();
+                if (was == L"same") was = o.GetNamedString(L"color", L"").c_str();
+                SetColor(name, IsHex(was) ? was : L"#" + AccentRgb());
+                sender.template as<muxc::ComboBox>().DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [name] { PickColor(name); });
+            });
+            b.Click([name](auto&&, auto&&) { PickColor(name); });
+        }
+
         void WireStyle(mux::FrameworkElement const& root, const std::wstring& prefix, const wchar_t* scope, double id)
         {
             std::wstring sc = scope;
-            OnCombo(root, prefix + L"Color", [sc, id](std::wstring v) { Send(sc.c_str(), id, L"color", JsonValue::CreateStringValue(v)); });
-            if (auto s = Find<muxc::Slider>(root, prefix + L"Opacity"))
-                s.ValueChanged([sc, id](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
-                {
-                    Send(sc.c_str(), id, L"opacity", JsonValue::CreateNumberValue(1.0 - e.NewValue() / 100.0));
-                });
-            if (auto s = Find<muxc::Slider>(root, prefix + L"Blur"))
-                s.ValueChanged([sc, id](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
-                {
-                    Send(sc.c_str(), id, L"blur", JsonValue::CreateNumberValue(e.NewValue()));
-                });
+            WireColor(root, prefix + L"Color", sc == L"default" ? ColorOwner([] { return g.data.GetNamedObject(L"default", JsonObject()); }) : ItemOwner(sc == L"widget", id, L"style"), L"color",
+                      [sc, id](std::wstring v) { Send(sc.c_str(), id, L"color", JsonValue::CreateStringValue(v)); });
+            OnSlider(root, prefix + L"Opacity", [sc, id](double v) { Send(sc.c_str(), id, L"opacity", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });
+            OnSlider(root, prefix + L"Blur", [sc, id](double v) { Send(sc.c_str(), id, L"blur", JsonValue::CreateNumberValue(v)); });
         }
 
         void Build();
 
         // A fine-tuning change: the preset no longer matches (the next refresh says if it does).
-        void UnmarkPresets(mux::FrameworkElement const& root)
+        // ------------------------------------------------------------ Look > Selection
+        bool SelIs(JsonObject const& s, JsonObject const& p)
         {
-            for (auto const& p : g.data.GetNamedObject(L"look", JsonObject()).GetNamedArray(L"presets", JsonArray()))
-                if (auto b = Find<muxc::Button>(root, L"Preset_" + std::wstring(p.GetObject().GetNamedString(L"id").c_str())))
-                    b.BorderBrush(mux::Media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            for (const wchar_t* k : { L"color", L"hoverColor", L"outline", L"anim" })
+                if (s.GetNamedString(k, L"") != p.GetNamedString(k, L"")) return false;
+            for (const wchar_t* k : { L"radius", L"hover", L"strength" })
+                if (std::fabs(s.GetNamedNumber(k, 0) - p.GetNamedNumber(k, 0)) > 0.005) return false;
+            if (p.GetNamedString(L"outline", L"") != L"none" && std::fabs(s.GetNamedNumber(L"outlineW", 0) - p.GetNamedNumber(L"outlineW", 0)) > 0.005) return false;
+            return s.GetNamedBoolean(L"drop", true) == p.GetNamedBoolean(L"drop", true) && s.GetNamedBoolean(L"brighten", true) == p.GetNamedBoolean(L"brighten", true);
         }
 
-        void WireSizePair(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* key, const wchar_t* scope = L"look", double id = 0)
+        // The page's elements that show the style. (Held: a weak reference to an element nothing
+        // else refers to from here is empty at once. No handler of theirs holds this in turn, but
+        // the sample's icons': those are not in it.)
+        struct SelView
         {
-            auto sl = Find<muxc::Slider>(root, name + L"Slider");
-            auto cb = Find<muxc::ComboBox>(root, name + L"Preset");
-            if (!sl || !cb) return;
-            auto sync = std::make_shared<bool>(false);
-            cb.SelectionChanged([weakSlider = winrt::make_weak(sl), sync](auto&& sender, auto&&)
+            struct Item { muxc::Border hover{ nullptr }, on{ nullptr }, icon{ nullptr }; bool over = false, selected = false; };
+            std::vector<Item> items;
+            std::vector<std::pair<std::wstring, muxc::Button>> presets;
+            muxc::Border band{ nullptr };
+        };
+        std::shared_ptr<SelView> g_sel;
+
+        // `live`: after a click or the pointer (else set at once: the page is being made).
+        void PaintSelItem(SelView::Item const& it, bool live = true)
+        {
+            auto s = SelData();
+            bool anim = live && s.GetNamedString(L"anim", L"fade") != L"none" && winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
+            auto set = [&](muxc::Border const& b, SelMark const& m, bool on)
             {
-                if (*sync) return;
-                auto sl = weakSlider.get();
-                if (!sl) return;
-                auto t = Tag(sender.template as<muxc::ComboBox>(), L"custom");
-                if (t == L"custom") return;
-                *sync = true;
-                sl.Value(_wtof(t.c_str()));
-                *sync = false;
-            });
-            auto r = winrt::make_weak(root);
-            bool look = wcscmp(scope, L"look") == 0;
-            sl.ValueChanged([weakCombo = winrt::make_weak(cb), sync, key, r, scope, id, look](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
+                if (!b) return;
+                b.Background(mux::Media::SolidColorBrush(ArgbColor(m.fill)));
+                b.BorderBrush(mux::Media::SolidColorBrush(ArgbColor(m.line)));
+                b.BorderThickness(mux::ThicknessHelper::FromUniformLength(m.width));
+                b.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(m.radius));
+                double to = on ? 1.0 : 0.0;
+                if (b.Opacity() == to) return;
+                mux::ScalarTransition t{ nullptr };
+                if (anim) { t = mux::ScalarTransition(); t.Duration(std::chrono::milliseconds(on ? 120 : 200)); }
+                b.OpacityTransition(t);
+                b.Opacity(to);
+            };
+            set(it.hover, SelMarkOf(s, false, false), it.over && !it.selected);
+            set(it.on, SelMarkOf(s, true, it.over), it.selected);
+            if (auto ic = it.icon)
             {
-                Send(scope, id, key, JsonValue::CreateNumberValue(e.NewValue()));
-                if (look)
-                    if (auto page = r.get()) UnmarkPresets(page);
-                if (*sync) return;
-                *sync = true;
-                auto cb = weakCombo.get();
-                if (!cb) { *sync = false; return; }
-                auto items = cb.Items();
-                int sel = (int)items.Size() - 1;
-                for (uint32_t i = 0; i < items.Size(); i++)
+                mux::Vector3Transition t{ nullptr };
+                if (anim) { t = mux::Vector3Transition(); t.Duration(std::chrono::milliseconds(it.over ? 120 : 200)); }
+                ic.ScaleTransition(t);
+                ic.CenterPoint({ 24.0f, 24.0f, 0.0f });
+                float k = it.over && s.GetNamedString(L"anim", L"") == L"grow" ? 1.07f : 1.0f;
+                ic.Scale({ k, k, 1.0f });
+            }
+        }
+
+        // The sample and the preset in use.
+        void PaintSel()
+        {
+            if (!g_sel) return;
+            auto s = SelData();
+            for (auto const& it : g_sel->items) PaintSelItem(it, false);
+            for (auto const& v : s.GetNamedArray(L"presets", JsonArray()))
+            {
+                auto p = v.GetObject();
+                for (auto const& [id, b] : g_sel->presets)
+                    if (id == p.GetNamedString(L"id", L"").c_str())
+                        b.BorderBrush(SelIs(s, p) ? AccentBrush() : mux::Media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
+            }
+            // The rectangle, as `paint_band_mark` draws it.
+            if (auto b = g_sel->band)
+            {
+                std::wstring pick = s.GetNamedString(L"bandColor", L"accent").c_str();
+                std::wstring rgb = SelRgb(pick == L"same" ? std::wstring(s.GetNamedString(L"color", L"").c_str()) : pick);
+                bool gray = rgb.empty(), line = s.GetNamedBoolean(L"bandLine", true);
+                const wchar_t* c = gray ? L"FFFFFF" : rgb.c_str();
+                b.Background(mux::Media::SolidColorBrush(ArgbColor(Argb(s.GetNamedNumber(L"bandStrength", 0.30) * (gray ? 0.5 : 1.0), c))));
+                b.BorderBrush(mux::Media::SolidColorBrush(ArgbColor(Argb(gray ? 0.6 : 0.85, c))));
+                b.BorderThickness(mux::ThicknessHelper::FromUniformLength(line ? 1.0 : 0.0));
+                b.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(s.GetNamedNumber(L"bandRadius", 2.0)));
+            }
+            g_nums[L"SelOutlineW"].enabled = s.GetNamedString(L"outline", L"none") != L"none";
+            PaintNum(L"SelOutlineW");
+        }
+
+        // A change made on the page: to the core, and to what the page shows.
+        void SetSel(const wchar_t* key, IJsonValue const& value)
+        {
+            if (g.wiring) return;
+            SelData().SetNamedValue(key, value);
+            Send(L"select", 0, key, value);
+            PaintSel();
+        }
+
+        void WireSelect(mux::FrameworkElement const& root)
+        {
+            g_sel = nullptr;
+            if (!Find<mux::FrameworkElement>(root, L"SelSample")) return;
+            g_sel = std::make_shared<SelView>();
+            auto view = g_sel;
+            for (int i = 0; i < 5; i++)
+            {
+                std::wstring n = std::to_wstring(i);
+                SelView::Item it;
+                it.hover = Find<muxc::Border>(root, L"SelHov" + n);
+                it.on = Find<muxc::Border>(root, L"SelOn" + n);
+                it.icon = Find<muxc::Border>(root, L"SelIcon" + n);
+                it.selected = i == 1;
+                view->items.push_back(it);
+                auto item = Find<muxc::Grid>(root, L"SelItem" + n);
+                if (!item) continue;
+                auto over = [view, i](bool on) { view->items[i].over = on; PaintSelItem(view->items[i]); };
+                item.PointerEntered([over](auto&&, auto&&) { over(true); });
+                item.PointerExited([over](auto&&, auto&&) { over(false); });
+                item.PointerCanceled([over](auto&&, auto&&) { over(false); });
+                item.Tapped([view, i](auto&&, auto&&)
                 {
-                    auto it = items.GetAt(i).try_as<muxc::ComboBoxItem>();
-                    std::wstring t = it ? winrt::unbox_value_or<winrt::hstring>(it.Tag(), L"custom").c_str() : L"custom";
-                    if (t != L"custom" && std::fabs(_wtof(t.c_str()) - e.NewValue()) < 0.01) { sel = (int)i; break; }
-                }
-                cb.SelectedIndex(sel);
-                *sync = false;
-            });
+                    // As on the desktop: the one clicked, or with Ctrl one more or less.
+                    bool ctrl = GetKeyState(VK_CONTROL) < 0;
+                    for (int k = 0; k < (int)view->items.size(); k++)
+                    {
+                        auto& it = view->items[k];
+                        if (k == i) it.selected = ctrl ? !it.selected : true;
+                        else if (!ctrl) it.selected = false;
+                        PaintSelItem(it);
+                    }
+                });
+            }
+            // A click beside the icons: none selected.
+            if (auto all = Find<muxc::Grid>(root, L"SelSample"))
+                all.Tapped([view](auto&& sender, mux::Input::TappedRoutedEventArgs const& e)
+                {
+                    if (e.OriginalSource() != sender.template as<winrt::Windows::Foundation::IInspectable>()) return;
+                    for (auto& it : view->items) { it.selected = false; PaintSelItem(it); }
+                });
+            for (auto const& v : SelData().GetNamedArray(L"presets", JsonArray()))
+            {
+                std::wstring id = v.GetObject().GetNamedString(L"id", L"").c_str();
+                auto b = Find<muxc::Button>(root, L"SelPreset_" + id);
+                if (!b) continue;
+                view->presets.emplace_back(id, b);
+                b.Click([id](auto&&, auto&&)
+                {
+                    if (g.wiring) return;
+                    auto s = SelData();
+                    for (auto const& v : s.GetNamedArray(L"presets", JsonArray()))
+                        if (auto p = v.GetObject(); id == p.GetNamedString(L"id", L"").c_str())
+                            for (auto const& kv : p)
+                                if (kv.Key() != L"id") s.SetNamedValue(kv.Key(), kv.Value());
+                    // (The core answers with the settings; that sets the controls.)
+                    Send(L"select", 0, L"preset", JsonValue::CreateStringValue(id));
+                    PaintSel();
+                });
+            }
+            auto color = [&](const wchar_t* name, const wchar_t* key)
+            {
+                WireColor(root, name, SelData, key, [key](std::wstring v) { SetSel(key, JsonValue::CreateStringValue(v)); });
+            };
+            color(L"SelColor", L"color");
+            color(L"SelHoverColor", L"hoverColor");
+            color(L"SelBandColor", L"bandColor");
+            view->band = Find<muxc::Border>(root, L"SelBandDemo");
+            auto num = [&](const wchar_t* name, const wchar_t* key, double per)
+            {
+                OnSlider(root, name, [key, per](double v) { SetSel(key, JsonValue::CreateNumberValue(v / per)); });
+            };
+            num(L"SelStrength", L"strength", 100);
+            num(L"SelHover", L"hover", 100);
+            num(L"SelRadius", L"radius", 1);
+            num(L"SelOutlineW", L"outlineW", 1);
+            num(L"SelBandStrength", L"bandStrength", 100);
+            num(L"SelBandRadius", L"bandRadius", 1);
+            OnCombo(root, L"SelOutline", [](std::wstring v) { SetSel(L"outline", JsonValue::CreateStringValue(v)); });
+            OnCombo(root, L"SelAnim", [](std::wstring v) { SetSel(L"anim", JsonValue::CreateStringValue(v)); });
+            auto flag = [&](const wchar_t* name, const wchar_t* key)
+            {
+                OnToggle(root, name, L"select", key);
+                if (auto t = Find<muxc::ToggleSwitch>(root, name))
+                    t.Toggled([key](auto&& sender, auto&&)
+                    {
+                        if (g.wiring) return;
+                        SelData().SetNamedValue(key, JsonValue::CreateBooleanValue(sender.template as<muxc::ToggleSwitch>().IsOn()));
+                        PaintSel();
+                    });
+            };
+            flag(L"SelBright", L"brighten");
+            flag(L"SelDrop", L"drop");
+            flag(L"SelBandLine", L"bandLine");
+            PaintSel();
+        }
+
+        // Look's presets: the one in use has the frame (none after a change here, until the core
+        // says otherwise).
+        std::vector<std::pair<std::wstring, muxc::Button>> g_presets;
+        void PaintPresets(bool none = false)
+        {
+            std::wstring cur = none ? L"" : g.data.GetNamedObject(L"look", JsonObject()).GetNamedString(L"preset", L"").c_str();
+            for (auto const& [id, b] : g_presets) b.BorderBrush(id == cur ? AccentBrush() : mux::Media::SolidColorBrush(winrt::Windows::UI::Colors::Transparent()));
         }
 
         void SwitchPage();
@@ -1925,7 +2715,7 @@ namespace dbx
                         }
             for (auto const& p : kPages)
                 if (tag == p.tag && p.group) g.lookOpen = true;
-            g.window.DispatcherQueue().TryEnqueue([] { Build(); });
+            if (g.window) g.window.DispatcherQueue().TryEnqueue([] { Guarded(L"a page", [] { Build(); }); });
         }
 
         // Back to the page before (or forward again): the page is opened as its navigation
@@ -1998,8 +2788,8 @@ namespace dbx
                 if (std::wstring(p.tag) == L"home") continue;
                 g.indexPage = p.tag;
                 g.index.push_back({ p.tag, Unesc(Str(p.title)), L"", true });
-                try { p.build(); }
-                catch (...) {}
+                // (The settings of one page are not found, then; the others' are.)
+                Guarded(p.tag, [&] { p.build(); });
             }
             g.indexing = false;
         }
@@ -2056,6 +2846,14 @@ namespace dbx
             return nullptr;
         }
 
+        // A card outlined for a moment gets its own border back.
+        void EndFlash()
+        {
+            if (g.flashTimer) g.flashTimer.Stop();
+            auto end = std::exchange(g.flashEnd, nullptr);
+            if (end) Guarded(L"a card's border", end);
+        }
+
         // The card being looked for, once its page is there: brought into view and outlined in
         // the accent color for a moment. False while the page is not there yet.
         bool ShowFound()
@@ -2080,20 +2878,19 @@ namespace dbx
             target.StartBringIntoView(opt);
             if (card)
             {
-                auto oldBrush = card.BorderBrush();
-                auto oldThick = card.BorderThickness();
                 auto accent = winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent);
-                card.BorderBrush(mux::Media::SolidColorBrush(accent));
-                card.BorderThickness(mux::ThicknessHelper::FromUniformLength(2));
-                winrt::weak_ref<muxc::Border> weak{ card };
-                if (g.flashTimer) g.flashTimer.Stop();
+                // (One outlined just before gets its own border back first: this may be it.)
+                EndFlash();
+                g.flashEnd = [weak = winrt::weak_ref<muxc::Border>(card), brush = card.BorderBrush(), thick = card.BorderThickness()]
+                {
+                    if (auto c = weak.get()) { c.BorderBrush(brush); c.BorderThickness(thick); }
+                };
                 g.flashTimer = g.window.DispatcherQueue().CreateTimer();
                 g.flashTimer.Interval(std::chrono::milliseconds(1800));
                 g.flashTimer.IsRepeating(false);
-                g.flashTimer.Tick([weak, oldBrush, oldThick](auto&&, auto&&)
-                {
-                    if (auto c = weak.get()) { c.BorderBrush(oldBrush); c.BorderThickness(oldThick); }
-                });
+                g.flashTimer.Tick([](auto&&, auto&&) { EndFlash(); });
+                card.BorderBrush(mux::Media::SolidColorBrush(accent));
+                card.BorderThickness(mux::ThicknessHelper::FromUniformLength(2));
                 g.flashTimer.Start();
             }
             return true;
@@ -2114,7 +2911,9 @@ namespace dbx
                 g.findTimer.Tick([](auto&&, auto&&)
                 {
                     // (The page fades in over a moment; given up after a few seconds.)
-                    if (ShowFound() || ++g.findTries > 50) { g.findTimer.Stop(); g.findTitle.clear(); }
+                    bool found = false;
+                    Guarded(L"finding a card", [&] { found = ShowFound(); });
+                    if (found || ++g.findTries > 50) { g.findTimer.Stop(); g.findTitle.clear(); }
                 });
             }
             g.findTimer.Start();
@@ -2190,25 +2989,29 @@ namespace dbx
         extern "C" HRESULT __stdcall CreateDirect3D11SurfaceFromDXGISurface(IDXGISurface* dgxiSurface, void** graphicsSurface);
 
         // The device the frames are copied on (one for all clips; the players use it from their
-        // own threads).
-        ID3D11Device* ClipDevice()
+        // own threads); another once it is gone (a graphics driver updated or reset).
+        winrt::com_ptr<ID3D11Device> ClipDevice()
         {
-            static winrt::com_ptr<ID3D11Device> dev = []
+            static std::mutex lock;
+            static winrt::com_ptr<ID3D11Device> dev;
+            std::lock_guard<std::mutex> l(lock);
+            if (dev && FAILED(dev->GetDeviceRemovedReason()))
             {
-                winrt::com_ptr<ID3D11Device> d;
-                for (auto type : { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP })
-                    if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, nullptr)))
-                        break;
-                if (auto mt = d.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);
-                return d;
-            }();
-            return dev.get();
+                Log(L"settings: the clips' graphics device is gone (0x%08X); another is made", (unsigned)dev->GetDeviceRemovedReason());
+                dev = nullptr;
+            }
+            for (auto type : { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP })
+            {
+                if (dev) break;
+                if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, dev.put(), nullptr, nullptr)))
+                    if (auto mt = dev.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);
+            }
+            return dev;
         }
 
         // A surface of the clip's size that a frame is copied to.
-        winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface ClipSurface(UINT w, UINT h)
+        winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface ClipSurface(winrt::com_ptr<ID3D11Device> const& dev, UINT w, UINT h)
         {
-            auto dev = ClipDevice();
             if (!dev || !w || !h) return nullptr;
             D3D11_TEXTURE2D_DESC d{};
             d.Width = w;
@@ -2230,82 +3033,200 @@ namespace dbx
         // the picture over it (Still_KEY), which fades once the clip shows its first frame and
         // comes back when it stops. Polled, as a frame shows apart from the player's state. The
         // timer is kept here: a timer nothing holds is released at once and never ticks.
-        struct ClipState
+        // What the player's own threads use of a clip. (Nothing of XAML: the last to let go of it
+        // may be one of them, and XAML's objects belong to the window's thread.)
+        struct ClipFrames
         {
-            bool want = false;
-            int ticks = 0;
-            int shownAt = -1;                                  // the tick the video showed, -1 before
-            winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
-            winrt::Microsoft::UI::Dispatching::DispatcherQueue queue{ nullptr };
-            winrt::weak_ref<mux::UIElement> still;
-            winrt::weak_ref<mux::UIElement> player;
-            winrt::Windows::Media::Playback::MediaPlayer mp{ nullptr };
-            mux::Media::Imaging::SoftwareBitmapSource frames{ nullptr };
-            // Used from the player's threads: the surface (made once the clip's size is known),
-            // a frame being copied, and which play (`play`, counted up by each start) the frame
-            // on show is from.
-            std::mutex lock;
+            std::mutex lock;                                   // of the surface, its size and device
             winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface surface{ nullptr };
+            winrt::com_ptr<ID3D11Device> dev;
+            UINT w = 0, h = 0;                                 // known once the clip is open
+            winrt::Microsoft::UI::Dispatching::DispatcherQueue queue{ nullptr };
+            // A frame being copied, and which play (`play`, counted up by each start) the frame on
+            // show is from.
             std::atomic<bool> busy{ false };
             std::atomic<int> play{ 0 };
             std::atomic<int> shownPlay{ -1 };
+            std::atomic<bool> told{ false };                   // that a frame could not be shown
+
+            // The surface for a clip of the size known, made (anew when its device is gone).
+            bool Surface()
+            {
+                std::lock_guard<std::mutex> l(lock);
+                if (!w || !h) return true;
+                if (surface && SUCCEEDED(dev->GetDeviceRemovedReason())) return true;
+                surface = nullptr;
+                dev = ClipDevice();
+                surface = ClipSurface(dev, w, h);
+                return surface != nullptr;
+            }
+
+            void Trouble(winrt::hresult_error const& e)
+            {
+                if (!told.exchange(true)) Log(L"settings: a clip's frame could not be shown: 0x%08X %s", (unsigned)e.code().value, e.message().c_str());
+            }
+        };
+
+        // The thread the players are made and ended on. One that was playing takes 0.3 s to end
+        // (on the dev PC), and a new one waits for it: on the window's thread each page with a
+        // clip that was left held up the one coming in for as long. (One thread, with a message
+        // loop, for all: each player made on a pool's thread left a window behind.)
+        bool OnClipThread(std::function<void()> work)
+        {
+            static winrt::Microsoft::UI::Dispatching::DispatcherQueueController thread{ nullptr };
+            return Guarded(L"a clip", [&]
+                {
+                    if (!thread) thread = winrt::Microsoft::UI::Dispatching::DispatcherQueueController::CreateOnDedicatedThread();
+                    thread.DispatcherQueue().TryEnqueue([work] { Guarded(L"a clip", work); });
+                });
+        }
+
+        void CloseClip(winrt::Windows::Media::Playback::MediaPlayer const& mp)
+        {
+            if (!mp) return;
+            OnClipThread([mp]
+                {
+                    mp.Source(nullptr);
+                    mp.Close();
+                });
+        }
+
+        struct ClipState
+        {
+            bool want = false;
+            bool loading = false;                              // its player is being made
+            int ticks = 0;
+            int shownAt = -1;                                  // the tick the video showed, -1 before
+            winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
+            winrt::weak_ref<mux::UIElement> still;
+            winrt::weak_ref<mux::UIElement> player;
+            winrt::Windows::Media::Playback::MediaPlayer mp{ nullptr };
+            winrt::event_token opened{}, frame{}, failed{};
+            mux::Media::Imaging::SoftwareBitmapSource frames{ nullptr };
+            std::shared_ptr<ClipFrames> fr = std::make_shared<ClipFrames>();
+
             void Cover(bool on)
             {
                 if (auto s = still.get()) s.Opacity(on ? 1.0 : 0.0);
             }
+
+            void Stop()
+            {
+                want = false;
+                Guarded(L"stopping a clip", [&]
+                    {
+                        Cover(true);
+                        if (timer) timer.Stop();
+                        if (mp) mp.Pause();
+                    });
+            }
+
+            // Stopped, and its player, its file and its threads let go of.
+            void Release()
+            {
+                Stop();
+                if (mp)
+                    Guarded(L"closing a clip", [&]
+                        {
+                            mp.VideoFrameAvailable(frame);
+                            mp.MediaOpened(opened);
+                            mp.MediaFailed(failed);
+                        });
+                CloseClip(mp);
+                loading = false;
+                mp = nullptr;
+                frames = nullptr;
+                // (A frame still on its way keeps its own.)
+                auto next = std::make_shared<ClipFrames>();
+                next->play = fr->play.load();
+                fr = std::move(next);
+            }
         };
 
+        // The clips with a player, the one used last at the end. A player holds its file decoded
+        // and some ten threads: with one kept for each tile the pointer had been over, the window
+        // grew by some 5 MB and 2 threads a tile. The last few are kept.
+        std::vector<std::weak_ptr<ClipState>> g_clips;
+        constexpr size_t kClipsKept = 3;
+
+        void ClipUsed(std::shared_ptr<ClipState> const& st)
+        {
+            std::erase_if(g_clips, [&](auto const& w) { auto c = w.lock(); return !c || !c->mp || c == st; });
+            g_clips.push_back(st);
+            for (size_t i = 0; g_clips.size() > kClipsKept && i + 1 < g_clips.size();)
+            {
+                auto c = g_clips[i].lock();
+                if (c && c->want) { i++; continue; }
+                g_clips.erase(g_clips.begin() + i);
+                if (c) c->Release();
+            }
+        }
+
+        // The window closed.
+        void ReleaseClips()
+        {
+            for (auto const& w : std::exchange(g_clips, {}))
+                if (auto c = w.lock()) c->Release();
+        }
+
         // The player's frame, copied out and put on the clip's element (one at a time; a frame
-        // that comes meanwhile is skipped).
-        void ShowFrame(std::weak_ptr<ClipState> ws)
+        // that comes meanwhile is skipped). On one of the player's threads: `ws` is for the
+        // window's alone.
+        void ShowFrame(winrt::Windows::Media::Playback::MediaPlayer const& mp, std::weak_ptr<ClipFrames> wf, std::weak_ptr<ClipState> ws)
         {
             namespace wgi = winrt::Windows::Graphics::Imaging;
-            auto st = ws.lock();
-            if (!st || st->busy.exchange(true)) return;
-            auto done = [ws] { if (auto st = ws.lock()) st->busy = false; };
+            using winrt::Windows::Foundation::AsyncStatus;
+            auto f = wf.lock();
+            if (!f || f->busy.exchange(true)) return;
+            auto done = [wf] { if (auto f = wf.lock()) f->busy = false; };
             try
             {
                 winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface surface{ nullptr };
                 {
-                    std::lock_guard<std::mutex> l(st->lock);
-                    surface = st->surface;
+                    std::lock_guard<std::mutex> l(f->lock);
+                    surface = f->surface;
                 }
-                auto mp = st->mp;
-                if (!surface || !mp) { done(); return; }
-                int play = st->play;
+                if (!surface) { done(); return; }
+                int play = f->play;
                 mp.CopyFrameToVideoSurface(surface);
                 auto copy = wgi::SoftwareBitmap::CreateCopyFromSurfaceAsync(surface, wgi::BitmapAlphaMode::Premultiplied);
-                copy.Completed([ws, play, done](auto const& op, winrt::Windows::Foundation::AsyncStatus status)
+                copy.Completed([ws, wf, play, done](auto const& op, AsyncStatus status)
                     {
-                        auto st = ws.lock();
-                        if (!st) return;
-                        if (status != winrt::Windows::Foundation::AsyncStatus::Completed) { done(); return; }
-                        auto bmp = op.GetResults();
-                        bool queued = st->queue.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [ws, play, bmp, done]
-                            {
-                                auto st = ws.lock();
-                                if (!st) return;
-                                try
+                        auto f = wf.lock();
+                        if (!f) return;
+                        try
+                        {
+                            if (status != AsyncStatus::Completed) throw winrt::hresult_error(op.ErrorCode());
+                            auto bmp = op.GetResults();
+                            bool queued = f->queue.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [ws, wf, play, bmp, done]
                                 {
-                                    st->frames.SetBitmapAsync(bmp).Completed([ws, play, done](auto&&, auto&&)
-                                        {
-                                            if (auto st = ws.lock()) st->shownPlay = play;
-                                            done();
-                                        });
-                                }
-                                catch (...) { done(); }
-                            });
-                        if (!queued) done();
+                                    auto st = ws.lock();
+                                    auto f = wf.lock();
+                                    // (Released meanwhile, perhaps with another player since.)
+                                    if (!st || !f || st->fr != f || !st->frames) { done(); return; }
+                                    try
+                                    {
+                                        st->frames.SetBitmapAsync(bmp).Completed([wf, play, done](auto&&, AsyncStatus s)
+                                            {
+                                                if (auto f = wf.lock(); f && s == AsyncStatus::Completed) f->shownPlay = play;
+                                                done();
+                                            });
+                                    }
+                                    catch (winrt::hresult_error const& e) { f->Trouble(e); done(); }
+                                });
+                            if (!queued) done();
+                        }
+                        catch (winrt::hresult_error const& e) { f->Trouble(e); done(); }
                     });
             }
-            catch (winrt::hresult_error const&) { done(); }
+            catch (winrt::hresult_error const& e) { f->Trouble(e); done(); }
         }
 
         void RevealClip(std::shared_ptr<ClipState> st)
         {
             if (!st->timer)
             {
-                st->timer = g.window.DispatcherQueue().CreateTimer();
+                st->timer = st->fr->queue.CreateTimer();
                 st->timer.Interval(std::chrono::milliseconds(30));
                 std::weak_ptr<ClipState> ws = st;
                 st->timer.Tick([ws](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const& t, auto&&)
@@ -2317,10 +3238,11 @@ namespace dbx
                         // picture fades a moment later.
                         if (st->shownAt < 0)
                         {
-                            if (st->shownPlay == st->play)
+                            if (st->fr->shownPlay == st->fr->play)
                             {
                                 if (auto p = st->player.get()) p.Opacity(1.0);
                                 st->shownAt = st->ticks;
+                                if (Timing()) Log(L"settings timing: clip's first frame at tick %d", st->ticks);
                             }
                         }
                         else if (st->ticks - st->shownAt >= 2)
@@ -2336,54 +3258,91 @@ namespace dbx
             st->timer.Start();
         }
 
-        // The clip's player, made (paused, at the start) if it has none or let its file go.
-        bool LoadClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
+        // Its player (from the beginning, if it played before).
+        void PlayClip(const std::wstring& clip, std::shared_ptr<ClipState> st)
+        {
+            ClipUsed(st);
+            Guarded(clip.c_str(), [&]
+                {
+                    ++st->fr->play;
+                    // (Its graphics device may have gone since the last play.)
+                    if (!st->fr->Surface()) Log(L"settings: clip %s: no surface", clip.c_str());
+                    auto s = st->mp.PlaybackSession();
+                    if (s.Position() > std::chrono::milliseconds(0))
+                        s.Position(std::chrono::seconds(0));
+                    st->mp.Play();
+                    RevealClip(st);
+                });
+        }
+
+        // The clip's player is made (paused, at the start), and played if it is still wanted.
+        void LoadClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
         {
             namespace wmp = winrt::Windows::Media::Playback;
-            if (st->mp && st->mp.Source()) return true;
             std::wstring file = ExeDir() + L"\\settings\\" + clip + (e.ActualTheme() == mux::ElementTheme::Light ? L"_l" : L"") + L".mp4";
-            if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-            try
+            if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+            auto brush = e.try_as<muxc::Border>() ? e.as<muxc::Border>().Background().try_as<mux::Media::ImageBrush>() : nullptr;
+            if (!brush) return;
+            st->fr->queue = e.DispatcherQueue();
+            st->frames = mux::Media::Imaging::SoftwareBitmapSource();
+            brush.ImageSource(st->frames);
+            std::weak_ptr<ClipState> ws = st;
+            std::weak_ptr<ClipFrames> wf = st->fr;
+            auto make = [ws, wf, clip, file, queue = st->fr->queue]
             {
-                if (!st->mp)
-                {
-                    auto brush = e.try_as<muxc::Border>() ? e.as<muxc::Border>().Background().try_as<mux::Media::ImageBrush>() : nullptr;
-                    if (!brush) return false;
-                    st->queue = g.window.DispatcherQueue();
-                    st->frames = mux::Media::Imaging::SoftwareBitmapSource();
-                    brush.ImageSource(st->frames);
-                    wmp::MediaPlayer mp;
-                    mp.CommandManager().IsEnabled(false);
-                    mp.IsMuted(true);
-                    mp.IsLoopingEnabled(true);
-                    mp.AutoPlay(false);
-                    mp.IsVideoFrameServerEnabled(true);
-                    std::weak_ptr<ClipState> ws = st;
-                    mp.MediaFailed([clip](auto&&, wmp::MediaPlayerFailedEventArgs const& f)
-                        { Log(L"settings: clip %s failed (%d, 0x%08X): %s", clip.c_str(), (int)f.Error(), (unsigned)f.ExtendedErrorCode().value, f.ErrorMessage().c_str()); });
-                    mp.MediaOpened([ws, clip](wmp::MediaPlayer const& m, auto&&)
-                        {
-                            auto st = ws.lock();
-                            if (!st) return;
-                            auto s = m.PlaybackSession();
-                            std::lock_guard<std::mutex> l(st->lock);
-                            if (st->surface) return;
-                            st->surface = ClipSurface(s.NaturalVideoWidth(), s.NaturalVideoHeight());
-                            if (!st->surface) Log(L"settings: clip %s: no surface for %ux%u", clip.c_str(), s.NaturalVideoWidth(), s.NaturalVideoHeight());
-                        });
-                    mp.VideoFrameAvailable([ws](auto&&, auto&&) { ShowFrame(ws); });
-                    st->mp = mp;
-                }
-                st->mp.Source(winrt::Windows::Media::Core::MediaSource::CreateFromUri(winrt::Windows::Foundation::Uri(FileUri(file))));
-                return true;
-            }
-            catch (winrt::hresult_error const& x) { Log(L"settings: clip %s: %s", clip.c_str(), x.message().c_str()); }
-            return false;
+                wmp::MediaPlayer mp{ nullptr };
+                winrt::event_token opened{}, frame{}, failed{};
+                bool made = Guarded(clip.c_str(), [&]
+                    {
+                        mp = wmp::MediaPlayer();
+                        mp.CommandManager().IsEnabled(false);
+                        mp.IsMuted(true);
+                        mp.IsLoopingEnabled(true);
+                        mp.AutoPlay(false);
+                        mp.IsVideoFrameServerEnabled(true);
+                        failed = mp.MediaFailed([clip](auto&&, wmp::MediaPlayerFailedEventArgs const& f)
+                            { Log(L"settings: clip %s failed (%d, 0x%08X): %s", clip.c_str(), (int)f.Error(), (unsigned)f.ExtendedErrorCode().value, f.ErrorMessage().c_str()); });
+                        opened = mp.MediaOpened([wf, clip](wmp::MediaPlayer const& m, auto&&)
+                            {
+                                auto f = wf.lock();
+                                if (!f) return;
+                                Guarded(clip.c_str(), [&]
+                                    {
+                                        auto s = m.PlaybackSession();
+                                        {
+                                            std::lock_guard<std::mutex> l(f->lock);
+                                            f->w = s.NaturalVideoWidth();
+                                            f->h = s.NaturalVideoHeight();
+                                        }
+                                        if (!f->Surface()) Log(L"settings: clip %s: no surface for %ux%u", clip.c_str(), f->w, f->h);
+                                    });
+                            });
+                        frame = mp.VideoFrameAvailable([wf, ws](wmp::MediaPlayer const& m, auto&&) { ShowFrame(m, wf, ws); });
+                        mp.Source(winrt::Windows::Media::Core::MediaSource::CreateFromUri(winrt::Windows::Foundation::Uri(FileUri(file))));
+                    });
+                if (!made) { CloseClip(mp); mp = nullptr; }
+                bool queued = queue.TryEnqueue([=]
+                    {
+                        auto st = ws.lock();
+                        // (Not wanted any more: released meanwhile.)
+                        if (!st || st->fr != wf.lock()) return CloseClip(mp);
+                        st->loading = false;
+                        st->mp = mp;
+                        st->opened = opened;
+                        st->frame = frame;
+                        st->failed = failed;
+                        if (mp && st->want && g.window) PlayClip(clip, st);
+                    });
+                if (!queued) CloseClip(mp);
+            };
+            st->loading = OnClipThread(make);
         }
 
         // Start (or restart from the beginning) a feature's clip on its element; see WireClip.
         void StartClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
         {
+            // (Its page can come in once more as the window closes.)
+            if (!g.window) return;
             if (!winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
             {
                 static bool told = false;
@@ -2391,15 +3350,10 @@ namespace dbx
                 told = true;
                 return;
             }
-            if (!LoadClip(e, clip, st)) return;
             st->want = true;
             st->Cover(true);
-            ++st->play;
-            auto s = st->mp.PlaybackSession();
-            if (s.Position() > std::chrono::milliseconds(0))
-                s.Position(std::chrono::seconds(0));
-            st->mp.Play();
-            RevealClip(st);
+            if (st->mp) PlayClip(clip, st);
+            else if (!st->loading) Guarded(clip.c_str(), [&] { LoadClip(e, clip, st); });
         }
 
         // A feature's clip (see Pic), muted and looping under the picture, which is its first
@@ -2424,13 +3378,7 @@ namespace dbx
             auto st = std::make_shared<ClipState>();
             st->still = still;
             st->player = el;
-            auto stop = [st]
-            {
-                st->want = false;
-                st->Cover(true);
-                if (st->timer) st->timer.Stop();
-                if (st->mp) st->mp.Pause();
-            };
+            auto stop = [st] { st->Stop(); };
             // Home can show many tiles. Open each video on first hover so opening Settings
             // and scrolling its first screen don't have to wait for all the media players.
             if (autoplay)
@@ -2438,12 +3386,8 @@ namespace dbx
                     {
                         if (auto e = weak.get()) StartClip(e, clip, st);
                     });
-            // The page went (another one was picked, or the window closed): let the file go.
-            el.Unloaded([st, stop](auto&&, auto&&)
-                {
-                    stop();
-                    if (st->mp) st->mp.Source(nullptr);
-                });
+            // The page went (another one was picked, or the window closed): the player goes too.
+            el.Unloaded([st](auto&&, auto&&) { st->Release(); });
             if (autoplay) return;
             // The tile's button marks pointer events handled, so these listen to handled ones too.
             auto play = [weak, clip, st](winrt::Windows::Foundation::IInspectable const&, mux::Input::PointerRoutedEventArgs const&)
@@ -2476,6 +3420,8 @@ namespace dbx
                 size_t bar = tag.rfind(L'|');
                 std::wstring path = bar == std::wstring::npos ? tag : tag.substr(0, bar);
                 int pos = bar == std::wstring::npos ? 4 : _wtoi(tag.c_str() + bar + 1);
+                if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
+                    Log(L"settings: no wallpaper for the map ('%s')", path.c_str());
                 if (!path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
                     try
                     {
@@ -2489,6 +3435,10 @@ namespace dbx
                         bmp.ImageOpened([w = winrt::make_weak(wall)](auto&&, auto&&)
                             {
                                 if (auto e = w.get()) e.Opacity(1.0);
+                            });
+                        bmp.ImageFailed([path](auto&&, mux::ExceptionRoutedEventArgs const& e)
+                            {
+                                Log(L"settings: wallpaper for the map: %s: %s", path.c_str(), e.ErrorMessage().c_str());
                             });
                         bmp.UriSource(winrt::Windows::Foundation::Uri(FileUri(path)));
                         mux::Media::ImageBrush brush;
@@ -2568,7 +3518,7 @@ namespace dbx
                     g.placeTimer = g.window.DispatcherQueue().CreateTimer();
                     g.placeTimer.Interval(std::chrono::milliseconds(250));
                     g.placeTimer.IsRepeating(false);
-                    g.placeTimer.Tick([](auto&&, auto&&) { Send(L"widget", g.placeFor, L"placeQuery", JsonValue::CreateStringValue(g.placeText)); });
+                    g.placeTimer.Tick([](auto&&, auto&&) { if (g.window) Send(L"widget", g.placeFor, L"placeQuery", JsonValue::CreateStringValue(g.placeText)); });
                 }
                 g.placeTimer.Start();
             });
@@ -2617,14 +3567,24 @@ namespace dbx
                 using P = std::pair<const wchar_t*, const wchar_t*>;
                 for (auto [name, key] : { P{ L"Size", L"size" }, P{ L"Face", L"opt.face" }, P{ L"H24", L"opt.h24" }, P{ L"Weight", L"opt.weight" }, P{ L"Align", L"opt.align" },
                                           P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
-                                          P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" } })
+                                          P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" } })
                     OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
+                for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
+                    WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
+                // (Automatic until set: a reset makes them so again.)
+                for (auto [name, key] : { P{ L"Radius", L"opt.radius" }, P{ L"ArtRadius", L"opt.artradius" }, P{ L"FSize", L"opt.fsize" } })
+                    OnSlider(root, p + name, [id, key = key](double v) { Send(L"widget", id, key, JsonValue::CreateNumberValue(v)); },
+                             [id, key = key] { Send(L"widget", id, key, JsonValue::CreateStringValue(L"")); });
                 for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
                                           P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" },
-                                          P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" } })
+                                          P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" }, P{ L"HideDone", L"opt.hidedone" },
+                                          P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" } })
                     OnToggle(root, p + name, L"widget", key, id);
-                WireSizePair(root, p + L"Radius", L"opt.radius", L"widget", id);
+                OnToggle(root, p + L"Side", L"widget", L"toSidebar", id);
+                OnText(root, p + L"TodoTitle", L"widget", id, L"opt.title");
                 OnText(root, p + L"Symbols", L"widget", id, L"symbols");
+                OnText(root, p + L"NoteTitle", L"widget", id, L"opt.title");
+                OnClick(root, p + L"ClearDone", L"widget", id, L"clearDone");
                 OnClick(root, p + L"Pick", L"widget", id, L"folder");
                 OnClick(root, p + L"Remove", L"widget", id, L"remove");
                 OnClick(root, p + L"PlaceClear", L"widget", id, L"clearPlace");
@@ -2638,6 +3598,12 @@ namespace dbx
                 }
             }
             OnCombo(root, L"CalHolidays", [](std::wstring v) { Send(L"calendar", 0, L"holidays", JsonValue::CreateStringValue(v)); });
+            // The sidebar.
+            OnToggle(root, L"SideOn", L"widget", L"sidebar.on");
+            OnToggle(root, L"SidePinned", L"widget", L"sidebar.pinned");
+            OnCombo(root, L"SideOpen", [](std::wstring v) { Send(L"widget", 0, L"sidebar.open", JsonValue::CreateStringValue(v)); });
+            OnCombo(root, L"SideEdge", [](std::wstring v) { Send(L"widget", 0, L"sidebar.edge", JsonValue::CreateStringValue(v)); });
+            OnCombo(root, L"SideScreen", [](std::wstring v) { Send(L"widget", 0, L"sidebar.screen", JsonValue::CreateStringValue(v)); });
             auto events = wd.GetNamedObject(L"calendar", JsonObject()).GetNamedArray(L"events", JsonArray());
             for (uint32_t i = 0; i < events.Size(); i++)
                 if (auto b = Find<muxc::Button>(root, L"CalDel" + std::to_wstring(i)))
@@ -2704,8 +3670,126 @@ namespace dbx
             });
         }
 
+        // ------------------------------------------------------------ narrow windows
+        // What a page's markup tags is laid out for the page's width (DIPs):
+        //   "CardW"     a card with a wide control: the control goes under the text
+        //   "CardB"     a card with a button: the same, on a narrower page
+        //   "Flow[|w]"  a row of things: one under the other below `w` (600)
+        //   "Tiles|n|w" pictures: n to a row, or as few as fit at `w` each
+        constexpr double kCardWrap = 560, kButtonWrap = 476, kFlowWrap = 600, kReflowFrom = 780;
+
+        void Reflow(mux::UIElement const& e, double w)
+        {
+            if (auto ex = e.try_as<muxc::Expander>())
+            {
+                if (auto c = ex.Content().try_as<mux::UIElement>()) Reflow(c, w - 2);
+                return;
+            }
+            if (auto b = e.try_as<muxc::Border>())
+            {
+                if (auto c = b.Child()) Reflow(c, w);
+                return;
+            }
+            auto panel = e.try_as<muxc::Panel>();
+            if (!panel) return;
+            auto kids = panel.Children();
+            if (auto grid = e.try_as<muxc::Grid>())
+            {
+                std::wstring tag = winrt::unbox_value_or<winrt::hstring>(grid.Tag(), L"").c_str();
+                auto num = [&](size_t bar) { return bar == std::wstring::npos ? 0.0 : _wtof(tag.c_str() + bar + 1); };
+                if ((tag == L"CardW" || tag == L"CardB") && kids.Size())
+                {
+                    bool under = w < (tag == L"CardW" ? kCardWrap : kButtonWrap);
+                    auto c = kids.GetAt(kids.Size() - 1).as<mux::FrameworkElement>();
+                    muxc::Grid::SetRow(c, under ? 1 : 0);
+                    muxc::Grid::SetColumn(c, under ? 0 : 2);
+                    muxc::Grid::SetColumnSpan(c, under ? 3 : 1);
+                    c.Margin(mux::ThicknessHelper::FromLengths(0, under ? 8 : 0, 0, 0));
+                    // Fixed widths, no wider than the card.
+                    std::function<void(mux::UIElement const&)> fit = [&](mux::UIElement const& u)
+                    {
+                        auto fe = u.try_as<mux::FrameworkElement>();
+                        if (fe && !std::isnan(fe.Width()) && (u.try_as<muxc::ComboBox>() || u.try_as<muxc::TextBox>() || u.try_as<muxc::AutoSuggestBox>()))
+                            fe.Width(std::clamp(w - 34 - 40, 120.0, (double)kCtlW));
+                        else if (auto p = u.try_as<muxc::Grid>(); p && !std::isnan(p.Width()))
+                            p.Width(std::clamp(w - 34, 180.0, (double)kCtlW + 40));
+                        else if (auto p2 = u.try_as<muxc::Panel>())
+                            for (auto const& k : p2.Children()) fit(k);
+                    };
+                    fit(c);
+                }
+                else if (tag.rfind(L"Flow", 0) == 0)
+                {
+                    size_t bar = tag.find(L'|');
+                    bool stack = w < (bar == std::wstring::npos ? kFlowWrap : num(bar));
+                    int n = (int)kids.Size();
+                    for (int i = 0; i < n; i++)
+                    {
+                        auto c = kids.GetAt(i).as<mux::FrameworkElement>();
+                        muxc::Grid::SetRow(c, stack ? i : 0);
+                        muxc::Grid::SetColumn(c, stack ? 0 : i);
+                        muxc::Grid::SetColumnSpan(c, stack ? n : 1);
+                    }
+                    grid.RowSpacing(stack ? 8 : 0);
+                }
+                else if (tag.rfind(L"Tiles|", 0) == 0)
+                {
+                    size_t bar = tag.find(L'|', 6);
+                    int most = _wtoi(tag.c_str() + 6);
+                    int n = std::clamp((int)((w + 8) / (num(bar) + 8)), 1, (std::max)(most, 1));
+                    auto cols = grid.ColumnDefinitions();
+                    if ((int)cols.Size() != n)
+                    {
+                        while ((int)cols.Size() > n) cols.RemoveAtEnd();
+                        while ((int)cols.Size() < n)
+                        {
+                            muxc::ColumnDefinition d;
+                            d.Width(mux::GridLengthHelper::FromValueAndType(1, mux::GridUnitType::Star));
+                            cols.Append(d);
+                        }
+                        auto rows = grid.RowDefinitions();
+                        int need = ((int)kids.Size() + n - 1) / n;
+                        while ((int)rows.Size() > need) rows.RemoveAtEnd();
+                        while ((int)rows.Size() < need)
+                        {
+                            muxc::RowDefinition d;
+                            d.Height(mux::GridLengthHelper::Auto());
+                            rows.Append(d);
+                        }
+                        for (int i = 0; i < (int)kids.Size(); i++)
+                        {
+                            auto c = kids.GetAt(i).as<mux::FrameworkElement>();
+                            muxc::Grid::SetRow(c, i / n);
+                            muxc::Grid::SetColumn(c, i % n);
+                        }
+                    }
+                    return;
+                }
+            }
+            for (auto const& k : kids) Reflow(k, w);
+        }
+
+        void WireReflow(mux::FrameworkElement const& root)
+        {
+            auto body = Find<muxc::StackPanel>(root, L"PageBody");
+            if (!body) return;
+            body.SizeChanged([done = std::make_shared<int>(0)](auto&& sender, mux::SizeChangedEventArgs const& e)
+            {
+                double w = e.NewSize().Width;
+                // (0: a wide page, as its markup is. Every 4 DIPs otherwise: fixed widths follow.)
+                int at = w >= kReflowFrom ? 0 : 1 + (int)(w / 4);
+                if (at == *done) return;
+                *done = at;
+                for (auto const& k : sender.template as<muxc::StackPanel>().Children()) Reflow(k, w);
+            });
+        }
+
         void Wire(mux::FrameworkElement const& root)
         {
+            g_sliders.clear();
+            g_colors.clear();
+            g_presets.clear();
+            WireReflow(root);
             WireWidgets(root);
             for (auto const& t : kTiles)
                 WireClip(root, Find<mux::FrameworkElement>(root, L"TileG_" + std::wstring(t.page)), Find<mux::FrameworkElement>(root, L"Clip_t_" + std::wstring(t.page)), false,
@@ -2732,7 +3816,7 @@ namespace dbx
                     if (tag.empty()) return;
                     NoteVisit(tag);
                     g.page = tag;
-                    g.window.DispatcherQueue().TryEnqueue([] { SwitchPage(); });
+                    if (g.window) g.window.DispatcherQueue().TryEnqueue([] { Guarded(L"another page", [] { SwitchPage(); }); });
                 });
             if (auto nav = Find<muxc::NavigationView>(root, L"Nav"))
             {
@@ -2752,6 +3836,7 @@ namespace dbx
             if (auto b = Find<muxc::Button>(root, L"HomeRules")) b.Click([](auto&&, auto&&) { GoTo(L"rules"); });
             // General
             OnToggle(root, L"Autostart", L"app", L"autostart");
+            OnToggle(root, L"ExplorerMenus", L"app", L"explorerMenus");
             OnToggle(root, L"UpdateAuto", L"update", L"auto");
             OnClick(root, L"UpdateNow", L"update", 0, L"now");
             OnClick(root, L"UpdateInstall", L"update", 0, L"install");
@@ -2760,6 +3845,20 @@ namespace dbx
             OnToggle(root, L"Privacy", L"app", L"privacy");
             OnCombo(root, L"Language", [](std::wstring v) { Send(L"app", 0, L"language", JsonValue::CreateStringValue(v)); });
             OnClick(root, L"Disable", L"app", 0, L"disable");
+            // Report a bug
+            if (auto b = Find<muxc::Button>(root, L"BugForm"))
+                b.Click([](auto&&, auto&&)
+                    {
+                        auto url = BugUrl();
+                        Log(L"settings: bug form %s", url.c_str());
+                        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    });
+            if (auto b = Find<muxc::Button>(root, L"BugLogs"))
+                b.Click([](auto&&, auto&&)
+                    {
+                        auto dir = LogsDir();
+                        if (!dir.empty()) ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    });
             // Boxes
             WireStyle(root, L"Def", L"default", 0);
             OnClick(root, L"ApplyAll", L"default", 0, L"applyAll");
@@ -2782,26 +3881,33 @@ namespace dbx
             {
                 std::wstring id = pv.GetObject().GetNamedString(L"id").c_str();
                 if (auto b = Find<muxc::Button>(root, L"Preset_" + id))
+                {
+                    g_presets.emplace_back(id, b);
                     b.Click([id](auto&&, auto&&) { Send(L"look", 0, L"preset", JsonValue::CreateStringValue(id)); });
+                }
             }
+            PaintPresets();
             {
-                auto r = winrt::make_weak(root);
-                OnCombo(root, L"LookBar", [r](std::wstring v)
+                OnCombo(root, L"LookBar", [](std::wstring v)
                 {
                     Send(L"look", 0, L"titleBar", JsonValue::CreateStringValue(v));
-                    if (auto page = r.get()) if (auto s = Find<muxc::Slider>(page, L"LookBand")) s.IsEnabled(v == L"band");
-                    if (auto page = r.get()) UnmarkPresets(page);
+                    g_nums[L"LookBand"].enabled = v == L"band";
+                    PaintNums();
+                    PaintPresets(true);
                 });
-                OnCombo(root, L"LookAlign", [r](std::wstring v) { Send(L"look", 0, L"align", JsonValue::CreateStringValue(v)); if (auto page = r.get()) UnmarkPresets(page); });
-                if (auto s = Find<muxc::Slider>(root, L"LookBand"))
-                    s.ValueChanged([r](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e)
+                OnCombo(root, L"LookAlign", [](std::wstring v) { Send(L"look", 0, L"align", JsonValue::CreateStringValue(v)); PaintPresets(true); });
+                auto num = [&](const wchar_t* name, const wchar_t* key, double per)
+                {
+                    OnSlider(root, name, [key, per](double v)
                     {
-                        Send(L"look", 0, L"band", JsonValue::CreateNumberValue(e.NewValue() / 100.0));
-                        if (auto page = r.get()) UnmarkPresets(page);
+                        Send(L"look", 0, key, JsonValue::CreateNumberValue(v / per));
+                        PaintPresets(true);
                     });
+                };
+                num(L"LookBand", L"band", 100);
+                num(L"LookSize", L"titleSize", 1);
+                num(L"LookRadius", L"radius", 1);
             }
-            WireSizePair(root, L"LookSize", L"titleSize");
-            WireSizePair(root, L"LookRadius", L"radius");
             // Sorting rules
             OnClick(root, L"SortNow", L"sorting", 0, L"now");
             OnToggle(root, L"KeepSorted", L"sorting", L"keep");
@@ -2811,11 +3917,18 @@ namespace dbx
             {
                 double id = rv.GetObject().GetNamedNumber(L"id");
                 std::wstring p = L"R" + std::to_wstring((long long)id);
-                if (auto c = Find<muxc::CheckBox>(root, p + L"On"))
-                    c.Click([id](auto&& sender, auto&&) { auto v = sender.template as<muxc::CheckBox>().IsChecked(); Send(L"rules", id, L"enabled", JsonValue::CreateBooleanValue(v && v.Value())); });
+                OnToggle(root, p + L"On", L"rules", L"enabled", id);
                 OnCombo(root, p + L"Kind", [id](std::wstring v) { Send(L"rules", id, L"kind", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, p + L"Op", [id](std::wstring v) { Send(L"rules", id, L"op", JsonValue::CreateStringValue(v)); });
                 OnText(root, p + L"Val", L"rules", id, L"value");
+                if (auto nb = Find<muxc::NumberBox>(root, p + L"Val"))
+                    nb.ValueChanged([id](muxc::NumberBox const& s, muxc::NumberBoxValueChangedEventArgs const& e)
+                    {
+                        if (g.wiring) return;
+                        // (Emptied: what it was.)
+                        if (std::isnan(e.NewValue())) { if (!std::isnan(e.OldValue())) s.Value(e.OldValue()); return; }
+                        Send(L"rules", id, L"value", JsonValue::CreateStringValue(Num(e.NewValue())));
+                    });
                 OnCombo(root, p + L"Target", [id](std::wstring v) { Send(L"rules", id, L"target", JsonValue::CreateNumberValue(_wtof(v.c_str()))); });
                 OnClick(root, p + L"Up", L"rules", id, L"up");
                 OnClick(root, p + L"Down", L"rules", id, L"down");
@@ -2851,6 +3964,7 @@ namespace dbx
             OnCombo(root, L"AboveKey", [](std::wstring v) { Send(L"above", 0, L"hotkey", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"AboveCorner", [](std::wstring v) { Send(L"above", 0, L"corner", JsonValue::CreateStringValue(v)); });
             OnToggle(root, L"AboveDim", L"above", L"dim");
+            OnToggle(root, L"AboveSide", L"above", L"sidebar");
             if (auto b = Find<muxc::Button>(root, L"AboveNow"))
                 b.Click([](auto&&, auto&&)
                 {
@@ -2894,8 +4008,9 @@ namespace dbx
                     OnClick(root, L"Restore" + s, L"saved", id, L"restore");
                     OnClick(root, L"DelSaved" + s, L"saved", id, L"delete");
                 }
+            WireSelect(root);
             // Icons
-            OnCombo(root, L"IconTint", [](std::wstring v) { Send(L"icons", 0, L"tint", JsonValue::CreateStringValue(v)); });
+            WireColor(root, L"IconTint", [] { return g.data.GetNamedObject(L"icons", JsonObject()); }, L"tint", [](std::wstring v) { Send(L"icons", 0, L"tint", JsonValue::CreateStringValue(v)); });
             OnToggle(root, L"IconBlend", L"icons", L"blend");
             OnToggle(root, L"IconDesk", L"icons", L"desktop");
             OnToggle(root, L"IconBlendBoxes", L"icons", L"blendBoxes");
@@ -2906,25 +4021,22 @@ namespace dbx
             OnCombo(root, L"LookFont", [](std::wstring v) { Send(L"look", 0, L"titleFont", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"LookWeight", [](std::wstring v) { Send(L"look", 0, L"titleWeight", JsonValue::CreateStringValue(v)); });
             {
-                auto r = winrt::make_weak(root);
-                OnCombo(root, L"LookOutline", [r](std::wstring v)
+                OnCombo(root, L"LookOutline", [](std::wstring v)
                 {
                     Send(L"look", 0, L"outline", JsonValue::CreateStringValue(v));
-                    if (auto page = r.get()) if (auto s = Find<muxc::Slider>(page, L"LookOutlineW")) s.IsEnabled(v != L"none");
+                    g_nums[L"LookOutlineW"].enabled = v != L"none";
+                    PaintNums();
                 });
-                if (auto s = Find<muxc::Slider>(root, L"LookOutlineW"))
-                    s.ValueChanged([](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e) { Send(L"look", 0, L"outlineW", JsonValue::CreateNumberValue(e.NewValue())); });
+                OnSlider(root, L"LookOutlineW", [](double v) { Send(L"look", 0, L"outlineW", JsonValue::CreateNumberValue(v)); });
             }
             OnToggle(root, L"ScrollHover", L"look", L"scrollHover");
-            if (auto s = Find<muxc::Slider>(root, L"IconTintS"))
-                s.ValueChanged([](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e) { Send(L"icons", 0, L"tintStrength", JsonValue::CreateNumberValue(e.NewValue() / 100.0)); });
-            if (auto s = Find<muxc::Slider>(root, L"IconBlendS"))
-                s.ValueChanged([](auto&&, mux::Controls::Primitives::RangeBaseValueChangedEventArgs const& e) { Send(L"icons", 0, L"blendStrength", JsonValue::CreateNumberValue(e.NewValue() / 100.0)); });
+            OnSlider(root, L"IconTintS", [](double v) { Send(L"icons", 0, L"tintStrength", JsonValue::CreateNumberValue(v / 100.0)); });
+            OnSlider(root, L"IconBlendS", [](double v) { Send(L"icons", 0, L"blendStrength", JsonValue::CreateNumberValue(v / 100.0)); });
             for (auto const& bx : g.data.GetNamedArray(L"boxes", JsonArray()))
             {
                 double id = bx.GetObject().GetNamedNumber(L"id");
                 std::wstring n = std::to_wstring((long long)id);
-                OnCombo(root, L"Tint" + n, [id](std::wstring v) { Send(L"box", id, L"tint", JsonValue::CreateStringValue(v)); });
+                WireColor(root, L"Tint" + n, ItemOwner(false, id), L"tint", [id](std::wstring v) { Send(L"box", id, L"tint", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"Blend" + n, [id](std::wstring v) { Send(L"box", id, L"blend", JsonValue::CreateStringValue(v)); });
             }
             // Search
@@ -2937,9 +4049,11 @@ namespace dbx
             OnToggle(root, L"RollEdges", L"rollup", L"edges");
             OnToggle(root, L"RollDbl", L"rollup", L"doubleClick");
             OnCombo(root, L"RollReveal", [](std::wstring v) { Send(L"rollup", 0, L"reveal", JsonValue::CreateStringValue(v)); });
+            PaintColors();
         }
 
         void Build();
+        void Update();
 
         // The new page's cards rise into place as Windows Settings' do: from a little below,
         // quickly at first and then settling (its decelerate curve), fading in at the start.
@@ -2961,12 +4075,22 @@ namespace dbx
         // Another page: only the page is replaced (the navigation keeps its selection marker
         // gliding to the new entry). As in Windows Settings the title changes at once, the old
         // cards fade out quickly, and then the new ones rise into place (see Rise).
-        // The page to show next, made while the one before fades out.
+        // The page to show next, made while the one before fades out, and its markup (as
+        // `shownXaml`).
+        std::wstring g_nextXaml;
         mux::FrameworkElement MakePage(bool anim)
         {
-            try { return mux::Markup::XamlReader::Load(PageXaml(CurrentPage(), anim)).as<mux::FrameworkElement>(); }
-            catch (winrt::hresult_error const& e) { Log(L"settings: page XAML failed: %s", e.message().c_str()); }
-            return nullptr;
+            mux::FrameworkElement page{ nullptr };
+            Guarded(L"page XAML", [&]
+                {
+                    double tm = NowMs();
+                    std::wstring x = PageXaml(CurrentPage(), anim);
+                    g_nextXaml = PageXaml(CurrentPage(), false);
+                    double tl = NowMs();
+                    page = LoadXaml(x);
+                    if (Timing()) Log(L"settings timing: page %s: markup made in %.1f ms, read in %.1f ms", g.page.c_str(), tl - tm, NowMs() - tl);
+                });
+            return page;
         }
 
         // A group (or card) opened from the desktop, at the top of the page: all of it in view
@@ -2996,9 +4120,12 @@ namespace dbx
             g.builtPage = g.page;
             g.movedNames = nullptr;
             g.moved = false;
-            g.shownXaml = PageXaml(CurrentPage(), false);
+            g.shownXaml = std::move(g_nextXaml);
+            double tp = NowMs();
             nav.Content(page);
+            double tw = NowMs();
             Wire(page);
+            if (Timing()) Log(L"settings timing: page %s: put in in %.1f ms, wired in %.1f ms", g.page.c_str(), tw - tp, NowMs() - tw);
             if (!g.focusExp.empty())
             {
                 winrt::weak_ref<mux::FrameworkElement> focus{ Find<mux::FrameworkElement>(page, g.focusExp) };
@@ -3023,16 +4150,34 @@ namespace dbx
                 auto move = weakMove.get();
                 if (body && move) Rise(move, body);
                 auto page = sender.template as<mux::FrameworkElement>();
-                page.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [] { g.wiring = false; });
+                page.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, []
+                    {
+                        g.wiring = false;
+                        if (std::exchange(g.changedMeanwhile, false)) Guarded(L"a refresh", [] { Update(); });
+                    });
             });
         }
 
         // The page that comes next, waiting for the old one to fade out (see SwitchPage).
         mux::FrameworkElement g_nextPage{ nullptr };
 
+        // The core hears which page is shown (the sidebar stays out while its widget's is).
+        std::wstring g_toldPage;
+        void TellPage()
+        {
+            if (g.page == g_toldPage || !g.send) return;
+            g_toldPage = g.page;
+            JsonObject o;
+            o.SetNamedValue(L"scope", JsonValue::CreateStringValue(L"win"));
+            o.SetNamedValue(L"key", JsonValue::CreateStringValue(L"page"));
+            o.SetNamedValue(L"value", JsonValue::CreateStringValue(g.page));
+            g.send(o);
+        }
+
         void SwitchPage()
         {
             if (!g.window) return;
+            TellPage();
             // Picked again while it shows (selection raised twice): nothing to do.
             if (g.page == g.builtPage && !(g.switchTimer && g.switchTimer.IsRunning())) return;
             // Windows' "Animation effects" off: the page just appears.
@@ -3058,7 +4203,7 @@ namespace dbx
                     {
                         auto page = g_nextPage;
                         g_nextPage = nullptr;
-                        ShowPage(page, true);
+                        Guarded(L"another page", [&] { ShowPage(page, true); });
                     });
             }
             g.switchTimer.Stop();
@@ -3085,7 +4230,7 @@ namespace dbx
         {
             static const std::pair<const wchar_t*, const wchar_t*> kValues[] = {
                 { L"<ToggleSwitch ", L" IsOn=\"" }, { L"<CheckBox ", L" IsChecked=\"" }, { L"<ComboBoxItem ", L" IsSelected=\"" },
-                { L"<Expander ", L" IsExpanded=\"" }, { L"<Slider ", L" Value=\"" }, { L"<TextBox ", L" Text=\"" }, { L"<TextBlock x:Name=", L" Text=\"" } };
+                { L"<Expander ", L" IsExpanded=\"" }, { L"<Slider ", L" Value=\"" }, { L"<NumberBox ", L" Value=\"" }, { L"<TextBox ", L" Text=\"" }, { L"<TextBlock x:Name=", L" Text=\"" } };
             std::wstring o;
             o.reserve(x.size());
             size_t i = 0;
@@ -3166,6 +4311,10 @@ namespace dbx
                 {
                     if (auto b = od.try_as<muxc::Slider>(); b && std::fabs(b.Value() - n3.Value()) > 0.01 && b.FocusState() == mux::FocusState::Unfocused) { b.Value(n3.Value()); changed++; }
                 }
+                else if (auto n7 = nw.try_as<muxc::NumberBox>())
+                {
+                    if (auto b = od.try_as<muxc::NumberBox>(); b && b.Value() != n7.Value() && b.FocusState() == mux::FocusState::Unfocused) { b.Value(n7.Value()); changed++; }
+                }
                 else if (auto n4 = nw.try_as<muxc::TextBox>())
                 {
                     if (auto b = od.try_as<muxc::TextBox>(); b && b.Text() != n4.Text() && b.FocusState() == mux::FocusState::Unfocused) { b.Text(n4.Text()); changed++; }
@@ -3194,8 +4343,7 @@ namespace dbx
             auto sv = shown ? Find<muxc::ScrollViewer>(shown, L"Scroll") : muxc::ScrollViewer{ nullptr };
             if (!sv) return false;
             mux::FrameworkElement fresh{ nullptr };
-            try { fresh = mux::Markup::XamlReader::Load(x).as<mux::FrameworkElement>(); }
-            catch (winrt::hresult_error const& e) { Log(L"settings: page XAML failed: %s", e.message().c_str()); return false; }
+            if (!Guarded(L"page XAML", [&] { fresh = LoadXaml(x); })) return false;
             g.wiring = true;
             if (Shape(x) == Shape(g.shownXaml))
                 SyncValues(shown, fresh, x);
@@ -3214,6 +4362,10 @@ namespace dbx
                 g.moved = true;
                 Log(L"settings: page %s changed, its cards made again", g.page.c_str());
             }
+            PaintSel();
+            PaintNums();
+            PaintColors();
+            PaintPresets();
             g.shownXaml = x;
             g.window.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [] { g.wiring = false; });
             return true;
@@ -3222,6 +4374,7 @@ namespace dbx
         void Build()
         {
             if (!g.window) return;
+            TellPage();
             // The same page keeps its scroll position across refreshes; another page starts at the top.
             double scroll = 0;
             if (g.page == g.builtPage)
@@ -3231,11 +4384,20 @@ namespace dbx
                             if (auto sv = Find<muxc::ScrollViewer>(shown, L"Scroll")) scroll = sv.VerticalOffset();
             mux::FrameworkElement root{ nullptr };
             double tm = NowMs();
-            auto page = PageXaml(CurrentPage(), false);
-            double tl = NowMs();
-            try { root = mux::Markup::XamlReader::Load(BuildXaml(page)).as<mux::FrameworkElement>(); }
-            catch (winrt::hresult_error const& e) { Log(L"settings: XAML failed: %s", e.message().c_str()); return; }
-            if (GetEnvironmentVariableW(L"DBX_SETTINGS_TIMING", nullptr, 0))
+            std::wstring page;
+            double tl = 0;
+            // (A page on its way in by SwitchPage is not shown anymore: this is.)
+            if (g.switchTimer) g.switchTimer.Stop();
+            g_nextPage = nullptr;
+            g.changedMeanwhile = false;
+            if (!Guarded(L"page XAML", [&]
+                {
+                    page = PageXaml(CurrentPage(), false);
+                    tl = NowMs();
+                    root = LoadXaml(BuildXaml(page));
+                }))
+                return;
+            if (Timing())
                 Log(L"settings timing: markup made in %.1f ms, read in %.1f ms", tl - tm, NowMs() - tl);
             g.wiring = true;
             g.builtPage = g.page;
@@ -3271,11 +4433,18 @@ namespace dbx
             });
         }
 
+        // The data changed while a page was being switched: the page is brought up to it.
+        void Update()
+        {
+            if (!g.window) return;
+            if (g.stringsSig != std::wstring(g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str()) || !Refresh()) Build();
+        }
+
         // Tests (DBX_SETTINGS_TIMING=1): when the window opened at `t0` is first drawn and when the
         // pictures of its page are in.
         void TimeOpen(double t0)
         {
-            if (!GetEnvironmentVariableW(L"DBX_SETTINGS_TIMING", nullptr, 0)) return;
+            if (!Timing()) return;
             auto root = g.window.Content().try_as<mux::FrameworkElement>();
             if (!root) return;
             Log(L"settings timing: page markup %zu chars", g.shownXaml.size());
@@ -3330,6 +4499,13 @@ namespace dbx
             return DefSubclassProc(hwnd, msg, wp, lp);
         }
 
+        // The app's icon (one for all windows: one was left behind by each).
+        HICON AppIcon()
+        {
+            static HICON ico = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED);
+            return ico;
+        }
+
         void MakeWindow()
         {
             g.window = mux::Window();
@@ -3338,7 +4514,7 @@ namespace dbx
             auto aw = g.window.AppWindow();
             g.hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(aw.Id());
             // The app icon (resource 1, res/deskboxes.rc) on the title bar and the taskbar.
-            if (HICON ico = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE))
+            if (HICON ico = AppIcon())
                 aw.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(ico));
             aw.TitleBar().PreferredHeightOption(winrt::Microsoft::UI::Windowing::TitleBarHeightOption::Tall);
             // ~ Windows Settings' default size, centered on the work area of the pointer's monitor.
@@ -3389,9 +4565,17 @@ namespace dbx
                     if (g.switchTimer) g.switchTimer.Stop();
                     g.switchTimer = nullptr;
                     g_nextPage = nullptr;
+                    g.changedMeanwhile = false;
                     g.movedNames = nullptr;
+                    g_toldPage.clear();
+                    if (g.findTimer) g.findTimer.Stop();
+                    g.findTitle.clear();
+                    if (g.placeTimer) g.placeTimer.Stop();
+                    if (g.flashTimer) g.flashTimer.Stop();
+                    g.flashEnd = nullptr;
+                    ReleaseClips();
                     SettingsClosed();
-                    g.window = nullptr; g.hwnd = nullptr; g.builtPage.clear(); TrimMemorySoon();
+                    g.window = nullptr; g.hwnd = nullptr; g.builtPage.clear(); g_sel = nullptr; g_sliders.clear(); g_colors.clear(); g_presets.clear(); TrimMemorySoon();
                     g.back.clear(); g.forward.clear();
                 });
         }
@@ -3442,15 +4626,14 @@ namespace dbx
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="40" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,0,0" VerticalAlignment="Center">
 <Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + esc(data.GetNamedString(L"title", L"")) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
-<ColorPicker x:Name="Picker" Grid.Row="1" Margin="24,4,24,12" HorizontalAlignment="Center" ColorSpectrumShape="Ring" IsAlphaEnabled="False" IsMoreButtonVisible="False" IsColorChannelTextInputVisible="False" IsHexInputVisible="True" IsColorPreviewVisible="True" Color=")" + start + LR"("/>
+<ColorPicker x:Name="Picker" Grid.Row="1" Margin="24,4,24,12" HorizontalAlignment="Center" ColorSpectrumShape="Ring" IsAlphaEnabled="False" IsMoreButtonVisible="False" IsColorChannelTextInputVisible="False" IsHexInputVisible="True" IsColorPreviewVisible="True" Color=")" + Esc(start) + LR"("/>
 <Grid Grid.Row="2" Padding="24,16" ColumnSpacing="8" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 <Button x:Name="Ok" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content=")" + esc(data.GetNamedString(L"ok", L"OK")) + LR"("/>
 <Button x:Name="Cancel" Grid.Column="1" HorizontalAlignment="Stretch" Content=")" + esc(data.GetNamedString(L"cancel", L"Cancel")) + LR"("/>
 </Grid></Grid>)";
         mux::FrameworkElement root{ nullptr };
-        try { root = mux::Markup::XamlReader::Load(x).as<mux::FrameworkElement>(); }
-        catch (winrt::hresult_error const& e) { Log(L"color picker: XAML failed: %s", e.message().c_str()); return; }
+        if (!Guarded(L"color picker XAML", [&] { root = LoadXaml(x); })) { PickSend(gp.orig, true, true); gp.done = true; return; }
         gp.window = mux::Window();
         gp.window.SystemBackdrop(mux::Media::MicaBackdrop());
         gp.window.ExtendsContentIntoTitleBar(true);
@@ -3459,7 +4642,7 @@ namespace dbx
         gp.window.SetTitleBar(Find<mux::UIElement>(root, L"TitleBar"));
         auto aw = gp.window.AppWindow();
         HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(aw.Id());
-        if (HICON ico = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE))
+        if (HICON ico = AppIcon())
             aw.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(ico));
         if (auto op = aw.Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>())
         {
@@ -3474,7 +4657,8 @@ namespace dbx
         UINT dpi = GetDpiForWindow(hwnd); if (!dpi) dpi = 96;
         int w = MulDiv(380, dpi, 96), h = MulDiv(560, dpi, 96);
         auto& wa = mi.rcWork;
-        int left = std::clamp<int>(pt.x + 16, wa.left, wa.right - w), top = std::clamp<int>(pt.y - h / 3, wa.top, wa.bottom - h);
+        // (A work area smaller than it: at its top left.)
+        int left = std::max<int>(wa.left, std::min<int>(pt.x + 16, wa.right - w)), top = std::max<int>(wa.top, std::min<int>(pt.y - h / 3, wa.bottom - h));
         aw.MoveAndResize({ left, top, w, h });
         if (auto pk = Find<muxc::ColorPicker>(root, L"Picker"))
             pk.ColorChanged([](auto&&, muxc::ColorChangedEventArgs const& e) { if (!gp.done) PickSend(Hex(e.NewColor()), false, false); });
@@ -3592,15 +4776,14 @@ namespace dbx
 <Button x:Name="Cancel" Grid.Column="1" HorizontalAlignment="Stretch" Content=")" + s(L"cancel") + LR"("/>)";
         x += LR"(</Grid></Grid>)";
         mux::FrameworkElement root{ nullptr };
-        try { root = mux::Markup::XamlReader::Load(x).as<mux::FrameworkElement>(); }
-        catch (winrt::hresult_error const& e) { Log(L"dialog: XAML failed: %s", e.message().c_str()); DialogSend(false, L""); return; }
+        if (!Guarded(L"dialog XAML", [&] { root = LoadXaml(x); })) { DialogSend(false, L""); return; }
         gd.window = mux::Window();
         gd.window.SystemBackdrop(mux::Media::MicaBackdrop());
         gd.window.Title(data.GetNamedString(L"title", L"Deskboxes"));
         gd.window.Content(root);
         auto aw = gd.window.AppWindow();
         HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(aw.Id());
-        if (HICON ico = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE))
+        if (HICON ico = AppIcon())
             aw.SetIcon(winrt::Microsoft::UI::GetIconIdFromIcon(ico));
         if (auto op = aw.Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>())
         {
@@ -3717,7 +4900,7 @@ namespace dbx
             copy.SetNamedValue(L"update", update);
             std::wstring sig = copy.Stringify().c_str();
             bool same = !open && g.window && sig == g.lastSig;
-            if (!same && !open && g.window && GetEnvironmentVariableW(L"DBX_SETTINGS_TIMING", nullptr, 0))
+            if (!same && !open && g.window && Timing())
             {
                 size_t at = 0;
                 while (at < sig.size() && at < g.lastSig.size() && sig[at] == g.lastSig[at]) ++at;
@@ -3780,11 +4963,23 @@ namespace dbx
         }
         auto title = g.data.GetNamedObject(L"strings", JsonObject()).GetNamedString(L"title", L"Deskboxes");
         g.window.Title(title);
+        // A page is on its way in: brought up to this data once it is there (a whole new window's
+        // content now was replaced by that page, made from the data before).
+        if (!fresh && !open && g.switchTimer && g.switchTimer.IsRunning()) { g.changedMeanwhile = true; return; }
         // Already showing this page in this language: updated where it is (see Refresh).
-        if (!fresh && !open && g.page == g.builtPage && !(g.switchTimer && g.switchTimer.IsRunning()) &&
+        if (!fresh && !open && g.page == g.builtPage &&
             (!newStrings || g.stringsSig == std::wstring(g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str())) && Refresh())
             return;
         Build();
+        if (fresh && !g.window.Content())
+        {
+            // The page could not be made (logged): Home, rather than an empty window.
+            Log(L"settings: page %s could not be shown; Home instead", g.page.c_str());
+            g.page = L"home";
+            g.focusExp.clear();
+            Build();
+            if (!g.window.Content()) { g.window.Close(); return; }
+        }
         if (open)
         {
             g.window.Activate();

@@ -7,6 +7,11 @@
 //! `"enabled": false`; `Invoke` starts the watchdog next to this DLL with `--launch --enable` (as
 //! the Start menu shortcut does), through Explorer: started from here directly, Deskboxes would
 //! inherit the package's identity (`deskboxes_shell::launch`).
+//!
+//! A copy of this DLL is also Deskboxes' classic desktop menu handler, registered per build by
+//! `deskboxes_shell::nilesoft::register` (Settings › Use Windows' classic menus): it adds nothing
+//! to Explorer's menus, but once Explorer loads it, Deskboxes can have its menus made in Explorer
+//! (`deskboxes_shell::nilesoft::serve`).
 
 #![allow(non_snake_case)]
 
@@ -146,23 +151,104 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 }
 
+/// This copy's build (the folder it is in, `nilesoft::register`): its handler's CLSID follows.
+fn stamp() -> Option<String> {
+    here()?.file_name()?.to_str().map(String::from)
+}
+
+/// The classic desktop menu handler: no entries of its own; it offers Deskboxes' menu factory.
+#[implement(IShellExtInit, IContextMenu)]
+struct Serve;
+
+impl Serve {
+    fn new() -> Self {
+        OBJECTS.fetch_add(1, Ordering::Relaxed);
+        Serve
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        OBJECTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IShellExtInit_Impl for Serve_Impl {
+    fn Initialize(&self, _: *const windows::Win32::UI::Shell::Common::ITEMIDLIST, _: Ref<IDataObject>, _: windows::Win32::System::Registry::HKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl IContextMenu_Impl for Serve_Impl {
+    fn QueryContextMenu(&self, _: windows::Win32::UI::WindowsAndMessaging::HMENU, _: u32, _: u32, _: u32, _: u32) -> HRESULT {
+        if let Some(s) = stamp() {
+            // (A panic must not reach Explorer.)
+            let _ = std::panic::catch_unwind(|| deskboxes_shell::nilesoft::serve(&s));
+        }
+        HRESULT(0)
+    }
+    fn InvokeCommand(&self, _: *const CMINVOKECOMMANDINFO) -> Result<()> {
+        Err(E_FAIL.into())
+    }
+    fn GetCommandString(&self, _: usize, _: u32, _: *const u32, _: PSTR, _: u32) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+#[implement(IClassFactory)]
+struct ServeFactory;
+
+impl ServeFactory {
+    fn new() -> Self {
+        OBJECTS.fetch_add(1, Ordering::Relaxed);
+        ServeFactory
+    }
+}
+
+impl Drop for ServeFactory {
+    fn drop(&mut self) {
+        OBJECTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl IClassFactory_Impl for ServeFactory_Impl {
+    fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        unsafe {
+            *out = std::ptr::null_mut();
+        }
+        if outer.is_some() {
+            return Err(CLASS_E_NOAGGREGATION.into());
+        }
+        let h: IContextMenu = Serve::new().into();
+        unsafe { h.query(iid, out).ok() }
+    }
+    fn LockServer(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+}
+
 #[no_mangle]
 unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
     *out = std::ptr::null_mut();
-    if *clsid != CLSID_TURN_ON {
-        return CLASS_E_CLASSNOTAVAILABLE;
+    if *clsid == CLSID_TURN_ON {
+        let f: IClassFactory = Factory.into();
+        return f.query(iid, out);
     }
-    let f: IClassFactory = Factory.into();
-    f.query(iid, out)
+    if stamp().map(|s| deskboxes_shell::nilesoft::clsid_for(&s)) == Some(*clsid) {
+        let f: IClassFactory = ServeFactory::new().into();
+        return f.query(iid, out);
+    }
+    CLASS_E_CLASSNOTAVAILABLE
 }
 
-/// Explorer frees the DLL when nothing of ours is alive (so an update or uninstall can replace it).
+/// Explorer frees the DLL when nothing of ours is alive (so an update or uninstall can replace it);
+/// never once it offers Deskboxes' menu factory (the running object table holds an object of ours).
 #[no_mangle]
 extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if OBJECTS.load(Ordering::Relaxed) == 0 {
+    if OBJECTS.load(Ordering::Relaxed) == 0 && !deskboxes_shell::nilesoft::serving() {
         S_OK
     } else {
         S_FALSE

@@ -140,7 +140,7 @@ pub fn quantize(c: Color) -> (u32, Color) {
 }
 
 /// "#RRGGBB" → color.
-fn hex(s: &str) -> Option<Color> {
+pub fn hex(s: &str) -> Option<Color> {
     let h = s.trim_start_matches('#');
     let x = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6)?;
     Some(rgba((x >> 16) as u8, (x >> 8) as u8, x as u8, 1.0))
@@ -227,13 +227,15 @@ impl App {
         if !s.blend_boxes || !self.blends(Some(b)) {
             return 0.0;
         }
-        s.blend_strength.clamp(0.0, 1.0) * (1.0 - self.revealed(b.id))
+        s.blend_strength.clamp(0.0, 1.0) * (1.0 - self.revealed(b.id)) * (1.0 - self.search_unblend())
     }
 
     /// The pointer moved: the box it is on brings its icons back.
     pub fn blend_pointer(&mut self, p: Pt) {
         // From where its resize edge starts, just outside it (as `hit_test`).
         let on = self.layout.boxes.iter().rev().find(|b| self.shown_rect(b).inflate(crate::app::EDGE / 2.0).contains(p)).map(|b| b.id);
+        // The box whose menu is up stays as if pointed at until the menu closes.
+        let on = self.menu_open_box().or(on);
         if on != self.blend_hover.0 {
             // Frames only when the box left or entered shows it (its icons or itself blend and
             // come back on hover); else the new state holds at once.
@@ -267,7 +269,7 @@ impl App {
                     f32::max(on, desk)
                 }
             };
-            s.blend_strength.clamp(0.0, 1.0) * (1.0 - back)
+            s.blend_strength.clamp(0.0, 1.0) * (1.0 - back) * (1.0 - self.search_unblend())
         } else {
             0.0
         };

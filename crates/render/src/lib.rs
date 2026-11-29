@@ -44,7 +44,16 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> RectF {
     }
 }
 
+/// Whether `e` means the graphics device is gone (the driver was updated or reset, the card
+/// removed): everything made with it has to be made again (`Gpu::lost`).
+pub fn device_lost(e: &windows::core::Error) -> bool {
+    [D2DERR_RECREATE_TARGET, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR].contains(&e.code())
+}
+
 pub struct Gpu {
+    pub dev: ID3D11Device,
+    /// Windows' software device (no usable GPU).
+    pub software: bool,
     pub factory: ID2D1Factory1,
     pub d2d: ID2D1Device,
     /// Resource context: bitmaps and effects created here are usable by every surface's context.
@@ -91,7 +100,7 @@ pub fn decode_image_cpu(path: &str, scale_for: impl FnOnce(u32, u32) -> f32) -> 
 
 /// The D3D11 device being made on a thread of its own (`start_device`).
 pub struct PendingDevice(std::thread::JoinHandle<R<SendDevice>>);
-struct SendDevice(ID3D11Device);
+struct SendDevice(ID3D11Device, bool);
 // A D3D11 device is free-threaded; it is only handed over to the thread that uses it.
 unsafe impl Send for SendDevice {}
 
@@ -100,30 +109,43 @@ unsafe impl Send for SendDevice {}
 /// while the rest of the start (the window, the snapshot, the wallpaper) is a few ms of other
 /// work that can go on meanwhile.
 pub fn start_device() -> PendingDevice {
-    PendingDevice(std::thread::spawn(|| create_device().map(SendDevice)))
+    PendingDevice(std::thread::spawn(|| create_device(true).map(|(d, s)| SendDevice(d, s))))
 }
 
-fn create_device() -> R<ID3D11Device> {
+/// The GPU's device, or (`or_software`, none usable) Windows' software one: (device, software).
+fn create_device(or_software: bool) -> R<(ID3D11Device, bool)> {
     unsafe {
         let mut dev: Option<ID3D11Device> = None;
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        if D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None).is_err() {
+        let hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
+        let software = hw.is_err();
+        if software {
+            if !or_software {
+                hw?;
+            }
             // No usable GPU (VM, driver reset): WARP keeps the desktop working.
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None)?;
         }
-        dev.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+        Ok((dev.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?, software))
     }
 }
 
 impl Gpu {
     pub fn new() -> R<Gpu> {
-        Self::with_device(create_device()?)
+        Self::again(true)
+    }
+
+    /// On a new device (the last one is gone); `or_software`: on Windows' own when there is no
+    /// usable GPU.
+    pub fn again(or_software: bool) -> R<Gpu> {
+        let (dev, software) = create_device(or_software)?;
+        Ok(Gpu { software, ..Self::with_device(dev)? })
     }
 
     /// The device `start_device` made (waited for if it is still being made).
     pub fn from_pending(p: PendingDevice) -> R<Gpu> {
         let dev = p.0.join().map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))??;
-        Self::with_device(dev.0)
+        Ok(Gpu { software: dev.1, ..Self::with_device(dev.0)? })
     }
 
     fn with_device(dev: ID3D11Device) -> R<Gpu> {
@@ -155,6 +177,8 @@ impl Gpu {
                 Some(&[2.2, 2.6]),
             )?;
             Ok(Gpu {
+                dev,
+                software: false,
                 factory,
                 d2d,
                 rdc,
@@ -165,6 +189,17 @@ impl Gpu {
                 labels: Default::default(),
             })
         }
+    }
+
+    /// Why the graphics device is gone, if it is.
+    pub fn lost(&self) -> Option<windows::core::Error> {
+        unsafe { self.dev.GetDeviceRemovedReason() }.err()
+    }
+
+    /// Signal `event` when the graphics device goes (Windows 10 1809 and later have this for
+    /// Direct3D 11.4 devices).
+    pub fn signal_when_lost(&self, event: HANDLE) -> R<()> {
+        unsafe { self.dev.cast::<ID3D11Device4>()?.RegisterDeviceRemovedEvent(event).map(|_| ()) }
     }
 
     pub fn commit(&self) -> R<()> {
@@ -595,6 +630,9 @@ pub struct Surface {
     still: Option<IDCompositionVisual2>,
     visual: IDCompositionVisual2,
     surface: Option<IDCompositionSurface>,
+    /// All of it has been drawn since it was made, and the last frame did not fail: parts of it
+    /// can be drawn on their own (`draw_parts`).
+    whole: std::cell::Cell<bool>,
     pub w: u32,
     pub h: u32,
 }
@@ -611,6 +649,7 @@ impl Surface {
                 still: None,
                 visual,
                 surface: None,
+                whole: std::cell::Cell::new(false),
                 w: 0,
                 h: 0,
             };
@@ -627,6 +666,7 @@ impl Surface {
             let s = gpu.dcomp.CreateSurface(w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
             self.visual.SetContent(&s)?;
             self.surface = Some(s);
+            self.whole.set(false);
         }
         self.w = w;
         self.h = h;
@@ -695,24 +735,60 @@ impl Surface {
         }
     }
 
-    /// Redraw the whole surface (Phase 1: full redraws; dirty rects are a Phase 2 optimization).
-    /// `scale` = DIP → pixel factor; callers draw in DIPs.
+    /// Whether `draw_parts` may be used.
+    pub fn whole(&self) -> bool {
+        self.whole.get()
+    }
+
+    /// Redraw the whole surface. `scale` = DIP → pixel factor; callers draw in DIPs.
     pub fn draw(&self, scale: f32, f: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<()> {
         let Some(s) = &self.surface else { return Ok(()) };
+        let res = Self::draw_in(s, None, scale, f);
+        self.whole.set(res.is_ok());
+        res
+    }
+
+    /// Redraw only `parts` (px, inside the surface, not overlapping): `f` is called for each with
+    /// that part in DIPs and draws the scene as it would for all of it; what it draws elsewhere
+    /// is clipped away. The rest of the surface stays as it is.
+    pub fn draw_parts(&self, scale: f32, parts: &[RECT], mut f: impl FnMut(&ID2D1DeviceContext, RectF) -> R<()>) -> R<()> {
+        let Some(s) = &self.surface else { return Ok(()) };
+        for p in parts {
+            let dip = RectF { left: p.left as f32 / scale, top: p.top as f32 / scale, right: p.right as f32 / scale, bottom: p.bottom as f32 / scale };
+            if let Err(e) = Self::draw_in(s, Some(p), scale, |dc| f(dc, dip)) {
+                // (Some parts may be drawn and some not: all of it next time.)
+                self.whole.set(false);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_in(s: &IDCompositionSurface, part: Option<&RECT>, scale: f32, f: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<()> {
         unsafe {
             let mut off = POINT::default();
-            let dc: ID2D1DeviceContext = s.BeginDraw(None, &mut off)?;
+            let dc: ID2D1DeviceContext = s.BeginDraw(part.map(|p| p as *const RECT), &mut off)?;
+            // (`off` is where the part's own top-left is.)
+            let at = part.map_or((0, 0), |p| (p.left, p.top));
+            if let Some(p) = part {
+                dc.SetTransform(&Matrix3x2::identity());
+                let (x, y) = (off.x as f32, off.y as f32);
+                dc.PushAxisAlignedClip(&RectF { left: x, top: y, right: x + (p.right - p.left) as f32, bottom: y + (p.bottom - p.top) as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             dc.SetTransform(&Matrix3x2 {
                 M11: scale,
                 M12: 0.0,
                 M21: 0.0,
                 M22: scale,
-                M31: off.x as f32,
-                M32: off.y as f32,
+                M31: (off.x - at.0) as f32,
+                M32: (off.y - at.1) as f32,
             });
             dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let r = f(&dc);
+            if part.is_some() {
+                dc.PopAxisAlignedClip();
+            }
             let e = s.EndDraw();
             r?;
             e
@@ -984,6 +1060,17 @@ pub fn draw_text_shadowed(dc: &ID2D1DeviceContext, l: &TextLayout, x: f32, y: f3
     draw_text(dc, l, x, y, c)
 }
 
+/// Text with a soft shadow, drawn live (a few letters: many faint copies around it, as a blur).
+pub fn draw_text_soft(dc: &ID2D1DeviceContext, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+    for (rad, a) in [(2.6f32, 0.028f32), (1.7, 0.05), (0.8, 0.08)] {
+        for k in 0..8 {
+            let t = k as f32 * std::f32::consts::FRAC_PI_4;
+            draw_text(dc, l, x + rad * t.cos(), y + 0.8 + rad * t.sin(), Color { r: 0.0, g: 0.0, b: 0.0, a: a * c.a })?;
+        }
+    }
+    draw_text(dc, l, x, y, c)
+}
+
 pub fn text_height(l: &TextLayout) -> f32 {
     unsafe {
         let mut m = DWRITE_TEXT_METRICS::default();
@@ -1102,4 +1189,41 @@ pub fn push_clip(dc: &ID2D1DeviceContext, r: RectF) {
 
 pub fn pop_clip(dc: &ID2D1DeviceContext) {
     unsafe { dc.PopAxisAlignedClip() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D11on12::D3D11On12CreateDevice;
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    /// A device taken away (Windows' software one, which Direct3D 12 can be told to remove; the
+    /// PC's own is left alone): known from the event and from the device.
+    #[test]
+    fn a_removed_device_is_noticed() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let dxgi: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            let warp: IDXGIAdapter = dxgi.EnumWarpAdapter().unwrap();
+            let mut d12: Option<ID3D12Device5> = None;
+            D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut d12).unwrap();
+            let d12 = d12.unwrap();
+            let queue: ID3D12CommandQueue = d12.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+            let mut d11 = None;
+            D3D11On12CreateDevice(&d12, D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 as u32, None, Some(&[Some(queue.cast().unwrap())]), 0, Some(&mut d11), None, None).unwrap();
+            let gpu = Gpu::with_device(d11.unwrap()).unwrap();
+
+            let event = CreateEventW(None, true, false, None).unwrap();
+            gpu.signal_when_lost(event).unwrap();
+            assert!(gpu.lost().is_none());
+            assert_eq!(WaitForSingleObject(event, 0), WAIT_TIMEOUT);
+
+            d12.RemoveDevice();
+
+            assert_eq!(WaitForSingleObject(event, 5000), WAIT_OBJECT_0);
+            assert!(device_lost(&gpu.lost().unwrap()), "{:?}", gpu.lost());
+            let _ = CloseHandle(event);
+        }
+    }
 }

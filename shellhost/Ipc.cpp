@@ -38,6 +38,8 @@ namespace dbx
         void BgAheadSoon(int ms);
         double g_settingsOpenId = 0;
         bool g_menuOpen = false;
+        double g_menuId = 0;                // ... of which "show"
+        bool g_bgWanted = false;            // a desktop menu is to be built once no menu is open
         JsonObject g_nextShow{ nullptr };   // a "show" that came while a menu was open
         std::atomic<uint64_t> g_prefetchSeq{ 0 };   // prefetches read from the pipe so far
         std::atomic<int> g_showsWaiting{ 0 };       // shows read, not handled yet
@@ -52,9 +54,19 @@ namespace dbx
             started = true;
             // At low priority: anything the core asked for meanwhile goes first (it waited 400 ms
             // on a timer for that, and the first menu was ready only 1.4 s after the core started).
-            g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [] { Prewarm(); });
+            g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [] { Guarded(L"the first menu built ahead", [] { Prewarm(); }); });
         }
         void RecycleWhenIdle(const wchar_t* why);
+
+        // Nothing is begun any more once this was asked (messages of the core's may still wait in
+        // the queue, and menus and windows made as WinUI ends crash it).
+        bool g_ending = false;
+        void EndHost()
+        {
+            if (std::exchange(g_ending, true)) return;
+            Guarded(L"ending the menu", [] { EndMenuView(); });
+            winrt::Microsoft::UI::Xaml::Application::Current().Exit();
+        }
 
         bool IoWait(BOOL ok, OVERLAPPED& ov, DWORD& n)
         {
@@ -89,8 +101,9 @@ namespace dbx
             bool ok = IoWait(WriteFile(g_pipe, &len, 4, nullptr, &ov), ov, n) && n == 4;
             ResetEvent(ov.hEvent);
             if (ok) ok = IoWait(WriteFile(g_pipe, body.data(), len, nullptr, &ov), ov, n) && n == len;
+            DWORD err = ok ? 0 : GetLastError();
             CloseHandle(ov.hEvent);
-            if (!ok) Log(L"pipe write failed (%lu)", GetLastError());
+            if (!ok) Log(L"pipe write failed (%lu)", err);
             return ok;
         }
 
@@ -100,6 +113,15 @@ namespace dbx
             o.SetNamedValue(L"t", JsonValue::CreateStringValue(type));
             o.SetNamedValue(L"id", JsonValue::CreateNumberValue(id));
             return o;
+        }
+
+        // A "show" is over: the menu closed, or did not open (`error`).
+        void SendClosed(double id, const std::wstring& invoked, const wchar_t* error = nullptr)
+        {
+            auto c = Msg(L"closed", id);
+            c.SetNamedValue(L"invoked", invoked.empty() ? JsonValue::CreateNullValue() : JsonValue::CreateStringValue(invoked));
+            if (error) c.SetNamedValue(L"error", JsonValue::CreateStringValue(error));
+            Send(c);
         }
 
         std::wstring Str(JsonObject const& o, const wchar_t* k) { return o.HasKey(k) ? std::wstring(o.GetNamedString(k, L"").c_str()) : std::wstring(); }
@@ -173,7 +195,9 @@ namespace dbx
         // The desktop background's shell part, built now for the next right-click.
         void BuildBgAhead()
         {
-            if (g_menuOpen || g_showsWaiting.load() > 0) { BgAheadSoon(300); return; } // later
+            // Later (MenuOver).
+            if (g_ending) return;
+            if (g_menuOpen || g_showsWaiting.load() > 0) { g_bgWanted = true; return; }
             MenuRequest r = g_lastBgReq;
             r.background = true; r.desktop = true; r.shift = false; r.keyboard = false;
             r.extra.clear(); r.extraJson.clear(); r.ownChildren.clear();
@@ -191,12 +215,21 @@ namespace dbx
             {
                 t = g_ui.CreateTimer();
                 t.IsRepeating(false);
-                t.Tick([](auto&&, auto&&) { BuildBgAhead(); });
+                t.Tick([](auto&&, auto&&) { Guarded(L"the desktop menu built ahead", [] { BuildBgAhead(); }); });
             }
             t.Stop();
             t.Interval(std::chrono::milliseconds(ms));
             t.Start();
         }
+
+        // No menu is open any more, or the one asked for did not open: the next desktop menu is
+        // built, if it is to be, while nothing else goes on.
+        void MenuOver(bool bg)
+        {
+            if (std::exchange(g_bgWanted, false) || bg) BgAheadSoon(400);
+        }
+
+        void HandleSafely(JsonObject const& o);
 
         void Handle(JsonObject const& o)
         {
@@ -237,7 +270,8 @@ namespace dbx
                 if (g_menuOpen)
                 {
                     Log(L"show %.0f: closing the open menu first", id);
-                    g_nextShow = o;
+                    if (auto before = std::exchange(g_nextShow, o))
+                        SendClosed(before.GetNamedNumber(L"id", 0), L"", L"a newer one was asked for");
                     HideMenuView();
                     return;
                 }
@@ -274,13 +308,13 @@ namespace dbx
                 if (desktopBg) g_lastBgReq = r;
                 if (m->row.empty() && m->list.empty())
                 {
-                    auto c = Msg(L"closed", id); c.SetNamedValue(L"invoked", JsonValue::CreateNullValue());
-                    c.SetNamedValue(L"error", JsonValue::CreateStringValue(L"empty menu"));
-                    Send(c);
+                    SendClosed(id, L"", L"empty menu");
+                    MenuOver(false);
                     return;
                 }
                 Log(L"show %.0f: opening the menu view", id);
                 g_menuOpen = true;
+                g_menuId = id;
                 MenuViewEvents ev;
                 ev.opened = [id, t0](double) {
                     auto s = Msg(L"shown", id);
@@ -298,31 +332,18 @@ namespace dbx
                 ev.nothingShown = [nothing] { *nothing = true; RecycleWhenIdle(L"a menu showed nothing"); };
                 ev.done = [id, nothing, desktopBg](const std::wstring& invoked) {
                     g_menuOpen = false;
-                    // The next desktop menu, built while nothing else goes on.
-                    if (desktopBg) BgAheadSoon(400);
-                    auto c = Msg(L"closed", id);
-                    c.SetNamedValue(L"invoked", invoked.empty() ? JsonValue::CreateNullValue() : JsonValue::CreateStringValue(invoked));
-                    if (*nothing) c.SetNamedValue(L"error", JsonValue::CreateStringValue(L"nothing shown"));
-                    Send(c);
+                    MenuOver(desktopBg);
+                    SendClosed(id, invoked, *nothing ? L"nothing shown" : nullptr);
                     // The menu asked for while this one was open.
                     if (g_nextShow)
                     {
                         auto next = g_nextShow;
                         g_nextShow = nullptr;
                         // After the old view is torn down (queued by its Closed handler).
-                        g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [next] { try { Handle(next); } catch (...) {} });
+                        g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [next] { HandleSafely(next); });
                     }
                 };
-                try { ShowMenuView(m, std::move(ev)); }
-                catch (winrt::hresult_error const& e)
-                {
-                    // Never left thinking a menu is open (every later "show" would wait for it).
-                    Log(L"show %.0f: menu view failed 0x%08X %s", id, (unsigned)e.code().value, e.message().c_str());
-                    g_menuOpen = false;
-                    auto c = Msg(L"closed", id); c.SetNamedValue(L"invoked", JsonValue::CreateNullValue());
-                    c.SetNamedValue(L"error", JsonValue::CreateStringValue(L"menu view failed"));
-                    Send(c);
-                }
+                ShowMenuView(m, std::move(ev));
             }
             else if (t == L"settings")
             {
@@ -358,9 +379,33 @@ namespace dbx
             else if (t == L"quit")
             {
                 Log(L"quit requested");
-                winrt::Microsoft::UI::Xaml::Application::Current().Exit();
+                EndHost();
             }
             else Log(L"pipe: unknown message type '%s' ignored", t.c_str());
+        }
+
+        // A message that could not be carried out is answered all the same: the core waited for
+        // a menu that was never to come (and ended this host for it, 30 s later), and every later
+        // "show" for the one thought open.
+        void HandleSafely(JsonObject const& o)
+        {
+            if (g_ending) return;
+            std::wstring what = L"a message";
+            Guarded(L"a message", [&] { what = L"message '" + Str(o, L"t") + L"'"; });
+            if (Guarded(what.c_str(), [&] { Handle(o); })) return;
+            Guarded(L"its answer", [&]
+                {
+                    auto t = Str(o, L"t");
+                    double id = o.GetNamedNumber(L"id", 0);
+                    if (t == L"show")
+                    {
+                        if (g_menuOpen && g_menuId == id) g_menuOpen = false;
+                        SendClosed(id, L"", L"menu view failed");
+                        MenuOver(false);
+                    }
+                    else if (t == L"settings" && Bool(o, L"open") && !HostWindowsOpen())
+                        Send(Msg(L"settingsClosed", id));
+                });
         }
 
         void Prewarm()
@@ -391,7 +436,7 @@ namespace dbx
             Log(L"recycling: %s; a fresh host takes over", g_recycleWhy);
             if (g_recycleTimer) g_recycleTimer.Stop();
             // The core sees the pipe close and starts the next host (crates/desktop start_host).
-            g_ui.TryEnqueue([] { winrt::Microsoft::UI::Xaml::Application::Current().Exit(); });
+            g_ui.TryEnqueue([] { EndHost(); });
         }
 
         void RecycleWhenIdle(const wchar_t* why)
@@ -497,13 +542,14 @@ namespace dbx
                             Log(L"warm skipped: a show came after it");
                             return;
                         }
-                        try { Handle(JsonObject::Parse(text)); }
-                        catch (winrt::hresult_error const& e) { Log(L"pipe: bad message (%s): %.200s", e.message().c_str(), text.c_str()); }
+                        JsonObject o{ nullptr };
+                        if (JsonObject::TryParse(text, o)) HandleSafely(o);
+                        else Log(L"pipe: bad message: %.200s", text.c_str());
                     });
                 }
             }
             Log(L"pipe: core disconnected; host exits");
-            g_ui.TryEnqueue([] { winrt::Microsoft::UI::Xaml::Application::Current().Exit(); });
+            g_ui.TryEnqueue([] { EndHost(); });
         }
 
         std::wstring CurrentUserSid()

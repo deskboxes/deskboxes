@@ -343,6 +343,7 @@ namespace dbx
         std::unique_ptr<NewMenu> newMenu;
         std::vector<OpenWithEntry> openWith;
         int iconPx = 16;
+        bool up = false;        // opens above the pointer (MenuPlacement)
         std::map<const MenuEntry*, std::wstring> keys; // access keys after de-duplication
         bool opened = false;    // the flyout opened (Opened fired)
         bool aborted = false;   // given up on before it opened (see AbortView)
@@ -350,6 +351,13 @@ namespace dbx
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer seenCheck{ nullptr };
         int unseen = 0;         // seenCheck ticks that found nothing of it on a screen
         bool closed = false;    // its Closed came
+        bool chosen = false;    // an entry was picked (closing)
+        bool classic = false;   // "Show more options" was: the classic menu opens once it is closed
+        std::function<void(View&)> finish;                    // what Closed does (once)
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer closeCheck{ nullptr };
+        void* over = nullptr;   // the entry under the pointer, and what a click on it does
+        std::function<void()> overAct;
+        void* downOver = nullptr; // the one the button went down on
         double t0 = 0, msWindow = 0, msCommands = 0, msLoaded = 0; // phases of opening (logged)
     };
     static std::shared_ptr<View> g_view;
@@ -366,8 +374,8 @@ namespace dbx
         WatchDismiss(false);
         auto done = v->ev.done;
         v->ev = {};
-        try { if (v->flyout) v->flyout.Hide(); } catch (...) {}
-        try { if (v->window) v->window.Close(); } catch (...) {}
+        Guarded(L"menu view: hiding it", [&] { if (v->openCheck) v->openCheck.Stop(); if (v->flyout) v->flyout.Hide(); });
+        Guarded(L"menu view: closing it", [&] { if (v->window) v->window.Close(); });
         v->flyout = nullptr;
         v->window = nullptr;
         if (g_view == v) g_view.reset();
@@ -380,7 +388,6 @@ namespace dbx
     // come to the front) never would: it stayed up, half behind that app, and blocked every
     // later menu. So while a menu is open, a press anywhere outside our windows, or another app
     // coming to the front, closes it, as Explorer's menus close.
-    static HHOOK g_mouseHook = nullptr;
     static HWINEVENTHOOK g_fgHook = nullptr;
 
     static bool IsOurs(HWND h)
@@ -390,25 +397,143 @@ namespace dbx
         return pid == GetCurrentProcessId();
     }
 
+    // Close the flyout, and see that it does: with a submenu closing at the same time, or its
+    // closing animation held up, its Closed did not always come, and what was picked was not done
+    // until it was clicked again (a slower PC needed two or three clicks; 2026-11-28).
+    static void CloseView(std::shared_ptr<View> const& v)
+    {
+        if (!v || v->closed || v->aborted || !v->flyout) return;
+        try { v->flyout.Hide(); } catch (winrt::hresult_error const&) {}
+        if (v->closed || !v->window || v->closeCheck) return;
+        v->closeCheck = v->window.DispatcherQueue().CreateTimer();
+        v->closeCheck.Interval(std::chrono::milliseconds(120));
+        v->closeCheck.IsRepeating(true);
+        v->closeCheck.Tick([wv = std::weak_ptr<View>(v), n = 0](auto&& s, auto&&) mutable
+        {
+            auto v = wv.lock();
+            if (!v || v->closed || v->aborted || !v->flyout) { s.Stop(); return; }
+            if (++n < 3) { try { v->flyout.Hide(); } catch (winrt::hresult_error const&) {} return; }
+            s.Stop();
+            Log(L"menu view: still open %d ms after it was closed (chosen: %s); closed by force", n * 120, v->invoked.c_str());
+            if (auto f = v->finish) Guarded(L"menu view: closing it", [&] { f(*v); });
+        });
+        v->closeCheck.Start();
+    }
+
     static void DismissSoon()
     {
         auto v = g_view;
         if (!v || !v->window) return;
-        v->window.DispatcherQueue().TryEnqueue([wv = std::weak_ptr<View>(v)]
-        {
-            auto v = wv.lock();
-            if (v && v->flyout) { try { v->flyout.Hide(); } catch (winrt::hresult_error const&) {} }
-        });
+        v->window.DispatcherQueue().TryEnqueue([wv = std::weak_ptr<View>(v)] { CloseView(wv.lock()); });
     }
+
+    // A window of ours holds `pt` (some other process's window, an overlay's, may lie over it).
+    static bool InOurs(POINT pt)
+    {
+        struct Find { POINT pt; bool in = false; } f{ pt };
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM lp) -> BOOL
+        {
+            auto& f = *reinterpret_cast<Find*>(lp);
+            RECT r{};
+            if (IsWindowVisible(h) && GetWindowRect(h, &r) && PtInRect(&r, f.pt)) f.in = true;
+            return !f.in;
+        }, reinterpret_cast<LPARAM>(&f));
+        return f.in;
+    }
+
+    // The button was let go on the entry it went down on: its Click comes now. If it does not
+    // (seen on a slower PC), the entry does what its Click would.
+    static void SeeClicked()
+    {
+        auto v = g_view;
+        if (!v || !v->window || v->chosen || !v->over || v->over != v->downOver) return;
+        auto t = v->window.DispatcherQueue().CreateTimer();
+        t.Interval(std::chrono::milliseconds(90));
+        t.IsRepeating(false);
+        t.Tick([wv = std::weak_ptr<View>(v), over = v->over, act = v->overAct](auto&& s, auto&&)
+        {
+            s.Stop();
+            auto v = wv.lock();
+            if (!v || v != g_view || v->chosen || v->closed || !v->flyout || !act) return;
+            wchar_t cls[64]{};
+            GetClassNameW(GetForegroundWindow(), cls, 64);
+            Log(L"menu view: a click on an entry brought no Click (foreground %s); done all the same", cls);
+            (void)over;
+            act();
+        });
+        t.Start();
+    }
+
+    // A button went down or up at `pt` (with the pointer on the entry `over`).
+    static void OnMouseButton(WPARAM w, POINT pt, void* over)
+    {
+        if (w == WM_LBUTTONUP) { SeeClicked(); return; }
+        auto v = g_view;
+        if (v) v->downOver = w == WM_LBUTTONDOWN ? over : nullptr;
+        HWND at = WindowFromPoint(pt);
+        if (IsOurs(at)) return;
+        // (XAML has the pointer on an entry: what is in front there is no window that takes
+        // clicks.)
+        if (v && over && InOurs(pt))
+        {
+            wchar_t cls[64]{};
+            GetClassNameW(at, cls, 64);
+            Log(L"menu view: pressed on an entry under another app's window (%s)", cls);
+        }
+        else DismissSoon();
+    }
+
+    // The mouse hook lives on a thread of its own: Windows waits for the hook with each move of
+    // the mouse, and on the window's thread the pointer stood still all over the PC while that
+    // thread was busy (a menu being drawn, a submenu's handlers), up to 0.3 s at a time.
+    static std::atomic<void*> g_over{ nullptr };   // the entry under the pointer (View::over)
+    static winrt::Microsoft::UI::Dispatching::DispatcherQueue g_hookTo{ nullptr };
+    static constexpr UINT WM_HOOK = WM_APP + 1;    // wParam: on or off
 
     static LRESULT CALLBACK DismissMouseProc(int code, WPARAM w, LPARAM l)
     {
-        if (code == HC_ACTION && (w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN))
-        {
-            auto* m = reinterpret_cast<MSLLHOOKSTRUCT*>(l);
-            if (!IsOurs(WindowFromPoint(m->pt))) DismissSoon();
-        }
+        if (code == HC_ACTION && (w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN || w == WM_LBUTTONUP))
+            Guarded(L"menu view: the mouse hook", [&]
+            {
+                POINT pt = reinterpret_cast<MSLLHOOKSTRUCT*>(l)->pt;
+                g_hookTo.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::High,
+                    [w, pt, over = g_over.load()] { Guarded(L"menu view: a click", [&] { OnMouseButton(w, pt, over); }); });
+            });
         return CallNextHookEx(nullptr, code, w, l);
+    }
+
+    static DWORD WINAPI HookMain(void* ready)
+    {
+        MSG m;
+        PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE); // (its message queue is there)
+        SetEvent(ready);
+        HHOOK hook = nullptr;
+        while (GetMessageW(&m, nullptr, 0, 0) > 0)
+        {
+            if (m.hwnd || m.message != WM_HOOK) { DispatchMessageW(&m); continue; }
+            if (m.wParam && !hook)
+            {
+                hook = SetWindowsHookExW(WH_MOUSE_LL, DismissMouseProc, GetModuleHandleW(nullptr), 0);
+                if (!hook) Log(L"menu view: no mouse hook (%lu)", GetLastError());
+            }
+            else if (!m.wParam && hook) { UnhookWindowsHookEx(hook); hook = nullptr; }
+        }
+        return 0;
+    }
+
+    static DWORD HookThread()
+    {
+        static const DWORD id = []
+        {
+            DWORD tid = 0;
+            HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            HANDLE t = ready ? CreateThread(nullptr, 0, HookMain, ready, 0, &tid) : nullptr;
+            if (t) { WaitForSingleObject(ready, INFINITE); CloseHandle(t); }
+            else Log(L"menu view: no thread for the mouse hook (%lu)", GetLastError());
+            if (ready) CloseHandle(ready);
+            return tid;
+        }();
+        return id;
     }
 
     static void CALLBACK DismissForegroundProc(HWINEVENTHOOK, DWORD, HWND h, LONG, LONG, DWORD, DWORD)
@@ -420,12 +545,14 @@ namespace dbx
     {
         if (on)
         {
-            if (!g_mouseHook) g_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, DismissMouseProc, GetModuleHandleW(nullptr), 0);
+            if (!g_hookTo) g_hookTo = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+            g_over = nullptr;
+            if (DWORD t = HookThread()) PostThreadMessageW(t, WM_HOOK, TRUE, 0);
             if (!g_fgHook) g_fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, DismissForegroundProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
         else
         {
-            if (g_mouseHook) { UnhookWindowsHookEx(g_mouseHook); g_mouseHook = nullptr; }
+            if (DWORD t = g_hookTo ? HookThread() : 0) PostThreadMessageW(t, WM_HOOK, FALSE, 0);
             if (g_fgHook) { UnhookWinEvent(g_fgHook); g_fgHook = nullptr; }
         }
     }
@@ -459,8 +586,21 @@ namespace dbx
         return f.seen == 0;
     }
 
+    // Ending WinUI closes the flyout, and its Closed came with the window gone already: closing
+    // that one too crashed the host (a menu open as the core ended).
+    void EndMenuView()
+    {
+        WatchDismiss(false);
+        auto v = std::exchange(g_view, nullptr);
+        if (!v) return;
+        v->aborted = true;
+        for (auto const& t : { v->openCheck, v->seenCheck, v->closeCheck })
+            if (t) t.Stop();
+    }
+
     void HideMenuView()
     {
+        if (CloseClassicMenu()) return;
         // One that never opened has no flyout to close (its Closed would never come).
         if (g_view && !g_view->opened) { AbortView(g_view, L"closed before it opened"); return; }
         DismissSoon();
@@ -490,10 +630,20 @@ namespace dbx
     static void Choose(const std::wstring& id, std::function<void()> action)
     {
         auto v = g_view;
-        if (!v) return;
+        if (!v || v->chosen || v->closed) return;
+        v->chosen = true;
         v->invoked = id;
         v->pending = std::move(action);
-        v->flyout.Hide();
+        CloseView(v);
+    }
+
+    // `act` is what a click on `el` does (its Click handler runs it): kept while the pointer is
+    // on it (see SeeClicked).
+    static void TrackPointer(mux::UIElement const& el, std::function<void()> act)
+    {
+        void* key = winrt::get_abi(el);
+        el.PointerEntered([key, act](auto&&, auto&&) { if (auto v = g_view) { v->over = key; v->overAct = act; g_over = key; } });
+        el.PointerExited([key](auto&&, auto&&) { if (auto v = g_view; v && v->over == key) { v->over = nullptr; v->overAct = nullptr; g_over = nullptr; } });
     }
 
     static void LaunchUri(const std::wstring& uri)
@@ -506,6 +656,7 @@ namespace dbx
     static void Invoke(MenuEntry* e)
     {
         auto v = g_view;
+        if (!v || v->chosen || v->closed) return;
         std::shared_ptr<BuiltMenu> m = v->m;
         HWND owner = v->hwnd;
         POINT pt = m->req.pt;
@@ -525,7 +676,10 @@ namespace dbx
             break;
         case Source::Synthetic:
             if (e->id == L"showMoreOptions")
-                Choose(e->id, [m, owner, pt] { ShowClassicMenu(*m, owner, pt); });
+            {
+                v->classic = true;
+                Choose(e->id, nullptr);
+            }
             else // Customize menu / Manage extensions: the Settings page (URI UNVERIFIED)
                 Choose(e->id, [] { LaunchUri(GetPolicy().customizeMenuUri); });
             break;
@@ -686,13 +840,16 @@ namespace dbx
             it.IsEnabled(!e->disabled);
             // Subcommands of an extension or a classic submenu: invoke through their owner.
             bool newItem = v->newMenu && !v->newMenu->items.empty() && e >= &v->newMenu->items.front() && e <= &v->newMenu->items.back();
+            std::function<void()> act;
             if (newItem)
             {
                 HWND owner = v->hwnd;
-                it.Click([e, owner](auto&&, auto&&) { auto vv = g_view; Choose(L"new", [vv, e, owner] { InvokeNewMenu(*vv->newMenu, *e, owner); }); });
+                act = [e, owner] { auto vv = g_view; if (vv) Choose(L"new", [vv, e, owner] { InvokeNewMenu(*vv->newMenu, *e, owner); }); };
             }
             else
-                it.Click([e](auto&&, auto&&) { Invoke(e); });
+                act = [e] { Invoke(e); };
+            it.Click([act](auto&&, auto&&) { act(); });
+            TrackPointer(it, act);
             f.Items().Append(it);
         }
     }
@@ -721,7 +878,10 @@ namespace dbx
             b.Flyout(sub);
         }
         else
+        {
             b.Click([e](auto&&, auto&&) { Invoke(e); });
+            TrackPointer(b, [e] { Invoke(e); });
+        }
         return b;
     }
 
@@ -748,24 +908,65 @@ namespace dbx
 
     // CommandBarFlyout's list (CommandBarOverflowPresenter) has MaxHeight 480 in WinUI's own style,
     // then scrolls. Explorer's menus stay under it; ours carry Deskboxes' entries too and went
-    // over it on the desktop (Customize menu was cut off, 2026-11-19). Lift it to the work area.
-    static void LiftOverflowCap(View& v)
+    // over it on the desktop (Customize menu was cut off, 2026-11-19). It gets the room there is
+    // on the side it opens to: lifted to the whole work area, a long menu (many shell extensions)
+    // opened mid-screen grew past that room and WinUI pushed it back over the pointer (2026-11-28).
+    // False: the list is not in the tree yet.
+    static bool LiftOverflowCap(View& v)
     {
         auto sec = v.flyout.SecondaryCommands();
-        if (!sec.Size()) return;
+        if (!sec.Size()) return true;
         MONITORINFO mi{ sizeof(mi) };
-        GetMonitorInfoW(MonitorFromPoint(v.m->req.pt, MONITOR_DEFAULTTONEAREST), &mi);
+        POINT pt = v.m->req.pt;
+        GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
         UINT dpi = GetDpiForWindow(v.hwnd);
-        double maxH = (mi.rcWork.bottom - mi.rcWork.top) * 96.0 / (dpi ? dpi : 96) - 16.0;
-        for (mux::DependencyObject p = sec.GetAt(sec.Size() - 1).as<mux::DependencyObject>(); p; p = mux::Media::VisualTreeHelper::GetParent(p))
-        {
-            if (auto op = p.try_as<muxc::CommandBarOverflowPresenter>())
-            {
-                if (op.MaxHeight() < maxH) op.MaxHeight(maxH);
-                return;
-            }
-        }
-        Log(L"menu list cap: overflow presenter not found");
+        double k = (dpi ? dpi : 96) / 96.0;
+        double work = (mi.rcWork.bottom - mi.rcWork.top) / k - 16.0;
+        double room = (v.up ? pt.y - mi.rcWork.top : mi.rcWork.bottom - pt.y) / k - (v.m->row.empty() ? 0.0 : 56.0);
+        double maxH = (std::max)(160.0, (std::min)(work, room));
+        for (auto const& c : sec)
+            for (mux::DependencyObject p = c.as<mux::DependencyObject>(); p; p = mux::Media::VisualTreeHelper::GetParent(p))
+                if (auto op = p.try_as<muxc::CommandBarOverflowPresenter>())
+                {
+                    if (op.MaxHeight() != maxH) op.MaxHeight(maxH);
+                    // Every other cap around the list too, and no scrolling at all when all of it
+                    // fits (what is left over then is the list's own padding).
+                    double need = 8.0;
+                    for (auto& e : v.m->list) need += e.separator ? 9.0 : 32.0;
+                    bool fits = need <= maxH;
+                    for (mux::DependencyObject q = c.as<mux::DependencyObject>(); q; q = mux::Media::VisualTreeHelper::GetParent(q))
+                    {
+                        auto fe = q.try_as<mux::FrameworkElement>();
+                        if (!fe || q == c.as<mux::DependencyObject>()) continue;
+                        if (fe.MaxHeight() < maxH)
+                        {
+                            Log(L"menu list cap: %s had %.0f, now %.0f", winrt::get_class_name(fe).c_str(), fe.MaxHeight(), maxH);
+                            fe.MaxHeight(maxH);
+                        }
+                        if (auto sv = q.try_as<muxc::ScrollViewer>(); sv && fits)
+                        {
+                            Log(L"menu list: %.0f px to scroll", sv.ScrollableHeight());
+                            sv.VerticalScrollBarVisibility(muxc::ScrollBarVisibility::Hidden);
+                            sv.VerticalScrollMode(muxc::ScrollMode::Disabled);
+                        }
+                    }
+                    return true;
+                }
+        return false;
+    }
+
+    // The same once the list is in the tree: it can come a little after the menu has opened
+    // (given up on at once, the list kept the cap and scrolled).
+    static void LiftOverflowCapSoon(std::weak_ptr<View> wv, int tries)
+    {
+        auto v = wv.lock();
+        if (!v || !v->window || LiftOverflowCap(*v)) return;
+        if (tries <= 0) { Log(L"menu list cap: overflow presenter not found"); return; }
+        auto t = v->window.DispatcherQueue().CreateTimer();
+        t.Interval(std::chrono::milliseconds(15));
+        t.IsRepeating(false);
+        t.Tick([wv, tries](auto&& s, auto&&) { s.Stop(); LiftOverflowCapSoon(wv, tries - 1); });
+        t.Start();
     }
 
     // Where the menu opens, as Explorer's does: its top-left corner at the pointer; above the
@@ -789,12 +990,9 @@ namespace dbx
         return right ? P::TopEdgeAlignedLeft : P::TopEdgeAlignedRight;
     }
 
-    void ShowMenuView(std::shared_ptr<BuiltMenu> menu, MenuViewEvents events)
+    static void OpenView(std::shared_ptr<View> const& v)
     {
-        auto v = std::make_shared<View>();
-        g_view = v;
-        v->m = menu;
-        v->ev = std::move(events);
+        auto menu = v->m;
         auto t0 = NowMs();
         v->t0 = t0;
 
@@ -812,7 +1010,7 @@ namespace dbx
         v->window.Content(root);
         auto aw = v->window.AppWindow();
         aw.SetPresenter(winrt::Microsoft::UI::Windowing::OverlappedPresenter::CreateForContextMenu());
-        aw.IsShownInSwitchers(false);
+        try { aw.IsShownInSwitchers(false); } catch (...) {} // (fails with no taskbar: Explorer restarting)
         v->hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(aw.Id());
         SetWindowLongPtrW(v->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(v->hwnd, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TOOLWINDOW);
         SetLayeredWindowAttributes(v->hwnd, 0, 0, LWA_ALPHA);
@@ -824,6 +1022,7 @@ namespace dbx
         // so the bottom-left corner sits at the pointer, as Explorer's does.
         using PM = mux::Controls::Primitives::FlyoutPlacementMode;
         bool up = place == PM::TopEdgeAlignedLeft || place == PM::TopEdgeAlignedRight;
+        v->up = up;
         int dy = up && menu->row.empty() ? MulDiv(52, dpi ? dpi : 96, 96) : 0;
         aw.MoveAndResize({ pt.x, pt.y + dy, 1, 1 });
         v->iconPx = MulDiv(16, dpi ? dpi : 96, 96);
@@ -883,7 +1082,7 @@ namespace dbx
                 }
                 Log(L"menu view: opened, but nothing of it is on a screen");
                 if (auto nothing = v->ev.nothingShown) { v->ev.nothingShown = nullptr; nothing(); }
-                try { v->flyout.Hide(); } catch (winrt::hresult_error const&) {}
+                CloseView(v);
             });
             v->seenCheck.Start();
             // Building the menu leaves the wait cursor up (shell handlers set it) until the mouse
@@ -892,17 +1091,20 @@ namespace dbx
             SetCursor(LoadCursorW(nullptr, IDC_ARROW));
             POINT cp{};
             if (GetCursorPos(&cp)) SetCursorPos(cp.x, cp.y);
-            v->window.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [v] { LiftOverflowCap(*v); });
+            v->window.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::High, [wv = std::weak_ptr<View>(v)] { LiftOverflowCapSoon(wv, 20); });
             if (v->m->req.keyboard)
                 v->window.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [v] { ShowKeyTips(*v); });
         });
-        v->flyout.Closed([wv](auto&&, auto&&)
+        v->finish = [wv](View&)
         {
             auto v = wv.lock();
-            if (!v || v->aborted) return;
+            if (!v || v->aborted || v->closed) return;
             v->closed = true;
             WatchDismiss(false);
-            if (v->pending) v->pending();
+            // (Ours keeps the foreground when the window goes: a classic menu must have it.)
+            if (v->classic) SetForegroundWindow(ClassicOwner());
+            // (One that fails must not keep `done` from coming: every later menu would wait.)
+            if (v->pending) Guarded(L"menu view: what was picked", v->pending);
             auto id = v->invoked;
             auto done = v->ev.done;
             // A keyboard-opened menu put its XamlRoot in access-key display mode: leave it before
@@ -930,10 +1132,34 @@ namespace dbx
                 v->openWith.clear();
                 v->keys.clear();
                 v->pending = nullptr;
+                v->over = nullptr;
+                v->overAct = nullptr;
                 if (g_view == v) g_view.reset();
+                // "Show more options": from a plain window message, as the menu is tracked in a
+                // message loop of its own; this menu counts as open until that one closes.
+                if (v->classic)
+                {
+                    RunFromMessage([m = v->m, ev = v->ev]
+                    {
+                        std::wstring invoked;
+                        Guarded(L"the classic menu", [&]
+                        {
+                            auto pick = ShowClassicMenu(*m, m->req.pt);
+                            if (!pick.command.empty() && ev.command) ev.command(pick.command);
+                            invoked = pick.invoked;
+                        });
+                        if (ev.done) ev.done(invoked);
+                        TrimMemorySoon();
+                    });
+                    return;
+                }
                 TrimMemorySoon();
             });
-            if (done) done(id);
+            if (done && !v->classic) done(id);
+        };
+        v->flyout.Closed([wv](auto&&, auto&&)
+        {
+            if (auto v = wv.lock(); v && v->finish) v->finish(*v);
         });
 
         // Show once the root is in the live tree (it has a XamlRoot then); Window.Activated can
@@ -959,15 +1185,33 @@ namespace dbx
         SetForegroundWindow(v->hwnd);
         WatchDismiss(true);
         // Not open 2 s after this (the model is built already, so it only has to draw): give up
-        // on it, so the next right-click gets a menu.
+        // on it, so the next right-click gets a menu. Counted in ticks of this thread, not by the
+        // clock: one busy drawing it for that long (a slow PC, cold) is not one that failed.
         v->openCheck = v->window.DispatcherQueue().CreateTimer();
-        v->openCheck.Interval(std::chrono::milliseconds(2000));
-        v->openCheck.IsRepeating(false);
-        v->openCheck.Tick([wv](auto&&, auto&&)
+        v->openCheck.Interval(std::chrono::milliseconds(250));
+        v->openCheck.IsRepeating(true);
+        v->openCheck.Tick([wv, ticks = 0](auto&& s, auto&&) mutable
         {
             auto v = wv.lock();
-            if (v && !v->opened && !v->aborted) AbortView(v, L"not open after 2 s");
+            if (!v || v->opened || v->aborted) s.Stop();
+            else if (++ticks >= 8) AbortView(v, L"not open after 2 s");
         });
         v->openCheck.Start();
+    }
+
+    void ShowMenuView(std::shared_ptr<BuiltMenu> menu, MenuViewEvents events)
+    {
+        auto v = std::make_shared<View>();
+        g_view = v;
+        v->m = std::move(menu);
+        v->ev = std::move(events);
+        try { OpenView(v); }
+        catch (...)
+        {
+            // What there is of it goes (the window, the hooks). The caller answers: not `done` too.
+            v->ev = {};
+            AbortView(v, L"could not be made");
+            throw;
+        }
     }
 }

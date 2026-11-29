@@ -289,7 +289,7 @@ impl App {
         }
         self.settings = settings;
         self.settings_dirty = false;
-        if let Err(err) = persist::save_settings(&self.paths.settings, &self.settings) {
+        if let Err(err) = self.write_settings() {
             log::warn!("import settings: {err}");
         }
         self.layout = layout;

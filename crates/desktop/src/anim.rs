@@ -25,16 +25,42 @@ pub fn requests() -> u64 {
 }
 static THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 
-/// Post one frame request to the UI thread unless one is already queued.
+/// The next frame draws everything: something other than the widgets that move by themselves
+/// changed (`request_frame`, or an animation began). Frames asked for without it
+/// (`request_widgets`, the frame clock) draw only what they moved (`App::frame_parts`).
+static FULL: AtomicBool = AtomicBool::new(true);
+
+pub fn want_full() {
+    FULL.store(true, Ordering::Release);
+}
+
+/// Whether this frame draws everything (asked once per frame).
+pub fn take_full() -> bool {
+    FULL.swap(false, Ordering::AcqRel)
+}
+
+/// Post one frame request to the UI thread unless one is already queued: everything is drawn.
 pub fn request_frame() {
+    want_full();
+    post_frame();
+}
+
+/// A frame for widgets that changed by themselves (`WidState::damage`, or an animation of one):
+/// only they are drawn, unless something else asks for all of it too.
+pub fn request_widgets() {
+    post_frame();
+}
+
+fn post_frame() {
     if STOPPED.load(Ordering::Acquire) {
         return;
     }
     REQUESTS.fetch_add(1, Ordering::Relaxed);
     if !PENDING.swap(true, Ordering::AcqRel) {
         let h = HWND(TARGET.load(Ordering::Relaxed) as _);
-        unsafe {
-            let _ = PostMessageW(Some(h), WM_APP_DRAW, WPARAM(0), LPARAM(0));
+        // (A full message queue takes none: left pending, no frame would ever be asked for again.)
+        if unsafe { PostMessageW(Some(h), WM_APP_DRAW, WPARAM(0), LPARAM(0)) }.is_err() {
+            PENDING.store(false, Ordering::Release);
         }
     }
 }
@@ -57,7 +83,7 @@ pub fn start(target: HWND) {
                     std::thread::sleep(std::time::Duration::from_millis(7));
                 }
                 if ON.load(Ordering::Acquire) {
-                    request_frame();
+                    post_frame();
                 }
             }
         })
@@ -65,8 +91,16 @@ pub fn start(target: HWND) {
     let _ = THREAD.set(t.thread().clone());
 }
 
-/// Animations running (keep frames coming at the refresh rate) or not.
+/// An animation begins: frames at the refresh rate, the next one drawing everything.
 pub fn set(on: bool) {
+    if on {
+        want_full();
+    }
+    run(on);
+}
+
+/// Animations running (keep frames coming at the refresh rate) or not.
+pub fn run(on: bool) {
     let on = on && !STOPPED.load(Ordering::Acquire);
     let was = ON.swap(on, Ordering::AcqRel);
     if on && !was {

@@ -161,6 +161,37 @@ fn windows_build() -> u32 {
     reg_hklm_string(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
+/// Which Windows setup runs on. Deskboxes is made for Windows 11; on Windows 10 it may not work
+/// or look right (setup says so), and older ones can't run it (setup won't install).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Os {
+    Win11,
+    Win10,
+    Older,
+}
+
+pub fn os() -> Os {
+    // (DBX_SETUP_OS=10 or 8: to see setup's pages for those.)
+    match std::env::var("DBX_SETUP_OS").ok().as_deref() {
+        Some("10") => return Os::Win10,
+        Some("8") => return Os::Older,
+        _ => {}
+    }
+    // Windows 10 and 11 have CurrentMajorVersionNumber (10); older ones don't.
+    let major = {
+        let (k, v) = (HSTRING::from(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), HSTRING::from("CurrentMajorVersionNumber"));
+        let mut d = 0u32;
+        let mut sz = 4u32;
+        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut d as *mut _ as _), Some(&mut sz)) };
+        if r.is_ok() { d } else { 0 }
+    };
+    match (major, windows_build()) {
+        (m, _) if m < 10 => Os::Older,
+        (_, b) if b >= 22000 => Os::Win11,
+        _ => Os::Win10,
+    }
+}
+
 fn reg_hklm_string(key: &str, value: &str) -> Option<String> {
     let (k, v) = (HSTRING::from(key), HSTRING::from(value));
     let mut buf = [0u16; 64];
@@ -669,6 +700,8 @@ pub struct InstallOptions {
     /// only, never an update or a quiet install.
     pub ask_admin: bool,
     pub shortcut_desc: String,
+    /// Settings › Nilesoft Shell, when setup asked (Shell is installed).
+    pub nilesoft: Option<bool>,
 }
 
 pub fn install(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report)) -> Result<bool, Failure> {
@@ -777,6 +810,11 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
     } else if run_value_ours(&o.dir) || old.as_ref().map(|i| run_value_ours(&i.dir)).unwrap_or(false) {
         autostart::disable();
     }
+    if let Some(on) = o.nilesoft {
+        // Taken over by Deskboxes when it starts (setup leaves its settings file alone).
+        let (k, v) = deskboxes_shell::nilesoft::SETUP_VALUE;
+        log(&format!("nilesoft menus: {on} -> {:?}", deskboxes_shell::reg::set_dword(k, v, on as u32)));
+    }
     let menu = register_menu_package(&o.dir, o.ask_admin);
     log(&format!("desktop menu package registered: {menu}"));
     if o.start_menu {
@@ -861,6 +899,10 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     }
     unregister_menu_package();
     deskboxes_shell::turnon::remove_verb();
+    // Deskboxes' classic desktop menu handler and its copies (one Explorer still has loaded stays
+    // until Explorer restarts).
+    deskboxes_shell::nilesoft::unregister();
+    deskboxes_shell::nilesoft::remove_copies();
     remove_shortcut_if_ours(Some(&o.dir));
     delete_key(UNINSTALL_KEY);
     report(Report::Fraction(0.45));

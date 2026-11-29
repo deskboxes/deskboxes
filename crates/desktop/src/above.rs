@@ -388,6 +388,7 @@ impl App {
             self.end_rename(true);
             self.set_tucked(false);
             self.above = Some((hw, self.hwnd, Instant::now()));
+            self.side_shut();
             self.above_had_front = false;
             self.above_drag = None;
             self.above_undim = None;
@@ -405,6 +406,7 @@ impl App {
             self.above_undim = None;
             self.above_rgn.clear();
             let Some((hw, desk, _)) = self.above.take() else { return };
+            self.side_shut();
             self.cancel_drag();
             self.hwnd = desk;
             if let Some(surf) = self.surf.as_mut() {
@@ -423,7 +425,8 @@ impl App {
         }
         self.hover = None;
         crate::anim::set(true);
-        self.invalidate();
+        // (The page's widgets' moving pictures stop meanwhile, and go on after.)
+        self.widget_tick();
     }
 
     /// The boxes' backdrops while they are above the windows: what is behind them now (the
@@ -548,7 +551,8 @@ impl App {
 
     /// The pointer pressed outside every box while the boxes are up: put them back.
     pub fn above_click_outside(&mut self, p: Pt) -> bool {
-        if self.is_above() && matches!(self.hit_test(p), crate::app::Hit::Empty) {
+        // (The sidebar comes up with the boxes: a click on it, or its tab, is its own.)
+        if self.is_above() && !self.side_takes(p) && matches!(self.hit_test(p), crate::app::Hit::Empty) {
             self.set_above(false);
             return true;
         }

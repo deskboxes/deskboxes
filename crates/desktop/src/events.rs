@@ -16,10 +16,18 @@ pub const WM_APP_REFOCUS: u32 = WM_APP + 3;
 pub const WM_APP_RENAME_END: u32 = WM_APP + 6;
 /// Open the folder picker asked for (folder boxes), outside the App's borrow.
 pub const WM_APP_PICKFOLDER: u32 = WM_APP + 7;
+/// A widget's text box (a note, a task) is done: wParam 1 Enter, 0 Esc, 2 it lost the focus.
+pub const WM_APP_WEDIT_END: u32 = WM_APP + 12;
 /// Settings › Export (wParam 0) or Import (1): the file dialog, outside the App's borrow.
 pub const WM_APP_TRANSFER: u32 = WM_APP + 9;
 /// The wheel turned while something is dragged over a box (from the drag's mouse hook).
 pub const WM_APP_DRAGWHEEL: u32 = WM_APP + 8;
+/// Explorer's menu asked for closed (wParam 1) or could not show (0): see `App::nilesoft_menu`.
+pub const WM_APP_NILESOFT: u32 = WM_APP + 10;
+/// Something was picked in Explorer's menu: lParam = Box<nilesoft::Pick> (`App::explorer_pick`).
+pub const WM_APP_EXPLORER_PICK: u32 = WM_APP + 11;
+/// The graphics device is gone (`device.rs`); wParam 1: taken as gone (a fixture's tests).
+pub const WM_APP_DEVICE_LOST: u32 = WM_APP + 13;
 /// The wallpaper settings in the registry changed (see `watch_wallpaper`).
 pub const WM_APP_WALLPAPER: u32 = WM_APP + 4;
 

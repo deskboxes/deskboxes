@@ -18,10 +18,16 @@ pub enum Got {
     Quotes { key: String, res: Result<Vec<Quote>, String> },
     PhotoList { id: u32, gen: u64, files: Vec<PathBuf> },
     Photo { id: u32, gen: u64, path: PathBuf, img: Option<IconImage> },
+    /// What plays now (None: nothing), and its cover when that changed (Some(None): none).
+    Media { now: Option<super::media::Playing>, art: Option<Option<IconImage>> },
 }
 
 fn post(g: Got) {
     crate::events::post(crate::events::Ev::Widget(g));
+}
+
+pub fn post_widget(g: Got) {
+    post(g);
 }
 
 // ------------------------------------------------------------------ time
@@ -470,6 +476,27 @@ fn decode(path: &Path, px: (u32, u32), fill: bool) -> windows::core::Result<Icon
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let p = HSTRING::from(path.as_os_str());
         let dec = wic.CreateDecoderFromFilename(PCWSTR(p.as_ptr()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        decode_with(&wic, &dec, px, fill)
+    }
+}
+
+/// A picture in memory (an album cover), at about `px`, covering it.
+pub fn decode_bytes(bytes: &[u8], px: (u32, u32)) -> windows::core::Result<IconImage> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let st = wic.CreateStream()?;
+        st.InitializeFromMemory(bytes)?;
+        let dec = wic.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        decode_with(&wic, &dec, px, true)
+    }
+}
+
+fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder, px: (u32, u32), fill: bool) -> windows::core::Result<IconImage> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
         let frame = dec.GetFrame(0)?;
         let orient = frame
             .GetMetadataQueryReader()

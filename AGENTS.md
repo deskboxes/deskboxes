@@ -1,5 +1,7 @@
 # Working on Deskboxes
 
+Answer concisely.
+
 ## Find the implementation
 
 | Area | Start here |
@@ -7,7 +9,7 @@
 | Layout, selection, sorting, undo, persistence | `crates/core/src` contains the Win32-independent model. |
 | Desktop input, drag and drop, drawing | `crates/desktop/src` owns the running app. Start with `wndproc` in `app.rs` for window messages, `draw.rs` for scene drawing, and `crates/render` for graphics primitives. |
 | Explorer integration | `crates/shell` handles icons, file operations, folder watching, and native icon visibility. `crates/watchdog` handles crash recovery. |
-| Menus, Settings, IPC | `shellhost` owns the C++/WinUI menus and Settings window. For wire changes, check both `crates/ipc/src/lib.rs` and `shellhost/Ipc.cpp`. `crates/menuext` implements the Explorer command to turn Deskboxes on. |
+| Menus, Settings, IPC | `shellhost` owns the C++/WinUI menus and Settings window. Settings pages follow `docs/SETTINGS-DESIGN.md`. For wire changes, check both `crates/ipc/src/lib.rs` and `shellhost/Ipc.cpp`. `crates/menuext` implements the Explorer command to turn Deskboxes on. |
 | Installation, updates, strings | `crates/setup` owns the installer, `crates/desktop/src/update.rs` the update client, and `crates/i18n` the Rust language tables. |
 
 Search the relevant source directory first. For design or history, list headings with `rg -n '^## ' docs/ARCHITECTURE.md REPORT.md` and read the matching section. Architecture §15 records the Phase 1 implementation. Later rounds in the report supersede parts of it. Check current behavior in source.

@@ -23,6 +23,8 @@ pub struct Covers {
     /// Steam app id -> its cover (None: there is none).
     got: HashMap<u32, Option<Bitmap>>,
     pending: HashSet<u32>,
+    /// Covers blended into the wallpaper: by app id and (quantized) wallpaper color.
+    pub fx: std::cell::RefCell<HashMap<(u32, u32), Bitmap>>,
 }
 
 /// Where Steam is (its own registry value), if it is installed.
@@ -81,11 +83,32 @@ fn load(ids: Vec<u32>, px: u32) {
     }
 }
 
+impl Covers {
+    /// The graphics device is gone: the covers are read again (those that are there).
+    pub fn forget(&mut self) {
+        self.got.retain(|_, c| c.is_none());
+        self.fx.get_mut().clear();
+    }
+}
+
 impl App {
     /// The cover of `it`, once read (None: not a Steam game, not read yet, or none).
     pub fn cover_of(&self, it: &Item) -> Option<&Bitmap> {
         let id = rules::steam_app_id(&it.link)?;
         self.views.covers.got.get(&id)?.as_ref()
+    }
+
+    /// The cover of `it` in the wallpaper's color `c` (blending in, as icons do). Made once.
+    pub fn cover_blended(&self, it: &Item, c: deskboxes_render::Color) -> Option<Bitmap> {
+        let id = rules::steam_app_id(&it.link)?;
+        let src = self.views.covers.got.get(&id)?.as_ref()?;
+        let (q, cq) = crate::iconfx::quantize(c);
+        if let Some(b) = self.views.covers.fx.borrow().get(&(id, q)) {
+            return Some(b.clone());
+        }
+        let b = self.gpu.recolor(src, crate::iconfx::blend_ramp(cq)).map_err(|e| log::warn!("recolor cover: {e}")).ok()?;
+        self.views.covers.fx.borrow_mut().insert((id, q), b.clone());
+        Some(b)
     }
 
     /// Ask for the covers of `keys` not read yet (once each).

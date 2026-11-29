@@ -15,6 +15,8 @@ use windows::Win32::Graphics::Direct2D::*;
 
 /// The longest a change of picture takes (a Ken Burns crossfade).
 pub const FADE_S: f32 = 1.2;
+/// Seconds until the next picture after one that could not be read.
+const UNREAD_S: u64 = 2;
 const INSET: f32 = 10.0;
 /// How far a picture drifts in (Ken Burns), over the time it is shown.
 const KB_ZOOM: f32 = 0.12;
@@ -176,24 +178,33 @@ impl App {
         let dir = if st.dir < 0 { -1.0 } else { 1.0 };
         let mut pics: Vec<Shown> = Vec::new();
         let one = |b, a| Shown { b, rc: place(b), a, dx: 0.0, sx: 1.0, zoom: 1.0, pan: (0.0, 0.0) };
+        // The one before stays whole under the new one only where the new one hides it all; else
+        // it fades out as the new one fades in, or it would show through the new one's clear parts
+        // (a PNG) or around it (fitted, of another shape).
+        let under = |p: &Bitmap, a_new: f32| {
+            let (n, o) = (place(bmp), place(p));
+            let hidden = st.opaque && n.x <= o.x + 0.5 && n.y <= o.y + 0.5 && n.right() >= o.right() - 0.5 && n.bottom() >= o.bottom() - 0.5;
+            if hidden { 1.0 } else { 1.0 - a_new }
+        };
         match (change, prev) {
             (Change::KenBurns, p) => {
                 let k = (since / st.every.max(1) as f32).min(1.2);
                 if let Some(p) = p {
                     let (z, pan) = drift(st.seeds.0, 1.0 + since / st.every.max(1) as f32);
-                    pics.push(Shown { zoom: z, pan, ..one(p, 1.0) });
+                    pics.push(Shown { zoom: z, pan, ..one(p, under(p, t)) });
                 }
                 let (z, pan) = drift(st.seeds.1, k);
                 pics.push(Shown { zoom: z, pan, ..one(bmp, if p.is_some() { t } else { 1.0 }) });
             }
             (_, None) | (Change::Cut, _) => pics.push(one(bmp, 1.0)),
             (Change::Fade, Some(p)) => {
-                pics.push(one(p, 1.0));
+                pics.push(one(p, under(p, t)));
                 pics.push(one(bmp, t));
             }
             (Change::Zoom, Some(p)) => {
-                pics.push(one(p, 1.0));
-                pics.push(Shown { zoom: 1.0 + 0.1 * (1.0 - t), ..one(bmp, ease_out((raw * 1.6).min(1.0))) });
+                let a = ease_out((raw * 1.6).min(1.0));
+                pics.push(one(p, under(p, a)));
+                pics.push(Shown { zoom: 1.0 + 0.1 * (1.0 - t), ..one(bmp, a) });
             }
             (Change::Slide, Some(p)) => {
                 let e = ease_in_out(raw);
@@ -294,12 +305,24 @@ impl App {
         if !st.listed || st.files.is_empty() || st.loading {
             return;
         }
-        let due = st.cur.is_none() || st.next_at.map(|t| Instant::now() >= t).unwrap_or(false);
-        if due {
-            st.dir = 1;
-            let i = if st.cur.is_none() { st.pos } else { (st.pos + 1) % st.files.len() };
-            Self::photo_load(st, w.id, i);
+        // (`next_at` unset: none was read yet. One that could not be is not read again at once:
+        // that had a picture of no picture read over and over.)
+        match st.next_at {
+            None => Self::photo_load(st, w.id, st.pos),
+            Some(t) if Instant::now() >= t => {
+                st.dir = 1;
+                Self::photo_load(st, w.id, st.pos + 1);
+            }
+            Some(_) => {}
         }
+    }
+
+    /// When the next picture of one of this screen's photo frames is due. (Not of a frame on
+    /// another page, or one whose picture is being read: they move on when they are shown or it
+    /// has been. Counted in, a time long past kept the timer at its fastest for good.)
+    pub(super) fn photos_next(&self) -> Option<Instant> {
+        let all = self.shown_widgets().filter(|w| w.kind == "photos").filter_map(|w| self.photos_of(w.id));
+        all.filter(|s| !s.loading && !s.files.is_empty()).filter_map(|s| s.next_at).min()
     }
 
     fn photo_load(st: &mut Photos, id: u32, i: usize) {
@@ -333,6 +356,7 @@ impl App {
     }
 
     pub(super) fn photo_decoded(&mut self, _id: u32, gen: u64, path: PathBuf, img: Option<IconImage>) {
+        let opaque = img.as_ref().is_some_and(|i| i.bgra.chunks_exact(4).all(|p| p[3] == 255));
         let bmp = img.and_then(|i| self.gpu.bitmap(&i).map_err(|e| log::warn!("picture bitmap: {e}")).ok());
         let Some(st) = self.wid.photos.values_mut().find(|s| s.gen == gen) else { return };
         st.loading = false;
@@ -341,12 +365,18 @@ impl App {
             Some(b) => {
                 st.prev = st.cur.take().map(|(_, b)| b);
                 st.cur = Some((path, b));
+                st.opaque = opaque;
+                st.failed = 0;
                 st.seeds = (st.seeds.1, st.pos as u32 ^ (st.gen as u32).wrapping_mul(7919));
                 st.shown_at = Some(now);
                 st.next_at = Some(now + Duration::from_secs(st.every));
             }
-            // (One that can't be read: the next one soon.)
-            None => st.next_at = Some(now + Duration::from_secs(2)),
+            // (One that can't be read: the next one soon, unless none could be.)
+            None => {
+                st.failed += 1;
+                let wait = if st.failed < st.files.len() { UNREAD_S.min(st.every) } else { st.every };
+                st.next_at = Some(now + Duration::from_secs(wait));
+            }
         }
         self.widget_tick();
     }

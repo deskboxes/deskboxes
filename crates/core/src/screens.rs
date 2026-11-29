@@ -231,12 +231,19 @@ fn refit_page(l: &mut MonitorLayout, id: u32, from: &ScreenInfo, to: &ScreenInfo
     }
     let (fw, tw) = (work_of(from), work_of(to));
     pages::with_page(l, id, |l| {
-        for b in &mut l.boxes {
+        let refit = |r: Rect| {
             let frac = |pos: f32, start: f32, room: f32, size: f32| if room > size + 0.5 { ((pos - start) / (room - size)).clamp(0.0, 1.0) } else { 0.0 };
-            let fx = frac(b.rect.x, fw.x, fw.w, b.rect.w);
-            let fy = frac(b.rect.y, fw.y, fw.h, b.rect.h);
-            let (w, h) = (b.rect.w.min(tw.w), b.rect.h.min(tw.h));
-            b.rect = Rect::new(tw.x + fx * (tw.w - w), tw.y + fy * (tw.h - h), w, h);
+            let fx = frac(r.x, fw.x, fw.w, r.w);
+            let fy = frac(r.y, fw.y, fw.h, r.h);
+            let (w, h) = (r.w.min(tw.w), r.h.min(tw.h));
+            Rect::new(tw.x + fx * (tw.w - w), tw.y + fy * (tw.h - h), w, h)
+        };
+        for b in &mut l.boxes {
+            b.rect = refit(b.rect);
+        }
+        // Widgets the same way (one at the taskbar's edge stays beside it).
+        for w in &mut l.widgets {
+            w.rect = refit(w.rect);
         }
         let scale = |v: i32, n: i32, m: i32| if n > 1 && m > 1 { ((v as f32) * (m - 1) as f32 / (n - 1) as f32).round() as i32 } else { v };
         let moves: Vec<(ItemKey, Cell)> = l.loose.iter().map(|(k, c)| (k.clone(), Cell { col: scale(c.col, from.cols, to.cols), row: scale(c.row, from.rows, to.rows) })).collect();
@@ -402,6 +409,33 @@ mod tests {
         arrange(&mut l, std::slice::from_ref(&small));
         assert!((l.boxes[0].rect.right() - 1920.0).abs() < 0.5, "{:?}", l.boxes[0].rect);
         assert_eq!(l.screens["A"].w, 1920.0);
+    }
+
+    #[test]
+    fn the_taskbar_moving_moves_the_boxes_at_its_edge() {
+        let a = screen("A", 1920.0, 1080.0, 1);
+        let mut l = MonitorLayout::default();
+        arrange(&mut l, std::slice::from_ref(&a));
+        create_box(&mut l, Rect::new(0.0, 0.0, 400.0, 300.0), "Top", BoxStyle::default());
+        create_box(&mut l, Rect::new(600.0, 1032.0 - 200.0, 400.0, 200.0), "Bottom", BoxStyle::default());
+        l.widgets.push(Widget { id: 99, kind: "clock".into(), rect: Rect::new(1500.0, 1032.0 - 150.0, 300.0, 150.0), size: String::new(), opts: Default::default(), locked: false });
+        let with_work = |work: Rect| {
+            let mut p = screen("A", 1920.0, 1080.0, 1);
+            p.grid = Grid::new(work, 75.0, 100.0);
+            p.info.work = work;
+            p.info.cols = p.grid.cols;
+            p.info.rows = p.grid.rows;
+            p
+        };
+        // The taskbar to the top: the work area is 48 lower.
+        arrange(&mut l, &[with_work(Rect::new(0.0, 48.0, 1920.0, 1032.0))]);
+        assert_eq!(l.boxes[0].rect.y, 48.0, "{:?}", l.boxes[0].rect);
+        assert_eq!(l.boxes[1].rect.bottom(), 1080.0, "{:?}", l.boxes[1].rect);
+        assert_eq!(l.widgets[0].rect.bottom(), 1080.0, "widgets follow too: {:?}", l.widgets[0].rect);
+        // To the left: the box at the left edge goes right of it.
+        arrange(&mut l, &[with_work(Rect::new(48.0, 0.0, 1872.0, 1080.0))]);
+        assert_eq!(l.boxes[0].rect.x, 48.0, "{:?}", l.boxes[0].rect);
+        assert_eq!(l.boxes[0].rect.y, 0.0, "{:?}", l.boxes[0].rect);
     }
 
     #[test]

@@ -1,13 +1,14 @@
 //! Scene drawing (docs/ARCHITECTURE.md §4). Everything is in DIPs; the surface transform scales.
-//! Phase 1 redraws the whole surface per frame (frames happen only on input or model changes).
+//! A frame draws the whole surface, or (only widgets that move by themselves changed: a clock's
+//! second, a raindrop) just the parts they are on (`App::frame_parts`).
 
-use crate::app::{ease_out, header_h, radius, App, Drag, PAD, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
+use crate::app::{ease_out, header_h, radius, App, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use deskboxes_core::pages;
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::time::Instant;
 
-fn rf(x: Rect) -> RectF {
+pub(crate) fn rf(x: Rect) -> RectF {
     RectF {
         left: x.x,
         top: x.y,
@@ -16,37 +17,38 @@ fn rf(x: Rect) -> RectF {
     }
 }
 
+/// `x` scaled by `s` around its center.
+fn scaled_about_center(x: Rect, s: f32) -> Rect {
+    if s == 1.0 {
+        return x;
+    }
+    let (w, h) = (x.w * s, x.h * s);
+    Rect::new(x.x + (x.w - w) / 2.0, x.y + (x.h - h) / 2.0, w, h)
+}
+
 use crate::app::accent;
 
 pub struct Theme {
     pub text: Color,
-    pub sel_fill: Color,
-    pub sel_border: Color,
-    pub hover: Color,
+    /// Icons pointed at and selected (`highlight.rs`).
+    pub mark: crate::highlight::Mark,
 }
 
 impl App {
-    fn box_theme(light: bool) -> Theme {
-        if light {
-            Theme {
-                text: rgba(0, 0, 0, 0.9),
-                sel_fill: rgba(0, 0, 0, 0.09),
-                sel_border: rgba(0, 0, 0, 0.16),
-                hover: rgba(0, 0, 0, 0.05),
-            }
+    fn box_theme(&self, b: &BoxModel) -> Theme {
+        // (Selected, its outline, pointed at.)
+        if self.box_is_light(b) {
+            let grays = [rgba(0, 0, 0, 0.09), rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.05)];
+            Theme { text: rgba(0, 0, 0, 0.9), mark: self.mark_for(grays, Some(b)) }
         } else {
-            Theme {
-                text: rgba(255, 255, 255, 1.0),
-                sel_fill: rgba(255, 255, 255, 0.16),
-                sel_border: rgba(255, 255, 255, 0.26),
-                hover: rgba(255, 255, 255, 0.08),
-            }
+            let grays = [rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.08)];
+            Theme { text: rgba(255, 255, 255, 1.0), mark: self.mark_for(grays, Some(b)) }
         }
     }
 
     /// Whether a box reads as light (dark text): a light tint color, or the light Windows theme
     /// for the automatic tint.
-    fn box_is_light(&self, b: &BoxModel) -> bool {
+    pub fn box_is_light(&self, b: &BoxModel) -> bool {
         match App::box_color(b) {
             Some(c) => {
                 let lum = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
@@ -56,18 +58,28 @@ impl App {
         }
     }
 
+    /// A box's background over the wallpaper in one color (its tint and the layer under it), for
+    /// pictures of it.
+    pub fn box_look(&self, b: &BoxModel) -> Color {
+        let op = b.style.opacity.clamp(0.0, 1.0);
+        let tint = App::box_color(b).map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) });
+        let under = if b.style.material == Material::Mica { 0.10 + 0.2 * op } else { 0.0 };
+        let lum = if self.box_is_light(b) { 1.0 } else { 0.0 };
+        let a = op + under * (1.0 - op);
+        let mix = |t: f32| if a > 0.0 { (t * op + lum * under * (1.0 - op)) / a } else { t };
+        Color { r: mix(tint.r), g: mix(tint.g), b: mix(tint.b), a }
+    }
+
     /// Explorer's desktop colors (white text with a shadow, translucent white selection).
-    fn desktop_theme() -> Theme {
-        Theme {
-            text: rgba(255, 255, 255, 1.0),
-            sel_fill: rgba(255, 255, 255, 0x40 as f32 / 255.0),
-            sel_border: rgba(255, 255, 255, 0x60 as f32 / 255.0),
-            hover: rgba(255, 255, 255, 0x20 as f32 / 255.0),
-        }
+    fn desktop_theme(&self) -> Theme {
+        let grays = [0x40, 0x60, 0x20].map(|a| rgba(255, 255, 255, a as f32 / 255.0));
+        Theme { text: rgba(255, 255, 255, 1.0), mark: self.mark_for(grays, None) }
     }
 
     /// Prepare label layouts (needs `&mut`) for everything that will be drawn.
     fn prepare(&mut self) {
+        self.scrolls_settle();
+        self.side_before_frame();
         self.update_glides();
         if self.tab_anim.map(|(_, _, t0)| t0.elapsed().as_secs_f32() >= TAB_ANIM_S).unwrap_or(false) {
             self.tab_anim = None;
@@ -282,21 +294,30 @@ impl App {
         v.into_iter().map(|(_, e)| e).collect()
     }
 
-    /// A frame: every screen's (each other screen first, the one in use last).
+    /// A frame drawing everything on the screen in use, now.
     pub fn draw(&mut self) {
+        crate::anim::want_full();
+        self.draw_requested();
+    }
+
+    /// A frame: every screen's (each other screen first, the one in use last).
+    pub fn draw_requested(&mut self) {
         let t = Instant::now();
+        self.update_highlights();
+        let full = crate::anim::take_full();
+        let damage = std::mem::take(&mut self.wid.damage);
         // The other screens only when something that shows there changed, or while they animate
         // (a frame for hover or a drag on this screen does not draw them all again).
-        let others = if self.others_dirty || self.others_anim {
-            self.others_dirty = false;
-            let a = self.draw_other_screens();
+        let others = if self.others_dirty || self.others_anim || !damage.is_empty() {
+            let dirty = std::mem::take(&mut self.others_dirty);
+            let a = self.draw_other_screens(dirty, &damage);
             self.others_anim = a;
             a
         } else {
             false
         };
-        let mine = self.draw_screen_only();
-        crate::anim::set(mine || others);
+        let mine = self.draw_screen_only(full, &damage);
+        crate::anim::run(mine || others);
         self.note_long_animation(mine || others, mine);
         crate::uia::update(self);
         if self.frame_times.len() < 100_000 {
@@ -325,12 +346,57 @@ impl App {
         });
     }
 
-    /// The frame of the screen in use; true while something on it is animating.
-    pub fn draw_screen_only(&mut self) -> bool {
+    /// How far past a widget's edges its shadow (and how it comes in) is drawn (DIPs).
+    pub(crate) const DAMAGE_PAD: f32 = 40.0;
+
+    /// What this frame has to draw of the screen in use (px), when only widgets changed by
+    /// themselves since its last one: those in `damage` and those moving (then or now). None:
+    /// something else changed, all of it is drawn.
+    fn frame_parts(&self, damage: &std::collections::BTreeSet<u32>) -> Option<Vec<windows::Win32::Foundation::RECT>> {
+        let surf = self.surf.as_ref()?;
+        if !surf.whole() || !self.frame_ok || self.diag || self.is_above() || self.page_frame().is_some() {
+            return None;
+        }
+        let now = self.motion();
+        if now.other || self.moved.other {
+            return None;
+        }
+        let parts = self
+            .shown_widgets()
+            .filter(|w| damage.contains(&w.id) || now.widgets.contains(&w.id) || self.moved.widgets.contains(&w.id))
+            .map(|w| self.widget_rect(w).inflate(Self::DAMAGE_PAD))
+            .collect::<Vec<_>>();
+        let parts = damage_parts(&parts, self.scale, surf.w, surf.h);
+        // (Most of the screen: in one go.)
+        let area = |r: &windows::Win32::Foundation::RECT| (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+        (parts.iter().map(area).sum::<i64>() * 4 <= surf.w as i64 * surf.h as i64 * 3).then_some(parts)
+    }
+
+    /// Drawing parts of the frame: `r` (what is drawn reaches at most `pad` past it) is in none
+    /// of the one being drawn.
+    pub(crate) fn clipped_out(&self, r: Rect, pad: f32) -> bool {
+        self.paint_clip.get().is_some_and(|c| !c.intersects(&r.inflate(pad)))
+    }
+
+    /// The frame of the screen in use, all of it or (`full` false) what moved on it by itself;
+    /// true while something on it is animating.
+    pub fn draw_screen_only(&mut self, full: bool, damage: &std::collections::BTreeSet<u32>) -> bool {
         let t = Instant::now();
+        // (The graphics device is gone: nothing can be drawn until there is another.)
+        if self.device.lost.is_some() {
+            self.frame_ok = false;
+            return false;
+        }
         self.step_roll_anim();
         self.vanish_animating();
-        self.prepare();
+        let parts = if full { None } else { self.frame_parts(damage) };
+        if parts.as_ref().is_some_and(|p| p.is_empty()) {
+            self.moved = self.motion();
+            return self.moved.any();
+        }
+        if parts.is_none() {
+            self.prepare();
+        }
         let t_prep = t.elapsed().as_secs_f64() * 1000.0;
         self.pages_before_frame();
         self.prepare_beside();
@@ -340,14 +406,25 @@ impl App {
             return false;
         };
         *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
-        let res = surf.draw(self.scale, |dc| self.paint_frame(dc));
+        let res = match &parts {
+            None => surf.draw(self.scale, |dc| self.paint_frame(dc)),
+            Some(p) => {
+                self.stats.part_draws += 1;
+                let r = surf.draw_parts(self.scale, p, |dc, c| {
+                    self.paint_clip.set(Some(Rect::new(c.left, c.top, c.right - c.left, c.bottom - c.top)));
+                    self.paint_frame(dc)
+                });
+                self.paint_clip.set(None);
+                r
+            }
+        };
         let t_paint = t.elapsed().as_secs_f64() * 1000.0;
         *self.paint_memo.borrow_mut() = None;
         self.surf = Some(surf);
         self.frame_ok = match res.and_then(|_| self.gpu.commit()) {
             Ok(()) => true,
             Err(e) => {
-                log::warn!("draw: {e}");
+                self.draw_failed(&e);
                 false
             }
         };
@@ -389,7 +466,8 @@ impl App {
         }
         self.selection_changed_check();
         self.pages_after_frame();
-        self.animating()
+        self.moved = self.motion();
+        self.moved.any()
     }
 
     /// During a slide between pages: the labels of the page beside made too.
@@ -418,14 +496,14 @@ impl App {
     /// Explorer's drag image: the dragged icons and labels, half transparent, moved by (dx, dy)
     /// so they keep their offsets from the pointer.
     fn paint_ghost(&self, dc: &Dc, keys: &[ItemKey], dx: f32, dy: f32, alpha: f32) -> r::R<()> {
-        let ghost_text = Color { a: (1.25 * alpha).min(1.0), ..Self::desktop_theme().text };
+        let ghost_text = Color { a: (1.25 * alpha).min(1.0), ..self.desktop_theme().text };
         let set: std::collections::HashSet<&ItemKey> = keys.iter().collect();
         for (k, cell, bx) in self.drag_cells().iter().filter(|(k, _, _)| set.contains(k)).take(64) {
             let m = self.metrics_of(*bx);
             let (icon, label) = self.item_parts(k, *cell, false, &m);
             if self.privacy_on() {
                 let name = self.items.get(k).map(|i| i.display_name.as_str()).unwrap_or("");
-                self.paint_private(dc, name, icon.offset(dx, dy), label.offset(dx, dy), cell.offset(dx, dy), &Self::desktop_theme(), true, alpha)?;
+                self.paint_private(dc, name, icon.offset(dx, dy), label.offset(dx, dy), cell.offset(dx, dy), &self.desktop_theme(), true, false, alpha)?;
                 continue;
             }
             if let Some((_, bmp)) = self.items.get(k).and_then(|i| self.icon_bitmap(i, &m)) {
@@ -494,12 +572,12 @@ impl App {
         if !self.settings.show_icons || self.tuck_alpha(None) < 0.5 {
             return Ok(());
         }
-        let dt = Self::desktop_theme();
+        let dt = self.desktop_theme();
         let desk = self.metrics(None);
         for (k, c) in self.loose_view().iter() {
             if self.items.contains_key(k) {
                 let fx = self.icon_fx(None, k);
-                self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, 1.0, fx, &desk)?;
+                self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, true, 1.0, fx, &desk)?;
             }
         }
         Ok(())
@@ -525,8 +603,8 @@ impl App {
         if let Some(t) = onto {
             if let Some((_, cell, bx)) = cells.iter().find(|(k, _, _)| *k == t) {
                 let hr = self.hit_rect(&t, *cell, &self.metrics_of(*bx));
-                r::fill_rect(dc, rf(hr), rgba(ar, ag, ab, 0.35))?;
-                r::stroke_round(dc, rf(hr.inflate(-0.5)), 0.0, rgba(ar, ag, ab, 0.9), 1.0)?;
+                let th = bx.and_then(|id| self.box_by_id(id)).map_or_else(|| self.desktop_theme(), |b| self.box_theme(b));
+                self.paint_drop_mark(dc, hr, &th)?;
             }
         } else if let Some(b) = self.drop_box(cur).and_then(|id| self.box_by_id(id)) {
             r::stroke_round(dc, rf(b.rect), radius(), rgba(ar, ag, ab, 0.9), 2.0)?;
@@ -651,9 +729,12 @@ impl App {
     /// Over the pages: an edge a drag is held at, the search pill, the page's name, tooltips.
     fn paint_overlays(&self, dc: &Dc) -> r::R<()> {
         // (Another screen than the one in use: only its page's name; the rest follows the pointer.)
+        // The sidebar over the pages (the same on all of them), the widget being dragged over it.
+        self.paint_sidebar(dc)?;
         if self.paint_inactive {
             return self.paint_page_pill(dc);
         }
+        self.paint_held_widget(dc)?;
         self.paint_page_edge(dc)?;
         self.paint_search(dc)?;
         self.paint_page_pill(dc)?;
@@ -672,7 +753,7 @@ impl App {
             Drag::Items { keys, .. } => keys.clone(),
             _ => vec![],
         };
-        let dt = Self::desktop_theme();
+        let dt = self.desktop_theme();
         // Hidden with a double-click (Settings › Hide all): fading away or back.
         let all = rf(Rect::new(-self.pages.paint_dx, 0.0, self.size_dip.0, self.size_dip.1));
         let ta = if above { 0.0 } else { self.tuck_alpha(None) };
@@ -680,8 +761,6 @@ impl App {
             if ta < 0.998 {
                 r::push_layer(dc, all, ta)?;
             }
-            // The widgets, under the icons (which keep clear of them).
-            self.paint_widgets(dc)?;
             // Loose items (where they settle while a box is dragged, gliding there). The selected
             // icon's whole name goes over the icons below it, always (Explorer's): drawn last.
             let mut last = None;
@@ -693,21 +772,24 @@ impl App {
                         last = Some((k.clone(), cell));
                         continue;
                     }
+                    if self.clipped_out(cell, Self::ITEM_PAD) {
+                        continue;
+                    }
                     let fx = self.icon_fx(None, k);
-                    self.paint_item(dc, k, cell, &dt, true, 1.0, fx, &desk)?;
+                    self.paint_item(dc, k, cell, &dt, true, true, 1.0, fx, &desk)?;
                 }
             }
             if let Some((k, cell)) = last {
                 let fx = self.icon_fx(None, &k);
-                self.paint_item(dc, &k, cell, &dt, true, 1.0, fx, &desk)?;
+                self.paint_item(dc, &k, cell, &dt, true, true, 1.0, fx, &desk)?;
             }
             self.paint_vanishing(dc, None, &dt, true)?;
             if ta < 0.998 {
                 r::pop_layer(dc);
             }
         }
-        // A selection band started on the desktop goes behind the boxes: it selects only loose
-        // icons, and this shows it.
+        // A selection band started on the desktop goes behind the boxes and widgets: it selects
+        // only loose icons, and this shows it.
         let band_behind = current
             && match &self.drag {
                 Drag::Rubber { scope: None, .. } | Drag::RightRubber { scope: None, .. } => true,
@@ -716,10 +798,21 @@ impl App {
         if band_behind {
             self.paint_band(dc)?;
         }
+        // The widgets, over the loose icons (which keep clear of them, and glide under them while
+        // they make way) and that band, under the boxes.
+        if ta > 0.002 {
+            if ta < 0.998 {
+                r::push_layer(dc, all, ta)?;
+            }
+            self.paint_widgets(dc)?;
+            if ta < 0.998 {
+                r::pop_layer(dc);
+            }
+        }
         // Boxes, in z-order.
         for b in &self.layout.boxes {
-            let ba = self.tuck_alpha(Some(b));
-            if ba <= 0.002 {
+            let ba = self.tuck_alpha(Some(b)) * (1.0 - self.search_box_gone(b));
+            if ba <= 0.002 || self.clipped_out(self.shown_rect(b), Self::BOX_PAD) {
                 continue;
             }
             // (A box carried to another page is drawn over the slide.)
@@ -764,7 +857,7 @@ impl App {
                         let to = self.tab_insert_index(b, *tab, cur.x);
                         let x = match others.get(to) {
                             Some(r) => r.x - TAB_GAP / 2.0,
-                            None => others.last().map(|r| r.right() + TAB_GAP / 2.0).unwrap_or(b.rect.x + 6.0),
+                            None => others.last().map(|r| r.right() + TAB_GAP / 2.0).unwrap_or(self.title_area(b).x),
                         };
                         r::fill_round(dc, rf(Rect::new(x - 1.5, b.rect.y + 5.0, 3.0, header_h() - 10.0)), 1.5, rgba(ar, ag, ab, 1.0))?;
                     } else {
@@ -787,21 +880,21 @@ impl App {
         Ok(())
     }
 
-    /// The selection band (Explorer's accent rectangle).
+    /// The selection band (Settings › Look › Selection).
     fn paint_band(&self, dc: &Dc) -> r::R<()> {
         let (Drag::Rubber { start, cur, .. } | Drag::RightRubber { start, cur, .. }) = &self.drag else { return Ok(()) };
         let band = Rect::from_points(*start, *cur);
-        let (ar, ag, ab) = accent();
         // A band started in a box stays inside it (it selects only that box's icons).
-        let clip = match &self.drag {
-            Drag::Rubber { scope: Some(id), .. } | Drag::RightRubber { scope: Some(id), .. } => self.box_by_id(*id).map(App::content_rect),
+        let scope = match &self.drag {
+            Drag::Rubber { scope: Some(id), .. } | Drag::RightRubber { scope: Some(id), .. } => self.box_by_id(*id),
             _ => None,
         };
+        let clip = scope.map(App::content_rect);
         if let Some(c) = clip {
             r::push_clip(dc, rf(c));
         }
-        r::fill_rect(dc, rf(band), rgba(ar, ag, ab, 0.3))?;
-        r::stroke_round(dc, rf(band), 0.0, rgba(ar, ag, ab, 0.85), 1.0)?;
+        let th = scope.map_or_else(|| self.desktop_theme(), |b| self.box_theme(b));
+        self.paint_band_mark(dc, band, &th, scope)?;
         if clip.is_some() {
             r::pop_clip(dc);
         }
@@ -888,51 +981,66 @@ impl App {
         Ok(())
     }
 
+    /// How far past its cell an icon's parts are drawn at most (a pointed-at icon grown, a label's
+    /// shadow), and past a box's edges (its lift shadow, its outline): generous, only for leaving
+    /// out what is nowhere near the part being drawn.
+    const ITEM_PAD: f32 = 64.0;
+    const BOX_PAD: f32 = 64.0;
+
+    /// `on_wall`: drawn straight on the wallpaper (on the desktop, or in a box with next to no glass).
     #[allow(clippy::too_many_arguments)]
-    fn paint_item(&self, dc: &Dc, k: &ItemKey, cell: Rect, th: &Theme, shadow: bool, opacity: f32, fx: crate::iconfx::IconFx, m: &crate::views::Metrics) -> r::R<()> {
+    fn paint_item(&self, dc: &Dc, k: &ItemKey, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, opacity: f32, fx: crate::iconfx::IconFx, m: &crate::views::Metrics) -> r::R<()> {
         let Some(it) = self.items.get(k) else { return Ok(()) };
+        if self.clipped_out(cell, Self::ITEM_PAD) && !self.is_full_label(k) {
+            return Ok(());
+        }
         // Searching: what does not match fades.
         // Just appeared: fading in (and the icon growing, below).
         let grow = self.appear_t(k);
         let opacity = opacity * self.search_alpha(k) * grow;
         let (lw, full, row) = self.label_spec(k, cell, m);
         let (icon, label) = self.item_parts(k, cell, full, m);
-        let sel = self.sel.is_selected(k);
-        let hit = self.hit_rect(k, cell, m);
-        if sel {
-            r::fill_rect(dc, rf(hit), th.sel_fill)?;
-            r::stroke_round(dc, rf(hit.inflate(-0.5)), 0.0, th.sel_border, 1.0)?;
-        } else if self.hover.as_ref() == Some(k) {
-            r::fill_rect(dc, rf(hit), th.hover)?;
-        }
-        if self.sel.focus.as_ref() == Some(k) && !sel {
-            r::stroke_round(dc, rf(hit.inflate(-0.5)), 0.0, th.sel_border, 1.0)?;
-        }
+        let marked = self.highlight_of(k);
+        self.paint_mark(dc, k, self.hit_rect(k, cell, m), th, marked)?;
+        // Pointed at: the icon a little bigger (Settings › Look › Selection).
+        let lift = self.highlight_grow(marked.0);
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
         if self.privacy_on() {
-            return self.paint_private(dc, &it.display_name, icon, label, cell, th, shadow, opacity * cut_ghost);
+            return self.paint_private(dc, &it.display_name, icon, label, cell, th, shadow, on_wall, opacity * cut_ghost);
         }
         let a = opacity * cut_ghost;
         // Covers: the game's cover, or a cover-sized tile with its icon in the middle.
-        let mut icon = icon;
+        let mut icon = scaled_about_center(icon, lift);
         let mut covered = false;
         if m.view == deskboxes_core::model::View::Covers {
             let (fill, edge) = if self.light { (rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.10)) } else { (rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.12)) };
             let radius = crate::covers::RADIUS;
             match self.cover_of(it) {
                 Some(c) => {
-                    r::draw_bitmap_round(dc, c, rf(icon), radius, a)?;
+                    // Blending in: the cover fades into its copy in the wallpaper's colors.
+                    let own = 1.0 - fx.blend;
+                    if own > 0.002 {
+                        r::draw_bitmap_round(dc, c, rf(icon), radius, a * own)?;
+                    }
+                    if fx.blend > 0.0 {
+                        let wc = self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 });
+                        if let Some(g) = self.cover_blended(it, wc) {
+                            r::draw_bitmap_round(dc, &g, rf(icon), radius, a * fx.blend * crate::iconfx::GHOST_A)?;
+                        }
+                    }
                     covered = true;
                 }
                 None => {
                     r::fill_round(dc, rf(icon), radius, Color { a: fill.a * a, ..fill })?;
-                    icon = Rect::new(icon.x + (icon.w - m.icon) / 2.0, icon.y + (icon.h - m.icon) / 2.0, m.icon, m.icon);
+                    let n = m.icon * lift;
+                    icon = Rect::new(icon.x + (icon.w - n) / 2.0, icon.y + (icon.h - n) / 2.0, n, n);
                 }
             }
-            r::stroke_round(dc, rf(self.cover_parts(k, cell, full).0.inflate(-0.5)), radius, Color { a: edge.a * a, ..edge }, 1.0)?;
+            r::stroke_round(dc, rf(scaled_about_center(self.cover_parts(k, cell, full).0, lift).inflate(-0.5)), radius, Color { a: edge.a * a, ..edge }, 1.0)?;
         }
         // Blending in: the wallpaper's color behind the icon.
-        let wall_c = (fx.blend > 0.0 && !covered).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
+        let wall_c = (fx.blend > 0.0).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
+        let wall_icon = wall_c.filter(|_| !covered);
         if let Some((bid, b)) = self.icon_bitmap(it, m).filter(|_| !covered) {
             let mut r0 = fit_icon(b, icon);
             if grow < 1.0 {
@@ -954,7 +1062,7 @@ impl App {
                     None => r::draw_bitmap(dc, b, dst, a * own),
                 }
             }
-            if let Some(c) = wall_c {
+            if let Some(c) = wall_icon {
                 if let Some(g) = self.fx_bitmap(bid, b, c, 1) {
                     r::draw_bitmap(dc, &g, dst, a * fx.blend * crate::iconfx::GHOST_A);
                 }
@@ -991,9 +1099,6 @@ impl App {
         Ok(())
     }
 
-    /// Privacy mode: the icon as a blank outline (dashed, like a blueprint) and its name as
-    /// dashes, one per word, as long as the words.
-    #[allow(clippy::too_many_arguments)]
     /// A title in privacy mode: one rounded dash per word, `w` wide in all, centered on `cy`.
     fn paint_dashes(&self, dc: &Dc, text: &str, x: f32, cy: f32, w: f32, c: Color, shadow: bool) -> r::R<()> {
         let words: Vec<usize> = text.split_whitespace().map(|w| w.chars().count()).filter(|n| *n > 0).collect();
@@ -1014,26 +1119,37 @@ impl App {
         Ok(())
     }
 
-    fn paint_private(&self, dc: &Dc, name: &str, icon: Rect, label: Rect, cell: Rect, th: &Theme, shadow: bool, a: f32) -> r::R<()> {
+    /// Privacy mode: the icon as a blank outline (dashed, like a blueprint) and its name as
+    /// dashes, one per word, as long as the words.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_private(&self, dc: &Dc, name: &str, icon: Rect, label: Rect, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, a: f32) -> r::R<()> {
+        // (Light text: a dark frost under it; dark text, a light one.)
+        let light_text = th.text.r + th.text.g + th.text.b > 1.5;
         let s = (icon.w.min(icon.h) * 0.78).round();
         let ic = Rect::new((icon.x + (icon.w - s) / 2.0).round() + 0.5, (icon.y + (icon.h - s) / 2.0).round() + 0.5, s - 1.0, s - 1.0);
         let rad = (s * 0.14).max(2.0);
         let line = Color { a: th.text.a * 0.8 * a, ..th.text };
-        if shadow {
+        // On the wallpaper (the desktop, a see-through box): frosted glass under the outline and
+        // the name, so they read on any picture, a moving one too (round 20).
+        if on_wall {
+            self.private_frost(dc, ic.inflate(2.0), rad + 2.0, light_text, a)?;
+        } else if shadow {
             r::stroke_round_styled(dc, rf(ic.offset(0.0, 1.0)), rad, rgba(0, 0, 0, 0.45 * a), 1.4, &self.gpu.dash)?;
         }
         r::fill_round(dc, rf(ic), rad, Color { a: th.text.a * 0.07 * a, ..th.text })?;
         r::stroke_round_styled(dc, rf(ic), rad, line, 1.4, &self.gpu.dash)?;
-        // The name: a dash per word (at most two lines' worth).
+        // The name: a dash per word. Under the icon: at most two lines, centered. Beside it (the
+        // list and details views): one line from where the name starts, as the name would be.
+        let beside = label.x >= icon.right() - 1.0;
         let unit = 5.2;
-        let max_w = (cell.w - 10.0).max(10.0);
+        let (max_w, max_lines) = if beside { (label.w.clamp(10.0, 220.0), 1) } else { ((cell.w - 10.0).max(10.0), 2) };
         let words: Vec<usize> = name.split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-').map(|w| w.chars().count()).filter(|n| *n > 0).collect();
         let mut lines: Vec<Vec<f32>> = vec![vec![]];
         let mut used = 0.0;
         for n in words {
             let w = (n as f32 * unit).clamp(6.0, max_w);
             if used > 0.0 && used + 4.0 + w > max_w {
-                if lines.len() == 2 {
+                if lines.len() == max_lines {
                     break;
                 }
                 lines.push(vec![]);
@@ -1042,20 +1158,47 @@ impl App {
             used += if used > 0.0 { 4.0 + w } else { w };
             lines.last_mut().unwrap().push(w);
         }
-        let bar = Color { a: th.text.a * 0.75 * a, ..th.text };
+        let totals: Vec<f32> = lines.iter().map(|ln| ln.iter().sum::<f32>() + 4.0 * ln.len().saturating_sub(1) as f32).collect();
+        let x_of = |total: f32| if beside { label.x.round() } else { (cell.x + (cell.w - total) / 2.0).round() };
+        let y_of = |i: usize| if beside { (label.y + (label.h - 3.0) / 2.0).round() } else { (label.y + 6.0 + i as f32 * 9.0).round() };
+        if on_wall {
+            let widest = totals.iter().cloned().fold(0.0, f32::max);
+            if widest > 0.0 {
+                let n = totals.len() as f32;
+                let (x0, y0) = (x_of(widest), y_of(0));
+                let pill = Rect::new(x0 - 6.0, y0 - 5.0, widest + 12.0, 3.0 + (n - 1.0) * 9.0 + 10.0);
+                self.private_frost(dc, pill, 6.5, light_text, a)?;
+            }
+        }
+        let bar = Color { a: th.text.a * 0.8 * a, ..th.text };
         for (i, ln) in lines.iter().enumerate() {
-            let total: f32 = ln.iter().sum::<f32>() + 4.0 * ln.len().saturating_sub(1) as f32;
-            let mut x = (cell.x + (cell.w - total) / 2.0).round();
-            let y = (label.y + 6.0 + i as f32 * 9.0).round();
+            let mut x = x_of(totals[i]);
+            let y = y_of(i);
             for w in ln {
                 let rr = Rect::new(x, y, *w, 3.0);
-                if shadow {
+                if shadow && !on_wall {
                     r::fill_round(dc, rf(rr.offset(0.0, 1.0)), 1.5, rgba(0, 0, 0, 0.4 * a))?;
                 }
                 r::fill_round(dc, rf(rr), 1.5, bar)?;
                 x += w + 4.0;
             }
         }
+        Ok(())
+    }
+
+    /// Privacy mode's frosted glass: the blurred wallpaper (as the boxes' glass is) under a tint,
+    /// with a hairline edge and a soft shadow.
+    fn private_frost(&self, dc: &Dc, rr: Rect, rad: f32, light_text: bool, a: f32) -> r::R<()> {
+        r::fill_round(dc, rf(rr.offset(0.0, 1.0).inflate(1.0)), rad + 1.0, rgba(0, 0, 0, 0.10 * a))?;
+        if let Some(bd) = self.backdrops.get(&(self.settings.default_style.blur as i32)).filter(|_| a > 0.99) {
+            let k = self.backdrop_down as f32 / self.scale;
+            r::push_clip(dc, rf(rr));
+            r::fill_with_backdrop(dc, bd, k, self.mon_offset(), rf(rr), rad)?;
+            r::pop_clip(dc);
+        }
+        let (tint, edge) = if light_text { (rgba(24, 24, 28, 0.42 * a), rgba(255, 255, 255, 0.14 * a)) } else { (rgba(250, 250, 252, 0.55 * a), rgba(0, 0, 0, 0.10 * a)) };
+        r::fill_round(dc, rf(rr), rad, tint)?;
+        r::stroke_round(dc, rf(rr.inflate(-0.5)), rad, edge, 1.0)?;
         Ok(())
     }
 
@@ -1199,7 +1342,7 @@ impl App {
         if let Some(c) = border {
             r::stroke_round(dc, rf(body.inflate(-ow / 2.0)), (radius() - ow / 2.0 + 0.5).max(0.0), c, ow)?;
         }
-        let th = Self::box_theme(light);
+        let th = self.box_theme(b);
         let title_c = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
         // Header: one centered title, or tabs sized to their titles in the chosen style (with
         // their colors), and + (add a tab) while the pointer is on the title.
@@ -1207,6 +1350,10 @@ impl App {
         let n = b.tabs.len();
         let editing = self.box_edit.as_ref().filter(|e| e.id == b.id).map(|e| e.tab);
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
+        // The title's buttons fade in as its tabs make room for them.
+        let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 };
+        let btn_c = Color { a: title_c.a * bt, ..title_c };
+        let btn_rad = crate::app::title_radius(3.0, hl.add.h);
         let style = self.settings.tabs.style.as_str();
         // A search field over the title hides it.
         let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
@@ -1221,7 +1368,7 @@ impl App {
         if n > 1 && style == "segments" && !searched_here {
             if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
                 let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
-                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), 7.0, track)?;
+                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(1.0, f.h + 4.0), track)?;
             }
         }
         for (i, tab) in b.tabs.iter().enumerate() {
@@ -1242,7 +1389,7 @@ impl App {
                 match style {
                     "underline" => {
                         if hovered {
-                            r::fill_round(dc, rf(tr), 5.0, hover_c)?;
+                            r::fill_round(dc, rf(tr), btn_rad, hover_c)?;
                         }
                         let line = if active { Some(tc.unwrap_or(rgba(ar, ag, ab, 1.0))) } else { tc.map(|c| Color { a: 0.55, ..c }) };
                         if let Some(c) = line {
@@ -1269,7 +1416,7 @@ impl App {
                         } else {
                             None
                         };
-                        let rad = if segs { 5.0 } else { 6.0 };
+                        let rad = crate::app::title_radius(if segs { 3.0 } else { 2.0 }, tr.h);
                         if let Some(c) = f {
                             r::fill_round(dc, rf(if active { slide(tr) } else { tr }), rad, c)?;
                             if active && tc.is_some() {
@@ -1292,7 +1439,8 @@ impl App {
             let center = n > 1 || self.settings.look.align != "left";
             // A folder box's tab in a subfolder says which.
             let title = self.tab_label(b, i);
-            if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 16.0).max(4.0), self.title_line_h, 1, center) {
+            // (Whole widths: each one's layout is kept, and tabs change width as they make room.)
+            if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 16.0).max(4.0).round(), self.title_line_h, 1, center) {
                 let h = r::text_height(&l);
                 let base = match filled {
                     Some(c) if c.r * 0.299 + c.g * 0.587 + c.b * 0.114 > 0.6 => rgba(0, 0, 0, 0.9),
@@ -1303,12 +1451,12 @@ impl App {
                 if dragged {
                     c.a *= 0.45;
                 }
-                let (x, y) = (tr.x + 8.0, rect.y + (header_h() - h) / 2.0);
+                let (x, y) = (tr.x + 8.0, tr.y + (tr.h - h) / 2.0);
                 if self.privacy_on() {
                     // Privacy mode: the title as a dash per word, where its words would be.
                     let tw = r::text_width(&l).min((tr.w - 16.0).max(4.0));
                     let x0 = if center { x + ((tr.w - 16.0).max(4.0) - tw) / 2.0 } else { x };
-                    self.paint_dashes(dc, &title, x0, rect.y + header_h() / 2.0, tw, c, !light && filled.is_none())?;
+                    self.paint_dashes(dc, &title, x0, tr.y + tr.h / 2.0, tw, c, !light && filled.is_none())?;
                     continue;
                 }
                 if !light && filled.is_none() {
@@ -1322,7 +1470,8 @@ impl App {
         }
         // A folder box: a folder at the left of its title, or the back arrow in a subfolder.
         if b.is_folder() && editing.is_none() && !searched_here {
-            let g = Rect::new(rect.x + 6.0, rect.y + 4.0, 26.0, header_h() - 8.0);
+            let area = self.title_area(b);
+            let g = Rect::new(area.x, area.y, 26.0, area.h);
             let back = b.tab_in_sub(b.active_tab);
             let hv = back && self.folder_back_hover == Some(b.id) && matches!(self.drag, Drag::None);
             if hv {
@@ -1334,53 +1483,55 @@ impl App {
             }
         }
         let lk = self.locks(b);
-        // A locked box shows a lock in its title while the pointer is on it (where + would be
-        // when its tabs are locked, else just left of +).
-        if hov.is_some() && editing.is_none() && (self.settings.lock_all || b.locks.any()) {
-            let a = if lk.tabs { hl.add } else { hl.add.offset(-2.0 * (hl.add.w + 2.0), 0.0) };
+        // A locked box shows a lock in its title while the pointer is on it.
+        if let Some(a) = self.title_lock_rect(b).filter(|_| bt > 0.01 && editing.is_none()) {
             if let Ok(l) = self.gpu.label(&self.glyph_tf, "\u{E72E}", a.w, a.h, 1, true) {
-                r::draw_text(dc, &l, a.x, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: title_c.a * 0.6, ..title_c })?;
+                r::draw_text(dc, &l, a.x, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * 0.6, ..btn_c })?;
             }
         }
         // Roll-up and menu buttons (Settings › Styles › Title-bar buttons), while the pointer is on
         // the title.
-        if let (Some(_), None, false, Some(btns)) = (hov, editing, searched_here, self.title_btn_rects(b)) {
-            let rolled = !self.fully_open(b);
+        if let (true, None, false, Some(btns)) = (bt > 0.01, editing, searched_here, self.title_btn_rects(b)) {
+            // (The way the box goes when pressed: at the screen's bottom it opens upward.)
+            let d = self.dock(b);
+            let rolled = !self.want_open(b);
+            let down = rolled != (d.bottom && !d.top && self.rolls_up(b));
             for (i, g) in btns.iter().enumerate() {
                 let hv = self.title_btn_hover == Some((b.id, i as u8));
                 if hv {
-                    r::fill_round(dc, rf(*g), 5.0, hover_fill)?;
+                    r::fill_round(dc, rf(*g), btn_rad, hover_fill)?;
                 }
-                let glyph = match (i, rolled) {
+                let glyph = match (i, down) {
                     (0, false) => "\u{E70E}",
                     (0, true) => "\u{E70D}",
                     _ => "\u{E712}",
                 };
                 if let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, g.w, g.h, 1, true) {
-                    r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: title_c.a * if hv { 0.95 } else { 0.6 }, ..title_c })?;
+                    r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * if hv { 0.95 } else { 0.6 }, ..btn_c })?;
                 }
             }
         }
         // The magnifier: search this box. On hover it opens into a small field saying "Search".
-        if hov.is_some() && editing.is_none() && !searched_here {
+        if bt > 0.01 && editing.is_none() && !searched_here {
             let a = self.header_search_rect(b);
             let e = self.search_expand(b.id);
             let hv = self.btn_hover(b.id, 1);
             if e > 0.01 {
-                let (bg, edge) = if light { (rgba(0xFB, 0xFB, 0xFB, 0.96 * e), rgba(0, 0, 0, 0.10 * e)) } else { (rgba(0x2A, 0x2A, 0x2A, 0.96 * e), rgba(255, 255, 255, 0.12 * e)) };
-                r::fill_round(dc, rf(a), 5.0, bg)?;
-                r::stroke_round(dc, rf(a.inflate(-0.5)), 5.0, edge, 1.0)?;
+                let ea = e * bt;
+                let (bg, edge) = if light { (rgba(0xFB, 0xFB, 0xFB, 0.96 * ea), rgba(0, 0, 0, 0.10 * ea)) } else { (rgba(0x2A, 0x2A, 0x2A, 0.96 * ea), rgba(255, 255, 255, 0.12 * ea)) };
+                r::fill_round(dc, rf(a), btn_rad, bg)?;
+                r::stroke_round(dc, rf(a.inflate(-0.5)), btn_rad, edge, 1.0)?;
             } else if hv > 0.0 {
-                r::fill_round(dc, rf(a), 5.0, Color { a: hover_fill.a * hv, ..hover_fill })?;
+                r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
             }
             let g = Rect::new(a.x, a.y, 24.0f32.min(a.w), a.h);
             if let Ok(l) = self.gpu.label(&self.glyph_tf, "\u{E721}", g.w, g.h, 1, true) {
-                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: title_c.a * (0.6 + 0.35 * hv.max(e)), ..title_c })?;
+                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * (0.6 + 0.35 * hv.max(e)), ..btn_c })?;
             }
             if e > 0.05 {
                 if let Ok(l) = self.gpu.label(&self.title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0), self.title_line_h, 1, false) {
                     r::push_clip(dc, rf(a));
-                    r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: title_c.a * 0.55 * e, ..title_c })?;
+                    r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * 0.55 * e, ..btn_c })?;
                     r::pop_clip(dc);
                 }
             }
@@ -1388,15 +1539,15 @@ impl App {
         if searched_here {
             self.paint_box_search(dc, b, light)?;
         }
-        if let Some(h) = hov.filter(|_| editing.is_none() && !lk.tabs && !searched_here) {
+        if bt > 0.01 && editing.is_none() && !lk.tabs && !searched_here {
             let a = hl.add;
             let hv = self.btn_hover(b.id, 2);
-            if h.2 && hv > 0.0 {
-                r::fill_round(dc, rf(a), 5.0, Color { a: hover_fill.a * hv, ..hover_fill })?;
+            if hv > 0.0 {
+                r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
             }
             let c = Color {
-                a: title_c.a * (0.6 + 0.35 * hv),
-                ..title_c
+                a: btn_c.a * (0.6 + 0.35 * hv),
+                ..btn_c
             };
             let (cx, cy) = ((a.x + a.w / 2.0).round(), (a.y + a.h / 2.0).round());
             r::fill_rect(dc, rf(Rect::new(cx - 5.0, cy - 0.5, 10.0, 1.0)), c)?;
@@ -1423,12 +1574,12 @@ impl App {
         let top = header_h() + crate::az::bar_h(b) + head;
         let vis = Rect::new(content.x, rect.y + top, content.w, (rect.bottom() - rect.y - top - 2.0).max(0.0));
         let fade = if open { 1.0 } else { o };
-        let tagged = self.az_tagged(b);
         r::push_clip(dc, rf(vis));
         let a = ta.map(|(_, t)| t).unwrap_or(1.0) * fade;
+        self.paint_az_dividers(dc, b, vis, dy, th.text, !light, a)?;
         // The selected icon's whole name over the icons below it: drawn last.
         let mut last = None;
-        for (i, k, cell) in self.box_cells_in(b, vis.y - dy, vis.bottom() - dy) {
+        for (_, k, cell) in self.box_cells_in(b, vis.y - dy, vis.bottom() - dy) {
             if self.is_box_room_gap(b.id, &k) {
                 continue;
             }
@@ -1440,17 +1591,12 @@ impl App {
                 last = Some((k.clone(), cell));
             } else {
                 let fx = self.icon_fx(Some(b), &k);
-                self.paint_item(dc, &k, cell, &th, !light, a, fx, &m)?;
-            }
-            if let Some((_, c)) = tagged.iter().find(|t| t.0 == i) {
-                if !self.privacy_on() {
-                    self.paint_az_tag(dc, *c, cell, th.text, !light, a * self.search_alpha(&k))?;
-                }
+                self.paint_item(dc, &k, cell, &th, !light, b.style.opacity < 0.3, a, fx, &m)?;
             }
         }
         if let Some((k, cell)) = last {
             let fx = self.icon_fx(Some(b), &k);
-            self.paint_item(dc, &k, cell, &th, !light, a, fx, &m)?;
+            self.paint_item(dc, &k, cell, &th, !light, b.style.opacity < 0.3, a, fx, &m)?;
         }
         self.paint_vanishing(dc, Some(b.id), &th, !light)?;
         r::pop_clip(dc);
@@ -1465,16 +1611,9 @@ impl App {
             self.paint_az_bar(dc, b, th.text, dy, 1.0)?;
         }
         // Scroll indicator.
-        let max = self.max_scroll(b);
-        if max > 0.0 {
-            let s = self.shown_scroll(b.id).clamp(0.0, max);
-            let track = content.h - 2.0 * PAD;
-            let thumb = (track * content.h / (content.h + max)).max(20.0);
-            let y = content.y + PAD + (track - thumb) * (s / max);
-            let a = if self.settings.look.scroll_on_hover { self.pointer_on(b.id) } else { 1.0 };
-            if a > 0.01 {
-                r::fill_round(dc, rf(Rect::new(content.right() - 5.0, y, 3.0, thumb)), 1.5, Color { a: 0.35 * a, ..th.text })?;
-            }
+        let a = if self.settings.look.scroll_on_hover { self.pointer_on(b.id) } else { 1.0 };
+        if a > 0.01 {
+            self.paint_bar(dc, crate::scrollbar::Bar::Box(b.id), th.text, a, 0.0)?;
         }
         Ok(())
     }
@@ -1570,4 +1709,58 @@ fn fit_icon(b: &r::Bitmap, icon: Rect) -> Rect {
 thread_local! {
     /// Time spent making labels: (layouts, shadow pictures), ms (the first frame's report).
     static PREP_MS: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// What a frame has to draw for changes at `rects` (DIPs): whole pixels on a surface of `w` × `h`
+/// px, those that overlap made one.
+fn damage_parts(rects: &[Rect], scale: f32, w: u32, h: u32) -> Vec<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Foundation::RECT;
+    let mut out: Vec<RECT> = vec![];
+    for r in rects {
+        let mut n = RECT {
+            left: ((r.x * scale).floor() as i32).clamp(0, w as i32),
+            top: ((r.y * scale).floor() as i32).clamp(0, h as i32),
+            right: ((r.right() * scale).ceil() as i32).clamp(0, w as i32),
+            bottom: ((r.bottom() * scale).ceil() as i32).clamp(0, h as i32),
+        };
+        if n.right <= n.left || n.bottom <= n.top {
+            continue;
+        }
+        // (One made of two may overlap a third that neither did.)
+        while let Some(i) = out.iter().position(|o| o.left < n.right && n.left < o.right && o.top < n.bottom && n.top < o.bottom) {
+            let o = out.swap_remove(i);
+            n = RECT { left: n.left.min(o.left), top: n.top.min(o.top), right: n.right.max(o.right), bottom: n.bottom.max(o.bottom) };
+        }
+        out.push(n);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(v: Vec<windows::Win32::Foundation::RECT>) -> Vec<(i32, i32, i32, i32)> {
+        let mut v: Vec<_> = v.into_iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn parts_are_whole_pixels_on_the_surface() {
+        let r = [Rect::new(10.3, 20.7, 5.0, 5.0)];
+        assert_eq!(px(damage_parts(&r, 1.5, 100, 100)), vec![(15, 31, 23, 39)]);
+        // Off the surface: cut to it, or none.
+        assert_eq!(px(damage_parts(&[Rect::new(-50.0, -50.0, 60.0, 60.0)], 1.0, 100, 100)), vec![(0, 0, 10, 10)]);
+        assert!(damage_parts(&[Rect::new(200.0, 0.0, 10.0, 10.0)], 1.0, 100, 100).is_empty());
+    }
+
+    #[test]
+    fn overlapping_parts_become_one() {
+        // The third overlaps only what the first two make together.
+        let r = [Rect::new(0.0, 0.0, 20.0, 20.0), Rect::new(80.0, 80.0, 10.0, 10.0), Rect::new(10.0, 10.0, 75.0, 75.0)];
+        assert_eq!(px(damage_parts(&r, 1.0, 100, 100)), vec![(0, 0, 90, 90)]);
+        let apart = [Rect::new(0.0, 0.0, 20.0, 20.0), Rect::new(50.0, 50.0, 10.0, 10.0)];
+        assert_eq!(px(damage_parts(&apart, 1.0, 100, 100)).len(), 2);
+    }
 }

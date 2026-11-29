@@ -126,6 +126,30 @@ namespace dbx
         return out;
     }
 
+    std::vector<MenuEntry> ClassicExtras(const MenuRequest& r, const std::wstring& placement)
+    {
+        std::vector<MenuEntry> out;
+        for (auto& x : r.extra)
+        {
+            const auto& p = x.packageFamily; // (carries the placement)
+            const bool rest = p != L"top" && p != L"beforeNew" && p != L"beforeProperties";
+            if (placement.empty() ? rest : p == placement) out.push_back(x);
+        }
+        return out;
+    }
+
+    std::vector<MenuEntry> ClassicTop(const MenuRequest& r)
+    {
+        auto out = ClassicExtras(r, L"top");
+        if (r.background && r.desktop)
+        {
+            if (!out.empty()) out.push_back(Sep());
+            auto own = DesktopOwnEntries(r, GetPolicy());
+            out.insert(out.end(), own.begin(), own.end());
+        }
+        return out;
+    }
+
     std::unique_ptr<BuiltMenu> BuildShellMenu(const MenuRequest& r)
     {
         auto t0 = NowMs();

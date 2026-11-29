@@ -175,8 +175,8 @@ impl App {
         if !b.is_folder() || !b.tab_in_sub(b.active_tab) {
             return None;
         }
-        let r = self.shown_rect(b);
-        Some(deskboxes_core::geom::Rect::new(r.x + 6.0, r.y + 4.0, 26.0, header_h() - 8.0))
+        let r = self.title_area(b);
+        Some(deskboxes_core::geom::Rect::new(r.x, r.y, 26.0, r.h))
     }
 
     /// The folder box whose back arrow is at `p`.
@@ -199,7 +199,7 @@ impl App {
         let title = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let r = deskboxes_core::geom::Rect::new(at.x, at.y, self.grid.cell_w * 4.0 + 2.0 * crate::app::PAD, header_h() + self.grid.cell_h * 3.0 + 8.0);
         let bounds = deskboxes_core::geom::Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1);
-        let r = r.clamp_into(&self.work.clamp_into(&bounds));
+        let r = r.clamp_into(&self.room().clamp_into(&bounds));
         let style = self.settings.default_style.clone();
         let p = path.to_string();
         self.change_layout(|l, _| {

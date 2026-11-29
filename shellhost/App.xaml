@@ -12,6 +12,62 @@
       <Style TargetType="CommandBarOverflowPresenter">
         <Setter Property="MaxHeight" Value="1600" />
       </Style>
+      <!-- Settings' shared styles (docs/SETTINGS-DESIGN.md). Its markup is made in Settings.cpp. -->
+      <Style x:Key="DbxCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+        <Setter Property="Padding" Value="16,12" />
+        <Setter Property="MinHeight" Value="68" />
+      </Style>
+      <!-- A setting in an expander: flat, with a line above it. -->
+      <Style x:Key="DbxRowStyle" TargetType="Border">
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+        <Setter Property="BorderThickness" Value="0,1,0,0" />
+        <Setter Property="Padding" Value="16,6" />
+        <Setter Property="MinHeight" Value="53" />
+      </Style>
+      <!-- A card of text or a status, not of one setting. -->
+      <Style x:Key="DbxPanelStyle" TargetType="Border" BasedOn="{StaticResource DbxCardStyle}">
+        <Setter Property="Padding" Value="20,16" />
+        <Setter Property="MinHeight" Value="0" />
+      </Style>
+      <!-- A surface that holds a picture (Home, the previews). -->
+      <Style x:Key="DbxTilePanelStyle" TargetType="Border" BasedOn="{StaticResource DbxCardStyle}">
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="MinHeight" Value="0" />
+      </Style>
+      <Style x:Key="DbxTileButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="VerticalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      </Style>
+      <Style x:Key="DbxIconButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+      </Style>
+      <Style x:Key="DbxSectionTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+        <Setter Property="Margin" Value="1,24,0,6" />
+      </Style>
+      <Style x:Key="DbxSubheadTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+        <Setter Property="Margin" Value="18,16,16,4" />
+      </Style>
+      <Style x:Key="DbxCaptionTextStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
+      <Style x:Key="DbxNoteTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+      </Style>
     </ResourceDictionary>
   </Application.Resources>
 </Application>
