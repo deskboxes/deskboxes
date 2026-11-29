@@ -56,7 +56,7 @@ impl App {
             return 0;
         }
         // Boxes down the right side of the screen, a column at a time, clear of existing boxes.
-        let (cw, ch, work) = (self.grid.cell_w, self.grid.cell_h, self.work);
+        let (cw, ch, work) = (self.grid.cell_w, self.grid.cell_h, self.room());
         let mut rects: Vec<Rect> = vec![];
         let (mut right, mut y, mut col_w) = (work.right() - GAP, work.y + GAP, 0.0f32);
         for (_, cats, n) in &plan {

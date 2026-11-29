@@ -8,6 +8,7 @@
 
 #include <string>
 #include <vector>
+#include <functional>
 
 namespace dbx
 {
@@ -98,7 +99,13 @@ namespace dbx
     void ReadClassicMenu(IContextMenu* cm, HMENU h, UINT idFirst, std::vector<MenuEntry>& out, int depth);
     HRESULT InvokeClassic(BuiltMenu& m, const MenuEntry& e, HWND owner, POINT pt);
     HRESULT InvokeClassicVerb(BuiltMenu& m, const wchar_t* verb, HWND owner, POINT pt);
-    UINT ShowClassicMenu(BuiltMenu& m, HWND owner, POINT pt); // "Show more options"
+    // "Show more options": the classic menu, tracked here until it closes. `command`: an entry
+    // Deskboxes does (one of its own, rename, delete); `invoked`: what was picked ("" for none).
+    struct ClassicPick { std::wstring command, invoked; };
+    ClassicPick ShowClassicMenu(BuiltMenu& m, POINT pt);
+    HWND ClassicOwner();                          // the window that owns it
+    void RunFromMessage(std::function<void()> f); // `f` from a message of that window's
+    bool CloseClassicMenu();                      // end the one being tracked, if any
     void LoadClassicSubmenu(BuiltMenu& m, MenuEntry& e);       // fill e.children from e.classicSub
     HRESULT InvokeExplorerCommand(BuiltMenu& m, const MenuEntry& e);
     // ---- ShellNew ("New" submenu of a folder), used for an item's "New" verb
@@ -121,6 +128,7 @@ namespace dbx
     winrt::com_ptr<IExplorerCommand> CommandStoreHandler(const std::wstring& name, std::wstring* iconRef);
     bool ReadExplorerCommand(IExplorerCommand* c, IShellItemArray* items, MenuEntry& e, bool loadChildren);
     void SetCommandSite(IExplorerCommand* c, IShellItem* folder); // our view as the command's site
+    void SetMenuSite(IContextMenu* cm, IShellItem* folder);       // the same for a classic menu
     void LoadChildren(MenuEntry& e, IShellItemArray* items);
     std::vector<std::wstring> ItemTypesFor(const MenuRequest& r);
     bool ExtensionPromoted(const std::wstring& packageFamily); // 26H2 HKCU preference
@@ -164,6 +172,10 @@ namespace dbx
     std::unique_ptr<BuiltMenu> BuildShellMenu(const MenuRequest& r);
     void AssembleMenu(BuiltMenu& m, const MenuRequest& r);
     std::unique_ptr<BuiltMenu> BuildMenu(const MenuRequest& r); // both, at once
+    // Deskboxes' entries for the classic menu: above everything (with the desktop's View, Sort by,
+    // Refresh, Paste...), or those of one placement ("beforeNew", "beforeProperties"; "" the rest).
+    std::vector<MenuEntry> ClassicTop(const MenuRequest& r);
+    std::vector<MenuEntry> ClassicExtras(const MenuRequest& r, const std::wstring& placement);
     std::wstring DumpMenu(const BuiltMenu& m, bool includeClassic);
     std::wstring DumpMenuJson(const BuiltMenu& m, bool includeClassic); // same shape as tools/menu-probe output
 }

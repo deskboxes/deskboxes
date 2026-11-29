@@ -54,9 +54,15 @@ if ($old -ne $Version) {
     Write-Host "version $old -> $Version"
 }
 
-# 2. Installer (Release build of everything).
-& (Join-Path $root 'build.ps1') -Installer
-if ($LASTEXITCODE) { throw 'build failed' }
+# 2. Installer (Release build of everything). Only the build that is published is not a beta
+# (crates/desktop/src/update.rs `beta`): a beta of this version updates to it.
+if ($Publish) { $env:DBX_RELEASE = '1' } else { Remove-Item Env:DBX_RELEASE -ErrorAction SilentlyContinue }
+try {
+    & (Join-Path $root 'build.ps1') -Installer
+    if ($LASTEXITCODE) { throw 'build failed' }
+} finally {
+    Remove-Item Env:DBX_RELEASE -ErrorAction SilentlyContinue
+}
 
 # 3. The release files.
 $out = Join-Path $root 'out\Release\release'

@@ -142,6 +142,11 @@ pub fn signature(ms: &[Monitor]) -> String {
     ms.iter().map(|m| format!("{}@{},{},{},{}/{},{},{},{}:{}", m.id, m.rect.left, m.rect.top, m.rect.right, m.rect.bottom, m.work.left, m.work.top, m.work.right, m.work.bottom, m.dpi)).collect::<Vec<_>>().join(";")
 }
 
+/// Monitor `m`'s work area in DIPs from its top-left corner.
+fn work_dip(m: &Monitor, scale: f32) -> Rect {
+    Rect::new((m.work.left - m.rect.left) as f32 / scale, (m.work.top - m.rect.top) as f32 / scale, (m.work.right - m.work.left) as f32 / scale, (m.work.bottom - m.work.top) as f32 / scale)
+}
+
 /// What one screen has of its own, while another screen is in use (see the module doc). The
 /// screen in use has its values in the `App`'s own fields; its slot here holds leftovers.
 pub struct ScreenRt {
@@ -164,6 +169,7 @@ pub struct ScreenRt {
     pub wall_grid: std::cell::RefCell<Option<crate::app::WallGrid>>,
     pub label_bmps: HashMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
     pub frame_ok: bool,
+    pub moved: crate::app::Motion,
     pub page_anim: Option<crate::pages::Slide>,
     pub page_other: Option<u32>,
     pub page_pill: Option<crate::pages::Pill>,
@@ -194,6 +200,7 @@ impl ScreenRt {
             wall_grid: std::cell::RefCell::new(None),
             label_bmps: HashMap::new(),
             frame_ok: false,
+            moved: Default::default(),
             page_anim: None,
             page_other: None,
             page_pill: None,
@@ -231,6 +238,7 @@ impl App {
         std::mem::swap(self.wall_grid.get_mut(), s.wall_grid.get_mut());
         std::mem::swap(&mut self.label_bmps, &mut s.label_bmps);
         std::mem::swap(&mut self.frame_ok, &mut s.frame_ok);
+        std::mem::swap(&mut self.moved, &mut s.moved);
         std::mem::swap(&mut self.pages.anim, &mut s.page_anim);
         std::mem::swap(&mut self.pages.other, &mut s.page_other);
         std::mem::swap(&mut self.pages.pill, &mut s.page_pill);
@@ -253,6 +261,7 @@ impl App {
         if !scr::activate(&mut self.layout, &self.screens[k].mon.id) {
             log::warn!("screen {}: no page to show", self.screens[k].mon.id);
         }
+        self.sync_roll();
     }
 
     /// The pointer (or a drag) moved onto screen `k`: use it. What was going on on the other one
@@ -274,13 +283,15 @@ impl App {
             }
         }
         self.end_rename(true);
+        // (While its widget is still in the layout in use.)
+        self.widget_edit_close(true);
         self.hide_tip();
         // (Boxes above windows are those of one screen.)
         if self.is_above() {
             self.set_above(false);
         }
         self.hover = None;
-        self.hover_hdr = None;
+        self.set_hover_hdr(None);
         self.pending_tab = None;
         self.revealed.clear();
         self.room = None;
@@ -361,9 +372,10 @@ impl App {
         self.use_screen(cur);
     }
 
-    /// Every other screen's frame (each frame draws all of them; the one in use last, with what
-    /// the pointer is doing). True while something on one of them is animating.
-    pub fn draw_other_screens(&mut self) -> bool {
+    /// Every other screen's frame (the one in use is drawn last, with what the pointer is doing):
+    /// all of it, or (`full` false) what moved on it by itself. True while something on one of
+    /// them is animating.
+    pub fn draw_other_screens(&mut self, full: bool, damage: &std::collections::BTreeSet<u32>) -> bool {
         if !self.multi_screen() {
             return false;
         }
@@ -376,7 +388,7 @@ impl App {
             // (Only the screen in use holds an edge: its timer would never run here.)
             self.pages.edge = None;
             self.paint_inactive = true;
-            anim |= self.draw_screen_only();
+            anim |= self.draw_screen_only(full, damage);
             self.paint_inactive = false;
             // (A frame that could not be drawn is drawn again next time.)
             if !self.frame_ok {
@@ -497,7 +509,7 @@ impl App {
         s.mon_rect = if self.desktop_mode { m.rect } else { unsafe { crate::app::primary_monitor().0 } };
         s.size_dip = (wpx as f32 / scale, hpx as f32 / scale);
         s.work = if self.desktop_mode {
-            Rect::new((m.work.left - m.rect.left) as f32 / scale, (m.work.top - m.rect.top) as f32 / scale, (m.work.right - m.work.left) as f32 / scale, (m.work.bottom - m.work.top) as f32 / scale)
+            work_dip(&m, scale)
         } else {
             Rect::new(0.0, 0.0, s.size_dip.0, s.size_dip.1)
         };
@@ -573,12 +585,49 @@ impl App {
         if ms.is_empty() {
             return;
         }
+        self.device_better();
         let sig = signature(&ms);
         if sig == self.screens_sig {
             return;
         }
         log::info!("display change: screens now {sig}");
-        self.rebuild_screens(ms);
+        let same_screens = ms.len() == self.screens.len() && ms.iter().zip(&self.screens).all(|(m, s)| m.id == s.mon.id && m.rect == s.mon.rect && m.dpi == s.mon.dpi);
+        if same_screens {
+            self.work_areas_changed(ms, sig);
+        } else {
+            self.rebuild_screens(ms);
+        }
+    }
+
+    /// Only the work areas changed (the taskbar moved to another edge, auto-hide turned on or
+    /// off): the screens keep their windows; their grids follow the work areas and the layout is
+    /// fitted to them, so boxes and icons at an edge stay clear of the taskbar.
+    fn work_areas_changed(&mut self, ms: Vec<Monitor>, sig: String) {
+        self.cancel_drag();
+        self.end_rename(true);
+        self.widget_edit_close(true);
+        self.hide_tip();
+        self.set_above(false);
+        for (k, m) in ms.into_iter().enumerate() {
+            self.use_screen(k);
+            if self.desktop_mode {
+                self.work = work_dip(&m, self.scale);
+                self.grid = Grid::new(self.work, self.grid.cell_w, self.grid.cell_h);
+                self.sync_roll();
+            }
+            self.screens[k].mon = m;
+        }
+        self.use_screen(0);
+        self.screens_sig = sig;
+        self.arrange_screens();
+        // (An always-visible sidebar at the edge that moved: what is under it now makes room.)
+        self.for_each_screen(|a| {
+            a.sync_roll();
+            a.side_make_room();
+        });
+        self.layout_changed();
+        self.draw();
+        log::info!("work areas changed: work area of the screen in use now {:?}", self.work);
     }
 
     /// A fixture screen's window was closed: as if that monitor were unplugged.
@@ -601,6 +650,7 @@ impl App {
         }
         self.cancel_drag();
         self.end_rename(true);
+        self.widget_edit_close(true);
         self.hide_tip();
         self.set_above(false);
         // The main screen's page in use while the screens change.

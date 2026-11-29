@@ -182,10 +182,26 @@ namespace dbx
     }
 
     // ---- "Show more options": the real classic popup menu ------------------------------
+    // Made and tracked in this process, as a File Explorer window does in its own. (Handed to
+    // Explorer's desktop from here, its handlers' pictures came out on black and it often closed
+    // at once or never showed: bitmaps and the foreground do not cross processes; 2026-11-28.)
     static IContextMenu* g_trackCm = nullptr;
+    static std::vector<HMENU> g_ownSubs;    // submenus of Deskboxes' entries (no handler's)
+    static bool g_tracking = false;
+    static std::function<void()> g_run;
+    static constexpr UINT WM_RUN = WM_APP + 1;
+
     static LRESULT CALLBACK ClassicOwnerProc(HWND h, UINT msg, WPARAM w, LPARAM l)
     {
-        if (g_trackCm && (msg == WM_INITMENUPOPUP || msg == WM_DRAWITEM || msg == WM_MEASUREITEM || msg == WM_MENUCHAR || msg == WM_MENUSELECT))
+        if (msg == WM_RUN)
+        {
+            auto f = std::move(g_run);
+            g_run = nullptr;
+            if (f) Guarded(L"the classic menu", f);
+            return 0;
+        }
+        const bool ownSub = msg == WM_INITMENUPOPUP && std::find(g_ownSubs.begin(), g_ownSubs.end(), (HMENU)w) != g_ownSubs.end();
+        if (g_trackCm && !ownSub && (msg == WM_INITMENUPOPUP || msg == WM_DRAWITEM || msg == WM_MEASUREITEM || msg == WM_MENUCHAR))
         {
             winrt::com_ptr<IContextMenu3> cm3;
             winrt::com_ptr<IContextMenu2> cm2;
@@ -198,24 +214,168 @@ namespace dbx
         return DefWindowProcW(h, msg, w, l);
     }
 
-    UINT ShowClassicMenu(BuiltMenu& m, HWND /*owner*/, POINT pt)
+    HWND ClassicOwner()
     {
         static HWND s_owner = [] {
             WNDCLASSW wc{}; wc.lpfnWndProc = ClassicOwnerProc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"DeskboxesClassicMenuOwner";
             RegisterClassW(&wc);
             return CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
         }();
-        g_trackCm = m.classic.get();
-        SetForegroundWindow(s_owner);
-        UINT cmd = TrackPopupMenuEx(m.hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, s_owner, nullptr);
-        PostMessageW(s_owner, WM_NULL, 0, 0);
-        g_trackCm = nullptr;
-        if (cmd >= m.idFirst && cmd <= m.idLast)
+        return s_owner;
+    }
+
+    void RunFromMessage(std::function<void()> f)
+    {
+        g_run = std::move(f);
+        PostMessageW(ClassicOwner(), WM_RUN, 0, 0);
+    }
+
+    bool CloseClassicMenu()
+    {
+        if (!g_tracking) return false;
+        EndMenu();
+        return true;
+    }
+
+    static constexpr UINT OWN_FIRST = 0x8000;
+
+    // Deskboxes' entries into `menu` at `pos` (after which `pos` is past them).
+    static void InsertOwn(HMENU menu, UINT& pos, const std::vector<MenuEntry>& items, std::vector<std::wstring>& ids)
+    {
+        for (auto& e : items)
         {
-            MenuEntry e; e.classicId = cmd;
-            HRESULT hr = InvokeClassic(m, e, s_owner, pt);
-            Log(L"classic menu invoked id %u -> 0x%08X", cmd, hr);
+            if (e.separator) { if (InsertMenuW(menu, pos, MF_BYPOSITION | MF_SEPARATOR, 0, nullptr)) ++pos; continue; }
+            std::wstring text;
+            for (wchar_t c : e.text) { text += c; if (c == L'&') text += c; }
+            if (!e.accel.empty()) text += L"\t" + e.accel;
+            MENUITEMINFOW mi{ sizeof(mi) };
+            mi.fMask = MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_FTYPE;
+            mi.fType = e.radio ? MFT_RADIOCHECK : MFT_STRING;
+            mi.fState = (e.checked ? MFS_CHECKED : 0) | (e.disabled ? MFS_DISABLED : 0);
+            mi.dwTypeData = text.data();
+            mi.wID = OWN_FIRST + (UINT)ids.size();
+            ids.push_back(e.id);
+            if (!e.children.empty())
+            {
+                HMENU sub = CreatePopupMenu();
+                g_ownSubs.push_back(sub);
+                UINT at = 0;
+                InsertOwn(sub, at, e.children, ids);
+                mi.fMask |= MIIM_SUBMENU;
+                mi.hSubMenu = sub;
+            }
+            if (InsertMenuItemW(menu, pos, TRUE, &mi)) ++pos;
         }
-        return cmd;
+    }
+
+    static bool IsSeparator(HMENU menu, UINT pos)
+    {
+        MENUITEMINFOW mi{ sizeof(mi) }; mi.fMask = MIIM_FTYPE;
+        return GetMenuItemInfoW(menu, pos, TRUE, &mi) && (mi.fType & MFT_SEPARATOR);
+    }
+
+    ClassicPick ShowClassicMenu(BuiltMenu& m, POINT pt)
+    {
+        ClassicPick pick;
+        HWND owner = ClassicOwner();
+        double t0 = NowMs();
+        // A menu of its own (the one read for our menu had its submenus opened).
+        winrt::com_ptr<IContextMenu> cm;
+        Selection sel;
+        HRESULT hr;
+        if (m.req.background)
+        {
+            winrt::com_ptr<IShellFolder> folder;
+            winrt::com_ptr<IShellItem> item;
+            hr = ResolveFolder(m.req.folder, folder, item);
+            if (SUCCEEDED(hr)) hr = folder->CreateViewObject(owner, IID_PPV_ARGS(cm.put()));
+        }
+        else
+        {
+            hr = ResolveSelection(m.req, sel);
+            if (SUCCEEDED(hr)) hr = sel.parent->GetUIObjectOf(owner, (UINT)sel.children.size(), const_cast<LPCITEMIDLIST*>(sel.children.data()), IID_IContextMenu, nullptr, cm.put_void());
+        }
+        if (FAILED(hr)) { Log(L"show more options: no classic menu (0x%08X)", hr); return pick; }
+        SetMenuSite(cm.get(), m.siteFolder.get());
+        HMENU menu = CreatePopupMenu();
+        constexpr UINT first = 1, last = 0x7FFF;
+        UINT flags = CMF_NORMAL | (m.req.background ? 0 : (CMF_CANRENAME | CMF_ITEMMENU));
+        if (m.req.shift) flags |= CMF_EXTENDEDVERBS;
+        hr = cm->QueryContextMenu(menu, 0, first, last, flags);
+        if (FAILED(hr)) Log(L"show more options: QueryContextMenu failed 0x%08X", hr);
+
+        // Ours in it, from the bottom up (so the places found stay right).
+        g_ownSubs.clear();
+        std::vector<std::wstring> ids;
+        HMENU newMenu = nullptr;
+        int newAt = -1, propsAt = -1;
+        for (int i = 0, n = GetMenuItemCount(menu); i < n; ++i)
+        {
+            MENUITEMINFOW mi{ sizeof(mi) }; mi.fMask = MIIM_ID | MIIM_SUBMENU | MIIM_FTYPE;
+            if (!GetMenuItemInfoW(menu, i, TRUE, &mi) || (mi.fType & MFT_SEPARATOR) || mi.wID < first || mi.wID > last) continue;
+            auto verb = VerbOf(cm.get(), mi.wID - first);
+            if (mi.hSubMenu && _wcsicmp(verb.c_str(), L"New") == 0) { newAt = i; newMenu = mi.hSubMenu; }
+            if (_wcsicmp(verb.c_str(), L"properties") == 0) propsAt = i;
+        }
+        auto put = [&](const std::vector<MenuEntry>& v, UINT at) { InsertOwn(menu, at, v, ids); };
+        auto end = [&] { return (UINT)GetMenuItemCount(menu); };
+        put(ClassicExtras(m.req, L""), end());
+        put(ClassicExtras(m.req, L"beforeProperties"), propsAt >= 0 ? (UINT)propsAt : end());
+        put(ClassicExtras(m.req, L"beforeNew"), newAt >= 0 ? (UINT)newAt : end());
+        auto top = ClassicTop(m.req);
+        if (!top.empty() && end() > 0) { MenuEntry s; s.separator = true; top.push_back(s); }
+        put(top, 0);
+        // No separator first, last or twice.
+        bool prev = true;
+        for (UINT p = 0; p < end();)
+        {
+            bool s = IsSeparator(menu, p);
+            if (s && prev) DeleteMenu(menu, p, MF_BYPOSITION);
+            else { prev = s; ++p; }
+        }
+        if (end() > 0 && IsSeparator(menu, end() - 1)) DeleteMenu(menu, end() - 1, MF_BYPOSITION);
+
+        g_trackCm = cm.get();
+        BOOL fg = SetForegroundWindow(owner);
+        Log(L"show more options: classic menu, %u entries in %.0f ms%s", end(), NowMs() - t0, fg ? L"" : L" (no foreground)");
+        g_tracking = true;
+        SetLastError(0);
+        UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, owner, nullptr);
+        if (!cmd && GetLastError()) Log(L"show more options: TrackPopupMenuEx error %lu", GetLastError());
+        g_tracking = false;
+        PostMessageW(owner, WM_NULL, 0, 0);
+        g_ownSubs.clear();
+        if (cmd >= OWN_FIRST && cmd - OWN_FIRST < ids.size())
+            pick.command = pick.invoked = ids[cmd - OWN_FIRST];
+        else if (cmd >= first && cmd <= last)
+        {
+            bool isNew = false;
+            for (int i = 0, n = newMenu ? GetMenuItemCount(newMenu) : 0; i < n; ++i)
+                if (GetMenuItemID(newMenu, i) == cmd) isNew = true;
+            auto verb = VerbOf(cm.get(), cmd - first);
+            pick.invoked = isNew ? L"new" : verb.empty() ? L"classic" : verb;
+            // (The core renames in place, and deletes so that Undo can bring it back.)
+            if (!isNew && _wcsicmp(verb.c_str(), L"rename") == 0) pick.command = L"rename";
+            else if (!isNew && _wcsicmp(verb.c_str(), L"delete") == 0) pick.command = L"delete";
+            else
+            {
+                CMINVOKECOMMANDINFOEX ici{ sizeof(ici) };
+                ici.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE | CMIC_MASK_ASYNCOK;
+                if (GetKeyState(VK_SHIFT) < 0) ici.fMask |= CMIC_MASK_SHIFT_DOWN;
+                if (GetKeyState(VK_CONTROL) < 0) ici.fMask |= CMIC_MASK_CONTROL_DOWN;
+                ici.hwnd = owner;
+                ici.lpVerb = MAKEINTRESOURCEA(cmd - first);
+                ici.lpVerbW = MAKEINTRESOURCEW(cmd - first);
+                ici.nShow = SW_SHOWNORMAL;
+                ici.ptInvoke = pt;
+                hr = cm->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&ici));
+                Log(L"show more options: %s -> 0x%08X", pick.invoked.c_str(), hr);
+            }
+        }
+        // (The foreground was ours: the core may take it, for a name edited in place.)
+        if (!pick.command.empty()) AllowSetForegroundWindow(ASFW_ANY);
+        g_trackCm = nullptr;
+        DestroyMenu(menu); // (its submenus, and ours, go with it)
+        return pick;
     }
 }

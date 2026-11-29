@@ -77,6 +77,8 @@ version = "0.1.9"
 dependencies = [
  "deskboxes-core",
  "log",
+ "serde",
+ "serde_json",
  "windows",
  "windows-core",
 ]

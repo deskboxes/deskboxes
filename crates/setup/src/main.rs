@@ -166,6 +166,10 @@ fn main() {
                     ops::log("no payload: nothing to install");
                     3
                 }
+                Some(_) if ops::os() == ops::Os::Older => {
+                    ops::log("this Windows is older than Windows 10: not installed");
+                    4
+                }
                 // An update only replaces an installed copy; it never installs a new one.
                 Some(_) if args.update && installed.is_none() => {
                     ops::log("--update: Deskboxes is not installed");
@@ -183,6 +187,7 @@ fn main() {
                         update: args.update,
                         ask_admin: false,
                         shortcut_desc: text::t(lang, text::T::ShortcutDesc).into(),
+                        nilesoft: None,
                     };
                     exit_code(ops::install(p, &o, &report).map(|_| ()))
                 }

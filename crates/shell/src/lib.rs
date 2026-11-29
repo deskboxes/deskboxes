@@ -9,6 +9,7 @@ pub mod hide;
 pub mod icons;
 pub mod items;
 pub mod launch;
+pub mod nilesoft;
 pub mod reg;
 pub mod turnon;
 pub mod view;

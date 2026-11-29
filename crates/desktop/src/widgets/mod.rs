@@ -1,4 +1,5 @@
-//! Widgets: a clock, a calendar, the weather, a photo frame and stock prices, lying on the
+//! Widgets: a clock, a calendar, the weather, a photo frame, stock prices, a note, a to-do
+//! list, how busy the PC is and what plays now, lying on the
 //! wallpaper under the boxes (`MonitorLayout::widgets`). Each sits on the boxes' own glass, on
 //! glass of its own, or on nothing (white text with a soft shadow, as on the lock screen).
 //! Dragged anywhere, snapping to the screen's edges and to the other widgets and boxes; changed
@@ -10,12 +11,20 @@
 mod calendar;
 mod clock;
 pub mod data;
+mod edit;
 mod gfx;
+pub mod media;
+mod notefmt;
+mod notes;
 mod photos;
+mod resize;
+mod sidebar;
 mod stocks;
+mod system;
 mod weather;
 
 pub use data::Got;
+pub use sidebar::{SIDE_W, T_SIDEBAR};
 
 use crate::app::{accent, ease_out, radius, App, Drag, Hit};
 use deskboxes_core::pages as pg;
@@ -31,7 +40,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1CommandList;
 
 pub const T_WIDGET: usize = 62;
 
-pub const KINDS: [&str; 5] = ["clock", "calendar", "weather", "photos", "stocks"];
+pub const KINDS: [&str; 9] = ["clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media"];
 
 /// How long pointing at a widget takes to show its button.
 const HOVER_S: f32 = 0.14;
@@ -90,8 +99,19 @@ pub enum Part {
     Today,
     Day(i64),
     Row(usize),
+    /// A to-do task's check box.
+    Check(usize),
+    /// The cross that deletes a to-do task.
+    Del(usize),
+    /// Now playing's play/pause.
+    Play,
     /// The empty widget's "choose a place / folder".
     Setup,
+    /// A note's title, and its header's buttons.
+    Title,
+    Tool(u8),
+    /// The calendar's month or year picked in its month / year view.
+    Pick(i32),
 }
 
 /// A press on a widget, a drag once it moves.
@@ -102,6 +122,8 @@ struct Press {
     rect: Rect,
     part: Option<Part>,
     moving: Option<Instant>,
+    /// Held by an edge: resizing (`resize.rs`).
+    resize: Option<resize::Resize>,
 }
 
 #[derive(Default)]
@@ -122,11 +144,15 @@ pub struct Photos {
     pub listed: bool,
     pub pos: usize,
     pub cur: Option<(std::path::PathBuf, r::Bitmap)>,
+    /// The picture shown has no see-through parts (it hides the one before as it fades in).
+    pub opaque: bool,
     pub prev: Option<r::Bitmap>,
     pub shown_at: Option<Instant>,
     pub loading: bool,
-    /// When the next one is due.
+    /// When the next one is due (none was read yet: unset).
     pub next_at: Option<Instant>,
+    /// How many in a row could not be read.
+    pub failed: usize,
     /// Decoded at about this many pixels, covering the frame (`fill`) or fitting in it.
     pub px: (u32, u32),
     pub fill: bool,
@@ -149,10 +175,20 @@ pub struct WidState {
     shapes: RefCell<Option<gfx::Shapes>>,
     press: Option<Press>,
     rpress: Option<u32>,
+    /// A widget gliding to a new size: which, the rect it was drawn at, since.
+    glide: Option<(u32, Rect, Instant)>,
     /// The widget pointed at (since), the one left (since), and the part pointed at.
     hover: Option<(u32, Instant)>,
     unhover: Option<(u32, Instant)>,
     hover_part: Option<Part>,
+    /// Widgets to draw again by themselves (`widget_timer`), and the second (of the local time)
+    /// the time was looked at last.
+    pub damage: std::collections::BTreeSet<u32>,
+    drawn_at: i64,
+    /// Widgets that could not be drawn (and how that failed), said once each.
+    failed: RefCell<std::collections::HashSet<(u32, i32)>>,
+    /// Moving effects wait on a screen (by its number): as `widget_tick` found it last.
+    paused: HashMap<usize, bool>,
     /// Bumped by anything that changes what a widget shows besides the time.
     pub gen: u64,
     pub weather: HashMap<String, Fetched<data::Weather>>,
@@ -160,6 +196,10 @@ pub struct WidState {
     pub photos: HashMap<(usize, u32), Photos>,
     /// A calendar's month shown and day picked.
     pub cal: HashMap<u32, ((i32, u32), Option<i64>)>,
+    /// A calendar showing months (1: of a year) or years (2: from a year) to jump to.
+    pub cal_pick: HashMap<u32, (u8, i32)>,
+    /// A calendar moving from what it showed.
+    cal_anim: HashMap<u32, calendar::CalAnim>,
     /// The place search Settings asked for last (widget id, words) and what it found.
     places: (u32, String, Vec<data::Place>),
     /// The widget a folder is being chosen for.
@@ -175,6 +215,22 @@ pub struct WidState {
     pub flash: HashMap<String, (Instant, bool)>,
     /// What a digital clock showed and shows now, and since when (its digits roll).
     pub shown: RefCell<HashMap<u32, (String, String, Instant)>>,
+    /// The text box open over a note or a task.
+    pub edit: Option<edit::WEdit>,
+    /// A to-do list's first row shown, and the task just ticked (it springs in).
+    todo_scroll: HashMap<u32, usize>,
+    todo_pop: HashMap<u32, usize>,
+    /// The task whose cross was pressed or menu opened: its widget, place and text.
+    todo_aim: Option<(u32, usize, String)>,
+    /// A note scrolled down (by how far), and each note laid out.
+    note_scroll: HashMap<u32, f32>,
+    note_lays: RefCell<HashMap<u32, (String, notes::NoteLay)>>,
+    pub sys: system::Sys,
+    pub media: media::MediaState,
+    /// The sidebar rolled out or back, scrolled, its handle pointed at.
+    pub side: sidebar::SideState,
+    /// The wheel's part of a notch left over (a touchpad turns it bit by bit), on which widget.
+    wheel: (u32, i32),
 }
 
 /// How long a price flashes after it changes.
@@ -182,7 +238,7 @@ pub const FLASH_S: f32 = 1.4;
 
 pub fn default_size(kind: &str) -> &'static str {
     match kind {
-        "calendar" => "l",
+        "calendar" | "todo" => "l",
         _ => "m",
     }
 }
@@ -304,23 +360,40 @@ impl App {
         std::cell::Ref::map(self.wid.shapes.borrow(), |s| s.as_ref().expect("stroke style"))
     }
 
+    /// Widget `id`: on the page shown, or in the sidebar.
     pub fn widget_by_id(&self, id: u32) -> Option<&Widget> {
-        self.layout.widgets.iter().find(|w| w.id == id)
+        self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).find(|w| w.id == id)
     }
 
-    /// Where widget `w` is drawn: where it is, or where it is being dragged.
+    /// The widgets on this screen now: the page's, then the sidebar's (when it is here).
+    pub fn shown_widgets(&self) -> impl Iterator<Item = &Widget> + '_ {
+        let side: &[Widget] = if self.sidebar_here() { &self.layout.sidebar.widgets } else { &[] };
+        self.layout.widgets.iter().chain(side.iter())
+    }
+
+    /// Where widget `w` is drawn: where it is (in the sidebar: as far out as that is), or where
+    /// it is being dragged.
     pub fn widget_rect(&self, w: &Widget) -> Rect {
         if let Some(p) = self.wid.press.as_ref().filter(|p| p.id == w.id && p.moving.is_some()) {
             return p.rect;
         }
         let (dw, dh) = dims(w);
-        Rect::new(w.rect.x, w.rect.y, dw, dh)
+        if self.in_sidebar(w.id) {
+            // (Making way for one carried over it: where it goes then. Gliding there.)
+            let carried = self.wid.press.as_ref().is_some_and(|p| p.moving.is_some());
+            let made_way = self.wid.side.preview.as_ref().filter(|_| carried).and_then(|v| v.iter().find(|(id, _)| *id == w.id)).map(|(_, r)| *r);
+            let to = made_way.unwrap_or(Rect::new(w.rect.x, w.rect.y, dw, dh));
+            return self.side_pos(w.id, to).offset(self.side_dx(), self.side_scroll_off());
+        }
+        self.widget_glide(w, Rect::new(w.rect.x, w.rect.y, dw, dh)).0
     }
 
     pub fn look(&self, w: &Widget) -> Look {
-        let bg = bg_of(w);
+        // (A sticky note is its paper, whatever its background.)
+        let paper = notes::paper(w);
+        let bg = if paper.is_some() { Bg::Glass } else { bg_of(w) };
         let auto = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
-        let (tint, own, opacity, blur) = match bg {
+        let (tint, own, opacity, blur) = if let Some(p) = paper { (p, true, 1.0, 0.0) } else { match bg {
             Bg::Boxes => {
                 let st = &self.settings.default_style;
                 (st.color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto), st.color.is_some(), st.opacity, st.blur)
@@ -330,7 +403,7 @@ impl App {
                 (c.unwrap_or(auto), c.is_some(), w.opt("opacity").parse().unwrap_or(0.6f32).clamp(0.0, 1.0), w.opt("blur").parse().unwrap_or(60.0f32).clamp(0.0, 200.0))
             }
             Bg::None => (auto, false, 0.0, 0.0),
-        };
+        } };
         let sky = w.kind == "weather" && on(w, "sky", false) && bg != Bg::None;
         let light = !sky && bg != Bg::None && opacity >= 0.35 && if own { gfx::lum(tint) > 0.6 } else { self.light };
         let (ar, ag, ab) = accent();
@@ -386,12 +459,13 @@ impl App {
 
     /// Every page's widgets' own blurs (for `ensure_backdrops`).
     pub fn widget_blurs(&self) -> Vec<i32> {
-        let all = self.layout.widgets.iter().chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()));
+        let all = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()));
         all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0).clamp(0.0, 200.0) as i32).collect()
     }
 
+    /// Whether this screen's moving effects wait (looked at each tick while there are any).
     pub(super) fn effects_paused(&self) -> bool {
-        effects_paused_for(self.hwnd)
+        self.wid.paused.get(&self.cur).copied().unwrap_or(false)
     }
 
     /// Whether widget `w` moves: its Animations on, and Windows' animation effects.
@@ -441,29 +515,63 @@ impl App {
         }
     }
 
-    pub fn widgets_animating(&self) -> bool {
-        let fading = |h: Option<(u32, Instant)>| h.map(|(_, t0)| t0.elapsed().as_secs_f32() < HOVER_S).unwrap_or(false);
-        fading(self.wid.hover)
-            || fading(self.wid.unhover)
-            || self.wid.anims.borrow().values().any(|(t0, d)| t0.elapsed().as_secs_f32() < *d)
-            || self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S)
-            || self.wid.shown.borrow().values().any(|(_, _, t0)| t0.elapsed().as_secs_f32() < clock::ROLL_S)
-            || self.layout.widgets.iter().any(|w| clock::springing(w) && self.moves(w))
-            || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false)
-            || self.wid.photos.values().any(|p| p.shown_at.map(|t| t.elapsed().as_secs_f32() < photos::FADE_S).unwrap_or(false) && p.prev.is_some())
+    /// This screen's widgets that move now, each only itself.
+    pub fn widgets_moving(&self) -> Vec<u32> {
+        let fading = |h: Option<(u32, Instant)>, id: u32| h.is_some_and(|(i, t0)| i == id && t0.elapsed().as_secs_f32() < HOVER_S);
+        let flashing = self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+        self.shown_widgets()
+            .filter(|w| {
+                fading(self.wid.hover, w.id)
+                    || fading(self.wid.unhover, w.id)
+                    || self.anim_running(w.id)
+                    || (flashing && w.kind == "stocks")
+                    || (w.kind == "clock" && (self.rolling(w.id) || (clock::springing(w) && self.moves(w))))
+                    || (w.kind == "photos" && self.wid.photos.get(&(self.cur, w.id)).is_some_and(|p| p.prev.is_some() && p.shown_at.is_some_and(|t| t.elapsed().as_secs_f32() < photos::FADE_S)))
+            })
+            .map(|w| w.id)
+            .collect()
+    }
+
+    /// Widgets moving with what is around them: the sidebar, one being lifted or resized.
+    pub fn widgets_moving_together(&self) -> bool {
+        self.side_animating() || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false) || self.widget_gliding()
     }
 
     // ---------------------------------------------------------------- painting
 
-    /// The page's widgets (under its loose icons and boxes); the one being dragged on top.
+    /// The page's widgets (over its loose icons, under its boxes); the one being dragged is
+    /// drawn over everything (`paint_held_widget`).
     pub fn paint_widgets(&self, dc: &Dc) -> r::R<()> {
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.widgets.iter().filter(|w| Some(w.id) != held) {
-            self.paint_widget(dc, w, 0.0)?;
+            self.paint_one(dc, w, 0.0)?;
         }
+        Ok(())
+    }
+
+    /// A widget that cannot be drawn is left out (said once): the rest of the desktop is drawn all
+    /// the same. Not when it is the graphics device that failed: that ends the frame.
+    fn paint_one(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
+        if self.clipped_out(self.widget_rect(w), Self::DAMAGE_PAD) {
+            return Ok(());
+        }
+        let res = self.paint_widget(dc, w, lift);
+        let Err(e) = res else { return Ok(()) };
+        if r::device_lost(&e) {
+            return Err(e);
+        }
+        if self.wid.failed.borrow_mut().insert((w.id, e.code().0)) {
+            log::warn!("widget {} ({}) not drawn: {e}", w.id, w.kind);
+        }
+        Ok(())
+    }
+
+    /// The widget being dragged: over the boxes and the sidebar (it can go into it).
+    pub fn paint_held_widget(&self, dc: &Dc) -> r::R<()> {
+        let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         if let Some(w) = held.and_then(|id| self.widget_by_id(id)) {
             let k = self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| ease_out(t0.elapsed().as_secs_f32() / LIFT_S)).unwrap_or(0.0);
-            self.paint_widget(dc, w, k)?;
+            self.paint_one(dc, w, k)?;
         }
         Ok(())
     }
@@ -503,7 +611,12 @@ impl App {
         } else {
             // (Resting, a soft shadow; lifted, a deeper one.)
             gfx::lift_shadow(dc, at, rad, if shadow { lift.max(REST_SHADOW) } else { lift })?;
-            self.glass(dc, at, rad, &look)?;
+            if notes::paper(w).is_some() {
+                let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;
+                gfx::masked(dc, &g, at, || self.glass(dc, at, rad, &look))?;
+            } else {
+                self.glass(dc, at, rad, &look)?;
+            }
             if w.kind == "weather" && !look.light && on(w, "sky", false) {
                 self.paint_sky(dc, w, at, rad)?;
             }
@@ -511,14 +624,26 @@ impl App {
                 self.paint_weather_fx(dc, w, at, rad, &look)?;
             }
         }
-        let local = Rect::new(0.0, 0.0, at.w, at.h);
-        if look.bg == Bg::None && shadow {
-            let sig = self.content_sig(w);
-            self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))?;
-        } else {
-            r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))?;
+        // Gliding to a new size: the contents are laid out at that size and fade in as the
+        // glass gets there.
+        let (dw, dh) = dims(w);
+        let to = Rect::new(w.rect.x, w.rect.y, dw, dh);
+        let (_, gt) = self.widget_glide(w, to);
+        let at = if gt < 1.0 { to } else { at };
+        if gt < 1.0 {
+            r::push_layer(dc, rf(self.widget_rect(w)), gt)?;
         }
-        Ok(())
+        let local = Rect::new(0.0, 0.0, at.w, at.h);
+        let res = if look.bg == Bg::None && shadow {
+            let sig = self.content_sig(w);
+            self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))
+        } else {
+            r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))
+        };
+        if gt < 1.0 {
+            r::pop_layer(dc);
+        }
+        res
     }
 
     fn paint_kind(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -528,6 +653,10 @@ impl App {
             "calendar" => self.paint_calendar(dc, w, rc, look),
             "weather" => self.paint_weather(dc, w, rc, look),
             "stocks" => self.paint_stocks(dc, w, rc, look),
+            "notes" => self.paint_note(dc, w, rc, look),
+            "todo" => self.paint_todo(dc, w, rc, look),
+            "system" => self.paint_system(dc, w, rc, look),
+            "media" => self.paint_media(dc, w, rc, look),
             _ => Ok(()),
         }
     }
@@ -538,6 +667,14 @@ impl App {
         let t = match w.kind.as_str() {
             "clock" if on(w, "seconds", analog(w)) => format!("{}:{}:{}", n.h, n.mi, n.s),
             "clock" => format!("{}:{}", n.h, n.mi),
+            "media" => format!("{}:{}", n.mi, n.s),
+            "system" => format!("{:?}", self.wid.sys.at),
+            "todo" => format!("{}|{:?}|{:?}", n.day(), self.wid.todo_scroll.get(&w.id), self.editing(w.id)),
+            "notes" => {
+                let at = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
+                let hovered = self.wid.hover.is_some_and(|(h, _)| h == w.id);
+                format!("{}|{at}|{:?}|{:?}|{hovered}", n.day(), self.editing(w.id), self.wid.note_scroll.get(&w.id))
+            }
             _ => format!("{}", n.day()),
         };
         let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
@@ -548,12 +685,25 @@ impl App {
 
     // ---------------------------------------------------------------- finding them
 
-    /// The widget under `p` (on top first), if widgets are shown.
+    /// Whether a widget at `p` gets the pointer: nothing above the widgets is there (a box). The
+    /// loose icons are drawn under the widgets.
+    fn over_widget_layer(&self, p: Pt) -> bool {
+        self.side_covers(p) || matches!(self.hit_test(p), Hit::Empty | Hit::Item { in_box: None, .. })
+    }
+
+    /// The widget under `p` (on top first), if widgets are shown: over the sidebar, its own.
     pub fn widget_at(&self, p: Pt) -> Option<u32> {
-        if !self.settings.show_icons || self.is_above() || self.tuck_alpha(None) < 0.5 || self.layout.widgets.is_empty() {
+        if !self.settings.show_icons {
             return None;
         }
-        for w in self.layout.widgets.iter().rev() {
+        let list: &[Widget] = if self.side_covers(p) {
+            &self.layout.sidebar.widgets
+        } else if self.is_above() || self.tuck_alpha(None) < 0.5 {
+            return None;
+        } else {
+            &self.layout.widgets
+        };
+        for w in list.iter().rev() {
             let at = self.widget_rect(w);
             if analog(w) {
                 let (dx, dy) = (p.x - (at.x + at.w / 2.0), p.y - (at.y + at.h / 2.0));
@@ -577,6 +727,9 @@ impl App {
             "photos" => self.photos_parts(w, rc),
             "stocks" => self.stocks_parts(w, rc),
             "weather" => self.weather_parts(w, rc),
+            "todo" => self.todo_parts(w, rc),
+            "media" => self.media_parts(w, rc),
+            "notes" => self.note_parts(w, rc),
             _ => vec![],
         };
         parts.into_iter().find(|(r, _)| r.contains(local)).map(|(_, p)| p)
@@ -586,8 +739,11 @@ impl App {
 
     /// A press of the left button: on a widget, taken (a drag, or a click on a part of it).
     pub fn widget_down(&mut self, p: Pt, dbl: bool) -> bool {
-        if !matches!(self.hit_test(p), Hit::Empty) {
+        if !self.over_widget_layer(p) {
             return false;
+        }
+        if let Some((id, edges)) = self.widget_edge_at(p) {
+            return self.widget_resize_start(id, edges, p);
         }
         let Some(w) = self.widget_at(p).and_then(|id| self.widget_by_id(id)).cloned() else { return false };
         let at = self.widget_rect(&w);
@@ -598,20 +754,25 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
             windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
         }
+        self.todo_aim(&w, part);
         if dbl && !matches!(part, Some(Part::Prev | Part::Next)) {
             self.widget_double(&w, part);
             return true;
         }
-        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, moving: None });
+        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, moving: None, resize: None });
         self.invalidate_local();
         true
     }
 
     /// The pointer moved: a widget dragged (true), or which one it is over.
     pub fn widget_move(&mut self, p: Pt) -> bool {
+        if self.wid.press.as_ref().is_some_and(|pr| pr.resize.is_some()) {
+            self.widget_resize_move(p);
+            return true;
+        }
         if let Some(pr) = self.wid.press.as_ref() {
             let id = pr.id;
-            let locked = self.settings.lock_all || self.widget_by_id(id).map(|w| w.locked).unwrap_or(true);
+            let locked = self.settings.lock_all || self.widget_by_id(id).map(|w| w.locked && !self.in_sidebar(id)).unwrap_or(true);
             let far = (p.x - pr.start.x).abs().max((p.y - pr.start.y).abs()) > 4.0;
             if pr.moving.is_none() && far && !locked {
                 self.wid.press.as_mut().unwrap().moving = Some(Instant::now());
@@ -620,13 +781,18 @@ impl App {
             if self.wid.press.as_ref().unwrap().moving.is_some() {
                 let pr = self.wid.press.as_ref().unwrap();
                 let r0 = Rect::new(p.x - pr.grab.x, p.y - pr.grab.y, pr.rect.w, pr.rect.h);
-                let r = self.snap_widget(id, r0);
+                // (Over the sidebar: where the pointer takes it, to go in.)
+                let r = if self.side_covers(p) { r0 } else { self.snap_widget(id, r0) };
                 self.wid.press.as_mut().unwrap().rect = r;
+                // The sidebar's widgets make way for it (or close up behind it).
+                self.side_carry(id, p, r);
+                // The icons under it move out of its way as it goes, as for a box.
+                self.update_preview();
                 self.invalidate_local();
             }
             return true;
         }
-        let over = if matches!(self.drag, Drag::None) && self.menu.is_none() && matches!(self.hit_test(p), Hit::Empty) { self.widget_at(p) } else { None };
+        let over = if matches!(self.drag, Drag::None) && self.menu.is_none() && self.over_widget_layer(p) { self.widget_at(p) } else { None };
         let part = over.and_then(|id| self.widget_by_id(id).cloned()).and_then(|w| {
             let at = self.widget_rect(&w);
             self.part_at(&w, at, p)
@@ -657,14 +823,43 @@ impl App {
         }
     }
 
+    /// The mouse went to another window while a widget was held: the widget stays as it was.
+    pub fn widget_press_lost(&mut self) {
+        let Some(pr) = self.wid.press.take() else { return };
+        self.preview_loose = None;
+        self.wid.side.slot = None;
+        self.wid.side.preview = None;
+        if let Some(rz) = pr.resize {
+            if let Some(w) = self.layout.widgets.iter_mut().find(|w| w.id == pr.id) {
+                w.size = rz.orig_size;
+                w.rect = rz.orig;
+            }
+        }
+        // (A sidebar it opened rolls back.)
+        self.side_move(self.cursor_dip());
+        self.invalidate();
+    }
+
     /// The left button let go: a widget dropped where it was dragged, or clicked.
     pub fn widget_up(&mut self, p: Pt) -> bool {
         let Some(pr) = self.wid.press.take() else { return false };
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         }
+        if pr.resize.is_some() {
+            self.widget_resize_end(pr);
+            return true;
+        }
         if pr.moving.is_some() {
+            self.preview_loose = None;
             let to = pr.rect;
+            let took = self.side_drop(pr.id, p, to);
+            // (Let go away from a sidebar it opened: it rolls back.)
+            self.side_move(p);
+            if took {
+                self.invalidate();
+                return true;
+            }
             log::info!("widget {} moved to {:.0},{:.0}", pr.id, to.x, to.y);
             self.change_layout(|l, _| {
                 if let Some(w) = l.widgets.iter_mut().find(|w| w.id == pr.id) {
@@ -689,6 +884,12 @@ impl App {
     }
 
     fn widget_click(&mut self, w: &Widget, part: Part) {
+        match w.kind.as_str() {
+            "notes" => return self.note_click(w, part),
+            "todo" => return self.todo_click(w, part),
+            "media" => return self.media_click(part),
+            _ => {}
+        }
         match part {
             Part::Setup => match w.kind.as_str() {
                 "photos" => self.widget_pick_folder(w.id),
@@ -720,14 +921,24 @@ impl App {
                     data::open_file(p);
                 }
             }
-            ("calendar", _) => {}
+            // (Two quick clicks on its title or arrows: two steps.)
+            ("calendar", Some(p)) => self.widget_click(w, p),
+            ("calendar", None) => {}
+            ("notes", Some(p @ (Part::Check(_) | Part::Title | Part::Tool(_)))) => self.widget_click(w, p),
+            ("notes", _) => self.note_edit(w.id),
+            // (Two quick clicks on a cross: that task alone, not the one that moves up under it.)
+            ("todo", Some(Part::Del(_))) => {}
+            // (Two quick clicks on a check box or a button: two clicks.)
+            ("todo" | "media", Some(p)) => self.widget_click(w, p),
+            ("todo" | "media", None) => {}
+            ("system", _) => system::task_manager(),
             _ => self.widget_customize(w.id),
         }
     }
 
     /// A press of the right button on a widget: its menu when let go.
     pub fn widget_rdown(&mut self, p: Pt) -> bool {
-        if !matches!(self.hit_test(p), Hit::Empty) {
+        if !self.over_widget_layer(p) {
             return false;
         }
         let Some(id) = self.widget_at(p) else { return false };
@@ -741,16 +952,43 @@ impl App {
         true
     }
 
-    /// The wheel over a widget: a calendar's months, a photo frame's pictures.
-    pub fn widget_wheel(&mut self, p: Pt, delta: i16) -> bool {
-        if !matches!(self.hit_test(p), Hit::Empty) || delta == 0 {
+    /// Whole notches the wheel has turned over widget `id` (down: positive).
+    fn wheel_steps(&mut self, id: u32, delta: i16) -> i32 {
+        let (at, left) = self.wid.wheel;
+        let d = -(delta as i32);
+        // (Another widget, or the other way: from nothing.)
+        let sum = if at == id && left.signum() * d.signum() >= 0 { left + d } else { d };
+        self.wid.wheel = (id, sum % 120);
+        sum / 120
+    }
+
+    /// The wheel over a widget: a calendar's months, a photo frame's pictures, a long note or
+    /// list. `scrolls`: it is in a sidebar that scrolls, so only what scrolls takes it.
+    pub fn widget_wheel(&mut self, p: Pt, delta: i16, scrolls: bool) -> bool {
+        if !self.over_widget_layer(p) || delta == 0 {
             return false;
         }
         let Some(w) = self.widget_at(p).and_then(|id| self.widget_by_id(id)).cloned() else { return false };
-        let by = if delta > 0 { -1 } else { 1 };
         match w.kind.as_str() {
-            "calendar" if size_of(&w) == "l" => self.calendar_month(w.id, by),
-            "photos" => self.photos_step(w.id, by),
+            "calendar" if size_of(&w) == "l" && !scrolls => {
+                let by = self.wheel_steps(w.id, delta);
+                if by != 0 {
+                    self.calendar_month(w.id, by);
+                    // (Other days are under the pointer.)
+                    self.widget_move(p);
+                }
+            }
+            "photos" if !scrolls => {
+                let by = self.wheel_steps(w.id, delta);
+                if by != 0 {
+                    self.photos_step(w.id, by);
+                }
+            }
+            "todo" => {
+                let by = self.wheel_steps(w.id, delta);
+                return self.todo_scroll(w.id, by, delta < 0);
+            }
+            "notes" => return self.note_scroll(w.id, -(delta as f32) / 120.0),
             _ => return false,
         }
         true
@@ -759,7 +997,7 @@ impl App {
     /// Where a widget dragged to `r` goes: inside the work area, its edges caught by the
     /// screen's edges (a gap from them) and by the other widgets' and boxes' edges.
     fn snap_widget(&self, id: u32, r: Rect) -> Rect {
-        let wa = self.work;
+        let wa = self.room();
         let mut xs = vec![wa.x + GAP, wa.right() - GAP];
         let mut ys = vec![wa.y + GAP, wa.bottom() - GAP];
         let others = self.layout.widgets.iter().filter(|w| w.id != id).map(|w| self.widget_rect(w)).chain(self.layout.boxes.iter().map(|b| b.rect));
@@ -791,7 +1029,7 @@ impl App {
 
     /// A spot near `r` where a new widget covers nothing (or `r` itself if none is near).
     fn free_spot(&self, r: Rect) -> Rect {
-        let wa = self.work.inflate(-GAP);
+        let wa = self.room().inflate(-GAP);
         let taken: Vec<Rect> = self.layout.widgets.iter().map(|w| self.widget_rect(w)).chain(self.layout.boxes.iter().map(|b| b.rect)).collect();
         let free = |c: &Rect| !taken.iter().any(|t| t.inflate(GAP / 2.0).intersects(c));
         let r = r.clamp_into(&wa);
@@ -819,7 +1057,8 @@ impl App {
         }
         let mut w = Widget { kind: kind.into(), ..Default::default() };
         let (dw, dh) = dims(&w);
-        let p = at.unwrap_or(Pt { x: self.work.right() - GAP - dw, y: self.work.y + GAP });
+        let room = self.room();
+        let p = at.unwrap_or(Pt { x: room.right() - GAP - dw, y: room.y + GAP });
         w.rect = self.free_spot(Rect::new(p.x, p.y, dw, dh));
         let mut id = 0;
         self.change_layout(|l, _| {
@@ -833,7 +1072,12 @@ impl App {
     }
 
     pub fn remove_widget(&mut self, id: u32) {
-        self.change_layout(|l, _| l.widgets.retain(|w| w.id != id));
+        if self.editing(id).is_some() {
+            self.widget_edit_close(false);
+        }
+        self.change_layout(|l, _| {
+            l.remove_widget(id);
+        });
         self.wid.photos.remove(&(self.cur, id));
         self.wid.cal.remove(&id);
         self.wid.hover = None;
@@ -843,9 +1087,9 @@ impl App {
 
     /// Size "s", "m" or "l" (its top-left corner stays; it stays on the screen).
     pub fn widget_resize(&mut self, id: u32, size: &str) {
-        let wa = self.work;
+        let wa = self.room();
         self.change_layout(|l, _| {
-            if let Some(w) = l.widgets.iter_mut().find(|w| w.id == id) {
+            if let Some(w) = l.widget_mut(id) {
                 w.size = size.into();
                 let (dw, dh) = dims(w);
                 w.rect = Rect::new(w.rect.x, w.rect.y, dw, dh).clamp_into(&wa);
@@ -858,18 +1102,28 @@ impl App {
     /// Option `k` of widget `id` set to `v` ("" = its default). A face or size that changes its
     /// shape moves the icons under it out of the way, and can be undone.
     pub fn widget_set_opt(&mut self, id: u32, k: &str, v: &str) {
+        self.widget_set_opts(id, &[(k, v)]);
+    }
+
+    /// Options of widget `id` set together (a place: its name, where it is and its time zone), as
+    /// one change.
+    pub fn widget_set_opts(&mut self, id: u32, opts: &[(&str, &str)]) {
         let Some(w) = self.widget_by_id(id) else { return };
-        if w.opt(k) == v {
+        let opts: Vec<(&str, &str)> = opts.iter().copied().filter(|(k, v)| w.opt(k) != *v).collect();
+        if opts.is_empty() {
             return;
         }
-        let shape = matches!(k, "face");
-        let wa = self.work;
+        let has = |n: &str| opts.iter().any(|(k, _)| *k == n);
+        let (shape, glass) = (has("face"), has("blur") || has("bg"));
+        let wa = self.room();
         let set = move |l: &mut MonitorLayout| {
-            if let Some(w) = l.widgets.iter_mut().find(|w| w.id == id) {
-                if v.is_empty() {
-                    w.opts.remove(k);
-                } else {
-                    w.opts.insert(k.into(), v.into());
+            if let Some(w) = l.widget_mut(id) {
+                for (k, v) in opts {
+                    if v.is_empty() {
+                        w.opts.remove(k);
+                    } else {
+                        w.opts.insert(k.into(), v.into());
+                    }
                 }
                 let (dw, dh) = dims(w);
                 if (dw, dh) != (w.rect.w, w.rect.h) {
@@ -881,9 +1135,10 @@ impl App {
             self.change_layout(|l, _| set(l));
         } else {
             set(&mut self.layout);
+            self.side_relayout();
             self.save_soon();
         }
-        if k == "blur" || k == "bg" {
+        if glass {
             self.ensure_backdrops();
         }
         self.widget_changed(id);
@@ -901,8 +1156,11 @@ impl App {
 
     pub fn widget_customize(&mut self, id: u32) {
         self.wid.focus = Some(id);
-        self.settings_page = Some("widgets");
+        self.settings_page = Some("widgets".into());
         self.send_settings(true, None);
+        if self.in_sidebar(id) {
+            self.side_hold();
+        }
     }
 
     pub fn widget_pick_folder(&mut self, id: u32) {
@@ -935,9 +1193,12 @@ impl App {
         let c = |cmd: &str| format!("dbx.w.{cmd}:{id}");
         let mut v = vec![json!({ "id": c("customize"), "text": tr(l, "Customize widget", "Dostosuj widżet"), "glyph": "\u{E771}" })];
         let size = size_of(&w);
+        let side = self.in_sidebar(id);
+        // (In the sidebar: the sizes that fit in it.)
+        let fits = |s: &str| !side || dims(&Widget { size: s.into(), ..w.clone() }).0 <= SIDE_W - 48.0 + 0.5;
         let sizes: Vec<Value> = [("s", tr(l, "Small", "Mały")), ("m", tr(l, "Medium", "Średni")), ("l", tr(l, "Large", "Duży"))]
             .iter()
-            .map(|(s, n)| json!({ "id": c(&format!("size.{s}")), "text": n, "radio": true, "checked": *s == size }))
+            .map(|(s, n)| json!({ "id": c(&format!("size.{s}")), "text": n, "radio": true, "checked": *s == size, "enabled": fits(s) }))
             .collect();
         v.push(json!({ "id": c("sizemenu"), "text": tr(l, "Size", "Rozmiar"), "glyph": "\u{E740}", "children": sizes }));
         v.push(json!({ "separator": true }));
@@ -964,16 +1225,47 @@ impl App {
                 v.push(json!({ "id": c("symbols"), "text": tr(l, "Edit symbols…", "Edytuj symbole…"), "glyph": "\u{E70F}" }));
                 v.push(json!({ "id": c("refresh"), "text": tr(l, "Refresh", "Odśwież"), "glyph": "\u{E72C}" }));
             }
+            "notes" => {
+                v.push(json!({ "id": c("editnote"), "text": tr(l, "Edit note", "Edytuj notatkę"), "glyph": "\u{E70F}" }));
+                v.push(json!({ "id": c("copynote"), "text": tr(l, "Copy note", "Kopiuj notatkę"), "glyph": "\u{E8C8}", "enabled": !w.opt("note").trim().is_empty() }));
+            }
+            "todo" => {
+                let part = self.part_at(&w, self.widget_rect(&w), at);
+                if self.todo_aim(&w, part) {
+                    v.push(json!({ "id": c("deltask"), "text": tr(l, "Delete task", "Usuń zadanie"), "glyph": "\u{E711}" }));
+                }
+                v.push(json!({ "id": c("addtask"), "text": tr(l, "Add a task", "Dodaj zadanie"), "glyph": "\u{E710}" }));
+                let any_done = notes::items(&w).iter().any(|(d, _)| *d);
+                v.push(json!({ "id": c("cleardone"), "text": tr(l, "Clear completed", "Usuń ukończone"), "glyph": "\u{E894}", "enabled": any_done }));
+                v.push(json!({ "id": c("hidedone"), "text": tr(l, "Hide completed", "Ukryj ukończone"), "checkable": true, "checked": on(&w, "hidedone", false) }));
+            }
+            "system" => {
+                v.push(json!({ "id": c("taskmgr"), "text": tr(l, "Open Task Manager", "Otwórz Menedżera zadań"), "glyph": "\u{E9D9}" }));
+            }
+            "media" => {
+                if let Some(n) = self.wid.media.now.as_ref() {
+                    v.push(json!({ "id": c("mtoggle"), "text": if n.playing { tr(l, "Pause", "Wstrzymaj") } else { tr(l, "Play", "Odtwórz") }, "glyph": if n.playing { "\u{E769}" } else { "\u{E768}" }, "enabled": n.can_toggle }));
+                    v.push(json!({ "id": c("mnext"), "text": tr(l, "Next", "Następny"), "glyph": "\u{E893}", "enabled": n.can_next }));
+                    v.push(json!({ "id": c("mprev"), "text": tr(l, "Previous", "Poprzedni"), "glyph": "\u{E892}", "enabled": n.can_prev }));
+                }
+            }
             _ => {}
         }
         v.push(json!({ "separator": true }));
-        if self.pages_on() {
+        if side {
+            v.push(json!({ "id": c("todesk"), "text": tr(l, "Move to the desktop", "Przenieś na pulpit"), "glyph": "\u{E8A9}" }));
+        } else {
+            v.push(json!({ "id": c("toside"), "text": tr(l, "Move to the sidebar", "Przenieś na pasek boczny"), "glyph": "\u{E8A0}" }));
+        }
+        if self.pages_on() && !side {
             let ch: Vec<Value> = pg::ids(&self.layout).into_iter().filter(|p| *p != self.layout.page).map(|p| json!({ "id": format!("dbx.w.topage.{p}:{id}"), "text": self.page_title(p) })).collect();
             if !ch.is_empty() {
                 v.push(json!({ "id": c("pagemenu"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::MoveToPage), "glyph": crate::pages::PAGES_GLYPH, "children": ch }));
             }
         }
-        v.push(json!({ "id": c("lock"), "text": tr(l, "Lock position", "Zablokuj położenie"), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
+        if !side {
+            v.push(json!({ "id": c("lock"), "text": tr(l, "Lock position", "Zablokuj położenie"), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
+        }
         v.push(json!({ "separator": true }));
         v.push(json!({ "id": c("remove"), "text": tr(l, "Remove widget", "Usuń widżet"), "glyph": "\u{E74D}" }));
         self.pages.menu_own = Some(v);
@@ -988,7 +1280,11 @@ impl App {
             ("calendar", tr(l, "Calendar", "Kalendarz"), "\u{E787}"),
             ("weather", tr(l, "Weather", "Pogoda"), "\u{E706}"),
             ("photos", tr(l, "Photos", "Zdjęcia"), "\u{EB9F}"),
-            ("stocks", tr(l, "Stocks", "Notowania"), "\u{E9D2}"),
+            ("stocks", tr(l, "Stocks", "Giełda"), "\u{E9D2}"),
+            ("notes", tr(l, "Note", "Notatka"), "\u{E70B}"),
+            ("todo", tr(l, "To-do list", "Lista zadań"), "\u{E73A}"),
+            ("system", tr(l, "System monitor", "Monitor systemu"), "\u{E9D9}"),
+            ("media", tr(l, "Now playing", "Teraz odtwarzane"), "\u{E8D6}"),
         ]
         .iter()
         .map(|(k, n, g)| json!({ "id": format!("dbx.w.add.{k}"), "text": n, "glyph": g }))
@@ -1009,10 +1305,12 @@ impl App {
         match what {
             "customize" | "symbols" | "place" => self.widget_customize(id),
             "remove" => self.remove_widget(id),
+            "toside" => self.widget_to_sidebar(id, true),
+            "todesk" => self.widget_to_sidebar(id, false),
             "lock" => {
                 let to = !w.locked;
                 self.change_layout(|l, _| {
-                    if let Some(w) = l.widgets.iter_mut().find(|w| w.id == id) {
+                    if let Some(w) = l.widget_mut(id) {
                         w.locked = to;
                     }
                 });
@@ -1027,10 +1325,7 @@ impl App {
                 let n = data::now_in("");
                 self.calendar_add_event(id, &cal::fmt_date(n.y, n.mo, n.d));
             }
-            "today" => {
-                self.wid.cal.remove(&id);
-                self.widget_changed(id);
-            }
+            "today" => self.calendar_today(id),
             "refresh" => {
                 for f in self.wid.weather.values_mut() {
                     f.asked = None;
@@ -1047,6 +1342,19 @@ impl App {
                 }
             }
             "folder" => self.widget_pick_folder(id),
+            "editnote" => self.note_edit(id),
+            "copynote" => self.note_copy(id),
+            "addtask" => self.todo_add(id),
+            "deltask" => self.todo_remove(id),
+            "cleardone" => self.todo_clear_done(id),
+            "hidedone" => {
+                let v = if on(&w, "hidedone", false) { "" } else { "1" };
+                self.widget_set_opt(id, "hidedone", v);
+            }
+            "taskmgr" => system::task_manager(),
+            "mtoggle" => self.media_click(Part::Play),
+            "mnext" => self.media_click(Part::Next),
+            "mprev" => self.media_click(Part::Prev),
             s if s.starts_with("size.") => self.widget_resize(id, &s[5..]),
             s if s.starts_with("topage.") => {
                 if let Ok(to) = s[7..].parse::<u32>() {
@@ -1062,59 +1370,142 @@ impl App {
 
     // ---------------------------------------------------------------- time and data
 
-    /// Draw the clocks again, fetch what is due, show the next pictures; again when the next
-    /// of those is due (the next second or minute at most).
+    /// Something about the widgets changed: what is due, and everything drawn.
     pub fn widget_tick(&mut self) {
-        let (mut any, mut secs, mut fx, mut slow, mut pulse) = (false, false, false, false, false);
+        self.widget_due_all();
+        self.invalidate();
+    }
+
+    /// `T_WIDGET`: what is due; only the widgets the time moved on for are drawn again.
+    pub fn widget_timer(&mut self) {
+        self.widget_due_all();
+        if !self.wid.damage.is_empty() {
+            crate::anim::request_widgets();
+        }
+    }
+
+    /// Fetch what is due, show the next pictures, note what the time moved on (`damage`); again
+    /// when the next of those is due (the next second or minute at most).
+    fn widget_due_all(&mut self) {
+        let n = data::now_in("");
+        // (Another time, not a later one: Windows' clock can be set back.)
+        let at = n.day() * 86_400 + (n.h * 3600 + n.mi * 60 + n.s) as i64;
+        let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
+        self.wid.drawn_at = at;
+        let (mut any, mut secs, mut media) = (false, false, false);
+        // How soon the moving pictures go on, on any screen that shows some.
+        let mut step: Option<u64> = None;
+        let mut photo_due: Option<Instant> = None;
         let mut visit = |a: &mut App| {
             a.widget_due();
-            any |= !a.layout.widgets.is_empty();
-            secs |= a.layout.widgets.iter().any(|w| w.kind == "clock" && on(w, "seconds", analog(w)));
-            // Moving pictures: the weather's effects, a slideshow's pan and zoom.
-            let shown = a.settings.show_icons && !a.is_above();
-            fx |= shown && a.layout.widgets.iter().any(|w| a.weather_lives(w));
-            slow |= shown && a.layout.widgets.iter().any(|w| w.kind == "photos" && w.opt("transition") == "kenburns" && a.moves(w));
-            pulse |= shown && a.layout.widgets.iter().any(|w| w.kind == "stocks" && a.moves(w) && a.stocks_live(w));
+            a.forget_gone_widgets();
+            any |= a.shown_widgets().next().is_some();
+            media |= a.shown_widgets().any(|w| w.kind == "media");
+            let shown = a.settings.show_icons && (!a.is_above() || a.side_shown());
+            // Moving pictures: the weather's effects, live prices' dots, a slideshow's pan and zoom.
+            let pace = |w: &Widget| match w.kind.as_str() {
+                "weather" if a.weather_lives(w) => Some(33),
+                "stocks" if a.moves(w) && a.stocks_live(w) => Some(50),
+                "photos" if w.opt("transition") == "kenburns" && a.moves(w) => Some(66),
+                _ => None,
+            };
+            let moving: Vec<(u32, u64)> = if shown { a.shown_widgets().filter_map(|w| pace(w).map(|ms| (w.id, ms))).collect() } else { vec![] };
+            let was = a.effects_paused();
+            let paused = !moving.is_empty() && effects_paused_for(a.hwnd);
+            for (id, ms) in &moving {
+                // (A look each second while something covers them.)
+                step = Some(step.unwrap_or(u64::MAX).min(if paused { 1000 } else { *ms }));
+                if !paused || !was || second {
+                    a.wid.damage.insert(*id);
+                }
+            }
+            a.wid.paused.insert(a.cur, paused);
+            // Each second: a clock's seconds, how busy the PC is, a song's time.
+            let running = a.media_running();
+            let each: Vec<u32> = a.shown_widgets().filter(|w| (w.kind == "clock" && on(w, "seconds", analog(w))) || w.kind == "system" || (running && w.kind == "media")).map(|w| w.id).collect();
+            secs |= !each.is_empty();
+            if second {
+                a.wid.damage.extend(each);
+            }
+            if minute {
+                let all: Vec<u32> = a.shown_widgets().map(|w| w.id).collect();
+                a.wid.damage.extend(all);
+            }
+            photo_due = [photo_due, a.photos_next()].into_iter().flatten().min();
         };
         if self.multi_screen() {
             self.for_each_screen(&mut visit);
         } else {
             visit(self);
         }
+        media::watch(media);
+        self.wid.anims.borrow_mut().retain(|_, (t0, d)| t0.elapsed().as_secs_f32() < *d);
+        self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         if !any {
             self.wid.armed = None;
+            self.wid.damage.clear();
+            // (Left running, it would come at the last widget's pace for good.)
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.msg_hwnd), T_WIDGET);
+            }
             return;
         }
         // The next tick: the next second (a clock with seconds), else the next minute; a
         // picture due sooner sooner.
-        let n = data::now_in("");
         let mut ms = if secs { 1000 - n.ms as u64 + 5 } else { (60 - n.s as u64) * 1000 - n.ms as u64 + 20 };
         let now = Instant::now();
-        for p in self.wid.photos.values() {
-            if let Some(t) = p.next_at {
-                ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
-            }
+        if let Some(t) = photo_due {
+            ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
-        // (About 30 frames a second for raindrops, 15 for a slow zoom; a look each second
-        // while something covers them.)
-        if fx || slow || pulse {
-            ms = ms.min(if effects_paused_for(self.hwnd) {
-                1000
-            } else if fx {
-                33
-            } else if pulse {
-                50
-            } else {
-                66
-            });
-        }
-        self.wid.anims.borrow_mut().retain(|_, (t0, d)| t0.elapsed().as_secs_f32() < *d);
-        self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+        ms = ms.min(step.unwrap_or(u64::MAX));
         self.wid.armed = Some(now + Duration::from_millis(ms));
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), T_WIDGET, ms.clamp(30, 60_000) as u32, None);
         }
-        self.invalidate();
+    }
+
+    /// The graphics device is gone: pictures and command lists made with it go (the pictures are
+    /// read again).
+    pub fn widgets_forget_device(&mut self) {
+        let s = &mut self.wid;
+        s.shadows.get_mut().clear();
+        *s.shapes.get_mut() = None;
+        s.failed.get_mut().clear();
+        for p in s.photos.values_mut() {
+            p.cur = None;
+            p.prev = None;
+            p.next_at = None;
+        }
+        s.media.art = None;
+        // (Watching again reads the cover again.)
+        media::watch(false);
+    }
+
+    /// What is kept for widgets that are gone (removed, or on a screen that is) goes too.
+    fn forget_gone_widgets(&mut self) {
+        // (Once for all screens.)
+        if self.cur != 0 {
+            return;
+        }
+        let l = &self.layout;
+        let ids: std::collections::HashSet<u32> = l.widgets.iter().chain(&l.sidebar.widgets).chain(l.parked.values().flat_map(|p| &p.widgets)).map(|w| w.id).collect();
+        let screens = self.screens.len().max(1);
+        let s = &mut self.wid;
+        s.photos.retain(|(k, id), _| *k < screens && ids.contains(id));
+        // (A picture faded over is not shown again.)
+        for p in s.photos.values_mut().filter(|p| p.shown_at.is_some_and(|t| t.elapsed().as_secs_f32() > photos::FADE_S)) {
+            p.prev = None;
+        }
+        s.shadows.get_mut().retain(|(k, id), _| *k < screens && ids.contains(id));
+        s.note_lays.get_mut().retain(|id, _| ids.contains(id));
+        s.shown.get_mut().retain(|id, _| ids.contains(&(id & !clock::TAIL)));
+        s.cal.retain(|id, _| ids.contains(id));
+        s.cal_pick.retain(|id, _| ids.contains(id));
+        s.cal_anim.retain(|id, _| ids.contains(id));
+        s.todo_scroll.retain(|id, _| ids.contains(id));
+        s.todo_pop.retain(|id, _| ids.contains(id));
+        s.note_scroll.retain(|id, _| ids.contains(id));
+        s.paused.retain(|k, _| *k < screens);
     }
 
     /// This screen's widgets: their sizes kept right, their data asked for when due.
@@ -1133,7 +1524,8 @@ impl App {
             layout::settle(&mut self.layout, &self.grid);
             self.save_soon();
         }
-        let widgets = self.layout.widgets.clone();
+        self.system_due();
+        let widgets: Vec<Widget> = self.shown_widgets().cloned().collect();
         let now = Instant::now();
         for w in &widgets {
             match w.kind.as_str() {
@@ -1190,7 +1582,7 @@ impl App {
                         e.got = Some(w);
                         e.err = None;
                         // (New weather: the forecast comes in again.)
-                        let ids: Vec<u32> = self.layout.widgets.iter().filter(|w| w.kind == "weather" && weather::key_of(w).map(|k| k.0).as_deref() == Some(key.as_str())).map(|w| w.id).collect();
+                        let ids: Vec<u32> = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).filter(|w| w.kind == "weather" && weather::key_of(w).map(|k| k.0).as_deref() == Some(key.as_str())).map(|w| w.id).collect();
                         for id in ids {
                             self.anim_start(id, "forecast", weather::IN_S);
                         }
@@ -1213,7 +1605,7 @@ impl App {
                         e.got = Some(q);
                         e.err = None;
                         if first {
-                            let ids: Vec<u32> = self.layout.widgets.iter().filter(|w| w.kind == "stocks" && stocks::symbols(w).join(",") == key).map(|w| w.id).collect();
+                            let ids: Vec<u32> = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).filter(|w| w.kind == "stocks" && stocks::symbols(w).join(",") == key).map(|w| w.id).collect();
                             for id in ids {
                                 self.anim_start(id, "chart", stocks::DRAW_S);
                             }
@@ -1224,6 +1616,7 @@ impl App {
             }
             Got::PhotoList { id, gen, files } => self.photos_listed(id, gen, files),
             Got::Photo { id, gen, path, img } => self.photo_decoded(id, gen, path, img),
+            Got::Media { now, art } => self.media_got(now, art),
         }
         self.wid.gen += 1;
         self.invalidate();
@@ -1232,7 +1625,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.settings.calendar)).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.calendar)).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -1241,6 +1634,7 @@ impl App {
             .layout
             .widgets
             .iter()
+            .chain(self.layout.sidebar.widgets.iter())
             .map(|w| {
                 // (Until changed here, its glass is the boxes' default: shown as its own.)
                 let style = match bg_of(w) {
@@ -1253,6 +1647,7 @@ impl App {
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
                 json!({
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
+                    "inSidebar": self.in_sidebar(w.id),
                     "opts": w.opts,
                     "face": if analog(w) { "analog" } else { "digital" },
                     "seconds": on(w, "seconds", analog(w)),
@@ -1267,6 +1662,20 @@ impl App {
                     "effects": on(w, "effects", true),
                     "weeks": on(w, "weeks", false),
                     "redDays": on(w, "red", true),
+                    "net": on(w, "net", true),
+                    "disk": on(w, "disk", true),
+                    "art": on(w, "art", true),
+                    "progress": on(w, "progress", true),
+                    "hidedone": on(w, "hidedone", false),
+                    "stamp": on(w, "stamp", false),
+                    "notePlain": notefmt::plain(w.opt("note")),
+                    "count": on(w, "count", true),
+                    "appname": on(w, "appname", true),
+                    "artradius": media::cover_radius(w),
+                    "artradiusDef": media::cover_radius_auto(w),
+                    "fsize": notes::note_size(w),
+                    "fsizeDef": notes::note_base_size(w),
+                    "left": notes::items(w).iter().filter(|(d, _)| !d).count(),
                     "units": weather::units(w),
                     "folder": folder,
                     "symbols": stocks::symbols(w).join(", "),
@@ -1277,6 +1686,7 @@ impl App {
         let events: Vec<Value> = self.settings.calendar.events.iter().map(|e| json!({ "date": e.date, "time": e.time, "title": e.title, "yearly": e.yearly })).collect();
         json!({
             "list": list,
+            "sidebar": self.side_json(),
             "focus": self.wid.focus.take(),
             "eventDate": self.wid.event_date.take(),
             "calendar": { "holidays": self.settings.calendar.holidays, "region": data::country(), "events": events },
@@ -1295,10 +1705,12 @@ impl App {
             "add" => self.add_widget(&s, None),
             "remove" => self.remove_widget(id),
             "size" => self.widget_resize(id, &s),
+            "toSidebar" => self.widget_to_sidebar(id, s == "1"),
+            k if k.starts_with("sidebar.") => self.apply_side_setting(&k[8..], val),
             "locked" => {
                 let to = s == "1";
                 self.change_layout(|l, _| {
-                    if let Some(w) = l.widgets.iter_mut().find(|w| w.id == id) {
+                    if let Some(w) = l.widget_mut(id) {
                         w.locked = to;
                     }
                 });
@@ -1315,16 +1727,19 @@ impl App {
                 let i = val.as_u64().unwrap_or(u64::MAX) as usize;
                 let Some(p) = self.wid.places.2.get(i).cloned() else { return };
                 log::info!("widget {id}: place {}", p.name);
-                for (k, v) in [("place", p.name.clone()), ("lat", format!("{:.4}", p.lat)), ("lon", format!("{:.4}", p.lon)), ("tz", p.tz.clone())] {
-                    self.widget_set_opt(id, k, &v);
-                }
+                let (lat, lon) = (format!("{:.4}", p.lat), format!("{:.4}", p.lon));
+                self.widget_set_opts(id, &[("place", &p.name), ("lat", &lat), ("lon", &lon), ("tz", &p.tz)]);
             }
             "clearPlace" => {
-                for k in ["place", "lat", "lon", "tz"] {
-                    self.widget_set_opt(id, k, "");
-                }
+                self.widget_set_opts(id, &[("place", ""), ("lat", ""), ("lon", ""), ("tz", "")]);
             }
             "folder" => self.widget_pick_folder(id),
+            "clearDone" => self.todo_clear_done(id),
+            // (A note from Settings' many-line box: its line breaks as "\n".)
+            "opt.note" => {
+                let t = val.as_str().unwrap_or("").replace("\r\n", "\n").replace('\r', "\n");
+                self.widget_set_opt(id, "note", t.trim_end());
+            }
             "symbols" => {
                 let v: Vec<String> = s.split([',', ' ', ';']).map(|x| x.trim().to_uppercase()).filter(|x| !x.is_empty()).take(8).collect();
                 self.widget_set_opt(id, "symbols", &v.join(","));
@@ -1337,12 +1752,13 @@ impl App {
             // A change to the boxes' glass it had makes it its own (starting from theirs).
             "color" | "opacity" | "blur" => {
                 if self.widget_by_id(id).map(bg_of) != Some(Bg::Glass) {
-                    let st = self.settings.default_style.clone();
-                    for (k, v) in [("color", hex_of(&st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("bg", "glass".into())] {
-                        self.widget_set_opt(id, k, &v);
-                    }
+                    let st = &self.settings.default_style;
+                    let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("bg", "glass".to_string())];
+                    let all: Vec<(&str, &str)> = own.iter().map(|(k, v)| (*k, if *k == key { s.as_str() } else { v.as_str() })).collect();
+                    self.widget_set_opts(id, &all);
+                } else {
+                    self.widget_set_opt(id, key, &s);
                 }
-                self.widget_set_opt(id, key, &s);
             }
             k if k.starts_with("opt.") => self.widget_set_opt(id, &k[4..], &s),
             _ => {}

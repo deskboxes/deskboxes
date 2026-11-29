@@ -137,22 +137,6 @@ namespace
     }
 }
 
-// A crash must never put a dialog on the user's screen (no Windows Error Reporting UI, no
-// hard-error box): log the exception and its module offset, then end the process. The core
-// restarts the host (crates/desktop start_host).
-static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
-{
-    auto* er = ep ? ep->ExceptionRecord : nullptr;
-    HMODULE mod = nullptr; wchar_t name[MAX_PATH] = L"?";
-    if (er && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)er->ExceptionAddress, &mod))
-        GetModuleFileNameW(mod, name, MAX_PATH);
-    dbx::Log(L"CRASH: exception 0x%08X at %p (%s+0x%llX); exiting without UI",
-        er ? er->ExceptionCode : 0, er ? er->ExceptionAddress : nullptr, name,
-        er && mod ? (unsigned long long)((const char*)er->ExceptionAddress - (const char*)mod) : 0ull);
-    TerminateProcess(GetCurrentProcess(), er ? er->ExceptionCode : 1);
-    return EXCEPTION_EXECUTE_HANDLER;
-}
-
 // Windows' own dialogs that menu commands open in this process (delete and replace confirmations,
 // copy progress, Properties) follow the dark theme only when the process opts in, as Explorer
 // does: uxtheme's SetPreferredAppMode (ordinal 135; 1 = follow the system), FlushMenuThemes (136).
@@ -168,7 +152,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     AllowDarkDialogs();
-    SetUnhandledExceptionFilter(CrashFilter);
+    dbx::WatchCrashes();
     dbx::LogInit();
     Args a = Parse();
     dbx::Log(L"shellhost start (%s): %s", ElevationLine().c_str(), GetCommandLineW());

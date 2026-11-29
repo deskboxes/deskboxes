@@ -107,6 +107,26 @@ pub fn current() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// A beta: any build but the one `tools\release.ps1 -Publish` makes for GitHub (it sets
+/// DBX_RELEASE=1). A beta takes its own version's release as an update.
+pub fn beta() -> bool {
+    option_env!("DBX_RELEASE").is_none_or(|v| v != "1")
+}
+
+/// The version as shown: "0.1.9", or "0.1.9 beta".
+pub fn version_text() -> String {
+    if beta() { format!("{} beta", current()) } else { current().to_string() }
+}
+
+/// Whether release `v` is an update for this build: newer, or (a beta) the same version released.
+pub fn wanted(v: &str) -> bool {
+    wanted_over(v, current(), beta())
+}
+
+fn wanted_over(v: &str, cur: &str, beta: bool) -> bool {
+    newer(v, cur) || (beta && !newer(cur, v))
+}
+
 /// "0.10.2" > "0.9.9": numbers compared one by one.
 pub fn newer(a: &str, than: &str) -> bool {
     let p = |s: &str| s.trim_start_matches('v').split(['.', '-']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
@@ -176,7 +196,7 @@ pub fn start(dir: PathBuf, auto: bool) {
             s.notes_version = n.version.clone();
             s.notes_date = n.date.clone();
         }
-        if let Some(p) = st.pending.as_ref().filter(|p| newer(&p.version, current()) && dir.join(&p.file).is_file()) {
+        if let Some(p) = st.pending.as_ref().filter(|p| wanted(&p.version) && dir.join(&p.file).is_file()) {
             s.state = "ready".into();
             s.latest = p.version.clone();
         } else if st.last_check > 0 {
@@ -233,7 +253,7 @@ fn check(dir: &Path) {
             log::warn!("update check failed: {e}");
             // A download that is already here stays ready; otherwise say what kind of trouble it was.
             // (Only one whose file is really there: a "ready" without an installer is no use.)
-            let pending = load_state(dir).pending.filter(|p| newer(&p.version, current()) && dir.join(&p.file).is_file());
+            let pending = load_state(dir).pending.filter(|p| wanted(&p.version) && dir.join(&p.file).is_file());
             set_status(|s| match pending {
                 Some(p) => {
                     s.state = "ready".into();
@@ -277,7 +297,7 @@ fn check_inner(dir: &Path) -> Result<(), String> {
     st.last_check = now();
     log::info!("update feed: newest {} (this is {})", f.version, current());
     read_notes(&mut st);
-    if !newer(&f.version, current()) {
+    if !wanted(&f.version) {
         clear_pending(dir, &mut st);
         save_state(dir, &st);
         set_status(|s| {
@@ -384,7 +404,7 @@ fn clear_pending(dir: &Path, st: &mut State) {
 pub fn install_pending(dir: &Path, relaunch: bool) -> bool {
     let mut st = load_state(dir);
     let Some(p) = st.pending.clone() else { return false };
-    if !newer(&p.version, current()) {
+    if !wanted(&p.version) {
         log::info!("update {} is installed: removing the downloaded installer", p.version);
         clear_pending(dir, &mut st);
         save_state(dir, &st);
@@ -687,6 +707,11 @@ mod tests {
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
+        // A beta takes its own version's release; a release doesn't take itself again.
+        assert!(wanted_over("0.1.9", "0.1.9", true));
+        assert!(!wanted_over("0.1.9", "0.1.9", false));
+        assert!(!wanted_over("0.1.8", "0.1.9", true));
+        assert!(wanted_over("0.2.0", "0.1.9", false));
     }
 
     #[test]

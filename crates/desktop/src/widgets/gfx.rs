@@ -136,6 +136,12 @@ impl App {
         Some(line)
     }
 
+    /// The font family text in `face` is laid out in now (the widget's own, else Windows').
+    pub(super) fn family(&self, face: Face) -> String {
+        let c = self.wid.text.borrow();
+        if face == Face::Icons || c.font.is_empty() { face.family().to_string() } else { c.font.clone() }
+    }
+
     /// The font the next text is laid out in (a widget's own; "" for Windows').
     pub(super) fn set_font(&self, font: &str) {
         let mut c = self.wid.text.borrow_mut();
@@ -306,6 +312,67 @@ pub fn round_clipped(dc: &Dc, f: &ID2D1Factory1, rc: Rect, rad: f32, draw: impl 
         let res = draw();
         dc.PopLayer();
         // (The layer's parameters hold the mask: let it go.)
+        drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
+        res
+    }
+}
+
+/// What `draw` draws, kept inside `rc` and faded out over `fade` at its top (when `top`) and
+/// its bottom (when `bottom`): more is there, scrolled out of view.
+pub fn faded(dc: &Dc, rc: Rect, fade: f32, top: bool, bottom: bool, draw: impl FnOnce() -> R<()>) -> R<()> {
+    let k = (fade / rc.h.max(1.0)).min(0.5);
+    let on = rgba(0, 0, 0, 1.0);
+    let off = rgba(0, 0, 0, 0.0);
+    let stops = [(0.0, if top { off } else { on }), (k, on), (1.0 - k, on), (1.0, if bottom { off } else { on })];
+    let b = linear(dc, 0.0, rc.y, 0.0, rc.bottom(), &stops)?;
+    unsafe {
+        let p = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: rf(rc),
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(Some(b)),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        dc.PushLayer(&p, None);
+        let res = draw();
+        dc.PopLayer();
+        drop(std::mem::ManuallyDrop::into_inner(p.opacityBrush));
+        res
+    }
+}
+
+/// A rounded rect (`rad`) with its bottom-right corner folded back `ear` along a diagonal: what
+/// a sticky note's paper covers.
+pub fn dog_eared(f: &ID2D1Factory1, rc: Rect, rad: f32, ear: f32) -> R<ID2D1Geometry> {
+    unsafe {
+        let round: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast()?;
+        let (r, b) = (rc.right(), rc.bottom());
+        let cut: ID2D1Geometry = polyline(f, &[(r - ear, b + 1.0), (r + 1.0, b + 1.0), (r + 1.0, b - ear)], true)?.cast()?;
+        let out = f.CreatePathGeometry()?;
+        let sink = out.Open()?;
+        round.CombineWithGeometry(&cut, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
+        sink.Close()?;
+        out.cast()
+    }
+}
+
+/// What `draw` draws, kept inside geometry `g` (in `bounds`).
+pub fn masked(dc: &Dc, g: &ID2D1Geometry, bounds: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
+    unsafe {
+        let p = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: rf(bounds),
+            geometricMask: std::mem::ManuallyDrop::new(Some(g.clone())),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        dc.PushLayer(&p, None);
+        let res = draw();
+        dc.PopLayer();
         drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
         res
     }

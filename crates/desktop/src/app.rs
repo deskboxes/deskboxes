@@ -11,7 +11,7 @@ use deskboxes_core::snapshot::{IconImage, Snapshot};
 use deskboxes_core::*;
 use deskboxes_i18n::{category_name, color_name, settings_strings, t, t as t_, Lang, BOX_COLORS, S};
 use deskboxes_render::{Bitmap, Gpu, Surface, TextLayout};
-use deskboxes_shell::{autostart, hide, items, reg, turnon, wallpaper};
+use deskboxes_shell::{autostart, hide, items, nilesoft, reg, turnon, wallpaper};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -80,6 +80,8 @@ const T_WALLPAPER: usize = 42;
 const T_TASKBAR: usize = 43;
 /// Explorer's desktop view was not there to hide its icons (at sign-in): asked again.
 const T_HIDE_RETRY: usize = 44;
+/// What Settings was sent is refreshed after changes made in it.
+const T_SETTINGS_SYNC: usize = 64;
 /// The layout file's name: one for every screen setup.
 pub const LAYOUT_NAME: &str = "desktop";
 /// Hover highlights fading in, s.
@@ -87,9 +89,11 @@ pub const HOVER_FADE_S: f32 = 0.12;
 /// The search button opening into a field (and closing), s.
 pub const SEARCH_EXPAND_S: f32 = 0.14;
 /// A box gliding to where it was scrolled, s.
-const SCROLL_S: f32 = 0.16;
+pub const SCROLL_S: f32 = 0.16;
 /// A moved box's shadow fading in, s.
 pub const LIFT_S: f32 = 0.14;
+/// A title's tabs making room for its buttons (and taking it back), s.
+const HDR_ROOM_S: f32 = 0.16;
 /// A new tab growing in, s.
 const TAB_GROW_S: f32 = 0.18;
 /// Tooltip fade-in, s.
@@ -108,6 +112,8 @@ pub const VANISH_S: f32 = 0.22;
 pub const APPEAR_S: f32 = 0.22;
 /// A box gliding the last few DIPs when it snaps to an edge (or lets go of one), s.
 const SNAP_GLIDE_S: f32 = 0.09;
+/// A resized box (or widget) gliding to its next size, s.
+pub const SIZE_GLIDE_S: f32 = 0.14;
 
 /// An icon that has just disappeared from the desktop (deleted, moved away), drawn fading out.
 pub struct Vanish {
@@ -136,6 +142,14 @@ pub fn header_h() -> f32 {
 /// A box's corner radius.
 pub fn radius() -> f32 {
     f32::from_bits(RADIUS_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+/// The space around what is in a box's title (its tabs, fields and buttons), the same on every
+/// side: from inside the outline.
+const TITLE_GAP: f32 = 4.0;
+/// The corner radius of something `h` tall in a box's title, inset from the box's corners: they
+/// follow the box's, up to fully round.
+pub fn title_radius(inset: f32, h: f32) -> f32 {
+    (radius() - inset).clamp(0.0, (h / 2.0).max(0.0))
 }
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -170,6 +184,21 @@ fn set_look_metrics(l: &deskboxes_core::model::LookSettings) {
 pub const PAD: f32 = 6.0;
 pub const EDGE: f32 = 10.0;
 
+
+/// What is animating on a screen.
+#[derive(Clone, Debug, Default)]
+pub struct Motion {
+    /// Anything but the widgets below: the whole screen is drawn each frame.
+    pub other: bool,
+    /// Widgets moving each by itself: only they are drawn.
+    pub widgets: Vec<u32>,
+}
+
+impl Motion {
+    pub fn any(&self) -> bool {
+        self.other || !self.widgets.is_empty()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
@@ -249,6 +278,11 @@ pub enum Drag {
     /// Dragging along a box's A–Z index.
     Scrub {
         id: u32,
+    },
+    /// A scroll bar's thumb held, `grab` below its top.
+    Bar {
+        bar: crate::scrollbar::Bar,
+        grab: f32,
     },
     /// A tab dragged by its title: reordered in its box, moved to another box, or torn off.
     Tab {
@@ -342,6 +376,8 @@ pub struct Stats {
     pub private_mb: f64,
     pub draw_ms_last: f64,
     pub draw_count: usize,
+    /// How many of them were of parts of the screen only.
+    pub part_draws: usize,
     pub draw_ms_p50: f64,
     pub draw_ms_p95: f64,
     pub draw_ms_max: f64,
@@ -383,6 +419,7 @@ pub struct App {
     pub hwnd: HWND,
     pub desktop_mode: bool,
     pub gpu: Gpu,
+    pub device: crate::device::DeviceState,
     pub surf: Option<Surface>,
     pub scale: f32,
     /// Monitor rect in screen px and the surface's screen origin in px.
@@ -409,6 +446,9 @@ pub struct App {
     pub prep_pos: usize,
     /// Settings changed and not yet written (`save_settings_soon`).
     pub settings_dirty: bool,
+    /// Setup's answer about Nilesoft Shell is still in the registry: deleted once the settings,
+    /// which have it, are written.
+    pub setup_answer: bool,
     /// Each tab's shown order (A–Z sorted), cached: see `az::Shown`.
     pub shown_cache: RefCell<HashMap<u32, crate::az::Shown>>,
     /// While a frame is painted (nothing changes meanwhile): each tab's display order once,
@@ -486,6 +526,8 @@ pub struct App {
     pub wall_grid: RefCell<Option<WallGrid>>,
     /// Recolored icons (tint, blending), keyed by icon, color and kind: see `iconfx`.
     pub fx_cache: RefCell<crate::iconfx::FxCache>,
+    /// Icons pointed at and selected, fading: see `highlight`.
+    pub highlights: crate::highlight::Highlights,
     pub light: bool,
     pub worker: worker::WorkerTx,
     pub host: Option<deskboxes_ipc::HostClient>,
@@ -498,6 +540,16 @@ pub struct App {
     pub menu_replay: Option<(Instant, MenuAsk)>,
     /// The last menu asked for, and how to ask again (a host that opened it on no screen).
     pub menu_last_ask: Option<(u32, MenuAsk)>,
+    /// A menu handed to Explorer (Settings › Use Windows' classic menus), until it has closed;
+    /// ours instead if it could not show it. With the page's / widget's own entries, if those.
+    pub nilesoft_ask: Option<(MenuAsk, Option<Vec<Value>>)>,
+    /// The last menu Explorer showed: what its picks are for (they come while it is open).
+    pub nilesoft_last: Option<MenuAsk>,
+    /// A menu asked for while Explorer's was open (a right-click elsewhere closed it): shown
+    /// once that one is done.
+    pub nilesoft_next: Option<(MenuAsk, Option<Vec<Value>>)>,
+    /// Ours is shown instead of Explorer's (it could not show that one).
+    pub nilesoft_fallback: bool,
     /// An icon created from the "New" menu: sorted by the rules once its name is given.
     pub sort_after_rename: Option<ItemKey>,
     /// An icon's name being edited (Windows' text box).
@@ -525,6 +577,12 @@ pub struct App {
     /// What the settings window last got (boxes, styles, default style, language): resent when
     /// the layout changes it, so an open window stays current.
     pub settings_open_request: Option<u32>,
+    /// The last time Settings was asked for, and how (its box, its page): asked again of the next
+    /// host when there was none, or it ended, at that moment.
+    pub settings_asked: Option<(Instant, Option<u32>, Option<String>)>,
+    /// The page an open Settings shows, and when it was last opened again after its host ended.
+    settings_shown: Option<String>,
+    settings_again: Option<Instant>,
     pub settings_sent: String,
     /// The language the host has Settings' fixed texts in (strings, color and category names,
     /// known folders): later refreshes leave them out (None: send them with the next one).
@@ -545,6 +603,8 @@ pub struct App {
     pub no_reveal: Option<u32>,
     /// Boxes gliding to a new scroll position: where they were drawn, since.
     pub scroll_from: HashMap<u32, (f32, Instant)>,
+    /// The scroll bar pointed at.
+    pub bars: crate::scrollbar::BarState,
     /// When the box being moved was picked up (its shadow fades in).
     pub move_t0: Instant,
     /// The title button under the pointer: box, 1 = search, 2 = +, since.
@@ -564,12 +624,19 @@ pub struct App {
     /// started, start; and the snap correction of the last move.
     pub snap_glide: Option<(u32, Pt, Instant)>,
     pub snap_delta: Pt,
+    /// A box being resized gliding to its new (snapped) size: box, the rect it was drawn at
+    /// when the size changed, since.
+    pub size_glide: Option<(u32, Rect, Instant)>,
     /// The box title under the pointer: (box, tab, on the + button).
+    /// Set with `set_hover_hdr`.
     pub hover_hdr: Option<(u32, Option<usize>, bool)>,
+    /// Titles whose tabs make room for the buttons (the pointer came on it), or take it back
+    /// (it left): which way, how far it had got, since.
+    hdr_rooms: HashMap<u32, (bool, f32, Instant)>,
     /// A tab that opens if the pointer stays on it.
     pub pending_tab: Option<(u32, usize)>,
     /// Page the settings window opens on next ("rules", "boxes", ...).
-    pub settings_page: Option<&'static str>,
+    pub settings_page: Option<String>,
     pub pending_drop: Option<(Instant, Pt, Option<u32>)>,
     /// The drag Windows runs for our icons now was started with the right button.
     pub right_drag: bool,
@@ -608,6 +675,10 @@ pub struct App {
     pub item_box: Option<u32>,
     /// The last frame was drawn and committed (Explorer's icons are only hidden behind one).
     pub frame_ok: bool,
+    /// What was moving on this screen when its last frame was drawn.
+    pub moved: Motion,
+    /// The part being drawn (DIPs), in a frame drawn in parts (`frame_parts`).
+    pub paint_clip: std::cell::Cell<Option<Rect>>,
     /// Sort into the default boxes after the first scan (a fresh install; see `template`).
     pub template_pending: bool,
     /// Every frame's draw time (ms), for the stats and the diagnostics overlay.
@@ -783,6 +854,12 @@ fn lparam_pt(l: LPARAM) -> (i32, i32) {
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
+}
+
+/// The rect `t` of the way from `a` to `b`.
+pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    let f = |x: f32, y: f32| x + (y - x) * t;
+    Rect::new(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
 }
 
 /// Where a gliding icon is at `now` on its way to `to` (no glide: at `to`).
@@ -1052,6 +1129,18 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     // A fresh install (no settings written yet): the first scan sorts the desktop into boxes.
     let fresh_install = !paths.settings.exists();
     let mut settings = persist::load_settings(&paths.settings);
+    // Setup's answer about Nilesoft Shell. Setup leaves the settings file alone (no file means a
+    // fresh install), so the answer stays in the registry until the settings are written.
+    let mut setup_answer = false;
+    if let Some(v) = reg::get_dword(nilesoft::SETUP_VALUE.0, nilesoft::SETUP_VALUE.1).filter(|_| args.desktop_dir.is_none()) {
+        settings.explorer_menus = v != 0;
+        settings.explorer_menus_asked = true;
+        if !fresh_install && persist::save_settings(&paths.settings, &settings).is_ok() {
+            reg::delete_value(nilesoft::SETUP_VALUE.0, nilesoft::SETUP_VALUE.1);
+        } else {
+            setup_answer = true;
+        }
+    }
     crate::az::set_bar(settings.az.letter_bar);
     if args.enable && !settings.enabled {
         // Started by the user on purpose (Start menu, setup): on again.
@@ -1078,6 +1167,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     let pending_device = deskboxes_render::start_device();
     if real_desktop {
         turnon::remove_verb();
+        nilesoft::remove_old_verb();
+        sync_explorer_menus(settings.explorer_menus, true);
         // Started at sign-in at above-normal priority (the logon task) so the desktop comes up
         // fast; back to normal once it is up.
         std::thread::spawn(|| {
@@ -1107,6 +1198,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     events::set_target(msg_hwnd);
     events::watch_wallpaper(msg_hwnd);
     events::watch_foreground(msg_hwnd);
+    nilesoft::allow_picks(msg_hwnd);
     crate::anim::start(msg_hwnd);
 
     // 1. Snapshot: one read, no shell calls before the first frame.
@@ -1286,6 +1378,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         settings,
         lang,
         t0,
+        device: Default::default(),
         msg_hwnd,
         hwnd,
         desktop_mode,
@@ -1352,6 +1445,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         wall_used: Default::default(),
         wall_grid: RefCell::new(None),
         fx_cache: RefCell::new(Default::default()),
+        highlights: Default::default(),
         light,
         worker,
         host: None,
@@ -1361,6 +1455,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         menu_wait: None,
         menu_replay: None,
         menu_last_ask: None,
+        nilesoft_ask: None,
+        nilesoft_last: None,
+        nilesoft_next: None,
+        nilesoft_fallback: false,
         sort_after_rename: None,
         rename: None,
         returning: None,
@@ -1376,6 +1474,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         pending_new: None,
         box_edit: None,
         settings_open_request: None,
+        settings_asked: None,
+        settings_shown: None,
+        settings_again: None,
         settings_sent: String::new(),
         settings_static_sent: None,
         saved_meta: RefCell::new(HashMap::new()),
@@ -1386,6 +1487,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         pending_reveal: None,
         no_reveal: None,
         scroll_from: HashMap::new(),
+        bars: Default::default(),
         move_t0: Instant::now(),
         hdr_btn: None,
         search_btn_out: None,
@@ -1395,13 +1497,16 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         vanishing: vec![],
         appearing: HashMap::new(),
         snap_glide: None,
+        size_glide: None,
         snap_delta: Pt { x: 0.0, y: 0.0 },
         hover_hdr: None,
+        hdr_rooms: HashMap::new(),
         pending_tab: None,
         settings_page: None,
         pending_drop: None,
         right_drag: false,
         right_drop: None,
+        setup_answer,
         known_before_drop: BTreeSet::new(),
         stats: Stats::default(),
         scanned_once: false,
@@ -1418,6 +1523,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         host_backoff: None,
         item_box: None,
         frame_ok: false,
+        moved: Motion::default(),
+        paint_clip: Default::default(),
         template_pending,
         draw_times: Vec::new(),
         frame_marks: std::collections::VecDeque::new(),
@@ -1541,6 +1648,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         app.start_host();
     }
     let _ = windows::Win32::System::Ole::RegisterDragDrop(hwnd, &crate::droptarget::DropTarget::create(hwnd));
+    app.watch_device();
     app.register_above_hotkey();
     app.above_poll();
     crate::update::start(app.paths.update.clone(), app.settings.update.auto);
@@ -1657,6 +1765,7 @@ impl App {
         self.backdrops.clear();
         *self.wall_grid.get_mut() = None;
         self.fx_cache.borrow_mut().clear();
+        self.views.covers.fx.borrow_mut().clear();
         // The blurred copies are made from the wallpaper as drawn (`wall`: the picture laid out
         // on the monitor at 1:1, over its color), not from the decoded picture: that was a second
         // full-screen bitmap kept only for them (14.7 MB at 2560x1440, 33 MB at 4K). "Stretch"
@@ -1873,6 +1982,26 @@ impl App {
             _ => self.shown_items(b, tab),
         };
         let ch = m.cell_h.max(1.0);
+        // An A–Z box with letter dividers: each letter's icons from a row of their own.
+        if let Some(secs) = self.az_sections(b) {
+            let mut v = vec![];
+            for s in secs {
+                let sy = top + s.y + crate::az::DIV_H;
+                let rows = (s.end - s.start).div_ceil(cols);
+                if sy + rows as f32 * ch < y0 || sy > y1 {
+                    continue;
+                }
+                let r0 = if y0 == f32::MIN { 0 } else { ((y0 - sy) / ch).floor().max(0.0) as usize };
+                let r1 = if y1 == f32::MAX { rows } else { (((y1 - sy) / ch).floor().max(0.0) as usize + 1).min(rows) };
+                for i in (s.start + r0 * cols).min(s.end)..(s.start + r1 * cols).min(s.end) {
+                    let li = i - s.start;
+                    if let Some(k) = items.get(i) {
+                        v.push((i, k.clone(), Rect::new(x0 + (li % cols) as f32 * m.cell_w, sy + (li / cols) as f32 * m.cell_h, m.cell_w, m.cell_h)));
+                    }
+                }
+            }
+            return v;
+        }
         let first_row = if y0 == f32::MIN { 0 } else { ((y0 - top) / ch).floor().max(0.0) as usize };
         let last_row = if y1 == f32::MAX { usize::MAX } else { ((y1 - top) / ch).floor().max(0.0) as usize };
         let start = first_row.saturating_mul(cols).min(items.len());
@@ -2114,8 +2243,13 @@ impl App {
 
     pub fn max_scroll(&self, b: &BoxModel) -> f32 {
         let n = b.active().map(|t| self.shown_items(b, t).len()).unwrap_or(0);
-        let rows = n.div_ceil(self.box_cols(b)) as f32;
-        (rows * self.metrics(Some(b)).cell_h + 4.0 - Self::content_rect(b).h).max(0.0)
+        let cols = self.box_cols(b);
+        let ch = self.metrics(Some(b)).cell_h;
+        let h = match self.az_sections(b) {
+            Some(s) => crate::az::sections_h(&s, cols, ch),
+            None => n.div_ceil(cols) as f32 * ch,
+        };
+        (h + 4.0 - Self::content_rect(b).h).max(0.0)
     }
 
     /// Every visible item with its cell rect and box, in display order (loose grid in
@@ -2315,7 +2449,7 @@ impl App {
         b.rolled_up || (self.settings.rollup.edges && (d.top || d.bottom))
     }
 
-    fn want_open(&self, b: &BoxModel) -> bool {
+    pub(crate) fn want_open(&self, b: &BoxModel) -> bool {
         let busy = matches!(self.drag, Drag::MoveBox { id, .. } | Drag::Resize { id, .. } if id == b.id) || self.box_edit.as_ref().map(|e| e.id == b.id).unwrap_or(false);
         !self.rolls_up(b) || busy || self.revealed.contains(&b.id) || self.search_holds_open(b)
     }
@@ -2333,13 +2467,22 @@ impl App {
     /// The box as drawn now: its title bar plus the open part. A box docked at the bottom
     /// keeps its title at the bottom when rolled up and opens upward.
     pub fn shown_rect(&self, b: &BoxModel) -> Rect {
-        let h = header_h() + (b.rect.h - header_h()).max(0.0) * self.openness(b);
+        let br = self.sized_rect(b);
+        let h = header_h() + (br.h - header_h()).max(0.0) * self.openness(b);
         let d = self.dock(b);
         let o = self.snap_offset(b.id);
         if d.bottom && !d.top && self.rolls_up(b) {
-            Rect::new(b.rect.x + o.x, b.rect.bottom() - h + o.y, b.rect.w, h)
+            Rect::new(br.x + o.x, br.bottom() - h + o.y, br.w, h)
         } else {
-            Rect::new(b.rect.x + o.x, b.rect.y + o.y, b.rect.w, h)
+            Rect::new(br.x + o.x, br.y + o.y, br.w, h)
+        }
+    }
+
+    /// A box's rect as drawn while it is resized: gliding from the last size to the new one.
+    pub fn sized_rect(&self, b: &BoxModel) -> Rect {
+        match self.size_glide {
+            Some((id, from, t0)) if id == b.id => lerp_rect(from, b.rect, ease_out(t0.elapsed().as_secs_f32() / SIZE_GLIDE_S)),
+            _ => b.rect,
         }
     }
 
@@ -2357,6 +2500,7 @@ impl App {
 
     pub fn snap_animating(&self) -> bool {
         self.snap_glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SNAP_GLIDE_S).unwrap_or(false)
+            || self.size_glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SIZE_GLIDE_S).unwrap_or(false)
     }
 
     /// Advance the roll animations (called per frame); keeps frames coming while one runs.
@@ -2507,7 +2651,9 @@ impl App {
         for (b, t) in self.layout.boxes.iter_mut().zip(tabs) {
             b.tabs = t;
         }
-        MonitorLayout { boxes, loose: self.layout.loose.clone(), homes: self.layout.homes.clone(), ..Default::default() }
+        // The widgets too, the one being dragged where it is now: icons keep out of their way.
+        let widgets = self.layout.widgets.iter().map(|w| deskboxes_core::Widget { rect: self.widget_rect(w), ..w.clone() }).collect();
+        MonitorLayout { boxes, widgets, loose: self.layout.loose.clone(), homes: self.layout.homes.clone(), roll: self.layout.roll, ..Default::default() }
     }
 
     /// What a box-drag preview depends on: the grid cells each box covers (as `settle` counts
@@ -2525,8 +2671,9 @@ impl App {
             .layout
             .boxes
             .iter()
-            .map(|b| {
-                let r = b.rect;
+            .map(|b| b.rect)
+            .chain(self.layout.widgets.iter().map(|w| self.widget_rect(w)))
+            .map(|r| {
                 let cols = covered(r.x, r.right(), g.cols, &|c| {
                     let cr = g.cell_rect(Cell { col: c, row: 0 }).inflate(-4.0);
                     (cr.x, cr.right())
@@ -2542,7 +2689,6 @@ impl App {
         (boxes, grid, (self.layout.page, self.items_gen, self.layout.loose.len(), self.layout.homes.len()))
     }
 
-    /// Whether anything is animating (keeps the frame clock running).
     /// What is animating (for the log).
     pub fn anim_why(&self) -> String {
         let v = [
@@ -2551,13 +2697,20 @@ impl App {
             ("tabcolor", self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)),
             ("tip", self.tip.as_ref().map(|t| t.4.elapsed().as_secs_f32() < TIP_FADE_S).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
-            ("blend", self.blend_animating()), ("tuck", self.tuck_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
-            ("scroll", self.scroll_animating()), ("vanish", !self.vanishing.is_empty()), ("appear", !self.appearing.is_empty()),
+            ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
+            ("scroll", self.scroll_animating()), ("bars", self.bars_animating()), ("vanish", !self.vanishing.is_empty()), ("appear", !self.appearing.is_empty()),
+            ("widgets", !self.widgets_moving().is_empty() || self.widgets_moving_together()),
         ];
         v.iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>().join(",")
     }
 
-    pub fn animating(&self) -> bool {
+    /// What is animating (keeps the frame clock running).
+    pub fn motion(&self) -> Motion {
+        Motion { other: self.animating_other(), widgets: self.widgets_moving() }
+    }
+
+    /// Whether anything but widgets moving each by itself is animating.
+    fn animating_other(&self) -> bool {
         self.anim_roll
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
@@ -2569,15 +2722,17 @@ impl App {
             || self.snap_animating()
             || self.header_animating()
             || self.blend_animating()
+            || self.highlight_animating()
             || self.tuck_animating()
             || self.above_animating()
             || self.pages_animating()
             || self.scroll_animating()
+            || self.bars_animating()
             || (matches!(self.drag, Drag::MoveBox { .. }) && self.move_t0.elapsed().as_secs_f32() < LIFT_S)
             || !self.vanishing.is_empty()
             || !self.appearing.is_empty()
             || self.box_edit.as_ref().map(|e| e.since.elapsed().as_secs_f32() < EDIT_FADE_S).unwrap_or(false)
-            || self.widgets_animating()
+            || self.widgets_moving_together()
     }
 
     /// The title size or corners changed: new title text formats and metrics, everything redrawn.
@@ -2605,17 +2760,38 @@ impl App {
     }
 
     /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons),
-    /// left of the magnifier and the lock.
+    /// left of +. (The magnifier is left of them all: opening into its field, it covers none.)
     pub fn title_btn_rects(&self, b: &BoxModel) -> Option<[Rect; 2]> {
         if !self.settings.look.title_buttons {
             return None;
         }
-        let a = self.header_layout(b).add;
+        let a = self.header_add_rect(b);
         let step = a.w + 2.0;
-        let lk = self.locks(b);
-        let lock_left = !lk.tabs && (self.settings.lock_all || b.locks.any());
-        let first = if lock_left { 3.0 } else { 2.0 };
-        Some([a.offset(-(first + 1.0) * step, 0.0), a.offset(-first * step, 0.0)])
+        Some([a.offset(-2.0 * step, 0.0), a.offset(-step, 0.0)])
+    }
+
+    /// The lock in a locked box's title: where + would be when its tabs are locked, else left of
+    /// the roll-up and menu buttons (or +).
+    pub fn title_lock_rect(&self, b: &BoxModel) -> Option<Rect> {
+        if !(self.settings.lock_all || b.locks.any()) {
+            return None;
+        }
+        let a = self.header_add_rect(b);
+        if self.locks(b).tabs {
+            return Some(a);
+        }
+        let first = self.title_btn_rects(b).map(|[f, _]| f).unwrap_or(a);
+        Some(first.offset(-(a.w + 2.0), 0.0))
+    }
+
+    /// The magnifier in a box's title (not opened into its field): left of the other buttons.
+    pub fn title_search_rect(&self, b: &BoxModel) -> Rect {
+        let a = self.header_add_rect(b);
+        let mut first = self.title_btn_rects(b).map(|[f, _]| f).unwrap_or(a);
+        if let Some(l) = self.title_lock_rect(b).filter(|l| l.x < first.x) {
+            first = l;
+        }
+        first.offset(-(a.w + 2.0), 0.0)
     }
 
     /// The title button under `p` (shown while the pointer is on that title): 0 roll, 1 menu.
@@ -2626,17 +2802,36 @@ impl App {
         r.iter().position(|r| r.inflate(1.0).contains(p)).map(|i| (id, i as u8))
     }
 
-    /// Roll a box up, or open a rolled-up one (and keep it open).
+    /// The roll-up button: an open box rolls up (one that rolls up by itself just closes, and
+    /// stays so until the pointer has left it); a rolled-up one opens and stays open (at a screen
+    /// edge, where boxes roll up by themselves: until the pointer leaves).
     pub fn toggle_roll(&mut self, id: u32) {
-        let looks_open = self.box_by_id(id).map(|b| !b.rolled_up).unwrap_or(false) || self.revealed.contains(&id);
+        let Some(b) = self.box_by_id(id) else { return };
+        let (open, itself, rolled) = (self.want_open(b), self.rolls_up(b), b.rolled_up);
         self.revealed.remove(&id);
         self.pending_reveal = None;
-        self.no_reveal = if looks_open { Some(id) } else { None };
-        self.change_layout(|l, _| {
-            if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                b.rolled_up = looks_open;
-            }
-        });
+        self.no_reveal = if open { Some(id) } else { None };
+        let want = open && (rolled || !itself);
+        if want != rolled {
+            self.change_layout(|l, _| {
+                if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                    b.rolled_up = want;
+                }
+            });
+        }
+        if !open && self.box_by_id(id).is_some_and(|b| self.rolls_up(b)) {
+            self.reveal(id);
+        }
+        self.invalidate();
+    }
+
+    /// Which title button the pointer is on (highlighted).
+    fn update_title_btn(&mut self, p: Pt) {
+        let tb = self.title_btn_at(p);
+        if tb != self.title_btn_hover {
+            self.title_btn_hover = tb;
+            self.invalidate_local();
+        }
     }
 
     /// A box's locks in effect ("Lock everything" locks it all).
@@ -2997,16 +3192,35 @@ impl App {
         }
     }
 
+    /// The box whose context menu is up (ours from the host, or Explorer's): it stays open and
+    /// does not blend into the wallpaper until the menu closes.
+    pub fn menu_open_box(&self) -> Option<u32> {
+        let hit = self.menu.as_ref().map(|(_, c)| &c.hit).or(self.nilesoft_ask.as_ref().map(|(a, _)| &a.hit));
+        hit.and_then(menu_box)
+    }
+
+    /// A context menu is up (ours from the host, or Explorer's).
+    pub fn menu_up(&self) -> bool {
+        self.menu.is_some() || self.nilesoft_ask.is_some()
+    }
+
+    /// A context menu closed: the box it was on rolls up and blends in again if the pointer is
+    /// not on it any more.
+    fn menu_closed(&mut self) {
+        let p = if self.pointer_over_us() { self.cursor_dip() } else { Pt { x: -1.0e6, y: -1.0e6 } };
+        self.blend_pointer(p);
+        if !self.revealed.is_empty() {
+            self.roll_check();
+        }
+    }
+
     /// Roll up again the boxes the pointer has left (not while one is moved, edited, or has
     /// its menu open).
     fn roll_check(&mut self) {
         let p = self.cursor_dip();
         // Over another window (an app above the box): the box is not pointed at any more.
         let over_us = self.pointer_over_us();
-        let menu_box = match self.menu.as_ref().map(|(_, c)| &c.hit) {
-            Some(Hit::Header { id, .. } | Hit::BoxBody { id } | Hit::Edge { id, .. } | Hit::Item { in_box: Some(id), .. }) => Some(*id),
-            _ => None,
-        };
+        let menu_box = self.menu_open_box();
         let keep: Vec<u32> = self
             .revealed
             .iter()
@@ -3021,7 +3235,9 @@ impl App {
                     || matches!(self.drag, Drag::RightRubber { scope: Some(s), .. } if s == *id)
                     || self.own_drag.is_some()
                     || self.drop_at.map(|q| b.rect.inflate(12.0).contains(q)).unwrap_or(false);
-                (over_us && b.rect.inflate(12.0).contains(p)) || busy || menu_box == Some(*id) || self.box_edit.as_ref().map(|e| e.id == *id).unwrap_or(false)
+                // (Pointed at up to its resize edge, as `hit_test` and `blend_pointer` have it: one
+                // whose icons have blended in again rolls up too.)
+                (over_us && b.rect.inflate(EDGE / 2.0).contains(p)) || busy || menu_box == Some(*id) || self.box_edit.as_ref().map(|e| e.id == *id).unwrap_or(false)
             })
             .collect();
         if keep.len() != self.revealed.len() {
@@ -3044,7 +3260,7 @@ impl App {
     /// grab the title and move the box), and the + button at the right.
     pub fn header_layout(&self, b: &BoxModel) -> HeaderLayout {
         let r = self.shown_rect(b);
-        let add = Rect::new(r.right() - 30.0, r.y + 4.0, 24.0, header_h() - 8.0);
+        let add = self.header_add_rect(b);
         let n = b.tabs.len();
         if n <= 1 {
             let left = self.settings.look.align == "left";
@@ -3070,35 +3286,110 @@ impl App {
                 (w.min(180.0) + 24.0).max(48.0)
             })
             .collect();
-        // A tab just added grows in from nothing; the tabs after it make room as it does.
-        if let Some((gid, gi, t0)) = self.tab_grow {
-            if gid == b.id {
-                if let Some(w) = ws.get_mut(gi) {
-                    *w *= ease_out(t0.elapsed().as_secs_f32() / TAB_GROW_S).max(0.05);
-                }
-            }
-        }
-        // Room at the right for the magnifier and +, and at the left for a folder box's folder
-        // glyph or back arrow.
+        // Room at the left for a folder box's folder glyph or back arrow, and at the right for
+        // the buttons while they show (the pointer on the title).
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
-        let avail = r.w - 12.0 - 68.0 - lead - TAB_GAP * (n - 1) as f32;
+        let k = self.hdr_room(b.id);
+        let area = self.title_area(b);
+        let btns = if k > 0.0 { (area.right() - self.header_buttons_x(b) + TITLE_GAP).max(0.0) * k } else { 0.0 };
+        let avail = (area.w - btns - lead - TAB_GAP * (n - 1) as f32).max(28.0 * n as f32);
+        // The tabs fill the title (easier to hit): the room left over is shared out evenly;
+        // short of room, they shrink alike.
         let sum: f32 = ws.iter().sum();
-        if sum > avail && sum > 0.0 {
+        if sum < avail {
+            let extra = (avail - sum) / n as f32;
+            for w in &mut ws {
+                *w += extra;
+            }
+        } else if sum > 0.0 {
             let k = avail / sum;
             for w in &mut ws {
                 *w = (*w * k).max(28.0);
             }
         }
-        let mut x = r.x + 6.0 + lead;
+        // A tab just added grows in from nothing; the others make room as it does.
+        if let Some((gid, gi, t0)) = self.tab_grow {
+            if gid == b.id && gi < n {
+                let g = ws[gi] * ease_out(t0.elapsed().as_secs_f32() / TAB_GROW_S).max(0.05);
+                let rest: f32 = ws.iter().enumerate().filter(|(i, _)| *i != gi).map(|(_, w)| *w).sum();
+                if rest > 0.0 {
+                    let k = (avail - g) / rest;
+                    for (i, w) in ws.iter_mut().enumerate() {
+                        if i != gi {
+                            *w *= k;
+                        }
+                    }
+                }
+                ws[gi] = g;
+            }
+        }
+        let mut x = area.x + lead;
         let tabs = ws
             .iter()
             .map(|w| {
-                let t = Rect::new(x, r.y + 4.0, *w, header_h() - 8.0);
+                let t = Rect::new(x, area.y, *w, area.h);
                 x += w + TAB_GAP;
                 t
             })
             .collect();
         HeaderLayout { tabs, add }
+    }
+
+    /// The + (add a tab) button at the right of a box's title.
+    pub fn header_add_rect(&self, b: &BoxModel) -> Rect {
+        let a = self.title_area(b);
+        Rect::new(a.right() - 24.0, a.y, 24.0, a.h)
+    }
+
+    /// Where a box's title has its tabs, fields and buttons: `TITLE_GAP` inside what is drawn at
+    /// each side of it (the outline, none at the screen's edge; under it, the outline of a
+    /// rolled-up box or the line of a title bar with one).
+    pub fn title_area(&self, b: &BoxModel) -> Rect {
+        let r = self.shown_rect(b);
+        let d = self.dock(b);
+        let look = &self.settings.look;
+        let ow = if look.outline == "none" { 0.0 } else { look.outline_w.clamp(0.5, 4.0).ceil() };
+        let side = |docked: bool| TITLE_GAP + if docked { 0.0 } else { ow };
+        let (l, t, rt) = (side(d.left), side(d.top), side(d.right));
+        let o = self.openness(b);
+        let line = if look.title_bar == "line" { o } else { 0.0 };
+        let bot = TITLE_GAP + line + if d.bottom { 0.0 } else { ow * (1.0 - o) };
+        Rect::new(r.x + l, r.y + t, (r.w - l - rt).max(20.0), (header_h() - t - bot).max(8.0))
+    }
+
+    /// Where the buttons in a box's title begin (the leftmost one shown).
+    fn header_buttons_x(&self, b: &BoxModel) -> f32 {
+        self.header_search_rect(b).x
+    }
+
+    /// How far a title's tabs have made room for its buttons (0..1, eased).
+    pub fn hdr_room(&self, id: u32) -> f32 {
+        match self.hdr_rooms.get(&id) {
+            Some((on, from, t0)) => {
+                let to = if *on { 1.0 } else { 0.0 };
+                from + (to - from) * ease_out(t0.elapsed().as_secs_f32() / HDR_ROOM_S)
+            }
+            None => 0.0,
+        }
+    }
+
+    /// The pointer is on this box title now (None: on none): its tabs make room for the buttons,
+    /// the ones of the title it left take it back.
+    pub fn set_hover_hdr(&mut self, v: Option<(u32, Option<usize>, bool)>) {
+        let (was, now) = (self.hover_hdr.map(|h| h.0), v.map(|h| h.0));
+        self.hover_hdr = v;
+        if was == now {
+            return;
+        }
+        self.hdr_rooms.retain(|_, (on, _, t0)| *on || t0.elapsed().as_secs_f32() < HDR_ROOM_S);
+        let animates = crate::pages::windows_animates();
+        for (id, on) in [(was, false), (now, true)] {
+            if let Some(id) = id {
+                let from = if animates { self.hdr_room(id) } else if on { 1.0 } else { 0.0 };
+                self.hdr_rooms.insert(id, (on, from, Instant::now()));
+            }
+        }
+        crate::anim::set(true);
     }
 
     /// Where a dragged tab `from` would go in its box's title for pointer x: an index in the
@@ -3167,11 +3458,18 @@ impl App {
     fn hdr_check(&mut self) {
         let Some((id, ..)) = self.hover_hdr else { return };
         match self.hit_test(self.cursor_dip()) {
-            Hit::Header { id: h, .. } if h == id => unsafe {
-                SetTimer(Some(self.msg_hwnd), T_HDRCHECK, 250, None);
-            },
+            Hit::Header { id: h, tab, add } if h == id => {
+                // (The tabs may have moved under a still pointer.)
+                if self.hover_hdr != Some((id, tab, add)) {
+                    self.set_hover_hdr(Some((id, tab, add)));
+                    self.invalidate_local();
+                }
+                unsafe {
+                    SetTimer(Some(self.msg_hwnd), T_HDRCHECK, 250, None);
+                }
+            }
             _ => {
-                self.hover_hdr = None;
+                self.set_hover_hdr(None);
                 self.invalidate();
             }
         }
@@ -3220,7 +3518,7 @@ impl App {
         }
         self.settings.privacy.on = on;
         log::info!("privacy mode: {on}");
-        let _ = persist::save_settings(&self.paths.settings, &self.settings);
+        let _ = self.write_settings();
         self.hide_tip();
         self.invalidate();
     }
@@ -3261,6 +3559,7 @@ impl App {
         self.hdr_btn.map(|(_, _, t0)| busy(t0, SEARCH_EXPAND_S)).unwrap_or(false)
             || self.search_btn_out.map(|(_, _, t0)| busy(t0, SEARCH_EXPAND_S)).unwrap_or(false)
             || busy(self.hdr_hover_t0, HOVER_FADE_S)
+            || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
             || self.tab_grow.map(|(_, _, t0)| busy(t0, TAB_GROW_S)).unwrap_or(false)
             || self.btn_tip.as_ref().map(|t| busy(t.2, TIP_FADE_S)).unwrap_or(false)
     }
@@ -3316,18 +3615,18 @@ impl App {
         }
         let (w, h) = (b.rect.w, b.rect.h);
         let bounds = Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1);
-        let r = Rect::new(cur.x - w / 2.0, cur.y - header_h() / 2.0, w, h).clamp_into(&self.work.clamp_into(&bounds));
+        let r = Rect::new(cur.x - w / 2.0, cur.y - header_h() / 2.0, w, h).clamp_into(&self.room().clamp_into(&bounds));
         self.change_layout(|l, _| {
             layout::split_tab(l, id, tab, r);
         });
     }
 
     pub fn hit_test(&self, p: Pt) -> Hit {
-        if !self.settings.show_icons || self.on_pill(p) {
+        if !self.settings.show_icons || self.on_pill(p) || self.side_covers(p) {
             return Hit::Empty;
         }
         for b in self.layout.boxes.iter().rev() {
-            if self.is_tucked(Some(b)) {
+            if self.is_tucked(Some(b)) || self.search_box_gone(b) > 0.5 {
                 continue;
             }
             let r = self.shown_rect(b);
@@ -3343,13 +3642,17 @@ impl App {
             }
             if p.y < r.y + header_h() {
                 let hl = self.header_layout(b);
-                if hl.add.inflate(2.0).contains(p) && !lk.tabs {
+                // (Something dragged over the title: no buttons there, its tabs fill it.)
+                let dragging = self.drop_at.is_some() || self.own_drag.is_some() || matches!(self.drag, Drag::Items { .. });
+                if hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
                     return Hit::Header { id: b.id, tab: None, add: true };
                 }
                 if self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) && self.header_search_rect(b).inflate(1.0).contains(p) {
                     return Hit::Header { id: b.id, tab: None, add: false };
                 }
-                let tab = if b.tabs.len() > 1 {
+                // (A title button: no tab under it.)
+                let on_btn = self.title_btn_at(p).is_some_and(|(id, _)| id == b.id);
+                let tab = if b.tabs.len() > 1 && !on_btn {
                     hl.tabs.iter().position(|t| p.x >= t.x - TAB_GAP / 2.0 && p.x < t.right() + TAB_GAP / 2.0)
                 } else {
                     None
@@ -3467,7 +3770,11 @@ impl App {
         // (A drag that took things to another page: recorded against the layout before it, so
         // one undo puts them back on their page.)
         let before = self.pages.before.take().unwrap_or_else(|| self.layout.clone());
+        self.sync_roll();
         f(&mut self.layout, &self.grid);
+        // (The sidebar may have changed: always visible, what is under it moves beside it.)
+        self.sync_roll();
+        self.side_make_room_here();
         if self.layout.keep_sorted {
             self.apply_rules(None, false);
         }
@@ -3478,7 +3785,16 @@ impl App {
         }
     }
 
+    /// Tell the layout which boxes roll up (`RollCtx`): loose icons may sit in their roll-down
+    /// area.
+    pub fn sync_roll(&mut self) {
+        let keep_out = self.side_keep_out().unwrap_or_default();
+        self.layout.roll = deskboxes_core::model::RollCtx { edges: self.settings.rollup.edges, work: self.work, header: header_h(), keep_out };
+        self.side_relayout();
+    }
+
     pub fn layout_changed(&mut self) {
+        self.sync_roll();
         self.preview_cache = None;
         // The page shown on another screen now (undo, a saved layout): that screen in use.
         self.screen_sync();
@@ -3687,6 +4003,7 @@ impl App {
 
     fn apply_scan(&mut self, items: Vec<Item>, icons: Vec<(u32, IconImage)>, native: Option<deskboxes_shell::view::NativeView>, ms: f64, first: bool) {
         let t = Instant::now();
+        self.sync_roll();
         // What the icon snapshot holds changed (new icons, items that are not the same): a scan
         // that found everything as it was writes nothing.
         if !icons.is_empty() || items.len() != self.items.len() || items.iter().any(|it| self.items.get(&it.key) != Some(it)) {
@@ -4052,6 +4369,7 @@ impl App {
                     kf.push(json!({ "id": "dbx.fbchoose", "text": t(self.lang, S::FolderBoxChoose), "glyph": "\u{ED25}" }));
                     sub.push(json!({ "id": "dbx.newfolderbox", "text": t(self.lang, S::NewFolderBox), "glyph": "\u{E8B7}", "children": kf }));
                     sub.push(self.add_widget_entry());
+                    sub.push(self.side_toggle_entry());
                     // Desktop pages: go to one, make, rename or delete one.
                     if self.pages_on() {
                         sub.push(json!({ "id": "dbx.pagesmenu", "text": t(self.lang, S::PagesMenu), "glyph": crate::pages::PAGES_GLYPH, "children": self.pages_menu_entries() }));
@@ -4085,7 +4403,6 @@ impl App {
                 extra.push(json!({ "id": "dbx.menu", "text": t(self.lang, S::BoxesSubmenu), "placement": "beforeNew", "children": sub, "icon": format!("{},0", std::env::current_exe().unwrap_or_default().display()) }));
                 let _ = (at, new_rect);
                 // View and Sort by, as Explorer's desktop has them (Windows' own text, "@dll,-id").
-                let size = self.icon_dip.round() as u32;
                 let all = json!({ "id": "dbx.allviewmenu", "text": t(self.lang, S::AllBoxesView), "glyph": "\u{E8A9}", "children": self.view_entries("dbx.allview:", &self.all_boxes_preset()) });
                 // A box: its own view (as a File Explorer window's), then all boxes'. The desktop:
                 // its icon size, as Explorer's desktop has it, then all boxes'.
@@ -4096,15 +4413,12 @@ impl App {
                         v.push(all);
                         v
                     }
-                    None => vec![
-                        json!({ "id": "iconsize.large", "text": "@ExplorerFrame.dll,-41729", "radio": true, "checked": size >= 40 }),
-                        json!({ "id": "iconsize.medium", "text": "@ExplorerFrame.dll,-41730", "radio": true, "checked": (24..40).contains(&size) }),
-                        json!({ "id": "iconsize.smallicon", "text": "@ExplorerFrame.dll,-41731", "radio": true, "checked": size < 24 }),
-                        json!({ "separator": true }),
-                        all,
-                        json!({ "separator": true }),
-                        json!({ "id": "showdesktop", "text": t(self.lang, S::ShowDesktopIcons), "checkable": true, "checked": self.settings.show_icons }),
-                    ],
+                    None => {
+                        let mut v = self.icon_size_entries();
+                        let show = v.pop().unwrap_or_default();
+                        v.extend([json!({ "separator": true }), all, json!({ "separator": true }), show]);
+                        v
+                    }
                 };
                 // A folder box's menu is its folder's (Windows' own, without our View): its view
                 // goes at the top with the box's entries, right under Box settings.
@@ -4125,6 +4439,18 @@ impl App {
                 json!({ "kind": "background", "folder": self.folder_arg(), "desktop": true, "shift": key_down(VK_SHIFT), "undo": self.hist.can_undo(), "redo": self.hist.can_redo(), "undo_text": self.undo_text(true), "redo_text": self.undo_text(false), "extra": extra, "own": { "view": view, "arrange": sort } })
             }
         }
+    }
+
+    /// The desktop's icon sizes and Show desktop icons, as Explorer's desktop View has them
+    /// (Windows' own text, "@dll,-id").
+    fn icon_size_entries(&self) -> Vec<Value> {
+        let size = self.icon_dip.round() as u32;
+        vec![
+            json!({ "id": "iconsize.large", "text": "@ExplorerFrame.dll,-41729", "radio": true, "checked": size >= 40 }),
+            json!({ "id": "iconsize.medium", "text": "@ExplorerFrame.dll,-41730", "radio": true, "checked": (24..40).contains(&size) }),
+            json!({ "id": "iconsize.smallicon", "text": "@ExplorerFrame.dll,-41731", "radio": true, "checked": size < 24 }),
+            json!({ "id": "showdesktop", "text": t(self.lang, S::ShowDesktopIcons), "checkable": true, "checked": self.settings.show_icons }),
+        ]
     }
 
     /// What "Sort now" does: by the rules, or (none yet) into new boxes by type.
@@ -4166,15 +4492,27 @@ impl App {
 
     /// What the settings window shows that the layout can change (not the slider positions it
     /// sets itself, see `apply_setting`).
+    /// Changes made in Settings have paused: it is sent everything as it is now (not while a
+    /// slider is being dragged).
+    fn settings_sync(&mut self) {
+        unsafe {
+            if GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 {
+                return;
+            }
+            let _ = KillTimer(Some(self.msg_hwnd), T_SETTINGS_SYNC);
+        }
+        self.send_settings(false, None);
+    }
+
     pub(crate) fn settings_sig(&self) -> String {
         let boxes: Vec<_> = self
             .layout
             .boxes
             .iter()
-            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.tabs.iter().map(|t| (t.id, &t.title)).collect::<Vec<_>>()))
+            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>()))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
-        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, crate::update::status());
+        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, crate::update::status());
         serde_json::to_string(&(boxes, &self.settings.default_style, &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
     }
 
@@ -4182,9 +4520,46 @@ impl App {
         autostart::is_on()
     }
 
+    /// Settings › Look › Selection, for the settings window.
+    fn select_json(&self) -> Value {
+        use deskboxes_core::select::{SelectSettings, SELECT_PRESETS};
+        // (Rounded: 0.12 as f32 reads 0.11999999731 in JSON.)
+        let n = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
+        let one = |s: &SelectSettings| {
+            json!({
+                "color": s.color, "hoverColor": s.hover_color, "radius": n(s.radius), "hover": n(s.hover), "strength": n(s.strength),
+                "outline": s.outline, "outlineW": n(s.outline_w), "anim": s.anim, "drop": s.drop, "brighten": s.brighten,
+            })
+        };
+        let mut v = one(&self.settings.select);
+        v["preset"] = json!(self.settings.select.preset().unwrap_or(""));
+        let b = &self.settings.band;
+        v["bandColor"] = json!(b.color);
+        v["bandStrength"] = json!(n(b.strength));
+        v["bandRadius"] = json!(n(b.radius));
+        v["bandLine"] = json!(b.line);
+        v["presets"] = SELECT_PRESETS
+            .iter()
+            .map(|p| {
+                let mut o = one(&p.into());
+                o["id"] = json!(p.id);
+                o
+            })
+            .collect();
+        v
+    }
+
     /// Send the settings window its data; `open` shows it, otherwise an open one is refreshed.
     pub fn send_settings(&mut self, open: bool, focus_box: Option<u32>) {
-        let Some(h) = self.host.clone() else { return };
+        if open {
+            self.settings_asked = Some((Instant::now(), focus_box, self.settings_page.clone()));
+        }
+        let Some(h) = self.host.clone() else {
+            if open {
+                log::info!("settings: no shell host just now; opened with the next one");
+            }
+            return;
+        };
         if !open && self.settings_open_request.is_none() { return; }
         // What is sent is noted before it is built: the updater changes its status on its own
         // thread, and a change made meanwhile (a download going from 100% to "ready") must still
@@ -4205,14 +4580,17 @@ impl App {
                 .map(|(i, (_, _, (r, g, b)))| json!({ "name": color_name(self.lang, i), "rgb": format!("#{r:02X}{g:02X}{b:02X}") }))
                 .collect()
         };
-        // (`rect` and `folder`: Home's map of the desktop.)
+        // (`rect`, `folder`, `fill`, `light`, `active`, `tabs`: Home's map of the desktop.)
+        let hex = |c: deskboxes_render::Color| format!("#{:02X}{:02X}{:02X}{:02X}", (c.a * 255.0).round() as u8, (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
         let boxes: Vec<Value> = self
             .layout
             .boxes
             .iter()
             .map(|b| {
                 json!({ "id": b.id, "title": b.title(), "style": style(&b.style), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
-                        "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder() })
+                        "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
+                        "fill": hex(self.box_look(b)), "light": self.box_is_light(b), "active": b.active_tab,
+                        "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>() })
             })
             .collect();
         // The screen this page is on (its size in DIPs, as the boxes' rects are) and its wallpaper.
@@ -4226,7 +4604,13 @@ impl App {
                 .map(|s| (s.w, s.h))
                 .filter(|s| s.0 > 0.0 && s.1 > 0.0)
                 .unwrap_or(self.size_dip);
-            let (path, pos, color) = deskboxes_shell::wallpaper::from_registry();
+            // The picture the desktop shows (that monitor's, as IDesktopWallpaper gives it). The
+            // registry's one was out of date or gone on some PCs (a slideshow's, Spotlight's): Home's
+            // map then had no wallpaper (round 20).
+            let (path, pos, color) = match &self.wall_used {
+                (p, pos, c) if !p.is_empty() && std::path::Path::new(p).exists() => (p.clone(), *pos, *c),
+                _ => deskboxes_shell::wallpaper::from_registry(),
+            };
             json!({ "w": w.round(), "h": h.round(), "wallpaper": path, "pos": pos,
                     "color": format!("#{:02X}{:02X}{:02X}", color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF) })
         };
@@ -4279,6 +4663,7 @@ impl App {
             .iter()
             .map(|r| json!({ "id": r.id, "enabled": r.enabled, "kind": r.kind, "op": r.op, "value": r.value, "target": r.target }))
             .collect();
+        let df = deskboxes_core::model::Settings::default();
         let mut body = json!({
             "open": open,
             "focusBox": focus_box,
@@ -4288,11 +4673,12 @@ impl App {
             "sorting": { "keep": self.layout.keep_sorted, "newTo": self.layout.new_items_to.unwrap_or(0), "rules": rules },
             "strings": strings,
             "colors": colors,
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": env!("CARGO_PKG_VERSION"), "lockAll": self.settings.lock_all, "privacy": self.settings.privacy.allowed },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "privacy": self.settings.privacy.allowed, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
             "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active },
+            "select": self.select_json(),
             "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position },
             "hide": { "doubleClick": self.settings.hide.double_click },
             "update": {
@@ -4300,7 +4686,7 @@ impl App {
                 "status": &upd,
                 "version": crate::update::current(),
             },
-            "above": { "hotkey": self.settings.above.hotkey, "corner": self.settings.above.corner, "dim": self.settings.above.dim, "hotkeyOk": self.above_hotkey_ok },
+            "above": { "hotkey": self.settings.above.hotkey, "corner": self.settings.above.corner, "dim": self.settings.above.dim, "sidebar": self.settings.above.sidebar, "hotkeyOk": self.above_hotkey_ok },
             "pages": self.pages_json(),
             "folderBoxes": {
                 "known": known,
@@ -4331,6 +4717,16 @@ impl App {
                 })).collect::<Vec<_>>(),
             },
             "default": style(&self.settings.default_style),
+            // What the sliders' "Reset to default" goes to.
+            "defaults": {
+                "style": style(&df.default_style),
+                "look": { "band": df.look.band, "titleSize": df.look.title_size, "radius": df.look.radius, "outlineW": df.look.outline_w },
+                "icons": { "tintStrength": df.icons.tint_strength, "blendStrength": df.icons.blend_strength },
+                "select": {
+                    "radius": df.select.radius, "hover": df.select.hover, "strength": df.select.strength, "outlineW": df.select.outline_w,
+                    "bandStrength": df.band.strength, "bandRadius": df.band.radius,
+                },
+            },
             "boxes": boxes,
             "desk": desk,
         });
@@ -4374,8 +4770,17 @@ impl App {
     /// per step, and writing each one made dragging it slow on slower PCs.
     pub fn flush_settings(&mut self) {
         if std::mem::take(&mut self.settings_dirty) {
-            let _ = persist::save_settings(&self.paths.settings, &self.settings);
+            let _ = self.write_settings();
         }
+    }
+
+    /// Write settings.json now.
+    pub fn write_settings(&mut self) -> std::io::Result<()> {
+        persist::save_settings(&self.paths.settings, &self.settings)?;
+        if std::mem::take(&mut self.setup_answer) {
+            reg::delete_value(nilesoft::SETUP_VALUE.0, nilesoft::SETUP_VALUE.1);
+        }
+        Ok(())
     }
 
     pub fn save_settings_soon(&mut self) {
@@ -4438,6 +4843,10 @@ impl App {
                 self.send_settings(false, None);
             }
             ("app", "disable") => self.on_command("dbx.disable", None),
+            ("app", "explorerMenus") => {
+                self.set_nilesoft(val.as_bool().unwrap_or(false));
+                self.settings_sent = self.settings_sig();
+            }
             ("app", "privacy") => {
                 self.settings.privacy.allowed = val.as_bool().unwrap_or(true);
                 if !self.settings.privacy.allowed {
@@ -4510,6 +4919,39 @@ impl App {
                 self.settings_sent = self.settings_sig();
                 self.invalidate();
             }
+            ("select", k) => {
+                let text = || val.as_str().unwrap_or("").to_string();
+                let part = |d: f64| val.as_f64().unwrap_or(d).clamp(0.0, 1.0) as f32;
+                let st = &mut self.settings.select;
+                match k {
+                    "preset" => {
+                        if let Some(p) = deskboxes_core::select::SELECT_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) {
+                            *st = p.into();
+                        }
+                    }
+                    "color" => st.color = text(),
+                    "hoverColor" => st.hover_color = text(),
+                    "radius" => st.radius = val.as_f64().unwrap_or(8.0).clamp(0.0, 20.0) as f32,
+                    "hover" => st.hover = part(0.12),
+                    "strength" => st.strength = part(0.25),
+                    "outline" => st.outline = text(),
+                    "outlineW" => st.outline_w = val.as_f64().unwrap_or(1.0).clamp(0.5, 4.0) as f32,
+                    "anim" => st.anim = text(),
+                    "drop" => st.drop = val.as_bool().unwrap_or(true),
+                    "brighten" => st.brighten = val.as_bool().unwrap_or(true),
+                    "bandColor" => self.settings.band.color = text(),
+                    "bandStrength" => self.settings.band.strength = part(0.3),
+                    "bandRadius" => self.settings.band.radius = val.as_f64().unwrap_or(2.0).clamp(0.0, 20.0) as f32,
+                    "bandLine" => self.settings.band.line = val.as_bool().unwrap_or(true),
+                    _ => {}
+                }
+                self.save_settings_soon();
+                self.settings_sent = self.settings_sig();
+                if k == "preset" {
+                    self.send_settings(false, None);
+                }
+                self.invalidate();
+            }
             ("box", "tint") | ("box", "blend") => {
                 let v = val.as_str().unwrap_or("").to_string();
                 let tint = key == "tint";
@@ -4564,6 +5006,7 @@ impl App {
                 match k {
                     "hotkey" => self.settings.above.hotkey = val.as_str().unwrap_or("").to_string(),
                     "corner" => self.settings.above.corner = val.as_str().unwrap_or("").to_string(),
+                    "sidebar" => self.settings.above.sidebar = val.as_bool().unwrap_or(true),
                     "now" => {
                         self.set_above(true);
                         return;
@@ -4661,6 +5104,15 @@ impl App {
                     _ => self.settings.rollup.reveal = val.as_str().unwrap_or("hover").to_string(),
                 }
                 self.save_settings_soon();
+                if k == "edges" {
+                    // Icons in a docked box's roll-down area make way once it stays open (and
+                    // come back when it rolls up again).
+                    if self.multi_screen() {
+                        self.for_each_screen(|a| a.change_layout(|_, _| {}));
+                    } else {
+                        self.change_layout(|_, _| {});
+                    }
+                }
                 self.invalidate();
             }
             ("default", "applyAll") => {
@@ -4919,7 +5371,8 @@ impl App {
             sub.push(self.move_to_page_entry("dbx.pagebox:", None));
         }
         sub.push(json!({ "separator": true }));
-        sub.push(json!({ "id": "dbx.removebox", "text": t(l, S::DeleteBox), "glyph": "\u{E74D}" }));
+        // (A folder box's files are in their folder, not on the desktop: removing it leaves them there.)
+        sub.push(json!({ "id": "dbx.removebox", "text": t(l, if b.is_folder() { S::DeleteFolderBox } else { S::DeleteBox }), "glyph": "\u{E74D}" }));
         sub.push(json!({ "id": "dbx.boxsettings", "text": t(l, S::MoreSettings), "glyph": "\u{E713}" }));
         if b.is_folder() {
             // No sorting rules here: it shows its folder as it is.
@@ -5037,6 +5490,10 @@ impl App {
     /// Ask the host to build an item menu ahead, unless it already holds that exact one.
     fn send_prefetch(&mut self, items: Vec<String>, shift: bool) {
         let Some(h) = &self.host else { return };
+        if self.explorer_menus_now() {
+            // Explorer shows the menus (folder boxes' too); ours only if it cannot.
+            return;
+        }
         if items.is_empty() || self.host_prefetch.as_ref().map(|(i, s)| *i == items && *s == shift).unwrap_or(false) {
             return;
         }
@@ -5048,6 +5505,9 @@ impl App {
     }
 
     pub(crate) fn show_menu(&mut self, hit: Hit, at: Pt, keyboard: bool, new_rect: Option<Rect>) {
+        if self.nilesoft_menu(&hit, at, keyboard, new_rect) {
+            return;
+        }
         let Some(h) = self.host.clone() else {
             // Shown once a host is there (started now if none is starting).
             log::warn!("context menu asked for while no shell host is ready: shown when one is");
@@ -5092,6 +5552,166 @@ impl App {
             }
             Err(e) => log::warn!("show menu: {e}"),
         }
+    }
+
+    /// Settings › Use Windows' classic menus: Explorer shows the menu (Nilesoft Shell draws only
+    /// inside Explorer), with our entries in it. On a thread (a call into Explorer that returns
+    /// when the menu closes): `WM_APP_EXPLORER_PICK` brings what was picked, `WM_APP_NILESOFT`
+    /// whether it showed (ours instead if not: Explorer has no menu for that).
+    fn nilesoft_menu(&mut self, hit: &Hit, at: Pt, keyboard: bool, new_rect: Option<Rect>) -> bool {
+        if !self.explorer_menus_now() || self.nilesoft_fallback {
+            return false;
+        }
+        let own = self.pages.menu_own.take();
+        if self.nilesoft_ask.is_some() {
+            self.nilesoft_next = Some((MenuAsk { hit: hit.clone(), at, keyboard, new_rect }, own));
+            return true;
+        }
+        let (folder, items, ours) = match &own {
+            // A widget's, a page name's or a right-drag's menu: our entries alone.
+            Some(v) => (None, vec![], nilesoft::Ours { top: menu_items(&json!(v)), ..Default::default() }),
+            None => {
+                let mut req = self.menu_request(hit, at, new_rect);
+                // A folder box's menu is its folder's (as in File Explorer), the desktop's otherwise.
+                let folder = menu_box(hit).and_then(|id| self.box_by_id(id)).filter(|b| b.is_folder()).map(|b| b.folder_now().to_string());
+                if req["kind"] == "background" {
+                    self.explorer_menu_places(&mut req, menu_box(hit).is_some(), folder.is_some());
+                }
+                let mut o = nilesoft::Ours { explorer: true, ..Default::default() };
+                for e in req["extra"].as_array().into_iter().flatten() {
+                    let to = match e["placement"].as_str().unwrap_or("") {
+                        "top" => &mut o.top,
+                        "beforeNew" => &mut o.before_new,
+                        "beforeProperties" => &mut o.before_props,
+                        _ => &mut o.end,
+                    };
+                    to.extend(menu_items(&json!([e])));
+                }
+                if req["kind"] == "background" {
+                    let text = |can: &str, t: &str| req[can].as_bool().unwrap_or(false).then(|| req[t].as_str().unwrap_or("").to_string());
+                    // Explorer's View (icon size, Show desktop icons: the desktop's, also on a box)
+                    // and Sort by (the box's, on a box) do ours. A folder's menu has neither.
+                    let (view, sort) = if folder.is_none() { (menu_items(&json!(self.icon_size_entries())), menu_items(&req["own"]["arrange"])) } else { (vec![], vec![]) };
+                    o.own = nilesoft::own_entries(view, sort, text("undo", "undo_text").as_deref(), text("redo", "redo_text").as_deref());
+                }
+                let items: Vec<String> = req["items"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+                (folder, items, o)
+            }
+        };
+        let (x, y) = self.to_screen(at);
+        let ask = MenuAsk { hit: hit.clone(), at, keyboard, new_rect };
+        self.nilesoft_last = Some(ask.clone());
+        self.nilesoft_ask = Some((ask, own));
+        let to = self.msg_hwnd.0 as isize;
+        let pick = Box::new(move |p: nilesoft::Pick| unsafe {
+            let p = Box::into_raw(Box::new(p));
+            if PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_EXPLORER_PICK, WPARAM(0), LPARAM(p as isize)).is_err() {
+                drop(Box::from_raw(p));
+            }
+        });
+        std::thread::spawn(move || {
+            deskboxes_shell::com_sta();
+            let shown = nilesoft::show_menu(folder.as_deref(), &items, ours, x, y, to, pick).unwrap_or_else(|e| {
+                log::warn!("explorer menu: {e}");
+                false
+            });
+            unsafe {
+                let _ = PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_NILESOFT, WPARAM(shown as usize), LPARAM(0));
+            }
+        });
+        true
+    }
+
+    /// A background menu's entries moved for Explorer's menu, whose View and Sort by are the
+    /// desktop's (`nilesoft_menu`): a box's own view (and a folder box's Sort by, which its
+    /// folder's menu has not) go into Box settings; all boxes' view into the Deskboxes submenu.
+    fn explorer_menu_places(&self, req: &mut Value, in_box: bool, folder_box: bool) {
+        let view = req["own"]["view"].clone();
+        let sort = req["own"]["arrange"].clone();
+        let Some(extra) = req["extra"].as_array_mut() else { return };
+        fn children<'a>(extra: &'a mut [Value], id: &str) -> Option<&'a mut Vec<Value>> {
+            extra.iter_mut().find(|e| e["id"] == id).and_then(|e| e["children"].as_array_mut())
+        }
+        if in_box {
+            extra.retain(|e| e["id"] != "dbx.viewmenu");
+            let mut add = vec![json!({ "id": "dbx.viewmenu", "text": t(self.lang, S::ViewMenu), "glyph": "\u{E890}", "children": view })];
+            if folder_box {
+                add.push(json!({ "id": "dbx.sortbymenu", "text": nilesoft::sort_by_text(), "glyph": "\u{E8CB}", "children": sort }));
+            }
+            add.push(json!({ "separator": true }));
+            if let Some(c) = children(extra, "dbx.boxmenu") {
+                c.splice(0..0, add);
+            }
+        } else if let Some(all) = view.as_array().and_then(|v| v.iter().find(|e| e["id"] == "dbx.allviewmenu")).cloned() {
+            if let Some(c) = children(extra, "dbx.menu") {
+                let at = c.iter().position(|e| e["id"] == "dbx.sortnow").unwrap_or(c.len());
+                c.insert(at, all);
+            }
+        }
+    }
+
+    /// Picked in a menu Explorer showed.
+    fn explorer_pick(&mut self, p: nilesoft::Pick) {
+        let Some(a) = self.nilesoft_last.clone() else { return };
+        let ctx = MenuCtx { at: a.at, hit: a.hit, new_rect: a.new_rect };
+        match p {
+            nilesoft::Pick::Ours(id) => self.on_command(&id, Some(ctx)),
+            nilesoft::Pick::Explorer(verb) => {
+                log::info!("explorer menu: {verb:?} invoked");
+                if is_new_verb(&verb) {
+                    // As from the host's menu: the new file goes where the menu was, named at once.
+                    self.pending_new = Some((Instant::now(), ctx.at, menu_box(&ctx.hit), self.items.keys().cloned().collect()));
+                }
+                let _ = self.worker.send(Req::Scan);
+            }
+        }
+    }
+
+    /// Settings › Nilesoft Shell (from Settings or the one-time question).
+    pub(crate) fn set_nilesoft(&mut self, on: bool) {
+        self.settings.explorer_menus = on;
+        self.settings.explorer_menus_asked = true;
+        if self.desktop_mode && self.args.desktop_dir.is_none() {
+            sync_explorer_menus(on, false);
+        }
+        self.save_settings_soon();
+        self.send_settings(false, None);
+    }
+
+    /// Nilesoft Shell is installed and nobody asked yet (an update from a version without the
+    /// setting): ask once, when the host is there and no other dialog is up.
+    pub(crate) fn nilesoft_offer(&mut self) {
+        if self.settings.explorer_menus_asked || self.settings.explorer_menus || !self.desktop_mode || self.args.desktop_dir.is_some() || self.pages.dialog.is_some() || !nilesoft::installed() {
+            return;
+        }
+        self.settings.explorer_menus_asked = true;
+        self.save_settings_soon();
+        let l = self.lang;
+        let body = json!({ "kind": "confirm", "title": t(l, S::NilesoftTitle), "body": t(l, S::NilesoftBody), "ok": t(l, S::NilesoftUse), "cancel": t(l, S::NotNow) });
+        self.open_dialog(crate::pages::Ask::Nilesoft, body);
+    }
+
+    /// Explorer's menu closed (or could not show: ours then), and the next one asked for since.
+    fn nilesoft_done(&mut self, shown: bool) {
+        if let Some((a, own)) = self.nilesoft_ask.take() {
+            if !shown {
+                self.nilesoft_fallback = true;
+                self.pages.menu_own = own;
+                self.show_menu(a.hit, a.at, a.keyboard, a.new_rect);
+                self.nilesoft_fallback = false;
+            }
+        }
+        if let Some((a, own)) = self.nilesoft_next.take() {
+            self.pages.menu_own = own;
+            self.show_menu(a.hit, a.at, a.keyboard, a.new_rect);
+        }
+        self.menu_closed();
+    }
+
+    /// Settings › Use Windows' classic menus is on (and this is the real desktop: a fixture's
+    /// folder is not Explorer's desktop).
+    fn explorer_menus_now(&self) -> bool {
+        self.settings.explorer_menus && self.args.desktop_dir.is_none()
     }
 
     /// The host answered about menu `id` (shown or closed): it is not stuck.
@@ -5160,6 +5780,7 @@ impl App {
                 }
                 // A screen disconnected before the host was there.
                 self.next_screen_notice();
+                self.nilesoft_offer();
                 self.warm_item_menu();
             }
             // The host opened the menu, but nothing of it was on a screen (WinUI after a sleep).
@@ -5196,17 +5817,14 @@ impl App {
                     // Windows' "New" made a file or folder: it goes where the menu was opened (or
                     // into that box) and its name is edited at once, as on Explorer's desktop.
                     if let Some((_, c)) = &self.menu {
-                        let bx = match &c.hit {
-                            Hit::Header { id, .. } | Hit::BoxBody { id } | Hit::Edge { id, .. } | Hit::Item { in_box: Some(id), .. } => Some(*id),
-                            _ => None,
-                        };
-                        self.pending_new = Some((Instant::now(), c.at, bx, self.items.keys().cloned().collect()));
+                        self.pending_new = Some((Instant::now(), c.at, menu_box(&c.hit), self.items.keys().cloned().collect()));
                     }
                 }
                 if v["invoked"].as_str().map(|s| !s.is_empty()).unwrap_or(false) {
                     let _ = self.worker.send(Req::Scan);
                 }
                 self.menu = None;
+                self.menu_closed();
                 // Showing a menu uses up the host's prefetch: build the selection's menu again, so
                 // the next Menu key / Shift+F10 on the same selection does not build at show.
                 if !self.sel.set.is_empty() {
@@ -5220,9 +5838,25 @@ impl App {
             "settingsClosed" => {
                 if self.settings_open_request.map(f64::from) == v["id"].as_f64() {
                     self.settings_open_request = None;
+                    self.settings_asked = None;
+                    self.settings_shown = None;
                 }
             }
-            "setting" => self.apply_setting(&v),
+            // The page Settings shows (nothing changed).
+            "setting" if v["scope"] == "win" => {
+                self.settings_shown = v["value"].as_str().map(String::from);
+                if v["value"] != "widgets" {
+                    self.side_unhold();
+                }
+            }
+            "setting" => {
+                self.apply_setting(&v);
+                // The window shows the new value already, but a page opened later is made from
+                // what it was last sent: sent again once the changes pause.
+                unsafe {
+                    SetTimer(Some(self.msg_hwnd), T_SETTINGS_SYNC, 400, None);
+                }
+            }
             _ => {}
         }
     }
@@ -5241,6 +5875,7 @@ impl App {
         match cmd {
             c if c.starts_with("dbx.page") => self.page_command(c, box_id),
             c if c.starts_with("dbx.w.") => self.widget_command(c, at),
+            c if c.starts_with("dbx.side.") => self.side_command(c),
             c if c.starts_with("dbx.rdrop:") => self.drop_menu_command(&c["dbx.rdrop:".len()..]),
             "rename" => {
                 if let Some(k) = self.selected_in_order().first().cloned() {
@@ -5271,7 +5906,7 @@ impl App {
                     .and_then(|c| c.new_rect)
                     .unwrap_or(Rect::new(at.x, at.y, self.grid.cell_w * 4.0 + 2.0 * PAD, header_h() + self.grid.cell_h * 2.0 + 8.0));
                 let bounds = Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1);
-                let r = r.clamp_into(&self.work.clamp_into(&bounds));
+                let r = r.clamp_into(&self.room().clamp_into(&bounds));
                 let style = self.settings.default_style.clone();
                 let mut id = 0;
                 self.change_layout(|l, _| id = layout::create_box(l, r, &title, style));
@@ -5297,7 +5932,7 @@ impl App {
                     .fold(None, |acc: Option<Pt>, r| Some(acc.map_or(Pt { x: r.x, y: r.y }, |p| Pt { x: p.x.min(r.x), y: p.y.min(r.y) })))
                     .unwrap_or(at);
                 let bounds = Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1);
-                let r = Rect::new(origin.x, origin.y, w, h).clamp_into(&self.work.clamp_into(&bounds));
+                let r = Rect::new(origin.x, origin.y, w, h).clamp_into(&self.room().clamp_into(&bounds));
                 let title = t(self.lang, S::NewBoxTitle).to_string();
                 let style = self.settings.default_style.clone();
                 let mut id = 0;
@@ -5389,7 +6024,7 @@ impl App {
             }
             "dbx.savenow" => self.save_layout_now(),
             "dbx.savedpage" => {
-                self.settings_page = Some("saved");
+                self.settings_page = Some("saved".into());
                 self.send_settings(true, None);
             }
             c if c.starts_with("dbx.restore:") => {
@@ -5423,7 +6058,7 @@ impl App {
             "dbx.lockall" => {
                 self.settings.lock_all = !self.settings.lock_all;
                 log::info!("lock everything: {}", self.settings.lock_all);
-                let _ = persist::save_settings(&self.paths.settings, &self.settings);
+                let _ = self.write_settings();
                 self.send_settings(false, None);
                 self.invalidate();
             }
@@ -5532,12 +6167,13 @@ impl App {
             "iconsize.smallicon" => self.set_icon_size(16),
             "showdesktop" => {
                 self.settings.show_icons = !self.settings.show_icons;
-                let _ = persist::save_settings(&self.paths.settings, &self.settings);
+                let _ = self.write_settings();
                 self.sel.clear();
-                self.invalidate();
+                // (The widgets' moving pictures stop or go on with them.)
+                self.widget_tick();
             }
             "dbx.rules" => {
-                self.settings_page = Some("rules");
+                self.settings_page = Some("rules".into());
                 self.send_settings(true, None);
             }
             "dbx.newhere" => {
@@ -5573,7 +6209,7 @@ impl App {
             }
             "dbx.settings" => self.send_settings(true, None),
             "dbx.boxsettings" => {
-                self.settings_page = Some("boxes");
+                self.settings_page = Some("boxes".into());
                 self.send_settings(true, box_id);
             }
             "dbx.rollup" => {
@@ -5607,9 +6243,10 @@ impl App {
             }
             "dbx.disable" => {
                 self.settings.enabled = false;
-                let _ = persist::save_settings(&self.paths.settings, &self.settings);
+                let _ = self.write_settings();
                 if self.desktop_mode && self.args.desktop_dir.is_none() {
                     add_turn_on_verb(&self.settings);
+                    nilesoft::unregister();
                 }
                 log::info!("disabled by the user: restoring icons and exiting");
                 unsafe {
@@ -5856,9 +6493,10 @@ impl App {
         let m = self.metrics_of(bx);
         let (_, label) = self.item_parts(&k, cell, true, &m);
         let text = it.display_name.clone();
-        // Explorer selects the name without the extension.
+        // Explorer selects the name without the extension (all of it when the extension is
+        // hidden: the dot in "v1.2" is then part of the name).
         let sel_end = match text.rfind('.') {
-            Some(dot) if dot > 0 && !it.is_folder() => text[..dot].encode_utf16().count(),
+            Some(dot) if dot > 0 && !it.is_folder() && it.hidden_ext().is_none() => text[..dot].encode_utf16().count(),
             _ => text.encode_utf16().count(),
         };
         // A Fluent text box (rounded, an accent line under it, Windows' padding: RENAME_PAD), a
@@ -5925,6 +6563,7 @@ impl App {
             let brush = CreateSolidBrush(COLORREF(look.bg));
             SetWindowLongPtrW(edit, GWLP_USERDATA, line_px as isize);
             RENAME_OLD_PROC.with(|o| o.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, rename_proc as *const () as isize)));
+            RENAME_OWNER.with(|o| o.set(self.hwnd.0 as isize));
             RENAME_LOOK.with(|l| *l.borrow_mut() = Some((look, brush)));
             RENAME_TIP.with(|t| *t.borrow_mut() = t_(self.lang, S::BadNameChars).encode_utf16().chain(std::iter::once(0)).collect());
             // Rounded as Windows 11's own text boxes, with the outline of a control.
@@ -5934,8 +6573,7 @@ impl App {
             self.rename = Some(ItemRename { frame, edit, key: k, since: Instant::now(), font, brush });
             fit_rename(edit, line_px);
             let _ = ShowWindow(frame, SW_SHOWNOACTIVATE);
-            let _ = SetForegroundWindow(frame);
-            let _ = SetFocus(Some(edit));
+            take_foreground(frame, edit);
         }
         // Its label under the field is not drawn meanwhile.
         self.invalidate();
@@ -5953,14 +6591,14 @@ impl App {
     /// The in-place title field of a box tab: the whole title of a plain box, or the tab (at
     /// least 160 wide, kept inside the title).
     pub fn title_field(&self, b: &BoxModel, tab: usize) -> Rect {
-        let r = self.shown_rect(b);
+        let r = self.title_area(b);
         if b.tabs.len() < 2 {
-            return Rect::new(r.x + 6.0, r.y + 4.0, r.w - 12.0, header_h() - 8.0);
+            return r;
         }
-        let t = self.header_layout(b).tabs.get(tab).copied().unwrap_or(Rect::new(r.x + 6.0, r.y + 4.0, 160.0, header_h() - 8.0));
-        let w = t.w.max(160.0).min(r.w - 12.0);
-        let x = t.x.min(r.right() - 6.0 - w).max(r.x + 6.0);
-        Rect::new(x, r.y + 4.0, w, header_h() - 8.0)
+        let t = self.header_layout(b).tabs.get(tab).copied().unwrap_or(Rect::new(r.x, r.y, 160.0, r.h));
+        let w = t.w.max(160.0).min(r.w);
+        let x = t.x.min(r.right() - w).max(r.x);
+        Rect::new(x, r.y, w, r.h)
     }
 
     /// The title being edited: its field, text layout, and the x the text starts at (centered
@@ -6066,7 +6704,7 @@ impl App {
             let text: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect::<String>().trim().to_string();
             let k = r.key;
             if let Some(it) = self.items.get(&k).filter(|it| commit && !text.is_empty() && it.display_name != text && it.kind != ItemKind::Virtual) {
-                let _ = self.worker.send(Req::Rename { path: it.parsing_name.clone(), new_name: text });
+                let _ = self.worker.send(Req::Rename { path: it.parsing_name.clone(), new_name: it.name_for_rename(&text) });
             } else if self.sort_after_rename.as_ref() == Some(&k) {
                 // Not renamed (Esc, or the name kept): the rules can sort it now.
                 self.sort_after_rename = None;
@@ -6111,7 +6749,14 @@ impl App {
         if self.above_click_outside(p) {
             return;
         }
+        if self.bar_down(p) {
+            return;
+        }
         if self.search_panel_down(p, dbl) {
+            return;
+        }
+        if self.side_down(p) {
+            self.invalidate();
             return;
         }
         if self.page_lbutton_down(p, dbl) {
@@ -6243,6 +6888,10 @@ impl App {
     }
 
     fn on_mouse_move(&mut self, p: Pt) -> After {
+        self.side_move(p);
+        if self.bar_move(p) {
+            return After::None;
+        }
         if self.widget_move(p) {
             return After::None;
         }
@@ -6252,11 +6901,7 @@ impl App {
             self.folder_back_hover = fb;
             self.invalidate_local();
         }
-        let tb = self.title_btn_at(p);
-        if tb != self.title_btn_hover {
-            self.title_btn_hover = tb;
-            self.invalidate_local();
-        }
+        self.update_title_btn(p);
         if self.box_edit.as_ref().map(|b| b.selecting).unwrap_or(false) {
             if let Some(i) = self.box_edit_pos(p) {
                 if let Some(be) = self.box_edit.as_mut() {
@@ -6412,7 +7057,7 @@ impl App {
                     for rw in 0..=g.rows {
                         others.push(Rect::new(g.origin.x, g.origin.y + rw as f32 * g.cell_h, 0.0, 0.0));
                     }
-                    r = layout::snap(r, &others, &self.work, 10.0);
+                    r = layout::snap(r, &others, &self.room(), 10.0);
                 }
                 // Snapping (or letting go) moves the box a few DIPs at once: glide them instead,
                 // from where it is drawn now.
@@ -6472,6 +7117,16 @@ impl App {
                     n.w = w;
                     n.h = h;
                 }
+                // A new size: the box glides there from where it is drawn (each column or row
+                // it snaps to eases in instead of jumping).
+                if let Some(bx) = self.box_by_id(id) {
+                    let old = bx.rect;
+                    if (old.x - n.x).abs() > 0.5 || (old.y - n.y).abs() > 0.5 || (old.w - n.w).abs() > 0.5 || (old.h - n.h).abs() > 0.5 {
+                        let from = self.sized_rect(bx);
+                        self.size_glide = Some((id, from, Instant::now()));
+                        crate::anim::set(true);
+                    }
+                }
                 if let Some(bx) = self.layout.boxes.iter_mut().find(|bx| bx.id == id) {
                     bx.rect = n;
                 }
@@ -6488,6 +7143,8 @@ impl App {
                 self.az_jump(id, p.x);
                 Drag::Scrub { id }
             }
+            // (Handled above: `bar_move`.)
+            Drag::Bar { .. } => drag,
             Drag::Tab { id, tab, start, .. } => {
                 // Over another box: open it if it is rolled up, so its title can take the tab.
                 if let Some(d) = self.header_target(id, p) {
@@ -6500,12 +7157,13 @@ impl App {
                 self.hover_reveal(p, false);
                 self.blend_pointer(p);
                 self.page_pill_hover(p);
+                self.bar_hover(Some(p));
                 let hh = match self.hit_test(p) {
                     Hit::Header { id, tab, add } => Some((id, tab, add)),
                     _ => None,
                 };
                 if hh != self.hover_hdr {
-                    self.hover_hdr = hh;
+                    self.set_hover_hdr(hh);
                     self.hdr_hover_t0 = Instant::now();
                     crate::anim::set(true);
                     if hh.is_some() {
@@ -6516,6 +7174,8 @@ impl App {
                     self.invalidate_local();
                 }
                 self.update_hdr_btn(p, hh);
+                // (Again, on the title the pointer is on now.)
+                self.update_title_btn(p);
                 match hh {
                     Some((id, Some(t), false)) if self.settings.tabs.hover_switch => self.arm_tab_switch(id, t, 300),
                     _ => self.pending_tab = None,
@@ -6565,8 +7225,9 @@ impl App {
     }
 
     fn set_cursor(&self, p: Pt) {
-        // A folder box's back arrow and the title buttons are buttons, not the title to move.
-        if self.folder_back_at(p).is_some() || self.title_btn_at(p).is_some() {
+        // A folder box's back arrow and the title buttons are buttons, not the title to move; a
+        // scroll bar lies on the box's resize edge.
+        if self.folder_back_at(p).is_some() || self.title_btn_at(p).is_some() || self.bar_at(p).is_some() {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_ARROW).ok());
             }
@@ -6592,7 +7253,8 @@ impl App {
             }
             return;
         }
-        let c = match self.hit_test(p) {
+        let edge = self.widget_edge_at(p).map(|(id, (l, t, r, b))| Hit::Edge { id, l, t, r, b });
+        let c = match edge.unwrap_or_else(|| self.hit_test(p)) {
             Hit::Edge { l, t, r, b, .. } => match (l || r, t || b) {
                 (true, true) => {
                     if (l && t) || (r && b) {
@@ -6683,6 +7345,8 @@ impl App {
                     });
                 }
             }
+            // (Let go away from a sidebar its bar kept out: it rolls back.)
+            Drag::Bar { .. } => self.side_move(_p),
             _ => {}
         }
         // (A drag that went to other pages: done.)
@@ -6976,6 +7640,9 @@ impl App {
         if self.above_click_outside(p) {
             return;
         }
+        if self.side_rdown(p) {
+            return;
+        }
         if self.page_rbutton_down(p) {
             return;
         }
@@ -7015,6 +7682,9 @@ impl App {
     fn on_rbutton_up(&mut self, p: Pt) {
         if self.page_button_up(true) {
             log::info!("right button let go: taken by a page gesture, no menu");
+            return;
+        }
+        if self.side_rup(p) {
             return;
         }
         if self.widget_rup(p) {
@@ -7059,7 +7729,11 @@ impl App {
         if self.page_wheel(delta) {
             return;
         }
-        if !ctrl && self.widget_wheel(p, delta) {
+        // (Over the sidebar: it scrolls, whatever is under the pointer in it.)
+        if self.side_wheel(p, delta, ctrl) {
+            return;
+        }
+        if !ctrl && self.widget_wheel(p, delta, false) {
             return;
         }
         // Ctrl + wheel over a box: that box's view and icon size, a step per notch (as in a File
@@ -7351,8 +8025,13 @@ impl App {
         if self.quitting {
             return;
         }
+        self.widget_edit_close(true);
         self.set_above(false);
         self.quitting = true;
+        if self.desktop_mode && self.args.desktop_dir.is_none() {
+            // (Explorer then makes no more menus of ours; registered again at the next start.)
+            nilesoft::unregister();
+        }
         crate::anim::stop();
         self.end_rename(false);
         self.flush_settings();
@@ -7606,6 +8285,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     app.cancel_drag();
                     app.invalidate();
                 }
+                if l.0 != app.hwnd.0 as isize {
+                    app.widget_press_lost();
+                }
                 Some(LRESULT(0))
             }
             WM_KEYDOWN if is_surface && app.search.focused => {
@@ -7618,6 +8300,16 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             WM_KILLFOCUS if is_surface && app.search.focused => {
                 app.blur_search();
+                Some(LRESULT(0))
+            }
+            // Keys that reach the surface while an icon's name is edited (Windows kept the
+            // foreground elsewhere): the name field's, which takes the focus back.
+            WM_KEYDOWN | WM_CHAR if is_surface && app.rename.is_some() => {
+                if let Some(r) = app.rename.as_ref() {
+                    let (frame, edit) = (r.frame, r.edit);
+                    let _ = SendMessageW(edit, m, Some(w), Some(l));
+                    take_foreground(frame, edit);
+                }
                 Some(LRESULT(0))
             }
             WM_KEYDOWN if is_surface && app.box_edit.is_some() => {
@@ -7643,10 +8335,13 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 }
                 Some(LRESULT(0))
             }
+            crate::events::WM_APP_WEDIT_END => {
+                app.widget_edit_end(w.0);
+                Some(LRESULT(0))
+            }
             WM_APP_REFOCUS => {
                 if let Some(r) = app.rename.as_ref() {
-                    let _ = SetForegroundWindow(r.frame);
-                    let _ = SetFocus(Some(r.edit));
+                    take_foreground(r.frame, r.edit);
                 }
                 Some(LRESULT(0))
             }
@@ -7662,6 +8357,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     let _ = ReleaseCapture();
                     app.cancel_drag();
                     app.invalidate();
+                    return Some(LRESULT(0));
+                }
+                if w.0 == VK_ESCAPE.0 as usize && app.side_escape() {
                     return Some(LRESULT(0));
                 }
                 if w.0 == VK_ESCAPE.0 as usize && app.is_above() {
@@ -7701,9 +8399,14 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 app.hide_tip();
                 app.search_hover(Pt { x: -1.0e6, y: -1.0e6 });
                 app.widget_leave();
+                app.bar_hover(None);
+                app.side_leave();
                 // Into another window: boxes the pointer was on blend into the wallpaper again.
                 app.blend_pointer(Pt { x: -1.0e6, y: -1.0e6 });
-                if app.hover.take().is_some() || app.hover_hdr.take().is_some() {
+                let on_title = app.hover_hdr.is_some();
+                app.set_hover_hdr(None);
+                app.title_btn_hover = None;
+                if app.hover.take().is_some() || on_title {
                     app.invalidate();
                 }
                 Some(LRESULT(0))
@@ -7750,6 +8453,18 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                     app.replaying_menu = false;
                                 }
                             }
+                            // Settings asked for while there was no host, or of one that ended
+                            // right after.
+                            if let Some((t0, fb, page)) = app.settings_asked.take() {
+                                if app.settings_open_request.is_none() && t0.elapsed().as_secs() < 15 {
+                                    log::info!("opening the settings the old shell host did not");
+                                    app.settings_page = page;
+                                    app.settings_again = Some(Instant::now());
+                                    app.send_settings(true, fb);
+                                    // (Once: one that ends the host must not go round.)
+                                    app.settings_asked = None;
+                                }
+                            }
                         }
                         Ev::HostMsg(v) => app.on_host_msg(v),
                         Ev::InfoTip { key, text } => app.on_info_tip(key, text),
@@ -7787,13 +8502,24 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             if !app.quitting {
                                 log::warn!("shell host disconnected; restarting it");
                                 app.host = None;
-                                app.settings_open_request = None;
+                                // Settings was open in it (a menu it never showed had it ended, or
+                                // it failed): opened again where it was by the next host. Once in
+                                // ten minutes: one that Settings itself ends must not go round.
+                                let shown = app.settings_shown.take();
+                                let asked_now = app.settings_asked.as_ref().is_some_and(|(t, ..)| t.elapsed().as_secs() < 15);
+                                if app.settings_open_request.take().is_some() && !asked_now && app.settings_again.is_none_or(|t| t.elapsed().as_secs() > 600) {
+                                    app.settings_asked = Some((Instant::now(), None, shown));
+                                }
                                 app.settings_static_sent = None;
                                 app.menu = None;
                                 app.menu_wait = None;
                                 let _ = KillTimer(Some(app.msg_hwnd), T_MENU_WAIT);
                                 // (Ended if it still runs: `wait_timeout_ms` kills it.)
-                                let clean = app.host_child.take().is_some_and(|mut c| c.wait_timeout_ms(200) && c.try_wait().ok().flatten().is_some_and(|s| s.success()));
+                                let status = app.host_child.take().and_then(|mut c| if c.wait_timeout_ms(200) { c.try_wait().ok().flatten() } else { None });
+                                let clean = status.is_some_and(|s| s.success());
+                                if !clean {
+                                    log::warn!("the shell host ended with {}", status.map_or("no exit code in time".into(), |s| format!("{:#010X}", s.code().unwrap_or(0) as u32)));
+                                }
                                 // A host that made way on purpose (RecycleWhenIdle: after a sleep,
                                 // Settings closed) is followed at once: there was a second with no
                                 // context menus. One that failed, a moment later (and at most five
@@ -7807,7 +8533,11 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             WM_APP_DRAW => {
                 crate::anim::PENDING.store(false, std::sync::atomic::Ordering::Release);
-                app.draw();
+                app.draw_requested();
+                Some(LRESULT(0))
+            }
+            crate::events::WM_APP_DEVICE_LOST => {
+                app.device_gone(w.0 == 1 && !app.desktop_mode);
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_DRAGWHEEL => {
@@ -7817,6 +8547,28 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             crate::events::WM_APP_FOREGROUND => {
                 app.on_foreground(HWND(l.0 as _));
+                Some(LRESULT(0))
+            }
+            crate::events::WM_APP_NILESOFT => {
+                app.nilesoft_done(w.0 != 0);
+                Some(LRESULT(0))
+            }
+            // A pick in a menu made in Explorer (`nilesoft::show_menu`): handled once Explorer,
+            // which waits for this answer, goes on.
+            WM_COPYDATA => match unsafe { nilesoft::pick_of(l) } {
+                Some(p) => {
+                    let p = Box::into_raw(Box::new(p));
+                    if unsafe { PostMessageW(Some(app.msg_hwnd), crate::events::WM_APP_EXPLORER_PICK, WPARAM(0), LPARAM(p as isize)) }.is_err() {
+                        drop(unsafe { Box::from_raw(p) });
+                    }
+                    Some(LRESULT(1))
+                }
+                None => None,
+            },
+            crate::events::WM_APP_EXPLORER_PICK => {
+                // Boxed by the menu's pick callback (`App::nilesoft_menu`).
+                let p = unsafe { Box::from_raw(l.0 as *mut nilesoft::Pick) };
+                app.explorer_pick(*p);
                 Some(LRESULT(0))
             }
             // wParam 1: a changed wallpaper decoded (`start_wallpaper_change`).
@@ -7861,7 +8613,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         }
                     }
                     T_SAVE => app.save(),
-                    crate::widgets::T_WIDGET => app.widget_tick(),
+                    crate::widgets::T_WIDGET => app.widget_timer(),
+                    crate::widgets::T_SIDEBAR => app.side_timer(),
+                    T_SETTINGS_SYNC => app.settings_sync(),
                     T_PREP => {
                         let _ = KillTimer(Some(h), T_PREP);
                         app.prep_more();
@@ -7881,6 +8635,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         app.for_each_screen(|a| a.wallpaper_check(&mons));
                     }
                     crate::screens::T_SCREENS => app.screens_due(),
+                    crate::device::T_DEVICE => app.device_retry(),
                     T_FS => {
                         // Only the folders that changed, unless something asked for everything.
                         let (all, dirs) = std::mem::take(&mut app.fs_dirty);
@@ -7910,6 +8665,21 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 } else if w.0 as u32 == SPI_SETDESKWALLPAPER.0 || w.0 == 0 {
                     SetTimer(Some(app.msg_hwnd), T_WALLPAPER, 250, None);
                 }
+                // The taskbar moved (top, left, right, bottom), auto-hide turned on or off: the
+                // work area changed, and the boxes, icons and search go with it (`screens.rs`).
+                if w.0 as u32 == SPI_SETWORKAREA.0 {
+                    app.on_display_change();
+                }
+                None
+            }
+            // The clock was set (or the zone changed), the PC woke from sleep: the clocks show the
+            // time now, not at their next tick (timers do not count the time asleep).
+            WM_TIMECHANGE => {
+                app.widget_tick();
+                None
+            }
+            WM_POWERBROADCAST if w.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
+                app.widget_tick();
                 None
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
@@ -8016,11 +8786,15 @@ unsafe fn ole_drag(h: HWND, paths: Vec<String>, ghost: Option<(u32, u32, Vec<u8>
             let r = windows::Win32::UI::Shell::SHDoDragDrop(Some(h), &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
             log::info!("OLE drag of {} item(s) -> {r:?}", paths.len());
             with(|app| {
-                app.right_drag = false;
                 // Let go with the right button on our surface: the drop menu, now that Windows'
-                // drag is over.
-                if let Some((keys, start, at)) = app.right_drop.clone() {
-                    app.show_drop_menu(keys, start, at);
+                // drag is over. (Only after a right-drag: a drop menu closed by clicking outside
+                // it leaves its icons behind, which must not come back after a left drag.)
+                if std::mem::take(&mut app.right_drag) {
+                    if let Some((keys, start, at)) = app.right_drop.clone() {
+                        app.show_drop_menu(keys, start, at);
+                    }
+                } else {
+                    app.right_drop = None;
                 }
                 app.own_drag = None;
                 app.ole_drag_over(None, None);
@@ -8060,6 +8834,56 @@ fn add_turn_on_verb(settings: &deskboxes_core::Settings) {
     let exe = std::env::current_exe().unwrap_or_default();
     turnon::add_verb(t(lang, S::TurnOn), &exe.with_file_name("deskboxes-watchdog.exe"), &exe);
     turnon::pin_modern_verb();
+}
+
+/// Settings › Use Windows' classic menus: our DLL registered as Explorer's (so menus are made in
+/// Explorer, with pictures) and loaded there ahead of the first menu, or not (off). At start, a
+/// few seconds later: Explorer's desktop is busy with us then.
+fn sync_explorer_menus(on: bool, at_start: bool) {
+    if !on {
+        nilesoft::unregister();
+        return;
+    }
+    std::thread::spawn(move || {
+        let dll = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(nilesoft::DLL)));
+        if dll.map(|d| nilesoft::register(&d)).unwrap_or(false) {
+            if at_start {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            deskboxes_shell::com_sta();
+            nilesoft::prepare();
+        }
+    });
+}
+
+/// Menu entries as the shell host gets them (JSON) → as Explorer's menu gets them.
+fn menu_items(v: &Value) -> Vec<nilesoft::Item> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| nilesoft::Item {
+                    id: e["id"].as_str().unwrap_or("").into(),
+                    text: e["text"].as_str().unwrap_or("").into(),
+                    checked: e["checked"].as_bool().unwrap_or(false),
+                    radio: e["radio"].as_bool().unwrap_or(false),
+                    disabled: e["enabled"] == false,
+                    separator: e["separator"].as_bool().unwrap_or(false),
+                    children: menu_items(&e["children"]),
+                    glyph: e["glyph"].as_str().unwrap_or("").into(),
+                    icon: e["icon"].as_str().unwrap_or("").into(),
+                    color: e["color"].as_str().unwrap_or("").into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The box a menu was opened on (or in), if any.
+fn menu_box(hit: &Hit) -> Option<u32> {
+    match hit {
+        Hit::Header { id, .. } | Hit::BoxBody { id } | Hit::Edge { id, .. } | Hit::Item { in_box: Some(id), .. } => Some(*id),
+        _ => None,
+    }
 }
 
 /// A verb of Windows' "New" submenu: a file type (".txt", ".docx"), a folder or a shortcut.
@@ -8104,6 +8928,9 @@ fn keep_taskbar_on_top() {
 
 thread_local! {
     static RENAME_OLD_PROC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The surface window the name field reports to. (Not the frame's owner: on the desktop the
+    /// surface is a child of Progman, so Windows makes Explorer's Progman the owner.)
+    static RENAME_OWNER: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     /// The name field's colors and its background brush (one field at a time).
     static RENAME_LOOK: RefCell<Option<(RenameLook, HBRUSH)>> = const { RefCell::new(None) };
     /// What the tip says when a character a file name can't have is typed or pasted.
@@ -8260,8 +9087,7 @@ fn rename_paste_text(s: &str) -> (String, bool) {
 /// its lines and tells the core when it is done.
 extern "system" fn rename_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        // The core's window owns the field's frame.
-        let owner = GetParent(h).ok().and_then(|f| GetWindow(f, GW_OWNER).ok()).unwrap_or_default();
+        let owner = HWND(RENAME_OWNER.with(|o| o.get()) as _);
         let ctrl = key_down(VK_CONTROL);
         match m {
             WM_KEYDOWN if w.0 == VK_RETURN.0 as usize => {
@@ -8331,6 +9157,26 @@ extern "system" fn rename_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             fit_rename(h, rename_line_px(h));
         }
         r
+    }
+}
+
+/// Make `frame` the foreground window with the keyboard focus in `edit`. Windows refuses a plain
+/// SetForegroundWindow when another process (the shell host's menu, Explorer) had the last input,
+/// and the keys then went to the desktop (arrows moved the selection, typing searched): joined to
+/// the foreground thread's input for the moment, it is allowed.
+fn take_foreground(frame: HWND, edit: HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let joined = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(frame);
+        let _ = SetForegroundWindow(frame);
+        let _ = SetFocus(Some(edit));
+        if joined {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
     }
 }
 

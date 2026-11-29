@@ -524,6 +524,8 @@ impl App {
         if id == old || pg::index_of(&self.layout, id).is_none() {
             return;
         }
+        // (While its widget is still on the page shown.)
+        self.widget_edit_close(true);
         let old_title = self.page_title(old);
         let old_w = self.page_pill_rect().map(|r| r.w);
         let old_dot = self.page_dot_pos();
@@ -554,7 +556,7 @@ impl App {
         self.hide_tip();
         self.sel.clear();
         self.hover = None;
-        self.hover_hdr = None;
+        self.set_hover_hdr(None);
         self.pending_tab = None;
         self.revealed.clear();
         self.room = None;
@@ -1138,6 +1140,8 @@ pub enum Ask {
     Import(std::path::PathBuf),
     /// A message with only OK.
     Info,
+    /// Use Nilesoft Shell's menus? (once, `App::nilesoft_offer`)
+    Nilesoft,
 }
 
 impl App {
@@ -1196,7 +1200,7 @@ impl App {
             "dbx.pagerename" => self.rename_page_dialog(self.layout.page),
             "dbx.pagedelete" => self.delete_page_ask(self.layout.page),
             "dbx.pagesettings" => {
-                self.settings_page = Some("pages");
+                self.settings_page = Some("pages".into());
                 self.send_settings(true, None);
             }
             _ => {}
@@ -1449,8 +1453,11 @@ impl App {
                 self.next_screen_notice();
             }
             Ask::Import(path) if ok => self.import_all(&path),
+            Ask::Nilesoft => self.set_nilesoft(ok),
             _ => {}
         }
+        // (Waiting for this one to close.)
+        self.nilesoft_offer();
         self.invalidate();
     }
 

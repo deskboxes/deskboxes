@@ -62,6 +62,8 @@ pub enum Font {
     Title,
     Body,
     Caption,
+    /// The beta tag beside the window's title.
+    Tag,
     /// Segoe Fluent Icons at the given size.
     Icon(u32),
 }
@@ -287,6 +289,7 @@ impl Gfx {
             Font::Title => (self.families.0.clone(), 28.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::Body => (self.families.1.clone(), 14.0, DWRITE_FONT_WEIGHT_NORMAL),
             Font::Caption => (self.families.2.clone(), 12.0, DWRITE_FONT_WEIGHT_NORMAL),
+            Font::Tag => (self.families.2.clone(), 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
             Font::Icon(s) => (self.families.3.clone(), s as f32, DWRITE_FONT_WEIGHT_NORMAL),
         };
         let tf = unsafe {

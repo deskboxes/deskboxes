@@ -73,6 +73,63 @@ impl Item {
     pub fn is_folder(&self) -> bool {
         self.kind == ItemKind::Folder
     }
+
+    /// The file's extension when its shown name leaves it out (".lnk" and ".url" always,
+    /// others when Explorer hides known extensions), with its dot, as the file has it.
+    pub fn hidden_ext(&self) -> Option<String> {
+        if self.is_folder() || self.parsing_name.starts_with("::") {
+            return None;
+        }
+        let file = self.parsing_name.rsplit(['\\', '/']).next().unwrap_or("");
+        let dot = file.rfind('.').filter(|d| *d > 0 && *d + 1 < file.len())?;
+        let ext = &file[dot..];
+        let shown = self.display_name.to_lowercase();
+        (!shown.ends_with(&ext.to_lowercase())).then(|| ext.to_string())
+    }
+
+    /// The file name a rename to `typed` means: Explorer keeps a hidden extension (a shortcut
+    /// renamed "Game" stays "Game.lnk"), unless it was typed.
+    pub fn name_for_rename(&self, typed: &str) -> String {
+        match self.hidden_ext() {
+            Some(ext) if !typed.to_lowercase().ends_with(&ext.to_lowercase()) => format!("{typed}{ext}"),
+            _ => typed.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    fn item(path: &str, shown: &str) -> Item {
+        Item {
+            key: ItemKey::path(path),
+            parsing_name: path.into(),
+            display_name: shown.into(),
+            kind: ItemKind::File,
+            ext: String::new(),
+            size: 0,
+            modified: 0,
+            attrs: 0,
+            source: Source::User,
+            icon: 0,
+            link: String::new(),
+        }
+    }
+
+    #[test]
+    fn hidden_extensions_stay() {
+        let lnk = item(r"C:\D\Game.lnk", "Game");
+        assert_eq!(lnk.hidden_ext().as_deref(), Some(".lnk"));
+        assert_eq!(lnk.name_for_rename("Play"), "Play.lnk");
+        assert_eq!(lnk.name_for_rename("Play.LNK"), "Play.LNK");
+        let shown = item(r"C:\D\a.txt", "a.txt");
+        assert_eq!(shown.hidden_ext(), None);
+        assert_eq!(shown.name_for_rename("b.txt"), "b.txt");
+        let hidden = item(r"C:\D\my.notes.txt", "my.notes");
+        assert_eq!(hidden.name_for_rename("other"), "other.txt");
+        assert_eq!(item(r"C:\D\README", "README").hidden_ext(), None);
+    }
 }
 
 /// Box background material. `Mica` follows the system light/dark mode (user requirement).
@@ -340,6 +397,52 @@ pub enum Place {
     Box { box_id: u32, tab: u32 },
 }
 
+/// What decides which boxes roll up: the app's settings and the work area (not saved, and no
+/// part of what makes two layouts the same). A box that rolls up keeps only its title bar clear
+/// of loose icons: icons may sit where it rolls down, and it rolls down over them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RollCtx {
+    /// Boxes docked at the top or bottom of the work area roll up (Settings).
+    pub edges: bool,
+    pub work: Rect,
+    /// A title bar's height; 0 = not set (every box keeps all of itself clear).
+    pub header: f32,
+    /// The always-visible sidebar on this screen (empty: none): loose icons keep clear of it.
+    pub keep_out: Rect,
+}
+
+impl PartialEq for RollCtx {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl RollCtx {
+    pub fn same(&self, o: &Self) -> bool {
+        self.edges == o.edges && self.work == o.work && self.header == o.header && self.keep_out == o.keep_out
+    }
+
+    /// The part of box `b` loose icons keep clear of: all of it, or the title bar of a box that
+    /// rolls up (at the bottom for one docked at the bottom edge, which opens upward).
+    pub fn block(&self, b: &BoxModel) -> Rect {
+        if self.header <= 0.0 {
+            return b.rect;
+        }
+        let (w, e) = (self.work, 2.0);
+        let top = w.h > 0.0 && b.rect.y <= w.y + e;
+        let bottom = w.h > 0.0 && b.rect.bottom() >= w.bottom() - e;
+        if !(b.rolled_up || (self.edges && (top || bottom))) {
+            return b.rect;
+        }
+        let h = self.header.min(b.rect.h);
+        if bottom && !top {
+            Rect::new(b.rect.x, b.rect.bottom() - h, b.rect.w, h)
+        } else {
+            Rect::new(b.rect.x, b.rect.y, b.rect.w, h)
+        }
+    }
+}
+
 /// Layout of one monitor topology (docs/ARCHITECTURE.md §8: one file per topology signature).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MonitorLayout {
@@ -383,8 +486,49 @@ pub struct MonitorLayout {
     /// pages to another one while it is gone, and back).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub screens: BTreeMap<String, ScreenInfo>,
+    /// Which boxes roll up (`RollCtx`), set by the app.
+    #[serde(skip)]
+    pub roll: RollCtx,
     /// The page shown's widgets (a clock, a calendar ...), bottom first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<Widget>,
+    /// The widget sidebar: the same on every page.
+    #[serde(default)]
+    pub sidebar: Sidebar,
+}
+
+impl MonitorLayout {
+    /// Widget `id`, on the page shown or in the sidebar.
+    pub fn widget_mut(&mut self, id: u32) -> Option<&mut Widget> {
+        self.widgets.iter_mut().chain(self.sidebar.widgets.iter_mut()).find(|w| w.id == id)
+    }
+
+    /// Widget `id` gone, from the page shown or the sidebar.
+    pub fn remove_widget(&mut self, id: u32) -> Option<Widget> {
+        if let Some(i) = self.widgets.iter().position(|w| w.id == id) {
+            return Some(self.widgets.remove(i));
+        }
+        let i = self.sidebar.widgets.iter().position(|w| w.id == id)?;
+        Some(self.sidebar.widgets.remove(i))
+    }
+}
+
+/// A strip of glass at a screen's edge holding widgets, the same on every desktop page. Always
+/// visible (boxes and icons kept clear of it), or rolled up to a handle at the edge, sliding out
+/// over everything on the desktop when pointed at or clicked.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sidebar {
+    pub on: bool,
+    /// The screen it is on, by id ("" or one not connected now: the main screen).
+    pub screen: String,
+    /// At the left edge (else the right).
+    pub left: bool,
+    /// Always visible (else rolled up).
+    pub pinned: bool,
+    /// Rolled up, it opens with a click on its handle (else when the handle is pointed at).
+    pub click: bool,
+    /// Its widgets, top to bottom. Their rects are where the app last laid them out.
     pub widgets: Vec<Widget>,
 }
 
@@ -395,7 +539,7 @@ pub struct MonitorLayout {
 #[serde(default)]
 pub struct Widget {
     pub id: u32,
-    /// "clock", "calendar", "weather", "photos" or "stocks".
+    /// "clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system" or "media".
     pub kind: String,
     /// Where it is, in DIPs (as a box's rect).
     pub rect: Rect,
@@ -534,6 +678,10 @@ pub struct Settings {
     pub search: SearchSettings,
     /// Icon tint and blending into the wallpaper (all boxes; each box can differ).
     pub icons: IconSettings,
+    /// How icons pointed at and selected are marked.
+    pub select: crate::select::SelectSettings,
+    /// The rectangle dragged to select icons.
+    pub band: crate::select::BandSettings,
     /// Hide all with a double-click on the bare desktop.
     pub hide: HideSettings,
     /// Saved layouts.
@@ -546,6 +694,11 @@ pub struct Settings {
     pub pages: PagesSettings,
     /// The calendar widgets' events and holidays.
     pub calendar: CalendarSettings,
+    /// The desktop's and its icons' menus are Explorer's classic ones (so Nilesoft Shell, if
+    /// installed, draws them).
+    pub explorer_menus: bool,
+    /// Asked about `explorer_menus` already (setup, the one-time Nilesoft dialog, or Settings).
+    pub explorer_menus_asked: bool,
 }
 
 /// The calendar widgets' events and holidays: one list for all of them, kept with the settings
@@ -645,6 +798,8 @@ pub struct AboveSettings {
     pub corner: String,
     /// The windows behind are dimmed a little.
     pub dim: bool,
+    /// The widget sidebar comes up too (rolled up).
+    pub sidebar: bool,
 }
 
 impl Default for AboveSettings {
@@ -653,6 +808,7 @@ impl Default for AboveSettings {
             hotkey: "win+shift+d".into(),
             corner: String::new(),
             dim: true,
+            sidebar: true,
         }
     }
 }
@@ -693,9 +849,13 @@ impl Default for Settings {
             show_icons: true,
             look: LookSettings::default(),
             lock_all: false,
+            explorer_menus: false,
+            explorer_menus_asked: false,
             az: AzSettings::default(),
             search: SearchSettings::default(),
             icons: IconSettings::default(),
+            select: Default::default(),
+            band: Default::default(),
             hide: HideSettings::default(),
             saved: SavedSettings::default(),
             above: AboveSettings::default(),

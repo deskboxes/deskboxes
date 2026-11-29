@@ -34,6 +34,7 @@ const TITLE_H: f32 = 48.0;
 const FOOTER_H: f32 = 64.0;
 const MARGIN: f32 = 36.0;
 const CAPTION_W: f32 = 46.0;
+const BETA_TAG: &str = "BETA";
 const WM_REPORT: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const ICON_PNG: &[u8] = include_bytes!("../../../res/deskboxes-256.png");
@@ -42,6 +43,7 @@ const ICON_PNG: &[u8] = include_bytes!("../../../res/deskboxes-256.png");
 const G_FOLDER: char = '\u{E8B7}';
 const G_AUTOSTART: char = '\u{E823}';
 const G_START: char = '\u{E71D}';
+const G_MENU: char = '\u{E8FD}';
 const G_PLAY: char = '\u{E768}';
 const G_DELETE: char = '\u{E74D}';
 const G_DOWNLOAD: char = '\u{E896}';
@@ -58,6 +60,7 @@ enum Id {
     Change,
     Autostart,
     StartMenu,
+    Nilesoft,
     LaunchNow,
     RemoveData,
     Primary,
@@ -73,6 +76,8 @@ enum Page {
     Confirm,
     Removed,
     NotInstalled,
+    /// Windows older than 10: nothing to do but close.
+    Unsupported,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +126,10 @@ struct App {
     dir: PathBuf,
     autostart: bool,
     start_menu: bool,
+    /// Nilesoft Shell is installed: use its menus (None: not installed, not asked).
+    nilesoft: Option<bool>,
+    /// Window height (DIPs): taller when the Nilesoft card is there.
+    h: f32,
     launch_now: bool,
     remove_data: bool,
     data_root: Option<PathBuf>,
@@ -154,6 +163,11 @@ struct App {
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// A build not published on GitHub is a beta: tools\release.ps1 -Publish sets DBX_RELEASE=1.
+fn beta() -> bool {
+    option_env!("DBX_RELEASE").is_none_or(|v| v != "1")
 }
 
 fn ease_out(t: f32) -> f32 {
@@ -232,7 +246,7 @@ impl App {
         let mut busy = false;
 
         // Hover and switch animations.
-        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
+        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
         for id in ids {
             let target = if self.hot == Some(id) { 1.0 } else { 0.0 };
             let v = self.hover.entry(id).or_insert(0.0);
@@ -244,6 +258,7 @@ impl App {
             let on = match id {
                 Id::Autostart => self.autostart,
                 Id::StartMenu => self.start_menu,
+                Id::Nilesoft => self.nilesoft.unwrap_or(false),
                 Id::LaunchNow => self.launch_now,
                 Id::RemoveData => self.remove_data,
                 _ => continue,
@@ -326,7 +341,17 @@ impl App {
         let fg = if self.active { th.text1 } else { th.text3 };
         self.gfx.app_icon(Rect::new(16.0, 16.0, 16.0, 16.0));
         let title = self.s(if self.mode == Mode::Install { T::WindowInstall } else { T::WindowUninstall });
-        self.gfx.text(title, Font::Caption, Rect::new(44.0, 0.0, W - 44.0 - 2.0 * CAPTION_W, TITLE_H), fg, TextOpts { vcenter: true, one_line: true, ..Default::default() });
+        let one_line = TextOpts { vcenter: true, one_line: true, ..Default::default() };
+        let tag_w = if beta() { self.gfx.measure(BETA_TAG, Font::Tag, W, one_line).0.ceil() + 12.0 } else { 0.0 };
+        let gap = if beta() { 12.0 } else { 0.0 };
+        let title_w = W - 44.0 - 2.0 * CAPTION_W - tag_w - 2.0 * gap;
+        self.gfx.text(title, Font::Caption, Rect::new(44.0, 0.0, title_w, TITLE_H), fg, one_line);
+        if beta() {
+            let x = 44.0 + self.gfx.measure(title, Font::Caption, W, one_line).0.min(title_w).ceil() + gap;
+            let r = Rect::new(x, (TITLE_H - 18.0) / 2.0, tag_w, 18.0);
+            self.gfx.fill(r, 4.0, C::rgba(0xFF, 0xA5, 0x00, 1.0));
+            self.gfx.text(BETA_TAG, Font::Tag, r, C::black(1.0), TextOpts { center: true, ..one_line });
+        }
         for (i, id) in [Id::Min, Id::Close].into_iter().enumerate() {
             let r = Rect::new(W - CAPTION_W * (2 - i) as f32, 0.0, CAPTION_W, TITLE_H);
             let h = self.hover[&id];
@@ -538,11 +563,12 @@ impl App {
         let mut y = TITLE_H + 8.0;
         match self.page {
             Page::Welcome => {
+                let shown = if beta() { format!("{version} beta") } else { version.clone() };
                 let (title, cap) = match &self.installed {
-                    None => (T::InstallTitle, tf(lang, T::Version, &[&version])),
-                    Some(i) if i.version == version => (T::ReinstallTitle, tf(lang, T::VersionSame, &[&version])),
-                    Some(i) if i.version.is_empty() => (T::UpdateTitle, tf(lang, T::Version, &[&version])),
-                    Some(i) => (T::UpdateTitle, tf(lang, T::VersionUpdate, &[&version, &i.version])),
+                    None => (T::InstallTitle, tf(lang, T::Version, &[&shown])),
+                    Some(i) if i.version == version => (T::ReinstallTitle, tf(lang, T::VersionSame, &[&shown])),
+                    Some(i) if i.version.is_empty() => (T::UpdateTitle, tf(lang, T::Version, &[&shown])),
+                    Some(i) => (T::UpdateTitle, tf(lang, T::VersionUpdate, &[&shown, &i.version])),
                 };
                 y = self.page_title(0, y, self.s(title));
                 y = self.hero(1, y, Hero::App, self.s(T::Tagline), Some(&cap));
@@ -550,8 +576,15 @@ impl App {
                 y = self.card(2, y, G_FOLDER, self.s(T::Location), Some(&dir), Control::Button(Id::Change, self.s(T::Change).into()));
                 y = self.card(3, y, G_AUTOSTART, self.s(T::Autostart), Some(self.s(T::AutostartDesc)), Control::Toggle(Id::Autostart, self.autostart));
                 y = self.card(4, y, G_START, self.s(T::StartMenu), Some(self.s(T::StartMenuDesc)), Control::Toggle(Id::StartMenu, self.start_menu));
+                if let Some(on) = self.nilesoft {
+                    y = self.card(5, y, G_MENU, self.s(T::Nilesoft), Some(self.s(T::NilesoftDesc)), Control::Toggle(Id::Nilesoft, on));
+                }
+                let mut ny = y + 8.0;
+                if ops::os() == ops::Os::Win10 {
+                    ny = self.note(6, ny, self.s(T::Win10Note));
+                }
                 if self.running_at_start {
-                    self.note(5, y + 8.0, self.s(T::RunningNote));
+                    self.note(7, ny, self.s(T::RunningNote));
                 }
             }
             Page::Work => {
@@ -617,6 +650,10 @@ impl App {
                 y = self.page_title(0, y, self.s(T::UninstallTitle));
                 self.hero(1, y, Hero::App, self.s(T::NotInstalled), None);
             }
+            Page::Unsupported => {
+                y = self.page_title(0, y, self.s(T::OldWindowsTitle));
+                self.hero(1, y, Hero::Tile(G_WARNING, th.critical, th.critical_dark), self.s(T::OldWindowsText), None);
+            }
         }
     }
 
@@ -638,13 +675,13 @@ impl App {
                 _ => (Some((T::Close, true)), Some((T::TryAgain, true))),
             },
             Page::Confirm => (Some((T::Cancel, true)), Some((T::UninstallButton, true))),
-            Page::Removed | Page::NotInstalled => (None, Some((T::Close, true))),
+            Page::Removed | Page::NotInstalled | Page::Unsupported => (None, Some((T::Close, true))),
         }
     }
 
     fn draw_footer(&mut self) {
         let th = self.theme.clone();
-        let r = Rect::new(0.0, H - FOOTER_H, W, FOOTER_H);
+        let r = Rect::new(0.0, self.h - FOOTER_H, W, FOOTER_H);
         self.gfx.fill(r, 0.0, th.layer_alt);
         self.gfx.fill(Rect::new(0.0, r.y, W, 1.0), 0.0, th.card_stroke);
         let (sec, pri) = self.footer_buttons();
@@ -702,6 +739,7 @@ impl App {
             Id::Change => return After::PickFolder,
             Id::Autostart => self.autostart = !self.autostart,
             Id::StartMenu => self.start_menu = !self.start_menu,
+            Id::Nilesoft => self.nilesoft = self.nilesoft.map(|on| !on),
             Id::LaunchNow => self.launch_now = !self.launch_now,
             Id::RemoveData => self.remove_data = !self.remove_data,
             Id::Secondary => match self.page {
@@ -733,7 +771,7 @@ impl App {
                     self.failure = None;
                     self.set_page(if self.mode == Mode::Install { Page::Welcome } else { Page::Confirm });
                 }
-                Page::Removed | Page::NotInstalled => return After::Close,
+                Page::Removed | Page::NotInstalled | Page::Unsupported => return After::Close,
                 Page::Work => {}
             },
         }
@@ -809,7 +847,7 @@ impl App {
                     self.set_page(Page::Error);
                     return;
                 };
-                let o = InstallOptions { dir: self.dir.clone(), autostart: self.autostart, start_menu: self.start_menu, launch: false, update: false, ask_admin: true, shortcut_desc: self.s(T::ShortcutDesc).into() };
+                let o = InstallOptions { dir: self.dir.clone(), autostart: self.autostart, start_menu: self.start_menu, launch: false, update: false, ask_admin: true, shortcut_desc: self.s(T::ShortcutDesc).into(), nilesoft: self.nilesoft };
                 std::thread::spawn(move || {
                     deskboxes_shell::com_sta();
                     let rep = |r: Report| send(&tx, r);
@@ -873,6 +911,18 @@ impl App {
 
 // ----------------------------------------------------------------------------------------------
 // Window.
+
+/// Settings › Nilesoft Shell as it is now: setup's earlier answer not yet taken over, else the
+/// settings file's.
+fn nilesoft_now(data_root: Option<&std::path::Path>) -> Option<bool> {
+    let (k, v) = deskboxes_shell::nilesoft::SETUP_VALUE;
+    if let Some(d) = deskboxes_shell::reg::get_dword(k, v) {
+        return Some(d != 0);
+    }
+    let file = ops::data_dirs(data_root).first()?.join("settings.json");
+    let s: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    s.get("explorer_menus")?.as_bool()
+}
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
@@ -1093,7 +1143,10 @@ pub fn run(init: Init) -> i32 {
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let dpi = dx as f32;
-        let (pw, ph) = ((W * dpi / 96.0).round() as i32, (H * dpi / 96.0).round() as i32);
+        // Nilesoft Shell installed: ask whether to use its menus (as set before, else yes).
+        let nilesoft = (init.mode == Mode::Install && deskboxes_shell::nilesoft::installed()).then(|| nilesoft_now(init.data_root.as_deref()).unwrap_or(true));
+        let h = H + if nilesoft.is_some() { 84.0 } else { 0.0 };
+        let (pw, ph) = ((W * dpi / 96.0).round() as i32, (h * dpi / 96.0).round() as i32);
         let wa = mi.rcWork;
         let (x, y) = (wa.left + (wa.right - wa.left - pw) / 2, wa.top + (wa.bottom - wa.top - ph) / 2);
         let title = t(init.lang, if init.mode == Mode::Install { T::WindowInstall } else { T::WindowUninstall });
@@ -1123,6 +1176,7 @@ pub fn run(init: Init) -> i32 {
         let dir = init.dir.clone().or_else(|| installed.as_ref().map(|i| i.dir.clone())).unwrap_or_else(ops::default_dir);
         let page = match init.mode {
             Mode::Install if init.payload.is_none() => Page::Error,
+            Mode::Install if ops::os() == ops::Os::Older => Page::Unsupported,
             Mode::Install => Page::Welcome,
             Mode::Uninstall if installed.is_none() && init.dir.is_none() => Page::NotInstalled,
             Mode::Uninstall => Page::Confirm,
@@ -1138,6 +1192,8 @@ pub fn run(init: Init) -> i32 {
             payload: init.payload.map(Arc::new),
             autostart: installed.is_none() || ops::autostart_on(),
             start_menu: installed.is_none() || ops::start_menu_link().map(|l| l.exists()).unwrap_or(true),
+            nilesoft,
+            h,
             installed,
             running_at_start: ops::app_running(),
             dir,

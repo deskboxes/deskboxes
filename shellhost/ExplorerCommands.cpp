@@ -392,6 +392,15 @@ namespace dbx
         ows->SetSite(site.as<IServiceProvider>().get());
     }
 
+    void SetMenuSite(IContextMenu* cm, IShellItem* folder)
+    {
+        if (!cm || !folder) return;
+        com_ptr<IObjectWithSite> ows;
+        if (FAILED(cm->QueryInterface(IID_PPV_ARGS(ows.put())))) return;
+        auto site = winrt::make<ViewSite>(folder);
+        ows->SetSite(site.as<IServiceProvider>().get());
+    }
+
     bool ReadExplorerCommand(IExplorerCommand* c, IShellItemArray* items, MenuEntry& e, bool loadChildren)
     {
         EXPCMDSTATE st = ECS_ENABLED;

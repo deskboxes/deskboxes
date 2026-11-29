@@ -27,10 +27,43 @@ fn occupied(l: &MonitorLayout) -> HashSet<Cell> {
     l.loose.values().copied().collect()
 }
 
-/// Grid cells covered by boxes or widgets are not used for loose icons.
+/// Grid cells covered by boxes, widgets or an always-visible sidebar are not used for loose icons.
 fn blocked_by_boxes(l: &MonitorLayout, g: &Grid, c: Cell) -> bool {
     let r = g.cell_rect(c).inflate(-4.0);
-    l.boxes.iter().any(|b| b.rect.intersects(&r)) || l.widgets.iter().any(|w| w.rect.intersects(&r))
+    let k = l.roll.keep_out;
+    (k.w > 0.0 && k.intersects(&r)) || l.boxes.iter().any(|b| l.roll.block(b).intersects(&r)) || l.widgets.iter().any(|w| w.rect.intersects(&r))
+}
+
+/// The page shown's boxes and widgets out from under `strip` (an always-visible sidebar at an
+/// edge of `work`): each one it covers moves beside it, staying in the rest of the work area.
+/// The icons it covers move to free cells (and back once it is gone). True if anything moved.
+pub fn make_room(l: &mut MonitorLayout, strip: Rect, work: Rect, g: &Grid) -> bool {
+    if strip.w <= 0.0 {
+        return false;
+    }
+    let at_left = strip.x + strip.w / 2.0 < work.x + work.w / 2.0;
+    let room = if at_left { Rect::new(strip.right(), work.y, (work.right() - strip.right()).max(1.0), work.h) } else { Rect::new(work.x, work.y, (strip.x - work.x).max(1.0), work.h) };
+    let out = |r: Rect| -> Option<Rect> {
+        if !r.intersects(&strip) {
+            return None;
+        }
+        let x = if at_left { strip.right() + 8.0 } else { strip.x - 8.0 - r.w };
+        Some(Rect::new(x, r.y, r.w, r.h).clamp_into(&room))
+    };
+    let mut moved = false;
+    for b in &mut l.boxes {
+        if let Some(r) = out(b.rect) {
+            b.rect = r;
+            moved = true;
+        }
+    }
+    for w in &mut l.widgets {
+        if let Some(r) = out(w.rect) {
+            w.rect = r;
+            moved = true;
+        }
+    }
+    settle(l, g) || moved
 }
 
 /// First free cell in column-major order, starting at `from` (inclusive).
@@ -1229,6 +1262,56 @@ mod tests {
             assert!(!blocked_by_boxes(&l, &g, *c), "{c:?} still under the box");
         }
         assert!(!evict_from_boxes(&mut l, &g));
+    }
+
+    #[test]
+    fn icons_may_sit_where_a_box_rolls_down() {
+        let work = Rect::new(0.0, 0.0, 750.0, 980.0);
+        let g = Grid::new(work, 75.0, 98.0);
+        let mut l = MonitorLayout::default();
+        l.roll = crate::model::RollCtx { edges: true, work, header: 30.0, keep_out: Rect::default() };
+        let ks = keys(1);
+        reconcile(&mut l, &ks, &g);
+        // Docked at the top: only its title bar (row 0) is kept clear.
+        create_box(&mut l, Rect::new(300.0, 0.0, 140.0, 300.0), "B", BoxStyle::default());
+        move_to_grid_at(&mut l, &[(ks[0].clone(), Cell { col: 4, row: 1 })], &g);
+        assert!(!evict_from_boxes(&mut l, &g));
+        assert_eq!(l.loose[&ks[0]], Cell { col: 4, row: 1 });
+        // Roll-up turned off: the icon makes way for the open box.
+        l.roll.edges = false;
+        assert!(evict_from_boxes(&mut l, &g));
+        let c = l.loose[&ks[0]];
+        assert!(!blocked_by_boxes(&l, &g, c), "{c:?} still under the box");
+    }
+
+    #[test]
+    fn a_pinned_sidebar_moves_boxes_widgets_and_icons_out_of_its_way() {
+        let work = Rect::new(0.0, 0.0, 750.0, 980.0);
+        let g = Grid::new(work, 75.0, 98.0);
+        let mut l = MonitorLayout::default();
+        let ks = keys(2);
+        reconcile(&mut l, &ks, &g);
+        // An icon in the last column, a box and a widget at the right edge.
+        move_to_grid_at(&mut l, &[(ks[0].clone(), Cell { col: 9, row: 3 })], &g);
+        let b = create_box(&mut l, Rect::new(560.0, 100.0, 180.0, 200.0), "B", BoxStyle::default());
+        l.widgets.push(Widget { id: 900, kind: "clock".into(), rect: Rect::new(600.0, 500.0, 140.0, 100.0), ..Default::default() });
+        let strip = Rect::new(750.0 - 220.0, 0.0, 220.0, 980.0);
+        l.roll.keep_out = strip;
+        assert!(make_room(&mut l, strip, work, &g));
+        let br = l.boxes.iter().find(|x| x.id == b).unwrap().rect;
+        assert!(!br.intersects(&strip), "box {br:?} still under it");
+        assert_eq!((br.y, br.w, br.h), (100.0, 180.0, 200.0), "the box only moves across");
+        assert!(!l.widgets[0].rect.intersects(&strip));
+        let c = l.loose[&ks[0]];
+        assert!(!g.cell_rect(c).inflate(-4.0).intersects(&strip), "{c:?} still under it");
+        // Gone again: the icon goes back to its cell.
+        l.roll.keep_out = Rect::default();
+        assert!(settle(&mut l, &g));
+        assert_eq!(l.loose[&ks[0]], Cell { col: 9, row: 3 });
+        // Nothing under it: nothing moves.
+        l.roll.keep_out = strip;
+        assert!(make_room(&mut l, strip, work, &g));
+        assert!(!make_room(&mut l, strip, work, &g));
     }
 
     #[test]

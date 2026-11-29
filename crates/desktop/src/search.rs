@@ -119,8 +119,10 @@ pub struct Search {
     /// The panel is out; since when (sliding).
     pub panel: bool,
     pub panel_t: Instant,
-    /// The list scrolled down by, DIPs.
+    /// The list scrolled down by, DIPs (where it is going: see `search_scroll_shown`).
     pub scroll: f32,
+    /// Where the list was when it last started gliding, and when (smooth scrolling).
+    pub scroll_from: Option<(f32, Instant)>,
     pub hover_ctl: Option<PanelCtl>,
     /// Choosing the box to move the matches to (the list shows boxes).
     pub picking: bool,
@@ -164,6 +166,7 @@ impl Default for Search {
             panel: false,
             panel_t: past,
             scroll: 0.0,
+            scroll_from: None,
             hover_ctl: None,
             picking: false,
             hide_t: past,
@@ -241,11 +244,10 @@ impl App {
         Rect::new(p.right() - 32.0, p.y + 5.0, 26.0, p.h - 10.0)
     }
 
-    /// The magnifier in a box's title (left of +); while the pointer is on it, it opens into a
+    /// The magnifier in a box's title (left of the other buttons); while the pointer is on it, it opens into a
     /// small field that says "Search" (growing to the left).
     pub fn header_search_rect(&self, b: &BoxModel) -> Rect {
-        let a = self.header_layout(b).add;
-        let base = a.offset(-a.w - 2.0, 0.0);
+        let base = self.title_search_rect(b);
         let e = self.search_expand(b.id);
         if e <= 0.001 {
             return base;
@@ -285,8 +287,7 @@ impl App {
             return None;
         }
         let b = self.box_by_id(id)?;
-        let r = self.shown_rect(b);
-        Some((id, Rect::new(r.x + 6.0, r.y + 4.0, r.w - 12.0, header_h() - 8.0)))
+        Some((id, self.title_area(b)))
     }
 
     fn set_open(&mut self, open: bool) {
@@ -362,6 +363,7 @@ impl App {
         self.search.chips.clear();
         self.search.gen = self.search.gen.wrapping_add(1);
         self.search.scroll = 0.0;
+        self.search.scroll_from = None;
         if q.is_empty() && filter.is_none() {
             self.search.dim_t = None;
             self.search.picking = false;
@@ -541,6 +543,24 @@ impl App {
         1.0 + (target - 1.0) * t
     }
 
+    /// How far searching has gone in (0..1, with the others' fading): icons and boxes stop
+    /// blending into the wallpaper meanwhile, so the matches stand out.
+    pub fn search_unblend(&self) -> f32 {
+        match self.search.dim_t {
+            Some(t0) => ease_out(t0.elapsed().as_secs_f32() / DIM_S),
+            None => 0.0,
+        }
+    }
+
+    /// "Hide the others": how far a box without matches is gone (0 = there, 1 = gone; not
+    /// just rolled up, which a box that doesn't roll up can't be).
+    pub fn search_box_gone(&self, b: &BoxModel) -> f32 {
+        if self.search.dim_t.is_none() || !self.searching() || self.search.scope.is_some() || self.search_holds_open(b) {
+            return 0.0;
+        }
+        self.search_unblend() * self.hide_amount()
+    }
+
     /// "Hide the others" applies now: offered, on, and something searched for.
     pub fn search_hiding(&self) -> bool {
         self.settings.search.hide_toggle && self.settings.search.hide && self.search.scope.is_none() && self.searching()
@@ -576,6 +596,28 @@ impl App {
             || self.search.open_t.elapsed().as_secs_f32() < PILL_ANIM_S
             || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
             || self.search.dim_t.map(|t| t.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
+            || self.search.scroll_from.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < crate::app::SCROLL_S)
+    }
+
+    /// Where the results list is scrolled to as drawn: gliding to `scroll`, as a box's list does.
+    pub fn search_scroll_shown(&self) -> f32 {
+        let to = self.search.scroll;
+        match self.search.scroll_from {
+            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * crate::app::ease_out(t0.elapsed().as_secs_f32() / crate::app::SCROLL_S),
+            _ => to,
+        }
+    }
+
+    /// The results list scrolled to `s` (gliding there from where it is drawn).
+    fn set_search_scroll(&mut self, s: f32) {
+        let from = self.search_scroll_shown();
+        self.search.scroll = s;
+        if self.settings.extras.smooth_scroll && (from - s).abs() > 0.5 {
+            self.search.scroll_from = Some((from, Instant::now()));
+            crate::anim::set(true);
+        } else {
+            self.search.scroll_from = None;
+        }
     }
 
     /// Pointer moved: the pill wakes up under it (and its clear button).
@@ -661,6 +703,7 @@ impl App {
             VK_ESCAPE if self.search.picking => {
                 self.search.picking = false;
                 self.search.scroll = 0.0;
+                self.search.scroll_from = None;
                 self.ensure_row_visible();
                 return self.invalidate();
             }
@@ -871,11 +914,14 @@ impl App {
             return Ok(());
         }
         let (bg, fg, edge) = self.field_colors(light, 1.0);
-        r::fill_round(dc, rf(f), 5.0, bg)?;
-        r::stroke_round(dc, rf(f.inflate(-0.5)), 5.0, edge, 1.0)?;
+        let rad = crate::app::title_radius(3.0, f.h);
+        r::fill_round(dc, rf(f), rad, bg)?;
+        r::stroke_round(dc, rf(f.inflate(-0.5)), rad, edge, 1.0)?;
         if self.search.focused {
             let (ar, ag, ab) = crate::app::accent();
-            r::fill_round(dc, rf(Rect::new(f.x + 2.0, f.bottom() - 2.0, f.w - 4.0, 2.0)), 1.0, rgba(ar, ag, ab, 1.0))?;
+            r::push_clip(dc, rf(Rect::new(f.x, f.bottom() - 2.0, f.w, 2.0)));
+            r::fill_round(dc, rf(f), rad, rgba(ar, ag, ab, 1.0))?;
+            r::pop_clip(dc);
         }
         if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E721}", 20.0, f.h, 1, true) {
             r::draw_text(dc, &g, f.x + 4.0, f.y + (f.h - r::text_height(&g)) / 2.0, Color { a: 0.7, ..fg })?;
@@ -1046,7 +1092,7 @@ impl App {
             return Some(PanelCtl::Chip(*cat));
         }
         if let Some(l) = pl.list.filter(|l| l.contains(p)) {
-            let i = ((p.y - l.y + self.search.scroll) / ROW_H).floor() as usize;
+            let i = ((p.y - l.y + self.search_scroll_shown()) / ROW_H).floor() as usize;
             return (i < pl.count).then_some(PanelCtl::Row(i));
         }
         for (r, c) in [(pl.make, PanelCtl::Make), (pl.mv, PanelCtl::Move), (pl.cancel, PanelCtl::Cancel)] {
@@ -1094,10 +1140,12 @@ impl App {
             Some(PanelCtl::Move) => {
                 self.search.picking = true;
                 self.search.scroll = 0.0;
+                self.search.scroll_from = None;
             }
             Some(PanelCtl::Cancel) => {
                 self.search.picking = false;
                 self.search.scroll = 0.0;
+                self.search.scroll_from = None;
                 self.ensure_row_visible();
             }
             None => {}
@@ -1114,11 +1162,36 @@ impl App {
         }
         if let Some(pl) = self.panel_layout() {
             let max = (pl.count.saturating_sub(pl.rows)) as f32 * ROW_H;
-            self.search.scroll = (self.search.scroll - delta as f32 / 120.0 * ROW_H * 1.5).clamp(0.0, max);
+            // (From where it is going, so quick turns of the wheel add up.)
+            self.set_search_scroll((self.search.scroll - delta as f32 / 120.0 * ROW_H * 1.5).clamp(0.0, max));
             self.search_hover(p);
             self.invalidate();
         }
         true
+    }
+
+    /// The results' scroll bar.
+    pub fn search_track(&self) -> Option<crate::scrollbar::Track> {
+        let pl = self.panel_layout()?;
+        let l = pl.list?;
+        let max = (pl.count.saturating_sub(pl.rows)) as f32 * ROW_H;
+        let w = crate::scrollbar::ZONE_W;
+        (max > 0.0).then(|| crate::scrollbar::Track {
+            zone: Rect::new(l.right() - w, l.y, w + 4.0, l.h),
+            y: l.y,
+            h: l.h,
+            view: l.h,
+            max,
+            s: self.search_scroll_shown(),
+            edge: l.right() - 1.0,
+            at_right: true,
+        })
+    }
+
+    /// The results scrolled to `s` at once (their bar held).
+    pub fn search_scroll_jump(&mut self, s: f32) {
+        self.search.scroll = s;
+        self.search.scroll_from = None;
     }
 
     /// The list scrolled so the current match is in it.
@@ -1130,9 +1203,9 @@ impl App {
         let y = self.search.cur as f32 * ROW_H;
         let h = pl.rows as f32 * ROW_H;
         if y < self.search.scroll {
-            self.search.scroll = y;
+            self.set_search_scroll(y);
         } else if y + ROW_H > self.search.scroll + h {
-            self.search.scroll = y + ROW_H - h;
+            self.set_search_scroll(y + ROW_H - h);
         }
     }
 
@@ -1175,7 +1248,7 @@ impl App {
         let rows = n.div_ceil(cols).min(4);
         let (w, h) = (cols as f32 * self.grid.cell_w + 2.0 * PAD, header_h() + rows as f32 * self.grid.cell_h + 8.0);
         let want = Rect::new(self.work.x + (self.work.w - w) / 2.0, self.work.y + (self.work.h - h) / 2.0, w, h);
-        let r = deskboxes_core::pages::clear_spot(&self.layout, want, &self.work);
+        let r = deskboxes_core::pages::clear_spot(&self.layout, want, &self.room());
         let title = self.results_title();
         let style = self.settings.default_style.clone();
         let mut id = 0;
@@ -1304,14 +1377,15 @@ impl App {
         // The list.
         if let Some(lr) = pl.list.map(o) {
             r::push_clip(dc, rf(lr));
-            let first = (self.search.scroll / ROW_H).floor() as usize;
+            let scroll = self.search_scroll_shown();
+            let first = (scroll / ROW_H).floor() as usize;
             let targets = if self.search.picking { self.move_targets() } else { vec![] };
             if pl.count == 0 && !self.search.picking {
                 let l = self.gpu.label(&self.tip_tf, t(self.lang, S::NoResults), iw, 20.0, 1, false)?;
                 r::draw_text(dc, &l, lr.x + 12.0, lr.y + (ROW_H - r::text_height(&l)) / 2.0, Color { a: fg.a * 0.6, ..fg })?;
             }
             for i in first..pl.count.min(first + pl.rows + 1) {
-                let row = Rect::new(lr.x, lr.y + i as f32 * ROW_H - self.search.scroll, lr.w, ROW_H);
+                let row = Rect::new(lr.x, lr.y + i as f32 * ROW_H - scroll, lr.w, ROW_H);
                 if !self.search.picking && i == self.search.cur {
                     r::fill_round(dc, rf(row.inflate(-1.0)), 6.0, accent(0.22))?;
                     r::fill_round(dc, rf(Rect::new(row.x + 1.0, row.y + 12.0, 3.0, ROW_H - 24.0)), 1.5, accent(1.0))?;
@@ -1353,10 +1427,8 @@ impl App {
             r::pop_clip(dc);
             // More than fits: a thin bar showing where the list is.
             if pl.count > pl.rows {
-                let total = pl.count as f32 * ROW_H;
-                let bh = (lr.h * lr.h / total).max(18.0);
-                let by = lr.y + (lr.h - bh) * (self.search.scroll / (total - lr.h).max(1.0));
-                r::fill_round(dc, rf(Rect::new(lr.right() - 3.0, by, 2.0, bh)), 1.0, soft(0.35))?;
+                let dy = lr.y - pl.list.map(|l| l.y).unwrap_or(lr.y);
+                self.paint_bar(dc, crate::scrollbar::Bar::Results, soft(1.0), 1.0, dy)?;
             }
         }
         // Buttons.
