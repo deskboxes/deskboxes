@@ -11,6 +11,14 @@
 </h1>
 
 <p align="center">
+  <img src="docs/media/deskboxes.gif" alt="A messy desktop sorted into boxes, a box rolling up at the screen edge, and switching desktop pages" width="900">
+</p>
+
+<p align="center">
+  Free desktop organizer for Windows 11. A Fences alternative. <a href="https://github.com/deskboxes/deskboxes/releases/latest">Download</a>
+</p>
+
+<p align="center">
   <span>A desktop organizer for Windows 11. Keep your desktop icons in boxes you can move, roll up, tab and color, let new files sort themselves, and put widgets on your wallpaper.</span>
 </p>
 
