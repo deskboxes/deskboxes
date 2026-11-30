@@ -214,6 +214,7 @@ pub fn start(dir: PathBuf, auto: bool) {
                 if due || forced {
                     check(&dir);
                 }
+                crate::telemetry::daily(&dir);
                 forced = wait(Duration::from_secs(3600));
             }
         })

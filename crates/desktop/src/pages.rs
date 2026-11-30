@@ -1142,6 +1142,8 @@ pub enum Ask {
     Info,
     /// Use Nilesoft Shell's menus? (once, `App::nilesoft_offer`)
     Nilesoft,
+    /// Turn the usage ping on? (once, `App::telemetry_offer`)
+    Telemetry,
 }
 
 impl App {
@@ -1454,10 +1456,12 @@ impl App {
             }
             Ask::Import(path) if ok => self.import_all(&path),
             Ask::Nilesoft => self.set_nilesoft(ok),
+            Ask::Telemetry => self.set_telemetry(ok),
             _ => {}
         }
         // (Waiting for this one to close.)
         self.nilesoft_offer();
+        self.telemetry_offer();
         self.invalidate();
     }
 

@@ -188,7 +188,8 @@ impl App {
             profile: std::env::var("USERPROFILE").unwrap_or_default(),
             main_screen: self.main_screen_id(),
             items,
-            settings: serde_json::to_value(&self.settings).map_err(|e| e.to_string())?,
+            // (Without this PC's usage ping ID and answer.)
+            settings: serde_json::to_value(Settings { telemetry: Default::default(), ..self.settings.clone() }).map_err(|e| e.to_string())?,
             layout: serde_json::to_value(&self.layout).map_err(|e| e.to_string())?,
             saved,
         };
@@ -272,6 +273,7 @@ impl App {
         let mut settings: Settings = serde_json::from_value(e.settings).unwrap_or_else(|_| self.settings.clone());
         // (This PC's own: Deskboxes is on here.)
         settings.enabled = self.settings.enabled;
+        settings.telemetry = self.settings.telemetry.clone();
         let dir = self.saved_dir();
         for (id, v) in e.saved {
             if persist::layout_path(&dir, &id).exists() {

@@ -1141,6 +1141,14 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
             setup_answer = true;
         }
     }
+    // Setup's answer about the usage ping, taken over the same way.
+    if args.desktop_dir.is_none() && crate::telemetry::take_setup_answer(&mut settings.telemetry) {
+        if !fresh_install && persist::save_settings(&paths.settings, &settings).is_ok() {
+            crate::telemetry::forget_setup_answer();
+        } else {
+            setup_answer = true;
+        }
+    }
     crate::az::set_bar(settings.az.letter_bar);
     if args.enable && !settings.enabled {
         // Started by the user on purpose (Start menu, setup): on again.
@@ -1351,6 +1359,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     };
     let first_run = !persist::layout_path(&paths.layouts, &read_name).exists();
     let template_pending = args.first_run_template || (fresh_install && first_run && args.desktop_dir.is_none());
+    if fresh_install && first_run && args.desktop_dir.is_none() {
+        // A new install: setup asked about the usage ping (a quiet one didn't: it stays off).
+        settings.telemetry.asked = true;
+    }
     let seed: Vec<Item> = snap.as_ref().filter(|s| s.icon_px == icon_px).map(|s| s.items.clone()).unwrap_or_default();
     let first_icon_id = snap.as_ref().map(|s| s.icons.len() as u32).unwrap_or(0);
     let seeded = !seed.is_empty();
@@ -1651,6 +1663,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     app.watch_device();
     app.register_above_hotkey();
     app.above_poll();
+    crate::telemetry::set(&app.paths.update, &app.settings.telemetry);
     crate::update::start(app.paths.update.clone(), app.settings.update.auto);
     APP.with(|a| *a.borrow_mut() = Some(app));
 
@@ -4136,6 +4149,7 @@ impl App {
         self.fill_folder_boxes();
         if first && self.template_pending {
             self.template_pending = false;
+            self.save_settings_soon();
             log::info!("first run: the default boxes");
             // New icons are on the main screen (with the pointer on another one, the template
             // found none there: 2026-11-24).
@@ -4512,7 +4526,7 @@ impl App {
             .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>()))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
-        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, crate::update::status());
+        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
         serde_json::to_string(&(boxes, &self.settings.default_style, &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
     }
 
@@ -4681,6 +4695,7 @@ impl App {
             "select": self.select_json(),
             "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position },
             "hide": { "doubleClick": self.settings.hide.double_click },
+            "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId)) },
             "update": {
                 "auto": self.settings.update.auto,
                 "status": &upd,
@@ -4779,6 +4794,7 @@ impl App {
         persist::save_settings(&self.paths.settings, &self.settings)?;
         if std::mem::take(&mut self.setup_answer) {
             reg::delete_value(nilesoft::SETUP_VALUE.0, nilesoft::SETUP_VALUE.1);
+            crate::telemetry::forget_setup_answer();
         }
         Ok(())
     }
@@ -4987,6 +5003,7 @@ impl App {
                 self.new_folder_box(&p, at);
                 self.send_settings(false, None);
             }
+            ("telemetry", "on") => self.set_telemetry(val.as_bool().unwrap_or(false)),
             ("update", k) => match k {
                 "auto" => {
                     self.settings.update.auto = val.as_bool().unwrap_or(true);
@@ -5781,6 +5798,7 @@ impl App {
                 // A screen disconnected before the host was there.
                 self.next_screen_notice();
                 self.nilesoft_offer();
+                self.telemetry_offer();
                 self.warm_item_menu();
             }
             // The host opened the menu, but nothing of it was on a screen (WinUI after a sleep).

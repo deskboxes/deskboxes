@@ -584,6 +584,14 @@ namespace dbx
             }
             x += Card(L"&#xE823;", Str(L"autostart"), Str(L"autostartDesc"), Toggle(L"Autostart", app.GetNamedBoolean(L"autostart", false)));
             x += Card(L"&#xE7E8;", Str(L"disable"), Str(L"disableDesc"), Btn(L"Disable", Str(L"disableButton")));
+            // The usage ping: off unless turned on here, in setup or in the one-time question.
+            auto tel = g.data.GetNamedObject(L"telemetry", JsonObject());
+            x += Section(Str(L"telemetryHead"));
+            x += Note(Str(L"telemetryNote"));
+            x += Card(L"&#xE9D9;", Str(L"telemetry"), Str(L"telemetryDesc"), Toggle(L"Telemetry", tel.GetNamedBoolean(L"on", false)));
+            x += Card(L"&#xE943;", Str(L"telemetrySent"), Str(L"telemetrySentDesc"), Btn(L"TelemetrySent", Str(L"telemetrySentButton")));
+            x += Card(L"&#xE72E;", Str(L"telemetryPolicy"), L"",
+                      L"<HyperlinkButton Content=\"PRIVACY.md\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
             return x;
         }
 
@@ -3845,6 +3853,21 @@ namespace dbx
             OnToggle(root, L"Privacy", L"app", L"privacy");
             OnCombo(root, L"Language", [](std::wstring v) { Send(L"app", 0, L"language", JsonValue::CreateStringValue(v)); });
             OnClick(root, L"Disable", L"app", 0, L"disable");
+            OnToggle(root, L"Telemetry", L"telemetry", L"on");
+            if (auto b = Find<muxc::Button>(root, L"TelemetrySent"))
+                b.Click([](auto&& sender, auto&&)
+                    {
+                        muxc::TextBlock text;
+                        text.Text(g.data.GetNamedObject(L"telemetry", JsonObject()).GetNamedString(L"payload", L""));
+                        text.FontFamily(mux::Media::FontFamily(L"Cascadia Mono, Consolas"));
+                        text.IsTextSelectionEnabled(true);
+                        text.TextWrapping(mux::TextWrapping::Wrap);
+                        text.MaxWidth(420);
+                        muxc::Flyout fl;
+                        fl.Placement(muxc::Primitives::FlyoutPlacementMode::Bottom);
+                        fl.Content(text);
+                        fl.ShowAt(sender.template as<muxc::Button>());
+                    });
             // Report a bug
             if (auto b = Find<muxc::Button>(root, L"BugForm"))
                 b.Click([](auto&&, auto&&)
@@ -4751,6 +4774,10 @@ namespace dbx
         gd.text = data.GetNamedString(L"kind", L"confirm") == L"text";
         auto s = [&](const wchar_t* k) { return Esc(std::wstring(data.GetNamedString(k, L"").c_str())); };
         std::wstring body = s(L"body");
+        // (A line break in an attribute reads as a space unless written out.)
+        for (size_t i = body.find(L'\n'); i != std::wstring::npos; i = body.find(L'\n', i)) body.replace(i, 1, L"&#10;");
+        // A question of consent: two like buttons, and Enter is not a yes.
+        bool even = data.GetNamedBoolean(L"even", false);
         // ContentDialog's look: the title (Subtitle), the text, the field; the buttons in a band
         // at the bottom. It comes in as ContentDialog does: fading in, from 1.05 times its size.
         std::wstring x = LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Name="Root" Opacity="0" RenderTransformOrigin="0.5,0.5">
@@ -4772,7 +4799,7 @@ namespace dbx
         if (s(L"cancel").empty())
             x += LR"(<Button x:Name="Ok" Grid.Column="1" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content=")" + s(L"ok") + LR"("/>)";
         else
-            x += LR"(<Button x:Name="Ok" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content=")" + s(L"ok") + LR"("/>
+            x += std::wstring(L"<Button x:Name=\"Ok\" ") + (even ? L"" : L"Style=\"{StaticResource AccentButtonStyle}\" ") + LR"(HorizontalAlignment="Stretch" Content=")" + s(L"ok") + LR"("/>
 <Button x:Name="Cancel" Grid.Column="1" HorizontalAlignment="Stretch" Content=")" + s(L"cancel") + LR"("/>)";
         x += LR"(</Grid></Grid>)";
         mux::FrameworkElement root{ nullptr };
@@ -4813,7 +4840,7 @@ namespace dbx
         // child's) is a cycle that would keep each closed dialog's tree alive.
         winrt::weak_ref<mux::FrameworkElement> weakRoot{ root };
         // Its real height once laid out (the text wraps).
-        root.Loaded([weakRoot, place](auto&&, auto&&)
+        root.Loaded([weakRoot, place, even](auto&&, auto&&)
         {
             auto root = weakRoot.get();
             if (!root) return;
@@ -4825,7 +4852,7 @@ namespace dbx
                 f.Focus(mux::FocusState::Programmatic);
                 f.SelectAll();
             }
-            else if (auto b = Find<muxc::Button>(root, L"Ok")) b.Focus(mux::FocusState::Programmatic);
+            else if (auto b = Find<muxc::Button>(root, even ? L"Cancel" : L"Ok")) b.Focus(mux::FocusState::Programmatic);
         });
         auto ok = Find<muxc::Button>(root, L"Ok");
         if (auto f = Find<muxc::TextBox>(root, L"Field"))
@@ -4836,7 +4863,7 @@ namespace dbx
         if (ok) ok.Click([weakRoot](auto&&, auto&&) { if (auto root = weakRoot.get()) DialogEnd(root, true); });
         if (auto b = Find<muxc::Button>(root, L"Cancel"))
             b.Click([weakRoot](auto&&, auto&&) { if (auto root = weakRoot.get()) DialogEnd(root, false); });
-        root.KeyDown([weakRoot](auto&&, mux::Input::KeyRoutedEventArgs const& e)
+        root.KeyDown([weakRoot, even](auto&&, mux::Input::KeyRoutedEventArgs const& e)
         {
             auto root = weakRoot.get();
             if (!root) return;
@@ -4846,6 +4873,8 @@ namespace dbx
                 // (Enter on Cancel is Cancel's own click.)
                 auto focused = mux::Input::FocusManager::GetFocusedElement(root.XamlRoot()).try_as<muxc::Button>();
                 if (focused && focused.Name() == L"Cancel") return;
+                // (Enter on Yes is Yes' own click; anywhere else it is no answer.)
+                if (even) return;
                 e.Handled(true);
                 DialogEnd(root, true);
             }

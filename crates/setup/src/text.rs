@@ -43,6 +43,8 @@ pub enum T {
     Footnote,
     RunningNote,
     Cancel,
+    Next,
+    Back,
     Install,
     Update,
     Reinstall,
@@ -120,6 +122,8 @@ pub fn t(l: Lang, k: T) -> &'static str {
         Footnote => ("For your account only · {} MB", "Tylko dla Twojego konta · {} MB"),
         RunningNote => ("Deskboxes is running: setup closes it and opens it again when it is done.", "Deskboxes działa: instalator zamknie go i otworzy ponownie po zakończeniu."),
         Cancel => ("Cancel", "Anuluj"),
+        Next => ("Next", "Dalej"),
+        Back => ("Back", "Wstecz"),
         Install => ("Install", "Zainstaluj"),
         Update => ("Update", "Aktualizuj"),
         Reinstall => ("Reinstall", "Zainstaluj ponownie"),
@@ -195,6 +199,15 @@ pub fn t(l: Lang, k: T) -> &'static str {
         Lang::En => en,
         Lang::Pl => pl,
     }
+}
+
+/// The app's own words (the usage ping's page says the same as the app's question).
+pub fn app(l: Lang, k: deskboxes_i18n::S) -> &'static str {
+    let l = match l {
+        Lang::En => deskboxes_i18n::Lang::En,
+        Lang::Pl => deskboxes_i18n::Lang::Pl,
+    };
+    deskboxes_i18n::t(l, k)
 }
 
 /// `t` with each `{}` replaced by the next argument.

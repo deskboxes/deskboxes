@@ -702,6 +702,8 @@ pub struct InstallOptions {
     pub shortcut_desc: String,
     /// Settings › Nilesoft Shell, when setup asked (Shell is installed).
     pub nilesoft: Option<bool>,
+    /// The usage ping, when setup asked: its install ID, or "" for no.
+    pub telemetry: Option<String>,
 }
 
 pub fn install(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report)) -> Result<bool, Failure> {
@@ -815,6 +817,11 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
         let (k, v) = deskboxes_shell::nilesoft::SETUP_VALUE;
         log(&format!("nilesoft menus: {on} -> {:?}", deskboxes_shell::reg::set_dword(k, v, on as u32)));
     }
+    if let Some(id) = &o.telemetry {
+        // (As above. The log says only whether it is on.)
+        let (k, v) = deskboxes_shell::telemetry::SETUP_VALUE;
+        log(&format!("usage ping: {} -> {:?}", !id.is_empty(), deskboxes_shell::reg::set_string(k, v, id)));
+    }
     let menu = register_menu_package(&o.dir, o.ask_admin);
     log(&format!("desktop menu package registered: {menu}"));
     if o.start_menu {
@@ -904,6 +911,8 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     deskboxes_shell::nilesoft::unregister();
     deskboxes_shell::nilesoft::remove_copies();
     remove_shortcut_if_ours(Some(&o.dir));
+    // (An answer Deskboxes never started to take over.)
+    deskboxes_shell::reg::delete_value(deskboxes_shell::telemetry::SETUP_VALUE.0, deskboxes_shell::telemetry::SETUP_VALUE.1);
     delete_key(UNINSTALL_KEY);
     report(Report::Fraction(0.45));
 
