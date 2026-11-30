@@ -188,6 +188,7 @@ fn main() {
                         ask_admin: false,
                         shortcut_desc: text::t(lang, text::T::ShortcutDesc).into(),
                         nilesoft: None,
+                        telemetry: None,
                     };
                     exit_code(ops::install(p, &o, &report).map(|_| ()))
                 }

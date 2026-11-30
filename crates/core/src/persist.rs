@@ -42,6 +42,7 @@ pub fn load_settings(path: &Path) -> Settings {
         s.icons.tint_strength = 1.0;
         s.icons.fx_v = 2;
     }
+    s.telemetry.tidy();
     s
 }
 
@@ -212,6 +213,37 @@ mod tests {
         m.loose.insert(crate::model::ItemKey("k".into()), crate::geom::Cell { col: 2, row: 3 });
         let l = Layout { schema: LAYOUT_SCHEMA, topology: "t".into(), monitor: m.clone() };
         assert_eq!(layout_bytes("t", &m), serde_json::to_vec_pretty(&l).unwrap());
+    }
+    #[test]
+    fn no_usage_ping_unless_turned_on() {
+        let dir = std::env::temp_dir().join(format!("dbx-core-ping-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.json");
+        // New, and from a version without it: off, not asked.
+        assert_eq!(load_settings(&p).telemetry, Default::default());
+        std::fs::write(&p, br#"{ "schema": 1, "language": "pl" }"#).unwrap();
+        let mut s = load_settings(&p);
+        assert_eq!((s.telemetry.on, s.telemetry.asked, s.telemetry.id.as_str()), (false, false, ""));
+        // No: asked, and nothing made.
+        assert!(s.telemetry.set(false, || panic!("no ID without consent")));
+        assert_eq!((s.telemetry.on, s.telemetry.asked, s.telemetry.id.as_str()), (false, true, ""));
+        // Yes; the same ID as long as it stays on.
+        assert!(s.telemetry.set(true, || "first-id".into()));
+        assert!(!s.telemetry.set(true, || "other-id".into()));
+        save_settings(&p, &s).unwrap();
+        assert_eq!(load_settings(&p).telemetry.id, "first-id");
+        // Off: the ID is gone from the file; on again: a new one.
+        assert!(s.telemetry.set(false, || panic!("no ID without consent")));
+        save_settings(&p, &s).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("first-id"));
+        assert!(s.telemetry.set(true, || "second-id".into()));
+        assert_eq!(s.telemetry.id, "second-id");
+        // A file edited by hand: an ID without consent goes, and so does consent without an ID.
+        std::fs::write(&p, br#"{ "telemetry": { "on": false, "asked": true, "id": "left" } }"#).unwrap();
+        assert_eq!(load_settings(&p).telemetry.id, "");
+        std::fs::write(&p, br#"{ "telemetry": { "on": true, "asked": true, "id": "" } }"#).unwrap();
+        assert!(!load_settings(&p).telemetry.on);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn civil() {

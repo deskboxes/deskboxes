@@ -699,6 +699,45 @@ pub struct Settings {
     pub explorer_menus: bool,
     /// Asked about `explorer_menus` already (setup, the one-time Nilesoft dialog, or Settings).
     pub explorer_menus_asked: bool,
+    /// The daily usage ping (docs/PRIVACY.md): off unless the user turns it on.
+    pub telemetry: TelemetrySettings,
+}
+
+/// Settings › General › Usage ping. Consent is only ever the user's own choice: in setup, in the
+/// one-time question, or in Settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetrySettings {
+    pub on: bool,
+    /// Asked already (setup, the one-time question, or the switch in Settings): never asked again.
+    pub asked: bool,
+    /// The random install ID; only there while the ping is on.
+    pub id: String,
+}
+
+impl TelemetrySettings {
+    /// The user's answer. Turning it on takes `new_id`; turning it off deletes the ID, so turning
+    /// it on again starts with a new one. Returns whether anything changed.
+    pub fn set(&mut self, on: bool, new_id: impl FnOnce() -> String) -> bool {
+        let was = self.clone();
+        self.asked = true;
+        if !on {
+            self.on = false;
+            self.id.clear();
+        } else if !self.on || self.id.is_empty() {
+            self.id = new_id();
+            self.on = !self.id.is_empty();
+        }
+        *self != was
+    }
+
+    /// No ID without consent, and no consent without an ID (an edited or damaged settings file).
+    pub fn tidy(&mut self) {
+        if !self.on || self.id.is_empty() {
+            self.on = false;
+            self.id.clear();
+        }
+    }
 }
 
 /// The calendar widgets' events and holidays: one list for all of them, kept with the settings
@@ -851,6 +890,7 @@ impl Default for Settings {
             lock_all: false,
             explorer_menus: false,
             explorer_menus_asked: false,
+            telemetry: TelemetrySettings::default(),
             az: AzSettings::default(),
             search: SearchSettings::default(),
             icons: IconSettings::default(),

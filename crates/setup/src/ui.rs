@@ -8,8 +8,9 @@
 use crate::gfx::{Font, Gfx, Rect, TextOpts};
 use crate::ops::{self, Failure, InstallOptions, Installed, Report, Step, UninstallOptions};
 use crate::payload::Payload;
-use crate::text::{t, tf, Lang, T};
+use crate::text::{app as app_text, t, tf, Lang, T};
 use crate::theme::{Theme, C};
+use deskboxes_i18n::S;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,6 +45,7 @@ const G_FOLDER: char = '\u{E8B7}';
 const G_AUTOSTART: char = '\u{E823}';
 const G_START: char = '\u{E71D}';
 const G_MENU: char = '\u{E8FD}';
+const G_PING: char = '\u{E9D9}';
 const G_PLAY: char = '\u{E768}';
 const G_DELETE: char = '\u{E74D}';
 const G_DOWNLOAD: char = '\u{E896}';
@@ -61,6 +63,7 @@ enum Id {
     Autostart,
     StartMenu,
     Nilesoft,
+    Telemetry,
     LaunchNow,
     RemoveData,
     Primary,
@@ -70,6 +73,8 @@ enum Id {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Welcome,
+    /// The usage ping (docs/PRIVACY.md): asked once, off until turned on.
+    Telemetry,
     Work,
     Done,
     Error,
@@ -128,6 +133,13 @@ struct App {
     start_menu: bool,
     /// Nilesoft Shell is installed: use its menus (None: not installed, not asked).
     nilesoft: Option<bool>,
+    /// Ask about the usage ping (not asked or answered before).
+    ask_telemetry: bool,
+    telemetry: bool,
+    /// Its install ID, made when the user goes past the page with it on.
+    telemetry_id: String,
+    /// The install (and the ping after it), so closing the window can wait for it.
+    worker: Option<std::thread::JoinHandle<()>>,
     /// Window height (DIPs): taller when the Nilesoft card is there.
     h: f32,
     launch_now: bool,
@@ -246,7 +258,7 @@ impl App {
         let mut busy = false;
 
         // Hover and switch animations.
-        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
+        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::Telemetry, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
         for id in ids {
             let target = if self.hot == Some(id) { 1.0 } else { 0.0 };
             let v = self.hover.entry(id).or_insert(0.0);
@@ -259,6 +271,7 @@ impl App {
                 Id::Autostart => self.autostart,
                 Id::StartMenu => self.start_menu,
                 Id::Nilesoft => self.nilesoft.unwrap_or(false),
+                Id::Telemetry => self.telemetry,
                 Id::LaunchNow => self.launch_now,
                 Id::RemoveData => self.remove_data,
                 _ => continue,
@@ -587,6 +600,12 @@ impl App {
                     self.note(7, ny, self.s(T::RunningNote));
                 }
             }
+            Page::Telemetry => {
+                y = self.page_title(0, y, app_text(lang, S::TelemetryTitle));
+                y = self.hero(1, y, Hero::App, app_text(lang, S::TelemetryBody), None);
+                y = self.card(2, y, G_PING, app_text(lang, S::TelemetrySwitch), Some(app_text(lang, S::TelemetrySwitchDesc)), Control::Toggle(Id::Telemetry, self.telemetry));
+                self.note(3, y + 8.0, app_text(lang, S::TelemetryChange));
+            }
             Page::Work => {
                 let title = match self.mode {
                     Mode::Uninstall => T::Uninstalling,
@@ -660,13 +679,15 @@ impl App {
     /// (secondary, primary) buttons: label and enabled.
     fn footer_buttons(&self) -> (Option<(T, bool)>, Option<(T, bool)>) {
         match self.page {
-            Page::Welcome => {
+            Page::Welcome if self.ask_telemetry => (Some((T::Cancel, true)), Some((T::Next, true))),
+            Page::Welcome | Page::Telemetry => {
                 let primary = match &self.installed {
                     None => T::Install,
                     Some(i) if self.payload.as_ref().map(|p| p.header.app_version == i.version).unwrap_or(false) => T::Reinstall,
                     Some(_) => T::Update,
                 };
-                (Some((T::Cancel, true)), Some((primary, true)))
+                let back = if self.page == Page::Telemetry { T::Back } else { T::Cancel };
+                (Some((back, true)), Some((primary, true)))
             }
             Page::Work => (Some((T::Cancel, false)), None),
             Page::Done => (None, Some((T::Finish, true))),
@@ -740,15 +761,26 @@ impl App {
             Id::Autostart => self.autostart = !self.autostart,
             Id::StartMenu => self.start_menu = !self.start_menu,
             Id::Nilesoft => self.nilesoft = self.nilesoft.map(|on| !on),
+            Id::Telemetry => self.telemetry = !self.telemetry,
             Id::LaunchNow => self.launch_now = !self.launch_now,
             Id::RemoveData => self.remove_data = !self.remove_data,
             Id::Secondary => match self.page {
                 Page::Error if !matches!(self.failure, Some(Failure::NoPayload)) => return After::Close,
                 Page::Welcome | Page::Confirm => return After::Close,
+                Page::Telemetry => self.set_page(Page::Welcome),
                 _ => {}
             },
             Id::Primary => match self.page {
+                Page::Welcome if self.ask_telemetry => self.set_page(Page::Telemetry),
                 Page::Welcome => self.start_work(),
+                Page::Telemetry => {
+                    if !self.telemetry {
+                        self.telemetry_id.clear();
+                    } else if self.telemetry_id.is_empty() {
+                        self.telemetry_id = deskboxes_shell::telemetry::new_id();
+                    }
+                    self.start_work();
+                }
                 Page::Confirm => self.start_work(),
                 Page::Done => {
                     if !self.launched && self.launch_now {
@@ -847,18 +879,25 @@ impl App {
                     self.set_page(Page::Error);
                     return;
                 };
-                let o = InstallOptions { dir: self.dir.clone(), autostart: self.autostart, start_menu: self.start_menu, launch: false, update: false, ask_admin: true, shortcut_desc: self.s(T::ShortcutDesc).into(), nilesoft: self.nilesoft };
-                std::thread::spawn(move || {
+                let o = InstallOptions { dir: self.dir.clone(), autostart: self.autostart, start_menu: self.start_menu, launch: false, update: false, ask_admin: true, shortcut_desc: self.s(T::ShortcutDesc).into(), nilesoft: self.nilesoft, telemetry: self.ask_telemetry.then(|| self.telemetry_id.clone()) };
+                self.worker = Some(std::thread::spawn(move || {
                     deskboxes_shell::com_sta();
                     let rep = |r: Report| send(&tx, r);
                     match ops::install(&p, &o, &rep) {
-                        Ok(launched) => rep(Report::Done(launched)),
+                        Ok(launched) => {
+                            rep(Report::Done(launched));
+                            // Turned on just now: the one "installed" ping.
+                            if let Some(id) = o.telemetry.as_deref().filter(|id| !id.is_empty()) {
+                                let r = deskboxes_shell::telemetry::send(id, &p.header.app_version, true);
+                                ops::log(&format!("installed ping: {r:?}"));
+                            }
+                        }
                         Err(f) => {
                             ops::log(&format!("install failed: {f:?}"));
                             rep(Report::Failed(f))
                         }
                     }
-                });
+                }));
             }
             Mode::Uninstall => {
                 let o = UninstallOptions { dir: self.dir.clone(), remove_data: self.remove_data, data_root: self.data_root.clone() };
@@ -922,6 +961,20 @@ fn nilesoft_now(data_root: Option<&std::path::Path>) -> Option<bool> {
     let file = ops::data_dirs(data_root).first()?.join("settings.json");
     let s: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
     s.get("explorer_menus")?.as_bool()
+}
+
+/// The usage ping was answered before (in setup or in Deskboxes): not asked again.
+fn telemetry_answered(data_root: Option<&std::path::Path>) -> bool {
+    let (k, v) = deskboxes_shell::telemetry::SETUP_VALUE;
+    if deskboxes_shell::reg::get_string(k, v).is_some() {
+        return true;
+    }
+    let read = || {
+        let file = ops::data_dirs(data_root).first()?.join("settings.json");
+        let s: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        s.get("telemetry")?.get("asked")?.as_bool()
+    };
+    read().unwrap_or(false)
 }
 
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -1145,6 +1198,7 @@ pub fn run(init: Init) -> i32 {
         let dpi = dx as f32;
         // Nilesoft Shell installed: ask whether to use its menus (as set before, else yes).
         let nilesoft = (init.mode == Mode::Install && deskboxes_shell::nilesoft::installed()).then(|| nilesoft_now(init.data_root.as_deref()).unwrap_or(true));
+        let ask_telemetry = init.mode == Mode::Install && !telemetry_answered(init.data_root.as_deref());
         let h = H + if nilesoft.is_some() { 84.0 } else { 0.0 };
         let (pw, ph) = ((W * dpi / 96.0).round() as i32, (h * dpi / 96.0).round() as i32);
         let wa = mi.rcWork;
@@ -1193,6 +1247,10 @@ pub fn run(init: Init) -> i32 {
             autostart: installed.is_none() || ops::autostart_on(),
             start_menu: installed.is_none() || ops::start_menu_link().map(|l| l.exists()).unwrap_or(true),
             nilesoft,
+            ask_telemetry,
+            telemetry: false,
+            telemetry_id: String::new(),
+            worker: None,
             h,
             installed,
             running_at_start: ops::app_running(),
@@ -1246,6 +1304,13 @@ pub fn run(init: Init) -> i32 {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
+        }
+        // (A ping still on its way: a moment for it. The window is gone already.)
+        if let Some(w) = APP.with(|a| a.borrow_mut().as_mut().and_then(|a| a.worker.take())) {
+            let t0 = Instant::now();
+            while !w.is_finished() && t0.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
         let (uninstalled, dir, failed) = APP.with(|a| a.borrow().as_ref().map(|a| (a.uninstalled, a.dir.clone(), a.failure.is_some())).unwrap_or((false, PathBuf::new(), true)));
         if uninstalled {

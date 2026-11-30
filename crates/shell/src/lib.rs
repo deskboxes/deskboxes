@@ -11,6 +11,7 @@ pub mod items;
 pub mod launch;
 pub mod nilesoft;
 pub mod reg;
+pub mod telemetry;
 pub mod turnon;
 pub mod view;
 pub mod wallpaper;

@@ -51,6 +51,7 @@ mod update;
 mod search;
 mod textedit;
 mod tuck;
+mod telemetry;
 mod template;
 mod transfer;
 mod uia;

@@ -158,9 +158,12 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Privacy statement
 
-Deskboxes collects no telemetry. Nothing about your desktop, files or usage is sent anywhere. It makes these network requests:
+Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › General, where you can also see exactly what it sends and turn it off again. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+
+Deskboxes makes these network requests:
 
 - **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), which you can turn off in Settings › Updates.
+- **Usage ping:** only if you turned it on.
 - **Weather widget:** asks [Open-Meteo](https://open-meteo.com) for the weather at the place you chose.
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
 - **Stocks widget:** asks Yahoo Finance for the prices of your symbols.

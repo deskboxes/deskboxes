@@ -19,6 +19,7 @@ windows = { workspace = true, features = [
     "Management_Deployment",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Networking_WinHttp",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",

@@ -64,6 +64,7 @@ dependencies = [
 name = "deskboxes-setup"
 version = "0.1.9"
 dependencies = [
+ "deskboxes-i18n",
  "deskboxes-shell",
  "serde",
  "serde_json",
