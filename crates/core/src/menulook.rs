@@ -62,6 +62,10 @@ pub struct WindowColors {
     pub line: String,
     pub disabled: String,
     pub accent: String,
+    /// The outline (the menus' "border" role: in Catppuccin, the accent).
+    pub border: String,
+    /// The cards' background, set by hand ("" = the window's grays in its tone).
+    pub card: String,
 }
 
 /// A design preset: the shape of the menu, never its colors.
@@ -232,13 +236,11 @@ pub const PALETTES: &[Palette] = &[
     Palette { id: "plain-purple-light", dark: false, colors: &[("bg", "#EFE6F9"), ("hover", "#DDCDEE"), ("pressed", "#D0BCE6"), ("separator", "#D5C8E4"), ("text", "#20142E"), ("subtext", "#5A4870"), ("disabled", "#9D94A8"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["purple", "red", "orange", "yellow", "green", "teal", "blue", "pink", "gray"], roles: PLAIN_ROLES },
     Palette { id: "plain-pink-dark", dark: true, colors: &[("bg", "#28151F"), ("hover", "#3E2331"), ("pressed", "#4D2D3E"), ("separator", "#442C39"), ("text", "#F7E9F0"), ("subtext", "#CBAEBE"), ("disabled", "#7B6571"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["pink", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"], roles: PLAIN_ROLES },
     Palette { id: "plain-pink-light", dark: false, colors: &[("bg", "#F9E6F0"), ("hover", "#EECDDF"), ("pressed", "#E6BCD2"), ("separator", "#E4C8D7"), ("text", "#2E1422"), ("subtext", "#70485D"), ("disabled", "#A8949F"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["pink", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"], roles: PLAIN_ROLES },
-    Palette { id: "plain-gray-dark", dark: true, colors: &[("bg", "#1F1F1F"), ("hover", "#303030"), ("pressed", "#3D3D3D"), ("separator", "#383838"), ("text", "#F0F0F0"), ("subtext", "#BDBDBD"), ("disabled", "#707070"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"], roles: PLAIN_ROLES },
-    Palette { id: "plain-gray-light", dark: false, colors: &[("bg", "#F0F0F0"), ("hover", "#DEDEDE"), ("pressed", "#D1D1D1"), ("separator", "#D6D6D6"), ("text", "#212121"), ("subtext", "#5C5C5C"), ("disabled", "#9E9E9E"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"], roles: PLAIN_ROLES },
 ];
 
 const PLAIN_ROLES: [&str; 11] = ["bg", "text", "subtext", "", "hover", "text", "pressed", "accent", "separator", "accent", "disabled"];
 /// The plain colors' hues, in the order Settings shows them.
-pub const PLAIN: &[&str] = &["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"];
+pub const PLAIN: &[&str] = &["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
 
 const SOLARIZED: [(&str, &str); 16] = [
     ("base03", "#002B36"), ("base02", "#073642"), ("base01", "#586E75"), ("base00", "#657B83"), ("base0", "#839496"), ("base1", "#93A1A1"), ("base2", "#EEE8D5"), ("base3", "#FDF6E3"),
@@ -249,7 +251,7 @@ const SOLARIZED_ACCENTS: &[&str] = &["blue", "cyan", "green", "yellow", "orange"
 /// The color presets, in the order Settings shows them.
 pub const COLOR_PRESETS: &[&str] = &[
     "windows", "ctp-auto", "ctp-latte", "ctp-frappe", "ctp-macchiato", "ctp-mocha", "nord", "dracula", "gruvbox", "tokyonight", "rosepine", "onedark", "solarized-dark", "solarized-light",
-    "plain-red", "plain-orange", "plain-yellow", "plain-green", "plain-teal", "plain-blue", "plain-purple", "plain-pink", "plain-gray",
+    "plain-red", "plain-orange", "plain-yellow", "plain-green", "plain-teal", "plain-blue", "plain-purple", "plain-pink",
 ];
 
 /// "ctp-auto"'s dark flavors.
@@ -443,7 +445,9 @@ impl MenuLook {
             None => color_of(p, self.accent_in(p)),
         };
         let dark = if p.accents.is_empty() || self.colors.contains_key("bg") { luminance(&bg) < 0.5 } else { p.dark };
-        Some(WindowColors { dark, bg, text, subtext: get("subtext"), hover: get("hover"), pressed: get("pressed"), line: get("separator"), disabled: get("disabled"), accent })
+        let border = Some(get("border")).filter(|b| !b.is_empty()).unwrap_or_else(|| accent.clone());
+        let card = self.colors.get("card").filter(|c| is_hex(c)).map(|c| c.to_ascii_uppercase()).unwrap_or_default();
+        Some(WindowColors { dark, bg, text, subtext: get("subtext"), hover: get("hover"), pressed: get("pressed"), line: get("separator"), disabled: get("disabled"), accent, border, card })
     }
 
     /// `window_roles` for the settings window.
@@ -451,7 +455,7 @@ impl MenuLook {
         let c = self.window_roles(dark)?;
         Some(json!({
             "dark": c.dark, "bg": c.bg, "text": c.text, "subtext": c.subtext, "hover": c.hover, "pressed": c.pressed,
-            "line": c.line, "disabled": c.disabled, "accent": c.accent,
+            "line": c.line, "disabled": c.disabled, "accent": c.accent, "border": c.border, "card": c.card,
         }))
     }
 
@@ -716,5 +720,28 @@ mod tests {
     fn old_settings_read_as_default() {
         let l: MenuLook = serde_json::from_str("{}").unwrap();
         assert_eq!(l, MenuLook::default());
+    }
+
+    #[test]
+    fn a_window_outline_comes_from_the_scheme_unless_set() {
+        let mut w = crate::model::WindowLook::default();
+        w.apply("palette", &json!("ctp-mocha"));
+        w.apply("paletteAccent", &json!("peach"));
+        let c = w.palette_look(&MenuLook::default()).unwrap().window_roles(true).unwrap();
+        assert_eq!(c.border, "#FAB387");
+        assert_eq!(w.outline_rgb(Some(&c)), "#FAB387");
+        w.apply("outlineColor", &json!("#00ff00"));
+        assert_eq!(w.outline_rgb(Some(&c)), "#00FF00");
+        // (Kept when the scheme changes: it is not one of the scheme's colors.)
+        w.apply("palette", &json!("nord"));
+        assert_eq!(w.outline_color, "#00FF00");
+        w.apply("outline", &json!(9));
+        assert_eq!(w.outline, 4.0);
+        w.apply("card", &json!("#123456"));
+        let c = w.palette_look(&MenuLook::default()).unwrap().window_roles(true).unwrap();
+        assert_eq!(c.card, "#123456");
+        // Windows' colors: its accent.
+        let w = crate::model::WindowLook::default();
+        assert_eq!(w.outline_rgb(None), "");
     }
 }

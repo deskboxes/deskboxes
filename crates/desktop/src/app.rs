@@ -4783,6 +4783,8 @@ impl App {
             "colors": look.as_ref().and_then(|l| l.window_colors(dark)),
             "own": w.colors,
             "named": look.as_ref().map(|l| l.named_json(dark)).unwrap_or(json!([])),
+            "outline": w.outline, "outlineColor": w.outline_color,
+            "outlineRgb": w.outline_rgb(look.as_ref().and_then(|l| l.window_roles(dark)).as_ref()),
         })
     }
 

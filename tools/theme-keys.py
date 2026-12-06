@@ -47,7 +47,8 @@ def keys(name):
             brushes[m[1]] = None if c is None else c | 0xFF000000
         elif m := ALIAS.search(l):
             aliases[m[1]] = m[2]
-    out = {k: c for k, c in brushes.items() if c is not None and gray(c)}
+    # Each key: its color and the brush it comes to (itself, or an alias's last target).
+    out = {k: (c, k) for k, c in brushes.items() if c is not None and gray(c)}
     for k in aliases:
         t, n = k, 0
         while t in aliases and n < 8:
@@ -58,13 +59,17 @@ def keys(name):
 
 dark, light = keys('Default'), keys('Light')
 names = sorted(set(dark) | set(light))
-body = '\n'.join(f'    {{ L"{k}", 0x{dark.get(k, 0):08X}u, 0x{light.get(k, 0):08X}u }},' for k in names)
+def row(k):
+    base = (dark.get(k) or light.get(k))[1]
+    return f'    {{ L"{k}", L"{base}", 0x{dark.get(k, (0,))[0]:08X}u, 0x{light.get(k, (0,))[0]:08X}u }},'
+body = '\n'.join(row(k) for k in names)
 out = root / 'shellhost/NeutralKeys.h'
 out.write_text(f'''// Made by tools/theme-keys.py from WinUI 2.7.0 generic.xaml: the theme brushes whose color is a
-// gray, with their dark and light colors (0: not a gray in that theme). Settings.cpp
-// ApplyWindowLook gives each a color preset's tone of it.
+// gray, the brush each comes to (itself, or an alias's target), and their dark and light colors
+// (0: not a gray in that theme). Settings.cpp ApplyWindowLook gives each a color preset's tone of
+// it, or a color set by hand for its brush.
 #pragma once
-struct NeutralKey {{ const wchar_t* key; unsigned dark, light; }};
+struct NeutralKey {{ const wchar_t* key; const wchar_t* base; unsigned dark, light; }};
 static const NeutralKey kNeutralKeys[] = {{
 {body}
 }};

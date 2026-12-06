@@ -857,6 +857,41 @@ impl App {
         self.layout.sidebar.look.get("gap").and_then(|v| v.parse::<f32>().ok()).map(|g| g.clamp(4.0, 32.0)).unwrap_or(GAP)
     }
 
+    /// Its outline (Settings › Widgets › Sidebar): "" a faint line (as the widgets'), "none",
+    /// "accent" (its scheme's outline color, else Windows' accent), "white", "black", "custom"
+    /// (`outlineColor`); `outlineW` wide.
+    fn side_outline(&self, light: bool) -> Option<(r::Color, f32)> {
+        let lk = &self.layout.sidebar.look;
+        let w = lk.get("outlineW").and_then(|v| v.parse::<f32>().ok()).map(|w| w.clamp(0.5, 4.0)).unwrap_or(1.0);
+        let accent = || {
+            let scheme = self.side_scheme().and_then(|c| gfx::hex(&c.border));
+            scheme.unwrap_or_else(|| {
+                let (ar, ag, ab) = crate::app::accent();
+                r::rgba(ar, ag, ab, 1.0)
+            })
+        };
+        let c = match lk.get("outline").map(|s| s.as_str()).unwrap_or("") {
+            "none" => return None,
+            "accent" => r::Color { a: 0.95, ..accent() },
+            "white" => r::rgba(255, 255, 255, 0.6),
+            "black" => r::rgba(0, 0, 0, 0.5),
+            "custom" => lk.get("outlineColor").and_then(|c| gfx::hex(c)).unwrap_or_else(accent),
+            _ if light => r::rgba(0, 0, 0, 0.10),
+            _ => r::rgba(255, 255, 255, 0.12),
+        };
+        Some((c, w))
+    }
+
+    /// Its glass with its outline.
+    fn side_glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> r::R<()> {
+        self.glass_backdrop(dc, rc, rad, look)?;
+        r::fill_round(dc, rf(rc), rad, r::Color { a: look.opacity.clamp(0.0, 1.0), ..look.tint })?;
+        match self.side_outline(look.light) {
+            Some((c, w)) => r::stroke_round(dc, rf(rc.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w),
+            None => Ok(()),
+        }
+    }
+
     /// Its corners (Settings › Widgets: the sidebar's look).
     fn side_radius(&self) -> f32 {
         self.layout.sidebar.look.get("radius").and_then(|v| v.parse::<f32>().ok()).map(|r| r.clamp(0.0, 24.0)).unwrap_or(radius() + 4.0)
@@ -888,7 +923,7 @@ impl App {
         if self.layout.sidebar.look.get("shadow").map(|s| s.as_str()) != Some("off") {
             gfx::lift_shadow(dc, panel, rad, 0.7)?;
         }
-        self.glass(dc, panel, rad, &look)?;
+        self.side_glass(dc, panel, rad, &look)?;
         r::push_clip(dc, rf(panel.inflate(-1.0)));
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.sidebar.widgets.iter().filter(|w| Some(w.id) != held) {
@@ -940,7 +975,7 @@ impl App {
             look.opacity = (look.opacity + 0.12 * hot).min(1.0);
         }
         gfx::lift_shadow(dc, tab, TAB_R, 0.55 + 0.25 * hot)?;
-        self.glass(dc, tab, TAB_R, &look)?;
+        self.side_glass(dc, tab, TAB_R, &look)?;
         // The arrow, in the middle of the part that shows, pointing away from the edge.
         let vis = if left { Rect::new(w.x, tab.y, (tab.right() - w.x).max(0.0), tab.h) } else { Rect::new(tab.x, tab.y, (w.right() - tab.x).max(0.0), tab.h) };
         let nudge = 1.5 * hot;
@@ -1136,7 +1171,9 @@ impl App {
                           "scheme": if look("scheme").is_empty() { "window".to_string() } else { look("scheme") }, "schemeWidgets": look("schemeWidgets") != "off",
                           "schemeAccent": self.side_scheme_accent(),
                           "accents": self.side_scheme_accents(), "schemeOk": self.side_scheme().is_some(),
-                          "margin": num("margin", MARGIN as f64), "gap": num("gap", GAP as f64) } })
+                          "margin": num("margin", MARGIN as f64), "gap": num("gap", GAP as f64),
+                          "outline": look("outline"), "outlineColor": look("outlineColor"), "outlineW": num("outlineW", 1.0),
+                          "outlineRgb": self.side_outline(!self.light).map(|(c, _)| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8)).unwrap_or_default() } })
     }
 
     /// The accent of the sidebar's own preset, by name (its first unless one was chosen).
@@ -1180,7 +1217,7 @@ impl App {
                     Value::Bool(b) => if *b { String::new() } else { "off".into() },
                     _ => String::new(),
                 };
-                if !matches!(k.as_str(), "bg" | "color" | "opacity" | "blur" | "radius" | "shadow" | "scheme" | "schemeAccent" | "schemeWidgets" | "margin" | "gap") {
+                if !matches!(k.as_str(), "bg" | "color" | "opacity" | "blur" | "radius" | "shadow" | "scheme" | "schemeAccent" | "schemeWidgets" | "margin" | "gap" | "outline" | "outlineColor" | "outlineW") {
                     return;
                 }
                 // (Its own glass starts from the boxes' look.)
