@@ -726,6 +726,13 @@ pub struct WindowLook {
     pub backdrop: String,
     /// "" Windows' accent color, or "#RRGGBB".
     pub accent: String,
+    /// Its colors: "" Windows', "menus" the menus' (Settings › Look › Menus), or a color preset
+    /// (`menulook::COLOR_PRESETS`).
+    pub palette: String,
+    /// The preset's accent, by name ("" = its own).
+    pub palette_accent: String,
+    /// "ctp-auto" while dark: "frappe", "macchiato" or "mocha" ("" = mocha).
+    pub dark_flavor: String,
 }
 
 impl WindowLook {
@@ -739,9 +746,33 @@ impl WindowLook {
                 let hex = v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit());
                 self.accent = if hex { v.to_ascii_uppercase() } else { String::new() };
             }
+            "palette" => {
+                let known = v == "menus" || (v != "windows" && crate::menulook::COLOR_PRESETS.contains(&v));
+                self.palette = if known { v.into() } else { String::new() };
+            }
+            "paletteAccent" => self.palette_accent = v.into(),
+            "darkFlavor" => self.dark_flavor = if crate::menulook::DARK_FLAVORS.contains(&v) { v.into() } else { String::new() },
             _ => return false,
         }
         true
+    }
+
+    /// The color preset as a menu look (palette, accent, flavor), or the menus' own look; None:
+    /// Windows' colors.
+    pub fn palette_look(&self, menus: &crate::menulook::MenuLook) -> Option<crate::menulook::MenuLook> {
+        match self.palette.as_str() {
+            "" | "windows" => None,
+            "menus" => Some(menus.clone()),
+            id => {
+                let mut l = crate::menulook::MenuLook::default();
+                l.set_palette(id);
+                l.accent = self.palette_accent.clone();
+                if !self.dark_flavor.is_empty() {
+                    l.dark_flavor = self.dark_flavor.clone();
+                }
+                Some(l)
+            }
+        }
     }
 }
 

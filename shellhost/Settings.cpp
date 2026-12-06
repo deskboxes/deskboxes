@@ -12,6 +12,7 @@
 #include <limits>
 #include <dwmapi.h>
 #include "AccentKeys.h"
+#include "NeutralKeys.h"
 #include "WelcomeHero.h"
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -279,6 +280,22 @@ namespace dbx
         // A color's row in a list, with its swatch.
         struct Swatch { std::wstring tag, mark, text; };
         std::wstring Dot(const std::wstring& fill) { return L"<Ellipse Width=\"14\" Height=\"14\" Fill=\"" + fill + L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/>"; }
+
+        // A palette's accents ([name, "#RRGGBB"]) as combo box items, each with its color.
+        std::wstring AccentItems(JsonArray const& accents, const std::wstring& cur)
+        {
+            std::wstring x;
+            for (auto const& v : accents)
+            {
+                auto pair = v.GetArray();
+                std::wstring id = pair.GetStringAt(0).c_str(), rgb = pair.GetStringAt(1).c_str();
+                auto label = Esc(id);
+                if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
+                x += L"<ComboBoxItem Tag=\"" + id + L"\"" + Sel(cur == id) + L" AutomationProperties.Name=\"" + label +
+                     L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\">" + Dot(rgb) + L"<TextBlock Text=\"" + label + L"\"/></StackPanel></ComboBoxItem>";
+            }
+            return x;
+        }
         std::wstring Mark(const wchar_t* glyph) { return L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"14\"/>"; }
 
         // A color: the rows, then any color ("custom"); the picker's button, left of the list, is
@@ -621,13 +638,35 @@ namespace dbx
             {
                 auto w = g.data.GetNamedObject(L"window", JsonObject());
                 x += Section(Str(L"winLookHead"));
-                x += Card(L"&#xE790;", Str(L"winTheme"), Str(L"winThemeDesc"),
-                          Combo(L"WinTheme", w.GetNamedString(L"theme", L"").c_str(), { { L"", Str(L"winThemeAuto") }, { L"light", Str(L"winThemeLight") }, { L"dark", Str(L"winThemeDark") } }));
-                x += Card(L"&#xE81E;", Str(L"winBackdrop"), Str(L"winBackdropDesc"),
-                          Combo(L"WinBackdrop", w.GetNamedString(L"backdrop", L"").c_str(), { { L"", L"Mica" }, { L"micaAlt", L"Mica Alt" }, { L"acrylic", Str(L"winAcrylic") } }));
-                std::vector<Swatch> v{ { L"", Mark(L"&#xE790;"), Str(L"winAccentAuto") } };
-                AddBright(v);
-                x += Card(L"&#xE790;", Str(L"winAccent"), Str(L"winAccentDesc"), ColorField(L"WinAccent", w.GetNamedString(L"accent", L"").c_str(), v));
+                // Colors: Windows', the menus', or a color preset (with its accent, and for
+                // Catppuccin Auto its dark flavor). A preset paints the window itself: no backdrop.
+                std::wstring palette = w.GetNamedString(L"palette", L"").c_str();
+                std::wstring items = Opt(L"", Str(L"winPaletteWindows"), palette.empty()) + Opt(L"menus", Str(L"winPaletteMenus"), palette == L"menus");
+                for (auto const& v : g.data.GetNamedObject(L"menu", JsonObject()).GetNamedArray(L"palettes", JsonArray()))
+                {
+                    std::wstring id = v.GetObject().GetNamedString(L"id", L"").c_str();
+                    if (!id.empty() && id != L"windows") items += Opt(id, Str((L"mpal_" + id).c_str()), palette == id);
+                }
+                x += Card(L"&#xE771;", Str(L"winPalette"), Str(L"winPaletteDesc"), ComboOf(L"WinPalette", items));
+                // (A preset that is only dark or only light has no theme to choose.)
+                if (palette.empty() || palette == L"menus" || palette == L"ctp-auto")
+                    x += Card(L"&#xE790;", Str(L"winTheme"), Str(L"winThemeDesc"),
+                              Combo(L"WinTheme", w.GetNamedString(L"theme", L"").c_str(), { { L"", Str(L"winThemeAuto") }, { L"light", Str(L"winThemeLight") }, { L"dark", Str(L"winThemeDark") } }));
+                auto accents = w.GetNamedArray(L"accents", JsonArray());
+                if (accents.Size() > 0)
+                    x += Card(L"&#xE790;", Str(L"menuAccent"), Str(L"winPaletteAccentDesc"), ComboOf(L"WinPaletteAccent", AccentItems(accents, w.GetNamedString(L"paletteAccent", L"").c_str())));
+                if (palette == L"ctp-auto")
+                    x += Card(L"&#xE793;", Str(L"menuDarkFlavor"), Str(L"menuDarkFlavorDesc"),
+                        Combo(L"WinDarkFlavor", w.GetNamedString(L"darkFlavor", L"mocha").c_str(),
+                            { { L"frappe", Str(L"mpal_ctp-frappe") }, { L"macchiato", Str(L"mpal_ctp-macchiato") }, { L"mocha", Str(L"mpal_ctp-mocha") } }));
+                if (w.GetNamedValue(L"colors", JsonValue::CreateNullValue()).ValueType() != JsonValueType::Object)
+                {
+                    x += Card(L"&#xE81E;", Str(L"winBackdrop"), Str(L"winBackdropDesc"),
+                              Combo(L"WinBackdrop", w.GetNamedString(L"backdrop", L"").c_str(), { { L"", L"Mica" }, { L"micaAlt", L"Mica Alt" }, { L"acrylic", Str(L"winAcrylic") } }));
+                    std::vector<Swatch> v{ { L"", Mark(L"&#xE790;"), Str(L"winAccentAuto") } };
+                    AddBright(v);
+                    x += Card(L"&#xE790;", Str(L"winAccent"), Str(L"winAccentDesc"), ColorField(L"WinAccent", w.GetNamedString(L"accent", L"").c_str(), v));
+                }
             }
             // The usage ping: off unless turned on here, in setup or in the one-time question.
             auto tel = g.data.GetNamedObject(L"telemetry", JsonObject());
@@ -2337,17 +2376,7 @@ namespace dbx
             std::vector<std::wstring> tiles;
             for (auto const& v : m.GetNamedArray(L"palettes", JsonArray())) tiles.push_back(MenuTile(v.GetObject(), true));
             x += TileGrid(tiles, 4, 146);
-            std::wstring accents;
-            for (auto const& v : m.GetNamedArray(L"accents", JsonArray()))
-            {
-                auto pair = v.GetArray();
-                std::wstring id = pair.GetStringAt(0).c_str(), rgb = pair.GetStringAt(1).c_str();
-                auto label = Esc(id);
-                label[0] = (wchar_t)towupper(label[0]);
-                accents += L"<ComboBoxItem Tag=\"" + id + L"\"" + Sel(m.GetNamedString(L"accent", L"") == id) +
-                    L" AutomationProperties.Name=\"" + label + L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\">" +
-                    Dot(rgb) + L"<TextBlock Text=\"" + label + L"\"/></StackPanel></ComboBoxItem>";
-            }
+            std::wstring accents = AccentItems(m.GetNamedArray(L"accents", JsonArray()), m.GetNamedString(L"accent", L"").c_str());
             if (!accents.empty()) x += Card(L"&#xE790;", Str(L"menuAccent"), Str(L"menuAccentDesc"), ComboOf(L"MenuAccent", accents));
             if (palette == L"ctp-auto")
                 x += Card(L"&#xE793;", Str(L"menuDarkFlavor"), Str(L"menuDarkFlavorDesc"),
@@ -5344,6 +5373,9 @@ namespace dbx
                 OnCombo(root, L"Language", [](std::wstring v) { Send(L"app", 0, L"language", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinTheme", [](std::wstring v) { Send(L"window", 0, L"theme", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinBackdrop", [](std::wstring v) { Send(L"window", 0, L"backdrop", JsonValue::CreateStringValue(v)); });
+                OnCombo(root, L"WinPalette", [](std::wstring v) { Send(L"window", 0, L"palette", JsonValue::CreateStringValue(v)); });
+                OnCombo(root, L"WinPaletteAccent", [](std::wstring v) { Send(L"window", 0, L"paletteAccent", JsonValue::CreateStringValue(v)); });
+                OnCombo(root, L"WinDarkFlavor", [](std::wstring v) { Send(L"window", 0, L"darkFlavor", JsonValue::CreateStringValue(v)); });
                 WireColor(root, L"WinAccent", [] { return g.data.GetNamedObject(L"window", JsonObject()); }, L"accent",
                           [](std::wstring v) { Send(L"window", 0, L"accent", JsonValue::CreateStringValue(v)); });
                 OnClick(root, L"Disable", L"app", 0, L"disable");
@@ -6253,6 +6285,17 @@ namespace dbx
             auto w = g.data.GetNamedObject(L"window", JsonObject());
             std::wstring theme = w.GetNamedString(L"theme", L"").c_str(), backdrop = w.GetNamedString(L"backdrop", L"").c_str(), accent = w.GetNamedString(L"accent", L"").c_str();
             g_lookSig = WindowLookSig();
+            HIGHCONTRAST hc{ sizeof(hc) };
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0);
+            bool contrast = hc.dwFlags & HCF_HIGHCONTRASTON;
+            // A color preset: its own light or dark theme and accent.
+            JsonObject pal{ nullptr };
+            if (auto v = w.GetNamedValue(L"colors", JsonValue::CreateNullValue()); !contrast && v.ValueType() == JsonValueType::Object) pal = v.GetObject();
+            if (pal)
+            {
+                theme = pal.GetNamedBoolean(L"dark", true) ? L"dark" : L"light";
+                if (std::wstring a = pal.GetNamedString(L"accent", L"").c_str(); IsHex(a)) accent = a;
+            }
             root.RequestedTheme(theme == L"light" ? mux::ElementTheme::Light : theme == L"dark" ? mux::ElementTheme::Dark : mux::ElementTheme::Default);
             bool dark = theme == L"dark" || (theme != L"light" && SystemDark());
             Guarded(L"settings look: caption buttons", [&]
@@ -6273,7 +6316,7 @@ namespace dbx
                 else
                 {
                     uint8_t f = dark ? 255 : 0;
-                    C fg{ 255, f, f, f };
+                    C fg = pal ? ArgbColor(pal.GetNamedString(L"text", L"").c_str()) : C{ 255, f, f, f };
                     tb.ButtonForegroundColor(IReference<C>(fg));
                     tb.ButtonHoverForegroundColor(IReference<C>(fg));
                     tb.ButtonPressedForegroundColor(IReference<C>(fg));
@@ -6296,9 +6339,44 @@ namespace dbx
                         g.window.SystemBackdrop(m);
                     }
                 });
-            HIGHCONTRAST hc{ sizeof(hc) };
-            SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0);
-            if (!IsHex(accent) || (hc.dwFlags & HCF_HIGHCONTRASTON)) return;
+            if (pal)
+                Guarded(L"settings look: palette", [&]
+                {
+                    // Its background over the backdrop, and each of WinUI's grays (NeutralKeys.h)
+                    // in its tone: ink (white on dark, black on light) becomes its text color,
+                    // other grays fall between its background and its text as they fall between
+                    // Windows' (#202020 or #F3F3F3) and the ink.
+                    using C = winrt::Windows::UI::Color;
+                    C bg = ArgbColor(pal.GetNamedString(L"bg", L"").c_str()), ink = ArgbColor(pal.GetNamedString(L"text", L"").c_str());
+                    C paper = dark ? C{ 255, 0, 0, 0 } : C{ 255, 255, 255, 255 };
+                    double baseV = dark ? 0x20 : 0xF3, inkV = dark ? 255 : 0, paperV = dark ? 0 : 255;
+                    auto tone = [&](unsigned argb)
+                    {
+                        uint8_t a = (uint8_t)(argb >> 24), v = (uint8_t)argb;
+                        C c;
+                        if (a < 255 && v == (uint8_t)inkV) c = ink;
+                        else if (a < 255 && v == (uint8_t)paperV) c = paper;
+                        else if ((v - baseV) / (inkV - baseV) >= 0) c = MixColor(bg, ink, std::min(1.0, (v - baseV) / (inkV - baseV)));
+                        else c = MixColor(bg, paper, std::min(1.0, (v - baseV) / (paperV - baseV)));
+                        c.A = a;
+                        return c;
+                    };
+                    // (Made once per look: a page built again takes the same brushes.)
+                    static std::wstring madeFor;
+                    static std::vector<std::pair<winrt::Windows::Foundation::IInspectable, mux::Media::SolidColorBrush>> made;
+                    if (madeFor != g_lookSig)
+                    {
+                        made.clear();
+                        for (auto const& k : kNeutralKeys)
+                            if (unsigned v = dark ? k.dark : k.light)
+                                made.emplace_back(winrt::box_value(k.key), mux::Media::SolidColorBrush(tone(v)));
+                        madeFor = g_lookSig;
+                    }
+                    auto r = root.Resources();
+                    for (auto const& [key, brush] : made) r.Insert(key, brush);
+                    if (auto panel = root.try_as<mux::Controls::Panel>()) panel.Background(mux::Media::SolidColorBrush(bg));
+                });
+            if (!IsHex(accent) || contrast) return;
             Guarded(L"settings look: accent", [&]
             {
                 using C = winrt::Windows::UI::Color;

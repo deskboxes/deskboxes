@@ -4769,6 +4769,21 @@ impl App {
         }
     }
 
+    /// Settings › General › Appearance: the window's look, and the colors of its color preset
+    /// (none: Windows').
+    fn window_json(&self) -> serde_json::Value {
+        let w = &self.settings.window;
+        let dark = w.theme == "dark" || (w.theme != "light" && !reg::apps_use_light_theme());
+        let look = w.palette_look(&self.settings.menu);
+        json!({
+            "theme": w.theme, "backdrop": w.backdrop, "accent": w.accent,
+            "palette": w.palette, "paletteAccent": look.as_ref().map(|l| l.accent_in(l.palette_for(dark))).unwrap_or(""),
+            "darkFlavor": if w.dark_flavor.is_empty() { "mocha" } else { w.dark_flavor.as_str() },
+            "accents": if w.palette == "menus" { json!([]) } else { look.as_ref().map(|l| l.accents_json(dark)).unwrap_or(json!([])) },
+            "colors": look.as_ref().and_then(|l| l.window_colors(dark)),
+        })
+    }
+
     pub(crate) fn settings_sig(&self) -> String {
         let boxes: Vec<_> = self
             .layout
@@ -4951,7 +4966,7 @@ impl App {
             "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active },
             "select": self.select_json(),
             "menu": self.settings.menu.settings_json(!reg::apps_use_light_theme()),
-            "window": { "theme": self.settings.window.theme, "backdrop": self.settings.window.backdrop, "accent": self.settings.window.accent },
+            "window": self.window_json(),
             "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position, "collapsed": self.settings.search.collapsed, "moved": self.settings.search.at.is_some() || self.settings.search.width > 0.0 },
             "hide": { "doubleClick": self.settings.hide.double_click },
             "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId)) },
