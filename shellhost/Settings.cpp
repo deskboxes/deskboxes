@@ -649,7 +649,7 @@ namespace dbx
                 }
                 x += Card(L"&#xE771;", Str(L"winPalette"), Str(L"winPaletteDesc"), ComboOf(L"WinPalette", items));
                 // (A preset that is only dark or only light has no theme to choose.)
-                if (palette.empty() || palette == L"menus" || palette == L"ctp-auto")
+                if (palette.empty() || palette == L"menus" || palette == L"ctp-auto" || palette.rfind(L"plain-", 0) == 0)
                     x += Card(L"&#xE790;", Str(L"winTheme"), Str(L"winThemeDesc"),
                               Combo(L"WinTheme", w.GetNamedString(L"theme", L"").c_str(), { { L"", Str(L"winThemeAuto") }, { L"light", Str(L"winThemeLight") }, { L"dark", Str(L"winThemeDark") } }));
                 auto accents = w.GetNamedArray(L"accents", JsonArray());
@@ -659,6 +659,20 @@ namespace dbx
                     x += Card(L"&#xE793;", Str(L"menuDarkFlavor"), Str(L"menuDarkFlavorDesc"),
                         Combo(L"WinDarkFlavor", w.GetNamedString(L"darkFlavor", L"mocha").c_str(),
                             { { L"frappe", Str(L"mpal_ctp-frappe") }, { L"macchiato", Str(L"mpal_ctp-macchiato") }, { L"mocha", Str(L"mpal_ctp-mocha") } }));
+                // Its colors by hand: from the scheme unless set.
+                if (!palette.empty())
+                {
+                    auto own = w.GetNamedObject(L"own", JsonObject());
+                    std::vector<Swatch> swatches{ { L"", Mark(L"&#xE790;"), Str(L"winFromScheme") } };
+                    for (auto const& v : w.GetNamedArray(L"named", JsonArray()))
+                    {
+                        auto pair = v.GetArray();
+                        std::wstring rgb = pair.GetStringAt(1).c_str();
+                        swatches.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
+                    }
+                    for (auto role : { L"bg", L"text", L"check" })
+                        x += Card(L"&#xE790;", Str((std::wstring(L"winC_") + role).c_str()), L"", ColorField(std::wstring(L"WinColor_") + role, own.GetNamedString(role, L"").c_str(), swatches));
+                }
                 if (w.GetNamedValue(L"colors", JsonValue::CreateNullValue()).ValueType() != JsonValueType::Object)
                 {
                     x += Card(L"&#xE81E;", Str(L"winBackdrop"), Str(L"winBackdropDesc"),
@@ -5376,6 +5390,15 @@ namespace dbx
                 OnCombo(root, L"WinPalette", [](std::wstring v) { Send(L"window", 0, L"palette", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinPaletteAccent", [](std::wstring v) { Send(L"window", 0, L"paletteAccent", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinDarkFlavor", [](std::wstring v) { Send(L"window", 0, L"darkFlavor", JsonValue::CreateStringValue(v)); });
+                for (auto role : { L"bg", L"text", L"check" })
+                    WireColor(root, std::wstring(L"WinColor_") + role, [] { return g.data.GetNamedObject(L"window", JsonObject()).GetNamedObject(L"own", JsonObject()); }, role,
+                        [role](std::wstring v) { Send(L"window", 0, role, JsonValue::CreateStringValue(v)); },
+                        [role]
+                        {
+                            auto c = g.data.GetNamedObject(L"window", JsonObject()).GetNamedValue(L"colors", JsonValue::CreateNullValue());
+                            if (c.ValueType() != JsonValueType::Object) return std::wstring();
+                            return std::wstring(c.GetObject().GetNamedString(wcscmp(role, L"check") == 0 ? L"accent" : role, L"").c_str());
+                        });
                 WireColor(root, L"WinAccent", [] { return g.data.GetNamedObject(L"window", JsonObject()); }, L"accent",
                           [](std::wstring v) { Send(L"window", 0, L"accent", JsonValue::CreateStringValue(v)); });
                 OnClick(root, L"Disable", L"app", 0, L"disable");

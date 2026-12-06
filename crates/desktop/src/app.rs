@@ -4781,6 +4781,8 @@ impl App {
             "darkFlavor": if w.dark_flavor.is_empty() { "mocha" } else { w.dark_flavor.as_str() },
             "accents": if w.palette == "menus" { json!([]) } else { look.as_ref().map(|l| l.accents_json(dark)).unwrap_or(json!([])) },
             "colors": look.as_ref().and_then(|l| l.window_colors(dark)),
+            "own": w.colors,
+            "named": look.as_ref().map(|l| l.named_json(dark)).unwrap_or(json!([])),
         })
     }
 
