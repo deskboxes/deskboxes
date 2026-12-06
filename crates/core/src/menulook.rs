@@ -200,7 +200,31 @@ pub const PALETTES: &[Palette] = &[
         accents: SOLARIZED_ACCENTS,
         roles: ["base3", "base00", "base1", "", "base2", "base01", "#E4DCC4", "accent", "base2", "accent", "base1"],
     },
+    // Plain colors ("plain-pink" takes its -dark or -light with Windows): one hue, a deep tint on
+    // dark and a pastel one on light, the hue as the accent (any other plain hue can be).
+    Palette { id: "plain-red-dark", dark: true, colors: &[("bg", "#281515"), ("hover", "#3E2323"), ("pressed", "#4D2D2D"), ("separator", "#442C2C"), ("text", "#F7E9E9"), ("subtext", "#CBAEAE"), ("disabled", "#7B6565"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-red-light", dark: false, colors: &[("bg", "#F9E6E6"), ("hover", "#EECDCD"), ("pressed", "#E6BCBC"), ("separator", "#E4C8C8"), ("text", "#2E1414"), ("subtext", "#704848"), ("disabled", "#A89494"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-orange-dark", dark: true, colors: &[("bg", "#281D15"), ("hover", "#3E2E23"), ("pressed", "#4D3A2D"), ("separator", "#44362C"), ("text", "#F7EEE9"), ("subtext", "#CBBAAE"), ("disabled", "#7B6E65"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["orange", "red", "yellow", "green", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-orange-light", dark: false, colors: &[("bg", "#F9EEE6"), ("hover", "#EEDBCD"), ("pressed", "#E6CDBC"), ("separator", "#E4D3C8"), ("text", "#2E1E14"), ("subtext", "#705848"), ("disabled", "#A89C94"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["orange", "red", "yellow", "green", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-yellow-dark", dark: true, colors: &[("bg", "#282415"), ("hover", "#3E3823"), ("pressed", "#4D462D"), ("separator", "#443F2C"), ("text", "#F7F3E9"), ("subtext", "#CBC4AE"), ("disabled", "#7B7665"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["yellow", "red", "orange", "green", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-yellow-light", dark: false, colors: &[("bg", "#F9F5E6"), ("hover", "#EEE7CD"), ("pressed", "#E6DCBC"), ("separator", "#E4DEC8"), ("text", "#2E2814"), ("subtext", "#706748"), ("disabled", "#A8A394"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["yellow", "red", "orange", "green", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-green-dark", dark: true, colors: &[("bg", "#152818"), ("hover", "#233E27"), ("pressed", "#2D4D33"), ("separator", "#2C4430"), ("text", "#E9F7EB"), ("subtext", "#AECBB3"), ("disabled", "#657B69"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["green", "red", "orange", "yellow", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-green-light", dark: false, colors: &[("bg", "#E6F9E9"), ("hover", "#CDEED3"), ("pressed", "#BCE6C3"), ("separator", "#C8E4CD"), ("text", "#142E18"), ("subtext", "#48704E"), ("disabled", "#94A898"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["green", "red", "orange", "yellow", "teal", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-teal-dark", dark: true, colors: &[("bg", "#152826"), ("hover", "#233E3B"), ("pressed", "#2D4D4A"), ("separator", "#2C4442"), ("text", "#E9F7F5"), ("subtext", "#AECBC8"), ("disabled", "#657B79"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["teal", "red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-teal-light", dark: false, colors: &[("bg", "#E6F9F7"), ("hover", "#CDEEEB"), ("pressed", "#BCE6E2"), ("separator", "#C8E4E2"), ("text", "#142E2C"), ("subtext", "#48706C"), ("disabled", "#94A8A6"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["teal", "red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-blue-dark", dark: true, colors: &[("bg", "#151E28"), ("hover", "#23303E"), ("pressed", "#2D3C4D"), ("separator", "#2C3744"), ("text", "#E9EFF7"), ("subtext", "#AEBCCB"), ("disabled", "#656F7B"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["blue", "red", "orange", "yellow", "green", "teal", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-blue-light", dark: false, colors: &[("bg", "#E6EFF9"), ("hover", "#CDDDEE"), ("pressed", "#BCD0E6"), ("separator", "#C8D5E4"), ("text", "#14202E"), ("subtext", "#485A70"), ("disabled", "#949DA8"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["blue", "red", "orange", "yellow", "green", "teal", "purple", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-purple-dark", dark: true, colors: &[("bg", "#1E1528"), ("hover", "#30233E"), ("pressed", "#3C2D4D"), ("separator", "#372C44"), ("text", "#EFE9F7"), ("subtext", "#BCAECB"), ("disabled", "#6F657B"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["purple", "red", "orange", "yellow", "green", "teal", "blue", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-purple-light", dark: false, colors: &[("bg", "#EFE6F9"), ("hover", "#DDCDEE"), ("pressed", "#D0BCE6"), ("separator", "#D5C8E4"), ("text", "#20142E"), ("subtext", "#5A4870"), ("disabled", "#9D94A8"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["purple", "red", "orange", "yellow", "green", "teal", "blue", "pink", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-pink-dark", dark: true, colors: &[("bg", "#28151F"), ("hover", "#3E2331"), ("pressed", "#4D2D3E"), ("separator", "#442C39"), ("text", "#F7E9F0"), ("subtext", "#CBAEBE"), ("disabled", "#7B6571"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["pink", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-pink-light", dark: false, colors: &[("bg", "#F9E6F0"), ("hover", "#EECDDF"), ("pressed", "#E6BCD2"), ("separator", "#E4C8D7"), ("text", "#2E1422"), ("subtext", "#70485D"), ("disabled", "#A8949F"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["pink", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"], roles: PLAIN_ROLES },
+    Palette { id: "plain-gray-dark", dark: true, colors: &[("bg", "#1F1F1F"), ("hover", "#303030"), ("pressed", "#3D3D3D"), ("separator", "#383838"), ("text", "#F0F0F0"), ("subtext", "#BDBDBD"), ("disabled", "#707070"), ("red", "#F07575"), ("orange", "#F0A675"), ("yellow", "#ECC751"), ("green", "#75F08A"), ("teal", "#75F0E3"), ("blue", "#75AEF0"), ("purple", "#AE75F0"), ("pink", "#F075B7"), ("gray", "#BFBFBF")], accents: &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"], roles: PLAIN_ROLES },
+    Palette { id: "plain-gray-light", dark: false, colors: &[("bg", "#F0F0F0"), ("hover", "#DEDEDE"), ("pressed", "#D1D1D1"), ("separator", "#D6D6D6"), ("text", "#212121"), ("subtext", "#5C5C5C"), ("disabled", "#9E9E9E"), ("red", "#D31717"), ("orange", "#D36317"), ("yellow", "#B89214"), ("green", "#17D337"), ("teal", "#17D3C0"), ("blue", "#176FD3"), ("purple", "#6F17D3"), ("pink", "#D3177C"), ("gray", "#666666")], accents: &["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"], roles: PLAIN_ROLES },
 ];
+
+const PLAIN_ROLES: [&str; 11] = ["bg", "text", "subtext", "", "hover", "text", "pressed", "accent", "separator", "accent", "disabled"];
+/// The plain colors' hues, in the order Settings shows them.
+pub const PLAIN: &[&str] = &["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"];
 
 const SOLARIZED: [(&str, &str); 16] = [
     ("base03", "#002B36"), ("base02", "#073642"), ("base01", "#586E75"), ("base00", "#657B83"), ("base0", "#839496"), ("base1", "#93A1A1"), ("base2", "#EEE8D5"), ("base3", "#FDF6E3"),
@@ -211,6 +235,7 @@ const SOLARIZED_ACCENTS: &[&str] = &["blue", "cyan", "green", "yellow", "orange"
 /// The color presets, in the order Settings shows them.
 pub const COLOR_PRESETS: &[&str] = &[
     "windows", "ctp-auto", "ctp-latte", "ctp-frappe", "ctp-macchiato", "ctp-mocha", "nord", "dracula", "gruvbox", "tokyonight", "rosepine", "onedark", "solarized-dark", "solarized-light",
+    "plain-red", "plain-orange", "plain-yellow", "plain-green", "plain-teal", "plain-blue", "plain-purple", "plain-pink", "plain-gray",
 ];
 
 /// "ctp-auto"'s dark flavors.
@@ -250,8 +275,12 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 impl MenuLook {
-    /// The palette in use with Windows light or dark ("ctp-auto" resolved).
+    /// The palette in use with Windows light or dark ("ctp-auto" and the plain colors resolved).
     pub fn palette_for(&self, dark: bool) -> &'static Palette {
+        if self.palette.starts_with("plain-") {
+            let id = format!("{}-{}", self.palette, if dark { "dark" } else { "light" });
+            return PALETTES.iter().find(|p| p.id == id).unwrap_or(&PALETTES[0]);
+        }
         let id = if self.palette == "ctp-auto" {
             if dark {
                 match self.dark_flavor.as_str() {
@@ -323,7 +352,7 @@ impl MenuLook {
     /// A color preset: its colors, none by hand. A Catppuccin accent stays when the next
     /// palette has one of the same name.
     pub fn set_palette(&mut self, id: &str) {
-        if id != "ctp-auto" && palette(id).is_none() {
+        if !COLOR_PRESETS.contains(&id) {
             return;
         }
         self.palette = id.into();
@@ -395,12 +424,21 @@ impl MenuLook {
         let (bg, text) = (roles.get("bg")?.clone(), roles.get("text")?.clone());
         let get = |k: &str| roles.get(k).cloned().unwrap_or_default();
         let p = self.palette_for(dark);
-        let accent = if p.accents.is_empty() { get("check") } else { color_of(p, self.accent_in(p)) };
-        let is_dark = if p.accents.is_empty() { luminance(&bg) < 0.5 } else { p.dark };
+        let accent = match self.colors.get("check").filter(|c| is_hex(c)) {
+            Some(c) => c.to_ascii_uppercase(),
+            None if p.accents.is_empty() => get("check"),
+            None => color_of(p, self.accent_in(p)),
+        };
+        let is_dark = if p.accents.is_empty() || self.colors.contains_key("bg") { luminance(&bg) < 0.5 } else { p.dark };
         Some(json!({
             "dark": is_dark, "bg": bg, "text": text, "subtext": get("subtext"), "hover": get("hover"), "pressed": get("pressed"),
             "line": get("separator"), "disabled": get("disabled"), "accent": accent,
         }))
+    }
+
+    /// The colors of the palette in use, as [name, "#RRGGBB"].
+    pub fn named_json(&self, dark: bool) -> Value {
+        Value::Array(self.palette_for(dark).colors.iter().map(|(k, v)| json!([k, v])).collect())
     }
 
     /// The accents of the palette in use, as [name, "#RRGGBB"].
@@ -415,7 +453,7 @@ impl MenuLook {
         let n = |v: f32| (v as f64 * 100.0).round() / 100.0;
         let roles = |l: &MenuLook| Value::Object(l.resolve(dark).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect());
         let p = self.palette_for(dark);
-        let named: Vec<Value> = p.colors.iter().map(|(k, v)| json!([k, v])).collect();
+        let named = self.named_json(dark);
         let accents = self.accents_json(dark);
         let palettes: Vec<Value> = COLOR_PRESETS
             .iter()
@@ -558,7 +596,11 @@ mod tests {
             }
         }
         for id in COLOR_PRESETS {
-            assert!(*id == "ctp-auto" || palette(id).is_some(), "{id}");
+            if let Some(hue) = id.strip_prefix("plain-") {
+                assert!(PLAIN.contains(&hue) && palette(&format!("{id}-dark")).is_some_and(|p| p.dark) && palette(&format!("{id}-light")).is_some_and(|p| !p.dark), "{id}");
+            } else {
+                assert!(*id == "ctp-auto" || palette(id).is_some(), "{id}");
+            }
         }
     }
 

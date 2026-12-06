@@ -733,7 +733,12 @@ pub struct WindowLook {
     pub palette_accent: String,
     /// "ctp-auto" while dark: "frappe", "macchiato" or "mocha" ("" = mocha).
     pub dark_flavor: String,
+    /// Colors set by hand over the preset, by role (`WINDOW_ROLES`): "#RRGGBB".
+    pub colors: BTreeMap<String, String>,
 }
+
+/// The window colors that can be set by hand (menu roles: "check" is the accent).
+pub const WINDOW_ROLES: &[&str] = &["bg", "text", "check"];
 
 impl WindowLook {
     /// A change from Settings. False: nothing known by that key.
@@ -749,6 +754,15 @@ impl WindowLook {
             "palette" => {
                 let known = v == "menus" || (v != "windows" && crate::menulook::COLOR_PRESETS.contains(&v));
                 self.palette = if known { v.into() } else { String::new() };
+                self.colors.clear();
+            }
+            k if WINDOW_ROLES.contains(&k) => {
+                let hex = v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit());
+                if hex {
+                    self.colors.insert(k.into(), v.to_ascii_uppercase());
+                } else {
+                    self.colors.remove(k);
+                }
             }
             "paletteAccent" => self.palette_accent = v.into(),
             "darkFlavor" => self.dark_flavor = if crate::menulook::DARK_FLAVORS.contains(&v) { v.into() } else { String::new() },
@@ -762,7 +776,11 @@ impl WindowLook {
     pub fn palette_look(&self, menus: &crate::menulook::MenuLook) -> Option<crate::menulook::MenuLook> {
         match self.palette.as_str() {
             "" | "windows" => None,
-            "menus" => Some(menus.clone()),
+            "menus" => {
+                let mut l = menus.clone();
+                l.colors.extend(self.colors.clone());
+                Some(l)
+            }
             id => {
                 let mut l = crate::menulook::MenuLook::default();
                 l.set_palette(id);
@@ -770,6 +788,7 @@ impl WindowLook {
                 if !self.dark_flavor.is_empty() {
                     l.dark_flavor = self.dark_flavor.clone();
                 }
+                l.colors = self.colors.clone();
                 Some(l)
             }
         }
