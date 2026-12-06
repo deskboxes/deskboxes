@@ -6902,6 +6902,10 @@ namespace dbx
             aw.MoveAndResize({ wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - h) / 2, w, h });
             // Not smaller than the navigation and a settings card need.
             SetWindowSubclass(g.hwnd, MinSizeProc, 1, 0);
+            // Tests (DBX_CRASH_TEST=1): a call on a missing object from the UI queue, as the crashes
+            // of 2026-12-05 were: the crash log names the calls that led there (Log.cpp).
+            if (GetEnvironmentVariableW(L"DBX_CRASH_TEST", nullptr, 0))
+                g.window.DispatcherQueue().TryEnqueue([] { mux::FrameworkElement none{ nullptr }; Log(L"crash test: %f", none.ActualWidth()); });
             // Tests (DBX_UI_LAG=1): how late the UI thread is (a 10 ms timer's worst lateness and
             // the share of time it was busy, every 2 s): how late clicks and typing are answered.
             if (GetEnvironmentVariableW(L"DBX_UI_LAG", nullptr, 0))
