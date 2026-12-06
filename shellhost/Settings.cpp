@@ -277,6 +277,9 @@ namespace dbx
             return L"<TextBlock Text=\"" + text + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\" Margin=\"" + margin + L"\"/>";
         }
 
+        // The window colors set by hand (model.rs WINDOW_ROLES).
+        constexpr const wchar_t* kWindowRoles[] = { L"bg", L"text", L"subtext", L"hover", L"separator", L"card", L"check" };
+
         // A color's row in a list, with its swatch.
         struct Swatch { std::wstring tag, mark, text; };
         std::wstring Dot(const std::wstring& fill) { return L"<Ellipse Width=\"14\" Height=\"14\" Fill=\"" + fill + L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/>"; }
@@ -670,7 +673,7 @@ namespace dbx
                         std::wstring rgb = pair.GetStringAt(1).c_str();
                         swatches.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
                     }
-                    for (auto role : { L"bg", L"text", L"check" })
+                    for (auto role : kWindowRoles)
                         x += Card(L"&#xE790;", Str((std::wstring(L"winC_") + role).c_str()), L"", ColorField(std::wstring(L"WinColor_") + role, own.GetNamedString(role, L"").c_str(), swatches));
                 }
                 if (w.GetNamedValue(L"colors", JsonValue::CreateNullValue()).ValueType() != JsonValueType::Object)
@@ -680,6 +683,23 @@ namespace dbx
                     std::vector<Swatch> v{ { L"", Mark(L"&#xE790;"), Str(L"winAccentAuto") } };
                     AddBright(v);
                     x += Card(L"&#xE790;", Str(L"winAccent"), Str(L"winAccentDesc"), ColorField(L"WinAccent", w.GetNamedString(L"accent", L"").c_str(), v));
+                }
+                // An outline around the window (as the menus'): the scheme's outline color (its
+                // accent), else this window's accent; or any color.
+                double ow = w.GetNamedNumber(L"outline", 0);
+                x += Card(L"&#xE739;", Str(L"winOutline"), Str(L"winOutlineDesc"),
+                          Combo(L"WinOutline", std::to_wstring((int)ow), { { L"0", Str(L"winOutlineNone") }, { L"1", L"1 px" }, { L"2", L"2 px" }, { L"3", L"3 px" }, { L"4", L"4 px" } }));
+                if (ow > 0)
+                {
+                    std::vector<Swatch> v{ { L"", Mark(L"&#xE790;"), Str(palette.empty() ? L"outlineAccent" : L"winFromScheme") } };
+                    for (auto const& n : w.GetNamedArray(L"named", JsonArray()))
+                    {
+                        auto pair = n.GetArray();
+                        std::wstring rgb = pair.GetStringAt(1).c_str();
+                        v.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
+                    }
+                    if (palette.empty()) AddBright(v);
+                    x += Card(L"&#xE790;", Str(L"winOutlineColor"), L"", ColorField(L"WinOutlineColor", w.GetNamedString(L"outlineColor", L"").c_str(), v));
                 }
             }
             // The usage ping: off unless turned on here, in setup or in the one-time question.
@@ -1110,6 +1130,29 @@ namespace dbx
             }
             x += Card(L"&#xE71A;", Str(L"wSideRadius"), L"", NumSlider(L"SideRadius", lk.GetNamedNumber(L"radius", 12), 0, 24, 1, L"px", lk.GetNamedNumber(L"radiusDef", 12)));
             x += Card(L"&#xE81E;", Str(L"wSideShadow"), L"", Toggle(L"SideShadow", lk.GetNamedBoolean(L"shadow", true)));
+            // Its outline: faint as the widgets', none, the scheme's (else the accent), or any color.
+            {
+                std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
+                x += Card(L"&#xE739;", Str(L"outline"), Str(L"wSideOutlineDesc"),
+                          Combo(L"SideOutline", ol, { { L"", Str(L"outlineFaint") }, { L"none", Str(L"outlineNone") }, { L"accent", Str(scheme ? L"winFromScheme" : L"outlineAccent") },
+                                                      { L"white", Str(L"outlineWhite") }, { L"black", Str(L"outlineBlack") }, { L"custom", Str(L"selCustom") } }));
+                if (ol == L"custom")
+                {
+                    std::vector<Swatch> v;
+                    for (auto const& a : lk.GetNamedArray(L"accents", JsonArray()))
+                    {
+                        auto pair = a.GetArray();
+                        std::wstring rgb = pair.GetStringAt(1).c_str();
+                        auto label = Esc(pair.GetStringAt(0).c_str());
+                        if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
+                        v.push_back({ rgb, Dot(rgb), label });
+                    }
+                    if (v.empty()) AddBright(v);
+                    x += Card(L"&#xE790;", Str(L"wSideOutlineColor"), L"", ColorField(L"SideOutlineColor", lk.GetNamedString(L"outlineColor", lk.GetNamedString(L"outlineRgb", L"")).c_str(), v));
+                }
+                if (ol != L"none")
+                    x += Card(L"&#xE739;", Str(L"outlineWidth"), L"", NumSlider(L"SideOutlineW", lk.GetNamedNumber(L"outlineW", 1), 0.5, 4, 0.5, L"px", 1));
+            }
             x += Card(L"&#xE7A8;", Str(L"wSideMargin"), Str(L"wSideMarginDesc"), NumSlider(L"SideMargin", lk.GetNamedNumber(L"margin", 8), 0, 24, 1, L"px", 8));
             x += Card(L"&#xE740;", Str(L"wSideGap"), L"", NumSlider(L"SideGap", lk.GetNamedNumber(L"gap", 16), 4, 32, 1, L"px", 16));
             return x;
@@ -4641,6 +4684,11 @@ namespace dbx
             OnToggle(root, L"SideSchemeWidgets", L"widget", L"sidebar.look.schemeWidgets");
             OnSlider(root, L"SideMargin", [](double v) { Send(L"widget", 0, L"sidebar.look.margin", JsonValue::CreateNumberValue(v)); });
             OnSlider(root, L"SideGap", [](double v) { Send(L"widget", 0, L"sidebar.look.gap", JsonValue::CreateNumberValue(v)); });
+            OnCombo(root, L"SideOutline", [](std::wstring v) { Send(L"widget", 0, L"sidebar.look.outline", JsonValue::CreateStringValue(v)); });
+            WireColor(root, L"SideOutlineColor", [] { return g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"sidebar", JsonObject()).GetNamedObject(L"look", JsonObject()); }, L"outlineColor",
+                      [](std::wstring v) { Send(L"widget", 0, L"sidebar.look.outlineColor", JsonValue::CreateStringValue(v)); },
+                      [] { return std::wstring(g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"sidebar", JsonObject()).GetNamedObject(L"look", JsonObject()).GetNamedString(L"outlineRgb", L"").c_str()); });
+            OnSlider(root, L"SideOutlineW", [](double v) { Send(L"widget", 0, L"sidebar.look.outlineW", JsonValue::CreateNumberValue(v)); });
             auto events = wd.GetNamedObject(L"calendar", JsonObject()).GetNamedArray(L"events", JsonArray());
             for (uint32_t i = 0; i < events.Size(); i++)
                 if (auto b = Find<muxc::Button>(root, L"CalDel" + std::to_wstring(i)))
@@ -5434,15 +5482,23 @@ namespace dbx
                 OnCombo(root, L"WinPalette", [](std::wstring v) { Send(L"window", 0, L"palette", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinPaletteAccent", [](std::wstring v) { Send(L"window", 0, L"paletteAccent", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinDarkFlavor", [](std::wstring v) { Send(L"window", 0, L"darkFlavor", JsonValue::CreateStringValue(v)); });
-                for (auto role : { L"bg", L"text", L"check" })
+                for (auto role : kWindowRoles)
                     WireColor(root, std::wstring(L"WinColor_") + role, [] { return g.data.GetNamedObject(L"window", JsonObject()).GetNamedObject(L"own", JsonObject()); }, role,
                         [role](std::wstring v) { Send(L"window", 0, role, JsonValue::CreateStringValue(v)); },
                         [role]
                         {
+                            // (From the color the scheme gives it: the menus' role names.)
                             auto c = g.data.GetNamedObject(L"window", JsonObject()).GetNamedValue(L"colors", JsonValue::CreateNullValue());
                             if (c.ValueType() != JsonValueType::Object) return std::wstring();
-                            return std::wstring(c.GetObject().GetNamedString(wcscmp(role, L"check") == 0 ? L"accent" : role, L"").c_str());
+                            auto o = c.GetObject();
+                            std::wstring r = role;
+                            std::wstring v = o.GetNamedString(r == L"check" ? L"accent" : r == L"separator" ? L"line" : role, L"").c_str();
+                            return v.empty() ? std::wstring(o.GetNamedString(L"bg", L"").c_str()) : v;
                         });
+                OnCombo(root, L"WinOutline", [](std::wstring v) { Send(L"window", 0, L"outline", JsonValue::CreateNumberValue(_wtof(v.c_str()))); });
+                WireColor(root, L"WinOutlineColor", [] { return g.data.GetNamedObject(L"window", JsonObject()); }, L"outlineColor",
+                          [](std::wstring v) { Send(L"window", 0, L"outlineColor", JsonValue::CreateStringValue(v)); },
+                          [] { return std::wstring(g.data.GetNamedObject(L"window", JsonObject()).GetNamedString(L"outlineRgb", L"").c_str()); });
                 WireColor(root, L"WinAccent", [] { return g.data.GetNamedObject(L"window", JsonObject()); }, L"accent",
                           [](std::wstring v) { Send(L"window", 0, L"accent", JsonValue::CreateStringValue(v)); });
                 OnClick(root, L"Disable", L"app", 0, L"disable");
@@ -6347,6 +6403,39 @@ namespace dbx
             return { 255, m(a.R, b.R), m(a.G, b.G), m(a.B, b.B) };
         }
 
+        // The window's outline (Settings › General › Appearance): Windows draws its 1 px edge in the
+        // color; a wider one is the page's own border inside it, with the window's corners (none
+        // while maximized).
+        void FitOutlineCorners(mux::FrameworkElement const& root)
+        {
+            if (auto grid = root.try_as<mux::Controls::Grid>())
+                if (grid.BorderThickness().Left > 0) grid.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(IsZoomed(g.hwnd) ? 0 : 8));
+        }
+
+        void ApplyOutline(mux::FrameworkElement const& root, bool contrast)
+        {
+            auto w = g.data.GetNamedObject(L"window", JsonObject());
+            double width = contrast ? 0 : w.GetNamedNumber(L"outline", 0);
+            std::wstring rgb = w.GetNamedString(L"outlineRgb", L"").c_str();
+            if (!IsHex(rgb)) rgb = L"#" + AccentRgb();
+            auto c = ArgbColor(rgb);
+            COLORREF edge = width > 0 ? RGB(c.R, c.G, c.B) : 0xFFFFFFFF;  // (DWMWA_COLOR_DEFAULT)
+            DwmSetWindowAttribute(g.hwnd, 34 /* DWMWA_BORDER_COLOR */, &edge, sizeof(edge));
+            auto grid = root.try_as<mux::Controls::Grid>();
+            if (!grid) return;
+            if (width > 1)
+            {
+                grid.BorderBrush(mux::Media::SolidColorBrush(c));
+                grid.BorderThickness(mux::ThicknessHelper::FromUniformLength(width));
+                FitOutlineCorners(root);
+            }
+            else
+            {
+                grid.BorderThickness(mux::ThicknessHelper::FromUniformLength(0));
+                grid.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(0));
+            }
+        }
+
         void ApplyWindowLook(mux::FrameworkElement const& root)
         {
             auto w = g.data.GetNamedObject(L"window", JsonObject());
@@ -6428,6 +6517,20 @@ namespace dbx
                         c.A = a;
                         return c;
                     };
+                    // Colors set by hand, on the brushes they are (and every key that comes to one).
+                    std::map<std::wstring, C> own;
+                    auto ownColor = w.GetNamedObject(L"own", JsonObject());
+                    auto set = [&](const wchar_t* role, std::initializer_list<std::pair<const wchar_t*, double>> brushes)
+                    {
+                        std::wstring v = ownColor.GetNamedString(role, L"").c_str();
+                        if (!IsHex(v)) return;
+                        // (Each brush: the color, or that far toward the background.)
+                        for (auto const& [b, t] : brushes) own[b] = MixColor(ArgbColor(v), bg, t);
+                    };
+                    set(L"subtext", { { L"TextFillColorSecondaryBrush", 0 }, { L"TextFillColorTertiaryBrush", 0.3 } });
+                    set(L"hover", { { L"SubtleFillColorSecondaryBrush", 0 }, { L"ControlFillColorSecondaryBrush", 0 }, { L"SubtleFillColorTertiaryBrush", 0.4 } });
+                    set(L"separator", { { L"CardStrokeColorDefaultBrush", 0 }, { L"CardStrokeColorDefaultSolidBrush", 0 }, { L"DividerStrokeColorDefaultBrush", 0 }, { L"SurfaceStrokeColorDefaultBrush", 0 } });
+                    set(L"card", { { L"CardBackgroundFillColorDefaultBrush", 0 }, { L"CardBackgroundFillColorSecondaryBrush", 0.25 } });
                     // (Made once per look: a page built again takes the same brushes.)
                     static std::wstring madeFor;
                     static std::vector<std::pair<winrt::Windows::Foundation::IInspectable, mux::Media::SolidColorBrush>> made;
@@ -6436,13 +6539,17 @@ namespace dbx
                         made.clear();
                         for (auto const& k : kNeutralKeys)
                             if (unsigned v = dark ? k.dark : k.light)
-                                made.emplace_back(winrt::box_value(k.key), mux::Media::SolidColorBrush(tone(v)));
+                            {
+                                auto o = own.find(k.base);
+                                made.emplace_back(winrt::box_value(k.key), mux::Media::SolidColorBrush(o != own.end() ? o->second : tone(v)));
+                            }
                         madeFor = g_lookSig;
                     }
                     auto r = root.Resources();
                     for (auto const& [key, brush] : made) r.Insert(key, brush);
                     if (auto panel = root.try_as<mux::Controls::Panel>()) panel.Background(mux::Media::SolidColorBrush(bg));
                 });
+            Guarded(L"settings look: outline", [&] { ApplyOutline(root, contrast); });
             if (!IsHex(accent) || contrast) return;
             Guarded(L"settings look: accent", [&]
             {
@@ -6753,6 +6860,8 @@ namespace dbx
                 mmi->ptMinTrackSize.y = std::max<LONG>(mmi->ptMinTrackSize.y, MulDiv(500, dpi, 96));
                 return r;
             }
+            if (msg == WM_SIZE && (wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED) && g.window)
+                if (auto root = g.window.Content().try_as<mux::FrameworkElement>()) FitOutlineCorners(root);
             if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, MinSizeProc, id);
             return DefSubclassProc(hwnd, msg, wp, lp);
         }

@@ -735,10 +735,15 @@ pub struct WindowLook {
     pub dark_flavor: String,
     /// Colors set by hand over the preset, by role (`WINDOW_ROLES`): "#RRGGBB".
     pub colors: BTreeMap<String, String>,
+    /// An outline around the window, DIPs (0 = Windows' own edge).
+    pub outline: f32,
+    /// Its color: "" from the scheme (its outline color, else its accent), or "#RRGGBB".
+    pub outline_color: String,
 }
 
-/// The window colors that can be set by hand (menu roles: "check" is the accent).
-pub const WINDOW_ROLES: &[&str] = &["bg", "text", "check"];
+/// The window colors that can be set by hand (menu roles, "check" the accent; "card" the
+/// window's own).
+pub const WINDOW_ROLES: &[&str] = &["bg", "text", "subtext", "hover", "separator", "card", "check"];
 
 impl WindowLook {
     /// A change from Settings. False: nothing known by that key.
@@ -766,9 +771,26 @@ impl WindowLook {
             }
             "paletteAccent" => self.palette_accent = v.into(),
             "darkFlavor" => self.dark_flavor = if crate::menulook::DARK_FLAVORS.contains(&v) { v.into() } else { String::new() },
+            "outline" => self.outline = (val.as_f64().or_else(|| v.parse().ok()).unwrap_or(0.0) as f32).clamp(0.0, 4.0).round(),
+            "outlineColor" => {
+                let hex = v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit());
+                self.outline_color = if hex { v.to_ascii_uppercase() } else { String::new() };
+            }
             _ => return false,
         }
         true
+    }
+
+    /// The outline's color: set by hand, else the scheme's (`colors`), else this window's accent;
+    /// "" for Windows' accent color.
+    pub fn outline_rgb(&self, colors: Option<&crate::menulook::WindowColors>) -> String {
+        if !self.outline_color.is_empty() {
+            return self.outline_color.clone();
+        }
+        match colors {
+            Some(c) if !c.border.is_empty() => c.border.clone(),
+            _ => self.accent.clone(),
+        }
     }
 
     /// The color preset as a menu look (palette, accent, flavor), or the menus' own look; None:
