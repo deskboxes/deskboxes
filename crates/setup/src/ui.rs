@@ -191,6 +191,14 @@ fn beta() -> bool {
     option_env!("DBX_RELEASE").is_none_or(|v| v != "1")
 }
 
+/// "0.2.0-beta.1" as "0.2.0 beta 1" (the app's update.rs `shown`).
+fn shown_version(v: &str) -> String {
+    match v.split_once("-beta.") {
+        Some((core, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("{core} beta {n}"),
+        _ => v.to_string(),
+    }
+}
+
 fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(4)
@@ -652,12 +660,12 @@ impl App {
         let mut y = TITLE_H + 8.0;
         match self.page {
             Page::Welcome => {
-                let shown = if beta() { format!("{version} beta") } else { version.clone() };
+                let shown = if beta() && !version.contains('-') { format!("{version} beta") } else { shown_version(&version) };
                 let (title, cap) = match &self.installed {
                     None => (T::InstallTitle, tf(lang, T::Version, &[&shown])),
                     Some(i) if i.version == version => (T::ReinstallTitle, tf(lang, T::VersionSame, &[&shown])),
                     Some(i) if i.version.is_empty() => (T::UpdateTitle, tf(lang, T::Version, &[&shown])),
-                    Some(i) => (T::UpdateTitle, tf(lang, T::VersionUpdate, &[&shown, &i.version])),
+                    Some(i) => (T::UpdateTitle, tf(lang, T::VersionUpdate, &[&shown, &shown_version(&i.version)])),
                 };
                 y = self.page_title(0, y, self.s(title));
                 y = self.hero(1, y, Hero::App, self.s(T::Tagline), Some(&cap));

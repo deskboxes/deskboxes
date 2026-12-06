@@ -9,8 +9,13 @@
 #   ... -Publish -Legacy                        also publish it to the old deskboxes/releases
 #                                               repository, which copies up to 0.1.3 read
 #
-# A revision of a release is X.Y.Z-N (0.1.7-1): update.rs compares the numbers split at "." and
-# "-", so every copy (0.1.4 on) takes 0.1.7-1 for newer than 0.1.7.
+# Versions (semver; AGENTS.md "Versions and releases"):
+#   0.2.0          a release: GitHub's "latest", which every installed copy reads
+#   0.2.0-beta.1   a beta (shown "0.2.0 beta 1"): published as a GitHub pre-release, never
+#                  "latest", so only copies with Settings > Updates > "Get beta versions" on take
+#                  it. Betas count up (beta.1, beta.2, ...) and come before 0.2.0 itself.
+# Never use X.Y.Z-N for a fix: a version with "-" is older than X.Y.Z. A fix is the next patch
+# (0.2.1).
 #
 # Release notes: docs/releases/<version>.md (see docs/releases/TEMPLATE.md). The script puts the
 # installer's SHA-256 table at the top, as "## Installer hashes".
@@ -19,7 +24,7 @@
 # once a day (crates/desktop/src/update.rs): {version, url, sha256, size}. They download the
 # installer from `url`, check the size and SHA-256, and install it the next time Deskboxes starts.
 param(
-    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-\d+)?$')][string]$Version,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d+)?$')][string]$Version,
     [switch]$Publish,
     [switch]$Legacy
 )
@@ -27,6 +32,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $repo = 'deskboxes/deskboxes'
 $legacyRepo = 'deskboxes/releases'
+$beta = $Version -match '-beta\.(\d+)$'
+$title = if ($beta) { "Deskboxes $($Version -replace '-beta\.', ' beta ')" } else { "Deskboxes $Version" }
+if ($beta -and $Legacy) { throw 'Betas are not published to the old repository.' }
 $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
 if (-not $gh) { $gh = 'C:\Program Files\GitHub CLI\gh.exe' }
 Set-Location $root
@@ -54,8 +62,8 @@ if ($old -ne $Version) {
     Write-Host "version $old -> $Version"
 }
 
-# 2. Installer (Release build of everything). Only the build that is published is not a beta
-# (crates/desktop/src/update.rs `beta`): a beta of this version updates to it.
+# 2. Installer (Release build of everything). Only the build that is published is not a dev build
+# (crates/desktop/src/update.rs `dev_build`): a dev build of this version updates to it.
 if ($Publish) { $env:DBX_RELEASE = '1' } else { Remove-Item Env:DBX_RELEASE -ErrorAction SilentlyContinue }
 try {
     & (Join-Path $root 'build.ps1') -Installer
@@ -104,14 +112,16 @@ if (-not $Publish) {
 git add Cargo.toml Cargo.lock
 git diff --cached --quiet
 if ($LASTEXITCODE) {
-    git commit -q -m "Deskboxes $Version"
+    git commit -q -m $title
 }
-git tag -a "v$Version" -m "Deskboxes $Version"
+git tag -a "v$Version" -m $title
 git push -q origin main "v$Version"
 if ($LASTEXITCODE) { throw 'git push failed' }
 
-# 5. The release: "latest" is what installed copies look at.
-& $gh release create "v$Version" $setup (Join-Path $out 'latest.json') --repo $repo --title "Deskboxes $Version" --notes-file $notes --verify-tag --latest
+# 5. The release: "latest" is what installed copies look at; a beta is a pre-release, which only
+#    copies with betas on find (they read the list of releases).
+$kind = if ($beta) { @('--prerelease', '--latest=false') } else { @('--latest') }
+& $gh release create "v$Version" $setup (Join-Path $out 'latest.json') --repo $repo --title $title --notes-file $notes --verify-tag @kind
 if ($LASTEXITCODE) { throw 'gh release create failed' }
 Write-Host "Published: https://github.com/$repo/releases/tag/v$Version" -ForegroundColor Green
 

@@ -892,11 +892,13 @@ impl Default for PagesSettings {
 pub struct UpdateSettings {
     /// Look for a new version once a day, download it, install it on the next start.
     pub auto: bool,
+    /// Also take beta versions (GitHub pre-releases such as `0.2.0-beta.1`).
+    pub beta: bool,
 }
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        UpdateSettings { auto: true }
+        UpdateSettings { auto: true, beta: false }
     }
 }
 
