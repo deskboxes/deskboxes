@@ -1188,14 +1188,16 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn paint_private(&self, dc: &Dc, name: &str, lay: Option<&r::TextLayout>, icon: Rect, label: Rect, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, a: f32) -> r::R<()> {
         let light_text = th.text.r + th.text.g + th.text.b > 1.5;
-        // (A soft shadow under each, a glow for dark text: they read on any wallpaper.)
+        // (A soft shadow under each and an edge around it, as text has its halo: dark under light
+        // text, a glow under dark text. They read on any wallpaper, a light one too.)
         let under = if light_text { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) };
         let soft = shadow || on_wall;
         let s = (icon.w.min(icon.h) * 0.74).round();
         let ic = Rect::new((icon.x + (icon.w - s) / 2.0).round(), (icon.y + (icon.h - s) / 2.0).round(), s, s);
         let rad = (s * 0.24).max(3.0);
         if soft {
-            r::fill_round(dc, rf(ic.offset(0.0, 1.5).inflate(1.0)), rad + 1.0, Color { a: 0.20 * a, ..under })?;
+            r::fill_round(dc, rf(ic.offset(0.0, 1.5).inflate(1.0)), rad + 1.0, Color { a: 0.24 * a, ..under })?;
+            r::stroke_round(dc, rf(ic.inflate(0.5)), rad + 0.5, Color { a: 0.30 * a, ..under }, 1.0)?;
         }
         r::fill_round(dc, rf(ic), rad, Color { a: th.text.a * 0.30 * a, ..th.text })?;
         r::stroke_round(dc, rf(ic.inflate(-0.5)), rad - 0.5, Color { a: th.text.a * 0.22 * a, ..th.text }, 1.0)?;
@@ -1212,6 +1214,7 @@ impl App {
             let rr = Rect::new(x, (mid - BAR / 2.0).round(), w, BAR);
             if soft {
                 r::fill_round(dc, rf(rr.offset(0.0, 1.0).inflate(0.5)), BAR / 2.0 + 0.5, Color { a: 0.30 * a, ..under })?;
+                r::fill_round(dc, rf(rr.inflate(1.0)), BAR / 2.0 + 1.0, Color { a: 0.28 * a, ..under })?;
             }
             r::fill_round(dc, rf(rr), BAR / 2.0, bar)?;
         }
