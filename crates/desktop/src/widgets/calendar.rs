@@ -143,8 +143,8 @@ impl App {
     pub(super) fn day_items(&self, z: i64) -> Vec<Item> {
         let (y, m, d) = cal::date(z);
         let pl = self.lang == deskboxes_i18n::Lang::Pl;
-        let mut v: Vec<Item> = cal::holidays(&self.holiday_region(), y, pl)
-            .into_iter()
+        let mut v: Vec<Item> = cal::holidays_slice(&self.holiday_region(), y, pl)
+            .iter()
             .filter(|h| h.m == m && h.d == d)
             .map(|h| Item { time: String::new(), title: h.name.to_string(), holiday: true, off: h.day_off })
             .collect();
@@ -359,8 +359,8 @@ impl App {
         let s = if up { -1.0 } else { 1.0 };
         let pts = [(cx - hw, cy - s * hh), (cx, cy + s * hh), (cx + hw, cy - s * hh)];
         let g = polyline(&self.gpu.factory, &pts, false)?;
-        let sh = self.shapes();
-        super::gfx::stroke_c(dc, &windows::core::Interface::cast(&g)?, c, 1.4, &sh.round)
+        let sh = self.shapes()?;
+        super::gfx::stroke_c(dc, &g, c, 1.4, &sh.round)
     }
 
     /// The months of a year, or a dozen years (the decade and one either side), to jump to:
@@ -404,6 +404,7 @@ impl App {
         } else {
             let ((y, m), _) = self.cal_view(id);
             let (y, m) = cal::add_months(y, m, by);
+            let y = y.clamp(1610, 9980);
             self.wid.cal.insert(id, ((y, m), None));
         }
         self.calendar_moved(id, was);

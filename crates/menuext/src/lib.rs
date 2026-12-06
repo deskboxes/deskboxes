@@ -29,6 +29,16 @@ pub const CLSID_TURN_ON: GUID = GUID::from_u128(0xE635630E_E581_4382_B31F_5CE245
 
 static MODULE: AtomicIsize = AtomicIsize::new(0);
 static OBJECTS: AtomicUsize = AtomicUsize::new(0);
+static LOCKS: AtomicUsize = AtomicUsize::new(0);
+
+fn lock_server(lock: BOOL) -> Result<()> {
+    if lock.as_bool() {
+        LOCKS.fetch_add(1, Ordering::SeqCst);
+    } else {
+        LOCKS.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).map_err(|_| Error::from(E_UNEXPECTED))?;
+    }
+    Ok(())
+}
 
 #[no_mangle]
 extern "system" fn DllMain(inst: HINSTANCE, reason: u32, _: *mut c_void) -> BOOL {
@@ -42,7 +52,7 @@ extern "system" fn DllMain(inst: HINSTANCE, reason: u32, _: *mut c_void) -> BOOL
 fn here() -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let n = unsafe { windows::Win32::System::LibraryLoader::GetModuleFileNameW(Some(HMODULE(MODULE.load(Ordering::Relaxed) as _)), &mut buf) } as usize;
-    (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n]))).and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    (n > 0 && n < buf.len()).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n]))).and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
 fn settings() -> serde_json::Value {
@@ -130,10 +140,29 @@ impl IExplorerCommand_Impl for TurnOn_Impl {
 #[implement(IClassFactory)]
 struct Factory;
 
+impl Factory {
+    fn new() -> Self {
+        OBJECTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        OBJECTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        if out.is_null() {
+            return Err(E_POINTER.into());
+        }
         unsafe {
             *out = std::ptr::null_mut();
+        }
+        if iid.is_null() {
+            return Err(E_POINTER.into());
         }
         if outer.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
@@ -142,12 +171,7 @@ impl IClassFactory_Impl for Factory_Impl {
         unsafe { cmd.query(iid, out).ok() }
     }
     fn LockServer(&self, lock: BOOL) -> Result<()> {
-        if lock.as_bool() {
-            OBJECTS.fetch_add(1, Ordering::Relaxed);
-        } else {
-            OBJECTS.fetch_sub(1, Ordering::Relaxed);
-        }
-        Ok(())
+        lock_server(lock)
     }
 }
 
@@ -213,8 +237,14 @@ impl Drop for ServeFactory {
 
 impl IClassFactory_Impl for ServeFactory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        if out.is_null() {
+            return Err(E_POINTER.into());
+        }
         unsafe {
             *out = std::ptr::null_mut();
+        }
+        if iid.is_null() {
+            return Err(E_POINTER.into());
         }
         if outer.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
@@ -222,8 +252,8 @@ impl IClassFactory_Impl for ServeFactory_Impl {
         let h: IContextMenu = Serve::new().into();
         unsafe { h.query(iid, out).ok() }
     }
-    fn LockServer(&self, _: BOOL) -> Result<()> {
-        Ok(())
+    fn LockServer(&self, lock: BOOL) -> Result<()> {
+        lock_server(lock)
     }
 }
 
@@ -233,8 +263,11 @@ unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID
         return E_POINTER;
     }
     *out = std::ptr::null_mut();
+    if clsid.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
     if *clsid == CLSID_TURN_ON {
-        let f: IClassFactory = Factory.into();
+        let f: IClassFactory = Factory::new().into();
         return f.query(iid, out);
     }
     if stamp().map(|s| deskboxes_shell::nilesoft::clsid_for(&s)) == Some(*clsid) {
@@ -248,9 +281,35 @@ unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID
 /// never once it offers Deskboxes' menu factory (the running object table holds an object of ours).
 #[no_mangle]
 extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if OBJECTS.load(Ordering::Relaxed) == 0 && !deskboxes_shell::nilesoft::serving() {
+    if OBJECTS.load(Ordering::SeqCst) == 0 && LOCKS.load(Ordering::SeqCst) == 0 && !deskboxes_shell::nilesoft::serving() {
         S_OK
     } else {
         S_FALSE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factory_and_server_lock_each_keep_the_dll_loaded() {
+        unsafe {
+            let mut out = std::ptr::null_mut();
+            DllGetClassObject(&CLSID_TURN_ON, &IClassFactory::IID, &mut out).ok().unwrap();
+            let factory = IClassFactory::from_raw(out);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+
+            factory.LockServer(true).unwrap();
+            drop(factory);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+
+            let factory: IClassFactory = Factory::new().into();
+            factory.LockServer(false).unwrap();
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            assert!(factory.LockServer(false).is_err());
+            drop(factory);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+        }
     }
 }

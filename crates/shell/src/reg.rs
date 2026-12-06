@@ -19,11 +19,11 @@ pub fn get_string(key: &str, value: &str) -> Option<String> {
     let (k, v) = (wide(key), wide(value));
     let mut sz = 0u32;
     unsafe {
-        if RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), RRF_RT_REG_SZ, None, None, Some(&mut sz)).is_err() {
+        if RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, None, Some(&mut sz)).is_err() {
             return None;
         }
         let mut buf = vec![0u16; (sz as usize).div_ceil(2) + 1];
-        RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut sz)).ok().ok()?;
+        RegGetValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut sz)).ok().ok()?;
         let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..n]))
     }
@@ -65,10 +65,21 @@ pub fn key_exists(key: &str) -> bool {
     }
 }
 
+/// Make a key that is gone when the user signs out.
+pub fn create_volatile_key(key: &str) -> windows::core::Result<()> {
+    let k = wide(key);
+    let mut h = HKEY::default();
+    unsafe {
+        RegCreateKeyExW(HKEY_CURRENT_USER, pcw(&k), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut h, None).ok()?;
+        let _ = RegCloseKey(h);
+    }
+    Ok(())
+}
+
 /// Remove a key and everything under it.
 pub fn delete_tree(key: &str) -> bool {
     let k = wide(key);
-    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, pcw(&k)).is_ok() && RegDeleteKeyW(HKEY_CURRENT_USER, pcw(&k)).is_ok() }
+    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, pcw(&k)).is_ok() }
 }
 
 pub fn delete_value(key: &str, value: &str) -> bool {

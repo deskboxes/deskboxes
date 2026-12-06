@@ -4,7 +4,7 @@
 //! widgets' pictures). Without it the desktop stayed as it last was until Deskboxes was restarted.
 
 use crate::app::App;
-use deskboxes_render::{Gpu, Surface};
+use deskboxes_render::{DeviceRemovedRegistration, Gpu, Surface};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
@@ -32,6 +32,7 @@ pub struct DeviceState {
 struct Watch {
     event: HANDLE,
     wait: HANDLE,
+    registration: Option<DeviceRemovedRegistration>,
 }
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -49,8 +50,8 @@ unsafe extern "system" fn gone(_: *mut core::ffi::c_void, _: bool) {
 impl Watch {
     fn new(gpu: &Gpu) -> windows::core::Result<Watch> {
         unsafe {
-            let mut w = Watch { event: CreateEventW(None, true, false, None)?, wait: HANDLE::default() };
-            gpu.signal_when_lost(w.event)?;
+            let mut w = Watch { event: CreateEventW(None, true, false, None)?, wait: HANDLE::default(), registration: None };
+            w.registration = Some(gpu.signal_when_lost(w.event)?);
             RegisterWaitForSingleObject(&mut w.wait, w.event, Some(gone), None, INFINITE, WT_EXECUTEONLYONCE)?;
             Ok(w)
         }
@@ -64,6 +65,7 @@ impl Drop for Watch {
                 // (Waits for a callback that runs now; it only posts a message.)
                 let _ = UnregisterWaitEx(self.wait, Some(INVALID_HANDLE_VALUE));
             }
+            drop(self.registration.take());
             let _ = CloseHandle(self.event);
         }
     }
@@ -113,6 +115,10 @@ impl App {
                     log::info!("graphics device: a hardware one is there again");
                     self.device.watch = None;
                     self.device_replace(gpu);
+                    if !self.frame_ok {
+                        self.device.lost = Some(0);
+                        self.device_retry();
+                    }
                 }
                 Err(_) => log::debug!("graphics device: still none but the software one"),
             }
@@ -160,8 +166,6 @@ impl App {
         self.set_above(false);
         let n = self.screens.len();
         let cur = self.cur;
-        let size = |s: &Option<Surface>| s.as_ref().map(|s| (s.w, s.h));
-        let sizes: Vec<Option<(u32, u32)>> = (0..n).map(|k| if k == cur { size(&self.surf) } else { size(&self.screens[k].surf) }).collect();
         // The old surfaces first: a window has one at a time.
         self.surf = None;
         self.wall = None;
@@ -174,10 +178,10 @@ impl App {
             s.backdrops.clear();
         }
         self.saved_backdrops = None;
-        self.above_wall = None;
         self.clear_label_bmps_all();
         self.bitmaps.clear();
         self.uploads = self.icon_imgs.keys().copied().collect();
+        let _ = self.worker.send(crate::worker::Req::KeepSizedIcons(Default::default()));
         self.views.sized.clear();
         self.views.pending.clear();
         self.views.covers.forget();
@@ -187,15 +191,28 @@ impl App {
         // (The old device's last word: its windows let go of.)
         let _ = self.gpu.commit();
         self.gpu = gpu;
+        if !self.gpu.software {
+            self.live.no_glass = false;
+        }
+        let mut complete = true;
         for k in (0..n).filter(|k| *k != cur).chain([cur]) {
             self.use_screen(k);
-            if let Some((w, h)) = sizes[k] {
-                self.surf = Surface::new(&self.gpu, self.hwnd, w, h).map_err(|e| log::error!("surface: {e}")).ok();
+            let mut rect = RECT::default();
+            self.surf = unsafe { GetClientRect(self.hwnd, &mut rect) }
+                .and_then(|_| Surface::new(&self.gpu, self.hwnd, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32, self.over_wallpaper))
+                .map_err(|e| log::error!("surface: {e}"))
+                .ok();
+            if self.surf.is_some() {
+                self.load_wallpaper();
+            } else {
+                complete = false;
             }
-            self.load_wallpaper();
+        }
+        self.frame_ok = false;
+        if !complete {
+            return;
         }
         self.device.lost = None;
-        self.frame_ok = false;
         self.others_dirty = true;
         self.widget_tick();
         self.draw();

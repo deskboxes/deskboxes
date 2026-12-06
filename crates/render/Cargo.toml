@@ -8,8 +8,17 @@ description = "Deskboxes rendering: D3D11 + Direct2D + DirectComposition surface
 
 [dependencies]
 deskboxes-core = { workspace = true }
+log = { workspace = true }
+windows-core = { workspace = true }
 windows-numerics = "0.3"
 windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Numerics",
+    "Graphics_Effects",
+    "System",
+    "UI",
+    "UI_Composition",
+    "UI_Composition_Desktop",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Direct2D",
@@ -23,6 +32,10 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Imaging",
     "Win32_Graphics_Imaging_D2D",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

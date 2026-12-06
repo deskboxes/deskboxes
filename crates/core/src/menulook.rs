@@ -1,0 +1,631 @@
+//! How the context menu Deskboxes draws looks (Settings › Look › Menus). Windows' classic menus
+//! (Settings › General) are drawn by Windows or Nilesoft Shell and are not changed here.
+//!
+//! A look is a color preset (a palette, with its accent), a design preset (the shape), and any
+//! single value changed by hand on top. Everything left as Windows has it is sent to the menu
+//! host as nothing at all, so the default menu is exactly the one there was before this.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+/// The colors a menu has, in the order Settings lists them.
+pub const ROLES: &[&str] = &["bg", "text", "subtext", "icon", "hover", "hoverText", "pressed", "border", "separator", "check", "disabled"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuLook {
+    /// The color preset: a palette's id (`PALETTES`, or "ctp-auto"); "windows" = Windows' own.
+    pub palette: String,
+    /// The palette's accent, by name ("" = the palette's first).
+    pub accent: String,
+    /// "ctp-auto" while Windows is dark: "frappe", "macchiato" or "mocha".
+    pub dark_flavor: String,
+    /// Colors set by hand, by role (`ROLES`): "#RRGGBB".
+    pub colors: BTreeMap<String, String>,
+    /// The menu's corner radius, DIPs.
+    pub radius: f32,
+    /// An entry's highlight's corner radius, DIPs.
+    pub item_radius: f32,
+    /// The menu's outline width, DIPs (0 = none).
+    pub border: f32,
+    /// A list entry's height, DIPs.
+    pub item_height: f32,
+    /// Room around the list's entries, DIPs.
+    pub padding: f32,
+    /// The entries' font ("" = Windows').
+    pub font: String,
+    /// The entries' text size, DIPs.
+    pub font_size: f32,
+    /// How opaque the background tint is over the blur, 0..1.
+    pub opacity: f32,
+    /// The desktop blurred behind the menu (Windows' acrylic); off: a solid background.
+    pub blur: bool,
+    /// A shadow around the list.
+    pub shadow: bool,
+    /// Icons beside the entries.
+    pub icons: bool,
+    /// The accent in Windows' own menu icons (the blue plus of New): "" follows the accent
+    /// (the palette's, else Windows' accent color), "windows" keeps Windows' blue, "#RRGGBB".
+    pub icon_accent: String,
+}
+
+/// A design preset: the shape of the menu, never its colors.
+pub struct Design {
+    pub id: &'static str,
+    pub radius: f32,
+    pub item_radius: f32,
+    pub border: f32,
+    pub item_height: f32,
+    pub padding: f32,
+    pub font_size: f32,
+    pub opacity: f32,
+    pub blur: bool,
+    pub shadow: bool,
+}
+
+/// In the order Settings shows them. "windows" is the menu as Windows draws its own.
+pub const DESIGNS: &[Design] = &[
+    Design { id: "windows", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true },
+    Design { id: "square", radius: 0.0, item_radius: 0.0, border: 1.0, item_height: 30.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true },
+    Design { id: "rounded", radius: 14.0, item_radius: 8.0, border: 1.0, item_height: 34.0, padding: 4.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true },
+    Design { id: "compact", radius: 6.0, item_radius: 3.0, border: 1.0, item_height: 26.0, padding: 0.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true },
+    Design { id: "spacious", radius: 10.0, item_radius: 6.0, border: 1.0, item_height: 40.0, padding: 6.0, font_size: 15.0, opacity: 0.9, blur: true, shadow: true },
+    Design { id: "outlined", radius: 8.0, item_radius: 4.0, border: 2.0, item_height: 32.0, padding: 2.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: false },
+    Design { id: "solid", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 1.0, blur: false, shadow: true },
+    Design { id: "glass", radius: 12.0, item_radius: 6.0, border: 1.0, item_height: 32.0, padding: 2.0, font_size: 14.0, opacity: 0.6, blur: true, shadow: true },
+];
+
+/// A color preset: named colors, and which of them each role takes.
+pub struct Palette {
+    pub id: &'static str,
+    /// A dark palette (the menu's icons and scroll bars follow).
+    pub dark: bool,
+    /// The palette's colors, by their own names, in its own order.
+    pub colors: &'static [(&'static str, &'static str)],
+    /// The colors that can be the accent; the first is the palette's own.
+    pub accents: &'static [&'static str],
+    /// For each of `ROLES`: a color's name, "accent", a "#RRGGBB", or "" (Windows' own; for
+    /// "icon": as the text).
+    pub roles: [&'static str; 11],
+}
+
+const CTP_ACCENTS: &[&str] = &["mauve", "rosewater", "flamingo", "pink", "red", "maroon", "peach", "yellow", "green", "teal", "sky", "sapphire", "blue", "lavender"];
+const CTP_ROLES: [&str; 11] = ["base", "text", "subtext0", "", "surface0", "text", "surface1", "accent", "surface1", "accent", "overlay0"];
+
+macro_rules! ctp {
+    ($($n:literal),* $(,)?) => {
+        {
+            const NAMES: [&str; 26] = ["rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal", "sky", "sapphire", "blue", "lavender",
+                "text", "subtext1", "subtext0", "overlay2", "overlay1", "overlay0", "surface2", "surface1", "surface0", "base", "mantle", "crust"];
+            const HEX: [&str; 26] = [$($n),*];
+            let mut out = [("", ""); 26];
+            let mut i = 0;
+            while i < 26 {
+                out[i] = (NAMES[i], HEX[i]);
+                i += 1;
+            }
+            out
+        }
+    };
+}
+
+const LATTE: [(&str, &str); 26] = ctp!["#DC8A78", "#DD7878", "#EA76CB", "#8839EF", "#D20F39", "#E64553", "#FE640B", "#DF8E1D", "#40A02B", "#179299", "#04A5E5", "#209FB5", "#1E66F5", "#7287FD",
+    "#4C4F69", "#5C5F77", "#6C6F85", "#7C7F93", "#8C8FA1", "#9CA0B0", "#ACB0BE", "#BCC0CC", "#CCD0DA", "#EFF1F5", "#E6E9EF", "#DCE0E8"];
+const FRAPPE: [(&str, &str); 26] = ctp!["#F2D5CF", "#EEBEBE", "#F4B8E4", "#CA9EE6", "#E78284", "#EA999C", "#EF9F76", "#E5C890", "#A6D189", "#81C8BE", "#99D1DB", "#85C1DC", "#8CAAEE", "#BABBF1",
+    "#C6D0F5", "#B5BFE2", "#A5ADCE", "#949CBB", "#838BA7", "#737994", "#626880", "#51576D", "#414559", "#303446", "#292C3C", "#232634"];
+const MACCHIATO: [(&str, &str); 26] = ctp!["#F4DBD6", "#F0C6C6", "#F5BDE6", "#C6A0F6", "#ED8796", "#EE99A0", "#F5A97F", "#EED49F", "#A6DA95", "#8BD5CA", "#91D7E3", "#7DC4E4", "#8AADF4", "#B7BDF8",
+    "#CAD3F5", "#B8C0E0", "#A5ADCB", "#939AB7", "#8087A2", "#6E738D", "#5B6078", "#494D64", "#363A4F", "#24273A", "#1E2030", "#181926"];
+const MOCHA: [(&str, &str); 26] = ctp!["#F5E0DC", "#F2CDCD", "#F5C2E7", "#CBA6F7", "#F38BA8", "#EBA0AC", "#FAB387", "#F9E2AF", "#A6E3A1", "#94E2D5", "#89DCEB", "#74C7EC", "#89B4FA", "#B4BEFE",
+    "#CDD6F4", "#BAC2DE", "#A6ADC8", "#9399B2", "#7F849C", "#6C7086", "#585B70", "#45475A", "#313244", "#1E1E2E", "#181825", "#11111B"];
+
+/// The palettes, in the order Settings shows them ("ctp-auto" comes after "windows").
+pub const PALETTES: &[Palette] = &[
+    Palette { id: "windows", dark: false, colors: &[], accents: &[], roles: ["", "", "", "", "", "", "", "", "", "", ""] },
+    Palette { id: "ctp-latte", dark: false, colors: &LATTE, accents: CTP_ACCENTS, roles: CTP_ROLES },
+    Palette { id: "ctp-frappe", dark: true, colors: &FRAPPE, accents: CTP_ACCENTS, roles: CTP_ROLES },
+    Palette { id: "ctp-macchiato", dark: true, colors: &MACCHIATO, accents: CTP_ACCENTS, roles: CTP_ROLES },
+    Palette { id: "ctp-mocha", dark: true, colors: &MOCHA, accents: CTP_ACCENTS, roles: CTP_ROLES },
+    Palette {
+        id: "nord",
+        dark: true,
+        colors: &[
+            ("nord0", "#2E3440"), ("nord1", "#3B4252"), ("nord2", "#434C5E"), ("nord3", "#4C566A"), ("nord4", "#D8DEE9"), ("nord5", "#E5E9F0"), ("nord6", "#ECEFF4"), ("nord7", "#8FBCBB"),
+            ("nord8", "#88C0D0"), ("nord9", "#81A1C1"), ("nord10", "#5E81AC"), ("nord11", "#BF616A"), ("nord12", "#D08770"), ("nord13", "#EBCB8B"), ("nord14", "#A3BE8C"), ("nord15", "#B48EAD"),
+        ],
+        accents: &["nord8", "nord7", "nord9", "nord10", "nord11", "nord12", "nord13", "nord14", "nord15"],
+        roles: ["nord0", "nord4", "#A5ADBA", "", "nord1", "nord6", "nord2", "accent", "nord2", "accent", "nord3"],
+    },
+    Palette {
+        id: "dracula",
+        dark: true,
+        colors: &[
+            ("background", "#282A36"), ("current line", "#44475A"), ("foreground", "#F8F8F2"), ("comment", "#6272A4"), ("cyan", "#8BE9FD"), ("green", "#50FA7B"),
+            ("orange", "#FFB86C"), ("pink", "#FF79C6"), ("purple", "#BD93F9"), ("red", "#FF5555"), ("yellow", "#F1FA8C"),
+        ],
+        accents: &["purple", "pink", "cyan", "green", "orange", "red", "yellow"],
+        roles: ["background", "foreground", "#A3ACCF", "", "current line", "foreground", "#565A70", "accent", "current line", "accent", "comment"],
+    },
+    Palette {
+        id: "gruvbox",
+        dark: true,
+        colors: &[
+            ("bg0", "#282828"), ("bg1", "#3C3836"), ("bg2", "#504945"), ("bg3", "#665C54"), ("gray", "#A89984"), ("fg", "#EBDBB2"), ("red", "#FB4934"), ("green", "#B8BB26"),
+            ("yellow", "#FABD2F"), ("blue", "#83A598"), ("purple", "#D3869B"), ("aqua", "#8EC07C"), ("orange", "#FE8019"),
+        ],
+        accents: &["orange", "yellow", "red", "green", "blue", "purple", "aqua"],
+        roles: ["bg0", "fg", "gray", "", "bg1", "fg", "bg2", "accent", "bg2", "accent", "bg3"],
+    },
+    Palette {
+        id: "tokyonight",
+        dark: true,
+        colors: &[
+            ("bg", "#1A1B26"), ("bg highlight", "#292E42"), ("terminal black", "#414868"), ("comment", "#565F89"), ("fg dark", "#A9B1D6"), ("fg", "#C0CAF5"), ("blue", "#7AA2F7"),
+            ("cyan", "#7DCFFF"), ("magenta", "#BB9AF7"), ("orange", "#FF9E64"), ("yellow", "#E0AF68"), ("green", "#9ECE6A"), ("red", "#F7768E"),
+        ],
+        accents: &["blue", "cyan", "magenta", "orange", "yellow", "green", "red"],
+        roles: ["bg", "fg", "fg dark", "", "bg highlight", "fg", "terminal black", "accent", "bg highlight", "accent", "comment"],
+    },
+    Palette {
+        id: "rosepine",
+        dark: true,
+        colors: &[
+            ("base", "#191724"), ("surface", "#1F1D2E"), ("overlay", "#26233A"), ("highlight med", "#403D52"), ("muted", "#6E6A86"), ("subtle", "#908CAA"), ("text", "#E0DEF4"),
+            ("love", "#EB6F92"), ("gold", "#F6C177"), ("rose", "#EBBCBA"), ("pine", "#31748F"), ("foam", "#9CCFD8"), ("iris", "#C4A7E7"),
+        ],
+        accents: &["iris", "rose", "love", "gold", "pine", "foam"],
+        roles: ["base", "text", "subtle", "", "overlay", "text", "highlight med", "accent", "overlay", "accent", "muted"],
+    },
+    Palette {
+        id: "onedark",
+        dark: true,
+        colors: &[
+            ("background", "#282C34"), ("highlight", "#2C313C"), ("selection", "#3E4451"), ("comment", "#5C6370"), ("gutter", "#7F848E"), ("foreground", "#ABB2BF"), ("blue", "#61AFEF"),
+            ("purple", "#C678DD"), ("green", "#98C379"), ("red", "#E06C75"), ("yellow", "#E5C07B"), ("cyan", "#56B6C2"), ("orange", "#D19A66"),
+        ],
+        accents: &["blue", "purple", "green", "red", "yellow", "cyan", "orange"],
+        roles: ["background", "foreground", "gutter", "", "selection", "#D7DAE0", "#4B5263", "accent", "selection", "accent", "comment"],
+    },
+    Palette {
+        id: "solarized-dark",
+        dark: true,
+        colors: &SOLARIZED,
+        accents: SOLARIZED_ACCENTS,
+        roles: ["base03", "base0", "base01", "", "base02", "base1", "#0E4655", "accent", "base02", "accent", "base01"],
+    },
+    Palette {
+        id: "solarized-light",
+        dark: false,
+        colors: &SOLARIZED,
+        accents: SOLARIZED_ACCENTS,
+        roles: ["base3", "base00", "base1", "", "base2", "base01", "#E4DCC4", "accent", "base2", "accent", "base1"],
+    },
+];
+
+const SOLARIZED: [(&str, &str); 16] = [
+    ("base03", "#002B36"), ("base02", "#073642"), ("base01", "#586E75"), ("base00", "#657B83"), ("base0", "#839496"), ("base1", "#93A1A1"), ("base2", "#EEE8D5"), ("base3", "#FDF6E3"),
+    ("yellow", "#B58900"), ("orange", "#CB4B16"), ("red", "#DC322F"), ("magenta", "#D33682"), ("violet", "#6C71C4"), ("blue", "#268BD2"), ("cyan", "#2AA198"), ("green", "#859900"),
+];
+const SOLARIZED_ACCENTS: &[&str] = &["blue", "cyan", "green", "yellow", "orange", "red", "magenta", "violet"];
+
+/// The color presets, in the order Settings shows them.
+pub const COLOR_PRESETS: &[&str] = &[
+    "windows", "ctp-auto", "ctp-latte", "ctp-frappe", "ctp-macchiato", "ctp-mocha", "nord", "dracula", "gruvbox", "tokyonight", "rosepine", "onedark", "solarized-dark", "solarized-light",
+];
+
+/// "ctp-auto"'s dark flavors.
+pub const DARK_FLAVORS: &[&str] = &["frappe", "macchiato", "mocha"];
+
+fn palette(id: &str) -> Option<&'static Palette> {
+    PALETTES.iter().find(|p| p.id == id)
+}
+
+impl Default for MenuLook {
+    fn default() -> Self {
+        let mut l = MenuLook {
+            palette: "windows".into(),
+            accent: String::new(),
+            dark_flavor: "mocha".into(),
+            colors: BTreeMap::new(),
+            radius: 0.0,
+            item_radius: 0.0,
+            border: 0.0,
+            item_height: 0.0,
+            padding: 0.0,
+            font: String::new(),
+            font_size: 0.0,
+            opacity: 0.0,
+            blur: true,
+            shadow: true,
+            icons: true,
+            icon_accent: String::new(),
+        };
+        l.set_design(&DESIGNS[0]);
+        l
+    }
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.005
+}
+
+impl MenuLook {
+    /// The palette in use with Windows light or dark ("ctp-auto" resolved).
+    pub fn palette_for(&self, dark: bool) -> &'static Palette {
+        let id = if self.palette == "ctp-auto" {
+            if dark {
+                match self.dark_flavor.as_str() {
+                    "frappe" => "ctp-frappe",
+                    "macchiato" => "ctp-macchiato",
+                    _ => "ctp-mocha",
+                }
+            } else {
+                "ctp-latte"
+            }
+        } else {
+            self.palette.as_str()
+        };
+        palette(id).unwrap_or(&PALETTES[0])
+    }
+
+    /// The accent's name in `p` (the palette's own when this one is not one of its accents).
+    pub fn accent_in(&self, p: &Palette) -> &'static str {
+        p.accents.iter().find(|a| **a == self.accent).or(p.accents.first()).copied().unwrap_or("")
+    }
+
+    /// Each role's color with Windows light or dark: "#RRGGBB", or "" for Windows' own.
+    pub fn resolve(&self, dark: bool) -> Vec<(&'static str, String)> {
+        let p = self.palette_for(dark);
+        let accent = self.accent_in(p);
+        ROLES
+            .iter()
+            .zip(p.roles.iter())
+            .map(|(role, pick)| {
+                if let Some(c) = self.colors.get(*role).filter(|c| is_hex(c)) {
+                    return (*role, c.to_ascii_uppercase());
+                }
+                (*role, color_of(p, if *pick == "accent" { accent } else { pick }))
+            })
+            .collect()
+    }
+
+    /// The design preset these values are, if any.
+    pub fn design(&self) -> Option<&'static str> {
+        DESIGNS
+            .iter()
+            .find(|d| {
+                near(d.radius, self.radius)
+                    && near(d.item_radius, self.item_radius)
+                    && near(d.border, self.border)
+                    && near(d.item_height, self.item_height)
+                    && near(d.padding, self.padding)
+                    && near(d.font_size, self.font_size)
+                    && near(d.opacity, self.opacity)
+                    && d.blur == self.blur
+                    && d.shadow == self.shadow
+            })
+            .map(|d| d.id)
+    }
+
+    /// A design preset's shape (the font and the icons stay as they are).
+    pub fn set_design(&mut self, d: &Design) {
+        self.radius = d.radius;
+        self.item_radius = d.item_radius;
+        self.border = d.border;
+        self.item_height = d.item_height;
+        self.padding = d.padding;
+        self.font_size = d.font_size;
+        self.opacity = d.opacity;
+        self.blur = d.blur;
+        self.shadow = d.shadow;
+    }
+
+    /// A color preset: its colors, none by hand. A Catppuccin accent stays when the next
+    /// palette has one of the same name.
+    pub fn set_palette(&mut self, id: &str) {
+        if id != "ctp-auto" && palette(id).is_none() {
+            return;
+        }
+        self.palette = id.into();
+        self.colors.clear();
+        let p = self.palette_for(true);
+        if !p.accents.contains(&self.accent.as_str()) {
+            self.accent.clear();
+        }
+    }
+
+    /// What the menu host needs, or None when the menu is Windows' own in every way. Only what
+    /// differs from Windows' menu is in it: the host leaves everything else as WinUI draws it.
+    pub fn wire(&self, dark: bool) -> Option<Value> {
+        let mut o = Map::new();
+        for (role, c) in self.resolve(dark) {
+            if !c.is_empty() {
+                o.insert(role.into(), json!(c));
+            }
+        }
+        // A palette of its own: the menu takes its light or dark theme (icons, scroll bars).
+        if self.palette != "windows" {
+            o.insert("dark".into(), json!(self.palette_for(dark).dark));
+        }
+        let w = &DESIGNS[0];
+        let num = |o: &mut Map<String, Value>, k: &str, v: f32, d: f32| {
+            if !near(v, d) {
+                o.insert(k.into(), json!((v as f64 * 100.0).round() / 100.0));
+            }
+        };
+        num(&mut o, "radius", self.radius, w.radius);
+        num(&mut o, "itemRadius", self.item_radius, w.item_radius);
+        num(&mut o, "borderW", self.border, w.border);
+        num(&mut o, "itemHeight", self.item_height, w.item_height);
+        num(&mut o, "padding", self.padding, w.padding);
+        num(&mut o, "fontSize", self.font_size, w.font_size);
+        if self.blur && (o.contains_key("bg") || !near(self.opacity, w.opacity)) {
+            o.insert("opacity".into(), json!((self.opacity.clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0));
+        }
+        if !self.font.is_empty() {
+            o.insert("font".into(), json!(self.font));
+        }
+        if !self.blur {
+            o.insert("blur".into(), json!(false));
+        }
+        if !self.shadow {
+            o.insert("shadow".into(), json!(false));
+        }
+        if !self.icons {
+            o.insert("icons".into(), json!(false));
+        }
+        // (Nothing: the host gives the icons Windows' accent color.)
+        let p = self.palette_for(dark);
+        let icon_accent = match self.icon_accent.as_str() {
+            "" if !p.accents.is_empty() => color_of(p, self.accent_in(p)),
+            "" => String::new(),
+            a => a.to_string(),
+        };
+        if !icon_accent.is_empty() {
+            o.insert("iconAccent".into(), json!(icon_accent));
+        }
+        (!o.is_empty()).then_some(Value::Object(o))
+    }
+
+    /// For the settings window: the values, what they come to with Windows light or dark, the
+    /// palette's colors to pick from, and the presets.
+    pub fn settings_json(&self, dark: bool) -> Value {
+        let n = |v: f32| (v as f64 * 100.0).round() / 100.0;
+        let roles = |l: &MenuLook| Value::Object(l.resolve(dark).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect());
+        let p = self.palette_for(dark);
+        let named: Vec<Value> = p.colors.iter().map(|(k, v)| json!([k, v])).collect();
+        let accents: Vec<Value> = p.accents.iter().map(|a| json!([a, color_of(p, a)])).collect();
+        let palettes: Vec<Value> = COLOR_PRESETS
+            .iter()
+            .map(|id| {
+                // Each preset's tile with this accent where it has one of that name.
+                let mut l = MenuLook { palette: (*id).into(), colors: BTreeMap::new(), ..self.clone() };
+                if !l.palette_for(dark).accents.contains(&self.accent.as_str()) {
+                    l.accent.clear();
+                }
+                let preview_dark = if *id == "windows" { dark } else { l.palette_for(dark).dark };
+                json!({ "id": id, "dark": preview_dark, "roles": roles(&l) })
+            })
+            .collect();
+        let designs: Vec<Value> = DESIGNS
+            .iter()
+            .map(|d| {
+                json!({ "id": d.id, "radius": n(d.radius), "itemRadius": n(d.item_radius), "borderW": n(d.border), "itemHeight": n(d.item_height),
+                        "padding": n(d.padding), "fontSize": n(d.font_size), "opacity": n(d.opacity), "blur": d.blur, "shadow": d.shadow })
+            })
+            .collect();
+        json!({
+            "palette": self.palette,
+            "accent": self.accent_in(p),
+            "darkFlavor": self.dark_flavor,
+            "colors": self.colors,
+            "radius": n(self.radius), "itemRadius": n(self.item_radius), "borderW": n(self.border), "itemHeight": n(self.item_height),
+            "padding": n(self.padding), "font": self.font, "fontSize": n(self.font_size), "opacity": n(self.opacity),
+            "blur": self.blur, "shadow": self.shadow, "icons": self.icons, "iconAccent": self.icon_accent,
+            "design": self.design().unwrap_or(""),
+            "colorPreset": if self.colors.is_empty() { self.palette.as_str() } else { "" },
+            "resolved": roles(self),
+            "dark": if self.palette == "windows" { dark } else { p.dark },
+            "named": named,
+            "accents": accents,
+            "palettes": palettes,
+            "designs": designs,
+        })
+    }
+
+    /// A change from the settings window. False: nothing known by that key.
+    pub fn apply(&mut self, key: &str, val: &Value) -> bool {
+        let num = |d: f32, lo: f32, hi: f32| val.as_f64().map(|v| v as f32).unwrap_or(d).clamp(lo, hi);
+        let w = &DESIGNS[0];
+        match key {
+            "palette" => self.set_palette(val.as_str().unwrap_or("windows")),
+            "design" => {
+                if let Some(d) = DESIGNS.iter().find(|d| Some(d.id) == val.as_str()) {
+                    self.set_design(d);
+                }
+            }
+            "accent" => self.accent = val.as_str().unwrap_or("").into(),
+            "darkFlavor" => {
+                let f = val.as_str().unwrap_or("");
+                if DARK_FLAVORS.contains(&f) {
+                    self.dark_flavor = f.into();
+                }
+            }
+            "radius" => self.radius = num(w.radius, 0.0, 24.0),
+            "itemRadius" => self.item_radius = num(w.item_radius, 0.0, 20.0),
+            "borderW" => self.border = num(w.border, 0.0, 4.0),
+            "itemHeight" => self.item_height = num(w.item_height, 22.0, 48.0),
+            "padding" => self.padding = num(w.padding, 0.0, 12.0),
+            "fontSize" => self.font_size = num(w.font_size, 10.0, 22.0),
+            "opacity" => self.opacity = num(w.opacity, 0.2, 1.0),
+            "font" => self.font = val.as_str().unwrap_or("").into(),
+            "blur" => self.blur = val.as_bool().unwrap_or(true),
+            "shadow" => self.shadow = val.as_bool().unwrap_or(true),
+            "icons" => self.icons = val.as_bool().unwrap_or(true),
+            "iconAccent" => {
+                let a = val.as_str().unwrap_or("");
+                self.icon_accent = match a {
+                    "windows" => a.into(),
+                    a if is_hex(a) => a.to_ascii_uppercase(),
+                    _ => String::new(),
+                };
+            }
+            "reset" => *self = MenuLook::default(),
+            k => {
+                // A role's color: "#RRGGBB", or "" for the preset's.
+                let Some(role) = ROLES.iter().find(|r| **r == k) else { return false };
+                match val.as_str().filter(|c| is_hex(c)) {
+                    Some(c) => {
+                        self.colors.insert((*role).into(), c.to_ascii_uppercase());
+                    }
+                    None => {
+                        self.colors.remove(*role);
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+fn is_hex(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit())
+}
+
+/// A palette's color by name, or a "#RRGGBB" as it is; "" for none.
+fn color_of(p: &Palette, pick: &str) -> String {
+    if is_hex(pick) {
+        return pick.to_ascii_uppercase();
+    }
+    p.colors.iter().find(|(k, _)| *k == pick).map(|(_, v)| v.to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_windows_own_menu() {
+        let l = MenuLook::default();
+        assert_eq!(l.wire(false), None);
+        assert_eq!(l.wire(true), None);
+        assert_eq!(l.design(), Some("windows"));
+        assert!(l.resolve(true).iter().all(|(_, c)| c.is_empty()));
+        assert_eq!(l.settings_json(true)["palettes"][0]["dark"], json!(true));
+        assert_eq!(l.settings_json(false)["palettes"][0]["dark"], json!(false));
+    }
+
+    #[test]
+    fn every_palette_role_resolves() {
+        for p in PALETTES.iter().skip(1) {
+            for (i, pick) in p.roles.iter().enumerate() {
+                let pick = if *pick == "accent" { p.accents[0] } else { pick };
+                if ROLES[i] == "icon" {
+                    continue;
+                }
+                assert!(!color_of(p, pick).is_empty(), "{} {}", p.id, ROLES[i]);
+            }
+            for a in p.accents {
+                assert!(!color_of(p, a).is_empty(), "{} accent {a}", p.id);
+            }
+        }
+        for id in COLOR_PRESETS {
+            assert!(*id == "ctp-auto" || palette(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn catppuccin_auto_follows_the_theme() {
+        let mut l = MenuLook::default();
+        l.apply("palette", &json!("ctp-auto"));
+        l.apply("accent", &json!("peach"));
+        let get = |l: &MenuLook, dark: bool, role: &str| l.resolve(dark).into_iter().find(|(r, _)| *r == role).unwrap().1;
+        assert_eq!(get(&l, false, "bg"), "#EFF1F5");
+        assert_eq!(get(&l, true, "bg"), "#1E1E2E");
+        assert_eq!(get(&l, true, "border"), "#FAB387");
+        assert_eq!(get(&l, false, "check"), "#FE640B");
+        l.apply("darkFlavor", &json!("frappe"));
+        assert_eq!(get(&l, true, "bg"), "#303446");
+        let w = l.wire(true).unwrap();
+        assert_eq!(w["dark"], json!(true));
+        assert_eq!(w["opacity"], json!(0.9));
+        assert!(w.get("radius").is_none());
+    }
+
+    #[test]
+    fn colors_by_hand_win_and_a_preset_clears_them() {
+        let mut l = MenuLook::default();
+        l.apply("hover", &json!("#123456"));
+        let w = l.wire(false).unwrap();
+        assert_eq!(w, json!({ "hover": "#123456" }));
+        l.apply("palette", &json!("nord"));
+        assert!(l.colors.is_empty());
+        l.apply("hover", &json!(""));
+        assert!(l.colors.is_empty());
+    }
+
+    #[test]
+    fn designs_are_found_again() {
+        let mut l = MenuLook::default();
+        for d in DESIGNS {
+            l.apply("design", &json!(d.id));
+            assert_eq!(l.design(), Some(d.id));
+        }
+        l.apply("radius", &json!(3.0));
+        assert_eq!(l.design(), None);
+        assert_eq!(l.wire(false).unwrap()["radius"], json!(3.0));
+        l.apply("reset", &Value::Null);
+        assert_eq!(l, MenuLook::default());
+    }
+
+    #[test]
+    fn an_accent_stays_between_catppuccin_flavors_only() {
+        let mut l = MenuLook::default();
+        l.apply("palette", &json!("ctp-mocha"));
+        l.apply("accent", &json!("peach"));
+        l.apply("palette", &json!("ctp-latte"));
+        assert_eq!(l.accent, "peach");
+        l.apply("palette", &json!("nord"));
+        assert_eq!(l.accent, "");
+    }
+
+    #[test]
+    fn icon_accents_follow_the_accent_unless_set() {
+        let mut l = MenuLook::default();
+        assert_eq!(l.wire(false), None);
+        l.apply("iconAccent", &json!("windows"));
+        assert_eq!(l.wire(false).unwrap()["iconAccent"], json!("windows"));
+        l.apply("iconAccent", &json!("#12ab34"));
+        assert_eq!(l.wire(false).unwrap()["iconAccent"], json!("#12AB34"));
+        l.apply("iconAccent", &json!(""));
+        l.apply("palette", &json!("ctp-mocha"));
+        assert!(l.wire(true).unwrap()["iconAccent"].as_str().is_some_and(is_hex));
+    }
+
+    #[test]
+    fn outline_color_and_width_are_apart() {
+        let mut l = MenuLook::default();
+        l.apply("border", &json!("#FF0000"));
+        l.apply("borderW", &json!(2.0));
+        let w = l.wire(false).unwrap();
+        assert_eq!(w["border"], json!("#FF0000"));
+        assert_eq!(w["borderW"], json!(2.0));
+    }
+
+    #[test]
+    fn opacity_works_with_windows_colors_when_blur_is_on() {
+        let mut look = MenuLook::default();
+        look.apply("opacity", &json!(0.6));
+        assert_eq!(look.wire(false), Some(json!({ "opacity": 0.6 })));
+        look.apply("blur", &json!(false));
+        assert_eq!(look.wire(false), Some(json!({ "blur": false })));
+        look.apply("blur", &json!(true));
+        assert_eq!(look.wire(false), Some(json!({ "opacity": 0.6 })));
+    }
+
+    #[test]
+    fn old_settings_read_as_default() {
+        let l: MenuLook = serde_json::from_str("{}").unwrap();
+        assert_eq!(l, MenuLook::default());
+    }
+}

@@ -12,10 +12,11 @@ use super::edit::EditWhat;
 use super::notefmt::{parse, toggle_line, Parsed};
 use super::gfx::{alpha, mix, polyline, seg, Face};
 use super::{ease_out_back, on, size_of, tr, Look, Part};
+use deskboxes_core::Pt;
 use crate::app::App;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, rgba, Color, Dc, TextLayout};
-use windows::core::{Interface, HSTRING, PCWSTR};
+use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Recolored, TextLayout};
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::*;
 
 const PAD: f32 = 16.0;
@@ -45,6 +46,38 @@ pub fn store(v: &[(bool, String)]) -> String {
 fn without(mut v: Vec<(bool, String)>, i: usize, text: &str) -> Option<Vec<(bool, String)>> {
     let at = if v.get(i).is_some_and(|t| t.1 == text) { i } else { v.iter().position(|t| t.1 == text)? };
     v.remove(at);
+    Some(v)
+}
+
+/// A task being dragged: which (its place when taken, and its text), the place it would go to
+/// among the tasks shown, and where its row is drawn (the pointer's, from the widget's top).
+#[derive(Clone)]
+pub(super) struct TaskDrag {
+    pub from: usize,
+    pub text: String,
+    pub slot: usize,
+    pub y: f32,
+    /// Where in its row it was held.
+    grab: f32,
+}
+
+/// The list with the task at `from` put at `slot` among the `shown` others (the tasks shown,
+/// without it; the end: after the last of them). None: it stays where it is.
+fn reordered(mut v: Vec<(bool, String)>, from: usize, shown: &[usize], slot: usize) -> Option<Vec<(bool, String)>> {
+    if from >= v.len() {
+        return None;
+    }
+    let others: Vec<usize> = shown.iter().copied().filter(|j| *j != from && *j < v.len()).collect();
+    let adj = |j: usize| if j > from { j - 1 } else { j };
+    let t = v.remove(from);
+    let dest = match others.get(slot) {
+        Some(&j) => adj(j),
+        None => others.last().map(|&j| adj(j) + 1).unwrap_or(v.len()),
+    };
+    if dest == from {
+        return None;
+    }
+    v.insert(dest.min(v.len()), t);
     Some(v)
 }
 
@@ -259,7 +292,7 @@ impl App {
     pub(super) fn paint_note(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let paper = paper(w);
         let black = rgba(0, 0, 0, 1.0);
-        let sh = self.shapes();
+        let sh = self.shapes()?;
         // The header: a band (a darker strip of a sticky note's paper), a hairline under it.
         if look.bg != super::Bg::None {
             let band = match paper {
@@ -274,8 +307,8 @@ impl App {
         if let Some(p) = paper {
             let (x, y) = (rc.w - EAR, rc.h - EAR);
             let flap = polyline(&self.gpu.factory, &[(x, rc.h), (x, y + 3.0), (x + 3.0, y), (rc.w, y)], true)?;
-            let shade = super::gfx::linear(dc, x, y, x + EAR * 0.5, y + EAR * 0.5, &[(0.0, mix(p, black, 0.06)), (1.0, mix(p, black, 0.2))])?;
-            unsafe { dc.FillGeometry(&flap, &shade, None) };
+            let shade = Paint::linear(x, y, x + EAR * 0.5, y + EAR * 0.5, &[(0.0, mix(p, black, 0.06)), (1.0, mix(p, black, 0.2))]);
+            super::gfx::fill(dc, &flap, &shade)?;
             seg(dc, x + 0.5, rc.h - 0.5, rc.w - 0.5, y + 0.5, rgba(0, 0, 0, 0.12), 1.0, &sh.round)?;
         }
         let editing = self.editing(w.id);
@@ -334,13 +367,9 @@ impl App {
                 rules(top, nl.size, nl.pitch, view.bottom())?;
             }
             // Ticked items: their words faded.
-            let dim: windows::core::IUnknown = r::brush(dc, look.fg3)?.cast()?;
-            for c in nl.p.checks.iter().filter(|c| c.done && c.text.end > c.text.start) {
-                unsafe {
-                    let _ = nl.l.SetDrawingEffect(&dim, DWRITE_TEXT_RANGE { startPosition: c.text.start, length: c.text.end - c.text.start });
-                }
-            }
-            r::draw_text(dc, &nl.l, PAD, top, look.fg)?;
+            let done: Vec<(u32, u32)> = nl.p.checks.iter().filter(|c| c.done && c.text.end > c.text.start).map(|c| (c.text.start, c.text.end - c.text.start)).collect();
+            let dim = (!done.is_empty()).then(|| std::rc::Rc::new(Recolored { color: look.fg3, ranges: done }));
+            dc.text(&nl.l, PAD, top, look.fg, false, dim)?;
             let pop = self.wid.todo_pop.get(&w.id).copied();
             let pop_t = if self.moves(w) { self.anim_t(w.id, "check") } else { 1.0 };
             for (line, cx, cy, side, done) in Self::note_boxes(&nl, top) {
@@ -352,7 +381,7 @@ impl App {
                     let s = side / 17.0;
                     let tick = [(cx - 4.0 * s, cy + 0.2 * s), (cx - 1.2 * s, cy + 3.0 * s), (cx + 4.2 * s, cy - 3.0 * s)];
                     let g = polyline(&self.gpu.factory, &tick, false)?;
-                    super::gfx::stroke_c(dc, &g.cast()?, alpha(look.on_accent, k.clamp(0.0, 1.0)), 1.6, &sh.round)?;
+                    super::gfx::stroke_c(dc, &g, alpha(look.on_accent, k.clamp(0.0, 1.0)), 1.6, &sh.round)?;
                 } else {
                     let ring = if hov == Some(Part::Check(line)) { look.fg } else { look.fg2 };
                     r::stroke_round(dc, r::rect(cx - half + 0.7, cy - half + 0.7, side - 1.4, side - 1.4), 3.5, ring, 1.4)?;
@@ -497,9 +526,26 @@ impl App {
         (((h - HEAD - 6.0) / row_h(w)).floor() as usize).max(1)
     }
 
+    /// The task dragged in this list, if one is.
+    fn todo_dragged(&self, id: u32) -> Option<&TaskDrag> {
+        self.wid.press.as_ref().filter(|p| p.id == id).and_then(|p| p.task.as_ref())
+    }
+
+    /// The tasks shown, in order: a dragged one where it would go.
+    fn todo_order(&self, id: u32) -> Vec<usize> {
+        let mut shown = self.todo_shown(id);
+        if let Some(t) = self.todo_dragged(id) {
+            if let Some(at) = shown.iter().position(|j| *j == t.from) {
+                shown.remove(at);
+                shown.insert(t.slot.min(shown.len()), t.from);
+            }
+        }
+        shown
+    }
+
     /// The rows in view: (row's top, the task's index or None for "Add a task").
     fn todo_rows(&self, w: &Widget) -> Vec<(f32, Option<usize>)> {
-        let shown = self.todo_shown(w.id);
+        let shown = self.todo_order(w.id);
         let fit = self.todo_fit(w.id);
         let all: Vec<Option<usize>> = shown.into_iter().map(Some).chain(std::iter::once(None)).collect();
         let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min(all.len().saturating_sub(fit));
@@ -542,17 +588,33 @@ impl App {
         let editing = self.editing(w.id);
         let pop = self.wid.todo_pop.get(&w.id).copied();
         let pop_t = if self.moves(w) { self.anim_t(w.id, "check") } else { 1.0 };
-        let sh = self.shapes();
+        let sh = self.shapes()?;
         let rows = self.todo_rows(w);
-        for (y, i) in &rows {
+        // A dragged task: its place is left open, and it is drawn last, where the pointer has it.
+        let dragged = self.todo_dragged(w.id).cloned();
+        let lowest = HEAD + rows.len().saturating_sub(2) as f32 * rh;
+        let draw: Vec<(f32, Option<usize>, bool)> = rows
+            .iter()
+            .filter(|(_, i)| dragged.as_ref().is_none_or(|t| *i != Some(t.from)))
+            .map(|(y, i)| (*y, *i, false))
+            .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(HEAD, lowest.max(HEAD)), Some(t.from), true)))
+            .collect();
+        for (y, i, held) in &draw {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(PAD - 6.0, y + 2.0, rc.w - 2.0 * PAD + 12.0, rh - 4.0);
-            let lit = match (i, hov) {
+            let lit = !*held && dragged.is_none() && match (i, hov) {
                 (Some(i), Some(Part::Row(j) | Part::Check(j) | Part::Del(j))) => *i == j,
                 (None, Some(Part::Setup)) => true,
                 _ => false,
             };
-            if lit {
+            if *held {
+                // Lifted: a card of the list's own glass, a little lighter, with a hairline.
+                r::fill_round(dc, super::gfx::rf(row), 6.0, {
+                    let base = Color { a: 0.96, ..look.tint };
+                    mix(base, if look.light { rgba(255, 255, 255, 0.96) } else { Color { a: 0.96, ..look.fg } }, if look.light { 0.7 } else { 0.14 })
+                })?;
+                r::stroke_round(dc, super::gfx::rf(row.inflate(-0.5)), 6.0, alpha(look.fg, 0.16), 1.0)?;
+            } else if lit {
                 r::fill_round(dc, super::gfx::rf(row), 6.0, alpha(look.fg, 0.07))?;
             }
             let cx = PAD + 9.0;
@@ -573,7 +635,7 @@ impl App {
                         r::fill_round(dc, r::rect(cx - rad, mid - rad, 2.0 * rad, 2.0 * rad), rad, look.accent)?;
                         let tick = [(cx - 4.0, mid + 0.2), (cx - 1.2, mid + 3.0), (cx + 4.2, mid - 3.0)];
                         let g = polyline(&self.gpu.factory, &tick, false)?;
-                        super::gfx::stroke_c(dc, &g.cast()?, alpha(look.on_accent, k.clamp(0.0, 1.0)), 1.6, &sh.round)?;
+                        super::gfx::stroke_c(dc, &g, alpha(look.on_accent, k.clamp(0.0, 1.0)), 1.6, &sh.round)?;
                     } else {
                         let ring = if lit && matches!(hov, Some(Part::Check(_))) { look.fg } else { look.fg2 };
                         r::stroke_round(dc, r::rect(cx - 8.5, mid - 8.5, 17.0, 17.0), 8.5, ring, 1.4)?;
@@ -691,6 +753,96 @@ impl App {
         self.widget_edit_open(&w, EditWhat::Task(i), field, (10.0, 0.0), &text, fs, &look);
     }
 
+    /// The pointer moved while a task is held: past a few pixels it is dragged, its row following
+    /// the pointer and the others making room where it would go. False: no task is held.
+    pub(super) fn todo_drag_move(&mut self, p: Pt) -> bool {
+        let Some((id, start, part, held)) = self.wid.press.as_ref().filter(|pr| pr.resize.is_none() && pr.moving.is_none()).map(|pr| (pr.id, pr.start, pr.part, pr.task.clone())) else { return false };
+        let Some(w) = self.widget_by_id(id).filter(|w| w.kind == "todo").cloned() else { return false };
+        let at = self.widget_rect(&w);
+        let rh = row_h(&w);
+        let task = match (held, part) {
+            (Some(t), _) => t,
+            (None, Some(Part::Row(i) | Part::Check(i))) => {
+                if (p.x - start.x).abs().max((p.y - start.y).abs()) <= 4.0 {
+                    return true;
+                }
+                let Some(text) = items(&w).get(i).map(|t| t.1.clone()) else { return false };
+                let Some((top, _)) = self.todo_rows(&w).into_iter().find(|(_, j)| *j == Some(i)) else { return false };
+                let Some(slot) = self.todo_shown(w.id).iter().position(|j| *j == i) else { return false };
+                // (Typing in the list ends first: it knows its task by its place.)
+                if self.editing(w.id).is_some() {
+                    self.widget_edit_close(true);
+                }
+                self.wid.hover_part = None;
+                TaskDrag { from: i, text, slot, y: top, grab: start.y - at.y - top }
+            }
+            _ => return false,
+        };
+        let y = p.y - at.y - task.grab;
+        let shown = self.todo_shown(w.id);
+        let others = shown.len().saturating_sub(1);
+        let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min((shown.len() + 1).saturating_sub(self.todo_fit(w.id)));
+        let slot = (((y - HEAD) / rh).round().max(0.0) as usize + off).min(others);
+        let changed = slot != task.slot;
+        if let Some(pr) = self.wid.press.as_mut() {
+            pr.task = Some(TaskDrag { slot, y, ..task });
+        }
+        if changed {
+            log::debug!("widget {}: task to {slot}", w.id);
+        }
+        self.widget_changed(w.id);
+        true
+    }
+
+    /// Put the task taken from `from` (if it still has `text`) at `slot` among the tasks shown.
+    /// One step of Undo.
+    pub(super) fn todo_reorder(&mut self, id: u32, from: usize, text: &str, slot: usize) {
+        let Some(w) = self.widget_by_id(id) else { return };
+        let v = items(w);
+        let from = if v.get(from).is_some_and(|t| t.1 == text) { from } else {
+            match v.iter().position(|t| t.1 == text) {
+                Some(i) => i,
+                None => return,
+            }
+        };
+        let shown = self.todo_shown(id);
+        let Some(v) = reordered(v, from, &shown, slot) else {
+            self.widget_changed(id);
+            return;
+        };
+        if self.editing(id).is_some() {
+            self.widget_edit_close(true);
+        }
+        self.wid.todo_pop.remove(&id);
+        let s = store(&v);
+        self.change_layout(|l, _| {
+            if let Some(w) = l.widget_mut(id) {
+                w.opts.insert("items".into(), s);
+            }
+        });
+        log::info!("widget {id}: a task moved");
+        self.widget_changed(id);
+    }
+
+    /// Whether the task aimed at can go up, and down, among those shown.
+    pub(super) fn todo_can_step(&self, w: &Widget) -> (bool, bool) {
+        let Some((_, i, _)) = self.wid.todo_aim.as_ref().filter(|a| a.0 == w.id) else { return (false, false) };
+        let shown = self.todo_shown(w.id);
+        match shown.iter().position(|j| j == i) {
+            Some(at) => (at > 0, at + 1 < shown.len()),
+            None => (false, false),
+        }
+    }
+
+    /// The task aimed at (its menu) one place up or down.
+    pub(super) fn todo_step(&mut self, id: u32, up: bool) {
+        let Some((_, i, text)) = self.wid.todo_aim.take().filter(|a| a.0 == id) else { return };
+        let shown = self.todo_shown(id);
+        let Some(at) = shown.iter().position(|j| *j == i) else { return };
+        let slot = if up { at.saturating_sub(1) } else { at + 1 };
+        self.todo_reorder(id, i, &text, slot);
+    }
+
     pub(super) fn todo_clear_done(&mut self, id: u32) {
         let Some(w) = self.widget_by_id(id) else { return };
         let v: Vec<(bool, String)> = items(w).into_iter().filter(|(d, _)| !d).collect();
@@ -725,6 +877,20 @@ mod tests {
 
     fn list(v: &[&str]) -> Vec<(bool, String)> {
         v.iter().map(|t| (false, t.to_string())).collect()
+    }
+
+    #[test]
+    fn a_task_moves_among_those_shown() {
+        let v = list(&["a", "b", "c", "d"]);
+        let all = [0, 1, 2, 3];
+        let names = |v: Vec<(bool, String)>| v.into_iter().map(|t| t.1).collect::<Vec<_>>().join("");
+        assert_eq!(names(reordered(v.clone(), 0, &all, 2).unwrap()), "bcad");
+        assert_eq!(names(reordered(v.clone(), 3, &all, 0).unwrap()), "dabc");
+        assert_eq!(names(reordered(v.clone(), 1, &all, 3).unwrap()), "acdb");
+        assert!(reordered(v.clone(), 2, &all, 2).is_none());
+        // (Done ones hidden: "b" is not shown; "d" goes before "c", the second shown.)
+        assert_eq!(names(reordered(v.clone(), 3, &[0, 2, 3], 1).unwrap()), "abdc");
+        assert_eq!(names(reordered(v, 0, &[0, 2, 3], 2).unwrap()), "bcda");
     }
 
     #[test]

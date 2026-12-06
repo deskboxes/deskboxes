@@ -167,7 +167,9 @@ pub struct ScreenRt {
     pub wall_sig: String,
     pub wall_used: (String, i32, u32),
     pub wall_grid: std::cell::RefCell<Option<crate::app::WallGrid>>,
-    pub label_bmps: HashMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
+    pub wall_unread: bool,
+    pub wall_live: bool,
+    pub label_bmps: deskboxes_core::fast::FastMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
     pub frame_ok: bool,
     pub moved: crate::app::Motion,
     pub page_anim: Option<crate::pages::Slide>,
@@ -198,7 +200,9 @@ impl ScreenRt {
             wall_sig: String::new(),
             wall_used: Default::default(),
             wall_grid: std::cell::RefCell::new(None),
-            label_bmps: HashMap::new(),
+            wall_unread: false,
+            wall_live: false,
+            label_bmps: Default::default(),
             frame_ok: false,
             moved: Default::default(),
             page_anim: None,
@@ -236,6 +240,8 @@ impl App {
         std::mem::swap(&mut self.wall_sig, &mut s.wall_sig);
         std::mem::swap(&mut self.wall_used, &mut s.wall_used);
         std::mem::swap(self.wall_grid.get_mut(), s.wall_grid.get_mut());
+        std::mem::swap(&mut self.wall_unread, &mut s.wall_unread);
+        std::mem::swap(&mut self.wall_live, &mut s.wall_live);
         std::mem::swap(&mut self.label_bmps, &mut s.label_bmps);
         std::mem::swap(&mut self.frame_ok, &mut s.frame_ok);
         std::mem::swap(&mut self.moved, &mut s.moved);
@@ -379,7 +385,7 @@ impl App {
         if !self.multi_screen() {
             return false;
         }
-        let mut anim = false;
+        let (mut anim, mut other) = (false, false);
         let cur = self.cur;
         // (Only the screen in use shows what is being moved or previewed there.)
         let preview = self.preview_loose.take();
@@ -389,6 +395,7 @@ impl App {
             self.pages.edge = None;
             self.paint_inactive = true;
             anim |= self.draw_screen_only(full, damage);
+            other |= self.moved.other;
             self.paint_inactive = false;
             // (A frame that could not be drawn is drawn again next time.)
             if !self.frame_ok {
@@ -397,7 +404,18 @@ impl App {
         }
         self.use_screen(cur);
         self.preview_loose = preview;
+        self.others_other = other;
         anim
+    }
+
+    /// What the screens show may be gone (the display was off, the PC slept): the next frame draws
+    /// all of every screen.
+    pub fn draw_all_again(&mut self) {
+        for s in self.surf.iter().chain(self.screens.iter().filter_map(|s| s.surf.as_ref())) {
+            s.forget();
+        }
+        self.others_dirty = true;
+        self.invalidate();
     }
 
     /// The layout's page shown moved to another screen's page (a search result, an undo): use
@@ -501,7 +519,7 @@ impl App {
             let _ = GetClientRect(hwnd, &mut cr);
         }
         let (wpx, hpx) = ((cr.right - cr.left).max(1) as u32, (cr.bottom - cr.top).max(1) as u32);
-        s.surf = Surface::new(&self.gpu, hwnd, wpx, hpx).map_err(|e| log::warn!("screen {}: surface: {e}", m.id)).ok();
+        s.surf = Surface::new(&self.gpu, hwnd, wpx, hpx, self.over_wallpaper).map_err(|e| log::warn!("screen {}: surface: {e}", m.id)).ok();
         s.hwnd = hwnd;
         s.origin_px = origin;
         s.scale = scale;
@@ -518,6 +536,7 @@ impl App {
         s.grid = Grid::new(s.work, cw, ch);
         s.cell_px = ((cw * scale).round() as u32, (ch * scale).round() as u32);
         s.backdrop_down = self.backdrop_down;
+        s.wall_live = self.live_at(&m.rect);
         unsafe {
             let _ = windows::Win32::System::Ole::RegisterDragDrop(hwnd, &crate::droptarget::DropTarget::create(hwnd));
         }
@@ -581,6 +600,8 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.msg_hwnd), T_SCREENS);
         }
+        // (A live wallpaper's windows follow the monitors, too.)
+        self.live_soon(1000);
         let ms = self.find_monitors();
         if ms.is_empty() {
             return;
@@ -655,7 +676,6 @@ impl App {
         self.set_above(false);
         // The main screen's page in use while the screens change.
         self.use_screen(0);
-        let old: Vec<ScreenRt> = std::mem::take(&mut self.screens);
         let mut fresh: Vec<ScreenRt> = vec![];
         for m in ms.iter() {
             if let Some(s) = self.make_screen(m.clone()) {
@@ -664,14 +684,16 @@ impl App {
         }
         if fresh.is_empty() {
             log::error!("display change: no screen could be made; keeping the old ones");
-            self.screens = old;
             return;
         }
-        // The old windows go (the one in use is in the App's fields, slot 0 holds leftovers).
-        let old_main = std::mem::replace(&mut self.hwnd, HWND::default());
-        self.surf = None;
+        // Put the active screen back in its slot so all its resources go with the old windows.
+        self.swap_rt(0);
+        let mut old = std::mem::take(&mut self.screens);
+        for s in &mut old {
+            s.surf = None;
+        }
         unsafe {
-            for h in std::iter::once(old_main).chain(old.iter().skip(1).map(|s| s.hwnd)) {
+            for h in old.iter().map(|s| s.hwnd) {
                 if IsWindow(Some(h)).as_bool() {
                     let _ = windows::Win32::System::Ole::RevokeDragDrop(h);
                     crate::uia::forget(h);

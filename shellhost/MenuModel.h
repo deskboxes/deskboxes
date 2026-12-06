@@ -53,6 +53,7 @@ namespace dbx
         std::vector<MenuEntry> extra;       // Deskboxes' own entries (from the core)
         std::wstring extraJson;             // the same, as sent (part of the prefetch cache key)
         std::map<std::wstring, std::vector<MenuEntry>> ownChildren; // children of the view's own submenus (View, Sort by), from the core
+        std::wstring look;                  // Settings > Look > Menus as JSON (empty: Windows' own menu; see MenuView)
     };
 
     struct BuiltMenu
@@ -133,6 +134,11 @@ namespace dbx
     std::vector<std::wstring> ItemTypesFor(const MenuRequest& r);
     bool ExtensionPromoted(const std::wstring& packageFamily); // 26H2 HKCU preference
     bool CustomizableMenuPresent();
+    // A switch of Settings > Personalization > Context menu ("ShowMore", "ShowCustomizeMenu",
+    // "verbs\sendto", ...): 1 on, 0 off, -1 not there.
+    int MenuPreference(const std::wstring& name);
+    // A built-in verb (Send to, Rotate, ...) its switch there turned off.
+    bool VerbTurnedOff(const std::wstring& verb);
 
     // ---- "Open with" submenu (association handlers for the primary item)
     struct OpenWithEntry { std::wstring name, iconRef; winrt::com_ptr<IAssocHandler> handler; };

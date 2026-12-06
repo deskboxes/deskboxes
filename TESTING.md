@@ -48,6 +48,15 @@ These scripts follow three rules:
 | `tools\menu-probe.ps1` | **diagnostic**: Windows' own menus read through UI Automation (Explorer window on a fixture, plus the real desktop with `-Desktop`) | — |
 | `tools\menu-dump.ps1`, `tools\menu-view-check.ps1` | our menus (model dump; WinUI view) diffed against the probe | 23 of 24 identical |
 
+Switches of the app for tests: `--check-frames` draws every frame whole as well and logs
+`CHECK frame N differs` where the parts drawn again give other pixels (falling rain and drifting
+clouds can differ by 1–6 values, at most 24 of 255, where a part's edge cuts their outline);
+`--watched` keeps widgets moving on a desktop nobody sees (a hidden one counts as unseen).
+`--still` lets a `--window` run show and keep the picture a start begins with (`still.bin` in its
+profile); with `--check-frames` the second run logs `CHECK still ... N px differ`, which has to be 0.
+`--see-through` makes a `--window` run leave the wallpaper out, as the desktop does (what is
+behind the window shows). `DESKBOXES_DRAW_WALLPAPER=1` makes the desktop draw it again.
+
 Fixtures: `target\debug\fixture-gen.exe create <dir> 1000 [--public <dir2> --dups 10]`
 creates them, and `... remove <dir>` deletes exactly what was created. The tool refuses Desktop
 folders.
@@ -71,8 +80,10 @@ One-command fixture session (window mode, your own desktop untouched):
 ## B. Manual checklist
 
 Run on the real desktop unless noted. Start with
-`target\release\deskboxes-watchdog.exe --launch`: this is the autostart path, and the watchdog
-starts the core. To test autostart itself, run `deskboxes --install-autostart` once, and undo it
+`target\release\deskboxes-watchdog.exe --launch` (the Start menu's way: the watchdog starts the
+core). Sign-in starts `deskboxes.exe --with-watchdog`, which starts the watchdog: after a sign-in,
+`watchdog.log` says `attached`, and `deskboxes.log` `PHASE still shown`, `PHASE first_paint` and what
+was waited for (`Explorer`). To test autostart itself, run `deskboxes --install-autostart` once, and undo it
 afterwards with `deskboxes --uninstall`.
 
 Note what you see, and for timings whether it *felt* instant. The diagnostics overlay
@@ -94,7 +105,8 @@ Note what you see, and for timings whether it *felt* instant. The diagnostics ov
 8. `deskboxes --restore-icons`: everything stops and Explorer's icons are visible.
 9. Explorer restart: `taskkill /f /im explorer.exe`, then `start explorer.exe`. Our icons come
    back on the new desktop, Explorer's stay hidden, and no empty desktop remains.
-10. Sign out and back in (autostart installed): no flash of Explorer's icons at logon.
+10. Sign out and back in (autostart installed): no flash of Explorer's icons at logon. The picture
+    of the last desktop gives way to the live one without a visible change; icons and menus work.
 11. Disable Deskboxes from the background menu: icons are restored, and it does not come back
     after sign-in.
 
@@ -330,3 +342,56 @@ raised in `Cargo.toml` (`tools\release.ps1 -Version X` without `-Publish` writes
 86. Settings > General > Daily usage ping: turning it off removes `telemetry.id` from
     settings.json; turning it on makes a new one. "See what's sent" shows the message.
     `DBX_TELEMETRY_URL=http://127.0.0.1:<port>/...` sends to a test server on this PC.
+
+### B.20 Explorer's wallpaper and live wallpapers (2026-12-02)
+
+87. A still wallpaper: the desktop looks as before (boxes' glass, shadows, loose icons' labels).
+    Change the wallpaper, fit and color in Settings > Personalization: the glass follows.
+88. Wallpaper Engine (or Lively): start a wallpaper. Within a second `deskboxes.log` says
+    `live wallpaper: <class> of <pid> at (...)`; the boxes and icons stay above it, and their glass
+    blurs what moves. Stop it: `live wallpaper: none`, the still glass is back.
+89. Start Deskboxes with the live wallpaper running already, and the other way round; switch the
+    live wallpaper's monitor, pause it, and play a full-screen game (it pauses itself).
+90. Restart Explorer with a live wallpaper running: our windows go back above it.
+    With Explorer's icons hidden before the live wallpaper starts (a sign-in), the log says
+    `its icons shown and hidden again`, and the live wallpaper shows, not the still one.
+91. Windows 11 before 24H2 (icon view in a `WorkerW`): the same as 88–90.
+92. Two monitors, the live wallpaper on one: only that one's glass is the live one.
+
+### B.21 Data sources for the weather and stocks widgets (2026-12-02)
+
+93. A new profile with a stocks widget: it says "Choose where prices come from" and nothing is asked
+    (no `prices from` in the log). Clicking it opens Settings › Widgets at Data sources.
+94. Stock prices › Twelve Data: the widget asks for a key; paste a free key: prices with the day's
+    line, and the change matches the official close before (Yahoo's or the exchange's), not the
+    last 5-minute price. A wrong key: "The key was not accepted", and nothing more is asked until
+    the key changes.
+95. Finnhub with a free key: prices of US symbols, no line. Yahoo: as before, with indexes.
+96. Weather › MET Norway: the same place's hours and days, °F when chosen; "Your own Open-Meteo
+    server" with `https://api.open-meteo.com` works, `http://` on another host shows the warning.
+97. The log never shows a key (`data sources: … (key given)`), and an export has no key; an import
+    keeps this PC's keys.
+
+### B.22 Settings: what is made and sent (2026-12-02)
+
+Test hooks (debug or release host, environment of the app that starts the host):
+`DBX_SETTINGS_TIMING=1` logs markup and read times, every value sent (`settings timing: sent`) and,
+on a value refresh, what reading the page the old way would have set besides (`the markup's reading
+missed`: should never appear). `DBX_SETTINGS_SHOTS=<folder>` walks every page once Settings opens
+and saves each as `<page>.bmp` and the whole page as `<page>_all.bmp` (works on a hidden desktop);
+`DBX_SETTINGS_SHOTS_PAGES=<tags>` (comma-separated) limits it to those pages, and on `welcome` it also
+saves the tour's steps as `welcome_<step>.bmp`.
+`DBX_SETTINGS_DRAG=<slider names>` drags each named slider (`W95Radius`, `Box26Opacity`) once it is
+on the page, 60 steps 10 ms apart.
+
+98. Drag a box's opacity slider quickly from end to end: the box follows smoothly; with timing on,
+    `sent box|<id>|opacity` lines are about 90 ms apart and the last one is the slider's value.
+    Release: Settings shows the same value, and the page is not made again.
+99. Widgets: every widget's group is closed. Open one: its cards are there and work; close it, change
+    the widget on the desktop (its size from its menu), open it again: the new size shows.
+100. Home with a box dragged on the desktop: only the map changes (the log: `Home's map made again`),
+     the page does not jump or flicker, and the wallpaper under the map does not fade in again.
+101. Open Settings right after Deskboxes starts on a desktop with many icons: Home's icon count goes
+     from 0 to the right number by itself once the icons are read.
+102. Drag the color picker's ring (Boxes › a box › Color › custom): the box follows; Settings is not
+     refreshed until the ring is let go.

@@ -39,6 +39,8 @@ pub enum Req {
     UndoFiles { op: FileOp, undo: bool },
     /// Icons for boxes that show them at `px`: (desktop icon id, parsing name, attributes).
     IconsAt { px: u32, items: Vec<(u32, String, u32)> },
+    /// Only these resized icons still have a bitmap on the UI thread.
+    KeepSizedIcons(std::collections::HashSet<u32>),
     /// Thumbnails and folder previews made after a scan was published (`spawn_pictures`), for
     /// the items of picture job `n`: (parsing name, the picture; None: none could be made).
     Pictures { n: u64, made: Vec<(String, Option<IconImage>)> },
@@ -263,7 +265,7 @@ fn resample(img: &IconImage, ow: u32, oh: u32) -> IconImage {
 /// measured against Explorer's desktop on 26300, where scaling it to the full icon came out
 /// half again too big).
 fn composite(base: &mut IconImage, over: &IconImage) {
-    let t = overlay_px(base.w).min(base.h);
+    let t = overlay_px(base.w).min(base.w).min(base.h);
     let ov = scale(over, t);
     let y0 = base.h - t;
     for y in 0..t {
@@ -373,7 +375,7 @@ impl IconCache {
         }
         let px = self.px;
         let t = Instant::now();
-        let made = on_sta_threads(paths, |p| (p.to_string(), (icons::item_icon(p, px), shield_candidate(p) && icons::needs_shield(p))));
+        let made = on_sta_threads(paths, |p| (p.to_string(), (icons::item_icon(p, px).map(|i| fit(i, px)), shield_candidate(p) && icons::needs_shield(p))));
         log::info!("made {} own icon(s) ahead in {:.1} ms", made.len(), t.elapsed().as_secs_f64() * 1000.0);
         self.item_prefetch.extend(made);
     }
@@ -436,7 +438,7 @@ impl IconCache {
             Some((img, shield)) => (img, Some(shield)),
             None => (None, None),
         };
-        let mut img = ahead.or_else(|| icons::item_icon(parsing, self.px)).unwrap_or_else(|| {
+        let img = ahead.or_else(|| icons::item_icon(parsing, px)).unwrap_or_else(|| {
             log::warn!("no icon for {parsing}; drawing an empty icon");
             IconImage {
                 w: self.px,
@@ -444,6 +446,7 @@ impl IconCache {
                 bgra: vec![0; (self.px * self.px * 4) as usize],
             }
         });
+        let mut img = fit(img, px);
         if ov != 0 {
             let o = self.overlays.entry(ov).or_insert_with(|| icons::overlay_icon(ov, overlay_px(px))).clone();
             match o {
@@ -475,7 +478,7 @@ fn make_images(jobs: &[(&str, bool)], px: u32) -> Vec<(String, Option<IconImage>
         return Vec::new();
     }
     let t = Instant::now();
-    let made = on_sta_threads(jobs, |&(p, thumb)| (p.to_string(), if thumb { icons::thumbnail(p, px) } else { icons::folder_image(p, px) }));
+    let made = on_sta_threads(jobs, |&(p, thumb)| (p.to_string(), if thumb { icons::thumbnail(p, px) } else { icons::folder_image(p, px) }.map(|i| fit(i, px))));
     log::info!("made {} picture(s) on {} threads in {:.1} ms", made.len(), sta_threads(jobs.len()), t.elapsed().as_secs_f64() * 1000.0);
     made
 }
@@ -533,7 +536,7 @@ fn spawn_pictures(jobs: Vec<(String, bool)>, px: u32, n: u64, to: WorkerTx) -> P
                         // (Taken from the front: items in view are moved there, `PicturesFirst`.)
                         let job = q.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
                         let Some((p, thumb)) = job else { break };
-                        let img = if thumb { icons::thumbnail(&p, px) } else { icons::folder_image(&p, px) };
+                        let img = if thumb { icons::thumbnail(&p, px) } else { icons::folder_image(&p, px) }.map(|i| fit(i, px));
                         v.push((p, img));
                         if v.len() >= 32 || since.elapsed().as_millis() >= 200 {
                             let _ = to.send(Req::Pictures { n, made: std::mem::take(&mut v) });
@@ -598,9 +601,9 @@ fn per_instance_icon(parsing: &str) -> bool {
 /// GetDisplayName, the file id and SHGetFileInfo's system icon index are free-threaded; icon
 /// IMAGES are extracted afterwards on the worker's STA). Order is preserved.
 fn resolve_parallel(entries: &[&Entry]) -> Vec<(Item, (i32, u32))> {
-    let resolve = |e: &Entry| (items::item_from_entry(e), icons::sys_index(&e.path));
     if entries.len() < 32 {
-        return entries.iter().map(|e| resolve(e)).collect();
+        let mut links = items::LinkReader::new();
+        return entries.iter().map(|e| (items::item_from_entry_with(e, links.as_mut()), icons::sys_index(&e.path))).collect();
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
     let chunk = entries.len().div_ceil(threads);
@@ -611,7 +614,10 @@ fn resolve_parallel(entries: &[&Entry]) -> Vec<(Item, (i32, u32))> {
                 s.spawn(move || {
                     use windows::Win32::System::Com::*;
                     let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                    let v: Vec<_> = part.iter().map(|e| resolve(e)).collect();
+                    let v: Vec<_> = {
+                        let mut links = items::LinkReader::new();
+                        part.iter().map(|e| (items::item_from_entry_with(e, links.as_mut()), icons::sys_index(&e.path))).collect()
+                    };
                     if init.is_ok() {
                         unsafe { CoUninitialize() };
                     }
@@ -747,8 +753,8 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     // A folder that could not be listed keeps what was known of it (its icons
                     // are not taken for deleted and lose their boxes).
                     for dir in &failed {
-                        let prefix = format!("{}\\", dir.display()).to_lowercase();
-                        let kept: Vec<Entry> = cache.values().map(|(e, _)| e).filter(|e| e.path.to_lowercase().strip_prefix(&prefix).is_some_and(|rest| !rest.contains('\\'))).cloned().collect();
+                        let parent = dir.to_string_lossy().trim_end_matches('\\').to_lowercase();
+                        let kept: Vec<Entry> = cache.values().map(|(e, _)| e).filter(|e| crate::folderbox::parent_of(&e.path).trim_end_matches('\\').to_lowercase() == parent).cloned().collect();
                         log::warn!("{}: keeping the {} item(s) known from before", dir.display(), kept.len());
                         entries.extend(kept);
                     }
@@ -960,10 +966,22 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     cache.clear();
                     sized.clear();
                     waiting.clear();
+                    for q in picture_queues.drain(..) {
+                        if let Ok(mut q) = q.lock() {
+                            q.clear();
+                        }
+                    }
+                    post(Ev::PicturesPending(false));
                     listed.clear();
                     // The next scan replaces every icon (as a first scan does).
                     first = true;
                     batch.push(Req::Scan);
+                }
+                Req::KeepSizedIcons(resident) => {
+                    sized.retain(|_, cache| {
+                        cache.by_sys.retain(|_, id| resident.contains(id));
+                        !cache.by_sys.is_empty()
+                    });
                 }
                 Req::IconsAt { px, items } => {
                     // One cache per size; icon ids come from the one counter.

@@ -1,30 +1,34 @@
-//! The wallpaper as decoded for the main screen, kept between starts (`start_wallpaper_prefetch`):
-//! read back instead of decoded again. At sign-in the decode took 750-880 ms on the dev PC (a
-//! 2560x1440 PNG, about 50 ms otherwise), most of the time before the first frame; a slower PC
-//! took longer still. Reading the pixels back needs no image codec and next to no CPU.
+//! The wallpaper as decoded for the main screen's glass (a small copy: Explorer draws the wallpaper
+//! itself), kept between starts (`start_wallpaper_prefetch`): read back instead of decoded again. At
+//! sign-in the decode took 750-880 ms on the dev PC (a 2560x1440 PNG, about 50 ms otherwise), most
+//! of the time before the first frame; a slower PC took longer still. Reading the pixels back needs
+//! no image codec and next to no CPU.
 //!
 //! File: `wallpaper.cache` next to the snapshot: "DBXWALL1", the key's length (u32 LE) and the
-//! key (the picture's path, size and time, its position and the screen's size), the decoded
-//! width and height and the picture's own (u32 LE each), then the premultiplied BGRA rows.
+//! key (the picture's path, size and time, its position, the screen's size and how much smaller it
+//! is), the decoded width and height and the picture's own (u32 LE each), then the premultiplied
+//! BGRA rows.
 
 use deskboxes_core::snapshot::IconImage;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAGIC: &[u8; 8] = b"DBXWALL1";
 /// Larger pictures are not kept (an 8K screen's would be 130 MB).
 const MAX_BYTES: usize = 40 << 20;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// What the cached picture must be for: None when the file cannot be read.
-pub fn key(path: &str, pos: i32, mw: f32, mh: f32) -> Option<String> {
+pub fn key(path: &str, pos: i32, mw: f32, mh: f32, down: u32) -> Option<String> {
     let md = std::fs::metadata(path).ok()?;
     let t = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    Some(format!("{}|{}|{t}|{pos}|{}x{}", path.to_lowercase(), md.len(), mw as u32, mh as u32))
+    Some(format!("{}|{}|{t}|{pos}|{}x{}/{down}", path.to_lowercase(), md.len(), mw as u32, mh as u32))
 }
 
 /// The cached picture, if it was made for `key`: (pixels, the picture's own size).
 pub fn read(file: &Path, key: &str) -> Option<(IconImage, (u32, u32))> {
-    let mut f = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(file).ok()?);
+    let mut f = std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(file).ok()?);
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic).ok()?;
     if &magic != MAGIC {
@@ -66,9 +70,10 @@ pub fn write_later(file: PathBuf, key: String, img: IconImage, orig: (u32, u32))
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
         }
         std::thread::sleep(std::time::Duration::from_secs(10));
-        let tmp = file.with_extension("cache.tmp");
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = file.with_extension(format!("cache.{}.{}.tmp", std::process::id(), seq));
         let r = (|| -> std::io::Result<()> {
-            let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+            let mut f = std::io::BufWriter::with_capacity(64 * 1024, std::fs::File::create(&tmp)?);
             f.write_all(MAGIC)?;
             f.write_all(&(key.len() as u32).to_le_bytes())?;
             f.write_all(key.as_bytes())?;
@@ -112,7 +117,7 @@ mod tests {
         assert_eq!((got.w, got.h, orig), (3, 2, (30, 20)));
         assert_eq!(got.bgra, img.bgra);
         assert!(read(&file, "k|2").is_none());
-        assert!(key(dir.join("none.png").to_str().unwrap(), 4, 1.0, 1.0).is_none());
+        assert!(key(dir.join("none.png").to_str().unwrap(), 4, 1.0, 1.0, 4).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

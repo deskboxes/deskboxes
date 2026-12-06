@@ -55,41 +55,81 @@ namespace dbx
         into.insert(at, add.begin(), add.end());
     }
 
-    // Windows' localized text for the desktop view's own entries, read from the view's menu
+    // Windows' localized text for the desktop view's own entries, read once from the view's menu
     // resource (shell32 MENU 215 on 26H2). The core implements these commands.
     static std::vector<MenuEntry> DesktopOwnEntries(const MenuRequest& r, const Policy& pol)
     {
         std::vector<MenuEntry> out;
         if (pol.desktopOwn.empty() || pol.ownMenuResource.empty()) return out;
-        static HMODULE mod = LoadLibraryExW(pol.ownMenuResource.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-        if (!mod) { Log(L"cannot load %s for own entries", pol.ownMenuResource.c_str()); return out; }
-        HMENU menu = LoadMenuW(mod, MAKEINTRESOURCEW(pol.ownMenuId));
-        if (!menu) { Log(L"menu %u not found in %s", pol.ownMenuId, pol.ownMenuResource.c_str()); return out; }
+        struct CachedOwn {
+            std::wstring rawText;
+            std::vector<MenuEntry> fallbackChildren;
+        };
+        static std::wstring cachedRes;
+        static UINT cachedId = 0;
+        static std::vector<CachedOwn> cached;
+        if (cachedRes != pol.ownMenuResource || cachedId != pol.ownMenuId || cached.size() != pol.desktopOwn.size())
+        {
+            cached.clear();
+            cachedRes = pol.ownMenuResource;
+            cachedId = pol.ownMenuId;
+            HMODULE mod = LoadLibraryExW(pol.ownMenuResource.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+            if (!mod) { Log(L"cannot load %s for own entries", pol.ownMenuResource.c_str()); return out; }
+            HMENU menu = LoadMenuW(mod, MAKEINTRESOURCEW(pol.ownMenuId));
+            if (!menu) { Log(L"menu %u not found in %s", pol.ownMenuId, pol.ownMenuResource.c_str()); FreeLibrary(mod); return out; }
+            cached.resize(pol.desktopOwn.size());
+            for (size_t idx = 0; idx < pol.desktopOwn.size(); ++idx)
+            {
+                auto& oe = pol.desktopOwn[idx];
+                wchar_t text[256]{};
+                if (oe.command)
+                    GetMenuStringW(menu, oe.command, text, ARRAYSIZE(text), MF_BYCOMMAND);
+                else if (!oe.position.empty())
+                {
+                    HMENU h = menu;
+                    for (size_t i = 0; i + 1 < oe.position.size() && h; ++i) h = GetSubMenu(h, oe.position[i]);
+                    if (h) GetMenuStringW(h, oe.position.back(), text, ARRAYSIZE(text), MF_BYPOSITION);
+                }
+                cached[idx].rawText = text;
+                if (oe.submenu && !oe.position.empty())
+                {
+                    HMENU h = menu;
+                    for (size_t i = 0; i < oe.position.size() && h; ++i) h = GetSubMenu(h, oe.position[i]);
+                    for (int i = 0, n = h ? GetMenuItemCount(h) : 0; i < n; ++i)
+                    {
+                        MENUITEMINFOW mi{ sizeof(mi) }; mi.fMask = MIIM_FTYPE | MIIM_ID;
+                        GetMenuItemInfoW(h, i, TRUE, &mi);
+                        if (mi.fType & MFT_SEPARATOR) { cached[idx].fallbackChildren.push_back(Sep()); continue; }
+                        wchar_t ct[256]{};
+                        GetMenuStringW(h, i, ct, ARRAYSIZE(ct), MF_BYPOSITION);
+                        if (!ct[0]) continue;
+                        MenuEntry c; c.source = Source::Deskboxes; c.id = oe.id + L"." + std::to_wstring(mi.wID);
+                        c.text = StripMnemonic(ct, &c.accessKey);
+                        c.disabled = true;
+                        cached[idx].fallbackChildren.push_back(std::move(c));
+                    }
+                }
+            }
+            DestroyMenu(menu);
+            FreeLibrary(mod);
+        }
         const bool files = IsClipboardFormatAvailable(CF_HDROP) != FALSE;
         int group = 1;
-        for (auto& oe : pol.desktopOwn)
+        for (size_t idx = 0; idx < pol.desktopOwn.size(); ++idx)
         {
+            auto& oe = pol.desktopOwn[idx];
             if (oe.when == L"clipboardHasFiles" && !files) continue;
             if (oe.when == L"coreUndo" && !r.coreUndo) continue;
             if (oe.when == L"coreRedo" && !r.coreRedo) continue;
-            wchar_t text[256]{};
-            if (oe.command)
-                GetMenuStringW(menu, oe.command, text, ARRAYSIZE(text), MF_BYCOMMAND);
-            else if (!oe.position.empty())
-            {
-                HMENU h = menu;
-                for (size_t i = 0; i + 1 < oe.position.size() && h; ++i) h = GetSubMenu(h, oe.position[i]);
-                if (h) GetMenuStringW(h, oe.position.back(), text, ARRAYSIZE(text), MF_BYPOSITION);
-            }
+            std::wstring text = cached[idx].rawText;
             // What Undo / Redo would do, named as Explorer names it ("Undo Move").
             const std::wstring& named = oe.id == L"undo" ? r.coreUndoText : oe.id == L"redo" ? r.coreRedoText : std::wstring();
             if (!named.empty())
             {
-                const wchar_t* tab = wcschr(text, L'\t'); // keep Windows' "\tCtrl+Z"
-                std::wstring t = named + (tab ? std::wstring(tab) : std::wstring());
-                wcsncpy_s(text, t.c_str(), _TRUNCATE);
+                auto tab = text.find(L'\t'); // keep Windows' "\tCtrl+Z"
+                text = named + (tab != std::wstring::npos ? text.substr(tab) : std::wstring());
             }
-            if (!text[0]) { Log(L"own entry %s: no text in resource", oe.id.c_str()); continue; }
+            if (text.empty()) { Log(L"own entry %s: no text in resource", oe.id.c_str()); continue; }
             if (oe.group != group && !out.empty()) out.push_back(Sep());
             group = oe.group;
             MenuEntry e; e.source = Source::Deskboxes; e.id = oe.id;
@@ -97,31 +137,11 @@ namespace dbx
             e.hasSubmenu = oe.submenu;
             // The core supplies the View / Sort by children (they describe its own boxes' state).
             if (auto it = r.ownChildren.find(oe.id); oe.submenu && it != r.ownChildren.end()) e.children = it->second;
-            else if (oe.submenu && !oe.position.empty())
-            {
-                // The core did not supply them: show Windows' own entries from the same resource
-                // submenu, disabled (Phase 1 does not implement them; listed in REPORT.md).
-                HMENU h = menu;
-                for (size_t i = 0; i < oe.position.size() && h; ++i) h = GetSubMenu(h, oe.position[i]);
-                for (int i = 0, n = h ? GetMenuItemCount(h) : 0; i < n; ++i)
-                {
-                    MENUITEMINFOW mi{ sizeof(mi) }; mi.fMask = MIIM_FTYPE | MIIM_ID;
-                    GetMenuItemInfoW(h, i, TRUE, &mi);
-                    if (mi.fType & MFT_SEPARATOR) { e.children.push_back(Sep()); continue; }
-                    wchar_t ct[256]{};
-                    GetMenuStringW(h, i, ct, ARRAYSIZE(ct), MF_BYPOSITION);
-                    if (!ct[0]) continue;
-                    MenuEntry c; c.source = Source::Deskboxes; c.id = oe.id + L"." + std::to_wstring(mi.wID);
-                    c.text = StripMnemonic(ct, &c.accessKey);
-                    c.disabled = true;
-                    e.children.push_back(std::move(c));
-                }
-            }
+            else if (oe.submenu) e.children = cached[idx].fallbackChildren;
             e.childrenLoaded = true;
             Decorate(e, pol);
             out.push_back(std::move(e));
         }
-        DestroyMenu(menu);
         if (!out.empty()) out.push_back(Sep());
         return out;
     }
@@ -165,14 +185,11 @@ namespace dbx
             SHCreateShellItemArrayFromIDLists((UINT)sel.abs.size(), const_cast<PCIDLIST_ABSOLUTE_ARRAY>(reinterpret_cast<PIDLIST_ABSOLUTE*>(sel.abs.data())), m->items.put());
         }
         m->msResolve = NowMs() - t0;
-        if (FAILED(BuildClassic(*m, sel))) return m;
         // Background menus: Explorer passes NO item array to extension commands; they find the
         // folder through their site (our ViewSite). Verified on 26300: with the folder as an
         // item array instead, PowerRename and AMD hide themselves; with neither, the Terminal
         // entries hide. Only "no array + site" reproduces Windows' desktop background menu.
         // (m->items stays empty for the background.)
-        IShellItem* siteFolder = r.background ? m->folderItem.get() : nullptr;
-        winrt::com_ptr<IShellItem> parentItem;
         if (!r.background && sel.parent)
         {
             // Item menus: the site is the folder the items are shown in.
@@ -180,12 +197,12 @@ namespace dbx
             PIDLIST_ABSOLUTE pidl = nullptr;
             if (SUCCEEDED(sel.parent->QueryInterface(IID_PPV_ARGS(pf.put()))) && SUCCEEDED(pf->GetCurFolder(&pidl)))
             {
-                SHCreateItemFromIDList(pidl, IID_PPV_ARGS(parentItem.put()));
+                SHCreateItemFromIDList(pidl, IID_PPV_ARGS(m->siteFolder.put()));
                 CoTaskMemFree(pidl);
             }
-            siteFolder = parentItem.get();
         }
-        m->siteFolder.copy_from(siteFolder);
+        if (FAILED(BuildClassic(*m, sel))) return m;
+        auto siteFolder = m->siteFolder.get();
 
         // ---- 1. command row (item menus) --------------------------------------------
         const bool folders = IsFolderSelection(r);
@@ -194,7 +211,9 @@ namespace dbx
             for (auto& v : pol.rowVerbs)
             {
                 bool store = false;
-                for (auto& s : pol.storeItems) if (s.row && s.name == v) store = true;
+                for (auto& s : pol.storeItems)
+                    if (s.row && s.name == v && ((folders && s.folders) || (!folders && s.files)))
+                        store = true;
                 if (store)
                 {
                     std::wstring icon;
@@ -344,6 +363,14 @@ namespace dbx
         m->customizable = CustomizableMenuPresent();
         m->row = m->shellRow;
         std::vector<MenuEntry> list = m->shellList;
+        // Built-in verbs turned off in Settings > Personalization > Context menu: not shown.
+        if (m->customizable)
+        {
+            auto off = [](const MenuEntry& e) { return e.source == Source::Classic && VerbTurnedOff(e.id); };
+            m->row.erase(std::remove_if(m->row.begin(), m->row.end(), off), m->row.end());
+            list.erase(std::remove_if(list.begin(), list.end(), off), list.end());
+            TrimSeps(list);
+        }
 
         // ---- Deskboxes' own top entries (View / Sort by / Refresh / Undo ...) ----------
         if (r.background && r.desktop)
@@ -407,10 +434,22 @@ namespace dbx
                 list.push_back(std::move(ax));
             }
             PushSep(list);
-            MenuEntry cm; cm.source = Source::Synthetic; cm.id = L"Windows.CustomizeMenu";
-            cm.text = StripMnemonic(PolicyString(L"customizeMenu", L"&Customize menu"), &cm.accessKey);
-            Decorate(cm, pol);
-            list.push_back(std::move(cm));
+            // Its own switches there: "Customize menu" (on unless turned off) and "Show more
+            // options" (shown only when turned on).
+            if (MenuPreference(L"ShowCustomizeMenu") != 0)
+            {
+                MenuEntry cm; cm.source = Source::Synthetic; cm.id = L"Windows.CustomizeMenu";
+                cm.text = StripMnemonic(PolicyString(L"customizeMenu", L"&Customize menu"), &cm.accessKey);
+                Decorate(cm, pol);
+                list.push_back(std::move(cm));
+            }
+            if (MenuPreference(L"ShowMore") == 1)
+            {
+                MenuEntry mo; mo.source = Source::Synthetic; mo.id = L"showMoreOptions";
+                mo.text = StripMnemonic(PolicyString(L"showMoreOptions", L"Sho&w more options"), &mo.accessKey);
+                Decorate(mo, pol);
+                list.push_back(std::move(mo));
+            }
         }
         else
         {

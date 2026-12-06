@@ -3,15 +3,14 @@
 //! soft shadow, as a print on white paper, or on glass; the picture filling the frame or whole
 //! in it. Arrows on its sides when pointed at, the wheel, and a double-click opens the picture.
 
-use super::gfx::{self, hash01, linear, rf, Face};
+use super::gfx::{self, hash01, rf, Face};
 use super::{data, dims, ease_in_out, on, tr, widget_radius, Look, Part, Photos};
 use crate::app::{ease_out, App};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, rgba, Bitmap, Dc};
+use deskboxes_render::{self as r, rgba, Bitmap, Dc, Paint, Shape};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Direct2D::*;
 
 /// The longest a change of picture takes (a Ken Burns crossfade).
 pub const FADE_S: f32 = 1.2;
@@ -68,16 +67,14 @@ fn draw_photo(dc: &Dc, b: &Bitmap, dst: Rect, rad: f32, opacity: f32) -> r::R<()
     let img = fit_rect(b, dst, true);
     let sz = unsafe { b.GetPixelSize() };
     let k = img.w / sz.width.max(1) as f32;
-    unsafe {
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
-        let br = dc.CreateBitmapBrush(b, Some(&props), None)?;
-        // (The bitmap's DIPs are its pixels at 96 DPI: scaled to the frame.)
-        let dpi = { let (mut x, mut y) = (96.0f32, 96.0f32); b.GetDpi(&mut x, &mut y); x / 96.0 };
-        br.SetTransform(&windows_numerics::Matrix3x2 { M11: k * dpi, M12: 0.0, M21: 0.0, M22: k * dpi, M31: img.x, M32: img.y });
-        br.SetOpacity(opacity.clamp(0.0, 1.0));
-        dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(dst), radiusX: rad, radiusY: rad }, &br);
-    }
-    Ok(())
+    // (The bitmap's DIPs are its pixels at 96 DPI: scaled to the frame.)
+    let dpi = unsafe {
+        let (mut x, mut y) = (96.0f32, 96.0f32);
+        b.GetDpi(&mut x, &mut y);
+        x / 96.0
+    };
+    let m = windows_numerics::Matrix3x2 { M11: k * dpi, M12: 0.0, M21: 0.0, M22: k * dpi, M31: img.x, M32: img.y };
+    dc.fill(Shape::Round(rf(dst), rad), Paint::Bitmap { b: b.clone(), m, alpha: opacity.clamp(0.0, 1.0), cubic: true })
 }
 
 /// A picture lying on the desktop: a soft shadow under it.
@@ -190,7 +187,7 @@ impl App {
             (Change::KenBurns, p) => {
                 let k = (since / st.every.max(1) as f32).min(1.2);
                 if let Some(p) = p {
-                    let (z, pan) = drift(st.seeds.0, 1.0 + since / st.every.max(1) as f32);
+                    let (z, pan) = drift(st.seeds.0, st.prev_k + since / st.every.max(1) as f32);
                     pics.push(Shown { zoom: z, pan, ..one(p, under(p, t)) });
                 }
                 let (z, pan) = drift(st.seeds.1, k);
@@ -262,13 +259,13 @@ impl App {
         if on(w, "caption", false) {
             let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let h = 46.0f32.min(rc.h / 2.0);
-            let br = linear(dc, 0.0, rc.bottom() - h, 0.0, rc.bottom(), &[(0.0, rgba(0, 0, 0, 0.0)), (1.0, rgba(0, 0, 0, 0.5))])?;
-            gfx::fill_round_b(dc, Rect::new(rc.x, rc.bottom() - h, rc.w, h), prad, &br);
+            let br = Paint::linear(0.0, rc.bottom() - h, 0.0, rc.bottom(), &[(0.0, rgba(0, 0, 0, 0.0)), (1.0, rgba(0, 0, 0, 0.5))]);
+            gfx::fill_round_b(dc, Rect::new(rc.x, rc.bottom() - h, rc.w, h), prad, &br)?;
             self.text(dc, &name, Face::Text, 12.5, 600, rc.x + 12.0, rc.bottom() - 12.0, 0.0, rc.w - 24.0, rgba(255, 255, 255, 0.95))?;
         }
         // Pointed at: the arrows to the pictures before and after.
         if hov > 0.01 && st.files.len() > 1 {
-            let part = self.wid.hover_part;
+            let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
             let my = at.y + at.h / 2.0;
             for (pt, g, cx) in [(Part::Prev, "\u{E76B}", at.x + 28.0), (Part::Next, "\u{E76C}", at.right() - 28.0)] {
                 let a = if part == Some(pt) { 0.6 } else { 0.38 };
@@ -298,11 +295,35 @@ impl App {
             data::list_photos(w.id, gen, folder, sub);
             return;
         }
+        let size_changed = st.px != px || st.fill != fill;
+        let shuffle_changed = st.shuffle != shuffle;
         st.px = px;
         st.fill = fill;
         st.every = every;
         st.shuffle = shuffle;
-        if !st.listed || st.files.is_empty() || st.loading {
+        if !st.listed || st.files.is_empty() {
+            return;
+        }
+        if shuffle_changed {
+            let cur_path = st.cur.as_ref().map(|(p, _)| p.clone());
+            if shuffle {
+                let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
+                for i in (1..st.files.len()).rev() {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    st.files.swap(i, (x % (i as u64 + 1)) as usize);
+                }
+            } else {
+                st.files.sort();
+            }
+            st.pos = cur_path.and_then(|cp| st.files.iter().position(|p| p == &cp)).unwrap_or(0);
+        }
+        if st.loading {
+            return;
+        }
+        if size_changed && st.cur.is_some() {
+            Self::photo_load(st, w.id, st.pos);
             return;
         }
         // (`next_at` unset: none was read yet. One that could not be is not read again at once:
@@ -355,11 +376,21 @@ impl App {
         }
     }
 
-    pub(super) fn photo_decoded(&mut self, _id: u32, gen: u64, path: PathBuf, img: Option<IconImage>) {
-        let opaque = img.as_ref().is_some_and(|i| i.bgra.chunks_exact(4).all(|p| p[3] == 255));
-        let bmp = img.and_then(|i| self.gpu.bitmap(&i).map_err(|e| log::warn!("picture bitmap: {e}")).ok());
+    pub(super) fn photo_decoded(&mut self, id: u32, gen: u64, path: PathBuf, px: (u32, u32), fill: bool, img: Option<IconImage>) {
         let Some(st) = self.wid.photos.values_mut().find(|s| s.gen == gen) else { return };
         st.loading = false;
+        // The fit or size can change while WIC is decoding. Keep the requested picture,
+        // even if shuffle has since moved it, and skip uploading the obsolete bitmap.
+        if st.files.get(st.pos) != Some(&path) {
+            let Some(pos) = st.files.iter().position(|p| p == &path) else { return };
+            st.pos = pos;
+        }
+        if st.px != px || st.fill != fill {
+            Self::photo_load(st, id, st.pos);
+            return;
+        }
+        let opaque = img.as_ref().is_some_and(|i| i.bgra.chunks_exact(4).all(|p| p[3] == 255));
+        let bmp = img.and_then(|i| self.gpu.bitmap(&i).map_err(|e| log::warn!("picture bitmap: {e}")).ok());
         let now = Instant::now();
         match bmp {
             Some(b) => {
@@ -368,6 +399,7 @@ impl App {
                 st.opaque = opaque;
                 st.failed = 0;
                 st.seeds = (st.seeds.1, st.pos as u32 ^ (st.gen as u32).wrapping_mul(7919));
+                st.prev_k = st.shown_at.map(|t| (t.elapsed().as_secs_f32() / st.every.max(1) as f32).min(1.2)).unwrap_or(1.0);
                 st.shown_at = Some(now);
                 st.next_at = Some(now + Duration::from_secs(st.every));
             }

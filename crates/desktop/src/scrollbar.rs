@@ -75,7 +75,9 @@ impl App {
                 if max <= 0.0 || !self.fully_open(b) {
                     return None;
                 }
-                let c = Self::content_rect(b);
+                // (Where the box is drawn: gliding to a new size or snap, the bar goes with its edge.)
+                let (c, s) = (Self::content_rect(b), self.shown_rect(b));
+                let c = Rect::new(s.x, c.y + s.y - b.rect.y, s.w, (c.h + s.h - b.rect.h).max(0.0));
                 let (y, h) = (c.y + PAD, c.h - 2.0 * PAD);
                 let edge = c.right() - 2.0;
                 (h > 4.0).then(|| Track { zone: Rect::new(edge - ZONE_W, y, ZONE_W, h), y, h, view: c.h, max, s: self.shown_scroll(id), edge, at_right: true })

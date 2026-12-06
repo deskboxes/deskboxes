@@ -1,28 +1,201 @@
-//! Folder watchers (docs/ARCHITECTURE.md §2 FS thread). One blocking `ReadDirectoryChangesW` thread
-//! per folder; each change batch calls `on_change`. The consumer coalesces and re-scans with the fast
-//! path, so no per-record parsing is needed in Phase 1.
+//! Folder watchers share one I/O completion port and one thread. Each notification asks the
+//! consumer to rescan, so there is no need to parse the individual change records.
 
-use crate::{pcw, wide};
-use std::path::PathBuf;
+use crate::pcw;
+use std::cell::{Cell, UnsafeCell};
+use std::collections::{HashMap, VecDeque};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::IO::*;
+use windows::Win32::System::Threading::INFINITE;
 
-/// A folder watcher that can be stopped: dropping it (or `cancel`) ends its thread and closes
-/// the folder (the blocking read is cancelled).
-pub struct Watch {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The folder's handle while the thread has it open (0: none).
-    h: std::sync::Arc<std::sync::Mutex<isize>>,
+type OnChange = Box<dyn Fn() + Send>;
+
+enum Command {
+    Add(usize, PathBuf, OnChange),
+    Remove(usize),
 }
+
+struct Dispatcher {
+    port: OwnedHandle,
+    commands: Mutex<VecDeque<Command>>,
+}
+
+static DISPATCH: LazyLock<Option<Arc<Dispatcher>>> = LazyLock::new(|| match Dispatcher::start() {
+    Ok(service) => Some(service),
+    Err(e) => {
+        log::warn!("folder watches unavailable: {e}");
+        None
+    }
+});
+static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+impl Dispatcher {
+    fn start() -> std::io::Result<Arc<Self>> {
+        let handle = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }.map_err(std::io::Error::other)?;
+        let service = Arc::new(Self {
+            port: unsafe { OwnedHandle::from_raw_handle(handle.0) },
+            commands: Mutex::new(VecDeque::new()),
+        });
+        let worker = service.clone();
+        std::thread::Builder::new().name("fs-watch".into()).spawn(move || worker.run())?;
+        Ok(service)
+    }
+
+    fn send(&self, command: Command) -> bool {
+        let mut commands = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        if commands.is_empty() {
+            if let Err(e) = unsafe { PostQueuedCompletionStatus(HANDLE(self.port.as_raw_handle()), 0, 0, None) } {
+                log::warn!("folder watch command: {e}");
+                return false;
+            }
+        }
+        commands.push_back(command);
+        true
+    }
+
+    fn run(&self) {
+        let port = HANDLE(self.port.as_raw_handle());
+        let mut active = HashMap::<usize, Box<Pending>>::new();
+        loop {
+            let (mut bytes, mut key, mut ov) = (0, 0, std::ptr::null_mut());
+            let result = unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut ov, INFINITE) };
+            if ov.is_null() {
+                if let Err(e) = result {
+                    log::warn!("folder watch port: {e}");
+                    for watch in active.values() {
+                        watch.cancel();
+                        // The operation may still own the memory even if the port has failed.
+                        let _ = unsafe { GetOverlappedResult(watch.file(), watch.ov.get(), &mut bytes, true) };
+                    }
+                    break;
+                }
+                let commands = std::mem::take(&mut *self.commands.lock().unwrap_or_else(|e| e.into_inner()));
+                for command in commands {
+                    match command {
+                        Command::Add(id, dir, on_change) => match Pending::open(port, id, &dir, on_change) {
+                            Ok(watch) => {
+                                let watch = active.entry(id).or_insert_with(|| Box::new(watch));
+                                if let Err(e) = watch.read(port, id) {
+                                    log::warn!("watch {}: {e}", dir.display());
+                                    active.remove(&id);
+                                }
+                            }
+                            Err(e) => log::warn!("watch {}: {e}", dir.display()),
+                        },
+                        Command::Remove(id) => {
+                            if let Some(watch) = active.get(&id) {
+                                watch.cancel();
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let Some(watch) = active.get(&key) else { continue };
+            if watch.stopping.get() {
+                active.remove(&key);
+                continue;
+            }
+            if let Err(e) = result {
+                if e.code() != ERROR_NOTIFY_ENUM_DIR.to_hresult() {
+                    log::warn!("watch {} ended: {e}", watch.dir.display());
+                    active.remove(&key);
+                    continue;
+                }
+            }
+            // A buffer overflow also requires a scan. The notification buffer is deliberately
+            // small, since the callback just asks the desktop to list the directory again.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (watch.on_change)())).is_err() {
+                log::warn!("watch {} ended: callback panicked", watch.dir.display());
+                active.remove(&key);
+                continue;
+            }
+            if let Err(e) = watch.read(port, key) {
+                log::warn!("watch {} ended: {e}", watch.dir.display());
+                active.remove(&key);
+            }
+        }
+    }
+}
+
+/// Boxed before issuing I/O. Only Windows touches the two cells until the completion is dequeued.
+struct Pending {
+    dir: PathBuf,
+    file: OwnedHandle,
+    ov: UnsafeCell<OVERLAPPED>,
+    buf: UnsafeCell<[u32; 1024]>,
+    on_change: OnChange,
+    stopping: Cell<bool>,
+}
+
+impl Pending {
+    fn open(port: HANDLE, id: usize, dir: &Path, on_change: OnChange) -> windows::core::Result<Self> {
+        unsafe {
+            let path = HSTRING::from(dir.as_os_str());
+            let file = CreateFileW(pcw(&path), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, None)?;
+            let file = OwnedHandle::from_raw_handle(file.0);
+            CreateIoCompletionPort(HANDLE(file.as_raw_handle()), Some(port), id, 0)?;
+            Ok(Self {
+                dir: dir.to_owned(),
+                file,
+                ov: UnsafeCell::new(OVERLAPPED::default()),
+                buf: UnsafeCell::new([0; 1024]),
+                on_change,
+                stopping: Cell::new(false),
+            })
+        }
+    }
+
+    fn file(&self) -> HANDLE {
+        HANDLE(self.file.as_raw_handle())
+    }
+
+    /// The previous read, if any, has finished and its completion has been consumed.
+    fn read(&self, port: HANDLE, id: usize) -> windows::core::Result<()> {
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES |
+            FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+        unsafe {
+            self.ov.get().write(OVERLAPPED::default());
+            match ReadDirectoryChangesW(self.file(), self.buf.get().cast(), 4096, false, filter, None, Some(self.ov.get()), None) {
+                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => Ok(()),
+                Err(e) if e.code() == ERROR_NOTIFY_ENUM_DIR.to_hresult() => {
+                    // This overflow did not queue a read. Process it like a zero-byte completion.
+                    PostQueuedCompletionStatus(port, 0, id, Some(self.ov.get()))
+                }
+                result => result,
+            }
+        }
+    }
+
+    fn cancel(&self) {
+        if !self.stopping.replace(true) {
+            // An already-completed read may still have a packet waiting in the port. In either
+            // case the dispatcher keeps this object until that packet has been dequeued.
+            let _ = unsafe { CancelIoEx(self.file(), Some(self.ov.get())) };
+        }
+    }
+}
+
+fn add(dir: PathBuf, on_change: OnChange) -> Option<usize> {
+    let service = DISPATCH.as_ref()?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    service.send(Command::Add(id, dir, on_change)).then_some(id)
+}
+
+/// An active watch. Dropping it requests cancellation of its outstanding read.
+pub struct Watch(Option<usize>);
 
 impl Watch {
     pub fn cancel(&self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let h = self.h.lock().unwrap();
-        if *h != 0 {
-            unsafe {
-                let _ = windows::Win32::System::IO::CancelIoEx(HANDLE(*h as _), None);
-            }
+        if let (Some(id), Some(service)) = (self.0, DISPATCH.as_ref()) {
+            service.send(Command::Remove(id));
         }
     }
 }
@@ -33,82 +206,80 @@ impl Drop for Watch {
     }
 }
 
-/// Watch one folder until the returned `Watch` is dropped.
 pub fn watch_one(dir: PathBuf, on_change: impl Fn() + Send + 'static) -> Watch {
-    use std::sync::atomic::Ordering;
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let hm = std::sync::Arc::new(std::sync::Mutex::new(0isize));
-    let w = Watch { stop: stop.clone(), h: hm.clone() };
-    let r = std::thread::Builder::new().name("fs-watch".into()).spawn(move || unsafe {
-        let p = wide(&dir.display().to_string());
-        let h = match CreateFileW(pcw(&p), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) {
-            Ok(h) => h,
-            Err(e) => {
-                log::warn!("watch {}: {e}", dir.display());
-                return;
-            }
-        };
-        *hm.lock().unwrap() = h.0 as isize;
-        let mut buf = vec![0u8; 64 * 1024];
-        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
-        while !stop.load(Ordering::SeqCst) {
-            let mut n = 0u32;
-            let r = ReadDirectoryChangesW(h, buf.as_mut_ptr() as _, buf.len() as u32, false, filter, Some(&mut n), None, None);
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            if r.is_err() {
-                log::warn!("watch {} ended: {r:?}", dir.display());
-                break;
-            }
-            on_change();
-        }
-        let mut g = hm.lock().unwrap();
-        *g = 0;
-        let _ = CloseHandle(h);
-    });
-    if let Err(e) = r {
-        log::warn!("watch: no thread: {e}");
-    }
-    w
+    Watch(add(dir, Box::new(on_change)))
 }
 
-/// Watch these folders for good; `on_change` is told which one changed.
-pub fn watch(dirs: Vec<PathBuf>, on_change: impl Fn(&std::path::Path) + Send + Sync + Clone + 'static) {
-    for d in dirs {
+/// The desktop folders are watched for the lifetime of the process.
+pub fn watch(dirs: Vec<PathBuf>, on_change: impl Fn(&Path) + Send + Sync + Clone + 'static) {
+    for dir in dirs {
         let cb = on_change.clone();
-        std::thread::Builder::new()
-            .name("fs-watch".into())
-            .spawn(move || unsafe {
-                let p = wide(&d.display().to_string());
-                let h = match CreateFileW(
-                    pcw(&p),
-                    FILE_LIST_DIRECTORY.0,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    None,
-                    OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS,
-                    None,
-                ) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        log::warn!("watch {}: {e}", d.display());
-                        return;
+        let watched = dir.clone();
+        add(dir, Box::new(move || cb(&watched)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn dispatches_several_folders_and_cancels_one_independently() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("dbx-watch-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let paths = ["first", "second", "barrier"].map(|name| root.join(name));
+        for dir in &paths {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let add_watch = |i: usize| {
+            let tx = tx.clone();
+            watch_one(paths[i].clone(), move || { let _ = tx.send(i); })
+        };
+        let first = add_watch(0);
+        let second = add_watch(1);
+        let touch = |i: usize| {
+            std::fs::write(paths[i].join("probe.txt"), b"change").unwrap();
+        };
+        let seen = |want: &[usize]| {
+            let until = Instant::now() + Duration::from_secs(3);
+            let mut got = [false; 3];
+            while Instant::now() < until {
+                for &i in want {
+                    if !got[i] {
+                        touch(i);
                     }
-                };
-                let mut buf = vec![0u8; 64 * 1024];
-                let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
-                loop {
-                    let mut n = 0u32;
-                    let r = ReadDirectoryChangesW(h, buf.as_mut_ptr() as _, buf.len() as u32, false, filter, Some(&mut n), None, None);
-                    if r.is_err() {
-                        log::warn!("watch {} ended: {r:?}", d.display());
-                        let _ = CloseHandle(h);
-                        return;
-                    }
-                    cb(&d);
                 }
-            })
-            .expect("spawn watcher");
+                if let Ok(i) = rx.recv_timeout(Duration::from_millis(40)) {
+                    got[i] = true;
+                }
+                if want.iter().all(|&i| got[i]) {
+                    break;
+                }
+            }
+            got
+        };
+        let both_changed = seen(&[0, 1]);
+        drop(first);
+        let barrier = add_watch(2);
+        let newer_watch_started = seen(&[2])[2];
+        while rx.try_recv().is_ok() {}
+        touch(0);
+        let after_cancel = seen(&[1]);
+        let cancelled_notified = after_cancel[0] || rx.try_iter().any(|i| i == 0);
+        drop(barrier);
+        drop(second);
+        for dir in &paths {
+            let _ = std::fs::remove_file(dir.join("probe.txt"));
+            let _ = std::fs::remove_dir(dir);
+        }
+        let _ = std::fs::remove_dir(root);
+
+        assert!(both_changed[0] && both_changed[1]);
+        assert!(newer_watch_started);
+        assert!(after_cancel[1]);
+        assert!(!cancelled_notified);
     }
 }

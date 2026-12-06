@@ -1,7 +1,8 @@
 //! Resizing a widget by its edges, as a box is: the widget steps through its sizes (small,
 //! medium, large) as the pointer goes, the side across from the one held staying put, and each
-//! step glides there (its glass grows or shrinks, its contents fade in at the new size).
+//! step glides there. Sidebar widgets reflow with the other widgets in the strip.
 
+use super::sidebar::side_fits;
 use super::{analog, dims, size_of, Press};
 use crate::app::{ease_out, lerp_rect, App, Hit, SIZE_GLIDE_S};
 use deskboxes_core::*;
@@ -18,23 +19,35 @@ pub struct Resize {
     pub edges: (bool, bool, bool, bool),
     pub orig: Rect,
     pub orig_size: String,
+    side_scroll: Option<f32>,
 }
 
 impl App {
     /// The widget edge under `p`: the widget and which edges (left, top, right, bottom).
     pub fn widget_edge_at(&self, p: Pt) -> Option<(u32, (bool, bool, bool, bool))> {
-        if !self.settings.show_icons || self.is_above() || self.tuck_alpha(None) < 0.5 || self.settings.lock_all || self.side_covers(p) {
+        if !self.settings.show_icons || self.settings.lock_all {
             return None;
         }
-        if !matches!(self.hit_test(p), Hit::Empty | Hit::Item { in_box: None, .. }) {
+        let side = self.side_covers(p);
+        let widgets = if side {
+            if !self.side_panel().is_some_and(|panel| panel.inflate(-1.0).contains(p)) {
+                return None;
+            }
+            &self.layout.sidebar.widgets
+        } else if self.is_above()
+            || self.tuck_alpha(None) < 0.5
+            || !matches!(self.hit_test(p), Hit::Empty | Hit::Item { in_box: None, .. })
+        {
             return None;
-        }
-        for w in self.layout.widgets.iter().rev() {
+        } else {
+            &self.layout.widgets
+        };
+        for w in widgets.iter().rev() {
             let at = self.widget_rect(w);
             if !at.inflate(EDGE_OUT).contains(p) {
                 continue;
             }
-            if w.locked {
+            if w.locked && !side {
                 return None;
             }
             let l = p.x < at.x + EDGE_IN;
@@ -62,6 +75,7 @@ impl App {
     pub(super) fn widget_resize_start(&mut self, id: u32, edges: (bool, bool, bool, bool), p: Pt) -> bool {
         let Some(w) = self.widget_by_id(id).cloned() else { return false };
         let at = self.widget_rect(&w);
+        let side_scroll = self.in_sidebar(id).then_some(self.wid.side.scroll);
         self.end_rename(true);
         self.sel.clear();
         unsafe {
@@ -74,8 +88,10 @@ impl App {
             start: p,
             rect: at,
             part: None,
+            scrub_x: None,
             moving: None,
-            resize: Some(Resize { edges, orig: Rect::new(w.rect.x, w.rect.y, at.w, at.h), orig_size: w.size.clone() }),
+            resize: Some(Resize { edges, orig: w.rect, orig_size: w.size, side_scroll }),
+            task: None,
         });
         true
     }
@@ -92,53 +108,85 @@ impl App {
         let want_w = if l { o.w - dx } else if r { o.w + dx } else { o.w };
         let want_h = if t { o.h - dy } else if b { o.h + dy } else { o.h };
         let Some(w) = self.widget_by_id(id).cloned() else { return };
-        let mut best: Option<(f32, &str, (f32, f32))> = None;
+        let side = rz.side_scroll.is_some();
+        let mut best = None;
+        let mut probe = w.clone();
         for s in ["s", "m", "l"] {
-            let mut probe = w.clone();
             probe.size = s.into();
             let (sw, sh) = dims(&probe);
-            // (Only the sides held count; a corner, both.)
-            let d = if l || r { (sw - want_w).abs() } else { 0.0 } + if t || b { (sh - want_h).abs() } else { 0.0 };
-            if best.map(|(bd, _, _)| d < bd).unwrap_or(true) {
-                best = Some((d, s, (sw, sh)));
+            if side && !side_fits(sw) {
+                continue;
+            }
+            let (dw, dh) = ((sw - want_w).abs(), (sh - want_h).abs());
+            // If two sizes share an edge, prefer the one closest on the other axis.
+            let distance = match (l || r, t || b) {
+                (true, true) => (dw + dh, 0.0),
+                (true, false) => (dw, dh),
+                _ => (dh, dw),
+            };
+            if best.is_none_or(|(d, _, _)| distance < d) {
+                best = Some((distance, s, (sw, sh)));
             }
         }
         let Some((_, s, (sw, sh))) = best else { return };
         if s == size_of(&w) {
             return;
         }
-        // The side across from the one held stays where it was.
-        let x = if l { o.right() - sw } else { o.x };
-        let y = if t { o.bottom() - sh } else { o.y };
-        let to = Rect::new(x, y, sw, sh).clamp_into(&self.room());
-        let from = self.widget_rect(&w);
-        self.wid.glide = Some((id, from, Instant::now()));
-        if let Some(lw) = self.layout.widgets.iter_mut().find(|lw| lw.id == id) {
-            lw.size = s.into();
+        let size = if (sw, sh) == (o.w, o.h) { rz.orig_size } else { s.into() };
+        if side {
+            if let Some(lw) = self.layout.widget_mut(id) {
+                lw.size = size;
+            }
+            self.side_relayout();
+        } else {
+            // The side across from the one held stays where it was.
+            let x = if l { o.right() - sw } else { o.x };
+            let y = if t { o.bottom() - sh } else { o.y };
+            let to = Rect::new(x, y, sw, sh).clamp_into(&self.room());
+            self.wid.glide = Some((id, self.widget_rect(&w), Instant::now()));
+            let Some(lw) = self.layout.widget_mut(id) else { return };
+            lw.size = size;
             lw.rect = to;
+            self.update_preview();
         }
         log::info!("widget {id} resized to {s}");
         crate::anim::set(true);
-        self.update_preview();
         self.invalidate();
+    }
+
+    pub(super) fn widget_resize_restore(&mut self, id: u32, rz: Resize) {
+        if let Some(w) = self.layout.widget_mut(id) {
+            w.size = rz.orig_size;
+            w.rect = rz.orig;
+        }
+        if let Some(scroll) = rz.side_scroll {
+            if scroll != self.wid.side.scroll {
+                self.side_glide_to(scroll);
+            }
+            self.side_relayout();
+        }
     }
 
     /// The edge let go: the size it has now is kept (one undo step).
     pub(super) fn widget_resize_end(&mut self, pr: Press) {
         let Some(rz) = pr.resize else { return };
         let id = pr.id;
-        let Some(now) = self.widget_by_id(id).map(|w| (w.size.clone(), w.rect)) else { return };
+        let Some((size, rect)) = self.widget_by_id(id).map(|w| (w.size.clone(), w.rect)) else { return };
         self.preview_loose = None;
-        // (Recorded against the widget as it was: back where it was first, then changed.)
-        if let Some(lw) = self.layout.widgets.iter_mut().find(|lw| lw.id == id) {
-            lw.size = rz.orig_size.clone();
-            lw.rect = rz.orig;
+        let side = rz.side_scroll.is_some();
+        let changed = size != rz.orig_size || (!side && rect != rz.orig);
+        // Record the change against the layout before the drag, including the sidebar's reflow.
+        self.widget_resize_restore(id, rz);
+        if !changed {
+            self.invalidate();
+            return;
         }
-        let (size, rect) = now;
         self.change_layout(|l, _| {
-            if let Some(w) = l.widgets.iter_mut().find(|w| w.id == id) {
+            if let Some(w) = l.widget_mut(id) {
                 w.size = size;
-                w.rect = rect;
+                if !side {
+                    w.rect = rect;
+                }
             }
         });
         self.widget_changed(id);

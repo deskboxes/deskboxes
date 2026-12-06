@@ -30,6 +30,18 @@ pub fn defview() -> HWND {
     }
 }
 
+/// The window Explorer has its icon view in, which ours go in too: Progman, or (before Windows 11
+/// 24H2, once something asked for it: a live wallpaper, Task view) a WorkerW over the wallpaper.
+pub fn host() -> HWND {
+    let dv = defview();
+    let h = if dv.is_invalid() { HWND::default() } else { unsafe { GetParent(dv).unwrap_or_default() } };
+    if h.is_invalid() {
+        progman()
+    } else {
+        h
+    }
+}
+
 pub fn listview() -> HWND {
     unsafe { FindWindowExW(Some(defview()), None, w!("SysListView32"), None).unwrap_or_default() }
 }
@@ -67,10 +79,15 @@ impl IconState {
 pub fn state() -> IconState {
     let view_hidden = desktop_folder_view().and_then(|fv| unsafe { fv.GetCurrentFolderFlags() }).ok().map(|f| f & FWF_NOICONS.0 as u32 != 0);
     IconState {
-        reg_hidden: reg::get_dword(reg::ADVANCED, "HideIcons").map(|v| v != 0),
+        reg_hidden: reg_hidden(),
         view_hidden,
         listview_visible: unsafe { IsWindowVisible(listview()).as_bool() },
     }
+}
+
+/// What Explorer's own setting says (nothing is asked of Explorer).
+pub fn reg_hidden() -> Option<bool> {
+    reg::get_dword(reg::ADVANCED, "HideIcons").map(|v| v != 0)
 }
 
 fn set_view(hidden: bool) -> windows::core::Result<()> {

@@ -94,7 +94,7 @@ impl App {
 
     /// Each folder box lists what is in its folder now: folders first, then by name.
     pub fn fill_folder_boxes(&mut self) {
-        if !self.layout.boxes.iter().any(|b| b.is_folder()) {
+        if !deskboxes_core::pages::all_boxes(&self.layout).any(|(_, b)| b.is_folder()) {
             return;
         }
         // Grouped and sorted once per change of the icons (a layout change that is not one, a
@@ -102,7 +102,7 @@ impl App {
         if self.folder_sorted.0 != self.items_gen {
             let mut by_dir: HashMap<String, Vec<&Item>> = HashMap::new();
             for it in self.items.values().filter(|i| i.source == Source::Folder) {
-                by_dir.entry(parent_of(&it.parsing_name).to_lowercase()).or_default().push(it);
+                by_dir.entry(parent_of(&it.parsing_name).trim_end_matches('\\').to_lowercase()).or_default().push(it);
             }
             let sorted = by_dir
                 .into_iter()
@@ -115,18 +115,33 @@ impl App {
         }
         let by_dir = &self.folder_sorted.1;
         let orders = &self.layout.folder_orders;
-        for b in self.layout.boxes.iter_mut().filter(|b| b.is_folder()) {
-            for ti in 0..b.tabs.len() {
-                let dir = b.tab_now(ti).trim_end_matches('\\').to_lowercase();
-                let mut keys: Vec<ItemKey> = by_dir.get(&dir).cloned().unwrap_or_default();
-                // An order the user made by dragging (or a Sort by): items it has first, in
-                // its order; new ones after them, sorted.
-                if let Some(o) = orders.get(&dir) {
-                    let pos: HashMap<&ItemKey, usize> = o.iter().enumerate().map(|(i, k)| (k, i)).collect();
-                    keys.sort_by_key(|k| pos.get(k).copied().unwrap_or(usize::MAX));
+        let updates = |boxes: &[BoxModel]| -> Vec<_> {
+            let mut updates = Vec::new();
+            for (bi, b) in boxes.iter().enumerate().filter(|(_, b)| b.is_folder()) {
+                for (ti, tab) in b.tabs.iter().enumerate() {
+                    let dir = b.tab_now(ti).trim_end_matches('\\').to_lowercase();
+                    let mut keys: Vec<ItemKey> = by_dir.get(&dir).cloned().unwrap_or_default();
+                    // Items with a custom order come first, then new items in name order.
+                    if let Some(o) = orders.get(&dir) {
+                        let pos: HashMap<&ItemKey, usize> = o.iter().enumerate().map(|(i, k)| (k, i)).collect();
+                        keys.sort_by_key(|k| pos.get(k).copied().unwrap_or(usize::MAX));
+                    }
+                    if keys != tab.items {
+                        updates.push((bi, ti, keys));
+                    }
                 }
-                if let Some(t) = b.tabs.get_mut(ti) {
-                    t.items = keys;
+            }
+            updates
+        };
+        for (bi, ti, keys) in updates(&self.layout.boxes) {
+            self.layout.boxes[bi].tabs[ti].items = keys;
+        }
+        for page in self.layout.parked.values_mut() {
+            let changes = updates(&page.boxes);
+            if !changes.is_empty() {
+                let page = std::sync::Arc::make_mut(page);
+                for (bi, ti, keys) in changes {
+                    page.boxes[bi].tabs[ti].items = keys;
                 }
             }
         }
@@ -462,36 +477,55 @@ pub fn sort_items(v: &mut [&Item], by: &str) {
 
 /// Names compared as Explorer sorts them: numbers by value ("2" before "10"), case ignored.
 pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
+        match (ab.get(i), bb.get(j)) {
             (None, None) => return std::cmp::Ordering::Equal,
             (None, _) => return std::cmp::Ordering::Less,
             (_, None) => return std::cmp::Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let mut n = String::new();
-                while let Some(c) = x.peek().copied().filter(|c| c.is_ascii_digit()) {
-                    n.push(c);
-                    x.next();
+            (Some(&ca), Some(&cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut ia = i;
+                while ia < ab.len() && ab[ia].is_ascii_digit() {
+                    ia += 1;
                 }
-                let mut m = String::new();
-                while let Some(d) = y.peek().copied().filter(|d| d.is_ascii_digit()) {
-                    m.push(d);
-                    y.next();
+                let mut jb = j;
+                while jb < bb.len() && bb[jb].is_ascii_digit() {
+                    jb += 1;
                 }
-                let (n2, m2) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
-                let o = n2.len().cmp(&m2.len()).then_with(|| n2.cmp(m2));
+                let mut sa = i;
+                while sa < ia && ab[sa] == b'0' {
+                    sa += 1;
+                }
+                let mut sb = j;
+                while sb < jb && bb[sb] == b'0' {
+                    sb += 1;
+                }
+                let (na, nb) = (&ab[sa..ia], &bb[sb..jb]);
+                let o = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
                 if o != std::cmp::Ordering::Equal {
                     return o;
                 }
+                i = ia;
+                j = jb;
             }
-            (Some(c), Some(d)) => {
-                let o = c.to_lowercase().cmp(d.to_lowercase());
+            (Some(&ca), Some(&cb)) if ca.is_ascii() && cb.is_ascii() => {
+                let o = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
                 if o != std::cmp::Ordering::Equal {
                     return o;
                 }
-                x.next();
-                y.next();
+                i += 1;
+                j += 1;
+            }
+            _ => {
+                let ca = a[i..].chars().next().unwrap();
+                let cb = b[j..].chars().next().unwrap();
+                let o = ca.to_lowercase().cmp(cb.to_lowercase());
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+                i += ca.len_utf8();
+                j += cb.len_utf8();
             }
         }
     }

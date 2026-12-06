@@ -176,26 +176,46 @@ impl Gfx {
     pub fn begin(&mut self, bg: C) -> R<()> {
         let (w, h) = self.size;
         let scale = self.dpi / 96.0;
-        let d = self.device()?;
-        unsafe {
-            if d.surface.is_none() {
-                let s = d.dcomp.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-                d.visual.SetContent(&s)?;
-                d.surface = Some(s);
+        let res: R<ID2D1DeviceContext> = (|| {
+            let d = self.device()?;
+            unsafe {
+                if d.surface.is_none() {
+                    let s = d.dcomp.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                    d.visual.SetContent(&s)?;
+                    d.surface = Some(s);
+                }
+                let mut off = POINT::default();
+                let dc: ID2D1DeviceContext = d.surface.as_ref().unwrap().BeginDraw(None, &mut off)?;
+                dc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: off.x as f32, M32: off.y as f32 });
+                dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                dc.Clear(Some(&cf(bg, 1.0)));
+                if d.brush.is_none() {
+                    match dc.CreateSolidColorBrush(&cf(C::black(1.0), 1.0), None) {
+                        Ok(brush) => d.brush = Some(brush),
+                        Err(e) => {
+                            let _ = d.surface.as_ref().unwrap().EndDraw();
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(dc)
             }
-            let mut off = POINT::default();
-            let dc: ID2D1DeviceContext = d.surface.as_ref().unwrap().BeginDraw(None, &mut off)?;
-            dc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: off.x as f32, M32: off.y as f32 });
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            dc.Clear(Some(&cf(bg, 1.0)));
-            if d.brush.is_none() {
-                d.brush = Some(dc.CreateSolidColorBrush(&cf(C::black(1.0), 1.0), None)?);
+        })();
+        match res {
+            Ok(dc) => {
+                self.dc = Some(dc);
+                self.alpha = 1.0;
+                self.dy = 0.0;
+                Ok(())
             }
-            self.dc = Some(dc);
+            Err(e) => {
+                crate::ops::log(&format!("begin frame: {e}; recreating the device"));
+                self.dc = None;
+                self.dev = None;
+                self.icons.clear();
+                Err(e)
+            }
         }
-        self.alpha = 1.0;
-        self.dy = 0.0;
-        Ok(())
     }
 
     /// End the frame and show it. A lost device is dropped (recreated next frame).

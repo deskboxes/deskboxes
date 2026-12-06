@@ -107,6 +107,7 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 - **Privacy mode.** Hide icon names and pictures when someone is looking over your shoulder.
 - **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them.
 - **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
+- **Menu appearance.** In Settings → Look → Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
 - **Classic menus and Nilesoft Shell.** Use File Explorer's classic menus instead; if you have [Nilesoft Shell](https://nilesoft.org), it draws them.
 - **Accessible.** Narrator reads the boxes and icons; Tab and F6 move between boxes. Settings has a search box.
 - **English and Polish**, following the Windows display language.
@@ -172,11 +173,11 @@ Deskboxes makes these network requests:
 
 - **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), which you can turn off in Settings › Updates.
 - **Usage ping:** only if you turned it on.
-- **Weather widget:** asks [Open-Meteo](https://open-meteo.com) for the weather at the place you chose.
+- **Weather widget:** asks [Open-Meteo](https://open-meteo.com) for the weather at the place you chose, or [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
-- **Stocks widget:** asks Yahoo Finance for the prices of your symbols.
+- **Stocks widget:** asks nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key, or Yahoo Finance. It then sends your symbols.
 
-The widgets ask only while you use them. Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0); place names from [GeoNames](https://www.geonames.org).
+The widgets ask only while you use them. Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), or by [MET Norway](https://api.met.no) (CC BY 4.0) when chosen; place names from [GeoNames](https://www.geonames.org).
 
 | What | Where |
 | --- | --- |

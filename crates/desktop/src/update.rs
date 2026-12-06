@@ -96,8 +96,10 @@ pub struct Status {
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static STATE_LOCK: Mutex<()> = Mutex::new(());
 static AUTO: AtomicBool = AtomicBool::new(true);
-static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// (forced_check, config_changed)
+static WAKE: (Mutex<(bool, bool)>, Condvar) = (Mutex::new((false, false)), Condvar::new());
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -127,14 +129,37 @@ fn wanted_over(v: &str, cur: &str, beta: bool) -> bool {
     newer(v, cur) || (beta && !newer(cur, v))
 }
 
-/// "0.10.2" > "0.9.9": numbers compared one by one.
+/// Compare release versions, accepting a leading `v` and omitted trailing zeroes.
 pub fn newer(a: &str, than: &str) -> bool {
-    let p = |s: &str| s.trim_start_matches('v').split(['.', '-']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (x, y) = (p(a), p(than));
+    use std::cmp::Ordering::*;
+    fn parts(version: &str) -> (Vec<u64>, Option<&str>) {
+        let version = version.trim_start_matches('v').split('+').next().unwrap_or("");
+        let (core, pre) = version.split_once('-').map_or((version, None), |(core, pre)| (core, Some(pre)));
+        (core.split('.').map(|x| x.parse().unwrap_or(0)).collect(), pre)
+    }
+    let ((x, earlier), (y, other_earlier)) = (parts(a), parts(than));
     for i in 0..x.len().max(y.len()) {
         let (u, v) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
         if u != v {
             return u > v;
+        }
+    }
+    let (a, b) = match (earlier, other_earlier) {
+        (None, Some(_)) => return true,
+        (Some(a), Some(b)) => (a, b),
+        _ => return false,
+    };
+    let mut b = b.split('.');
+    for a in a.split('.') {
+        let Some(b) = b.next() else { return true };
+        let precedence = match (a.parse::<u64>(), b.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Ok(_), Err(_)) => Less,
+            (Err(_), Ok(_)) => Greater,
+            _ => a.cmp(b),
+        };
+        if precedence != Equal {
+            return precedence == Greater;
         }
     }
     false
@@ -172,12 +197,23 @@ fn load_state(dir: &Path) -> State {
     std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn save_state(dir: &Path, s: &State) {
-    let _ = std::fs::create_dir_all(dir);
-    let tmp = dir.join("state.json.tmp");
-    if std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join("state.json"));
-    }
+fn save_state(dir: &Path, s: &State) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(s).map_err(std::io::Error::other)?;
+    deskboxes_core::persist::write_atomic(&dir.join("state.json"), &bytes)
+}
+
+fn pending_on_disk<'a>(dir: &Path, st: &'a State) -> Option<&'a Pending> {
+    st.pending.as_ref().filter(|p| wanted(&p.version) && dir.join(&p.file).is_file())
+}
+
+fn ready_pending<'a>(dir: &Path, st: &'a State) -> Option<&'a Pending> {
+    pending_on_disk(dir, st).filter(|_| st.attempts < 2)
+}
+
+fn pending_status(s: &mut Status, version: &str, can_install: bool) {
+    s.latest = version.into();
+    s.state = if can_install { "ready" } else { "error" }.into();
+    s.error = if can_install { "" } else { "other" }.into();
 }
 
 /// Start the background checks (installed copies only).
@@ -188,7 +224,10 @@ pub fn start(dir: PathBuf, auto: bool) {
         return;
     }
     *DIR.lock().unwrap() = Some(dir.clone());
-    let st = load_state(&dir);
+    let st = {
+        let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        load_state(&dir)
+    };
     set_status(|s| {
         s.checked = st.last_check;
         if let Some(n) = &st.notes {
@@ -196,9 +235,8 @@ pub fn start(dir: PathBuf, auto: bool) {
             s.notes_version = n.version.clone();
             s.notes_date = n.date.clone();
         }
-        if let Some(p) = st.pending.as_ref().filter(|p| wanted(&p.version) && dir.join(&p.file).is_file()) {
-            s.state = "ready".into();
-            s.latest = p.version.clone();
+        if let Some(p) = pending_on_disk(&dir, &st) {
+            pending_status(s, &p.version, st.attempts < 2);
         } else if st.last_check > 0 {
             // The last check found nothing newer, or found this version (now installed).
             s.state = "uptodate".into();
@@ -208,29 +246,47 @@ pub fn start(dir: PathBuf, auto: bool) {
     std::thread::Builder::new()
         .name("update".into())
         .spawn(move || {
-            let mut forced = wait(Duration::from_secs(first));
+            let mut forced = wait(Some(Duration::from_secs(first)));
             loop {
-                let due = AUTO.load(Ordering::SeqCst) && now().saturating_sub(load_state(&dir).last_check) >= DAY;
+                let last_check = {
+                    let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                    load_state(&dir).last_check
+                };
+                let due = AUTO.load(Ordering::SeqCst) && now().saturating_sub(last_check) >= DAY;
                 if due || forced {
                     check(&dir);
                 }
                 crate::telemetry::daily(&dir);
-                forced = wait(Duration::from_secs(3600));
+                let idle = !AUTO.load(Ordering::SeqCst) && !crate::telemetry::enabled();
+                forced = wait((!idle).then_some(Duration::from_secs(3600)));
             }
         })
         .ok();
 }
 
-/// Sleep up to `d`; true when "Check now" woke us.
-fn wait(d: Duration) -> bool {
+/// Sleep up to `d` (or indefinitely when `None`); true when "Check now" woke us.
+fn wait(d: Option<Duration>) -> bool {
     let (m, cv) = &WAKE;
     let g = m.lock().unwrap_or_else(|p| p.into_inner());
-    let (mut g, _) = cv.wait_timeout_while(g, d, |w| !*w).unwrap_or_else(|p| p.into_inner());
-    std::mem::replace(&mut *g, false)
+    let mut g = match d {
+        Some(d) => cv.wait_timeout_while(g, d, |w| !w.0 && !w.1).unwrap_or_else(|p| p.into_inner()).0,
+        None => cv.wait_while(g, |w| !w.0 && !w.1).unwrap_or_else(|p| p.into_inner()),
+    };
+    let (forced, _) = std::mem::replace(&mut *g, (false, false));
+    forced
+}
+
+pub(crate) fn notify_config() {
+    let (m, cv) = &WAKE;
+    m.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
+    cv.notify_all();
 }
 
 pub fn set_auto(on: bool) {
     AUTO.store(on, Ordering::SeqCst);
+    if on {
+        notify_config();
+    }
 }
 
 pub fn check_now() {
@@ -238,7 +294,7 @@ pub fn check_now() {
         return;
     }
     let (m, cv) = &WAKE;
-    *m.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    m.lock().unwrap_or_else(|p| p.into_inner()).0 = true;
     cv.notify_all();
 }
 
@@ -254,7 +310,11 @@ fn check(dir: &Path) {
             log::warn!("update check failed: {e}");
             // A download that is already here stays ready; otherwise say what kind of trouble it was.
             // (Only one whose file is really there: a "ready" without an installer is no use.)
-            let pending = load_state(dir).pending.filter(|p| wanted(&p.version) && dir.join(&p.file).is_file());
+            let pending = {
+                let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                let st = load_state(dir);
+                ready_pending(dir, &st).cloned()
+            };
             set_status(|s| match pending {
                 Some(p) => {
                     s.state = "ready".into();
@@ -294,17 +354,26 @@ fn check_inner(dir: &Path) -> Result<(), String> {
         Ok(())
     })?;
     let f: Feed = serde_json::from_slice(&body).map_err(|e| format!("latest.json: {e}"))?;
-    let mut st = load_state(dir);
-    st.last_check = now();
+    let checked = now();
     log::info!("update feed: newest {} (this is {})", f.version, current());
-    read_notes(&mut st);
+    let mut notes_holder = State::default();
+    read_notes(&mut notes_holder);
+    let fresh_notes = notes_holder.notes;
     if !wanted(&f.version) {
-        clear_pending(dir, &mut st);
-        save_state(dir, &st);
+        {
+            let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = load_state(dir);
+            st.last_check = checked;
+            if let Some(n) = fresh_notes {
+                st.notes = Some(n);
+            }
+            clear_pending(dir, &mut st);
+            save_state(dir, &st).map_err(|e| e.to_string())?;
+        }
         set_status(|s| {
             s.state = "uptodate".into();
             s.latest = f.version.clone();
-            s.checked = st.last_check;
+            s.checked = checked;
         });
         return Ok(());
     }
@@ -315,7 +384,12 @@ fn check_inner(dir: &Path) -> Result<(), String> {
     let file = format!("DeskboxesSetup-{}.exe", f.version.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect::<String>());
     let path = dir.join(&file);
     // Already here from an earlier check?
-    let have = st.pending.as_ref().map(|p| p.version == f.version && p.sha256 == want && sha256_file(&path).as_deref() == Some(want.as_str())).unwrap_or(false);
+    let have = {
+        let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let st = load_state(dir);
+        st.pending.as_ref().map(|p| p.version == f.version && p.sha256 == want && sha256_file(&path).as_deref() == Some(want.as_str())).unwrap_or(false)
+    };
+    let mut downloaded = None;
     if !have {
         set_status(|s| {
             s.state = "downloading".into();
@@ -345,19 +419,32 @@ fn check_inner(dir: &Path) -> Result<(), String> {
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
-        std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
-        if let Some(old) = st.pending.take().filter(|p| !p.file.eq_ignore_ascii_case(&file)) {
+        downloaded = Some((part, n));
+    }
+    let ready = {
+        let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = load_state(dir);
+        st.last_check = checked;
+        if let Some(n) = fresh_notes {
+            st.notes = Some(n);
+        }
+        let mut old = None;
+        if let Some((part, n)) = downloaded {
+            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+            let pending = Pending { version: f.version.clone(), file, sha256: want };
+            old = st.pending.replace(pending);
+            st.attempts = 0;
+            log::info!("update {} downloaded and verified ({n} bytes)", f.version);
+        }
+        save_state(dir, &st).map_err(|e| e.to_string())?;
+        if let Some(old) = old.filter(|old| !st.pending.as_ref().is_some_and(|p| old.file.eq_ignore_ascii_case(&p.file))) {
             let _ = std::fs::remove_file(dir.join(&old.file));
         }
-        st.pending = Some(Pending { version: f.version.clone(), file, sha256: want });
-        st.attempts = 0;
-        log::info!("update {} downloaded and verified ({n} bytes)", f.version);
-    }
-    save_state(dir, &st);
+        ready_pending(dir, &st).is_some()
+    };
     set_status(|s| {
-        s.state = "ready".into();
-        s.latest = f.version.clone();
-        s.checked = st.last_check;
+        pending_status(s, &f.version, ready);
+        s.checked = checked;
     });
     Ok(())
 }
@@ -400,15 +487,25 @@ fn clear_pending(dir: &Path, st: &mut State) {
     st.attempts = 0;
 }
 
+/// A downloaded update waits to be installed (`install_pending`).
+pub fn has_pending(dir: &Path) -> bool {
+    let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let st = load_state(dir);
+    ready_pending(dir, &st).is_some()
+}
+
 /// A verified, newer installer is waiting: start it (`--quiet --update`, and `--launch` when
 /// Deskboxes should come back afterwards) and return true; the caller then exits.
 pub fn install_pending(dir: &Path, relaunch: bool) -> bool {
+    let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut st = load_state(dir);
     let Some(p) = st.pending.clone() else { return false };
     if !wanted(&p.version) {
         log::info!("update {} is installed: removing the downloaded installer", p.version);
         clear_pending(dir, &mut st);
-        save_state(dir, &st);
+        if let Err(e) = save_state(dir, &st) {
+            log::warn!("update state: {e}");
+        }
         return false;
     }
     // The installer only updates a registered install (even with a test feed).
@@ -417,17 +514,28 @@ pub fn install_pending(dir: &Path, relaunch: bool) -> bool {
     }
     if st.attempts >= 2 {
         log::warn!("update {}: installing failed twice; waiting for a newer one", p.version);
+        set_status(|s| pending_status(s, &p.version, false));
         return false;
     }
     let path = dir.join(&p.file);
     if sha256_file(&path).as_deref() != Some(p.sha256.as_str()) {
         log::warn!("update {}: the downloaded installer changed; downloading again later", p.version);
         clear_pending(dir, &mut st);
-        save_state(dir, &st);
+        if let Err(e) = save_state(dir, &st) {
+            log::warn!("update state: {e}");
+        }
+        set_status(|s| {
+            pending_status(s, &p.version, false);
+            s.error = "file".into();
+        });
         return false;
     }
     st.attempts += 1;
-    save_state(dir, &st);
+    if let Err(e) = save_state(dir, &st) {
+        log::warn!("update state: {e}");
+        set_status(|s| pending_status(s, &p.version, false));
+        return false;
+    }
     let mut cmd = std::process::Command::new(&path);
     cmd.arg("--quiet").arg("--update");
     if relaunch {
@@ -443,6 +551,7 @@ pub fn install_pending(dir: &Path, relaunch: bool) -> bool {
         }
         Err(e) => {
             log::warn!("cannot start the update installer: {e}");
+            set_status(|s| pending_status(s, &p.version, false));
             false
         }
     }
@@ -488,9 +597,17 @@ fn sha256_file(p: &Path) -> Option<String> {
 /// A small HTTPS GET for the widgets (weather, stocks): the body (at most 2 MB) of `url`,
 /// which must be on one of `hosts`.
 pub fn web_get(url: &str, hosts: &[&str]) -> Result<Vec<u8>, String> {
+    web_get_with(url, hosts, "")
+}
+
+/// `web_get` with request headers ("Name: value\r\n" each; a key, say). Never redirected (what
+/// is sent goes to `url`'s host only), and no cookies kept. It says which app asks and where it
+/// is from (MET Norway turns away requests that do not).
+pub fn web_get_with(url: &str, hosts: &[&str], headers: &str) -> Result<Vec<u8>, String> {
     let mut body = vec![];
     let ok = |h: &str| hosts.iter().any(|a| h.eq_ignore_ascii_case(a));
-    http::fetch(url, &ok, &format!("Deskboxes/{}", current()), 2 << 20, &mut |b| {
+    let agent = format!("Deskboxes/{} (+https://github.com/deskboxes/deskboxes)", current());
+    http::fetch(url, &ok, &agent, headers, false, 2 << 20, &mut |b| {
         body.extend_from_slice(b);
         Ok(())
     })?;
@@ -513,13 +630,38 @@ mod http {
         }
     }
 
-    pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-        let github = |h: &str| h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
-        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), max, sink)
+    /// Reuse one WinHTTP session handle per User-Agent (thread-safe per Microsoft docs; enables
+    /// TLS/TCP connection pooling and caches proxy auto-detection instead of tearing it down on
+    /// every poll).
+    fn session_for(agent: &str) -> Result<*mut core::ffi::c_void, String> {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static SESSIONS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+        let map = SESSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&ptr) = g.get(agent) {
+            return Ok(ptr as *mut core::ffi::c_void);
+        }
+        unsafe {
+            let ua = HSTRING::from(agent);
+            let s = WinHttpOpen(PCWSTR(ua.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+            if s.is_null() {
+                return Err(format!("WinHttpOpen: {}", windows::core::Error::from_thread()));
+            }
+            let _ = WinHttpSetTimeouts(s, 15_000, 15_000, 30_000, 60_000);
+            g.insert(agent.to_string(), s as usize);
+            Ok(s)
+        }
     }
 
-    /// GET `url` (HTTPS, on a host `allowed` takes; or this PC).
-    pub fn fetch(url: &str, allowed: &dyn Fn(&str) -> bool, agent: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+        let github = |h: &str| h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
+        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), "", true, max, sink).map_err(|e| if e == "HTTP 404" { "no release published yet (404)".into() } else { e })
+    }
+
+    /// GET `url` (HTTPS, on a host `allowed` takes; or this PC), with request `headers`, and
+    /// redirects followed or not (when not, no cookies are kept either).
+    pub fn fetch(url: &str, allowed: &dyn Fn(&str) -> bool, agent: &str, headers: &str, redirects: bool, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
             (true, r)
         } else if let Some(r) = url.strip_prefix("http://") {
@@ -539,15 +681,10 @@ mod http {
         if !local && !allowed(host) {
             return Err(format!("not an address allowed here: {host}"));
         }
+        let s = session_for(agent)?;
         unsafe {
-            let ua = HSTRING::from(agent);
-            let s = H(WinHttpOpen(PCWSTR(ua.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
-            if s.0.is_null() {
-                return Err(format!("WinHttpOpen: {}", windows::core::Error::from_thread()));
-            }
-            let _ = WinHttpSetTimeouts(s.0, 15_000, 15_000, 30_000, 60_000);
             let hh = HSTRING::from(host);
-            let c = H(WinHttpConnect(s.0, PCWSTR(hh.as_ptr()), port, 0));
+            let c = H(WinHttpConnect(s, PCWSTR(hh.as_ptr()), port, 0));
             if c.0.is_null() {
                 return Err(format!("connect {host}: {}", windows::core::Error::from_thread()));
             }
@@ -556,13 +693,18 @@ mod http {
             if r.0.is_null() {
                 return Err(format!("request: {}", windows::core::Error::from_thread()));
             }
-            WinHttpSendRequest(r.0, None, None, 0, 0, 0).map_err(|e| format!("send: {e}"))?;
+            if !redirects {
+                let off = (WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS).to_ne_bytes();
+                WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).map_err(|e| format!("options: {e}"))?;
+            }
+            let h: Vec<u16> = headers.encode_utf16().collect();
+            WinHttpSendRequest(r.0, (!h.is_empty()).then_some(&h[..]), None, 0, 0, 0).map_err(|e| format!("send: {e}"))?;
             WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(|e| format!("receive: {e}"))?;
             let mut code = 0u32;
             let mut len = 4u32;
             WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut u32 as *mut _), &mut len, std::ptr::null_mut()).map_err(|e| format!("status: {e}"))?;
             if code != 200 {
-                return Err(if code == 404 { "no release published yet (404)".into() } else { format!("HTTP {code}") });
+                return Err(format!("HTTP {code}"));
             }
             let mut total = 0u64;
             let mut buf = vec![0u8; 1 << 16];
@@ -708,6 +850,10 @@ mod tests {
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
+        assert!(newer("0.2.0", "0.2.0-rc.1"));
+        assert!(!newer("0.2.0-rc.1", "0.2.0"));
+        assert!(newer("0.2.0-rc.10", "0.2.0-rc.2"));
+        assert!(!newer("0.2.0+build.2", "0.2.0+build.1"));
         // A beta takes its own version's release; a release doesn't take itself again.
         assert!(wanted_over("0.1.9", "0.1.9", true));
         assert!(!wanted_over("0.1.9", "0.1.9", false));

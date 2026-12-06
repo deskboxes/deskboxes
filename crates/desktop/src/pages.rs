@@ -165,6 +165,8 @@ pub struct PageState {
     pub menu_own: Option<Vec<serde_json::Value>>,
     /// A dialog open: its id and what it asks.
     pub dialog: Option<(u32, Ask)>,
+    /// A dialog asked for before the shell host was up.
+    pub dialog_pending: Option<(Instant, Ask, serde_json::Value)>,
     pub dialog_seq: u32,
     /// Disconnected screens still to tell about (screen, its first page's name, how many pages,
     /// that page): one dialog at a time, once the shell host is there.
@@ -194,10 +196,20 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 /// Windows' "Animation effects" (off: pages fade instead of sliding).
 pub(crate) fn windows_animates() -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    // (Asked for every widget and fade of every frame: Windows is, every half second. Its answer
+    // in the lowest bit, the tick it was given at above it.)
+    static KNOWN: AtomicU64 = AtomicU64::new(0);
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    let k = KNOWN.load(Relaxed);
+    if k != 0 && now.wrapping_sub(k >> 1) < 500 {
+        return k & 1 != 0;
+    }
     let mut on = BOOL(1);
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     }
+    KNOWN.store(now << 1 | on.as_bool() as u64, Relaxed);
     on.as_bool()
 }
 
@@ -355,21 +367,30 @@ impl App {
             for (spread, alpha) in [(1.0, 0.12), (3.0, 0.06), (7.0, 0.035)] {
                 r::fill_round(dc, rf(rect.offset(0.0, spread * 0.6).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;
             }
-            if let Some(bd) = self.backdrops.get(&(self.settings.default_style.blur as i32)).filter(|_| !self.is_above()) {
-                let k = self.backdrop_down as f32 / self.scale;
-                r::push_layer(dc, rf(rect), a)?;
-                r::fill_with_backdrop(dc, bd, k, self.mon_offset(), rf(rect), rad)?;
-                r::pop_layer(dc);
-                r::fill_round(dc, rf(rect), rad, Color { a: bg.a * 0.8, ..bg })?;
-            } else {
-                r::fill_round(dc, rf(rect), rad, bg)?;
+            let mut frosted = false;
+            let blur = self.settings.default_style.blur as i32;
+            if !self.is_above() {
+                // (Not faded in a layer once it is all there, nor with live/transparent glass:
+                // a hole drawn in a layer cannot punch through what lies under the layer.)
+                let hole = self.glass_live() || (self.over_wallpaper && blur < 1);
+                if a >= 0.998 || !hole {
+                    let layer = a < 0.998;
+                    if layer {
+                        r::push_layer(dc, rf(rect), a)?;
+                    }
+                    frosted = self.frost(dc, rect, rad, blur)?;
+                    if layer {
+                        r::pop_layer(dc);
+                    }
+                }
             }
+            r::fill_round(dc, rf(rect), rad, if frosted { Color { a: bg.a * 0.8, ..bg } } else { bg })?;
             r::stroke_round(dc, rf(rect.inflate(-0.5)), rad - 0.5, edge, 1.0)?;
             // The name (the one before it sliding out the other way).
-            r::push_clip(dc, rf(rect.inflate(-6.0)));
             let name_y = rect.y + 8.0;
             let title = self.page_title(self.layout.page);
             let Some(l) = self.pill_title(&title) else { return Ok(()) };
+            r::push_clip(dc, rf(rect.inflate(-6.0)));
             let nx = |l: &r::TextLayout| rect.x + (rect.w - r::text_width(l)) / 2.0;
             match &p.name_from {
                 Some((old, dir, _, t0)) if t0.elapsed().as_secs_f32() < NAME_S => {
@@ -1061,16 +1082,27 @@ impl App {
         self.pages.carried.clear();
         self.pages.before = None;
         if let Some(m) = self.pages.made.take() {
-            if self.page_empty(m) && pg::count(&self.layout) > 1 {
-                if m == self.layout.page {
-                    if let Some(to) = pg::neighbour(&self.layout, m) {
-                        self.go_page(to);
-                    }
+            if self.page_empty(m) {
+                let owner = self.layout.pages.iter().find(|p| p.id == m).map(|p| p.screen.clone());
+                let target = owner.as_deref().and_then(|id| self.screens.iter().position(|s| s.mon.id == id));
+                let saved = self.cur;
+                if let Some(k) = target {
+                    self.use_screen(k);
                 }
-                let g = self.grid.clone();
-                pg::delete(&mut self.layout, m, &g);
-                log::info!("page {m} made by a drag removed again (left empty)");
-                self.layout_changed();
+                if self.page_empty(m) && pg::count(&self.layout) > 1 {
+                    if m == self.layout.page {
+                        if let Some(to) = pg::neighbour(&self.layout, m) {
+                            self.go_page(to);
+                        }
+                    }
+                    let g = self.grid.clone();
+                    pg::delete(&mut self.layout, m, &g);
+                    log::info!("page {m} made by a drag removed again (left empty)");
+                    self.layout_changed();
+                }
+                if self.cur != saved && saved < self.screens.len() {
+                    self.use_screen(saved);
+                }
             }
         }
     }
@@ -1081,6 +1113,9 @@ impl App {
             Some(b) => {
                 self.layout = b;
                 self.pages.made = None;
+                self.others_dirty = true;
+                self.screen_sync();
+                self.sync_roll();
                 self.layout_changed();
                 true
             }
@@ -1091,23 +1126,21 @@ impl App {
     /// New desktop icons onto the page shown, or the first page (Settings › Pages); icons gone
     /// from the disk leave every page.
     pub fn reconcile_pages(&mut self, present: &[ItemKey]) -> bool {
-        // Several screens, another one in use: new icons go to the main screen (as Windows puts
-        // new desktop files there), onto the page it shows or its first.
-        if self.multi_screen() && self.cur != 0 {
-            let main = &self.screens[0];
-            let (g, id) = (main.grid, main.mon.id.clone());
-            let page = if self.pages_on() && self.settings.pages.new_files == "first" { deskboxes_core::screens::pages_of(&self.layout, &id).first().copied() } else { deskboxes_core::screens::shown_on(&self.layout, &id) };
-            if let Some(p) = page.filter(|p| *p != self.layout.page) {
-                return pg::with_page(&mut self.layout, p, |l| deskboxes_core::layout::reconcile(l, present, &g)).unwrap_or(false);
-            }
-        }
-        let g = self.grid;
-        let first = pg::id_at(&self.layout, 0).unwrap_or(self.layout.page);
-        if self.pages_on() && self.settings.pages.new_files == "first" && first != self.layout.page {
-            pg::with_page(&mut self.layout, first, |l| deskboxes_core::layout::reconcile(l, present, &g)).unwrap_or(false)
+        use deskboxes_core::{layout, screens as scr};
+        let main = if self.multi_screen() { &self.screens[0].mon.id } else { scr::current(&self.layout) };
+        let page = if self.pages_on() && self.settings.pages.new_files == "first" {
+            scr::pages_of(&self.layout, main).first().copied()
         } else {
-            deskboxes_core::layout::reconcile(&mut self.layout, present, &g)
-        }
+            scr::shown_on(&self.layout, main)
+        }.unwrap_or(self.layout.page);
+        let grid_at = |i: usize| if i == self.cur { self.grid } else { self.screens[i].grid };
+        let grids: std::collections::HashMap<_, _> = self.layout.pages.iter().filter_map(|p| {
+            self.screens.iter().position(|s| s.mon.id == p.screen).map(|i| (p.id, grid_at(i)))
+        }).collect();
+        let fallback = if self.screens.is_empty() { self.grid } else { grid_at(0) };
+        pg::with_page(&mut self.layout, page, |l| {
+            layout::reconcile_with_grids(l, present, |p| grids.get(&p).copied().unwrap_or(fallback))
+        }).unwrap_or(false)
     }
 
     /// Cells of the icons dragged, on the page shown or the one they came from.
@@ -1256,7 +1289,11 @@ impl App {
     /// `on_dialog`.
     pub(crate) fn open_dialog(&mut self, ask: Ask, mut body: serde_json::Value) {
         let Some(h) = self.host.clone() else {
-            log::warn!("dialog asked for before the shell host is ready");
+            log::info!("dialog asked for before the shell host is ready; opening once it is");
+            self.pages.dialog_pending = Some((Instant::now(), ask, body));
+            if self.host_child.is_none() && !self.args.no_host {
+                self.start_host();
+            }
             return;
         };
         self.pages.dialog_seq += 1;
@@ -1282,7 +1319,13 @@ impl App {
     }
 
     pub fn next_screen_notice(&mut self) {
-        if self.host.is_none() || self.pages.dialog.is_some() || self.pages.screen_notices.is_empty() {
+        if self.pages.dialog.is_some() || self.pages.screen_notices.is_empty() {
+            return;
+        }
+        if self.host.is_none() {
+            if self.host_child.is_none() && !self.args.no_host {
+                self.start_host();
+            }
             return;
         }
         let (screen, page, n, first) = self.pages.screen_notices.remove(0);

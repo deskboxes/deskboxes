@@ -23,6 +23,13 @@ const FORMAT: u32 = 1;
 const FOOTER: usize = 32;
 const CHUNK: usize = 8 << 20;
 
+/// Paths in the payload and install manifest are relative Win32 file names.
+pub(crate) fn valid_relative_path(path: &str) -> bool {
+    path.split(['\\', '/']).all(|part| {
+        !part.is_empty() && !part.ends_with(['.', ' ']) && !part.chars().any(|c| c < ' ' || ":*?\"<>|".contains(c))
+    })
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct FileEntry {
     /// Relative path with backslashes, e.g. `en-us\Microsoft.ui.xaml.dll.mui`.
@@ -66,13 +73,13 @@ fn footer_of(f: &mut std::fs::File) -> std::io::Result<Option<(u64, u64)>> {
     f.seek(SeekFrom::Start(len - FOOTER as u64))?;
     let mut b = [0u8; FOOTER];
     f.read_exact(&mut b)?;
-    if &b[0..8] != MAGIC || u32::from_le_bytes(b[8..12].try_into().unwrap()) != FORMAT {
+    if &b[0..8] != MAGIC {
         return Ok(None);
     }
     let off = u64::from_le_bytes(b[16..24].try_into().unwrap());
     let plen = u64::from_le_bytes(b[24..32].try_into().unwrap());
-    if off + plen + FOOTER as u64 != len {
-        return Ok(None);
+    if u32::from_le_bytes(b[8..12].try_into().unwrap()) != FORMAT || off.checked_add(plen).and_then(|n| n.checked_add(FOOTER as u64)) != Some(len) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid setup payload footer"));
     }
     Ok(Some((off, plen)))
 }
@@ -80,14 +87,38 @@ fn footer_of(f: &mut std::fs::File) -> std::io::Result<Option<(u64, u64)>> {
 impl Payload {
     pub fn open(exe: &Path) -> std::io::Result<Option<Payload>> {
         let mut f = std::fs::File::open(exe)?;
-        let Some((off, _)) = footer_of(&mut f)? else { return Ok(None) };
+        let Some((off, plen)) = footer_of(&mut f)? else { return Ok(None) };
+        let damaged = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid setup payload header");
+        if plen < 4 {
+            return Err(damaged());
+        }
         f.seek(SeekFrom::Start(off))?;
         let mut n = [0u8; 4];
         f.read_exact(&mut n)?;
         let n = u32::from_le_bytes(n) as usize;
+        if n as u64 > plen - 4 || n > CHUNK {
+            return Err(damaged());
+        }
         let mut h = vec![0u8; n];
         f.read_exact(&mut h)?;
         let header: Header = serde_json::from_slice(&h).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let mut paths = std::collections::HashSet::new();
+        if !header.files.iter().all(|f| valid_relative_path(&f.path) && usize::try_from(f.size).is_ok() && paths.insert(f.path.replace('/', "\\").to_lowercase())) {
+            return Err(damaged());
+        }
+        let mut compressed = 0u64;
+        let mut raw = 0u64;
+        for chunk in &header.chunks {
+            if chunk.ulen == 0 || chunk.ulen > CHUNK as u64 || chunk.clen == 0 || chunk.clen > 2 * CHUNK as u64 {
+                return Err(damaged());
+            }
+            compressed = compressed.checked_add(chunk.clen).ok_or_else(damaged)?;
+            raw = raw.checked_add(chunk.ulen).ok_or_else(damaged)?;
+        }
+        let total = header.files.iter().try_fold(0u64, |sum, f| sum.checked_add(f.size));
+        if compressed != plen - 4 - n as u64 || total != Some(raw) {
+            return Err(damaged());
+        }
         Ok(Some(Payload { exe: exe.to_path_buf(), header, data_at: off + 4 + n as u64 }))
     }
 
@@ -396,6 +427,15 @@ pub fn crc32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_paths_stay_relative() {
+        assert!(valid_relative_path(r"pl-PL\próba.txt"));
+        assert!(valid_relative_path("resources/example.txt"));
+        for path in ["", r"..\file.exe", r"dir\.. \file.exe", r"C:\file.exe", r"C:file.exe", r"\file.exe", r"\\host\share\file.exe", "file.exe:stream"] {
+            assert!(!valid_relative_path(path), "{path}");
+        }
+    }
 
     /// Files across chunk boundaries (empty ones, one larger than a chunk, one ending exactly on
     /// one) packed and extracted again: every byte the same.

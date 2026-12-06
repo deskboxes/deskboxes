@@ -56,7 +56,7 @@ pub fn find_cover(root: &Path, id: u32) -> Option<PathBuf> {
 }
 
 /// Read and scale the covers of games `ids` to `px` pixels wide, then hand them to the UI thread.
-fn load(ids: Vec<u32>, px: u32) {
+fn load(ids: Vec<u32>, px: u32) -> bool {
     let spawned = std::thread::Builder::new().name("covers".into()).spawn(move || {
         let init = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let root = steam_root();
@@ -80,13 +80,16 @@ fn load(ids: Vec<u32>, px: u32) {
     });
     if let Err(e) = spawned {
         log::warn!("covers: no thread: {e}");
+        return false;
     }
+    true
 }
 
 impl Covers {
     /// The graphics device is gone: the covers are read again (those that are there).
     pub fn forget(&mut self) {
         self.got.retain(|_, c| c.is_none());
+        self.pending.clear();
         self.fx.get_mut().clear();
     }
 }
@@ -107,7 +110,11 @@ impl App {
             return Some(b.clone());
         }
         let b = self.gpu.recolor(src, crate::iconfx::blend_ramp(cq)).map_err(|e| log::warn!("recolor cover: {e}")).ok()?;
-        self.views.covers.fx.borrow_mut().insert((id, q), b.clone());
+        let mut fx = self.views.covers.fx.borrow_mut();
+        if fx.len() >= 64 {
+            fx.clear();
+        }
+        fx.insert((id, q), b.clone());
         Some(b)
     }
 
@@ -120,8 +127,10 @@ impl App {
                 ids.push(id);
             }
         }
-        if !ids.is_empty() {
-            load(ids, (COVER_W * self.scale.max(1.0)).round() as u32);
+        if !ids.is_empty() && !load(ids.clone(), (COVER_W * self.scale.max(1.0)).round() as u32) {
+            for id in ids {
+                self.views.covers.pending.remove(&id);
+            }
         }
     }
 

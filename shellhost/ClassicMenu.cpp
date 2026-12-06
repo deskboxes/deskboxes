@@ -50,7 +50,8 @@ namespace dbx
             e.checked = (mii.fState & MFS_CHECKED) != 0;
             e.radio = (mii.fType & MFT_RADIOCHECK) != 0;
             e.isDefault = (mii.fState & MFS_DEFAULT) != 0;
-            e.classicBitmap = (mii.hbmpItem && mii.hbmpItem != HBMMENU_CALLBACK) ? mii.hbmpItem : nullptr;
+            uintptr_t hraw = reinterpret_cast<uintptr_t>(mii.hbmpItem);
+            e.classicBitmap = (hraw > 11 && mii.hbmpItem != HBMMENU_CALLBACK) ? mii.hbmpItem : nullptr;
             if (mii.fType & MFT_OWNERDRAW) e.id = L"<ownerdraw>";
             if (!mii.hSubMenu && mii.wID >= idFirst && mii.wID <= 0x7FFF)
                 e.id = VerbOf(cm, mii.wID - idFirst);
@@ -81,6 +82,7 @@ namespace dbx
             winrt::com_ptr<IShellFolder> folder;
             hr = ResolveFolder(m.req.folder, folder, m.folderItem);
             if (FAILED(hr)) return hr;
+            m.siteFolder = m.folderItem;
             hr = folder->CreateViewObject(m.req.owner, IID_PPV_ARGS(m.classic.put()));
         }
         else
@@ -90,7 +92,10 @@ namespace dbx
         if (FAILED(hr)) { Log(L"classic IContextMenu failed 0x%08X", hr); return hr; }
         auto tUi = NowMs();
 
+        SetMenuSite(m.classic.get(), m.siteFolder.get());
+
         m.hmenu = CreatePopupMenu();
+        if (!m.hmenu) return E_OUTOFMEMORY;
         UINT flags = CMF_NORMAL | (m.req.background ? 0 : (CMF_CANRENAME | CMF_ITEMMENU));
         if (m.req.shift) flags |= CMF_EXTENDEDVERBS;
         hr = m.classic->QueryContextMenu(m.hmenu, 0, m.idFirst, m.idLast, flags);
@@ -120,6 +125,7 @@ namespace dbx
 
     HRESULT InvokeClassic(BuiltMenu& m, const MenuEntry& e, HWND owner, POINT pt)
     {
+        if (e.classicId < m.idFirst) return E_INVALIDARG;
         UINT off = e.classicId - m.idFirst;
         return InvokeInfo(m, MAKEINTRESOURCEA(off), MAKEINTRESOURCEW(off), owner, pt);
     }
@@ -156,8 +162,10 @@ namespace dbx
         if (SUCCEEDED(hr)) hr = init->Initialize(pidl, nullptr, nullptr);
         CoTaskMemFree(pidl);
         if (FAILED(hr)) { Log(L"NewMenu init failed 0x%08X", hr); return n; }
-        n->cm = init.as<IContextMenu>();
+        n->cm = init.try_as<IContextMenu>();
+        if (!n->cm) return n;
         n->hmenu = CreatePopupMenu();
+        if (!n->hmenu) return n;
         hr = n->cm->QueryContextMenu(n->hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
         if (FAILED(hr)) { Log(L"NewMenu QueryContextMenu failed 0x%08X", hr); return n; }
         // CLSID_NewMenu adds one "New" popup; its items appear on WM_INITMENUPOPUP.
@@ -171,7 +179,7 @@ namespace dbx
 
     HRESULT InvokeNewMenu(NewMenu& n, const MenuEntry& e, HWND owner)
     {
-        if (!n.cm) return E_UNEXPECTED;
+        if (!n.cm || e.classicId < 1) return E_UNEXPECTED;
         CMINVOKECOMMANDINFOEX ici{ sizeof(ici) };
         ici.fMask = CMIC_MASK_UNICODE | CMIC_MASK_ASYNCOK;
         ici.hwnd = owner;
@@ -253,18 +261,31 @@ namespace dbx
             mi.fType = e.radio ? MFT_RADIOCHECK : MFT_STRING;
             mi.fState = (e.checked ? MFS_CHECKED : 0) | (e.disabled ? MFS_DISABLED : 0);
             mi.dwTypeData = text.data();
+            const auto firstId = ids.size();
+            const auto firstSub = g_ownSubs.size();
             mi.wID = OWN_FIRST + (UINT)ids.size();
             ids.push_back(e.id);
+            HMENU createdSub = nullptr;
             if (!e.children.empty())
             {
-                HMENU sub = CreatePopupMenu();
-                g_ownSubs.push_back(sub);
-                UINT at = 0;
-                InsertOwn(sub, at, e.children, ids);
-                mi.fMask |= MIIM_SUBMENU;
-                mi.hSubMenu = sub;
+                createdSub = CreatePopupMenu();
+                if (createdSub)
+                {
+                    g_ownSubs.push_back(createdSub);
+                    UINT at = 0;
+                    InsertOwn(createdSub, at, e.children, ids);
+                    mi.fMask |= MIIM_SUBMENU;
+                    mi.hSubMenu = createdSub;
+                }
             }
-            if (InsertMenuItemW(menu, pos, TRUE, &mi)) ++pos;
+            if (InsertMenuItemW(menu, pos, TRUE, &mi))
+                ++pos;
+            else
+            {
+                ids.resize(firstId);
+                g_ownSubs.resize(firstSub);
+                if (createdSub) DestroyMenu(createdSub);
+            }
         }
     }
 
@@ -298,6 +319,7 @@ namespace dbx
         if (FAILED(hr)) { Log(L"show more options: no classic menu (0x%08X)", hr); return pick; }
         SetMenuSite(cm.get(), m.siteFolder.get());
         HMENU menu = CreatePopupMenu();
+        if (!menu) return pick;
         constexpr UINT first = 1, last = 0x7FFF;
         UINT flags = CMF_NORMAL | (m.req.background ? 0 : (CMF_CANRENAME | CMF_ITEMMENU));
         if (m.req.shift) flags |= CMF_EXTENDEDVERBS;

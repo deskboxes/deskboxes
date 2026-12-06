@@ -8,6 +8,11 @@ texts next to the binaries.
 
 No GPL/LGPL or other copyleft component is used.
 
+## Weather artwork
+
+The weather widget's Moon image is adapted from a waxing gibbous frame by
+NASA Scientific Visualization Studio. [Moon Phase and Libration, 2026](https://svs.gsfc.nasa.gov/5587/)
+
 ## Rust crates (core `deskboxes.exe`, `deskboxes-watchdog.exe`, `deskboxes-setup.exe`, tools)
 
 | Crate | Version | License | Source |
@@ -41,6 +46,33 @@ significant primary functionality, must not use Microsoft's trademarks to market
 must indemnify Microsoft as section 3(b) states. The spec (§1.5) requires this choice: Windows
 App SDK 2.7, self-contained. The package's `NOTICE.txt` files list further components inside
 the runtime. They must ship with a release.
+
+### Welcome hero (`shellhost/WelcomeHero.h`)
+
+The Settings window's Welcome animation is ported to C++/WinRT from the Welcome hero in
+Microsoft PowerToys' Settings (`src/settings-ui/Settings.UI/Controls/WelcomeHero*`,
+https://github.com/microsoft/PowerToys). Its layout, timeline, colors and pointer math come from
+there; the brand colors, the logo and the icons are Deskboxes' own. PowerToys is under the MIT
+license:
+
+> MIT License
+>
+> Copyright (c) Microsoft Corporation. All rights reserved.
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+> and associated documentation files (the "Software"), to deal in the Software without
+> restriction, including without limitation the rights to use, copy, modify, merge, publish,
+> distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+> Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or
+> substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+> BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+> NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+> DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Microsoft Visual C++ runtime (installer)
 

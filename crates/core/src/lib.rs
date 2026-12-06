@@ -6,6 +6,7 @@ pub mod model;
 pub mod layout;
 pub mod pages;
 pub mod select;
+pub mod menulook;
 pub mod selection;
 pub mod snapshot;
 pub mod persist;
@@ -13,6 +14,7 @@ pub mod rules;
 pub mod screens;
 pub mod find;
 pub mod cal;
+pub mod fast;
 
 pub use geom::*;
 pub use model::*;

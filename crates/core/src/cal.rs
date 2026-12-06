@@ -106,8 +106,32 @@ pub struct Holiday {
 }
 
 /// The holidays of `country` ("PL", "US"; "none": none; any other: the few most places keep) in
+/// year `y`, named in Polish with `pl` (cached by `(country, y, pl)`).
+pub fn holidays_slice(country: &str, y: i32, pl: bool) -> std::sync::Arc<[Holiday]> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(String, i32, bool), Arc<[Holiday]>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (country.to_string(), y, pl);
+    if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Arc::clone(v);
+    }
+    let v: Arc<[Holiday]> = compute_holidays(country, y, pl).into();
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= 32 {
+        g.clear();
+    }
+    g.insert(key, Arc::clone(&v));
+    v
+}
+
+/// The holidays of `country` ("PL", "US"; "none": none; any other: the few most places keep) in
 /// year `y`, named in Polish with `pl`.
 pub fn holidays(country: &str, y: i32, pl: bool) -> Vec<Holiday> {
+    holidays_slice(country, y, pl).to_vec()
+}
+
+fn compute_holidays(country: &str, y: i32, pl: bool) -> Vec<Holiday> {
     let (em, ed) = easter(y);
     let e = days(y, em, ed);
     let rel = |off: i64| {

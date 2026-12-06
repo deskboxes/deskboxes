@@ -7,14 +7,13 @@
 //! the network's last minute as lines, memory and disk under them. A double-click opens Task
 //! Manager.
 
-use super::gfx::{alpha, linear, mix, polyline, Face};
+use super::gfx::{alpha, mix, polyline, Face};
 use super::{on, size_of, tr, Look};
 use crate::app::App;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, rgba, Color, Dc};
+use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
-use windows::core::Interface;
 
 /// How many seconds the lines show.
 const KEEP: usize = 60;
@@ -70,11 +69,11 @@ fn net_totals() -> Option<(u64, u64)> {
 }
 
 impl Sys {
-    /// Look at `drive` again (at most once a second).
+    /// Look at `drive` again (at most once every 30 seconds).
     fn sample_disk(&mut self, drive: &str) {
         let now = Instant::now();
         let last = self.disks.get(drive).copied();
-        if last.is_some_and(|(t, _)| now.duration_since(t).as_millis() < 900) {
+        if last.is_some_and(|(t, _)| now.duration_since(t).as_millis() < 30_000) {
             return;
         }
         let root = windows::core::HSTRING::from(format!("{drive}\\"));
@@ -89,7 +88,7 @@ impl Sys {
     }
 
     /// Look again (at most once a second).
-    pub fn sample(&mut self) -> bool {
+    pub fn sample(&mut self, need_net: bool) -> bool {
         let now = Instant::now();
         if self.at.map(|t| now.duration_since(t).as_millis() < 900).unwrap_or(false) {
             return false;
@@ -100,7 +99,8 @@ impl Sys {
             let (mut idle, mut kern, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
             if windows::Win32::System::Threading::GetSystemTimes(Some(&mut idle), Some(&mut kern), Some(&mut user)).is_ok() {
                 // (Kernel time includes idle time.)
-                let (busy, all) = (ft(kern) + ft(user) - ft(idle), ft(kern) + ft(user));
+                let all = ft(kern).saturating_add(ft(user));
+                let busy = all.saturating_sub(ft(idle));
                 if let Some((b0, a0)) = self.cpu_last {
                     let da = all.saturating_sub(a0).max(1);
                     push(&mut self.cpu, (busy.saturating_sub(b0) as f64 / da as f64).clamp(0.0, 1.0) as f32);
@@ -109,16 +109,18 @@ impl Sys {
             }
             let mut ms = windows::Win32::System::SystemInformation::MEMORYSTATUSEX { dwLength: std::mem::size_of::<windows::Win32::System::SystemInformation::MEMORYSTATUSEX>() as u32, ..Default::default() };
             if windows::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut ms).is_ok() {
-                self.mem = (ms.ullTotalPhys - ms.ullAvailPhys, ms.ullTotalPhys);
+                self.mem = (ms.ullTotalPhys.saturating_sub(ms.ullAvailPhys), ms.ullTotalPhys);
             }
         }
-        if let Some((i, o)) = net_totals() {
-            if let Some((i0, o0, t0)) = self.net_last {
-                let s = now.duration_since(t0).as_secs_f64().max(0.2);
-                push(&mut self.down, i.saturating_sub(i0) as f64 / s);
-                push(&mut self.up, o.saturating_sub(o0) as f64 / s);
+        if need_net {
+            if let Some((i, o)) = net_totals() {
+                if let Some((i0, o0, t0)) = self.net_last {
+                    let s = now.duration_since(t0).as_secs_f64().max(0.2);
+                    push(&mut self.down, i.saturating_sub(i0) as f64 / s);
+                    push(&mut self.up, o.saturating_sub(o0) as f64 / s);
+                }
+                self.net_last = Some((i, o, now));
             }
-            self.net_last = Some((i, o, now));
         }
         true
     }
@@ -284,8 +286,8 @@ impl App {
             })
             .collect();
         let g = polyline(&self.gpu.factory, &pts, false)?;
-        let sh = self.shapes();
-        super::gfx::stroke_c(dc, &g.cast()?, c, 5.0, &sh.round)
+        let sh = self.shapes()?;
+        super::gfx::stroke_c(dc, &g, c, 5.0, &sh.round)
     }
 
     fn bar(&self, dc: &Dc, at: Rect, f: f32, c: Color, look: &Look) -> r::R<()> {
@@ -310,23 +312,37 @@ impl App {
         poly.push((at.right(), at.bottom()));
         poly.push((x0, at.bottom()));
         let g = polyline(f, &poly, true)?;
-        let br = linear(dc, 0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.3)), (1.0, alpha(c, 0.0))])?;
-        super::gfx::fill(dc, &g.cast()?, &br);
+        let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.3)), (1.0, alpha(c, 0.0))]);
+        super::gfx::fill(dc, &g, &br)?;
         let g = polyline(f, &pts, false)?;
-        let sh = self.shapes();
-        super::gfx::stroke_c(dc, &g.cast()?, c, 1.6, &sh.round)
+        let sh = self.shapes()?;
+        super::gfx::stroke_c(dc, &g, c, 1.6, &sh.round)
     }
 
-    /// Look again if a System widget is on this screen (true: something changed).
+    /// Look again if a System widget is visible on this screen (true: something changed).
     pub(super) fn system_due(&mut self) -> bool {
-        let drives: Vec<String> = self.shown_widgets().filter(|w| w.kind == "system").map(drive_of).collect();
-        if drives.is_empty() {
+        if crate::seen::unseen(self.hwnd) {
+            return false;
+        }
+        let mut any = false;
+        let mut need_net = false;
+        let mut drives: Vec<String> = Vec::new();
+        for w in self.shown_widgets().filter(|w| w.kind == "system") {
+            any = true;
+            if on(w, "net", true) {
+                need_net = true;
+            }
+            if size_of(w) != "s" && on(w, "disk", true) {
+                drives.push(drive_of(w));
+            }
+        }
+        if !any {
             return false;
         }
         for d in &drives {
             self.wid.sys.sample_disk(d);
         }
-        self.wid.sys.sample()
+        self.wid.sys.sample(need_net)
     }
 }
 

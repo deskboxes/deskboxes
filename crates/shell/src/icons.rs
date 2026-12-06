@@ -153,13 +153,20 @@ unsafe fn bitmap_raw(hb: HBITMAP) -> Option<(IconImage, bool)> {
     if GetObjectW(hb.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as _)) == 0 {
         return None;
     }
-    let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+    let (w, h) = (bm.bmWidth, bm.bmHeight.checked_abs()?);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
     let mut bi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
         ..Default::default()
     };
-    let mut px = vec![0u8; (w * h * 4) as usize];
+    let mut px = vec![0u8; bytes];
     let dc = GetDC(None);
+    if dc.is_invalid() {
+        return None;
+    }
     let n = GetDIBits(dc, hb, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
     ReleaseDC(None, dc);
     if n == 0 {

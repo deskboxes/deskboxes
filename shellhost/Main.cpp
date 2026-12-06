@@ -2,8 +2,9 @@
 //
 //   --dump-menu [--out FILE] [--json] [--classic] [--shift] (--background [--folder P] | --items P1 P2 ...)
 //        Build the menu model exactly as the view would and write it as text (UTF-8). No XAML.
-//   --show-menu [--at X Y] [--keyboard] (same selection args)
-//        Show the menu at the cursor or at physical pixel X,Y (test harness); --keyboard shows KeyTips.
+//   --show-menu [--at X Y] [--keyboard] [--look FILE] (same selection args)
+//        Show the menu at the cursor or at physical pixel X,Y (test harness); --keyboard shows KeyTips;
+//        --look: a menu look as the core sends it (JSON, UTF-8).
 //   --pipe NAME                          Serve the core over \.\pipe\NAME (normal mode; exits with the core).
 //
 // Never shows a MessageBox: errors go to the log and the exit code.
@@ -14,6 +15,7 @@
 #include "MenuModel.h"
 #include "MenuView.h"
 #include "Ipc.h"
+#include <fstream>
 
 using namespace winrt;
 
@@ -22,7 +24,7 @@ namespace
     struct Args
     {
         bool dump = false, show = false, classic = false, json = false, at = false;
-        std::wstring out, pipe;
+        std::wstring out, pipe, lookFile;
         dbx::MenuRequest req;
     };
 
@@ -44,6 +46,7 @@ namespace
             else if (s == L"--pipe") a.pipe = next();
             else if (s == L"--at") { a.at = true; a.req.pt.x = _wtoi(next().c_str()); a.req.pt.y = _wtoi(next().c_str()); }
             else if (s == L"--keyboard") a.req.keyboard = true;
+            else if (s == L"--look") a.lookFile = next();
             else if (s == L"--background") a.req.background = true;
             else if (s == L"--folder") a.req.folder = next();
             else if (s == L"--items") { while (i + 1 < argc) a.req.items.push_back(argv[++i]); }
@@ -121,6 +124,13 @@ namespace
             else if (a.show)
             {
                 if (!a.at) GetCursorPos(&a.req.pt);
+                if (!a.lookFile.empty())
+                {
+                    std::ifstream f(a.lookFile, std::ios::binary);
+                    std::string u((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    if (u.rfind("\xEF\xBB\xBF", 0) == 0) u.erase(0, 3);
+                    a.req.look = winrt::to_hstring(u).c_str();
+                }
                 std::shared_ptr<dbx::BuiltMenu> m = dbx::BuildMenu(a.req);
                 dbx::MenuViewEvents ev;
                 ev.command = [](const std::wstring& cmd) { dbx::Log(L"core command (no core in --show-menu): %s", cmd.c_str()); };

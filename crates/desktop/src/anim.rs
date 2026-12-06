@@ -1,13 +1,14 @@
 //! Frame clock for animations: while one runs, a thread waits for each vertical blank of the
-//! primary monitor (its refresh rate: 60, 144 Hz ...) and asks the UI thread for a frame. Idle
-//! otherwise; input-driven frames do not need it.
+//! animation's monitor and asks the UI thread for a frame. Idle
+//! otherwise; input-driven frames do not need it. While the display is off that wait comes back
+//! at once: the thread then keeps its own, slow time (`Paced`).
 
 use crate::events::WM_APP_DRAW;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -17,6 +18,16 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 /// A frame is posted and not drawn yet (shared with `App::invalidate`).
 pub static PENDING: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
+/// Cached refresh rate (Hz) of the primary monitor (refreshed on `WM_DISPLAYCHANGE`).
+static PRIMARY_HZ: AtomicU32 = AtomicU32::new(0);
+/// Fastest monitor with visible weather, or zero to use the primary monitor.
+static WEATHER_MONITOR: AtomicIsize = AtomicIsize::new(0);
+/// Refresh rate (Hz) of `WEATHER_MONITOR`.
+static WEATHER_HZ: AtomicU32 = AtomicU32::new(0);
+/// Interactive/non-widget animations are running (never throttle to a slower weather monitor).
+static INTERACTIVE: AtomicBool = AtomicBool::new(false);
+/// Only widgets moving each by itself run: 60 to 100 frames a second will do.
+static EASY: AtomicBool = AtomicBool::new(false);
 /// Frames asked for so far (queued or not): tells whether handling an input asked for one.
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
@@ -25,28 +36,28 @@ pub fn requests() -> u64 {
 }
 static THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 
-/// The next frame draws everything: something other than the widgets that move by themselves
-/// changed (`request_frame`, or an animation began). Frames asked for without it
-/// (`request_widgets`, the frame clock) draw only what they moved (`App::frame_parts`).
+/// All of the next frame is made again: something other than the widgets that move by themselves
+/// changed (`request_frame`, or an animation began). In frames asked for without it
+/// (`request_widgets`, the frame clock) only what they moved is (`App::widget_parts`).
 static FULL: AtomicBool = AtomicBool::new(true);
 
 pub fn want_full() {
     FULL.store(true, Ordering::Release);
 }
 
-/// Whether this frame draws everything (asked once per frame).
+/// Whether all of this frame is made again (asked once per frame).
 pub fn take_full() -> bool {
     FULL.swap(false, Ordering::AcqRel)
 }
 
-/// Post one frame request to the UI thread unless one is already queued: everything is drawn.
+/// Post one frame request to the UI thread unless one is already queued: all of it is made again.
 pub fn request_frame() {
     want_full();
     post_frame();
 }
 
 /// A frame for widgets that changed by themselves (`WidState::damage`, or an animation of one):
-/// only they are drawn, unless something else asks for all of it too.
+/// only they are made again, unless something else asks for all of it too.
 pub fn request_widgets() {
     post_frame();
 }
@@ -65,24 +76,69 @@ fn post_frame() {
     }
 }
 
+/// Between two frames while nothing paces them.
+const UNPACED: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// Whether waiting for the display waits: it comes back at once, every time, while the display is
+/// off (2026-12-01: the thread went round 1.5 million times a second then, and the app took most
+/// of a core for as long as anything moved).
+#[derive(Default)]
+struct Paced {
+    /// Waits in a row that were none.
+    none: u32,
+}
+
+impl Paced {
+    /// A wait took `d`; whether the waits pace the frames. (One in mid-refresh can be short. Two
+    /// on end are not, up to 1000 Hz.)
+    fn waited(&mut self, d: std::time::Duration) -> bool {
+        self.none = if d < std::time::Duration::from_micros(500) { self.none.saturating_add(1) } else { 0 };
+        self.none < 3
+    }
+}
+
 pub fn start(target: HWND) {
     TARGET.store(target.0 as isize, Ordering::Relaxed);
     let t = std::thread::Builder::new()
         .name("frame-clock".into())
         .spawn(|| {
-            let out = primary_output();
-            if out.is_none() {
-                log::warn!("frame clock: no DXGI output for the primary monitor; pacing with DwmFlush");
-            }
+            let mut monitor = 0;
+            let mut out = output(monitor);
+            let mut last = std::time::Instant::now();
+            let mut paced = Paced::default();
+            let mut looked = last;
             loop {
-                while !ON.load(Ordering::Acquire) {
+                while !ON.load(Ordering::Acquire) || crate::seen::display_off() {
                     std::thread::park();
                 }
+                let wanted = {
+                    let wm = WEATHER_MONITOR.load(Ordering::Relaxed);
+                    if wm == 0 || (INTERACTIVE.load(Ordering::Relaxed) && WEATHER_HZ.load(Ordering::Relaxed) < primary_hz()) {
+                        0
+                    } else {
+                        wm
+                    }
+                };
+                if monitor != wanted {
+                    monitor = wanted;
+                    out = output(monitor);
+                }
+                let t = std::time::Instant::now();
                 let ok = out.as_ref().map(|o| unsafe { o.WaitForVBlank().is_ok() }).unwrap_or(false);
                 if !ok && unsafe { windows::Win32::Graphics::Dwm::DwmFlush().is_err() } {
                     std::thread::sleep(std::time::Duration::from_millis(7));
                 }
-                if ON.load(Ordering::Acquire) {
+                let unpaced = !paced.waited(t.elapsed());
+                if unpaced {
+                    std::thread::sleep(UNPACED);
+                }
+                if (!ok || unpaced) && looked.elapsed().as_secs() >= 2 {
+                    looked = std::time::Instant::now();
+                    out = output(monitor);
+                }
+                // (Easy: every other one at 120 or 144 Hz, every third at 240.)
+                if ON.load(Ordering::Acquire) && !(EASY.load(Ordering::Relaxed) && last.elapsed() < EASY_FRAME) {
+                    last = std::time::Instant::now();
                     post_frame();
                 }
             }
@@ -96,11 +152,37 @@ pub fn set(on: bool) {
     if on {
         want_full();
     }
-    run(on);
+    run(on, false);
 }
 
-/// Animations running (keep frames coming at the refresh rate) or not.
-pub fn run(on: bool) {
+/// The least time between two frames of nothing but widgets moving by themselves (every other
+/// one at 120 or 144 Hz; 15.5 ms was tried and made slow zooms step at 48 Hz on 144 Hz screens).
+const EASY_FRAME: std::time::Duration = std::time::Duration::from_micros(9_500);
+
+/// Notify the frame clock when the display turns off or on again.
+pub fn on_display_power(off: bool) {
+    if !off && ON.load(Ordering::Acquire) {
+        if let Some(t) = THREAD.get() {
+            t.unpark();
+        }
+    }
+}
+
+/// Invalidate cached monitor refresh rate after display mode changes.
+pub fn refresh_display() {
+    PRIMARY_HZ.store(0, Ordering::Relaxed);
+}
+
+/// Animations running (keep frames coming at the refresh rate, or for `easy` ones less often) or
+/// not.
+pub fn run(on: bool, easy: bool) {
+    run_paced(on, easy, !easy);
+}
+
+/// Like `run`, specifying whether interactive (non-widget) animations are active.
+pub fn run_paced(on: bool, easy: bool, interactive: bool) {
+    EASY.store(easy, Ordering::Relaxed);
+    INTERACTIVE.store(interactive, Ordering::Relaxed);
     let on = on && !STOPPED.load(Ordering::Acquire);
     let was = ON.swap(on, Ordering::AcqRel);
     if on && !was {
@@ -116,9 +198,43 @@ pub fn stop() {
     ON.store(false, Ordering::Release);
 }
 
-fn primary_output() -> Option<IDXGIOutput> {
+fn monitor_hz(mon: HMONITOR) -> u32 {
     unsafe {
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+        let mut mode = DEVMODEW::default();
+        mode.dmSize = std::mem::size_of_val(&mode) as u16;
+        if GetMonitorInfoW(mon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+            let _ = EnumDisplaySettingsW(windows::core::PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode);
+        }
+        mode.dmDisplayFrequency
+    }
+}
+
+fn primary_hz() -> u32 {
+    let cached = PRIMARY_HZ.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let hz = monitor_hz(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }).max(60);
+    PRIMARY_HZ.store(hz, Ordering::Relaxed);
+    hz
+}
+
+/// Sampled when widget visibility is checked, never on the drawing hot path.
+pub fn display_clock(hwnd: HWND) -> (u32, isize) {
+    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    (monitor_hz(mon), mon.0 as isize)
+}
+
+pub fn weather_monitor(clock: (u32, isize)) {
+    WEATHER_HZ.store(clock.0, Ordering::Relaxed);
+    WEATHER_MONITOR.store(clock.1, Ordering::Relaxed);
+}
+
+fn output(monitor: isize) -> Option<IDXGIOutput> {
+    unsafe {
+        let mon = if monitor == 0 { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } else { HMONITOR(monitor as _) };
         let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut ai = 0;
         while let Ok(a) = f.EnumAdapters1(ai) {
@@ -132,5 +248,24 @@ fn primary_output() -> Option<IDXGIOutput> {
             ai += 1;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn waits_that_are_none() {
+        let mut p = Paced::default();
+        // 144 Hz, begun in mid-refresh; a late frame; 1000 Hz.
+        for us in [40, 6_944, 6_940, 300, 13_000, 120, 6_944, 1_000, 990, 1_010] {
+            assert!(p.waited(Duration::from_micros(us)));
+        }
+        // The display is off: noticed at the third, until a wait waits again.
+        assert_eq!([1, 1, 1, 2, 1].map(|us| p.waited(Duration::from_micros(us))), [true, true, false, false, false]);
+        assert!(p.waited(Duration::from_micros(3_000)));
+        assert!(p.waited(Duration::from_micros(1)));
     }
 }

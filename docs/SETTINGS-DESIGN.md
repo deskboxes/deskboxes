@@ -75,6 +75,8 @@ where there is one), the page's main cards, then sections.
 | `DbxRowStyle` | A setting's row in an expander (at least 53 tall, padding 16,6); `Group` sets it |
 | `DbxPanelStyle` | A card of text or a status (padding 20,16) |
 | `DbxTilePanelStyle`, `DbxTileButtonStyle` | Picture surfaces and tiles |
+| `DbxPresetButtonStyle`, `DbxPresetPreviewStyle` | Preset tiles, built with `PresetTile` |
+| `DbxPreviewStyle`, `DbxPreviewBrush` | Preview surfaces and the shared blue-slate backdrop |
 | `DbxIconButtonStyle` | Icon-only buttons |
 | `DbxSectionTextStyle`, `DbxSubheadTextStyle` | Headings |
 | `DbxCaptionTextStyle`, `DbxNoteTextStyle` | Descriptions and notes |
@@ -126,14 +128,30 @@ A wide page is never touched. Text wraps; it is not cut off, except names that c
 
 ## Refreshing
 
-The core sends the settings again after each change. `Refresh` compares the new markup with the
-shown one: values (`IsOn`, `IsSelected`, `Value`, `Text` of a named text…) are set in place;
-anything else rebuilds the cards. So what changes with a value (enabled, a frame, a swatch, a label)
-is set in code, not written into the markup. A new kind of value control must be added to `Shape`
-and `SyncValues`.
+The core sends the settings again after a change (a number or a color picker's drag: once the
+changes pause). `Refresh` compares the new markup with the shown one: nothing happens when it is
+the same; when only values differ (`IsOn`, `IsSelected`, `Value`, `Text` of a named text…) they are
+read from the markup and set in place, and nothing is made (`SyncValues`); anything else rebuilds
+the cards. So what changes with a value (enabled, a frame, a swatch, a label) is set in code, not
+written into the markup. A new kind of value control must be added to `Shape` and `SyncValues`.
+With `DBX_SETTINGS_TIMING=1` every value refresh also reads the page the old way and logs what the
+markup's reading missed: it should never log.
+
+Sending: a value repeated for the same setting goes at most every 90 ms, the last one always, and
+any other change sends the waiting ones first (`Send`). A slider can be dragged as fast as it likes;
+the core does the work about 11 times a second.
+
+Closed groups (a box's or a widget's) have no cards in the markup, only an empty `…Lazy` panel:
+`FillGroup` makes them from the page's markup when the group opens, and again when it opens after
+being closed (what they show may have changed). Their names are found through `FindLazy`. A group
+open when the page is made has its cards in the markup as before.
+
+Home's map of the desktop is a part of its own (`PutMap`): a box moved changes only the map, and the
+wallpaper under it is read once while it is the same picture.
 
 Keep pages cheap: no element per item that is not shown, no picker or flyout before it is asked for
-(`PickColor`), no timers, no effects on cards.
+(`PickColor`), no timers, no effects on cards. Repaint only what changed (`PaintColors` and
+`PaintPresets` compare first).
 
 ## Adding a setting
 

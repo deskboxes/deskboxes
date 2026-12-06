@@ -90,24 +90,34 @@ fn run() {
 
 fn write(l: Option<LayoutJob>, s: Option<SnapshotJob>) {
     if let Some(j) = l {
-        let path = persist::layout_path(&j.layouts, &j.topology);
-        let bytes = persist::layout_bytes(&j.topology, &j.layout);
-        let same = lock().written.iter().any(|(p, b)| *p == path && *b == bytes);
-        if !same {
-            let _ = persist::backup_layouts_daily(&j.layouts, &j.backups);
-            match persist::write_atomic(&path, &bytes) {
-                Ok(()) => {
-                    let mut q = lock();
-                    q.written.retain(|(p, _)| *p != path);
-                    q.written.push((path, bytes));
-                }
-                Err(e) => log::warn!("save layout: {e}"),
-            }
-        }
+        write_layout(j);
     }
     if let Some(j) = s {
         if let Err(e) = persist::write_atomic(&j.path, &j.snap.encode()) {
             log::warn!("save snapshot: {e}");
+        }
+    }
+}
+
+fn write_layout(j: LayoutJob) {
+    let path = persist::layout_path(&j.layouts, &j.topology);
+    let bytes = match persist::try_layout_bytes(&j.topology, &j.layout) {
+        Ok(b) => b,
+        Err(e) => {
+            log::warn!("save layout (serialize): {e}");
+            return;
+        }
+    };
+    let same = lock().written.iter().any(|(p, b)| *p == path && *b == bytes);
+    if !same {
+        let _ = persist::backup_layouts_daily(&j.layouts, &j.backups);
+        match persist::write_atomic(&path, &bytes) {
+            Ok(()) => {
+                let mut q = lock();
+                q.written.retain(|(p, _)| *p != path);
+                q.written.push((path, bytes));
+            }
+            Err(e) => log::warn!("save layout: {e}"),
         }
     }
 }

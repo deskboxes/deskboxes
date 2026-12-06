@@ -595,10 +595,14 @@ unsafe fn act(e: HWND, b: Btn, base: i32) {
                 }
             }
             if !all {
-                set_sel(e, ps.first().map(|p| p.0).unwrap_or(a), ps.first().map(|p| p.0).unwrap_or(a));
+                let first_s = ps.first().map(|p| p.0).unwrap_or(a);
+                let last_e = (ps.last().map(|p| p.1).unwrap_or(z) + shift).max(first_s);
+                set_sel(e, first_s, last_e);
                 set_bullets(e, false, base);
             }
-            set_sel(e, (a + if all { -2 } else { 2 }).max(0).min(z + shift), z + shift);
+            let nz = (z + shift).max(0);
+            let na = (a + if all { -2 } else { 2 }).max(0).min(nz);
+            set_sel(e, na, nz);
         }
         Btn::Done => {}
     }
@@ -607,21 +611,33 @@ unsafe fn act(e: HWND, b: Btn, base: i32) {
 /// The button row: bold, italic, strikethrough | heading | bullets, checklist … Done.
 unsafe fn bar(fw: i32, head: i32, s: f32, base: i32) -> Bar {
     let px = |v: f32| (v * s).round() as i32;
-    let (bw, bh) = (px(30.0), px(28.0));
+    let bh = px(28.0).min((head - px(4.0)).max(1));
     let top = (head - bh) / 2;
-    let mut x = px(10.0);
+    let (margin, bw, gap, sep, dw, font_sz) = if fw >= px(266.0) {
+        (px(10.0), px(30.0), px(2.0), px(9.0), px(34.0), 15.0)
+    } else {
+        // Fit all 7 buttons cleanly inside a narrow Small Note (164 DIP) with no overlap.
+        let margin = px(4.0).max(2);
+        let gap = px(1.0).max(1);
+        let sep = px(3.0).max(2);
+        let avail = (fw - 2 * margin - 5 * gap - 3 * sep).max(7 * 14);
+        let bw = (avail / 7).clamp(14, px(30.0));
+        let dw = (avail - 6 * bw).clamp(bw, px(34.0));
+        (margin, bw, gap, sep, dw, 13.0)
+    };
+    let mut x = margin;
     let mut btns = vec![];
     for (i, b) in [Btn::Bold, Btn::Italic, Btn::Strike, Btn::Heading, Btn::Bullets, Btn::Checks].into_iter().enumerate() {
         if i == 3 || i == 4 {
-            x += px(9.0);
+            x += sep;
         }
         btns.push((RECT { left: x, top, right: x + bw, bottom: top + bh }, b));
-        x += bw + px(2.0);
+        x += bw + gap;
     }
-    let dw = px(34.0);
-    btns.push((RECT { left: fw - px(10.0) - dw, top, right: fw - px(10.0), bottom: top + bh }, Btn::Done));
-    let glyphs = CreateFontW(-px(15.0), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe Fluent Icons"));
-    let letter = CreateFontW(-px(15.0), 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text"));
+    let done_left = (fw - margin - dw).max(x);
+    btns.push((RECT { left: done_left, top, right: (done_left + dw).min(fw - 1), bottom: top + bh }, Btn::Done));
+    let glyphs = CreateFontW(-px(font_sz), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe Fluent Icons"));
+    let letter = CreateFontW(-px(font_sz), 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text"));
     Bar { head, btns, hover: None, tracking: false, glyphs, letter, base }
 }
 
@@ -850,7 +866,7 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let t = rich_text(h);
                 let (a, z) = sel(h);
                 if let Some(&(ps, pe)) = paras(&t, a, z).first() {
-                    if a == z && matches!(t.get(ps as usize), Some(&c) if c == BOX || c == TICKED) {
+                    if a == z && a > ps && matches!(t.get(ps as usize), Some(&c) if c == BOX || c == TICKED) {
                         if t[ps as usize + 1..pe as usize].iter().all(|c| *c == 32) {
                             replace(h, ps, pe, "");
                             return LRESULT(0);

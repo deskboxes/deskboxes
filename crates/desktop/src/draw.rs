@@ -1,6 +1,7 @@
 //! Scene drawing (docs/ARCHITECTURE.md §4). Everything is in DIPs; the surface transform scales.
-//! A frame draws the whole surface, or (only widgets that move by themselves changed: a clock's
-//! second, a raindrop) just the parts they are on (`App::frame_parts`).
+//! A frame is drawn into a list, and only what differs from the list on screen is drawn on the
+//! surface (`deskboxes_render::Surface::show`); when only widgets that move by themselves changed
+//! (a clock's second, a raindrop), just their parts of the list are made again (`App::widget_parts`).
 
 use crate::app::{ease_out, header_h, radius, App, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use deskboxes_core::pages;
@@ -77,7 +78,7 @@ impl App {
     }
 
     /// Prepare label layouts (needs `&mut`) for everything that will be drawn.
-    fn prepare(&mut self) {
+    pub fn prepare(&mut self) {
         self.scrolls_settle();
         self.side_before_frame();
         self.update_glides();
@@ -86,7 +87,21 @@ impl App {
         }
         let cells = self.cells_in_view();
         self.upload_in_view(&cells);
-        self.pictures_first(&cells);
+        // A rolled-up box's first screenful made ready before it rolls down (its pictures made
+        // next after those in view, its icons on the GPU at its size, its covers read): asked
+        // again only when the items or the boxes change.
+        let want = (self.items_gen, self.layout_gen, self.pictures_pending);
+        let ahead = if want != self.ahead_for || !self.uploads.is_empty() { self.cells_rolled_up() } else { vec![] };
+        if want != self.ahead_for {
+            self.ahead_for = want;
+            self.request_sized_icons(&ahead);
+        }
+        self.upload_in_view(&ahead);
+        if self.pictures_pending {
+            let mut both = cells.clone();
+            both.extend(ahead.iter().cloned());
+            self.pictures_first(&both);
+        }
         for (k, cell, in_box) in &cells {
             self.prep_label(k, *cell, *in_box);
         }
@@ -117,7 +132,7 @@ impl App {
             return;
         }
         use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = deskboxes_core::fast::Fast::default();
         for (k, ..) in cells {
             k.hash(&mut h);
         }
@@ -156,7 +171,7 @@ impl App {
         let m = self.metrics_of(in_box);
         let (w, full, row) = self.label_spec(k, cell, &m);
         let _ = self.label_for(k, w, full, row);
-        if !row {
+        if !row && full {
             let _ = self.label_layout(k, w, false);
         }
         PREP_MS.with(|c| {
@@ -168,7 +183,7 @@ impl App {
             return;
         }
         // The shadow pictures are made together (`make_shadows`, before the frame is drawn).
-        for f in [full, false] {
+        for f in [full, false].into_iter().take(if full { 2 } else { 1 }) {
             let key = App::lkey(k, w, f, row);
             if !self.label_bmps.contains_key(&key) && !self.shadow_queued.contains(&key) {
                 if let Some(l) = self.labels.get(&key) {
@@ -268,6 +283,7 @@ impl App {
         self.make_shadows();
         self.prep_queue = vec![];
         self.prep_gen = gen;
+        self.gpu.trim();
     }
 
     /// The labels `prep_more` is to make: every icon shown or scrolled away in an open box whose
@@ -314,17 +330,27 @@ impl App {
             self.others_anim = a;
             a
         } else {
+            self.others_other = false;
             false
         };
         let mine = self.draw_screen_only(full, &damage);
-        crate::anim::run(mine || others);
-        self.note_long_animation(mine || others, mine);
-        crate::uia::update(self);
-        if self.frame_times.len() < 100_000 {
+        // (Only widgets move, each by itself, and nothing is held: nobody sees every frame of it.
+        // Weather's rain and clouds do: they run at the monitor's rate, as asked 2026-12-03.)
+        let easy = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
+        let weather = self.weather_animating();
+        crate::anim::run_paced(mine || others, easy && !weather, !easy);
+        self.note_long_animation((mine || others) && !(weather && easy), mine);
+        // (Widgets moving by themselves are not in its tree.)
+        if full {
+            crate::uia::update(self);
+        }
+        if self.args.stats_out.is_some() && self.frame_times.len() < 100_000 {
             self.frame_times.push(t.elapsed().as_secs_f32() * 1000.0);
             if let Some((at, _)) = self.input_at.take() {
                 self.input_times.push(at.elapsed().as_secs_f32() * 1000.0);
             }
+        } else {
+            self.input_at = None;
         }
     }
 
@@ -346,40 +372,27 @@ impl App {
         });
     }
 
-    /// How far past a widget's edges its shadow (and how it comes in) is drawn (DIPs).
-    pub(crate) const DAMAGE_PAD: f32 = 40.0;
-
-    /// What this frame has to draw of the screen in use (px), when only widgets changed by
-    /// themselves since its last one: those in `damage` and those moving (then or now). None:
-    /// something else changed, all of it is drawn.
-    fn frame_parts(&self, damage: &std::collections::BTreeSet<u32>) -> Option<Vec<windows::Win32::Foundation::RECT>> {
-        let surf = self.surf.as_ref()?;
-        if !surf.whole() || !self.frame_ok || self.diag || self.is_above() || self.page_frame().is_some() {
+    /// The widgets this frame has to make again, when only they changed by themselves since the last
+    /// one: those in `damage` and those moving (then or now). None: something else changed, all of
+    /// the frame is made.
+    fn widget_parts(&self, damage: &std::collections::BTreeSet<u32>) -> Option<Vec<u64>> {
+        if self.surf.is_none() || !self.frame_ok || self.diag || self.is_above() || self.page_frame().is_some() {
             return None;
         }
         let now = self.motion();
         if now.other || self.moved.other {
             return None;
         }
-        let parts = self
-            .shown_widgets()
-            .filter(|w| damage.contains(&w.id) || now.widgets.contains(&w.id) || self.moved.widgets.contains(&w.id))
-            .map(|w| self.widget_rect(w).inflate(Self::DAMAGE_PAD))
-            .collect::<Vec<_>>();
-        let parts = damage_parts(&parts, self.scale, surf.w, surf.h);
-        // (Most of the screen: in one go.)
-        let area = |r: &windows::Win32::Foundation::RECT| (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
-        (parts.iter().map(area).sum::<i64>() * 4 <= surf.w as i64 * surf.h as i64 * 3).then_some(parts)
+        Some(
+            self.shown_widgets()
+                .filter(|w| damage.contains(&w.id) || now.widgets.contains(&w.id) || self.moved.widgets.contains(&w.id))
+                .map(|w| w.id as u64)
+                .collect(),
+        )
     }
 
-    /// Drawing parts of the frame: `r` (what is drawn reaches at most `pad` past it) is in none
-    /// of the one being drawn.
-    pub(crate) fn clipped_out(&self, r: Rect, pad: f32) -> bool {
-        self.paint_clip.get().is_some_and(|c| !c.intersects(&r.inflate(pad)))
-    }
-
-    /// The frame of the screen in use, all of it or (`full` false) what moved on it by itself;
-    /// true while something on it is animating.
+    /// The frame of the screen in use, all of it made again or (`full` false) what moved on it by
+    /// itself; true while something on it is animating.
     pub fn draw_screen_only(&mut self, full: bool, damage: &std::collections::BTreeSet<u32>) -> bool {
         let t = Instant::now();
         // (The graphics device is gone: nothing can be drawn until there is another.)
@@ -389,47 +402,69 @@ impl App {
         }
         self.step_roll_anim();
         self.vanish_animating();
-        let parts = if full { None } else { self.frame_parts(damage) };
+        let parts = if full { None } else { self.widget_parts(damage) };
         if parts.as_ref().is_some_and(|p| p.is_empty()) {
             self.moved = self.motion();
             return self.moved.any();
         }
-        if parts.is_none() {
-            self.prepare();
-        }
-        let t_prep = t.elapsed().as_secs_f64() * 1000.0;
-        self.pages_before_frame();
-        self.prepare_beside();
-        let t_beside = t.elapsed().as_secs_f64() * 1000.0;
-        let Some(surf) = self.surf.take() else {
+        let Some(mut surf) = self.surf.take() else {
             self.frame_ok = false;
             return false;
         };
-        *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
-        let res = match &parts {
-            None => surf.draw(self.scale, |dc| self.paint_frame(dc)),
-            Some(p) => {
-                self.stats.part_draws += 1;
-                let r = surf.draw_parts(self.scale, p, |dc, c| {
-                    self.paint_clip.set(Some(Rect::new(c.left, c.top, c.right - c.left, c.bottom - c.top)));
-                    self.paint_frame(dc)
-                });
-                self.paint_clip.set(None);
-                r
+        if self.args.check_frames && surf.checked().is_none() {
+            if let Err(e) = surf.check(&self.gpu) {
+                log::error!("CHECK: {e}");
             }
+        }
+        let (mut t_prep, mut t_beside) = (0.0, 0.0);
+        *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
+        let mut res = match &parts {
+            Some(p) => surf.redo(&self.gpu, self.scale, p, |dc, id| self.paint_widget_part(dc, id as u32)),
+            None => Ok(None),
         };
+        if let Ok(None) = res {
+            *self.paint_memo.borrow_mut() = None;
+            self.prepare();
+            t_prep = t.elapsed().as_secs_f64() * 1000.0;
+            self.pages_before_frame();
+            self.prepare_beside();
+            t_beside = t.elapsed().as_secs_f64() * 1000.0;
+            *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
+            let (rdc, (w, h)) = (self.gpu.rdc.clone(), self.size_dip);
+            res = r::List::new(&rdc, w, h, |dc| self.paint_frame(dc)).and_then(|l| surf.show(&self.gpu, self.scale, l)).map(Some);
+        }
         let t_paint = t.elapsed().as_secs_f64() * 1000.0;
         *self.paint_memo.borrow_mut() = None;
+        if let Err(e) = surf.glass(&self.gpu, self.glass_live()) {
+            log::warn!("live glass: {e}; a copy of the wallpaper is used");
+            if !self.live.no_glass {
+                self.live.no_glass = true;
+                self.others_dirty = true;
+                crate::anim::request_frame();
+            }
+        }
+        if let Some((n, wrong, worst)) = surf.checked() {
+            let c = &mut self.stats.checked;
+            *c = (n, wrong, worst);
+        }
         self.surf = Some(surf);
-        self.frame_ok = match res.and_then(|_| self.gpu.commit()) {
+        // (What is shown is what there is to show: nothing to hand over.)
+        let nothing = matches!(res, Ok(Some(r::Drawn::Nothing)));
+        if !nothing && parts.is_none() {
+            self.still_soon();
+        }
+        self.stats.still_draws += nothing as usize;
+        self.stats.part_draws += matches!(res, Ok(Some(r::Drawn::Parts(_)))) as usize;
+        self.frame_ok = match res.and_then(|_| if nothing { Ok(()) } else { self.gpu.commit() }) {
             Ok(()) => true,
             Err(e) => {
                 self.draw_failed(&e);
                 false
             }
         };
+        let first_frame = self.stats.draw_ms_last == 0.0;
         self.stats.draw_ms_last = t.elapsed().as_secs_f64() * 1000.0;
-        if self.draw_times.is_empty() {
+        if first_frame {
             let (lay, sh) = PREP_MS.with(|c| c.get());
             log::info!(
                 "PHASE first_frame prepare={t_prep:.0} (label layouts {lay:.0}, shadows {sh:.0}) beside={:.0} paint={:.0} commit={:.0} ms; {} icon(s) on the GPU, {} label(s)",
@@ -440,11 +475,18 @@ impl App {
                 self.labels.len()
             );
         }
-        if self.draw_times.len() < 100_000 {
+        if self.args.stats_out.is_some() {
+            if self.draw_times.len() < 100_000 {
+                self.draw_times.push(self.stats.draw_ms_last as f32);
+            }
+        } else if self.diag {
+            if self.draw_times.len() >= 120 {
+                self.draw_times.remove(0);
+            }
             self.draw_times.push(self.stats.draw_ms_last as f32);
         }
         let now = Instant::now();
-        if matches!(self.drag, Drag::Rubber { .. } | Drag::RightRubber { .. } | Drag::Items { .. }) {
+        if self.args.stats_out.is_some() && matches!(self.drag, Drag::Rubber { .. } | Drag::RightRubber { .. } | Drag::Items { .. }) {
             if self.drag_draw_times.len() < 100_000 {
                 self.drag_draw_times.push(self.stats.draw_ms_last as f32);
                 if let Some(prev) = self.last_drag_frame {
@@ -455,9 +497,11 @@ impl App {
         } else {
             self.last_drag_frame = None;
         }
-        self.frame_marks.push_back(now);
-        while self.frame_marks.front().is_some_and(|f| now.duration_since(*f).as_secs_f32() > 1.0) {
-            self.frame_marks.pop_front();
+        if self.diag || self.args.stats_out.is_some() {
+            self.frame_marks.push_back(now);
+            while self.frame_marks.front().is_some_and(|f| now.duration_since(*f).as_secs_f32() > 1.0) {
+                self.frame_marks.pop_front();
+            }
         }
         // Test harness only; not during a drag, so frame timings stay representative (the frame
         // after the drag ends writes it).
@@ -503,11 +547,34 @@ impl App {
             let (icon, label) = self.item_parts(k, *cell, false, &m);
             if self.privacy_on() {
                 let name = self.items.get(k).map(|i| i.display_name.as_str()).unwrap_or("");
-                self.paint_private(dc, name, icon.offset(dx, dy), label.offset(dx, dy), cell.offset(dx, dy), &self.desktop_theme(), true, false, alpha)?;
+                let (lw, full, row) = self.label_spec(k, *cell, &m);
+                let lay = self.labels.get(&App::lkey(k, lw, full, row));
+                self.paint_private(dc, name, lay, icon.offset(dx, dy), label.offset(dx, dy), cell.offset(dx, dy), &self.desktop_theme(), true, false, alpha)?;
                 continue;
             }
-            if let Some((_, bmp)) = self.items.get(k).and_then(|i| self.icon_bitmap(i, &m)) {
-                r::draw_bitmap(dc, bmp, rf(fit_icon(bmp, icon).offset(dx, dy)), alpha);
+            // From a Covers box: its cover (or the cover-sized tile with the icon in it), as the
+            // box draws it, not the icon stretched to the cover's shape.
+            let mut icon = icon;
+            if m.view == deskboxes_core::model::View::Covers {
+                let radius = crate::covers::RADIUS;
+                let (fill, edge) = if self.light { (rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.10)) } else { (rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.12)) };
+                let tile = icon.offset(dx, dy);
+                match self.items.get(k).and_then(|i| self.cover_of(i)) {
+                    Some(c) => {
+                        r::draw_bitmap_round(dc, c, rf(tile), radius, alpha)?;
+                        icon = Rect::default();
+                    }
+                    None => {
+                        r::fill_round(dc, rf(tile), radius, Color { a: fill.a * alpha, ..fill })?;
+                        icon = Rect::new(icon.x + (icon.w - m.icon) / 2.0, icon.y + (icon.h - m.icon) / 2.0, m.icon, m.icon);
+                    }
+                }
+                r::stroke_round(dc, rf(tile.inflate(-0.5)), radius, Color { a: edge.a * alpha, ..edge }, 1.0)?;
+            }
+            if icon.w > 0.0 {
+                if let Some((_, bmp)) = self.items.get(k).and_then(|i| self.icon_bitmap(i, &m)) {
+                    r::draw_bitmap(dc, bmp, rf(fit_icon(bmp, icon).offset(dx, dy)), alpha);
+                }
             }
             let (lw, _, row) = self.label_spec(k, *cell, &m);
             let lk = App::lkey(k, lw, false, row);
@@ -561,8 +628,8 @@ impl App {
         Some((w, h, px, (((at.x - x0) * s).round() as i32, ((at.y - y0) * s).round() as i32)))
     }
 
-    /// What the desktop shows while the boxes are above the windows: the wallpaper and the
-    /// icons on it (the boxes are in the window above).
+    /// What the desktop shows while the boxes are above the windows: the icons on it (the boxes
+    /// are in the window above), and the wallpaper where it is ours to draw.
     pub fn paint_still(&self, dc: &Dc) -> r::R<()> {
         if let Some(w) = &self.wall {
             let (ox, oy) = self.mon_offset();
@@ -647,7 +714,7 @@ impl App {
 
     /// A frame: the page shown, or while it slides to or from another page both of them, each
     /// moved (`pages.rs`); the wallpaper and what is over the pages stay put.
-    fn paint_frame(&mut self, dc: &Dc) -> r::R<()> {
+    pub fn paint_frame(&mut self, dc: &Dc) -> r::R<()> {
         let Some(f) = self.page_frame() else { return self.paint(dc) };
         self.paint_back(dc)?;
         if !self.settings.show_icons {
@@ -710,8 +777,9 @@ impl App {
         self.paint_overlays(dc)
     }
 
-    /// Behind the pages: the wallpaper, or (boxes above windows) the windows, dimmed a little.
-    fn paint_back(&self, dc: &Dc) -> r::R<()> {
+    /// Behind the pages: nothing (Explorer's wallpaper shows through), the wallpaper where it is ours
+    /// to draw, or (boxes above windows) the windows, dimmed a little.
+    pub fn paint_back(&self, dc: &Dc) -> r::R<()> {
         if self.is_above() {
             // Boxes above windows: the windows behind, dimmed a little; no wallpaper or loose icons.
             let d = self.above_dim();
@@ -772,9 +840,6 @@ impl App {
                         last = Some((k.clone(), cell));
                         continue;
                     }
-                    if self.clipped_out(cell, Self::ITEM_PAD) {
-                        continue;
-                    }
                     let fx = self.icon_fx(None, k);
                     self.paint_item(dc, k, cell, &dt, true, true, 1.0, fx, &desk)?;
                 }
@@ -812,7 +877,7 @@ impl App {
         // Boxes, in z-order.
         for b in &self.layout.boxes {
             let ba = self.tuck_alpha(Some(b)) * (1.0 - self.search_box_gone(b));
-            if ba <= 0.002 || self.clipped_out(self.shown_rect(b), Self::BOX_PAD) {
+            if ba <= 0.002 {
                 continue;
             }
             // (A box carried to another page is drawn over the slide.)
@@ -973,7 +1038,7 @@ impl App {
             s.host_ready_ms
         );
         let (ox, oy) = self.mon_offset();
-        let l = self.gpu.label(&self.title_tf, &text, 520.0, self.title_line_h, 0, false)?;
+        let l = self.gpu.label_uncached(&self.title_tf, &text, 520.0, self.title_line_h, 0, false)?;
         let h = r::text_height(&l);
         let rect = r::rect(ox + 12.0, oy + 12.0, 540.0, h + 16.0);
         r::fill_round(dc, rect, 6.0, rgba(0, 0, 0, 0.78))?;
@@ -981,19 +1046,10 @@ impl App {
         Ok(())
     }
 
-    /// How far past its cell an icon's parts are drawn at most (a pointed-at icon grown, a label's
-    /// shadow), and past a box's edges (its lift shadow, its outline): generous, only for leaving
-    /// out what is nowhere near the part being drawn.
-    const ITEM_PAD: f32 = 64.0;
-    const BOX_PAD: f32 = 64.0;
-
     /// `on_wall`: drawn straight on the wallpaper (on the desktop, or in a box with next to no glass).
     #[allow(clippy::too_many_arguments)]
     fn paint_item(&self, dc: &Dc, k: &ItemKey, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, opacity: f32, fx: crate::iconfx::IconFx, m: &crate::views::Metrics) -> r::R<()> {
         let Some(it) = self.items.get(k) else { return Ok(()) };
-        if self.clipped_out(cell, Self::ITEM_PAD) && !self.is_full_label(k) {
-            return Ok(());
-        }
         // Searching: what does not match fades.
         // Just appeared: fading in (and the icon growing, below).
         let grow = self.appear_t(k);
@@ -1006,7 +1062,9 @@ impl App {
         let lift = self.highlight_grow(marked.0);
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
         if self.privacy_on() {
-            return self.paint_private(dc, &it.display_name, icon, label, cell, th, shadow, on_wall, opacity * cut_ghost);
+            // (The name's own lines: a selected one's, all of it, as its highlight has grown to.)
+            let lay = self.labels.get(&App::lkey(k, lw, full, row));
+            return self.paint_private(dc, &it.display_name, lay, icon, label, cell, th, shadow, on_wall, opacity * cut_ghost);
         }
         let a = opacity * cut_ghost;
         // Covers: the game's cover, or a cover-sized tile with its icon in the middle.
@@ -1086,11 +1144,17 @@ impl App {
         let lk = App::lkey(k, lw, full, row);
         match (shadow, self.label_bmps.get(&lk), self.labels.get(&lk)) {
             (true, Some(b), Some(l)) => {
-                // The shadow (cached), then the text with ClearType, as Explorer draws it.
+                // The shadow (cached), then the text.
                 if shadow_a > 0.01 {
                     r::draw_shadow(dc, b, label.x, label.y, self.scale, opacity * shadow_a);
                 }
-                r::draw_text_cleartype(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c })?;
+                // (ClearType needs to know what is behind: Explorer's wallpaper we do not.)
+                let c = Color { a: text_c.a * opacity, ..text_c };
+                if self.over_wallpaper {
+                    r::draw_text(dc, l, label.x, label.y, c)?;
+                } else {
+                    r::draw_text_cleartype(dc, l, label.x, label.y, c)?;
+                }
             }
             (true, None, Some(l)) => r::draw_text_shadowed(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c })?,
             (false, _, Some(l)) => r::draw_text(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c })?,
@@ -1119,87 +1183,67 @@ impl App {
         Ok(())
     }
 
-    /// Privacy mode: the icon as a blank outline (dashed, like a blueprint) and its name as
-    /// dashes, one per word, as long as the words.
+    /// Privacy mode: the icon as a plain rounded tile and its name as soft rounded bars, one for
+    /// each line the name shows (all of a selected long name's), as long as that line's text.
     #[allow(clippy::too_many_arguments)]
-    fn paint_private(&self, dc: &Dc, name: &str, icon: Rect, label: Rect, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, a: f32) -> r::R<()> {
-        // (Light text: a dark frost under it; dark text, a light one.)
+    fn paint_private(&self, dc: &Dc, name: &str, lay: Option<&r::TextLayout>, icon: Rect, label: Rect, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, a: f32) -> r::R<()> {
         let light_text = th.text.r + th.text.g + th.text.b > 1.5;
-        let s = (icon.w.min(icon.h) * 0.78).round();
-        let ic = Rect::new((icon.x + (icon.w - s) / 2.0).round() + 0.5, (icon.y + (icon.h - s) / 2.0).round() + 0.5, s - 1.0, s - 1.0);
-        let rad = (s * 0.14).max(2.0);
-        let line = Color { a: th.text.a * 0.8 * a, ..th.text };
-        // On the wallpaper (the desktop, a see-through box): frosted glass under the outline and
-        // the name, so they read on any picture, a moving one too (round 20).
-        if on_wall {
-            self.private_frost(dc, ic.inflate(2.0), rad + 2.0, light_text, a)?;
-        } else if shadow {
-            r::stroke_round_styled(dc, rf(ic.offset(0.0, 1.0)), rad, rgba(0, 0, 0, 0.45 * a), 1.4, &self.gpu.dash)?;
+        // (A soft shadow under each, a glow for dark text: they read on any wallpaper.)
+        let under = if light_text { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) };
+        let soft = shadow || on_wall;
+        let s = (icon.w.min(icon.h) * 0.74).round();
+        let ic = Rect::new((icon.x + (icon.w - s) / 2.0).round(), (icon.y + (icon.h - s) / 2.0).round(), s, s);
+        let rad = (s * 0.24).max(3.0);
+        if soft {
+            r::fill_round(dc, rf(ic.offset(0.0, 1.5).inflate(1.0)), rad + 1.0, Color { a: 0.20 * a, ..under })?;
         }
-        r::fill_round(dc, rf(ic), rad, Color { a: th.text.a * 0.07 * a, ..th.text })?;
-        r::stroke_round_styled(dc, rf(ic), rad, line, 1.4, &self.gpu.dash)?;
-        // The name: a dash per word. Under the icon: at most two lines, centered. Beside it (the
-        // list and details views): one line from where the name starts, as the name would be.
+        r::fill_round(dc, rf(ic), rad, Color { a: th.text.a * 0.30 * a, ..th.text })?;
+        r::stroke_round(dc, rf(ic.inflate(-0.5)), rad - 0.5, Color { a: th.text.a * 0.22 * a, ..th.text }, 1.0)?;
+        // The name: beside the icon (the list and details views) one line from where the name
+        // starts; under it, centered.
         let beside = label.x >= icon.right() - 1.0;
-        let unit = 5.2;
-        let (max_w, max_lines) = if beside { (label.w.clamp(10.0, 220.0), 1) } else { ((cell.w - 10.0).max(10.0), 2) };
-        let words: Vec<usize> = name.split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-').map(|w| w.chars().count()).filter(|n| *n > 0).collect();
-        let mut lines: Vec<Vec<f32>> = vec![vec![]];
-        let mut used = 0.0;
-        for n in words {
-            let w = (n as f32 * unit).clamp(6.0, max_w);
-            if used > 0.0 && used + 4.0 + w > max_w {
-                if lines.len() == max_lines {
-                    break;
-                }
-                lines.push(vec![]);
-                used = 0.0;
+        let max_w = if beside { label.w.clamp(10.0, 220.0) } else { (cell.w - 12.0).max(10.0) };
+        const UNIT: f32 = 5.6;
+        const BAR: f32 = 6.0;
+        let bar = Color { a: th.text.a * 0.80 * a, ..th.text };
+        for (chars, mid) in private_lines(name, lay, beside, label) {
+            let w = (chars as f32 * UNIT).clamp(14.0, max_w).round();
+            let x = if beside { label.x.round() } else { (cell.x + (cell.w - w) / 2.0).round() };
+            let rr = Rect::new(x, (mid - BAR / 2.0).round(), w, BAR);
+            if soft {
+                r::fill_round(dc, rf(rr.offset(0.0, 1.0).inflate(0.5)), BAR / 2.0 + 0.5, Color { a: 0.30 * a, ..under })?;
             }
-            used += if used > 0.0 { 4.0 + w } else { w };
-            lines.last_mut().unwrap().push(w);
-        }
-        let totals: Vec<f32> = lines.iter().map(|ln| ln.iter().sum::<f32>() + 4.0 * ln.len().saturating_sub(1) as f32).collect();
-        let x_of = |total: f32| if beside { label.x.round() } else { (cell.x + (cell.w - total) / 2.0).round() };
-        let y_of = |i: usize| if beside { (label.y + (label.h - 3.0) / 2.0).round() } else { (label.y + 6.0 + i as f32 * 9.0).round() };
-        if on_wall {
-            let widest = totals.iter().cloned().fold(0.0, f32::max);
-            if widest > 0.0 {
-                let n = totals.len() as f32;
-                let (x0, y0) = (x_of(widest), y_of(0));
-                let pill = Rect::new(x0 - 6.0, y0 - 5.0, widest + 12.0, 3.0 + (n - 1.0) * 9.0 + 10.0);
-                self.private_frost(dc, pill, 6.5, light_text, a)?;
-            }
-        }
-        let bar = Color { a: th.text.a * 0.8 * a, ..th.text };
-        for (i, ln) in lines.iter().enumerate() {
-            let mut x = x_of(totals[i]);
-            let y = y_of(i);
-            for w in ln {
-                let rr = Rect::new(x, y, *w, 3.0);
-                if shadow && !on_wall {
-                    r::fill_round(dc, rf(rr.offset(0.0, 1.0)), 1.5, rgba(0, 0, 0, 0.4 * a))?;
-                }
-                r::fill_round(dc, rf(rr), 1.5, bar)?;
-                x += w + 4.0;
-            }
+            r::fill_round(dc, rf(rr), BAR / 2.0, bar)?;
         }
         Ok(())
     }
 
-    /// Privacy mode's frosted glass: the blurred wallpaper (as the boxes' glass is) under a tint,
-    /// with a hairline edge and a soft shadow.
-    fn private_frost(&self, dc: &Dc, rr: Rect, rad: f32, light_text: bool, a: f32) -> r::R<()> {
-        r::fill_round(dc, rf(rr.offset(0.0, 1.0).inflate(1.0)), rad + 1.0, rgba(0, 0, 0, 0.10 * a))?;
-        if let Some(bd) = self.backdrops.get(&(self.settings.default_style.blur as i32)).filter(|_| a > 0.99) {
-            let k = self.backdrop_down as f32 / self.scale;
-            r::push_clip(dc, rf(rr));
-            r::fill_with_backdrop(dc, bd, k, self.mon_offset(), rf(rr), rad)?;
-            r::pop_clip(dc);
+    /// The glass under something at `rr`: what is behind it, blurred by `blur` DIPs (under 1: as it
+    /// is), and not what was drawn there so far. Whether there is any.
+    pub fn frost(&self, dc: &Dc, rr: Rect, rad: f32, blur: i32) -> r::R<bool> {
+        if blur < 1 {
+            match &self.wall {
+                Some(w) if !self.is_above() => r::fill_with_backdrop(dc, w, 1.0 / self.scale, self.mon_offset(), rf(rr), rad)?,
+                // (Explorer's wallpaper. Above the windows: they, not dimmed.)
+                _ => dc.glass(rf(rr), rad, 0.0)?,
+            }
+            return Ok(true);
         }
-        let (tint, edge) = if light_text { (rgba(24, 24, 28, 0.42 * a), rgba(255, 255, 255, 0.14 * a)) } else { (rgba(250, 250, 252, 0.55 * a), rgba(0, 0, 0, 0.10 * a)) };
-        r::fill_round(dc, rf(rr), rad, tint)?;
-        r::stroke_round(dc, rf(rr.inflate(-0.5)), rad, edge, 1.0)?;
-        Ok(())
+        if self.glass_live() {
+            dc.glass(rf(rr), rad, blur as f32)?;
+            return Ok(true);
+        }
+        // (This level's copy not made yet: the closest one there is, rather than none at all.)
+        let bd = self.backdrops.get(&blur).or_else(|| self.backdrops.iter().min_by_key(|(k, _)| (**k - blur).abs()).map(|(_, b)| b));
+        let Some(bd) = bd else { return Ok(false) };
+        r::fill_with_backdrop(dc, bd, self.backdrop_down as f32 / self.scale, self.mon_offset(), rf(rr), rad)?;
+        Ok(true)
+    }
+
+    /// The glass is what is behind the window, blurred by the compositor: the wallpaper moves. (Not
+    /// above the windows, nor in the picture kept of the desktop: the wallpaper's blurred copy.)
+    pub fn glass_live(&self) -> bool {
+        (self.wall_live || self.wall_unread) && !self.live.no_glass && !self.is_above() && !self.still.drawing
     }
 
     /// Deleted (or moved away) icons shrinking and fading out where they were.
@@ -1280,15 +1324,7 @@ impl App {
         match st.material {
             Material::Mica => {
                 // The wallpaper under the box, blurred (or sharp with no blur) ...
-                if st.blur < 1.0 {
-                    // (Above the windows: what is behind the box now.)
-                    if let Some(w) = self.above_wall.as_ref().filter(|_| self.is_above()).or(self.wall.as_ref()) {
-                        r::fill_with_backdrop(dc, w, 1.0 / self.scale, self.mon_offset(), rf(body), radius())?;
-                    }
-                } else if let Some(bd) = self.backdrops.get(&(st.blur as i32)) {
-                    let s = self.backdrop_down as f32 / self.scale;
-                    r::fill_with_backdrop(dc, bd, s, self.mon_offset(), rf(body), radius())?;
-                }
+                self.frost(dc, body, radius(), st.blur as i32)?;
                 // ... a luminosity layer as Mica has, which evens out bright and dark spots of the
                 // wallpaper so text stays readable, then the tint.
                 let lum = if light { rgba(255, 255, 255, (0.10 + 0.2 * op) * bk) } else { rgba(0, 0, 0, (0.10 + 0.2 * op) * bk) };
@@ -1308,15 +1344,16 @@ impl App {
         };
         let hdr_a = shown_title * (1.0 - 0.7 * self.box_blend(b));
         let header_layer = hdr_a < 0.999;
-        if header_layer {
-            r::push_layer(dc, rf(Rect::new(body.x, body.y, body.w, rect.y + header_h() - body.y + 1.0)), hdr_a)?;
-        }
+        let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_h() - body.y + 1.0));
         let band = match look.title_bar.as_str() {
             "band" => Some(rgba(0, 0, 0, if light { look.band * 0.45 } else { look.band })),
             "solid" => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
             _ => None,
         };
         if let Some(c) = band {
+            if header_layer {
+                r::push_layer(dc, header_bounds, hdr_a)?;
+            }
             let top = Rect::new(body.x, body.y, body.w, (rect.y + header_h() - body.y).min(body.h));
             r::push_clip(dc, rf(top));
             r::fill_round(dc, rf(body), radius(), c)?;
@@ -1324,6 +1361,9 @@ impl App {
                 r::fill_round(dc, rf(body), radius(), Color { a: 0.55, ..tint })?;
             }
             r::pop_clip(dc);
+            if header_layer {
+                r::pop_layer(dc);
+            }
         }
         // The outline (Settings › Styles › Outline): faint by default.
         let ow = look.outline_w.clamp(0.5, 4.0);
@@ -1342,6 +1382,9 @@ impl App {
         if let Some(c) = border {
             r::stroke_round(dc, rf(body.inflate(-ow / 2.0)), (radius() - ow / 2.0 + 0.5).max(0.0), c, ow)?;
         }
+        if header_layer {
+            r::push_layer(dc, header_bounds, hdr_a)?;
+        }
         let th = self.box_theme(b);
         let title_c = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
         // Header: one centered title, or tabs sized to their titles in the chosen style (with
@@ -1351,7 +1394,7 @@ impl App {
         let editing = self.box_edit.as_ref().filter(|e| e.id == b.id).map(|e| e.tab);
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
         // The title's buttons fade in as its tabs make room for them.
-        let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 };
+        let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b));
         let btn_c = Color { a: title_c.a * bt, ..title_c };
         let btn_rad = crate::app::title_radius(3.0, hl.add.h);
         let style = self.settings.tabs.style.as_str();
@@ -1529,7 +1572,7 @@ impl App {
                 r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * (0.6 + 0.35 * hv.max(e)), ..btn_c })?;
             }
             if e > 0.05 {
-                if let Ok(l) = self.gpu.label(&self.title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0), self.title_line_h, 1, false) {
+                if let Ok(l) = self.gpu.label(&self.title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0).round(), self.title_line_h, 1, false) {
                     r::push_clip(dc, rf(a));
                     r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * 0.55 * e, ..btn_c })?;
                     r::pop_clip(dc);
@@ -1566,16 +1609,57 @@ impl App {
         if o <= 0.01 {
             return Ok(());
         }
-        let content = App::content_rect(b);
+        // (Gliding to a new size or place: the icons go with the box as drawn, its left edge,
+        // and nothing shows outside it.)
+        let dx = rect.x - b.rect.x;
         let dy = rect.y - b.rect.y;
         let m = self.metrics(Some(b));
         // Details: the rows scroll under the column names, not through them.
         let head = if m.view == deskboxes_core::model::View::Details { crate::views::DETAILS_HEAD } else { 0.0 };
         let top = header_h() + crate::az::bar_h(b) + head;
-        let vis = Rect::new(content.x, rect.y + top, content.w, (rect.bottom() - rect.y - top - 2.0).max(0.0));
+        let vis = Rect::new(rect.x, rect.y + top, rect.w, (rect.bottom() - rect.y - top - 2.0).max(0.0));
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
         let a = ta.map(|(_, t)| t).unwrap_or(1.0) * fade;
+        r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, light, a))?;
+        r::pop_clip(dc);
+        let narrow = rect.w < b.rect.w - 0.5;
+        if m.view == deskboxes_core::model::View::Details {
+            if narrow {
+                r::push_clip(dc, rf(rect));
+            }
+            let r = r::translated(dc, dx, 0.0, || self.paint_details_head(dc, b, &m, th.text, dy, a));
+            if narrow {
+                r::pop_clip(dc);
+            }
+            r?;
+        }
+        if !open {
+            return Ok(());
+        }
+        // An A–Z box's letter bar.
+        if b.az {
+            if narrow {
+                r::push_clip(dc, rf(rect));
+            }
+            let r = r::translated(dc, dx, 0.0, || self.paint_az_bar(dc, b, th.text, dy, 1.0));
+            if narrow {
+                r::pop_clip(dc);
+            }
+            r?;
+        }
+        // Scroll indicator.
+        let a = if self.settings.look.scroll_on_hover { self.pointer_on(b.id) } else { 1.0 };
+        if a > 0.01 {
+            self.paint_bar(dc, crate::scrollbar::Bar::Box(b.id), th.text, a, 0.0)?;
+        }
+        Ok(())
+    }
+
+    /// A box's icons (and A–Z dividers) in `vis`, `dy` below where the box is laid out.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, light: bool, a: f32) -> r::R<()> {
+        let m = *m;
         self.paint_az_dividers(dc, b, vis, dy, th.text, !light, a)?;
         // The selected icon's whole name over the icons below it: drawn last.
         let mut last = None;
@@ -1591,31 +1675,14 @@ impl App {
                 last = Some((k.clone(), cell));
             } else {
                 let fx = self.icon_fx(Some(b), &k);
-                self.paint_item(dc, &k, cell, &th, !light, b.style.opacity < 0.3, a, fx, &m)?;
+                self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a, fx, &m)?;
             }
         }
         if let Some((k, cell)) = last {
             let fx = self.icon_fx(Some(b), &k);
-            self.paint_item(dc, &k, cell, &th, !light, b.style.opacity < 0.3, a, fx, &m)?;
+            self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a, fx, &m)?;
         }
-        self.paint_vanishing(dc, Some(b.id), &th, !light)?;
-        r::pop_clip(dc);
-        if m.view == deskboxes_core::model::View::Details {
-            self.paint_details_head(dc, b, &m, th.text, dy, a)?;
-        }
-        if !open {
-            return Ok(());
-        }
-        // An A–Z box's letter bar.
-        if b.az {
-            self.paint_az_bar(dc, b, th.text, dy, 1.0)?;
-        }
-        // Scroll indicator.
-        let a = if self.settings.look.scroll_on_hover { self.pointer_on(b.id) } else { 1.0 };
-        if a > 0.01 {
-            self.paint_bar(dc, crate::scrollbar::Bar::Box(b.id), th.text, a, 0.0)?;
-        }
-        Ok(())
+        self.paint_vanishing(dc, Some(b.id), th, !light)
     }
 }
 
@@ -1711,56 +1778,41 @@ thread_local! {
     static PREP_MS: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
-/// What a frame has to draw for changes at `rects` (DIPs): whole pixels on a surface of `w` × `h`
-/// px, those that overlap made one.
-fn damage_parts(rects: &[Rect], scale: f32, w: u32, h: u32) -> Vec<windows::Win32::Foundation::RECT> {
-    use windows::Win32::Foundation::RECT;
-    let mut out: Vec<RECT> = vec![];
-    for r in rects {
-        let mut n = RECT {
-            left: ((r.x * scale).floor() as i32).clamp(0, w as i32),
-            top: ((r.y * scale).floor() as i32).clamp(0, h as i32),
-            right: ((r.right() * scale).ceil() as i32).clamp(0, w as i32),
-            bottom: ((r.bottom() * scale).ceil() as i32).clamp(0, h as i32),
-        };
-        if n.right <= n.left || n.bottom <= n.top {
-            continue;
+/// Privacy mode's lines of a name: for each line the name shows, how long its words are and the
+/// line's middle. From the name's layout when there is one (its lines as drawn: two, or all of a
+/// selected one), else two at most, about as the name would wrap.
+fn private_lines(name: &str, lay: Option<&r::TextLayout>, beside: bool, label: Rect) -> Vec<(usize, f32)> {
+    let count = |s: &str| s.trim().chars().count();
+    if let Some(l) = lay {
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let mut n = 0u32;
+        unsafe {
+            let _ = l.GetLineMetrics(None, &mut n);
         }
-        // (One made of two may overlap a third that neither did.)
-        while let Some(i) = out.iter().position(|o| o.left < n.right && n.left < o.right && o.top < n.bottom && n.top < o.bottom) {
-            let o = out.swap_remove(i);
-            n = RECT { left: n.left.min(o.left), top: n.top.min(o.top), right: n.right.max(o.right), bottom: n.bottom.max(o.bottom) };
+        let mut m = vec![windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS::default(); n as usize];
+        if n > 0 && unsafe { l.GetLineMetrics(Some(&mut m), &mut n) }.is_ok() {
+            let mut out = vec![];
+            let (mut at, mut top) = (0usize, label.y);
+            // Only the lines the name shows: the label's own height (two lines, or all of a
+            // selected name's), its ellipsis ending the last.
+            let room = unsafe { l.GetMaxHeight() }.min(label.h.max(1.0));
+            for lm in m.iter().take(if beside { 1 } else { usize::MAX }) {
+                // (The lines cut off after the ellipsis come with no height.)
+                if lm.height <= 0.0 || top > label.y && top - label.y + lm.height > room + 1.0 {
+                    break;
+                }
+                let end = (at + lm.length as usize).min(units.len());
+                let c = count(&String::from_utf16_lossy(&units[at.min(end)..end]));
+                if c > 0 {
+                    out.push((c, if beside { label.y + label.h / 2.0 } else { top + lm.baseline - lm.height * 0.28 }));
+                }
+                at = end;
+                top += lm.height;
+            }
+            if !out.is_empty() {
+                return out;
+            }
         }
-        out.push(n);
     }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn px(v: Vec<windows::Win32::Foundation::RECT>) -> Vec<(i32, i32, i32, i32)> {
-        let mut v: Vec<_> = v.into_iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect();
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn parts_are_whole_pixels_on_the_surface() {
-        let r = [Rect::new(10.3, 20.7, 5.0, 5.0)];
-        assert_eq!(px(damage_parts(&r, 1.5, 100, 100)), vec![(15, 31, 23, 39)]);
-        // Off the surface: cut to it, or none.
-        assert_eq!(px(damage_parts(&[Rect::new(-50.0, -50.0, 60.0, 60.0)], 1.0, 100, 100)), vec![(0, 0, 10, 10)]);
-        assert!(damage_parts(&[Rect::new(200.0, 0.0, 10.0, 10.0)], 1.0, 100, 100).is_empty());
-    }
-
-    #[test]
-    fn overlapping_parts_become_one() {
-        // The third overlaps only what the first two make together.
-        let r = [Rect::new(0.0, 0.0, 20.0, 20.0), Rect::new(80.0, 80.0, 10.0, 10.0), Rect::new(10.0, 10.0, 75.0, 75.0)];
-        assert_eq!(px(damage_parts(&r, 1.0, 100, 100)), vec![(0, 0, 90, 90)]);
-        let apart = [Rect::new(0.0, 0.0, 20.0, 20.0), Rect::new(50.0, 50.0, 10.0, 10.0)];
-        assert_eq!(px(damage_parts(&apart, 1.0, 100, 100)).len(), 2);
-    }
+    vec![(count(name).min(18), if beside { label.y + label.h / 2.0 } else { label.y + 9.0 })]
 }

@@ -27,6 +27,27 @@ pub(crate) fn pcw(h: &HSTRING) -> PCWSTR {
     PCWSTR(h.as_ptr())
 }
 
+/// RAII guard for COM initialization on a thread.
+pub struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Initialize COM (STA) on the calling thread and uninitialize when dropped.
+pub fn com_sta_guard() -> ComGuard {
+    let ok = unsafe {
+        windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE).is_ok()
+    };
+    ComGuard(ok)
+}
+
 /// Initialize COM (STA) on the calling thread for its lifetime.
 pub fn com_sta() {
     unsafe {
@@ -39,7 +60,7 @@ pub fn com_sta() {
 pub fn open_default(parsing_names: Vec<String>, owner: isize) {
     std::thread::spawn(move || unsafe {
         use windows::Win32::UI::Shell::*;
-        com_sta();
+        let _com = com_sta_guard();
         for p in parsing_names {
             let h = wide(&p);
             let mut pidl = std::ptr::null_mut();
@@ -49,7 +70,7 @@ pub fn open_default(parsing_names: Vec<String>, owner: isize) {
             }
             let mut sei = SHELLEXECUTEINFOW {
                 cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-                fMask: SEE_MASK_INVOKEIDLIST,
+                fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC,
                 hwnd: windows::Win32::Foundation::HWND(owner as _),
                 lpIDList: pidl as _,
                 nShow: windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0,

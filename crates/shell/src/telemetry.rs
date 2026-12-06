@@ -1,12 +1,12 @@
 //! The opt-in usage ping (docs/PRIVACY.md): one small HTTPS POST a day with a random install ID
 //! and the version, and one when the user turns it on in setup. Off unless the user turned it on;
-//! nothing here decides that. `URL` empty (as it is now): nothing is ever sent.
+//! callers enforce that choice before sending.
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::*;
 
-/// Where the pings go. Empty = no endpoint yet, and nothing is sent.
-pub const URL: &str = "";
+/// Production endpoint for usage pings. An empty URL disables sending.
+pub const URL: &str = "https://deskboxes-telemetry.n0tfuzzs.workers.dev/ping";
 
 /// Setup's answer (HKCU key, text value), taken over by Deskboxes when it starts: the install ID
 /// if the user turned the ping on, "" if not.

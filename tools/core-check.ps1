@@ -244,7 +244,10 @@ try {
     Note 'run3.stats' (Get-Content (Join-Path $prof 'stats3.json') | ConvertFrom-Json)
 }
 finally {
-    Get-Process deskboxes, deskboxes-shellhost -ErrorAction SilentlyContinue | Where-Object { $otherPids -notcontains $_.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
+    # (Only what runs from this build: the real Deskboxes may have a new menu host by now, as it gets
+    # one each time the screens come back on.)
+    $ours = @((Resolve-Path (Join-Path $PSScriptRoot '..')).Path, (Split-Path $Exe))
+    Get-Process deskboxes, deskboxes-shellhost -ErrorAction SilentlyContinue | Where-Object { $path = $_.Path; $otherPids -notcontains $_.Id -and $path -and ($ours | Where-Object { $path.StartsWith("$_\", 'OrdinalIgnoreCase') }) } | Stop-Process -Force -ErrorAction SilentlyContinue
     if ($null -ne $saveClip) { Set-Clipboard -Value $saveClip }
     if (-not $KeepFixture) { & $gen remove $fx | Write-Host }
     [IO.File]::WriteAllText((Join-Path $OutDir 'results.json'), ($results | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))

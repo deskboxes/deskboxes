@@ -308,7 +308,7 @@ pub fn apply(l: &mut MonitorLayout, items: &[&Item], fresh: bool, now: u64) -> b
     // The tab each wanted item is in now.
     let wanted: HashSet<&ItemKey> = items.iter().map(|it| &it.key).collect();
     let mut in_tab: HashMap<&ItemKey, u32> = HashMap::new();
-    for (_, b) in crate::pages::all_boxes(l) {
+    for (_, b) in crate::pages::all_boxes(l).filter(|(_, b)| !b.is_folder()) {
         for t in &b.tabs {
             for k in t.items.iter().filter(|k| wanted.contains(k)) {
                 in_tab.entry(k).or_insert(t.id);

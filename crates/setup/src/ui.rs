@@ -13,16 +13,18 @@ use crate::theme::{Theme, C};
 use deskboxes_i18n::S;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CancelWaitableTimer, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -37,6 +39,7 @@ const MARGIN: f32 = 36.0;
 const CAPTION_W: f32 = 46.0;
 const BETA_TAG: &str = "BETA";
 const WM_REPORT: u32 = WM_APP + 1;
+const T_FRAME: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const ICON_PNG: &[u8] = include_bytes!("../../../res/deskboxes-256.png");
 
@@ -46,6 +49,8 @@ const G_AUTOSTART: char = '\u{E823}';
 const G_START: char = '\u{E71D}';
 const G_MENU: char = '\u{E8FD}';
 const G_PING: char = '\u{E9D9}';
+/// How long the usage ping's page waits before setup can go on (its button counts down).
+const TELEMETRY_WAIT_S: f32 = 3.0;
 const G_PLAY: char = '\u{E768}';
 const G_DELETE: char = '\u{E74D}';
 const G_DOWNLOAD: char = '\u{E896}';
@@ -167,6 +172,10 @@ struct App {
     hover: HashMap<Id, f32>,
     knob: HashMap<Id, f32>,
     last_frame: Instant,
+    frame_timer: Option<HANDLE>,
+    monitor: HMONITOR,
+    frame_period: Duration,
+    next_frame: Option<Instant>,
     active: bool,
     mica: bool,
     animations: bool,
@@ -214,9 +223,31 @@ fn client_animations_on() -> bool {
     on.as_bool()
 }
 
+fn frame_period(monitor: HMONITOR) -> Duration {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+    let mut mode = DEVMODEW::default();
+    mode.dmSize = std::mem::size_of_val(&mode) as u16;
+    let known = unsafe {
+        GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast()).as_bool()
+            && EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+    };
+    let hz = if known && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 };
+    Duration::from_secs_f64(1.0 / f64::from(hz))
+}
+
 impl App {
     fn s(&self, k: T) -> &'static str {
         t(self.lang, k)
+    }
+
+    /// Seconds left before the usage ping's page lets setup go on (0: it does): long enough to
+    /// read the question, shown on its button.
+    fn telemetry_wait(&self) -> u32 {
+        if self.page != Page::Telemetry {
+            return 0;
+        }
+        (TELEMETRY_WAIT_S - self.page_t0.elapsed().as_secs_f32()).max(0.0).ceil() as u32
     }
 
     fn set_page(&mut self, p: Page) {
@@ -231,6 +262,38 @@ impl App {
     fn invalidate(&self) {
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn update_frame_period(&mut self, display_changed: bool) {
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        if display_changed || monitor != self.monitor {
+            self.monitor = monitor;
+            self.frame_period = frame_period(monitor);
+            self.next_frame = None;
+        }
+    }
+
+    fn schedule_frame(&self, delay: Duration) {
+        unsafe {
+            if let Some(timer) = self.frame_timer {
+                // A negative due time is relative, in 100 ns units. Arm once, only while busy.
+                let due = -(delay.as_nanos().div_ceil(100).max(1) as i64);
+                if SetWaitableTimer(timer, &due, 0, None, None, false).is_ok() {
+                    return;
+                }
+            }
+            SetTimer(Some(self.hwnd), T_FRAME, delay.as_nanos().div_ceil(1_000_000) as u32, None);
+        }
+    }
+
+    fn stop_frames(&mut self) {
+        self.next_frame = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_FRAME);
+            if let Some(timer) = self.frame_timer {
+                let _ = CancelWaitableTimer(timer);
+            }
         }
     }
 
@@ -308,6 +371,8 @@ impl App {
         let bg = if self.mica { C::black(0.0) } else { self.theme.base };
         if let Err(e) = self.gfx.begin(bg) {
             ops::log(&format!("render target: {e}"));
+            self.next_frame = None;
+            self.schedule_frame(Duration::from_millis(250));
             return;
         }
         self.targets.clear();
@@ -320,11 +385,22 @@ impl App {
         self.draw_title_bar();
         self.gfx.end();
         if busy {
-            // Next frame after the next composition (DirectComposition does not wait for vsync).
-            unsafe {
-                let _ = DwmFlush();
-            }
-            self.invalidate();
+            // Advance the deadline on the display's cadence. Rendering and timer latency
+            // count toward the interval. Reset the cadence if it fell more than a frame behind.
+            let deadline = self.next_frame.map_or(now + self.frame_period, |next| {
+                if next > now { next } else { next + self.frame_period }
+            });
+            let deadline = if deadline > now { deadline } else { now + self.frame_period };
+            self.next_frame = Some(deadline);
+            self.schedule_frame(deadline.saturating_duration_since(Instant::now()));
+        } else if self.next_frame.is_some() {
+            self.stop_frames();
+        }
+        // The usage ping's countdown: painted again as each second ends.
+        if !busy && self.telemetry_wait() > 0 {
+            let left = TELEMETRY_WAIT_S - self.page_t0.elapsed().as_secs_f32();
+            let next = (left - (left.ceil() - 1.0)).max(0.01);
+            self.schedule_frame(Duration::from_secs_f32(next + 0.005));
         }
     }
 
@@ -687,7 +763,7 @@ impl App {
                     Some(_) => T::Update,
                 };
                 let back = if self.page == Page::Telemetry { T::Back } else { T::Cancel };
-                (Some((back, true)), Some((primary, true)))
+                (Some((back, true)), Some((primary, self.telemetry_wait() == 0)))
             }
             Page::Work => (Some((T::Cancel, false)), None),
             Page::Done => (None, Some((T::Finish, true))),
@@ -710,10 +786,11 @@ impl App {
         let by = r.y + (FOOTER_H - 32.0) / 2.0 + 0.5;
         let one = TextOpts { one_line: true, ..Default::default() };
         if let Some((k, en)) = pri {
-            let label = self.s(k);
-            let bw = (self.gfx.measure(label, Font::Body, 400.0, one).0 + 22.0).max(120.0);
+            let wait = self.telemetry_wait();
+            let label = if wait > 0 { format!("{} ({wait})", self.s(k)) } else { self.s(k).to_string() };
+            let bw = (self.gfx.measure(&label, Font::Body, 400.0, one).0 + 22.0).max(120.0);
             x -= bw;
-            self.button(Id::Primary, Rect::new(x, by, bw, 32.0), label, true, en);
+            self.button(Id::Primary, Rect::new(x, by, bw, 32.0), &label, true, en);
             x -= 8.0;
         }
         if let Some((k, en)) = sec {
@@ -934,10 +1011,6 @@ impl App {
                     self.pending = Some(if self.mode == Mode::Install { Page::Done } else { Page::Removed });
                 }
                 Report::Failed(f) => {
-                    if self.mode == Mode::Uninstall {
-                        // Whatever could be removed is gone; the uninstaller still deletes itself.
-                        self.uninstalled = true;
-                    }
                     self.failure = Some(f);
                     self.pending = None;
                     self.set_page(Page::Error);
@@ -1050,14 +1123,35 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 BeginPaint(hwnd, &mut ps);
-                with_app(|a| a.paint());
+                if !IsIconic(hwnd).as_bool() {
+                    with_app(|a| a.paint());
+                }
                 let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_TIMER if wp.0 == T_FRAME => {
+                let _ = KillTimer(Some(hwnd), T_FRAME);
+                if !IsIconic(hwnd).as_bool() {
+                    with_app(|a| a.invalidate());
+                }
                 return LRESULT(0);
             }
             WM_SIZE => {
                 let (w, h) = ((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32);
-                with_app(|a| a.gfx.resize(w, h));
+                if wp.0 as u32 == SIZE_MINIMIZED {
+                    with_app(|a| a.stop_frames());
+                } else {
+                    with_app(|a| {
+                        a.gfx.resize(w, h);
+                        a.invalidate();
+                    });
+                }
                 return LRESULT(0);
+            }
+            WM_MOVE | WM_DISPLAYCHANGE => {
+                if !IsIconic(hwnd).as_bool() {
+                    with_app(|a| a.update_frame_period(msg == WM_DISPLAYCHANGE));
+                }
             }
             WM_DPICHANGED => {
                 let dpi = (wp.0 & 0xFFFF) as f32;
@@ -1225,6 +1319,10 @@ pub fn run(init: Init) -> i32 {
         };
         let dpi = GetDpiForWindow(hwnd) as f32;
         let Ok(gfx) = Gfx::new(hwnd, if dpi > 0.0 { dpi } else { 96.0 }, ICON_PNG) else { return 1 };
+        let frame_timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .ok()
+            .map(|h| OwnedHandle::from_raw_handle(h.0));
+        let mut frame_wait = frame_timer.as_ref().map(|h| HANDLE(h.as_raw_handle()));
 
         let installed = ops::installed();
         let dir = init.dir.clone().or_else(|| installed.as_ref().map(|i| i.dir.clone())).unwrap_or_else(ops::default_dir);
@@ -1278,6 +1376,10 @@ pub fn run(init: Init) -> i32 {
             hover: HashMap::new(),
             knob: HashMap::new(),
             last_frame: Instant::now(),
+            frame_timer: frame_wait,
+            monitor: mon,
+            frame_period: frame_period(mon),
+            next_frame: None,
             active: true,
             mica: false,
             animations: client_animations_on(),
@@ -1301,7 +1403,28 @@ pub fn run(init: Init) -> i32 {
         }
 
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+        loop {
+            if let Some(timer) = frame_wait {
+                if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    match MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) {
+                        WAIT_OBJECT_0 if !IsIconic(hwnd).as_bool() => with_app(|a| a.invalidate()),
+                        WAIT_FAILED => {
+                            frame_wait = None;
+                            with_app(|a| {
+                                a.frame_timer = None;
+                                a.invalidate();
+                            })
+                        }
+                        _ => None,
+                    };
+                    continue;
+                }
+            } else if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                break;
+            }
+            if m.message == WM_QUIT {
+                break;
+            }
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }

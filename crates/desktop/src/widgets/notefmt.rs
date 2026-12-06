@@ -187,28 +187,31 @@ fn u16len(s: &str) -> u32 {
 
 pub fn parse(src: &str) -> Parsed {
     let mut p = Parsed::default();
+    let mut end = 0;
     for (n, l) in lines(src).into_iter().enumerate() {
         if n > 0 {
             p.shown.push('\n');
+            end += 1;
         }
-        let start = u16len(&p.shown);
-        match l.kind {
-            Kind::Bullet => p.shown.push_str(BULLET),
-            Kind::Check(_) => p.shown.push_str(BOX_ROOM),
-            _ => {}
-        }
-        let words = u16len(&p.shown);
+        let start = end;
+        let prefix = match l.kind {
+            Kind::Bullet => BULLET,
+            Kind::Check(_) => BOX_ROOM,
+            _ => "",
+        };
+        p.shown.push_str(prefix);
+        end += u16len(prefix);
+        let words = end;
         for r in &l.runs {
-            let a = u16len(&p.shown);
+            let a = end;
             p.shown.push_str(&r.text);
-            let z = u16len(&p.shown);
+            end += u16len(&r.text);
             for (on, v) in [(r.b, &mut p.bold), (r.i, &mut p.italic), (r.s, &mut p.strike)] {
                 if on {
-                    v.push(a..z);
+                    v.push(a..end);
                 }
             }
         }
-        let end = u16len(&p.shown);
         match l.kind {
             Kind::H1 if end > start => p.heads.push((start..end, 1)),
             Kind::H2 if end > start => p.heads.push((start..end, 2)),

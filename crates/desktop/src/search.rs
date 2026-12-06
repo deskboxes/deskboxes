@@ -108,8 +108,8 @@ pub struct Search {
     pub matches: Vec<ItemKey>,
     pub set: HashSet<ItemKey>,
     pub cur: usize,
-    /// The searched box's icons (all tabs), cached per box and its item count.
-    pub scope_items: std::cell::RefCell<Option<(u32, usize, HashSet<ItemKey>)>>,
+    /// The searched box's icons (all tabs), cached per box and generation.
+    pub scope_items: std::cell::RefCell<Option<(u32, u64, u64, HashSet<ItemKey>)>>,
     /// The type filter chosen (a chip), and the categories the query's matches fall in, with
     /// how many (before the filter).
     pub filter: Option<&'static str>,
@@ -421,11 +421,16 @@ impl App {
                 seen.extend(b.tabs[ti].items.iter().filter(|k| self.items.contains_key(*k)).cloned());
             }
         }
-        if self.search.scope.is_none() && self.pages_on() {
-            for p in deskboxes_core::pages::ids(&self.layout).into_iter().filter(|p| *p != self.layout.page) {
-                let Some(c) = self.layout.parked.get(&p) else { continue };
+        if self.search.scope.is_none() {
+            use deskboxes_core::screens as scr;
+            let current_screen = scr::current(&self.layout);
+            for page in self.layout.pages.iter().filter(|p| p.id != self.layout.page) {
+                if !self.pages_on() && (page.screen == current_screen || scr::shown_on(&self.layout, &page.screen) != Some(page.id)) {
+                    continue;
+                }
+                let Some(c) = self.layout.parked.get(&page.id) else { continue };
                 let mut loose: Vec<(&ItemKey, &Cell)> = c.loose.iter().filter(|(k, _)| self.items.contains_key(*k)).collect();
-                loose.sort_by_key(|(_, c)| self.grid.index_of(**c));
+                loose.sort_by_key(|(_, c)| (c.col, c.row));
                 seen.extend(loose.into_iter().map(|(k, _)| k.clone()));
                 for b in c.boxes.iter() {
                     for tab in &b.tabs {
@@ -434,6 +439,8 @@ impl App {
                 }
             }
         }
+        let mut unique = HashSet::new();
+        seen.retain(|k| unique.insert(k.clone()));
         let mut found: Vec<(ItemKey, u32)> = seen.into_iter().filter_map(|k| score(&k).map(|s| (k, s))).collect();
         self.search.folded = folded;
         // The type filters that would find something, with how many. Games are not Apps too.
@@ -465,6 +472,10 @@ impl App {
         };
         // On another desktop page: that page first.
         if let Some(p) = deskboxes_core::pages::page_of_item(&self.layout, &k).filter(|p| *p != self.layout.page) {
+            let screen = deskboxes_core::screens::screen_of(&self.layout, p);
+            if let Some(i) = self.screens.iter().position(|s| s.mon.id == screen) {
+                self.use_screen(i);
+            }
             self.go_page(p);
         }
         self.sel.select_only(&k);
@@ -523,12 +534,12 @@ impl App {
             // Searching one box: the rest of the desktop is left alone.
             let inside = match self.box_by_id(id) {
                 Some(b) => {
-                    let n: usize = b.tabs.iter().map(|t| t.items.len()).sum();
+                    let (ig, lg) = (self.items_gen, self.layout_gen);
                     let mut c = self.search.scope_items.borrow_mut();
-                    if !matches!(&*c, Some((cid, cn, _)) if *cid == id && *cn == n) {
-                        *c = Some((id, n, b.tabs.iter().flat_map(|t| t.items.iter().cloned()).collect()));
+                    if !matches!(&*c, Some((cid, cig, clg, _)) if *cid == id && *cig == ig && *clg == lg) {
+                        *c = Some((id, ig, lg, b.tabs.iter().flat_map(|t| t.items.iter().cloned()).collect()));
                     }
-                    c.as_ref().map(|(_, _, set)| set.contains(k)).unwrap_or(false)
+                    c.as_ref().map(|(_, _, _, set)| set.contains(k)).unwrap_or(false)
                 }
                 None => false,
             };
@@ -668,7 +679,7 @@ impl App {
         }
         if let crate::app::Hit::Header { id, .. } = hit {
             if let Some(b) = self.box_by_id(*id) {
-                if self.header_search_rect(b).inflate(1.0).contains(p) && self.hover_hdr.map(|h| h.0 == *id).unwrap_or(false) {
+                if self.header_search_rect(b).inflate(1.0).contains(p) && (self.hover_hdr.map(|h| h.0 == *id).unwrap_or(false) || self.hdr_kept(b) > 0.5) {
                     let id = *id;
                     self.open_search(Some(id));
                     return true;
@@ -852,15 +863,10 @@ impl App {
             r::fill_round(dc, rf(p.offset(0.0, spread * 0.5).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;
         }
         // Frosted like the boxes when their blurred wallpaper is at hand.
-        if let Some(bd) = self.backdrops.get(&(self.settings.default_style.blur as i32)) {
-            let k = self.backdrop_down as f32 / self.scale;
-            r::push_clip(dc, rf(p));
-            r::fill_with_backdrop(dc, bd, k, self.mon_offset(), rf(p), rad)?;
-            r::pop_clip(dc);
-            r::fill_round(dc, rf(p), rad, Color { a: bg.a * 0.82, ..bg })?;
-        } else {
-            r::fill_round(dc, rf(p), rad, bg)?;
-        }
+        r::push_clip(dc, rf(p));
+        let frosted = self.frost(dc, p, rad, self.settings.default_style.blur as i32)?;
+        r::pop_clip(dc);
+        r::fill_round(dc, rf(p), rad, if frosted { Color { a: bg.a * 0.82, ..bg } } else { bg })?;
         r::stroke_round(dc, rf(p.inflate(-0.5)), rad, edge, 1.0)?;
         if global && s.focused {
             let (ar, ag, ab) = crate::app::accent();
@@ -887,7 +893,7 @@ impl App {
             }
             r::draw_text(dc, &cl, p.right() - 34.0 - cw - 4.0, p.y + (p.h - r::text_height(&cl)) / 2.0, Color { a: fg.a * 0.6, ..fg })?;
         } else {
-            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchDesktop), p.w, 20.0, 1, false)?;
+            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchDesktop), p.w.round(), 20.0, 1, false)?;
             let y = p.y + (p.h - r::text_height(&ph)) / 2.0;
             r::draw_text(dc, &ph, p.x + 38.0, y, Color { a: fg.a * 0.62, ..fg })?;
             if global && s.focused && s.caret_on {
@@ -984,11 +990,23 @@ impl App {
         }
     }
 
-    /// The matches on this page that can be moved into a box (not ones in folder boxes: those
-    /// are files of another folder).
+    /// The matches on this page that can be moved into a box (not ones in folder boxes or locked
+    /// boxes, and not loose icons when the desktop is locked).
     fn movable_matches(&self) -> Vec<ItemKey> {
-        let boxed: HashSet<&ItemKey> = self.layout.boxes.iter().filter(|b| !b.is_folder()).flat_map(|b| b.tabs.iter().flat_map(|t| t.items.iter())).collect();
-        self.search.matches.iter().filter(|k| self.layout.loose.contains_key(*k) || boxed.contains(k)).cloned().collect()
+        let boxed: HashSet<&ItemKey> = self
+            .layout
+            .boxes
+            .iter()
+            .filter(|b| !b.is_folder() && !self.locks(b).icons)
+            .flat_map(|b| b.tabs.iter().flat_map(|t| t.items.iter()))
+            .collect();
+        let loose_ok = !self.settings.lock_all;
+        self.search
+            .matches
+            .iter()
+            .filter(|k| (loose_ok && self.layout.loose.contains_key(*k)) || boxed.contains(k))
+            .cloned()
+            .collect()
     }
 
     /// The boxes the matches can be moved to.
@@ -1320,15 +1338,10 @@ impl App {
         for (spread, alpha) in [(1.0, 0.12), (4.0, 0.06), (10.0, 0.04)] {
             r::fill_round(dc, rf(f.offset(0.0, spread * 0.5).inflate(spread)), PANEL_R + spread, rgba(0, 0, 0, alpha * a))?;
         }
-        if let Some(bd) = self.backdrops.get(&(self.settings.default_style.blur as i32)) {
-            let k = self.backdrop_down as f32 / self.scale;
-            r::push_clip(dc, rf(f));
-            r::fill_with_backdrop(dc, bd, k, self.mon_offset(), rf(f), PANEL_R)?;
-            r::pop_clip(dc);
-            r::fill_round(dc, rf(f), PANEL_R, Color { a: bg.a * 0.86, ..bg })?;
-        } else {
-            r::fill_round(dc, rf(f), PANEL_R, bg)?;
-        }
+        r::push_clip(dc, rf(f));
+        let frosted = self.frost(dc, f, PANEL_R, self.settings.default_style.blur as i32)?;
+        r::pop_clip(dc);
+        r::fill_round(dc, rf(f), PANEL_R, if frosted { Color { a: bg.a * 0.86, ..bg } } else { bg })?;
         r::stroke_round(dc, rf(f.inflate(-0.5)), PANEL_R, edge, 1.0)?;
         let hov = self.search.hover_ctl;
         let (ix, iw) = (f.x + PANEL_PAD, f.w - 2.0 * PANEL_PAD);

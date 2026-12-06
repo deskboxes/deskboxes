@@ -7,5 +7,6 @@ namespace dbx
     // messages are handled on the calling (XAML UI) thread. Returns false if the pipe cannot be
     // created (another host already serves this session). The host exits when the core disconnects.
     void SettingsClosed();
+    void ScheduleRecycleAfterWindow();
     bool StartPipeServer(const std::wstring& pipeName);
 }
