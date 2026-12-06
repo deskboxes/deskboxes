@@ -295,6 +295,14 @@ pub enum Drag {
         bar: crate::scrollbar::Bar,
         grab: f32,
     },
+    /// The search pill held: moved, or (`end` -1 / 1: its left / right end) made wider or
+    /// narrower; let go where it was, it opens.
+    Pill {
+        start: Pt,
+        orig: Rect,
+        end: i8,
+        moved: bool,
+    },
     /// A tab dragged by its title: reordered in its box, moved to another box, or torn off.
     Tab {
         id: u32,
@@ -4944,7 +4952,7 @@ impl App {
             "select": self.select_json(),
             "menu": self.settings.menu.settings_json(!reg::apps_use_light_theme()),
             "window": { "theme": self.settings.window.theme, "backdrop": self.settings.window.backdrop, "accent": self.settings.window.accent },
-            "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position },
+            "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position, "collapsed": self.settings.search.collapsed, "moved": self.settings.search.at.is_some() || self.settings.search.width > 0.0 },
             "hide": { "doubleClick": self.settings.hide.double_click },
             "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId)) },
             "update": {
@@ -5176,13 +5184,21 @@ impl App {
                     "results" => self.settings.search.results = on,
                     "hideToggle" => self.settings.search.hide_toggle = on,
                     "hide" => self.set_search_hide(on),
-                    "position" => self.settings.search.position = if val.as_str() == Some("top") { "top".into() } else { "bottom".into() },
+                    "position" => {
+                        self.settings.search.position = if val.as_str() == Some("top") { "top".into() } else { "bottom".into() };
+                        self.settings.search.at = None;
+                    }
+                    "collapsed" => self.settings.search.collapsed = on,
+                    "reset" => self.reset_pill(),
                     _ => self.settings.search.type_to_search = on,
                 }
                 self.sync_panel();
                 self.search.gen = self.search.gen.wrapping_add(1);
                 self.save_settings_soon();
-                self.settings_sent = self.settings_sig();
+                // (Put back: Settings hears it, and its button goes.)
+                if k != "reset" {
+                    self.settings_sent = self.settings_sig();
+                }
                 self.invalidate();
             }
             ("icons", k) => {
@@ -7120,6 +7136,9 @@ impl App {
             let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
         }
+        if !dbl && self.pill_down(p) {
+            return;
+        }
         // A click in the title field being edited moves the caret (double-click: a word).
         if self.box_edit_layout().map(|(f, _, _)| f.contains(p)).unwrap_or(false) {
             let i = self.box_edit_pos(p).unwrap_or(0);
@@ -7230,6 +7249,9 @@ impl App {
             return After::None;
         }
         if self.widget_move(p) {
+            return After::None;
+        }
+        if self.pill_drag_move(p) {
             return After::None;
         }
         self.search_hover(p);
@@ -7483,7 +7505,7 @@ impl App {
                 Drag::Scrub { id }
             }
             // (Handled above: `bar_move`.)
-            Drag::Bar { .. } => drag,
+            Drag::Bar { .. } | Drag::Pill { .. } => drag,
             Drag::Tab { id, tab, start, .. } => {
                 // Over another box: open it if it is rolled up, so its title can take the tab.
                 if let Some(d) = self.header_target(id, p) {
@@ -7577,6 +7599,12 @@ impl App {
             }
             return;
         }
+        if let Some(c) = self.pill_cursor(p) {
+            unsafe {
+                SetCursor(LoadCursorW(None, c).ok());
+            }
+            return;
+        }
         if (self.on_field(p) && !(self.search_query().trim().len() > 0 && p.x > self.pill_rect().right() - 34.0))
             || (!side && self.box_search_field().is_some_and(|(_, f)| f.contains(p) && p.x < f.right() - 26.0))
         {
@@ -7627,8 +7655,13 @@ impl App {
         if self.widget_up(_p) {
             return;
         }
+        // (Taken before the capture goes: losing it cancels a drag.)
+        let pill = self.pill_up();
         unsafe {
             let _ = ReleaseCapture();
+        }
+        if pill {
+            return;
         }
         if let Some(be) = self.box_edit.as_mut().filter(|b| b.selecting) {
             be.selecting = false;
@@ -7708,6 +7741,8 @@ impl App {
                     b.rect = orig;
                 }
             }
+            // The search pill stays where it was dragged.
+            Drag::Pill { moved: true, .. } => self.save_settings_soon(),
             _ => {}
         }
         self.preview_loose = None;
