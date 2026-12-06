@@ -50,6 +50,20 @@ pub struct MenuLook {
     pub icon_accent: String,
 }
 
+/// A color preset's colors for a window: "#RRGGBB" each ("" when the preset has none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowColors {
+    pub dark: bool,
+    pub bg: String,
+    pub text: String,
+    pub subtext: String,
+    pub hover: String,
+    pub pressed: String,
+    pub line: String,
+    pub disabled: String,
+    pub accent: String,
+}
+
 /// A design preset: the shape of the menu, never its colors.
 pub struct Design {
     pub id: &'static str,
@@ -417,9 +431,8 @@ impl MenuLook {
     }
 
     /// The colors a window takes from this look (Settings, the widget sidebar) with Windows light
-    /// or dark: its background, text, hover, lines and accent, and whether it is dark. None when
-    /// its background or text is Windows' own.
-    pub fn window_colors(&self, dark: bool) -> Option<Value> {
+    /// or dark. None when its background or text is Windows' own.
+    pub fn window_roles(&self, dark: bool) -> Option<WindowColors> {
         let roles: BTreeMap<&str, String> = self.resolve(dark).into_iter().filter(|(_, c)| !c.is_empty()).collect();
         let (bg, text) = (roles.get("bg")?.clone(), roles.get("text")?.clone());
         let get = |k: &str| roles.get(k).cloned().unwrap_or_default();
@@ -429,10 +442,16 @@ impl MenuLook {
             None if p.accents.is_empty() => get("check"),
             None => color_of(p, self.accent_in(p)),
         };
-        let is_dark = if p.accents.is_empty() || self.colors.contains_key("bg") { luminance(&bg) < 0.5 } else { p.dark };
+        let dark = if p.accents.is_empty() || self.colors.contains_key("bg") { luminance(&bg) < 0.5 } else { p.dark };
+        Some(WindowColors { dark, bg, text, subtext: get("subtext"), hover: get("hover"), pressed: get("pressed"), line: get("separator"), disabled: get("disabled"), accent })
+    }
+
+    /// `window_roles` for the settings window.
+    pub fn window_colors(&self, dark: bool) -> Option<Value> {
+        let c = self.window_roles(dark)?;
         Some(json!({
-            "dark": is_dark, "bg": bg, "text": text, "subtext": get("subtext"), "hover": get("hover"), "pressed": get("pressed"),
-            "line": get("separator"), "disabled": get("disabled"), "accent": accent,
+            "dark": c.dark, "bg": c.bg, "text": c.text, "subtext": c.subtext, "hover": c.hover, "pressed": c.pressed,
+            "line": c.line, "disabled": c.disabled, "accent": c.accent,
         }))
     }
 

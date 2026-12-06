@@ -1055,8 +1055,7 @@ namespace dbx
         std::wstring WSidebar(JsonObject const& s)
         {
             bool on = s.GetNamedBoolean(L"on", false), pinned = s.GetNamedBoolean(L"pinned", false);
-            std::wstring x = Section(Str(L"wSide"));
-            x += Card(L"&#xE8A0;", Str(L"wSideOn"), Str(L"wSideOnDesc"), Toggle(L"SideOn", on));
+            std::wstring x = Card(L"&#xE8A0;", Str(L"wSideOn"), Str(L"wSideOnDesc"), Toggle(L"SideOn", on));
             if (!on) return x;
             x += Card(L"&#xE718;", Str(L"wSidePinned"), Str(L"wSidePinnedDesc"), Toggle(L"SidePinned", pinned));
             if (!pinned)
@@ -1077,19 +1076,42 @@ namespace dbx
                 }
                 x += Card(L"&#xE7F4;", Str(L"wSideScreen"), L"", ComboOf(L"SideScreen", c));
             }
-            // How it looks: the boxes' glass, or its own; its corners and shadow.
+            // How it looks: the boxes' glass, its own, or a color scheme (this window's, the
+            // menus' or a preset, with its widgets in its colors); its shape.
             auto lk = s.GetNamedObject(L"look", JsonObject());
             auto def = g.data.GetNamedObject(L"default", JsonObject());
-            bool own = lk.GetNamedString(L"bg", L"") == L"glass";
-            x += Card(L"&#xE771;", Str(L"wSideBg"), Str(L"wSideBgDesc"), Combo(L"SideBg", own ? L"glass" : L"", { { L"", Str(L"wSideLikeBoxes") }, { L"glass", Str(L"wSideOwn") } }));
-            if (own)
+            std::wstring bg = lk.GetNamedString(L"bg", L"").c_str();
+            bool own = bg == L"glass", scheme = bg == L"scheme";
+            x += Section(Str(L"wSideLook"));
+            x += Card(L"&#xE771;", Str(L"wSideBg"), Str(L"wSideBgDesc"),
+                      Combo(L"SideBg", own || scheme ? bg : L"", { { L"", Str(L"wSideLikeBoxes") }, { L"glass", Str(L"wSideOwn") }, { L"scheme", Str(L"wSideScheme") } }));
+            if (scheme)
             {
-                x += Card(L"&#xE790;", Str(L"color"), L"", ColorBox(L"SideColor", lk.GetNamedString(L"color", L"").c_str()));
-                x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SideOpacity", 1.0 - lk.GetNamedNumber(L"opacity", 0.6), 1.0 - def.GetNamedNumber(L"opacity", 0.6)));
+                std::wstring id = lk.GetNamedString(L"scheme", L"window").c_str();
+                std::wstring items = Opt(L"window", Str(L"wSideSchemeWindow"), id == L"window") + Opt(L"menus", Str(L"winPaletteMenus"), id == L"menus");
+                for (auto const& v : g.data.GetNamedObject(L"menu", JsonObject()).GetNamedArray(L"palettes", JsonArray()))
+                {
+                    std::wstring pid = v.GetObject().GetNamedString(L"id", L"").c_str();
+                    if (!pid.empty() && pid != L"windows") items += Opt(pid, Str((L"mpal_" + pid).c_str()), id == pid);
+                }
+                x += Card(L"&#xE771;", Str(L"winPalette"), L"", ComboOf(L"SideScheme", items));
+                if (!lk.GetNamedBoolean(L"schemeOk", true)) x += Note(Str(id == L"menus" ? L"wSideSchemeNoMenus" : L"wSideSchemeNone"));
+                auto accents = lk.GetNamedArray(L"accents", JsonArray());
+                if (accents.Size() > 0)
+                    x += Card(L"&#xE790;", Str(L"menuAccent"), L"", ComboOf(L"SideSchemeAccent", AccentItems(accents, lk.GetNamedString(L"schemeAccent", L"").c_str())));
+                x += Card(L"&#xECA5;", Str(L"wSideSchemeWidgets"), Str(L"wSideSchemeWidgetsDesc"), Toggle(L"SideSchemeWidgets", lk.GetNamedBoolean(L"schemeWidgets", true)));
+            }
+            if (own) x += Card(L"&#xE790;", Str(L"color"), L"", ColorBox(L"SideColor", lk.GetNamedString(L"color", L"").c_str()));
+            if (own || scheme)
+            {
+                double op = scheme ? 0.9 : def.GetNamedNumber(L"opacity", 0.6);
+                x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SideOpacity", 1.0 - lk.GetNamedNumber(L"opacity", op), 1.0 - op));
                 x += Card(L"&#xE8B9;", Str(L"blur"), L"", NumSlider(L"SideBlur", lk.GetNamedNumber(L"blur", 60), 0, 80, 5, L"px", def.GetNamedNumber(L"blur", 60)));
             }
             x += Card(L"&#xE71A;", Str(L"wSideRadius"), L"", NumSlider(L"SideRadius", lk.GetNamedNumber(L"radius", 12), 0, 24, 1, L"px", lk.GetNamedNumber(L"radiusDef", 12)));
             x += Card(L"&#xE81E;", Str(L"wSideShadow"), L"", Toggle(L"SideShadow", lk.GetNamedBoolean(L"shadow", true)));
+            x += Card(L"&#xE7A8;", Str(L"wSideMargin"), Str(L"wSideMarginDesc"), NumSlider(L"SideMargin", lk.GetNamedNumber(L"margin", 8), 0, 24, 1, L"px", 8));
+            x += Card(L"&#xE740;", Str(L"wSideGap"), L"", NumSlider(L"SideGap", lk.GetNamedNumber(L"gap", 16), 4, 32, 1, L"px", 16));
             return x;
         }
 
@@ -1336,6 +1358,9 @@ namespace dbx
             return x;
         }
 
+        // Widgets › Sidebar.
+        std::wstring PageSidebar() { return WSidebar(g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"sidebar", JsonObject())); }
+
         std::wstring PageWidgets()
         {
             auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
@@ -1344,7 +1369,12 @@ namespace dbx
             std::vector<std::wstring> adds;
             for (auto const& k : kWKinds) adds.push_back(WAddButton(k));
             x += TileGrid(adds, 5, 128) + Caption(Str(L"wAddNote"));
-            x += WSidebar(wd.GetNamedObject(L"sidebar", JsonObject()));
+            // The sidebar has a page of its own (under Widgets in the navigation).
+            {
+                auto sb = wd.GetNamedObject(L"sidebar", JsonObject());
+                std::wstring desc = sb.GetNamedBoolean(L"on", false) ? Fill(Str(L"wSideLinkOn"), L"{n}", std::to_wstring((long long)sb.GetNamedNumber(L"count", 0))) : Str(L"wSideLinkOff");
+                x += Card(L"&#xE8A0;", Str(L"pageSidebar"), desc, Btn(L"GoSidebar", Str(L"wSideLinkBtn")));
+            }
             x += Section(Str(L"wYours"));
             if (list.Size() == 0) x += Note(Str(L"wNone"));
             bool anyCal = false;
@@ -2448,7 +2478,8 @@ namespace dbx
         }
 
         std::wstring PageWelcome();
-        struct Page { const wchar_t* tag; const wchar_t* title; const wchar_t* glyph; std::wstring (*build)(); const wchar_t* group; bool feature; const wchar_t* hero; const wchar_t* pic; };
+        // `parent`: a page under another in the navigation (Widgets › Sidebar).
+        struct Page { const wchar_t* tag; const wchar_t* title; const wchar_t* glyph; std::wstring (*build)(); const wchar_t* group; bool feature; const wchar_t* hero; const wchar_t* pic; const wchar_t* parent = nullptr; };
         const Page kPages[] = {
             { L"home", L"pageHome", L"&#xE80F;", PageHome, nullptr, false, nullptr, nullptr },
             { L"general", L"pageGeneral", L"&#xE713;", PageGeneral, nullptr, false, nullptr, nullptr },
@@ -2461,6 +2492,7 @@ namespace dbx
             { L"folder", L"pageFolder", L"&#xE8B7;", PageFolder, L"organize", true, L"heroFolder", L"folder" },
             { L"locks", L"pageLocks", L"&#xE72E;", PageLocks, L"organize", true, L"heroLocks", L"locks" },
             { L"widgets", L"pageWidgets", L"&#xECA5;", PageWidgets, L"desktop", false, L"heroWidgets", L"widgets" },
+            { L"sidebar", L"pageSidebar", L"&#xE8A0;", PageSidebar, L"desktop", false, L"heroSidebar", nullptr, L"widgets" },
             { L"pages", L"pagePages", L"&#xE7C4;", PagePages, L"desktop", true, L"heroPages", L"pages" },
             { L"above", L"pageAbove", L"&#xE8A0;", PageAbove, L"desktop", true, L"heroAbove", L"above" },
             { L"hide", L"pageHide", L"&#xE91B;", PageHide, L"desktop", true, L"heroHide", L"hide" },
@@ -2681,11 +2713,17 @@ namespace dbx
                 return L"<ImageIcon><ImageIcon.Source><SvgImageSource UriSource=\"ms-appx:///settings/icons/" + name +
                        L".svg\" RasterizePixelWidth=\"48\" RasterizePixelHeight=\"48\"/></ImageIcon.Source></ImageIcon>";
             };
-            auto item = [cur, icon](const Page& p)
+            std::function<std::wstring(const Page&)> item = [&item, cur, icon](const Page& p)
             {
+                // Pages under it (open while one of them shows, or it).
+                std::wstring kids;
+                bool open = false;
+                for (auto const& c : kPages)
+                    if (c.parent && std::wstring_view(c.parent) == p.tag) { kids += item(c); open |= &c == cur || &p == cur; }
                 return L"<NavigationViewItem Tag=\"" + std::wstring(p.tag) + L"\" Content=\"" + Str(p.title) + L"\"" + Sel(&p == cur) +
-                       L"><NavigationViewItem.Icon>" + (p.group ? icon(p.tag) : L"<FontIcon Glyph=\"" + std::wstring(p.glyph) + L"\"/>") +
-                       L"</NavigationViewItem.Icon></NavigationViewItem>";
+                       (open ? L" IsExpanded=\"True\"" : L"") +
+                       L"><NavigationViewItem.Icon>" + (p.group && !p.parent ? icon(p.tag) : L"<FontIcon Glyph=\"" + std::wstring(p.glyph) + L"\"/>") +
+                       L"</NavigationViewItem.Icon>" + (kids.empty() ? L"" : L"<NavigationViewItem.MenuItems>" + kids + L"</NavigationViewItem.MenuItems>") + L"</NavigationViewItem>";
             };
             auto footer = [](const Page& p) { std::wstring t = p.tag; return t == L"welcome" || t == L"bug" || t == L"about"; };
             // Home, General, Updates; a line; the groups, each open while one of its pages shows
@@ -2700,7 +2738,7 @@ namespace dbx
                      std::wstring(open ? L" IsExpanded=\"True\"" : L"") +
                      L"><NavigationViewItem.Icon>" + icon(gr.icon) + L"</NavigationViewItem.Icon><NavigationViewItem.MenuItems>";
                 for (auto const& c : kPages)
-                    if (c.group && std::wstring_view(c.group) == gr.id) x += item(c);
+                    if (c.group && !c.parent && std::wstring_view(c.group) == gr.id) x += item(c);
                 x += L"</NavigationViewItem.MenuItems></NavigationViewItem>";
             }
             // Welcome, Report a bug and About sit at the bottom of the pane, as in Windows' own apps.
@@ -4598,6 +4636,11 @@ namespace dbx
             OnSlider(root, L"SideBlur", [](double v) { Send(L"widget", 0, L"sidebar.look.blur", JsonValue::CreateNumberValue(v)); });
             OnSlider(root, L"SideRadius", [](double v) { Send(L"widget", 0, L"sidebar.look.radius", JsonValue::CreateNumberValue(v)); });
             OnToggle(root, L"SideShadow", L"widget", L"sidebar.look.shadow");
+            OnCombo(root, L"SideScheme", [](std::wstring v) { Send(L"widget", 0, L"sidebar.look.scheme", JsonValue::CreateStringValue(v)); });
+            OnCombo(root, L"SideSchemeAccent", [](std::wstring v) { Send(L"widget", 0, L"sidebar.look.schemeAccent", JsonValue::CreateStringValue(v)); });
+            OnToggle(root, L"SideSchemeWidgets", L"widget", L"sidebar.look.schemeWidgets");
+            OnSlider(root, L"SideMargin", [](double v) { Send(L"widget", 0, L"sidebar.look.margin", JsonValue::CreateNumberValue(v)); });
+            OnSlider(root, L"SideGap", [](double v) { Send(L"widget", 0, L"sidebar.look.gap", JsonValue::CreateNumberValue(v)); });
             auto events = wd.GetNamedObject(L"calendar", JsonObject()).GetNamedArray(L"events", JsonArray());
             for (uint32_t i = 0; i < events.Size(); i++)
                 if (auto b = Find<muxc::Button>(root, L"CalDel" + std::to_wstring(i)))
@@ -5364,9 +5407,10 @@ namespace dbx
                 OnClick(root, L"HomeUpdate", L"update", 0, L"install");
                 if (auto b = Find<muxc::Button>(root, L"HomeRules")) b.Click([](auto&&, auto&&) { GoTo(L"rules"); });
             }
-            else if (p == L"widgets")
+            else if (p == L"widgets" || p == L"sidebar")
             {
                 WireWidgets(root);
+                if (auto b = Find<muxc::Button>(root, L"GoSidebar")) b.Click([](auto&&, auto&&) { GoTo(L"sidebar"); });
             }
             else if (p == L"welcome")
             {

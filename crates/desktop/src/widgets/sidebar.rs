@@ -36,6 +36,7 @@ const SIDE_W: f32 = 392.0;
 const INNER: f32 = 344.0;
 /// The glass's inset from the screen's edges, and the widgets' from the glass's (all around, as
 /// between them).
+/// Room around its glass, and between its widgets (Settings: "margin", "gap").
 const MARGIN: f32 = 8.0;
 const PAD: f32 = 16.0;
 const GAP: f32 = 16.0;
@@ -198,7 +199,7 @@ impl App {
         if self.side_out() <= 0.001 {
             return None;
         }
-        Some(s.inflate(-MARGIN).offset(self.side_dx(), 0.0))
+        Some(s.inflate(-self.side_margin()).offset(self.side_dx(), 0.0))
     }
 
     /// The sidebar is out at `p` and takes the pointer there (over the boxes and icons).
@@ -237,7 +238,7 @@ impl App {
     /// `scroll` (each one's rect). One too wide for it takes its width (medium).
     pub fn side_relayout(&mut self) {
         let Some(strip) = self.side_strip() else { return };
-        let panel = strip.inflate(-MARGIN);
+        let panel = strip.inflate(-self.side_margin());
         for w in self.layout.sidebar.widgets.iter_mut() {
             if !side_fits(dims(w).0) {
                 w.size = "m".into();
@@ -265,7 +266,8 @@ impl App {
     /// in all.
     fn side_slots(&self, sizes: &[(f32, f32)]) -> (Vec<Rect>, f32) {
         let Some(strip) = self.side_strip() else { return (Vec::new(), 0.0) };
-        let panel = strip.inflate(-MARGIN);
+        let panel = strip.inflate(-self.side_margin());
+        let gap = self.side_gap();
         let x0 = panel.x + (panel.w - INNER) / 2.0;
         let top0 = panel.y + PAD;
         let mut top = top0;
@@ -275,19 +277,19 @@ impl App {
             if dw <= 164.5 {
                 if let Some((ry, rh)) = half.take() {
                     rects.push(Rect::new(x0 + INNER - dw, ry, dw, dh));
-                    top = ry + rh.max(dh) + GAP;
+                    top = ry + rh.max(dh) + gap;
                 } else {
                     rects.push(Rect::new(x0, top, dw, dh));
                     half = Some((top, dh));
-                    top += dh + GAP;
+                    top += dh + gap;
                 }
                 continue;
             }
             half = None;
             rects.push(Rect::new(x0 + (INNER - dw) / 2.0, top, dw, dh));
-            top += dh + GAP;
+            top += dh + gap;
         }
-        let content = if rects.is_empty() { 0.0 } else { top - GAP - top0 };
+        let content = if rects.is_empty() { 0.0 } else { top - gap - top0 };
         (rects, content)
     }
 
@@ -399,7 +401,7 @@ impl App {
 
     /// How far it scrolls: what does not fit.
     fn side_max_scroll(&self) -> f32 {
-        let view = self.side_strip().map(|s| s.h - 2.0 * MARGIN).unwrap_or(0.0);
+        let view = self.side_strip().map(|s| s.h - 2.0 * self.side_margin()).unwrap_or(0.0);
         (self.wid.side.content_h + 2.0 * PAD - view).max(0.0)
     }
 
@@ -434,7 +436,7 @@ impl App {
         if max <= 1.0 || self.side_out() <= 0.001 {
             return None;
         }
-        let panel = strip.inflate(-MARGIN).offset(self.side_dx(), 0.0);
+        let panel = strip.inflate(-self.side_margin()).offset(self.side_dx(), 0.0);
         let left = self.layout.sidebar.left;
         let edge = if left { panel.x + 4.0 } else { panel.right() - 4.0 };
         let zone = if left { Rect::new(strip.x, panel.y, edge + ZONE_W - strip.x, panel.h) } else { Rect::new(edge - ZONE_W, panel.y, strip.right() - edge + ZONE_W, panel.h) };
@@ -807,12 +809,52 @@ impl App {
 
     fn side_look(&self) -> Look {
         let opts = &self.layout.sidebar.look;
-        let own = opts.get("bg").is_some_and(|b| b == "glass");
+        let own = opts.get("bg").is_some_and(|b| b == "glass" || b == "scheme");
         let mut lk = self.look(&Widget { kind: "sidebar".into(), opts: opts.clone(), ..Default::default() });
         if !own {
             lk.bg = Bg::Boxes;
         }
+        if let Some(c) = self.side_scheme() {
+            lk.tint = gfx::hex(&c.bg).unwrap_or(lk.tint);
+            if !opts.contains_key("opacity") {
+                lk.opacity = 0.9;
+            }
+            super::scheme_text(&mut lk, &c);
+        }
         lk
+    }
+
+    /// Its color scheme (Settings › Widgets › Sidebar): this window's colors, the menus', or a
+    /// preset; None: its glass as chosen.
+    pub(super) fn side_scheme(&self) -> Option<menulook::WindowColors> {
+        let lk = &self.layout.sidebar.look;
+        if lk.get("bg").map(|s| s.as_str()) != Some("scheme") {
+            return None;
+        }
+        let look = match lk.get("scheme").map(|s| s.as_str()).unwrap_or("window") {
+            "window" => self.settings.window.palette_look(&self.settings.menu)?,
+            "menus" => self.settings.menu.clone(),
+            id => {
+                let mut l = menulook::MenuLook::default();
+                l.set_palette(id);
+                l.accent = lk.get("schemeAccent").cloned().unwrap_or_default();
+                l
+            }
+        };
+        look.window_roles(!self.light)
+    }
+
+    /// Whether the widgets in it take its scheme's colors too.
+    pub(super) fn side_scheme_widgets(&self) -> bool {
+        self.layout.sidebar.look.get("schemeWidgets").map(|s| s.as_str()) != Some("off")
+    }
+
+    fn side_margin(&self) -> f32 {
+        self.layout.sidebar.look.get("margin").and_then(|v| v.parse::<f32>().ok()).map(|m| m.clamp(0.0, 24.0)).unwrap_or(MARGIN)
+    }
+
+    fn side_gap(&self) -> f32 {
+        self.layout.sidebar.look.get("gap").and_then(|v| v.parse::<f32>().ok()).map(|g| g.clamp(4.0, 32.0)).unwrap_or(GAP)
     }
 
     /// Its corners (Settings › Widgets: the sidebar's look).
@@ -1089,8 +1131,34 @@ impl App {
         let num = |k: &str, d: f64| s.look.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
         let st = &self.settings.default_style;
         json!({ "on": s.on, "pinned": s.pinned, "left": s.left, "click": s.click, "screen": self.side_screen(), "screens": screens, "count": s.widgets.len(),
-                "look": { "bg": look("bg"), "color": look("color"), "opacity": num("opacity", st.opacity as f64), "blur": num("blur", st.blur as f64),
-                          "radius": num("radius", (radius() + 4.0) as f64), "radiusDef": (radius() + 4.0) as f64, "shadow": look("shadow") != "off" } })
+                "look": { "bg": look("bg"), "color": look("color"), "opacity": num("opacity", if look("bg") == "scheme" { 0.9 } else { st.opacity as f64 }), "blur": num("blur", st.blur as f64),
+                          "radius": num("radius", (radius() + 4.0) as f64), "radiusDef": (radius() + 4.0) as f64, "shadow": look("shadow") != "off",
+                          "scheme": if look("scheme").is_empty() { "window".to_string() } else { look("scheme") }, "schemeWidgets": look("schemeWidgets") != "off",
+                          "schemeAccent": self.side_scheme_accent(),
+                          "accents": self.side_scheme_accents(), "schemeOk": self.side_scheme().is_some(),
+                          "margin": num("margin", MARGIN as f64), "gap": num("gap", GAP as f64) } })
+    }
+
+    /// The accent of the sidebar's own preset, by name (its first unless one was chosen).
+    fn side_scheme_accent(&self) -> String {
+        let lk = &self.layout.sidebar.look;
+        let mut l = menulook::MenuLook::default();
+        l.set_palette(lk.get("scheme").map(|s| s.as_str()).unwrap_or("window"));
+        l.accent = lk.get("schemeAccent").cloned().unwrap_or_default();
+        l.accent_in(l.palette_for(!self.light)).to_string()
+    }
+
+    /// The accents of the sidebar's own preset, as [name, "#RRGGBB"] (none for "window" and "menus").
+    fn side_scheme_accents(&self) -> Value {
+        let lk = &self.layout.sidebar.look;
+        match lk.get("scheme").map(|s| s.as_str()).unwrap_or("window") {
+            "window" | "menus" => json!([]),
+            id => {
+                let mut l = menulook::MenuLook::default();
+                l.set_palette(id);
+                l.accents_json(!self.light)
+            }
+        }
     }
 
     /// A change on Settings › Widgets' sidebar part.
@@ -1112,7 +1180,7 @@ impl App {
                     Value::Bool(b) => if *b { String::new() } else { "off".into() },
                     _ => String::new(),
                 };
-                if !matches!(k.as_str(), "bg" | "color" | "opacity" | "blur" | "radius" | "shadow") {
+                if !matches!(k.as_str(), "bg" | "color" | "opacity" | "blur" | "radius" | "shadow" | "scheme" | "schemeAccent" | "schemeWidgets" | "margin" | "gap") {
                     return;
                 }
                 // (Its own glass starts from the boxes' look.)
@@ -1124,6 +1192,7 @@ impl App {
                         self.layout.sidebar.look.insert("color".into(), format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
                     }
                 }
+                let shape = k == "margin" || k == "gap";
                 self.side_change(|x| {
                     if v.is_empty() {
                         x.look.remove(&k);
@@ -1131,6 +1200,9 @@ impl App {
                         x.look.insert(k, v);
                     }
                 });
+                if shape {
+                    self.side_relayout();
+                }
             }
             _ => {}
         }
