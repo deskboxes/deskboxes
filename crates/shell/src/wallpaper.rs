@@ -15,6 +15,12 @@ pub struct MonitorWallpaper {
     pub color: u32,
 }
 
+/// Tests (DBX_TEST_WALLPAPER=<picture>): that picture on every monitor, filled, in place of the
+/// user's (a light wallpaper, without changing theirs).
+fn test_wallpaper() -> Option<String> {
+    std::env::var("DBX_TEST_WALLPAPER").ok().filter(|p| !p.is_empty())
+}
+
 pub fn monitors() -> Vec<MonitorWallpaper> {
     unsafe {
         let Ok(dw) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) else { return vec![] };
@@ -31,7 +37,10 @@ pub fn monitors() -> Vec<MonitorWallpaper> {
                 s
             });
             CoTaskMemFree(Some(id.0 as _));
-            v.push(MonitorWallpaper { rect, path: path.unwrap_or_default(), position: pos, color });
+            match test_wallpaper() {
+                Some(p) => v.push(MonitorWallpaper { rect, path: p, position: 4, color }),
+                None => v.push(MonitorWallpaper { rect, path: path.unwrap_or_default(), position: pos, color }),
+            }
         }
         v
     }
@@ -43,6 +52,9 @@ pub fn monitors() -> Vec<MonitorWallpaper> {
 /// good for the first frame; the caller checks with `monitors()` later.
 pub fn from_registry() -> (String, i32, u32) {
     use crate::reg;
+    if let Some(p) = test_wallpaper() {
+        return (p, 4, 0);
+    }
     let path = reg::get_string(r"Control Panel\Desktop", "WallPaper").unwrap_or_default();
     let style = reg::get_string(r"Control Panel\Desktop", "WallpaperStyle").and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(10);
     let tile = reg::get_string(r"Control Panel\Desktop", "TileWallpaper").map(|s| s.trim() == "1").unwrap_or(false);
