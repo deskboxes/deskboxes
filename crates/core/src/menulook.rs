@@ -387,6 +387,28 @@ impl MenuLook {
         (!o.is_empty()).then_some(Value::Object(o))
     }
 
+    /// The colors a window takes from this look (Settings, the widget sidebar) with Windows light
+    /// or dark: its background, text, hover, lines and accent, and whether it is dark. None when
+    /// its background or text is Windows' own.
+    pub fn window_colors(&self, dark: bool) -> Option<Value> {
+        let roles: BTreeMap<&str, String> = self.resolve(dark).into_iter().filter(|(_, c)| !c.is_empty()).collect();
+        let (bg, text) = (roles.get("bg")?.clone(), roles.get("text")?.clone());
+        let get = |k: &str| roles.get(k).cloned().unwrap_or_default();
+        let p = self.palette_for(dark);
+        let accent = if p.accents.is_empty() { get("check") } else { color_of(p, self.accent_in(p)) };
+        let is_dark = if p.accents.is_empty() { luminance(&bg) < 0.5 } else { p.dark };
+        Some(json!({
+            "dark": is_dark, "bg": bg, "text": text, "subtext": get("subtext"), "hover": get("hover"), "pressed": get("pressed"),
+            "line": get("separator"), "disabled": get("disabled"), "accent": accent,
+        }))
+    }
+
+    /// The accents of the palette in use, as [name, "#RRGGBB"].
+    pub fn accents_json(&self, dark: bool) -> Value {
+        let p = self.palette_for(dark);
+        Value::Array(p.accents.iter().map(|a| json!([a, color_of(p, a)])).collect())
+    }
+
     /// For the settings window: the values, what they come to with Windows light or dark, the
     /// palette's colors to pick from, and the presets.
     pub fn settings_json(&self, dark: bool) -> Value {
@@ -394,7 +416,7 @@ impl MenuLook {
         let roles = |l: &MenuLook| Value::Object(l.resolve(dark).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect());
         let p = self.palette_for(dark);
         let named: Vec<Value> = p.colors.iter().map(|(k, v)| json!([k, v])).collect();
-        let accents: Vec<Value> = p.accents.iter().map(|a| json!([a, color_of(p, a)])).collect();
+        let accents = self.accents_json(dark);
         let palettes: Vec<Value> = COLOR_PRESETS
             .iter()
             .map(|id| {
@@ -486,6 +508,12 @@ impl MenuLook {
         }
         true
     }
+}
+
+/// How light a "#RRGGBB" is, 0..1.
+fn luminance(c: &str) -> f32 {
+    let ch = |i: usize| u8::from_str_radix(c.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f32 / 255.0;
+    0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5)
 }
 
 fn is_hex(c: &str) -> bool {
