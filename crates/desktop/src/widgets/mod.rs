@@ -92,6 +92,22 @@ pub struct Look {
     pub red: Color,
 }
 
+/// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
+pub(super) fn scheme_text(lk: &mut Look, c: &menulook::WindowColors) {
+    let (white, black) = (rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0));
+    if let Some(t) = gfx::hex(&c.text) {
+        lk.light = !c.dark;
+        lk.fg = t;
+        lk.fg2 = gfx::hex(&c.subtext).unwrap_or(gfx::alpha(t, 0.74));
+        lk.fg3 = gfx::hex(&c.disabled).unwrap_or(gfx::alpha(t, 0.5));
+        lk.line = gfx::alpha(t, 0.14);
+    }
+    if let Some(a) = gfx::hex(&c.accent) {
+        lk.accent = a;
+        lk.on_accent = if gfx::lum(a) > 0.6 { black } else { white };
+    }
+}
+
 /// A part of a widget the pointer can press.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
@@ -461,6 +477,18 @@ impl App {
         }
         if w.kind == "media" {
             self.media_accent(w, &mut lk);
+        }
+        // In a sidebar with a color scheme: its card color, text and accent (its own colors, when
+        // chosen, still win).
+        if w.kind != "sidebar" && paper.is_none() && !sky && !album && self.in_sidebar(w.id) && self.side_scheme_widgets() {
+            if let Some(c) = self.side_scheme() {
+                if bg != Bg::None && !w.opts.contains_key("color") {
+                    lk.tint = gfx::hex(&c.hover).unwrap_or(lk.tint);
+                }
+                if w.opt("text").is_empty() && !weather {
+                    scheme_text(&mut lk, &c);
+                }
+            }
         }
         if let Some(c) = gfx::hex(w.opt("accent")) {
             lk.accent = c;
