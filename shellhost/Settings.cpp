@@ -824,6 +824,7 @@ namespace dbx
             // Options.
             x += Section(Str(L"updOptions"));
             x += Card(L"&#xE895;", Str(L"updAuto"), Str(L"updAutoDesc"), Toggle(L"UpdateAuto", up.GetNamedBoolean(L"auto", true)));
+            x += Card(L"&#xE7C1;", Str(L"updBeta"), Str(L"updBetaDesc"), Toggle(L"UpdateBeta", up.GetNamedBoolean(L"beta", false)));
             x += Card(L"&#xE946;", Str(L"updInstalled"), L"Deskboxes " + version,
                       L"<HyperlinkButton Content=\"" + Str(L"updAllReleases") + L"\" NavigateUri=\"https://github.com/deskboxes/deskboxes/releases\"/>");
             return x;
@@ -2513,7 +2514,11 @@ namespace dbx
                        L"<Canvas IsHitTestVisible=\"False\"><Border x:Name=\"WLabel\" Opacity=\"0\" Padding=\"10,4,10,5\" CornerRadius=\"12\""
                        L" Background=\"{ThemeResource SolidBackgroundFillColorQuarternaryBrush}\" BorderBrush=\"{ThemeResource SurfaceStrokeColorFlyoutBrush}\" BorderThickness=\"1\">"
                        L"<Border.OpacityTransition><ScalarTransition Duration=\"0:0:0.12\"/></Border.OpacityTransition>"
-                       L"<TextBlock x:Name=\"WLabelText\" Style=\"{StaticResource CaptionTextBlockStyle}\"/></Border></Canvas></Grid>"
+                       L"<TextBlock x:Name=\"WLabelText\" Style=\"{StaticResource CaptionTextBlockStyle}\"/></Border></Canvas>"
+                       L"<Button x:Name=\"WReplay\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Top\" Margin=\"0,12,12,0\" Padding=\"10,6\""
+                       L" ToolTipService.ToolTip=\"" + Str(L"welcomeReplay") + L"\" AutomationProperties.Name=\"" + Str(L"welcomeReplay") + L"\">"
+                       L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\"><FontIcon Glyph=\"&#xE768;\" FontSize=\"12\"/>"
+                       L"<TextBlock Text=\"" + Str(L"welcomeReplay") + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\"/></StackPanel></Button></Grid>"
                        L"<TextBlock x:Name=\"WTitle\" Text=\"" + Str(L"welcomeTitle") + L"\" Style=\"{StaticResource TitleLargeTextBlockStyle}\" HorizontalAlignment=\"Center\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"0,20,0,0\" AutomationProperties.HeadingLevel=\"Level1\"/>"
                        L"<TextBlock x:Name=\"WIntro\" Text=\"" + Str(L"welcomeIntro") + L"\" Style=\"{StaticResource BodyTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" MaxWidth=\"560\" HorizontalAlignment=\"Center\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"0,12,0,0\"/>"
                        L"<StackPanel x:Name=\"WBtns\" Orientation=\"Horizontal\" Spacing=\"8\" HorizontalAlignment=\"Center\" Margin=\"0,28,0,0\">" +
@@ -5006,6 +5011,16 @@ namespace dbx
                         Guarded(L"the welcome", [&] { start(); });
                     });
 
+            // Replay: the whole entrance again (its text too). None when Windows' animation effects are off.
+            if (auto replay = Find<muxc::Button>(root, L"WReplay"))
+            {
+                if (!animate) replay.Visibility(mux::Visibility::Collapsed);
+                replay.Click([st, reveal](auto&&, auto&&)
+                    {
+                        if (!st->scene || !st->started || !st->animate) return;
+                        Guarded(L"the welcome", [&] { st->scene->PlayIntro(); reveal(); });
+                    });
+            }
             hero.SizeChanged([st, start, weak = winrt::make_weak(hero)](auto&&, mux::SizeChangedEventArgs const& e)
                 {
                     auto h = weak.get();
@@ -5318,6 +5333,7 @@ namespace dbx
                 OnToggle(root, L"Autostart", L"app", L"autostart");
                 OnToggle(root, L"ExplorerMenus", L"app", L"explorerMenus");
                 OnToggle(root, L"UpdateAuto", L"update", L"auto");
+                OnToggle(root, L"UpdateBeta", L"update", L"beta");
                 OnClick(root, L"UpdateNow", L"update", 0, L"now");
                 OnClick(root, L"UpdateInstall", L"update", 0, L"install");
                 OnToggle(root, L"LockAll", L"app", L"lockAll");
