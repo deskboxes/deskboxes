@@ -1853,6 +1853,9 @@ namespace dbx
             std::wstring pos = se.GetNamedString(L"position", L"bottom").c_str();
             x += Card(L"&#xE8A0;", Str(L"searchPosition"), Str(L"searchPositionDesc"),
                       Combo(L"SearchPosition", pos == L"top" ? L"top" : L"bottom", { { L"bottom", Str(L"searchBottom") }, { L"top", Str(L"searchTop") } }));
+            x += Card(L"&#xE71E;", Str(L"searchIcon"), Str(L"searchIconDesc"), Toggle(L"SearchCollapsed", se.GetNamedBoolean(L"collapsed", false)));
+            if (se.GetNamedBoolean(L"moved", false))
+                x += Card(L"&#xE777;", Str(L"searchReset"), Str(L"searchResetDesc"), Btn(L"SearchReset", Str(L"searchResetBtn")));
             return x;
         }
 
@@ -5610,6 +5613,8 @@ namespace dbx
                 OnToggle(root, L"TypeSearch", L"search", L"typeToSearch");
                 OnToggle(root, L"SearchResults", L"search", L"results");
                 OnToggle(root, L"SearchHideToggle", L"search", L"hideToggle");
+                OnToggle(root, L"SearchCollapsed", L"search", L"collapsed");
+                OnClick(root, L"SearchReset", L"search", 0, L"reset");
                 OnCombo(root, L"SearchPosition", [](std::wstring v) { Send(L"search", 0, L"position", JsonValue::CreateStringValue(v)); });
             }
             else if (p == L"rollup")

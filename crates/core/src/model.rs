@@ -1062,13 +1062,20 @@ pub struct SearchSettings {
     pub hide_toggle: bool,
     /// "Hide the others" is on (kept from one search to the next).
     pub hide: bool,
-    /// Where the field is: "bottom" or "top" of the screen.
+    /// Where the field is: "bottom" or "top" of the screen (until it is dragged elsewhere).
     pub position: String,
+    /// Where the field was dragged to: its middle, as fractions of the screen's work area (None:
+    /// `position`).
+    pub at: Option<[f32; 2]>,
+    /// Its width at rest, DIPs (0: the usual).
+    pub width: f32,
+    /// At rest it is only a round magnifier (it opens on a click or typing).
+    pub collapsed: bool,
 }
 
 impl Default for SearchSettings {
     fn default() -> Self {
-        SearchSettings { field: true, type_to_search: true, results: true, hide_toggle: true, hide: false, position: "bottom".into() }
+        SearchSettings { field: true, type_to_search: true, results: true, hide_toggle: true, hide: false, position: "bottom".into(), at: None, width: 0.0, collapsed: false }
     }
 }
 

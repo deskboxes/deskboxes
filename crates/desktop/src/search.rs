@@ -6,6 +6,9 @@
 //! matches open; the best match is selected, ↑/↓ (or Tab) step through the matches, Enter opens
 //! the current one, Esc ends the search.
 //!
+//! The pill can be dragged anywhere (at rest, or by its magnifier when open), made wider or
+//! narrower by its ends, and dragged narrow enough it is only a round magnifier.
+//!
 //! The field opens into a panel (Settings › Search): how many were found and "Hide the others",
 //! type filters (chips), the matches best first (a click shows one, a double-click opens it), and
 //! "Make a box of these" / "Move to a box…".
@@ -18,6 +21,7 @@ use deskboxes_i18n::{t, S};
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+use windows::core::PCWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -31,6 +35,14 @@ const PILL_FADE_S: f32 = 0.12;
 const DIM_S: f32 = 0.15;
 const PILL_H: f32 = 34.0;
 const PILL_IDLE_W: f32 = 210.0;
+/// Narrowest the pill can be dragged; dragged narrower than `PILL_COLLAPSE_W`, it becomes a
+/// round magnifier (and wider again, a field).
+const PILL_MIN_W: f32 = 120.0;
+const PILL_COLLAPSE_W: f32 = 80.0;
+/// How far in from its ends the pill can be held to change its width, DIPs.
+const PILL_EDGE: f32 = 7.0;
+/// The magnifier's part of the pill (when open, it is where the pill is held to move it).
+const PILL_GRIP_W: f32 = 34.0;
 /// How strongly non-matches show while searching.
 const DIM_ALPHA: f32 = 0.22;
 /// The quiet pill's opacity.
@@ -211,28 +223,152 @@ impl App {
         !self.search.ed.text.iter().all(|c| c.is_whitespace()) || self.search.filter.is_some()
     }
 
-    /// The field is at the top of the screen (Settings › Search).
+    /// The field is in the top half of the screen (Settings › Search, or dragged there): its
+    /// panel opens downwards.
     pub fn search_on_top(&self) -> bool {
-        self.settings.search.position == "top"
+        match self.settings.search.at {
+            Some([_, fy]) => fy < 0.5,
+            None => self.settings.search.position == "top",
+        }
+    }
+
+    /// The pill's width at rest: as dragged, or a round magnifier.
+    fn pill_idle_w(&self) -> f32 {
+        let s = &self.settings.search;
+        if s.collapsed {
+            PILL_H
+        } else if s.width > 0.0 {
+            s.width.clamp(PILL_MIN_W, self.pill_max_w())
+        } else {
+            PILL_IDLE_W
+        }
+    }
+
+    fn pill_max_w(&self) -> f32 {
+        (self.work.w - 16.0).clamp(PILL_MIN_W, 1200.0)
     }
 
     fn pill_wide_w(&self) -> f32 {
-        (self.work.w * 0.5).clamp(PILL_IDLE_W, 440.0)
+        (self.work.w * 0.5).clamp(PILL_IDLE_W, 440.0).max(self.pill_idle_w())
+    }
+
+    /// The pill's middle: where it was dragged, or the middle of the bottom (top) of the screen.
+    fn pill_center(&self) -> Pt {
+        let w = self.work;
+        match self.settings.search.at {
+            Some([fx, fy]) => Pt { x: w.x + fx * w.w, y: w.y + fy * w.h },
+            None if self.settings.search.position == "top" => Pt { x: w.x + w.w / 2.0, y: w.y + 14.0 + PILL_H / 2.0 },
+            None => Pt { x: w.x + w.w / 2.0, y: w.bottom() - 16.0 - PILL_H / 2.0 },
+        }
+    }
+
+    /// A pill `w` wide around `c`, kept on the screen.
+    fn pill_rect_at(&self, c: Pt, w: f32) -> Rect {
+        let k = self.work;
+        let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
+        let y = (c.y - PILL_H / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - PILL_H).max(k.y + 4.0));
+        Rect::new(x.round(), y.round(), w.round(), PILL_H)
     }
 
     /// The pill, where it is drawn now (its width eases between quiet and open).
     pub fn pill_rect(&self) -> Rect {
-        let wide = self.pill_wide_w();
+        let (idle, wide) = (self.pill_idle_w(), self.pill_wide_w());
         let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
-        let (a, b) = if self.search.open { (PILL_IDLE_W, wide) } else { (wide, PILL_IDLE_W) };
-        let w = a + (b - a) * t;
-        let y = if self.search_on_top() { self.work.y + 14.0 } else { self.work.bottom() - PILL_H - 16.0 };
-        Rect::new((self.work.x + (self.work.w - w) / 2.0).round(), y.round(), w.round(), PILL_H)
+        let (a, b) = if self.search.open { (idle, wide) } else { (wide, idle) };
+        self.pill_rect_at(self.pill_center(), a + (b - a) * t)
+    }
+
+    /// The pill held at `p`: one of its ends (-1 left, 1 right: its width), or 0 (moving it).
+    /// None: the field itself (open, past the magnifier) takes the click.
+    fn pill_hold_at(&self, p: Pt) -> Option<i8> {
+        if !self.on_field(p) {
+            return None;
+        }
+        let r = self.pill_rect();
+        if !self.search.open {
+            return Some(if p.x < r.x + PILL_EDGE { -1 } else if p.x > r.right() - PILL_EDGE { 1 } else { 0 });
+        }
+        (p.x < r.x + PILL_GRIP_W).then_some(0)
+    }
+
+    /// The cursor over the pill, when it is not the text cursor: ↔ on its ends, ✥ where it moves.
+    pub fn pill_cursor(&self, p: Pt) -> Option<PCWSTR> {
+        if let crate::app::Drag::Pill { end, .. } = self.drag {
+            return Some(if end == 0 { IDC_SIZEALL } else { IDC_SIZEWE });
+        }
+        match self.pill_hold_at(p)? {
+            0 if self.search.open => Some(IDC_SIZEALL),
+            0 => Some(IDC_HAND),
+            _ => Some(IDC_SIZEWE),
+        }
+    }
+
+    /// A press on the pill at rest (or on the open pill's magnifier): held to move it or (at its
+    /// ends) to change its width; let go where it was, it opens (`pill_up`).
+    pub fn pill_down(&mut self, p: Pt) -> bool {
+        let Some(end) = self.pill_hold_at(p) else { return false };
+        self.end_rename(true);
+        self.drag = crate::app::Drag::Pill { start: p, orig: self.pill_rect(), end, moved: false };
+        true
+    }
+
+    /// The pill being moved, or its width changed (the other end stays).
+    pub fn pill_drag_move(&mut self, p: Pt) -> bool {
+        let crate::app::Drag::Pill { start, orig, end, moved } = self.drag else { return false };
+        let (dx, dy) = (p.x - start.x, p.y - start.y);
+        if !moved && dx.abs() < 4.0 && dy.abs() < 4.0 {
+            return true;
+        }
+        let k = self.work;
+        let (c, w) = if end == 0 {
+            (Pt { x: orig.x + orig.w / 2.0 + dx, y: orig.y + orig.h / 2.0 + dy }, orig.w)
+        } else {
+            let raw = if end > 0 { orig.w + dx } else { orig.w - dx };
+            let collapse = raw < PILL_COLLAPSE_W;
+            let w = if collapse { PILL_H } else { raw.clamp(PILL_MIN_W, self.pill_max_w()) };
+            let s = &mut self.settings.search;
+            s.collapsed = collapse;
+            if !collapse {
+                s.width = w;
+            }
+            (Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w)
+        };
+        let r = self.pill_rect_at(c, w);
+        let m = Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
+        self.settings.search.at = Some([((m.x - k.x) / k.w.max(1.0)).clamp(0.0, 1.0), ((m.y - k.y) / k.h.max(1.0)).clamp(0.0, 1.0)]);
+        self.drag = crate::app::Drag::Pill { start, orig, end, moved: true };
+        self.invalidate();
+        true
+    }
+
+    /// The pill let go: kept where it was dragged, or (not moved) opened.
+    pub fn pill_up(&mut self) -> bool {
+        let crate::app::Drag::Pill { start, moved, .. } = self.drag else { return false };
+        self.drag = crate::app::Drag::None;
+        if moved {
+            self.save_settings_soon();
+            self.invalidate();
+        } else if self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(start) {
+            self.close_search();
+            self.open_search(None);
+        } else {
+            self.open_search(None);
+        }
+        true
+    }
+
+    /// The field back where Settings › Search puts it, as wide as usual.
+    pub fn reset_pill(&mut self) {
+        let s = &mut self.settings.search;
+        s.at = None;
+        s.width = 0.0;
+        s.collapsed = false;
+        self.invalidate();
     }
 
     /// How far the pages pill moves down to stay clear of a search field at the top.
     pub fn search_top_room(&self) -> f32 {
-        if self.search_on_top() && self.pill_shown() {
+        if self.search_on_top() && self.pill_shown() && self.pill_rect().y < self.work.y + 40.0 {
             PILL_H + 8.0
         } else {
             0.0
@@ -874,9 +1010,10 @@ impl App {
             r::fill_round(dc, rf(p.inflate(-1.0)), rad - 1.0, rgba(ar, ag, ab, 1.0))?;
             r::pop_clip(dc);
         }
-        // Magnifier.
+        // Magnifier (in the middle of a collapsed pill).
         if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E721}", 20.0, 20.0, 1, true) {
-            r::draw_text(dc, &g, p.x + 12.0, p.y + (p.h - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.8, ..fg })?;
+            let gx = p.x + ((p.w - r::text_width(&g)) / 2.0).min(12.0);
+            r::draw_text(dc, &g, gx, p.y + (p.h - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.8, ..fg })?;
         }
         r::push_clip(dc, rf(Rect::new(p.x + 34.0, p.y, (p.w - 34.0 - if global && self.searching() { 34.0 } else { 12.0 }).max(0.0), p.h)));
         if global && self.searching() {
@@ -1037,7 +1174,7 @@ impl App {
         let top = self.search_on_top();
         let pill = self.pill_rect();
         let w = self.pill_wide_w();
-        let x = (self.work.x + (self.work.w - w) / 2.0).round();
+        let x = (pill.x + pill.w / 2.0 - w / 2.0).clamp(self.work.x + 8.0, (self.work.right() - 8.0 - w).max(self.work.x + 8.0)).round();
         let (ix, iw) = (x + PANEL_PAD, w - 2.0 * PANEL_PAD);
         let picking = self.search.picking;
         let count = if picking { self.move_targets().len() } else { self.search.matches.len() };
