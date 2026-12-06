@@ -145,12 +145,8 @@ impl App {
             log::warn!("restore layout {id}: not found");
             return;
         };
-        let present: Vec<ItemKey> = self.items.keys().cloned().collect();
         self.scroll.clear();
-        self.change_layout(|l, g| {
-            *l = m;
-            layout::reconcile(l, &present, g);
-        });
+        self.replace_saved_layout(m);
         log::info!("restored layout {id}");
     }
 

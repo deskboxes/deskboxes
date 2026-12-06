@@ -79,7 +79,7 @@ pub fn scan(dirs: &[DirSpec], f: Filters) -> (Vec<Entry>, Vec<PathBuf>) {
     let mut out = Vec::new();
     let mut failed = Vec::new();
     for d in dirs {
-        let pat = wide(&format!("{}\\*", d.path.display()));
+        let pat = wide(&d.path.join("*").to_string_lossy());
         let mut fd = WIN32_FIND_DATAW::default();
         let h = unsafe { FindFirstFileExW(pcw(&pat), FindExInfoBasic, &mut fd as *mut _ as _, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) };
         let h = match h {
@@ -102,7 +102,7 @@ pub fn scan(dirs: &[DirSpec], f: Filters) -> (Vec<Entry>, Vec<PathBuf>) {
             let skip = name == "." || name == ".." || (hidden && !f.show_hidden) || (hidden && system && !f.show_super_hidden);
             if !skip {
                 out.push(Entry {
-                    path: format!("{}\\{}", d.path.display(), name),
+                    path: d.path.join(&name).to_string_lossy().into_owned(),
                     name,
                     attrs: a,
                     size: ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64,
@@ -188,33 +188,57 @@ fn from_buf(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..n])
 }
 
-/// A .lnk's target (a path, or a shell item's parsing name such as a Store app's) and its
-/// arguments after a space. Only read, never resolved (no searching for a moved target).
-fn lnk_target(path: &str) -> Option<String> {
-    use windows::core::Interface;
-    use windows::Win32::System::Com::*;
-    unsafe {
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        let pf: IPersistFile = sl.cast().ok()?;
-        pf.Load(pcw(&wide(path)), STGM_READ).ok()?;
-        let mut buf = vec![0u16; 2048];
-        let mut target = if sl.GetPath(&mut buf, std::ptr::null_mut(), 0).is_ok() { from_buf(&buf) } else { String::new() };
-        if target.is_empty() {
-            if let Ok(pidl) = sl.GetIDList() {
-                if !pidl.is_null() {
-                    if let Ok(n) = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING) {
-                        target = n.to_string().unwrap_or_default();
-                        CoTaskMemFree(Some(n.0 as _));
+/// Reusable COM `IShellLinkW` + `IPersistFile` + scratch buffer for scanning many `.lnk` files
+/// on one COM-initialized thread. Drop BEFORE calling `CoUninitialize`.
+pub struct LinkReader {
+    sl: IShellLinkW,
+    pf: windows::Win32::System::Com::IPersistFile,
+    buf: Vec<u16>,
+}
+
+impl LinkReader {
+    pub fn new() -> Option<Self> {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::*;
+        unsafe {
+            let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let pf: IPersistFile = sl.cast().ok()?;
+            Some(Self { sl, pf, buf: vec![0u16; 2048] })
+        }
+    }
+
+    pub fn target(&mut self, path: &str) -> Option<String> {
+        use windows::Win32::System::Com::*;
+        unsafe {
+            self.pf.Load(pcw(&wide(path)), STGM_READ).ok()?;
+            self.buf[0] = 0;
+            let mut target = if self.sl.GetPath(&mut self.buf, std::ptr::null_mut(), 0).is_ok() { from_buf(&self.buf) } else { String::new() };
+            if target.is_empty() {
+                if let Ok(pidl) = self.sl.GetIDList() {
+                    if !pidl.is_null() {
+                        if let Ok(n) = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING) {
+                            target = n.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(n.0 as _));
+                        }
+                        CoTaskMemFree(Some(pidl as _));
                     }
-                    CoTaskMemFree(Some(pidl as _));
                 }
             }
+            self.buf[0] = 0;
+            let args = if self.sl.GetArguments(&mut self.buf).is_ok() { from_buf(&self.buf) } else { String::new() };
+            let args = args.trim();
+            Some(if args.is_empty() { target } else { format!("{target} {args}") })
         }
-        buf.fill(0);
-        let args = if sl.GetArguments(&mut buf).is_ok() { from_buf(&buf) } else { String::new() };
-        let args = args.trim();
-        Some(if args.is_empty() { target } else { format!("{target} {args}") })
     }
+}
+
+/// A .lnk's target (a path, or a shell item's parsing name such as a Store app's) and its
+/// arguments after a space. Only read, never resolved (no searching for a moved target).
+fn lnk_target(path: &str, links: Option<&mut LinkReader>) -> Option<String> {
+    if let Some(r) = links {
+        return r.target(path);
+    }
+    LinkReader::new()?.target(path)
 }
 
 /// The URL in an internet shortcut's text: `URL=` in its `[InternetShortcut]` section.
@@ -249,13 +273,13 @@ fn url_target(path: &str) -> Option<String> {
 /// Where a desktop shortcut leads (`Item::link`), for sorting rules. Not read for icons in a
 /// folder box (rules never sort those), nor for files only in the cloud (reading would
 /// download them).
-fn link_of(e: &Entry, kind: ItemKind, ext: &str) -> String {
+fn link_of(e: &Entry, kind: ItemKind, ext: &str, links: Option<&mut LinkReader>) -> String {
     const NOT_LOCAL: u32 = 0x1000 | 0x40000 | 0x400000; // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
     if e.attrs & NOT_LOCAL != 0 || e.source == Source::Folder {
         return String::new();
     }
     let link = match kind {
-        ItemKind::Shortcut => lnk_target(&e.path),
+        ItemKind::Shortcut => lnk_target(&e.path, links),
         ItemKind::UrlFile => url_target(&e.path),
         ItemKind::File if ext == ".website" => url_target(&e.path),
         _ => None,
@@ -263,13 +287,12 @@ fn link_of(e: &Entry, kind: ItemKind, ext: &str) -> String {
     link.unwrap_or_default()
 }
 
-/// Full item for an entry (one CreateFile + one shell item, and a shortcut's target; run on a
-/// worker).
-pub fn item_from_entry(e: &Entry) -> Item {
+/// Full item for an entry, reusing `links` across shortcuts on the same COM thread.
+pub fn item_from_entry_with(e: &Entry, links: Option<&mut LinkReader>) -> Item {
     let kind = kind_of(e);
     let ext = if kind == ItemKind::Folder { String::new() } else { Path::new(&e.name).extension().map(|x| format!(".{}", x.to_string_lossy().to_lowercase())).unwrap_or_default() };
     Item {
-        link: link_of(e, kind, &ext),
+        link: link_of(e, kind, &ext, links),
         key: file_key(&e.path),
         display_name: display_name(&e.path).unwrap_or_else(|| e.name.clone()),
         parsing_name: e.path.clone(),
@@ -281,6 +304,12 @@ pub fn item_from_entry(e: &Entry) -> Item {
         source: e.source,
         icon: 0,
     }
+}
+
+/// Full item for an entry (one CreateFile + one shell item, and a shortcut's target; run on a
+/// worker).
+pub fn item_from_entry(e: &Entry) -> Item {
+    item_from_entry_with(e, None)
 }
 
 /// Virtual desktop items and whether Windows shows them by default (Desktop Icon Settings).

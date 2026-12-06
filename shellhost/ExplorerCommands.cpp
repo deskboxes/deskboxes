@@ -23,7 +23,8 @@ namespace dbx
         std::string buf((size_t)sz.QuadPart, '\0');
         DWORD rd = 0; ReadFile(f, buf.data(), (DWORD)buf.size(), &rd, nullptr);
         CloseHandle(f);
-        if (buf.size() >= 3 && (unsigned char)buf[0] == 0xEF) buf.erase(0, 3);
+        buf.resize(rd);
+        if (buf.rfind("\xEF\xBB\xBF", 0) == 0) buf.erase(0, 3);
         return Utf8ToWide(buf);
     }
 
@@ -197,32 +198,35 @@ namespace dbx
             Log(L"packaged registrations: %zu from the cache in %.1f ms (a scan checks them meanwhile)", g_regs.size(), NowMs() - t0);
         }
         else g_scan = promise->get_future().share();
-        std::thread([ui, hit, promise, ready, changed]
+        std::thread([ui, hit, promise, ready, changed]() mutable
         {
             // Background work: menus and Settings come first.
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            bool ok = true;
-            auto v = ScanPackaged(&ok);
-            winrt::uninit_apartment();
-            if (!hit) promise->set_value(v);
-            ui.TryEnqueue([v = std::move(v), ok, hit, ready, changed]() mutable
             {
-                if (!hit)
+                bool ok = true;
+                auto v = ScanPackaged(&ok);
+                if (!hit) promise->set_value(v);
+                ui.TryEnqueue([v = std::move(v), ok, hit, ready, changed]() mutable
                 {
-                    // (A menu may have taken it already: LoadPackagedRegistrations.)
-                    if (!g_regsLoaded) { g_regs = v; g_regsLoaded = true; }
-                    g_scan = {};
-                    if (ok) WriteCache(v);
-                    if (ready) ready();
-                    return;
-                }
-                if (!ok || SameRegs(v, g_regs)) return;
-                Log(L"packaged registrations changed since the cache (%zu -> %zu): menus use the new ones", g_regs.size(), v.size());
-                g_regs = std::move(v);
-                WriteCache(g_regs);
-                if (changed) changed();
-            });
+                    if (!hit)
+                    {
+                        // (A menu may have taken it already: LoadPackagedRegistrations.)
+                        if (!g_regsLoaded) { g_regs = v; g_regsLoaded = true; }
+                        g_scan = {};
+                        if (ok) WriteCache(v);
+                        if (ready) ready();
+                        return;
+                    }
+                    if (!ok || SameRegs(v, g_regs)) return;
+                    Log(L"packaged registrations changed since the cache (%zu -> %zu): menus use the new ones", g_regs.size(), v.size());
+                    g_regs = std::move(v);
+                    WriteCache(g_regs);
+                    if (changed) changed();
+                });
+                ui = nullptr;
+            }
+            winrt::uninit_apartment();
         }).detach();
         if (hit && ready) ready();
     }
@@ -412,15 +416,19 @@ namespace dbx
         { DropCommand(c); return false; } // surrogate went away; re-activated next time
         if (SUCCEEDED(hr) && (st & ECS_HIDDEN)) { Log(L"command hidden by GetState (items %p)", items); return false; } // title is not meaningful when hidden
         if (FAILED(hr)) Log(L"GetState failed 0x%08X (items %p); shown enabled", hr, items);
+        EXPCMDFLAGS fl = 0; c->GetFlags(&fl);
+        if (fl & ECF_ISSEPARATOR)
+        {
+            e.separator = true;
+            return true;
+        }
         PWSTR p = nullptr;
         if (FAILED(c->GetTitle(items, &p))) return false;
         std::wstring raw = TakeCoString(p);
         e.text = StripMnemonic(raw, &e.accessKey);
         p = nullptr;
         if (SUCCEEDED(c->GetIcon(items, &p))) e.iconRef = TakeCoString(p);
-        EXPCMDFLAGS fl = 0; c->GetFlags(&fl);
         e.hasSubmenu = (fl & ECF_HASSUBCOMMANDS) != 0;
-        e.separator = (fl & ECF_ISSEPARATOR) != 0;
         e.shield = (fl & ECF_HASLUASHIELD) != 0;
         e.disabled = SUCCEEDED(hr) && (st & ECS_DISABLED);
         e.checked = SUCCEEDED(hr) && (st & ECS_CHECKED);
@@ -493,6 +501,28 @@ namespace dbx
         if (ReadPrefDword(base + L"Preferences\\extensions\\" + family, L"Enabled", v)) return v != 0;
         if (ReadPrefDword(base + L"DefaultState\\extensions\\" + family, L"Enabled", v)) return v != 0;
         return false;
+    }
+
+    int MenuPreference(const std::wstring& name)
+    {
+        // Settings > Personalization > Context menu (26H2): Preferences\NAME (or verbs\VERB) has
+        // Enabled; DefaultState holds what Windows starts with. Read at every menu: a switch
+        // turned there shows in the next one.
+        const std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ContextMenu\\";
+        DWORD v = 0;
+        if (ReadPrefDword(base + L"Preferences\\" + name, L"Enabled", v)) return v != 0;
+        if (ReadPrefDword(base + L"DefaultState\\" + name, L"Enabled", v)) return v != 0;
+        return -1;
+    }
+
+    bool VerbTurnedOff(const std::wstring& verb)
+    {
+        if (verb.empty()) return false;
+        std::wstring v = verb;
+        for (auto& c : v) c = (wchar_t)towlower(c);
+        // (One switch, "Rotate", for both ways.)
+        if (v == L"rotate270") v = L"rotate90";
+        return MenuPreference(L"verbs\\" + v) == 0;
     }
 
     // Windows' feature (velocity) state, as ViVeTool reads it: 2 on, 1 off, 0 not configured,

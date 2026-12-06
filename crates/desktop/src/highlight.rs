@@ -7,7 +7,6 @@ use crate::draw::{rf, Theme};
 use deskboxes_core::select::{Ramp, SelectSettings, BASE_HOVER, BASE_STRENGTH};
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color};
-use std::collections::HashMap;
 use std::time::Instant;
 use deskboxes_render::Dc;
 
@@ -23,9 +22,16 @@ struct Level {
 }
 
 /// The icons pointed at, selected, or fading back from that.
-#[derive(Default)]
 pub struct Highlights {
-    map: HashMap<ItemKey, Level>,
+    map: deskboxes_core::fast::FastMap<ItemKey, Level>,
+    /// Sampled once per frame in `update_highlights`.
+    frame_now: Instant,
+}
+
+impl Default for Highlights {
+    fn default() -> Self {
+        Self { map: Default::default(), frame_now: Instant::now() }
+    }
 }
 
 /// The mark's colors on the desktop or in one box.
@@ -113,11 +119,16 @@ impl App {
             return;
         }
         let now = Instant::now();
+        self.highlights.frame_now = now;
         let (hover, sel) = (self.hover.as_ref(), &self.sel);
+        let cur = self.cur;
         let map = &mut self.highlights.map;
         let mut changed = false;
         for (k, l) in map.iter_mut() {
             let (h, s) = (level(hover == Some(k)), level(sel.is_selected(k)));
+            if h > 0.0 || s > 0.0 {
+                l.screen = cur;
+            }
             changed |= h != l.hover.target() || s != l.sel.target();
             l.hover.go(h, now);
             l.sel.go(s, now);
@@ -125,7 +136,7 @@ impl App {
         map.retain(|_, l| l.hover.target() > 0.0 || l.sel.target() > 0.0 || l.hover.running(now) || l.sel.running(now));
         for k in sel.set.iter().chain(hover) {
             if !map.contains_key(k) {
-                let mut l = Level { hover: Ramp::at(0.0, now), sel: Ramp::at(0.0, now), screen: self.cur };
+                let mut l = Level { hover: Ramp::at(0.0, now), sel: Ramp::at(0.0, now), screen: cur };
                 l.hover.go(level(hover == Some(k)), now);
                 l.sel.go(level(sel.is_selected(k)), now);
                 map.insert(k.clone(), l);
@@ -143,7 +154,7 @@ impl App {
 
     /// A mark on the screen being drawn is fading.
     pub fn highlight_animating(&self) -> bool {
-        let now = Instant::now();
+        let now = self.highlights.frame_now;
         self.highlights.map.values().any(|l| l.screen == self.cur && (l.hover.running(now) || l.sel.running(now)))
     }
 
@@ -152,7 +163,7 @@ impl App {
         if !self.settings.select.animates() {
             return (level(self.hover.as_ref() == Some(k)), level(self.sel.is_selected(k)));
         }
-        let now = Instant::now();
+        let now = self.highlights.frame_now;
         self.highlights.map.get(k).map_or((0.0, 0.0), |l| (l.hover.value(now), l.sel.value(now)))
     }
 

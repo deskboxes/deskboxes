@@ -19,7 +19,7 @@ use deskboxes_shell::{autostart, hide, reg};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
@@ -28,7 +28,6 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Deskboxes";
-pub const RUN_VALUE: &str = "Deskboxes";
 pub const MANIFEST: &str = "install.json";
 pub const UNINSTALLER: &str = "uninstall.exe";
 pub const WATCHDOG: &str = "deskboxes-watchdog.exe";
@@ -177,19 +176,22 @@ pub fn os() -> Os {
         Some("8") => return Os::Older,
         _ => {}
     }
-    // Windows 10 and 11 have CurrentMajorVersionNumber (10); older ones don't.
-    let major = {
-        let (k, v) = (HSTRING::from(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), HSTRING::from("CurrentMajorVersionNumber"));
-        let mut d = 0u32;
-        let mut sz = 4u32;
-        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut d as *mut _ as _), Some(&mut sz)) };
-        if r.is_ok() { d } else { 0 }
-    };
-    match (major, windows_build()) {
-        (m, _) if m < 10 => Os::Older,
-        (_, b) if b >= 22000 => Os::Win11,
-        _ => Os::Win10,
-    }
+    static DETECTED: std::sync::OnceLock<Os> = std::sync::OnceLock::new();
+    *DETECTED.get_or_init(|| {
+        // Windows 10 and 11 have CurrentMajorVersionNumber (10); older ones don't.
+        let major = {
+            let (k, v) = (HSTRING::from(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), HSTRING::from("CurrentMajorVersionNumber"));
+            let mut d = 0u32;
+            let mut sz = 4u32;
+            let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut d as *mut _ as _), Some(&mut sz)) };
+            if r.is_ok() { d } else { 0 }
+        };
+        match (major, windows_build()) {
+            (m, _) if m < 10 => Os::Older,
+            (_, b) if b >= 22000 => Os::Win11,
+            _ => Os::Win10,
+        }
+    })
 }
 
 fn reg_hklm_string(key: &str, value: &str) -> Option<String> {
@@ -250,7 +252,9 @@ struct Manifest {
 }
 
 fn read_manifest(dir: &Path) -> Option<Manifest> {
-    serde_json::from_slice(&std::fs::read(dir.join(MANIFEST)).ok()?).ok()
+    let mut m: Manifest = serde_json::from_slice(&std::fs::read(dir.join(MANIFEST)).ok()?).ok()?;
+    m.files.retain(|f| crate::payload::valid_relative_path(f));
+    Some(m)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -358,7 +362,13 @@ pub fn app_running() -> bool {
 
 fn wait_or_kill(pid: u32, wait_ms: u32) -> bool {
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) else { return false };
+        if pid == 0 {
+            return false;
+        }
+        let p = match OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) {
+            Ok(p) => p,
+            Err(e) => return e.code() == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0),
+        };
         let mut ok = WaitForSingleObject(p, wait_ms) == WAIT_OBJECT_0;
         if !ok {
             log(&format!("pid {pid} did not exit in {wait_ms} ms; terminating"));
@@ -622,7 +632,7 @@ fn remove_shortcut_if_ours(dir: Option<&Path>) {
     // Ours if it points into our folder (or we don't know the folder), or its target is gone.
     let target = shortcut_target(&link);
     let ours = match (&target, dir) {
-        (Some(t), Some(d)) => t.starts_with(d) || !t.exists(),
+        (Some(t), Some(d)) => t.ancestors().skip(1).any(|a| same_dir(a, d)) || !t.exists(),
         _ => true,
     };
     if ours {
@@ -643,11 +653,11 @@ fn shortcut_target(link: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Is the Run value ours (points into `dir`, or at a watchdog that no longer exists)?
+/// Is the autostart entry ours (points into `dir`, or at an exe that no longer exists)?
 fn run_value_ours(dir: &Path) -> bool {
-    let Some(t) = autostart::target().or_else(|| reg::get_string(reg::RUN, RUN_VALUE)) else { return false };
+    let Some(t) = autostart::any_target() else { return false };
     let p = PathBuf::from(t.trim_start_matches('"').split('"').next().unwrap_or(""));
-    p.starts_with(dir) || !p.exists()
+    p.ancestors().any(|a| same_dir(a, dir)) || !p.exists()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -807,7 +817,7 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
     report(Report::Step(Step::Registering));
     let wd = o.dir.join(WATCHDOG);
     if o.autostart {
-        let how = autostart::enable(&wd).map_err(|e| Failure::Other(e.to_string()))?;
+        let how = autostart::enable(&o.dir.join(CORE)).map_err(|e| Failure::Other(e.to_string()))?;
         log(&format!("autostart: {how}"));
     } else if run_value_ours(&o.dir) || old.as_ref().map(|i| run_value_ours(&i.dir)).unwrap_or(false) {
         autostart::disable();
@@ -857,21 +867,26 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
 fn remove_files(dir: &Path) -> Vec<PathBuf> {
     let mut failed = vec![];
     let me = std::env::current_exe().ok();
-    let mut files: Vec<String> = read_manifest(dir).map(|m| m.files).unwrap_or_default();
-    files.push(MANIFEST.into());
-    files.push(UNINSTALLER.into());
+    let files: Vec<String> = read_manifest(dir).map(|m| m.files).unwrap_or_default();
+    let running = me.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
     remove_old_staging(dir);
-    for f in &files {
+    let special = |f: &str| f.eq_ignore_ascii_case(MANIFEST) || f.eq_ignore_ascii_case(UNINSTALLER);
+    for f in files.iter().filter(|f| !special(f)).map(String::as_str).chain([UNINSTALLER, MANIFEST]) {
+        if special(f) && !failed.is_empty() {
+            break;
+        }
         let p = dir.join(f);
-        if Some(&p) == me.as_ref() || !p.exists() {
+        if !p.exists() || running.as_ref().is_some_and(|exe| std::fs::canonicalize(&p).is_ok_and(|p| p == *exe)) {
             continue;
         }
         if std::fs::remove_file(&p).is_err() {
             // In use (Explorer keeps the desktop-menu DLL loaded for a while): a file in use can
             // still be moved; out of the folder it goes, to the temp folder Windows cleans.
             let aside = std::env::temp_dir().join(format!("deskboxes-removed-{}-{}", std::process::id(), f.replace(['\\', '/'], "_")));
-            if std::fs::rename(&p, &aside).is_err() {
-                failed.push(p.clone());
+            if let Err(e) = std::fs::rename(&p, &aside) {
+                if e.raw_os_error() != Some(ERROR_NOT_SAME_DEVICE.0 as i32) || move_aside(&p).is_err() {
+                    failed.push(p.clone());
+                }
             }
         }
         if let Some(parent) = p.parent() {
@@ -897,13 +912,14 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     log(&format!("uninstall from {} (remove data={})", o.dir.display(), o.remove_data));
     report(Report::Step(Step::Restoring));
     report(Report::Fraction(0.0));
+    // Remove/stop the logon task before stopping the core so Action 2 (`--after`) does not race with file removal.
+    if run_value_ours(&o.dir) {
+        autostart::disable_and_stop();
+    }
     stop_app(Some(&o.dir))?;
     report(Report::Fraction(0.3));
 
     report(Report::Step(Step::Cleanup));
-    if run_value_ours(&o.dir) {
-        autostart::disable();
-    }
     unregister_menu_package();
     deskboxes_shell::turnon::remove_verb();
     // Deskboxes' classic desktop menu handler and its copies (one Explorer still has loaded stays
@@ -913,7 +929,6 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     remove_shortcut_if_ours(Some(&o.dir));
     // (An answer Deskboxes never started to take over.)
     deskboxes_shell::reg::delete_value(deskboxes_shell::telemetry::SETUP_VALUE.0, deskboxes_shell::telemetry::SETUP_VALUE.1);
-    delete_key(UNINSTALL_KEY);
     report(Report::Fraction(0.45));
 
     report(Report::Step(Step::Removing));
@@ -934,6 +949,7 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
         log(&format!("could not remove: {failed:?}"));
         return Err(Failure::Other(format!("{} file(s) could not be removed, e.g. {}", failed.len(), failed[0].display())));
     }
+    delete_key(UNINSTALL_KEY);
     log("uninstall done");
     Ok(())
 }
@@ -942,7 +958,7 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
 /// the folder (if empty).
 pub fn schedule_self_delete(dir: &Path) {
     let Ok(me) = std::env::current_exe() else { return };
-    if !me.starts_with(dir) {
+    if !me.ancestors().skip(1).any(|a| same_dir(a, dir)) {
         return;
     }
     use std::os::windows::process::CommandExt;

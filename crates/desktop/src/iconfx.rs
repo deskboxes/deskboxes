@@ -72,6 +72,8 @@ pub struct FxCache {
 
 impl FxCache {
     /// GPU memory for recolored icons, at most.
+    // (24 MB was tried: with hundreds of tinted icons at 150 % the ones in view no longer fit, and
+    // they were recolored again every frame.)
     const BUDGET: usize = 96 << 20;
 
     pub fn get(&mut self, k: &(u32, u32, u8)) -> Option<deskboxes_render::Bitmap> {
@@ -240,7 +242,9 @@ impl App {
             // Frames only when the box left or entered shows it (its icons or itself blend and
             // come back on hover); else the new state holds at once.
             let s = &self.settings.icons;
-            let shows = s.full_on_hover && [on, self.blend_hover.0].into_iter().flatten().any(|id| self.box_by_id(id).is_some_and(|b| self.blends(Some(b))));
+            let look = &self.settings.look;
+            let shows = look.titles_on_hover || look.scroll_on_hover
+                || (s.full_on_hover && [on, self.blend_hover.0].into_iter().flatten().any(|id| self.box_by_id(id).is_some_and(|b| self.blends(Some(b)))));
             self.blend_hover = (on, self.blend_hover.0, if shows { Instant::now() } else { settled() });
             if shows {
                 crate::anim::set(true);

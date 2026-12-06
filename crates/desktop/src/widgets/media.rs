@@ -5,14 +5,23 @@
 //! A thread of its own talks to Windows (GlobalSystemMediaTransportControlsSessionManager) while
 //! a widget shows what plays: Windows tells it when that changes (and it looks every 10 seconds,
 //! for apps that do not say).
+//!
+//! Apps say things a little at a time: a new song's title comes before its cover, and a pause is
+//! done a moment after it is asked for. So the cover is read again whenever the app says something
+//! changed and a second and three seconds after a new song (kept only when its bytes differ), and
+//! a play or pause asked for here is shown as asked until the app says so (at most 2 seconds),
+//! never what the app still said just before.
 
 use super::data::Got;
-use super::gfx::{alpha, rf, round_clipped, Face};
+mod style;
+pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
+
+use super::gfx::{self, alpha, rf, round_clipped, Face};
 use super::{on, size_of, tr, Look, Part};
-use crate::app::App;
+use crate::app::{ease_out, App};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, Dc};
+use deskboxes_render::{self as r, Color, Dc};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -23,34 +32,50 @@ pub struct Playing {
     pub app: String,
     pub title: String,
     pub artist: String,
+    track_key: String,
     pub playing: bool,
     pub can_prev: bool,
     pub can_next: bool,
     pub can_toggle: bool,
+    pub can_seek: bool,
     /// Where it was (ms) at `at` (ms since 1970), and how long it is (0: not known).
     pub pos: i64,
     pub at: i64,
     pub end: i64,
+    start: i64,
 }
 
 #[derive(Default)]
 pub struct MediaState {
     pub now: Option<Playing>,
-    pub art: Option<deskboxes_render::Bitmap>,
+    previous_track: Option<Playing>,
+    art: Option<style::Artwork>,
+    previous_art: Option<style::Artwork>,
 }
+
+const TRACK_CHANGE: &str = "media track";
+const ART_CHANGE: &str = "media cover";
 
 #[derive(Clone, Copy)]
 enum Cmd {
     Toggle,
     Prev,
     Next,
+    Seek(i64),
     /// Something changed: look again (`props`: the title and cover too).
     Look { props: bool },
+    ReloadArt,
     Stop,
 }
 
 /// The watching thread and what it is told by.
-static WATCH: Mutex<Option<(Sender<Cmd>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+struct WatchThread {
+    tx: Sender<Cmd>,
+    thread: std::thread::JoinHandle<()>,
+    stopping: bool,
+}
+
+static WATCH: Mutex<Option<WatchThread>> = Mutex::new(None);
 
 fn unix_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -60,59 +85,80 @@ fn unix_ms() -> i64 {
 /// given to finish saying so (a new song comes as several messages).
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(60);
+/// After a button: when to look if the app says nothing.
+const AFTER_CMD: Duration = Duration::from_secs(1);
+/// How long a play or pause asked for is shown before the app has said so.
+const HOLD: Duration = Duration::from_secs(2);
+/// When a new song's cover is read again (some apps change it without saying so).
+const COVER_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
-/// Whether a widget shows what plays: the thread runs just as long.
-pub fn watch(on: bool) {
+/// Whether a widget shows what plays. Returns true if the previous watcher is still stopping.
+pub fn watch(on: bool) -> bool {
     let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
-    if !on {
-        if let Some((tx, _)) = w.take() {
-            let _ = tx.send(Cmd::Stop);
-        }
-        return;
+    if w.as_ref().is_some_and(|w| w.thread.is_finished()) {
+        *w = None;
     }
-    if w.as_ref().is_some_and(|(_, t)| !t.is_finished()) {
-        return;
+    if !on {
+        if let Some(w) = w.as_mut().filter(|w| !w.stopping) {
+            w.stopping = true;
+            let _ = w.tx.send(Cmd::Stop);
+        }
+        return false;
+    }
+    if let Some(w) = w.as_ref() {
+        return w.stopping;
     }
     let (tx, rx) = channel::<Cmd>();
     let told = tx.clone();
     let t = std::thread::Builder::new().name("now-playing".into()).spawn(move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
-        let mut w = Watcher { told: Some(told), ..Default::default() };
-        let mut props = true;
-        'watch: loop {
-            w.look(props);
-            props = false;
-            // A command at once; what Windows says, once it has all come.
-            let mut until = Instant::now() + LOOK_EVERY;
-            loop {
-                match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                    Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break 'watch,
-                    Ok(Cmd::Look { props: p }) => {
-                        props |= p;
-                        until = until.min(Instant::now() + SETTLE);
+        let com_ok = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).is_ok() };
+        {
+            let mut w = Watcher::default();
+            w.told = Some(told);
+            let mut props = true;
+            'watch: loop {
+                w.look(props);
+                props = false;
+                // A command at once; what Windows says, once it has all come. (Not looked at right
+                // after a command: the app has not done it yet, and what it still says would show.)
+                let mut until = (Instant::now() + LOOK_EVERY).min(w.due());
+                loop {
+                    match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break 'watch,
+                        Ok(Cmd::Look { props: p }) => {
+                            props |= p;
+                            until = until.min(Instant::now() + SETTLE);
+                        }
+                        Ok(Cmd::ReloadArt) => {
+                            w.art_hash = None;
+                            props = true;
+                            break;
+                        }
+                        Ok(c) => {
+                            w.command(c);
+                            props |= matches!(c, Cmd::Prev | Cmd::Next);
+                            until = until.min(Instant::now() + AFTER_CMD);
+                        }
+                        Err(RecvTimeoutError::Timeout) => break,
                     }
-                    Ok(c) => {
-                        w.command(c);
-                        props = true;
-                        break;
-                    }
-                    Err(RecvTimeoutError::Timeout) => break,
                 }
             }
+        }
+        if com_ok {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
         log::info!("now playing: stopped watching");
     });
     match t {
-        Ok(t) => *w = Some((tx, t)),
+        Ok(thread) => *w = Some(WatchThread { tx, thread, stopping: false }),
         Err(e) => log::warn!("now playing: no thread: {e}"),
     }
+    false
 }
 
 fn send(c: Cmd) {
-    if let Some((tx, _)) = WATCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = tx.send(c);
+    if let Some(w) = WATCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|w| !w.stopping) {
+        let _ = w.tx.send(c);
     }
 }
 
@@ -123,15 +169,50 @@ struct Watcher {
     /// What Windows' own events tell the thread by.
     told: Option<Sender<Cmd>>,
     mgr: Option<Manager>,
+    mgr_tok: Option<i64>,
     session: Option<Session>,
+    sess_toks: [Option<i64>; 3],
     /// Whom the session is (its app), and when its title and cover were last read.
     sid: String,
     props_at: i64,
     last: Option<Playing>,
     text: (String, String),
     art_key: String,
+    /// The cover shown, by its bytes (0: none; None: not known).
+    art_hash: Option<u64>,
+    /// When the cover is read again.
+    art_again: Vec<Instant>,
+    /// A play or pause asked for here, shown until the app says so or until then.
+    asked: Option<(bool, Instant)>,
     /// It has found nothing playing once (an earlier watcher's song may have been shown).
     looked: bool,
+    /// Cached display names for AUMIDs so polls don't re-query AppInfo every 10 s.
+    app_names: std::collections::HashMap<String, String>,
+}
+
+impl Watcher {
+    fn unhook_session(&mut self) {
+        if let Some(s) = self.session.take() {
+            if let Some(t) = self.sess_toks[0].take() {
+                let _ = s.RemoveMediaPropertiesChanged(t);
+            }
+            if let Some(t) = self.sess_toks[1].take() {
+                let _ = s.RemovePlaybackInfoChanged(t);
+            }
+            if let Some(t) = self.sess_toks[2].take() {
+                let _ = s.RemoveTimelinePropertiesChanged(t);
+            }
+        }
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.unhook_session();
+        if let (Some(m), Some(t)) = (self.mgr.take(), self.mgr_tok.take()) {
+            let _ = m.RemoveCurrentSessionChanged(t);
+        }
+    }
 }
 
 /// An app's name as Windows shows it: from its package, else its program's.
@@ -150,37 +231,121 @@ fn app_name(aumid: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-fn read_art(r: &windows::Storage::Streams::IRandomAccessStreamReference) -> Option<IconImage> {
+/// The cover's file as the app gives it.
+fn read_art(r: &windows::Storage::Streams::IRandomAccessStreamReference) -> Option<Vec<u8>> {
     let stream = r.OpenReadAsync().ok()?.join().ok()?;
     let size = stream.Size().ok()?.min(16 << 20) as u32;
     if size == 0 {
         return None;
     }
     let rd = windows::Storage::Streams::DataReader::CreateDataReader(&stream).ok()?;
-    rd.LoadAsync(size).ok()?.join().ok()?;
-    let mut buf = vec![0u8; size as usize];
+    let loaded = rd.LoadAsync(size).ok()?.join().ok()?;
+    if loaded == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; loaded as usize];
     rd.ReadBytes(&mut buf).ok()?;
-    super::data::decode_bytes(&buf, (320, 320)).map_err(|e| log::warn!("now playing cover: {e}")).ok()
+    Some(buf)
+}
+
+/// A cover's bytes as a number (0: no cover).
+fn art_hash(bytes: Option<&[u8]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    bytes.map_or(0, |b| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        b.hash(&mut h);
+        h.finish() | 1
+    })
+}
+
+/// Playing, from what the app says (`status`: Windows' PlaybackStatus): while it is changing
+/// songs, as it was.
+fn is_playing(status: i32, was: bool) -> bool {
+    match status {
+        4 => true,
+        2 => was,
+        _ => false,
+    }
+}
+
+/// What is shown while a play or pause asked for here (`asked`) is not done yet: as asked, where
+/// it is now (`now`: ms since 1970), until the app says so or the time is up. Returns `true` when
+/// the hold expired without the app adopting `want`.
+fn hold(np: &mut Playing, asked: &mut Option<(bool, Instant)>, now: i64, t: Instant) -> bool {
+    let Some((want, until)) = *asked else { return false };
+    if np.playing == want {
+        *asked = None;
+        return false;
+    }
+    if t >= until {
+        *asked = None;
+        return true;
+    }
+    if np.playing {
+        np.pos += now - np.at;
+    }
+    np.playing = want;
+    np.at = now;
+    false
 }
 
 impl Watcher {
     fn command(&mut self, c: Cmd) {
-        let Some(s) = self.session.as_ref() else { return };
+        let Some(s) = self.session.as_ref() else {
+            if let Cmd::Toggle = c {
+                self.asked = None;
+                self.last = None;
+            }
+            return;
+        };
+        if let Cmd::Toggle = c {
+            let was = self.asked.map(|a| a.0).or(self.last.as_ref().map(|l| l.playing)).unwrap_or(false);
+            self.asked = Some((!was, Instant::now() + HOLD));
+        }
         let r = match c {
             Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
             Cmd::Prev => s.TrySkipPreviousAsync().and_then(|a| a.join()),
             Cmd::Next => s.TrySkipNextAsync().and_then(|a| a.join()),
-            Cmd::Look { .. } | Cmd::Stop => return,
+            Cmd::Seek(ticks) => s.TryChangePlaybackPositionAsync(ticks).and_then(|a| a.join()),
+            Cmd::Look { .. } | Cmd::ReloadArt | Cmd::Stop => return,
         };
-        if let Err(e) = r {
-            log::warn!("now playing: command failed: {e}");
+        match r {
+            Ok(true) => {}
+            // (Not done: clear `last` so `look()` reposts the real state to undo the optimistic click.)
+            Ok(false) | Err(_) => {
+                if let Err(e) = r {
+                    log::warn!("now playing: command failed: {e}");
+                }
+                if let Cmd::Toggle = c {
+                    self.asked = None;
+                    self.last = None;
+                }
+            }
         }
     }
 
-    /// `props`: the title and cover may have changed.
+    /// When it should look again by itself: a cover to read again, or a play or pause asked for
+    /// that the app has not done in time.
+    fn due(&self) -> Instant {
+        let far = Instant::now() + LOOK_EVERY;
+        let cover = self.art_again.first().copied().unwrap_or(far);
+        let asked = self.asked.map(|a| a.1 + Duration::from_millis(5)).unwrap_or(far);
+        cover.min(asked)
+    }
+
+    /// `props`: the app said the title and cover may have changed.
     fn look(&mut self, mut props: bool) {
+        let t = Instant::now();
+        // (A cover read again when the app says something changed, or when it is time.)
+        let mut art_too = props;
+        while self.art_again.first().is_some_and(|a| *a <= t) {
+            self.art_again.remove(0);
+            art_too = true;
+        }
+        props |= art_too;
+        let told = self.told.clone();
         let say = |c: Cmd| {
-            let tx = self.told.clone();
+            let tx = told.clone();
             move || {
                 if let Some(tx) = &tx {
                     let _ = tx.send(c);
@@ -192,7 +357,7 @@ impl Watcher {
             match Manager::RequestAsync().and_then(|a| a.join()) {
                 Ok(m) => {
                     let f = say(Cmd::Look { props: true });
-                    let _ = m.CurrentSessionChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| f()));
+                    self.mgr_tok = m.CurrentSessionChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| f())).ok();
                     self.mgr = Some(m);
                 }
                 Err(e) => {
@@ -203,28 +368,38 @@ impl Watcher {
         }
         let cur = self.mgr.as_ref().and_then(|m| m.GetCurrentSession().ok());
         let Some(s) = cur else {
-            self.session = None;
+            self.unhook_session();
             self.sid.clear();
+            self.asked = None;
+            self.art_again.clear();
             let first = !std::mem::replace(&mut self.looked, true);
             if self.last.take().is_some() || !self.art_key.is_empty() || first {
                 self.art_key.clear();
+                self.art_hash = None;
                 super::data::post_widget(Got::Media { now: None, art: Some(None) });
             }
             return;
         };
         let sid = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-        if sid != self.sid || self.session.is_none() {
+        if self.session.as_ref() != Some(&s) || sid != self.sid {
+            self.unhook_session();
             let (f, g, h) = (say(Cmd::Look { props: true }), say(Cmd::Look { props: false }), say(Cmd::Look { props: false }));
-            let _ = s.MediaPropertiesChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| f()));
-            let _ = s.PlaybackInfoChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| g()));
-            let _ = s.TimelinePropertiesChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| h()));
+            self.sess_toks = [
+                s.MediaPropertiesChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| f())).ok(),
+                s.PlaybackInfoChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| g())).ok(),
+                s.TimelinePropertiesChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| h())).ok(),
+            ];
             self.sid = sid.clone();
             self.session = Some(s.clone());
+            self.asked = None;
             props = true;
+            art_too = true;
         }
         let now = unix_ms();
         let mut art = None;
-        // The title and cover: when the app says they changed, else every 10 seconds.
+        // The title and cover: when the app says they changed, else every 10 seconds. The cover
+        // is read for a new song, and again when the app says something changed (its cover may
+        // come after its title), but made into a picture only when its bytes differ.
         if props || now - self.props_at >= LOOK_EVERY.as_millis() as i64 {
             self.props_at = now;
             if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
@@ -232,25 +407,50 @@ impl Watcher {
                 let artist = p.Artist().map(|h| h.to_string()).unwrap_or_default();
                 let artist = if artist.is_empty() { p.AlbumArtist().map(|h| h.to_string()).unwrap_or_default() } else { artist };
                 let key = format!("{sid}|{title}|{artist}|{}", p.AlbumTitle().map(|h| h.to_string()).unwrap_or_default());
-                if key != self.art_key {
+                let new_song = key != self.art_key;
+                if new_song {
                     self.art_key = key;
-                    art = Some(p.Thumbnail().ok().and_then(|t| read_art(&t)));
+                    self.art_again = COVER_AGAIN.iter().map(|d| t + *d).collect();
+                }
+                if new_song || art_too {
+                    let bytes = p.Thumbnail().ok().and_then(|r| read_art(&r));
+                    let h = art_hash(bytes.as_deref());
+                    if self.art_hash != Some(h) {
+                        self.art_hash = Some(h);
+                        art = Some(bytes.and_then(|b| super::data::decode_bytes(&b, (320, 320)).map_err(|e| log::warn!("now playing cover: {e}")).ok()));
+                    }
                 }
                 self.text = (title, artist);
             }
         }
-        let mut np = Playing { app: app_name(&sid), title: self.text.0.clone(), artist: self.text.1.clone(), ..Default::default() };
+        let app = if let Some(n) = self.app_names.get(&sid) {
+            n.clone()
+        } else {
+            let n = app_name(&sid);
+            if self.app_names.len() >= 64 {
+                self.app_names.clear();
+            }
+            self.app_names.insert(sid.clone(), n.clone());
+            n
+        };
+        let mut np = Playing {
+            app, title: self.text.0.clone(), artist: self.text.1.clone(),
+            track_key: self.art_key.clone(), ..Default::default()
+        };
         if let Ok(pi) = s.GetPlaybackInfo() {
-            np.playing = pi.PlaybackStatus().map(|x| x.0 == 4).unwrap_or(false);
+            let was = self.last.as_ref().is_some_and(|l| l.playing);
+            np.playing = is_playing(pi.PlaybackStatus().map(|x| x.0).unwrap_or(0), was);
             if let Ok(c) = pi.Controls() {
                 np.can_prev = c.IsPreviousEnabled().unwrap_or(false);
                 np.can_next = c.IsNextEnabled().unwrap_or(false);
                 np.can_toggle = c.IsPlayPauseToggleEnabled().unwrap_or(false) || c.IsPlayEnabled().unwrap_or(false) || c.IsPauseEnabled().unwrap_or(false);
+                np.can_seek = c.IsPlaybackPositionEnabled().unwrap_or(false);
             }
         }
         if let Ok(t) = s.GetTimelineProperties() {
             let ms = |d: windows::Foundation::TimeSpan| d.Duration / 10_000;
             let start = t.StartTime().map(ms).unwrap_or(0);
+            np.start = start;
             np.end = t.EndTime().map(ms).unwrap_or(0) - start;
             np.pos = t.Position().map(ms).unwrap_or(0) - start;
             // (100 ns since 1601 → ms since 1970.)
@@ -259,7 +459,8 @@ impl Watcher {
                 np.at = now;
             }
         }
-        if Some(&np) != self.last.as_ref() || art.is_some() {
+        let expired = hold(&mut np, &mut self.asked, now, t);
+        if expired || Some(&np) != self.last.as_ref() || art.is_some() {
             self.last = Some(np.clone());
             super::data::post_widget(Got::Media { now: Some(np), art });
         }
@@ -291,99 +492,239 @@ pub fn cover_radius_auto(w: &Widget) -> f32 {
 struct Lay {
     art: Option<Rect>,
     x: f32,
-    app_y: f32,
+    text_w: f32,
+    app: Option<(f32, f32, f32)>,
     title_y: f32,
-    artist_y: f32,
+    artist_y: Option<f32>,
     bar: Option<Rect>,
+    times: bool,
     /// The buttons' middle row: the middle of play/pause, its radius, and the gap to the others.
     ctl: (f32, f32, f32, f32),
 }
 
-fn lay(w: &Widget, rc: Rect) -> Lay {
+pub(super) fn show_times(w: &Widget) -> bool {
+    on(w, "timestamps", size_of(w) != "s")
+}
+
+fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
     let art = on(w, "art", true);
-    let prog = on(w, "progress", true);
-    let p = 16.0;
-    match size_of(w) {
-        "s" => Lay {
-            art: art.then(|| Rect::new(p, p, 56.0, 56.0)),
-            x: if art { 82.0 } else { p },
-            app_y: 32.0,
-            title_y: 98.0,
-            artist_y: 115.0,
-            bar: None,
-            ctl: (rc.w / 2.0, 140.0, 14.0, 38.0),
-        },
-        "m" => {
-            let x = if art { 164.0 } else { p };
-            let cx = x + (rc.w - p - x) / 2.0;
-            Lay {
-                art: art.then(|| Rect::new(p, p, 132.0, 132.0)),
-                x,
-                app_y: 30.0,
-                title_y: 54.0,
-                artist_y: 73.0,
-                bar: prog.then(|| Rect::new(x, 90.0, rc.w - p - x, 4.0)),
-                ctl: (cx, if prog { 131.0 } else { 118.0 }, 17.0, 44.0),
-            }
-        }
-        _ => {
-            let top = if art { p + 170.0 } else { p };
-            Lay {
-                art: art.then(|| Rect::new(p, p, rc.w - 2.0 * p, 170.0)),
-                x: p,
-                app_y: top + 20.0,
-                title_y: top + 44.0,
-                artist_y: top + 64.0,
-                bar: prog.then(|| Rect::new(p, top + 80.0, rc.w - 2.0 * p, 4.0)),
-                ctl: (rc.w / 2.0, if prog { top + 122.0 } else { top + 104.0 }, 19.0, 52.0),
-            }
-        }
+    let artist = on(w, "artist", true) && !n.artist.is_empty();
+    let app = on(w, "appname", true) && !n.app.is_empty();
+    let progress = on(w, "progress", true) && n.end > 0;
+    let times = progress && show_times(w);
+    let (p, s) = (14.0, size_of(w));
+    let scale = f32::from(button_scale(w)) / 100.0;
+    let (cover, x, mut cy, radius, gap) = match s {
+        "s" => (Rect::new(if app { p } else { (rc.w - 42.0) / 2.0 }, p, 42.0, 42.0), p, 137.0, 15.0, 38.0),
+        "m" => (Rect::new(p, p, 136.0, rc.h - 2.0 * p), if art { 136.0 + 2.0 * p } else { p }, 132.0, 17.0, 43.0),
+        _ => (Rect::new(p, p, rc.w - 2.0 * p, 176.0), p, if art { rc.h - 33.0 } else { rc.h / 2.0 + 51.0 }, 20.0, 52.0),
+    };
+    if !progress {
+        cy -= if s == "l" { 13.0 } else { 6.0 };
     }
+    let text_w = rc.w - x - p;
+    let app_in_header = s == "s" && art;
+    let text_end = match s {
+        "s" => if art { 94.0 } else { 88.0 },
+        "m" => if progress { 77.0 } else { 88.0 },
+        _ if art => if progress { 256.0 } else { 264.0 },
+        _ => (rc.h / 2.0) + if progress { -8.0 } else { 5.0 },
+    };
+    let lift = if s == "s" && !art { 13.0 } else { 0.0 };
+    cy -= lift;
+    let text_end = text_end - lift + if w.opt("controls") == "none" { 12.0 } else { 0.0 };
+    let line = if s == "l" { 22.0 } else { 18.0 };
+    let title_y = text_end - if artist { line } else { line / 2.0 };
+    let app = app.then(|| {
+        if app_in_header {
+            let ax = cover.right() + p;
+            (ax, cover.y + cover.h / 2.0 + 4.0, rc.w - p - ax)
+        } else {
+            (x, title_y - line - 2.0, text_w)
+        }
+    });
+    let inset = if s == "s" && times { if n.end >= 3_600_000 { 43.0 } else { 31.0 } } else { 0.0 };
+    Lay {
+        art: art.then_some(cover),
+        x,
+        text_w,
+        app,
+        title_y,
+        artist_y: artist.then_some(text_end),
+        bar: progress.then(|| Rect::new(x + inset, text_end + 14.0, text_w - 2.0 * inset, 4.0)),
+        times,
+        ctl: (x + text_w / 2.0, cy, radius * scale, gap),
+    }
+}
+
+impl Lay {
+    fn buttons<'w>(&self, w: &'w Widget) -> impl Iterator<Item = (Part, f32)> + use<'w> {
+        let (cx, _, _, gap) = self.ctl;
+        let mode = w.opt("controls");
+        [(Part::Prev, cx - gap), (Part::Play, cx), (Part::Next, cx + gap)]
+            .into_iter().filter(move |(part, _)| match mode {
+                "none" => false,
+                "play" => *part == Part::Play,
+                _ => true,
+            })
+    }
+}
+
+fn enabled(n: &Playing, part: Part) -> bool {
+    match part {
+        Part::Prev => n.can_prev,
+        Part::Play => n.can_toggle,
+        Part::Next => n.can_next,
+        _ => false,
+    }
+}
+
+fn draw_icon(dc: &Dc, factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory1, part: Part, playing: bool, at: (f32, f32), s: f32, scale: f32, color: Color) -> r::R<()> {
+    let (x, y) = at;
+    let pill = |left, right, top, bottom| {
+        r::fill_round(dc, r::rect(x + left * s, y + top * s, (right - left) * s, (bottom - top) * s), s * 0.09, color)
+    };
+    let triangle = |a: f32, b: f32| {
+        let path = gfx::polyline(factory, &[(x + a * s, y - 0.54 * s), (x + b * s, y), (x + a * s, y + 0.54 * s)], true)?;
+        gfx::fill_c(dc, &path, color)
+    };
+    match part {
+        Part::Play if playing => {
+            let snap = |d: f32| (d * scale).round() / scale;
+            let width = snap(s * 0.35).max(1.0 / scale);
+            let gap = snap(s * 0.30).max(1.0 / scale);
+            let height = snap(s * 1.14);
+            let left = snap(x - width - gap / 2.0);
+            let top = snap(y - height / 2.0);
+            r::fill_rect(dc, r::rect(left, top, width, height), color)?;
+            r::fill_rect(dc, r::rect(left + width + gap, top, width, height), color)
+        }
+        Part::Play => triangle(-0.37, 0.67),
+        Part::Prev => {
+            pill(-0.66, -0.46, -0.56, 0.56)?;
+            triangle(0.52, -0.48)
+        }
+        Part::Next => {
+            pill(0.46, 0.66, -0.56, 0.56)?;
+            triangle(-0.52, 0.48)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn timeline_pos(n: &Playing, bar: Rect, x: f32) -> i64 {
+    let fraction = ((x - bar.x) / bar.w).clamp(0.0, 1.0);
+    (n.end as f64 * f64::from(fraction)).round() as i64
 }
 
 impl App {
     pub(super) fn media_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        if self.wid.media.now.is_none() {
-            return vec![];
+        let Some(n) = self.wid.media.now.as_ref() else { return vec![] };
+        let ly = lay(w, rc, n);
+        let (_, cy, radius, gap) = ly.ctl;
+        let h = (radius + 2.0).max(17.0);
+        let mut parts: Vec<_> = ly.buttons(w).filter(|(part, _)| enabled(n, *part)).map(|(part, x)| {
+            (Rect::new(x - gap / 2.0, cy - h, gap, 2.0 * h), part)
+        }).collect();
+        if let Some(bar) = ly.bar {
+            parts.push((bar.inflate(5.0), Part::Timeline));
         }
-        let (cx, cy, rad, gap) = lay(w, rc).ctl;
-        let b = |x: f32, r: f32| Rect::new(x - r - 4.0, cy - r - 4.0, 2.0 * r + 8.0, 2.0 * r + 8.0);
-        vec![(b(cx - gap, rad * 0.85), Part::Prev), (b(cx, rad), Part::Play), (b(cx + gap, rad * 0.85), Part::Next)]
+        parts
+    }
+
+    pub(super) fn media_can_seek(&self) -> bool {
+        self.wid.media.now.as_ref().is_some_and(|n| n.can_seek)
+    }
+
+    pub(super) fn media_scrub_x(&self, id: u32) -> Option<f32> {
+        let press = self.wid.press.as_ref().filter(|p| p.id == id)?;
+        press.scrub_x.map(|x| x - press.rect.x)
+    }
+
+    pub(super) fn media_seek(&self, w: &Widget, at: Rect, x: f32) {
+        let Some(n) = self.wid.media.now.as_ref().filter(|n| n.can_seek) else { return };
+        let Some(bar) = lay(w, at, n).bar else { return };
+        let ms = n.start.saturating_add(timeline_pos(n, bar, x));
+        send(Cmd::Seek(ms.saturating_mul(10_000)));
     }
 
     pub(super) fn media_click(&mut self, part: Part) {
+        let Some(n) = self.wid.media.now.as_mut() else { return };
         match part {
-            Part::Prev => send(Cmd::Prev),
-            Part::Next => send(Cmd::Next),
-            Part::Play => {
-                // (Shown at once; Windows says so a moment later.)
-                if let Some(n) = self.wid.media.now.as_mut() {
-                    n.playing = !n.playing;
-                    n.at = unix_ms();
-                }
+            Part::Prev if n.can_prev => send(Cmd::Prev),
+            Part::Next if n.can_next => send(Cmd::Next),
+            Part::Play if n.can_toggle => {
+                // (Shown at once, where it is now; the app does it a moment later.)
+                let want = !n.playing;
+                let _ = hold(n, &mut Some((want, Instant::now() + HOLD)), unix_ms(), Instant::now());
                 send(Cmd::Toggle);
             }
-            _ => {}
+            _ => return,
         }
         self.widget_changed(0);
     }
 
     pub(super) fn media_got(&mut self, now: Option<Playing>, art: Option<Option<IconImage>>) {
+        let old_track = self.wid.media.now.as_ref();
+        let song_changed = old_track.map(|n| &n.track_key) != now.as_ref().map(|n| &n.track_key);
+        let track_motion = song_changed && old_track.is_some() && now.is_some();
+        let art_motion = art.is_some() && now.is_some() && old_track.is_some();
+        if song_changed || !now.as_ref().is_some_and(|n| n.can_seek && n.end > 0) {
+            if let Some(p) = self.wid.press.as_mut().filter(|p| p.part == Some(Part::Timeline)) {
+                p.scrub_x = None;
+            }
+        }
+        if song_changed {
+            self.wid.media.previous_track = self.wid.media.now.take().filter(|_| track_motion);
+        }
         self.wid.media.now = now;
         if let Some(a) = art {
-            self.wid.media.art = a.and_then(|i| self.gpu.bitmap(&i).map_err(|e| log::warn!("cover bitmap: {e}")).ok());
+            let art = a.and_then(|i| style::Artwork::new(&self.gpu, &i).map_err(|e| log::warn!("cover bitmap: {e}")).ok());
+            self.wid.media.previous_art = std::mem::replace(&mut self.wid.media.art, art).filter(|_| art_motion);
         }
+        if track_motion || art_motion {
+            self.for_each_screen(|app| {
+                for w in app.shown_widgets().filter(|w| w.kind == "media" && app.moves(w)) {
+                    if track_motion {
+                        app.anim_start(w.id, TRACK_CHANGE, 0.30);
+                    }
+                    if art_motion {
+                        app.anim_start(w.id, ART_CHANGE, 0.48);
+                    }
+                }
+            });
+        }
+        self.wid.gen += 1;
         self.widget_tick();
+    }
+
+    pub(super) fn media_forget_device(&mut self) {
+        self.wid.media.art = None;
+        self.wid.media.previous_art = None;
+        send(Cmd::ReloadArt);
+    }
+
+    pub(super) fn media_release_previous(&mut self) {
+        let anims = self.wid.anims.borrow();
+        if !anims.keys().any(|(_, name)| *name == ART_CHANGE) {
+            self.wid.media.previous_art = None;
+        }
+        if !anims.keys().any(|(_, name)| *name == TRACK_CHANGE) {
+            self.wid.media.previous_track = None;
+        }
     }
 
     /// Whether a Now playing widget's time moves on (it is drawn again each second).
     pub(super) fn media_running(&self) -> bool {
-        self.wid.media.now.as_ref().map(|n| n.playing && n.end > 0).unwrap_or(false) && self.shown_widgets().any(|w| w.kind == "media" && on(w, "progress", true))
+        self.wid.media.now.as_ref().is_some_and(|n| n.playing && n.end > 0)
+    }
+
+    fn media_transition(&self, w: &Widget, what: &'static str) -> f32 {
+        if self.moves(w) { ease_out(self.anim_t(w.id, what)) } else { 1.0 }
     }
 
     pub(super) fn paint_media(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
-        let ly = lay(w, rc);
         let Some(n) = self.wid.media.now.as_ref() else {
             self.glyph(dc, "\u{E8D6}", 24.0, rc.w / 2.0, rc.h / 2.0 - 14.0, look.fg3)?;
             self.text(dc, tr(l, "Nothing playing", "Nic nie jest odtwarzane"), Face::Text, 13.0, 600, rc.w / 2.0, rc.h / 2.0 + 18.0, 0.5, rc.w - 24.0, look.fg2)?;
@@ -392,55 +733,182 @@ impl App {
             }
             return Ok(());
         };
-        // The cover: filling its square (cut to it), else a note on a tile.
+        let ly = lay(w, rc, n);
+        let hover = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         if let Some(a) = ly.art {
-            match self.wid.media.art.as_ref() {
-                Some(b) => {
-                    let sz = unsafe { b.GetSize() };
-                    let k = (a.w / sz.width.max(1.0)).max(a.h / sz.height.max(1.0));
-                    let (dw, dh) = (sz.width * k, sz.height * k);
-                    let dst = Rect::new(a.x + (a.w - dw) / 2.0, a.y + (a.h - dh) / 2.0, dw, dh);
-                    round_clipped(dc, &self.gpu.factory, a, cover_radius(w), || {
-                        deskboxes_render::draw_bitmap(dc, b, rf(dst), 1.0);
-                        Ok(())
-                    })?;
+            let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
+            let t = self.media_transition(w, ART_CHANGE);
+            let fit = w.opt("artfit") == "fit";
+            let cover = |art: Option<&style::Artwork>, opacity| {
+                if let Some(art) = art {
+                    r::draw_bitmap(dc, &art.cover, rf(style::position_art(&art.cover, a, fit)), opacity);
+                    Ok(())
+                } else {
+                    self.glyph(dc, "\u{E8D6}", (a.h * 0.43).min(38.0), a.x + a.w / 2.0, a.y + a.h / 2.0, alpha(look.fg3, opacity))
                 }
-                None => {
-                    r::fill_round(dc, rf(a), cover_radius(w), alpha(look.fg, 0.08))?;
-                    self.glyph(dc, "\u{E8D6}", (a.h * 0.32).min(40.0), a.x + a.w / 2.0, a.y + a.h / 2.0, look.fg3)?;
+            };
+            r::fill_round(dc, rf(a), radius, alpha(look.fg, 0.07))?;
+            round_clipped(dc, &self.gpu.factory, a, radius, || {
+                if t < 1.0 {
+                    cover(self.wid.media.previous_art.as_ref(), 1.0 - t)?;
                 }
-            }
+                cover(self.wid.media.art.as_ref(), t)
+            })?;
+            r::stroke_round(dc, rf(a.inflate(-0.5)), (radius - 0.5).max(0.0), alpha(look.fg, 0.14), 1.0)?;
         }
-        let tw = rc.w - ly.x - 16.0;
+        if let Some((x, y, width)) = ly.app {
+            self.text(dc, &n.app, Face::Small, 11.5, 600, x, y, 0.0, width, look.fg2)?;
+        }
+        let t = self.media_transition(w, TRACK_CHANGE);
+        if let Some(previous) = self.wid.media.previous_track.as_ref().filter(|_| t < 0.55) {
+            self.paint_media_text(dc, w, &lay(w, rc, previous), previous, (1.0 - t / 0.55).max(0.0), -5.0 * t, look)?;
+        }
+        self.paint_media_text(dc, w, &ly, n, ((t - 0.30) / 0.70).clamp(0.0, 1.0), 5.0 * (1.0 - t), look)?;
         let small = size_of(w) == "s";
-        let app = if on(w, "appname", true) { n.app.as_str() } else { "" };
-        self.text(dc, app, Face::Small, 11.0, 400, ly.x, ly.app_y, 0.0, if small && ly.art.is_some() { rc.w - ly.x - 12.0 } else { tw }, look.fg3)?;
-        let (tx, ttw) = if small { (16.0, rc.w - 32.0) } else { (ly.x, tw) };
-        let title = if n.title.is_empty() { tr(l, "Untitled", "Bez tytułu") } else { &n.title };
-        self.text(dc, title, Face::Text, if size_of(w) == "l" { 16.0 } else { 14.0 }, 600, tx, ly.title_y, 0.0, ttw, look.fg)?;
-        self.text(dc, &n.artist, Face::Text, 12.5, 400, tx, ly.artist_y, 0.0, ttw, look.fg2)?;
-        if let Some(bar) = ly.bar.filter(|_| n.end > 0) {
-            let pos = (n.pos + if n.playing { unix_ms() - n.at } else { 0 }).clamp(0, n.end);
-            let f = pos as f32 / n.end as f32;
-            r::fill_round(dc, rf(bar), 2.0, look.line)?;
-            r::fill_round(dc, r::rect(bar.x, bar.y, (bar.w * f).max(4.0), bar.h), 2.0, look.fg2)?;
-            self.text(dc, &clock(pos), Face::Small, 11.0, 400, bar.x, bar.bottom() + 15.0, 0.0, 60.0, look.fg3)?;
-            self.text(dc, &clock(n.end), Face::Small, 11.0, 400, bar.right(), bar.bottom() + 15.0, 1.0, 60.0, look.fg3)?;
-        }
-        // The buttons: previous, play/pause (on a disc), next.
-        let (cx, cy, rad, gap) = ly.ctl;
-        let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
-        for (part, x, g, enabled) in [(Part::Prev, cx - gap, "\u{E892}", n.can_prev), (Part::Next, cx + gap, "\u{E893}", n.can_next)] {
-            let rr = rad * 0.85;
-            if hov == Some(part) && enabled {
-                r::fill_round(dc, r::rect(x - rr, cy - rr, 2.0 * rr, 2.0 * rr), rr, alpha(look.fg, 0.1))?;
+        if let Some(bar) = ly.bar {
+            let scrub_x = self.media_scrub_x(w.id);
+            let pos = scrub_x.map_or_else(
+                || (n.pos + if n.playing { unix_ms() - n.at } else { 0 }).clamp(0, n.end),
+                |x| timeline_pos(n, bar, x),
+            );
+            let active = scrub_x.is_some() || (n.can_seek && hover == Some(Part::Timeline));
+            let filled = bar.w * (pos as f32 / n.end as f32);
+            r::fill_round(dc, rf(bar), 2.0, alpha(look.fg, if active { 0.27 } else { 0.18 }))?;
+            if filled > 0.0 {
+                r::fill_round(dc, r::rect(bar.x, bar.y, filled, bar.h), 2.0f32.min(filled / 2.0), look.accent)?;
             }
-            self.glyph(dc, g, rad * 0.78, x, cy, if enabled { look.fg } else { look.fg3 })?;
+            if active {
+                dc.fill(r::Shape::Circle(bar.x + filled.clamp(3.0, bar.w - 3.0), bar.y + 2.0, 3.5), look.accent)?;
+            }
+            if ly.times {
+                let y = if small { bar.bottom() + 1.5 } else { bar.bottom() + 13.0 };
+                let width = if small { bar.x - ly.x - 3.0 } else { 65.0 };
+                let size = if small { 10.0 } else { 11.0 };
+                self.text(dc, &clock(pos), Face::Small, size, 400, ly.x, y, 0.0, width, look.fg2)?;
+                self.text(dc, &clock(n.end), Face::Small, size, 400, ly.x + ly.text_w, y, 1.0, width, look.fg2)?;
+            }
         }
-        let disc = if hov == Some(Part::Play) { look.fg } else { alpha(look.fg, 0.92) };
-        r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, if n.can_toggle { disc } else { look.fg3 })?;
-        let on_disc = if super::gfx::lum(look.fg) > 0.5 { deskboxes_render::rgba(0, 0, 0, 0.85) } else { deskboxes_render::rgba(255, 255, 255, 0.95) };
-        self.glyph(dc, if n.playing { "\u{E769}" } else { "\u{E768}" }, rad * 0.8, cx + if n.playing { 0.0 } else { rad * 0.06 }, cy, on_disc)?;
+        self.paint_media_buttons(dc, w, &ly, n, hover, look)
+    }
+
+    fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
+        let title = if n.title.is_empty() { tr(self.lang, "Untitled", "Bez tytułu") } else { &n.title };
+        let size = match size_of(w) { "s" => 14.5, "m" => 17.0, _ => 21.0 };
+        self.text(dc, title, Face::Display, size, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
+        if let Some(y) = ly.artist_y {
+            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
+        }
         Ok(())
+    }
+
+    fn paint_media_buttons(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, hover: Option<Part>, look: &Look) -> r::R<()> {
+        let (cx, cy, radius, gap) = ly.ctl;
+        let style = w.opt("buttonstyle");
+        let pill = !matches!(style, "tiles" | "bare");
+        if pill && !matches!(w.opt("controls"), "play" | "none") {
+            let hw = gap + radius + 1.5;
+            let h = radius + 2.0;
+            let tray = Rect::new(cx - hw, cy - h, 2.0 * hw, 2.0 * h);
+            r::fill_round(dc, rf(tray), h, alpha(look.fg, 0.09))?;
+            r::stroke_round(dc, rf(tray.inflate(-0.5)), h - 0.5, alpha(look.fg, 0.12), 1.0)?;
+        }
+        for (part, x) in ly.buttons(w) {
+            let play = part == Part::Play;
+            let available = enabled(n, part);
+            let hovered = available && hover == Some(part);
+            let primary = play && available && style != "bare";
+            let rr = if play { radius } else { radius * 0.83 };
+            let corner = if style == "tiles" { rr * 0.45 } else { rr };
+            let hw = if pill && play { (rr + 5.0).min(gap * 0.48) } else { rr };
+            let fill = if hovered { gfx::mix(look.accent, look.fg, 0.18) } else { look.accent };
+            if primary || style == "tiles" || hovered {
+                let bg = if primary { fill } else { alpha(look.fg, if hovered { 0.20 } else { 0.08 }) };
+                r::fill_round(dc, r::rect(x - hw, cy - rr, 2.0 * hw, 2.0 * rr), corner, bg)?;
+            }
+            let color = match (available, play, primary) {
+                (true, _, true) => style::on_fill(fill),
+                (true, true, false) => fill,
+                (true, false, false) => look.fg,
+                _ => alpha(look.fg, 0.33),
+            };
+            draw_icon(dc, &self.gpu.factory, part, n.playing, (x, cy), rr * if play { 0.61 } else { 0.62 }, self.scale, color)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_asked_for_shows_until_the_app_has_done_it() {
+        let t = Instant::now();
+        let mut asked = Some((false, t + HOLD));
+        // The app still says it plays (it was at 10 s at 1,000 ms): shown paused where it is now.
+        let mut np = Playing { playing: true, pos: 10_000, at: 1_000, end: 60_000, ..Default::default() };
+        hold(&mut np, &mut asked, 1_500, t);
+        assert!(!np.playing);
+        assert_eq!((np.pos, np.at), (10_500, 1_500));
+        assert!(asked.is_some());
+        // It has paused: as it says, and nothing held any more.
+        let mut np = Playing { playing: false, pos: 10_600, at: 1_600, ..Default::default() };
+        hold(&mut np, &mut asked, 1_700, t);
+        assert!(!np.playing && asked.is_none());
+        assert_eq!(np.pos, 10_600);
+    }
+
+    #[test]
+    fn an_app_that_does_not_do_it_is_shown_as_it_is_in_the_end() {
+        let t = Instant::now();
+        let mut asked = Some((true, t + HOLD));
+        let mut np = Playing { playing: false, ..Default::default() };
+        hold(&mut np, &mut asked, 0, t + HOLD);
+        assert!(!np.playing && asked.is_none());
+    }
+
+    #[test]
+    fn changing_songs_is_not_a_pause() {
+        assert!(is_playing(4, false));
+        assert!(is_playing(2, true));
+        assert!(!is_playing(2, false));
+        assert!(!is_playing(5, true));
+    }
+
+    #[test]
+    fn covers_are_told_apart_by_their_bytes() {
+        assert_eq!(art_hash(None), 0);
+        assert_ne!(art_hash(Some(&[])), 0);
+        assert_ne!(art_hash(Some(&[1, 2, 3])), art_hash(Some(&[1, 2, 4])));
+        assert_eq!(art_hash(Some(&[1, 2, 3])), art_hash(Some(&[1, 2, 3])));
+    }
+
+    #[test]
+    fn scrubbing_past_either_end_stops_at_the_track_bounds() {
+        let n = Playing { end: 100_000, ..Default::default() };
+        let bar = Rect::new(40.0, 100.0, 80.0, 4.0);
+        assert_eq!(timeline_pos(&n, bar, 10.0), 0);
+        assert_eq!(timeline_pos(&n, bar, 80.0), 50_000);
+        assert_eq!(timeline_pos(&n, bar, 150.0), n.end);
+    }
+
+    #[test]
+    fn seeking_does_not_overlap_the_largest_playback_buttons() {
+        let n = Playing { end: 9_000_000, artist: "Artist".into(), ..Default::default() };
+        for size in ["s", "m", "l"] {
+            for art in ["0", "1"] {
+                let w = Widget {
+                    kind: "media".into(),
+                    size: size.into(),
+                    opts: [("art".into(), art.into()), ("buttonscale".into(), "120".into()), ("timestamps".into(), "1".into())].into(),
+                    ..Default::default()
+                };
+                let (width, height) = super::super::dims(&w);
+                let ly = lay(&w, Rect::new(0.0, 0.0, width, height), &n);
+                let (_, button_y, radius, _) = ly.ctl;
+                let bar = ly.bar.unwrap();
+                assert!(bar.w > 0.0 && bar.inflate(5.0).bottom() <= button_y - (radius + 2.0).max(17.0));
+            }
+        }
     }
 }

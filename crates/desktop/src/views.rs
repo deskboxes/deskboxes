@@ -23,6 +23,16 @@ pub const DETAILS_HEAD: f32 = 24.0;
 /// The column widths a List and a Tiles box aim for (they fill the box).
 const LIST_COL: f32 = 230.0;
 const TILE_COL: f32 = 250.0;
+/// The column width a List or Tiles box's width snaps to while resized (whole columns, as an
+/// icon box's whole icons); Details is one column of any width.
+pub fn snap_col(view: View) -> Option<f32> {
+    match view {
+        View::List => Some(LIST_COL),
+        View::Tiles => Some(TILE_COL),
+        _ => None,
+    }
+}
+
 /// Details columns: date, type, size (from the right).
 const COL_DATE: f32 = 132.0;
 const COL_TYPE: f32 = 128.0;
@@ -272,10 +282,19 @@ impl App {
                 Err(e) => log::warn!("icon upload: {e}"),
             }
         }
+        let mut missing = false;
         for (base, id) in map {
             self.views.pending.remove(&(base, px));
-            self.views.sized.insert((base, px), id);
+            if self.bitmaps.contains_key(&id) {
+                self.views.sized.insert((base, px), id);
+            } else {
+                missing = true;
+            }
         }
+        if missing {
+            self.sync_sized_cache();
+        }
+        self.prune_sized_icons();
         self.invalidate();
     }
 
@@ -310,25 +329,65 @@ impl App {
     /// (as in File Explorer); a box too narrow for one column grows to fit it.
     pub fn set_box_view(&mut self, ids: &[u32], view: &str, size: u32) {
         self.apply_box_view(ids, view, size);
+        self.prune_sized_icons();
         log::info!("view of {} box(es): '{view}' {size}", ids.len());
         self.layout_changed();
     }
 
     /// "Icons in all boxes": every box on every page.
     pub fn set_all_box_views(&mut self, view: &str, size: u32) {
-        let shown = self.layout.page;
         let mut n = 0;
-        for p in deskboxes_core::pages::ids(&self.layout) {
-            if p != shown && !deskboxes_core::pages::switch_to(&mut self.layout, p) {
-                continue;
+        self.for_each_screen(|a| {
+            let shown = a.layout.page;
+            for p in deskboxes_core::pages::ids(&a.layout) {
+                if !deskboxes_core::pages::switch_to(&mut a.layout, p) {
+                    continue;
+                }
+                let ids: Vec<u32> = a.layout.boxes.iter().map(|b| b.id).collect();
+                n += ids.len();
+                a.apply_box_view(&ids, view, size);
             }
-            let ids: Vec<u32> = self.layout.boxes.iter().map(|b| b.id).collect();
-            n += ids.len();
-            self.apply_box_view(&ids, view, size);
-            deskboxes_core::pages::switch_to(&mut self.layout, shown);
-        }
+            deskboxes_core::pages::switch_to(&mut a.layout, shown);
+        });
+        self.prune_sized_icons();
         log::info!("view of all {n} box(es): '{view}' {size}");
         self.layout_changed();
+    }
+
+    /// Drop sized-icon bitmaps for icon sizes no box on any page uses any more.
+    pub fn prune_sized_icons(&mut self) {
+        let mut wanted_px: HashSet<u32> = HashSet::new();
+        for (page, b) in deskboxes_core::pages::all_boxes(&self.layout) {
+            if b.view() == View::Icons && b.icon_size == 0 {
+                continue;
+            }
+            let screen = deskboxes_core::screens::screen_of(&self.layout, page);
+            let scale = self.screens.iter().enumerate().find(|(_, s)| s.mon.id == screen)
+                .map_or(self.scale, |(i, s)| if i == self.cur { self.scale } else { s.scale });
+            let px = (self.metrics(Some(b)).icon * scale).round().max(1.0) as u32;
+            if px != self.icon_px {
+                wanted_px.insert(px);
+            }
+        }
+        let mut dropped: HashSet<u32> = HashSet::new();
+        self.views.sized.retain(|&(_, px), id| {
+            let keep = wanted_px.contains(&px);
+            if !keep {
+                dropped.insert(*id);
+            }
+            keep
+        });
+        if !dropped.is_empty() {
+            let still_live: HashSet<u32> = self.items.values().map(|i| i.icon).chain(self.views.sized.values().copied()).collect();
+            self.bitmaps.retain(|id, _| !dropped.contains(id) || still_live.contains(id));
+            self.fx_cache.borrow_mut().retain_icons(|id| !dropped.contains(&id) || still_live.contains(&id));
+            self.sync_sized_cache();
+        }
+    }
+
+    fn sync_sized_cache(&self) {
+        let resident = self.views.sized.values().copied().collect();
+        let _ = self.worker.send(Req::KeepSizedIcons(resident));
     }
 
     /// Boxes `ids` on the page shown get `view` at `size` (wide enough for one column of it).

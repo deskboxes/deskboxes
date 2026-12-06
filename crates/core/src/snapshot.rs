@@ -49,8 +49,9 @@ impl W {
 struct R<'a>(&'a [u8], usize);
 impl R<'_> {
     fn take(&mut self, n: usize) -> Option<&[u8]> {
-        let v = self.0.get(self.1..self.1 + n)?;
-        self.1 += n;
+        let end = self.1.checked_add(n)?;
+        let v = self.0.get(self.1..end)?;
+        self.1 = end;
         Some(v)
     }
     fn u8(&mut self) -> Option<u8> {
@@ -169,7 +170,6 @@ impl Snapshot {
         }
         let mut s = Snapshot { source_id: r.s()?, dpi: r.u32()?, icon_px: r.u32()?, cell_w: r.u32()?, cell_h: r.u32()?, ..Default::default() };
         let n = r.u32()? as usize;
-        s.items.reserve(n);
         for _ in 0..n {
             let key = ItemKey(r.s()?.into());
             let parsing_name = r.s()?;
@@ -182,7 +182,8 @@ impl Snapshot {
         let m = r.u32()? as usize;
         for _ in 0..m {
             let (w, h) = (r.u32()?, r.u32()?);
-            let bgra = r.take((w * h * 4) as usize)?.to_vec();
+            let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+            let bgra = r.take(bytes)?.to_vec();
             s.icons.push(IconImage { w, h, bgra });
         }
         Some(s)
@@ -192,6 +193,23 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_impossible_icon_dimensions_and_truncated_item_table() {
+        let empty = Snapshot::default().encode();
+        let mut truncated = empty.clone();
+        let item_count = truncated.len() - 8;
+        truncated[item_count..item_count + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(Snapshot::decode(&truncated), None);
+
+        let mut bad_icon = empty;
+        let icon_count = bad_icon.len() - 4;
+        bad_icon[icon_count..].copy_from_slice(&1u32.to_le_bytes());
+        bad_icon.extend_from_slice(&(1u32 << 30).to_le_bytes());
+        bad_icon.extend_from_slice(&1u32.to_le_bytes());
+        assert_eq!(Snapshot::decode(&bad_icon), None);
+    }
+
     #[test]
     fn roundtrip() {
         let s = Snapshot {

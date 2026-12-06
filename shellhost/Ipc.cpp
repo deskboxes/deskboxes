@@ -58,12 +58,18 @@ namespace dbx
         }
         void RecycleWhenIdle(const wchar_t* why);
 
+        HPOWERNOTIFY g_powerSleep = nullptr;
+        HPOWERNOTIFY g_powerScreens = nullptr;
+        HANDLE g_writeEv = nullptr;
+
         // Nothing is begun any more once this was asked (messages of the core's may still wait in
         // the queue, and menus and windows made as WinUI ends crash it).
         bool g_ending = false;
         void EndHost()
         {
             if (std::exchange(g_ending, true)) return;
+            if (auto h = std::exchange(g_powerSleep, nullptr)) PowerUnregisterSuspendResumeNotification(h);
+            if (auto h = std::exchange(g_powerScreens, nullptr)) PowerSettingUnregisterNotification(h);
             Guarded(L"ending the menu", [] { EndMenuView(); });
             winrt::Microsoft::UI::Xaml::Application::Current().Exit();
         }
@@ -74,18 +80,18 @@ namespace dbx
             return GetOverlappedResult(g_pipe, &ov, &n, TRUE) != FALSE;
         }
 
-        bool ReadExact(void* buf, DWORD size)
+        bool ReadExact(HANDLE ev, void* buf, DWORD size)
         {
             BYTE* p = static_cast<BYTE*>(buf);
-            OVERLAPPED ov{}; ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            OVERLAPPED ov{}; ov.hEvent = ev;
+            if (!ev) return false;
             bool ok = true;
             while (size && ok)
             {
-                DWORD n = 0; ResetEvent(ov.hEvent);
+                DWORD n = 0; ResetEvent(ev);
                 ok = IoWait(ReadFile(g_pipe, p, size, nullptr, &ov), ov, n) && n > 0;
                 p += n; size -= n;
             }
-            CloseHandle(ov.hEvent);
             return ok;
         }
 
@@ -93,16 +99,21 @@ namespace dbx
         {
             o.SetNamedValue(L"v", JsonValue::CreateNumberValue(1));
             std::string body = WideToUtf8(o.Stringify().c_str());
+            if (body.empty() || body.size() > (16u << 20)) return false;
             uint32_t len = (uint32_t)body.size();
+            std::string frame;
+            frame.resize(4 + body.size());
+            memcpy(frame.data(), &len, 4);
+            memcpy(frame.data() + 4, body.data(), body.size());
             std::lock_guard lock(g_writeLock);
             if (g_pipe == INVALID_HANDLE_VALUE) return false;
-            OVERLAPPED ov{}; ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!g_writeEv) g_writeEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!g_writeEv) return false;
+            OVERLAPPED ov{}; ov.hEvent = g_writeEv;
+            ResetEvent(g_writeEv);
             DWORD n = 0;
-            bool ok = IoWait(WriteFile(g_pipe, &len, 4, nullptr, &ov), ov, n) && n == 4;
-            ResetEvent(ov.hEvent);
-            if (ok) ok = IoWait(WriteFile(g_pipe, body.data(), len, nullptr, &ov), ov, n) && n == len;
+            bool ok = IoWait(WriteFile(g_pipe, frame.data(), (DWORD)frame.size(), nullptr, &ov), ov, n) && n == (DWORD)frame.size();
             DWORD err = ok ? 0 : GetLastError();
-            CloseHandle(ov.hEvent);
             if (!ok) Log(L"pipe write failed (%lu)", err);
             return ok;
         }
@@ -124,14 +135,37 @@ namespace dbx
             Send(c);
         }
 
-        std::wstring Str(JsonObject const& o, const wchar_t* k) { return o.HasKey(k) ? std::wstring(o.GetNamedString(k, L"").c_str()) : std::wstring(); }
-        bool Bool(JsonObject const& o, const wchar_t* k) { return o.HasKey(k) && o.GetNamedBoolean(k, false); }
+        JsonValue Field(JsonObject const& o, const wchar_t* key, JsonValueType type)
+        {
+            if (!o.HasKey(key)) return nullptr;
+            auto value = o.GetNamedValue(key);
+            return value.ValueType() == type ? value : nullptr;
+        }
+
+        std::wstring Str(JsonObject const& o, const wchar_t* k)
+        {
+            auto v = Field(o, k, JsonValueType::String);
+            return v ? std::wstring(v.GetString().c_str()) : std::wstring();
+        }
+
+        bool Bool(JsonObject const& o, const wchar_t* k, bool fallback = false)
+        {
+            auto v = Field(o, k, JsonValueType::Boolean);
+            return v ? v.GetBoolean() : fallback;
+        }
+
+        double Number(JsonObject const& o, const wchar_t* k)
+        {
+            auto v = Field(o, k, JsonValueType::Number);
+            return v ? v.GetNumber() : 0;
+        }
 
         std::vector<MenuEntry> Entries(JsonArray const& a)
         {
             std::vector<MenuEntry> out;
             for (auto const& x : a)
             {
+                if (x.ValueType() != JsonValueType::Object) continue;
                 auto o = x.GetObject();
                 MenuEntry e;
                 e.source = Source::Deskboxes;
@@ -151,9 +185,14 @@ namespace dbx
                 e.checked = Bool(o, L"checked");
                 e.radio = Bool(o, L"radio");
                 e.checkable = Bool(o, L"checkable");
-                e.disabled = o.HasKey(L"enabled") && !o.GetNamedBoolean(L"enabled", true);
+                e.disabled = !Bool(o, L"enabled", true);
                 e.packageFamily = Str(o, L"placement"); // InsertExtras reads the placement here
-                if (o.HasKey(L"children")) { e.children = Entries(o.GetNamedArray(L"children")); e.hasSubmenu = true; e.childrenLoaded = true; }
+                if (auto children = Field(o, L"children", JsonValueType::Array))
+                {
+                    e.children = Entries(children.GetArray());
+                    e.hasSubmenu = true;
+                    e.childrenLoaded = true;
+                }
                 out.push_back(std::move(e));
             }
             return out;
@@ -165,7 +204,9 @@ namespace dbx
             r.background = Str(o, L"kind") == L"background";
             r.ownOnly = Str(o, L"kind") == L"own";
             r.folder = Str(o, L"folder");
-            if (o.HasKey(L"items")) for (auto const& x : o.GetNamedArray(L"items")) r.items.push_back(x.GetString().c_str());
+            if (auto items = Field(o, L"items", JsonValueType::Array))
+                for (auto const& x : items.GetArray())
+                    if (x.ValueType() == JsonValueType::String) r.items.push_back(x.GetString().c_str());
             r.shift = Bool(o, L"shift");
             r.keyboard = Bool(o, L"keyboard");
             r.coreUndo = Bool(o, L"undo");
@@ -173,12 +214,19 @@ namespace dbx
             r.coreUndoText = Str(o, L"undo_text");
             r.coreRedoText = Str(o, L"redo_text");
             r.desktop = r.background && (r.folder.empty() || Bool(o, L"desktop"));
-            r.pt.x = (LONG)o.GetNamedNumber(L"x", 0);
-            r.pt.y = (LONG)o.GetNamedNumber(L"y", 0);
-            r.owner = (HWND)(uintptr_t)o.GetNamedNumber(L"owner", 0);
-            if (o.HasKey(L"extra")) { r.extra = Entries(o.GetNamedArray(L"extra")); r.extraJson = o.GetNamedArray(L"extra").Stringify().c_str(); }
-            if (o.HasKey(L"own"))
-                for (auto const& kv : o.GetNamedObject(L"own")) r.ownChildren[kv.Key().c_str()] = Entries(kv.Value().GetArray());
+            r.pt.x = (LONG)Number(o, L"x");
+            r.pt.y = (LONG)Number(o, L"y");
+            r.owner = (HWND)(uintptr_t)Number(o, L"owner");
+            if (auto extra = Field(o, L"extra", JsonValueType::Array))
+            {
+                auto array = extra.GetArray();
+                r.extra = Entries(array);
+                r.extraJson = array.Stringify().c_str();
+            }
+            if (auto own = Field(o, L"own", JsonValueType::Object))
+                for (auto const& kv : own.GetObject())
+                    if (kv.Value().ValueType() == JsonValueType::Array) r.ownChildren[kv.Key().c_str()] = Entries(kv.Value().GetArray());
+            if (auto look = Field(o, L"look", JsonValueType::Object)) r.look = look.GetObject().Stringify().c_str();
             return r;
         }
 
@@ -234,7 +282,7 @@ namespace dbx
         void Handle(JsonObject const& o)
         {
             auto t = Str(o, L"t");
-            double id = o.GetNamedNumber(L"id", 0);
+            double id = Number(o, L"id");
             if (t == L"hello")
             {
                 auto m = Msg(L"ready", id);
@@ -271,8 +319,8 @@ namespace dbx
                 {
                     Log(L"show %.0f: closing the open menu first", id);
                     if (auto before = std::exchange(g_nextShow, o))
-                        SendClosed(before.GetNamedNumber(L"id", 0), L"", L"a newer one was asked for");
-                    HideMenuView();
+                        SendClosed(Number(before, L"id"), L"", L"a newer one was asked for");
+                    HideMenuView(true);
                     return;
                 }
                 double t0 = NowMs();
@@ -284,7 +332,7 @@ namespace dbx
                 // background (BuildBgAhead) is used once; Deskboxes' entries are added now.
                 const std::wstring key = Key(r);
                 const bool desktopBg = r.background && r.desktop && !r.ownOnly;
-                if (!r.ownOnly && g_prefetched && g_prefetchKey == key)
+                if (!r.ownOnly && g_prefetched && g_prefetched->shellOk && g_prefetchKey == key && CommandsAlive(*g_prefetched))
                 {
                     m = g_prefetched;
                     Log(L"show %zu item(s): prefetched %.0f ms before", r.items.size(), NowMs() - m->builtAt);
@@ -396,7 +444,7 @@ namespace dbx
             Guarded(L"its answer", [&]
                 {
                     auto t = Str(o, L"t");
-                    double id = o.GetNamedNumber(L"id", 0);
+                    double id = Number(o, L"id");
                     if (t == L"show")
                     {
                         if (g_menuOpen && g_menuId == id) g_menuOpen = false;
@@ -429,14 +477,32 @@ namespace dbx
         const wchar_t* g_recycleWhy = L"";
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer g_recycleTimer{ nullptr };
 
+        bool RecycleBusy()
+        {
+            if (g_menuOpen || HostWindowsOpen()) return true;
+            bool visible = false;
+            EnumWindows([](HWND hwnd, LPARAM flag) -> BOOL
+            {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hwnd, &pid);
+                if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd)) return TRUE;
+                *reinterpret_cast<bool*>(flag) = true;
+                return FALSE;
+            }, reinterpret_cast<LPARAM>(&visible));
+            return visible;
+        }
+
         void RecycleNow()
         {
-            if (!g_recycle) return;
-            if (g_menuOpen || HostWindowsOpen()) return;   // (the timer asks again)
+            if (!g_recycle || RecycleBusy()) return;
             Log(L"recycling: %s; a fresh host takes over", g_recycleWhy);
             if (g_recycleTimer) g_recycleTimer.Stop();
             // The core sees the pipe close and starts the next host (crates/desktop start_host).
-            g_ui.TryEnqueue([] { EndHost(); });
+            g_ui.TryEnqueue([]
+            {
+                if (RecycleBusy()) g_recycleTimer.Start();
+                else EndHost();
+            });
         }
 
         void RecycleWhenIdle(const wchar_t* why)
@@ -479,19 +545,23 @@ namespace dbx
         void WatchPower()
         {
             static DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS p{ OnPower, nullptr };
-            HPOWERNOTIFY sleep = nullptr, screens = nullptr;
-            DWORD e1 = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &p, &sleep);
-            DWORD e2 = PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_CALLBACK, &p, &screens);
+            DWORD e1 = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &p, &g_powerSleep);
+            DWORD e2 = PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_CALLBACK, &p, &g_powerScreens);
             if (e1 || e2) Log(L"power notifications: sleep %lu, screens %lu", e1, e2);
         }
 
         void ReaderThread()
         {
-            OVERLAPPED ov{}; ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            DWORD n = 0;
-            BOOL c = ConnectNamedPipe(g_pipe, &ov);
-            bool connected = c || GetLastError() == ERROR_PIPE_CONNECTED || (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult(g_pipe, &ov, &n, TRUE));
-            CloseHandle(ov.hEvent);
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            HANDLE readEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            bool connected = false;
+            if (readEv)
+            {
+                OVERLAPPED ov{}; ov.hEvent = readEv;
+                DWORD n = 0;
+                BOOL c = ConnectNamedPipe(g_pipe, &ov);
+                connected = c || GetLastError() == ERROR_PIPE_CONNECTED || (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult(g_pipe, &ov, &n, TRUE));
+            }
             if (!connected) Log(L"pipe connect failed (%lu)", GetLastError());
             else
             {
@@ -499,32 +569,38 @@ namespace dbx
                 for (;;)
                 {
                     uint32_t len = 0;
-                    if (!ReadExact(&len, 4)) break;
+                    if (!ReadExact(readEv, &len, 4)) break;
                     if (len == 0 || len > (16u << 20)) { Log(L"pipe: bad frame length %u", len); break; }
                     std::string body(len, '\0');
-                    if (!ReadExact(body.data(), len)) break;
+                    if (!ReadExact(readEv, body.data(), len)) break;
+                    double at = NowMs();
+                    std::wstring text = Utf8ToWide(body);
+                    JsonObject o{ nullptr };
+                    if (!JsonObject::TryParse(text, o))
+                    {
+                        Log(L"pipe: bad message: %.200s", text.c_str());
+                        continue;
+                    }
+                    auto type = Str(o, L"t");
                     // A prefetch is built on the UI thread: one that a newer prefetch or a "show"
                     // came after while it waited is of no use (a show drops it anyway), and is
                     // not built, so the menu asked for is not kept waiting behind it.
-                    // (The core writes compact JSON: `"t":"…"` is the type; inside a string a
-                    // quote is escaped, so it cannot match there.)
-                    bool isPrefetch = body.find("\"t\":\"prefetch\"") != std::string::npos;
-                    bool isShow = !isPrefetch && body.find("\"t\":\"show\"") != std::string::npos;
+                    bool isPrefetch = type == L"prefetch";
+                    bool isShow = type == L"show";
                     // Warming (see "warm") is of no use once a menu is asked for: not built then.
-                    bool isWarm = !isPrefetch && !isShow && body.find("\"t\":\"warm\"") != std::string::npos;
+                    bool isWarm = type == L"warm";
                     uint64_t seq = isPrefetch ? ++g_prefetchSeq : 0;
                     if (isShow) ++g_showsWaiting;
-                    std::wstring text = Utf8ToWide(body);
-                    double at = NowMs();
                     // A show is acknowledged at once, from here: the core knows this host is
                     // alive and reading, and gives a slow PC the time to build the menu (it
                     // took one that was only slow for a stuck one before).
                     if (isShow)
                     {
-                        try { Send(Msg(L"got", JsonObject::Parse(text).GetNamedNumber(L"id", 0))); }
+                        try { Send(Msg(L"got", Number(o, L"id"))); }
                         catch (winrt::hresult_error const&) {}
                     }
-                    g_ui.TryEnqueue([text, isPrefetch, isShow, isWarm, seq, at]
+                    // JsonObject is agile. Only the UI thread uses it after enqueueing.
+                    bool queued = g_ui.TryEnqueue([o = std::move(o), isPrefetch, isShow, isWarm, seq, at]
                     {
                         if (isShow) --g_showsWaiting;
                         // Time waited behind other work on the UI thread (a menu being built,
@@ -542,14 +618,15 @@ namespace dbx
                             Log(L"warm skipped: a show came after it");
                             return;
                         }
-                        JsonObject o{ nullptr };
-                        if (JsonObject::TryParse(text, o)) HandleSafely(o);
-                        else Log(L"pipe: bad message: %.200s", text.c_str());
+                        HandleSafely(o);
                     });
+                    if (!queued && isShow) --g_showsWaiting;
                 }
             }
+            if (readEv) CloseHandle(readEv);
             Log(L"pipe: core disconnected; host exits");
             g_ui.TryEnqueue([] { EndHost(); });
+            winrt::uninit_apartment();
         }
 
         std::wstring CurrentUserSid()
@@ -567,14 +644,10 @@ namespace dbx
         }
     }
 
-    void SettingsClosed()
+    void ScheduleRecycleAfterWindow()
     {
-        Send(Msg(L"settingsClosed", g_settingsOpenId));
-        // Settings leaves its memory behind in this process when it closes (WinUI, its pictures
-        // and clips): 52 -> 176 MB committed and 30 -> 70 threads, for the rest of the session
-        // (2026-11-26; the working set is trimmed, the commit stays). A minute later, unless it
-        // is open again, a fresh host takes over (RecycleWhenIdle: once no menu or window of
-        // this one is open). Once a minute at most, below the core's limit on restarts.
+        // WinUI windows (Settings, color picker, dialogs) leave committed memory behind after
+        // closing. A minute later, if no host window or menu is open, recycle to a fresh host.
         static winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer after{ nullptr };
         if (!after)
         {
@@ -583,11 +656,17 @@ namespace dbx
             after.Interval(std::chrono::seconds(60));
             after.Tick([](auto&&, auto&&)
                 {
-                    if (!HostWindowsOpen()) RecycleWhenIdle(L"Settings closed a minute ago (its memory goes with this host)");
+                    if (!HostWindowsOpen()) RecycleWhenIdle(L"host window closed a minute ago (its memory goes with this host)");
                 });
         }
         after.Stop();
         after.Start();
+    }
+
+    void SettingsClosed()
+    {
+        Send(Msg(L"settingsClosed", g_settingsOpenId));
+        ScheduleRecycleAfterWindow();
     }
 
     bool StartPipeServer(const std::wstring& pipeName)

@@ -75,6 +75,13 @@ pub fn free_cell(l: &MonitorLayout, g: &Grid, from: i32, taken: &HashSet<Cell>) 
 /// Bring the layout in line with the items that exist now: forget removed ones, place new ones in
 /// the first free grid cells (Explorer's behaviour for new desktop items). Returns true if changed.
 pub fn reconcile(l: &mut MonitorLayout, present: &[ItemKey], g: &Grid) -> bool {
+    reconcile_with_grids(l, present, |_| *g)
+}
+
+/// Reconcile with the grid of each page's monitor. The active page receives new items.
+pub fn reconcile_with_grids(l: &mut MonitorLayout, present: &[ItemKey], grid: impl Fn(u32) -> Grid) -> bool {
+    let g = &grid(l.page);
+    let outside = |c: &Cell, g: &Grid| c.col < 0 || c.row < 0 || c.col >= g.cols || c.row >= g.rows;
     let set: HashSet<&ItemKey> = present.iter().collect();
     let mut changed = false;
     // The other desktop pages: removed items go from there too; their items are placed.
@@ -109,7 +116,7 @@ pub fn reconcile(l: &mut MonitorLayout, present: &[ItemKey], g: &Grid) -> bool {
         }
     }
     let mut placed: HashSet<ItemKey> = l.loose.keys().cloned().collect();
-    for b in &l.boxes {
+    for b in l.boxes.iter().filter(|b| !b.is_folder()) {
         for t in &b.tabs {
             placed.extend(t.items.iter().cloned());
         }
@@ -117,7 +124,7 @@ pub fn reconcile(l: &mut MonitorLayout, present: &[ItemKey], g: &Grid) -> bool {
     placed.extend(crate::pages::parked_keys(l));
     let mut taken = occupied(l);
     // Cells pushed off-grid (smaller screen) are re-placed.
-    let off: Vec<ItemKey> = l.loose.iter().filter(|(_, c)| c.col >= g.cols || c.row >= g.rows).map(|(k, _)| k.clone()).collect();
+    let off: Vec<ItemKey> = l.loose.iter().filter(|(_, c)| outside(c, g)).map(|(k, _)| k.clone()).collect();
     for k in off {
         l.loose.remove(&k);
         placed.remove(&k);
@@ -140,17 +147,20 @@ pub fn reconcile(l: &mut MonitorLayout, present: &[ItemKey], g: &Grid) -> bool {
     }
     // Icons on the other pages pushed off the grid too (a smaller grid: bigger icons, another
     // screen): each to a free cell on its own page.
-    let off_pages: Vec<u32> = l.parked.iter().filter(|(_, c)| c.loose.values().any(|c| c.col >= g.cols || c.row >= g.rows)).map(|(id, _)| *id).collect();
-    for id in off_pages {
+    let off_pages: Vec<_> = l.parked.iter().filter_map(|(&id, c)| {
+        let g = grid(id);
+        c.loose.values().any(|c| outside(c, &g)).then_some((id, g))
+    }).collect();
+    for (id, g) in off_pages {
         crate::pages::with_page(l, id, |l| {
-            let off: Vec<ItemKey> = l.loose.iter().filter(|(_, c)| c.col >= g.cols || c.row >= g.rows).map(|(k, _)| k.clone()).collect();
+            let off: Vec<ItemKey> = l.loose.iter().filter(|(_, c)| outside(c, &g)).map(|(k, _)| k.clone()).collect();
             for k in &off {
                 l.loose.remove(k);
             }
             let mut taken = occupied(l);
             let mut cursor = 0;
             for k in off {
-                let c = free_cell(l, g, cursor, &taken).unwrap_or(Cell { col: g.cols - 1, row: g.rows - 1 });
+                let c = free_cell(l, &g, cursor, &taken).unwrap_or(Cell { col: g.cols - 1, row: g.rows - 1 });
                 cursor = g.index_of(c) + 1;
                 taken.insert(c);
                 l.loose.insert(k, c);
@@ -167,7 +177,7 @@ pub(crate) fn remove_everywhere(l: &mut MonitorLayout, keys: &[ItemKey]) {
     let set: HashSet<&ItemKey> = keys.iter().collect();
     l.loose.retain(|k, _| !set.contains(k));
     l.homes.retain(|k, _| !set.contains(k));
-    for b in &mut l.boxes {
+    for b in l.boxes.iter_mut().filter(|b| !b.is_folder()) {
         for t in &mut b.tabs {
             t.items.retain(|k| !set.contains(k));
         }
@@ -180,7 +190,7 @@ pub(crate) fn remove_everywhere(l: &mut MonitorLayout, keys: &[ItemKey]) {
         let c = std::sync::Arc::make_mut(c);
         c.loose.retain(|k, _| !set.contains(k));
         c.homes.retain(|k, _| !set.contains(k));
-        for b in &mut c.boxes {
+        for b in c.boxes.iter_mut().filter(|b| !b.is_folder()) {
             for t in &mut b.tabs {
                 t.items.retain(|k| !set.contains(k));
             }
@@ -558,12 +568,12 @@ pub fn delete_box(l: &mut MonitorLayout, box_id: u32, g: &Grid) -> bool {
     let keys: Vec<ItemKey> = b.tabs.into_iter().flat_map(|t| t.items).collect();
     let mut taken = occupied(l);
     let mut cursor = 0;
+    let last = Cell { col: (g.cols - 1).max(0), row: (g.rows - 1).max(0) };
     for k in keys {
-        if let Some(c) = free_cell(l, g, cursor, &taken) {
-            cursor = g.index_of(c) + 1;
-            taken.insert(c);
-            l.loose.insert(k, c);
-        }
+        let c = free_cell(l, g, cursor, &taken).unwrap_or(last);
+        cursor = g.index_of(c) + 1;
+        taken.insert(c);
+        l.loose.insert(k, c);
     }
     true
 }
@@ -647,12 +657,12 @@ pub fn remove_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, g: &Grid) -
     }
     let mut taken = occupied(l);
     let mut cursor = 0;
+    let last = Cell { col: (g.cols - 1).max(0), row: (g.rows - 1).max(0) };
     for k in t.items {
-        if let Some(c) = free_cell(l, g, cursor, &taken) {
-            cursor = g.index_of(c) + 1;
-            taken.insert(c);
-            l.loose.insert(k, c);
-        }
+        let c = free_cell(l, g, cursor, &taken).unwrap_or(last);
+        cursor = g.index_of(c) + 1;
+        taken.insert(c);
+        l.loose.insert(k, c);
     }
     true
 }
@@ -707,7 +717,9 @@ pub fn split_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, rect: Rect) 
     l.boxes[bi].own_folders();
     let tab = l.boxes[bi].tabs.remove(tab_ix);
     let b = &mut l.boxes[bi];
-    b.active_tab = b.active_tab.min(b.tabs.len() - 1);
+    if b.active_tab > tab_ix || b.active_tab >= b.tabs.len() {
+        b.active_tab = b.active_tab.saturating_sub(1);
+    }
     let style = b.style.clone();
     // The new box is the same kind (a folder box's tab stays a folder box) and shows its icons
     // the same way.

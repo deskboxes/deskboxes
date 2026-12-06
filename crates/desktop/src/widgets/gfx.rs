@@ -5,7 +5,7 @@
 use super::Look;
 use crate::app::App;
 use deskboxes_core::Rect;
-use deskboxes_render::{self as r, rgba, Color, Dc, RectF, TextLayout};
+use deskboxes_render::{self as r, rgba, Color, Dc, Hash, Layer, Paint, Path, RectF, Shape, TextLayout};
 use std::collections::HashMap;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -126,7 +126,8 @@ impl App {
             let _ = l.GetLineMetrics(Some(&mut lm), &mut n);
             // (Overhangs are measured from the layout's box: its width and height as made.)
             let o = l.GetOverhangMetrics().unwrap_or_default();
-            let ink = (-o.left, -o.top, max_w.max(1.0) + o.right, size * 3.0 + o.bottom);
+            let fin = |v: f32| if v.is_finite() { v.clamp(-2000.0, 2000.0) } else { 0.0 };
+            let ink = (-fin(o.left), -fin(o.top), max_w.max(1.0) + fin(o.right), size * 3.0 + fin(o.bottom));
             Line { l, w: m.width.min(max_w.max(1.0)), base: lm[0].baseline, ink }
         };
         if c.lines.len() > 600 {
@@ -197,9 +198,16 @@ impl Shapes {
     }
 }
 
+/// The box around `pts`.
+fn around(pts: &[(f32, f32)]) -> RectF {
+    let side = |f: fn(f32, f32) -> f32, at: fn(&(f32, f32)) -> f32| pts.iter().map(at).reduce(f).unwrap_or(0.0);
+    RectF { left: side(f32::min, |p| p.0), top: side(f32::min, |p| p.1), right: side(f32::max, |p| p.0), bottom: side(f32::max, |p| p.1) }
+}
+
 /// A path through `pts` (closed: a polygon).
-pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<ID2D1PathGeometry1> {
-    unsafe {
+pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<Path> {
+    let h = pts.iter().fold(Hash::new(1).u(closed as u64), |h, (x, y)| h.f(*x).f(*y)).done();
+    Path::kept(f, h, around(pts), || unsafe {
         let g = f.CreatePathGeometry()?;
         let s = g.Open()?;
         if let Some(&(x, y)) = pts.first() {
@@ -210,111 +218,82 @@ pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<ID2D1P
             s.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
         }
         s.Close()?;
-        Ok(g)
-    }
+        g.cast()
+    })
 }
 
 /// The union of circles (cx, cy, r) and rounded rects: a cloud. Drawn once, so its pieces
 /// don't darken where they overlap.
-pub fn blob(f: &ID2D1Factory1, circles: &[(f32, f32, f32)], rects: &[(Rect, f32)]) -> R<ID2D1GeometryGroup> {
-    unsafe {
+pub fn blob(f: &ID2D1Factory1, circles: &[(f32, f32, f32)], rects: &[(Rect, f32)]) -> R<Path> {
+    let h = circles.iter().fold(Hash::new(2), |h, (x, y, r)| h.f(*x).f(*y).f(*r));
+    let h = rects.iter().fold(h, |h, (r, rad)| h.rect(rf(*r)).f(*rad)).done();
+    let mut corners: Vec<(f32, f32)> = vec![];
+    for &(x, y, r) in circles {
+        corners.extend([(x - r, y - r), (x + r, y + r)]);
+    }
+    for (r, _) in rects {
+        corners.extend([(r.x, r.y), (r.right(), r.bottom())]);
+    }
+    Path::kept(f, h, around(&corners), || unsafe {
         let mut gs: Vec<Option<ID2D1Geometry>> = vec![];
         for &(x, y, rad) in circles {
             gs.push(Some(f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(x, y), radiusX: rad, radiusY: rad })?.cast()?));
         }
         for (rc, rad) in rects {
-            gs.push(Some(f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(*rc), radiusX: *rad, radiusY: *rad })?.cast()?));
+            gs.push(Some(round_rect(f, *rc, *rad)?));
         }
-        f.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &gs)
-    }
+        f.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &gs)?.cast()
+    })
+}
+
+fn round_rect(f: &ID2D1Factory1, rc: Rect, rad: f32) -> R<ID2D1Geometry> {
+    unsafe { f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast() }
 }
 
 /// A crescent moon: a disc less a disc moved by `off` (× radius).
-pub fn crescent(f: &ID2D1Factory1, cx: f32, cy: f32, rad: f32, off: (f32, f32)) -> R<ID2D1PathGeometry1> {
-    unsafe {
+pub fn crescent(f: &ID2D1Factory1, cx: f32, cy: f32, rad: f32, off: (f32, f32)) -> R<Path> {
+    let h = Hash::new(3).f(cx).f(cy).f(rad).f(off.0).f(off.1).done();
+    Path::kept(f, h, rf(Rect::new(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad)), || unsafe {
         let a = f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: rad, radiusY: rad })?;
         let b = f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(cx + off.0 * rad, cy + off.1 * rad), radiusX: rad * 0.86, radiusY: rad * 0.86 })?;
         let g = f.CreatePathGeometry()?;
         let s = g.Open()?;
         a.CombineWithGeometry(&b, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &s)?;
         s.Close()?;
-        Ok(g)
-    }
+        g.cast()
+    })
 }
 
-pub fn fill(dc: &Dc, g: &ID2D1Geometry, b: &ID2D1Brush) {
-    unsafe { dc.FillGeometry(g, b, None) }
+pub fn fill(dc: &Dc, g: &Path, p: &Paint) -> R<()> {
+    dc.fill(Shape::Path(g.clone()), p.clone())
 }
 
-pub fn fill_c(dc: &Dc, g: &ID2D1Geometry, c: Color) -> R<()> {
-    let b = r::brush(dc, c)?;
-    fill(dc, g, &b.cast()?);
-    Ok(())
+pub fn fill_c(dc: &Dc, g: &Path, c: Color) -> R<()> {
+    dc.fill(Shape::Path(g.clone()), c)
 }
 
-pub fn stroke_c(dc: &Dc, g: &ID2D1Geometry, c: Color, w: f32, style: &ID2D1StrokeStyle) -> R<()> {
-    let b = r::brush(dc, c)?;
-    unsafe { dc.DrawGeometry(g, &b, w, style) };
-    Ok(())
+pub fn stroke_c(dc: &Dc, g: &Path, c: Color, w: f32, style: &ID2D1StrokeStyle) -> R<()> {
+    dc.stroke(Shape::Path(g.clone()), c, w, Some(style))
 }
 
 /// A straight line with round ends.
 #[allow(clippy::too_many_arguments)]
 pub fn seg(dc: &Dc, x0: f32, y0: f32, x1: f32, y1: f32, c: Color, w: f32, style: &ID2D1StrokeStyle) -> R<()> {
-    let b = r::brush(dc, c)?;
-    unsafe { dc.DrawLine(v2(x0, y0), v2(x1, y1), &b, w, style) };
-    Ok(())
+    dc.stroke(Shape::Line(x0, y0, x1, y1), c, w, Some(style))
 }
 
-/// A gradient from (x0, y0) to (x1, y1) through `stops` (position, color).
-pub fn linear(dc: &Dc, x0: f32, y0: f32, x1: f32, y1: f32, stops: &[(f32, Color)]) -> R<ID2D1Brush> {
-    unsafe {
-        let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
-        let coll = ID2D1RenderTarget::CreateGradientStopCollection(dc, &st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(x0, y0), endPoint: v2(x1, y1) };
-        dc.CreateLinearGradientBrush(&props, None, &coll)?.cast()
-    }
+pub fn fill_round_b(dc: &Dc, rc: Rect, rad: f32, p: &Paint) -> R<()> {
+    dc.fill(Shape::Round(rf(rc), rad), p.clone())
 }
 
-/// A round gradient: `stops` from the middle (cx, cy) out to `rad`, its light offset by (ox, oy).
-#[allow(clippy::too_many_arguments)]
-pub fn radial(dc: &Dc, cx: f32, cy: f32, rad: f32, ox: f32, oy: f32, stops: &[(f32, Color)]) -> R<ID2D1Brush> {
-    unsafe {
-        let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
-        let coll = ID2D1RenderTarget::CreateGradientStopCollection(dc, &st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: v2(cx, cy), gradientOriginOffset: v2(ox, oy), radiusX: rad, radiusY: rad };
-        dc.CreateRadialGradientBrush(&props, None, &coll)?.cast()
-    }
-}
-
-pub fn fill_round_b(dc: &Dc, rc: Rect, rad: f32, b: &ID2D1Brush) {
-    unsafe { dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad }, b) }
-}
-
-pub fn fill_circle_b(dc: &Dc, cx: f32, cy: f32, rad: f32, b: &ID2D1Brush) {
-    unsafe { dc.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: rad, radiusY: rad }, b) }
+pub fn fill_circle_b(dc: &Dc, cx: f32, cy: f32, rad: f32, p: &Paint) -> R<()> {
+    dc.fill(Shape::Circle(cx, cy, rad), p.clone())
 }
 
 /// What `f` draws, kept inside the rounded rect `rc` (corners `rad`).
 pub fn round_clipped(dc: &Dc, f: &ID2D1Factory1, rc: Rect, rad: f32, draw: impl FnOnce() -> R<()>) -> R<()> {
-    unsafe {
-        let g: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast()?;
-        let p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: rf(rc),
-            geometricMask: std::mem::ManuallyDrop::new(Some(g)),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: 1.0,
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        dc.PushLayer(&p, None);
-        let res = draw();
-        dc.PopLayer();
-        // (The layer's parameters hold the mask: let it go.)
-        drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
-        res
-    }
+    let g = Path::kept(f, Hash::new(4).rect(rf(rc)).f(rad).done(), rf(rc), || round_rect(f, rc, rad))?;
+    masked(dc, &g, rc, draw)
 }
 
 /// What `draw` draws, kept inside `rc` and faded out over `fade` at its top (when `top`) and
@@ -324,71 +303,38 @@ pub fn faded(dc: &Dc, rc: Rect, fade: f32, top: bool, bottom: bool, draw: impl F
     let on = rgba(0, 0, 0, 1.0);
     let off = rgba(0, 0, 0, 0.0);
     let stops = [(0.0, if top { off } else { on }), (k, on), (1.0 - k, on), (1.0, if bottom { off } else { on })];
-    let b = linear(dc, 0.0, rc.y, 0.0, rc.bottom(), &stops)?;
-    unsafe {
-        let p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: rf(rc),
-            geometricMask: std::mem::ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: 1.0,
-            opacityBrush: std::mem::ManuallyDrop::new(Some(b)),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        dc.PushLayer(&p, None);
-        let res = draw();
-        dc.PopLayer();
-        drop(std::mem::ManuallyDrop::into_inner(p.opacityBrush));
-        res
-    }
+    dc.push_layer(Layer { bounds: rf(rc), opacity: 1.0, mask: None, fade: Some(Paint::linear(0.0, rc.y, 0.0, rc.bottom(), &stops)) })?;
+    let res = draw();
+    dc.pop_layer();
+    res
 }
 
 /// A rounded rect (`rad`) with its bottom-right corner folded back `ear` along a diagonal: what
 /// a sticky note's paper covers.
-pub fn dog_eared(f: &ID2D1Factory1, rc: Rect, rad: f32, ear: f32) -> R<ID2D1Geometry> {
-    unsafe {
-        let round: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast()?;
+pub fn dog_eared(f: &ID2D1Factory1, rc: Rect, rad: f32, ear: f32) -> R<Path> {
+    Path::kept(f, Hash::new(5).rect(rf(rc)).f(rad).f(ear).done(), rf(rc), || unsafe {
+        let round = round_rect(f, rc, rad)?;
         let (r, b) = (rc.right(), rc.bottom());
-        let cut: ID2D1Geometry = polyline(f, &[(r - ear, b + 1.0), (r + 1.0, b + 1.0), (r + 1.0, b - ear)], true)?.cast()?;
+        let cut = polyline(f, &[(r - ear, b + 1.0), (r + 1.0, b + 1.0), (r + 1.0, b - ear)], true)?;
         let out = f.CreatePathGeometry()?;
         let sink = out.Open()?;
-        round.CombineWithGeometry(&cut, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
+        round.CombineWithGeometry(&cut.g, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
         sink.Close()?;
         out.cast()
-    }
+    })
 }
 
-/// What `draw` draws, kept inside geometry `g` (in `bounds`).
-pub fn masked(dc: &Dc, g: &ID2D1Geometry, bounds: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
-    unsafe {
-        let p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: rf(bounds),
-            geometricMask: std::mem::ManuallyDrop::new(Some(g.clone())),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: 1.0,
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        dc.PushLayer(&p, None);
-        let res = draw();
-        dc.PopLayer();
-        drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
-        res
-    }
+/// What `draw` draws, kept inside path `g` (in `bounds`).
+pub fn masked(dc: &Dc, g: &Path, bounds: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
+    dc.push_layer(Layer { bounds: rf(bounds), opacity: 1.0, mask: Some(g.clone()), fade: None })?;
+    let res = draw();
+    dc.pop_layer();
+    res
 }
 
 /// What `f` draws, scaled by (`sx`, `sy`) about (`cx`, `cy`).
 pub fn scaled(dc: &Dc, cx: f32, cy: f32, sx: f32, sy: f32, f: impl FnOnce() -> R<()>) -> R<()> {
-    unsafe {
-        let mut old = Matrix3x2::identity();
-        dc.GetTransform(&mut old);
-        let m = Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: cx - sx * cx, M32: cy - sy * cy };
-        dc.SetTransform(&(m * old));
-        let res = f();
-        dc.SetTransform(&old);
-        res
-    }
+    dc.moved(&Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: cx - sx * cx, M32: cy - sy * cy }, f)
 }
 
 /// A number 0…1 that stays the same for `i` (and `salt`): where a raindrop starts, how fast.
@@ -421,20 +367,16 @@ impl App {
     /// layer that evens out bright and dark spots, the tint, a hairline edge. `rad` = half the
     /// width: a disc.
     pub(super) fn glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
-        let blur = look.blur.round() as i32;
-        if blur < 1 {
-            if let Some(w) = self.above_wall.as_ref().filter(|_| self.is_above()).or(self.wall.as_ref()) {
-                r::fill_with_backdrop(dc, w, 1.0 / self.scale, self.mon_offset(), rf(rc), rad)?;
-            }
-        } else if let Some(bd) = self.backdrops.get(&blur) {
-            r::fill_with_backdrop(dc, bd, self.backdrop_down as f32 / self.scale, self.mon_offset(), rf(rc), rad)?;
-        }
+        self.glass_backdrop(dc, rc, rad, look)?;
+        r::fill_round(dc, rf(rc), rad, Color { a: look.opacity.clamp(0.0, 1.0), ..look.tint })?;
+        glass_outline(dc, rc, rad, look.light)
+    }
+
+    pub(super) fn glass_backdrop(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
+        self.frost(dc, rc, rad, look.blur.round() as i32)?;
         let op = look.opacity.clamp(0.0, 1.0);
         let lumc = if look.light { rgba(255, 255, 255, 0.10 + 0.2 * op) } else { rgba(0, 0, 0, 0.10 + 0.2 * op) };
-        r::fill_round(dc, rf(rc), rad, lumc)?;
-        r::fill_round(dc, rf(rc), rad, Color { a: op, ..look.tint })?;
-        let edge = if look.light { rgba(0, 0, 0, 0.10) } else { rgba(255, 255, 255, 0.12) };
-        r::stroke_round(dc, rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0), edge, 1.0)
+        r::fill_round(dc, rf(rc), rad, lumc)
     }
 
     /// Draw `f` (in the widget's own coordinates, its top-left at 0,0) over a soft dark shadow of
@@ -444,39 +386,17 @@ impl App {
         let kept = self.wid.shadows.borrow().get(&id).filter(|(s, _)| s == sig).map(|(_, c)| c.clone());
         let cl = match kept {
             Some(c) => c,
-            None => unsafe {
-                let rdc = &self.gpu.rdc;
-                let cl = rdc.CreateCommandList()?;
-                rdc.SetTarget(&cl);
-                rdc.SetTransform(&Matrix3x2::identity());
-                rdc.BeginDraw();
-                let res = f(rdc);
-                let e = rdc.EndDraw(None, None);
-                rdc.SetTarget(None);
-                res?;
-                e?;
-                cl.Close()?;
+            None => {
+                let cl = self.gpu.recorded(f)?;
                 self.wid.shadows.borrow_mut().insert(id, (sig.to_string(), cl.clone()));
                 cl
-            },
+            }
         };
-        unsafe {
-            let shadow = |sigma: f32, a: f32| -> R<ID2D1Image> {
-                let fx = dc.CreateEffect(&CLSID_D2D1Shadow)?;
-                fx.SetInput(0, &cl, true);
-                fx.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_le_bytes())?;
-                let c: Vec<u8> = [0.0f32, 0.0, 0.0, a].iter().flat_map(|f| f.to_le_bytes()).collect();
-                fx.SetValue(D2D1_SHADOW_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &c)?;
-                fx.GetOutput()
-            };
-            r::translated(dc, at.0, at.1, || {
-                let wide = shadow(7.0, 0.28)?;
-                let near = shadow(1.6, 0.55)?;
-                dc.DrawImage(&wide, Some(&v2(0.0, 1.5)), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-                dc.DrawImage(&near, Some(&v2(0.0, 1.0)), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-                dc.DrawImage(&cl, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-                Ok(())
-            })
-        }
+        r::translated(dc, at.0, at.1, || dc.shadowed(&cl))
     }
+}
+
+pub(super) fn glass_outline(dc: &Dc, rc: Rect, rad: f32, light: bool) -> R<()> {
+    let edge = if light { rgba(0, 0, 0, 0.10) } else { rgba(255, 255, 255, 0.12) };
+    r::stroke_round(dc, rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0), edge, 1.0)
 }

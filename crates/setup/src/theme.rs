@@ -2,8 +2,6 @@
 //! the Windows accent color (Settings › Personalization › Colors), so setup looks like the rest of
 //! Deskboxes and like Windows Settings.
 
-use windows::UI::ViewManagement::{UIColorType, UISettings};
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct C {
     pub r: f32,
@@ -77,23 +75,19 @@ pub struct Theme {
     pub critical_dark: C,
 }
 
-fn to_c(c: windows::UI::Color) -> C {
-    C::rgba(c.R, c.G, c.B, 1.0)
-}
-
-/// Accent shades from UISettings (they follow the accent and the Accent Colorizer). Defaults:
-/// Windows' default blue.
+/// Accent shades from Windows' AccentPalette registry value (light3, light2, light1, accent,
+/// dark1, dark2, dark3 — the same palette UISettings reads, without loading the WinRT runtime).
+/// Defaults: Windows' default blue.
 fn accents() -> (C, C, C, C) {
-    let get = || -> windows::core::Result<(C, C, C, C)> {
-        let s = UISettings::new()?;
-        Ok((
-            to_c(s.GetColorValue(UIColorType::AccentLight2)?),
-            to_c(s.GetColorValue(UIColorType::AccentLight1)?),
-            to_c(s.GetColorValue(UIColorType::AccentDark1)?),
-            to_c(s.GetColorValue(UIColorType::Accent)?),
-        ))
-    };
-    get().unwrap_or((C::rgba(0x99, 0xEB, 0xFF, 1.0), C::rgba(0x4C, 0xC2, 0xFF, 1.0), C::rgba(0x00, 0x5F, 0xB8, 1.0), C::rgba(0x00, 0x78, 0xD4, 1.0)))
+    let pal = deskboxes_shell::reg::get_binary(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentPalette")
+        .filter(|p| p.len() >= 20);
+    match pal {
+        Some(p) => {
+            let at = |i: usize| C::rgba(p[i], p[i + 1], p[i + 2], 1.0);
+            (at(4), at(8), at(16), at(12))
+        }
+        None => (C::rgba(0x99, 0xEB, 0xFF, 1.0), C::rgba(0x4C, 0xC2, 0xFF, 1.0), C::rgba(0x00, 0x5F, 0xB8, 1.0), C::rgba(0x00, 0x78, 0xD4, 1.0)),
+    }
 }
 
 impl Theme {

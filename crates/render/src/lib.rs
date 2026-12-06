@@ -1,6 +1,7 @@
 //! Rendering (docs/ARCHITECTURE.md §4): one D3D11 device, a Direct2D device, a DirectComposition
-//! desktop device; one composition surface per window. Mica is emulated from the blurred wallpaper
-//! (DWM backdrops do not apply to a child of Progman).
+//! desktop device; one composition surface per window, see-through where nothing is drawn. Glass over
+//! a still wallpaper is a blurred copy of it (drawn once, then next to nothing); over a moving one
+//! the compositor blurs what is behind the window (`glass.rs`).
 
 use deskboxes_core::snapshot::IconImage;
 use windows::core::{w, Interface, HSTRING, PCWSTR};
@@ -18,8 +19,13 @@ use windows::Win32::System::Com::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F as Color, D2D_RECT_F as RectF};
-pub use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1 as Bitmap, ID2D1DeviceContext as Dc};
+pub use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1 as Bitmap;
 pub use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout as TextLayout;
+
+mod glass;
+mod list;
+pub use glass::LiveGlass;
+pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
 
 pub type R<T> = windows::core::Result<T>;
 
@@ -58,6 +64,8 @@ pub struct Gpu {
     pub d2d: ID2D1Device,
     /// Resource context: bitmaps and effects created here are usable by every surface's context.
     pub rdc: ID2D1DeviceContext,
+    /// Reusable scratch context for offscreen glyph mask rendering (avoids per-glyph DC creation).
+    scratch_dc: std::cell::RefCell<Option<ID2D1DeviceContext>>,
     pub dcomp: IDCompositionDesktopDevice,
     pub dwrite: IDWriteFactory,
     pub wic: IWICImagingFactory,
@@ -65,7 +73,18 @@ pub struct Gpu {
     pub dash: ID2D1StrokeStyle,
     /// Text layouts made by `label`, reused: titles, tabs and letters are drawn every frame and
     /// making a layout costs far more than drawing it.
-    labels: std::cell::RefCell<std::collections::HashMap<(usize, String, u32, u32, u32, bool), TextLayout>>,
+    labels: std::cell::RefCell<std::collections::HashMap<(usize, String, u32, u32, u32, bool), (TextLayout, IDWriteTextFormat)>>,
+}
+
+pub struct DeviceRemovedRegistration {
+    device: ID3D11Device4,
+    cookie: u32,
+}
+
+impl Drop for DeviceRemovedRegistration {
+    fn drop(&mut self) {
+        unsafe { self.device.UnregisterDeviceRemoved(self.cookie) };
+    }
 }
 
 /// Decode an image file into premultiplied BGRA pixels in memory, scaled by what `scale_for`
@@ -112,6 +131,32 @@ pub fn start_device() -> PendingDevice {
     PendingDevice(std::thread::spawn(|| create_device(true).map(|(d, s)| SendDevice(d, s))))
 }
 
+impl PendingDevice {
+    /// Let it be made, and let it go.
+    pub fn wait(self) {
+        let _ = self.0.join();
+    }
+}
+
+/// What drawing needs besides the device (made while that one is).
+struct Factories {
+    d2d: ID2D1Factory1,
+    dwrite: IDWriteFactory,
+    wic: IWICImagingFactory,
+}
+
+impl Factories {
+    fn new() -> R<Factories> {
+        unsafe {
+            Ok(Factories {
+                d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
+            })
+        }
+    }
+}
+
 /// The GPU's device, or (`or_software`, none usable) Windows' software one: (device, software).
 fn create_device(or_software: bool) -> R<(ID3D11Device, bool)> {
     unsafe {
@@ -139,16 +184,21 @@ impl Gpu {
     /// usable GPU.
     pub fn again(or_software: bool) -> R<Gpu> {
         let (dev, software) = create_device(or_software)?;
-        Ok(Gpu { software, ..Self::with_device(dev)? })
+        let mut g = Self::with_device(dev, Factories::new()?)?;
+        g.software = software;
+        Ok(g)
     }
 
     /// The device `start_device` made (waited for if it is still being made).
     pub fn from_pending(p: PendingDevice) -> R<Gpu> {
+        let factories = Factories::new();
         let dev = p.0.join().map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))??;
-        Ok(Gpu { software: dev.1, ..Self::with_device(dev.0)? })
+        let mut g = Self::with_device(dev.0, factories?)?;
+        g.software = dev.1;
+        Ok(g)
     }
 
-    fn with_device(dev: ID3D11Device) -> R<Gpu> {
+    fn with_device(dev: ID3D11Device, Factories { d2d: factory, dwrite, wic }: Factories) -> R<Gpu> {
         unsafe {
             let dxgi: IDXGIDevice = dev.cast()?;
             // At most one frame queued ahead of the GPU: when a slower GPU falls behind, the
@@ -157,12 +207,12 @@ impl Gpu {
             if let Ok(d1) = dxgi.cast::<IDXGIDevice1>() {
                 let _ = d1.SetMaximumFrameLatency(1);
             }
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d2d = factory.CreateDevice(&dxgi)?;
+            // (No cap on its texture memory: a 16 MB one was tried, below one full-screen blur
+            // at 4K, so its intermediates were made again every frame. `Gpu::trim` lets them go
+            // after the big one-off drawings instead.)
             let rdc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&d2d)?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let base: ID2D1Factory = factory.cast()?;
             let dash = base.CreateStrokeStyle(
                 &D2D1_STROKE_STYLE_PROPERTIES {
@@ -182,12 +232,23 @@ impl Gpu {
                 factory,
                 d2d,
                 rdc,
+                scratch_dc: Default::default(),
                 dcomp,
                 dwrite,
                 wic,
                 dash,
                 labels: Default::default(),
             })
+        }
+    }
+
+    /// Release cached Direct2D intermediate textures and DXGI/D3D11 staging pools back to Windows.
+    pub fn trim(&self) {
+        unsafe {
+            self.d2d.ClearResources(0);
+            if let Ok(dxgi) = self.dev.cast::<IDXGIDevice3>() {
+                dxgi.Trim();
+            }
         }
     }
 
@@ -198,8 +259,10 @@ impl Gpu {
 
     /// Signal `event` when the graphics device goes (Windows 10 1809 and later have this for
     /// Direct3D 11.4 devices).
-    pub fn signal_when_lost(&self, event: HANDLE) -> R<()> {
-        unsafe { self.dev.cast::<ID3D11Device4>()?.RegisterDeviceRemovedEvent(event).map(|_| ()) }
+    pub fn signal_when_lost(&self, event: HANDLE) -> R<DeviceRemovedRegistration> {
+        let device = self.dev.cast::<ID3D11Device4>()?;
+        let cookie = unsafe { device.RegisterDeviceRemovedEvent(event)? };
+        Ok(DeviceRemovedRegistration { device, cookie })
     }
 
     pub fn commit(&self) -> R<()> {
@@ -225,11 +288,6 @@ impl Gpu {
             self.rdc
                 .CreateBitmap(D2D_SIZE_U { width: img.w, height: img.h }, Some(img.bgra.as_ptr() as _), img.w * 4, &Self::props(false))
         }
-    }
-
-    /// Decode an image file with WIC into a premultiplied bitmap.
-    pub fn load_image(&self, path: &str) -> R<Bitmap> {
-        self.load_image_scaled(path, 1.0).map(|(b, _)| b)
     }
 
     /// Pixel size of an image file without decoding its pixels.
@@ -266,15 +324,19 @@ impl Gpu {
     }
 
     /// Render `f` into a new offscreen bitmap of `w`×`h` pixels.
-    pub fn offscreen(&self, w: u32, h: u32, f: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<Bitmap> {
+    pub fn offscreen(&self, w: u32, h: u32, f: impl FnOnce(&Dc) -> R<()>) -> R<Bitmap> {
+        Self::offscreen_on(&self.rdc, w, h, f)
+    }
+
+    fn offscreen_on(dc: &ID2D1DeviceContext, w: u32, h: u32, f: impl FnOnce(&Dc) -> R<()>) -> R<Bitmap> {
         unsafe {
-            let bmp = self.rdc.CreateBitmap(D2D_SIZE_U { width: w.max(1), height: h.max(1) }, None, 0, &Self::props(true))?;
-            self.rdc.SetTarget(&bmp);
-            self.rdc.BeginDraw();
-            self.rdc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-            let r = f(&self.rdc);
-            let e = self.rdc.EndDraw(None, None);
-            self.rdc.SetTarget(None);
+            let bmp = dc.CreateBitmap(D2D_SIZE_U { width: w.max(1), height: h.max(1) }, None, 0, &Self::props(true))?;
+            dc.SetTarget(&bmp);
+            dc.BeginDraw();
+            dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+            let r = f(&Dc::now(dc));
+            let e = dc.EndDraw(None, None);
+            dc.SetTarget(None);
             r?;
             e?;
             Ok(bmp)
@@ -283,10 +345,32 @@ impl Gpu {
 
     /// Draw `f` (in DIPs, `origin` at the top-left, `scale` DIP → pixel) into `w`×`h` pixels and
     /// read them back: premultiplied BGRA, top-down rows of `w * 4` bytes.
-    pub fn render_pixels(&self, w: u32, h: u32, scale: f32, origin: (f32, f32), f: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<Vec<u8>> {
+    pub fn render_pixels(&self, w: u32, h: u32, scale: f32, origin: (f32, f32), f: impl FnOnce(&Dc) -> R<()>) -> R<Vec<u8>> {
+        Self::render_pixels_on(&self.rdc, w, h, scale, origin, f)
+    }
+
+    /// A grayscale glyph mask on its own context, including while the caller records text.
+    pub fn render_text_mask(&self, layout: &TextLayout, w: u32, h: u32, scale: f32, origin: (f32, f32)) -> R<Vec<u8>> {
+        let dc = {
+            let mut slot = self.scratch_dc.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(unsafe { self.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? });
+            }
+            slot.as_ref().unwrap().clone()
+        };
+        Self::render_pixels_on(&dc, w, h, scale, origin, |dc| draw_text(dc, layout, 0.0, 0.0, rgba(255, 255, 255, 1.0)))
+    }
+
+    fn render_pixels_on(dc: &ID2D1DeviceContext, w: u32, h: u32, scale: f32, origin: (f32, f32), f: impl FnOnce(&Dc) -> R<()>) -> R<Vec<u8>> {
         let (w, h) = (w.max(1), h.max(1));
-        let target = self.offscreen(w, h, |dc| unsafe {
-            dc.SetTransform(&Matrix3x2 {
+        let row = (w as usize).checked_mul(4).ok_or(E_INVALIDARG)?;
+        let bytes = row.checked_mul(h as usize).ok_or(E_INVALIDARG)?;
+        let target = Self::offscreen_on(dc, w, h, |dc| unsafe {
+            let d2d = dc.d2d();
+            let mut transform = Matrix3x2::identity();
+            d2d.GetTransform(&mut transform);
+            let aa = d2d.GetTextAntialiasMode();
+            dc.d2d().SetTransform(&Matrix3x2 {
                 M11: scale,
                 M12: 0.0,
                 M21: 0.0,
@@ -294,20 +378,21 @@ impl Gpu {
                 M31: -origin.0 * scale,
                 M32: -origin.1 * scale,
             });
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.d2d().SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let r = f(dc);
-            dc.SetTransform(&Matrix3x2::identity());
+            d2d.SetTransform(&transform);
+            d2d.SetTextAntialiasMode(aa);
             r
         })?;
         unsafe {
             let mut p = Self::props(false);
             p.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
-            let read = self.rdc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &p)?;
+            let read = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &p)?;
             read.CopyFromBitmap(None, &target, None)?;
             let m = read.Map(D2D1_MAP_OPTIONS_READ)?;
-            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            let mut out = Vec::with_capacity(bytes);
             for y in 0..h {
-                out.extend_from_slice(std::slice::from_raw_parts(m.bits.add((y * m.pitch) as usize), (w * 4) as usize));
+                out.extend_from_slice(std::slice::from_raw_parts(m.bits.add(y as usize * m.pitch as usize), row));
             }
             read.Unmap()?;
             Ok(out)
@@ -331,12 +416,21 @@ impl Gpu {
                 }
             }
             m[15] = 1.0;
-            let mb: Vec<u8> = m.iter().flat_map(|f| f.to_le_bytes()).collect();
+            let mut mb = [0u8; 80];
+            for (i, f) in m.iter().enumerate() {
+                mb[i * 4..i * 4 + 4].copy_from_slice(&f.to_le_bytes());
+            }
             gray.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &mb)?;
             gray.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1u32.to_le_bytes())?;
             let tt = self.rdc.CreateEffect(&CLSID_D2D1TableTransfer)?;
             tt.SetInput(0, &gray.GetOutput()?, true);
-            let table = |f: fn(&Color) -> f32| -> Vec<u8> { ramp.iter().map(f).flat_map(|v| v.clamp(0.0, 1.0).to_le_bytes()).collect() };
+            let table = |f: fn(&Color) -> f32| -> [u8; 20] {
+                let mut b = [0u8; 20];
+                for (i, c) in ramp.iter().enumerate() {
+                    b[i * 4..i * 4 + 4].copy_from_slice(&f(c).clamp(0.0, 1.0).to_le_bytes());
+                }
+                b
+            };
             tt.SetValue(D2D1_TABLETRANSFER_PROP_RED_TABLE.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table(|c| c.r))?;
             tt.SetValue(D2D1_TABLETRANSFER_PROP_GREEN_TABLE.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table(|c| c.g))?;
             tt.SetValue(D2D1_TABLETRANSFER_PROP_BLUE_TABLE.0 as u32, D2D1_PROPERTY_TYPE_BLOB, &table(|c| c.b))?;
@@ -344,7 +438,7 @@ impl Gpu {
             tt.SetValue(D2D1_TABLETRANSFER_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1u32.to_le_bytes())?;
             let out = tt.GetOutput()?;
             self.offscreen(sz.width, sz.height, |dc| {
-                dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                dc.d2d().DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                 Ok(())
             })
         }
@@ -354,7 +448,7 @@ impl Gpu {
     pub fn pixels_of(&self, b: &Bitmap) -> R<(u32, u32, Vec<u8>)> {
         let sz = unsafe { b.GetPixelSize() };
         let px = self.render_pixels(sz.width, sz.height, 1.0, (0.0, 0.0), |dc| unsafe {
-            dc.DrawBitmap(b, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            dc.d2d().DrawBitmap(b, None, 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             Ok(())
         })?;
         Ok((sz.width, sz.height, px))
@@ -366,7 +460,7 @@ impl Gpu {
     pub fn blurred_wallpaper(&self, wall: Option<(&Bitmap, (u32, u32))>, bg: Color, position: i32, mw: u32, mh: u32, down: u32, sigma: f32) -> R<Bitmap> {
         let (w, h) = (mw.div_ceil(down), mh.div_ceil(down));
         let base = self.offscreen(w, h, |dc| unsafe {
-            dc.Clear(Some(&bg));
+            dc.d2d().Clear(Some(&bg));
             if let Some((b, (ow, oh))) = wall {
                 let dst = wallpaper_rect(position, ow as f32, oh as f32, mw as f32, mh as f32);
                 let s = 1.0 / down as f32;
@@ -376,14 +470,20 @@ impl Gpu {
                     right: dst.right * s,
                     bottom: dst.bottom * s,
                 };
-                dc.DrawBitmap(b, Some(&dst), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                dc.d2d().DrawBitmap(b, Some(&dst), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
             }
             Ok(())
         })?;
+        self.blurred_bitmap(&base, sigma / down as f32)
+    }
+
+    /// Render a Gaussian-blurred copy at the bitmap's pixel size, extending the edge pixels.
+    pub fn blurred_bitmap(&self, base: &Bitmap, sigma: f32) -> R<Bitmap> {
+        let size = unsafe { base.GetPixelSize() };
         let effect = unsafe { self.rdc.CreateEffect(&CLSID_D2D1GaussianBlur)? };
         unsafe {
-            effect.SetInput(0, &base, true);
-            effect.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(sigma / down as f32).to_le_bytes())?;
+            effect.SetInput(0, base, true);
+            effect.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_le_bytes())?;
             effect.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes())?;
             effect.SetValue(
                 D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
@@ -392,8 +492,8 @@ impl Gpu {
             )?;
         }
         let out = unsafe { effect.GetOutput()? };
-        self.offscreen(w, h, |dc| unsafe {
-            dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        self.offscreen(size.width, size.height, |dc| unsafe {
+            dc.d2d().DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             Ok(())
         })
     }
@@ -472,10 +572,11 @@ impl Gpu {
             let cl = self.rdc.CreateCommandList()?;
             self.rdc.SetTarget(&cl);
             self.rdc.BeginDraw();
+            let dc = Dc::now(&self.rdc);
             let mut r = Ok(());
             for (l, x, y) in texts {
                 self.rdc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: *x, M32: *y });
-                r = draw_text(&self.rdc, l, m, m, Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+                r = draw_text(&dc, l, m, m, Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
                 if r.is_err() {
                     break;
                 }
@@ -500,7 +601,8 @@ impl Gpu {
                 let fx = self.rdc.CreateEffect(&CLSID_D2D1Shadow)?;
                 fx.SetInput(0, cl, true);
                 fx.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(sigma * scale).to_le_bytes())?;
-                let c: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+                let mut c = [0u8; 16];
+                c[12..16].copy_from_slice(&1.0f32.to_le_bytes());
                 fx.SetValue(D2D1_SHADOW_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &c)?;
                 let cm = self.rdc.CreateEffect(&CLSID_D2D1ColorMatrix)?;
                 cm.SetInput(0, &fx.GetOutput()?, true);
@@ -512,7 +614,10 @@ impl Gpu {
                     0.0, 0.0, 0.0, gain,
                     0.0, 0.0, 0.0, 0.0,
                 ];
-                let mb: Vec<u8> = m.iter().flat_map(|f| f.to_le_bytes()).collect();
+                let mut mb = [0u8; 80];
+                for (i, f) in m.iter().enumerate() {
+                    mb[i * 4..i * 4 + 4].copy_from_slice(&f.to_le_bytes());
+                }
                 cm.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &mb)?;
                 cm.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1u32.to_le_bytes())?;
                 cm.GetOutput()
@@ -520,6 +625,7 @@ impl Gpu {
         };
         let (glow, drop) = (shadow(2.5, 0.7)?, shadow(1.2, 2.0)?);
         self.offscreen(pw, ph, |dc| unsafe {
+            let dc = dc.d2d();
             dc.SetTransform(&id);
             dc.DrawImage(&glow, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
             let off = Vector2 {
@@ -558,21 +664,28 @@ impl Gpu {
     /// A centered, wrapped label: at most `max_lines` lines with an ellipsis (0 = unlimited).
     pub fn label(&self, tf: &IDWriteTextFormat, text: &str, width: f32, line_h: f32, max_lines: u32, center: bool) -> R<TextLayout> {
         let key = (tf.as_raw() as usize, text.to_string(), width.to_bits(), line_h.to_bits(), max_lines, center);
-        if let Some(l) = self.labels.borrow().get(&key) {
+        if let Some((l, _)) = self.labels.borrow().get(&key) {
             return Ok(l.clone());
         }
         let l = self.make_label(tf, text, width, line_h, max_lines, center)?;
         let mut c = self.labels.borrow_mut();
-        if c.len() > 6000 {
+        if c.len() >= 512 {
             c.clear();
+            list::forget_ink();
         }
-        c.insert(key, l.clone());
+        c.insert(key, (l.clone(), tf.clone()));
         Ok(l)
+    }
+
+    /// One-off label layout that bypasses the `labels` cache (e.g. diagnostics overlay changing every frame).
+    pub fn label_uncached(&self, tf: &IDWriteTextFormat, text: &str, width: f32, line_h: f32, max_lines: u32, center: bool) -> R<TextLayout> {
+        self.make_label(tf, text, width, line_h, max_lines, center)
     }
 
     /// Text formats are replaced (title font or size changed): their layouts go too.
     pub fn forget_labels(&self) {
         self.labels.borrow_mut().clear();
+        list::forget_ink();
     }
 
     fn make_label(&self, tf: &IDWriteTextFormat, text: &str, width: f32, line_h: f32, max_lines: u32, center: bool) -> R<TextLayout> {
@@ -594,21 +707,20 @@ impl Gpu {
             Ok(l)
         }
     }
+}
 
-    pub fn rounded_geometry(&self, r: RectF, radius: f32) -> R<ID2D1RoundedRectangleGeometry> {
-        unsafe {
-            self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
-                rect: r,
-                radiusX: radius,
-                radiusY: radius,
-            })
-        }
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        list::forget_device(&self.d2d);
     }
 }
 
 /// Where Windows puts a wallpaper of `iw`×`ih` on a `mw`×`mh` monitor (DWPOS_*). Tile is drawn as
 /// "center" in Phase 1 (UNVERIFIED for tiled wallpapers).
 pub fn wallpaper_rect(position: i32, iw: f32, ih: f32, mw: f32, mh: f32) -> RectF {
+    if iw <= 0.0 || ih <= 0.0 {
+        return RectF { left: 0.0, top: 0.0, right: mw, bottom: mh };
+    }
     let (sw, sh) = (mw / iw, mh / ih);
     let fitted = |s: f32| {
         let (w, h) = (iw * s, ih * s);
@@ -626,19 +738,31 @@ pub struct Surface {
     _target: IDCompositionTarget,
     /// Another window showing the surface for now (boxes above windows).
     elsewhere: Option<IDCompositionTarget>,
-    /// What its own window shows meanwhile.
-    still: Option<IDCompositionVisual2>,
+    /// What its own window shows meanwhile (reused across `redraw_still`).
+    still: Option<(IDCompositionVisual2, IDCompositionSurface)>,
     visual: IDCompositionVisual2,
     surface: Option<IDCompositionSurface>,
+    sparse: bool,
+    /// When backed by a sparse virtual surface, allows trimming empty transparent tiles.
+    vsurf: Option<IDCompositionVirtualSurface>,
+    /// Last tile rects retained on `vsurf` (avoids redundant Trim calls).
+    trimmed: std::cell::RefCell<Option<Vec<RECT>>>,
     /// All of it has been drawn since it was made, and the last frame did not fail: parts of it
-    /// can be drawn on their own (`draw_parts`).
-    whole: std::cell::Cell<bool>,
+    /// can be drawn on their own (`show`).
+    whole: std::cell::Cell<Option<std::time::Instant>>,
+    /// What it shows, and the scale it was drawn at.
+    shown: std::cell::RefCell<Option<(f32, List)>>,
+    /// Its window, and the blurred glass behind it there.
+    hwnd: HWND,
+    live: std::cell::RefCell<Option<LiveGlass>>,
+    /// (Tests: each frame's parts compared with it drawn whole.)
+    check: Option<list::Check>,
     pub w: u32,
     pub h: u32,
 }
 
 impl Surface {
-    pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32) -> R<Surface> {
+    pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32, sparse: bool) -> R<Surface> {
         unsafe {
             let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = gpu.dcomp.CreateVisual()?;
@@ -649,7 +773,14 @@ impl Surface {
                 still: None,
                 visual,
                 surface: None,
-                whole: std::cell::Cell::new(false),
+                sparse,
+                vsurf: None,
+                trimmed: Default::default(),
+                whole: std::cell::Cell::new(None),
+                shown: Default::default(),
+                hwnd,
+                live: Default::default(),
+                check: None,
                 w: 0,
                 h: 0,
             };
@@ -659,14 +790,23 @@ impl Surface {
     }
 
     pub fn resize(&mut self, gpu: &Gpu, w: u32, h: u32) -> R<()> {
+        let (w, h) = (w.max(1), h.max(1));
         if w == self.w && h == self.h && self.surface.is_some() {
             return Ok(());
         }
         unsafe {
-            let s = gpu.dcomp.CreateSurface(w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+            let virtual_surface = self.sparse.then(|| {
+                gpu.dcomp.CreateVirtualSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED).ok()
+            }).flatten();
+            let s: IDCompositionSurface = match &virtual_surface {
+                Some(vs) => vs.cast()?,
+                None => gpu.dcomp.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?,
+            };
             self.visual.SetContent(&s)?;
             self.surface = Some(s);
-            self.whole.set(false);
+            self.vsurf = virtual_surface;
+            self.check = None;
+            self.forget();
         }
         self.w = w;
         self.h = h;
@@ -676,7 +816,7 @@ impl Surface {
     /// Show the surface in another window (`Some`, whose top-left is `offset` px from the
     /// surface's) instead of its own, or back in its own (`None`). Meanwhile its own window shows
     /// `still` (drawn once, in DIPs at `scale`), so it is not left empty (black).
-    pub fn retarget(&mut self, gpu: &Gpu, hwnd: Option<HWND>, offset: (i32, i32), still: Option<(f32, &dyn Fn(&ID2D1DeviceContext) -> R<()>)>) -> R<()> {
+    pub fn retarget(&mut self, gpu: &Gpu, hwnd: Option<HWND>, offset: (i32, i32), still: Option<(f32, &dyn Fn(&Dc) -> R<()>)>) -> R<()> {
         unsafe {
             match hwnd {
                 Some(h) => {
@@ -694,12 +834,13 @@ impl Surface {
                         dc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: off.x as f32, M32: off.y as f32 });
                         dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
                         dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                        let r = f(&dc);
+                        let r = f(&Dc::now(&dc));
+                        drop(dc);
                         let e = s.EndDraw();
                         if r.and(e).is_ok() {
                             v.SetContent(&s)?;
                             self._target.SetRoot(&v)?;
-                            self.still = Some(v);
+                            self.still = Some((v, s));
                         }
                     }
                 }
@@ -718,53 +859,25 @@ impl Surface {
     }
 
     /// Draw what its own window shows while the surface is elsewhere (see `retarget`) again.
-    pub fn redraw_still(&self, gpu: &Gpu, scale: f32, f: &dyn Fn(&ID2D1DeviceContext) -> R<()>) -> R<()> {
-        let Some(v) = self.still.as_ref() else { return Ok(()) };
+    pub fn redraw_still(&self, gpu: &Gpu, scale: f32, f: &dyn Fn(&Dc) -> R<()>) -> R<()> {
+        let Some((_, s)) = self.still.as_ref() else { return Ok(()) };
         unsafe {
-            let s = gpu.dcomp.CreateSurface(self.w.max(1), self.h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
             let mut off = POINT::default();
             let dc: ID2D1DeviceContext = s.BeginDraw(None, &mut off)?;
             dc.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: off.x as f32, M32: off.y as f32 });
             dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let r = f(&dc);
+            let r = f(&Dc::now(&dc));
+            drop(dc);
             s.EndDraw()?;
             r?;
-            v.SetContent(&s)?;
             gpu.commit()
         }
     }
 
-    /// Whether `draw_parts` may be used.
-    pub fn whole(&self) -> bool {
-        self.whole.get()
-    }
-
-    /// Redraw the whole surface. `scale` = DIP → pixel factor; callers draw in DIPs.
-    pub fn draw(&self, scale: f32, f: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<()> {
-        let Some(s) = &self.surface else { return Ok(()) };
-        let res = Self::draw_in(s, None, scale, f);
-        self.whole.set(res.is_ok());
-        res
-    }
-
-    /// Redraw only `parts` (px, inside the surface, not overlapping): `f` is called for each with
-    /// that part in DIPs and draws the scene as it would for all of it; what it draws elsewhere
-    /// is clipped away. The rest of the surface stays as it is.
-    pub fn draw_parts(&self, scale: f32, parts: &[RECT], mut f: impl FnMut(&ID2D1DeviceContext, RectF) -> R<()>) -> R<()> {
-        let Some(s) = &self.surface else { return Ok(()) };
-        for p in parts {
-            let dip = RectF { left: p.left as f32 / scale, top: p.top as f32 / scale, right: p.right as f32 / scale, bottom: p.bottom as f32 / scale };
-            if let Err(e) = Self::draw_in(s, Some(p), scale, |dc| f(dc, dip)) {
-                // (Some parts may be drawn and some not: all of it next time.)
-                self.whole.set(false);
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    fn draw_in(s: &IDCompositionSurface, part: Option<&RECT>, scale: f32, f: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<()> {
+    /// Draw all of the surface, or one `part` of it (px): `f` draws the scene as for all of it, what
+    /// it draws elsewhere is clipped away. The rest of the surface stays as it is.
+    fn draw_in(s: &IDCompositionSurface, part: Option<&RECT>, scale: f32, f: impl FnOnce(&ID2D1DeviceContext, &Matrix3x2) -> R<()>) -> R<()> {
         unsafe {
             let mut off = POINT::default();
             let dc: ID2D1DeviceContext = s.BeginDraw(part.map(|p| p as *const RECT), &mut off)?;
@@ -775,20 +888,15 @@ impl Surface {
                 let (x, y) = (off.x as f32, off.y as f32);
                 dc.PushAxisAlignedClip(&RectF { left: x, top: y, right: x + (p.right - p.left) as f32, bottom: y + (p.bottom - p.top) as f32 }, D2D1_ANTIALIAS_MODE_ALIASED);
             }
-            dc.SetTransform(&Matrix3x2 {
-                M11: scale,
-                M12: 0.0,
-                M21: 0.0,
-                M22: scale,
-                M31: (off.x - at.0) as f32,
-                M32: (off.y - at.1) as f32,
-            });
+            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: (off.x - at.0) as f32, M32: (off.y - at.1) as f32 };
+            dc.SetTransform(&base);
             dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let r = f(&dc);
+            let r = f(&dc, &base);
             if part.is_some() {
                 dc.PopAxisAlignedClip();
             }
+            drop(dc);
             let e = s.EndDraw();
             r?;
             e
@@ -798,167 +906,35 @@ impl Surface {
 
 /// Fill a rounded rect with a region of `bmp` that maps the bitmap (scaled by `scale`) to (0,0) of
 /// the surface: the Mica backdrop of a box.
-pub fn fill_with_backdrop(dc: &ID2D1DeviceContext, bmp: &Bitmap, scale: f32, offset: (f32, f32), r: RectF, radius: f32) -> R<()> {
-    unsafe {
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-        };
-        let br = dc.CreateBitmapBrush(bmp, Some(&props), None)?;
-        br.SetTransform(&Matrix3x2 {
-            M11: scale,
-            M12: 0.0,
-            M21: 0.0,
-            M22: scale,
-            M31: offset.0,
-            M32: offset.1,
-        });
-        dc.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: r,
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &br,
-        );
-        Ok(())
-    }
+pub fn fill_with_backdrop(dc: &Dc, bmp: &Bitmap, scale: f32, offset: (f32, f32), r: RectF, radius: f32) -> R<()> {
+    let m = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: offset.0, M32: offset.1 };
+    dc.fill(Shape::Round(r, radius), Paint::Bitmap { b: bmp.clone(), m, alpha: 1.0, cubic: false })
 }
 
-/// An icon as frosted glass: the blurred wallpaper (`backdrop`, placed as in
-/// `fill_with_backdrop`) seen through the icon's shape, lit by `light`, at `alpha`.
-pub fn draw_frosted(dc: &ID2D1DeviceContext, icon: &Bitmap, dst: RectF, backdrop: &Bitmap, scale: f32, offset: (f32, f32), light: Color, alpha: f32) -> R<()> {
-    unsafe {
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-        };
-        let br = dc.CreateBitmapBrush(backdrop, Some(&props), None)?;
-        br.SetTransform(&Matrix3x2 {
-            M11: scale,
-            M12: 0.0,
-            M21: 0.0,
-            M22: scale,
-            M31: offset.0,
-            M32: offset.1,
-        });
-        br.SetOpacity(alpha.clamp(0.0, 1.0));
-        let lb = brush(dc, Color { a: light.a * alpha.clamp(0.0, 1.0), ..light })?;
-        let aa = dc.GetAntialiasMode();
-        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-        dc.FillOpacityMask(icon, &br, Some(&dst), None);
-        dc.FillOpacityMask(icon, &lb, Some(&dst), None);
-        dc.SetAntialiasMode(aa);
-        Ok(())
-    }
+pub fn fill_round(dc: &Dc, r: RectF, radius: f32, c: Color) -> R<()> {
+    dc.fill(Shape::Round(r, radius), c)
 }
 
-/// A solid brush of color `c` for `dc`. Kept per drawing context and color (a frame fills and
-/// writes with a few dozen colors, and made one brush per rectangle and label): the brushes
-/// handed out are never changed, so two in use at once are two brushes.
-pub fn brush(dc: &ID2D1DeviceContext, c: Color) -> R<ID2D1SolidColorBrush> {
-    type Kept = Vec<(ID2D1DeviceContext, std::collections::HashMap<[u32; 4], ID2D1SolidColorBrush>)>;
-    thread_local! {
-        static KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let key = [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()];
-    KEPT.with(|k| {
-        let mut k = k.borrow_mut();
-        // (The context is held: a new one can't be made at the address of one kept here.)
-        let i = match k.iter().position(|(d, _)| d.as_raw() == dc.as_raw()) {
-            Some(i) => i,
-            None => {
-                if k.len() >= 4 {
-                    k.remove(0);
-                }
-                k.push((dc.clone(), std::collections::HashMap::new()));
-                k.len() - 1
-            }
-        };
-        let m = &mut k[i].1;
-        if let Some(b) = m.get(&key) {
-            return Ok(b.clone());
-        }
-        if m.len() >= 512 {
-            m.clear();
-        }
-        let b = unsafe { dc.CreateSolidColorBrush(&c, None)? };
-        m.insert(key, b.clone());
-        Ok(b)
-    })
+pub fn stroke_round(dc: &Dc, r: RectF, radius: f32, c: Color, width: f32) -> R<()> {
+    dc.stroke(Shape::Round(r, radius), c, width, None)
 }
 
-pub fn fill_round(dc: &ID2D1DeviceContext, r: RectF, radius: f32, c: Color) -> R<()> {
-    unsafe {
-        let b = brush(dc, c)?;
-        dc.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: r,
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &b,
-        );
-        Ok(())
-    }
-}
-
-pub fn stroke_round(dc: &ID2D1DeviceContext, r: RectF, radius: f32, c: Color, width: f32) -> R<()> {
-    unsafe {
-        let b = brush(dc, c)?;
-        dc.DrawRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: r,
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &b,
-            width,
-            None,
-        );
-        Ok(())
-    }
-}
-
-pub fn fill_rect(dc: &ID2D1DeviceContext, r: RectF, c: Color) -> R<()> {
-    unsafe {
-        let b = brush(dc, c)?;
-        dc.FillRectangle(&r, &b);
-        Ok(())
-    }
+pub fn fill_rect(dc: &Dc, r: RectF, c: Color) -> R<()> {
+    dc.fill(Shape::Rect(r), c)
 }
 
 /// A bitmap stretched over `dst` with rounded corners (a game's cover).
-pub fn draw_bitmap_round(dc: &ID2D1DeviceContext, b: &Bitmap, dst: RectF, radius: f32, opacity: f32) -> R<()> {
-    unsafe {
-        let sz = b.GetSize();
-        if sz.width <= 0.0 || sz.height <= 0.0 {
-            return Ok(());
-        }
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-        };
-        let br = dc.CreateBitmapBrush(b, Some(&props), None)?;
-        br.SetTransform(&Matrix3x2 {
-            M11: (dst.right - dst.left) / sz.width,
-            M12: 0.0,
-            M21: 0.0,
-            M22: (dst.bottom - dst.top) / sz.height,
-            M31: dst.left,
-            M32: dst.top,
-        });
-        br.SetOpacity(opacity.clamp(0.0, 1.0));
-        dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dst, radiusX: radius, radiusY: radius }, &br);
-        Ok(())
+pub fn draw_bitmap_round(dc: &Dc, b: &Bitmap, dst: RectF, radius: f32, opacity: f32) -> R<()> {
+    let sz = unsafe { b.GetSize() };
+    if sz.width <= 0.0 || sz.height <= 0.0 {
+        return Ok(());
     }
+    let m = Matrix3x2 { M11: (dst.right - dst.left) / sz.width, M12: 0.0, M21: 0.0, M22: (dst.bottom - dst.top) / sz.height, M31: dst.left, M32: dst.top };
+    dc.fill(Shape::Round(dst, radius), Paint::Bitmap { b: b.clone(), m, alpha: opacity.clamp(0.0, 1.0), cubic: true })
 }
 
-pub fn draw_bitmap(dc: &ID2D1DeviceContext, b: &Bitmap, dst: RectF, opacity: f32) {
-    unsafe { dc.DrawBitmap(b, Some(&dst), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+pub fn draw_bitmap(dc: &Dc, b: &Bitmap, dst: RectF, opacity: f32) {
+    dc.bitmap(b, dst, None, opacity);
 }
 
 /// A label's shadow (`Gpu::shadowed_labels`): its part, in px, of a picture it may share with
@@ -970,98 +946,34 @@ pub struct Shadow {
 }
 
 /// A label's shadow under the label at (`x`, `y`) DIPs (its picture has `LABEL_MARGIN` around it).
-pub fn draw_shadow(dc: &ID2D1DeviceContext, s: &Shadow, x: f32, y: f32, scale: f32, opacity: f32) {
+pub fn draw_shadow(dc: &Dc, s: &Shadow, x: f32, y: f32, scale: f32, opacity: f32) {
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
     let m = LABEL_MARGIN;
     let dst = rect(x - m, y - m, (s.src.right - s.src.left) / scale, (s.src.bottom - s.src.top) / scale);
-    unsafe { dc.DrawBitmap(&s.bmp, Some(&dst), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&s.src), None) }
+    dc.bitmap(&s.bmp, dst, Some(s.src), opacity);
 }
 
-thread_local! {
-    /// The color-matrix effect for tinted icons, made once per device context.
-    static TINT_FX: std::cell::RefCell<Option<(usize, ID2D1Effect)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Draw an icon tinted toward `tint`: by `strength` (0 = as it is, 1 = only the tint, shaded by
-/// the icon's own lightness), at `opacity`.
-pub fn draw_bitmap_tinted(dc: &ID2D1DeviceContext, b: &Bitmap, dst: RectF, opacity: f32, tint: Color, strength: f32) -> R<()> {
-    unsafe {
-        let key = dc.as_raw() as usize;
-        let fx = TINT_FX.with(|c| -> R<ID2D1Effect> {
-            let mut c = c.borrow_mut();
-            if let Some((k, fx)) = c.as_ref() {
-                if *k == key {
-                    return Ok(fx.clone());
-                }
-            }
-            let fx = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?;
-            fx.SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32, D2D1_PROPERTY_TYPE_BOOL, &1u32.to_le_bytes())?;
-            *c = Some((key, fx.clone()));
-            Ok(fx)
-        })?;
-        fx.SetInput(0, b, true);
-        let s = strength.clamp(0.0, 1.0);
-        // Lightness of the icon, brightened a little so a tinted white page stays light.
-        let lum = [0.299f32 * 1.35, 0.587 * 1.35, 0.114 * 1.35];
-        let tc = [tint.r, tint.g, tint.b];
-        let mut m = [0f32; 20];
-        for i in 0..3 {
-            for j in 0..3 {
-                m[i * 4 + j] = if i == j { 1.0 - s } else { 0.0 } + s * lum[i] * tc[j];
-            }
-        }
-        m[15] = opacity.clamp(0.0, 1.0);
-        let mb: Vec<u8> = m.iter().flat_map(|f| f.to_le_bytes()).collect();
-        fx.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &mb)?;
-        let size = b.GetSize();
-        if size.width <= 0.0 || size.height <= 0.0 {
-            return Ok(());
-        }
-        let mut old = Matrix3x2::identity();
-        dc.GetTransform(&mut old);
-        let m = Matrix3x2 {
-            M11: (dst.right - dst.left) / size.width,
-            M12: 0.0,
-            M21: 0.0,
-            M22: (dst.bottom - dst.top) / size.height,
-            M31: dst.left,
-            M32: dst.top,
-        };
-        dc.SetTransform(&(m * old));
-        dc.DrawImage(&fx.GetOutput()?, None, None, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-        dc.SetTransform(&old);
-        Ok(())
-    }
-}
-
-pub fn draw_text(dc: &ID2D1DeviceContext, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
-    unsafe {
-        let b = brush(dc, c)?;
-        dc.DrawTextLayout(Vector2 { X: x, Y: y }, l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        Ok(())
-    }
+pub fn draw_text(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+    dc.text(l, x, y, c, false, None)
 }
 
 /// Text with ClearType (colored subpixel edges), as Explorer draws desktop labels. Only over
 /// opaque pixels (the wallpaper or a box we drew): ClearType needs to know the background.
-pub fn draw_text_cleartype(dc: &ID2D1DeviceContext, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
-    unsafe {
-        let old = dc.GetTextAntialiasMode();
-        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
-        let r = draw_text(dc, l, x, y, c);
-        dc.SetTextAntialiasMode(old);
-        r
-    }
+pub fn draw_text_cleartype(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+    dc.text(l, x, y, c, true, None)
 }
 
 /// Label with Explorer-like legibility on the bare wallpaper: a soft dark shadow, then the text.
-pub fn draw_text_shadowed(dc: &ID2D1DeviceContext, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+pub fn draw_text_shadowed(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
     draw_text(dc, l, x + 1.0, y + 1.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.75 })?;
     draw_text(dc, l, x, y + 0.5, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 })?;
     draw_text(dc, l, x, y, c)
 }
 
 /// Text with a soft shadow, drawn live (a few letters: many faint copies around it, as a blur).
-pub fn draw_text_soft(dc: &ID2D1DeviceContext, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+pub fn draw_text_soft(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
     for (rad, a) in [(2.6f32, 0.028f32), (1.7, 0.05), (0.8, 0.08)] {
         for k in 0..8 {
             let t = k as f32 * std::f32::consts::FRAC_PI_4;
@@ -1111,84 +1023,38 @@ pub fn caret_at(l: &TextLayout, x: f32) -> u32 {
 }
 
 /// A rounded rectangle's outline in a stroke style (dashes).
-pub fn stroke_round_styled(dc: &ID2D1DeviceContext, r: RectF, radius: f32, c: Color, width: f32, style: &ID2D1StrokeStyle) -> R<()> {
-    unsafe {
-        let b = brush(dc, c)?;
-        dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b, width, style);
-        Ok(())
-    }
+pub fn stroke_round_styled(dc: &Dc, r: RectF, radius: f32, c: Color, width: f32, style: &ID2D1StrokeStyle) -> R<()> {
+    dc.stroke(Shape::Round(r, radius), c, width, Some(style))
 }
 
 /// Draw `f` scaled by `s` around (`cx`, `cy`).
-pub fn scaled<T>(dc: &ID2D1DeviceContext, cx: f32, cy: f32, s: f32, f: impl FnOnce() -> R<T>) -> R<T> {
-    unsafe {
-        let mut old = Matrix3x2::identity();
-        dc.GetTransform(&mut old);
-        let m = Matrix3x2 {
-            M11: s,
-            M12: 0.0,
-            M21: 0.0,
-            M22: s,
-            M31: cx * (1.0 - s),
-            M32: cy * (1.0 - s),
-        };
-        dc.SetTransform(&(m * old));
-        let r = f();
-        dc.SetTransform(&old);
-        r
-    }
+pub fn scaled<T>(dc: &Dc, cx: f32, cy: f32, s: f32, f: impl FnOnce() -> R<T>) -> R<T> {
+    dc.moved(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: cx * (1.0 - s), M32: cy * (1.0 - s) }, f)
 }
 
 /// Draw `f` moved by (`dx`, `dy`).
-pub fn translated<T>(dc: &ID2D1DeviceContext, dx: f32, dy: f32, f: impl FnOnce() -> R<T>) -> R<T> {
+pub fn translated<T>(dc: &Dc, dx: f32, dy: f32, f: impl FnOnce() -> R<T>) -> R<T> {
     if dx == 0.0 && dy == 0.0 {
         return f();
     }
-    unsafe {
-        let mut old = Matrix3x2::identity();
-        dc.GetTransform(&mut old);
-        let m = Matrix3x2 {
-            M11: 1.0,
-            M12: 0.0,
-            M21: 0.0,
-            M22: 1.0,
-            M31: dx,
-            M32: dy,
-        };
-        dc.SetTransform(&(m * old));
-        let r = f();
-        dc.SetTransform(&old);
-        r
-    }
+    dc.moved(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: dx, M32: dy }, f)
 }
 
 /// Draw what follows at `opacity` (within `bounds`) until `pop_layer`.
-pub fn push_layer(dc: &ID2D1DeviceContext, bounds: RectF, opacity: f32) -> R<()> {
-    unsafe {
-        let p = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: bounds,
-            geometricMask: std::mem::ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: opacity.clamp(0.0, 1.0),
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        dc.PushLayer(&p, None);
-        Ok(())
-    }
+pub fn push_layer(dc: &Dc, bounds: RectF, opacity: f32) -> R<()> {
+    dc.push_layer(Layer { bounds, opacity, mask: None, fade: None })
 }
 
-pub fn pop_layer(dc: &ID2D1DeviceContext) {
-    unsafe { dc.PopLayer() }
+pub fn pop_layer(dc: &Dc) {
+    dc.pop_layer();
 }
 
-pub fn push_clip(dc: &ID2D1DeviceContext, r: RectF) {
-    unsafe { dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
+pub fn push_clip(dc: &Dc, r: RectF) {
+    dc.push_clip(r);
 }
 
-pub fn pop_clip(dc: &ID2D1DeviceContext) {
-    unsafe { dc.PopAxisAlignedClip() }
+pub fn pop_clip(dc: &Dc) {
+    dc.pop_clip();
 }
 
 #[cfg(test)]
@@ -1212,10 +1078,10 @@ mod tests {
             let queue: ID3D12CommandQueue = d12.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
             let mut d11 = None;
             D3D11On12CreateDevice(&d12, D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 as u32, None, Some(&[Some(queue.cast().unwrap())]), 0, Some(&mut d11), None, None).unwrap();
-            let gpu = Gpu::with_device(d11.unwrap()).unwrap();
+            let gpu = Gpu::with_device(d11.unwrap(), Factories::new().unwrap()).unwrap();
 
             let event = CreateEventW(None, true, false, None).unwrap();
-            gpu.signal_when_lost(event).unwrap();
+            let registration = gpu.signal_when_lost(event).unwrap();
             assert!(gpu.lost().is_none());
             assert_eq!(WaitForSingleObject(event, 0), WAIT_TIMEOUT);
 
@@ -1223,6 +1089,7 @@ mod tests {
 
             assert_eq!(WaitForSingleObject(event, 5000), WAIT_OBJECT_0);
             assert!(device_lost(&gpu.lost().unwrap()), "{:?}", gpu.lost());
+            drop(registration);
             let _ = CloseHandle(event);
         }
     }

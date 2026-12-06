@@ -102,7 +102,7 @@ impl App {
         }
         y += big * DIGIT_H;
         let x0 = x - tw * align;
-        let mv = self.moves(w);
+        let mv = self.springs(w);
         let mw = self.text_width(&time, Face::Display, big, weight).min(avail);
         self.rolled_text(dc, mv, w.id, &time, big, weight, x0, y, avail, text_c)?;
         if !tail.is_empty() {
@@ -123,8 +123,9 @@ impl App {
             let mut m = self.wid.shown.borrow_mut();
             let e = m.entry(key).or_insert_with(|| (now.to_string(), now.to_string(), Instant::now()));
             if e.1 != now {
+                // (Rolling, it keeps frames coming: `widgets_moving`.)
                 *e = (std::mem::take(&mut e.1), now.to_string(), Instant::now());
-                crate::anim::request_frame();
+                crate::anim::request_widgets();
             }
             let t = e.2.elapsed().as_secs_f32() / ROLL_S;
             (t < 1.0 && e.0 != e.1).then(|| (e.0.clone(), t))
@@ -153,7 +154,7 @@ impl App {
         let d = rc.w;
         let rad = d / 2.0;
         let (cx, cy) = (rc.x + rad, rc.y + rad);
-        let sh = self.shapes();
+        let sh = self.shapes()?;
         let st = &sh.round;
         let none = look.bg == Bg::None;
         let fg = if none { alpha(look.fg, 0.96) } else { look.fg };
@@ -209,7 +210,7 @@ impl App {
         r::fill_round(dc, r::rect(cx - d * 0.034, cy - d * 0.034, d * 0.068, d * 0.068), d * 0.034, fg)?;
         if on(w, "seconds", true) {
             // (Each second it springs on, overshoots a little and settles, as a station clock's.)
-            let k = if self.moves(w) { ease_out_back(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
+            let k = if self.springs(w) { ease_out_back(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
             let a = (n.s as f32 - 1.0 + k) * 6.0;
             hand(a, rad * 0.84, rad * 0.18, (d * 0.008).max(1.6), look.accent)?;
             let k = d * 0.02;

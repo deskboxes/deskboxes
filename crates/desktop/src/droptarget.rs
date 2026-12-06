@@ -13,6 +13,7 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::*;
 
 /// Where a drag over our surface would land.
+#[derive(Clone)]
 enum Target {
     /// Windows' own drop target: an item (folder, program, zip) or the folder background, and
     /// what the drag's caption says about it.
@@ -23,6 +24,7 @@ enum Target {
 }
 
 /// A drop place as the drag's caption names it ("Move to Documents", "Open with Notepad").
+#[derive(Clone)]
 struct Dest {
     name: String,
     /// A program (or a shortcut to one): files dropped on it are opened with it.
@@ -263,10 +265,11 @@ impl DropTarget_Impl {
         if self.caption_set.borrow().as_ref() == Some(&want) {
             return;
         }
-        if let Some(d) = self.data.borrow().as_ref() {
-            unsafe { set_caption(d, want.0, &want.1, &want.2) };
+        let data = self.data.borrow().clone();
+        if let Some(d) = data {
+            *self.caption_set.borrow_mut() = Some(want.clone());
+            unsafe { set_caption(&d, want.0, &want.1, &want.2) };
         }
-        *self.caption_set.borrow_mut() = Some(want);
     }
 }
 
@@ -288,14 +291,24 @@ impl IDropTarget_Impl for DropTarget_Impl {
         *self.caption_set.borrow_mut() = None;
         unsafe {
             match &t {
-                Some(Target::Shell(_, t, _)) => t.DragEnter(&data, keys, *pt, eff)?,
+                Some(Target::Shell(_, t, _)) => {
+                    if let Err(e) = t.DragEnter(&data, keys, *pt, eff) {
+                        *self.data.borrow_mut() = None;
+                        with(|app| {
+                            if app.is_above() && self.hwnd == app.hwnd {
+                                app.above_drag_end();
+                            }
+                        });
+                        return Err(e);
+                    }
+                }
                 Some(Target::Own) => *eff = allowed & DROPEFFECT_MOVE,
                 None => *eff = DROPEFFECT_NONE,
             }
         }
-        *self.cur.borrow_mut() = t;
+        *self.cur.borrow_mut() = t.clone();
         self.caption(unsafe { *eff });
-        feedback(Some(pt), self.cur.borrow().as_ref(), unsafe { *eff });
+        feedback(Some(pt), t.as_ref(), unsafe { *eff });
         unsafe {
             if let Some(h) = &self.helper {
                 let _ = h.DragEnter(self.hwnd, &data, &POINT { x: pt.x, y: pt.y }, *eff);
@@ -313,16 +326,19 @@ impl IDropTarget_Impl for DropTarget_Impl {
         unsafe {
             if changed {
                 let key_now = target_at(self.hwnd, pt, want, &self.failed);
-                if let Some(Target::Shell(_, old, _)) = self.cur.borrow_mut().take() {
+                let old = self.cur.borrow_mut().take();
+                if let Some(Target::Shell(_, old, _)) = old {
                     let _ = old.DragLeave();
                 }
-                if let (Some(Target::Shell(_, t, _)), Some(d)) = (&key_now, self.data.borrow().as_ref()) {
+                let data = self.data.borrow().clone();
+                if let (Some(Target::Shell(_, t, _)), Some(d)) = (&key_now, data) {
                     let mut e = allowed;
-                    let _ = t.DragEnter(d, keys, *pt, &mut e);
+                    let _ = t.DragEnter(&d, keys, *pt, &mut e);
                 }
                 *self.cur.borrow_mut() = key_now;
             }
-            match self.cur.borrow().as_ref() {
+            let cur = self.cur.borrow().clone();
+            match cur.as_ref() {
                 Some(Target::Shell(_, t, _)) => {
                     *eff = allowed;
                     t.DragOver(keys, *pt, eff)?;
@@ -334,14 +350,15 @@ impl IDropTarget_Impl for DropTarget_Impl {
             if let Some(h) = &self.helper {
                 let _ = h.DragOver(&POINT { x: pt.x, y: pt.y }, *eff);
             }
-            feedback(Some(pt), self.cur.borrow().as_ref(), *eff);
+            feedback(Some(pt), cur.as_ref(), *eff);
         }
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         unsafe {
-            if let Some(Target::Shell(_, t, _)) = self.cur.borrow_mut().take() {
+            let cur = self.cur.borrow_mut().take();
+            if let Some(Target::Shell(_, t, _)) = cur {
                 let _ = t.DragLeave();
             }
             if let Some(h) = &self.helper {

@@ -16,7 +16,8 @@ namespace dbx
     // family Explorer uses on 26H2. Must be called on the XAML UI thread.
     void ShowMenuView(std::shared_ptr<BuiltMenu> menu, MenuViewEvents events);
     // Close the open menu (as a click elsewhere would); its `done` follows.
-    void HideMenuView();
+    // `quick`: without its closing animation (another menu takes its place).
+    void HideMenuView(bool quick = false);
     // The process is about to end: an open menu is let go of as it is.
     void EndMenuView();
 }

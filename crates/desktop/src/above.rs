@@ -85,24 +85,30 @@ fn app_windows(mon: RECT) -> Vec<RECT> {
         .collect()
 }
 
-/// The monitor's pixels where other apps' windows are (premultiplied BGRA; transparent where
-/// the desktop shows, which is ours: its boxes would be blurred into their own backdrop).
-fn capture_windows(mon: RECT) -> Option<deskboxes_core::snapshot::IconImage> {
+/// The monitor's pixels where other apps' windows are, captured directly at `1/down` scale
+/// (premultiplied BGRA; transparent where the desktop shows, so boxes are never blurred into their
+/// own backdrop). Capturing at `1/down` cuts transient DIB + Vec + GPU upload memory by `down^2` (16x).
+fn capture_windows(mon: RECT, inside: &[RECT], down: u32) -> Option<deskboxes_core::snapshot::IconImage> {
     use windows::Win32::Graphics::Gdi::*;
     let (w, h) = (mon.right - mon.left, mon.bottom - mon.top);
     if w <= 0 || h <= 0 {
         return None;
     }
-    let inside = app_windows(mon);
-    if inside.is_empty() {
-        // Nothing open: the wallpaper alone (no capture needed).
-        return Some(deskboxes_core::snapshot::IconImage { w: w as u32, h: h as u32, bgra: vec![0; (w * h * 4) as usize] });
-    }
+    let down = down.max(1) as i32;
+    let (bw, bh) = ((w + down - 1) / down, (h + down - 1) / down);
+    let bytes = (bw as usize).checked_mul(bh as usize)?.checked_mul(4)?;
     unsafe {
         let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
         let mem = CreateCompatibleDC(Some(screen));
+        if mem.is_invalid() {
+            ReleaseDC(None, screen);
+            return None;
+        }
         let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
             ..Default::default()
         };
         let mut bits = std::ptr::null_mut();
@@ -112,19 +118,31 @@ fn capture_windows(mon: RECT) -> Option<deskboxes_core::snapshot::IconImage> {
             return None;
         };
         let old = SelectObject(mem, dib.into());
-        let ok = BitBlt(mem, 0, 0, w, h, Some(screen), mon.left, mon.top, SRCCOPY).is_ok();
+        if bits.is_null() || old.is_invalid() {
+            let _ = DeleteDC(mem);
+            let _ = DeleteObject(dib.into());
+            ReleaseDC(None, screen);
+            return None;
+        }
+        let _ = SetStretchBltMode(mem, HALFTONE);
+        let _ = SetBrushOrgEx(mem, 0, 0, None);
+        let ok = StretchBlt(mem, 0, 0, bw, bh, Some(screen), mon.left, mon.top, w, h, SRCCOPY).as_bool();
         SelectObject(mem, old);
-        let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+        let src = std::slice::from_raw_parts(bits as *const u8, bytes);
         // Only the windows' pixels, opaque; the rest transparent.
         let mut out = vec![0u8; src.len()];
         if ok {
-            let row = (w * 4) as usize;
-            for r in &inside {
-                for y in r.top..r.bottom {
-                    let a = y as usize * row + r.left as usize * 4;
-                    let b = y as usize * row + r.right as usize * 4;
-                    out[a..b].copy_from_slice(&src[a..b]);
-                    for px in out[a..b].chunks_exact_mut(4) {
+            let row = (bw * 4) as usize;
+            for r in inside {
+                let l = (r.left / down).clamp(0, bw);
+                let t = (r.top / down).clamp(0, bh);
+                let ri = ((r.right + down - 1) / down).clamp(0, bw);
+                let b = ((r.bottom + down - 1) / down).clamp(0, bh);
+                for y in t..b {
+                    let a = y as usize * row + l as usize * 4;
+                    let end = y as usize * row + ri as usize * 4;
+                    out[a..end].copy_from_slice(&src[a..end]);
+                    for px in out[a..end].chunks_exact_mut(4) {
                         px[3] = 255;
                     }
                 }
@@ -133,7 +151,7 @@ fn capture_windows(mon: RECT) -> Option<deskboxes_core::snapshot::IconImage> {
         let _ = DeleteObject(dib.into());
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
-        ok.then_some(deskboxes_core::snapshot::IconImage { w: w as u32, h: h as u32, bgra: out })
+        ok.then_some(deskboxes_core::snapshot::IconImage { w: bw as u32, h: bh as u32, bgra: out })
     }
 }
 
@@ -299,7 +317,7 @@ impl App {
     fn redraw_still(&mut self) {
         if let Some(surf) = self.surf.take() {
             let scale = self.scale;
-            let still = |dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext| self.paint_still(dc);
+            let still = |dc: &deskboxes_render::Dc| self.paint_still(dc);
             if let Err(e) = surf.redraw_still(&self.gpu, scale, &still) {
                 log::warn!("boxes above windows: desktop behind: {e}");
             }
@@ -362,7 +380,7 @@ impl App {
                 Some(_) => {
                     let mut s = surf.unwrap();
                     let scale = self.scale;
-                    let still = |dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext| self.paint_still(dc);
+                    let still = |dc: &deskboxes_render::Dc| self.paint_still(dc);
                     let r = s.retarget(&self.gpu, Some(hw), off, Some((scale, &still)));
                     self.surf = Some(s);
                     r
@@ -418,6 +436,7 @@ impl App {
             self.restore_backdrops();
             unsafe {
                 let _ = windows::Win32::System::Ole::RevokeDragDrop(hw);
+                crate::uia::forget(hw);
                 let _ = DestroyWindow(hw);
             }
             self.above_poll();
@@ -434,16 +453,26 @@ impl App {
     fn above_backdrops(&mut self) {
         let t0 = Instant::now();
         let (mw, mh) = ((self.mon.right - self.mon.left) as u32, (self.mon.bottom - self.mon.top) as u32);
-        let Some(cap) = capture_windows(self.mon) else {
+        let inside = app_windows(self.mon);
+        if inside.is_empty() {
+            return;
+        }
+        let Some(cap) = capture_windows(self.mon, &inside, self.backdrop_down) else {
             log::warn!("boxes above windows: no capture; boxes keep the wallpaper");
             return;
         };
         let Ok(cap) = self.gpu.bitmap(&cap) else { return };
-        let Some(wall) = self.wall.as_ref() else { return };
-        // The wallpaper, then the windows over it.
-        let Ok(behind) = self.gpu.offscreen(mw, mh, |dc| {
-            deskboxes_render::draw_bitmap(dc, wall, deskboxes_render::rect(0.0, 0.0, mw as f32, mh as f32), 1.0);
-            deskboxes_render::draw_bitmap(dc, &cap, deskboxes_render::rect(0.0, 0.0, mw as f32, mh as f32), 1.0);
+        let Some((img, bg, pos, _, _)) = self.wall_src.as_ref() else { return };
+        // The wallpaper, then the windows over it, as small as they are blurred.
+        let (bw, bh) = (mw.div_ceil(self.backdrop_down), mh.div_ceil(self.backdrop_down));
+        let (k, all) = (1.0 / self.backdrop_down as f32, deskboxes_render::rect(0.0, 0.0, bw as f32, bh as f32));
+        let Ok(behind) = self.gpu.offscreen(bw, bh, |dc| {
+            unsafe { dc.d2d().Clear(Some(bg)) };
+            if let Some((b, (ow, oh))) = img {
+                let d = deskboxes_render::wallpaper_rect(*pos, *ow as f32, *oh as f32, mw as f32, mh as f32);
+                deskboxes_render::draw_bitmap(dc, b, deskboxes_render::rect(d.left * k, d.top * k, (d.right - d.left) * k, (d.bottom - d.top) * k), 1.0);
+            }
+            deskboxes_render::draw_bitmap(dc, &cap, all, 1.0);
             Ok(())
         }) else {
             return;
@@ -460,7 +489,6 @@ impl App {
             }
         }
         self.saved_backdrops = Some(std::mem::replace(&mut self.backdrops, fresh));
-        self.above_wall = Some(behind);
         log::info!("boxes above windows: backdrops from the screen in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
     }
 
@@ -469,7 +497,6 @@ impl App {
         if let Some(b) = self.saved_backdrops.take() {
             self.backdrops = b;
         }
-        self.above_wall = None;
     }
 
     /// Keep polling (the corner, and who is in front) while it can matter.

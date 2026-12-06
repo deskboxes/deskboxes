@@ -28,6 +28,8 @@ pub const WM_APP_NILESOFT: u32 = WM_APP + 10;
 pub const WM_APP_EXPLORER_PICK: u32 = WM_APP + 11;
 /// The graphics device is gone (`device.rs`); wParam 1: taken as gone (a fixture's tests).
 pub const WM_APP_DEVICE_LOST: u32 = WM_APP + 13;
+/// Something about the windows behind the desktop has changed (`live.rs`).
+pub const WM_APP_LIVE: u32 = WM_APP + 14;
 /// The wallpaper settings in the registry changed (see `watch_wallpaper`).
 pub const WM_APP_WALLPAPER: u32 = WM_APP + 4;
 
@@ -136,26 +138,39 @@ pub enum Ev {
     Widget(crate::widgets::Got),
 }
 
-static QUEUE: Mutex<Vec<Ev>> = Mutex::new(Vec::new());
-static TARGET: AtomicIsize = AtomicIsize::new(0);
-
-pub fn set_target(h: HWND) {
-    TARGET.store(h.0 as isize, Ordering::SeqCst);
+struct Queue {
+    events: Vec<Ev>,
+    target: isize,
+    posted: bool,
 }
 
-pub fn post(ev: Ev) {
-    let was_empty = {
-        let mut q = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
-        q.push(ev);
-        q.len() == 1
-    };
-    if was_empty {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(TARGET.load(Ordering::SeqCst) as _)), WM_APP_EVENTS, WPARAM(0), LPARAM(0));
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { events: Vec::new(), target: 0, posted: false });
+
+impl Queue {
+    fn wake(&mut self) {
+        if !self.posted && self.target != 0 && !self.events.is_empty() {
+            self.posted = unsafe { PostMessageW(Some(HWND(self.target as _)), WM_APP_EVENTS, WPARAM(0), LPARAM(0)).is_ok() };
         }
     }
 }
 
+pub fn set_target(h: HWND) {
+    let mut q = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
+    if q.target != h.0 as isize {
+        q.target = h.0 as isize;
+        q.posted = false;
+    }
+    q.wake();
+}
+
+pub fn post(ev: Ev) {
+    let mut q = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
+    q.events.push(ev);
+    q.wake();
+}
+
 pub fn take() -> Vec<Ev> {
-    std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|p| p.into_inner()))
+    let mut q = QUEUE.lock().unwrap_or_else(|p| p.into_inner());
+    q.posted = false;
+    std::mem::take(&mut q.events)
 }

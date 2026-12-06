@@ -116,7 +116,9 @@ fn main() {
         Ok(p) => p,
         Err(e) => {
             ops::log(&format!("cannot read the payload: {e}"));
-            None
+            console();
+            eprintln!("Cannot read the setup payload: {e}");
+            std::process::exit(1);
         }
     };
     if args.list {
@@ -136,7 +138,7 @@ fn main() {
     let lang = text::Lang::detect(args.lang.as_deref());
     // Without files to install, inside an install folder (uninstall.exe), we are the uninstaller.
     let installed = ops::installed();
-    let in_install_dir = installed.as_ref().map(|i| me.starts_with(&i.dir)).unwrap_or(false);
+    let in_install_dir = installed.as_ref().is_some_and(|i| me.ancestors().skip(1).any(|a| ops::same_dir(a, &i.dir)));
     let uninstall = args.uninstall || (payload.is_none() && in_install_dir);
 
     if args.quiet {
@@ -156,7 +158,9 @@ fn main() {
                 Some(dir) => {
                     let o = ops::UninstallOptions { dir: dir.clone(), remove_data: args.remove_data, data_root: args.data_root.clone() };
                     let r = ops::uninstall(&o, &report);
-                    ops::schedule_self_delete(&dir);
+                    if r.is_ok() {
+                        ops::schedule_self_delete(&dir);
+                    }
                     exit_code(r.map(|_| ()))
                 }
             }

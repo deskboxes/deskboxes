@@ -87,7 +87,6 @@ impl Query {
 pub struct Folded {
     n: String,
     tokens: Vec<String>,
-    token_chars: Vec<Vec<char>>,
     initials: String,
     len: usize,
 }
@@ -96,10 +95,9 @@ impl Folded {
     pub fn new(name: &str) -> Folded {
         let n = fold(name);
         let tokens: Vec<String> = n.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_string).collect();
-        let token_chars = tokens.iter().map(|t| t.chars().collect()).collect();
         let initials = tokens.iter().filter_map(|t| t.chars().next()).collect();
         let len = n.chars().count();
-        Folded { n, tokens, token_chars, initials, len }
+        Folded { n, tokens, initials, len }
     }
 
     /// The same text was folded (two names that fold alike score alike).
@@ -113,6 +111,7 @@ impl Folded {
 pub struct Scratch {
     rows: [Vec<usize>; 3],
     word: Vec<char>,
+    tok: Vec<char>,
 }
 
 fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
@@ -137,10 +136,13 @@ fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
     if wl >= 4 {
         let most = if wl >= 8 { 2 } else { 1 };
         let mut wc = std::mem::take(&mut scratch.word);
+        let mut tc = std::mem::take(&mut scratch.tok);
         wc.clear();
         wc.extend(w.chars());
         let mut best = usize::MAX;
-        for tc in &f.token_chars {
+        for tok in &f.tokens {
+            tc.clear();
+            tc.extend(tok.chars());
             // The whole word, or its start (the rest not typed yet): each length once.
             let mut lens = [tc.len(), wl.saturating_sub(1), wl, wl + 1];
             lens.sort_unstable();
@@ -163,6 +165,7 @@ fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
             }
         }
         scratch.word = wc;
+        scratch.tok = tc;
         if best <= most {
             return Some(400 - 100 * best as u32);
         }

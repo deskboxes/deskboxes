@@ -797,3 +797,484 @@ moment and ended ~8 MB higher (Direct2D made its textures again).
 - Memory in these runs includes a 14.7 MB copy of the wallpaper held for the cache written
   10 s after start (runs end at 2.5 s); with the cache present, a 10-item desktop measures
   102.6 MB private against 117.5 MB without.
+
+## 24. Performance (2026-12-01): only what changed is drawn
+
+Release builds of the commit before (10429d5, "old") and of this, in window mode on a hidden Win32
+desktop of 2560×1440 (nothing shown, no menu host), driven with posted messages at 144 Hz; fixtures
+of 100 and 1,000 files; the dev PC of §3. CPU is the process's, in % of one core; GPU from PDH;
+frame times from the app's own counters. Menus, Settings and sign-in were not measured.
+
+**Retained: a display list instead of redrawn frames** (`render/src/list.rs`, ARCHITECTURE §4).
+Cause: an icon lit under the pointer, the selection rectangle, a dragged icon or a scrolled box
+redrew all icons and labels of the screen (a sampling profile: 80 % of the UI thread in Direct2D and
+its driver). Now a frame is recorded, compared with the one shown, and only the pixels under what
+differs are drawn. Frame time, three runs each, alternating (lowest–highest median, then 95th
+percentile; the display was off, which does not change what a frame costs):
+
+| 1,000 files unless said | Old p50 / p95, ms | New p50 / p95, ms |
+| --- | --- | --- |
+| Pointer over icons, 100 loose | 1.63–1.76 / 1.94–1.99 | 0.40–0.42 / 0.66–0.79 |
+| Pointer over icons, all loose | 14.07–15.88 / 16.5–18.7 | 1.17–1.19 / 1.61–1.66 |
+| Pointer over icons in boxes | 4.54–4.75 / 5.45–5.78 | 0.55–0.56 / 0.94–1.03 |
+| Selection rectangle, all loose | 13.52–13.55 / 14.4–14.5 | 0.90–0.91 / 1.00–1.04 |
+| Selection rectangle, boxes | 4.62–4.67 / 5.40–5.62 | 0.75–0.76 / 1.76–1.87 |
+| Dragging an icon, all loose | 13.48–13.88 / 16.2–16.4 | 1.04–1.06 / 1.58–1.68 |
+| Dragging a box | 4.90–5.22 / 5.89–5.93 | 2.31–2.37 / 3.33–3.40 |
+| Wheel in a box | 4.93–5.08 / 5.84–5.88 | 1.53–1.63 / 2.14–2.16 |
+| Clicking icons | 4.34–4.47 / 5.47–5.53 | 0.67–0.73 / 1.56–1.70 |
+| Typing to find | 5.86–5.92 / 10.6 | 5.06–5.15 / 7.83–8.10 |
+
+At 144 Hz a frame has 6.9 ms: with 1,000 loose icons the old build could not keep up (about 70
+frames a second), the new one uses a sixth of it. CPU and GPU, one run each with the display on:
+
+| | Old CPU / GPU, % | New CPU / GPU, % |
+| --- | --- | --- |
+| Pointer over icons, 1,000 loose | 125 / 19.6 | 35.8 / 2.7 |
+| Pointer over icons in boxes | 114.5 / 17.0 | 19.1 / 1.8 |
+| Selection rectangle, 1,000 loose | 152.7 / 20.3 | 25.5 / 2.2 |
+| Dragging an icon, 1,000 loose | 129 / 29.1 | 26.6 / 1.8 |
+| Dragging a box | 128.7 / 20.7 | 108.8 / 10.8 (924 → 1,287 frames) |
+| Wheel in a box | 126 / 20.9 | 56 / 4.5 |
+
+**Retained: no spinning while the display is off** (`anim.rs`, `Paced`). `WaitForVBlank` comes back
+at once then (100 waits in 47–68 µs), so anything that moved drew as fast as it could: the installed
+0.1.9, with a clock's second hand and rain, took 68 % of a core with the monitor asleep. Same
+layout on the bench, display off: 54 % → 0.19 %.
+
+**Retained: widgets nobody sees are held** (`seen.rs`). A full-screen program, the lock screen or
+windows over them held only some effects; a sweeping second hand never stopped. Covered: 3.40–3.54 %
+→ 0.16–0.19 % of a core, GPU 1.8–1.9 % → 0.03–0.04 %. Visible (rain, second hand, media): 6.71–6.77
+% → 2.97–3.02 %, GPU 3.73–3.79 % → 1.91–1.95 %.
+
+**Retained, small:** a cheaper hash for the maps looked into in each frame (`core/src/fast.rs`;
+frame 1.19–1.20 → 1.15–1.17 ms, 1,000 loose); texts of a list drawn together (box drags p95
+3.80–4.22 → 3.56–3.76 ms).
+
+**Retained without a measured gain (sign-in only):** the graphics device is begun before the log
+file is opened; the watchdog starts the core before its own window and COM; the core gets the
+above-normal start it was meant to have (a process started by an above-normal one is normal unless
+asked otherwise: AboveNormal watchdog, Normal core before; AboveNormal both now). Warm starts are
+unchanged (first paint 76.9–78.2 → 76.7–78.0 ms with 100 files, one of three at 100.6; 87.4–91.3 →
+87.2–90.2 with 1,000), and so is memory (126.2–126.5 → 123.9–124.6 MB; 146.8–148.6 → 148.0–149.3).
+In the last real sign-in log 2.1 s passed between the watchdog and the core; watchdog.log now says
+where.
+
+**Removed:** `Gpu::load_image`, `autostart::points_into`, the watchdog's unused `log` dependency, and
+what the display list replaced (dirty areas and their callers).
+
+**Checks.** `--check-frames` (each frame also drawn whole and compared): 1,956 frames of seven
+workloads, none differing; 1,066 more over page slides, the sidebar, rolling up, renaming, dragging,
+undo and search, and 529 of a box dragged by a raining widget: 1–4 pixels, at most 12 of 255, in 1–4
+frames, where a part's edge cuts a streak of rain (its edge is smoothed otherwise). A test draws 120
+random scenes in parts and whole; four faults put into the list on purpose all fail it. The same
+posted input to both builds (34 steps: selection, keys, search, box move and size, undo, scrolling,
+icon drags through Windows' own drag and drop, rename, delete, changes from outside, a restart):
+the same scenes and saved layout in each step, but where icons from under a box go at a restart,
+which the old build also decides by the files' ids (other ones in each copy of the fixture). The
+watchdog's crash, hang, give-up and clean-exit paths, with its icon restore only logged. Not run: a
+drop onto a folder (not recognised on the hidden desktop in either build), several real screens,
+other scales than 100 %. `core-check` (Debug) passed start, exit,
+selection, keyboard, drags, undo and tabs, then stopped at its text menu: its input had woken the
+display, both menu hosts began anew (as they do then), and it sends no keys to a host it did not
+see start. The menu's row matched; its list differed from the recorded one by a separator and
+Properties. The picture shows the whole menu, the menu code is unchanged, and the old build was not
+compared. Its cleanup also stopped the installed app's new host (which came back by itself): it now
+stops only what runs from this build.
+
+**Left:** whole-screen fades while typing to find (~7 ms, Direct2D's texts and pictures), a dragged
+box (2.3 ms), and DirectComposition's own ~0.7 ms for each frame a widget moves.
+
+## 25. Startup (2026-12-01): the desktop before the app is ready
+
+Same PC, fixtures and hidden 2560×1440 desktop as §24, Release builds, warm, alternating, from the
+process being created to what is on screen; "old" is the commit before §24 (10429d5). Median
+[lowest–highest], ms:
+
+| | Old | First picture | Live desktop |
+| --- | --- | --- | --- |
+| 100 files, 15 starts | 90.6 [87–105] | **22.9** [21–31] | 87.1 [84–96] |
+| 1,000 files, 10 starts | 102.0 [97–118] | **25.5** [23–32] | 96.4 [92–108] |
+| Sign-in's way (watchdog, core), 100 files | 97.0 [95–104] | **23.3** [22–28] | 86.2 |
+| … exe files never run before | 231.8 [228–239] | **133.8** [128–138] | 196.5 |
+| … the same with every core busy | 357.7 [341–393] | **241.9** [189–279] | 336.8 |
+
+In the last three rows "old" is the old way with the new watchdog, which loads less: they
+understate. About 103 ms of the fourth is Windows scanning a 7 MB program it has not seen.
+
+**A picture first** (`desktop/src/still.rs`, ARCHITECTURE §9). Most of a start is the graphics
+device (49 ms), which nothing shortens. The last desktop is kept as a picture (0.6–1 MB, made once
+all has been at rest for 3 s: 4–15 ms of the UI thread, then a thread behind everything else) and
+shown with GDI at about 15 ms; the first real frame replaces it. Widgets are shown as their glass
+only (a clock that stood still would be wrong). A picture with another key than now (screens, DPI,
+theme, icon size, wallpaper, version), or with Explorer's icons visible, is not shown. Switching
+privacy mode, or importing settings, deletes it at once.
+
+**Sign-in starts the app itself.** In the last real sign-in the watchdog had lost 2.08 s before it
+could begin the core (each file a program opens just then is held 0.1–0.9 s, until Defender is up;
+what holds it was not proven). Now the task starts the core, which makes its watchdog on a thread
+(`guard.rs`, `--attach`), and the task's second action restores the icons if the core never came up.
+Updates move an existing task over. Reads that were one after the other (settings, layout, snapshot,
+pending update, wallpaper, log file) each have a thread (`ahead.rs`); the VC++ runtime is linked in
+and the GPU DLLs load when called; Progman is looked for every 5 ms, not 200; Explorer's own start
+of its taskbar no longer makes our windows anew; menus, verbs and the sign-in time wait for the
+first frame.
+
+**Tried, not kept:** the picture split into several windows (no gain), one code generation unit with
+fat LTO (exe 4 % smaller, start unchanged).
+
+**Checks.** The picture against the first real frame: 0 px differ (100, 1,000 in and out of boxes,
+widgets and sidebar, two pages, two screens, privacy mode). An idle desktop with moving widgets
+writes the picture once. `--check-frames` again: 2,798 frames of eight workloads, none differing; of
+a box dragged by a drifting cloud, 0–4 of about 520 frames by 2–6 values, at most 24 of 255, where a
+part's edge cuts the cloud's outline (the build before has it too; §24 saw rain only). In 1 of 100
+starts the comparison drawing had a stray 4×2 block of noise that the kept frame did not (an RX 7900
+XTX; not explained). The posted input of §24 to old and new, 7 pairs: the same but for the order of
+loose icons after a restart, where the old build differs from itself in the same way. Watchdog, with
+its restore only logged: second start, `--launch` while running, crash (restarted in 109 ms), hang
+(14.7 s), given up after the fourth, clean exit, core gone before or while it is attached to (killed
+12–45 ms in: always restarted), `--after` while running (8 ms), after a core that never came up
+(restores after 10 s), and after one started meanwhile. A throwaway task: the second action runs,
+and what the first started outlives the task. The picture window's exact setup under the real
+Progman, 12×12 px: content shown, key color see-through. 136 tests pass.
+
+**Not checked:** a real sign-in (the next one's `watchdog.log` and `deskboxes.log` tell), the
+picture's handover on the real desktop, several real screens and other scales than 100 %, a desktop
+with HDR. `core-check` was not run: it sends input to the real session.
+
+## 26. Explorer's wallpaper (2026-12-02): not drawn by the app, live wallpapers
+
+The desktop window drew the whole wallpaper itself, covering Explorer's. Now it is transparent where
+nothing is drawn, and Windows' own wallpaper shows (ARCHITECTURE §3). On build 26300 DefView draws
+it. The file is still read, at ¼ of its on-screen size, for the boxes' blurred glass only.
+`DESKBOXES_DRAW_WALLPAPER=1` brings the old way back.
+
+**Live wallpapers** (Wallpaper Engine, Lively): a window of another program under Progman or a
+top-level `WorkerW`, covering at least half a monitor, is found through WinEvent hooks (no polling;
+also 3, 10, 30 and 90 s after the start, for those that start at sign-in). Our windows are raised
+above it. Over it the glass is the compositor's backdrop blur, which follows the moving wallpaper
+without the app drawing anything. The saved picture of §25 is not shown over a live wallpaper.
+
+**Measured** on the same PC, hidden 2560×1440 desktop, 100 files with widgets, warm, Release, 15
+alternating starts, median ms or MB:
+
+| | Before | Wallpaper drawn (fallback) | Explorer's wallpaper |
+| --- | --- | --- | --- |
+| Wallpaper step | 60 | 61 | 56 |
+| First paint | 76.0 | 76.4 | 71.8 |
+| First picture (§25) | 24.2 | 24.4 | 23.8 |
+| Private memory after the devices | 52.6 | 52.5 | **39.4** |
+| … after the first paint | 111.5 | 111.2 | **81.9** |
+
+(An earlier build of the same change, another 15 starts: 106.3 → 75.0 MB, paint 73.5 → 70.4 ms.)
+
+- **Memory:** about 30 MB less private memory per 2560×1440 screen; the full-screen wallpaper
+  surface is gone.
+- **Cache:** `wallpaper.cache` is 0.92 MB instead of 14.7 MB, and the saved picture 700 KB
+  instead of 1,162 KB.
+- **Start time:** about the same. With no cache the decode is the same 52–53 ms: a PNG cannot be
+  decoded smaller. The start was never waiting on the wallpaper's drawing, so the gain is the
+  memory, and Explorer's wallpaper showing as Windows draws it.
+
+**Checks.**
+- Real desktop, display off, user away (the installed app's window hidden for a few seconds each
+  time):
+  - Explorer's wallpaper shows through, with the boxes and icons as before.
+  - A stand-in live wallpaper (a program of our own, moving stripes drawn with D3D, made a child
+    of Progman as Wallpaper Engine does) was found 0.2 s after it appeared and "none" when it closed.
+  - Put above the icon view, it was put back under our window within the same check.
+  - The boxes' glass blurred the stripes and followed them: of 29 captures 30 ms apart, 13 showed
+    the glass changed. Windows refreshes the backdrop in bursts; a running composition animation
+    did not change that, so it was not kept.
+- First found: the raise ran before the look, so the first live wallpaper stayed over our window
+  until the next check. Now the look comes first.
+- **Under the icon view** (where Wallpaper Engine and Lively put their window on 24H2+): in the
+  Explorer that had run since sign-in, the stand-in could not be seen at all, ours or not. With the
+  icons hidden, DefView drew the still wallpaper over it. Showing Explorer's icons made it show (96 %
+  of the screen changed), and it went on showing once they were hidden again (99.75 %). Lively's
+  users report the same: a live wallpaper missing while the icons are hidden, until "Show desktop
+  icons" is turned on and off.
+  - After an Explorer restart (icons hidden by the installed app first, the live wallpaper after,
+    as at sign-in) it did not happen again, so what caused it is not known.
+  - So the app does that once for each live wallpaper window under the icon view, when the icons
+    are hidden by it: logged 28 ms after the stand-in came, the stand-in shown, and the icons hidden
+    at the end. Explorer's icons can be seen for about a frame. That this cures the state itself
+    was not seen, since it could not be made again; Explorer's own toggle did.
+- Drawn and see-through give the same steps; their saved pictures differ only in the loose labels'
+  text (ClearType, grayscale).
+- `--check-frames` with `--see-through`: 1,056 frames, none differing.
+- The posted input of §24, before against after: the same, but for the known order of loose icons
+  after a restart.
+- `cargo test --workspace` and `cargo clippy --workspace` pass. Clippy's one error, in §25's
+  picture thread (`while b.desktop`), was fixed without a change in behavior.
+
+**Not checked:**
+- Wallpaper Engine and Lively themselves (not installed).
+- The show-and-hide of Explorer's icons on the state it is for (see above).
+- Windows before 24H2.
+- Several screens with a live wallpaper on one.
+- `core-check` (it sends input to the real session).
+
+The stand-in's `0x052C` left a `WorkerW` child of Progman, as Wallpaper Engine's does, until
+Explorer restarts. Explorer was restarted once for these tests, with no File Explorer window open
+(after `taskkill /f` it did not come back by itself and was started again: about 45 s without a
+taskbar while the display was off).
+
+**With Wallpaper Engine itself** (2026-12-02, the user's PC): boxes docked at the top of the screen
+had no blur; one docked above the taskbar had. A box touching an edge is drawn a little past it so
+its corners there are square, and its pane of compositor glass reached above the window. A test
+window (four panes over stripes, read with `PrintWindow`) showed it: panes inside the window blurred
+fully (edge contrast 0.2 and 0.02, bare stripes 43), panes reaching 10 px above it let the stripes
+through smeared (4.8 and 5.2) at either strength. Now each pane is only the part of it inside its
+clip and the window (`glass::cut`), with square corners where it is cut; moved inside, the same
+panes blurred fully. Not yet seen on the real desktop with Wallpaper Engine.
+
+## 27. Data sources for the weather and stocks widgets (2026-12-02)
+
+Asked for: sources to choose for the weather and the stock prices, a few presets, keys or addresses
+where they are needed, and by default the one that tracks least; Yahoo not trusted.
+
+**Chosen** (Settings › Widgets › Data sources, `Settings::sources`):
+- **Weather:** Open-Meteo stays the default (no account, no key; the place's position is all it
+  gets). Also MET Norway (Norway's weather service, no account; it requires a user agent that
+  names the app, which every widget request now sends) and the user's own Open-Meteo server (an
+  address: HTTPS, or HTTP on this PC).
+- **Stock prices:** none until the user picks one, so nothing is sent by default; an existing stocks
+  widget asks for a source and opens Settings at Data sources. Twelve Data and Finnhub with the
+  user's own free key, or Yahoo (no key, unofficial). Stooq was dropped: its data now needs a key
+  given out behind a captcha.
+- Every widget request keeps no cookies and follows no redirect, so a key never reaches another
+  host. Keys go in a header, never in the address or the log, and are left out of exports.
+
+**How each works** (ARCHITECTURE §10, Widgets):
+- MET Norway: `locationforecast/2.0/complete`. Its steps are UTC (hourly for about 2½ days, then
+  6-hourly), made the place's hours and days through the place's time zone. A day's high and low
+  come from every step and the 6-hour highs and lows; its weather is the worst of the daytime's,
+  as Open-Meteo's daily code is. Symbols are mapped to WMO codes. It has no chance of rain outside
+  the Nordic countries, so the days show none there.
+- Twelve Data: one 5-minute series per symbol (78 prices a day). Its last price of the day before
+  is not the official close (AAPL on 2026-12-01: 352.39 against 354.00, −0.33 % shown instead of
+  −0.79 %). So its `quote` is asked once a day per symbol, and once more after the market closes,
+  for the official closes and the name. The free plan's 8 requests a minute are kept to, across
+  widgets; prices come at once and what the quotes add up to a minute later. Refreshed every
+  10 minutes while a market is open, 30 otherwise: about 400 of the free 800 requests a day for 5
+  symbols.
+- Finnhub: `quote` (price, close before, time) every 5 minutes; `stock/profile2` once for the name.
+  Its free plan has no series, so there is no line.
+- A 401 is "The key was not accepted" on the widget, and nothing more is asked until the key
+  changes. A 403 (a symbol the plan does not cover) only drops that symbol.
+
+**Checked:**
+- 7 unit tests (`widgets::sources`): addresses, settings, MET symbols, a MET forecast with an
+  offset (days, hours, °F), Twelve Data's series and quotes (live, official closes, another day),
+  Finnhub, a refused key stopping the rest.
+- The parsers on real answers: MET Norway for Warsaw (88 steps: 24 hours, 7 days), Twelve Data's
+  AAPL with the demo key.
+- On a hidden desktop, the debug app with a weather and a stocks widget for each case: MET Norway
+  and the own-server preset (`https://api.open-meteo.com`) gave 24 hours and 7 days; Twelve Data
+  AAPL showed 351.19, −2.81 (−0.79 %), as Yahoo and Twelve Data's quote do; Yahoo 5 of 5 symbols;
+  a wrong Finnhub key showed "The key was not accepted"; no source showed "Choose where prices come
+  from"; an `http://` address for another host was refused. No key was in any log.
+- Settings on the hidden desktop through UI Automation: the click on the waiting widget opened
+  Widgets with Data sources in view; the combo boxes, the key and the address were saved; the key
+  card and the address card came and went with the choice; the warning showed for the bad address.
+- `cargo clippy`: nothing in the new code (the crate's 61 older warnings are unchanged).
+
+**Not checked:** a real Twelve Data or Finnhub key (none here; the demo key covers a few symbols,
+AAPL among them, and answers 401 for the rest), the 8-a-minute wait with more than 8 requests, Polish strings on screen,
+and Settings' look (the hidden desktop's capture of the WinUI window was black).
+
+## 28. Settings (2026-12-02): nothing made or sent without a reason
+
+Asked for: a better Settings app, not by adding things: Home, nothing redrawn without a reason,
+sliders not so eager that they could bring trouble, layout, speed and bugs.
+
+**Measured first.** A test hook draws every page into a picture (`DBX_SETTINGS_SHOTS`, through
+`RenderTargetBitmap`: it works on a hidden desktop, where `PrintWindow` gave black) and logs each
+page's markup size and read time. With 3 boxes and 7 widgets: Widgets was 280,153 characters and
+68 ms to read, every other page 54,000 or less and 12 ms or less; Boxes 36,804. Opening Settings:
+109 ms to the window, about 900 to the first frame.
+
+**What was made or sent for nothing, and what it does now:**
+- **Closed groups had all their cards.** A widget's or a box's group closed still had every control
+  in the page (most of the Widgets page). Now a closed group has an empty panel, and its cards are
+  made when it opens (18 ms for a weather widget's), and made again when it opens after being
+  closed. Widgets: 33,781 characters, 9 ms to read; Boxes: 3,916 and 1 ms.
+- **Every slider step was sent, and answered with everything.** A drag sent a value per pointer
+  move; the core applied each (a look change makes new text formats, a box's change a layout
+  change) and, for a widget or a box, sent Settings its whole state back at once, which Settings
+  then compared and set again. Now Settings sends a repeated value at most every 90 ms, the last
+  always (60 steps of a drag: 12 sent, the last one the final value). A number, or a color from the
+  picker being dragged (`live`), is not answered at once: the state is sent once the changes pause
+  (the 400 ms there was already, with the button up). A toggle or a choice is still answered at once,
+  since it can change what the page shows. The desktop's own color picker sends at most every 50 ms.
+- **A refresh made the whole page again to read its values.** When only values had changed, the new
+  page was still made (up to 68 ms) to copy values from. Now they are read from the markup itself:
+  0.5 ms on Widgets. A test mode reads the page the old way too and logs any difference; none was
+  seen.
+- **Home's map was part of the page.** A box moved changed the page's markup, so Home's cards were
+  all made again. The map is a part of its own now, made again alone (1 ms), and the wallpaper under
+  it is not read again while it is the same picture (it faded in again each time).
+- **Home's counts went stale.** Settings opened before the first scan said 0 icons until something
+  else changed: the counts, the boxes' places and colors and the wallpaper were not in what the core
+  compares before telling Settings. A second, cheap comparison (a hash) now tells an open Settings
+  after a scan, a layout change or a new wallpaper, once things settle.
+- Swatches and the Look presets' frames were set again at every refresh; now only when they change.
+  A page coming in was made twice as markup (once to show, once to compare); now once.
+
+**Also:** the Icons count on Home opens Look › Icons, as the other three counts open their pages.
+"Boxes: 3 · icons: 100" on Desktop pages reads "Boxes: 3 · Icons: 100".
+
+**Checked** (debug build, fixture of 100 icons, a profile with 3 boxes and 7 widgets, hidden desktop):
+- Every page drawn and read again, no XAML failure in the log: Home, Widgets and Boxes look as in
+  the pictures from before; Look, Select and Desktop pages looked at.
+- UI Automation: a widget's group opened (3 sliders, 7 switches in it), a switch turned off and on
+  (values set in place, no page made again), the group closed and opened again (its cards made
+  again), a box's group on Boxes; the Icons count opened the Icons page.
+- A drag of a widget's corner slider and of a box's opacity slider, 60 steps 10 ms apart
+  (`DBX_SETTINGS_DRAG`, a test hook: UI Automation's own value changes take 2 s each there): 12
+  values sent each, about 94 ms apart, all 12 applied by the core; no refresh during the drag apart
+  from one that the hook's 500 ms pause after its first step let through.
+- Home's counts: a fixture of 2,000 icons, Settings opened at start (before the scan ended): Home
+  said 0 icons, then 2000 by itself 2.2 s after it opened, set in place (0.3 ms).
+- `cargo test -p deskboxes-core`, `cargo check`/`build -p deskboxes`, `build.ps1 -Only shellhost`.
+
+**Not checked:** a real mouse drag (only the hook's steps), the color picker's ring dragged (the
+`live` mark is read from the code), a box dragged on the desktop with Home open (the map's own
+part was made at open and on every page visit, not seen made again), light theme and Polish on
+screen.
+
+
+## 29. Now playing (2026-12-02): the cover and the play button
+
+Found with a real player on the user's PC: after previous or next the cover was often the last
+song's, and a pause showed play, pause, then play.
+
+- **Cover.** It was read only when the title, artist or album changed. Apps send a new song's title
+  first and its cover a moment later, with another "changed": by then the text was the same, so the
+  late cover was never read. Now it is read whenever the app says something changed, and again 1 s
+  and 3 s after a new song (for apps that change it without saying so). It is made into a picture
+  only when its bytes differ from the one shown.
+- **Play and pause.** Right after the button the thread read the app's state, which still said
+  "playing" (the app had not paused yet), and showed it. Now it does not read right after a button
+  (the app's own "changed" comes first, else it looks after 1 s), and what was asked is shown until
+  the app says so, at most 2 s; then what the app says. The bar stops where the song is, not where
+  it was last told.
+- **Between songs** an app saying "changing" counted as paused (the button flashed play); now it
+  keeps what it was.
+
+**Checked:** unit tests for the held state, "changing", and the cover's bytes; `cargo clippy`.
+**Not checked:** a real player (Spotify, a browser) on this build; a stand-in session would have
+shown in the user's own widget and Windows' media flyout while they used the PC.
+
+
+## 30. Settings Home (2026-12-02, unattended): your desktop, live
+
+Reverted on 2026-12-03 at the user's request: see §33.
+
+Asked for: a Home "that will make people say wow", for new users, daily users and people seeing it
+in pictures alike. What the user chose: their own desktop as it is now at the top, with a greeting
+and the desktop in a line on glass beside it; every feature in a reel of cards with its clip below;
+the 4 count cards gone (their numbers are in the status line); a click on a box opens a small
+flyout right there; quick actions, all features and the shortcuts kept. The old one was "boxy and
+flat". Design: `docs/superpowers/specs/2026-12-02-settings-home-design.md`.
+
+**The picture is drawn by the app itself.** Settings asks for it at its size (`setting` scope
+`home`, key `hero`); the core records each screen's frame as the still picture does
+(`shot_lists`: selection and hover cleared, glass from the backdrop, widgets with their contents,
+no wallpaper), draws it at Settings' scale, and a writer thread at the lowest priority encodes the
+files (WIC: PNG for the desktop, JPEG for the wallpaper and its blurred copy) and sends `hero`
+itself. So it looks exactly like the desktop: glass, tints, Blend, widgets and the privacy look.
+A change on the desktop draws it again 300 ms after the last one, at most every 600 ms, and only
+while Home is shown; a widget ticking inside its part does not count (`sign_outside_parts`). Each
+icon is a marked run of the display list (`Dc::mark`), so the same recording also gives the
+opening's layers: boxes without icons, the icons alone, and the icons that stay put.
+- Recording and drawing: about 0.5 ms and 4–5 ms (debug, 84 icons, 5 boxes); written in 5–7 ms
+  (about 80 ms the first time, with the wallpaper and its blurred copy).
+- The last message is kept (`hero.json`, and in Settings' data), so an open shows the last picture
+  at once; its file names carry a time-based generation, so WinUI never shows an old one from its
+  cache.
+
+**The page.**
+- **Top:** the wallpaper blurred behind everything, the desktop on the right (all screens side by
+  side), and on the left the glass panel: "Deskboxes · version", a greeting by the time of day, the
+  status line ("84 icons in 5 boxes · all tidy") and the actions (Sort, the page's one accent
+  button; Save layout; Rules). An update ready shows a pill there.
+- **Narrow window** (under 640): the panel goes under the picture.
+- **Boxes on the picture** are buttons named after their boxes. A click opens a flyout with the
+  name, color swatches, transparency and More (that box's group on Boxes). The changes go to the
+  desktop at once and come back in the next picture.
+- **Opening:** the first time Home opens after an install or an update, the boxes fade in over the
+  wallpaper, up to 80 icons fly into their places from all over the screen (staggered, 0.7 s each,
+  composition animations), then the picture shows. Other opens settle in 0.3 s, and the replay
+  button plays the opening again. Nothing moves when Windows' animation effects are off.
+- **Slight parallax** on the pointer (the desktop ±6 DIP, the glass ∓2).
+- **Reel:** cards snap one at a time, with ‹ ›. The front card's clip loops by itself (only while
+  the reel is in view and the window active), the others play on hover. Features not set up yet
+  come first, marked "Try it". That is worked out by the core from the layout and settings, and
+  from first use of search, boxes above windows and privacy mode (`home_tried`).
+- **Shortcuts:** one card of keycaps.
+- **Polish:** only "Dzień dobry" and "Dobry wieczór".
+
+**Found and fixed while checking:**
+- Code-made `Border`s with rounded corners and an `ImageBrush` drew nothing (in RenderTargetBitmap
+  at least), so the picture's screens are square.
+- Renaming a box in the flyout rebuilt the box buttons and closed the flyout. The buttons are now
+  kept while the same boxes are there.
+- Picking a color set up the Colors feature, which moved its card in the reel, so the whole page
+  was made again (flyout closed). The reel's order is now kept while the window is open.
+
+**Checked** (debug build, fixture of 84 icons, hidden desktop, no visible window):
+- The opening: frames at fixed moments (boxes fade in, icons in flight, the final picture). The
+  static picture with its boxes. The whole page in dark, and light with Polish. 640 wide and back.
+  Animations off: no opening, no replay button.
+- UI Automation on the flyout: name, a swatch and the transparency slider. Each was sent
+  (`sent box|12|…`), with a new picture about 320 ms later; the page was not made again and the
+  flyout stayed open.
+- `--still --check-frames` twice: `CHECK still … 0 px differ`. With Home open and boxes changed
+  from the flyout, 9 frames checked, 0 differ.
+- Opening speed:
+  - first frame 242 ms on a new profile against 220–250 ms before;
+  - Home's markup 54,637 characters against 54,712, made in about 1 ms;
+  - the picture comes about 100 ms after it is asked for, once the page is drawn.
+  - Runs with a 5-box profile showed the first frame at about 600 ms: that is the menu prefetch
+    that a fixture run starts at the same moment (`prefetch waited … in the UI queue`), not Home.
+- Unit tests: the flying icons spread over all, the blurred copy, the encoder, `rules::pending`, the
+  status line's Polish plurals. `cargo test` for core, i18n, render and deskboxes; `cargo clippy
+  --workspace` (no new kind of warning).
+
+**Not checked:** two screens side by side (no second screen on the hidden desktop), a real pointer
+for the parallax and hover clips, Narrator itself (the names and help texts are read through UI
+Automation), the opening on a real display at full frame rate, a Release build.
+
+## 31. Settings Home put back (2026-12-03)
+
+The user saw §30's Home and asked for all of it to go. Home is the round-26 page again (§28): the
+banner picture, three buttons, the desktop map with its four counts, the 14 feature tiles whose
+clips play on hover, and the shortcuts.
+
+- Rebuilt from the edits recorded while §30 was made (it was never committed). Every line the
+  session read of `Settings.cpp` before that change matches the file now.
+- Gone with it: `hero.rs` and the `hero` message (`Settings.h`, `Ipc.cpp`), the `setting` scope
+  `home`, the display list's marks (`Dc::mark`, `pixels_where`, `sign_outside_parts`),
+  `rules::pending`, the `home_intro` and `home_tried` settings, `home_status` and the new strings
+  (the eight old ones are back), box settings reaching other screens' pages, and the test hooks
+  `DBX_SETTINGS_HERO`, `_NO_ANIM` and `_THEME`.
+- Docs: SETTINGS-DESIGN and ARCHITECTURE §11 are as they were; TESTING B.22 items 103–106 are gone.
+- Checked: the unit tests of core, i18n, render and the app pass; clippy adds no warnings; the Debug
+  build (with the host) builds. On a hidden desktop, Settings opens on the old Home with its map
+  and counts (`Home's map made`), and `--still --check-frames` reports 0 px differ.
+
+## 32. Weather effects put back (2026-12-03)
+
+The user disliked the remade weather (its clouds, the drops on the glass) and asked for all of it
+to go. The weather widget is as it was before 2 Dec: its own timer (33 ms), the old pictures and
+sky; the rest of the widget work (data sources, the sidebar, performance) stays.
+
+- Rebuilt from what the session recorded before that work began: `weather.rs` from its reads (the
+  whole file), `crates/render/src/list.rs` and `lib.rs` from Claude Code's own saved copies, and
+  the scripted edits to `widgets/mod.rs`, `gfx.rs`, `app.rs`, `draw.rs` and `screens.rs` undone
+  one by one, newest first.
+- Gone with it: `weatherfx.rs`, the display list's `Rain` and `Paint::Across`, `Dc::sprite`,
+  `fill_with_backdrop_a`, the timers taken before each frame (WM_TIMER peek), the cloud icon's
+  union outline, and `encode.rs` (only the weather's test pictures used it).

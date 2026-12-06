@@ -74,7 +74,7 @@ The automated checks run against generated fixture folders in their own windows.
 | `crates/shell` | Explorer integration: enumeration, icons and thumbnails, file operations, folder watching, native icon hiding, autostart. |
 | `crates/ipc` | The protocol between the core and the shell host. `shellhost/Ipc.cpp` is the C++ side. |
 | `crates/i18n` | English and Polish strings. |
-| `crates/watchdog` | `deskboxes-watchdog.exe`: starts the core, restarts it after a crash and restores icons if it can't. |
+| `crates/watchdog` | `deskboxes-watchdog.exe`: watches the core (and starts it, but for sign-in), restarts it after a crash and restores icons if it can't. |
 | `crates/setup` | The installer and uninstaller. |
 | `crates/menuext` | The Explorer command that turns Deskboxes on from the desktop menu. |
 | `shellhost/` | `deskboxes-shellhost.exe` (C++/WinRT, WinUI 3): context menus, dialogs and the Settings window. |

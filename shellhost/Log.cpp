@@ -73,27 +73,34 @@ namespace dbx
     };
     static Thrown g_thrown[16];
     static std::atomic<unsigned> g_thrownCount{ 0 };
+    static SRWLOCK g_thrownLock = SRWLOCK_INIT;
 
     static LONG CALLBACK SeeThrown(EXCEPTION_POINTERS* ep)
     {
         constexpr DWORD cpp = 0xE06D7363; // what MSVC raises for `throw`
-        if (ep->ExceptionRecord->ExceptionCode == cpp)
+        if (ep->ExceptionRecord->ExceptionCode == cpp && TryAcquireSRWLockExclusive(&g_thrownLock))
         {
             auto& t = g_thrown[g_thrownCount++ % ARRAYSIZE(g_thrown)];
             t.thread = GetCurrentThreadId();
             t.at = NowMs();
             t.n = RtlCaptureStackBackTrace(1, ARRAYSIZE(t.from), t.from, nullptr);
+            ReleaseSRWLockExclusive(&g_thrownLock);
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
     void LogThrown()
     {
-        unsigned last = g_thrownCount;
+        Thrown snap[ARRAYSIZE(g_thrown)];
+        unsigned last = 0;
+        AcquireSRWLockShared(&g_thrownLock);
+        last = g_thrownCount.load();
+        memcpy(snap, g_thrown, sizeof(snap));
+        ReleaseSRWLockShared(&g_thrownLock);
         unsigned known = last < ARRAYSIZE(g_thrown) ? last : ARRAYSIZE(g_thrown), told = 0;
         for (unsigned i = 1; i <= known && told < 3; i++)
         {
-            const Thrown t = g_thrown[(last - i) % ARRAYSIZE(g_thrown)];
+            const Thrown& t = snap[(last - i) % ARRAYSIZE(g_thrown)];
             if (t.thread != GetCurrentThreadId()) continue;
             ++told;
             std::wstring s;
@@ -142,7 +149,9 @@ namespace dbx
         // From a thread of its own (this one's stack may be used up), and waited for so long only:
         // the crash may hold a lock that it needs.
         struct Ask { EXCEPTION_POINTERS* ep; DWORD thread; };
-        static Ask ask;
+        static Ask asks[4];
+        static std::atomic<unsigned> next{ 0 };
+        Ask& ask = asks[next++ % ARRAYSIZE(asks)];
         ask = { ep, GetCurrentThreadId() };
         HANDLE t = CreateThread(nullptr, 0, [](void* a) -> DWORD { auto& k = *static_cast<Ask*>(a); SaveDump(k.ep, k.thread); return 0; }, &ask, 0, nullptr);
         if (!t) return;

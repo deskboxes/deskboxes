@@ -4,19 +4,29 @@
 use crate::model::{Layout, MonitorLayout, Settings, LAYOUT_SCHEMA};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Write `bytes` to `path` atomically: temp file, flush to disk, rename over the old file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!("{name}.{}.{}.tmp", std::process::id(), seq));
+    let r = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path) // MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path) // MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows
+    r
 }
 
 /// A file that is there but cannot be read as this version reads it (damaged, or written by a
@@ -47,7 +57,8 @@ pub fn load_settings(path: &Path) -> Settings {
 }
 
 pub fn save_settings(path: &Path, s: &Settings) -> std::io::Result<()> {
-    write_atomic(path, &serde_json::to_vec_pretty(s).unwrap_or_default())
+    let bytes = serde_json::to_vec_pretty(s).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_atomic(path, &bytes)
 }
 
 pub fn layout_path(dir: &Path, topology: &str) -> PathBuf {
@@ -67,15 +78,25 @@ pub fn load_layout_checked(dir: &Path, topology: &str) -> Result<Option<MonitorL
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let mut v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
-    widgets_out_of_boxes(&mut v["monitor"]);
-    let l: Layout = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    // Escaped JSON names can also spell "widget" in a layout supplied by another tool.
+    let l: Layout = if b.windows(8).any(|w| w == b"\"widget\"") || b.windows(2).any(|w| w == br"\u") {
+        let mut v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+        widgets_out_of_boxes(&mut v["monitor"]);
+        serde_json::from_value(v).map_err(|e| e.to_string())?
+    } else {
+        serde_json::from_slice(&b).map_err(|e| e.to_string())?
+    };
     if l.schema != LAYOUT_SCHEMA {
         return Err(format!("schema {} (this version reads {LAYOUT_SCHEMA})", l.schema));
     }
     let mut m = l.monitor;
     for b in &mut m.boxes {
         b.own_folders();
+    }
+    for c in m.parked.values_mut() {
+        for b in &mut std::sync::Arc::make_mut(c).boxes {
+            b.own_folders();
+        }
     }
     Ok(Some(m))
 }
@@ -118,18 +139,24 @@ fn widgets_out_of_boxes(m: &mut serde_json::Value) {
 }
 
 pub fn save_layout(dir: &Path, topology: &str, m: &MonitorLayout) -> std::io::Result<()> {
-    write_atomic(&layout_path(dir, topology), &layout_bytes(topology, m))
+    write_atomic(&layout_path(dir, topology), &try_layout_bytes(topology, m)?)
 }
 
-/// A layout file's contents (as `Layout` writes them, without copying the layout).
-pub fn layout_bytes(topology: &str, m: &MonitorLayout) -> Vec<u8> {
+/// Fallible serialization of a layout file (never silently writes an empty file on error).
+pub fn try_layout_bytes(topology: &str, m: &MonitorLayout) -> std::io::Result<Vec<u8>> {
     #[derive(serde::Serialize)]
     struct LayoutRef<'a> {
         schema: u32,
         topology: &'a str,
         monitor: &'a MonitorLayout,
     }
-    serde_json::to_vec_pretty(&LayoutRef { schema: LAYOUT_SCHEMA, topology, monitor: m }).unwrap_or_default()
+    serde_json::to_vec_pretty(&LayoutRef { schema: LAYOUT_SCHEMA, topology, monitor: m })
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// A layout file's contents (as `Layout` writes them, without copying the layout).
+pub fn layout_bytes(topology: &str, m: &MonitorLayout) -> Vec<u8> {
+    try_layout_bytes(topology, m).unwrap_or_default()
 }
 
 /// Civil date (UTC) from days since 1970-01-01 (H. Hinnant's algorithm).

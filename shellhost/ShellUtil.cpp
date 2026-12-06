@@ -205,7 +205,12 @@ namespace dbx
             if (SUCCEEDED(desktop->GetDisplayNameOf(c, SHGDN_FORPARSING, &sr)) && SUCCEEDED(StrRetToBufW(&sr, c, buf, ARRAYSIZE(buf))))
             {
                 std::wstring k = buf; CharLowerBuffW(k.data(), (DWORD)k.size());
-                byName[k] = c;
+                if (auto old = byName.find(k); old != byName.end())
+                {
+                    CoTaskMemFree(old->second);
+                    old->second = c;
+                }
+                else byName.emplace(std::move(k), c);
             }
             else CoTaskMemFree(c);
         }

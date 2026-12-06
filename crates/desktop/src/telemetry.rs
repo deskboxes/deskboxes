@@ -31,11 +31,20 @@ fn due(last: u64, now: u64) -> bool {
 /// too.
 pub fn set(dir: &Path, s: &TelemetrySettings) {
     let id = Some(s.id.clone()).filter(|id| s.on && !id.is_empty());
+    let enabled = id.is_some();
     let mut g = ID.lock().unwrap_or_else(|p| p.into_inner());
-    if id.is_none() {
+    if !enabled {
         let _ = std::fs::remove_file(last_file(dir));
     }
     *g = id;
+    drop(g);
+    if enabled {
+        crate::update::notify_config();
+    }
+}
+
+pub fn enabled() -> bool {
+    ID.lock().unwrap_or_else(|p| p.into_inner()).is_some()
 }
 
 fn id() -> Option<String> {

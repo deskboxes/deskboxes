@@ -64,7 +64,12 @@ pub fn item_array(parsing: &[String]) -> windows::core::Result<IShellItemArray> 
         for p in parsing {
             let h = wide(p);
             let mut pidl = std::ptr::null_mut();
-            SHParseDisplayName(pcw(&h), None, &mut pidl, 0, None)?;
+            if let Err(e) = SHParseDisplayName(pcw(&h), None, &mut pidl, 0, None) {
+                for p in pidls {
+                    CoTaskMemFree(Some(p as _));
+                }
+                return Err(e);
+            }
             pidls.push(pidl as *const Common::ITEMIDLIST);
         }
         let r = SHCreateShellItemArrayFromIDLists(&pidls);
@@ -304,8 +309,12 @@ pub fn make_links(parsing: &[String], dir: &str) -> Vec<String> {
 /// folder gets a new name ("a - Copy.txt", as Explorer names it) instead of the conflict dialog.
 pub fn copy_here_logged(parsing: &[String], dest_folder: &str, owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
     let fo = op(owner, no_ui, true)?;
-    let d = std::path::Path::new(dest_folder);
-    if parsing.iter().any(|p| std::path::Path::new(p).parent().is_some_and(|f| f.as_os_str().eq_ignore_ascii_case(d.as_os_str()))) {
+    let norm = |s: &str| {
+        let t = s.trim_end_matches(['\\', '/']);
+        if t.len() == 2 && t.ends_with(':') { format!("{t}\\") } else { t.to_string() }.to_lowercase()
+    };
+    let dest_norm = norm(dest_folder);
+    if parsing.iter().any(|p| std::path::Path::new(p).parent().is_some_and(|f| norm(&f.to_string_lossy()) == dest_norm)) {
         let flags = FOF_ALLOWUNDO.0 | FOF_RENAMEONCOLLISION.0 | if no_ui { FOF_NO_UI.0 } else { 0 };
         unsafe { fo.SetOperationFlags(FILEOPERATION_FLAGS(flags))? };
     }
@@ -362,11 +371,16 @@ pub fn restore(items: &[deskboxes_core::layout::FileMove]) -> Vec<deskboxes_core
             log::warn!("restore: {orig} is not in the Recycle Bin");
             continue;
         };
-        if std::path::Path::new(orig).exists() {
-            log::warn!("restore: {orig} exists again; left in the Recycle Bin");
-            continue;
-        }
-        match std::fs::rename(&r, orig) {
+        // Canonicalize the parent only: the file itself may be a symlink.
+        let api_path = |p: &std::path::Path| {
+            let long = p.parent().zip(p.file_name()).and_then(|(d, name)| {
+                std::fs::canonicalize(d).ok().map(|d| d.join(name))
+            });
+            windows::core::HSTRING::from(long.as_deref().unwrap_or(p).as_os_str())
+        };
+        let from = api_path(&r);
+        let to = api_path(std::path::Path::new(orig));
+        match unsafe { windows::Win32::Storage::FileSystem::MoveFileW(&from, &to) } {
             Ok(()) => {
                 // Its record ($I…) next to it ($R…).
                 if let (Some(dir), Some(name)) = (r.parent(), r.file_name().map(|n| n.to_string_lossy().into_owned())) {
@@ -403,7 +417,7 @@ type BinIndex = std::collections::HashMap<String, std::collections::HashMap<Stri
 fn find_in_bin(bins: &mut BinIndex, orig: &str, id: Option<deskboxes_core::layout::FileId>) -> Option<std::path::PathBuf> {
     let drive: String = orig.chars().take(3).collect::<String>().to_ascii_lowercase();
     let recs = bins.entry(drive.clone()).or_insert_with(|| read_bin(&drive));
-    recs.get(&orig.to_ascii_lowercase())?
+    recs.get(&orig.to_lowercase())?
         .iter()
         .filter(|(_, r)| r.exists() && id.map(|i| crate::items::file_id(&r.to_string_lossy()) == Some(i)).unwrap_or(true))
         .max_by_key(|(when, _)| *when)
@@ -433,7 +447,7 @@ fn read_bin(drive: &str) -> std::collections::HashMap<String, Vec<(u64, std::pat
                 b[24..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
             };
             let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-            let p = String::from_utf16_lossy(&path[..end]).to_ascii_lowercase();
+            let p = String::from_utf16_lossy(&path[..end]).to_lowercase();
             out.entry(p).or_default().push((when, sid.path().join(format!("$R{rest}"))));
         }
     }

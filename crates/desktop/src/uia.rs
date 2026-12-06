@@ -16,7 +16,7 @@ use windows::core::{implement, BSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::SAFEARRAY;
-use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::*;
 
@@ -103,7 +103,7 @@ pub fn update(app: &App) {
     // a hover is the same, and nothing is made or compared then.
     let from = {
         use std::hash::{Hash, Hasher};
-        let mut x = std::collections::hash_map::DefaultHasher::new();
+        let mut x = deskboxes_core::fast::Fast::default();
         (o.x, o.y, app.scale.to_bits(), app.items_gen).hash(&mut x);
         for b in &app.layout.boxes {
             (b.id, b.rect.x.to_bits(), b.rect.y.to_bits(), b.rect.w.to_bits(), b.rect.h.to_bits(), b.title()).hash(&mut x);
@@ -193,13 +193,16 @@ impl IRawElementProviderSimple_Impl for Elem_Impl {
     }
 
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
-        let Some((n, focused)) = self.with_node(|t, n| (n.clone(), t.focus.as_deref() == Some(n.key.as_str()))) else {
+        if self.key.is_none() {
             // The window itself (the rest comes from its host provider).
             return Ok(match id {
                 UIA_NamePropertyId => VARIANT::from(BSTR::from(with_tree(self.hwnd, |t| t.name.clone()).unwrap_or_else(|| "Deskboxes".into()))),
                 UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
                 _ => VARIANT::default(),
             });
+        }
+        let Some((n, focused)) = self.with_node(|t, n| (n.clone(), t.focus.as_deref() == Some(n.key.as_str()))) else {
+            return Err(windows::core::Error::from(windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32)));
         };
         Ok(match id {
             UIA_NamePropertyId => VARIANT::from(BSTR::from(n.name.as_str())),
@@ -271,16 +274,22 @@ impl IRawElementProviderFragment_Impl for Elem_Impl {
             }
             for (i, v) in [UiaAppendRuntimeId as i32, h as i32, (h >> 32) as i32].iter().enumerate() {
                 let idx = i as i32;
-                SafeArrayPutElement(sa, &idx, v as *const i32 as *const _)?;
+                if let Err(e) = SafeArrayPutElement(sa, &idx, v as *const i32 as *const _) {
+                    let _ = SafeArrayDestroy(sa);
+                    return Err(e);
+                }
             }
             Ok(sa)
         }
     }
 
     fn BoundingRectangle(&self) -> windows::core::Result<UiaRect> {
+        if self.key.is_none() {
+            return Ok(UiaRect::default());
+        }
         match self.with_node(|_, n| n.rect) {
             Some(r) => Ok(UiaRect { left: r[0], top: r[1], width: r[2], height: r[3] }),
-            None => Ok(UiaRect::default()),
+            None => Err(windows::core::Error::from(windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32))),
         }
     }
 
@@ -300,8 +309,8 @@ impl IRawElementProviderFragment_Impl for Elem_Impl {
 impl IRawElementProviderFragmentRoot_Impl for Elem_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> windows::core::Result<IRawElementProviderFragment> {
         let inside = |r: &[f64; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
-        // An icon before the box it is in.
-        let hit = with_tree(self.hwnd, |t| t.nodes.iter().filter(|n| inside(&n.rect)).min_by_key(|n| n.group).map(|n| n.key.clone())).flatten();
+        // Top-most element in paint order; an icon before the box it is in.
+        let hit = with_tree(self.hwnd, |t| t.nodes.iter().rev().filter(|n| inside(&n.rect)).min_by_key(|n| n.group).map(|n| n.key.clone())).flatten();
         Ok(self.make(hit))
     }
 

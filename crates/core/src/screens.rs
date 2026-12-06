@@ -273,6 +273,25 @@ mod tests {
     use super::*;
     use crate::layout::{create_box, move_to_box, placed_keys, reconcile};
 
+    #[test]
+    fn scan_respects_each_monitors_grid() {
+        let small = screen("A", 800.0, 600.0, 1);
+        let large = screen("B", 1600.0, 1200.0, 2);
+        let (small_grid, large_grid) = (small.grid, large.grid);
+        let mut layout = MonitorLayout::default();
+        arrange(&mut layout, &[small, large]);
+        let main_page = layout.page;
+        let other_page = shown_on(&layout, "B").unwrap();
+        let icon = keys(1).pop().unwrap();
+        let cell = Cell { col: large_grid.cols - 1, row: large_grid.rows - 1 };
+        pages::with_page(&mut layout, other_page, |l| l.loose.insert(icon.clone(), cell));
+
+        assert!(!layout::reconcile_with_grids(&mut layout, &[icon.clone()], |p| if p == other_page { large_grid } else { small_grid }));
+        assert_eq!(layout.page, main_page);
+        assert_eq!(layout.parked[&other_page].loose[&icon], cell);
+        assert!(layout.loose.is_empty());
+    }
+
     fn keys(n: usize) -> Vec<ItemKey> {
         (0..n).map(|i| ItemKey(format!("s:{i}").into())).collect()
     }

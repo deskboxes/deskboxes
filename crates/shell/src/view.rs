@@ -95,20 +95,15 @@ pub fn paste(folder: Option<&str>, hwnd: isize, link: bool, pt: (i32, i32)) -> w
     unsafe {
         let obj = OleGetClipboard()?;
         let target = background_drop_target(folder, hwnd)?;
-        let mut eff = if link { DROPEFFECT_LINK } else { preferred_effect(&obj).unwrap_or(DROPEFFECT_COPY) };
+        let want = if link { DROPEFFECT_LINK } else { preferred_effect(&obj).unwrap_or(DROPEFFECT_COPY) };
         let p = POINTL { x: pt.0, y: pt.1 };
-        let keys = MODIFIERKEYS_FLAGS(0);
-        let want = eff;
-        target.DragEnter(&obj, keys, p, &mut eff)?;
-        eff = want;
-        target.DragOver(keys, p, &mut eff)?;
-        eff = want;
-        target.Drop(&obj, keys, p, &mut eff)?;
-        Ok(())
+        let keys = MODIFIERKEYS_FLAGS(if link { 0x000C } else { 0 }); // Ctrl+Shift asks for a link.
+        drop_object(&target, &obj, keys, p, want)
     }
 }
 
 fn preferred_effect(obj: &IDataObject) -> Option<DROPEFFECT> {
+    use windows::Win32::System::Memory::*;
     unsafe {
         let cf = windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
         let fmt = FORMATETC {
@@ -119,10 +114,22 @@ fn preferred_effect(obj: &IDataObject) -> Option<DROPEFFECT> {
             tymed: TYMED_HGLOBAL.0 as u32,
         };
         let mut m = obj.GetData(&fmt).ok()?;
-        let hg = m.u.hGlobal;
-        let p = windows::Win32::System::Memory::GlobalLock(hg) as *const u32;
-        let v = if p.is_null() { None } else { Some(*p) };
-        let _ = windows::Win32::System::Memory::GlobalUnlock(hg);
+        let v = (|| {
+            if m.tymed != TYMED_HGLOBAL.0 as u32 {
+                return None;
+            }
+            let hg = m.u.hGlobal;
+            if GlobalSize(hg) < size_of::<u32>() {
+                return None;
+            }
+            let p = GlobalLock(hg) as *const u32;
+            if p.is_null() {
+                return None;
+            }
+            let v = p.read_unaligned();
+            let _ = GlobalUnlock(hg);
+            Some(v)
+        })();
         ReleaseStgMedium(&mut m);
         v.map(|v| if v & DROPEFFECT_MOVE.0 != 0 { DROPEFFECT_MOVE } else { DROPEFFECT_COPY })
     }
@@ -144,6 +151,11 @@ fn set_preferred_effect(obj: &IDataObject, eff: DROPEFFECT) -> windows::core::Re
         let cf = windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
         let hg = GlobalAlloc(GMEM_MOVEABLE, 4)?;
         let p = GlobalLock(hg) as *mut u32;
+        if p.is_null() {
+            let e = windows::core::Error::from_thread();
+            let _ = GlobalFree(Some(hg));
+            return Err(e);
+        }
         *p = eff.0;
         let _ = GlobalUnlock(hg);
         let fmt = FORMATETC {
@@ -158,7 +170,11 @@ fn set_preferred_effect(obj: &IDataObject, eff: DROPEFFECT) -> windows::core::Re
             u: STGMEDIUM_0 { hGlobal: hg },
             pUnkForRelease: std::mem::ManuallyDrop::new(None),
         };
-        obj.SetData(&fmt, &m, true)
+        let result = obj.SetData(&fmt, &m, true);
+        if result.is_err() {
+            let _ = GlobalFree(Some(hg));
+        }
+        result
     }
 }
 
@@ -170,16 +186,7 @@ pub fn drop_on_item(target: &str, paths: &[String], copy: bool) -> windows::core
         let want = if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
         let keys = MODIFIERKEYS_FLAGS(if copy { 0x0008 } else { 0x0004 }); // MK_CONTROL / MK_SHIFT
         let p = POINTL::default();
-        let mut eff = want;
-        t.DragEnter(&obj, keys, p, &mut eff)?;
-        if eff == DROPEFFECT_NONE {
-            t.DragLeave()?;
-            return Err(windows::core::Error::from(E_ABORT));
-        }
-        eff = want;
-        t.DragOver(keys, p, &mut eff)?;
-        eff = want;
-        t.Drop(&obj, keys, p, &mut eff)
+        drop_object(&t, &obj, keys, p, want)
     }
 }
 
@@ -194,17 +201,27 @@ pub fn drop_with_effect(target: &str, _hwnd: isize, paths: &[String], link: bool
         let want = if link { DROPEFFECT_LINK } else { DROPEFFECT_COPY };
         let keys = MODIFIERKEYS_FLAGS(if link { 0x000C } else { 0x0008 }); // MK_CONTROL (| MK_SHIFT)
         let p = POINTL { x: 0, y: 0 };
-        let mut eff = want;
-        t.DragEnter(&obj, keys, p, &mut eff)?;
-        if eff.0 & want.0 == 0 {
-            t.DragLeave()?;
-            return Err(windows::core::Error::from(E_ABORT));
-        }
-        eff = want;
-        t.DragOver(keys, p, &mut eff)?;
-        eff = want;
-        t.Drop(&obj, keys, p, &mut eff)
+        drop_object(&t, &obj, keys, p, want)
     }
+}
+
+unsafe fn drop_object(target: &IDropTarget, obj: &IDataObject, keys: MODIFIERKEYS_FLAGS, pt: POINTL, want: DROPEFFECT) -> windows::core::Result<()> {
+    let mut eff = want;
+    target.DragEnter(obj, keys, pt, &mut eff)?;
+    if eff.0 & want.0 == 0 {
+        let _ = target.DragLeave();
+        return Err(E_ABORT.into());
+    }
+    eff = want;
+    if let Err(e) = target.DragOver(keys, pt, &mut eff) {
+        let _ = target.DragLeave();
+        return Err(e);
+    }
+    if eff.0 & want.0 == 0 {
+        let _ = target.DragLeave();
+        return Err(E_ABORT.into());
+    }
+    target.Drop(obj, keys, pt, &mut eff)
 }
 
 /// Plain text on the clipboard (CF_UNICODETEXT), for the box title field.
@@ -216,11 +233,14 @@ pub fn clipboard_text(owner: isize) -> Option<String> {
         let r = (|| {
             let h = GetClipboardData(13).ok()?; // CF_UNICODETEXT
             let hg = HGLOBAL(h.0);
+            let n = GlobalSize(hg) / 2;
+            if n == 0 {
+                return None;
+            }
             let p = GlobalLock(hg) as *const u16;
             if p.is_null() {
                 return None;
             }
-            let n = (GlobalSize(hg) / 2).max(1);
             let s = std::slice::from_raw_parts(p, n);
             let end = s.iter().position(|c| *c == 0).unwrap_or(n);
             let t = String::from_utf16_lossy(&s[..end]);
@@ -243,10 +263,18 @@ pub fn set_clipboard_text(owner: isize, text: &str) -> windows::core::Result<()>
             EmptyClipboard()?;
             let hg = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2)?;
             let p = GlobalLock(hg) as *mut u16;
+            if p.is_null() {
+                let e = windows::core::Error::from_thread();
+                let _ = GlobalFree(Some(hg));
+                return Err(e);
+            }
             std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
             let _ = GlobalUnlock(hg);
-            SetClipboardData(13, Some(HANDLE(hg.0)))?;
-            Ok(())
+            let result = SetClipboardData(13, Some(HANDLE(hg.0))).map(|_| ());
+            if result.is_err() {
+                let _ = GlobalFree(Some(hg));
+            }
+            result
         })();
         let _ = CloseClipboard();
         r

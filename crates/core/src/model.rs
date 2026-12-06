@@ -530,6 +530,10 @@ pub struct Sidebar {
     pub click: bool,
     /// Its widgets, top to bottom. Their rects are where the app last laid them out.
     pub widgets: Vec<Widget>,
+    /// How it looks (Settings › Widgets), as a widget's options: "bg" ("" like the boxes,
+    /// "glass" its own), "color", "opacity", "blur", "radius", "shadow" ("off"). Missing: the
+    /// default.
+    pub look: BTreeMap<String, String>,
 }
 
 /// A widget on the desktop: a clock, calendar, weather, photo frame or stock prices. It lies on
@@ -672,6 +676,8 @@ pub struct Settings {
     /// "Lock everything": no box moves, resizes or changes its icons or tabs, and desktop icons
     /// stay where they are.
     pub lock_all: bool,
+    /// The Welcome tour in Settings was seen (Settings opens on it until then).
+    pub welcomed: bool,
     /// A–Z boxes: the letter bar and the letter tags.
     pub az: AzSettings,
     /// The desktop search field.
@@ -682,6 +688,8 @@ pub struct Settings {
     pub select: crate::select::SelectSettings,
     /// The rectangle dragged to select icons.
     pub band: crate::select::BandSettings,
+    /// How the context menu Deskboxes draws looks (not Windows' classic menu).
+    pub menu: crate::menulook::MenuLook,
     /// Hide all with a double-click on the bare desktop.
     pub hide: HideSettings,
     /// Saved layouts.
@@ -694,6 +702,8 @@ pub struct Settings {
     pub pages: PagesSettings,
     /// The calendar widgets' events and holidays.
     pub calendar: CalendarSettings,
+    /// Where the weather and stock widgets get what they show.
+    pub sources: SourceSettings,
     /// The desktop's and its icons' menus are Explorer's classic ones (so Nilesoft Shell, if
     /// installed, draws them).
     pub explorer_menus: bool,
@@ -701,6 +711,38 @@ pub struct Settings {
     pub explorer_menus_asked: bool,
     /// The daily usage ping (docs/PRIVACY.md): off unless the user turns it on.
     pub telemetry: TelemetrySettings,
+    /// How the Settings window itself looks.
+    pub window: WindowLook,
+}
+
+/// The Settings window's look (Settings › General › Appearance), as PowerToys has its app
+/// theme: Windows' own unless changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowLook {
+    /// "" Windows' (light or dark), "light", "dark".
+    pub theme: String,
+    /// "" Mica, "micaAlt", "acrylic".
+    pub backdrop: String,
+    /// "" Windows' accent color, or "#RRGGBB".
+    pub accent: String,
+}
+
+impl WindowLook {
+    /// A change from Settings. False: nothing known by that key.
+    pub fn apply(&mut self, key: &str, val: &serde_json::Value) -> bool {
+        let v = val.as_str().unwrap_or("");
+        match key {
+            "theme" => self.theme = if matches!(v, "light" | "dark") { v.into() } else { String::new() },
+            "backdrop" => self.backdrop = if matches!(v, "micaAlt" | "acrylic") { v.into() } else { String::new() },
+            "accent" => {
+                let hex = v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit());
+                self.accent = if hex { v.to_ascii_uppercase() } else { String::new() };
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// Settings › General › Usage ping. Consent is only ever the user's own choice: in setup, in the
@@ -737,6 +779,37 @@ impl TelemetrySettings {
             self.on = false;
             self.id.clear();
         }
+    }
+}
+
+/// Settings › Widgets › Data sources: where the weather and stock widgets get what they show.
+/// Nothing is asked of a stock source until one is chosen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceSettings {
+    /// "" = Open-Meteo, "metno" = MET Norway, "custom" = an Open-Meteo server at `weather_url`.
+    pub weather: String,
+    pub weather_url: String,
+    /// "" = none chosen, "twelvedata", "finnhub" or "yahoo".
+    pub stocks: String,
+    /// The user's own keys for the sources that need one (never exported).
+    pub twelvedata_key: String,
+    pub finnhub_key: String,
+}
+
+impl SourceSettings {
+    /// The key the chosen stock source needs ("" for one that needs none).
+    pub fn stocks_key(&self) -> &str {
+        match self.stocks.as_str() {
+            "twelvedata" => &self.twelvedata_key,
+            "finnhub" => &self.finnhub_key,
+            _ => "",
+        }
+    }
+
+    /// Without the keys (an export).
+    pub fn without_keys(&self) -> SourceSettings {
+        SourceSettings { twelvedata_key: String::new(), finnhub_key: String::new(), ..self.clone() }
     }
 }
 
@@ -888,20 +961,24 @@ impl Default for Settings {
             show_icons: true,
             look: LookSettings::default(),
             lock_all: false,
+            welcomed: false,
             explorer_menus: false,
             explorer_menus_asked: false,
             telemetry: TelemetrySettings::default(),
+            window: WindowLook::default(),
             az: AzSettings::default(),
             search: SearchSettings::default(),
             icons: IconSettings::default(),
             select: Default::default(),
             band: Default::default(),
+            menu: Default::default(),
             hide: HideSettings::default(),
             saved: SavedSettings::default(),
             above: AboveSettings::default(),
             update: UpdateSettings::default(),
             pages: PagesSettings::default(),
             calendar: CalendarSettings::default(),
+            sources: SourceSettings::default(),
         }
     }
 }
@@ -1023,6 +1100,9 @@ pub struct LookSettings {
     pub outline_w: f32,
     /// Roll-up and menu buttons in a box's title while the pointer is on it.
     pub title_buttons: bool,
+    /// The title's buttons (+, search, and those above) stay in an open box's title, not only
+    /// while the pointer is on it: its tabs never move to make room.
+    pub buttons_always: bool,
 }
 
 impl Default for LookSettings {
@@ -1040,6 +1120,7 @@ impl Default for LookSettings {
             outline: String::new(),
             outline_w: 1.0,
             title_buttons: false,
+            buttons_always: true,
         }
     }
 }

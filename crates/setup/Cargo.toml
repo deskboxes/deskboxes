@@ -17,9 +17,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 windows-numerics = "0.3"
 windows = { workspace = true, features = [
-    "Foundation",
-    "UI",
-    "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",

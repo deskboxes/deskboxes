@@ -19,12 +19,13 @@ mod notes;
 mod photos;
 mod resize;
 mod sidebar;
+mod sources;
 mod stocks;
 mod system;
 mod weather;
 
 pub use data::Got;
-pub use sidebar::{SIDE_W, T_SIDEBAR};
+pub use sidebar::T_SIDEBAR;
 
 use crate::app::{accent, ease_out, radius, App, Drag, Hit};
 use deskboxes_core::pages as pg;
@@ -105,6 +106,8 @@ pub enum Part {
     Del(usize),
     /// Now playing's play/pause.
     Play,
+    /// Now playing's timeline.
+    Timeline,
     /// The empty widget's "choose a place / folder".
     Setup,
     /// A note's title, and its header's buttons.
@@ -121,9 +124,13 @@ struct Press {
     start: Pt,
     rect: Rect,
     part: Option<Part>,
+    /// The timeline pointer while previewing a seek.
+    scrub_x: Option<f32>,
     moving: Option<Instant>,
     /// Held by an edge: resizing (`resize.rs`).
     resize: Option<resize::Resize>,
+    /// A to-do list's task dragged to another place in the list (`notes.rs`).
+    task: Option<notes::TaskDrag>,
 }
 
 #[derive(Default)]
@@ -132,6 +139,7 @@ pub struct Fetched<T> {
     pub err: Option<String>,
     pub asked: Option<Instant>,
     pub busy: bool,
+    pub gen: u64,
 }
 
 /// A photo frame's pictures.
@@ -163,6 +171,9 @@ pub struct Photos {
     pub dir: i32,
     /// Of the one before and the one shown: which way each drifts (Ken Burns).
     pub seeds: (u32, u32),
+    /// How far the one before had drifted when it gave way (an arrow can turn it early): it
+    /// drifts on from there (Ken Burns).
+    pub prev_k: f32,
 }
 
 /// Short animations running: (widget, what) → (started, seconds).
@@ -187,10 +198,23 @@ pub struct WidState {
     drawn_at: i64,
     /// Widgets that could not be drawn (and how that failed), said once each.
     failed: RefCell<std::collections::HashSet<(u32, i32)>>,
-    /// Moving effects wait on a screen (by its number): as `widget_tick` found it last.
-    paused: HashMap<usize, bool>,
+    /// Widgets whose movement waits, nobody seeing it (the screen's number, theirs): as
+    /// `widget_due_all` found it last.
+    unseen: std::collections::HashSet<(usize, u32)>,
+    /// When each moving picture went on last (keyed by screen and widget id).
+    stepped: HashMap<(usize, u32), Instant>,
+    /// Weather drawn on each vblank, keyed by screen as a sidebar may show on several.
+    weather_frames: std::collections::HashSet<(usize, u32)>,
+    weather_clouds: RefCell<[Option<r::Bitmap>; 9]>,
+    weather_moon: RefCell<Option<r::Bitmap>>,
+    weather_drops: RefCell<[Option<r::Bitmap>; 3]>,
+    weather_rivulets: RefCell<[Option<r::Bitmap>; 4]>,
+    weather_wet_panes: RefCell<[[Option<r::Bitmap>; 3]; 2]>,
+    weather_rain_layers: RefCell<[[[Option<r::Bitmap>; 3]; 4]; 2]>,
+    weather_letters: RefCell<weather::GlassLetters>,
     /// Bumped by anything that changes what a widget shows besides the time.
     pub gen: u64,
+    fetch_gen: u64,
     pub weather: HashMap<String, Fetched<data::Weather>>,
     pub quotes: HashMap<String, Fetched<Vec<data::Quote>>>,
     pub photos: HashMap<(usize, u32), Photos>,
@@ -204,8 +228,9 @@ pub struct WidState {
     places: (u32, String, Vec<data::Place>),
     /// The widget a folder is being chosen for.
     pub pick: Option<u32>,
-    /// Settings opens on this widget (and its "add an event" on this day).
+    /// Settings opens on this widget (and its "add an event" on this day, or the data sources).
     focus: Option<u32>,
+    focus_sources: bool,
     event_date: Option<String>,
     photo_gen: u64,
     armed: Option<Instant>,
@@ -315,30 +340,6 @@ pub fn ease_in_out(t: f32) -> f32 {
 /// How lifted a widget on glass looks resting (its shadow on).
 const REST_SHADOW: f32 = 0.45;
 
-/// Whether moving effects should wait: a window filling this screen in front, a full-screen
-/// game or presentation, or Battery saver on.
-pub fn effects_paused_for(hwnd: windows::Win32::Foundation::HWND) -> bool {
-    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsZoomed};
-    unsafe {
-        if let Ok(q) = SHQueryUserNotificationState() {
-            if q == QUNS_BUSY || q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE {
-                return true;
-            }
-        }
-        let mut ps = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut ps).is_ok() && ps.SystemStatusFlag == 1 {
-            return true;
-        }
-        let fg = GetForegroundWindow();
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-        !fg.is_invalid() && pid != std::process::id() && IsZoomed(fg).as_bool() && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
-    }
-}
-
 /// A box style's tint as Settings' color boxes name it ("" for the theme's).
 fn hex_of(st: &BoxStyle) -> String {
     st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default()
@@ -353,11 +354,12 @@ fn on(w: &Widget, k: &str, default: bool) -> bool {
 }
 
 impl App {
-    fn shapes(&self) -> std::cell::Ref<'_, gfx::Shapes> {
+    fn shapes(&self) -> r::R<std::cell::Ref<'_, gfx::Shapes>> {
         if self.wid.shapes.borrow().is_none() {
-            *self.wid.shapes.borrow_mut() = gfx::Shapes::new(&self.gpu.factory).ok();
+            let made = gfx::Shapes::new(&self.gpu.factory)?;
+            *self.wid.shapes.borrow_mut() = Some(made);
         }
-        std::cell::Ref::map(self.wid.shapes.borrow(), |s| s.as_ref().expect("stroke style"))
+        Ok(std::cell::Ref::map(self.wid.shapes.borrow(), |s| s.as_ref().unwrap()))
     }
 
     /// Widget `id`: on the page shown, or in the sidebar.
@@ -404,7 +406,10 @@ impl App {
             }
             Bg::None => (auto, false, 0.0, 0.0),
         } };
-        let sky = w.kind == "weather" && on(w, "sky", false) && bg != Bg::None;
+        let weather = w.kind == "weather" && bg != Bg::None && self.weather_of(w).0.is_some();
+        let sky = w.kind == "weather" && bg != Bg::None && weather::colors(w);
+        let album = w.kind == "media" && bg != Bg::None && media::art_backdrop(w);
+        let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
         let light = !sky && bg != Bg::None && opacity >= 0.35 && if own { gfx::lum(tint) > 0.6 } else { self.light };
         let (ar, ag, ab) = accent();
         let acc = rgba(ar, ag, ab, 1.0);
@@ -450,6 +455,13 @@ impl App {
         if let Some(c) = gfx::hex(w.opt("text")) {
             (lk.fg, lk.fg2, lk.fg3, lk.line) = (c, gfx::alpha(c, 0.74), gfx::alpha(c, 0.5), gfx::alpha(c, 0.14));
         }
+        if weather && (sky || on(w, "effects", true)) {
+            lk.fg.a = 1.0;
+            lk.fg2 = gfx::alpha(lk.fg, if w.opt("text").is_empty() { 0.95 } else { 1.0 });
+        }
+        if w.kind == "media" {
+            self.media_accent(w, &mut lk);
+        }
         if let Some(c) = gfx::hex(w.opt("accent")) {
             lk.accent = c;
             lk.on_accent = if gfx::lum(c) > 0.6 { black } else { white };
@@ -460,17 +472,23 @@ impl App {
     /// Every page's widgets' own blurs (for `ensure_backdrops`).
     pub fn widget_blurs(&self) -> Vec<i32> {
         let all = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()));
-        all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0).clamp(0.0, 200.0) as i32).collect()
+        all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0).clamp(0.0, 200.0).round() as i32).collect()
     }
 
-    /// Whether this screen's moving effects wait (looked at each tick while there are any).
-    pub(super) fn effects_paused(&self) -> bool {
-        self.wid.paused.get(&self.cur).copied().unwrap_or(false)
+    /// Whether this screen's widget `id` waits with its movement (looked at each second while
+    /// something moves): nobody can see it.
+    pub(super) fn effects_paused(&self, id: u32) -> bool {
+        self.wid.unseen.contains(&(self.cur, id))
     }
 
     /// Whether widget `w` moves: its Animations on, and Windows' animation effects.
     pub(super) fn moves(&self, w: &Widget) -> bool {
         on(w, "anim", true) && crate::pages::windows_animates()
+    }
+
+    /// Whether widget `w` moves with each second (a clock's hand, its digits), and can be seen to.
+    pub(super) fn springs(&self, w: &Widget) -> bool {
+        self.moves(w) && !self.effects_paused(w.id)
     }
 
     /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
@@ -521,15 +539,21 @@ impl App {
         let flashing = self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         self.shown_widgets()
             .filter(|w| {
-                fading(self.wid.hover, w.id)
+                self.wid.weather_frames.contains(&(self.cur, w.id))
+                    || fading(self.wid.hover, w.id)
                     || fading(self.wid.unhover, w.id)
                     || self.anim_running(w.id)
                     || (flashing && w.kind == "stocks")
-                    || (w.kind == "clock" && (self.rolling(w.id) || (clock::springing(w) && self.moves(w))))
+                    || (w.kind == "clock" && ((self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w))))
                     || (w.kind == "photos" && self.wid.photos.get(&(self.cur, w.id)).is_some_and(|p| p.prev.is_some() && p.shown_at.is_some_and(|t| t.elapsed().as_secs_f32() < photos::FADE_S)))
             })
             .map(|w| w.id)
             .collect()
+    }
+
+    /// Whether one is held by the pointer.
+    pub fn widget_held(&self) -> bool {
+        self.wid.press.is_some()
     }
 
     /// Widgets moving with what is around them: the sidebar, one being lifted or resized.
@@ -552,10 +576,7 @@ impl App {
     /// A widget that cannot be drawn is left out (said once): the rest of the desktop is drawn all
     /// the same. Not when it is the graphics device that failed: that ends the frame.
     fn paint_one(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
-        if self.clipped_out(self.widget_rect(w), Self::DAMAGE_PAD) {
-            return Ok(());
-        }
-        let res = self.paint_widget(dc, w, lift);
+        let res = dc.part(w.id as u64, || self.paint_widget(dc, w, lift));
         let Err(e) = res else { return Ok(()) };
         if r::device_lost(&e) {
             return Err(e);
@@ -568,12 +589,17 @@ impl App {
 
     /// The widget being dragged: over the boxes and the sidebar (it can go into it).
     pub fn paint_held_widget(&self, dc: &Dc) -> r::R<()> {
-        let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
-        if let Some(w) = held.and_then(|id| self.widget_by_id(id)) {
-            let k = self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| ease_out(t0.elapsed().as_secs_f32() / LIFT_S)).unwrap_or(0.0);
-            self.paint_one(dc, w, k)?;
+        match self.wid.press.as_ref().filter(|p| p.moving.is_some()) {
+            Some(p) => self.paint_widget_part(dc, p.id),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// Widget `id`, wherever it is in the frame (made again by itself: `App::widget_parts`).
+    pub fn paint_widget_part(&self, dc: &Dc, id: u32) -> r::R<()> {
+        let Some(w) = self.widget_by_id(id) else { return Ok(()) };
+        let lifted = self.wid.press.as_ref().filter(|p| p.id == id).and_then(|p| p.moving);
+        self.paint_one(dc, w, lifted.map_or(0.0, |t0| ease_out(t0.elapsed().as_secs_f32() / LIFT_S)))
     }
 
     fn paint_widget(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
@@ -596,6 +622,12 @@ impl App {
         let hov = if self.paint_inactive { 0.0 } else { self.hover_alpha(w.id) };
         self.set_font(w.opt("font"));
         let shadow = on(w, "shadow", true);
+        // (A picture for the next start: without what would be old by then.)
+        let still = self.still.drawing;
+        let old = still && !matches!(w.kind.as_str(), "notes" | "todo");
+        if old && (w.kind == "photos" || look.bg == Bg::None) {
+            return Ok(());
+        }
         if w.kind == "photos" {
             return self.paint_photos(dc, w, at, &look, hov, lift);
         }
@@ -614,21 +646,25 @@ impl App {
             if notes::paper(w).is_some() {
                 let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;
                 gfx::masked(dc, &g, at, || self.glass(dc, at, rad, &look))?;
+            } else if w.kind == "weather" && !still && self.weather_has_scene(w) {
+                self.glass_backdrop(dc, at, rad, &look)?;
+                self.paint_weather_scene(dc, w, at, rad, &look)?;
+                gfx::glass_outline(dc, at, rad, look.light)?;
+            } else if w.kind == "media" && !still {
+                self.paint_media_surface(dc, w, at, rad, &look)?;
             } else {
                 self.glass(dc, at, rad, &look)?;
             }
-            if w.kind == "weather" && !look.light && on(w, "sky", false) {
-                self.paint_sky(dc, w, at, rad)?;
-            }
-            if self.weather_lives(w) && !self.effects_paused() {
-                self.paint_weather_fx(dc, w, at, rad, &look)?;
-            }
+        }
+        if old {
+            return Ok(());
         }
         // Gliding to a new size: the contents are laid out at that size and fade in as the
-        // glass gets there.
+        // glass gets there (unless being dragged right now, in which case `at` is the live drag rect).
+        let moving = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.moving.is_some());
         let (dw, dh) = dims(w);
         let to = Rect::new(w.rect.x, w.rect.y, dw, dh);
-        let (_, gt) = self.widget_glide(w, to);
+        let (_, gt) = if moving { (at, 1.0) } else { self.widget_glide(w, to) };
         let at = if gt < 1.0 { to } else { at };
         if gt < 1.0 {
             r::push_layer(dc, rf(self.widget_rect(w)), gt)?;
@@ -667,7 +703,13 @@ impl App {
         let t = match w.kind.as_str() {
             "clock" if on(w, "seconds", analog(w)) => format!("{}:{}:{}", n.h, n.mi, n.s),
             "clock" => format!("{}:{}", n.h, n.mi),
-            "media" => format!("{}:{}", n.mi, n.s),
+            "media" => {
+                if self.media_running() {
+                    format!("{}:{}:{:?}", n.mi, n.s, self.media_scrub_x(w.id))
+                } else {
+                    format!("{:?}", self.media_scrub_x(w.id))
+                }
+            }
             "system" => format!("{:?}", self.wid.sys.at),
             "todo" => format!("{}|{:?}|{:?}", n.day(), self.wid.todo_scroll.get(&w.id), self.editing(w.id)),
             "notes" => {
@@ -678,9 +720,29 @@ impl App {
             _ => format!("{}", n.day()),
         };
         let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
+        let stocks_anim = w.kind == "stocks"
+            && !self.effects_paused(w.id)
+            && ((self.stocks_live(w) && self.moves(w)) || self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S));
         // (Moving: drawn again each frame.)
-        let t = if self.anim_running(w.id) || self.rolling(w.id) || clock::springing(w) { format!("{t}|{:?}", Instant::now()) } else { t };
-        format!("{}|{t}|{}|{:?}|{:?}|{:?}|{:?}", self.wid.gen, size_of(w), dims(w), w.opts, self.lang, part)
+        let t = if self.anim_running(w.id) || (self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w)) || stocks_anim {
+            format!("{t}|{:?}", Instant::now())
+        } else {
+            t
+        };
+        let acc = crate::app::accent();
+        format!(
+            "{}|{t}|{}|{:?}|{:?}|{:?}|{:?}|{}|{:02x}{:02x}{:02x}",
+            self.wid.gen,
+            size_of(w),
+            dims(w),
+            w.opts,
+            self.lang,
+            part,
+            self.light,
+            acc.0,
+            acc.1,
+            acc.2
+        )
     }
 
     // ---------------------------------------------------------------- finding them
@@ -755,11 +817,12 @@ impl App {
             windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
         }
         self.todo_aim(&w, part);
-        if dbl && !matches!(part, Some(Part::Prev | Part::Next)) {
+        if dbl && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline)) {
             self.widget_double(&w, part);
             return true;
         }
-        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, moving: None, resize: None });
+        let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
+        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
         self.invalidate_local();
         true
     }
@@ -768,6 +831,17 @@ impl App {
     pub fn widget_move(&mut self, p: Pt) -> bool {
         if self.wid.press.as_ref().is_some_and(|pr| pr.resize.is_some()) {
             self.widget_resize_move(p);
+            return true;
+        }
+        if let Some(pr) = self.wid.press.as_mut().filter(|pr| pr.part == Some(Part::Timeline)) {
+            if pr.scrub_x.is_some() {
+                pr.scrub_x = Some(p.x);
+                self.invalidate_local();
+            }
+            return true;
+        }
+        // A task held and moved: it goes up or down the list (the widget stays).
+        if self.todo_drag_move(p) {
             return true;
         }
         if let Some(pr) = self.wid.press.as_ref() {
@@ -830,10 +904,7 @@ impl App {
         self.wid.side.slot = None;
         self.wid.side.preview = None;
         if let Some(rz) = pr.resize {
-            if let Some(w) = self.layout.widgets.iter_mut().find(|w| w.id == pr.id) {
-                w.size = rz.orig_size;
-                w.rect = rz.orig;
-            }
+            self.widget_resize_restore(pr.id, rz);
         }
         // (A sidebar it opened rolls back.)
         self.side_move(self.cursor_dip());
@@ -848,6 +919,19 @@ impl App {
         }
         if pr.resize.is_some() {
             self.widget_resize_end(pr);
+            return true;
+        }
+        if let Some(t) = pr.task {
+            self.todo_reorder(pr.id, t.from, &t.text, t.slot);
+            self.widget_move(p);
+            return true;
+        }
+        if pr.part == Some(Part::Timeline) {
+            if let Some(w) = self.widget_by_id(pr.id).filter(|_| pr.scrub_x.is_some()) {
+                self.media_seek(w, pr.rect, p.x - pr.rect.x);
+            }
+            self.widget_move(p);
+            self.invalidate_local();
             return true;
         }
         if pr.moving.is_some() {
@@ -893,6 +977,10 @@ impl App {
         match part {
             Part::Setup => match w.kind.as_str() {
                 "photos" => self.widget_pick_folder(w.id),
+                "stocks" => {
+                    self.wid.focus_sources = true;
+                    self.widget_customize(w.id);
+                }
                 _ => self.widget_customize(w.id),
             },
             _ => match w.kind.as_str() {
@@ -1078,8 +1166,30 @@ impl App {
         self.change_layout(|l, _| {
             l.remove_widget(id);
         });
-        self.wid.photos.remove(&(self.cur, id));
+        self.wid.photos.retain(|&(_, wid), _| wid != id);
+        self.wid.shadows.borrow_mut().retain(|&(_, wid), _| wid != id);
         self.wid.cal.remove(&id);
+        self.wid.cal_pick.remove(&id);
+        self.wid.cal_anim.remove(&id);
+        self.wid.note_scroll.remove(&id);
+        self.wid.note_lays.borrow_mut().remove(&id);
+        self.wid.todo_scroll.remove(&id);
+        self.wid.todo_pop.remove(&id);
+        if self.wid.press.as_ref().is_some_and(|p| p.id == id) {
+            self.wid.press = None;
+        }
+        if self.wid.rpress == Some(id) {
+            self.wid.rpress = None;
+        }
+        if self.wid.glide.as_ref().is_some_and(|(wid, _, _)| *wid == id) {
+            self.wid.glide = None;
+        }
+        if self.wid.unhover.as_ref().is_some_and(|(wid, _)| *wid == id) {
+            self.wid.unhover = None;
+        }
+        if self.wid.todo_aim.as_ref().is_some_and(|(wid, _, _)| *wid == id) {
+            self.wid.todo_aim = None;
+        }
         self.wid.hover = None;
         self.wid.hover_part = None;
         self.widget_changed(id);
@@ -1195,7 +1305,7 @@ impl App {
         let size = size_of(&w);
         let side = self.in_sidebar(id);
         // (In the sidebar: the sizes that fit in it.)
-        let fits = |s: &str| !side || dims(&Widget { size: s.into(), ..w.clone() }).0 <= SIDE_W - 48.0 + 0.5;
+        let fits = |s: &str| !side || sidebar::side_fits(dims(&Widget { size: s.into(), ..w.clone() }).0);
         let sizes: Vec<Value> = [("s", tr(l, "Small", "Mały")), ("m", tr(l, "Medium", "Średni")), ("l", tr(l, "Large", "Duży"))]
             .iter()
             .map(|(s, n)| json!({ "id": c(&format!("size.{s}")), "text": n, "radio": true, "checked": *s == size, "enabled": fits(s) }))
@@ -1232,6 +1342,9 @@ impl App {
             "todo" => {
                 let part = self.part_at(&w, self.widget_rect(&w), at);
                 if self.todo_aim(&w, part) {
+                    let (up, down) = self.todo_can_step(&w);
+                    v.push(json!({ "id": c("taskup"), "text": tr(l, "Move up", "Przenieś w górę"), "glyph": "\u{E74A}", "enabled": up }));
+                    v.push(json!({ "id": c("taskdown"), "text": tr(l, "Move down", "Przenieś w dół"), "glyph": "\u{E74B}", "enabled": down }));
                     v.push(json!({ "id": c("deltask"), "text": tr(l, "Delete task", "Usuń zadanie"), "glyph": "\u{E711}" }));
                 }
                 v.push(json!({ "id": c("addtask"), "text": tr(l, "Add a task", "Dodaj zadanie"), "glyph": "\u{E710}" }));
@@ -1346,6 +1459,8 @@ impl App {
             "copynote" => self.note_copy(id),
             "addtask" => self.todo_add(id),
             "deltask" => self.todo_remove(id),
+            "taskup" => self.todo_step(id, true),
+            "taskdown" => self.todo_step(id, false),
             "cleardone" => self.todo_clear_done(id),
             "hidedone" => {
                 let v = if on(&w, "hidedone", false) { "" } else { "1" };
@@ -1372,58 +1487,124 @@ impl App {
 
     /// Something about the widgets changed: what is due, and everything drawn.
     pub fn widget_tick(&mut self) {
-        self.widget_due_all();
+        self.widget_due_all(true);
         self.invalidate();
+    }
+
+    /// Windows came or went over the desktop: what moves is seen now, or not any more.
+    pub fn widgets_look(&mut self) {
+        if self.weather_animating() || !self.wid.stepped.is_empty() || !self.wid.unseen.is_empty() {
+            self.widget_due_all(true);
+            if !self.wid.damage.is_empty() {
+                crate::anim::request_widgets();
+            }
+        }
+    }
+
+    pub fn weather_animating(&self) -> bool {
+        !self.wid.weather_frames.is_empty()
     }
 
     /// `T_WIDGET`: what is due; only the widgets the time moved on for are drawn again.
     pub fn widget_timer(&mut self) {
-        self.widget_due_all();
+        self.widget_due_all(false);
         if !self.wid.damage.is_empty() {
             crate::anim::request_widgets();
         }
     }
 
     /// Fetch what is due, show the next pictures, note what the time moved on (`damage`); again
-    /// when the next of those is due (the next second or minute at most).
-    fn widget_due_all(&mut self) {
+    /// when the next of those is due (the next second or minute at most). `all`: something
+    /// changed, not just the time (between two seconds, only moving pictures go on otherwise).
+    fn widget_due_all(&mut self, all: bool) {
         let n = data::now_in("");
         // (Another time, not a later one: Windows' clock can be set back.)
         let at = n.day() * 86_400 + (n.h * 3600 + n.mi * 60 + n.s) as i64;
         let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
         self.wid.drawn_at = at;
+        let now = Instant::now();
         let (mut any, mut secs, mut media) = (false, false, false);
         // How soon the moving pictures go on, on any screen that shows some.
         let mut step: Option<u64> = None;
         let mut photo_due: Option<Instant> = None;
+        let mut weather_frames = std::collections::HashSet::new();
+        let mut weather_output = (0, 0);
         let mut visit = |a: &mut App| {
-            a.widget_due();
-            a.forget_gone_widgets();
+            if all || second || a.photos_next().is_some_and(|t| now >= t) {
+                a.widget_due();
+                a.forget_gone_widgets();
+            }
             any |= a.shown_widgets().next().is_some();
             media |= a.shown_widgets().any(|w| w.kind == "media");
-            let shown = a.settings.show_icons && (!a.is_above() || a.side_shown());
-            // Moving pictures: the weather's effects, live prices' dots, a slideshow's pan and zoom.
+            let desktop = !a.is_above() && a.tuck_alpha(None) > 0.002;
+            let side_out = a.side_out() > 0.0;
+            let drawn: std::collections::HashSet<u32> = a.shown_widgets().filter(|w| a.settings.show_icons && if a.in_sidebar(w.id) { side_out } else { desktop }).map(|w| w.id).collect();
+            // Timer-driven pictures. Weather follows the display clock instead.
             let pace = |w: &Widget| match w.kind.as_str() {
-                "weather" if a.weather_lives(w) => Some(33),
                 "stocks" if a.moves(w) && a.stocks_live(w) => Some(50),
                 "photos" if w.opt("transition") == "kenburns" && a.moves(w) => Some(66),
+                "weather" if a.weather_lives(w) && !a.weather_rushes(w) => Some(weather::CALM_MS),
                 _ => None,
             };
-            let moving: Vec<(u32, u64)> = if shown { a.shown_widgets().filter_map(|w| pace(w).map(|ms| (w.id, ms))).collect() } else { vec![] };
-            let was = a.effects_paused();
-            let paused = !moving.is_empty() && effects_paused_for(a.hwnd);
-            for (id, ms) in &moving {
-                // (A look each second while something covers them.)
-                step = Some(step.unwrap_or(u64::MAX).min(if paused { 1000 } else { *ms }));
-                if !paused || !was || second {
-                    a.wid.damage.insert(*id);
+            let moving: Vec<(u32, u64)> = a.shown_widgets().filter(|w| drawn.contains(&w.id)).filter_map(|w| pace(w).map(|ms| (w.id, ms))).collect();
+            // Whether they, and a clock moving with each second, can be seen: each second.
+            if all || second {
+                let weather: Vec<_> = a.shown_widgets().filter(|w| a.weather_lives(w) && a.weather_rushes(w)).map(|w| w.id).collect();
+                secs |= !weather.is_empty();
+                let springing = |w: &Widget| w.kind == "clock" && on(w, "seconds", analog(w)) && a.moves(w);
+                let look: Vec<(u32, Rect)> = a
+                    .shown_widgets()
+                    .filter(|w| drawn.contains(&w.id) && (weather.contains(&w.id) || springing(w) || moving.iter().any(|(id, _)| *id == w.id)))
+                    .map(|w| (w.id, a.widget_rect(w)))
+                    .collect();
+                let unseen = a.unseen_of(&look);
+                let mut visible = weather.into_iter().filter(|id| drawn.contains(id) && !unseen.contains(id)).peekable();
+                if visible.peek().is_some() && a.surf.is_some() {
+                    weather_frames.extend(visible.map(|id| (a.cur, id)));
+                    weather_output = weather_output.max(crate::anim::display_clock(a.hwnd));
+                }
+                let cur = a.cur;
+                let mut prev_unseen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+                a.wid.unseen.retain(|&(s, id)| {
+                    if s == cur {
+                        prev_unseen.insert(id);
+                        unseen.contains(&id)
+                    } else {
+                        true
+                    }
+                });
+                for &id in &unseen {
+                    a.wid.unseen.insert((cur, id));
+                }
+                for (id, _) in look {
+                    if prev_unseen.contains(&id) != unseen.contains(&id) {
+                        a.wid.damage.insert(id);
+                    }
                 }
             }
-            a.wid.paused.insert(a.cur, paused);
+            let cur = a.cur;
+            a.wid.stepped.retain(|&(s, id), _| s != cur || moving.iter().any(|&(mid, _)| mid == id));
+            for (id, ms) in moving {
+                let paused = a.effects_paused(id);
+                let last = a.wid.stepped.get(&(cur, id)).map(|t| now.saturating_duration_since(*t).as_millis() as u64);
+                // (When paused, do not dirty/redraw; re-check every second via `left = 1000`.)
+                let due = !paused && last.is_none_or(|l| l + 8 >= ms);
+                if due {
+                    a.wid.damage.insert(id);
+                    a.wid.stepped.insert((cur, id), now);
+                }
+                let left = match last {
+                    _ if paused => 1000,
+                    Some(l) if !due => ms - l,
+                    _ => ms,
+                };
+                step = Some(step.unwrap_or(u64::MAX).min(left));
+            }
             // Each second: a clock's seconds, how busy the PC is, a song's time.
             let running = a.media_running();
-            let each: Vec<u32> = a.shown_widgets().filter(|w| (w.kind == "clock" && on(w, "seconds", analog(w))) || w.kind == "system" || (running && w.kind == "media")).map(|w| w.id).collect();
-            secs |= !each.is_empty();
+            let each: Vec<u32> = a.shown_widgets().filter(|w| drawn.contains(&w.id)).filter(|w| (w.kind == "clock" && on(w, "seconds", analog(w))) || w.kind == "system" || (running && w.kind == "media" && on(w, "progress", true))).map(|w| w.id).collect();
+            // (How busy the PC is is noted whether it is drawn or not.)
+            secs |= !each.is_empty() || a.shown_widgets().any(|w| w.kind == "system");
             if second {
                 a.wid.damage.extend(each);
             }
@@ -1438,8 +1619,17 @@ impl App {
         } else {
             visit(self);
         }
-        media::watch(media);
+        if all || second {
+            for &(_, id) in self.wid.weather_frames.symmetric_difference(&weather_frames) {
+                self.wid.damage.insert(id);
+            }
+            self.wid.weather_frames = weather_frames;
+            crate::anim::weather_monitor(weather_output);
+        }
+        secs |= self.weather_animating() || !self.wid.unseen.is_empty();
+        secs |= media::watch(media);
         self.wid.anims.borrow_mut().retain(|_, (t0, d)| t0.elapsed().as_secs_f32() < *d);
+        self.media_release_previous();
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         if !any {
             self.wid.armed = None;
@@ -1452,8 +1642,7 @@ impl App {
         }
         // The next tick: the next second (a clock with seconds), else the next minute; a
         // picture due sooner sooner.
-        let mut ms = if secs { 1000 - n.ms as u64 + 5 } else { (60 - n.s as u64) * 1000 - n.ms as u64 + 20 };
-        let now = Instant::now();
+        let mut ms = if secs || n.s >= 60 { 1000 - n.ms as u64 + 5 } else { (60 - n.s as u64) * 1000 - n.ms as u64 + 20 };
         if let Some(t) = photo_due {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
@@ -1464,21 +1653,43 @@ impl App {
         }
     }
 
+    /// Which of this screen's widgets (and where they are) nobody can see.
+    fn unseen_of(&self, at: &[(u32, Rect)]) -> std::collections::HashSet<u32> {
+        if at.is_empty() || self.args.watched {
+            return Default::default();
+        }
+        if crate::seen::unseen(self.hwnd) {
+            return at.iter().map(|(id, _)| *id).collect();
+        }
+        // (Boxes above windows: nothing covers them.)
+        let covers = if self.is_above() { vec![] } else { crate::seen::covers(self.hwnd) };
+        let px = |r: &Rect| {
+            let ((l, t), (r, b)) = (self.to_screen(Pt { x: r.x, y: r.y }), self.to_screen(Pt { x: r.right(), y: r.bottom() }));
+            windows::Win32::Foundation::RECT { left: l, top: t, right: r, bottom: b }
+        };
+        at.iter().filter(|(_, r)| crate::seen::hidden(px(r), &covers)).map(|(id, _)| *id).collect()
+    }
+
     /// The graphics device is gone: pictures and command lists made with it go (the pictures are
     /// read again).
     pub fn widgets_forget_device(&mut self) {
         let s = &mut self.wid;
         s.shadows.get_mut().clear();
         *s.shapes.get_mut() = None;
+        *s.weather_clouds.get_mut() = Default::default();
+        *s.weather_moon.get_mut() = None;
+        *s.weather_drops.get_mut() = Default::default();
+        *s.weather_rivulets.get_mut() = Default::default();
+        *s.weather_wet_panes.get_mut() = Default::default();
+        *s.weather_rain_layers.get_mut() = Default::default();
+        *s.weather_letters.get_mut() = Default::default();
         s.failed.get_mut().clear();
         for p in s.photos.values_mut() {
             p.cur = None;
             p.prev = None;
             p.next_at = None;
         }
-        s.media.art = None;
-        // (Watching again reads the cover again.)
-        media::watch(false);
+        self.media_forget_device();
     }
 
     /// What is kept for widgets that are gone (removed, or on a screen that is) goes too.
@@ -1488,9 +1699,24 @@ impl App {
             return;
         }
         let l = &self.layout;
-        let ids: std::collections::HashSet<u32> = l.widgets.iter().chain(&l.sidebar.widgets).chain(l.parked.values().flat_map(|p| &p.widgets)).map(|w| w.id).collect();
+        let widgets = l.widgets.iter().chain(&l.sidebar.widgets).chain(l.parked.values().flat_map(|p| &p.widgets));
+        let has_weather = widgets.clone().any(|w| w.kind == "weather");
+        let has_media = widgets.clone().any(|w| w.kind == "media");
+        let ids: std::collections::HashSet<u32> = widgets.map(|w| w.id).collect();
         let screens = self.screens.len().max(1);
         let s = &mut self.wid;
+        if !has_media {
+            s.media = Default::default();
+        }
+        if !has_weather {
+            *s.weather_clouds.get_mut() = Default::default();
+            *s.weather_moon.get_mut() = None;
+            *s.weather_drops.get_mut() = Default::default();
+            *s.weather_rivulets.get_mut() = Default::default();
+            *s.weather_wet_panes.get_mut() = Default::default();
+            *s.weather_rain_layers.get_mut() = Default::default();
+            *s.weather_letters.get_mut() = Default::default();
+        }
         s.photos.retain(|(k, id), _| *k < screens && ids.contains(id));
         // (A picture faded over is not shown again.)
         for p in s.photos.values_mut().filter(|p| p.shown_at.is_some_and(|t| t.elapsed().as_secs_f32() > photos::FADE_S)) {
@@ -1505,7 +1731,8 @@ impl App {
         s.todo_scroll.retain(|id, _| ids.contains(id));
         s.todo_pop.retain(|id, _| ids.contains(id));
         s.note_scroll.retain(|id, _| ids.contains(id));
-        s.paused.retain(|k, _| *k < screens);
+        s.unseen.retain(|(k, id)| *k < screens && ids.contains(id));
+        s.stepped.retain(|(k, id), _| *k < screens && ids.contains(id));
     }
 
     /// This screen's widgets: their sizes kept right, their data asked for when due.
@@ -1526,31 +1753,66 @@ impl App {
         }
         self.system_due();
         let widgets: Vec<Widget> = self.shown_widgets().cloned().collect();
+        if widgets.iter().any(|w| matches!(w.kind.as_str(), "weather" | "stocks")) {
+            data::watch_network();
+        }
         let now = Instant::now();
         for w in &widgets {
             match w.kind.as_str() {
                 "weather" => {
-                    let Some((key, lat, lon, f)) = weather::key_of(w) else { continue };
-                    let e = self.wid.weather.entry(key.clone()).or_default();
-                    // Every 20 minutes (5 after a failure).
-                    let every = if e.got.is_some() && e.err.is_none() { 20 * 60 } else { 5 * 60 };
-                    if !e.busy && e.asked.map(|t| now.duration_since(t).as_secs() >= every).unwrap_or(true) {
-                        e.busy = true;
-                        e.asked = Some(now);
-                        data::fetch_weather(key, lat, lon, f);
+                    let Some((key, lat, lon, f)) = self.weather_key(w) else { continue };
+                    let src = &self.settings.sources;
+                    let (from, ok_every) = (sources::WeatherFrom::of(src), sources::WeatherFrom::every(src));
+                    match from {
+                        Err(msg) => {
+                            let e = self.wid.weather.entry(key).or_default();
+                            e.busy = false;
+                            e.err = Some(msg);
+                            e.asked = Some(now);
+                        }
+                        Ok(from) => {
+                            let need = {
+                                let e = self.wid.weather.entry(key.clone()).or_default();
+                                // Every 20 minutes (MET Norway's 30; 5 after a failure).
+                                let every = if e.got.is_some() && e.err.is_none() { ok_every } else { 5 * 60 };
+                                !e.busy && e.asked.map(|t| now.duration_since(t).as_secs() >= every).unwrap_or(true)
+                            };
+                            if need {
+                                self.wid.fetch_gen += 1;
+                                let gen = self.wid.fetch_gen;
+                                let e = self.wid.weather.entry(key.clone()).or_default();
+                                e.busy = true;
+                                e.asked = Some(now);
+                                e.gen = gen;
+                                data::fetch_weather(key, gen, from, lat, lon, f, w.opt("tz").to_string());
+                            }
+                        }
                     }
                 }
                 "stocks" => {
-                    let syms = stocks::symbols(w);
-                    if syms.is_empty() {
+                    // (No source chosen, or its key not given: nothing is asked.)
+                    let from = sources::StocksFrom::of(&self.settings.sources);
+                    let syms = stocks::symbols(w, &self.settings.sources);
+                    if syms.is_empty() || !from.ready() {
                         continue;
                     }
-                    let key = syms.join(",");
-                    let e = self.wid.quotes.entry(key.clone()).or_default();
-                    if !e.busy && e.asked.map(|t| now.duration_since(t).as_secs() >= 5 * 60).unwrap_or(true) {
+                    let key = self.quotes_key(w);
+                    let need = {
+                        let e = self.wid.quotes.entry(key.clone()).or_default();
+                        let live = e.got.as_ref().map(|q| q.iter().any(|x| x.live)).unwrap_or(false);
+                        // (A key turned away: asked again only when it changes.)
+                        let refused = e.err.as_deref().map(sources::key_refused).unwrap_or(false);
+                        let every = if e.err.is_some() && !refused { 5 * 60 } else { from.every(live) };
+                        !e.busy && !refused && e.asked.map(|t| now.duration_since(t).as_secs() >= every).unwrap_or(true)
+                    };
+                    if need {
+                        self.wid.fetch_gen += 1;
+                        let gen = self.wid.fetch_gen;
+                        let e = self.wid.quotes.entry(key.clone()).or_default();
                         e.busy = true;
                         e.asked = Some(now);
-                        data::fetch_quotes(key, syms);
+                        e.gen = gen;
+                        data::fetch_quotes(key, gen, from, syms);
                     }
                 }
                 "photos" => self.photos_due(w),
@@ -1561,6 +1823,23 @@ impl App {
 
     pub fn widget_got(&mut self, g: Got) {
         match g {
+            Got::Online => {
+                // (Only what failed: what was fetched keeps its own pace.)
+                let mut any = false;
+                for e in self.wid.weather.values_mut().filter(|e| e.err.is_some() && !e.busy) {
+                    e.asked = None;
+                    any = true;
+                }
+                for e in self.wid.quotes.values_mut().filter(|e| e.err.as_deref().is_some_and(|x| !sources::key_refused(x)) && !e.busy) {
+                    e.asked = None;
+                    any = true;
+                }
+                if any {
+                    log::info!("online again: widgets asked again");
+                    self.widget_due_all(true);
+                }
+                return;
+            }
             Got::Places { query, list } => {
                 // (An answer to words typed before the last ones: the list picked from is the newest.)
                 if query != self.wid.places.1 {
@@ -1574,25 +1853,37 @@ impl App {
                 }
                 return;
             }
-            Got::Weather { key, res } => {
-                let e = self.wid.weather.entry(key.clone()).or_default();
+            Got::Weather { key, gen, res } => {
+                let Some(e) = self.wid.weather.get_mut(&key).filter(|e| e.gen == gen) else { return };
                 e.busy = false;
                 match res {
                     Ok(w) => {
                         e.got = Some(w);
                         e.err = None;
-                        // (New weather: the forecast comes in again.)
-                        let ids: Vec<u32> = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).filter(|w| w.kind == "weather" && weather::key_of(w).map(|k| k.0).as_deref() == Some(key.as_str())).map(|w| w.id).collect();
+                        // (New weather: the forecast comes in again, on any screen.)
+                        let ids: Vec<u32> = self
+                            .layout
+                            .widgets
+                            .iter()
+                            .chain(self.layout.sidebar.widgets.iter())
+                            .chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()))
+                            .filter(|w| w.kind == "weather" && self.moves(w) && self.weather_key(w).map(|k| k.0).as_deref() == Some(key.as_str()))
+                            .map(|w| w.id)
+                            .collect();
                         for id in ids {
                             self.anim_start(id, "forecast", weather::IN_S);
                         }
+                        self.others_dirty = true;
+                        self.widget_due_all(true);
                     }
                     Err(x) => e.err = Some(x),
                 }
             }
-            Got::Quotes { key, res } => {
-                let e = self.wid.quotes.entry(key.clone()).or_default();
-                e.busy = false;
+            Got::Quotes { key, gen, partial, res } => {
+                let Some(e) = self.wid.quotes.get_mut(&key).filter(|e| e.gen == gen) else { return };
+                if !partial {
+                    e.busy = false;
+                }
                 let first = e.got.is_none();
                 match res {
                     Ok(q) => {
@@ -1605,17 +1896,27 @@ impl App {
                         e.got = Some(q);
                         e.err = None;
                         if first {
-                            let ids: Vec<u32> = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).filter(|w| w.kind == "stocks" && stocks::symbols(w).join(",") == key).map(|w| w.id).collect();
+                            let ids: Vec<u32> = self
+                                .layout
+                                .widgets
+                                .iter()
+                                .chain(self.layout.sidebar.widgets.iter())
+                                .chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()))
+                                .filter(|w| w.kind == "stocks" && self.moves(w) && self.quotes_key(w) == key)
+                                .map(|w| w.id)
+                                .collect();
                             for id in ids {
                                 self.anim_start(id, "chart", stocks::DRAW_S);
                             }
                         }
+                        self.others_dirty = true;
+                        self.widget_due_all(true);
                     }
                     Err(x) => e.err = Some(x),
                 }
             }
             Got::PhotoList { id, gen, files } => self.photos_listed(id, gen, files),
-            Got::Photo { id, gen, path, img } => self.photo_decoded(id, gen, path, img),
+            Got::Photo { id, gen, path, px, fill, img } => self.photo_decoded(id, gen, path, px, fill, img),
             Got::Media { now, art } => self.media_got(now, art),
         }
         self.wid.gen += 1;
@@ -1625,7 +1926,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.calendar)).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.calendar, &self.settings.sources)).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -1653,7 +1954,7 @@ impl App {
                     "seconds": on(w, "seconds", analog(w)),
                     "date": on(w, "date", true),
                     "numbers": on(w, "numbers", false),
-                    "sky": on(w, "sky", false),
+                    "sky": weather::colors(w),
                     "shuffle": on(w, "shuffle", true),
                     "sub": on(w, "sub", true),
                     "caption": on(w, "caption", false),
@@ -1673,12 +1974,21 @@ impl App {
                     "appname": on(w, "appname", true),
                     "artradius": media::cover_radius(w),
                     "artradiusDef": media::cover_radius_auto(w),
+                    "artist": on(w, "artist", true),
+                    "timestamps": media::show_times(w),
+                    "artaccent": on(w, "artaccent", true),
+                    "artblur": media::num_blur(w),
+                    "artblurDef": media::BLUR,
+                    "artstrength": media::strength(w),
+                    "artstrengthDef": media::STRENGTH,
+                    "buttonscale": media::button_scale(w),
+                    "buttonscaleDef": media::BUTTON_SCALE,
                     "fsize": notes::note_size(w),
                     "fsizeDef": notes::note_base_size(w),
                     "left": notes::items(w).iter().filter(|(d, _)| !d).count(),
                     "units": weather::units(w),
                     "folder": folder,
-                    "symbols": stocks::symbols(w).join(", "),
+                    "symbols": stocks::symbols(w, &self.settings.sources).join(", "),
                     "style": style,
                 })
             })
@@ -1689,7 +1999,9 @@ impl App {
             "sidebar": self.side_json(),
             "focus": self.wid.focus.take(),
             "eventDate": self.wid.event_date.take(),
+            "focusSources": std::mem::take(&mut self.wid.focus_sources),
             "calendar": { "holidays": self.settings.calendar.holidays, "region": data::country(), "events": events },
+            "sources": self.sources_json(),
         })
     }
 
@@ -1787,6 +2099,45 @@ impl App {
             }
             _ => return,
         }
+        self.save_settings_soon();
+        self.widget_changed(0);
+    }
+
+    /// Settings › Widgets › Data sources: what is chosen, and the chosen stock source's key.
+    fn sources_json(&self) -> Value {
+        let s = &self.settings.sources;
+        json!({
+            "weather": s.weather, "weatherUrl": s.weather_url,
+            "weatherUrlOk": s.weather != "custom" || sources::custom_base(&s.weather_url).is_ok(),
+            "stocks": s.stocks, "key": s.stocks_key(),
+        })
+    }
+
+    /// A change on Settings › Widgets › Data sources (no key is written to the log).
+    pub fn apply_sources_setting(&mut self, key: &str, val: &Value) {
+        let v = val.as_str().unwrap_or("").trim().to_string();
+        let s = &mut self.settings.sources;
+        match key {
+            "weather" if matches!(v.as_str(), "" | "metno" | "custom") => s.weather = v,
+            "weatherUrl" => s.weather_url = v,
+            "stocks" if matches!(v.as_str(), "" | "twelvedata" | "finnhub" | "yahoo") => s.stocks = v,
+            // (The key of the stock source chosen.)
+            "key" => {
+                let v = sources::clean_key(&v);
+                match s.stocks.as_str() {
+                    "twelvedata" => s.twelvedata_key = v,
+                    "finnhub" => s.finnhub_key = v,
+                    _ => return,
+                }
+            }
+            _ => return,
+        }
+        let custom_host = if s.weather == "custom" { format!(" at {}", sources::host_of(&s.weather_url).unwrap_or("(invalid)")) } else { String::new() };
+        log::info!("data sources: weather {:?}{custom_host}, stocks {:?} (key {})", s.weather, s.stocks, if s.stocks_key().is_empty() { "none" } else { "given" });
+        // (What was got from the source before is not shown as this one's.)
+        self.wid.fetch_gen += 1;
+        self.wid.weather.clear();
+        self.wid.quotes.clear();
         self.save_settings_soon();
         self.widget_changed(0);
     }

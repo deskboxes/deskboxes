@@ -123,6 +123,9 @@
     <RemoveDir Directories="$(OutDir)settings" />
     <ItemGroup><SettingsPics Include="$(MSBuildThisFileDirectory)..\res\settings\*.jpg;$(MSBuildThisFileDirectory)..\res\settings\*.mp4" /></ItemGroup>
     <Copy SourceFiles="@(SettingsPics)" DestinationFolder="$(OutDir)settings" />
+    <!-- Each page's colorful icon (tools/art/icons.py): ms-appx:///settings/icons/TAG.svg, and TAG.png for the Welcome hero (icon_png.py). -->
+    <ItemGroup><SettingsIcons Include="$(MSBuildThisFileDirectory)..\res\settings\icons\*.svg;$(MSBuildThisFileDirectory)..\res\settings\icons\*.png" /></ItemGroup>
+    <Copy SourceFiles="@(SettingsIcons)" DestinationFolder="$(OutDir)settings\icons" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -12,7 +12,7 @@ Dev/test machine: Windows 11 Pro 26H2, build **26300.9974**, 2560×1440 primary 
 | Process | Language | Role |
 |---|---|---|
 | `deskboxes.exe` | Rust | Core: model, desktop surfaces, rendering, enumeration, watchers, icons, input, selection, drag and drop, persistence, IPC client. |
-| `deskboxes-watchdog.exe` | Rust (tiny, `windows` only) | Starts the core, watches it, restores native icons on crash, hang or abnormal exit. It is the autostart target. |
+| `deskboxes-watchdog.exe` | Rust (tiny, `windows` only) | Watches the core, restarts it, restores native icons on crash, hang or abnormal exit. Starts it, but for sign-in, where the core starts first. |
 | `deskboxes-shellhost.exe` | C++/WinRT + WinUI 3 (Windows App SDK 2.7, self-contained) | Context-menu host (classic + modern enumeration, the WinUI menu, "Show more options", invocation), plus the settings window. |
 
 **Why the menu runs in another process:** querying context menus loads third-party shell extensions (archivers,
@@ -23,12 +23,20 @@ keeps painting and restarts the host.
 so the settings window opens instantly and we don't ship a second ~100 MB WinUI runtime. Trade-off: a crashing
 shell extension also closes an open settings window. Settings are saved on every change, so nothing is lost.
 
-**Startup chain:** HKCU `Run` → `deskboxes-watchdog.exe --launch` → spawns `deskboxes.exe --watchdog-pid <pid>`.
+**Startup chain.** Start menu, setup: `deskboxes-watchdog.exe --launch` → `deskboxes.exe --watchdog-pid <pid>`.
+Sign-in (REPORT.md §25): a logon task with two actions (`shell/src/autostart.rs`). The first is the core itself,
+`deskboxes.exe --with-watchdog`, which starts `deskboxes-watchdog.exe --attach <its own process handle>` on a
+thread (`desktop/src/guard.rs`). The second, run once the first is gone, is `deskboxes-watchdog.exe --after`:
+nothing to do unless the core never came up, which restores the icons. Where no task can be made: HKCU `Run`
+with `--with-watchdog`. Both exes have no VC++ runtime to load, and the core loads the GPU DLLs when it calls
+them (`res/link.rs`).
 Right after first paint, the core spawns `deskboxes-shellhost.exe` at below-normal priority and connects to
 its pipe (REPORT.md §22; it was about 300 ms later).
 
 **Who restarts whom:**
-- The watchdog restarts the core: up to 3 times in 60 s, then gives up with icons restored.
+- The watchdog restarts the core up to 3 times in 60 s, then gives up with icons restored.
+  An explicit launch with `--enable` can turn Deskboxes back on. Recovery uses the saved setting.
+  Turning Deskboxes off tells the watchdog to supervise cleanup and then leave it off.
 - The core restarts the shell host whenever it exits.
 - The core restarts the watchdog if it dies.
 
@@ -62,11 +70,34 @@ more reason to keep the UI thread free of shell calls.
 **Window hierarchy.** On 24H2+/26H2:
 - `Progman` (`WS_EX_NOREDIRECTIONBITMAP`) is the desktop window. It has one child, `SHELLDLL_DefView`
   (`WS_EX_LAYERED`), which hosts `SysListView32`.
-- The wallpaper is composited by Progman itself; the older `WorkerW` trick is not used.
+- Progman paints nothing itself. DefView draws the wallpaper while there is no `WorkerW`; the `0x052C` message
+  makes one, a child of Progman under DefView, where live wallpapers go. Before 24H2 the icon view is in a
+  top-level `WorkerW` instead.
+- With the icons hidden, DefView was once seen to go on drawing the still wallpaper, opaque, over a live one under
+  it, until the icons were shown and hidden again. After an Explorer restart that did not happen again (REPORT.md
+  §26).
 
-**Our surface.** One window per monitor, created as a `WS_CHILD` of `Progman` with `WS_EX_NOREDIRECTIONBITMAP`,
-inserted at the top of Progman's child z-order, above DefView.
-- **Rendering:** D3D11 → D2D device context → `IDCompositionDesktopDevice` target for the window.
+**Our surface.** One window per monitor, a `WS_CHILD` of the window the icon view is in (`hide::host()`: Progman,
+or that `WorkerW`) with `WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED` (alpha 255), at the top of its children, above
+DefView.
+- **Rendering:** D3D11 → D2D device context → `IDCompositionDesktopDevice` target for the window, premultiplied.
+- **The wallpaper is Explorer's** (REPORT.md §26). Where nothing is drawn the surface is transparent and Windows'
+  own wallpaper shows. The app reads the wallpaper only to blur it for the glass, at ¼ of its on-screen size.
+  `DESKBOXES_DRAW_WALLPAPER=1` in the environment draws it as before (a fallback). `--window` runs draw it too,
+  unless `--see-through` is given.
+- **Live wallpapers** (`desktop/src/live.rs`): a visible window of another program under Progman or a top-level
+  `WorkerW` that covers at least half a monitor (Wallpaper Engine, Lively and the like).
+  - Looked for at the start, then when Windows tells: a window anywhere got another parent, or the found
+    program's windows were shown, hidden, reordered or closed (WinEvent hooks, no polling). Also 3, 10, 30 and
+    90 s after the start, and when another window comes to the front (at most every 3 s).
+  - Our windows follow the icon view to its window, and stay above it and above the live wallpaper.
+  - A live wallpaper under the icon view, with the icons hidden by us: they are shown and hidden again once for
+    each such window (about 28 ms; Explorer's icons can show for a frame), as "Show desktop icons" on and off
+    does, so that the case above cannot hide it.
+  - Over a live wallpaper, or a wallpaper file that cannot be read, a box's glass is the compositor's: a
+    `Windows.UI.Composition` backdrop brush with a Gaussian blur under each hole the surface has
+    (`render/src/glass.rs`). It follows what moves behind it without the app drawing a frame. Elsewhere the
+    blurred copy fills the hole, and no compositor objects are made.
 - **Verified:** visible over the wallpaper, covered by normal windows, and still visible after Win+D.
 - Child windows never appear in Alt+Tab or on the taskbar.
 - Win+M, peek, Task View and virtual desktops: Progman is shared by all virtual desktops, so its children show on
@@ -122,6 +153,10 @@ itself "blurred wallpaper + tint", so the material is built from the wallpaper d
 6. Rebuild the cache on `WM_SETTINGCHANGE(SPI_SETDESKWALLPAPER)` and on `IDesktopWallpaper` slideshow events.
    Re-tint without re-blurring on `UISettings.ColorValuesChanged` (light/dark switch).
 
+Since REPORT.md §26 the glass is a hole in the surface (`Dc::glass`, drawn with `COPY` blending), filled with the
+blurred copy, or with the compositor's blur over a live wallpaper (§3). Loose icons' labels use grayscale text
+there: ClearType needs opaque pixels under it.
+
 **Icons.** Each unique icon image is an `ID2D1Bitmap1` (per-type entries shared, see §6). Phase 2 packs them into
 texture atlases; Phase 1 keeps separate bitmaps (about 60 unique for 1,000 typical items).
 
@@ -133,7 +168,20 @@ texture atlases; Phase 1 keeps separate bitmaps (about 60 unique for 1,000 typic
 
 **Animations** run only while active. Every animation checks `SPI_GETCLIENTAREAANIMATION`.
 
-**No polling.** Redraws happen only on input, model change, wallpaper/theme change or an active animation.
+**What is drawn again** (`crates/render/src/list.rs`, REPORT.md §24). `App::paint` draws the whole scene
+into a *display list*: each fill, stroke, text, bitmap, clip and layer with a hash of all that decides its
+pixels, and its reach. The list is compared with the one shown; what either has that the other has not, or has
+elsewhere in the order, is the area to draw again, as a few whole-pixel parts that never overlap. Only those are
+drawn (`BeginDraw` on each), from the same list, skipping what does not reach into them. Nothing in the app marks
+anything dirty, so nothing can be forgotten. All is drawn again when everything moved (or much did), after the
+display or the PC comes back, and every ten minutes. `--check-frames` (tests) also draws each frame whole and
+logs an error where the two differ.
+
+**No polling.** Redraws happen only on input, model change, wallpaper/theme change or an active animation. The
+frame clock (`anim.rs`) waits for the display's vertical blank, and keeps its own 16 ms time while that wait comes
+back at once (the display is off). Widgets that move by themselves are held while nobody can see them
+(`seen.rs`: display off, session locked, full-screen program, or covered by other windows), then shown as they
+are.
 
 **Theme.** `UISettings` provides accent and dark/light; high contrast via `SPI_GETHIGHCONTRAST`. Selection colors
 copy Explorer's desktop:
@@ -166,9 +214,10 @@ both sets for more than one frame.
 | Path | Trigger |
 |---|---|
 | Clean exit / "Disable Deskboxes" | core (not when it starts again right away: sign-out with the autostart intact, an update that relaunches) |
-| Crash, hang > 6 s, abnormal exit | watchdog (waits on the process handle; hang = `SendMessageTimeout(WM_NULL)` to the core's window every 3 s; on recovery the core re-hides) |
+| Crash, hang, abnormal exit | watchdog (waits on the process handle; hang = 2 consecutive 6 s `SendMessageTimeout(WM_NULL)` timeouts or 90 s without answering/creating a window at startup; on recovery the core re-hides) |
+| The core never came up at sign-in | `deskboxes-watchdog --after` (the logon task's second action): 10 s after, unless the core noted that it came up (a volatile key, gone at sign-out), runs, or the session ends |
 | `deskboxes --restore-icons` | panic command: asks a running core to quit, kills it after 2 s, restores |
-| `deskboxes --uninstall` | restore + remove the Run entry |
+| `deskboxes --uninstall` | restore + remove the logon task / Run entry and Explorer menu verb |
 
 **Sign-out and shutdown keep them hidden** (2026-11-24). On `WM_ENDSESSION` the core saves and exits without
 restoring when its autostart is intact, and the watchdog takes the core's end during `WM_QUERYENDSESSION`/
@@ -251,6 +300,7 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 | Layouts | `%APPDATA%\Deskboxes\layouts\<sig>.json` | JSON, `"schema": N`, migrations `vN→vN+1` in core |
 | Backups | `%APPDATA%\Deskboxes\backups\YYYY-MM-DD\` | copy of layouts; first change of each day; keep 7 |
 | Snapshot | `%LOCALAPPDATA%\Deskboxes\snapshot.bin` | binary: header, items (key, names, kind, flags, icon ref, pos), icon pack per DPI/size class (premultiplied BGRA) |
+| Picture of the desktop | `%LOCALAPPDATA%\Deskboxes\still.bin` | per screen: what our windows showed, compressed (`desktop/src/still.rs`, §9) |
 | Logs | `%LOCALAPPDATA%\Deskboxes\logs\deskboxes-N.log` | rolling, 5 × 1 MB, startup phase timings |
 
 - **Atomic writes:** write `X.tmp`, `FlushFileBuffers`, then `ReplaceFileW` (or `MoveFileExW(REPLACE_EXISTING |
@@ -262,12 +312,20 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 
 ## 9. Startup sequence
 
-1. `main`: parse arguments, set per-monitor DPI v2, check the token's elevation (log it in debug), load the
-   snapshot with one read.
+0. **The picture** (`desktop/src/still.rs`, REPORT.md §25): what the desktop showed when it last was at rest for
+   3 s (widgets as their glass only) is put on screen with GDI by a thread of its own, about 15 ms into the
+   process, while everything below goes on; the first real frame takes its place. Only when its key fits (version,
+   screens, DPI, theme, icon size, wallpaper) and Explorer's icons are hidden. A layered child of Progman whose
+   key color is see-through where nothing was drawn; what lets a little through (a shadow) is kept over the
+   wallpaper, decoded for that alone. Clicks wait for the real windows. Privacy mode throws it away. Not shown
+   over a live wallpaper.
+1. `main`: parse arguments, set per-monitor DPI v2; settings, layout, snapshot, a pending update, the wallpaper (¼),
+   the graphics device and the log file are each read or made on a thread of their own (`ahead.rs`, `logger.rs`).
 2. Create D3D/D2D/DComp devices, find Progman, create the surfaces, upload snapshot icons, draw, commit
-   (**first paint**). **No shell calls before this point.**
+   (**first paint**). **No shell calls before this point.** At sign-in Progman is waited for (every 5 ms), then
+   the icon view and the taskbar's work area, which the windows have to fit.
 3. Hide native icons (`FWF_NOICONS`). Start the shell host at low priority (at once since REPORT.md §22; the D3D device
-   is made on a thread from the start of `run_inner` while the window and snapshot get ready).
+   is made on a thread from the first thing `main` does, REPORT.md §24, while the window and snapshot get ready).
 4. FS thread: enumerate both folders (fast path) → diff against the snapshot → shell workers resolve display names
    and icons for new/changed items → UI applies the changes in one frame (**full reconciliation**).
 5. Start the watchers (`ReadDirectoryChangesExW`, `SHChangeNotifyRegister`, registry notifications).
@@ -313,8 +371,18 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   them where no box is over them: drag with snapping, a calendar's days, a photo's arrows, the right-click menu
   (`dbx.w.*`). Their options are on Settings › Widgets (scopes "widget" and "calendar"; a city search is answered
   with a "places" message). One one-shot timer (`T_WIDGET`) redraws at the next second or minute and starts what is
-  due on threads (`data.rs`): Open-Meteo (weather, city search) and Yahoo's chart data through `update::web_get`
-  (only those hosts), WIC for the pictures; other time zones through ICU (`icu.dll`).
+  due on threads (`data.rs`): the city search on Open-Meteo, the weather and prices from the sources chosen in
+  Settings › Widgets › Data sources (`sources.rs`, `Settings::sources`, scope "sources"), WIC for the pictures;
+  other time zones through ICU (`icu.dll`).
+  - Weather: Open-Meteo (the default), MET Norway (`locationforecast/2.0/complete`, its symbols made WMO codes, its
+    UTC steps the place's hours and days) or an Open-Meteo server at the user's address (HTTPS, or HTTP on this PC).
+  - Prices: none until one is chosen; Twelve Data (5-minute series, and once a day per symbol its `quote` for the
+    official close before and the name; at most 8 requests a minute, `slot`), Finnhub (`quote`, no series on its
+    free plan; `stock/profile2` once for the name) or Yahoo's chart data. Keys go in a header (`Authorization:
+    apikey …`, `X-Finnhub-Token`). A 401 stops asking until the key changes.
+  - All through `update::web_get_with`: only the source's host, no cookies, no redirects, a user agent naming the
+    app and its repository (MET Norway requires one). A weather or price key includes the source, so another
+    source's data is never shown as this one's; a change of source empties both caches.
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
   `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items
@@ -334,7 +402,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
 | core→host | `hello` | `proto`, `lang`, `theme` |
 | core→host | `prefetch` | `kind: item\|background`, `folder`, `items[]` (parsing names), `shift` |
 | core→host | `warm` | as `prefetch`; built and dropped (a new host: one folder's and one picture's handlers loaded before the first right-click on one), the held prefetch kept; not built once a `show` waits |
-| core→host | `show` | as `prefetch` + `x`, `y` (physical px), `owner` (hwnd), `extra[]` (Deskboxes entries: id, text, glyph, placement), `classic: bool` |
+| core→host | `show` | as `prefetch` + `x`, `y` (physical px), `owner` (hwnd), `extra[]` (Deskboxes entries: id, text, glyph, placement), `classic: bool`, optional `look` (only on `show`) |
 | core→host | `settings` | open settings window |
 | core→host | `quit` | |
 | host→core | `ready` | `proto` |
@@ -342,6 +410,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
 | host→core | `closed` | `id`, `invoked` (verb/command or null) |
 | host→core | `command` | `id`, `cmd` (Deskboxes-handled: `rename`, `view.*`, `sort.*`, `undo`, `configure`, `box.*`) |
 | host→core | `log` | `level`, `msg` |
+| host→core | `setting` | `scope`, `box` (an id), `key`, `value`; `live: true` for one of many in a row (a color picker's ring). A number or a live value is not answered with the whole state at once: the core sends it once the changes pause (`T_SETTINGS_SYNC`, 400 ms, the button up). Settings sends a repeated value at most every 90 ms, the last always (REPORT §28). |
 
 - Items travel as **parsing names**: full paths, or `::{CLSID}` for virtual items. The host rebuilds PIDLs with the
   desktop root `IShellFolder::ParseDisplayName`, so desktop items get desktop-relative PIDLs (that is what gives the
@@ -358,6 +427,11 @@ user's 26H2 context-menu preferences. The only fixed input is **Windows' own pre
 Windows menu-resource positions, never a third-party entry. `tools/menu-probe.ps1` reads Windows' real menu with UI
 Automation; `tools/menu-dump.ps1` dumps ours with no UI and diffs the two. Verification only: the probe output never
 feeds the menu.
+
+**Menu appearance.** `Settings.menu` stores the color palette, accents and overrides separately from the design
+values. Catppuccin Auto resolves against the Windows app theme when the core opens a menu. The core sends
+the resolved changes in `show.look`, including for a prefetched menu. The host applies them to the WinUI
+menu and its submenus. A default look omits `look`, and the classic menu path uses Explorer's own appearance.
 
 **Item menu.** All items are children of the desktop root (user and Public desktops merge there), so one
 `GetUIObjectOf(IID_IContextMenu)` covers mixed selections. In fixture mode the fixture folder is used instead.
@@ -553,7 +627,8 @@ This was added after a host crash showed a Windows "System Error" box (REPORT §
   uninstall.exe                          setup without the payload
   install.json                           version + every file setup wrote (for updates and uninstall)
 HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Deskboxes   Installed apps entry
-HKCU\...\Run  Deskboxes = "<dir>\deskboxes-watchdog.exe" --launch
+Task Scheduler  \Deskboxes: at sign-in "<dir>\deskboxes.exe" --with-watchdog, then "<dir>\deskboxes-watchdog.exe" --after
+                (no task possible: HKCU\...\Run  Deskboxes = "<dir>\deskboxes.exe" --with-watchdog)
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Deskboxes.lnk -> watchdog --launch --enable
 ```
 

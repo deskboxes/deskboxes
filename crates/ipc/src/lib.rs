@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::*;
 
 pub const PROTO: u32 = 1;
+const MAX_FRAME: usize = 16 << 20;
 
 struct Handle(HANDLE);
 unsafe impl Send for Handle {}
@@ -30,9 +31,9 @@ impl Drop for Handle {
     }
 }
 
-/// Overlapped I/O on `h`, waiting for completion. Returns bytes transferred.
-unsafe fn io(h: HANDLE, buf: *mut u8, len: u32, write: bool) -> windows::core::Result<u32> {
-    let ev = CreateEventW(None, true, false, None)?;
+/// Overlapped I/O on `h`, waiting for completion on reusable event `ev`. Returns bytes transferred.
+unsafe fn io(h: HANDLE, ev: HANDLE, buf: *mut u8, len: u32, write: bool) -> windows::core::Result<u32> {
+    let _ = ResetEvent(ev);
     let mut ov = OVERLAPPED { hEvent: ev, ..Default::default() };
     let r = if write {
         WriteFile(h, Some(std::slice::from_raw_parts(buf, len as usize)), None, Some(&mut ov))
@@ -45,14 +46,13 @@ unsafe fn io(h: HANDLE, buf: *mut u8, len: u32, write: bool) -> windows::core::R
         Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => GetOverlappedResult(h, &ov, &mut n, true),
         Err(e) => Err(e),
     };
-    let _ = CloseHandle(ev);
     res.map(|_| n)
 }
 
-unsafe fn io_all(h: HANDLE, buf: &mut [u8], write: bool) -> windows::core::Result<()> {
+unsafe fn io_all(h: HANDLE, ev: HANDLE, buf: &mut [u8], write: bool) -> windows::core::Result<()> {
     let mut done = 0usize;
     while done < buf.len() {
-        let n = io(h, buf.as_mut_ptr().add(done), (buf.len() - done) as u32, write)?;
+        let n = io(h, ev, buf.as_mut_ptr().add(done), (buf.len() - done) as u32, write)?;
         if n == 0 {
             return Err(ERROR_BROKEN_PIPE.to_hresult().into());
         }
@@ -105,6 +105,17 @@ pub struct HostClient {
 
 /// The writer thread: each frame in order, until the pipe breaks or every client is gone.
 fn write_loop(h: Arc<Handle>, out: Arc<Out>) {
+    let ev = match unsafe { CreateEventW(None, true, false, None) } {
+        Ok(e) => Handle(e),
+        Err(e) => {
+            log::warn!("ipc: writer event: {e}");
+            let mut q = out.lock();
+            q.broken = true;
+            q.frames.clear();
+            q.bytes = 0;
+            return;
+        }
+    };
     loop {
         let (t, mut frame, at) = {
             let mut q = out.lock();
@@ -120,7 +131,7 @@ fn write_loop(h: Arc<Handle>, out: Arc<Out>) {
             }
         };
         let waited = at.elapsed();
-        if let Err(e) = unsafe { io_all(h.0, &mut frame, true) } {
+        if let Err(e) = unsafe { io_all(h.0, ev.0, &mut frame, true) } {
             log::warn!("ipc: writing '{t}': {e}");
             let mut q = out.lock();
             q.broken = true;
@@ -172,25 +183,35 @@ impl HostClient {
         let hr = h;
         std::thread::Builder::new()
             .name("ipc-reader".into())
-            .spawn(move || loop {
-                let mut len = [0u8; 4];
-                if unsafe { io_all(hr.0, &mut len, false) }.is_err() {
-                    on_msg(None);
-                    return;
-                }
-                let n = u32::from_le_bytes(len) as usize;
-                if n > 16 << 20 {
-                    on_msg(None);
-                    return;
-                }
-                let mut b = vec![0u8; n];
-                if unsafe { io_all(hr.0, &mut b, false) }.is_err() {
-                    on_msg(None);
-                    return;
-                }
-                match serde_json::from_slice::<Value>(&b) {
-                    Ok(v) => on_msg(Some(v)),
-                    Err(e) => log::warn!("ipc: bad frame: {e}"),
+            .spawn(move || {
+                let ev = match unsafe { CreateEventW(None, true, false, None) } {
+                    Ok(e) => Handle(e),
+                    Err(e) => {
+                        log::warn!("ipc: reader event: {e}");
+                        on_msg(None);
+                        return;
+                    }
+                };
+                loop {
+                    let mut len = [0u8; 4];
+                    if unsafe { io_all(hr.0, ev.0, &mut len, false) }.is_err() {
+                        on_msg(None);
+                        return;
+                    }
+                    let n = u32::from_le_bytes(len) as usize;
+                    if n == 0 || n > MAX_FRAME {
+                        on_msg(None);
+                        return;
+                    }
+                    let mut b = vec![0u8; n];
+                    if unsafe { io_all(hr.0, ev.0, &mut b, false) }.is_err() {
+                        on_msg(None);
+                        return;
+                    }
+                    match serde_json::from_slice::<Value>(&b) {
+                        Ok(v) => on_msg(Some(v)),
+                        Err(e) => log::warn!("ipc: bad frame: {e}"),
+                    }
                 }
             })
             .expect("spawn ipc reader");
@@ -206,7 +227,10 @@ impl HostClient {
         if let (Some(dst), Value::Object(src)) = (o.as_object_mut(), body) {
             dst.extend(src);
         }
-        let s = serde_json::to_vec(&o).unwrap_or_default();
+        let s = serde_json::to_vec(&o).map_err(|_| windows::core::Error::from(E_INVALIDARG))?;
+        if s.len() > MAX_FRAME {
+            return Err(ERROR_NOT_ENOUGH_QUOTA.to_hresult().into());
+        }
         let mut frame = Vec::with_capacity(4 + s.len());
         frame.extend_from_slice(&(s.len() as u32).to_le_bytes());
         frame.extend_from_slice(&s);
@@ -276,12 +300,13 @@ mod tests {
         c.send("quit", json!({ "n": 7 })).unwrap();
         assert!(t.elapsed() < Duration::from_millis(500), "sending waited {:?}", t.elapsed());
         std::thread::sleep(Duration::from_millis(300));
+        let ev = Handle(unsafe { CreateEventW(None, true, false, None) }.unwrap());
         let mut got = vec![];
         while got.last() != Some(&7) {
             let mut len = [0u8; 4];
-            unsafe { io_all(server.0, &mut len, false) }.unwrap();
+            unsafe { io_all(server.0, ev.0, &mut len, false) }.unwrap();
             let mut b = vec![0u8; u32::from_le_bytes(len) as usize];
-            unsafe { io_all(server.0, &mut b, false) }.unwrap();
+            unsafe { io_all(server.0, ev.0, &mut b, false) }.unwrap();
             let v: Value = serde_json::from_slice(&b).unwrap();
             got.push(v["n"].as_i64().unwrap());
         }

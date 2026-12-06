@@ -7,7 +7,8 @@ use crate::{Args, Paths};
 use deskboxes_core::layout::{self, FileOp, FileStep, History, Step};
 use deskboxes_core::persist;
 use deskboxes_core::selection::Selection;
-use deskboxes_core::snapshot::{IconImage, Snapshot};
+use deskboxes_core::snapshot::IconImage;
+use deskboxes_core::fast::{FastMap, FastSet};
 use deskboxes_core::*;
 use deskboxes_i18n::{category_name, color_name, settings_strings, t, t as t_, Lang, BOX_COLORS, S};
 use deskboxes_render::{Bitmap, Gpu, Surface, TextLayout};
@@ -76,12 +77,22 @@ pub const T_PREP: usize = 40;
 const T_SAVE_SETTINGS: usize = 41;
 /// The wallpaper changed: load it again once the changes settle.
 const T_WALLPAPER: usize = 42;
-/// The taskbar check again, a moment after the desktop got the front.
+/// The taskbar check again, after Explorer has settled its window order.
 const T_TASKBAR: usize = 43;
 /// Explorer's desktop view was not there to hide its icons (at sign-in): asked again.
 const T_HIDE_RETRY: usize = 44;
+/// The desktop as it is now is kept as a picture (`still.rs`).
+pub const T_STILL: usize = 45;
+/// Our windows stay over Explorer's icon view (it came up after us).
+pub const T_OVER_ICONS: usize = 46;
+/// Is a live wallpaper there, and are our windows over it and Explorer's icons (`live.rs`)?
+pub const T_LIVE: usize = 47;
+/// How much smaller than the screen the wallpaper is blurred for the glass over it.
+pub const BACKDROP_DOWN: u32 = 4;
 /// What Settings was sent is refreshed after changes made in it.
 const T_SETTINGS_SYNC: usize = 64;
+/// Started at sign-in at above-normal priority; drop back to normal once up.
+const T_PRIORITY: usize = 66;
 /// The layout file's name: one for every screen setup.
 pub const LAYOUT_NAME: &str = "desktop";
 /// Hover highlights fading in, s.
@@ -314,6 +325,7 @@ pub struct MenuAsk {
     pub at: Pt,
     pub keyboard: bool,
     pub new_rect: Option<Rect>,
+    pub screen: usize,
 }
 
 /// Screen edges a box touches.
@@ -376,8 +388,12 @@ pub struct Stats {
     pub private_mb: f64,
     pub draw_ms_last: f64,
     pub draw_count: usize,
-    /// How many of them were of parts of the screen only.
+    /// How many of them were of parts of the screen only, and how many found nothing to draw.
     pub part_draws: usize,
+    pub still_draws: usize,
+    /// `--check-frames`: frames compared with all of them drawn anew, those that differed, and the
+    /// worst difference (of 255) of a color.
+    pub checked: (u32, u32, u32),
     pub draw_ms_p50: f64,
     pub draw_ms_p95: f64,
     pub draw_ms_max: f64,
@@ -420,6 +436,7 @@ pub struct App {
     pub desktop_mode: bool,
     pub gpu: Gpu,
     pub device: crate::device::DeviceState,
+    pub still: crate::still::Still,
     pub surf: Option<Surface>,
     pub scale: f32,
     /// Monitor rect in screen px and the surface's screen origin in px.
@@ -432,14 +449,18 @@ pub struct App {
     pub cell_px: (u32, u32),
     pub icon_dip: f32,
     pub icon_px: u32,
-    pub items: HashMap<ItemKey, Item>,
+    pub items: FastMap<ItemKey, Item>,
     /// Bumped whenever `items` changes (cached orders and layouts check it).
     pub items_gen: u64,
+    /// Bumped whenever layout boxes/loose items change (`layout_changed`).
+    pub layout_gen: u64,
     /// Folder boxes' items, grouped by folder (lowercase) and sorted, for `items_gen` (see
     /// `fill_folder_boxes`).
     pub folder_sorted: (u64, HashMap<String, Vec<ItemKey>>),
     /// `items_gen` all labels were made for (`prep_more`).
     pub prep_gen: u64,
+    /// What the rolled-up boxes' first screenfuls were made ready for (`prepare`): items, layout.
+    pub ahead_for: (u64, u64, bool),
     /// The labels `prep_more` still has to make, for `prep_queue_gen`, and how far it got.
     pub prep_queue: Vec<(ItemKey, Rect, Option<u32>)>,
     pub prep_queue_gen: u64,
@@ -454,7 +475,7 @@ pub struct App {
     /// While a frame is painted (nothing changes meanwhile): each tab's display order once,
     /// without checking its fingerprint again (hashing every item) on each use.
     pub paint_memo: RefCell<Option<HashMap<u32, (std::rc::Rc<Vec<ItemKey>>, std::rc::Rc<Vec<(char, usize)>>)>>>,
-    pub bitmaps: HashMap<u32, Bitmap>,
+    pub bitmaps: FastMap<u32, Bitmap>,
     /// Snapshot icons not on the GPU yet: a start uploads those in view before the first frame
     /// (`upload_in_view`), the rest a slice at a time while idle (`prep_more`).
     pub uploads: BTreeSet<u32>,
@@ -483,6 +504,8 @@ pub struct App {
     pub others_dirty: bool,
     /// Something on a screen not in use animated in its last frame (it is drawn again).
     pub others_anim: bool,
+    /// Something but widgets moving by themselves animated on them.
+    pub others_other: bool,
     /// The screens as last found (a display change that keeps them changes nothing).
     pub screens_sig: String,
     /// Fixture screens (`--screens`), as test windows.
@@ -491,16 +514,16 @@ pub struct App {
     pub hover: Option<ItemKey>,
     pub drag: Drag,
     pub scroll: HashMap<u32, f32>,
-    pub labels: HashMap<(ItemKey, bool, i32), TextLayout>,
+    pub labels: FastMap<(ItemKey, bool, i32), TextLayout>,
     /// The label widths each icon has layouts for, used longest ago first (`remember_label`).
-    pub label_widths: HashMap<ItemKey, Vec<i32>>,
+    pub label_widths: FastMap<ItemKey, Vec<i32>>,
     /// Our icons being dragged through OLE (out of our window and maybe back): keys and start.
     pub own_drag: Option<(Vec<ItemKey>, Pt)>,
     /// Desktop labels pre-rendered with their shadow (same keys as `labels`).
-    pub label_bmps: HashMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
+    pub label_bmps: FastMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
     /// Labels whose shadow is to be made (`make_shadows`), and their keys.
     pub shadow_queue: Vec<((ItemKey, bool, i32), deskboxes_render::TextLayout, f32, f32)>,
-    pub shadow_queued: HashSet<(ItemKey, bool, i32)>,
+    pub shadow_queued: FastSet<(ItemKey, bool, i32)>,
     /// Boxes' own views: icons at other sizes, type names, Details texts.
     pub views: crate::views::ViewState,
     pub label_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
@@ -513,6 +536,14 @@ pub struct App {
     pub wall: Option<Bitmap>,
     pub backdrops: HashMap<i32, Bitmap>,
     pub backdrop_down: u32,
+    /// Explorer's wallpaper shows through the windows: not drawn here (`wall` stays empty).
+    pub over_wallpaper: bool,
+    /// The wallpaper is something we cannot read (a video).
+    pub wall_unread: bool,
+    /// A live wallpaper is on this screen.
+    pub wall_live: bool,
+    /// Live wallpapers (`live.rs`).
+    pub live: crate::live::Live,
     /// The decoded wallpaper as laid out: (image and its original size, background color,
     /// position, monitor w, h), kept for making blur levels.
     pub wall_src: Option<(Option<(Bitmap, (u32, u32))>, deskboxes_render::Color, i32, u32, u32)>,
@@ -560,7 +591,6 @@ pub struct App {
     /// A folder picker asked for (folder boxes).
     pub pick_req: Option<crate::folderbox::PickReq>,
     pub saved_backdrops: Option<HashMap<i32, Bitmap>>,
-    pub above_wall: Option<Bitmap>,
     /// Windows' drag and drop over our surface: where, the icon that would take it, the box slot.
     pub drop_at: Option<Pt>,
     pub drop_hl: Option<ItemKey>,
@@ -584,6 +614,10 @@ pub struct App {
     settings_shown: Option<String>,
     settings_again: Option<Instant>,
     pub settings_sent: String,
+    /// `settings_view_sig` as last sent (Home's map and counts).
+    settings_view_sent: u64,
+    /// A value from Settings is being applied that the window need not hear back at once.
+    settings_hold: bool,
     /// The language the host has Settings' fixed texts in (strings, color and category names,
     /// known folders): later refreshes leave them out (None: send them with the next one).
     settings_static_sent: Option<Lang>,
@@ -619,7 +653,7 @@ pub struct App {
     pub btn_tip: Option<(String, Pt, Instant)>,
     pub vanishing: Vec<Vanish>,
     /// Icons that have just appeared (see `APPEAR_S`), since when.
-    pub appearing: HashMap<ItemKey, Instant>,
+    pub appearing: FastMap<ItemKey, Instant>,
     /// A moved box gliding into a snap: box, offset it is drawn at (from its rect) when the glide
     /// started, start; and the snap correction of the last move.
     pub snap_glide: Option<(u32, Pt, Instant)>,
@@ -677,8 +711,6 @@ pub struct App {
     pub frame_ok: bool,
     /// What was moving on this screen when its last frame was drawn.
     pub moved: Motion,
-    /// The part being drawn (DIPs), in a frame drawn in parts (`frame_parts`).
-    pub paint_clip: std::cell::Cell<Option<Rect>>,
     /// Sort into the default boxes after the first scan (a fresh install; see `template`).
     pub template_pending: bool,
     /// Every frame's draw time (ms), for the stats and the diagnostics overlay.
@@ -714,14 +746,14 @@ pub struct App {
     /// Boxes whose icons glide when their order changes (one icons are being dragged in), and
     /// for each icon where it was in the box's content (unscrolled) and its glide.
     glide_boxes: BTreeSet<u32>,
-    box_glide_at: HashMap<ItemKey, Pt>,
-    box_glide: HashMap<ItemKey, (Pt, Instant)>,
+    box_glide_at: FastMap<ItemKey, Pt>,
+    box_glide: FastMap<ItemKey, (Pt, Instant)>,
     /// Loose icons gliding to a new cell: (where it started, when).
-    pub glide: HashMap<ItemKey, (Pt, Instant)>,
+    pub glide: FastMap<ItemKey, (Pt, Instant)>,
     /// Each loose icon's cell position as last drawn (a change starts a glide).
-    pub glide_at: HashMap<ItemKey, Pt>,
+    pub glide_at: FastMap<ItemKey, Pt>,
     /// Icons placed by the user's own drop: no glide (they go exactly where dropped).
-    pub no_glide: std::collections::HashSet<ItemKey>,
+    pub no_glide: FastSet<ItemKey>,
     /// A tab just opened: (box, the active tab's rect before, when).
     pub tab_anim: Option<(u32, Rect, Instant)>,
     /// A roll animation is running.
@@ -736,6 +768,8 @@ pub struct App {
     pub search: crate::search::Search,
     /// The custom color window is open for: box, tab (None: the box), the color it started from.
     pub color_pick: Option<(u32, Option<(usize, bool)>, Option<Rgba>)>,
+    /// A color picker asked for before the shell host was up.
+    color_pick_pending: Option<(Instant, u32, Option<(usize, bool)>)>,
     /// A tab just opened in a box whose tabs have their own colors: box, the color it had
     /// (None = automatic), since (the background crossfades).
     pub tab_color_from: Option<(u32, Option<Rgba>, Instant)>,
@@ -964,18 +998,21 @@ unsafe fn register_classes() {
     RegisterClassExW(&wc);
 }
 
-/// Create the surface window: a child of Progman covering the primary monitor (desktop mode),
-/// or a normal top-level window (fixture `--window` mode).
-/// The surface window for monitor `mon` (desktop mode: a child of Progman over it); in window
-/// mode a test window, at `test` (else the default size near the main monitor's corner).
+/// The surface window for monitor `mon` (desktop mode: over it, in the window Explorer's icon view
+/// is in); in window mode a test window, at `test` (else the default size near the main monitor's
+/// corner).
+///
+/// On the desktop it is a layered window: what lies behind one that is not (the wallpaper) is not
+/// drawn under it, and shows black through what is see-through in it (seen on 26300). Its own pixels
+/// are the compositor's, each with its own opacity; the layer's is full.
 pub(crate) unsafe fn create_surface_window(desktop: bool, mon: RECT, test: Option<RECT>) -> windows::core::Result<(HWND, POINT)> {
     let hinst = GetModuleHandleW(None)?;
     if desktop {
-        let progman = hide::progman();
+        let host = hide::host();
         let mut pt = POINT { x: mon.left, y: mon.top };
-        let _ = ScreenToClient(progman, &mut pt);
+        let _ = ScreenToClient(host, &mut pt);
         let h = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED,
             class_name(true),
             w!("Deskboxes"),
             WS_CHILD | WS_CLIPSIBLINGS,
@@ -983,11 +1020,12 @@ pub(crate) unsafe fn create_surface_window(desktop: bool, mon: RECT, test: Optio
             pt.y,
             mon.right - mon.left,
             mon.bottom - mon.top,
-            Some(progman),
+            Some(host),
             None,
             Some(hinst.into()),
             None,
         )?;
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
         let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         Ok((h, POINT { x: mon.left, y: mon.top }))
     } else {
@@ -1043,20 +1081,26 @@ struct WallChange {
 
 static WALL_CHANGES: std::sync::Mutex<Vec<WallChange>> = std::sync::Mutex::new(Vec::new());
 
-/// The decode of a wallpaper (at its on-screen size on a `mw` x `mh` monitor, never larger).
-fn decode_wallpaper(path: &str, pos: i32, mw: f32, mh: f32) -> Option<(IconImage, (u32, u32))> {
+/// How much of a wallpaper's own size (`iw` x `ih`) it has on a `mw` x `mh` monitor, `down` times
+/// smaller than that.
+fn wallpaper_scale(pos: i32, iw: u32, ih: u32, mw: f32, mh: f32, down: u32) -> f32 {
+    let r = deskboxes_render::wallpaper_rect(pos, iw as f32, ih as f32, mw, mh);
+    ((r.right - r.left) / iw as f32).max((r.bottom - r.top) / ih as f32) / down as f32
+}
+
+/// The decode of a wallpaper (at its on-screen size on a `mw` x `mh` monitor, never larger, or
+/// `down` times smaller). COM is needed.
+pub fn decode_wallpaper(path: &str, pos: i32, mw: f32, mh: f32, down: u32) -> Option<(IconImage, (u32, u32))> {
     if path.is_empty() {
         return None;
     }
-    deskboxes_render::decode_image_cpu(path, |iw, ih| {
-        let r = deskboxes_render::wallpaper_rect(pos, iw as f32, ih as f32, mw, mh);
-        ((r.right - r.left) / iw as f32).max((r.bottom - r.top) / ih as f32)
-    })
+    deskboxes_render::decode_image_cpu(path, |iw, ih| wallpaper_scale(pos, iw, ih, mw, mh, down))
     .map_err(|e| log::warn!("wallpaper {path}: {e}"))
     .ok()
 }
 
-fn start_wallpaper_prefetch(mon: RECT, cache: std::path::PathBuf) {
+pub fn start_wallpaper_prefetch(cache: std::path::PathBuf, down: u32) {
+    let mon = unsafe { primary_monitor() }.0;
     let (mw, mh) = ((mon.right - mon.left) as f32, (mon.bottom - mon.top) as f32);
     let h = std::thread::spawn(move || {
         let t = Instant::now();
@@ -1066,12 +1110,12 @@ fn start_wallpaper_prefetch(mon: RECT, cache: std::path::PathBuf) {
             pos = 4;
         }
         // As decoded at the last start, if the picture and the screen are the same.
-        let key = if path.is_empty() { None } else { crate::wallcache::key(&path, pos, mw, mh) };
+        let key = if path.is_empty() { None } else { crate::wallcache::key(&path, pos, mw, mh, down) };
         if let Some(img) = key.as_deref().and_then(|k| crate::wallcache::read(&cache, k)) {
             return WallPrefetch { path, pos, color, img: Some(img), ms: t.elapsed().as_secs_f64() * 1000.0, cached: true };
         }
         let init = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-        let img = decode_wallpaper(&path, pos, mw, mh);
+        let img = decode_wallpaper(&path, pos, mw, mh, down);
         if init.is_ok() {
             unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
@@ -1083,6 +1127,35 @@ fn start_wallpaper_prefetch(mon: RECT, cache: std::path::PathBuf) {
     if let Ok(mut g) = WALL_PREFETCH.lock() {
         *g = Some(h);
     }
+}
+
+/// Started before Explorer's desktop is there (a fast sign-in, Explorer restarting): waited for,
+/// rather than failing and showing its icons. And then for its taskbar, whose room the layout must
+/// not be fitted into (the picture of the last time is on screen meanwhile: `still.rs`). Returns
+/// whether it was waited for.
+unsafe fn wait_for_explorer() -> bool {
+    let t = Instant::now();
+    let tray = || FindWindowW(w!("Shell_TrayWnd"), None).is_ok();
+    let wait = |ms: u128, there: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !there() && t.elapsed().as_millis() < ms {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    if !hide::progman().is_invalid() && tray() {
+        return false;
+    }
+    wait(30_000, &|| !hide::progman().is_invalid());
+    let desktop = t.elapsed();
+    wait(10_000, &|| !hide::defview().is_invalid());
+    wait(3_000, &tray);
+    // (One that hides itself takes no room: not waited for long.)
+    wait(500, &|| {
+        let (all, work) = primary_monitor();
+        all != work
+    });
+    log::info!("waited for Explorer: its desktop {:.1} s, its icons and taskbar {:.1} s", desktop.as_secs_f64(), t.elapsed().as_secs_f64());
+    true
 }
 
 /// How long ago this user signed in to Windows, s (for a start at sign-in: how long it took).
@@ -1121,14 +1194,15 @@ pub fn mem_mb() -> (f64, f64) {
     (0.0, 0.0)
 }
 
-pub fn run(args: Args, paths: Paths, t0: Instant) -> i32 {
-    unsafe { run_inner(args, paths, t0) }
+pub fn run(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::Ahead) -> i32 {
+    unsafe { run_inner(args, paths, t0, ahead) }
 }
 
-unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
+unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::Ahead) -> i32 {
+    let crate::ahead::Ahead { device: pending_device, settings, update, layout: layout_read, snapshot } = ahead;
+    let (written, mut settings) = settings.join().expect("settings");
     // A fresh install (no settings written yet): the first scan sorts the desktop into boxes.
-    let fresh_install = !paths.settings.exists();
-    let mut settings = persist::load_settings(&paths.settings);
+    let fresh_install = !written;
     // Setup's answer about Nilesoft Shell. Setup leaves the settings file alone (no file means a
     // fresh install), so the answer stays in the registry until the settings are written.
     let mut setup_answer = false;
@@ -1150,7 +1224,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         }
     }
     crate::az::set_bar(settings.az.letter_bar);
-    if args.enable && !settings.enabled {
+    if args.enable && !args.watchdog_recovery && !settings.enabled {
         // Started by the user on purpose (Start menu, setup): on again.
         log::info!("--enable: Deskboxes was disabled; turning it back on");
         settings.enabled = true;
@@ -1158,33 +1232,29 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     }
     // A downloaded update installs now, before anything is shown; the installer starts
     // Deskboxes again (unless it is turned off).
-    if crate::update::install_pending(&paths.update, settings.enabled && args.desktop_dir.is_none() && !args.window) {
+    if update.join().unwrap_or(true) && crate::update::install_pending(&paths.update, settings.enabled && args.desktop_dir.is_none() && !args.window) {
+        // (The installer looks after Explorer's icons.)
+        autostart::note_came_up();
+        // (Not to end while the driver is loading.)
+        pending_device.wait();
         return 0;
     }
     let real_desktop = args.desktop_dir.is_none() && !args.window;
     if !settings.enabled {
-        log::info!("Deskboxes is disabled in settings: restoring native icons and exiting");
-        hide::restore();
+        log::info!("Deskboxes is disabled in settings: exiting");
         if real_desktop {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            hide::restore();
             add_turn_on_verb(&settings);
         }
+        pending_device.wait();
         return 0;
     }
-    // The graphics device, the slow part of starting (the driver: 40 ms, up to 0.8 s at sign-in),
-    // made on a thread from here while the window, the snapshot and the wallpaper get ready.
-    let pending_device = deskboxes_render::start_device();
-    if real_desktop {
-        turnon::remove_verb();
-        nilesoft::remove_old_verb();
-        sync_explorer_menus(settings.explorer_menus, true);
-        // Started at sign-in at above-normal priority (the logon task) so the desktop comes up
-        // fast; back to normal once it is up.
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            use windows::Win32::System::Threading::*;
-            let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
-        });
+    crate::still::go();
+    if args.with_watchdog {
+        crate::guard::start();
     }
+    let _ = windows::Win32::System::Ole::OleInitialize(None);
     // The UI thread (this one) a step above the rest: on a busy PC (startup apps, a slower CPU)
     // the selection rectangle and drags kept up badly behind other work (round 11, i5 + 1060).
     // It is idle unless you use the desktop; scans and icons stay on normal worker threads.
@@ -1192,11 +1262,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         use windows::Win32::System::Threading::*;
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     }
-    // The wallpaper read and decoded on its own thread from here on: at sign-in that took most of
-    // the time before the first frame (2.4 s of 2.7 s on the dev PC), and nothing was on screen
-    // until it was done.
-    start_wallpaper_prefetch(primary_monitor().0, paths.snapshot.with_file_name("wallpaper.cache"));
-    let since_sign_in = if real_desktop { seconds_since_sign_in() } else { None };
     let desktop_mode = !args.window;
     let fixture = args.desktop_dir.clone();
     let lang = Lang::pick(&settings.language, windows::Win32::Globalization::GetUserDefaultUILanguage());
@@ -1206,17 +1271,19 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     events::set_target(msg_hwnd);
     events::watch_wallpaper(msg_hwnd);
     events::watch_foreground(msg_hwnd);
+    crate::seen::watch_display(msg_hwnd);
     nilesoft::allow_picks(msg_hwnd);
     crate::anim::start(msg_hwnd);
 
-    // 1. Snapshot: one read, no shell calls before the first frame.
-    let snap = std::fs::read(&paths.snapshot).ok().and_then(|b| Snapshot::decode(&b));
+    // 1. Snapshot: one read (begun with the process), no shell calls before the first frame.
+    let snap = snapshot.join().unwrap_or(None);
     let source_id = match &fixture {
         Some(d) => format!("fixture:{}", d.display()),
         None => "desktop".to_string(),
     };
     let snap = snap.filter(|s| s.source_id == source_id);
 
+    let early = desktop_mode && wait_for_explorer();
     // The screens: the main one is made now, the others once it is on screen.
     let mut monitors = crate::screens::monitors();
     if args.one_screen {
@@ -1241,17 +1308,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         monitors.push(crate::screens::Monitor { id: "main".into(), name: String::new(), n: 1, rect: mon_full, work: work_px, dpi: 96 });
     }
     let test_rect = (!desktop_mode).then(|| monitors[0].rect);
-    // Started before Explorer's desktop is there (a fast sign-in, Explorer restarting): waited
-    // for, rather than failing and showing its icons.
-    if desktop_mode {
-        let tw = Instant::now();
-        while hide::progman().is_invalid() && tw.elapsed().as_secs() < 30 {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        if tw.elapsed().as_secs_f64() > 0.3 {
-            log::info!("waited {:.1} s for Explorer's desktop", tw.elapsed().as_secs_f64());
-        }
-    }
+    let over_wallpaper = args.over_wallpaper();
     let (hwnd, origin_px) = match create_surface_window(desktop_mode, mon_full, test_rect) {
         Ok(x) => x,
         Err(e) => {
@@ -1294,7 +1351,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     let mut cr = RECT::default();
     let _ = GetClientRect(hwnd, &mut cr);
     let (wpx, hpx) = ((cr.right - cr.left) as u32, (cr.bottom - cr.top) as u32);
-    let surf = Surface::new(&gpu, hwnd, wpx, hpx).ok();
+    let surf = Surface::new(&gpu, hwnd, wpx, hpx, over_wallpaper).ok();
     let t_window = t0.elapsed().as_secs_f64() * 1000.0;
     let size_dip = (wpx as f32 / scale, hpx as f32 / scale);
     let work = if desktop_mode {
@@ -1348,7 +1405,11 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         log::info!("layout: reading {legacy_topology} (from now on kept as {topology})");
         crate::saved::copy_legacy_saved(&paths, &legacy_topology, &topology);
     }
-    let lay = match persist::load_layout_checked(&paths.layouts, &read_name) {
+    let read = match layout_read.join() {
+        Ok(r) if !from_legacy => r,
+        _ => persist::load_layout_checked(&paths.layouts, &read_name),
+    };
+    let lay = match read {
         Ok(l) => l.unwrap_or_default(),
         Err(e) => {
             // Not overwritten unseen: a copy stays next to it (a newer version's layout, say).
@@ -1391,6 +1452,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         lang,
         t0,
         device: Default::default(),
+        still: Default::default(),
         msg_hwnd,
         hwnd,
         desktop_mode,
@@ -1405,9 +1467,11 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         cell_px,
         icon_dip,
         icon_px,
-        items: HashMap::new(),
+        items: Default::default(),
         items_gen: 0,
+        layout_gen: 0,
         prep_gen: u64::MAX,
+        ahead_for: (u64::MAX, u64::MAX, false),
         folder_sorted: (u64::MAX, HashMap::new()),
         prep_queue: vec![],
         prep_queue_gen: u64::MAX,
@@ -1415,7 +1479,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         settings_dirty: false,
         shown_cache: RefCell::new(HashMap::new()),
         paint_memo: RefCell::new(None),
-        bitmaps: HashMap::new(),
+        bitmaps: Default::default(),
         uploads: BTreeSet::new(),
         pictures_pending: false,
         pictures_asked: 0,
@@ -1430,18 +1494,19 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         fs_dirty: (false, HashSet::new()),
         others_dirty: true,
         others_anim: false,
+        others_other: false,
         screens_sig: crate::screens::signature(&monitors),
         fixture_screens,
         sel: Selection::default(),
         hover: None,
         drag: Drag::None,
         scroll: HashMap::new(),
-        labels: HashMap::new(),
-        label_widths: HashMap::new(),
+        labels: Default::default(),
+        label_widths: Default::default(),
         own_drag: None,
-        label_bmps: HashMap::new(),
+        label_bmps: Default::default(),
         shadow_queue: Vec::new(),
-        shadow_queued: HashSet::new(),
+        shadow_queued: Default::default(),
         views: Default::default(),
         label_tf,
         title_tf,
@@ -1451,7 +1516,11 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         title_line_h,
         wall: None,
         backdrops: HashMap::new(),
-        backdrop_down: 4,
+        backdrop_down: BACKDROP_DOWN,
+        over_wallpaper,
+        wall_unread: false,
+        wall_live: false,
+        live: Default::default(),
         wall_src: None,
         wall_sig: String::new(),
         wall_used: Default::default(),
@@ -1477,7 +1546,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         above_off: (0, 0),
         pick_req: None,
         saved_backdrops: None,
-        above_wall: None,
         drop_at: None,
         drop_hl: None,
         drop_slot: None,
@@ -1490,6 +1558,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         settings_shown: None,
         settings_again: None,
         settings_sent: String::new(),
+        settings_view_sent: 0,
+        settings_hold: false,
         settings_static_sent: None,
         saved_meta: RefCell::new(HashMap::new()),
         update_sent: String::new(),
@@ -1507,7 +1577,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         tab_grow: None,
         btn_tip: None,
         vanishing: vec![],
-        appearing: HashMap::new(),
+        appearing: Default::default(),
         snap_glide: None,
         size_glide: None,
         snap_delta: Pt { x: 0.0, y: 0.0 },
@@ -1536,7 +1606,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         item_box: None,
         frame_ok: false,
         moved: Motion::default(),
-        paint_clip: Default::default(),
         template_pending,
         draw_times: Vec::new(),
         frame_marks: std::collections::VecDeque::new(),
@@ -1555,10 +1624,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         box_want_slot: None,
         box_room: None,
         glide_boxes: BTreeSet::new(),
-        box_glide_at: HashMap::new(),
-        box_glide: HashMap::new(),
-        glide: HashMap::new(),
-        glide_at: HashMap::new(),
+        box_glide_at: Default::default(),
+        box_glide: Default::default(),
+        glide: Default::default(),
+        glide_at: Default::default(),
         no_glide: Default::default(),
         tab_anim: None,
         anim_roll: false,
@@ -1568,6 +1637,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
         glyph_tf,
         search: Default::default(),
         color_pick: None,
+        color_pick_pending: None,
         tab_color_from: None,
         az_at: None,
         blend_hover: (None, None, Instant::now()),
@@ -1615,12 +1685,20 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     app.diag = app.args.diagnostics;
     let t_snapshot = t0.elapsed().as_secs_f64() * 1000.0;
     app.load_wallpaper();
+    app.live_start();
     let t_wall = t0.elapsed().as_secs_f64() * 1000.0;
     app.draw();
     // Shown only now, with its first frame: created visible, the empty surface covered the
     // desktop (gray) until the first frame, seconds at sign-in.
-    let _ = ShowWindow(app.hwnd, if desktop_mode { SW_SHOWNA } else { SW_SHOW });
+    // (Over the picture of the last time and Explorer's icon view, which may have come meanwhile.)
+    crate::still::hold();
+    if desktop_mode {
+        let _ = SetWindowPos(app.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else {
+        let _ = ShowWindow(app.hwnd, SW_SHOW);
+    }
     app.stats.first_paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let since_sign_in = if real_desktop { seconds_since_sign_in().map(|s| s - t0.elapsed().as_secs_f64()) } else { None };
     log::info!(
         "PHASE startup_steps devices={t_devices:.0} window={t_window:.0} text={t_text:.0} init={t_init:.0} snapshot={t_snapshot:.0} wallpaper={t_wall:.0} shown={:.0} (ms since start){}",
         app.stats.first_paint_ms,
@@ -1650,14 +1728,31 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     }
     app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
     app.add_other_screens(monitors);
+    crate::still::over();
+    if early {
+        app.still.checks = 30;
+        SetTimer(Some(app.msg_hwnd), T_OVER_ICONS, 1000, None);
+    }
+    if app.args.check_frames {
+        app.still_compare();
+    }
     app.folder_sync();
     let _ = app.worker.send(Req::Scan);
     deskboxes_shell::watch::watch(dirs.iter().map(|d| d.path.clone()).collect(), |d| events::post(Ev::DirChanged(d.display().to_string())));
     // The shell host (menus, Settings), at below-normal priority, as soon as the first frame is
-    // up and the first scan asked for. It was started on a 300 ms timer (a timer waits behind
-    // every other message, too), and the first menu was ready only 1.4 s after start (0.4 s now).
+    // up and the first scan asked for. Always, Explorer's menus or not: started on demand,
+    // Settings, the rename field and dialogs waited for it (the user turned that down, 2026-12-05).
     if !app.args.no_host {
         app.start_host();
+    }
+    crate::allow_dark_dialogs();
+    if real_desktop {
+        turnon::remove_verb();
+        nilesoft::remove_old_verb();
+        sync_explorer_menus(app.settings.explorer_menus, true);
+        // Started at sign-in at above-normal priority (the logon task) so the desktop comes up
+        // fast; back to normal once it is up (one-shot timer instead of a sleeping thread).
+        SetTimer(Some(app.msg_hwnd), T_PRIORITY, 30_000, None);
     }
     let _ = windows::Win32::System::Ole::RegisterDragDrop(hwnd, &crate::droptarget::DropTarget::create(hwnd));
     app.watch_device();
@@ -1714,6 +1809,15 @@ impl App {
         (path, pos, color)
     }
 
+    /// How much smaller than on the screen the wallpaper is kept.
+    fn wall_down(&self) -> u32 {
+        if self.over_wallpaper {
+            self.backdrop_down
+        } else {
+            1
+        }
+    }
+
     pub fn load_wallpaper(&mut self) {
         // At start: what the prefetch thread read and decoded (see `start_wallpaper_prefetch`).
         let pre = WALL_PREFETCH.lock().ok().and_then(|mut g| g.take()).and_then(|h| h.join().ok());
@@ -1739,19 +1843,11 @@ impl App {
                 let (path, pos, color) = self.monitor_wallpaper_in(&mons);
                 mons_read = Some(mons);
                 let t_info = ms(t);
-                // Decoded at its on-screen size, never larger.
+                // Decoded at its on-screen size, never larger (or as small as the glass needs it).
                 let img = if path.is_empty() {
                     None
                 } else {
-                    let scale = self
-                        .gpu
-                        .image_size(&path)
-                        .map(|(iw, ih)| {
-                            let r = deskboxes_render::wallpaper_rect(pos, iw as f32, ih as f32, mw as f32, mh as f32);
-                            ((r.right - r.left) / iw as f32).max((r.bottom - r.top) / ih as f32)
-                        })
-                        .unwrap_or(1.0)
-                        .min(1.0);
+                    let scale = self.gpu.image_size(&path).map(|(iw, ih)| wallpaper_scale(pos, iw, ih, mw as f32, mh as f32, self.wall_down())).unwrap_or(1.0).min(1.0);
                     self.gpu.load_image_scaled(&path, scale).map_err(|e| log::warn!("wallpaper {path}: {e}")).ok()
                 };
                 let how = format!("info {t_info:.0} ms, decoded {:.0} ms", ms(t) - t_info);
@@ -1760,29 +1856,32 @@ impl App {
         };
         let t_draw = Instant::now();
         let bg = deskboxes_render::rgba((color & 0xff) as u8, ((color >> 8) & 0xff) as u8, ((color >> 16) & 0xff) as u8, 1.0);
-        // We draw the wallpaper ourselves in both modes. On the desktop, Windows 11 (24H2+) paints
-        // the wallpaper in a separate child of Progman that our full-screen surface covers, so it is
-        // not visible through our transparent pixels (seen on 26300: a black desktop, 2026-11-19).
-        self.wall = self
-            .gpu
-            .offscreen(mw, mh, |dc| unsafe {
-                dc.Clear(Some(&bg));
-                if let Some((b, (ow, oh))) = &img {
-                    let r = deskboxes_render::wallpaper_rect(pos, *ow as f32, *oh as f32, mw as f32, mh as f32);
-                    deskboxes_render::draw_bitmap(dc, b, r, 1.0);
-                }
-                Ok(())
-            })
-            .map_err(|e| log::warn!("wallpaper surface: {e}"))
-            .ok();
+        // Explorer draws the wallpaper, and it shows through the desktop's windows. (A picture we
+        // cannot read, a video say: what there is to see of it is blurred, as a live wallpaper's.)
+        self.wall_unread = self.over_wallpaper && img.is_none() && !path.is_empty();
+        self.wall = None;
+        if !self.over_wallpaper {
+            self.wall = self
+                .gpu
+                .offscreen(mw, mh, |dc| unsafe {
+                    dc.d2d().Clear(Some(&bg));
+                    if let Some((b, (ow, oh))) = &img {
+                        let r = deskboxes_render::wallpaper_rect(pos, *ow as f32, *oh as f32, mw as f32, mh as f32);
+                        deskboxes_render::draw_bitmap(dc, b, r, 1.0);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| log::warn!("wallpaper surface: {e}"))
+                .ok();
+        }
         self.backdrops.clear();
         *self.wall_grid.get_mut() = None;
         self.fx_cache.borrow_mut().clear();
         self.views.covers.fx.borrow_mut().clear();
-        // The blurred copies are made from the wallpaper as drawn (`wall`: the picture laid out
-        // on the monitor at 1:1, over its color), not from the decoded picture: that was a second
-        // full-screen bitmap kept only for them (14.7 MB at 2560x1440, 33 MB at 4K). "Stretch"
-        // (2) lays `wall` out over the whole monitor, as it already is.
+        // The blurred copies are made from the small decoded picture. Where the wallpaper is drawn:
+        // from it as drawn (`wall`: the picture laid out on the monitor at 1:1, over its color),
+        // not from the decoded picture: that was a second full-screen bitmap kept only for them.
+        // "Stretch" (2) lays `wall` out over the whole monitor, as it already is.
         self.wall_src = match (&self.wall, img) {
             (Some(w), Some(_)) => Some((Some((w.clone(), (mw, mh))), bg, 2, mw, mh)),
             (_, img) => Some((img, bg, pos, mw, mh)),
@@ -1809,20 +1908,32 @@ impl App {
             mem_mb()
         );
         self.wall_used = (path, pos, color);
+        // (Home's map shows it.)
+        self.settings_view_check();
     }
 
     /// Blurred copies of the wallpaper for the blur levels in use, made from the decoded
     /// wallpaper kept in memory (a blur slider used to read and decode the file per step).
     /// Levels no box uses any more are dropped.
     pub fn ensure_backdrops(&mut self) {
-        // (Every page's boxes: the one beside slides in with its glass.)
-        let mut blurs: Vec<i32> = deskboxes_core::pages::all_boxes(&self.layout).map(|(_, b)| b.style.blur as i32).collect();
+        if self.wall_live {
+            self.backdrops.clear();
+            return;
+        }
+        // Only this screen's pages (every page on this monitor: the one beside slides in with its glass).
+        let cur_scr = deskboxes_core::screens::current(&self.layout);
+        let mut blurs: Vec<i32> = deskboxes_core::pages::all_boxes(&self.layout)
+            .filter(|(p, _)| !self.multi_screen() || deskboxes_core::screens::screen_of(&self.layout, *p) == cur_scr)
+            .map(|(_, b)| b.style.blur as i32)
+            .collect();
         blurs.push(self.settings.default_style.blur as i32);
         blurs.extend(self.widget_blurs());
+        blurs.retain(|b| *b >= 1);
         blurs.sort();
         blurs.dedup();
         self.backdrops.retain(|k, _| blurs.contains(k));
         let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
+        let mut made = false;
         for b in blurs {
             if self.backdrops.contains_key(&b) {
                 continue;
@@ -1833,9 +1944,13 @@ impl App {
             {
                 Ok(bm) => {
                     self.backdrops.insert(b, bm);
+                    made = true;
                 }
                 Err(e) => log::warn!("backdrop blur {b}: {e}"),
             }
+        }
+        if made {
+            self.gpu.trim();
         }
     }
 
@@ -1874,6 +1989,7 @@ impl App {
         let at = (self.mon.left, self.mon.top);
         let (mw, mh) = ((self.mon.right - self.mon.left) as f32, (self.mon.bottom - self.mon.top) as f32);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let down = self.wall_down();
         {
             let mut g = WALL_CHANGES.lock().unwrap_or_else(|p| p.into_inner());
             // (Already being decoded for this same change.)
@@ -1889,7 +2005,7 @@ impl App {
             move || {
                 let t = Instant::now();
                 let init = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-                let img = decode_wallpaper(&path, pos, mw, mh);
+                let img = decode_wallpaper(&path, pos, mw, mh, down);
                 if init.is_ok() {
                     unsafe { windows::Win32::System::Com::CoUninitialize() };
                 }
@@ -2069,12 +2185,13 @@ impl App {
     /// The icon (not one of `keys`) whose own picture is under `p`: what a drop there goes onto
     /// (a folder, a program), not in next to.
     pub fn onto_icon(&self, p: Pt, keys: &[ItemKey]) -> Option<ItemKey> {
-        let Hit::Item { key, .. } = self.hit_test(p) else { return None };
+        let mut cell = None;
+        let Hit::Item { key, in_box } = self.hit_test_with_cell(p, &mut cell) else { return None };
         if keys.contains(&key) {
             return None;
         }
-        let (_, cell, bx) = self.visible_cells().into_iter().find(|(k, _, _)| *k == key)?;
-        let m = self.metrics_of(bx);
+        let cell = cell?;
+        let m = self.metrics_of(in_box);
         let (icon, _) = self.item_parts(&key, cell, false, &m);
         // Only the icon itself takes the drop, not the room around it: the gap between two
         // icons is where they go in between (Explorer's insertion).
@@ -2300,6 +2417,20 @@ impl App {
         v
     }
 
+    /// What the rolled-up boxes show first when they roll down: each one's first screenful, as
+    /// scrolled (no more: only what is likely to be seen).
+    pub fn cells_rolled_up(&self) -> Vec<(ItemKey, Rect, Option<u32>)> {
+        let mut v = vec![];
+        for b in &self.layout.boxes {
+            if self.fully_open(b) {
+                continue;
+            }
+            let c = Self::content_rect(b);
+            v.extend(self.box_cells_in(b, c.y, c.bottom()).into_iter().take(120).map(|(_, k, r)| (k, r, Some(b.id))));
+        }
+        v
+    }
+
     /// Grid cell under a point, without clamping to the grid (a drop may want a cell off it).
     fn grid_cell_unclamped(&self, p: Pt) -> Cell {
         let g = &self.grid;
@@ -2463,7 +2594,9 @@ impl App {
     }
 
     pub(crate) fn want_open(&self, b: &BoxModel) -> bool {
-        let busy = matches!(self.drag, Drag::MoveBox { id, .. } | Drag::Resize { id, .. } if id == b.id) || self.box_edit.as_ref().map(|e| e.id == b.id).unwrap_or(false);
+        let busy = matches!(self.drag, Drag::MoveBox { id, .. } | Drag::Resize { id, .. } if id == b.id)
+            || matches!(self.drag, Drag::Bar { bar: crate::scrollbar::Bar::Box(s), .. } if s == b.id)
+            || self.box_edit.as_ref().map(|e| e.id == b.id).unwrap_or(false);
         !self.rolls_up(b) || busy || self.revealed.contains(&b.id) || self.search_holds_open(b)
     }
 
@@ -2807,12 +2940,34 @@ impl App {
         first.offset(-(a.w + 2.0), 0.0)
     }
 
-    /// The title button under `p` (shown while the pointer is on that title): 0 roll, 1 menu.
+    /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
     pub fn title_btn_at(&self, p: Pt) -> Option<(u32, u8)> {
-        let (id, ..) = self.hover_hdr?;
-        let b = self.box_by_id(id)?;
-        let r = self.title_btn_rects(b)?;
-        r.iter().position(|r| r.inflate(1.0).contains(p)).map(|i| (id, i as u8))
+        if let Some((id, ..)) = self.hover_hdr {
+            if let Some(b) = self.box_by_id(id) {
+                if let Some(r) = self.title_btn_rects(b) {
+                    if let Some(i) = r.iter().position(|r| r.inflate(1.0).contains(p)) {
+                        return Some((id, i as u8));
+                    }
+                }
+            }
+        }
+        for b in self.layout.boxes.iter().rev() {
+            if self.is_tucked(Some(b)) || self.search_box_gone(b) > 0.5 {
+                continue;
+            }
+            if !self.shown_rect(b).inflate(1.0).contains(p) {
+                continue;
+            }
+            if self.hdr_kept(b) > 0.5 {
+                if let Some(r) = self.title_btn_rects(b) {
+                    if let Some(i) = r.iter().position(|r| r.inflate(1.0).contains(p)) {
+                        return Some((b.id, i as u8));
+                    }
+                }
+            }
+            break;
+        }
+        None
     }
 
     /// The roll-up button: an open box rolls up (one that rolls up by itself just closes, and
@@ -2894,7 +3049,13 @@ impl App {
     /// The custom color window for a box (tab None), one of its tabs (false), or the box's
     /// background behind one of its tabs (true).
     fn open_color_picker(&mut self, id: u32, tab: Option<(usize, bool)>) {
-        let Some(h) = self.host.clone() else { return };
+        let Some(h) = self.host.clone() else {
+            self.color_pick_pending = Some((Instant::now(), id, tab));
+            if self.host_child.is_none() && !self.args.no_host {
+                self.start_host();
+            }
+            return;
+        };
         let Some(b) = self.box_by_id(id) else { return };
         let cur = match tab {
             Some((t, false)) => b.tabs.get(t).and_then(|t| t.color),
@@ -3025,24 +3186,21 @@ impl App {
     }
 
     /// The pointer is on a box (or dragging icons over it): open it if it is rolled up.
-    fn hover_reveal(&mut self, p: Pt, dragging_items: bool) {
-        let id = match self.hit_test(p) {
-            Hit::Header { id, .. } | Hit::BoxBody { id } | Hit::Edge { id, .. } | Hit::Item { in_box: Some(id), .. } => Some(id),
-            _ => None,
-        };
+    fn hover_reveal(&mut self, hit: &Hit, dragging_items: bool) -> bool {
+        let id = menu_box(hit);
         if let Some(h) = self.no_reveal {
             if id == Some(h) {
-                return;
+                return false;
             }
             self.no_reveal = None;
         }
         let Some(b) = id.and_then(|id| self.box_by_id(id)) else {
             self.pending_reveal = None;
-            return;
+            return false;
         };
         let id = b.id;
         if !self.rolls_up(b) || self.revealed.contains(&id) {
-            return;
+            return false;
         }
         let mode = self.settings.rollup.reveal.clone();
         if dragging_items || mode == "delay" {
@@ -3054,7 +3212,9 @@ impl App {
             }
         } else if mode == "hover" {
             self.reveal(id);
+            return true;
         }
+        false
     }
 
     /// The icons a selection band touches: in its box (`scope`), or loose on the desktop.
@@ -3091,12 +3251,13 @@ impl App {
     /// Something dragged over us (our icons or files from an app): a rolled-up box opens, a tab
     /// held over switches, a box's icons scroll near its top or bottom.
     fn drag_hover(&mut self, p: Pt) {
-        self.hover_reveal(p, true);
-        match self.hit_test(p) {
+        let hit = self.hit_test(p);
+        self.hover_reveal(&hit, true);
+        match hit {
             Hit::Header { id, tab: Some(t), .. } => self.arm_tab_switch(id, t, 450),
             _ => self.pending_tab = None,
         }
-        if let Some(b) = self.drop_box(p).and_then(|id| self.box_by_id(id)) {
+        if let Some(b) = menu_box(&hit).and_then(|id| self.box_by_id(id)) {
             let (c, max, id) = (Self::content_rect(b), self.max_scroll(b), b.id);
             let step = if p.y < c.y + 24.0 {
                 -12.0
@@ -3220,6 +3381,9 @@ impl App {
     /// A context menu closed: the box it was on rolls up and blends in again if the pointer is
     /// not on it any more.
     fn menu_closed(&mut self) {
+        if self.desktop_mode {
+            self.check_taskbar();
+        }
         let p = if self.pointer_over_us() { self.cursor_dip() } else { Pt { x: -1.0e6, y: -1.0e6 } };
         self.blend_pointer(p);
         if !self.revealed.is_empty() {
@@ -3233,6 +3397,8 @@ impl App {
         let p = self.cursor_dip();
         // Over another window (an app above the box): the box is not pointed at any more.
         let over_us = self.pointer_over_us();
+        // On the open widget sidebar (drawn over the box's side): the box is not pointed at.
+        let on_side = over_us && self.wid.side.open && self.side_takes(p);
         let menu_box = self.menu_open_box();
         let keep: Vec<u32> = self
             .revealed
@@ -3245,12 +3411,13 @@ impl App {
                 let busy = matches!(self.drag, Drag::MoveBox { id: d, .. } | Drag::Resize { id: d, .. } if d == *id)
                     || matches!(self.drag, Drag::Items { .. })
                     || matches!(self.drag, Drag::Rubber { scope: Some(s), .. } if s == *id)
+                    || matches!(self.drag, Drag::Bar { bar: crate::scrollbar::Bar::Box(s), .. } if s == *id)
                     || matches!(self.drag, Drag::RightRubber { scope: Some(s), .. } if s == *id)
                     || self.own_drag.is_some()
                     || self.drop_at.map(|q| b.rect.inflate(12.0).contains(q)).unwrap_or(false);
                 // (Pointed at up to its resize edge, as `hit_test` and `blend_pointer` have it: one
                 // whose icons have blended in again rolls up too.)
-                (over_us && b.rect.inflate(EDGE / 2.0).contains(p)) || busy || menu_box == Some(*id) || self.box_edit.as_ref().map(|e| e.id == *id).unwrap_or(false)
+                (over_us && !on_side && b.rect.inflate(EDGE / 2.0).contains(p)) || busy || menu_box == Some(*id) || self.box_edit.as_ref().map(|e| e.id == *id).unwrap_or(false)
             })
             .collect();
         if keep.len() != self.revealed.len() {
@@ -3300,9 +3467,9 @@ impl App {
             })
             .collect();
         // Room at the left for a folder box's folder glyph or back arrow, and at the right for
-        // the buttons while they show (the pointer on the title).
+        // the buttons while they show (the pointer on the title, or kept by the setting).
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
-        let k = self.hdr_room(b.id);
+        let k = self.hdr_room(b.id).max(self.hdr_kept(b));
         let area = self.title_area(b);
         let btns = if k > 0.0 { (area.right() - self.header_buttons_x(b) + TITLE_GAP).max(0.0) * k } else { 0.0 };
         let avail = (area.w - btns - lead - TAB_GAP * (n - 1) as f32).max(28.0 * n as f32);
@@ -3373,6 +3540,19 @@ impl App {
     /// Where the buttons in a box's title begin (the leftmost one shown).
     fn header_buttons_x(&self, b: &BoxModel) -> f32 {
         self.header_search_rect(b).x
+    }
+
+    /// How far an open box's title keeps its buttons without the pointer on it (0..1): with
+    /// "keep title buttons visible", so its tabs never move as the pointer comes on to the title
+    /// (it would land on another tab than the one aimed at). A rolled-up box shows them only
+    /// when pointed at; something carried over a title leaves its tabs the whole of it.
+    pub fn hdr_kept(&self, b: &BoxModel) -> f32 {
+        let carried = self.drop_at.is_some() || self.own_drag.is_some() || matches!(self.drag, Drag::Items { .. });
+        if self.settings.look.buttons_always && !carried {
+            self.openness(b)
+        } else {
+            0.0
+        }
     }
 
     /// How far a title's tabs have made room for its buttons (0..1, eased).
@@ -3531,9 +3711,16 @@ impl App {
         }
         self.settings.privacy.on = on;
         log::info!("privacy mode: {on}");
+        if on {
+            // (Nothing left showing a name: a name being typed, the search's results.)
+            self.end_rename(true);
+            self.close_search();
+        }
         let _ = self.write_settings();
+        self.still_forget();
         self.hide_tip();
-        self.invalidate();
+        // Every screen drawn whole at once, nothing kept from before.
+        self.draw_all_again();
     }
 
     fn btn_tip_due(&mut self) {
@@ -3635,6 +3822,10 @@ impl App {
     }
 
     pub fn hit_test(&self, p: Pt) -> Hit {
+        self.hit_test_with_cell(p, &mut None)
+    }
+
+    fn hit_test_with_cell(&self, p: Pt, hit_cell: &mut Option<Rect>) -> Hit {
         if !self.settings.show_icons || self.on_pill(p) || self.side_covers(p) {
             return Hit::Empty;
         }
@@ -3660,13 +3851,13 @@ impl App {
                 if hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
                     return Hit::Header { id: b.id, tab: None, add: true };
                 }
-                if self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) && self.header_search_rect(b).inflate(1.0).contains(p) {
+                if (self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) || self.hdr_kept(b) > 0.5) && self.header_search_rect(b).inflate(1.0).contains(p) {
                     return Hit::Header { id: b.id, tab: None, add: false };
                 }
                 // (A title button: no tab under it.)
                 let on_btn = self.title_btn_at(p).is_some_and(|(id, _)| id == b.id);
                 let tab = if b.tabs.len() > 1 && !on_btn {
-                    hl.tabs.iter().position(|t| p.x >= t.x - TAB_GAP / 2.0 && p.x < t.right() + TAB_GAP / 2.0)
+                    hl.tabs.iter().position(|t| t.contains(p))
                 } else {
                     None
                 };
@@ -3682,6 +3873,7 @@ impl App {
                     continue;
                 }
                 if self.hit_rect(&k, cell, &m).contains(p) && c.contains(p) {
+                    *hit_cell = Some(cell);
                     return Hit::Item { key: k, in_box: Some(b.id) };
                 }
             }
@@ -3699,6 +3891,7 @@ impl App {
                 continue;
             }
             if self.hit_rect(k, cell, &self.metrics(None)).contains(p) {
+                *hit_cell = Some(cell);
                 return Hit::Item { key: k.clone(), in_box: None };
             }
         }
@@ -3785,6 +3978,21 @@ impl App {
         let before = self.pages.before.take().unwrap_or_else(|| self.layout.clone());
         self.sync_roll();
         f(&mut self.layout, &self.grid);
+        self.finish_layout_change(before);
+    }
+
+    pub(crate) fn replace_saved_layout(&mut self, layout: MonitorLayout) {
+        let before = self.pages.before.take().unwrap_or_else(|| self.layout.clone());
+        self.layout = layout;
+        self.arrange_screens();
+        self.sync_roll();
+        if self.scanned_once {
+            self.reconcile_pages(&self.present_keys());
+        }
+        self.finish_layout_change(before);
+    }
+
+    fn finish_layout_change(&mut self, before: MonitorLayout) {
         // (The sidebar may have changed: always visible, what is under it moves beside it.)
         self.sync_roll();
         self.side_make_room_here();
@@ -3807,16 +4015,20 @@ impl App {
     }
 
     pub fn layout_changed(&mut self) {
+        self.layout_gen = self.layout_gen.wrapping_add(1);
+        // The page shown on another screen now (undo, a saved layout): that screen in use first so
+        // `sync_roll` sees the right work rect.
+        self.screen_sync();
         self.sync_roll();
         self.preview_cache = None;
-        // The page shown on another screen now (undo, a saved layout): that screen in use.
-        self.screen_sync();
         // Another page now (undo, a saved layout): it slides in.
         self.page_check_shown();
         // Undo, a saved layout or a deleted box can change what folder boxes show.
         self.folder_sync();
         if self.settings_open_request.is_some() && self.settings_sig() != self.settings_sent {
             self.send_settings(false, None);
+        } else {
+            self.settings_view_check();
         }
         if self.multi_screen() {
             self.for_each_screen(|a| a.ensure_backdrops());
@@ -4044,7 +4256,7 @@ impl App {
         self.capture_vanishing(&items, first);
         // Labels of renamed and departed icons go (only theirs: the rest stay made).
         let mut stale: HashSet<ItemKey> = HashSet::new();
-        let mut new_items = HashMap::with_capacity(items.len());
+        let mut new_items = FastMap::with_capacity_and_hasher(items.len(), Default::default());
         for it in items {
             if let Some(o) = self.items.get(&it.key) {
                 if o.display_name != it.display_name {
@@ -4188,6 +4400,9 @@ impl App {
                 SetTimer(Some(self.msg_hwnd), T_SAVE, 1000, None);
             }
         }
+        // Home's counts in an open Settings (they read 0 icons after the first scan, until
+        // something else was changed: round 26).
+        self.settings_view_check();
         if first && self.hide_after_scan {
             self.hide_after_scan = false;
             self.draw();
@@ -4251,7 +4466,7 @@ impl App {
 
     // ---------------------------------------------------------------- host / menus
 
-    fn start_host(&mut self) {
+    pub(crate) fn start_host(&mut self) {
         let Some(exe) = find_host(&self.args) else {
             log::error!("shell host not found next to {}; context menus unavailable", exe_dir().display());
             return;
@@ -4518,6 +4733,34 @@ impl App {
         self.send_settings(false, None);
     }
 
+    /// What Settings' Home shows of the desktop that `settings_sig` leaves out: where the boxes
+    /// are and their colors (its map), the boxes and icons on each page, the screen and its
+    /// wallpaper. These change with every box moved and every scan, so a change is sent once
+    /// things settle (`settings_view_check`), not at once.
+    fn settings_view_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for b in &self.layout.boxes {
+            let c = self.box_look(b);
+            (b.id, [b.rect.x, b.rect.y, b.rect.w, b.rect.h].map(|v| v.round() as i32), self.box_is_light(b), [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)).hash(&mut h);
+        }
+        self.pages_json()["list"].to_string().hash(&mut h);
+        self.wall_used.hash(&mut h);
+        (self.size_dip.0.round() as i32, self.size_dip.1.round() as i32, self.layout.page).hash(&mut h);
+        h.finish()
+    }
+
+    /// An open Settings hears of a change to what Home shows (`settings_view_sig`) a moment from
+    /// now, with the button up (`settings_sync`): a box dragged or a scan's icons, once.
+    fn settings_view_check(&mut self) {
+        if self.settings_open_request.is_none() || self.host.is_none() || self.settings_view_sig() == self.settings_view_sent {
+            return;
+        }
+        unsafe {
+            SetTimer(Some(self.msg_hwnd), T_SETTINGS_SYNC, 400, None);
+        }
+    }
+
     pub(crate) fn settings_sig(&self) -> String {
         let boxes: Vec<_> = self
             .layout
@@ -4526,7 +4769,7 @@ impl App {
             .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>()))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
-        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
+        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
         serde_json::to_string(&(boxes, &self.settings.default_style, &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
     }
 
@@ -4571,14 +4814,20 @@ impl App {
         let Some(h) = self.host.clone() else {
             if open {
                 log::info!("settings: no shell host just now; opened with the next one");
+                if self.host_child.is_none() && !self.args.no_host {
+                    self.start_host();
+                }
             }
             return;
         };
         if !open && self.settings_open_request.is_none() { return; }
+        // (Sent once the changes from the window pause: `settings_sync`.)
+        if !open && self.settings_hold { return; }
         // What is sent is noted before it is built: the updater changes its status on its own
         // thread, and a change made meanwhile (a download going from 100% to "ready") must still
         // count as not sent, or Settings kept showing 100% until it was opened again.
         let sig = self.settings_sig();
+        let view = self.settings_view_sig();
         let upd = crate::update::status();
         let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur });
         // The fixed texts go with an open, a new language or a new host only: a refresh (one per
@@ -4687,12 +4936,14 @@ impl App {
             "sorting": { "keep": self.layout.keep_sorted, "newTo": self.layout.new_items_to.unwrap_or(0), "rules": rules },
             "strings": strings,
             "colors": colors,
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "privacy": self.settings.privacy.allowed, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "privacy": self.settings.privacy.allowed, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
             "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active },
             "select": self.select_json(),
+            "menu": self.settings.menu.settings_json(!reg::apps_use_light_theme()),
+            "window": { "theme": self.settings.window.theme, "backdrop": self.settings.window.backdrop, "accent": self.settings.window.accent },
             "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position },
             "hide": { "doubleClick": self.settings.hide.double_click },
             "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId)) },
@@ -4725,6 +4976,7 @@ impl App {
                 "outline": self.settings.look.outline,
                 "outlineW": self.settings.look.outline_w,
                 "titleButtons": self.settings.look.title_buttons,
+                "buttonsAlways": self.settings.look.buttons_always,
                 "scrollHover": self.settings.look.scroll_on_hover,
                 "preset": self.settings.look.preset(&self.settings.tabs.style).unwrap_or(""),
                 "presets": deskboxes_core::model::LOOK_PRESETS.iter().map(|p| json!({
@@ -4737,6 +4989,10 @@ impl App {
                 "style": style(&df.default_style),
                 "look": { "band": df.look.band, "titleSize": df.look.title_size, "radius": df.look.radius, "outlineW": df.look.outline_w },
                 "icons": { "tintStrength": df.icons.tint_strength, "blendStrength": df.icons.blend_strength },
+                "menu": {
+                    "radius": df.menu.radius, "itemRadius": df.menu.item_radius, "borderW": df.menu.border, "itemHeight": df.menu.item_height,
+                    "padding": df.menu.padding, "fontSize": df.menu.font_size, "opacity": df.menu.opacity,
+                },
                 "select": {
                     "radius": df.select.radius, "hover": df.select.hover, "strength": df.select.strength, "outlineW": df.select.outline_w,
                     "bandStrength": df.band.strength, "bandRadius": df.band.radius,
@@ -4777,6 +5033,7 @@ impl App {
             self.settings_static_sent = Some(self.lang);
         }
         self.settings_sent = sig;
+        self.settings_view_sent = view;
         self.update_sent = serde_json::to_string(&upd).unwrap_or_default();
     }
 
@@ -4827,6 +5084,10 @@ impl App {
             log::info!("setting calendar.{key}");
             return self.apply_calendar_setting(key, val);
         }
+        // (Logged without what was written: a key is the user's.)
+        if scope == "sources" {
+            return self.apply_sources_setting(key, val);
+        }
         log::info!("setting {scope}.{key} box={id} = {val}");
         let set_style = |st: &mut BoxStyle| match key {
             "color" => {
@@ -4845,8 +5106,8 @@ impl App {
         match (scope, key) {
             ("app", "autostart") => {
                 if val.as_bool().unwrap_or(false) {
-                    let wd = std::env::current_exe().unwrap_or_default().with_file_name("deskboxes-watchdog.exe");
-                    log::info!("autostart on: {:?}", autostart::enable(&wd));
+                    let exe = std::env::current_exe().unwrap_or_default();
+                    log::info!("autostart on: {:?}", autostart::enable(&exe));
                 } else {
                     autostart::disable();
                     log::info!("autostart off");
@@ -4868,6 +5129,11 @@ impl App {
                 if !self.settings.privacy.allowed {
                     self.set_privacy(false);
                 }
+                self.save_settings_soon();
+                self.settings_sent = self.settings_sig();
+            }
+            ("app", "welcomed") => {
+                self.settings.welcomed = val.as_bool().unwrap_or(true);
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();
             }
@@ -4967,6 +5233,23 @@ impl App {
                     self.send_settings(false, None);
                 }
                 self.invalidate();
+            }
+            ("window", k) => {
+                if self.settings.window.apply(k, &val) {
+                    self.save_settings_soon();
+                    self.send_settings(false, None);
+                }
+            }
+            ("menu", k) => {
+                if self.settings.menu.apply(k, &val) {
+                    self.save_settings_soon();
+                    self.settings_sent = self.settings_sig();
+                    // (A slider's steps are not echoed: the page shows them already. A preset or a
+                    // color changes what the others come to, which the page has from here.)
+                    if !matches!(k, "radius" | "itemRadius" | "borderW" | "itemHeight" | "padding" | "fontSize" | "opacity") {
+                        self.send_settings(false, None);
+                    }
+                }
             }
             ("box", "tint") | ("box", "blend") => {
                 let v = val.as_str().unwrap_or("").to_string();
@@ -5098,6 +5381,7 @@ impl App {
                     "outline" => lk.outline = val.as_str().unwrap_or("").to_string(),
                     "outlineW" => lk.outline_w = val.as_f64().unwrap_or(1.0).clamp(0.5, 4.0) as f32,
                     "titleButtons" => lk.title_buttons = val.as_bool().unwrap_or(false),
+                    "buttonsAlways" => lk.buttons_always = val.as_bool().unwrap_or(true),
                     _ => {}
                 }
                 self.save_settings_soon();
@@ -5420,8 +5704,11 @@ impl App {
         }
         if self.prefetched_sel.0 != self.sel.set || self.prefetched_sel.1 != self.sel.focus {
             self.prefetched_sel = (self.sel.set.clone(), self.sel.focus.clone());
+            // (A band drawn with the right button opens its menu when let go: built as it grows,
+            // the newest selection only; the host skips a build a newer one came after.)
+            let wait = if matches!(self.drag, Drag::RightRubber { .. }) { 30 } else { 80 };
             unsafe {
-                SetTimer(Some(self.msg_hwnd), T_PREFETCH, 150, None);
+                SetTimer(Some(self.msg_hwnd), T_PREFETCH, wait, None);
             }
         }
     }
@@ -5528,7 +5815,7 @@ impl App {
         let Some(h) = self.host.clone() else {
             // Shown once a host is there (started now if none is starting).
             log::warn!("context menu asked for while no shell host is ready: shown when one is");
-            self.menu_replay = Some((Instant::now(), MenuAsk { hit, at, keyboard, new_rect }));
+            self.menu_replay = Some((Instant::now(), MenuAsk { hit, at, keyboard, new_rect, screen: self.cur }));
             if self.host_child.is_none() && !self.args.no_host {
                 self.start_host();
             }
@@ -5543,6 +5830,10 @@ impl App {
         self.host_prefetch = None;
         let (x, y) = self.to_screen(at);
         if let Some(o) = req.as_object_mut() {
+            // Settings › Look › Menus (nothing when it is Windows' own menu).
+            if let Some(look) = self.settings.menu.wire(!reg::apps_use_light_theme()) {
+                o.insert("look".into(), look);
+            }
             o.insert("x".into(), json!(x));
             o.insert("y".into(), json!(y));
             o.insert("owner".into(), json!(self.hwnd.0 as isize));
@@ -5554,7 +5845,7 @@ impl App {
                 let _ = AllowSetForegroundWindow(c.id());
             }
         }
-        let ask = MenuAsk { hit: hit.clone(), at, keyboard, new_rect };
+        let ask = MenuAsk { hit: hit.clone(), at, keyboard, new_rect, screen: self.cur };
         match h.send("show", req) {
             Ok(id) => {
                 log::info!("menu {id} asked for");
@@ -5581,7 +5872,7 @@ impl App {
         }
         let own = self.pages.menu_own.take();
         if self.nilesoft_ask.is_some() {
-            self.nilesoft_next = Some((MenuAsk { hit: hit.clone(), at, keyboard, new_rect }, own));
+            self.nilesoft_next = Some((MenuAsk { hit: hit.clone(), at, keyboard, new_rect, screen: self.cur }, own));
             return true;
         }
         let (folder, items, ours) = match &own {
@@ -5616,7 +5907,7 @@ impl App {
             }
         };
         let (x, y) = self.to_screen(at);
-        let ask = MenuAsk { hit: hit.clone(), at, keyboard, new_rect };
+        let ask = MenuAsk { hit: hit.clone(), at, keyboard, new_rect, screen: self.cur };
         self.nilesoft_last = Some(ask.clone());
         self.nilesoft_ask = Some((ask, own));
         let to = self.msg_hwnd.0 as isize;
@@ -5627,7 +5918,7 @@ impl App {
             }
         });
         std::thread::spawn(move || {
-            deskboxes_shell::com_sta();
+            let _com = deskboxes_shell::com_sta_guard();
             let shown = nilesoft::show_menu(folder.as_deref(), &items, ours, x, y, to, pick).unwrap_or_else(|e| {
                 log::warn!("explorer menu: {e}");
                 false
@@ -5670,6 +5961,9 @@ impl App {
     /// Picked in a menu Explorer showed.
     fn explorer_pick(&mut self, p: nilesoft::Pick) {
         let Some(a) = self.nilesoft_last.clone() else { return };
+        if a.screen < self.screens.len() && a.screen != self.cur {
+            self.use_screen(a.screen);
+        }
         let ctx = MenuCtx { at: a.at, hit: a.hit, new_rect: a.new_rect };
         match p {
             nilesoft::Pick::Ours(id) => self.on_command(&id, Some(ctx)),
@@ -5712,6 +6006,9 @@ impl App {
     fn nilesoft_done(&mut self, shown: bool) {
         if let Some((a, own)) = self.nilesoft_ask.take() {
             if !shown {
+                if a.screen < self.screens.len() && a.screen != self.cur {
+                    self.use_screen(a.screen);
+                }
                 self.nilesoft_fallback = true;
                 self.pages.menu_own = own;
                 self.show_menu(a.hit, a.at, a.keyboard, a.new_rect);
@@ -5719,6 +6016,9 @@ impl App {
             }
         }
         if let Some((a, own)) = self.nilesoft_next.take() {
+            if a.screen < self.screens.len() && a.screen != self.cur {
+                self.use_screen(a.screen);
+            }
             self.pages.menu_own = own;
             self.show_menu(a.hit, a.at, a.keyboard, a.new_rect);
         }
@@ -5868,7 +6168,13 @@ impl App {
                 }
             }
             "setting" => {
+                // A number (a slider's step, a number box) or one of a color picker's many
+                // ("live"): the window shows it already, and the rest of the window hears of it
+                // once the changes pause (below). A widget's or a box's change sent the window
+                // everything again per step (round 26).
+                self.settings_hold = v["value"].is_number() || v["live"].as_bool().unwrap_or(false);
                 self.apply_setting(&v);
+                self.settings_hold = false;
                 // The window shows the new value already, but a page opened later is made from
                 // what it was last sent: sent again once the changes pause.
                 unsafe {
@@ -6209,7 +6515,7 @@ impl App {
                     let cat = c["dbx.rulecat:".len()..].to_string();
                     if let Some(tid) = self.box_by_id(id).and_then(|b| b.tabs.get(tab)).map(|t| t.id) {
                         let exists = self.layout.rules.iter().any(|r| r.kind == "type" && r.op == cat && r.target == tid);
-                        let its: Vec<Item> = self.items.values().cloned().collect();
+                        let its: Vec<Item> = self.items.values().filter(|i| i.source != Source::Folder).cloned().collect();
                         self.change_layout(|l, _| {
                             if exists {
                                 l.rules.retain(|r| !(r.kind == "type" && r.op == cat && r.target == tid));
@@ -6261,7 +6567,11 @@ impl App {
             }
             "dbx.disable" => {
                 self.settings.enabled = false;
-                let _ = self.write_settings();
+                if let Err(e) = self.write_settings() {
+                    log::warn!("could not save the disabled setting: {e}");
+                    self.settings_dirty = true; // shutdown retries the save
+                }
+                crate::guard::notify_disabled(&self.args);
                 if self.desktop_mode && self.args.desktop_dir.is_none() {
                     add_turn_on_verb(&self.settings);
                     nilesoft::unregister();
@@ -6284,12 +6594,12 @@ impl App {
             ItemKind::Folder => 1,
             _ => 2,
         };
-        let name = |i: &Item| i.display_name.to_lowercase();
+        let name = |a: &Item, b: &Item| crate::folderbox::natural(&a.display_name, &b.display_name);
         match by {
-            "size" => keys.sort_by(|a, b| group(a).cmp(&group(b)).then(a.size.cmp(&b.size)).then_with(|| name(a).cmp(&name(b)))),
-            "type" => keys.sort_by(|a, b| group(a).cmp(&group(b)).then_with(|| a.ext.to_lowercase().cmp(&b.ext.to_lowercase())).then_with(|| name(a).cmp(&name(b)))),
-            "modified" => keys.sort_by(|a, b| group(a).cmp(&group(b)).then(b.modified.cmp(&a.modified)).then_with(|| name(a).cmp(&name(b)))),
-            _ => keys.sort_by(|a, b| group(a).cmp(&group(b)).then_with(|| name(a).cmp(&name(b)))),
+            "size" => keys.sort_by(|a, b| group(a).cmp(&group(b)).then(a.size.cmp(&b.size)).then_with(|| name(a, b))),
+            "type" => keys.sort_by(|a, b| group(a).cmp(&group(b)).then_with(|| a.ext.to_lowercase().cmp(&b.ext.to_lowercase())).then_with(|| name(a, b))),
+            "modified" => keys.sort_by(|a, b| group(a).cmp(&group(b)).then(b.modified.cmp(&a.modified)).then_with(|| name(a, b))),
+            _ => keys.sort_by(|a, b| group(a).cmp(&group(b)).then_with(|| name(a, b))),
         }
         let order: Vec<ItemKey> = keys.into_iter().map(|i| i.key.clone()).collect();
         log::info!("sort the desktop by {by}: {} icon(s)", order.len());
@@ -6382,6 +6692,8 @@ impl App {
     /// they are placed or let go now, as a scan would. Pages it has come back with stay
     /// reachable (an undone "turn pages off").
     fn layout_restored(&mut self) {
+        self.screen_sync();
+        self.sync_roll();
         if self.scanned_once {
             let present = self.present_keys();
             self.reconcile_pages(&present);
@@ -7045,8 +7357,8 @@ impl App {
                 let (sx, sy) = self.to_screen(p);
                 let over = unsafe { WindowFromPoint(POINT { x: sx, y: sy }) };
                 let ours = over == self.hwnd || unsafe { GetAncestor(over, GA_ROOT) } == unsafe { GetAncestor(self.hwnd, GA_ROOT) } && !self.desktop_mode;
-                let progman = hide::progman();
-                let desktop_bg = self.desktop_mode && (over == progman || unsafe { GetAncestor(over, GA_ROOT) } == progman);
+                let host = hide::host();
+                let desktop_bg = self.desktop_mode && (over == host || unsafe { GetAncestor(over, GA_ROOT) } == host);
                 if !self.ole_fallback || (!ours && !desktop_bg) {
                     let paths: Vec<String> = keys.iter().filter_map(|k| self.items.get(k)).map(|i| i.parsing_name.clone()).collect();
                     let ghost = self.ghost_pixels(&keys, start);
@@ -7096,13 +7408,15 @@ impl App {
             Drag::Resize { id, start, orig, l, t, r, b } => {
                 let (dx, dy) = (p.x - start.x, p.y - start.y);
                 let mut n = orig;
-                // This box's own cells (a row view: rows, its width free).
+                // This box's own cells (List and Tiles: whole columns of theirs; Details: rows, its
+                // width free).
                 let m = self.metrics_of(Some(id));
+                let col = crate::views::snap_col(m.view);
                 let (snap_w, cell_h, head) = match self.box_by_id(id) {
-                    Some(bx) => (!m.row(), m.cell_h, Self::content_rect(bx).y - bx.rect.y),
+                    Some(bx) => (!m.row() || col.is_some(), m.cell_h, Self::content_rect(bx).y - bx.rect.y),
                     None => (true, m.cell_h, header_h()),
                 };
-                let cell_w = if m.row() { self.grid.cell_w } else { m.cell_w };
+                let cell_w = col.unwrap_or(if m.row() { self.grid.cell_w } else { m.cell_w });
                 let (minw, minh) = (cell_w + 2.0 * PAD, header_h() + 40.0);
                 if l {
                     let x = (orig.x + dx).min(orig.right() - minw);
@@ -7166,18 +7480,22 @@ impl App {
             Drag::Tab { id, tab, start, .. } => {
                 // Over another box: open it if it is rolled up, so its title can take the tab.
                 if let Some(d) = self.header_target(id, p) {
-                    self.hover_reveal(p, true);
+                    self.hover_reveal(&self.hit_test(p), true);
                     let _ = d;
                 }
                 Drag::Tab { id, tab, start, cur: p }
             }
             Drag::None => {
-                self.hover_reveal(p, false);
+                let mut hit = self.hit_test(p);
+                let revealed = self.hover_reveal(&hit, false);
                 self.blend_pointer(p);
                 self.page_pill_hover(p);
                 self.bar_hover(Some(p));
-                let hh = match self.hit_test(p) {
-                    Hit::Header { id, tab, add } => Some((id, tab, add)),
+                if revealed {
+                    hit = self.hit_test(p);
+                }
+                let hh = match &hit {
+                    Hit::Header { id, tab, add } => Some((*id, *tab, *add)),
                     _ => None,
                 };
                 if hh != self.hover_hdr {
@@ -7198,8 +7516,8 @@ impl App {
                     Some((id, Some(t), false)) if self.settings.tabs.hover_switch => self.arm_tab_switch(id, t, 300),
                     _ => self.pending_tab = None,
                 }
-                let h = match self.hit_test(p) {
-                    Hit::Item { key, .. } => Some(key),
+                let h = match &hit {
+                    Hit::Item { key, .. } => Some(key.clone()),
                     _ => None,
                 };
                 if h != self.hover {
@@ -7230,7 +7548,7 @@ impl App {
                     };
                     self.tracking_leave = unsafe { TrackMouseEvent(&mut tme).is_ok() };
                 }
-                self.set_cursor(p);
+                self.set_cursor(p, &hit);
                 Drag::None
             }
         };
@@ -7242,40 +7560,42 @@ impl App {
         After::None
     }
 
-    fn set_cursor(&self, p: Pt) {
+    fn set_cursor(&self, p: Pt, hit: &Hit) {
+        let side = self.side_covers(p);
         // A folder box's back arrow and the title buttons are buttons, not the title to move; a
         // scroll bar lies on the box's resize edge.
-        if self.folder_back_at(p).is_some() || self.title_btn_at(p).is_some() || self.bar_at(p).is_some() {
+        if self.bar_at(p).is_some() || (!side && (self.folder_back_at(p).is_some() || self.title_btn_at(p).is_some())) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_ARROW).ok());
             }
             return;
         }
         if (self.on_field(p) && !(self.search_query().trim().len() > 0 && p.x > self.pill_rect().right() - 34.0))
-            || self.box_search_field().map(|(_, f)| f.contains(p) && p.x < f.right() - 26.0).unwrap_or(false)
+            || (!side && self.box_search_field().is_some_and(|(_, f)| f.contains(p) && p.x < f.right() - 26.0))
         {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
             return;
         }
-        if self.az_bar_at(p).is_some() {
+        if !side && self.az_bar_at(p).is_some() {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_HAND).ok());
             }
             return;
         }
-        if let Some((_, 1, _)) = self.hdr_btn {
+        if !side && matches!(self.hdr_btn, Some((_, 1, _))) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
             return;
         }
         let edge = self.widget_edge_at(p).map(|(id, (l, t, r, b))| Hit::Edge { id, l, t, r, b });
-        let c = match edge.unwrap_or_else(|| self.hit_test(p)) {
-            Hit::Edge { l, t, r, b, .. } => match (l || r, t || b) {
+        let target = edge.as_ref().unwrap_or(hit);
+        let c = match target {
+            Hit::Edge { l, t, r, b, .. } => match (*l || *r, *t || *b) {
                 (true, true) => {
-                    if (l && t) || (r && b) {
+                    if (*l && *t) || (*r && *b) {
                         IDC_SIZENWSE
                     } else {
                         IDC_SIZENESW
@@ -7285,7 +7605,7 @@ impl App {
                 _ => IDC_SIZENS,
             },
             // The title moves the box (tabs move themselves, + adds one).
-            Hit::Header { id, tab: None, add: false } if !self.locks_of(id).position => IDC_SIZEALL,
+            Hit::Header { id, tab: None, add: false } if !self.locks_of(*id).position => IDC_SIZEALL,
             _ => IDC_ARROW,
         };
         unsafe {
@@ -7925,10 +8245,20 @@ impl App {
     // ---------------------------------------------------------------- lifecycle
 
     fn on_explorer_restart(&mut self) {
-        log::info!("TaskbarCreated: Explorer restarted; recreating the surface");
         if !self.desktop_mode {
             return;
         }
+        // Its first taskbar (Deskboxes came up before it), or the main screen has another scale:
+        // the desktop our window is in is still there.
+        let now = hide::host();
+        if !now.is_invalid() && unsafe { IsWindow(Some(self.hwnd)).as_bool() && GetParent(self.hwnd).is_ok_and(|p| p == now) } {
+            log::info!("TaskbarCreated: the same desktop");
+            self.still_over_icons();
+            self.on_display_change();
+            return;
+        }
+        self.live_soon(1000);
+        log::info!("TaskbarCreated: Explorer restarted; recreating the surface");
         self.set_above(false);
         if self.multi_screen() || !self.screens.is_empty() {
             let ms = self.find_monitors();
@@ -7952,7 +8282,7 @@ impl App {
                     self.hwnd = h;
                     self.origin_px = o;
                     let (w, hh) = ((mon.right - mon.left) as u32, (mon.bottom - mon.top) as u32);
-                    self.surf = Surface::new(&self.gpu, h, w, hh).map_err(|e| log::error!("surface: {e}")).ok();
+                    self.surf = Surface::new(&self.gpu, h, w, hh, self.over_wallpaper).map_err(|e| log::error!("surface: {e}")).ok();
                     let _ = windows::Win32::System::Ole::RegisterDragDrop(h, &crate::droptarget::DropTarget::create(h));
                     self.draw();
                     if self.surf.is_some() && self.frame_ok {
@@ -7981,22 +8311,20 @@ impl App {
     ///   taskbar stays hidden until Start is opened (seen 2026-11-20). Put the taskbar back on top.
     /// - Another app: the desktop's selection goes, as the user asked.
     pub fn on_foreground(&mut self, fg: HWND) {
-        if fg.0.is_null() {
-            return;
-        }
         let class = unsafe {
             let mut b = [0u16; 64];
             let n = GetClassNameW(fg, &mut b) as usize;
             String::from_utf16_lossy(&b[..n])
         };
         let desktop = matches!(class.as_str(), "Progman" | "WorkerW");
-        if desktop {
-            if self.desktop_mode {
-                keep_taskbar_on_top();
-                unsafe {
-                    SetTimer(Some(self.msg_hwnd), T_TASKBAR, 300, None);
-                }
-            }
+        if desktop && self.desktop_mode {
+            // Correct the ordering before refreshing widgets or the live wallpaper.
+            self.check_taskbar();
+        }
+        // (It may have covered, or uncovered, what moves.)
+        self.widgets_look();
+        self.live_foreground();
+        if desktop || fg.0.is_null() {
             return;
         }
         let mut pid = 0u32;
@@ -8014,6 +8342,13 @@ impl App {
         }
         self.sel.set.clear();
         self.invalidate();
+    }
+
+    fn check_taskbar(&self) {
+        keep_taskbar_on_top();
+        unsafe {
+            let _ = SetTimer(Some(self.msg_hwnd), T_TASKBAR, 300, None);
+        }
     }
 
     /// At session end: if the autostart would not bring Deskboxes back, show the native icons
@@ -8035,6 +8370,10 @@ impl App {
     fn on_end_session(&mut self) {
         let back = self.desktop_mode && !self.args.no_hide && autostart::intact();
         log::info!("session ends: saving; Explorer's icons {}", if back { "stay hidden" } else { "shown" });
+        if back {
+            // (If HKCU stays loaded across sign-out, a stale volatile flag must not defeat --after.)
+            autostart::forget_came_up();
+        }
         self.keep_hidden = back;
         self.shutdown();
     }
@@ -8045,15 +8384,21 @@ impl App {
         }
         self.widget_edit_close(true);
         self.set_above(false);
+        self.live_stop();
+        crate::seen::unwatch_display();
         self.quitting = true;
         if self.desktop_mode && self.args.desktop_dir.is_none() {
             // (Explorer then makes no more menus of ours; registered again at the next start.)
             nilesoft::unregister();
         }
         crate::anim::stop();
+        crate::widgets::media::watch(false);
         self.end_rename(false);
         self.flush_settings();
         self.save();
+        if self.keep_hidden || self.args.window {
+            self.still_at_end();
+        }
         // The layout and the snapshot are written on a thread of their own: finished before the
         // process goes.
         crate::saver::flush(std::time::Duration::from_secs(15));
@@ -8073,9 +8418,22 @@ impl App {
         log::info!("exit");
     }
 
+    /// Explorer's icons have come back (something else turned them on): they would show through the
+    /// desktop, under ours.
+    pub fn hide_if_shown(&mut self) {
+        if !self.desktop_mode || self.args.no_hide || self.quitting || self.hide_after_scan || self.hide_tries > 0 || !self.scanned_once {
+            return;
+        }
+        if unsafe { IsWindowVisible(hide::listview()).as_bool() } {
+            log::info!("Explorer's icons are on screen again: hidden");
+            let s = hide::set_hidden(true);
+            self.hide_again_if(&s);
+        }
+    }
+
     /// Explorer's icons not hidden yet (its desktop view was not there): tried again each second,
     /// for half a minute.
-    fn hide_again_if(&mut self, s: &hide::IconState) {
+    pub(crate) fn hide_again_if(&mut self, s: &hide::IconState) {
         if s.view_hidden == Some(true) {
             self.hide_tries = 0;
             return;
@@ -8221,7 +8579,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     let (x, y) = lparam_pt(l);
                     app.screen_at(x, y).filter(|_| app.screen_of_hwnd(h).is_some())
                 }
-                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SETFOCUS => app.screen_of_hwnd(h),
+                WM_MOUSEACTIVATE | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SETFOCUS => app.screen_of_hwnd(h),
                 _ => None,
             };
             if let Some(k) = target {
@@ -8246,6 +8604,12 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
         }
         match m {
             WM_NCHITTEST if is_surface => Some(LRESULT(HTCLIENT as isize)),
+            // The host's outside-click hook dismisses the menu on mouse-down. If Windows also
+            // activates our parent for that click, Explorer can raise its desktop over the
+            // taskbar before the flyout finishes closing.
+            WM_MOUSEACTIVATE if is_surface && app.menu.is_some() && (l.0 as u32 >> 16) == WM_LBUTTONDOWN => {
+                Some(LRESULT(MA_NOACTIVATEANDEAT as isize))
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if is_surface => {
                 let (x, y) = lparam_pt(l);
                 app.on_lbutton_down(app.client_dip(x, y), m == WM_LBUTTONDBLCLK);
@@ -8412,6 +8776,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_SETCURSOR if is_surface => Some(LRESULT(1)),
             WM_MOUSELEAVE if is_surface => {
                 app.tracking_leave = false;
+                app.still_resume();
                 app.no_reveal = None;
                 app.update_hdr_btn(Pt { x: -1.0e6, y: -1.0e6 }, None);
                 app.hide_tip();
@@ -8466,6 +8831,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             if let Some((t0, ask)) = app.menu_replay.take() {
                                 if t0.elapsed().as_secs() < 20 {
                                     log::info!("showing the menu the old shell host did not");
+                                    if ask.screen < app.screens.len() && ask.screen != app.cur {
+                                        app.use_screen(ask.screen);
+                                    }
                                     app.replaying_menu = true;
                                     app.show_menu(ask.hit, ask.at, ask.keyboard, ask.new_rect);
                                     app.replaying_menu = false;
@@ -8481,6 +8849,16 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                     app.send_settings(true, fb);
                                     // (Once: one that ends the host must not go round.)
                                     app.settings_asked = None;
+                                }
+                            }
+                            if let Some((t0, id, tab)) = app.color_pick_pending.take() {
+                                if t0.elapsed().as_secs() < 15 {
+                                    app.open_color_picker(id, tab);
+                                }
+                            }
+                            if let Some((t0, ask, body)) = app.pages.dialog_pending.take() {
+                                if t0.elapsed().as_secs() < 15 {
+                                    app.open_dialog(ask, body);
                                 }
                             }
                         }
@@ -8634,12 +9012,20 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     crate::widgets::T_WIDGET => app.widget_timer(),
                     crate::widgets::T_SIDEBAR => app.side_timer(),
                     T_SETTINGS_SYNC => app.settings_sync(),
+                    T_PRIORITY => {
+                        let _ = KillTimer(Some(h), T_PRIORITY);
+                        use windows::Win32::System::Threading::*;
+                        let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+                    }
                     T_PREP => {
                         let _ = KillTimer(Some(h), T_PREP);
                         app.prep_more();
                     }
                     T_SAVE_SETTINGS => app.flush_settings(),
                     T_TASKBAR => keep_taskbar_on_top(),
+                    T_STILL => app.still_timer(),
+                    T_OVER_ICONS => app.still_over_icons(),
+                    T_LIVE => app.live_check(),
                     T_HIDE_RETRY => {
                         let _ = KillTimer(Some(h), T_HIDE_RETRY);
                         if !app.quitting {
@@ -8671,8 +9057,15 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 app.invalidate();
                 None
             }
+            crate::events::WM_APP_LIVE => {
+                // (A few come together; what it does to the windows is done by then.)
+                app.live_soon(150);
+                Some(LRESULT(0))
+            }
             WM_SETTINGCHANGE => {
                 reset_accent();
+                crate::widgets::data::reset_locale();
+                app.live_soon(500);
                 app.invalidate();
                 let light = reg::apps_use_light_theme();
                 if light != app.light {
@@ -8680,6 +9073,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     app.for_each_screen(|a| a.load_wallpaper());
                     app.fx_cache.borrow_mut().clear();
                     app.invalidate();
+                    app.send_settings(false, None);
                 } else if w.0 as u32 == SPI_SETDESKWALLPAPER.0 || w.0 == 0 {
                     SetTimer(Some(app.msg_hwnd), T_WALLPAPER, 250, None);
                 }
@@ -8693,14 +9087,29 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             // The clock was set (or the zone changed), the PC woke from sleep: the clocks show the
             // time now, not at their next tick (timers do not count the time asleep).
             WM_TIMECHANGE => {
+                crate::widgets::data::reset_tz();
                 app.widget_tick();
                 None
             }
             WM_POWERBROADCAST if w.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
+                app.draw_all_again();
                 app.widget_tick();
                 None
             }
+            WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => {
+                if let Some(off) = crate::seen::display_setting(l) {
+                    crate::anim::on_display_power(off);
+                    if off {
+                        app.gpu.trim();
+                    } else {
+                        app.draw_all_again();
+                    }
+                    app.widgets_look();
+                }
+                None
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                crate::anim::refresh_display();
                 // A monitor plugged in or out, another resolution or scale: the screens are made
                 // anew once Windows has settled (`screens.rs`).
                 app.on_display_change();
@@ -8868,7 +9277,7 @@ fn sync_explorer_menus(on: bool, at_start: bool) {
             if at_start {
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }
-            deskboxes_shell::com_sta();
+            let _com = deskboxes_shell::com_sta_guard();
             nilesoft::prepare();
         }
     });
@@ -8914,6 +9323,12 @@ fn is_new_verb(v: &str) -> bool {
 fn keep_taskbar_on_top() {
     unsafe {
         let Ok(progman) = FindWindowW(w!("Progman"), None) else { return };
+        let host = hide::host();
+        let desktop = if host.0.is_null() { progman } else { GetAncestor(host, GA_ROOT) };
+        let foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
+        if foreground != progman && foreground != desktop {
+            return;
+        }
         let mut trays = vec![];
         if let Ok(t) = FindWindowW(w!("Shell_TrayWnd"), None) {
             trays.push(t);
@@ -8929,15 +9344,14 @@ fn keep_taskbar_on_top() {
             let mut n = 0;
             let mut above = false;
             while !h.0.is_null() && n < 400 {
-                if h == progman {
+                if h == progman || h == desktop {
                     above = true;
                     break;
                 }
                 h = GetWindow(h, GW_HWNDPREV).unwrap_or_default();
                 n += 1;
             }
-            if above {
-                let _ = SetWindowPos(t, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if above && SetWindowPos(t, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok() {
                 log::info!("the desktop window was above the taskbar: taskbar put back on top");
             }
         }

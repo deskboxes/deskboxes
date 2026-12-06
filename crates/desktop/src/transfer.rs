@@ -188,8 +188,8 @@ impl App {
             profile: std::env::var("USERPROFILE").unwrap_or_default(),
             main_screen: self.main_screen_id(),
             items,
-            // (Without this PC's usage ping ID and answer.)
-            settings: serde_json::to_value(Settings { telemetry: Default::default(), ..self.settings.clone() }).map_err(|e| e.to_string())?,
+            // (Without this PC's usage ping ID and answer, and the user's keys for data sources.)
+            settings: serde_json::to_value(Settings { telemetry: Default::default(), sources: self.settings.sources.without_keys(), ..self.settings.clone() }).map_err(|e| e.to_string())?,
             layout: serde_json::to_value(&self.layout).map_err(|e| e.to_string())?,
             saved,
         };
@@ -274,6 +274,8 @@ impl App {
         // (This PC's own: Deskboxes is on here.)
         settings.enabled = self.settings.enabled;
         settings.telemetry = self.settings.telemetry.clone();
+        settings.sources.twelvedata_key = self.settings.sources.twelvedata_key.clone();
+        settings.sources.finnhub_key = self.settings.sources.finnhub_key.clone();
         let dir = self.saved_dir();
         for (id, v) in e.saved {
             if persist::layout_path(&dir, &id).exists() {
@@ -290,6 +292,7 @@ impl App {
             }
         }
         self.settings = settings;
+        self.still_forget();
         self.settings_dirty = false;
         if let Err(err) = self.write_settings() {
             log::warn!("import settings: {err}");
@@ -303,10 +306,11 @@ impl App {
         crate::saver::forget_written();
         // Start again on the imported files: the watchdog does it (as after an Explorer restart
         // with nothing on screen); a test window starts itself.
-        if self.args.watchdog_pid.is_none() {
+        let watched = crate::guard::watched(&self.args);
+        if !watched {
             RESPAWN.store(true, Ordering::Release);
         }
-        let code = if self.args.watchdog_pid.is_some() { 4 } else { 0 };
+        let code = if watched { 4 } else { 0 };
         log::info!("import: starting again (exit {code})");
         unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code) };
     }

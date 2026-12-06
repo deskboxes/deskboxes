@@ -15,6 +15,7 @@
 //!           [--no-host]             do not start the shell host
 //!           [--host EXE]            shell host executable
 //!           [--watchdog-pid PID]    started by the watchdog
+//!           [--with-watchdog]       at sign-in: starts its watchdog itself (`guard.rs`)
 //!           [--screens 1200x800,900x700]  (with --window) test windows standing in for
 //!                                   several monitors; closing one is unplugging it
 //!           [--diagnostics]         show the diagnostics overlay (also Ctrl+Shift+F12)
@@ -23,7 +24,7 @@
 //!                                   the autostart entry does not pass it, so off stays off)
 //! deskboxes --restore-icons         panic command: stop Deskboxes, show Explorer's icons
 //! deskboxes --uninstall             restore icons and remove the autostart entry
-//! deskboxes --install-autostart     add the HKCU Run entry (starts the watchdog)
+//! deskboxes --install-autostart     start with Windows (`--with-watchdog`)
 //! ```
 
 #![windows_subsystem = "windows"]
@@ -39,14 +40,19 @@ mod droptarget;
 mod events;
 mod highlight;
 mod iconfx;
+mod live;
 mod logger;
 mod pages;
 mod saved;
 mod saver;
 mod screens;
+mod seen;
+mod still;
 mod scrollbar;
 mod above;
+mod ahead;
 mod folderbox;
+mod guard;
 mod update;
 mod search;
 mod textedit;
@@ -85,6 +91,8 @@ pub struct Args {
     pub no_host: bool,
     pub host: Option<PathBuf>,
     pub watchdog_pid: Option<u32>,
+    pub watchdog_recovery: bool,
+    pub with_watchdog: bool,
     pub restore_icons: bool,
     pub uninstall: bool,
     pub install_autostart: bool,
@@ -95,8 +103,25 @@ pub struct Args {
     pub first_run_template: bool,
     /// Open Settings once the shell host is ready (for checks of the Settings window).
     pub open_settings: bool,
+    /// What moves by itself moves whoever can see it (tests on a desktop of their own).
+    pub watched: bool,
+    /// Compare every frame with all of it drawn anew (tests of what is drawn again; slow).
+    pub check_frames: bool,
+    /// With --window: the last picture of the desktop is shown first, and kept (`still.rs`).
+    pub still: bool,
+    /// With --window: the wallpaper is not drawn, as on the desktop.
+    pub see_through: bool,
     /// Fixture monitors (`--screens 1200x800,900x700`, with --window).
     pub screens: Option<String>,
+}
+
+impl Args {
+    /// The wallpaper is not ours to draw: Explorer's own shows through the windows. (A test window
+    /// has none behind it. DESKBOXES_DRAW_WALLPAPER: drawn all the same, should a Windows not let it
+    /// through.)
+    pub fn over_wallpaper(&self) -> bool {
+        (!self.window || self.see_through) && std::env::var_os("DESKBOXES_DRAW_WALLPAPER").is_none()
+    }
 }
 
 fn parse_args() -> Args {
@@ -122,6 +147,8 @@ fn parse_args() -> Args {
             "--no-host" => a.no_host = true,
             "--host" => a.host = Some(next(&mut i).into()),
             "--watchdog-pid" => a.watchdog_pid = next(&mut i).parse().ok(),
+            "--watchdog-recovery" => a.watchdog_recovery = true,
+            "--with-watchdog" => a.with_watchdog = true,
             "--restore-icons" => a.restore_icons = true,
             "--uninstall" => a.uninstall = true,
             "--install-autostart" => a.install_autostart = true,
@@ -129,6 +156,10 @@ fn parse_args() -> Args {
             "--enable" => a.enable = true,
             "--open-settings" => a.open_settings = true,
             "--first-run-template" => a.first_run_template = true,
+            "--check-frames" => a.check_frames = true,
+            "--watched" => a.watched = true,
+            "--still" => a.still = true,
+            "--see-through" => a.see_through = true,
             "--screens" => a.screens = Some(next(&mut i)),
             other => eprintln!("unknown argument {other}"),
         }
@@ -179,7 +210,7 @@ pub const RUN_VALUE: &str = "Deskboxes";
 fn restore_icons_cmd() -> i32 {
     deskboxes_shell::com_sta();
     unsafe {
-        for (class, wait) in [(w!("DeskboxesWatchdog"), 2000u32), (w!("DeskboxesCore"), 2000u32)] {
+        for (class, wait) in [(deskboxes_shell::autostart::WATCHDOG_WINDOW, 2000u32), (w!("DeskboxesCore"), 2000u32)] {
             while let Ok(h) = FindWindowW(class, None) {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(h, Some(&mut pid));
@@ -223,15 +254,31 @@ fn token_elevated() -> bool {
 }
 
 fn main() {
-    // Never a crash dialog or a "drive not ready" box on the user's screen (the watchdog handles crashes).
+    // Never a crash dialog or a "drive not ready" box on the user's screen (the watchdog handles crashes),
+    // and restrict delay-loaded system DLL resolution to System32.
     unsafe {
         use windows::Win32::System::Diagnostics::Debug::*;
+        use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     }
     let t0 = Instant::now();
     let args = parse_args();
     let paths = Paths::new(&args);
-    logger::init(&paths.logs, t0);
+    let command = args.restore_icons || args.uninstall || args.install_autostart;
+    logger::init(&paths.logs, t0, command);
+    if args.with_watchdog && !command && !guard::only_one() {
+        log::info!("already running (or its watchdog is): nothing to do");
+        log::logger().flush();
+        return;
+    }
+    // (Everything slow from here on, side by side.)
+    let ahead = (!command).then(|| {
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        ahead::Ahead::begin(&args, &paths, t0)
+    });
     log::info!(
         "deskboxes {} start args={:?} elevated={} ({:.0} ms after the process was created)",
         env!("CARGO_PKG_VERSION"),
@@ -251,17 +298,12 @@ fn main() {
     }
     if args.install_autostart {
         let exe = std::env::current_exe().unwrap_or_default();
-        let wd = exe.with_file_name("deskboxes-watchdog.exe");
-        let r = deskboxes_shell::autostart::enable(&wd);
+        let r = deskboxes_shell::autostart::enable(&exe);
         log::info!("--install-autostart: {r:?}");
         std::process::exit(if r.is_ok() { 0 } else { 1 });
     }
-    unsafe {
-        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = windows::Win32::System::Ole::OleInitialize(None);
-    }
-    allow_dark_dialogs();
-    let code = app::run(args, paths, t0);
+    let Some(ahead) = ahead else { return };
+    let code = app::run(args, paths, t0, ahead);
     transfer::respawn_if_wanted();
     log::logger().flush();
     std::process::exit(code);
@@ -287,7 +329,7 @@ fn ms_since_process_created(t0: Instant) -> f64 {
 /// properties) follow the system's dark mode only when the process opts in, as Explorer does:
 /// uxtheme's SetPreferredAppMode (ordinal 135; 1 = follow the system theme), then FlushMenuThemes
 /// (ordinal 136). Without it they were light on a dark desktop (2026-11-20).
-fn allow_dark_dialogs() {
+pub fn allow_dark_dialogs() {
     use windows::core::{w, PCSTR};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     unsafe {

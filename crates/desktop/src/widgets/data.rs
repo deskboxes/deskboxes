@@ -5,8 +5,9 @@
 use deskboxes_core::cal;
 use deskboxes_core::snapshot::IconImage;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Globalization::*;
@@ -14,12 +15,14 @@ use windows::Win32::Globalization::*;
 /// A result from a widget's thread.
 pub enum Got {
     Places { query: String, list: Vec<Place> },
-    Weather { key: String, res: Result<Weather, String> },
-    Quotes { key: String, res: Result<Vec<Quote>, String> },
+    Weather { key: String, gen: u64, res: Result<Weather, String> },
+    Quotes { key: String, gen: u64, partial: bool, res: Result<Vec<Quote>, String> },
     PhotoList { id: u32, gen: u64, files: Vec<PathBuf> },
-    Photo { id: u32, gen: u64, path: PathBuf, img: Option<IconImage> },
+    Photo { id: u32, gen: u64, path: PathBuf, px: (u32, u32), fill: bool, img: Option<IconImage> },
     /// What plays now (None: nothing), and its cover when that changed (Some(None): none).
     Media { now: Option<super::media::Playing>, art: Option<Option<IconImage>> },
+    /// The internet came back: what failed is asked again.
+    Online,
 }
 
 fn post(g: Got) {
@@ -28,6 +31,37 @@ fn post(g: Got) {
 
 pub fn post_widget(g: Got) {
     post(g);
+}
+
+/// Windows' hint of the internet coming back (Wi-Fi joined, a cable put in, waking up): weather
+/// and prices that could not be fetched are asked again then, not minutes later. Started once,
+/// for the process's life.
+pub fn watch_network() {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use windows::Win32::NetworkManagement::IpHelper::NotifyNetworkConnectivityHintChange;
+    use windows::Win32::Networking::WinSock::{NetworkConnectivityLevelHintInternetAccess, NL_NETWORK_CONNECTIVITY_HINT};
+    static STARTED: OnceLock<()> = OnceLock::new();
+    static LEVEL: AtomicI32 = AtomicI32::new(-1);
+    unsafe extern "system" fn hint(_: *const core::ffi::c_void, h: NL_NETWORK_CONNECTIVITY_HINT) {
+        let level = h.ConnectivityLevel.0;
+        let before = LEVEL.swap(level, Ordering::Relaxed);
+        if level == NetworkConnectivityLevelHintInternetAccess.0 && before != level && before != -1 {
+            // (Names may not resolve for a moment yet: asked once soon, and once more after.)
+            let _ = std::thread::Builder::new().name("dbx-online".into()).spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                post(Got::Online);
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                post(Got::Online);
+            });
+        }
+    }
+    STARTED.get_or_init(|| unsafe {
+        let mut handle = windows::Win32::Foundation::HANDLE::default();
+        let e = NotifyNetworkConnectivityHintChange(Some(hint), None, true, &mut handle);
+        if e.0 != 0 {
+            log::warn!("network hints: {}", e.0);
+        }
+    });
 }
 
 // ------------------------------------------------------------------ time
@@ -102,11 +136,36 @@ fn icu() -> Option<&'static (UOpen, USet, UGet, UClose)> {
     .as_ref()
 }
 
+static TZ_CACHE: OnceLock<Mutex<HashMap<String, (i64, Option<i64>)>>> = OnceLock::new();
+static LOCALE_CACHE: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();
+
+pub fn reset_tz() {
+    if let Some(m) = TZ_CACHE.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+pub fn reset_locale() {
+    if let Some(m) = LOCALE_CACHE.get() {
+        m.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// How far zone `tz`'s clocks are from UTC at `utc_ms` (summer time included).
 pub fn zone_offset_ms(tz: &str, utc_ms: f64) -> Option<i64> {
+    let bucket = (utc_ms as i64).div_euclid(60_000);
+    let cache = TZ_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(b, off)) = g.get(tz) {
+            if b == bucket {
+                return off;
+            }
+        }
+    }
     let (open, set, get, close) = icu()?;
     let z: Vec<u16> = tz.encode_utf16().collect();
-    unsafe {
+    let res = unsafe {
         let mut st = 0i32;
         // (1: UCAL_GREGORIAN; 15, 16: the zone's and summer time's offsets.)
         let c = open(z.as_ptr(), z.len() as i32, c"en_US".as_ptr() as *const u8, 1, &mut st);
@@ -114,21 +173,34 @@ pub fn zone_offset_ms(tz: &str, utc_ms: f64) -> Option<i64> {
             if !c.is_null() {
                 close(c);
             }
-            return None;
+            None
+        } else {
+            set(c, utc_ms, &mut st);
+            let off = get(c, 15, &mut st) as i64 + get(c, 16, &mut st) as i64;
+            close(c);
+            (st <= 0).then_some(off)
         }
-        set(c, utc_ms, &mut st);
-        let off = get(c, 15, &mut st) as i64 + get(c, 16, &mut st) as i64;
-        close(c);
-        (st <= 0).then_some(off)
+    };
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= 64 {
+        g.clear();
     }
+    g.insert(tz.to_string(), (bucket, res));
+    res
 }
 
 // ------------------------------------------------------------------ the user's formats
 
 fn locale_info(t: u32) -> String {
+    let cache = LOCALE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(s) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&t) {
+        return s.clone();
+    }
     let mut b = [0u16; 128];
     let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), t, Some(&mut b)) };
-    String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize])
+    let s = String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(t, s.clone());
+    s
 }
 
 /// `n` written with Windows' date pattern `pat` ("dddd, d MMMM") in the user's language.
@@ -207,8 +279,6 @@ pub fn fahrenheit_here() -> bool {
 // ------------------------------------------------------------------ the web
 
 const GEO: &str = "geocoding-api.open-meteo.com";
-const METEO: &str = "api.open-meteo.com";
-const QUOTES: &str = "query1.finance.yahoo.com";
 
 fn get_json(url: &str, host: &str) -> Result<Value, String> {
     let b = crate::update::web_get(url, &[host])?;
@@ -299,62 +369,24 @@ pub struct Weather {
     pub days: Vec<Day>,
 }
 
-/// The weather at (`lat`, `lon`) from Open-Meteo (no key; the national weather services'
-/// models), in °F (`f`) or °C.
-pub fn fetch_weather(key: String, lat: f64, lon: f64, f: bool) {
-    std::thread::spawn(move || {
-        let units = if f { "&temperature_unit=fahrenheit" } else { "" };
-        let url = format!(
-            "https://{METEO}/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day\
-             &hourly=temperature_2m,weather_code,is_day&forecast_hours=24\
-             &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=7&timezone=auto{units}"
-        );
-        let res = get_json(&url, METEO).and_then(|v| {
-            if v["error"].as_bool() == Some(true) {
-                return Err(v["reason"].as_str().unwrap_or("error").to_string());
+/// The weather at (`lat`, `lon`) (`tz` its time zone) from `from`, in °F (`f`) or °C.
+pub fn fetch_weather(key: String, gen: u64, from: super::sources::WeatherFrom, lat: f64, lon: f64, f: bool, tz: String) {
+    let key_fail = key.clone();
+    if std::thread::Builder::new()
+        .name("weather-fetch".into())
+        .spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::sources::weather(&from, lat, lon, f, &tz)))
+                .unwrap_or_else(|_| Err("weather fetch panicked".into()));
+            match &res {
+                Ok(w) => log::info!("weather from {}: {} hours, {} days", from.log_name(), w.hours.len(), w.days.len()),
+                Err(e) => log::warn!("weather: {e}"),
             }
-            let c = &v["current"];
-            let f32of = |x: &Value| x.as_f64().unwrap_or(0.0) as f32;
-            let arr = |o: &Value, k: &str| o[k].as_array().cloned().unwrap_or_default();
-            let h = &v["hourly"];
-            let (ht, htemp, hcode, hday) = (arr(h, "time"), arr(h, "temperature_2m"), arr(h, "weather_code"), arr(h, "is_day"));
-            let hours = (0..ht.len())
-                .map(|i| Hour {
-                    h: ht[i].as_str().and_then(|s| s.get(11..13)).and_then(|s| s.parse().ok()).unwrap_or(0),
-                    temp: htemp.get(i).map(f32of).unwrap_or(0.0),
-                    code: hcode.get(i).and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                    day: hday.get(i).and_then(|x| x.as_u64()).unwrap_or(1) == 1,
-                })
-                .collect();
-            let d = &v["daily"];
-            let (dt, dcode, dmax, dmin, drain) = (arr(d, "time"), arr(d, "weather_code"), arr(d, "temperature_2m_max"), arr(d, "temperature_2m_min"), arr(d, "precipitation_probability_max"));
-            let days = (0..dt.len())
-                .filter_map(|i| {
-                    Some(Day {
-                        date: cal::parse_date(dt[i].as_str()?)?,
-                        code: dcode.get(i).and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-                        max: dmax.get(i).map(f32of).unwrap_or(0.0),
-                        min: dmin.get(i).map(f32of).unwrap_or(0.0),
-                        rain: drain.get(i).map(f32of).unwrap_or(0.0),
-                    })
-                })
-                .collect();
-            if c.is_null() {
-                return Err("no current weather".into());
-            }
-            Ok(Weather {
-                temp: f32of(&c["temperature_2m"]),
-                code: c["weather_code"].as_u64().unwrap_or(0) as u32,
-                day: c["is_day"].as_u64().unwrap_or(1) == 1,
-                hours,
-                days,
-            })
-        });
-        if let Err(e) = &res {
-            log::warn!("weather: {e}");
-        }
-        post(Got::Weather { key, res });
-    });
+            post(Got::Weather { key, gen, res });
+        })
+        .is_err()
+    {
+        post(Got::Weather { key: key_fail, gen, res: Err("no thread".into()) });
+    }
 }
 
 /// A stock, fund or index today.
@@ -384,45 +416,28 @@ impl Quote {
     }
 }
 
-/// Today's prices of `symbols` (Yahoo Finance's chart data: delayed a little, no key).
-pub fn fetch_quotes(key: String, symbols: Vec<String>) {
-    std::thread::spawn(move || {
-        let mut out = vec![];
-        let mut err = None;
-        for s in symbols.iter().take(8) {
-            let url = format!("https://{QUOTES}/v8/finance/chart/{}?range=1d&interval=5m", enc(s));
-            match get_json(&url, QUOTES) {
-                Ok(v) => {
-                    let r = &v["chart"]["result"][0];
-                    let m = &r["meta"];
-                    let Some(price) = m["regularMarketPrice"].as_f64() else {
-                        err = Some(format!("{s}: not found"));
-                        continue;
-                    };
-                    let series: Vec<f32> = r["indicators"]["quote"][0]["close"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
-                    let name = m["shortName"].as_str().or(m["longName"].as_str()).unwrap_or(s).to_string();
-                    let reg = &m["currentTradingPeriod"]["regular"];
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                    let live = matches!((reg["start"].as_i64(), reg["end"].as_i64()), (Some(a), Some(b)) if now >= a && now < b);
-                    out.push(Quote {
-                        symbol: m["symbol"].as_str().unwrap_or(s).to_string(),
-                        name,
-                        price,
-                        prev: m["chartPreviousClose"].as_f64().or(m["previousClose"].as_f64()).unwrap_or(price),
-                        currency: m["currency"].as_str().unwrap_or("").to_string(),
-                        series,
-                        live,
-                    });
-                }
-                Err(e) => {
-                    log::warn!("quote {s}: {e}");
-                    err = Some(e);
-                }
+/// Today's prices of `symbols` from `from` (the prices first, and again with their names when
+/// those come later).
+pub fn fetch_quotes(key: String, gen: u64, from: super::sources::StocksFrom, symbols: Vec<String>) {
+    let key_fail = key.clone();
+    if std::thread::Builder::new()
+        .name("quotes-fetch".into())
+        .spawn(move || {
+            let k = key.clone();
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::sources::quotes(&from, &symbols, &mut |q| post(Got::Quotes { key: k.clone(), gen, partial: true, res: Ok(q) }))
+            }))
+            .unwrap_or_else(|_| Err("quotes fetch panicked".into()));
+            match &res {
+                Ok(q) => log::info!("prices from {}: {} of {} symbols, {} with names, {} with the day's line", from.name(), q.len(), symbols.len(), q.iter().filter(|x| !x.name.is_empty()).count(), q.iter().filter(|x| x.series.len() > 1).count()),
+                Err(e) => log::warn!("prices from {}: {e}", from.name()),
             }
-        }
-        let res = if out.is_empty() { Err(err.unwrap_or_else(|| "no symbols".into())) } else { Ok(out) };
-        post(Got::Quotes { key, res });
-    });
+            post(Got::Quotes { key, gen, partial: false, res });
+        })
+        .is_err()
+    {
+        post(Got::Quotes { key: key_fail, gen, partial: false, res: Err("no thread".into()) });
+    }
 }
 
 // ------------------------------------------------------------------ pictures
@@ -434,7 +449,7 @@ pub fn list_photos(id: u32, gen: u64, dir: PathBuf, sub: bool) {
     std::thread::spawn(move || {
         let mut files = vec![];
         let mut todo = vec![(dir, 0)];
-        while let Some((d, depth)) = todo.pop() {
+        'directories: while let Some((d, depth)) = todo.pop() {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
@@ -448,7 +463,7 @@ pub fn list_photos(id: u32, gen: u64, dir: PathBuf, sub: bool) {
                     files.push(p);
                 }
                 if files.len() >= 5000 {
-                    break;
+                    break 'directories;
                 }
             }
         }
@@ -460,13 +475,21 @@ pub fn list_photos(id: u32, gen: u64, dir: PathBuf, sub: bool) {
 /// Decode picture `path` turned upright (its camera's orientation), at about `px` (w, h)
 /// pixels: covering it (`fill`) or fitting in it.
 pub fn decode_photo(id: u32, gen: u64, path: PathBuf, px: (u32, u32), fill: bool) {
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
-        let img = decode(&path, px, fill).map_err(|e| log::warn!("picture {}: {e}", path.display())).ok();
-        post(Got::Photo { id, gen, path, img });
-    });
+    let p_fail = path.clone();
+    if std::thread::Builder::new()
+        .name("photo-decode".into())
+        .spawn(move || {
+            let init = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            let img = decode(&path, px, fill).map_err(|e| log::warn!("picture {}: {e}", path.display())).ok();
+            if init.is_ok() {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+            post(Got::Photo { id, gen, path, px, fill, img });
+        })
+        .is_err()
+    {
+        post(Got::Photo { id, gen, path: p_fail, px, fill, img: None });
+    }
 }
 
 fn decode(path: &Path, px: (u32, u32), fill: bool) -> windows::core::Result<IconImage> {
@@ -504,17 +527,24 @@ fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec:
             .and_then(|q| {
                 let mut v = StructuredStorage::PROPVARIANT::default();
                 q.GetMetadataByName(windows::core::w!("System.Photo.Orientation"), &mut v).ok()?;
-                let o = v.Anonymous.Anonymous.Anonymous.uiVal;
+                let o = (v.Anonymous.Anonymous.vt == windows::Win32::System::Variant::VT_UI2)
+                    .then(|| v.Anonymous.Anonymous.Anonymous.uiVal);
                 let _ = StructuredStorage::PropVariantClear(&mut v);
-                Some(o)
+                o
             })
             .unwrap_or(1);
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
         let turned = matches!(orient, 5..=8);
         let (uw, uh) = if turned { (h, w) } else { (w, h) };
-        let k = if fill { (px.0 as f32 / uw as f32).max(px.1 as f32 / uh as f32) } else { (px.0 as f32 / uw as f32).min(px.1 as f32 / uh as f32) }.min(1.0);
-        let (sw, sh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+        let max_edge = 2048.0 / w.max(h) as f32;
+        let k = if fill { (px.0 as f32 / uw as f32).max(px.1 as f32 / uh as f32) } else { (px.0 as f32 / uw as f32).min(px.1 as f32 / uh as f32) }
+            .min(1.0)
+            .min(max_edge);
+        let (sw, sh) = (((w as f32 * k).round() as u32).clamp(1, 2048), ((h as f32 * k).round() as u32).clamp(1, 2048));
         let sc = wic.CreateBitmapScaler()?;
         sc.Initialize(&frame, sw, sh, WICBitmapInterpolationModeHighQualityCubic)?;
         let tr = match orient {
@@ -533,7 +563,12 @@ fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec:
         conv.Initialize(&rot, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
         let (mut ow, mut oh) = (0u32, 0u32);
         conv.GetSize(&mut ow, &mut oh)?;
-        let mut bgra = vec![0u8; ow as usize * oh as usize * 4];
+        let bytes = (ow as usize)
+            .checked_mul(oh as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n > 0 && n <= 64 << 20)
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+        let mut bgra = vec![0u8; bytes];
         conv.CopyPixels(std::ptr::null(), ow * 4, &mut bgra)?;
         Ok(IconImage { w: ow, h: oh, bgra })
     }

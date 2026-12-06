@@ -168,7 +168,7 @@ fn our_clsids() -> Vec<String> {
         }
         let mut i = 0;
         loop {
-            let mut name = [0u16; 64];
+            let mut name = [0u16; 256];
             let mut n = name.len() as u32;
             if RegEnumKeyExW(h, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
                 break;
@@ -223,7 +223,13 @@ struct Factory;
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, out: *mut *mut std::ffi::c_void) -> windows::core::Result<()> {
         guard(|| unsafe {
+            if out.is_null() {
+                return Err(E_POINTER.into());
+            }
             *out = std::ptr::null_mut();
+            if iid.is_null() {
+                return Err(E_POINTER.into());
+            }
             if outer.is_some() {
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
@@ -618,6 +624,7 @@ impl Composite {
     /// `pictures`).
     unsafe fn insert(&self, menu: HMENU, mut pos: u32, items: &[Item], (first, last): (u32, u32), ids: &mut Vec<String>, pictures: &mut Vec<isize>) {
         for it in items {
+            let (id_start, picture_start) = (ids.len(), pictures.len());
             let mut text: Vec<u16> = resolve_text(&it.text).encode_utf16().chain(Some(0)).collect();
             let mut mi = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, ..Default::default() };
             if it.separator {
@@ -628,10 +635,9 @@ impl Composite {
                 mi.dwTypeData = PWSTR(text.as_mut_ptr());
                 mi.fType = if it.radio { MFT_RADIOCHECK } else { MFT_STRING };
                 mi.fState = MENU_ITEM_STATE((if it.checked { MFS_CHECKED.0 } else { 0 }) | (if it.disabled { MFS_DISABLED.0 } else { 0 }));
-                if first + (ids.len() as u32) <= last {
-                    mi.wID = first + ids.len() as u32;
-                    ids.push(it.id.clone());
-                }
+                let Some(id) = first.checked_add(ids.len() as u32).filter(|id| *id <= last) else { continue };
+                mi.wID = id;
+                ids.push(it.id.clone());
                 if self.in_explorer {
                     if let Some(b) = picture(it) {
                         mi.fMask |= MIIM_BITMAP;
@@ -649,6 +655,14 @@ impl Composite {
             }
             if InsertMenuItemW(menu, pos, true, &mi).is_ok() {
                 pos += 1;
+            } else {
+                if !mi.hSubMenu.is_invalid() {
+                    let _ = DestroyMenu(mi.hSubMenu);
+                }
+                ids.truncate(id_start);
+                for bitmap in pictures.drain(picture_start..) {
+                    let _ = DeleteObject(HGDIOBJ(bitmap as _));
+                }
             }
         }
     }
@@ -682,9 +696,28 @@ impl Composite {
                 }
             }
             let keys: Vec<(String, bool)> = mine.iter().map(match_key).collect();
+            let view = tx.own.first().map(|s| bare(s)).unwrap_or_default();
+            let sort = tx.own.get(1).map(|s| bare(s)).unwrap_or_default();
             let mut found = vec![];
             for p in index..end {
-                take(menu, p, first, built.ours_at, &mine, &keys, &mut found);
+                let sub = GetSubMenu(menu, p as i32);
+                if sub.is_invalid() {
+                    take_one(menu, p, None, first, built.ours_at, &mine, &keys, &mut found);
+                    continue;
+                }
+                let text = bare(&item_text(menu, p));
+                let group = if !view.is_empty() && text == view {
+                    MenuGroup::View
+                } else if !sort.is_empty() && text == sort {
+                    MenuGroup::Sort
+                } else {
+                    continue;
+                };
+                for child in 0..count(sub) {
+                    if GetSubMenu(sub, child as i32).is_invalid() {
+                        take_one(sub, child, Some(group), first, built.ours_at, &mine, &keys, &mut found);
+                    }
+                }
             }
             built.taken = found;
         }
@@ -699,7 +732,7 @@ impl Composite {
         self.insert(menu, find(&tx.properties, end).unwrap_or(end), &o.before_props, span, &mut ids, &mut pictures);
         self.insert(menu, new.unwrap_or(end), &o.before_new, span, &mut ids, &mut pictures);
         let mut top = o.top.clone();
-        if !top.is_empty() && count(menu) > top.len() as u32 {
+        if !top.is_empty() && count(menu) > index {
             top.push(Item { separator: true, ..Default::default() });
         }
         self.insert(menu, index, &top, span, &mut ids, &mut pictures);
@@ -728,8 +761,23 @@ impl Composite {
     }
 
     unsafe fn invoke(&self, pici: *const CMINVOKECOMMANDINFO) -> windows::core::Result<()> {
+        if pici.is_null() {
+            return Err(E_POINTER.into());
+        }
+        let size = (*pici).cbSize as usize;
+        if size < std::mem::size_of::<CMINVOKECOMMANDINFO>() {
+            return Err(E_INVALIDARG.into());
+        }
         let verb = (*pici).lpVerb.0 as usize;
-        let by_id = verb >> 16 == 0;
+        // The SDK defines CMIC_MASK_UNICODE as SEE_MASK_UNICODE.
+        let wide = if size >= std::mem::size_of::<CMINVOKECOMMANDINFOEX>() && (*pici).fMask & SEE_MASK_UNICODE != 0 {
+            (*(pici.cast::<CMINVOKECOMMANDINFOEX>())).lpVerbW
+        } else {
+            PCWSTR::null()
+        };
+        // A Unicode string takes precedence. A numeric offset, including zero, is in lpVerb.
+        let wide_string = (wide.0 as usize) >> 16 != 0;
+        let by_id = !wide_string && verb >> 16 == 0;
         let off = verb as u32;
         let (ours, taken, new) = {
             let s = self.state();
@@ -751,6 +799,8 @@ impl Composite {
             } else if self.in_explorer {
                 name = verb_of(&i, off);
             }
+        } else if wide_string {
+            name = wide.to_string()?;
         } else if let Ok(s) = (*pici).lpVerb.to_string() {
             name = s;
         }
@@ -788,34 +838,34 @@ impl Composite {
     }
 }
 
-/// Explorer's entry at `pos` (or those in its submenu: View, Sort by), if it is one of `mine` (by
-/// `keys`, `match_key`): noted in `found` (its offset, our id), with our check mark in a submenu
-/// (a radio there: Large icons, Name...) and our text for Undo / Redo.
-unsafe fn take(menu: HMENU, pos: u32, first: u32, theirs: u32, mine: &[Item], keys: &[(String, bool)], found: &mut Vec<(u32, String)>) {
-    let sub = GetSubMenu(menu, pos as i32);
-    if !sub.is_invalid() {
-        for p in 0..count(sub) {
-            if GetSubMenu(sub, p as i32).is_invalid() {
-                take_one(sub, p, true, first, theirs, mine, keys, found);
-            }
-        }
-        return;
-    }
-    take_one(menu, pos, false, first, theirs, mine, keys, found);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuGroup {
+    View,
+    Sort,
 }
 
+/// Match a native entry by its label and its menu position.
 #[allow(clippy::too_many_arguments)]
-unsafe fn take_one(menu: HMENU, pos: u32, in_sub: bool, first: u32, theirs: u32, mine: &[Item], keys: &[(String, bool)], found: &mut Vec<(u32, String)>) {
+unsafe fn take_one(menu: HMENU, pos: u32, group: Option<MenuGroup>, first: u32, theirs: u32, mine: &[Item], keys: &[(String, bool)], found: &mut Vec<(u32, String)>) {
     let off = item_id(menu, pos).wrapping_sub(first);
     if off >= theirs || is_separator(menu, pos) {
         return;
     }
     let t = bare(&item_text(menu, pos));
-    let Some(k) = keys.iter().position(|(key, prefix)| !key.is_empty() && (t == *key || (*prefix && t.starts_with(&format!("{key} "))))) else { return };
+    let Some(k) = keys.iter().zip(mine).position(|((key, prefix), it)| {
+        let expected = if it.id == "showdesktop" || it.id.starts_with("iconsize.") {
+            Some(MenuGroup::View)
+        } else if it.id.starts_with("sort.") {
+            Some(MenuGroup::Sort)
+        } else {
+            None
+        };
+        group == expected && !key.is_empty() && (t == *key || (*prefix && t.starts_with(&format!("{key} "))))
+    }) else { return };
     let it = &mine[k];
     found.push((off, it.id.clone()));
     let mut mi = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, ..Default::default() };
-    if in_sub {
+    if group.is_some() {
         mi.fMask = MIIM_STATE | MIIM_FTYPE;
         if GetMenuItemInfoW(menu, pos, true, &mut mi).is_ok() {
             mi.fState = MENU_ITEM_STATE((mi.fState.0 & !MFS_CHECKED.0) | if it.checked { MFS_CHECKED.0 } else { 0 });
@@ -921,7 +971,13 @@ impl windows::Win32::System::Ole::IObjectWithSite_Impl for Composite_Impl {
 
     fn GetSite(&self, iid: *const GUID, out: *mut *mut std::ffi::c_void) -> windows::core::Result<()> {
         guard(|| unsafe {
+            if out.is_null() {
+                return Err(E_POINTER.into());
+            }
             *out = std::ptr::null_mut();
+            if iid.is_null() {
+                return Err(E_POINTER.into());
+            }
             let site = self.state().site.as_ref().and_then(|a| a.resolve().ok()).ok_or(windows::core::Error::from(E_FAIL))?;
             site.query(iid, out).ok()
         })

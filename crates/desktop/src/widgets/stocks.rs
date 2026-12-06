@@ -4,17 +4,16 @@
 //! after another); a price that changes flashes green or red; an open market's line ends in a
 //! pulsing dot.
 
-use super::gfx::{alpha, linear, polyline, Face};
+use super::gfx::{alpha, polyline, Face};
+use super::sources::{self, StocksFrom};
 use super::{data, size_of, tr, Look, Part, FLASH_S};
 use crate::app::{ease_out, App};
-use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, rgba, Color, Dc};
-use windows::core::Interface;
+use deskboxes_core::{Rect, SourceSettings, Widget};
+use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
 
-pub const DEFAULT: &str = "^GSPC,^IXIC,AAPL,MSFT,NVDA";
-
-pub fn symbols(w: &Widget) -> Vec<String> {
-    let s = if w.opt("symbols").is_empty() { DEFAULT } else { w.opt("symbols") };
+/// Its symbols: the user's, or the source's defaults.
+pub fn symbols(w: &Widget, src: &SourceSettings) -> Vec<String> {
+    let s = if w.opt("symbols").is_empty() { sources::default_symbols(src) } else { w.opt("symbols") };
     s.split(',').map(|x| x.trim().to_uppercase()).filter(|x| !x.is_empty()).take(8).collect()
 }
 
@@ -51,7 +50,7 @@ fn pct(q: &data::Quote) -> String {
 
 /// An index by its name, a stock by its symbol.
 fn title(q: &data::Quote) -> &str {
-    if q.symbol.starts_with('^') {
+    if q.symbol.starts_with('^') && !q.name.is_empty() {
         &q.name
     } else {
         &q.symbol
@@ -76,8 +75,30 @@ fn pulse_phase() -> f32 {
 }
 
 impl App {
+    /// Its prices' key: the source and the symbols.
+    pub(super) fn quotes_key(&self, w: &Widget) -> String {
+        format!("{}|{}", self.settings.sources.stocks, symbols(w, &self.settings.sources).join(","))
+    }
+
+    /// What it waits for from the user: a source, its key, or another key (the one given was
+    /// turned away). The whole widget then opens Settings › Widgets.
+    fn stocks_wants(&self, w: &Widget) -> Option<(&'static str, &'static str)> {
+        let l = self.lang;
+        let from = StocksFrom::of(&self.settings.sources);
+        let (got, err) = self.quotes_of(w);
+        if from == StocksFrom::Nothing {
+            Some((tr(l, "Choose where prices come from", "Wybierz, skąd pobierać notowania"), tr(l, "In Settings › Widgets", "W Ustawieniach › Widżety")))
+        } else if from.wants_key() {
+            Some((tr(l, "Add your key for prices", "Dodaj swój klucz do notowań"), tr(l, "In Settings › Widgets", "W Ustawieniach › Widżety")))
+        } else if got.is_none() && err.map(sources::key_refused).unwrap_or(false) {
+            Some((tr(l, "The key was not accepted", "Klucz nie został przyjęty"), tr(l, "Check it in Settings › Widgets", "Sprawdź go w Ustawieniach › Widżety")))
+        } else {
+            None
+        }
+    }
+
     fn quotes_of(&self, w: &Widget) -> (Option<&Vec<data::Quote>>, Option<&str>) {
-        match self.wid.quotes.get(&symbols(w).join(",")) {
+        match self.wid.quotes.get(&self.quotes_key(w)) {
             Some(f) => (f.got.as_ref(), f.err.as_deref()),
             None => (None, None),
         }
@@ -85,7 +106,16 @@ impl App {
 
     /// Whether one of widget `w`'s markets is open (its line has a live dot).
     pub(super) fn stocks_live(&self, w: &Widget) -> bool {
-        self.quotes_of(w).0.map(|q| q.iter().any(|x| x.live)).unwrap_or(false)
+        let Some(q) = self.quotes_of(w).0 else { return false };
+        let live = |x: &data::Quote| x.live && x.series.len() >= 2;
+        match size_of(w) {
+            "s" => q.get(self.picked(w, q.len())).is_some_and(live),
+            "m" => q.iter().take(3).any(live),
+            _ => {
+                let selected = self.picked(w, q.len());
+                q.get(selected).is_some_and(live) || q.iter().enumerate().filter(|(i, _)| *i != selected).take(3).any(|(_, x)| live(x))
+            }
+        }
     }
 
     fn picked(&self, w: &Widget, n: usize) -> usize {
@@ -93,6 +123,9 @@ impl App {
     }
 
     pub(super) fn stocks_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
+        if self.stocks_wants(w).is_some() {
+            return vec![(rc, Part::Setup)];
+        }
         let (Some(q), _) = self.quotes_of(w) else { return vec![] };
         match size_of(w) {
             "l" => {
@@ -107,6 +140,12 @@ impl App {
     pub(super) fn paint_stocks(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
+        if let Some((t, t2)) = self.stocks_wants(w) {
+            self.glyph(dc, "\u{E9D2}", 24.0, rc.w / 2.0, rc.h / 2.0 - 16.0, look.fg2)?;
+            self.text(dc, t, Face::Text, 13.5, 600, rc.w / 2.0, rc.h / 2.0 + 18.0, 0.5, rc.w - 24.0, look.fg)?;
+            self.text(dc, t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 36.0, 0.5, rc.w - 24.0, look.fg3)?;
+            return Ok(());
+        }
         let Some(qs) = got.filter(|q| !q.is_empty()) else {
             let t = if err.is_some() { tr(l, "Can't get prices", "Nie można pobrać notowań") } else { tr(l, "Getting prices…", "Pobieranie notowań…") };
             self.glyph(dc, "\u{E9D2}", 24.0, rc.w / 2.0, rc.h / 2.0 - 12.0, look.fg3)?;
@@ -248,10 +287,7 @@ impl App {
         let pts: Vec<(f32, f32)> = s.iter().enumerate().map(|(i, v)| pt(i, *v)).collect();
         let f = &self.gpu.factory;
         let py = pt(0, prev).1;
-        unsafe {
-            let b = r::brush(dc, alpha(look.fg3, 0.8 * k))?;
-            dc.DrawLine(super::gfx::v2(at.x, py), super::gfx::v2(at.right(), py), &b, 1.0, &self.gpu.dash);
-        }
+        dc.stroke(Shape::Line(at.x, py, at.right(), py), alpha(look.fg3, 0.8 * k), 1.0, Some(&self.gpu.dash))?;
         let end = pts.last().copied().unwrap_or((at.x, at.y));
         let head_x = at.x + (end.0 - at.x) * k;
         r::push_clip(dc, r::rect(at.x - 4.0, at.y - 6.0, head_x - at.x + 4.0, at.h + 12.0));
@@ -261,12 +297,12 @@ impl App {
                 poly.push((end.0, at.bottom()));
                 poly.push((at.x, at.bottom()));
                 let g = polyline(f, &poly, true)?;
-                let br = linear(dc, 0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.28)), (1.0, alpha(c, 0.0))])?;
-                super::gfx::fill(dc, &g.cast()?, &br);
+                let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.28)), (1.0, alpha(c, 0.0))]);
+                super::gfx::fill(dc, &g, &br)?;
             }
             let g = polyline(f, &pts, false)?;
-            let sh = self.shapes();
-            super::gfx::stroke_c(dc, &g.cast()?, c, if area { 1.8 } else { 1.5 }, &sh.round)
+            let sh = self.shapes()?;
+            super::gfx::stroke_c(dc, &g, c, if area { 1.8 } else { 1.5 }, &sh.round)
         })();
         r::pop_clip(dc);
         res?;

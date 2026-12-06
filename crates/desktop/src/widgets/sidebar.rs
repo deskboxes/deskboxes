@@ -31,7 +31,7 @@ type Dc = deskboxes_render::Dc;
 
 pub const T_SIDEBAR: usize = 63;
 /// Its width: a medium widget (or two small ones) and room around it.
-pub const SIDE_W: f32 = 392.0;
+const SIDE_W: f32 = 392.0;
 /// The widgets' column.
 const INNER: f32 = 344.0;
 /// The glass's inset from the screen's edges, and the widgets' from the glass's (all around, as
@@ -86,10 +86,14 @@ pub struct SideState {
     glide: RefCell<HashMap<u32, (Rect, Rect, Instant)>>,
 }
 
+pub(super) fn side_fits(width: f32) -> bool {
+    width <= INNER + 0.5
+}
+
 /// A widget's size in the sidebar: its own, or medium if it is too wide.
 fn fit_dims(w: &Widget) -> (f32, f32) {
     let d = dims(w);
-    if d.0 <= INNER + 0.5 {
+    if side_fits(d.0) {
         return d;
     }
     let mut m = w.clone();
@@ -189,7 +193,7 @@ impl App {
     }
 
     /// Its glass where it is drawn now (none: rolled up, or not here).
-    fn side_panel(&self) -> Option<Rect> {
+    pub(super) fn side_panel(&self) -> Option<Rect> {
         let s = self.side_strip()?;
         if self.side_out() <= 0.001 {
             return None;
@@ -235,7 +239,7 @@ impl App {
         let Some(strip) = self.side_strip() else { return };
         let panel = strip.inflate(-MARGIN);
         for w in self.layout.sidebar.widgets.iter_mut() {
-            if dims(w).0 > INNER + 0.5 {
+            if !side_fits(dims(w).0) {
                 w.size = "m".into();
             }
         }
@@ -303,10 +307,27 @@ impl App {
         let mut sizes: Vec<(f32, f32)> = others.iter().map(|o| o.1).collect();
         let mut slot = None;
         if over {
-            // Before the first of the others (as they are without it) whose middle is below its own.
+            // Before the first of the others (as they are without it) past the dragged center
+            // (handling both full-width rows and side-by-side Small widgets).
             let (alone, _) = self.side_slots(&sizes);
+            let cx = held.x + held.w / 2.0;
             let cy = held.y + held.h / 2.0 + self.side_scroll_shown();
-            let i = alone.iter().filter(|r| r.y + r.h / 2.0 < cy).count();
+            let i = alone
+                .iter()
+                .position(|r| {
+                    if cy < r.y {
+                        true
+                    } else if cy < r.bottom() {
+                        if r.w < INNER * 0.75 {
+                            cx < r.x + r.w / 2.0
+                        } else {
+                            cy < r.y + r.h / 2.0
+                        }
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(alone.len());
             let d = self.widget_by_id(id).map(fit_dims).unwrap_or((INNER, 164.0));
             sizes.insert(i, d);
             slot = Some(i);
@@ -336,11 +357,12 @@ impl App {
         let to0 = to.offset(0.0, s);
         let mut g = self.wid.side.glide.borrow_mut();
         let now = Instant::now();
-        let e = g.entry(id).or_insert((to0, to0, now - Duration::from_secs(1)));
+        let done = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        let e = g.entry(id).or_insert((to0, to0, done));
         if e.1 != to0 {
             let cur = lerp_rect(e.0, e.1, ease_out(e.2.elapsed().as_secs_f32() / GLIDE_S));
             let far = (cur.x - to0.x).abs().max((cur.y - to0.y).abs()) > 900.0;
-            *e = if far || !crate::pages::windows_animates() { (to0, to0, now - Duration::from_secs(1)) } else { (cur, to0, now) };
+            *e = if far || !crate::pages::windows_animates() { (to0, to0, done) } else { (cur, to0, now) };
             crate::anim::set(true);
         }
         lerp_rect(e.0, e.1, ease_out(e.2.elapsed().as_secs_f32() / GLIDE_S)).offset(0.0, -s)
@@ -366,7 +388,7 @@ impl App {
     }
 
     /// Scrolled to `s`, gliding there from where it is drawn now.
-    fn side_glide_to(&mut self, s: f32) {
+    pub(super) fn side_glide_to(&mut self, s: f32) {
         let from = self.side_scroll_shown();
         self.wid.side.scroll = s;
         self.wid.side.scroll_from = (self.settings.extras.smooth_scroll && (from - s).abs() > 0.5).then(|| (from, Instant::now()));
@@ -472,7 +494,8 @@ impl App {
         let out = self.side_out();
         self.wid.side.open = open;
         let e = if open { out } else { 1.0 - out };
-        self.wid.side.t0 = Some(Instant::now() - Duration::from_secs_f32(ease_out_inv(e) * SLIDE_S));
+        let now = Instant::now();
+        self.wid.side.t0 = Some(now.checked_sub(Duration::from_secs_f32(ease_out_inv(e) * SLIDE_S)).unwrap_or(now));
         if !open {
             if let Some((h, _)) = self.wid.hover.filter(|(h, _)| self.in_sidebar(*h)) {
                 self.wid.hover = None;
@@ -686,6 +709,9 @@ impl App {
             return true;
         }
         if self.side_covers(p) {
+            if let Some((id, edges)) = self.widget_edge_at(p) {
+                return self.widget_resize_start(id, edges, p);
+            }
             return self.widget_at(p).is_none();
         }
         if self.wid.side.open && !self.side_stays() {
@@ -780,9 +806,18 @@ impl App {
     // ---------------------------------------------------------------- drawing
 
     fn side_look(&self) -> Look {
-        let mut lk = self.look(&Widget { kind: "sidebar".into(), ..Default::default() });
-        lk.bg = Bg::Boxes;
+        let opts = &self.layout.sidebar.look;
+        let own = opts.get("bg").is_some_and(|b| b == "glass");
+        let mut lk = self.look(&Widget { kind: "sidebar".into(), opts: opts.clone(), ..Default::default() });
+        if !own {
+            lk.bg = Bg::Boxes;
+        }
         lk
+    }
+
+    /// Its corners (Settings › Widgets: the sidebar's look).
+    fn side_radius(&self) -> f32 {
+        self.layout.sidebar.look.get("radius").and_then(|v| v.parse::<f32>().ok()).map(|r| r.clamp(0.0, 24.0)).unwrap_or(radius() + 4.0)
     }
 
     /// The sidebar (over the boxes and icons) or its handle; its widgets in it.
@@ -796,7 +831,7 @@ impl App {
         }
         if let Some(h) = self.side_handle() {
             let out = self.side_out();
-            let a = (1.0 - out).sqrt() * ta;
+            let a = (1.0 - out).max(0.0).sqrt() * ta;
             if a > 0.002 {
                 self.paint_side_tab(dc, h, out, a)?;
             }
@@ -806,9 +841,11 @@ impl App {
         if layer {
             r::push_layer(dc, rf(panel.inflate(40.0)), ta)?;
         }
-        let rad = radius() + 4.0;
+        let rad = self.side_radius();
         let look = self.side_look();
-        gfx::lift_shadow(dc, panel, rad, 0.7)?;
+        if self.layout.sidebar.look.get("shadow").map(|s| s.as_str()) != Some("off") {
+            gfx::lift_shadow(dc, panel, rad, 0.7)?;
+        }
         self.glass(dc, panel, rad, &look)?;
         r::push_clip(dc, rf(panel.inflate(-1.0)));
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
@@ -870,12 +907,12 @@ impl App {
         let pts = if left { [(cx - hw, cy - hh), (cx + hw, cy), (cx - hw, cy + hh)] } else { [(cx + hw, cy - hh), (cx - hw, cy), (cx + hw, cy + hh)] };
         let g = gfx::polyline(&self.gpu.factory, &pts, false)?;
         let fg = r::Color { a: look.fg.a * (0.78 + 0.22 * hot), ..look.fg };
-        gfx::stroke_c(dc, &windows::core::Interface::cast(&g)?, fg, 2.2, &self.shapes().round)?;
+        let res = self.shapes().and_then(|sh| gfx::stroke_c(dc, &g, fg, 2.2, &sh.round));
         r::pop_clip(dc);
         if layer {
             r::pop_layer(dc);
         }
-        Ok(())
+        res
     }
 
     // ---------------------------------------------------------------- menus and changes
@@ -961,6 +998,7 @@ impl App {
                 }
                 let mut nid = 0;
                 let was_on = self.layout.sidebar.on;
+                let was_pinned = self.layout.sidebar.pinned;
                 self.change_layout(|l, _| {
                     nid = layout::alloc_id(l);
                     l.sidebar.on = true;
@@ -968,7 +1006,7 @@ impl App {
                 });
                 log::info!("widget {nid} ({kind}) added to the sidebar");
                 if !was_on {
-                    self.side_change(|_| {});
+                    self.side_after_change(was_pinned);
                 }
                 self.anim_start(nid, "appear", super::APPEAR_S);
                 self.widget_changed(nid);
@@ -982,6 +1020,10 @@ impl App {
     pub fn side_change(&mut self, f: impl FnOnce(&mut Sidebar)) {
         let was_pinned = self.layout.sidebar.pinned;
         self.change_layout(|l, _| f(&mut l.sidebar));
+        self.side_after_change(was_pinned);
+    }
+
+    fn side_after_change(&mut self, was_pinned: bool) {
         let s = self.layout.sidebar.clone();
         log::info!("sidebar: on {} pinned {} left {} click {} screen '{}' ({} widgets)", s.on, s.pinned, s.left, s.click, s.screen, s.widgets.len());
         self.wid.side.open = false;
@@ -1008,6 +1050,7 @@ impl App {
     pub fn widget_to_sidebar(&mut self, id: u32, into: bool) {
         if into {
             let on = self.layout.sidebar.on;
+            let was_pinned = self.layout.sidebar.pinned;
             self.change_layout(|l, _| {
                 l.sidebar.on = true;
                 if let Some(w) = l.remove_widget(id) {
@@ -1015,7 +1058,7 @@ impl App {
                 }
             });
             if !on {
-                self.side_change(|_| {});
+                self.side_after_change(was_pinned);
             }
             // (Rolled up: it rolls out to show where the widget went.)
             if !self.layout.sidebar.pinned && self.sidebar_here() {
@@ -1042,7 +1085,12 @@ impl App {
     pub fn side_json(&self) -> Value {
         let s = &self.layout.sidebar;
         let screens: Vec<Value> = if self.multi_screen() { self.screens.iter().enumerate().map(|(i, sc)| json!({ "id": i, "name": self.screen_title(&sc.mon.id) })).collect() } else { vec![] };
-        json!({ "on": s.on, "pinned": s.pinned, "left": s.left, "click": s.click, "screen": self.side_screen(), "screens": screens, "count": s.widgets.len() })
+        let look = |k: &str| s.look.get(k).cloned().unwrap_or_default();
+        let num = |k: &str, d: f64| s.look.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+        let st = &self.settings.default_style;
+        json!({ "on": s.on, "pinned": s.pinned, "left": s.left, "click": s.click, "screen": self.side_screen(), "screens": screens, "count": s.widgets.len(),
+                "look": { "bg": look("bg"), "color": look("color"), "opacity": num("opacity", st.opacity as f64), "blur": num("blur", st.blur as f64),
+                          "radius": num("radius", (radius() + 4.0) as f64), "radiusDef": (radius() + 4.0) as f64, "shadow": look("shadow") != "off" } })
     }
 
     /// A change on Settings › Widgets' sidebar part.
@@ -1055,6 +1103,35 @@ impl App {
             "edge" => self.side_change(|x| x.left = s == "left"),
             "open" => self.side_change(|x| x.click = s == "click"),
             "screen" => self.side_command(&format!("dbx.side.screen.{s}")),
+            // Its look: a value, or "" (or null) for the default.
+            k if k.starts_with("look.") => {
+                let k = k[5..].to_string();
+                let v = match val {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => if *b { String::new() } else { "off".into() },
+                    _ => String::new(),
+                };
+                if !matches!(k.as_str(), "bg" | "color" | "opacity" | "blur" | "radius" | "shadow") {
+                    return;
+                }
+                // (Its own glass starts from the boxes' look.)
+                if k == "bg" && v == "glass" && !self.layout.sidebar.look.contains_key("opacity") {
+                    let st = self.settings.default_style.clone();
+                    self.layout.sidebar.look.insert("opacity".into(), st.opacity.to_string());
+                    self.layout.sidebar.look.insert("blur".into(), st.blur.to_string());
+                    if let Some(c) = st.color {
+                        self.layout.sidebar.look.insert("color".into(), format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
+                    }
+                }
+                self.side_change(|x| {
+                    if v.is_empty() {
+                        x.look.remove(&k);
+                    } else {
+                        x.look.insert(k, v);
+                    }
+                });
+            }
             _ => {}
         }
     }
