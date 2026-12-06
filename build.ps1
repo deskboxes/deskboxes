@@ -96,6 +96,28 @@ if ($Installer) {
         foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Copy-Item (Join-Path $crt.FullName $dll) $stage }
         $global:LASTEXITCODE = 0
     }
+    # The symbols of what ships, kept by build (symbol-store layout: <pdb>\<GUID><age>\<pdb>), so
+    # a crash dump from any installed build can be read: out\symbols is a symbol path.
+    Step 'keep symbols' {
+        $syms = Join-Path $root 'out\symbols'
+        $shipped = @((Join-Path $root 'out\Release\shellhost\deskboxes-shellhost.exe')) + ('deskboxes.exe', 'deskboxes-watchdog.exe', 'deskboxes_menu.dll', 'deskboxes-setup.exe' | ForEach-Object { Join-Path $target "release\$_" })
+        foreach ($bin in $shipped) {
+            $bytes = [IO.File]::ReadAllBytes($bin)
+            $at = [Text.Encoding]::ASCII.GetString($bytes).LastIndexOf('RSDS')
+            if ($at -lt 0) { continue }
+            $guid = [Guid]::new([byte[]]$bytes[($at + 4)..($at + 19)]).ToString('N').ToUpper()
+            $age = [BitConverter]::ToUInt32($bytes, $at + 20)
+            # (The record ends with the PDB's path as it was built.)
+            $end = [Array]::IndexOf($bytes, [byte]0, $at + 24)
+            $name = Split-Path ([Text.Encoding]::UTF8.GetString($bytes, $at + 24, $end - $at - 24)) -Leaf
+            $pdb = Join-Path (Split-Path $bin) $name
+            if (-not (Test-Path $pdb)) { Write-Host "   no symbols for $bin"; continue }
+            $dir = Join-Path $syms (Join-Path $name ($guid + ('{0:X}' -f $age)))
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Copy-Item $pdb $dir
+        }
+        $global:LASTEXITCODE = 0
+    }
     Step 'pack installer' {
         $ver = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
         $p = Start-Process (Join-Path $target 'release\deskboxes-setup.exe') -ArgumentList '--pack', "`"$stage`"", "`"$setupOut`"", '--app-version', $ver -NoNewWindow -Wait -PassThru

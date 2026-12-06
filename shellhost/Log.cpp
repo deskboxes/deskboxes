@@ -89,6 +89,57 @@ namespace dbx
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+    // Return addresses as " module+0xOFFSET" each.
+    static std::wstring Frames(void* const* from, USHORT n)
+    {
+        std::wstring s;
+        for (USHORT k = 0; k < n; k++)
+        {
+            HMODULE mod = nullptr;
+            wchar_t name[MAX_PATH] = L"?";
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)from[k], &mod))
+                GetModuleFileNameW(mod, name, MAX_PATH);
+            wchar_t one[96];
+            swprintf_s(one, L" %.60s+0x%llX", PathFindFileNameW(name), (unsigned long long)((const char*)from[k] - (const char*)mod));
+            s += one;
+        }
+        return s;
+    }
+
+    // The crashed thread's calls, from its context (the dump's module offsets alone need the
+    // build's PDB; this names our callers in the log). A broken stack ends the walk.
+    static USHORT CrashStack(const CONTEXT* cx, void** out, USHORT max)
+    {
+        USHORT n = 0;
+#if defined(_M_X64)
+        __try
+        {
+            CONTEXT c = *cx;
+            while (n < max && c.Rip)
+            {
+                out[n++] = (void*)c.Rip;
+                DWORD64 base = 0;
+                if (auto fe = RtlLookupFunctionEntry(c.Rip, &base, nullptr))
+                {
+                    void* handler = nullptr;
+                    DWORD64 frame = 0;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fe, &c, &handler, &frame, nullptr);
+                }
+                else
+                {
+                    // (A leaf: its return address is on top of the stack.)
+                    c.Rip = *(DWORD64*)c.Rsp;
+                    c.Rsp += 8;
+                }
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+#else
+        (void)cx; (void)out; (void)max;
+#endif
+        return n;
+    }
+
     void LogThrown()
     {
         Thrown snap[ARRAYSIZE(g_thrown)];
@@ -103,18 +154,7 @@ namespace dbx
             const Thrown& t = snap[(last - i) % ARRAYSIZE(g_thrown)];
             if (t.thread != GetCurrentThreadId()) continue;
             ++told;
-            std::wstring s;
-            for (USHORT k = 0; k < t.n; k++)
-            {
-                HMODULE mod = nullptr;
-                wchar_t name[MAX_PATH] = L"?";
-                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)t.from[k], &mod))
-                    GetModuleFileNameW(mod, name, MAX_PATH);
-                wchar_t one[96];
-                swprintf_s(one, L" %.60s+0x%llX", PathFindFileNameW(name), (unsigned long long)((const char*)t.from[k] - (const char*)mod));
-                s += one;
-            }
-            Log(L"  thrown %.1f ms ago from:%s", NowMs() - t.at, s.c_str());
+            Log(L"  thrown %.1f ms ago from:%s", NowMs() - t.at, Frames(t.from, t.n).c_str());
         }
     }
 
@@ -174,6 +214,11 @@ namespace dbx
         Log(L"CRASH: %s 0x%08X at %p (%s+0x%llX); exiting without UI", how,
             er ? er->ExceptionCode : 0, er ? er->ExceptionAddress : nullptr, name,
             er && mod ? (unsigned long long)((const char*)er->ExceptionAddress - (const char*)mod) : 0ull);
+        if (ep && ep->ContextRecord)
+        {
+            void* calls[32];
+            if (USHORT n = CrashStack(ep->ContextRecord, calls, ARRAYSIZE(calls))) Log(L"  stack:%s", Frames(calls, n).c_str());
+        }
         LogThrown();
         WriteDump(ep);
         TerminateProcess(GetCurrentProcess(), er ? er->ExceptionCode : code);
