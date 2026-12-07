@@ -104,6 +104,17 @@ fn compositor() -> R<Compositor> {
     Ok(c)
 }
 
+/// Run `f` (on a thread of the system's) once the compositor has put on screen what was set on
+/// this thread so far. It does that when the thread's messages are handled: a busy start puts it
+/// off, and the glass is only holes until then.
+pub fn after_commit(f: impl Fn() + Send + 'static) -> R<()> {
+    let done = compositor()?.RequestCommitAsync()?;
+    done.SetCompleted(&windows_future::AsyncActionCompletedHandler::new(move |_, _| {
+        f();
+        Ok(())
+    }))
+}
+
 struct Pane {
     at: Glass,
     sprite: SpriteVisual,

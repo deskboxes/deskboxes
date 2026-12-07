@@ -435,13 +435,31 @@ impl App {
         }
         let t_paint = t.elapsed().as_secs_f64() * 1000.0;
         *self.paint_memo.borrow_mut() = None;
-        if let Err(e) = surf.glass(&self.gpu, self.glass_live()) {
-            log::warn!("live glass: {e}; a copy of the wallpaper is used");
-            if !self.live.no_glass {
-                self.live.no_glass = true;
-                self.others_dirty = true;
-                crate::anim::request_frame();
+        match surf.glass(&self.gpu, self.glass_live()) {
+            Err(e) => {
+                log::warn!("live glass: {e}; a copy of the wallpaper is used");
+                if !self.live.no_glass {
+                    self.live.no_glass = true;
+                    self.others_dirty = true;
+                    crate::anim::request_frame();
+                }
             }
+            Ok(()) if self.glass_live() && !self.glass_up && !self.glass_asked => {
+                // Told when the compositor shows it (see `glass_up`).
+                let to = self.msg_hwnd.0 as isize;
+                let told = r::after_commit(move || unsafe {
+                    use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::PostMessageW};
+                    let _ = PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_GLASS, WPARAM(0), LPARAM(0));
+                });
+                match told {
+                    Ok(()) => self.glass_asked = true,
+                    Err(e) => {
+                        log::warn!("live glass: not told when it shows ({e})");
+                        self.glass_up = true;
+                    }
+                }
+            }
+            Ok(()) => {}
         }
         if let Some((n, wrong, worst)) = surf.checked() {
             let c = &mut self.stats.checked;
@@ -1232,12 +1250,16 @@ impl App {
             }
             return Ok(true);
         }
-        if self.glass_live() {
-            dc.glass(rf(rr), rad, blur as f32)?;
-            return Ok(true);
-        }
         // (This level's copy not made yet: the closest one there is, rather than none at all.)
         let bd = self.backdrops.get(&blur).or_else(|| self.backdrops.iter().min_by_key(|(k, _)| (**k - blur).abs()).map(|(_, b)| b));
+        if self.glass_live() {
+            dc.glass(rf(rr), rad, blur as f32)?;
+            // Not on screen yet (see `glass_up`): the wallpaper's blurred copy over it meanwhile.
+            if let (false, Some(bd)) = (self.glass_up, bd) {
+                r::fill_with_backdrop(dc, bd, self.backdrop_down as f32 / self.scale, self.mon_offset(), rf(rr), rad)?;
+            }
+            return Ok(true);
+        }
         let Some(bd) = bd else { return Ok(false) };
         r::fill_with_backdrop(dc, bd, self.backdrop_down as f32 / self.scale, self.mon_offset(), rf(rr), rad)?;
         Ok(true)

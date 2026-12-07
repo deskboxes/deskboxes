@@ -238,6 +238,8 @@ impl App {
         // (After: one just found may be over ours.)
         self.live_follow();
         if changed {
+            // (Glass made anew where one is: on screen when the compositor says so.)
+            self.glass_up = false;
             // The glass's blurred copies of the wallpaper: dropped while a live wallpaper is there
             // (the compositor blurs it), needed again when it is gone, or the glass shows the
             // wallpaper through its tint, not blurred.

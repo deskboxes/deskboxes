@@ -11,6 +11,7 @@ deskboxes-core = { workspace = true }
 log = { workspace = true }
 windows-core = { workspace = true }
 windows-numerics = "0.3"
+windows-future = "0.3"
 windows = { workspace = true, features = [
     "Foundation",
     "Foundation_Numerics",
