@@ -2752,7 +2752,6 @@ namespace dbx
 <Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + Str(L"title") + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>)" + beta + LR"(</StackPanel>
 <AutoSuggestBox x:Name="Find" Grid.Column="1" MaxWidth="520" HorizontalAlignment="Stretch" VerticalAlignment="Center" PlaceholderText=")" + Str(L"findPlaceholder") + LR"(" QueryIcon="Find" AutomationProperties.Name=")" + Str(L"findPlaceholder") + LR"("/></Grid>
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="1007" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" OpenPaneLength="250" IsTitleBarAutoPaddingEnabled="False">
-<NavigationView.Resources><SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/><SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent"/></NavigationView.Resources>
 <NavigationView.MenuItems>)";
             // A group's or a grouped page's colorful icon; a page outside the groups has a glyph.
             auto icon = [](const std::wstring& name)
@@ -4111,6 +4110,8 @@ namespace dbx
             bool loading = false;                              // its player is being made
             bool revealed = false;                             // first frame of this play was shown
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
+            winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer clear{ nullptr };   // see Release
+            winrt::event_token clearTick{};
             winrt::weak_ref<mux::UIElement> still;
             winrt::weak_ref<mux::UIElement> player;
             winrt::Windows::Media::Playback::MediaPlayer mp{ nullptr };
@@ -4149,11 +4150,27 @@ namespace dbx
                 CloseClip(mp);
                 loading = false;
                 mp = nullptr;
+                // Its last frame stays until the picture has faded back over it: cleared at once
+                // (another tile's clip starting released this one), the tile showed bare gray
+                // for the fade.
                 Guarded(L"clearing a clip's frame", [&]
                 {
                     if (auto border = player.get().try_as<muxc::Border>())
                         if (auto brush = border.Background().try_as<mux::Media::ImageBrush>())
-                            brush.ImageSource(nullptr);
+                        {
+                            if (!clear) clear = border.DispatcherQueue().CreateTimer();
+                            clear.Stop();
+                            clear.Interval(std::chrono::milliseconds(400));
+                            clear.IsRepeating(false);
+                            if (clearTick) clear.Tick(clearTick);
+                            clearTick = clear.Tick([wb = winrt::make_weak(brush), old = frames](auto const& t, auto&&)
+                                {
+                                    t.Stop();
+                                    // (Not if a new play gave it frames of its own since.)
+                                    if (auto b = wb.get(); b && b.ImageSource() == old) b.ImageSource(nullptr);
+                                });
+                            clear.Start();
+                        }
                 });
                 frames = nullptr;
                 // (A frame still on its way keeps its own.)
