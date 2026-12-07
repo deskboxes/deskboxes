@@ -911,6 +911,16 @@ namespace dbx
         if (v->quick)
             try { v->flyout.AreOpenCloseAnimationsEnabled(false); } catch (winrt::hresult_error const&) {}
         try { v->flyout.Hide(); } catch (winrt::hresult_error const&) {}
+        // Made way for a right-click elsewhere with nothing picked: ended now, not at its Closed
+        // (130-180 ms after Hide even without the animation), which the next menu waits for.
+        // (Its window goes on the next dispatcher turn, as from Closed; Closed then finds it
+        // closed.)
+        if (v->quick && !v->chosen && !v->closed && v->finish)
+        {
+            auto f = v->finish;
+            Guarded(L"menu view: closing it", [&] { f(*v); });
+            return;
+        }
         if (v->closed || !v->window || v->closeCheck) return;
         v->closeCheck = v->window.DispatcherQueue().CreateTimer();
         v->closeCheck.Interval(std::chrono::milliseconds(120));
