@@ -688,7 +688,7 @@ namespace dbx
                 // accent), else this window's accent; or any color.
                 double ow = w.GetNamedNumber(L"outline", 0);
                 x += Card(L"&#xE739;", Str(L"winOutline"), Str(L"winOutlineDesc"),
-                          Combo(L"WinOutline", std::to_wstring((int)ow), { { L"0", Str(L"winOutlineNone") }, { L"1", L"1 px" }, { L"2", L"2 px" }, { L"3", L"3 px" }, { L"4", L"4 px" } }));
+                          NumSlider(L"WinOutline", ow, 0, 4, 1, L"px", 0));
                 if (ow > 0)
                 {
                     std::vector<Swatch> v{ { L"", Mark(L"&#xE790;"), Str(palette.empty() ? L"outlineAccent" : L"winFromScheme") } };
@@ -1151,10 +1151,10 @@ namespace dbx
                     x += Card(L"&#xE790;", Str(L"wSideOutlineColor"), L"", ColorField(L"SideOutlineColor", lk.GetNamedString(L"outlineColor", lk.GetNamedString(L"outlineRgb", L"")).c_str(), v));
                 }
                 if (ol != L"none")
-                    x += Card(L"&#xE739;", Str(L"outlineWidth"), L"", NumSlider(L"SideOutlineW", lk.GetNamedNumber(L"outlineW", 1), 0.5, 4, 0.5, L"px", 1));
+                    x += Card(L"&#xE739;", Str(L"outlineWidth"), L"", NumSlider(L"SideOutlineW", lk.GetNamedNumber(L"outlineW", 1), 0.5, 4, 0.5, L"px", lk.GetNamedNumber(L"outlineWDef", 1)));
             }
-            x += Card(L"&#xE7A8;", Str(L"wSideMargin"), Str(L"wSideMarginDesc"), NumSlider(L"SideMargin", lk.GetNamedNumber(L"margin", 8), 0, 24, 1, L"px", 8));
-            x += Card(L"&#xE740;", Str(L"wSideGap"), L"", NumSlider(L"SideGap", lk.GetNamedNumber(L"gap", 16), 4, 32, 1, L"px", 16));
+            x += Card(L"&#xE7A8;", Str(L"wSideMargin"), Str(L"wSideMarginDesc"), NumSlider(L"SideMargin", lk.GetNamedNumber(L"margin", 8), 0, 24, 1, L"px", lk.GetNamedNumber(L"marginDef", 8)));
+            x += Card(L"&#xE740;", Str(L"wSideGap"), L"", NumSlider(L"SideGap", lk.GetNamedNumber(L"gap", 16), 4, 32, 1, L"px", lk.GetNamedNumber(L"gapDef", 16)));
             return x;
         }
 
@@ -1772,8 +1772,10 @@ namespace dbx
         }
 
         // As winver says it: "Windows 11 25H2 (OS Build 26200.7171)".
-        std::wstring WindowsText()
+        // (Read once: the page is made on every refresh.)
+        const std::wstring& WindowsText()
         {
+            static const std::wstring text = [] {
             std::wstring build = RegText(L"CurrentBuild");
             DWORD ubr = 0, sz = sizeof(ubr);
             RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", RRF_RT_REG_DWORD, nullptr, &ubr, &sz);
@@ -1782,6 +1784,8 @@ namespace dbx
             if (!dv.empty()) x += L" " + dv;
             if (!build.empty()) x += L" (OS Build " + build + (ubr ? L"." + std::to_wstring(ubr) : std::wstring()) + L")";
             return x;
+            }();
+            return text;
         }
 
         std::wstring UrlPart(const std::wstring& s)
@@ -5383,6 +5387,9 @@ namespace dbx
             g_sliders.clear();
             g_colors.clear();
             g_presets.clear();
+            // (The Selection and Menus samples: made again by their own pages' wiring.)
+            g_sel = nullptr;
+            g_menuPreview.reset();
             WireReflow(root);
             WireClip(root, Find<mux::FrameworkElement>(root, L"ClipG_hero"), Find<mux::FrameworkElement>(root, L"Clip_hero"), true);
             WireFind(root);
@@ -5495,7 +5502,7 @@ namespace dbx
                             std::wstring v = o.GetNamedString(r == L"check" ? L"accent" : r == L"separator" ? L"line" : role, L"").c_str();
                             return v.empty() ? std::wstring(o.GetNamedString(L"bg", L"").c_str()) : v;
                         });
-                OnCombo(root, L"WinOutline", [](std::wstring v) { Send(L"window", 0, L"outline", JsonValue::CreateNumberValue(_wtof(v.c_str()))); });
+                OnSlider(root, L"WinOutline", [](double v) { Send(L"window", 0, L"outline", JsonValue::CreateNumberValue(v)); });
                 WireColor(root, L"WinOutlineColor", [] { return g.data.GetNamedObject(L"window", JsonObject()); }, L"outlineColor",
                           [](std::wstring v) { Send(L"window", 0, L"outlineColor", JsonValue::CreateStringValue(v)); },
                           [] { return std::wstring(g.data.GetNamedObject(L"window", JsonObject()).GetNamedString(L"outlineRgb", L"").c_str()); });
@@ -6051,9 +6058,10 @@ namespace dbx
         bool AttrOf(const std::wstring& x, TagRef const& t, const wchar_t* attr, std::wstring& out)
         {
             std::wstring k = std::wstring(L" ") + attr + L"=\"";
-            size_t p = x.find(k, t.lt);
-            if (p == std::wstring::npos || p > t.gt) return false;
-            p += k.size();
+            // (Looked for in the tag alone, not the rest of the page.)
+            size_t at = std::wstring_view(x).substr(t.lt, t.gt - t.lt).find(k);
+            if (at == std::wstring_view::npos) return false;
+            size_t p = t.lt + at + k.size();
             size_t q = x.find(L'"', p);
             if (q == std::wstring::npos || q > t.gt) return false;
             out = AttrText(x.substr(p, q - p));

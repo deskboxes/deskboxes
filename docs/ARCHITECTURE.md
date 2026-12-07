@@ -301,7 +301,7 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 | Backups | `%APPDATA%\Deskboxes\backups\YYYY-MM-DD\` | copy of layouts; first change of each day; keep 7 |
 | Snapshot | `%LOCALAPPDATA%\Deskboxes\snapshot.bin` | binary: header, items (key, names, kind, flags, icon ref, pos), icon pack per DPI/size class (premultiplied BGRA) |
 | Picture of the desktop | `%LOCALAPPDATA%\Deskboxes\still.bin` | per screen: what our windows showed, compressed (`desktop/src/still.rs`, §9) |
-| Logs | `%LOCALAPPDATA%\Deskboxes\logs\deskboxes-N.log` | rolling, 5 × 1 MB, startup phase timings |
+| Logs | `%LOCALAPPDATA%\Deskboxes\logs\deskboxes.log` (+ `deskboxes.1.log`) | started again past 1 MB at start or 2 MB while running, startup phase timings |
 
 - **Atomic writes:** write `X.tmp`, `FlushFileBuffers`, then `ReplaceFileW` (or `MoveFileExW(REPLACE_EXISTING |
   WRITE_THROUGH)`).

@@ -21,10 +21,15 @@ pub(super) fn colors(w: &Widget) -> bool {
 
 /// The weather's key (where and in what units) and its place, if it has one.
 pub fn key_of(w: &Widget) -> Option<(String, f64, f64, bool)> {
+    key_with(w, "")
+}
+
+/// `key_of` after `prefix` (made in one go: asked for several times a frame).
+fn key_with(w: &Widget, prefix: &str) -> Option<(String, f64, f64, bool)> {
     let lat: f64 = w.opt("lat").parse().ok().filter(|x: &f64| x.is_finite())?;
     let lon: f64 = w.opt("lon").parse().ok().filter(|x: &f64| x.is_finite())?;
     let f = units(w) == "f";
-    Some((format!("{lat:.3},{lon:.3},{f}"), lat, lon, f))
+    Some((format!("{prefix}{lat:.3},{lon:.3},{f}"), lat, lon, f))
 }
 
 /// "c" or "f" (the user's country's when not chosen).
@@ -135,7 +140,9 @@ impl App {
     /// The weather's key with its source's (another source's weather is not this one's), and
     /// its place.
     pub(super) fn weather_key(&self, w: &Widget) -> Option<(String, f64, f64, bool)> {
-        key_of(w).map(|(k, lat, lon, f)| (format!("{}|{k}", super::sources::WeatherFrom::id(&self.settings.sources)), lat, lon, f))
+        let mut source = super::sources::WeatherFrom::id(&self.settings.sources);
+        source.push('|');
+        key_with(w, &source)
     }
 
     pub(super) fn weather_of(&self, w: &Widget) -> (Option<&data::Weather>, Option<&str>, bool) {

@@ -450,7 +450,7 @@ impl App {
             return false;
         }
         self.wid.note_scroll.insert(id, to);
-        self.widget_changed(id);
+        self.widget_redraw();
         true
     }
 
@@ -717,7 +717,7 @@ impl App {
             }
         });
         log::info!("widget {id}: a task deleted");
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     fn todo_toggle(&mut self, id: u32, i: usize) {
@@ -790,7 +790,7 @@ impl App {
         if changed {
             log::debug!("widget {}: task to {slot}", w.id);
         }
-        self.widget_changed(w.id);
+        self.widget_redraw();
         true
     }
 
@@ -807,7 +807,7 @@ impl App {
         };
         let shown = self.todo_shown(id);
         let Some(v) = reordered(v, from, &shown, slot) else {
-            self.widget_changed(id);
+            self.widget_changed();
             return;
         };
         if self.editing(id).is_some() {
@@ -821,7 +821,7 @@ impl App {
             }
         });
         log::info!("widget {id}: a task moved");
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     /// Whether the task aimed at can go up, and down, among those shown.
@@ -865,7 +865,7 @@ impl App {
         }
         if by != 0 {
             self.wid.todo_scroll.insert(id, (cur + by).clamp(0, last) as usize);
-            self.widget_changed(id);
+            self.widget_changed();
         }
         true
     }

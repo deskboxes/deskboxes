@@ -1022,11 +1022,6 @@ pub fn caret_at(l: &TextLayout, x: f32) -> u32 {
     }
 }
 
-/// A rounded rectangle's outline in a stroke style (dashes).
-pub fn stroke_round_styled(dc: &Dc, r: RectF, radius: f32, c: Color, width: f32, style: &ID2D1StrokeStyle) -> R<()> {
-    dc.stroke(Shape::Round(r, radius), c, width, Some(style))
-}
-
 /// Draw `f` scaled by `s` around (`cx`, `cy`).
 pub fn scaled<T>(dc: &Dc, cx: f32, cy: f32, s: f32, f: impl FnOnce() -> R<T>) -> R<T> {
     dc.moved(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: cx * (1.0 - s), M32: cy * (1.0 - s) }, f)

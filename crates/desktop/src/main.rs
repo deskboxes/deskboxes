@@ -204,8 +204,6 @@ impl Paths {
     }
 }
 
-pub const RUN_VALUE: &str = "Deskboxes";
-
 /// Stop the watchdog and the core (politely, then forcibly), then show Explorer's icons.
 fn restore_icons_cmd() -> i32 {
     deskboxes_shell::com_sta();

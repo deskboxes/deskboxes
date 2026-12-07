@@ -1173,7 +1173,11 @@ fn seconds_since_sign_in() -> Option<f64> {
         let mut buf = windows::core::PWSTR::null();
         let mut n = 0u32;
         WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), WTS_CURRENT_SESSION, WTSSessionInfo, &mut buf, &mut n).ok()?;
-        if buf.is_null() || (n as usize) < std::mem::size_of::<WTSINFOW>() {
+        if buf.is_null() {
+            return None;
+        }
+        if (n as usize) < std::mem::size_of::<WTSINFOW>() {
+            WTSFreeMemory(buf.0 as _);
             return None;
         }
         let logon = (*(buf.0 as *const WTSINFOW)).LogonTime;
@@ -3166,7 +3170,7 @@ impl App {
     /// The pointer rested on an icon: ask the worker for Explorer's tooltip text.
     fn tip_due(&mut self) {
         // Privacy mode: no names in tooltips either.
-        if !matches!(self.drag, Drag::None) || self.menu.is_some() || self.rename.is_some() || self.privacy_on() {
+        if !matches!(self.drag, Drag::None) || self.menu_up() || self.rename.is_some() || self.privacy_on() {
             return;
         }
         let Some(k) = self.hover.clone() else { return };
@@ -3176,7 +3180,8 @@ impl App {
     }
 
     fn on_info_tip(&mut self, key: ItemKey, text: String) {
-        if self.hover.as_ref() != Some(&key) || !matches!(self.drag, Drag::None) || self.menu.is_some() {
+        // (Privacy mode or a menu may have come on while the worker looked.)
+        if self.hover.as_ref() != Some(&key) || !matches!(self.drag, Drag::None) || self.menu_up() || self.privacy_on() {
             return;
         }
         let Some(name) = self.items.get(&key).map(|i| i.display_name.clone()) else { return };
@@ -4733,10 +4738,11 @@ impl App {
     /// slider is being dragged).
     fn settings_sync(&mut self) {
         unsafe {
+            // (A slider still held: looked at again soon; `dispatch` killed this timer.)
             if GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 {
+                SetTimer(Some(self.msg_hwnd), T_SETTINGS_SYNC, 200, None);
                 return;
             }
-            let _ = KillTimer(Some(self.msg_hwnd), T_SETTINGS_SYNC);
         }
         self.send_settings(false, None);
     }
@@ -5760,7 +5766,7 @@ impl App {
     /// first time, 75 ms after) are loaded before the first right-click on an icon. (The host
     /// builds the desktop background's menu ahead itself.)
     fn warm_item_menu(&mut self) {
-        if self.host_prefetch.is_some() {
+        if self.host_prefetch.is_some() || self.explorer_menus_now() {
             return;
         }
         let ext = |p: &str| std::path::Path::new(p).extension().map(|e| e.to_string_lossy().to_lowercase());
@@ -5796,7 +5802,7 @@ impl App {
         if let Some(h) = &self.host {
             for p in folder.into_iter().chain(picture) {
                 let items = vec![p];
-                let _ = h.send("warm", json!({ "kind": "item", "items": items, "folder": self.folder_arg(), "shift": false, "extra": self.item_extra(&items) }));
+                let _ = h.send("warm", json!({ "kind": "item", "items": items, "folder": self.folder_arg(), "shift": false }));
             }
         }
     }
@@ -5843,10 +5849,8 @@ impl App {
         if items.is_empty() || self.host_prefetch.as_ref().map(|(i, s)| *i == items && *s == shift).unwrap_or(false) {
             return;
         }
-        let _ = h.send(
-            "prefetch",
-            json!({ "kind": "item", "items": items, "folder": self.folder_arg(), "shift": shift, "extra": self.item_extra(&items) }),
-        );
+        // (Deskboxes' own entries are not sent: the host adds the show's own when it shows.)
+        let _ = h.send("prefetch", json!({ "kind": "item", "items": items, "folder": self.folder_arg(), "shift": shift }));
         self.host_prefetch = Some((items, shift));
     }
 
@@ -6194,7 +6198,6 @@ impl App {
                     }
                 }
             }
-            "log" => log::info!("host: {}", v["msg"]),
             "settingsClosed" => {
                 if self.settings_open_request.map(f64::from) == v["id"].as_f64() {
                     self.settings_open_request = None;
@@ -8968,6 +8971,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                     app.settings_asked = Some((Instant::now(), None, shown));
                                 }
                                 app.settings_static_sent = None;
+                                // A dialog it showed is gone unanswered: the next one may come.
+                                if let Some((_, ask)) = app.pages.dialog.take() {
+                                    log::info!("dialog {ask:?} closed with the shell host");
+                                }
                                 app.menu = None;
                                 app.menu_wait = None;
                                 let _ = KillTimer(Some(app.msg_hwnd), T_MENU_WAIT);

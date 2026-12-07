@@ -41,7 +41,19 @@ pub fn keep_unreadable(path: &Path) -> Option<PathBuf> {
 }
 
 pub fn load_settings(path: &Path) -> Settings {
-    let mut s: Settings = match std::fs::read(path) {
+    // A file another program holds for a moment (a scanner, a backup) is read again before the
+    // defaults are taken: they would be saved over the user's settings.
+    let mut read = std::fs::read(path);
+    for _ in 0..10 {
+        match &read {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                read = std::fs::read(path);
+            }
+            _ => break,
+        }
+    }
+    let mut s: Settings = match read {
         Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
             keep_unreadable(path);
             Settings::default()

@@ -307,13 +307,7 @@ impl App {
         if shuffle_changed {
             let cur_path = st.cur.as_ref().map(|(p, _)| p.clone());
             if shuffle {
-                let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
-                for i in (1..st.files.len()).rev() {
-                    x ^= x << 13;
-                    x ^= x >> 7;
-                    x ^= x << 17;
-                    st.files.swap(i, (x % (i as u64 + 1)) as usize);
-                }
+                shuffled(&mut st.files);
             } else {
                 st.files.sort();
             }
@@ -359,14 +353,7 @@ impl App {
         let Some(st) = self.wid.photos.values_mut().find(|s| s.gen == gen) else { return };
         log::info!("photo frame {id}: {} picture(s)", files.len());
         if st.shuffle {
-            // (Fisher–Yates, seeded by the clock.)
-            let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
-            for i in (1..files.len()).rev() {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                files.swap(i, (x % (i as u64 + 1)) as usize);
-            }
+            shuffled(&mut files);
         }
         st.files = files;
         st.listed = true;
@@ -423,5 +410,16 @@ impl App {
         let i = (st.pos as i64 + by as i64).rem_euclid(n as i64) as usize;
         st.dir = by.signum();
         Self::photo_load(st, id, i);
+    }
+}
+
+/// The pictures in a random order (Fisher–Yates, seeded by the clock).
+fn shuffled(files: &mut [PathBuf]) {
+    let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
+    for i in (1..files.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        files.swap(i, (x % (i as u64 + 1)) as usize);
     }
 }
