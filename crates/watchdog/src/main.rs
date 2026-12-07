@@ -346,6 +346,10 @@ fn main() {
         log(&format!("core started pid={}{}", child.pid, std::mem::take(&mut timing)));
         let outcome = supervise(&child);
         pump(); // a disable signal can arrive during the last heartbeat
+        // (Counted for a beta's ping, which says how often the desktop crashed: `count_crash`.)
+        if matches!(outcome, Outcome::Crashed(_) | Outcome::Hung) {
+            deskboxes_shell::telemetry::count_crash(&deskboxes_shell::telemetry::crash_dir(), deskboxes_shell::telemetry::Part::Desktop);
+        }
         if DISABLED_CORE.load(Ordering::SeqCst) == child.pid {
             match outcome {
                 Outcome::Hung => {

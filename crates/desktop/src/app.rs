@@ -1778,7 +1778,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     app.watch_device();
     app.register_above_hotkey();
     app.above_poll();
-    crate::telemetry::set(&app.paths.update, &app.settings.telemetry);
+    // (Beta versions turned on in a version before this one, with their warning: the ping too.)
+    app.telemetry_for_beta();
     crate::update::start(app.paths.update.clone(), app.settings.update.auto, app.settings.update.beta);
     APP.with(|a| *a.borrow_mut() = Some(app));
 
@@ -4992,7 +4993,7 @@ impl App {
             "window": self.window_json(),
             "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position, "collapsed": self.settings.search.collapsed, "moved": self.settings.search.at.is_some() || self.settings.search.width > 0.0 },
             "hide": { "doubleClick": self.settings.hide.double_click },
-            "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId)) },
+            "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId), self.settings.update.beta.then_some(self.paths.update.as_path())), "beta": self.settings.update.beta },
             "update": {
                 "auto": self.settings.update.auto,
                 "beta": self.settings.update.beta,
@@ -5351,9 +5352,12 @@ impl App {
                 }
                 "beta" => {
                     self.settings.update.beta = val.as_bool().unwrap_or(false);
+                    log::info!("beta versions: {}", if self.settings.update.beta { "on" } else { "off" });
                     crate::update::set_beta(self.settings.update.beta);
+                    self.telemetry_for_beta();
                     self.save_settings_soon();
-                    self.settings_sent = self.settings_sig();
+                    // (The ping's switch and what it sends changed with it: shown.)
+                    self.send_settings(false, None);
                 }
                 "now" => crate::update::check_now(),
                 "install" => {
@@ -8979,6 +8983,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                 // it failed): opened again where it was by the next host. Once in
                                 // ten minutes: one that Settings itself ends must not go round.
                                 let shown = app.settings_shown.take();
+                                let settings_open = shown.is_some();
                                 let asked_now = app.settings_asked.as_ref().is_some_and(|(t, ..)| t.elapsed().as_secs() < 15);
                                 if app.settings_open_request.take().is_some() && !asked_now && app.settings_again.is_none_or(|t| t.elapsed().as_secs() > 600) {
                                     app.settings_asked = Some((Instant::now(), None, shown));
@@ -8996,6 +9001,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                 let clean = status.is_some_and(|s| s.success());
                                 if !clean {
                                     log::warn!("the shell host ended with {}", status.map_or("no exit code in time".into(), |s| format!("{:#010X}", s.code().unwrap_or(0) as u32)));
+                                    // (Told by a beta's ping: see `telemetry::count_crash`.)
+                                    let part = if settings_open { deskboxes_shell::telemetry::Part::Settings } else { deskboxes_shell::telemetry::Part::Menus };
+                                    deskboxes_shell::telemetry::count_crash(&app.paths.update, part);
                                 }
                                 // A host that made way on purpose (RecycleWhenIdle: after a sleep,
                                 // Settings closed) is followed at once: there was a second with no
