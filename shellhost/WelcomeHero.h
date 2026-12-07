@@ -308,10 +308,10 @@ namespace whero
             interaction.InsertScalar(L"CenterY", L.FunnelCenter());
 
             Root = c.CreateContainerVisual();
-            // Rounded top corners; light may spill below the hero, onto the page.
+            // As wide as the page, under its rounded top-left corner (the window's edge on the
+            // right); light may spill below the hero, onto the page.
             clip = c.CreateRectangleClip();
             clip.TopLeftRadius({ CornerRadius, CornerRadius });
-            clip.TopRightRadius({ CornerRadius, CornerRadius });
             Root.Clip(clip);
 
             // Everything but the clip shakes when the logo lands.
@@ -820,7 +820,7 @@ namespace whero
         static constexpr float TrailLagMs = 55, TrailOpacity = 0.75f, TrailThickness = 18;
         static constexpr int StarCount = 70;
         static constexpr float StarOpacity = 0.8f, StarTravel = 6200, StarFadeInMs = 90, StarCullDepth = 620;
-        static constexpr float CornerRadius = 7, LightSpill = 480, DomeWidth = 2000, DomeBleed = 24;
+        static constexpr float CornerRadius = 8, LightSpill = 480, DomeWidth = 2000, DomeBleed = 24;
         static constexpr float DomeStopAlphas[6] = { 1.0f, 1.0f, 0.82f, 0.45f, 0.14f, 0.0f };
         static float2 DomeCenter() { return { DomeWidth / 2.0f, DomeBleed - 90.0f }; }
         static float2 DomeRadius() { return { 1000.0f, 420.0f }; }

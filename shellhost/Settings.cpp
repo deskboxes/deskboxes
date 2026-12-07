@@ -2626,7 +2626,17 @@ namespace dbx
                    L"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\">" + (forward ? label + icon : icon + label) + L"</StackPanel></Button>";
         }
 
+        std::wstring WelcomeStepBody(int step);
+
+        // The welcome's first step fills the page edge to edge (its hero as wide as the window,
+        // as PowerToys' welcome); the tour's steps sit within the page's margins.
         std::wstring WelcomeStep(int step)
+        {
+            std::wstring x = WelcomeStepBody(step);
+            return step <= 0 ? x : L"<Grid Margin=\"36,16,36,0\" MaxWidth=\"1000\">" + x + L"</Grid>";
+        }
+
+        std::wstring WelcomeStepBody(int step)
         {
             const int n = (int)std::size(kTour);
             if (step <= 0)
@@ -2644,8 +2654,8 @@ namespace dbx
                        L" ToolTipService.ToolTip=\"" + Str(L"welcomeReplay") + L"\" AutomationProperties.Name=\"" + Str(L"welcomeReplay") + L"\">"
                        L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\"><FontIcon Glyph=\"&#xE768;\" FontSize=\"12\"/>"
                        L"<TextBlock Text=\"" + Str(L"welcomeReplay") + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\"/></StackPanel></Button></Grid>"
-                       L"<TextBlock x:Name=\"WTitle\" Text=\"" + Str(L"welcomeTitle") + L"\" Style=\"{StaticResource TitleLargeTextBlockStyle}\" HorizontalAlignment=\"Center\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"0,20,0,0\" AutomationProperties.HeadingLevel=\"Level1\"/>"
-                       L"<TextBlock x:Name=\"WIntro\" Text=\"" + Str(L"welcomeIntro") + L"\" Style=\"{StaticResource BodyTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" MaxWidth=\"560\" HorizontalAlignment=\"Center\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"0,12,0,0\"/>"
+                       L"<TextBlock x:Name=\"WTitle\" Text=\"" + Str(L"welcomeTitle") + L"\" Style=\"{StaticResource TitleLargeTextBlockStyle}\" HorizontalAlignment=\"Center\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"36,20,36,0\" AutomationProperties.HeadingLevel=\"Level1\"/>"
+                       L"<TextBlock x:Name=\"WIntro\" Text=\"" + Str(L"welcomeIntro") + L"\" Style=\"{StaticResource BodyTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" MaxWidth=\"560\" HorizontalAlignment=\"Center\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"36,12,36,0\"/>"
                        L"<StackPanel x:Name=\"WBtns\" Orientation=\"Horizontal\" Spacing=\"8\" HorizontalAlignment=\"Center\" Margin=\"0,28,0,0\">" +
                        ArrowButton(L"WStart", Str(L"welcomeStart"), true, true, L"0") +
                        L"<Button x:Name=\"WSkip\" MinWidth=\"120\" Content=\"" + Str(L"welcomeSkip") + L"\"/></StackPanel></StackPanel>";
@@ -2730,7 +2740,7 @@ namespace dbx
             // (PageMove inside a plain Grid: the scroller moves its content's composition visual, and
             // Rise moves PageMove's; one element's visual for both crashed the window. Transparent,
             // not empty: the gaps between cards catch the wheel too.)
-            x += std::wstring(L"<Grid Background=\"Transparent\"><Grid x:Name=\"PageMove\"><StackPanel x:Name=\"PageBody\" Spacing=\"4\" Margin=\"") + (welcome ? L"36,16,36,36" : L"36,0,36,36") + L"\" MaxWidth=\"1000\">";
+            x += std::wstring(L"<Grid Background=\"Transparent\"><Grid x:Name=\"PageMove\"><StackPanel x:Name=\"PageBody\" Spacing=\"4\" Margin=\"") + (welcome ? L"0,0,0,36\">" : L"36,0,36,36\" MaxWidth=\"1000\">");
             if (cur->hero) x += Hero(cur);
             x += cur->build();
             x += L"</StackPanel></Grid></Grid></ScrollViewer></Grid>";
