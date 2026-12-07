@@ -240,10 +240,10 @@ def widgets(n):
 
 @icon([('#6FD0FF', '#6A4FE0')])
 def sidebar(n):
-    # The widget sidebar: a screen, its widgets in a column down the right edge.
-    return (f'<rect x="2" y="5" width="44" height="38" rx="7" fill="{g(n, 0)}"/>'
-            f'<rect x="29" y="10" width="12" height="11" rx="3" fill="{WHITE}"/>'
-            f'<rect x="29" y="27" width="12" height="11" rx="3" fill="{WHITE}" fill-opacity="0.8"/>')
+    # The widget sidebar: a tall strip, its widgets stacked in it.
+    return (f'<rect x="11" y="2" width="26" height="44" rx="8" fill="{g(n, 0)}"/>'
+            f'<rect x="16" y="8" width="16" height="15" rx="4" fill="{WHITE}"/>'
+            f'<rect x="16" y="26" width="16" height="15" rx="4" fill="{WHITE}" fill-opacity="0.85"/>')
 
 
 @icon([BLUE, YELLOW, PINK])
