@@ -827,6 +827,9 @@ pub struct TelemetrySettings {
     pub asked: bool,
     /// The random install ID; only there while the ping is on.
     pub id: String,
+    /// On because beta versions are (Settings › Updates: their condition, agreed to there), not
+    /// turned on by the user: off again with them.
+    pub beta: bool,
 }
 
 impl TelemetrySettings {
@@ -835,6 +838,7 @@ impl TelemetrySettings {
     pub fn set(&mut self, on: bool, new_id: impl FnOnce() -> String) -> bool {
         let was = self.clone();
         self.asked = true;
+        self.beta = false;
         if !on {
             self.on = false;
             self.id.clear();
@@ -850,7 +854,21 @@ impl TelemetrySettings {
         if !self.on || self.id.is_empty() {
             self.on = false;
             self.id.clear();
+            self.beta = false;
         }
+    }
+
+    /// Beta versions on or off (agreed to with their warning): the ping comes with them, and goes
+    /// with them unless the user had turned it on. Returns whether anything changed.
+    pub fn for_beta(&mut self, beta: bool, new_id: impl FnOnce() -> String) -> bool {
+        let was = self.clone();
+        if beta && !self.on {
+            self.set(true, new_id);
+            self.beta = self.on;
+        } else if !beta && self.beta {
+            self.set(false, String::new);
+        }
+        *self != was
     }
 }
 
@@ -1321,5 +1339,24 @@ impl Default for TabSettings {
             hover_switch: false,
             combine: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod beta_ping_tests {
+    use super::*;
+
+    #[test]
+    fn the_ping_comes_and_goes_with_betas_unless_the_user_turned_it_on() {
+        let mut t = TelemetrySettings::default();
+        assert!(t.for_beta(true, || "id1".into()));
+        assert!(t.on && t.beta && t.asked && t.id == "id1");
+        assert!(t.for_beta(false, || "x".into()));
+        assert!(!t.on && !t.beta && t.id.is_empty());
+        // The user's own: kept when betas go.
+        t.set(true, || "id2".into());
+        assert!(!t.for_beta(true, || "x".into()));
+        assert!(!t.for_beta(false, || "x".into()));
+        assert!(t.on && !t.beta && t.id == "id2");
     }
 }

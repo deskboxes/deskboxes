@@ -973,7 +973,7 @@ impl App {
                             rep(Report::Done(launched));
                             // Turned on just now: the one "installed" ping.
                             if let Some(id) = o.telemetry.as_deref().filter(|id| !id.is_empty()) {
-                                let r = deskboxes_shell::telemetry::send(id, &p.header.app_version, true);
+                                let r = deskboxes_shell::telemetry::send(id, &p.header.app_version, true, None);
                                 ops::log(&format!("installed ping: {r:?}"));
                             }
                         }

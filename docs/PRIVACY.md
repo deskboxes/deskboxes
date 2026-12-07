@@ -53,6 +53,29 @@ Cloudflare D1 stores the ID, version, event type, and UTC date in the European U
 
 The ping is sent on the basis of your consent (GDPR Article 6(1)(a)), which you can withdraw at any time in Settings. To have what was stored under your ID deleted, or to ask anything about it, open a [discussion](https://github.com/deskboxes/deskboxes/discussions) or contact [ffuzze](https://github.com/ffuzze) on GitHub, with the ID that **See what's sent** shows. Copy it before you turn the ping off. You can also complain to your data protection authority (in Poland, [UODO](https://uodo.gov.pl)).
 
+## Beta versions
+
+Beta versions are unfinished, so they come with the usage ping and a count of crashes. **Settings › Updates › Get beta versions** says so in its warning before it turns on; turning betas on is your yes to both.
+
+### What a beta sends
+
+Once a day, the usage ping with how many times each part of Deskboxes crashed since the last ping:
+
+```json
+{"id":"fa332f51-b0f4-4517-8709-eed2203403ea","version":"0.2.0-beta.1","crashes":{"desktop":0,"menus":1,"settings":0}}
+```
+
+- `desktop`: the desktop (the boxes) closed by itself or stopped answering and was restarted.
+- `menus` and `settings`: the part that shows the menus, or the Settings window, closed by itself.
+
+Nothing else: no crash details, file names, logs or settings. The counts are kept on your PC in `%LOCALAPPDATA%\Deskboxes\update\crashes-desktop`, `crashes-menus` and `crashes-settings` until they're sent. They start from zero when betas are turned on, and a regular version never sends them.
+
+The collector adds up each ID's counts per UTC date and removes them with the rest of the ping after 30 days.
+
+### How to stop it
+
+Turn off **Settings › Updates › Get beta versions**. That stops sending crash counts at once, and turns the ping off and deletes the ID if betas turned it on. If you had the ping on before, it stays on without crash counts. While betas are on, the ping's own switch is locked on. You keep the beta until the next regular version is out, then move to it.
+
 ## Other network requests
 
 | What | Where to | When |

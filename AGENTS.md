@@ -31,9 +31,21 @@ Run commands from the repository root in PowerShell.
 - A release is GitHub's "latest", and every installed copy reads `releases/latest/download/latest.json`. A beta is published as a pre-release, never "latest". Only copies with Settings › Updates › "Get beta versions" on take a beta: they read the release list from the API (`crates/desktop/src/update.rs`).
 - Builds not made by `-Publish` (no `DBX_RELEASE=1`) are dev builds, shown as "<version> beta". They take their own version's release as an update.
 
+### Releasing a beta: ask first
+
+When you finish work in a session and it is committed, **ask the user whether to release it as the next beta**. Don't release one unless they say yes in this conversation, or their first message asked for it. If they say yes:
+
+1. Find the last beta with `gh release list --repo deskboxes/deskboxes`. The next one counts up (`0.2.0-beta.1` → `0.2.0-beta.2`). After `0.2.0` itself is out, the next betas are `0.3.0-beta.N`.
+2. Write `docs\releases\<v>.md` from `TEMPLATE.md`. Put the "This is a beta" warning and the request to report bugs at the top (copy them from the last beta's notes). Then list what changed since the last beta.
+3. Commit, bring the work onto `main` (fast-forward or merge), and run `tools\release.ps1 -Version <v> -Publish` from `main` with a clean tree. The script publishes it as a pre-release.
+4. Check that the release is marked Pre-release on GitHub, and that `releases/latest/download/latest.json` still names the last regular version.
+
+A regular release (`X.Y.Z`, no `-beta`) is made the same way, but only when the user asks for a release by its version.
+
 ## House rules
 
-- Never publish, push, tag, or create a GitHub release unless the user asks for it in this conversation. Commit locally. The opt-in usage ping (`telemetry`) must not go public until the user says so.
+- Never publish, push, tag, or create a GitHub release unless the user asks for it in this conversation. Commit locally.
+- Telemetry is public as of 0.2.0 beta 1 and limited to this. Regular versions send only the opt-in daily usage ping. Betas always send it, adding crash counts per part, and turning betas on is the user's consent. Ask the user before sending anything more or anything else, and describe it in `docs/PRIVACY.md`. The collector is the Cloudflare Worker `deskboxes-telemetry`, kept outside git in `out/telemetry-collector`: test it with `npx wrangler dev --local` before `npx wrangler deploy`.
 - No AI attribution in commits, PRs, or files: no `Co-Authored-By` for an assistant, no "Generated with …". The repository's git email is the GitHub no-reply address; keep it.
 - Most `.rs`, `.cpp`, and i18n files use CRLF line endings. Edit them with an editor tool or a binary-safe script. Git Bash `sed -i` converts them to LF.
 - Every user-visible string goes in `crates/i18n` in English and Polish.

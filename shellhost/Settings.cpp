@@ -706,7 +706,9 @@ namespace dbx
             auto tel = g.data.GetNamedObject(L"telemetry", JsonObject());
             x += Section(Str(L"telemetryHead"));
             x += Note(Str(L"telemetryNote"));
-            x += Card(L"&#xE9D9;", Str(L"telemetry"), Str(L"telemetryDesc"), Toggle(L"Telemetry", tel.GetNamedBoolean(L"on", false)));
+            // (Betas come with it, so while they're on it's locked on: Updates turns both off.)
+            bool telBeta = tel.GetNamedBoolean(L"beta", false);
+            x += Card(L"&#xE9D9;", Str(L"telemetry"), Str(telBeta ? L"telemetryBetaDesc" : L"telemetryDesc"), Toggle(L"Telemetry", tel.GetNamedBoolean(L"on", false), !telBeta));
             x += Card(L"&#xE943;", Str(L"telemetrySent"), Str(L"telemetrySentDesc"), Btn(L"TelemetrySent", Str(L"telemetrySentButton")));
             x += Card(L"&#xE72E;", Str(L"telemetryPolicy"), L"",
                       L"<HyperlinkButton Content=\"PRIVACY.md\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
@@ -2934,6 +2936,89 @@ namespace dbx
                     Send(scope, id, key, JsonValue::CreateBooleanValue(t.IsOn()));
                 });
             }
+        }
+
+        // ------------------------------------------------------------ Updates › Get beta versions
+        // Turned on: a warning first (a beta will crash, the ping that comes with it, where to
+        // report bugs, how to leave), its button usable only after 3 seconds. Off: at once.
+        bool g_betaQuiet = false;  // (the switch set from here, not by the user)
+
+        void SetBetaSwitch(muxc::ToggleSwitch const& t, bool on)
+        {
+            g_betaQuiet = true;
+            t.IsOn(on);
+            g_betaQuiet = false;
+            // Its "On"/"Off" text, beside it (see Toggle).
+            if (auto row = t.Parent().try_as<muxc::StackPanel>(); row && row.Children().Size() > 0)
+                if (auto state = row.Children().GetAt(0).try_as<muxc::TextBlock>())
+                    state.Text(winrt::hstring(Str(on ? L"toggleOn" : L"toggleOff")));
+        }
+
+        std::wstring BetaPara(const std::wstring& text, bool strong = false)
+        {
+            return L"<TextBlock TextWrapping=\"Wrap\" Text=\"" + text + L"\"" + (strong ? L" FontWeight=\"SemiBold\"" : L"") + L"/>";
+        }
+
+        void AskBeta(muxc::ToggleSwitch const& t)
+        {
+            SetBetaSwitch(t, false);
+            muxc::ContentDialog d;
+            d.XamlRoot(t.XamlRoot());
+            if (auto st = mux::Application::Current().Resources().TryLookup(winrt::box_value(L"DefaultContentDialogStyle")))
+                d.Style(st.as<mux::Style>());
+            if (auto top = t.XamlRoot().Content().try_as<mux::FrameworkElement>()) d.RequestedTheme(top.ActualTheme());
+            d.Title(winrt::box_value(winrt::hstring(Str(L"betaAskTitle"))));
+            std::wstring bugs = Str(L"betaAskBugs");
+            if (size_t at = bugs.find(L"{page}"); at != std::wstring::npos) bugs.replace(at, 6, Str(L"pageBug"));
+            d.Content(LoadXaml(L"<StackPanel xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Spacing=\"12\" MaxWidth=\"460\">" +
+                               BetaPara(Str(L"betaAskCrash"), true) + BetaPara(Str(L"betaAskData")) +
+                               L"<HyperlinkButton Padding=\"0\" Content=\"" + Str(L"betaAskPrivacy") +
+                               L"\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md#beta-versions\"/>" +
+                               BetaPara(bugs) + BetaPara(Str(L"betaAskBack")) + L"</StackPanel>"));
+            d.CloseButtonText(winrt::hstring(Str(L"betaAskCancel")));
+            d.DefaultButton(muxc::ContentDialogButton::Close);
+            // Its button after 3 seconds, counting down on it.
+            auto left = std::make_shared<int>(3);
+            auto label = [left] { return winrt::hstring(Str(L"betaAskOk") + (*left > 0 ? L" (" + std::to_wstring(*left) + L")" : L"")); };
+            d.PrimaryButtonText(label());
+            d.IsPrimaryButtonEnabled(false);
+            auto timer = d.DispatcherQueue().CreateTimer();
+            timer.Interval(std::chrono::seconds(1));
+            timer.IsRepeating(true);
+            winrt::weak_ref<muxc::ContentDialog> wd{ d };
+            timer.Tick([left, label, wd](auto const& tm, auto&&)
+                {
+                    auto d = wd.get();
+                    if (!d) { tm.Stop(); return; }
+                    if (--*left <= 0) { tm.Stop(); d.IsPrimaryButtonEnabled(true); }
+                    d.PrimaryButtonText(label());
+                });
+            winrt::weak_ref<muxc::ToggleSwitch> wt{ t };
+            d.PrimaryButtonClick([wt](auto&&, auto&&)
+                {
+                    if (auto t = wt.get()) SetBetaSwitch(t, true);
+                    Send(L"update", 0, L"beta", JsonValue::CreateBooleanValue(true));
+                });
+            d.Closed([timer](auto&&, auto&&) { timer.Stop(); });
+            timer.Start();
+            d.ShowAsync();
+        }
+
+        void WireBeta(mux::FrameworkElement const& root)
+        {
+            if (auto t = Find<muxc::ToggleSwitch>(root, L"UpdateBeta"))
+                t.Toggled([](auto&& sender, auto&&)
+                    {
+                        if (g_betaQuiet || g.wiring) return;
+                        auto t = sender.template as<muxc::ToggleSwitch>();
+                        if (t.IsOn())
+                        {
+                            if (!Guarded(L"the beta question", [&] { AskBeta(t); })) SetBetaSwitch(t, false);
+                            return;
+                        }
+                        SetBetaSwitch(t, false);
+                        Send(L"update", 0, L"beta", JsonValue::CreateBooleanValue(false));
+                    });
         }
 
         void OnClick(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* scope, double id, const wchar_t* key)
@@ -5541,7 +5626,7 @@ namespace dbx
                 OnToggle(root, L"Autostart", L"app", L"autostart");
                 OnToggle(root, L"ExplorerMenus", L"app", L"explorerMenus");
                 OnToggle(root, L"UpdateAuto", L"update", L"auto");
-                OnToggle(root, L"UpdateBeta", L"update", L"beta");
+                WireBeta(root);
                 OnClick(root, L"UpdateNow", L"update", 0, L"now");
                 OnClick(root, L"UpdateInstall", L"update", 0, L"install");
                 OnToggle(root, L"LockAll", L"app", L"lockAll");

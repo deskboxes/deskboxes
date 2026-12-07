@@ -7,12 +7,15 @@ use deskboxes_core::TelemetrySettings;
 use deskboxes_i18n::{t, S};
 use deskboxes_shell::{reg, telemetry};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DAY: u64 = 24 * 3600;
 /// The install ID while the ping is on (None: off).
 static ID: Mutex<Option<String>> = Mutex::new(None);
+/// Beta versions on: the ping says how many times each part crashed (`telemetry::Crashes`).
+static CRASHES: AtomicBool = AtomicBool::new(false);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -29,7 +32,8 @@ fn due(last: u64, now: u64) -> bool {
 
 /// The settings as they are now, for the update thread. Off: when the last ping was is forgotten
 /// too.
-pub fn set(dir: &Path, s: &TelemetrySettings) {
+pub fn set(dir: &Path, s: &TelemetrySettings, beta: bool) {
+    CRASHES.store(beta, Ordering::SeqCst);
     let id = Some(s.id.clone()).filter(|id| s.on && !id.is_empty());
     let enabled = id.is_some();
     let mut g = ID.lock().unwrap_or_else(|p| p.into_inner());
@@ -58,10 +62,14 @@ pub fn daily(dir: &Path) {
     if !due(last, now()) {
         return;
     }
-    match telemetry::send(&me, crate::update::current(), false) {
+    let crashes = CRASHES.load(Ordering::SeqCst).then(|| telemetry::crashes(dir));
+    match telemetry::send(&me, crate::update::current(), false, crashes) {
         Ok(false) => {}
         Ok(true) => {
-            log::info!("usage ping sent");
+            log::info!("usage ping sent{}", crashes.map_or(String::new(), |c| format!(" (crashes {c:?})")));
+            if crashes.is_some() {
+                telemetry::forget_crashes(dir, crashes);
+            }
             // (Not if it was turned off, or off and on again, meanwhile.)
             let g = ID.lock().unwrap_or_else(|p| p.into_inner());
             if g.as_deref() == Some(me.as_str()) {
@@ -86,8 +94,8 @@ pub fn forget_setup_answer() {
 
 /// What Settings › General › See what's sent shows. `none`: what stands for the ID while there is
 /// none.
-pub fn shown_payload(s: &TelemetrySettings, none: &str) -> String {
-    telemetry::payload(if s.id.is_empty() { none } else { &s.id }, crate::update::current(), false)
+pub fn shown_payload(s: &TelemetrySettings, none: &str, beta: Option<&Path>) -> String {
+    telemetry::payload(if s.id.is_empty() { none } else { &s.id }, crate::update::current(), false, beta.map(telemetry::crashes))
 }
 
 impl App {
@@ -95,9 +103,27 @@ impl App {
     pub(crate) fn set_telemetry(&mut self, on: bool) {
         self.settings.telemetry.set(on, telemetry::new_id);
         log::info!("usage ping: {}", if self.settings.telemetry.on { "on" } else { "off" });
-        set(&self.paths.update, &self.settings.telemetry);
+        // (Betas come only with it: off with it.)
+        if !self.settings.telemetry.on && self.settings.update.beta {
+            self.settings.update.beta = false;
+            crate::update::set_beta(false);
+            log::info!("beta versions: off with the usage ping");
+        }
+        set(&self.paths.update, &self.settings.telemetry, self.settings.update.beta);
         self.save_settings_soon();
         self.send_settings(false, None);
+    }
+
+    /// Beta versions on or off (Settings › Updates, after its warning; or on in a version before
+    /// this one): the ping, with crash counts, comes and goes with them. Counting starts afresh.
+    pub(crate) fn telemetry_for_beta(&mut self) {
+        let beta = self.settings.update.beta;
+        if self.settings.telemetry.for_beta(beta, telemetry::new_id) {
+            log::info!("usage ping: {} with beta versions", if self.settings.telemetry.on { "on" } else { "off" });
+            telemetry::forget_crashes(&self.paths.update, None);
+            self.save_settings_soon();
+        }
+        set(&self.paths.update, &self.settings.telemetry, beta);
     }
 
     /// Deskboxes was updated from a version without the ping, and nobody asked yet: ask once,
@@ -105,7 +131,7 @@ impl App {
     /// (A fixture asks only with `DBX_TELEMETRY_ASK`, so test windows get no dialog.)
     pub(crate) fn telemetry_offer(&mut self) {
         let here = if self.args.desktop_dir.is_some() { std::env::var_os("DBX_TELEMETRY_ASK").is_some() } else { self.desktop_mode };
-        if self.settings.telemetry.asked || !here || self.pages.dialog.is_some() {
+        if self.settings.telemetry.asked || self.settings.update.beta || !here || self.pages.dialog.is_some() {
             return;
         }
         let l = self.lang;
@@ -139,8 +165,8 @@ mod tests {
     #[test]
     fn shown_is_what_is_sent() {
         let mut s = TelemetrySettings::default();
-        assert!(shown_payload(&s, "none yet").contains("none yet"));
+        assert!(shown_payload(&s, "none yet", None).contains("none yet"));
         s.set(true, || "abc".into());
-        assert_eq!(shown_payload(&s, "none yet"), telemetry::payload("abc", crate::update::current(), false));
+        assert_eq!(shown_payload(&s, "none yet", None), telemetry::payload("abc", crate::update::current(), false, None));
     }
 }
