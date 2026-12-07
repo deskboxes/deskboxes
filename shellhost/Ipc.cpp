@@ -41,6 +41,7 @@ namespace dbx
         double g_menuId = 0;                // ... of which "show"
         bool g_bgWanted = false;            // a desktop menu is to be built once no menu is open
         JsonObject g_nextShow{ nullptr };   // a "show" that came while a menu was open
+        double g_nextShowAt = 0;            // when it came
         std::atomic<uint64_t> g_prefetchSeq{ 0 };   // prefetches read from the pipe so far
         std::atomic<int> g_showsWaiting{ 0 };       // shows read, not handled yet
         void Prewarm();
@@ -313,6 +314,7 @@ namespace dbx
                 if (g_menuOpen)
                 {
                     Log(L"show %.0f: closing the open menu first", id);
+                    g_nextShowAt = NowMs();
                     if (auto before = std::exchange(g_nextShow, o))
                         SendClosed(Number(before, L"id"), L"", L"a newer one was asked for");
                     HideMenuView(true);
@@ -373,15 +375,25 @@ namespace dbx
                 // show it again, and this one makes way (RecycleWhenIdle).
                 auto nothing = std::make_shared<bool>(false);
                 ev.nothingShown = [nothing] { *nothing = true; RecycleWhenIdle(L"a menu showed nothing"); };
-                ev.done = [id, nothing, desktopBg](const std::wstring& invoked) {
+                ev.done = [id, nothing, desktopBg, m, key, own = r.ownOnly](const std::wstring& invoked) {
                     g_menuOpen = false;
-                    MenuOver(desktopBg);
+                    // Dismissed (nothing run, nothing changed): its shell part is kept for the
+                    // next right-click on the same place, which often comes within a second or
+                    // two, before a new one could be built ahead (130-150 ms at show otherwise).
+                    bool kept = false;
+                    if (invoked.empty() && !*nothing && !own && m->shellOk)
+                    {
+                        if (desktopBg && !g_readyBg) { g_readyBg = m; g_readyBgKey = key; kept = true; }
+                        else if (!desktopBg && !g_prefetched) { g_prefetched = m; g_prefetchKey = key; kept = true; }
+                    }
+                    MenuOver(desktopBg && !kept);
                     SendClosed(id, invoked, *nothing ? L"nothing shown" : nullptr);
                     // The menu asked for while this one was open.
                     if (g_nextShow)
                     {
                         auto next = g_nextShow;
                         g_nextShow = nullptr;
+                        Log(L"show %.0f: the open menu closed in %.0f ms", Number(next, L"id"), NowMs() - g_nextShowAt);
                         // After the old view is torn down (queued by its Closed handler).
                         g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [next] { HandleSafely(next); });
                     }
