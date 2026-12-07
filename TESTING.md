@@ -56,6 +56,8 @@ clouds can differ by 1–6 values, at most 24 of 255, where a part's edge cuts t
 profile); with `--check-frames` the second run logs `CHECK still ... N px differ`, which has to be 0.
 `--see-through` makes a `--window` run leave the wallpaper out, as the desktop does (what is
 behind the window shows). `DESKBOXES_DRAW_WALLPAPER=1` makes the desktop draw it again.
+`DESKBOXES_LIVE_GLASS=1` with `--see-through` takes that wallpaper for a live one: the glass is the
+compositor's, the blurred copy over it until the log says `live glass on screen`.
 
 Fixtures: `target\debug\fixture-gen.exe create <dir> 1000 [--public <dir2> --dups 10]`
 creates them, and `... remove <dir>` deletes exactly what was created. The tool refuses Desktop

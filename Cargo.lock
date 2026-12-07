@@ -59,6 +59,7 @@ dependencies = [
  "log",
  "windows",
  "windows-core",
+ "windows-future",
  "windows-numerics",
 ]
 

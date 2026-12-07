@@ -24,7 +24,7 @@ pub use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout as TextLayout;
 
 mod glass;
 mod list;
-pub use glass::LiveGlass;
+pub use glass::{after_commit, LiveGlass};
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
 
 pub type R<T> = windows::core::Result<T>;

@@ -550,6 +550,12 @@ pub struct App {
     pub wall_unread: bool,
     /// A live wallpaper is on this screen.
     pub wall_live: bool,
+    /// The compositor's blur over a live wallpaper is on screen. Until it is (the compositor puts
+    /// it there when the thread's messages are handled, which a start puts off), the glass is the
+    /// wallpaper's blurred copy over the hole, not the wallpaper sharp through it (`frost`).
+    pub glass_up: bool,
+    /// To be told when it is (`draw_screen_only`).
+    pub glass_asked: bool,
     /// Live wallpapers (`live.rs`).
     pub live: crate::live::Live,
     /// The decoded wallpaper as laid out: (image and its original size, background color,
@@ -1528,6 +1534,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         title_line_h,
         wall: None,
         backdrops: HashMap::new(),
+        glass_up: false,
+        glass_asked: false,
         backdrop_down: BACKDROP_DOWN,
         over_wallpaper,
         wall_unread: false,
@@ -1912,6 +1920,10 @@ impl App {
             self.wall_sig = self.wallpaper_sig_in(&mons);
         }
         let t_fx = ms(t_draw);
+        // (Tests: a `--see-through` window's wallpaper taken for a live one, its glass the compositor's.)
+        if self.over_wallpaper && !self.desktop_mode && std::env::var_os("DESKBOXES_LIVE_GLASS").is_some() {
+            self.wall_live = true;
+        }
         self.ensure_backdrops();
         log::info!(
             "wallpaper '{path}' pos={pos} backdrops={} ({how}; drawn and colors {t_fx:.0} ms, backdrops {:.0} ms); MEM private/working set {:.1?} MB",
@@ -1928,7 +1940,8 @@ impl App {
     /// wallpaper kept in memory (a blur slider used to read and decode the file per step).
     /// Levels no box uses any more are dropped.
     pub fn ensure_backdrops(&mut self) {
-        if self.wall_live {
+        // (Kept until the compositor's blur shows: see `glass_up`.)
+        if self.wall_live && self.glass_up && !self.live.no_glass {
             self.backdrops.clear();
             return;
         }
@@ -9124,6 +9137,21 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 reset_accent();
                 app.invalidate();
                 None
+            }
+            crate::events::WM_APP_GLASS => {
+                app.glass_asked = false;
+                if !app.glass_up {
+                    app.glass_up = true;
+                    log::info!("live glass on screen");
+                    // (The blurred copies under it go, and the frames are drawn without them.)
+                    if app.multi_screen() {
+                        app.for_each_screen(|a| a.ensure_backdrops());
+                    } else {
+                        app.ensure_backdrops();
+                    }
+                    app.invalidate();
+                }
+                Some(LRESULT(0))
             }
             crate::events::WM_APP_LIVE => {
                 // (A few come together; what it does to the windows is done by then.)

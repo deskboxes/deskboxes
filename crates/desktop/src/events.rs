@@ -30,6 +30,8 @@ pub const WM_APP_EXPLORER_PICK: u32 = WM_APP + 11;
 pub const WM_APP_DEVICE_LOST: u32 = WM_APP + 13;
 /// Something about the windows behind the desktop has changed (`live.rs`).
 pub const WM_APP_LIVE: u32 = WM_APP + 14;
+/// The compositor has put the glass over a live wallpaper on screen (`App::frost`).
+pub const WM_APP_GLASS: u32 = WM_APP + 15;
 /// The wallpaper settings in the registry changed (see `watch_wallpaper`).
 pub const WM_APP_WALLPAPER: u32 = WM_APP + 4;
 
