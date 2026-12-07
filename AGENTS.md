@@ -22,3 +22,21 @@ Run commands from the repository root in PowerShell.
 - **Builds:** `.\build.ps1 -Only shellhost` builds the C++ host. `.\build.ps1` builds the full Debug workspace and host, including helpers used by fixture tests. Use `-Release` for performance checks or `-Installer` to build the installer.
 - **Integration:** After a Debug build, use `.\tools\core-check.ps1` for desktop interactions, `.\tools\ipc-smoke.ps1` for the host pipe, or `.\tools\menu-view-check.ps1 -Only txt -Quiet` for the text-file menu. Use `TESTING.md` §A to select other checks and inspect the script's parameters for its expected build configuration.
 - **Desktop safety:** Use generated fixtures in a temporary directory and run the app non-elevated with `--desktop-dir <fixture> --window` for interactive checks. Before a real-desktop or Explorer-restart test, read the safety section in `TESTING.md`. The recovery command is `deskboxes.exe --restore-icons`.
+
+## Versions and releases
+
+- The version lives once, in the workspace `Cargo.toml`; `tools\release.ps1` bumps it.
+- Numbering is semver. `0.2.0` is a release. `0.2.0-beta.1`, `0.2.0-beta.2`, … are betas of it (shown "0.2.0 beta 1") and come before `0.2.0`. Never use `X.Y.Z-N` for a fix: a version with `-` counts as older than `X.Y.Z`. A fix is the next patch (`0.2.1`).
+- `tools\release.ps1 -Version <v>` builds the installer and `latest.json` without publishing. Add `-Publish` to tag, push, and create the GitHub release from `main`. It needs `docs\releases\<v>.md` (see `TEMPLATE.md`).
+- A release is GitHub's "latest", and every installed copy reads `releases/latest/download/latest.json`. A beta is published as a pre-release, never "latest". Only copies with Settings › Updates › "Get beta versions" on take a beta: they read the release list from the API (`crates/desktop/src/update.rs`).
+- Builds not made by `-Publish` (no `DBX_RELEASE=1`) are dev builds, shown as "<version> beta". They take their own version's release as an update.
+
+## House rules
+
+- Never publish, push, tag, or create a GitHub release unless the user asks for it in this conversation. Commit locally. The opt-in usage ping (`telemetry`) must not go public until the user says so.
+- No AI attribution in commits, PRs, or files: no `Co-Authored-By` for an assistant, no "Generated with …". The repository's git email is the GitHub no-reply address; keep it.
+- Most `.rs`, `.cpp`, and i18n files use CRLF line endings. Edit them with an editor tool or a binary-safe script. Git Bash `sed -i` converts them to LF.
+- Every user-visible string goes in `crates/i18n` in English and Polish.
+- Settings pictures are drawn (`tools/art`), never screenshots.
+- Don't open windows on the user's screen while they work. Check the UI on a hidden desktop or with captures, and never run GPU or WinUI stress tests without asking: they have frozen the PC.
+- Work the user rejected stays reverted; don't redo it unless they ask.
