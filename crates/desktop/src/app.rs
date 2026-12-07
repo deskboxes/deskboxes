@@ -1651,7 +1651,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant) -> i32 {
     app.watch_device();
     app.register_above_hotkey();
     app.above_poll();
-    crate::update::start(app.paths.update.clone(), app.settings.update.auto);
+    crate::update::start(app.paths.update.clone(), app.settings.update.auto, app.settings.update.beta);
     APP.with(|a| *a.borrow_mut() = Some(app));
 
     let mut msg = MSG::default();
@@ -4683,8 +4683,9 @@ impl App {
             "hide": { "doubleClick": self.settings.hide.double_click },
             "update": {
                 "auto": self.settings.update.auto,
+                "beta": self.settings.update.beta,
                 "status": &upd,
-                "version": crate::update::current(),
+                "version": crate::update::version_text(),
             },
             "above": { "hotkey": self.settings.above.hotkey, "corner": self.settings.above.corner, "dim": self.settings.above.dim, "sidebar": self.settings.above.sidebar, "hotkeyOk": self.above_hotkey_ok },
             "pages": self.pages_json(),
@@ -4991,6 +4992,12 @@ impl App {
                 "auto" => {
                     self.settings.update.auto = val.as_bool().unwrap_or(true);
                     crate::update::set_auto(self.settings.update.auto);
+                    self.save_settings_soon();
+                    self.settings_sent = self.settings_sig();
+                }
+                "beta" => {
+                    self.settings.update.beta = val.as_bool().unwrap_or(false);
+                    crate::update::set_beta(self.settings.update.beta);
                     self.save_settings_soon();
                     self.settings_sent = self.settings_sig();
                 }

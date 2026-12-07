@@ -18,6 +18,12 @@
 //! Settings › Updates also shows what changed: the newest release's notes, read from GitHub's
 //! API with each check (best effort, kept in `state.json` for offline use; `DBX_UPDATE_NOTES`
 //! points tests at a local copy).
+//!
+//! Betas (Settings › Updates › "Get beta updates"): versions such as `0.2.0-beta.1`, shown as
+//! "0.2.0 beta 1", published by `tools\release.ps1` as GitHub *pre-releases*, which GitHub's
+//! "latest" never points at. With betas on, a check reads the list of releases from GitHub's API
+//! instead and takes the newest version there, a beta or not (its own `latest.json` and notes),
+//! so a beta copy still gets the stable release that follows. See AGENTS.md › Versions and releases.
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -29,6 +35,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const FEED: &str = "https://github.com/deskboxes/deskboxes/releases/latest/download/latest.json";
 /// The newest release (its notes): GitHub's REST API.
 const NOTES: &str = "https://api.github.com/repos/deskboxes/deskboxes/releases/latest";
+/// The newest releases, pre-releases (betas) too: GitHub's REST API (60 requests an hour without
+/// a sign-in; a check a day reads it once).
+const RELEASES: &str = "https://api.github.com/repos/deskboxes/deskboxes/releases?per_page=20";
 const DAY: u64 = 24 * 3600;
 const MAX_SETUP: u64 = 200 * 1024 * 1024;
 
@@ -61,14 +70,24 @@ struct Notes {
     date: String,
 }
 
-/// GitHub's release object: only what is shown.
-#[derive(Deserialize)]
+/// GitHub's release object: only what is used.
+#[derive(Deserialize, Clone)]
 struct Release {
     tag_name: String,
     #[serde(default)]
     body: Option<String>,
     #[serde(default)]
     published_at: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize, Clone)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -83,6 +102,7 @@ struct Pending {
 #[derive(Clone, Default, Serialize, PartialEq, Debug)]
 pub struct Status {
     pub state: String,
+    /// As shown ("0.2.0 beta 1").
     pub latest: String,
     pub checked: u64,
     pub error: String,
@@ -97,6 +117,8 @@ pub struct Status {
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static AUTO: AtomicBool = AtomicBool::new(true);
+/// Betas wanted (Settings › Updates).
+static BETA: AtomicBool = AtomicBool::new(false);
 static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 fn now() -> u64 {
@@ -107,34 +129,91 @@ pub fn current() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// A beta: any build but the one `tools\release.ps1 -Publish` makes for GitHub (it sets
-/// DBX_RELEASE=1). A beta takes its own version's release as an update.
-pub fn beta() -> bool {
+/// A build not published: any but the one `tools\release.ps1 -Publish` makes for GitHub (it
+/// sets DBX_RELEASE=1). It takes its own version's release as an update.
+pub fn dev_build() -> bool {
     option_env!("DBX_RELEASE").is_none_or(|v| v != "1")
 }
 
-/// The version as shown: "0.1.9", or "0.1.9 beta".
+/// A beta: a published pre-release (`0.2.0-beta.1`) or a build not published (Settings shows
+/// "BETA" by its title for both).
+pub fn beta() -> bool {
+    dev_build() || current().contains('-')
+}
+
+/// A version as shown: "0.2.0", "0.2.0 beta 1" (`0.2.0-beta.1`), "0.2.0-rc.1" as it is.
+pub fn shown(v: &str) -> String {
+    let v = v.trim_start_matches('v');
+    match v.split_once("-beta.") {
+        Some((core, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("{core} beta {n}"),
+        _ => v.to_string(),
+    }
+}
+
+/// This version as shown: "0.2.0", "0.2.0 beta 1", or (not published) "0.2.0 beta".
 pub fn version_text() -> String {
-    if beta() { format!("{} beta", current()) } else { current().to_string() }
+    if dev_build() && !current().contains('-') { format!("{} beta", current()) } else { shown(current()) }
 }
 
-/// Whether release `v` is an update for this build: newer, or (a beta) the same version released.
+/// Whether release `v` is an update for this build: newer, or (not published) the same version
+/// released.
 pub fn wanted(v: &str) -> bool {
-    wanted_over(v, current(), beta())
+    wanted_over(v, current(), dev_build())
 }
 
-fn wanted_over(v: &str, cur: &str, beta: bool) -> bool {
-    newer(v, cur) || (beta && !newer(cur, v))
+fn wanted_over(v: &str, cur: &str, dev: bool) -> bool {
+    newer(v, cur) || (dev && !newer(cur, v))
+}
+
+/// Of GitHub's releases, the newest version with a `latest.json` (a beta or not; no drafts).
+fn newest_release(list: &[Release]) -> Option<&Release> {
+    list.iter()
+        .filter(|r| !r.draft && r.assets.iter().any(|a| a.name == "latest.json"))
+        .fold(None, |best: Option<&Release>, r| match best {
+            Some(b) if !newer(&r.tag_name, &b.tag_name) => Some(b),
+            _ => Some(r),
+        })
+}
+
+fn notes_of(rel: &Release) -> Notes {
+    Notes {
+        version: shown(&rel.tag_name),
+        body: rel.body.clone().unwrap_or_default().chars().take(20_000).collect(),
+        date: rel.published_at.clone().unwrap_or_default().chars().take(10).collect(),
+    }
 }
 
 /// "0.10.2" > "0.9.9": numbers compared one by one.
 pub fn newer(a: &str, than: &str) -> bool {
-    let p = |s: &str| s.trim_start_matches('v').split(['.', '-']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (x, y) = (p(a), p(than));
+    use std::cmp::Ordering::*;
+    fn parts(version: &str) -> (Vec<u64>, Option<&str>) {
+        let version = version.trim_start_matches('v').split('+').next().unwrap_or("");
+        let (core, pre) = version.split_once('-').map_or((version, None), |(core, pre)| (core, Some(pre)));
+        (core.split('.').map(|x| x.parse().unwrap_or(0)).collect(), pre)
+    }
+    let ((x, earlier), (y, other_earlier)) = (parts(a), parts(than));
     for i in 0..x.len().max(y.len()) {
         let (u, v) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
         if u != v {
             return u > v;
+        }
+    }
+    let (a, b) = match (earlier, other_earlier) {
+        (None, Some(_)) => return true,
+        (Some(a), Some(b)) => (a, b),
+        _ => return false,
+    };
+    let mut b = b.split('.');
+    for a in a.split('.') {
+        let Some(b) = b.next() else { return true };
+        let precedence = match (a.parse::<u64>(), b.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Ok(_), Err(_)) => Less,
+            (Err(_), Ok(_)) => Greater,
+            _ => a.cmp(b),
+        };
+        if precedence != Equal {
+            return precedence == Greater;
         }
     }
     false
@@ -181,8 +260,9 @@ fn save_state(dir: &Path, s: &State) {
 }
 
 /// Start the background checks (installed copies only).
-pub fn start(dir: PathBuf, auto: bool) {
+pub fn start(dir: PathBuf, auto: bool, beta: bool) {
     AUTO.store(auto, Ordering::SeqCst);
+    BETA.store(beta, Ordering::SeqCst);
     if !installed_copy() {
         set_status(|s| s.state = "dev".into());
         return;
@@ -198,7 +278,7 @@ pub fn start(dir: PathBuf, auto: bool) {
         }
         if let Some(p) = st.pending.as_ref().filter(|p| wanted(&p.version) && dir.join(&p.file).is_file()) {
             s.state = "ready".into();
-            s.latest = p.version.clone();
+            s.latest = shown(&p.version);
         } else if st.last_check > 0 {
             // The last check found nothing newer, or found this version (now installed).
             s.state = "uptodate".into();
@@ -226,6 +306,13 @@ fn wait(d: Duration) -> bool {
     let g = m.lock().unwrap_or_else(|p| p.into_inner());
     let (mut g, _) = cv.wait_timeout_while(g, d, |w| !*w).unwrap_or_else(|p| p.into_inner());
     std::mem::replace(&mut *g, false)
+}
+
+/// Betas on or off: looked for at once when turned on.
+pub fn set_beta(on: bool) {
+    if BETA.swap(on, Ordering::SeqCst) != on && on {
+        check_now();
+    }
 }
 
 pub fn set_auto(on: bool) {
@@ -257,7 +344,7 @@ fn check(dir: &Path) {
             set_status(|s| match pending {
                 Some(p) => {
                     s.state = "ready".into();
-                    s.latest = p.version;
+                    s.latest = shown(&p.version);
                     s.error.clear();
                 }
                 None => {
@@ -286,23 +373,51 @@ fn error_kind(e: &str) -> &'static str {
     }
 }
 
-fn check_inner(dir: &Path) -> Result<(), String> {
+/// Where to read `latest.json`, and the notes of that release when already known: the stable
+/// feed, or (betas on) the newest release's own.
+fn feed_and_notes() -> Result<(String, Option<Notes>), String> {
+    if !BETA.load(Ordering::SeqCst) || std::env::var_os("DBX_UPDATE_FEED").is_some() {
+        return Ok((feed_url(), None));
+    }
     let mut body = Vec::new();
-    http::get(&feed_url(), 64 * 1024, &mut |b| {
+    http::get(RELEASES, 4 << 20, &mut |b| {
+        body.extend_from_slice(b);
+        Ok(())
+    })?;
+    let list: Vec<Release> = serde_json::from_slice(&body).map_err(|e| format!("releases: {e}"))?;
+    let rel = newest_release(&list).ok_or("no release published yet (404)")?;
+    let url = rel.assets.iter().find(|a| a.name == "latest.json").map(|a| a.browser_download_url.clone()).unwrap_or_default();
+    Ok((url, Some(notes_of(rel))))
+}
+
+fn check_inner(dir: &Path) -> Result<(), String> {
+    let (feed, known_notes) = feed_and_notes()?;
+    let mut body = Vec::new();
+    http::get(&feed, 64 * 1024, &mut |b| {
         body.extend_from_slice(b);
         Ok(())
     })?;
     let f: Feed = serde_json::from_slice(&body).map_err(|e| format!("latest.json: {e}"))?;
     let mut st = load_state(dir);
     st.last_check = now();
-    log::info!("update feed: newest {} (this is {})", f.version, current());
-    read_notes(&mut st);
+    log::info!("update feed: newest {} (this is {}{})", f.version, current(), if known_notes.is_some() { ", betas on" } else { "" });
+    match known_notes {
+        Some(n) => {
+            set_status(|s| {
+                s.notes = n.body.clone();
+                s.notes_version = n.version.clone();
+                s.notes_date = n.date.clone();
+            });
+            st.notes = Some(n);
+        }
+        None => read_notes(&mut st),
+    }
     if !wanted(&f.version) {
         clear_pending(dir, &mut st);
         save_state(dir, &st);
         set_status(|s| {
             s.state = "uptodate".into();
-            s.latest = f.version.clone();
+            s.latest = shown(&f.version);
             s.checked = st.last_check;
         });
         return Ok(());
@@ -318,7 +433,7 @@ fn check_inner(dir: &Path) -> Result<(), String> {
     if !have {
         set_status(|s| {
             s.state = "downloading".into();
-            s.latest = f.version.clone();
+            s.latest = shown(&f.version);
         });
         // An installer downloaded before stays until this one is verified and recorded.
         let _ = std::fs::create_dir_all(dir);
@@ -355,7 +470,7 @@ fn check_inner(dir: &Path) -> Result<(), String> {
     save_state(dir, &st);
     set_status(|s| {
         s.state = "ready".into();
-        s.latest = f.version.clone();
+        s.latest = shown(&f.version);
         s.checked = st.last_check;
     });
     Ok(())
@@ -376,11 +491,7 @@ fn read_notes(st: &mut State) {
     .and_then(|_| serde_json::from_slice::<Release>(&body).map_err(|e| format!("release: {e}")));
     match r {
         Ok(rel) => {
-            let n = Notes {
-                version: rel.tag_name.trim_start_matches('v').to_string(),
-                body: rel.body.unwrap_or_default().chars().take(20_000).collect(),
-                date: rel.published_at.unwrap_or_default().chars().take(10).collect(),
-            };
+            let n = notes_of(&rel);
             set_status(|s| {
                 s.notes = n.body.clone();
                 s.notes_version = n.version.clone();
@@ -707,11 +818,40 @@ mod tests {
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
+        assert!(newer("0.2.0", "0.2.0-rc.1"));
+        assert!(!newer("0.2.0-rc.1", "0.2.0"));
+        assert!(newer("0.2.0-rc.10", "0.2.0-rc.2"));
+        // Betas: 0.2.0-beta.1 < 0.2.0-beta.2 < 0.2.0, and after 0.1.9.
+        assert!(newer("0.2.0-beta.2", "0.2.0-beta.1"));
+        assert!(newer("0.2.0-beta.10", "0.2.0-beta.9"));
+        assert!(newer("0.2.0", "0.2.0-beta.3"));
+        assert!(newer("0.2.0-beta.1", "0.1.9"));
+        assert!(!newer("0.2.0-beta.1", "0.2.0"));
+        assert_eq!(shown("v0.2.0-beta.3"), "0.2.0 beta 3");
+        assert_eq!(shown("0.2.0"), "0.2.0");
+        assert_eq!(shown("0.2.0-rc.1"), "0.2.0-rc.1");
+        assert!(!newer("0.2.0+build.2", "0.2.0+build.1"));
         // A beta takes its own version's release; a release doesn't take itself again.
         assert!(wanted_over("0.1.9", "0.1.9", true));
         assert!(!wanted_over("0.1.9", "0.1.9", false));
         assert!(!wanted_over("0.1.8", "0.1.9", true));
         assert!(wanted_over("0.2.0", "0.1.9", false));
+    }
+
+    #[test]
+    fn newest_release_takes_betas_and_skips_drafts() {
+        let r = |tag: &str, draft: bool, feed: bool| Release {
+            tag_name: tag.into(),
+            body: None,
+            published_at: None,
+            draft,
+            assets: if feed { vec![Asset { name: "latest.json".into(), browser_download_url: format!("https://github.com/x/releases/download/{tag}/latest.json") }] } else { vec![] },
+        };
+        let list = vec![r("v0.1.9", false, true), r("v0.2.0-beta.2", false, true), r("v0.2.0-beta.3", true, true), r("v0.2.0-beta.1", false, true), r("v0.3.0", false, false)];
+        assert_eq!(newest_release(&list).map(|x| x.tag_name.as_str()), Some("v0.2.0-beta.2"));
+        let list = vec![r("v0.2.0-beta.2", false, true), r("v0.2.0", false, true)];
+        assert_eq!(newest_release(&list).map(|x| x.tag_name.as_str()), Some("v0.2.0"));
+        assert!(newest_release(&[]).is_none());
     }
 
     #[test]
