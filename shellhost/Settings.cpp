@@ -2570,6 +2570,11 @@ namespace dbx
         // A page's top: a picture of the feature on a desktop, and what it does beside it.
         std::wstring Hero(const Page* p)
         {
+            // (No picture: a feature's page still has its icon beside what it does, as under one.)
+            if (!p->pic && p->group)
+                return L"<Grid ColumnSpacing=\"16\" Margin=\"0,0,0,20\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
+                       Svg(p->tag, 32, L"Top") +
+                       L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Style=\"{StaticResource BodyTextBlockStyle}\"/></Grid>";
             if (!p->pic)
                 return L"<TextBlock Text=\"" + Str(p->hero) + L"\" Style=\"{StaticResource DbxNoteTextStyle}\" Margin=\"1,0,0,16\"/>";
             // The picture as wide as the page (its clip playing; see WireClip), scaled down with
