@@ -557,6 +557,7 @@ impl App {
             _ => self.own_drag.as_ref().map(|(k, _)| k.clone()),
         };
         if let Some(keys) = keys {
+            let keys: std::collections::HashSet<ItemKey> = keys.into_iter().collect();
             for (k, r, _) in self.visible_cells() {
                 if keys.contains(&k) {
                     self.pages.carried.entry(k).or_insert(r);

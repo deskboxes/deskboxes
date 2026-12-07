@@ -349,7 +349,7 @@ impl App {
     pub fn sort_folder_box(&mut self, id: u32, by: &str) {
         let Some(b) = self.box_by_id(id) else { return };
         let dir = b.folder_now().trim_end_matches('\\').to_lowercase();
-        let mut its: Vec<&Item> = self.items.values().filter(|i| i.source == Source::Folder && parent_of(&i.parsing_name).eq_ignore_ascii_case(&dir)).collect();
+        let mut its: Vec<&Item> = self.items.values().filter(|i| i.source == Source::Folder && parent_of(&i.parsing_name).to_lowercase() == dir).collect();
         sort_items(&mut its, by);
         let order: Vec<ItemKey> = its.into_iter().map(|i| i.key.clone()).collect();
         self.change_layout(|l, _| {

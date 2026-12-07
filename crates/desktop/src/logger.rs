@@ -14,7 +14,13 @@ struct Out {
     file: Option<File>,
     /// Being opened: what is said until then.
     early: Option<Vec<u8>>,
+    /// The file's size: the core runs for weeks, so it is started again past `ROLL` (the last
+    /// one kept as deskboxes.1.log).
+    size: u64,
+    dir: std::path::PathBuf,
 }
+
+const ROLL: u64 = 2 << 20;
 
 struct L {
     out: Mutex<Out>,
@@ -29,6 +35,7 @@ impl L {
 
     fn set(&self, file: Option<File>) {
         let mut o = self.out();
+        o.size = file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
         o.file = file;
         let early = o.early.take().unwrap_or_default();
         if let Some(f) = &mut o.file {
@@ -49,6 +56,13 @@ impl log::Log for L {
             early.extend_from_slice(line.as_bytes());
         } else if let Some(f) = &mut o.file {
             let _ = f.write_all(line.as_bytes());
+            o.size += line.len() as u64;
+            if o.size > ROLL {
+                o.file = None;
+                let file = open(&o.dir);
+                o.size = file.as_ref().and_then(|f| f.metadata().ok()).map(|m| m.len()).unwrap_or(0);
+                o.file = file;
+            }
         }
     }
     fn flush(&self) {
@@ -71,6 +85,7 @@ fn open(dir: &Path) -> Option<File> {
     let _ = std::fs::create_dir_all(dir);
     let p = dir.join("deskboxes.log");
     if std::fs::metadata(&p).map(|m| m.len() > 1 << 20).unwrap_or(false) {
+        let _ = std::fs::remove_file(dir.join("deskboxes.1.log"));
         let _ = std::fs::rename(&p, dir.join("deskboxes.1.log"));
     }
     std::fs::OpenOptions::new().create(true).append(true).open(&p).ok()
@@ -78,7 +93,7 @@ fn open(dir: &Path) -> Option<File> {
 
 /// Log to `dir`; `now`: the file is open when this returns.
 pub fn init(dir: &Path, t0: Instant, now: bool) {
-    let l: &'static L = Box::leak(Box::new(L { out: Mutex::new(Out { file: None, early: Some(vec![]) }), opened: Condvar::new(), t0 }));
+    let l: &'static L = Box::leak(Box::new(L { out: Mutex::new(Out { file: None, early: Some(vec![]), size: 0, dir: dir.to_path_buf() }), opened: Condvar::new(), t0 }));
     if log::set_logger(l).is_err() {
         return;
     }

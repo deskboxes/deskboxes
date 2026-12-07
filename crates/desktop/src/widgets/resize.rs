@@ -189,7 +189,7 @@ impl App {
                 }
             }
         });
-        self.widget_changed(id);
+        self.widget_changed();
         self.invalidate();
     }
 

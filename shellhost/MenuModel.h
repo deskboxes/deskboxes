@@ -51,7 +51,6 @@ namespace dbx
         POINT pt{};                         // physical screen pixels
         HWND owner = nullptr;
         std::vector<MenuEntry> extra;       // Deskboxes' own entries (from the core)
-        std::wstring extraJson;             // the same, as sent (part of the prefetch cache key)
         std::map<std::wstring, std::vector<MenuEntry>> ownChildren; // children of the view's own submenus (View, Sort by), from the core
         std::wstring look;                  // Settings > Look > Menus as JSON (empty: Windows' own menu; see MenuView)
     };

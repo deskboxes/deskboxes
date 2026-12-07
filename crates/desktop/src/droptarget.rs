@@ -433,7 +433,11 @@ impl IDropTarget_Impl for DropTarget_Impl {
             log::info!("drop on {:?} -> {r:?} effect={:?}", cur.as_ref().map(|c| c.key().to_string()), *eff);
         }
         *self.data.borrow_mut() = None;
-        crate::events::post(crate::events::Ev::Rescan);
+        // Files may have come or gone only when the shell took the drop (the worker rescans
+        // after its own moves; a layout move changes no file).
+        if matches!(cur, Some(Target::Shell(..))) && !ours {
+            crate::events::post(crate::events::Ev::Rescan);
+        }
         Ok(())
     }
 }

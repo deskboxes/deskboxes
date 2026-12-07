@@ -481,13 +481,23 @@ unsafe fn rich_read(e: HWND, base: i32) -> Vec<Line> {
         let units = &t[ps as usize..pe as usize];
         set_sel(e, ps, ps);
         let bullet = para_fmt(e).Base.wNumbering == PFN_BULLET;
-        // Each letter's style.
-        let mut styles = vec![];
-        for k in ps..pe {
-            set_sel(e, k, k + 1);
-            let cf = sel_fmt(e);
+        // Each letter's style: the paragraph's when all of it has one (asked once), else letter
+        // by letter.
+        let style = |cf: &CHARFORMAT2W| {
             let fx = cf.Base.dwEffects.0;
-            styles.push((fx & CFE_BOLD.0 != 0, fx & CFE_ITALIC.0 != 0, fx & CFE_STRIKEOUT.0 != 0, cf.Base.yHeight));
+            (fx & CFE_BOLD.0 != 0, fx & CFE_ITALIC.0 != 0, fx & CFE_STRIKEOUT.0 != 0, cf.Base.yHeight)
+        };
+        set_sel(e, ps, pe);
+        let whole = sel_fmt(e);
+        let same = CFM_BOLD.0 | CFM_ITALIC.0 | CFM_STRIKEOUT.0 | CFM_SIZE.0;
+        let mut styles = vec![];
+        if pe > ps && whole.Base.dwMask.0 & same == same {
+            styles = vec![style(&whole); (pe - ps) as usize];
+        } else {
+            for k in ps..pe {
+                set_sel(e, k, k + 1);
+                styles.push(style(&sel_fmt(e)));
+            }
         }
         let (kind, skip) = match units.first() {
             Some(&c) if c == BOX || c == TICKED => (Kind::Check(c == TICKED), if units.get(1) == Some(&32) { 2 } else { 1 }),

@@ -127,7 +127,7 @@ foreach ($k in $cases.Keys) {
         if ($r2) { $results.Add($r2) }
     }
 }
-if (-not $Only -or 'folderbg' -in $Only) {
+if (-not $Only -or ('folder_background' -in $Only -or 'folderbg' -in $Only)) {
     $r = Probe-Menu 'folder_background' $hwnd $expPid { Clear-Selection } @($VK_APPS, ($VK_APPS -bor 0x8000))
     if ($r) { $results.Add($r) }
 }

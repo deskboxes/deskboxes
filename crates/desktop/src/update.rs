@@ -421,20 +421,41 @@ fn feed_and_notes() -> Result<(String, Option<Notes>), String> {
     http::get(RELEASES, 4 << 20, &mut |b| {
         body.extend_from_slice(b);
         Ok(())
-    })?;
+    })
+    .map_err(none_yet)?;
     let list: Vec<Release> = serde_json::from_slice(&body).map_err(|e| format!("releases: {e}"))?;
     let rel = newest_release(&list).ok_or("no release published yet (404)")?;
     let url = rel.assets.iter().find(|a| a.name == "latest.json").map(|a| a.browser_download_url.clone()).unwrap_or_default();
     Ok((url, Some(notes_of(rel))))
 }
 
+/// The feed (or the release list) not there: nothing is published yet. (A download's 404 stays
+/// a server error.)
+fn none_yet(e: String) -> String {
+    if e == "HTTP 404" {
+        "no release published yet (404)".into()
+    } else {
+        e
+    }
+}
+
 fn check_inner(dir: &Path) -> Result<(), String> {
+    // Downloads cut short (the PC shut down, the app ended): each version has its own .part,
+    // and none is being written now.
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.path().extension().is_some_and(|x| x == "part") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     let (feed, known_notes) = feed_and_notes()?;
     let mut body = Vec::new();
     http::get(&feed, 64 * 1024, &mut |b| {
         body.extend_from_slice(b);
         Ok(())
-    })?;
+    })
+    .map_err(none_yet)?;
     let f: Feed = serde_json::from_slice(&body).map_err(|e| format!("latest.json: {e}"))?;
     let checked = now();
     log::info!("update feed: newest {} (this is {}{})", f.version, current(), if known_notes.is_some() { ", betas on" } else { "" });
@@ -746,7 +767,7 @@ mod http {
 
     pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let github = |h: &str| h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
-        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), "", true, max, sink).map_err(|e| if e == "HTTP 404" { "no release published yet (404)".into() } else { e })
+        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), "", true, max, sink)
     }
 
     /// GET `url` (HTTPS, on a host `allowed` takes; or this PC), with request `headers`, and

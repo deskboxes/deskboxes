@@ -285,7 +285,8 @@ fn get_json(url: &str, host: &str) -> Result<Value, String> {
     serde_json::from_slice(&b).map_err(|e| e.to_string())
 }
 
-fn enc(s: &str) -> String {
+/// `s` for a URL's query.
+pub(super) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
@@ -576,7 +577,15 @@ fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec:
 
 /// The user's Pictures folder.
 pub fn pictures_dir() -> PathBuf {
-    deskboxes_shell::items::known_folders().into_iter().find(|(n, _)| *n == "pictures").map(|(_, p)| p).unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Pictures"))
+    // (Asked for on each widget tick: Windows is asked again a minute later at most.)
+    static KEPT: Mutex<Option<(std::time::Instant, PathBuf)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, p)) = kept.as_ref().filter(|(at, _)| at.elapsed().as_secs() < 60) {
+        return p.clone();
+    }
+    let p = deskboxes_shell::items::pictures_folder().unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Pictures"));
+    *kept = Some((std::time::Instant::now(), p.clone()));
+    p
 }
 
 /// Open a file as a double-click in Explorer does.

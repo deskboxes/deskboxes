@@ -36,7 +36,7 @@ use gfx::{mix, rf};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1CommandList;
 
 pub const T_WIDGET: usize = 62;
@@ -249,7 +249,6 @@ pub struct WidState {
     focus_sources: bool,
     event_date: Option<String>,
     photo_gen: u64,
-    armed: Option<Instant>,
     /// Short animations: when each began and how long it lasts, by widget and what moves.
     anims: RefCell<Anims>,
     /// A price that just changed: when, and whether up (by symbol).
@@ -1184,7 +1183,7 @@ impl App {
         });
         log::info!("widget {id} ({kind}) added");
         self.anim_start(id, "appear", APPEAR_S);
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     pub fn remove_widget(&mut self, id: u32) {
@@ -1220,7 +1219,7 @@ impl App {
         }
         self.wid.hover = None;
         self.wid.hover_part = None;
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     /// Size "s", "m" or "l" (its top-left corner stays; it stays on the screen).
@@ -1234,7 +1233,7 @@ impl App {
             }
         });
         self.anim_start(id, "appear", APPEAR_S);
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     /// Option `k` of widget `id` set to `v` ("" = its default). A face or size that changes its
@@ -1279,11 +1278,18 @@ impl App {
         if glass {
             self.ensure_backdrops();
         }
-        self.widget_changed(id);
+        self.widget_changed();
+    }
+
+    /// Only how a widget shows changed (a task dragged, a note scrolled): drawn again, nothing
+    /// asked for or told.
+    pub(super) fn widget_redraw(&mut self) {
+        self.wid.gen += 1;
+        self.invalidate();
     }
 
     /// Something about widget `id` changed: drawn again, its data asked for, Settings told.
-    pub fn widget_changed(&mut self, _id: u32) {
+    pub fn widget_changed(&mut self) {
         self.wid.gen += 1;
         self.widget_tick();
         if self.settings_open_request.is_some() && self.settings_sig() != self.settings_sent {
@@ -1455,7 +1461,7 @@ impl App {
                         w.locked = to;
                     }
                 });
-                self.widget_changed(id);
+                self.widget_changed();
             }
             "face" => self.widget_set_opt(id, "face", if analog(&w) { "" } else { "analog" }),
             "seconds" => {
@@ -1474,7 +1480,7 @@ impl App {
                 for f in self.wid.quotes.values_mut() {
                     f.asked = None;
                 }
-                self.widget_changed(id);
+                self.widget_changed();
             }
             "next" => self.photos_step(id, 1),
             "open" => {
@@ -1504,7 +1510,7 @@ impl App {
                     self.change_layout(|l, g| {
                         pg::move_widget_to_page(l, id, to, g);
                     });
-                    self.widget_changed(id);
+                    self.widget_changed();
                 }
             }
             _ => {}
@@ -1660,7 +1666,6 @@ impl App {
         self.media_release_previous();
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         if !any {
-            self.wid.armed = None;
             self.wid.damage.clear();
             // (Left running, it would come at the last widget's pace for good.)
             unsafe {
@@ -1675,7 +1680,6 @@ impl App {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
         ms = ms.min(step.unwrap_or(u64::MAX));
-        self.wid.armed = Some(now + Duration::from_millis(ms));
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), T_WIDGET, ms.clamp(30, 60_000) as u32, None);
         }
@@ -2054,7 +2058,7 @@ impl App {
                         w.locked = to;
                     }
                 });
-                self.widget_changed(id);
+                self.widget_changed();
             }
             "placeQuery" => {
                 self.wid.places.0 = id;
@@ -2128,7 +2132,7 @@ impl App {
             _ => return,
         }
         self.save_settings_soon();
-        self.widget_changed(0);
+        self.widget_changed();
     }
 
     /// Settings › Widgets › Data sources: what is chosen, and the chosen stock source's key.
@@ -2167,7 +2171,7 @@ impl App {
         self.wid.weather.clear();
         self.wid.quotes.clear();
         self.save_settings_soon();
-        self.widget_changed(0);
+        self.widget_changed();
     }
 
     /// Settings › Widgets with its "add an event" on day `date`.

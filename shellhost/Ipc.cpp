@@ -217,12 +217,7 @@ namespace dbx
             r.pt.x = (LONG)Number(o, L"x");
             r.pt.y = (LONG)Number(o, L"y");
             r.owner = (HWND)(uintptr_t)Number(o, L"owner");
-            if (auto extra = Field(o, L"extra", JsonValueType::Array))
-            {
-                auto array = extra.GetArray();
-                r.extra = Entries(array);
-                r.extraJson = array.Stringify().c_str();
-            }
+            if (auto extra = Field(o, L"extra", JsonValueType::Array)) r.extra = Entries(extra.GetArray());
             if (auto own = Field(o, L"own", JsonValueType::Object))
                 for (auto const& kv : own.GetObject())
                     if (kv.Value().ValueType() == JsonValueType::Array) r.ownChildren[kv.Key().c_str()] = Entries(kv.Value().GetArray());
@@ -248,7 +243,7 @@ namespace dbx
             if (g_menuOpen || g_showsWaiting.load() > 0) { g_bgWanted = true; return; }
             MenuRequest r = g_lastBgReq;
             r.background = true; r.desktop = true; r.shift = false; r.keyboard = false;
-            r.extra.clear(); r.extraJson.clear(); r.ownChildren.clear();
+            r.extra.clear(); r.ownChildren.clear();
             auto m = BuildShellMenu(r);
             if (!m->shellOk) { g_readyBg.reset(); return; }
             Log(L"desktop background menu built ahead: classic %.1f, packaged %.1f, total %.1f ms", m->msClassic, m->msPackaged, m->msTotal);
@@ -453,6 +448,17 @@ namespace dbx
                     }
                     else if (t == L"settings" && Bool(o, L"open") && !HostWindowsOpen())
                         Send(Msg(L"settingsClosed", id));
+                    else if (t == L"dialog")
+                    {
+                        // Not shown: answered as cancelled, so the core asks the next one.
+                        JsonObject m;
+                        m.SetNamedValue(L"t", JsonValue::CreateStringValue(L"setting"));
+                        m.SetNamedValue(L"id", JsonValue::CreateNumberValue(0));
+                        m.SetNamedValue(L"scope", JsonValue::CreateStringValue(L"dialog"));
+                        m.SetNamedValue(L"dialog", JsonValue::CreateNumberValue(Number(o, L"dialog")));
+                        m.SetNamedValue(L"ok", JsonValue::CreateBooleanValue(false));
+                        Send(m);
+                    }
                 });
         }
 

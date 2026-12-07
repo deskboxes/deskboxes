@@ -25,6 +25,11 @@ fn known(id: &windows::core::GUID) -> Option<PathBuf> {
 }
 
 /// The user's own folders a folder box can be made for: (id, path), those that exist.
+/// The user's Pictures folder, if it is there.
+pub fn pictures_folder() -> Option<PathBuf> {
+    known(&FOLDERID_Pictures).filter(|p| p.is_dir())
+}
+
 pub fn known_folders() -> Vec<(&'static str, PathBuf)> {
     [("documents", &FOLDERID_Documents), ("downloads", &FOLDERID_Downloads), ("pictures", &FOLDERID_Pictures), ("music", &FOLDERID_Music), ("videos", &FOLDERID_Videos)]
         .iter()

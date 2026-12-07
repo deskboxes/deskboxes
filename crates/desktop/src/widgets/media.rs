@@ -661,7 +661,7 @@ impl App {
             }
             _ => return,
         }
-        self.widget_changed(0);
+        self.widget_changed();
     }
 
     pub(super) fn media_got(&mut self, now: Option<Playing>, art: Option<Option<IconImage>>) {

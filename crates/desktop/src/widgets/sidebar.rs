@@ -801,7 +801,7 @@ impl App {
             });
             log::info!("widget {id} out of the sidebar to {:.0},{:.0}", r.x, r.y);
         }
-        self.widget_changed(id);
+        self.widget_changed();
         true
     }
 
@@ -1086,7 +1086,7 @@ impl App {
                     self.side_after_change(was_pinned);
                 }
                 self.anim_start(nid, "appear", super::APPEAR_S);
-                self.widget_changed(nid);
+                self.widget_changed();
             }
             _ => {}
         }
@@ -1120,7 +1120,7 @@ impl App {
         if moved {
             self.layout_changed();
         }
-        self.widget_changed(0);
+        self.widget_changed();
     }
 
     /// A widget into the sidebar (at its end), or out of it onto the desktop.
@@ -1155,7 +1155,7 @@ impl App {
             });
         }
         self.anim_start(id, "appear", super::APPEAR_S);
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     /// Settings › Widgets' sidebar part.
@@ -1171,9 +1171,9 @@ impl App {
                           "scheme": if look("scheme").is_empty() { "window".to_string() } else { look("scheme") }, "schemeWidgets": look("schemeWidgets") != "off",
                           "schemeAccent": self.side_scheme_accent(),
                           "accents": self.side_scheme_accents(), "schemeOk": self.side_scheme().is_some(),
-                          "margin": num("margin", MARGIN as f64), "gap": num("gap", GAP as f64),
+                          "margin": num("margin", MARGIN as f64), "gap": num("gap", GAP as f64), "marginDef": MARGIN as f64, "gapDef": GAP as f64, "outlineWDef": 1.0,
                           "outline": look("outline"), "outlineColor": look("outlineColor"), "outlineW": num("outlineW", 1.0),
-                          "outlineRgb": self.side_outline(!self.light).map(|(c, _)| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8)).unwrap_or_default() } })
+                          "outlineRgb": self.side_outline(self.light).map(|(c, _)| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8)).unwrap_or_default() } })
     }
 
     /// The accent of the sidebar's own preset, by name (its first unless one was chosen).

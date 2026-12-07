@@ -274,7 +274,7 @@ impl App {
                 self.anim_start(id, "cal_today", PICK_S);
             }
         }
-        self.widget_changed(id);
+        self.widget_changed();
     }
 
     pub(super) fn calendar_click(&mut self, w: &Widget, part: Part) {

@@ -4,7 +4,7 @@
 //! Nothing is asked of a stock source until the user picks one. Requests carry no cookies and
 //! are never redirected; a key goes in a header (not the address), to that source's host only.
 
-use super::data::{Day, Hour, Quote, Weather};
+use super::data::{enc, Day, Hour, Quote, Weather};
 use deskboxes_core::{cal, SourceSettings};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -551,15 +551,6 @@ fn named(mut qs: Vec<Quote>, src: &str) -> Vec<Quote> {
         }
     }
     qs
-}
-
-fn enc(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 /// Twelve Data's `time_series` (5 minutes, newest first) as today's quote: the newest price, the
