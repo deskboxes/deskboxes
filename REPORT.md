@@ -1278,3 +1278,12 @@ sky; the rest of the widget work (data sources, the sidebar, performance) stays.
 - Gone with it: `weatherfx.rs`, the display list's `Rain` and `Paint::Across`, `Dc::sprite`,
   `fill_with_backdrop_a`, the timers taken before each frame (WM_TIMER peek), the cloud icon's
   union outline, and `encode.rs` (only the weather's test pictures used it).
+
+## 33. Round 33 (2026-12-06/07, unattended): palettes, outlines, audit, faster menus
+
+All committed locally on `marketing-and-telemetry` (nothing pushed); `out\Release\DeskboxesSetup.exe` is built from the last commit and not installed.
+
+- **Done as asked:** welcome replay, beta updates (`0.2.0-beta.N`, AGENTS.md), the search pill (move, resize, collapse), Settings window and widget sidebar color schemes (plain colors; Windows is the neutral look), outlines for both (the scheme's outline color, the accent or any color, and a width), crash logs that name the crashed thread's calls, symbols kept in `out\symbols`, privacy mode readable on light wallpapers.
+- **Code audit (one pass):** fixed: Settings' refresh after a held slider never came; a dialog the host failed to show (or one open when it ended) blocked every later dialog; Explorer tooltips could show names after privacy mode came on; a folder box's Sort by found nothing in paths with non-ASCII capitals; the core's log grew without limit while running; a settings file held open for a moment was replaced by defaults; an installer download's 404 read as "nothing published"; cut-short downloads stayed on disk. Removed dead code (30 strings, unused file operations, wire fields).
+- **Faster menus:** the installed copy's log showed about a quarter of menus built at the click (130-150 ms), mostly a second right-click within a second or two of closing one. A menu closed with nothing picked now keeps its built shell part for the next right-click on the same place (138 → 16 ms in the hidden-desktop check). A right-click while a menu is open no longer waits 130-180 ms for the open one's Closed (about 190 → 38 ms to the next menu).
+- **Not verified on screen:** checks ran on a hidden desktop only (the PC was unattended with its screen off). Real right-click feel needs the new build installed.
