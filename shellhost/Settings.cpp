@@ -2778,7 +2778,7 @@ namespace dbx
                     if (c.parent && std::wstring_view(c.parent) == p.tag) { kids += item(c); open |= &c == cur || &p == cur; }
                 return L"<NavigationViewItem Tag=\"" + std::wstring(p.tag) + L"\" Content=\"" + Str(p.title) + L"\"" + Sel(&p == cur) +
                        (open ? L" IsExpanded=\"True\"" : L"") +
-                       L"><NavigationViewItem.Icon>" + (p.group && !p.parent ? icon(p.tag) : L"<FontIcon Glyph=\"" + std::wstring(p.glyph) + L"\"/>") +
+                       L"><NavigationViewItem.Icon>" + (p.group ? icon(p.tag) : L"<FontIcon Glyph=\"" + std::wstring(p.glyph) + L"\"/>") +
                        L"</NavigationViewItem.Icon>" + (kids.empty() ? L"" : L"<NavigationViewItem.MenuItems>" + kids + L"</NavigationViewItem.MenuItems>") + L"</NavigationViewItem>";
             };
             auto footer = [](const Page& p) { std::wstring t = p.tag; return t == L"welcome" || t == L"bug" || t == L"about"; };
@@ -3676,16 +3676,28 @@ namespace dbx
             g.page = tag;
             auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : mux::FrameworkElement{ nullptr };
             auto nav = root ? Find<muxc::NavigationView>(root, L"Nav") : muxc::NavigationView{ nullptr };
-            if (nav)
-                for (auto const& o : nav.MenuItems())
-                    if (auto it = o.try_as<muxc::NavigationViewItem>())
-                        if (winrt::unbox_value_or<winrt::hstring>(it.Tag(), L"") == tag)
-                        {
-                            nav.SelectedItem(it);
-                            return;
-                        }
             for (auto const& p : kPages)
                 if (tag == p.tag && p.group) g.openGroups.insert(p.group);
+            // (Also a page at the bottom of the pane or in a group, its group opened: switched as
+            // any other, sliding in. Built anew, it came without its animation.)
+            auto is = [&](muxc::NavigationViewItem const& it) { return it && winrt::unbox_value_or<winrt::hstring>(it.Tag(), L"") == tag; };
+            auto select = [&](muxc::NavigationViewItem const& it, muxc::NavigationViewItem const& group)
+            {
+                if (group && !group.IsExpanded()) group.IsExpanded(true);
+                nav.SelectedItem(it);
+            };
+            if (nav)
+            {
+                for (auto const& o : nav.MenuItems())
+                    if (auto it = o.try_as<muxc::NavigationViewItem>())
+                    {
+                        if (is(it)) { select(it, nullptr); return; }
+                        for (auto const& c : it.MenuItems())
+                            if (auto child = c.try_as<muxc::NavigationViewItem>(); is(child)) { select(child, it); return; }
+                    }
+                for (auto const& o : nav.FooterMenuItems())
+                    if (auto it = o.try_as<muxc::NavigationViewItem>(); is(it)) { select(it, nullptr); return; }
+            }
             if (g.window) g.window.DispatcherQueue().TryEnqueue([] { Guarded(L"a page", [] { Build(); }); });
         }
 
@@ -5422,6 +5434,25 @@ namespace dbx
             WireFind(root);
             if (auto nav = Find<muxc::NavigationView>(root, L"Nav"))
             {
+                // One line above Welcome, Report a bug and About: ours, unless WinUI shows its own
+                // there (a pane made with its items past the bottom). Both showed, a double line.
+                nav.Loaded([](auto&& sender, auto&&)
+                {
+                    Guarded(L"the pane's footer line", [&]
+                    {
+                        auto nav = sender.template as<muxc::NavigationView>();
+                        auto theirs = FindNamed(nav, L"VisualItemsSeparator").try_as<mux::UIElement>();
+                        auto ours = nav.FooterMenuItems().Size() ? nav.FooterMenuItems().GetAt(0).try_as<muxc::NavigationViewItemSeparator>() : nullptr;
+                        if (!theirs || !ours) return;
+                        auto fit = [weakOurs = winrt::make_weak(ours)](mux::DependencyObject const& t, mux::DependencyProperty const&)
+                        {
+                            bool shown = t.as<mux::UIElement>().Visibility() == mux::Visibility::Visible;
+                            if (auto o = weakOurs.get()) o.Visibility(shown ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+                        };
+                        theirs.RegisterPropertyChangedCallback(mux::UIElement::VisibilityProperty(), fit);
+                        fit(theirs, nullptr);
+                    });
+                });
                 nav.SelectionChanged([](auto&& sender, muxc::NavigationViewSelectionChangedEventArgs const& e)
                 {
                     if (g.wiring) return;
@@ -6420,7 +6451,8 @@ namespace dbx
         // Settings > General > Appearance (PowerToys' "App theme", and more): light or dark,
         // Mica, Mica Alt or acrylic behind it, and an accent of its own, put under every key
         // WinUI's controls take their accent from (AccentKeys.h, made from its generic.xaml).
-        // Windows' own unless changed. Applied to a new root (Build): a change builds it again.
+        // Windows' own unless changed. Applied to a new root (Build), and a change where it is
+        // (RestyleInPlace).
         std::wstring g_lookSig, g_backdrop;
 
         std::wstring WindowLookSig() { return g.data.GetNamedObject(L"window", JsonObject()).Stringify().c_str(); }
@@ -6471,8 +6503,18 @@ namespace dbx
             }
         }
 
-        void ApplyWindowLook(mux::FrameworkElement const& root)
+        // The brushes a look puts over WinUI's (its grays, its accent), one per key and kept: a look
+        // changed while the page stays changes their colors where they are (RestyleInPlace), as
+        // what shows took them when it was made. (A key put in or taken out then is not read again.)
+        std::map<std::wstring, mux::Media::SolidColorBrush> g_lookBrushes;
+        winrt::weak_ref<mux::FrameworkElement> g_lookRoot;
+        std::set<std::wstring> g_lookKeys;   // the keys in that root's resources
+
+        // False when asked to change the look in place and the new one has other keys than the
+        // one before: the window is to be built again.
+        bool ApplyWindowLook(mux::FrameworkElement const& root, bool inPlace = false)
         {
+            std::vector<std::pair<std::wstring, winrt::Windows::UI::Color>> want;
             auto w = g.data.GetNamedObject(L"window", JsonObject());
             std::wstring theme = w.GetNamedString(L"theme", L"").c_str(), backdrop = w.GetNamedString(L"backdrop", L"").c_str(), accent = w.GetNamedString(L"accent", L"").c_str();
             g_lookSig = WindowLookSig();
@@ -6566,27 +6608,18 @@ namespace dbx
                     set(L"hover", { { L"SubtleFillColorSecondaryBrush", 0 }, { L"ControlFillColorSecondaryBrush", 0 }, { L"SubtleFillColorTertiaryBrush", 0.4 } });
                     set(L"separator", { { L"CardStrokeColorDefaultBrush", 0 }, { L"CardStrokeColorDefaultSolidBrush", 0 }, { L"DividerStrokeColorDefaultBrush", 0 }, { L"SurfaceStrokeColorDefaultBrush", 0 } });
                     set(L"card", { { L"CardBackgroundFillColorDefaultBrush", 0 }, { L"CardBackgroundFillColorSecondaryBrush", 0.25 } });
-                    // (Made once per look: a page built again takes the same brushes.)
-                    static std::wstring madeFor;
-                    static std::vector<std::pair<winrt::Windows::Foundation::IInspectable, mux::Media::SolidColorBrush>> made;
-                    if (madeFor != g_lookSig)
-                    {
-                        made.clear();
-                        for (auto const& k : kNeutralKeys)
-                            if (unsigned v = dark ? k.dark : k.light)
-                            {
-                                auto o = own.find(k.base);
-                                made.emplace_back(winrt::box_value(k.key), mux::Media::SolidColorBrush(o != own.end() ? o->second : tone(v)));
-                            }
-                        madeFor = g_lookSig;
-                    }
-                    auto r = root.Resources();
-                    for (auto const& [key, brush] : made) r.Insert(key, brush);
+                    for (auto const& k : kNeutralKeys)
+                        if (unsigned v = dark ? k.dark : k.light)
+                        {
+                            auto o = own.find(k.base);
+                            want.emplace_back(k.key, o != own.end() ? o->second : tone(v));
+                        }
                     if (auto panel = root.try_as<mux::Controls::Panel>()) panel.Background(mux::Media::SolidColorBrush(bg));
                 });
+            else if (auto panel = root.try_as<mux::Controls::Panel>()) panel.Background(nullptr);
             Guarded(L"settings look: outline", [&] { ApplyOutline(root, contrast); });
-            if (!IsHex(accent) || contrast) return;
-            Guarded(L"settings look: accent", [&]
+            if (IsHex(accent) && !contrast)
+                Guarded(L"settings look: accent", [&]
             {
                 using C = winrt::Windows::UI::Color;
                 C c = ArgbColor(accent), white{ 255, 255, 255, 255 }, black{ 255, 0, 0, 0 };
@@ -6601,11 +6634,50 @@ namespace dbx
                     { L"AccentTextFillColorSecondaryBrush", dark ? MixColor(c, white, 0.7) : MixColor(c, black, 0.5) },
                     { L"AccentTextFillColorTertiaryBrush", dark ? MixColor(c, white, 0.45) : MixColor(c, black, 0.12) },
                     { L"TextOnAccentFillColorPrimaryBrush", lum > 0.55 ? black : white } };
-                auto r = root.Resources();
                 for (auto const& k : kAccentKeys)
-                    if (auto it = base.find(k.base); it != base.end())
-                        r.Insert(winrt::box_value(k.key), mux::Media::SolidColorBrush(it->second));
+                    if (auto it = base.find(k.base); it != base.end()) want.emplace_back(k.key, it->second);
             });
+            std::set<std::wstring> keys;
+            for (auto const& kc : want) keys.insert(kc.first);
+            bool same = g_lookRoot.get() == root;
+            if (inPlace && (!same || keys != g_lookKeys)) return false;
+            return Guarded(L"settings look: brushes", [&]
+            {
+                auto r = root.Resources();
+                if (same)
+                    for (auto const& k : g_lookKeys)
+                        if (!keys.count(k)) r.Remove(winrt::box_value(k));
+                for (auto const& [k, c] : want)
+                {
+                    auto& b = g_lookBrushes[k];
+                    if (!b) b = mux::Media::SolidColorBrush(c);
+                    else if (b.Color() != c) b.Color(c);
+                    if (!same || !g_lookKeys.count(k)) r.Insert(winrt::box_value(k), b);
+                }
+                g_lookKeys = std::move(keys);
+                g_lookRoot = root;
+            });
+        }
+
+        // The window's look changed while its page stays: put in where it is, the brushes' colors
+        // changed (see g_lookBrushes). Built again, the page showed a frame at another scroll
+        // position, its toggles gray, as an accent was picked. (Another set of keys: built again.)
+        bool RestyleInPlace()
+        {
+            auto root = g.window.Content().try_as<mux::FrameworkElement>();
+            if (!root) return false;
+            double t0 = NowMs();
+            if (bool ok = false; !Guarded(L"settings look in place", [&] { ok = ApplyWindowLook(root, true); }) || !ok)
+                return false;
+            if (!Refresh()) return false;
+            // (Colors painted from code take the new accent and grays too.)
+            PaintSel();
+            PaintMenu();
+            PaintNums();
+            PaintColors();
+            PaintPresets();
+            Log(L"settings: the window's look changed in place in %.1f ms", NowMs() - t0);
+            return true;
         }
 
         void Build()
@@ -6679,7 +6751,9 @@ namespace dbx
         void Update()
         {
             if (!g.window) return;
-            if (g.stringsSig != std::wstring(g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str()) || g_lookSig != WindowLookSig() || !Refresh()) Build();
+            if (g.stringsSig != std::wstring(g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str()) ||
+                !(g_lookSig == WindowLookSig() ? Refresh() : RestyleInPlace()))
+                Build();
         }
 
         // Tests (DBX_SETTINGS_TIMING=1): when the window opened at `t0` is first drawn and when the
@@ -7471,9 +7545,10 @@ namespace dbx
         // content now was replaced by that page, made from the data before).
         if (!fresh && !open && g.switchTimer && g.switchTimer.IsRunning()) { g.changedMeanwhile = true; return; }
         // Already showing this page in this language: updated where it is (see Refresh).
-        // (Not the window's own look: theme, backdrop and accent are put in as the page is made.)
-        if (!fresh && !open && g.page == g.builtPage && g_lookSig == WindowLookSig() &&
-            (!newStrings || g.stringsSig == std::wstring(g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str())) && Refresh())
+        // (The window's own look too: theme, backdrop and accent put in where they are.)
+        if (!fresh && !open && g.page == g.builtPage &&
+            (!newStrings || g.stringsSig == std::wstring(g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str())) &&
+            (g_lookSig == WindowLookSig() ? Refresh() : RestyleInPlace()))
             return;
         Build();
         if (fresh && !g.window.Content())
