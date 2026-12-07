@@ -120,7 +120,8 @@ if ($LASTEXITCODE) { throw 'git push failed' }
 
 # 5. The release: "latest" is what installed copies look at; a beta is a pre-release, which only
 #    copies with betas on find (they read the list of releases).
-$kind = if ($beta) { @('--prerelease', '--latest=false') } else { @('--latest') }
+# (@(...) around it: a one-item array from `if` comes back a string, which @kind splats letter by letter.)
+$kind = @(if ($beta) { '--prerelease', '--latest=false' } else { '--latest' })
 & $gh release create "v$Version" $setup (Join-Path $out 'latest.json') --repo $repo --title $title --notes-file $notes --verify-tag @kind
 if ($LASTEXITCODE) { throw 'gh release create failed' }
 Write-Host "Published: https://github.com/$repo/releases/tag/v$Version" -ForegroundColor Green
