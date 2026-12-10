@@ -1137,6 +1137,10 @@ pub fn start_wallpaper_prefetch(cache: std::path::PathBuf, down: u32) {
             path = p;
             pos = 4;
         }
+        // (Tests: a slow read, as at sign-in with the disk busy.)
+        if let Some(ms) = std::env::var("DBX_TEST_WALL_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms.min(60_000)));
+        }
         // As decoded at the last start, if the picture and the screen are the same.
         let key = if path.is_empty() { None } else { crate::wallcache::key(&path, pos, mw, mh, down) };
         if let Some(img) = key.as_deref().and_then(|k| crate::wallcache::read(&cache, k)) {
@@ -1743,6 +1747,16 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     } else {
         let _ = ShowWindow(app.hwnd, SW_SHOW);
     }
+    // Over a live wallpaper the glass shows a frame or two after the window: the picture stays
+    // over it until then (`glass_up`), rather than boxes with no blur for a moment. (Put back over
+    // the window now, not after the other screens' wallpapers are read: it would go meanwhile.)
+    if (app.glass_live() && !app.glass_up) || app.wall_pending.is_some() {
+        app.still_until_glass = true;
+        crate::still::keep_over();
+        if app.glass_live() {
+            let _ = SetTimer(Some(app.msg_hwnd), T_GLASS, 1500, None);
+        }
+    }
     app.stats.first_paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let since_sign_in = if real_desktop { seconds_since_sign_in().map(|s| s - t0.elapsed().as_secs_f64()) } else { None };
     log::info!(
@@ -1774,15 +1788,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     }
     app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
     app.add_other_screens(monitors);
-    // Over a live wallpaper the glass shows a frame or two after the window: the picture stays
-    // over it until then (`glass_up`), rather than boxes with no blur for a moment.
-    if (app.glass_live() && !app.glass_up) || app.wall_pending.is_some() {
-        app.still_until_glass = true;
-        crate::still::keep_over();
-        if app.glass_live() {
-            let _ = SetTimer(Some(app.msg_hwnd), T_GLASS, 1500, None);
-        }
-    } else {
+    if !app.still_until_glass {
         crate::still::over();
     }
     if early {
@@ -1896,20 +1902,22 @@ impl App {
         self.load_wallpaper();
     }
 
-    /// `T_WALL_PRE`: the picture read at start, if it is ready (it is waited for after 15 s).
+    /// `T_WALL_PRE` (killed at each tick, set again here while it is read): the picture read at
+    /// start, once it is ready. Never waited for on this thread: after 15 s the picture of the last
+    /// time goes anyway, and the reading is looked at once a second until it is done.
     pub fn wallpaper_pending(&mut self) {
-        let Some(t) = self.wall_pending else {
+        let Some(t) = self.wall_pending else { return };
+        let busy = WALL_PREFETCH.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|h| !h.is_finished()));
+        if busy {
+            let late = t.elapsed().as_secs() >= 15;
+            if late && self.still_until_glass {
+                log::warn!("wallpaper at start: its picture not read after 15 s; the picture of the last time goes");
+                self.still_release(true);
+            }
             unsafe {
-                let _ = KillTimer(Some(self.msg_hwnd), T_WALL_PRE);
+                let _ = SetTimer(Some(self.msg_hwnd), T_WALL_PRE, if late { 1000 } else { 100 }, None);
             }
             return;
-        };
-        let busy = WALL_PREFETCH.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|h| !h.is_finished()));
-        if busy && t.elapsed().as_secs() < 15 {
-            return;
-        }
-        unsafe {
-            let _ = KillTimer(Some(self.msg_hwnd), T_WALL_PRE);
         }
         self.wall_pending = None;
         log::info!("wallpaper at start: its picture read {:.0} ms after the first frame", t.elapsed().as_secs_f64() * 1000.0);

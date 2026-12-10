@@ -506,8 +506,10 @@ namespace dbx
             Decorate(mo, pol);
             list.push_back(std::move(mo));
         }
+        InsertExtras(*m, L"bottom", list, list.end());
+        TrimSeps(list);
         // "Move Properties to the bottom" (MoveProperties): the last entry, after "Show more
-        // options", no divider before it (verified on 26300).
+        // options" and our own entries at the bottom, no divider before it (verified on 26300).
         if (m->customizable && MenuPreference(L"MoveProperties") == 1)
             if (auto it = FindId(list, L"properties"); it != list.end())
             {
@@ -516,8 +518,6 @@ namespace dbx
                 TrimSeps(list);
                 list.push_back(std::move(e));
             }
-        InsertExtras(*m, L"bottom", list, list.end());
-        TrimSeps(list);
         m->list = std::move(list);
         m->msAssemble = NowMs() - t0;
     }
