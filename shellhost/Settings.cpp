@@ -2083,19 +2083,42 @@ namespace dbx
             return it->second;
         }
 
+        // Use the smallest bitmap large enough for the window's current scale.
+        std::wstring SettingsIconSource(const std::wstring& name, double size)
+        {
+            const auto path = ExeDir() + L"\\settings\\icons\\" + name;
+            const auto uri = L"ms-appx:///settings/icons/" + name;
+            const auto dpi = GetDpiForWindow(g.hwnd);
+            const auto pixels = size * (dpi ? dpi : 96) / 96.0;
+            auto exists = [&](const std::wstring& suffix)
+            {
+                return GetFileAttributesW((path + suffix).c_str()) != INVALID_FILE_ATTRIBUTES;
+            };
+            for (int candidate : {16, 20, 24, 32, 48})
+            {
+                if (candidate < pixels) continue;
+                auto suffix = L"-" + std::to_wstring(candidate) + L".png";
+                if (exists(suffix))
+                    return L"<BitmapImage UriSource=\"" + uri + suffix + L"\"/>";
+            }
+            if (exists(L".png"))
+                return L"<BitmapImage UriSource=\"" + uri + L".png\"/>";
+            auto px = Num(std::ceil(size * 3));
+            return L"<SvgImageSource UriSource=\"" + uri + L".svg\" RasterizePixelWidth=\"" + px +
+                   L"\" RasterizePixelHeight=\"" + px + L"\"/>";
+        }
+
+        std::wstring SettingsIcon(const std::wstring& name, double size, const wchar_t* valign = L"Center")
+        {
+            auto s = Num(size);
+            return L"<Image Width=\"" + s + L"\" Height=\"" + s + L"\" VerticalAlignment=\"" + valign +
+                   L"\" HorizontalAlignment=\"Center\"><Image.Source>" + SettingsIconSource(name, size) + L"</Image.Source></Image>";
+        }
+
         // A feature's picture, filling a rounded frame: res/settings/NAME.jpg in the dark theme,
         // NAME_l.jpg in the light one (drawn scenes, made by tools/art). `corner`: the CornerRadius.
         // `clip` (with `key`, naming the elements Clip_KEY and ClipG_KEY): the feature's clip, which
         // WireClip plays over the picture while the pointer is on it; its first frame is the picture.
-        // One of our colorful icons (res/settings/icons, drawn by tools/art/icons.py), sharp at
-        // any scale.
-        std::wstring Svg(const std::wstring& name, double size, const wchar_t* valign = L"Center")
-        {
-            std::wstring s = Num(size), px = Num(std::ceil(size * 3));
-            return L"<Image Width=\"" + s + L"\" Height=\"" + s + L"\" VerticalAlignment=\"" + valign + L"\" HorizontalAlignment=\"Center\"><Image.Source>"
-                   L"<SvgImageSource UriSource=\"ms-appx:///settings/icons/" + name + L".svg\" RasterizePixelWidth=\"" + px + L"\" RasterizePixelHeight=\"" + px + L"\"/></Image.Source></Image>";
-        }
-
         std::wstring Pic(const std::wstring& name, const std::wstring& size, const wchar_t* corner = L"8", const wchar_t* clip = nullptr, const std::wstring& key = L"")
         {
             bool anim = HasClip(clip);
@@ -2632,7 +2655,7 @@ namespace dbx
             // (No picture: a feature's page still has its icon beside what it does, as under one.)
             if (!p->pic && p->group)
                 return L"<Grid ColumnSpacing=\"16\" Margin=\"0,0,0,20\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
-                       Svg(p->tag, 32, L"Top") +
+                       SettingsIcon(p->tag, 32, L"Top") +
                        L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Style=\"{StaticResource BodyTextBlockStyle}\"/></Grid>";
             if (!p->pic)
                 return L"<TextBlock Text=\"" + Str(p->hero) + L"\" Style=\"{StaticResource DbxNoteTextStyle}\" Margin=\"1,0,0,16\"/>";
@@ -2641,7 +2664,7 @@ namespace dbx
             return L"<StackPanel Spacing=\"12\" Margin=\"0,0,0,20\"><Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\" MaxWidth=\"928\">" +
                    Pic(p->pic, L"Width=\"928\" Height=\"522\"", L"8", p->pic, L"hero") +
                    L"</Viewbox><Grid ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
-                   Svg(p->tag, 32, L"Top") +
+                   SettingsIcon(p->tag, 32, L"Top") +
                    L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Style=\"{StaticResource BodyTextBlockStyle}\"/></Grid></StackPanel>";
         }
 
@@ -2732,7 +2755,7 @@ namespace dbx
                     if (auto p = PageByTag(tag))
                         go += std::wstring(L"<Button x:Name=\"WGo_") + p->tag + L"\" Tag=\"" + p->tag + L"\" HorizontalAlignment=\"Stretch\" VerticalAlignment=\"Stretch\" Margin=\"4\" Padding=\"8\""
                               L" Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\">"
-                              L"<StackPanel Spacing=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">" + Svg(p->tag, 32) +
+                              L"<StackPanel Spacing=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">" + SettingsIcon(p->tag, 32) +
                               L"<TextBlock Text=\"" + Str(p->title) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" MaxLines=\"2\"/></StackPanel></Button>";
                 return L"<StackPanel Margin=\"0,24,0,0\">"
                        L"<Image Source=\"ms-appx:///deskboxes.png\" Width=\"88\" Height=\"88\" HorizontalAlignment=\"Center\" Margin=\"0,0,0,20\"/>"
@@ -2752,10 +2775,10 @@ namespace dbx
             if (auto at = of.find(L"{total}"); at != std::wstring::npos) of.replace(at, 7, std::to_wstring(n));
             std::wstring pic = p->pic ? Pic(p->pic, L"Width=\"928\" Height=\"522\"", L"8", p->pic, L"w")
                                       : L"<Border Width=\"928\" Height=\"522\" CornerRadius=\"8\" Background=\"{ThemeResource CardBackgroundFillColorSecondaryBrush}\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\">" +
-                                            Svg(p->tag, 200) + L"</Border>";
+                                            SettingsIcon(p->tag, 200) + L"</Border>";
             return L"<StackPanel Spacing=\"20\" Margin=\"0,12,0,0\">"
                    L"<Grid ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
-                   Svg(p->tag, 48) +
+                   SettingsIcon(p->tag, 48) +
                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + of + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\"/>"
                    L"<TextBlock Text=\"" + Str(p->title) + L"\" Style=\"{StaticResource TitleTextBlockStyle}\" AutomationProperties.HeadingLevel=\"Level1\"/></StackPanel></Grid>"
                    L"<Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\" MaxWidth=\"928\">" + pic + L"</Viewbox>"
@@ -2830,8 +2853,7 @@ namespace dbx
             // A group's or a grouped page's colorful icon; a page outside the groups has a glyph.
             auto icon = [](const std::wstring& name)
             {
-                return L"<ImageIcon><ImageIcon.Source><SvgImageSource UriSource=\"ms-appx:///settings/icons/" + name +
-                       L".svg\" RasterizePixelWidth=\"48\" RasterizePixelHeight=\"48\"/></ImageIcon.Source></ImageIcon>";
+                return L"<ImageIcon><ImageIcon.Source>" + SettingsIconSource(name, 20) + L"</ImageIcon.Source></ImageIcon>";
             };
             std::function<std::wstring(const Page&)> item = [&item, cur, icon](const Page& p)
             {
