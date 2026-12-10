@@ -5885,7 +5885,7 @@ impl App {
             return;
         };
         // (Our own entries only: the page name's menu.)
-        let mut req = match self.pages.menu_own.take() {
+        let mut req = match self.pages.menu_own.take().map(tidy_menu) {
             Some(v) => json!({ "kind": "own", "items": [], "folder": "", "extra": v }),
             None => self.menu_request(&hit, at, new_rect),
         };
@@ -5933,7 +5933,7 @@ impl App {
         if !self.explorer_menus_now() || self.nilesoft_fallback {
             return false;
         }
-        let own = self.pages.menu_own.take();
+        let own = self.pages.menu_own.take().map(tidy_menu);
         if self.nilesoft_ask.is_some() {
             self.nilesoft_next = Some((MenuAsk { hit: hit.clone(), at, keyboard, new_rect, screen: self.cur }, own));
             return true;
@@ -9385,6 +9385,40 @@ fn sync_explorer_menus(on: bool, at_start: bool) {
             nilesoft::prepare();
         }
     });
+}
+
+/// Our own menu's entries with no divider first, last or twice in a row (a section left empty,
+/// say the music widget's with nothing playing, would leave two), in its submenus too.
+pub(crate) fn tidy_menu(v: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(v.len());
+    for mut e in v {
+        let sep = e["separator"].as_bool().unwrap_or(false);
+        if sep && out.last().is_none_or(|l| l["separator"].as_bool().unwrap_or(false)) {
+            continue;
+        }
+        if let Some(ch) = e.get_mut("children").and_then(|c| c.as_array_mut()) {
+            *ch = tidy_menu(std::mem::take(ch));
+        }
+        out.push(e);
+    }
+    while out.last().is_some_and(|l| l["separator"].as_bool().unwrap_or(false)) {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tidy_menu_tests {
+    use super::tidy_menu;
+    use serde_json::json;
+
+    #[test]
+    fn no_divider_first_last_or_twice() {
+        let s = || json!({ "separator": true });
+        let a = |id: &str| json!({ "id": id });
+        let v = tidy_menu(vec![s(), a("size"), s(), s(), a("toside"), s(), json!({ "id": "sub", "children": [s(), a("x"), s()] }), s()]);
+        assert_eq!(v, vec![a("size"), s(), a("toside"), s(), json!({ "id": "sub", "children": [a("x")] })]);
+    }
 }
 
 /// Menu entries as the shell host gets them (JSON) → as Explorer's menu gets them.

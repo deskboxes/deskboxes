@@ -355,6 +355,9 @@ namespace dbx
             // Deskboxes' own menu (a desktop page's name): its entries alone, no shell.
             m->list = r.extra;
             for (auto& e : m->list) e.packageFamily.clear();
+            // (No divider first, last or twice: the core tidies its menus, this keeps it so.)
+            std::function<void(std::vector<MenuEntry>&)> tidy = [&tidy](std::vector<MenuEntry>& v) { TrimSeps(v); for (auto& e : v) tidy(e.children); };
+            tidy(m->list);
             m->msAssemble = NowMs() - t0;
             return;
         }

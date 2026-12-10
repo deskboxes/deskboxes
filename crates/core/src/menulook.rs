@@ -322,7 +322,7 @@ impl MenuLook {
     pub fn resolve(&self, dark: bool) -> Vec<(&'static str, String)> {
         let p = self.palette_for(dark);
         let accent = self.accent_in(p);
-        ROLES
+        let mut v: Vec<(&'static str, String)> = ROLES
             .iter()
             .zip(p.roles.iter())
             .map(|(role, pick)| {
@@ -331,7 +331,22 @@ impl MenuLook {
                 }
                 (*role, color_of(p, if *pick == "accent" { accent } else { pick }))
             })
-            .collect()
+            .collect();
+        // The highlight and the dividers kept visible: several schemes give them a color hardly
+        // apart from their background (Rosé Pine's overlay on its base is 1.13:1), gone on a
+        // see-through menu over a busy wallpaper. A preset's color is moved toward the text, as
+        // little as needed for a floor of contrast; one set by hand is the user's and stays.
+        let get = |v: &[(&str, String)], k: &str| v.iter().find(|(r, _)| *r == k).map(|(_, c)| c.clone()).unwrap_or_default();
+        let (bg, text) = (get(&v, "bg"), get(&v, "text"));
+        if is_hex(&bg) && is_hex(&text) {
+            for (role, c) in v.iter_mut() {
+                let Some(floor) = VISIBLE_FLOOR.iter().find(|(r, _)| r == role).map(|(_, f)| *f) else { continue };
+                if is_hex(c) && !self.colors.contains_key(*role) {
+                    *c = apart_from(c, &bg, &text, floor);
+                }
+            }
+        }
+        v
     }
 
     /// The design preset these values are, if any.
@@ -577,6 +592,42 @@ fn luminance(c: &str) -> f32 {
     0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5)
 }
 
+/// The least contrast with the background a scheme's highlight, pressed highlight and dividers
+/// get (WCAG ratio; Windows' own dark menu has about 1.2 on an opaque background).
+pub const VISIBLE_FLOOR: &[(&str, f32)] = &[("hover", 1.32), ("pressed", 1.5), ("separator", 1.4)];
+
+fn rgb(c: &str) -> [f32; 3] {
+    let ch = |i: usize| u8::from_str_radix(c.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f32;
+    [ch(1), ch(3), ch(5)]
+}
+
+/// WCAG's contrast of two "#RRGGBB" colors (1: none, 21: black on white).
+pub fn contrast(a: &str, b: &str) -> f32 {
+    let lum = |c: &str| {
+        let l = rgb(c).map(|v| {
+            let s = v / 255.0;
+            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `c` moved toward `toward` in small steps until its contrast with `bg` reaches `floor` (at most
+/// 60% of the way: still the scheme's own color).
+fn apart_from(c: &str, bg: &str, toward: &str, floor: f32) -> String {
+    let (a, t) = (rgb(c), rgb(toward));
+    let mut out = c.to_ascii_uppercase();
+    let mut k = 0.0f32;
+    while contrast(&out, bg) < floor && k < 0.6 {
+        k += 0.04;
+        let m: Vec<u8> = (0..3).map(|i| (a[i] + (t[i] - a[i]) * k).round().clamp(0.0, 255.0) as u8).collect();
+        out = format!("#{:02X}{:02X}{:02X}", m[0], m[1], m[2]);
+    }
+    out
+}
+
 fn is_hex(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit())
 }
@@ -743,5 +794,31 @@ mod tests {
         // Windows' colors: its accent.
         let w = crate::model::WindowLook::default();
         assert_eq!(w.outline_rgb(None), "");
+    }
+
+    #[test]
+    fn highlights_and_dividers_stand_apart_in_every_scheme() {
+        for id in COLOR_PRESETS.iter().filter(|p| **p != "windows") {
+            for dark in [false, true] {
+                let mut l = MenuLook::default();
+                l.set_palette(id);
+                let r: BTreeMap<&str, String> = l.resolve(dark).into_iter().collect();
+                for (role, floor) in VISIBLE_FLOOR {
+                    let c = contrast(&r[role], &r["bg"]);
+                    assert!(c >= *floor - 0.01, "{id} dark={dark} {role}: {} on {} is {c:.2}", r[role], r["bg"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_color_set_by_hand_stays() {
+        let mut l = MenuLook::default();
+        l.set_palette("rosepine");
+        l.colors.insert("hover".into(), "#1A1825".into());
+        let r: BTreeMap<&str, String> = l.resolve(true).into_iter().collect();
+        assert_eq!(r["hover"], "#1A1825");
+        // Windows' own look: nothing to move.
+        assert!(MenuLook::default().resolve(true).iter().all(|(_, c)| c.is_empty()));
     }
 }

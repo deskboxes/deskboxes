@@ -372,6 +372,23 @@ namespace dbx
         return { (uint8_t)std::lround(std::clamp(alpha, 0.0, 1.0) * 255.0), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
     }
 
+    // The highlight and the dividers on a see-through menu: thinned with the glass, but only down
+    // to a floor. (They used to take the menu's opacity itself, the dividers all of it, and were
+    // gone over a busy wallpaper. Their colors are already apart enough from the background:
+    // MenuLook::resolve in the core.)
+    static void FitContrast(Look& l)
+    {
+        if (!l.blur || l.opacity < 0 || l.opacity >= 1) return;
+        struct Need { const wchar_t* role; double alphaFloor; };
+        for (auto n : { Need{ L"hover", 0.65 }, Need{ L"pressed", 0.65 }, Need{ L"separator", 0.8 } })
+            if (auto it = l.brush.find(n.role); it != l.brush.end())
+            {
+                auto c = it->second.Color();
+                c.A = (uint8_t)std::lround(c.A * std::clamp((std::max)(n.alphaFloor, l.opacity), 0.0, 1.0));
+                it->second = mux::Media::SolidColorBrush(c);
+            }
+    }
+
     static Look ParseLookNow(const std::wstring& json);
     static Look ParseLook(const std::wstring& json)
     {
@@ -404,17 +421,7 @@ namespace dbx
         l.blur = flag(L"blur", true);
         l.shadow = flag(L"shadow", true);
         l.icons = flag(L"icons", true);
-        // The background's opacity holds for what is drawn on it too: the highlight and the
-        // dividers (kept visible: the highlight at least 35%).
-        if (l.blur && l.opacity >= 0 && l.opacity < 1)
-            for (const wchar_t* role : { L"hover", L"pressed", L"separator" })
-                if (auto it = l.brush.find(role); it != l.brush.end())
-                {
-                    auto c = it->second.Color();
-                    double k = wcscmp(role, L"separator") == 0 ? l.opacity : (std::max)(0.35, l.opacity);
-                    c.A = (uint8_t)std::lround(c.A * std::clamp(k, 0.0, 1.0));
-                    it->second = mux::Media::SolidColorBrush(c);
-                }
+        FitContrast(l);
         return l;
     }
 
