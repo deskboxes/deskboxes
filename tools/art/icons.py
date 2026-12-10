@@ -1,6 +1,7 @@
 """Deskboxes' colorful feature icons (Settings' navigation and the Welcome tour): flat shapes with
 soft top-left to bottom-right gradients, as Windows' Fluent color icons are drawn. Our own
 drawings, one 48 x 48 SVG per feature, written to res/settings/icons/NAME.svg.
+Icons with a PNG master in chatgpt/ are kept as-is.
 python tools/art/icons.py"""
 import os
 
@@ -275,6 +276,8 @@ def desktop(n):
 
 os.makedirs(O, exist_ok=True)
 for name, (f, grads) in ICONS.items():
+    if os.path.isfile(os.path.join(A, 'chatgpt', name + '.png')):
+        continue
     with open(os.path.join(O, name + '.svg'), 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(svg(name, f(name), grads))
 print(len(ICONS), 'icons in', O)
