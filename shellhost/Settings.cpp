@@ -1978,16 +1978,73 @@ namespace dbx
         std::wstring PageSearch()
         {
             auto se = g.data.GetNamedObject(L"search", JsonObject());
+            auto lk = se.GetNamedObject(L"look", JsonObject());
+            // What it does.
             std::wstring x = Card(L"&#xE721;", Str(L"searchField"), Str(L"searchFieldDesc"), Toggle(L"SearchField", se.GetNamedBoolean(L"field", true)));
             x += Card(L"&#xE765;", Str(L"typeSearch"), Str(L"typeSearchDesc"), Toggle(L"TypeSearch", se.GetNamedBoolean(L"typeToSearch", true)));
             x += Card(L"&#xE8FD;", Str(L"searchResults"), Str(L"searchResultsDesc"), Toggle(L"SearchResults", se.GetNamedBoolean(L"results", true)));
             x += Card(L"&#xED1A;", Str(L"searchHideToggle"), Str(L"searchHideToggleDesc"), Toggle(L"SearchHideToggle", se.GetNamedBoolean(L"hideToggle", true)));
+            // Where it is and how big.
+            x += Section(Str(L"searchPlace"));
             std::wstring pos = se.GetNamedString(L"position", L"bottom").c_str();
             x += Card(L"&#xE8A0;", Str(L"searchPosition"), Str(L"searchPositionDesc"),
                       Combo(L"SearchPosition", pos == L"top" ? L"top" : L"bottom", { { L"bottom", Str(L"searchBottom") }, { L"top", Str(L"searchTop") } }));
-            x += Card(L"&#xE71E;", Str(L"searchIcon"), Str(L"searchIconDesc"), Toggle(L"SearchCollapsed", se.GetNamedBoolean(L"collapsed", false)));
+            std::wstring size = lk.GetNamedString(L"size", L"m").c_str();
+            x += Card(L"&#xE740;", Str(L"searchSize"), Str(L"searchSizeDesc"),
+                      Combo(L"SearchSize", size, { { L"s", Str(L"searchSmall") }, { L"m", Str(L"searchMedium") }, { L"l", Str(L"searchLarge") } }));
+            bool collapsed = se.GetNamedBoolean(L"collapsed", false);
+            x += Card(L"&#xE71E;", Str(L"searchIcon"), Str(L"searchIconDesc"), Toggle(L"SearchCollapsed", collapsed));
+            if (!collapsed)
+            {
+                double def = se.GetNamedNumber(L"widthDef", 210), mx = (std::max)(def, std::floor(se.GetNamedNumber(L"widthMax", 800) / 10.0) * 10.0);
+                x += Card(L"&#xE9A6;", Str(L"searchWidth"), Str(L"searchWidthDesc"), NumSlider(L"SearchWidth", se.GetNamedNumber(L"width", def), 120, mx, 10, L"px", def));
+            }
+            x += Card(L"&#xE80A;", Str(L"searchSnap"), Str(L"searchSnapDesc"), Toggle(L"SearchSnap", lk.GetNamedBoolean(L"snap", true)));
+            x += Card(L"&#xE765;", Str(L"searchHint"), Str(L"searchHintDesc"), Toggle(L"SearchHint", lk.GetNamedBoolean(L"hint", false)));
             if (se.GetNamedBoolean(L"moved", false))
                 x += Card(L"&#xE777;", Str(L"searchReset"), Str(L"searchResetDesc"), Btn(L"SearchReset", Str(L"searchResetBtn")));
+            // How it looks: Windows' colors, this window's, the menus', or a preset; its shape.
+            x += Section(Str(L"wSideLook"));
+            std::wstring id = lk.GetNamedString(L"scheme", L"").c_str();
+            {
+                std::wstring items = Opt(L"", Str(L"mpal_windows"), id.empty()) + Opt(L"window", Str(L"wSideSchemeWindow"), id == L"window") + Opt(L"menus", Str(L"winPaletteMenus"), id == L"menus");
+                for (auto const& v : g.data.GetNamedObject(L"menu", JsonObject()).GetNamedArray(L"palettes", JsonArray()))
+                {
+                    std::wstring pid = v.GetObject().GetNamedString(L"id", L"").c_str();
+                    if (!pid.empty() && pid != L"windows") items += Opt(pid, Str((L"mpal_" + pid).c_str()), id == pid);
+                }
+                x += Card(L"&#xE771;", Str(L"winPalette"), Str(L"searchLookDesc"), ComboOf(L"SearchScheme", items));
+            }
+            if (!lk.GetNamedBoolean(L"schemeOk", true)) x += Note(Str(id == L"menus" ? L"wSideSchemeNoMenus" : L"wSideSchemeNone"));
+            auto accents = lk.GetNamedArray(L"accents", JsonArray());
+            if (accents.Size() > 0)
+                x += Card(L"&#xE790;", Str(L"menuAccent"), L"", ComboOf(L"SearchSchemeAccent", AccentItems(accents, lk.GetNamedString(L"schemeAccent", L"").c_str())));
+            double opDef = lk.GetNamedNumber(L"opacityDef", 0.9);
+            x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SearchOpacity", 1.0 - lk.GetNamedNumber(L"opacity", opDef), 1.0 - opDef, 0, 70));
+            x += Card(L"&#xE7B3;", Str(L"searchRest"), Str(L"searchRestDesc"), Percent(L"SearchRest", lk.GetNamedNumber(L"rest", 0.62), 0.62, 20, 100));
+            x += Card(L"&#xE8B9;", Str(L"blur"), L"", Toggle(L"SearchBlur", lk.GetNamedBoolean(L"blur", true)));
+            x += Card(L"&#xE71A;", Str(L"searchRound"), L"", Percent(L"SearchRound", lk.GetNamedNumber(L"round", 1), 1));
+            x += Card(L"&#xE81E;", Str(L"wSideShadow"), L"", Toggle(L"SearchShadow", lk.GetNamedBoolean(L"shadow", true)));
+            std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
+            x += Card(L"&#xE739;", Str(L"outline"), Str(L"searchOutlineDesc"),
+                      Combo(L"SearchOutline", ol, { { L"", Str(L"outlineFaint") }, { L"none", Str(L"outlineNone") }, { L"accent", Str(id.empty() ? L"outlineAccent" : L"winFromScheme") },
+                                                    { L"white", Str(L"outlineWhite") }, { L"black", Str(L"outlineBlack") }, { L"custom", Str(L"selCustom") } }));
+            if (ol == L"custom")
+            {
+                std::vector<Swatch> v;
+                for (auto const& a : accents)
+                {
+                    auto pair = a.GetArray();
+                    std::wstring rgb = pair.GetStringAt(1).c_str();
+                    auto label = Esc(pair.GetStringAt(0).c_str());
+                    if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
+                    v.push_back({ rgb, Dot(rgb), label });
+                }
+                if (v.empty()) AddBright(v);
+                x += Card(L"&#xE790;", Str(L"wSideOutlineColor"), L"", ColorField(L"SearchOutlineColor", lk.GetNamedString(L"outlineColor", lk.GetNamedString(L"outlineRgb", L"")).c_str(), v));
+            }
+            if (ol != L"none")
+                x += Card(L"&#xE739;", Str(L"outlineWidth"), L"", NumSlider(L"SearchOutlineW", lk.GetNamedNumber(L"outlineW", 1), 0.5, 4, 0.5, L"px", 1));
             return x;
         }
 
@@ -5926,6 +5983,22 @@ namespace dbx
                 OnToggle(root, L"SearchCollapsed", L"search", L"collapsed");
                 OnClick(root, L"SearchReset", L"search", 0, L"reset");
                 OnCombo(root, L"SearchPosition", [](std::wstring v) { Send(L"search", 0, L"position", JsonValue::CreateStringValue(v)); });
+                OnSlider(root, L"SearchWidth", [](double v) { Send(L"search", 0, L"width", JsonValue::CreateNumberValue(v)); });
+                OnCombo(root, L"SearchSize", [](std::wstring v) { Send(L"search", 0, L"look.size", JsonValue::CreateStringValue(v == L"m" ? L"" : v)); });
+                OnToggle(root, L"SearchSnap", L"search", L"look.snap");
+                OnToggle(root, L"SearchHint", L"search", L"look.hint");
+                OnCombo(root, L"SearchScheme", [](std::wstring v) { Send(L"search", 0, L"look.scheme", JsonValue::CreateStringValue(v)); });
+                OnCombo(root, L"SearchSchemeAccent", [](std::wstring v) { Send(L"search", 0, L"look.schemeAccent", JsonValue::CreateStringValue(v)); });
+                OnSlider(root, L"SearchOpacity", [](double v) { Send(L"search", 0, L"look.opacity", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });
+                OnSlider(root, L"SearchRest", [](double v) { Send(L"search", 0, L"look.rest", JsonValue::CreateNumberValue(v / 100.0)); });
+                OnToggle(root, L"SearchBlur", L"search", L"look.blur");
+                OnSlider(root, L"SearchRound", [](double v) { Send(L"search", 0, L"look.round", JsonValue::CreateNumberValue(v / 100.0)); });
+                OnToggle(root, L"SearchShadow", L"search", L"look.shadow");
+                OnCombo(root, L"SearchOutline", [](std::wstring v) { Send(L"search", 0, L"look.outline", JsonValue::CreateStringValue(v)); });
+                WireColor(root, L"SearchOutlineColor", [] { return g.data.GetNamedObject(L"search", JsonObject()).GetNamedObject(L"look", JsonObject()); }, L"outlineColor",
+                          [](std::wstring v) { Send(L"search", 0, L"look.outlineColor", JsonValue::CreateStringValue(v)); },
+                          [] { return std::wstring(g.data.GetNamedObject(L"search", JsonObject()).GetNamedObject(L"look", JsonObject()).GetNamedString(L"outlineRgb", L"").c_str()); });
+                OnSlider(root, L"SearchOutlineW", [](double v) { Send(L"search", 0, L"look.outlineW", JsonValue::CreateNumberValue(v)); });
             }
             else if (p == L"rollup")
             {

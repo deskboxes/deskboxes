@@ -801,6 +801,45 @@ pub fn snap(rect: Rect, others: &[Rect], bounds: &Rect, threshold: f32) -> Rect 
     r.clamp_into(bounds)
 }
 
+/// A line something snapped to, for drawing while it is dragged: x of a vertical one, y of a
+/// horizontal one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Guide {
+    V(f32),
+    H(f32),
+}
+
+/// A rect being moved, snapped (within `threshold`) by its edges or its middle to the middle of
+/// `bounds`, to `margin` in from its edges, and to the edges and middles of `others`, and the
+/// lines it snapped to. Each axis takes its closest candidate.
+pub fn snap_guided(rect: Rect, others: &[Rect], bounds: &Rect, margin: f32, threshold: f32) -> (Rect, Vec<Guide>) {
+    let mid = |a: f32, b: f32| (a + b) / 2.0;
+    let mut xs = vec![bounds.x + margin, bounds.right() - margin, mid(bounds.x, bounds.right())];
+    let mut ys = vec![bounds.y + margin, bounds.bottom() - margin, mid(bounds.y, bounds.bottom())];
+    for o in others {
+        xs.extend([o.x, o.right(), mid(o.x, o.right())]);
+        ys.extend([o.y, o.bottom(), mid(o.y, o.bottom())]);
+    }
+    // (Of the rect's own lines, which one comes closest to which candidate.)
+    let best = |own: [f32; 3], cands: &[f32]| {
+        own.iter()
+            .flat_map(|v| cands.iter().map(move |c| (c - v, *c)))
+            .filter(|(d, _)| d.abs() <= threshold)
+            .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+    };
+    let mut r = rect;
+    let mut guides = vec![];
+    if let Some((d, c)) = best([r.x, r.right(), mid(r.x, r.right())], &xs) {
+        r.x += d;
+        guides.push(Guide::V(c));
+    }
+    if let Some((d, c)) = best([r.y, r.bottom(), mid(r.y, r.bottom())], &ys) {
+        r.y += d;
+        guides.push(Guide::H(c));
+    }
+    (r, guides)
+}
+
 /// All keys that are placed somewhere (for consistency checks).
 pub fn placed_keys(l: &MonitorLayout) -> BTreeSet<ItemKey> {
     let mut s: BTreeSet<ItemKey> = l.loose.keys().cloned().collect();
@@ -1379,6 +1418,25 @@ mod tests {
         assert_eq!(r.x, 0.0);
         let r = snap(Rect::new(292.0, 300.0, 200.0, 100.0), &[Rect::new(500.0, 0.0, 100.0, 100.0)], &b, 10.0);
         assert_eq!(r.right(), 500.0);
+    }
+
+    #[test]
+    fn guided_snapping_finds_middles_and_says_where() {
+        let b = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        // Its middle near the screen's middle: centered, a vertical guide there.
+        let (r, g) = snap_guided(Rect::new(397.0, 700.0, 200.0, 34.0), &[], &b, 16.0, 8.0);
+        assert_eq!(r.x + r.w / 2.0, 500.0);
+        assert!(g.contains(&Guide::V(500.0)));
+        // Its bottom near the margin: there, a horizontal guide.
+        let (r, g) = snap_guided(Rect::new(100.0, 752.0, 200.0, 34.0), &[], &b, 16.0, 8.0);
+        assert_eq!(r.bottom(), 784.0);
+        assert!(g.contains(&Guide::H(784.0)));
+        // Its left by a box's left.
+        let (r, _) = snap_guided(Rect::new(305.0, 300.0, 200.0, 34.0), &[Rect::new(300.0, 0.0, 150.0, 100.0)], &b, 16.0, 8.0);
+        assert_eq!(r.x, 300.0);
+        // Nothing close: as it was, no guides.
+        let (r, g) = snap_guided(Rect::new(130.0, 330.0, 200.0, 34.0), &[], &b, 16.0, 8.0);
+        assert_eq!((r.x, r.y, g.len()), (130.0, 330.0, 0));
     }
 
     #[test]

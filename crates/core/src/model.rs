@@ -1161,11 +1161,77 @@ pub struct SearchSettings {
     pub width: f32,
     /// At rest it is only a round magnifier (it opens on a click or typing).
     pub collapsed: bool,
+    /// How the field and its list look and behave (Settings › Search › Look), as the widget
+    /// sidebar's look: a value by key, none for the default (`SEARCH_LOOK_KEYS`).
+    pub look: BTreeMap<String, String>,
+}
+
+/// The keys of `SearchSettings::look`:
+/// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
+///   preset's id; "schemeAccent" its accent's name;
+/// - "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
+///   "round" its corners (0 square – 1 a pill), "shadow" "off";
+/// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
+///   "outlineW" its width;
+/// - "size": "s", "m" (default), "l"; "snap" "off" (no snapping while it is moved or resized);
+///   "hint" "on" (Ctrl+F shown in it).
+pub const SEARCH_LOOK_KEYS: &[&str] =
+    &["scheme", "schemeAccent", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "snap", "hint"];
+
+impl SearchSettings {
+    /// A look setting, or "" when it is the default.
+    pub fn look(&self, k: &str) -> &str {
+        self.look.get(k).map(|s| s.as_str()).unwrap_or("")
+    }
+
+    /// A number of the look, kept within `lo`–`hi`, or `def`.
+    pub fn look_num(&self, k: &str, def: f32, lo: f32, hi: f32) -> f32 {
+        self.look.get(k).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi)).unwrap_or(def)
+    }
+
+    /// A change of the look from Settings: a value, or "" (null, false) for the default. False:
+    /// no such key.
+    pub fn set_look(&mut self, k: &str, v: &serde_json::Value) -> bool {
+        if !SEARCH_LOOK_KEYS.contains(&k) {
+            return false;
+        }
+        let v = match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Bool(b) => match (k, *b) {
+                ("hint", true) => "on".into(),
+                (_, true) | ("hint", false) => String::new(),
+                _ => "off".into(),
+            },
+            _ => String::new(),
+        };
+        // (A new scheme starts with its own accent.)
+        if k == "scheme" {
+            self.look.remove("schemeAccent");
+        }
+        if v.is_empty() {
+            self.look.remove(k);
+        } else {
+            self.look.insert(k.into(), v);
+        }
+        true
+    }
 }
 
 impl Default for SearchSettings {
     fn default() -> Self {
-        SearchSettings { field: true, type_to_search: true, results: true, hide_toggle: true, hide: false, position: "bottom".into(), at: None, width: 0.0, collapsed: false }
+        SearchSettings {
+            field: true,
+            type_to_search: true,
+            results: true,
+            hide_toggle: true,
+            hide: false,
+            position: "bottom".into(),
+            at: None,
+            width: 0.0,
+            collapsed: false,
+            look: BTreeMap::new(),
+        }
     }
 }
 

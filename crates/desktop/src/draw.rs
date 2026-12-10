@@ -452,7 +452,14 @@ impl App {
                     let _ = PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_GLASS, WPARAM(0), LPARAM(0));
                 });
                 match told {
-                    Ok(()) => self.glass_asked = true,
+                    Ok(()) => {
+                        self.glass_asked = true;
+                        // (Not told at all, as once at sign-in: the still copy under it would stay
+                        // for good, a patch that does not move. Looked at again in a while.)
+                        unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), crate::app::T_GLASS, 1500, None);
+                        }
+                    }
                     Err(e) => {
                         log::warn!("live glass: not told when it shows ({e})");
                         self.glass_up = true;
