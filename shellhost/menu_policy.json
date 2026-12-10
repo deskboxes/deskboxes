@@ -16,6 +16,7 @@
       "minBuild": 26200,
       "verifiedBuilds": [ "26300.9974" ],
       "customizableMenu": true,
+      "_customizableMenu": "Settings > Personalization > Context menu (HKCU Software/Microsoft/Windows/CurrentVersion/Explorer/ContextMenu/Preferences, read at every menu): verbs/X 0 hides a verb; verbs/sendto, print, link 1 add Send to, Print, Create shortcut (in that order) just before Copy as path; DemoteTopBar 1 turns the command row into entries between dividers after the opening entries; MoveProperties 1 makes Properties the last entry; ShowMore 1 adds Show more options; ShowCustomizeMenu 0 removes Customize menu; extensions/PFN 1 lifts an extension out of App extensions. CloudStorageActions changed nothing for local files (not applied). Verified with tools/menu-probe.ps1 on 26300.9974, a .txt and a folder, 2026-12-10.",
       "itemPromotedVerbs": [
         "open", "openas", "opennewtab", "opennewwindow", "opencontaining", "runas",
         "copyaspath", "Windows.CompressTo", "rotate90", "rotate270", "setdesktopwallpaper",

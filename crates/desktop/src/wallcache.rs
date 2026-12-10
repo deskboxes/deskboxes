@@ -20,10 +20,29 @@ const MAX_BYTES: usize = 40 << 20;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// What the cached picture must be for: None when the file cannot be read.
+///
+/// Made from the picture's bytes (its size, its first and last 64 KB), not its name or time:
+/// Wallpaper Engine writes its picture for Windows under a new name at every sign-in
+/// (`WallpaperEngineOverride_random…jpg`), and the cache never matched there, the one start where
+/// decoding is slowest (2.9 s before the first frame, on the dev PC).
 pub fn key(path: &str, pos: i32, mw: f32, mh: f32, down: u32) -> Option<String> {
-    let md = std::fs::metadata(path).ok()?;
-    let t = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    Some(format!("{}|{}|{t}|{pos}|{}x{}/{down}", path.to_lowercase(), md.len(), mw as u32, mh as u32))
+    use std::hash::Hasher;
+    use std::io::{Seek, SeekFrom};
+    const PART: u64 = 64 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut buf = vec![0u8; PART.min(len) as usize];
+    f.read_exact(&mut buf).ok()?;
+    h.write(&buf);
+    if len > PART {
+        let tail = PART.min(len - PART);
+        f.seek(SeekFrom::Start(len - tail)).ok()?;
+        buf.resize(tail as usize, 0);
+        f.read_exact(&mut buf).ok()?;
+        h.write(&buf);
+    }
+    Some(format!("{len}|{:016x}|{pos}|{}x{}/{down}", h.finish(), mw as u32, mh as u32))
 }
 
 /// The cached picture, if it was made for `key`: (pixels, the picture's own size).
@@ -118,6 +137,17 @@ mod tests {
         assert_eq!(got.bgra, img.bgra);
         assert!(read(&file, "k|2").is_none());
         assert!(key(dir.join("none.png").to_str().unwrap(), 4, 1.0, 1.0, 4).is_none());
+        // The same picture under another name: the same key; another picture: another.
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (a, b, c) = (dir.join("WallpaperEngineOverride_randomAAAAAA.jpg"), dir.join("WallpaperEngineOverride_randomBBBBBB.jpg"), dir.join("other.jpg"));
+        std::fs::write(&a, &bytes).unwrap();
+        std::fs::write(&b, &bytes).unwrap();
+        let mut other = bytes.clone();
+        *other.last_mut().unwrap() ^= 1;
+        std::fs::write(&c, &other).unwrap();
+        let k = |p: &std::path::Path| key(p.to_str().unwrap(), 4, 2560.0, 1440.0, 4).unwrap();
+        assert_eq!(k(&a), k(&b));
+        assert_ne!(k(&a), k(&c));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

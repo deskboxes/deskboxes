@@ -134,11 +134,6 @@ fn monitors() -> Vec<RECT> {
     crate::still::screens().iter().map(|m| RECT { left: m[0], top: m[1], right: m[2], bottom: m[3] }).collect()
 }
 
-/// Whether one is there (before the App is).
-pub fn any() -> bool {
-    !find(&monitors()).is_empty()
-}
-
 // ------------------------------------------------------------------ being told
 
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -186,7 +181,8 @@ impl App {
             }
         }
         // (They start at sign-in too, and can take their time.)
-        self.live.later = vec![90_000, 30_000, 10_000, 3000];
+        // (Looked at about 1, 3, 7, 15, 35 and 95 s after the start: closer early on, when most start.)
+        self.live.later = vec![60_000, 20_000, 8000, 4000, 2000];
         self.live.later_at = Some(Instant::now() + std::time::Duration::from_millis(1000));
         self.live_look(&monitors());
         self.live_soon(1000);
@@ -343,7 +339,21 @@ impl App {
     /// taken as shown: its commit has long been made, and the wallpaper's blurred still copy drawn
     /// over it until then would otherwise stay, a patch that does not move with the wallpaper.
     pub fn glass_late(&mut self) {
+        // (No glass to wait for: the picture of the last time goes.)
         if self.glass_up || !self.glass_asked {
+            if self.glass_up || !self.glass_live() {
+                self.still_release(false);
+            } else if self.still_until_glass {
+                // (Not asked yet: once more in a while, then it goes regardless.)
+                self.glass_late_n += 1;
+                if self.glass_late_n >= 3 {
+                    self.still_release(true);
+                } else {
+                    unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), crate::app::T_GLASS, 1500, None);
+                    }
+                }
+            }
             return;
         }
         self.glass_late_n += 1;
@@ -351,11 +361,15 @@ impl App {
             log::info!("live glass: the compositor has not said it shows; asked again");
             self.glass_asked = false;
             self.invalidate();
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), crate::app::T_GLASS, 1500, None);
+            }
             return;
         }
         log::warn!("live glass: the compositor never said it shows; taken as shown");
         self.glass_asked = false;
         self.glass_up = true;
+        self.still_release(true);
         if self.multi_screen() {
             self.for_each_screen(|a| a.ensure_backdrops());
         } else {

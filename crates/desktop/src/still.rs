@@ -460,13 +460,15 @@ struct Now {
     /// No picture is shown from now on (one shown stays until `over`).
     late: bool,
     over: bool,
+    /// Put back over the desktop's window once (`keep_over`).
+    raise: bool,
     /// The thread showing it.
     tid: u32,
     /// For `--check-frames`: what was read.
     kept: Option<Vec<Shot>>,
 }
 
-static NOW: Mutex<Now> = Mutex::new(Now { go: false, late: false, over: false, tid: 0, kept: None });
+static NOW: Mutex<Now> = Mutex::new(Now { go: false, late: false, over: false, raise: false, tid: 0, kept: None });
 static CHANGED: Condvar = Condvar::new();
 
 fn now() -> MutexGuard<'static, Now> {
@@ -501,6 +503,17 @@ pub fn go() {
 pub fn hold() {
     now().late = true;
     CHANGED.notify_all();
+}
+
+/// The desktop's window was shown over the picture, but its live glass is not on screen yet: the
+/// picture (if one is shown) is put back over it until `over`.
+pub fn keep_over() {
+    let mut n = now();
+    n.raise = true;
+    CHANGED.notify_all();
+    if n.tid != 0 {
+        let _ = unsafe { PostThreadMessageW(n.tid, WM_APP, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// The desktop itself is shown: the picture goes.
@@ -608,9 +621,8 @@ unsafe fn show(b: Begin) {
     if b.desktop && hide::reg_hidden() != Some(true) {
         return;
     }
-    if b.desktop && crate::live::any() {
-        return;
-    }
+    // (Over a live wallpaper too: the picture is made over one as well now, its glass the blurred
+    // copy of the picture Windows was given, and it stays until the live glass shows.)
     let (tell, told) = std::sync::mpsc::channel::<Vec<RECT>>();
     let reading = {
         let (file, desktop, fixture, check) = (b.file.clone(), b.desktop, b.fixture.clone(), b.check);
@@ -720,12 +732,18 @@ unsafe fn show(b: Begin) {
         while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
             DispatchMessageW(&m);
         }
-        let (late, over) = {
-            let n = now();
-            (n.late, n.over)
+        let (late, over, raise) = {
+            let mut n = now();
+            (n.late, n.over, std::mem::take(&mut n.raise))
         };
         if over || limit.elapsed().as_secs() > 60 {
             break;
+        }
+        if raise {
+            for win in &shown.0 {
+                let _ = SetWindowPos(*win, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            log::info!("still: kept over the desktop until its live glass shows");
         }
         if b.desktop && !late && under_icons(parent, &shown.0) {
             for win in &shown.0 {
@@ -946,9 +964,8 @@ impl App {
         let lists: Vec<Drawn> = (0..self.screens.len().max(1))
             .filter_map(|k| {
                 self.use_screen(k);
-                if self.wall_live {
-                    return None;
-                }
+                // (Over a live wallpaper too: its glass is the blurred copy of the picture Windows
+                // was given, as `glass_live` is off while this is drawn.)
                 self.paint_inactive = k != 0;
                 let d = self.still_list();
                 self.paint_inactive = false;
