@@ -1287,3 +1287,25 @@ All committed locally on `marketing-and-telemetry` (nothing pushed); `out\Releas
 - **Code audit (one pass):** fixed: Settings' refresh after a held slider never came; a dialog the host failed to show (or one open when it ended) blocked every later dialog; Explorer tooltips could show names after privacy mode came on; a folder box's Sort by found nothing in paths with non-ASCII capitals; the core's log grew without limit while running; a settings file held open for a moment was replaced by defaults; an installer download's 404 read as "nothing published"; cut-short downloads stayed on disk. Removed dead code (30 strings, unused file operations, wire fields).
 - **Faster menus:** the installed copy's log showed about a quarter of menus built at the click (130-150 ms), mostly a second right-click within a second or two of closing one. A menu closed with nothing picked now keeps its built shell part for the next right-click on the same place (138 → 16 ms in the hidden-desktop check). A right-click while a menu is open no longer waits 130-180 ms for the open one's Closed (about 190 → 38 ms to the next menu).
 - **Not verified on screen:** checks ran on a hidden desktop only (the PC was unattended with its screen off). Real right-click feel needs the new build installed.
+
+## 34. Beta 1 bugs (2026-12-10, unattended): live wallpapers, menus, search, icons
+
+Codex did the Settings icons (branch `settings-icons`, merged); the rest was done here, with Codex as a reviewer (`codex exec`, read-only).
+
+- **Start over live wallpapers.** The sign-in log showed the wallpaper read taking 2.9 s every time: Wallpaper Engine writes its picture for Windows under a new random name at each sign-in, so the cache keyed by path never matched. The cache key is now the file's bytes (length plus a hash of all of it). The first frame waits at most 0.3 s for the picture (not at all over a live wallpaper). The picture of the last time is made over live wallpapers too, and stays over the desktop until the glass is on screen (`glass_up`) or the picture is read. Re-asking for the glass gives up after a few tries. The first scan is asked for before the first frame. Restart over Wallpaper Engine on the dev PC: first frame at 65–88 ms, icons placed at 138–169 ms (they were at 4.2 s).
+- **Codex review findings, all verified and fixed:**
+  - the slow-read timer was killed at its first tick and never set again;
+  - the UI thread could join a stuck read after 15 s, and now never does;
+  - the cache key hashed only the first and last 64 KB;
+  - the picture of the last time could flicker while the other screens' wallpapers were read;
+  - Properties was not last when our own bottom entries were added.
+  Checked on the hidden desktop with `DBX_TEST_WALL_DELAY_MS` at 2.5 s and 17 s.
+- **Exit crash, found while testing.** Every exit ended in fail-fast 0xC0000409: the `Gpu` in the App's thread-local was dropped after the render caches' thread-locals, and `with` panicked in a destructor. Those paths now use `try_with`, and the app exits with code 0.
+- **Context menu (Settings › Personalization › Context menu)**, verified against Explorer on 26300.9974 for a .txt and a folder, each switch alone and all together:
+  - turned-on verbs Send to, Print and Create shortcut appear just before Copy as path;
+  - DemoteTopBar moves Cut, Copy, Rename, Share and Delete into the list after the opening entries, between dividers, with their shortcuts;
+  - MoveProperties makes Properties the very last entry.
+  The switches are read at every menu. CloudStorageActions changed nothing for local files. Notes are in `menu_policy.json` (`_customizableMenu`).
+- **Search field** (3f94190): centered magnifier, Settings follows a drag, snapping with guides, sizes, Ctrl+F hint, color schemes and look.
+- **Menus** (4ae689f): no double dividers; highlight and dividers visible in every scheme.
+- **Not run:** the second and third core-check runs (interrupted; on-screen input woke the monitor). The first run passed every interaction check. A real sign-in with the new build has not been seen yet: read `PHASE startup_steps` in deskboxes.log after the next sign-in.
