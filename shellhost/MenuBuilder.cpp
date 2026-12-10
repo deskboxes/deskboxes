@@ -373,6 +373,50 @@ namespace dbx
             m->row.erase(std::remove_if(m->row.begin(), m->row.end(), off), m->row.end());
             list.erase(std::remove_if(list.begin(), list.end(), off), list.end());
             TrimSeps(list);
+            // ... and the ones turned ON there that Windows' menu does not show by itself ("Send
+            // to", "Print", "Create shortcut"): from the classic menu, in that order, just before
+            // "Copy as path" (verified on 26300 for a .txt and a folder, each alone and together).
+            if (!r.background)
+            {
+                std::vector<MenuEntry> on;
+                for (const wchar_t* v : { L"sendto", L"print", L"link" })
+                {
+                    if (MenuPreference(std::wstring(L"verbs\\") + v) != 1 || FindId(list, v) != list.end()) continue;
+                    auto it = FindId(m->classicAll, v);
+                    if (it == m->classicAll.end()) continue;
+                    MenuEntry e = *it; e.classicBitmap = nullptr; e.isDefault = false; e.accel.clear();
+                    Decorate(e, pol);
+                    on.push_back(std::move(e));
+                }
+                if (!on.empty())
+                {
+                    // (No "Copy as path": before the next of Windows' own entries after it.)
+                    auto at = list.end();
+                    for (const wchar_t* v : { L"copyaspath", L"Windows.CompressTo", L"pintohome", L"pintohomefile", L"PinToStartScreen", L"properties" })
+                        if ((at = FindId(list, v)) != list.end()) break;
+                    list.insert(at, on.begin(), on.end());
+                }
+            }
+            // "Arrange primary actions inline" off (DemoteTopBar): the row of Cut, Copy, Rename,
+            // Share and Delete becomes entries of the list, between dividers, after the opening
+            // entries (Open, Open with, Open in new tab/window). Verified for a .txt and a folder.
+            if (!r.background && MenuPreference(L"DemoteTopBar") == 1 && !m->row.empty())
+            {
+                static const wchar_t* opening[] = { L"open", L"opennewtab", L"opennewwindow", L"openas", L"opencontaining", L"edit" };
+                auto isOpening = [](const MenuEntry& e) {
+                    for (auto o : opening) if (!e.separator && _wcsicmp(e.id.c_str(), o) == 0) return true;
+                    return e.isDefault;
+                };
+                auto at = list.begin();
+                while (at != list.end() && isOpening(*at)) ++at;
+                std::vector<MenuEntry> block;
+                block.push_back(Sep());
+                for (auto& e : m->row) { MenuEntry c = e; Decorate(c, pol); block.push_back(std::move(c)); }
+                block.push_back(Sep());
+                list.insert(at, block.begin(), block.end());
+                m->row.clear();
+                TrimSeps(list);
+            }
         }
 
         // ---- Deskboxes' own top entries (View / Sort by / Refresh / Undo ...) ----------
@@ -462,6 +506,16 @@ namespace dbx
             Decorate(mo, pol);
             list.push_back(std::move(mo));
         }
+        // "Move Properties to the bottom" (MoveProperties): the last entry, after "Show more
+        // options", no divider before it (verified on 26300).
+        if (m->customizable && MenuPreference(L"MoveProperties") == 1)
+            if (auto it = FindId(list, L"properties"); it != list.end())
+            {
+                MenuEntry e = std::move(*it);
+                list.erase(it);
+                TrimSeps(list);
+                list.push_back(std::move(e));
+            }
         InsertExtras(*m, L"bottom", list, list.end());
         TrimSeps(list);
         m->list = std::move(list);

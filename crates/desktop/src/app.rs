@@ -89,6 +89,8 @@ pub const T_OVER_ICONS: usize = 46;
 pub const T_LIVE: usize = 47;
 /// The compositor was asked to say when the live glass shows, and has not yet (`glass_up`).
 pub const T_GLASS: usize = 48;
+/// At start over a live wallpaper: the picture still being read (`wallpaper_pending`).
+pub const T_WALL_PRE: usize = 49;
 /// How much smaller than the screen the wallpaper is blurred for the glass over it.
 pub const BACKDROP_DOWN: u32 = 4;
 /// What Settings was sent is refreshed after changes made in it.
@@ -560,6 +562,11 @@ pub struct App {
     pub glass_asked: bool,
     /// How many times the compositor was asked about the glass without an answer (`glass_late`).
     pub glass_late_n: u32,
+    /// At start over a live wallpaper, the first frame was drawn before the wallpaper was read
+    /// (the compositor blurs it): read when it is ready (`T_WALL_PRE`).
+    pub wall_pending: Option<Instant>,
+    /// The picture of the last time stays until the live glass shows (`still_release`).
+    pub still_until_glass: bool,
     /// Live wallpapers (`live.rs`).
     pub live: crate::live::Live,
     /// The decoded wallpaper as laid out: (image and its original size, background color,
@@ -1546,6 +1553,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         glass_up: false,
         glass_asked: false,
         glass_late_n: 0,
+        wall_pending: None,
+        still_until_glass: false,
         backdrop_down: BACKDROP_DOWN,
         over_wallpaper,
         wall_unread: false,
@@ -1716,8 +1725,13 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     }
     app.diag = app.args.diagnostics;
     let t_snapshot = t0.elapsed().as_secs_f64() * 1000.0;
-    app.load_wallpaper();
+    // The first scan asked for now, before the first frame: the worker takes it before that
+    // frame's icons (sizes not in the snapshot), which at sign-in held it up for a second.
+    app.folder_sync();
+    let _ = app.worker.send(Req::Scan);
+    // (A live wallpaper first: over one, the first frame need not wait for the picture.)
     app.live_start();
+    app.start_wallpaper();
     let t_wall = t0.elapsed().as_secs_f64() * 1000.0;
     app.draw();
     // Shown only now, with its first frame: created visible, the empty surface covered the
@@ -1760,7 +1774,17 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     }
     app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
     app.add_other_screens(monitors);
-    crate::still::over();
+    // Over a live wallpaper the glass shows a frame or two after the window: the picture stays
+    // over it until then (`glass_up`), rather than boxes with no blur for a moment.
+    if (app.glass_live() && !app.glass_up) || app.wall_pending.is_some() {
+        app.still_until_glass = true;
+        crate::still::keep_over();
+        if app.glass_live() {
+            let _ = SetTimer(Some(app.msg_hwnd), T_GLASS, 1500, None);
+        }
+    } else {
+        crate::still::over();
+    }
     if early {
         app.still.checks = 30;
         SetTimer(Some(app.msg_hwnd), T_OVER_ICONS, 1000, None);
@@ -1768,8 +1792,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     if app.args.check_frames {
         app.still_compare();
     }
-    app.folder_sync();
-    let _ = app.worker.send(Req::Scan);
     deskboxes_shell::watch::watch(dirs.iter().map(|d| d.path.clone()).collect(), |d| events::post(Ev::DirChanged(d.display().to_string())));
     // The shell host (menus, Settings), at below-normal priority, as soon as the first frame is
     // up and the first scan asked for. Always, Explorer's menus or not: started on demand,
@@ -1851,9 +1873,76 @@ impl App {
         }
     }
 
+    /// At start. Over a live wallpaper the compositor blurs what is behind the boxes: the first
+    /// frame is not held up by reading the picture (seconds at sign-in, with the disk busy); it
+    /// is read once it is ready, for the picture kept of the desktop.
+    fn start_wallpaper(&mut self) {
+        let busy = || WALL_PREFETCH.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|h| !h.is_finished()));
+        // (A still wallpaper: its blurred copy is the boxes' glass. Waited for a little; if it is
+        // slower (not in the cache, the disk busy at sign-in), the first frame is drawn without it
+        // and the picture of the last time stays over it until it is there: `still_release`.)
+        let t = Instant::now();
+        while busy() && !(self.wall_live && !self.live.no_glass) && t.elapsed().as_millis() < 300 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if busy() {
+            log::info!("wallpaper at start: the first frame does not wait for the wallpaper's picture (live: {})", self.wall_live);
+            self.wall_pending = Some(Instant::now());
+            unsafe {
+                let _ = SetTimer(Some(self.msg_hwnd), T_WALL_PRE, 100, None);
+            }
+            return;
+        }
+        self.load_wallpaper();
+    }
+
+    /// `T_WALL_PRE`: the picture read at start, if it is ready (it is waited for after 15 s).
+    pub fn wallpaper_pending(&mut self) {
+        let Some(t) = self.wall_pending else {
+            unsafe {
+                let _ = KillTimer(Some(self.msg_hwnd), T_WALL_PRE);
+            }
+            return;
+        };
+        let busy = WALL_PREFETCH.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|h| !h.is_finished()));
+        if busy && t.elapsed().as_secs() < 15 {
+            return;
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.msg_hwnd), T_WALL_PRE);
+        }
+        self.wall_pending = None;
+        log::info!("wallpaper at start: its picture read {:.0} ms after the first frame", t.elapsed().as_secs_f64() * 1000.0);
+        // (The main screen's: the picture read ahead is for it.)
+        let cur = self.cur;
+        self.use_screen(0);
+        self.load_wallpaper();
+        self.use_screen(cur);
+        self.invalidate();
+        // (Drawn with its glass first, then the picture of the last time goes.)
+        self.draw();
+        self.still_release(false);
+    }
+
+    /// The picture of the last time, kept over the desktop at start, goes once the desktop's glass
+    /// can be shown: the wallpaper's picture read, and over a live wallpaper the compositor's glass
+    /// on screen (or, `force`, it never will be).
+    pub fn still_release(&mut self, force: bool) {
+        if !self.still_until_glass {
+            return;
+        }
+        let ready = self.wall_pending.is_none() && (!self.glass_live() || self.glass_up);
+        if ready || force {
+            self.still_until_glass = false;
+            log::info!("still: let go ({})", if ready { "the glass is there" } else { "waited long enough" });
+            crate::still::over();
+        }
+    }
+
     pub fn load_wallpaper(&mut self) {
-        // At start: what the prefetch thread read and decoded (see `start_wallpaper_prefetch`).
-        let pre = WALL_PREFETCH.lock().ok().and_then(|mut g| g.take()).and_then(|h| h.join().ok());
+        // At start: what the prefetch thread read and decoded (see `start_wallpaper_prefetch`), for
+        // the main screen only (it is that monitor's; another screen took it and waited for it).
+        let pre = if self.cur == 0 && self.wall_pending.is_none() { WALL_PREFETCH.lock().ok().and_then(|mut g| g.take()).and_then(|h| h.join().ok()) } else { None };
         self.load_wallpaper_with(pre, None);
     }
 
@@ -1953,11 +2042,10 @@ impl App {
     /// wallpaper kept in memory (a blur slider used to read and decode the file per step).
     /// Levels no box uses any more are dropped.
     pub fn ensure_backdrops(&mut self) {
-        // (Kept until the compositor's blur shows: see `glass_up`.)
-        if self.wall_live && self.glass_up && !self.live.no_glass {
-            self.backdrops.clear();
-            return;
-        }
+        // (Over a live wallpaper too, though the compositor blurs it once its glass shows: drawn
+        // under the glass until then (`glass_up`), and in the picture of the desktop kept for the
+        // next start (`still.rs`), which was otherwise never made again while Wallpaper Engine ran,
+        // and a start showed one from days before. A few small copies: about 1 MB each.)
         // Only this screen's pages (every page on this monitor: the one beside slides in with its glass).
         let cur_scr = deskboxes_core::screens::current(&self.layout);
         let mut blurs: Vec<i32> = deskboxes_core::pages::all_boxes(&self.layout)
@@ -9174,6 +9262,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);
                         app.glass_late();
                     }
+                    T_WALL_PRE => app.wallpaper_pending(),
                     T_HIDE_RETRY => {
                         let _ = KillTimer(Some(h), T_HIDE_RETRY);
                         if !app.quitting {
@@ -9212,6 +9301,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 if !app.glass_up {
                     app.glass_up = true;
                     log::info!("live glass on screen");
+                    app.still_release(false);
                     // (The blurred copies under it go, and the frames are drawn without them.)
                     if app.multi_screen() {
                         app.for_each_screen(|a| a.ensure_backdrops());
