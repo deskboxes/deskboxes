@@ -704,6 +704,9 @@ pub struct Settings {
     pub calendar: CalendarSettings,
     /// Where the weather and stock widgets get what they show.
     pub sources: SourceSettings,
+    /// GitHub personal access token, encrypted for this Windows user by DPAPI.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub github_token: String,
     /// The desktop's and its icons' menus are Explorer's classic ones (so Nilesoft Shell, if
     /// installed, draws them).
     pub explorer_menus: bool,
@@ -1071,6 +1074,7 @@ impl Default for Settings {
             pages: PagesSettings::default(),
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
+            github_token: String::new(),
         }
     }
 }
