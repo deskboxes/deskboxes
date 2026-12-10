@@ -991,6 +991,16 @@ pub fn text_height(l: &TextLayout) -> f32 {
     }
 }
 
+/// Where a layout's ink is, from where it is drawn (its glyphs' black boxes: a glyph from an
+/// icon font sits anywhere in its line box). None: nothing visible.
+pub fn ink_rect(l: &TextLayout) -> Option<RectF> {
+    unsafe {
+        let o = l.GetOverhangMetrics().ok()?;
+        let r = RectF { left: -o.left, top: -o.top, right: l.GetMaxWidth() + o.right, bottom: l.GetMaxHeight() + o.bottom };
+        (r.right > r.left && r.bottom > r.top && r.left > -1e6 && r.right < 1e6).then_some(r)
+    }
+}
+
 /// Width of the text including trailing spaces (for a one-line text field).
 pub fn text_width(l: &TextLayout) -> f32 {
     unsafe {

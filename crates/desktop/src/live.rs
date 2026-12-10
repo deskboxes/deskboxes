@@ -240,6 +240,9 @@ impl App {
         if changed {
             // (Glass made anew where one is: on screen when the compositor says so.)
             self.glass_up = false;
+            // (A question still out about the glass before: asked anew for this one.)
+            self.glass_asked = false;
+            self.glass_late_n = 0;
             // The glass's blurred copies of the wallpaper: dropped while a live wallpaper is there
             // (the compositor blurs it), needed again when it is gone, or the glass shows the
             // wallpaper through its tint, not blurred.
@@ -334,6 +337,31 @@ impl App {
         let s = hide::set_hidden(true);
         self.hide_again_if(&s);
         log::info!("live wallpaper under Explorer's icon view: its icons shown and hidden again, so that it shows ({:.0} ms)", t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    /// The compositor did not say the live glass shows (`T_GLASS`). Asked again twice; then it is
+    /// taken as shown: its commit has long been made, and the wallpaper's blurred still copy drawn
+    /// over it until then would otherwise stay, a patch that does not move with the wallpaper.
+    pub fn glass_late(&mut self) {
+        if self.glass_up || !self.glass_asked {
+            return;
+        }
+        self.glass_late_n += 1;
+        if self.glass_late_n < 3 {
+            log::info!("live glass: the compositor has not said it shows; asked again");
+            self.glass_asked = false;
+            self.invalidate();
+            return;
+        }
+        log::warn!("live glass: the compositor never said it shows; taken as shown");
+        self.glass_asked = false;
+        self.glass_up = true;
+        if self.multi_screen() {
+            self.for_each_screen(|a| a.ensure_backdrops());
+        } else {
+            self.ensure_backdrops();
+        }
+        self.invalidate();
     }
 
     /// Our windows in the window Explorer's icon view is in, over it and over live wallpapers.

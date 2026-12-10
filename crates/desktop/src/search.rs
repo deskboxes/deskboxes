@@ -33,6 +33,8 @@ const PILL_ANIM_S: f32 = 0.16;
 const PILL_FADE_S: f32 = 0.12;
 /// Non-matching icons fading out, s.
 const DIM_S: f32 = 0.15;
+/// Its height at the usual size (Settings › Search › Size: 30, 34, 42). The magnifier's part of
+/// it is as wide (when it is open, it is where it is held to move it).
 const PILL_H: f32 = 34.0;
 const PILL_IDLE_W: f32 = 210.0;
 /// Narrowest the pill can be dragged; dragged narrower than `PILL_COLLAPSE_W`, it becomes a
@@ -41,8 +43,6 @@ const PILL_MIN_W: f32 = 120.0;
 const PILL_COLLAPSE_W: f32 = 80.0;
 /// How far in from its ends the pill can be held to change its width, DIPs.
 const PILL_EDGE: f32 = 7.0;
-/// The magnifier's part of the pill (when open, it is where the pill is held to move it).
-const PILL_GRIP_W: f32 = 34.0;
 /// How strongly non-matches show while searching.
 const DIM_ALPHA: f32 = 0.22;
 /// The quiet pill's opacity.
@@ -140,6 +140,8 @@ pub struct Search {
     pub picking: bool,
     /// "Hide the others" turned on or off; since when (fading).
     pub hide_t: Instant,
+    /// The lines the pill snapped to while it is dragged.
+    pub guides: Vec<layout::Guide>,
     /// Names folded for matching, kept between keystrokes: per icon, the display name and file
     /// name they were made from, the display name's and the file name's (None: it folds the same).
     pub folded: std::collections::HashMap<ItemKey, FoldedName>,
@@ -182,9 +184,69 @@ impl Default for Search {
             hover_ctl: None,
             picking: false,
             hide_t: past,
+            guides: vec![],
             folded: Default::default(),
         }
     }
+}
+
+/// How the field and its list look, resolved (`App::pill_look`). Colors are opaque; what is
+/// drawn takes their alpha from `opacity` and the fades.
+#[derive(Clone, Copy)]
+pub(crate) struct PillLook {
+    pub light: bool,
+    pub bg: Color,
+    pub fg: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    /// The scheme's own outline color, if it has one.
+    pub border: Option<Color>,
+    pub opacity: f32,
+    /// How much it shows at rest.
+    pub rest: f32,
+    /// Its corners: 0 square, 1 round ends.
+    pub round: f32,
+    pub blur: bool,
+    pub shadow: bool,
+    pub outline: Option<(Color, f32)>,
+}
+
+impl PillLook {
+    /// Windows' colors, as it always looked.
+    fn windows(light: bool) -> PillLook {
+        let (ar, ag, ab) = crate::app::accent();
+        PillLook {
+            light,
+            bg: if light { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { rgba(0x2B, 0x2B, 0x2B, 1.0) },
+            fg: if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) },
+            accent: rgba(ar, ag, ab, 1.0),
+            on_accent: if light { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 1.0) },
+            border: None,
+            opacity: if light { 0.92 } else { 0.88 },
+            rest: IDLE_ALPHA,
+            round: 1.0,
+            blur: true,
+            shadow: true,
+            outline: None,
+        }
+    }
+
+    /// Its text color at alpha `a`.
+    fn text(&self, a: f32) -> Color {
+        Color { a: self.fg.a * a, ..self.fg }
+    }
+
+    /// A faint fill of the text's color (hover, chips, secondary buttons).
+    fn soft(&self, a: f32) -> Color {
+        Color { a: a * if self.light { 1.0 } else { 1.1 }, ..self.fg }
+    }
+}
+
+/// "#RRGGBB" as an opaque color.
+fn hex(s: &str) -> Option<Color> {
+    let ok = s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit());
+    let ch = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0);
+    ok.then(|| rgba(ch(1), ch(3), ch(5), 1.0))
 }
 
 fn rf(x: Rect) -> RectF {
@@ -236,12 +298,59 @@ impl App {
     fn pill_idle_w(&self) -> f32 {
         let s = &self.settings.search;
         if s.collapsed {
-            PILL_H
+            self.pill_h()
         } else if s.width > 0.0 {
             s.width.clamp(PILL_MIN_W, self.pill_max_w())
         } else {
             PILL_IDLE_W
         }
+    }
+
+    /// For Settings › Search: its width at rest, the widest it can be, and the usual width.
+    pub(crate) fn pill_rest_w(&self) -> f32 {
+        if self.settings.search.collapsed { PILL_IDLE_W } else { self.pill_idle_w() }
+    }
+    pub(crate) fn pill_max_w_now(&self) -> f32 {
+        self.pill_max_w()
+    }
+    pub(crate) fn pill_usual_w(&self) -> f32 {
+        PILL_IDLE_W
+    }
+
+    /// The scheme chosen for it has colors (the window's or the menus' may be Windows' own).
+    pub(crate) fn pill_scheme_ok(&self) -> bool {
+        self.search_scheme().is_some()
+    }
+
+    /// Its background's opacity when none was chosen.
+    pub(crate) fn pill_opacity_default(&self) -> f32 {
+        match self.search_scheme() {
+            Some(_) => 0.92,
+            None => PillLook::windows(self.light).opacity,
+        }
+    }
+
+    /// Its height (Settings › Search › Size).
+    pub(crate) fn pill_h(&self) -> f32 {
+        match self.settings.search.look("size") {
+            "s" => 30.0,
+            "l" => 42.0,
+            _ => PILL_H,
+        }
+    }
+
+    /// The text format of its words, for its size.
+    fn pill_tf(&self) -> &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat {
+        match self.settings.search.look("size") {
+            "s" => &self.search_tf_small,
+            "l" => &self.search_tf_large,
+            _ => &self.search_tf,
+        }
+    }
+
+    /// Where its words start: past the magnifier.
+    fn pill_text_x(&self) -> f32 {
+        self.pill_h() + 4.0
     }
 
     fn pill_max_w(&self) -> f32 {
@@ -257,17 +366,18 @@ impl App {
         let w = self.work;
         match self.settings.search.at {
             Some([fx, fy]) => Pt { x: w.x + fx * w.w, y: w.y + fy * w.h },
-            None if self.settings.search.position == "top" => Pt { x: w.x + w.w / 2.0, y: w.y + 14.0 + PILL_H / 2.0 },
-            None => Pt { x: w.x + w.w / 2.0, y: w.bottom() - 16.0 - PILL_H / 2.0 },
+            None if self.settings.search.position == "top" => Pt { x: w.x + w.w / 2.0, y: w.y + 14.0 + self.pill_h() / 2.0 },
+            None => Pt { x: w.x + w.w / 2.0, y: w.bottom() - 16.0 - self.pill_h() / 2.0 },
         }
     }
 
     /// A pill `w` wide around `c`, kept on the screen.
     fn pill_rect_at(&self, c: Pt, w: f32) -> Rect {
         let k = self.work;
+        let h = self.pill_h();
         let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
-        let y = (c.y - PILL_H / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - PILL_H).max(k.y + 4.0));
-        Rect::new(x.round(), y.round(), w.round(), PILL_H)
+        let y = (c.y - h / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - h).max(k.y + 4.0));
+        Rect::new(x.round(), y.round(), w.round(), h)
     }
 
     /// The pill, where it is drawn now (its width eases between quiet and open).
@@ -288,7 +398,7 @@ impl App {
         if !self.search.open {
             return Some(if p.x < r.x + PILL_EDGE { -1 } else if p.x > r.right() - PILL_EDGE { 1 } else { 0 });
         }
-        (p.x < r.x + PILL_GRIP_W).then_some(0)
+        (p.x < r.x + self.pill_h()).then_some(0)
     }
 
     /// The cursor over the pill, when it is not the text cursor: ↔ on its ends, ✥ where it moves.
@@ -320,12 +430,31 @@ impl App {
             return true;
         }
         let k = self.work;
+        // (Settings › Search › Snap; Alt held: not now.)
+        let snap = self.settings.search.look("snap") != "off" && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0;
+        self.search.guides.clear();
         let (c, w) = if end == 0 {
-            (Pt { x: orig.x + orig.w / 2.0 + dx, y: orig.y + orig.h / 2.0 + dy }, orig.w)
+            let mut c = Pt { x: orig.x + orig.w / 2.0 + dx, y: orig.y + orig.h / 2.0 + dy };
+            if snap {
+                // By its edges or middle to the screen's middle, its edges, and the boxes'.
+                let others: Vec<Rect> = self.layout.boxes.iter().map(|b| b.rect).collect();
+                let at = Rect::new(c.x - orig.w / 2.0, c.y - orig.h / 2.0, orig.w, orig.h);
+                let (r, g) = layout::snap_guided(at, &others, &k, 16.0, 8.0);
+                c = Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
+                self.search.guides = g;
+            }
+            (c, orig.w)
         } else {
             let raw = if end > 0 { orig.w + dx } else { orig.w - dx };
             let collapse = raw < PILL_COLLAPSE_W;
-            let w = if collapse { PILL_H } else { raw.clamp(PILL_MIN_W, self.pill_max_w()) };
+            // (Snapping: to steps of 20, and to the usual width.)
+            let raw = if snap && !collapse {
+                let step = (raw / 20.0).round() * 20.0;
+                if (raw - PILL_IDLE_W).abs() <= 6.0 { PILL_IDLE_W } else if (raw - step).abs() <= 4.0 { step } else { raw }
+            } else {
+                raw
+            };
+            let w = if collapse { self.pill_h() } else { raw.clamp(PILL_MIN_W, self.pill_max_w()) };
             let s = &mut self.settings.search;
             s.collapsed = collapse;
             if !collapse {
@@ -345,8 +474,14 @@ impl App {
     pub fn pill_up(&mut self) -> bool {
         let crate::app::Drag::Pill { start, moved, .. } = self.drag else { return false };
         self.drag = crate::app::Drag::None;
+        self.search.guides.clear();
         if moved {
             self.save_settings_soon();
+            // An open Settings shows where and how wide it is now ("Only the magnifier", its
+            // width, "Put it back").
+            if self.settings_open_request.is_some() && self.settings_sig() != self.settings_sent {
+                self.send_settings(false, None);
+            }
             self.invalidate();
         } else if self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(start) {
             self.close_search();
@@ -369,7 +504,7 @@ impl App {
     /// How far the pages pill moves down to stay clear of a search field at the top.
     pub fn search_top_room(&self) -> f32 {
         if self.search_on_top() && self.pill_shown() && self.pill_rect().y < self.work.y + 40.0 {
-            PILL_H + 8.0
+            self.pill_h() + 8.0
         } else {
             0.0
         }
@@ -377,7 +512,8 @@ impl App {
 
     fn pill_clear_rect(&self) -> Rect {
         let p = self.pill_rect();
-        Rect::new(p.right() - 32.0, p.y + 5.0, 26.0, p.h - 10.0)
+        let h = (p.h - 10.0).max(20.0);
+        Rect::new(p.right() - 6.0 - h.max(26.0), p.y + (p.h - h) / 2.0, h.max(26.0), h)
     }
 
     /// The magnifier in a box's title (left of the other buttons); while the pointer is on it, it opens into a
@@ -946,9 +1082,9 @@ impl App {
     /// The query (or placeholder) laid out in the pill, and the x it starts at.
     fn pill_text_layout(&self) -> Option<(r::TextLayout, f32)> {
         let p = self.pill_rect();
-        let x = p.x + 38.0;
+        let x = p.x + self.pill_text_x();
         let text = if self.search.scope.is_none() { self.search_query() } else { String::new() };
-        let l = self.gpu.label(&self.search_tf, &text, 10_000.0, 20.0, 1, false).ok()?;
+        let l = self.gpu.label(self.pill_tf(), &text, 10_000.0, 20.0, 1, false).ok()?;
         let room = p.right() - x - 80.0;
         let w = r::text_width(&l);
         let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
@@ -956,12 +1092,60 @@ impl App {
         Some((l, x))
     }
 
-    fn field_colors(&self, light: bool, a: f32) -> (Color, Color, Color) {
-        if light {
-            (rgba(0xF9, 0xF9, 0xF9, 0.92 * a), rgba(0, 0, 0, 0.9 * a), rgba(0, 0, 0, 0.09 * a))
-        } else {
-            (rgba(0x2B, 0x2B, 0x2B, 0.88 * a), rgba(255, 255, 255, a), rgba(255, 255, 255, 0.11 * a))
-        }
+    /// Its color scheme (Settings › Search › Look): the Settings window's, the menus' or a
+    /// preset; None: Windows' colors.
+    fn search_scheme(&self) -> Option<deskboxes_core::menulook::WindowColors> {
+        let s = &self.settings.search;
+        let look = match s.look("scheme") {
+            "" => return None,
+            "window" => self.settings.window.palette_look(&self.settings.menu)?,
+            "menus" => self.settings.menu.clone(),
+            id => {
+                let mut l = deskboxes_core::menulook::MenuLook::default();
+                l.set_palette(id);
+                l.accent = s.look("schemeAccent").to_string();
+                l
+            }
+        };
+        look.window_roles(!self.light)
+    }
+
+    /// How the field and its list look now (`light`: the desktop's theme where it is Windows').
+    pub(crate) fn pill_look(&self, light: bool) -> PillLook {
+        let s = &self.settings.search;
+        let (ar, ag, ab) = crate::app::accent();
+        let mut lk = match self.search_scheme() {
+            Some(c) => {
+                let bg = hex(&c.bg).unwrap_or(rgba(0x2B, 0x2B, 0x2B, 1.0));
+                PillLook {
+                    light: !c.dark,
+                    bg,
+                    fg: hex(&c.text).unwrap_or(rgba(255, 255, 255, 1.0)),
+                    accent: hex(&c.accent).unwrap_or(rgba(ar, ag, ab, 1.0)),
+                    on_accent: bg,
+                    opacity: 0.92,
+                    border: hex(&c.border),
+                    ..PillLook::windows(light)
+                }
+            }
+            None => PillLook::windows(light),
+        };
+        lk.opacity = s.look_num("opacity", lk.opacity, 0.3, 1.0);
+        lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
+        lk.round = s.look_num("round", 1.0, 0.0, 1.0);
+        lk.blur = s.look("blur") != "off";
+        lk.shadow = s.look("shadow") != "off";
+        let w = s.look_num("outlineW", 1.0, 0.5, 4.0);
+        let accent = lk.border.unwrap_or(lk.accent);
+        lk.outline = match s.look("outline") {
+            "none" => None,
+            "accent" => Some((Color { a: 0.95, ..accent }, w)),
+            "white" => Some((rgba(255, 255, 255, 0.6), w)),
+            "black" => Some((rgba(0, 0, 0, 0.5), w)),
+            "custom" => Some((hex(s.look("outlineColor")).unwrap_or(accent), w)),
+            _ => Some((Color { a: if lk.light { 0.09 } else { 0.11 }, ..lk.fg }, w)),
+        };
+        lk
     }
 
     fn draw_query(&self, dc: &Dc, l: &r::TextLayout, x: f32, y: f32, h: f32, fg: Color, caret: bool) -> r::R<()> {
@@ -979,6 +1163,18 @@ impl App {
         Ok(())
     }
 
+    /// A glyph of the icon font drawn with its ink centered on `c` (an icon font's glyph sits
+    /// anywhere in its line box, and lays out in a box wider than itself: measured, it lands
+    /// where it is meant to at every scale).
+    fn glyph_centered(&self, dc: &Dc, glyph: &str, c: Pt, color: Color) -> r::R<()> {
+        let Ok(g) = self.gpu.label(&self.glyph_tf, glyph, 40.0, 40.0, 1, false) else { return Ok(()) };
+        let ink = r::ink_rect(&g).unwrap_or(RectF { left: 0.0, top: 0.0, right: r::text_width(&g), bottom: r::text_height(&g) });
+        let (x, y) = (c.x - (ink.left + ink.right) / 2.0, c.y - (ink.top + ink.bottom) / 2.0);
+        // (On whole device pixels, as the rest of the scene.)
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        r::draw_text(dc, &g, snap(x), snap(y), color)
+    }
+
     /// The pill at the bottom of the desktop.
     pub fn paint_search(&self, dc: &Dc) -> r::R<()> {
         if !self.pill_shown() {
@@ -987,35 +1183,63 @@ impl App {
         self.paint_panel(dc)?;
         let p = self.pill_rect();
         let s = &self.search;
+        let lk = self.pill_look(self.light);
         let global = s.scope.is_none();
         let awake = s.hover || (global && (s.focused || self.searching()));
         let ft = ease_out(s.hover_t.elapsed().as_secs_f32() / PILL_FADE_S);
-        let a = if awake { IDLE_ALPHA + (1.0 - IDLE_ALPHA) * ft } else { 1.0 + (IDLE_ALPHA - 1.0) * ft };
+        let a = if awake { lk.rest + (1.0 - lk.rest) * ft } else { 1.0 + (lk.rest - 1.0) * ft };
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
-        let light = self.light;
-        let (bg, fg, edge) = self.field_colors(light, a);
-        let rad = p.h / 2.0;
-        for (spread, alpha) in [(1.0, 0.10), (3.0, 0.05), (6.0, 0.03)] {
-            r::fill_round(dc, rf(p.offset(0.0, spread * 0.5).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;
+        let fg = lk.text(a);
+        let rad = p.h / 2.0 * lk.round.max(0.12);
+        // While it is dragged: the lines it snapped to.
+        if matches!(self.drag, crate::app::Drag::Pill { .. }) {
+            let k = self.work;
+            let line = Color { a: 0.85, ..lk.accent };
+            for g in &s.guides {
+                match *g {
+                    layout::Guide::V(x) => r::fill_rect(dc, rf(Rect::new((x * self.scale).round() / self.scale - 0.5, k.y, 1.0, k.h)), line)?,
+                    layout::Guide::H(y) => r::fill_rect(dc, rf(Rect::new(k.x, (y * self.scale).round() / self.scale - 0.5, k.w, 1.0)), line)?,
+                }
+            }
+        }
+        if lk.shadow {
+            for (spread, alpha) in [(1.0, 0.10), (3.0, 0.05), (6.0, 0.03)] {
+                r::fill_round(dc, rf(p.offset(0.0, spread * 0.5).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;
+            }
         }
         // Frosted like the boxes when their blurred wallpaper is at hand.
-        r::push_clip(dc, rf(p));
-        let frosted = self.frost(dc, p, rad, self.settings.default_style.blur as i32)?;
-        r::pop_clip(dc);
-        r::fill_round(dc, rf(p), rad, if frosted { Color { a: bg.a * 0.82, ..bg } } else { bg })?;
-        r::stroke_round(dc, rf(p.inflate(-0.5)), rad, edge, 1.0)?;
+        let frosted = lk.blur && {
+            r::push_clip(dc, rf(p));
+            let f = self.frost(dc, p, rad, self.settings.default_style.blur as i32)?;
+            r::pop_clip(dc);
+            f
+        };
+        let bg_a = lk.opacity * a * if frosted { 0.82 } else { 1.0 };
+        r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?;
+        if let Some((c, w)) = lk.outline {
+            r::stroke_round(dc, rf(p.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
+        }
         if global && s.focused {
-            let (ar, ag, ab) = crate::app::accent();
             r::push_clip(dc, rf(Rect::new(p.x, p.bottom() - 2.0, p.w, 2.0)));
-            r::fill_round(dc, rf(p.inflate(-1.0)), rad - 1.0, rgba(ar, ag, ab, 1.0))?;
+            r::fill_round(dc, rf(p.inflate(-1.0)), (rad - 1.0).max(0.0), lk.accent)?;
             r::pop_clip(dc);
         }
-        // Magnifier (in the middle of a collapsed pill).
-        if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E721}", 20.0, 20.0, 1, true) {
-            let gx = p.x + ((p.w - r::text_width(&g)) / 2.0).min(12.0);
-            r::draw_text(dc, &g, gx, p.y + (p.h - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.8, ..fg })?;
+        // Where it can be made wider: a short grip at each end while the pointer is on it.
+        let collapsed = p.w <= p.h + 0.5;
+        if s.hover && !s.open && !collapsed && matches!(self.drag, crate::app::Drag::None) {
+            let gh = (p.h * 0.36).round();
+            for x in [p.x + 3.0, p.right() - 5.0] {
+                r::fill_round(dc, rf(Rect::new(x, p.y + (p.h - gh) / 2.0, 2.0, gh)), 1.0, lk.text(0.35 * a))?;
+            }
         }
-        r::push_clip(dc, rf(Rect::new(p.x + 34.0, p.y, (p.w - 34.0 - if global && self.searching() { 34.0 } else { 12.0 }).max(0.0), p.h)));
+        // The magnifier: in the middle of a round one, else in the middle of its own square.
+        self.glyph_centered(dc, "\u{E721}", Pt { x: if collapsed { p.x + p.w / 2.0 } else { p.x + p.h / 2.0 + 2.0 }, y: p.y + p.h / 2.0 }, lk.text(0.8 * a))?;
+        if collapsed {
+            return Ok(());
+        }
+        let tx = p.x + self.pill_text_x();
+        let clear_w = if global && self.searching() { self.pill_clear_rect().w + 8.0 } else { 12.0 };
+        r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (p.right() - clear_w - (tx - 4.0)).max(0.0), p.h)));
         if global && self.searching() {
             // The query, then how many were found.
             let n = s.matches.len();
@@ -1024,28 +1248,37 @@ impl App {
             let cw = r::text_width(&cl);
             if let Some((l, x)) = self.pill_text_layout() {
                 let h = r::text_height(&l);
-                r::push_clip(dc, rf(Rect::new(p.x + 34.0, p.y, (p.right() - 34.0 - cw - 12.0 - (p.x + 34.0)).max(0.0), p.h)));
+                r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (p.right() - clear_w - cw - 12.0 - (tx - 4.0)).max(0.0), p.h)));
                 self.draw_query(dc, &l, x, p.y + (p.h - h) / 2.0, h, fg, s.focused)?;
                 r::pop_clip(dc);
             }
-            r::draw_text(dc, &cl, p.right() - 34.0 - cw - 4.0, p.y + (p.h - r::text_height(&cl)) / 2.0, Color { a: fg.a * 0.6, ..fg })?;
+            r::draw_text(dc, &cl, p.right() - clear_w - cw - 4.0, p.y + (p.h - r::text_height(&cl)) / 2.0, lk.text(0.6 * a))?;
         } else {
-            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchDesktop), p.w.round(), 20.0, 1, false)?;
+            let ph = self.gpu.label(self.pill_tf(), t(self.lang, S::SearchDesktop), p.w.round(), 20.0, 1, false)?;
             let y = p.y + (p.h - r::text_height(&ph)) / 2.0;
-            r::draw_text(dc, &ph, p.x + 38.0, y, Color { a: fg.a * 0.62, ..fg })?;
+            r::draw_text(dc, &ph, tx, y, lk.text(0.62 * a))?;
             if global && s.focused && s.caret_on {
-                r::fill_rect(dc, rf(Rect::new(((p.x + 38.0) * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), fg)?;
+                r::fill_rect(dc, rf(Rect::new((tx * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), fg)?;
+            }
+            // Settings › Search › Show the shortcut: Ctrl+F at its end, where there is room.
+            if self.settings.search.look("hint") == "on" {
+                let hl = self.gpu.label(&self.tip_tf, "Ctrl+F", 120.0, 20.0, 1, false)?;
+                let hw = r::text_width(&hl);
+                let hx = p.right() - p.h / 2.0 - 4.0 - hw;
+                if hx > tx + r::text_width(&ph) + 12.0 {
+                    let key = Rect::new(hx - 6.0, p.y + (p.h - 20.0) / 2.0, hw + 12.0, 20.0);
+                    r::stroke_round(dc, rf(key.inflate(-0.5)), 5.0, lk.text(0.22 * a), 1.0)?;
+                    r::draw_text(dc, &hl, hx, p.y + (p.h - r::text_height(&hl)) / 2.0, lk.text(0.55 * a))?;
+                }
             }
         }
         r::pop_clip(dc);
         if global && self.searching() {
             let c = self.pill_clear_rect();
             if s.hover_x {
-                r::fill_round(dc, rf(c), 4.0, if light { rgba(0, 0, 0, 0.06) } else { rgba(255, 255, 255, 0.08) })?;
+                r::fill_round(dc, rf(c), 4.0, lk.soft(0.08))?;
             }
-            if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E711}", c.w, c.h, 1, true) {
-                r::draw_text(dc, &g, c.x, c.y + (c.h - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.75, ..fg })?;
-            }
+            self.glyph_centered(dc, "\u{E711}", Pt { x: c.x + c.w / 2.0, y: c.y + c.h / 2.0 }, lk.text(0.75 * a))?;
         }
         Ok(())
     }
@@ -1056,19 +1289,19 @@ impl App {
         if id != b.id {
             return Ok(());
         }
-        let (bg, fg, edge) = self.field_colors(light, 1.0);
+        let lk = self.pill_look(light);
+        let fg = lk.fg;
         let rad = crate::app::title_radius(3.0, f.h);
-        r::fill_round(dc, rf(f), rad, bg)?;
-        r::stroke_round(dc, rf(f.inflate(-0.5)), rad, edge, 1.0)?;
+        r::fill_round(dc, rf(f), rad, Color { a: lk.opacity, ..lk.bg })?;
+        if let Some((c, w)) = lk.outline {
+            r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
+        }
         if self.search.focused {
-            let (ar, ag, ab) = crate::app::accent();
             r::push_clip(dc, rf(Rect::new(f.x, f.bottom() - 2.0, f.w, 2.0)));
-            r::fill_round(dc, rf(f), rad, rgba(ar, ag, ab, 1.0))?;
+            r::fill_round(dc, rf(f), rad, lk.accent)?;
             r::pop_clip(dc);
         }
-        if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E721}", 20.0, f.h, 1, true) {
-            r::draw_text(dc, &g, f.x + 4.0, f.y + (f.h - r::text_height(&g)) / 2.0, Color { a: 0.7, ..fg })?;
-        }
+        self.glyph_centered(dc, "\u{E721}", Pt { x: f.x + 14.0, y: f.y + f.h / 2.0 }, lk.text(0.7))?;
         let x0 = f.x + 26.0;
         let room = f.right() - 30.0 - x0;
         r::push_clip(dc, rf(Rect::new(x0, f.y, room.max(0.0), f.h)));
@@ -1465,21 +1698,30 @@ impl App {
         // Sliding out of the field.
         let dy = (1.0 - a) * 12.0 * if self.search_on_top() { -1.0 } else { 1.0 };
         let o = |x: Rect| x.offset(0.0, dy);
-        let light = self.light;
-        let (bg, fg, edge) = self.field_colors(light, a);
-        let (ar, ag, ab) = crate::app::accent();
-        let accent = |al: f32| rgba(ar, ag, ab, al * a);
-        let soft = |al: f32| if light { rgba(0, 0, 0, al * a) } else { rgba(255, 255, 255, al * a) };
-        let on_accent = if light { rgba(255, 255, 255, a) } else { rgba(0, 0, 0, a) };
+        // (In the field's look: Settings › Search › Look.)
+        let lk = self.pill_look(self.light);
+        let fg = lk.text(a);
+        let accent = |al: f32| Color { a: al * a, ..lk.accent };
+        let soft = |al: f32| lk.soft(al * a);
+        let on_accent = Color { a, ..lk.on_accent };
         let f = o(pl.frame);
-        for (spread, alpha) in [(1.0, 0.12), (4.0, 0.06), (10.0, 0.04)] {
-            r::fill_round(dc, rf(f.offset(0.0, spread * 0.5).inflate(spread)), PANEL_R + spread, rgba(0, 0, 0, alpha * a))?;
+        // (Its corners follow the field's: square field, square panel.)
+        let pr = PANEL_R * lk.round.max(0.34);
+        if lk.shadow {
+            for (spread, alpha) in [(1.0, 0.12), (4.0, 0.06), (10.0, 0.04)] {
+                r::fill_round(dc, rf(f.offset(0.0, spread * 0.5).inflate(spread)), pr + spread, rgba(0, 0, 0, alpha * a))?;
+            }
         }
-        r::push_clip(dc, rf(f));
-        let frosted = self.frost(dc, f, PANEL_R, self.settings.default_style.blur as i32)?;
-        r::pop_clip(dc);
-        r::fill_round(dc, rf(f), PANEL_R, if frosted { Color { a: bg.a * 0.86, ..bg } } else { bg })?;
-        r::stroke_round(dc, rf(f.inflate(-0.5)), PANEL_R, edge, 1.0)?;
+        let frosted = lk.blur && {
+            r::push_clip(dc, rf(f));
+            let fr = self.frost(dc, f, pr, self.settings.default_style.blur as i32)?;
+            r::pop_clip(dc);
+            fr
+        };
+        r::fill_round(dc, rf(f), pr, Color { a: lk.opacity * a * if frosted { 0.86 } else { 1.0 }, ..lk.bg })?;
+        if let Some((c, w)) = lk.outline {
+            r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (pr - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
+        }
         let hov = self.search.hover_ctl;
         let (ix, iw) = (f.x + PANEL_PAD, f.w - 2.0 * PANEL_PAD);
         let head_y = f.y + PANEL_PAD;

@@ -87,6 +87,8 @@ pub const T_STILL: usize = 45;
 pub const T_OVER_ICONS: usize = 46;
 /// Is a live wallpaper there, and are our windows over it and Explorer's icons (`live.rs`)?
 pub const T_LIVE: usize = 47;
+/// The compositor was asked to say when the live glass shows, and has not yet (`glass_up`).
+pub const T_GLASS: usize = 48;
 /// How much smaller than the screen the wallpaper is blurred for the glass over it.
 pub const BACKDROP_DOWN: u32 = 4;
 /// What Settings was sent is refreshed after changes made in it.
@@ -556,6 +558,8 @@ pub struct App {
     pub glass_up: bool,
     /// To be told when it is (`draw_screen_only`).
     pub glass_asked: bool,
+    /// How many times the compositor was asked about the glass without an answer (`glass_late`).
+    pub glass_late_n: u32,
     /// Live wallpapers (`live.rs`).
     pub live: crate::live::Live,
     /// The decoded wallpaper as laid out: (image and its original size, background color,
@@ -833,6 +837,9 @@ pub struct App {
     pub az_bar_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub az_bar_on_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub search_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    /// The search field's words when it is small or large (Settings › Search › Size).
+    pub search_tf_small: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    pub search_tf_large: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     /// The pointer leaving our window is being tracked (WM_MOUSELEAVE).
     pub tracking_leave: bool,
     /// Selection (and focus) the last selection prefetch was scheduled for.
@@ -1407,6 +1414,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let tip_tf = gpu.text_format("Segoe UI", 12.0, false).expect("text format");
     let tip_tf_bold = gpu.text_format("Segoe UI", 12.0, true).expect("text format");
     let search_tf = gpu.text_format("Segoe UI", 13.0, false).expect("text format");
+    let search_tf_small = gpu.text_format("Segoe UI", 12.0, false).expect("text format");
+    let search_tf_large = gpu.text_format("Segoe UI", 15.0, false).expect("text format");
     let az_tf = gpu.text_format("Segoe UI", 10.5, true).expect("text format");
     let az_bar_tf = gpu.text_format("Segoe UI", 11.5, false).expect("text format");
     let az_bar_on_tf = gpu.text_format("Segoe UI", 11.5, true).expect("text format");
@@ -1536,6 +1545,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         backdrops: HashMap::new(),
         glass_up: false,
         glass_asked: false,
+        glass_late_n: 0,
         backdrop_down: BACKDROP_DOWN,
         over_wallpaper,
         wall_unread: false,
@@ -1683,6 +1693,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         az_bar_tf,
         az_bar_on_tf,
         search_tf,
+        search_tf_small,
+        search_tf_large,
         tracking_leave: false,
         prefetched_sel: (BTreeSet::new(), None),
         host_prefetch: None,
@@ -4789,6 +4801,40 @@ impl App {
         }
     }
 
+    /// Settings › Search: what it does, where it is, how wide, and its look.
+    fn search_json(&self) -> serde_json::Value {
+        let s = &self.settings.search;
+        let lk = self.pill_look(self.light);
+        let hexc = |c: deskboxes_render::Color| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
+        // The accents of its own preset (none for Windows', the window's and the menus').
+        let (accent, accents) = match s.look("scheme") {
+            "" | "window" | "menus" => (String::new(), json!([])),
+            id => {
+                let mut l = deskboxes_core::menulook::MenuLook::default();
+                l.set_palette(id);
+                l.accent = s.look("schemeAccent").to_string();
+                (l.accent_in(l.palette_for(!self.light)).to_string(), l.accents_json(!self.light))
+            }
+        };
+        let num = |k: &str, d: f32, lo: f32, hi: f32| (s.look_num(k, d, lo, hi) as f64 * 100.0).round() / 100.0;
+        json!({
+            "field": s.field, "typeToSearch": s.type_to_search, "results": s.results, "hideToggle": s.hide_toggle, "hide": s.hide,
+            "position": s.position, "collapsed": s.collapsed, "moved": s.at.is_some() || s.width > 0.0 || s.collapsed,
+            "width": self.pill_rest_w().round(), "widthMax": self.pill_max_w_now().round(), "widthDef": self.pill_usual_w(),
+            "look": {
+                "scheme": s.look("scheme"), "schemeAccent": accent, "accents": accents,
+                "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
+                "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
+                "rest": num("rest", 0.62, 0.2, 1.0), "round": num("round", 1.0, 0.0, 1.0),
+                "blur": s.look("blur") != "off", "shadow": s.look("shadow") != "off",
+                "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
+                "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
+                "size": if s.look("size").is_empty() { "m" } else { s.look("size") },
+                "snap": s.look("snap") != "off", "hint": s.look("hint") == "on",
+            },
+        })
+    }
+
     /// Settings › General › Appearance: the window's look, and the colors of its color preset
     /// (none: Windows').
     fn window_json(&self) -> serde_json::Value {
@@ -4991,7 +5037,7 @@ impl App {
             "select": self.select_json(),
             "menu": self.settings.menu.settings_json(!reg::apps_use_light_theme()),
             "window": self.window_json(),
-            "search": { "field": self.settings.search.field, "typeToSearch": self.settings.search.type_to_search, "results": self.settings.search.results, "hideToggle": self.settings.search.hide_toggle, "hide": self.settings.search.hide, "position": self.settings.search.position, "collapsed": self.settings.search.collapsed, "moved": self.settings.search.at.is_some() || self.settings.search.width > 0.0 },
+            "search": self.search_json(),
             "hide": { "doubleClick": self.settings.hide.double_click },
             "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId), self.settings.update.beta.then_some(self.paths.update.as_path())), "beta": self.settings.update.beta },
             "update": {
@@ -5229,6 +5275,15 @@ impl App {
                     }
                     "collapsed" => self.settings.search.collapsed = on,
                     "reset" => self.reset_pill(),
+                    // Its width at rest (0: the usual).
+                    "width" => {
+                        self.settings.search.width = val.as_f64().unwrap_or(0.0).max(0.0) as f32;
+                        self.settings.search.collapsed = false;
+                    }
+                    k if k.starts_with("look.") => {
+                        self.settings.search.set_look(&k[5..], val);
+                        self.invalidate();
+                    }
                     _ => self.settings.search.type_to_search = on,
                 }
                 self.sync_panel();
@@ -9115,6 +9170,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_STILL => app.still_timer(),
                     T_OVER_ICONS => app.still_over_icons(),
                     T_LIVE => app.live_check(),
+                    T_GLASS => {
+                        let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);
+                        app.glass_late();
+                    }
                     T_HIDE_RETRY => {
                         let _ = KillTimer(Some(h), T_HIDE_RETRY);
                         if !app.quitting {
@@ -9148,6 +9207,8 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             crate::events::WM_APP_GLASS => {
                 app.glass_asked = false;
+                app.glass_late_n = 0;
+                let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);
                 if !app.glass_up {
                     app.glass_up = true;
                     log::info!("live glass on screen");
