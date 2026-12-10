@@ -233,14 +233,18 @@ fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, text: &str) -> Opti
     }
     let bytes: Vec<_> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     let data = Global::from_bytes(&bytes)?;
-    let markers = [formats.exclude, formats.history, formats.cloud].map(|format| (format, Global::from_bytes(&[0; 4])));
+    let markers = [
+        (formats.exclude, Global::from_bytes(&[0; 4])?),
+        (formats.history, Global::from_bytes(&[0; 4])?),
+        (formats.cloud, Global::from_bytes(&[0; 4])?),
+    ];
     let _clipboard = Clipboard::open(hwnd)?;
     if privacy.epoch.load(Ordering::Acquire) != epoch {
         return None;
     }
     unsafe { EmptyClipboard().ok()? };
     for (format, marker) in markers {
-        marker?.offer(format)?;
+        marker.offer(format)?;
     }
     data.offer(CF_TEXT)
 }

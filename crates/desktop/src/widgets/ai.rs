@@ -212,7 +212,7 @@ fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<
         Service::Claude => {
             let oauth = &auth["claudeAiOauth"];
             let expiry = oauth["expiresAt"].as_u64().ok_or(Failed::SignIn)?;
-            if expiry <= now * 1000 {
+            if u128::from(expiry) <= SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() {
                 return Err(Failed::SignIn);
             }
             (
@@ -245,7 +245,7 @@ fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| Failed::Request)?;
     match service {
         Service::Claude => claude(&body),
-        Service::Codex => codex(&body, now),
+        Service::Codex => codex(&body, now_epoch()),
     }
     .ok_or(Failed::Request)
 }

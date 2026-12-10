@@ -26,7 +26,13 @@ struct Notification {
     title: String,
     repo: String,
     reason: &'static str,
-    url: String,
+    target: WebTarget,
+}
+
+#[derive(Clone)]
+struct WebTarget {
+    page: String,
+    details: Option<String>,
 }
 
 pub(crate) struct Inbox {
@@ -200,7 +206,7 @@ fn parse_inbox(body: &Value) -> Option<(usize, Vec<Notification>)> {
                     "invitation" => "wReasonInvitation",
                     _ => "wReasonOther",
                 },
-                url: web_url(row["repository"]["full_name"].as_str()?, row["subject"]["url"].as_str().unwrap_or("")),
+                target: web_target(row["repository"]["full_name"].as_str()?, row["subject"]["url"].as_str().unwrap_or("")),
             })
         })
         .take(6)
@@ -212,24 +218,36 @@ fn safe_segment(segment: &str) -> bool {
     !matches!(segment, "" | "." | "..") && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-fn web_url(repo: &str, api: &str) -> String {
+fn web_target(repo: &str, api: &str) -> WebTarget {
     let Some((owner, name)) = repo.split_once('/').filter(|(o, n)| safe_segment(o) && safe_segment(n)) else {
-        return "https://github.com/notifications".to_string();
+        return WebTarget { page: "https://github.com/notifications".to_string(), details: None };
     };
     let base = format!("https://github.com/{owner}/{name}");
-    let Some(path) = api.strip_prefix(&format!("https://api.github.com/repos/{repo}/")) else {
-        return base;
+    let Some((kind, id)) = api
+        .strip_prefix(&format!("https://api.github.com/repos/{repo}/"))
+        .and_then(|path| path.split_once('/'))
+        .filter(|(kind, id)| safe_segment(kind) && safe_segment(id))
+    else {
+        return WebTarget { page: base, details: None };
     };
-    let Some((kind, id)) = path.split_once('/').filter(|(_, id)| safe_segment(id)) else {
-        return base;
+    let (page, lookup) = match kind {
+        "pulls" => (format!("{base}/pull/{id}"), false),
+        "issues" | "discussions" => (format!("{base}/{kind}/{id}"), false),
+        "commits" => (format!("{base}/commit/{id}"), false),
+        "releases" => (format!("{base}/releases"), true),
+        _ => (base, true),
     };
-    match kind {
-        "pulls" => format!("{base}/pull/{id}"),
-        "issues" | "discussions" => format!("{base}/{kind}/{id}"),
-        "commits" => format!("{base}/commit/{id}"),
-        "releases" => format!("{base}/releases"),
-        _ => base,
-    }
+    WebTarget { page, details: lookup.then(|| api.to_string()) }
+}
+
+fn resolve_page(api: &str, repo: &str, credential: &str) -> Option<String> {
+    let token = decrypt(credential)?;
+    let headers = format!("Authorization: Bearer {token}\r\nAccept: application/vnd.github+json\r\n");
+    let bytes = crate::update::web_get_with(api, &[HOST], &headers).ok()?;
+    let data: Value = serde_json::from_slice(&bytes).ok()?;
+    let url = data["html_url"].as_str()?;
+    let prefix = format!("https://github.com/{repo}/");
+    (url.starts_with(&prefix) && !url.contains('\\') && !url.chars().any(|c| c.is_control() || c.is_whitespace())).then(|| url.to_string())
 }
 
 fn parse_calendar(body: &Value) -> Option<Calendar> {
@@ -308,8 +326,11 @@ impl App {
             Part::Notify(id) => {
                 let Some(Snapshot::Data { inbox: Some(inbox), .. }) = &self.wid.github.snapshot else { return };
                 let Some(item) = inbox.latest.iter().find(|n| n.id == id) else { return };
-                let url = item.url.clone();
+                let target = item.target.clone();
+                let repo = item.repo.clone();
+                let credential = self.settings.github_token.clone();
                 std::thread::spawn(move || {
+                    let url = target.details.as_deref().and_then(|api| resolve_page(api, &repo, &credential)).unwrap_or(target.page);
                     deskboxes_shell::com_sta();
                     super::data::open_file(std::path::Path::new(&url));
                 });
@@ -387,9 +408,13 @@ mod tests {
         .unwrap();
         assert_eq!(unread, 2);
         assert_eq!(notifications[0].reason, "wReasonReview");
-        assert_eq!(notifications[0].url, "https://github.com/octo/example/pull/5");
-        assert_eq!(notifications[1].url, "https://github.com/octo/example");
-        assert_eq!(web_url("octo@example/../../", "file:///C:/"), "https://github.com/notifications");
+        assert_eq!(notifications[0].target.page, "https://github.com/octo/example/pull/5");
+        assert_eq!(notifications[1].target.page, "https://github.com/octo/example");
+        assert_eq!(web_target("octo@example/../../", "file:///C:/").page, "https://github.com/notifications");
+        let api = "https://api.github.com/repos/octo/example/releases/12";
+        let target = web_target("octo/example", api);
+        assert_eq!(target.details.as_deref(), Some(api));
+        assert_eq!(target.page, "https://github.com/octo/example/releases");
         assert!(parse_inbox(&json!({"message":"Bad credentials"})).is_none());
     }
 
