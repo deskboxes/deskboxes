@@ -1,0 +1,409 @@
+//! GitHub notifications and the signed-in user's contribution calendar.
+
+use super::{
+    data::{post_widget, Got},
+    gfx::Face,
+    size_of, Look, Part,
+};
+use crate::app::App;
+use deskboxes_core::{cal, Rect, Widget};
+use deskboxes_render::{self as r, Dc};
+use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{LocalFree, HLOCAL};
+use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+
+const HOST: &str = "api.github.com";
+const GRAPH: &str = "{ viewer { login contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } } } } }";
+
+struct Notification {
+    id: u64,
+    title: String,
+    repo: String,
+    reason: &'static str,
+    url: String,
+}
+
+pub(crate) struct Inbox {
+    unread: usize,
+    latest: Vec<Notification>,
+}
+
+pub(crate) struct Calendar {
+    login: String,
+    total: u64,
+    weeks: Vec<[Option<u64>; 7]>,
+}
+
+pub(crate) enum Snapshot {
+    InvalidToken,
+    Data { inbox: Option<Inbox>, calendar: Option<Calendar> },
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    gen: u64,
+    credential: String,
+    request: Option<Arc<AtomicBool>>,
+    next: Option<Instant>,
+    snapshot: Option<Snapshot>,
+    token_gen: u64,
+    pub(super) token_failed: bool,
+}
+
+impl State {
+    pub(super) fn due(&mut self, present: bool, credential: &str, now: Instant) -> Option<Instant> {
+        let credential = if present { credential } else { "" };
+        if self.credential != credential {
+            if let Some(request) = self.request.take() {
+                request.store(true, Ordering::Release);
+            }
+            self.gen += 1;
+            self.credential = credential.to_string();
+            self.next = None;
+            self.snapshot = None;
+        }
+        if !self.credential.is_empty() && self.request.is_none() && self.next.is_none_or(|t| t <= now) {
+            let stop = Arc::new(AtomicBool::new(false));
+            self.request = Some(stop.clone());
+            self.next = None;
+            let (gen, credential) = (self.gen, self.credential.clone());
+            std::thread::spawn(move || {
+                let snapshot = fetch(&credential, &stop);
+                if !stop.load(Ordering::Acquire) {
+                    post_widget(Got::Github(gen, snapshot));
+                }
+            });
+        }
+        self.next
+    }
+
+    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) {
+        if self.gen == gen {
+            self.request = None;
+            self.next = Some(Instant::now() + Duration::from_secs(600));
+            self.snapshot = Some(snapshot);
+        }
+    }
+}
+
+fn dpapi(input: &[u8], protect: bool) -> Option<Vec<u8>> {
+    let source = CRYPT_INTEGER_BLOB { cbData: input.len().try_into().ok()?, pbData: input.as_ptr().cast_mut() };
+    let mut result = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        if protect {
+            CryptProtectData(&source, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut result)
+        } else {
+            CryptUnprotectData(&source, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut result)
+        }
+        .ok()?;
+        if result.pbData.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts_mut(result.pbData, result.cbData as usize);
+        let copy = bytes.to_vec();
+        bytes.fill(0);
+        let _ = LocalFree(Some(HLOCAL(result.pbData.cast())));
+        Some(copy)
+    }
+}
+
+fn is_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 512 && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn encrypt(token: &str) -> Option<String> {
+    if !is_token(token) {
+        return None;
+    }
+    let bytes = dpapi(token.as_bytes(), true)?;
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(encoded, "{b:02x}").ok()?;
+    }
+    Some(encoded)
+}
+
+fn decrypt(encoded: &str) -> Option<String> {
+    if !encoded.is_ascii() || encoded.len() % 2 != 0 || encoded.len() > 8192 {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..encoded.len()).step_by(2).map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok()).collect::<Option<_>>()?;
+    let token = String::from_utf8(dpapi(&bytes, false)?).ok()?;
+    is_token(&token).then_some(token)
+}
+
+fn fetch(credential: &str, stop: &AtomicBool) -> Snapshot {
+    let Some(token) = decrypt(credential) else { return Snapshot::InvalidToken };
+    if stop.load(Ordering::Acquire) {
+        return Snapshot::InvalidToken;
+    }
+    let headers = format!("Authorization: Bearer {token}\r\nAccept: application/vnd.github+json\r\nContent-Type: application/json\r\n");
+    let inbox = fetch_inbox(&headers, stop);
+    if stop.load(Ordering::Acquire) || matches!(inbox, Err("HTTP 401")) {
+        return Snapshot::InvalidToken;
+    }
+    let query = json!({ "query": GRAPH }).to_string();
+    let calendar = crate::update::github_graphql(&headers, query.as_bytes())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| parse_calendar(&v));
+    Snapshot::Data { inbox: inbox.ok(), calendar }
+}
+
+fn fetch_inbox(headers: &str, stop: &AtomicBool) -> Result<Inbox, &'static str> {
+    let mut inbox = Inbox { unread: 0, latest: Vec::new() };
+    for page in 1.. {
+        if stop.load(Ordering::Acquire) {
+            return Err("cancelled");
+        }
+        let url = format!("https://{HOST}/notifications?all=false&per_page=100&page={page}");
+        let bytes = crate::update::web_get_with(&url, &[HOST], headers).map_err(|e| if e == "HTTP 401" { "HTTP 401" } else { "request failed" })?;
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid response")?;
+        let (count, latest) = parse_inbox(&body).ok_or("invalid response")?;
+        inbox.unread += count;
+        inbox.latest.extend(latest.into_iter().take(6usize.saturating_sub(inbox.latest.len())));
+        if body.as_array().is_some_and(|v| v.len() < 100) {
+            return Ok(inbox);
+        }
+    }
+    unreachable!()
+}
+
+fn parse_inbox(body: &Value) -> Option<(usize, Vec<Notification>)> {
+    let rows = body.as_array()?;
+    let unread = rows.iter().filter(|row| row["unread"].as_bool() == Some(true));
+    let count = unread.clone().count();
+    let notifications = unread
+        .filter_map(|row| {
+            Some(Notification {
+                id: row["id"].as_str()?.parse().ok()?,
+                title: row["subject"]["title"].as_str()?.to_string(),
+                repo: row["repository"]["full_name"].as_str()?.to_string(),
+                reason: match row["reason"].as_str().unwrap_or("") {
+                    "assign" => "wReasonAssign",
+                    "author" => "wReasonAuthor",
+                    "comment" => "wReasonComment",
+                    "mention" => "wReasonMention",
+                    "review_requested" => "wReasonReview",
+                    "team_mention" => "wReasonTeam",
+                    "subscribed" => "wReasonSubscribed",
+                    "state_change" => "wReasonState",
+                    "security_alert" => "wReasonSecurity",
+                    "manual" => "wReasonManual",
+                    "invitation" => "wReasonInvitation",
+                    _ => "wReasonOther",
+                },
+                url: web_url(row["repository"]["full_name"].as_str()?, row["subject"]["url"].as_str().unwrap_or("")),
+            })
+        })
+        .take(6)
+        .collect();
+    Some((count, notifications))
+}
+
+fn safe_segment(segment: &str) -> bool {
+    !matches!(segment, "" | "." | "..") && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn web_url(repo: &str, api: &str) -> String {
+    let Some((owner, name)) = repo.split_once('/').filter(|(o, n)| safe_segment(o) && safe_segment(n)) else {
+        return "https://github.com/notifications".to_string();
+    };
+    let base = format!("https://github.com/{owner}/{name}");
+    let Some(path) = api.strip_prefix(&format!("https://api.github.com/repos/{repo}/")) else {
+        return base;
+    };
+    let Some((kind, id)) = path.split_once('/').filter(|(_, id)| safe_segment(id)) else {
+        return base;
+    };
+    match kind {
+        "pulls" => format!("{base}/pull/{id}"),
+        "issues" | "discussions" => format!("{base}/{kind}/{id}"),
+        "commits" => format!("{base}/commit/{id}"),
+        "releases" => format!("{base}/releases"),
+        _ => base,
+    }
+}
+
+fn parse_calendar(body: &Value) -> Option<Calendar> {
+    let viewer = &body["data"]["viewer"];
+    let calendar = &viewer["contributionsCollection"]["contributionCalendar"];
+    let mut weeks = Vec::new();
+    for week in calendar["weeks"].as_array()? {
+        let mut days = [None; 7];
+        for day in week["contributionDays"].as_array()? {
+            let (y, m, d) = cal::parse_date(day["date"].as_str()?)?;
+            let monday_first = cal::weekday(y, m, d);
+            days[((monday_first + 1) % 7) as usize] = Some(day["contributionCount"].as_u64()?);
+        }
+        weeks.push(days);
+    }
+    Some(Calendar { login: viewer["login"].as_str()?.to_string(), total: calendar["totalContributions"].as_u64()?, weeks })
+}
+
+fn notification_rows(w: &Widget) -> usize {
+    match size_of(w) {
+        "s" => 1,
+        "m" => 2,
+        _ => 5,
+    }
+}
+
+fn notification_rect(rc: Rect, index: usize) -> Rect {
+    Rect::new(12.0, 60.0 + index as f32 * 33.0, rc.w - 24.0, 32.0)
+}
+
+impl App {
+    pub(super) fn github_set_token(&mut self, token: &str) {
+        self.wid.github.token_gen += 1;
+        self.wid.github.token_failed = false;
+        let gen = self.wid.github.token_gen;
+        if token.is_empty() {
+            self.github_token_got(gen, Some(String::new()));
+            return;
+        }
+        let token = token.to_string();
+        std::thread::spawn(move || post_widget(Got::GithubToken(gen, encrypt(&token))));
+    }
+
+    pub(super) fn github_token_got(&mut self, gen: u64, token: Option<String>) {
+        if gen != self.wid.github.token_gen {
+            return;
+        }
+        if let Some(token) = token {
+            self.settings.github_token = token;
+            self.save_settings_soon();
+        } else {
+            self.wid.github.token_failed = true;
+        }
+        self.widget_changed();
+    }
+
+    pub(super) fn github_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
+        if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
+            return vec![(rc, Part::Setup)];
+        }
+        let mut parts = Vec::new();
+        if let Some(Snapshot::Data { inbox: Some(inbox), .. }) = &self.wid.github.snapshot {
+            parts.extend(inbox.latest.iter().take(notification_rows(w)).enumerate().map(|(i, n)| (notification_rect(rc, i), Part::Notify(n.id))));
+        }
+        parts.push((Rect::new(rc.w - 37.0, 9.0, 26.0, 26.0), Part::Tool(0)));
+        parts
+    }
+
+    pub(super) fn github_click(&mut self, w: &Widget, part: Part) {
+        match part {
+            Part::Setup => self.widget_customize(w.id),
+            Part::Tool(0) => {
+                self.wid.github.next = None;
+                self.widget_tick();
+            }
+            Part::Notify(id) => {
+                let Some(Snapshot::Data { inbox: Some(inbox), .. }) = &self.wid.github.snapshot else { return };
+                let Some(item) = inbox.latest.iter().find(|n| n.id == id) else { return };
+                let url = item.url.clone();
+                std::thread::spawn(move || {
+                    deskboxes_shell::com_sta();
+                    super::data::open_file(std::path::Path::new(&url));
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn paint_github(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        self.widget_heading(dc, "wGithub", rc, look)?;
+        if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
+            return self.widget_copy_lines(dc, "wGithubSetup", Rect::new(12.0, 42.0, rc.w - 24.0, 60.0), look);
+        }
+        self.widget_button(dc, "\u{21BB}", Rect::new(rc.w - 37.0, 9.0, 26.0, 26.0), look)?;
+        let Some(Snapshot::Data { inbox, calendar }) = &self.wid.github.snapshot else {
+            return self.widget_copy_lines(dc, "wLoading", Rect::new(12.0, 42.0, rc.w - 24.0, 50.0), look);
+        };
+        let status = match inbox {
+            Some(inbox) => format!("{} · {}", self.widget_label("wGithubUnread"), inbox.unread),
+            None => self.widget_label("wGithubNotificationsFailed").to_string(),
+        };
+        self.text(dc, &status, Face::Text, 11.5, 600, 12.0, 49.0, 0.0, rc.w - 24.0, look.fg2)?;
+        if let Some(inbox) = inbox {
+            for (i, n) in inbox.latest.iter().take(notification_rows(w)).enumerate() {
+                let at = notification_rect(rc, i);
+                if self.wid.hover.is_some_and(|(id, _)| id == w.id) && self.wid.hover_part == Some(Part::Notify(n.id)) {
+                    r::fill_round(dc, super::rf(at), 5.0, look.line)?;
+                }
+                self.text(dc, &n.title, Face::Text, 12.0, 600, at.x + 3.0, at.y + 13.0, 0.0, at.w - 6.0, look.fg)?;
+                let detail = format!("{} · {}", n.repo, self.widget_label(n.reason));
+                self.text(dc, &detail, Face::Text, 10.5, 400, at.x + 3.0, at.y + 28.0, 0.0, at.w - 6.0, look.fg2)?;
+            }
+        }
+        let at = Rect::new(12.0, rc.h - if size_of(w) == "s" { 64.0 } else { 77.0 }, rc.w - 24.0, 65.0);
+        let Some(calendar) = calendar else { return self.widget_copy_lines(dc, "wGithubCalendarFailed", at, look) };
+        let mut title = format!("{} · {}", self.widget_label("wGithubContributions"), calendar.total);
+        if size_of(w) != "s" && !calendar.login.is_empty() {
+            title.push_str(&format!(" · {}", calendar.login));
+        }
+        self.text(dc, &title, Face::Text, 11.0, 500, at.x, at.y + 11.0, 0.0, at.w, look.fg2)?;
+        let max_cols = (at.w / 5.0) as usize;
+        let columns = &calendar.weeks[calendar.weeks.len().saturating_sub(max_cols)..];
+        let pitch = (at.w / columns.len().max(1) as f32).min(7.0);
+        let size = pitch - 1.0;
+        for (x, week) in columns.iter().enumerate() {
+            for (y, count) in week.iter().enumerate() {
+                let Some(count) = count else { continue };
+                let fill = match count {
+                    0 => look.line,
+                    1..=2 => super::gfx::alpha(look.up, 0.36),
+                    3..=5 => super::gfx::alpha(look.up, 0.58),
+                    6..=9 => super::gfx::alpha(look.up, 0.79),
+                    _ => look.up,
+                };
+                r::fill_round(dc, r::rect(at.x + x as f32 * pitch, at.y + 16.0 + y as f32 * pitch, size, size), 1.0, fill)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unread_notifications_and_urls() {
+        let (unread, notifications) = parse_inbox(&json!([
+            {"id":"42","unread":true,"reason":"review_requested","repository":{"full_name":"octo/example"},
+             "subject":{"title":"Fix the widget","url":"https://api.github.com/repos/octo/example/pulls/5"}},
+            {"id":"43","unread":false,"subject":{}},
+            {"id":"44","unread":true,"reason":"invitation","repository":{"full_name":"octo/example"},
+             "subject":{"title":"An invitation","url":null}}
+        ]))
+        .unwrap();
+        assert_eq!(unread, 2);
+        assert_eq!(notifications[0].reason, "wReasonReview");
+        assert_eq!(notifications[0].url, "https://github.com/octo/example/pull/5");
+        assert_eq!(notifications[1].url, "https://github.com/octo/example");
+        assert_eq!(web_url("octo@example/../../", "file:///C:/"), "https://github.com/notifications");
+        assert!(parse_inbox(&json!({"message":"Bad credentials"})).is_none());
+    }
+
+    #[test]
+    fn contribution_calendar_aligns_partial_weeks() {
+        let calendar = parse_calendar(&json!({"data":{"viewer":{"login":"octo","contributionsCollection":{
+            "contributionCalendar":{"totalContributions":5,"weeks":[{"contributionDays":[
+                {"date":"2026-01-02","contributionCount":5},{"date":"2026-01-03","contributionCount":0}
+            ]}]}
+        }}}}))
+        .unwrap();
+        assert_eq!(calendar.login, "octo");
+        assert_eq!(calendar.total, 5);
+        assert_eq!(calendar.weeks[0], [None, None, None, None, None, Some(5), Some(0)]);
+        assert!(parse_calendar(&json!({"errors":[{"message":"Bad credentials"}]})).is_none());
+    }
+}
