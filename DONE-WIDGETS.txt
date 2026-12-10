@@ -1,0 +1,59 @@
+Deskboxes widgets on widgets-lucent
+
+Built
+
+- AI usage. Claude Code and Codex each require permission per widget. Sign-in files
+  are read in place. The widget shows session and weekly usage and resets, polls
+  every five minutes, and backs off for 15 minutes after HTTP 429.
+- Quick controls. Live master-volume and brightness sliders, mute, and removable
+  USB drives. Brightness uses the laptop panel or first supported DDC/CI monitor.
+  Windows PnP coordinates safe eject and leaves a vetoed volume mounted.
+- Clipboard history. Up to 20 text entries in memory, up to five pins, restore,
+  and Clear. Private-format markers are honored. Deskboxes privacy mode pauses
+  capture and hides history.
+- Screen time. Foreground app totals exclude locked sessions and time after two
+  idle minutes. Seven calendar days are stored in screentime.json beside the
+  profile snapshot. Medium and large widgets display a seven-day chart.
+- GitHub. Unread count, recent notifications with browser links, and the signed-in
+  user's contribution graph. The personal access token is encrypted with Windows
+  DPAPI, excluded from layout exports, and sent only to api.github.com.
+- All five have English and Polish UI, add-menu entries, three sizes, and Settings
+  cards. Their background work starts only while their kind is present. The privacy
+  documentation and Lucent MIT notice are included.
+
+Verified
+
+- cargo test -p deskboxes --quiet: 72 passed. Includes Claude and Codex usage
+  parsing, GitHub notifications and contribution calendar parsing, screen-time
+  rollover and idle accounting, and clipboard exclusion rules.
+- cargo check -p deskboxes: passed with no Rust compiler warnings.
+- cargo test -p deskboxes-core --quiet: 84 passed.
+- .\build.ps1 -Only shellhost: Debug build passed using pre-restored local copies
+  of the pinned NuGet packages. The ordinary restore could not read the user's
+  NuGet.Config under the sandbox. MSBuild reported an existing missing ATL/MFC
+  library search path. The clean build also reported an existing MenuView.cpp
+  string-conversion warning.
+- git -c core.whitespace=cr-at-eol diff --check: passed. Existing line endings
+  were preserved.
+
+Limits and live checks
+
+- Clipboard history currently stores text. Screen-time rows display app names
+  without icons.
+- Hardware behavior, Windows lock/unlock and clipboard events, live service
+  responses, and interactive widget and Settings rendering remain unverified.
+  The desktop app and Settings window were never launched during this work.
+- GitHub opens the repository or release-list page when the API supplies no
+  usable item link.
+
+Commits
+
+Git could read the linked worktree's metadata but could not create index.lock.
+The working files are in the requested worktree. The small commits are in
+out\widget-build\widgets-lucent.bundle and start at 6c856e121ce8b019d2c3e04bf6d98f456a44a661.
+When Git metadata is writable, on widgets-lucent at that base with no staged
+changes, the following commands attach those commits while preserving the working
+files:
+
+  git fetch .\out\widget-build\widgets-lucent.bundle widgets-lucent
+  git reset --mixed FETCH_HEAD
