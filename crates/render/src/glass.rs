@@ -70,7 +70,7 @@ thread_local! {
 
 /// Drop the cached WinRT `Compositor` when the D2D device is lost/replaced so live glass recreates cleanly.
 pub(crate) fn forget_compositor() {
-    COMP.with(|c| *c.borrow_mut() = None);
+    let _ = COMP.try_with(|c| *c.borrow_mut() = None);
 }
 
 /// The thread's compositor, with the dispatcher queue it needs (the queue stays for the thread's life).

@@ -299,7 +299,10 @@ thread_local! {
 
 /// Drop cached ink measurements (which hold `TextLayout` COM refs) when label caches are cleared.
 pub(crate) fn forget_ink() {
-    INK.with(|k| {
+    // (`try_with` here and in `forget_device`: a `Gpu` kept in a thread-local is dropped while the
+    // thread ends, when these may be gone already; `with` then panicked in a destructor and the
+    // process ended with a fail-fast at every exit, 0xC0000409.)
+    let _ = INK.try_with(|k| {
         let mut k = k.borrow_mut();
         k.0.clear();
         k.1.clear();
@@ -309,19 +312,21 @@ pub(crate) fn forget_ink() {
 /// Drop cached device-bound brushes and command-list helpers when a `Gpu` is replaced or dropped.
 pub(crate) fn forget_device(dev: &ID2D1Device) {
     let raw = dev.as_raw();
-    KEPT.with(|k| k.borrow_mut().retain(|e| e.dev.as_raw() != raw));
-    PATHS.with(|k| k.borrow_mut().clear());
+    let _ = KEPT.try_with(|k| k.borrow_mut().retain(|e| e.dev.as_raw() != raw));
+    let _ = PATHS.try_with(|k| k.borrow_mut().clear());
     forget_ink();
     glass::forget_compositor();
-    let drop_shadow = SHADOW_DC.with(|d| {
-        let matches = d.borrow().as_ref().and_then(|dc| unsafe { dc.GetDevice() }.ok()).is_some_and(|dd| dd.as_raw() == raw);
-        if matches {
-            *d.borrow_mut() = None;
-        }
-        matches
-    });
+    let drop_shadow = SHADOW_DC
+        .try_with(|d| {
+            let matches = d.borrow().as_ref().and_then(|dc| unsafe { dc.GetDevice() }.ok()).is_some_and(|dd| dd.as_raw() == raw);
+            if matches {
+                *d.borrow_mut() = None;
+            }
+            matches
+        })
+        .unwrap_or(false);
     if drop_shadow {
-        LAST.with(|l| l.borrow_mut().clear());
+        let _ = LAST.try_with(|l| l.borrow_mut().clear());
     }
 }
 

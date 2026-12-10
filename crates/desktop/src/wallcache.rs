@@ -5,8 +5,8 @@
 //! no image codec and next to no CPU.
 //!
 //! File: `wallpaper.cache` next to the snapshot: "DBXWALL1", the key's length (u32 LE) and the
-//! key (the picture's path, size and time, its position, the screen's size and how much smaller it
-//! is), the decoded width and height and the picture's own (u32 LE each), then the premultiplied
+//! key (the picture's length and a hash of its bytes, its position, the screen's size and how much
+//! smaller it is), the decoded width and height and the picture's own (u32 LE each), then the premultiplied
 //! BGRA rows.
 
 use deskboxes_core::snapshot::IconImage;
@@ -21,26 +21,24 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// What the cached picture must be for: None when the file cannot be read.
 ///
-/// Made from the picture's bytes (its size, its first and last 64 KB), not its name or time:
+/// Made from the picture's bytes (its size and a hash of all of them), not its name or time:
 /// Wallpaper Engine writes its picture for Windows under a new name at every sign-in
 /// (`WallpaperEngineOverride_random…jpg`), and the cache never matched there, the one start where
 /// decoding is slowest (2.9 s before the first frame, on the dev PC).
 pub fn key(path: &str, pos: i32, mw: f32, mh: f32, down: u32) -> Option<String> {
     use std::hash::Hasher;
-    use std::io::{Seek, SeekFrom};
-    const PART: u64 = 64 * 1024;
+    // (All of it: a picture changed in its middle only is another one. A 5 MB picture takes a few
+    // ms, far less than decoding it.)
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let mut buf = vec![0u8; PART.min(len) as usize];
-    f.read_exact(&mut buf).ok()?;
-    h.write(&buf);
-    if len > PART {
-        let tail = PART.min(len - PART);
-        f.seek(SeekFrom::Start(len - tail)).ok()?;
-        buf.resize(tail as usize, 0);
-        f.read_exact(&mut buf).ok()?;
-        h.write(&buf);
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.write(&buf[..n]);
     }
     Some(format!("{len}|{:016x}|{pos}|{}x{}/{down}", h.finish(), mw as u32, mh as u32))
 }
@@ -147,6 +145,11 @@ mod tests {
         std::fs::write(&c, &other).unwrap();
         let k = |p: &std::path::Path| key(p.to_str().unwrap(), 4, 2560.0, 1440.0, 4).unwrap();
         assert_eq!(k(&a), k(&b));
+        assert_ne!(k(&a), k(&c));
+        // (Changed in the middle only, as an edited BMP: another picture too.)
+        let mut mid = bytes.clone();
+        mid[100_000] ^= 1;
+        std::fs::write(&c, &mid).unwrap();
         assert_ne!(k(&a), k(&c));
         let _ = std::fs::remove_dir_all(&dir);
     }
