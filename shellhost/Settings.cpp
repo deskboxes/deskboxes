@@ -940,6 +940,11 @@ namespace dbx
             { L"todo", L"&#xE73A;", L"wTodo", L"wTodoDesc" },
             { L"system", L"&#xE9D9;", L"wSystem", L"wSystemDesc" },
             { L"media", L"&#xE8D6;", L"wMedia", L"wMediaDesc" },
+            { L"ai", L"&#xE99A;", L"wAi", L"wAiDesc" },
+            { L"controls", L"&#xE9E9;", L"wControls", L"wControlsDesc" },
+            { L"clipboard", L"&#xE8C8;", L"wClipboard", L"wClipboardDesc" },
+            { L"screentime", L"&#xE916;", L"wScreentime", L"wScreentimeDesc" },
+            { L"github", L"&#xE943;", L"wGithub", L"wGithubDesc" },
         };
 
         const WKind& WKindOf(const std::wstring& kind)
@@ -1022,6 +1027,10 @@ namespace dbx
                     L"<StackPanel Orientation=\"Horizontal\" Spacing=\"7\" Margin=\"0,3,0,0\"><FontIcon Glyph=\"&#xE892;\" FontSize=\"8\" Foreground=\"White\"/>"
                     L"<Grid Width=\"16\" Height=\"16\"><Ellipse Fill=\"White\"/><FontIcon Glyph=\"&#xE768;\" FontSize=\"7\" Foreground=\"#FF101010\"/></Grid>"
                     L"<FontIcon Glyph=\"&#xE893;\" FontSize=\"8\" Foreground=\"White\"/></StackPanel></StackPanel></Grid></Border>";
+            else if (kind == L"ai" || kind == L"controls" || kind == L"clipboard" || kind == L"screentime" || kind == L"github")
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,10\"><StackPanel Spacing=\"7\">"
+                    L"<FontIcon Glyph=\"" + std::wstring(WKindOf(kind).glyph) + L"\" FontSize=\"18\" Foreground=\"#E6FFFFFF\" HorizontalAlignment=\"Left\"/>" +
+                    bar(88, L"#FF5ED6CC") + bar(65, L"#99FFFFFF") + bar(77, L"#80FFFFFF") + L"</StackPanel></Border>";
             else
                 m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
                     L"<TextBlock Text=\"AAPL\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
@@ -1312,6 +1321,47 @@ namespace dbx
                 const bool autoAccent = opt(L"accent").empty();
                 look += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"),
                              Toggle(p + L"ArtAccent", autoAccent && flag(L"artaccent", true), autoAccent));
+            }
+
+            else if (kind == L"ai")
+            {
+                x += WHead(Str(L"wAi"), true);
+                const bool claude = flag(L"aiClaude", false), codex = flag(L"aiCodex", false);
+                x += Card(L"&#xE99A;", Str(L"wClaude"), Str(claude || o.GetNamedBoolean(L"aiClaudeFound", false) ? L"wClaudeConsent" : L"wClaudeSignIn"),
+                          Toggle(p + L"AiClaude", claude, claude || o.GetNamedBoolean(L"aiClaudeFound", false)));
+                x += Card(L"&#xE99A;", Str(L"wCodex"), Str(codex || o.GetNamedBoolean(L"aiCodexFound", false) ? L"wCodexConsent" : L"wCodexSignIn"),
+                          Toggle(p + L"AiCodex", codex, codex || o.GetNamedBoolean(L"aiCodexFound", false)));
+            }
+            else if (kind == L"controls")
+            {
+                x += WHead(Str(L"wControls"), true);
+                x += Card(L"&#xE995;", Str(L"wVolume"), Str(L"wVolumeDesc"), L"");
+                x += Card(L"&#xE706;", Str(L"wBrightness"), Str(L"wBrightnessDesc"), L"");
+                x += Card(L"&#xE88E;", Str(L"wEject"), Str(L"wEjectDesc"), L"");
+            }
+            else if (kind == L"clipboard")
+            {
+                x += WHead(Str(L"wClipboard"), true);
+                x += Card(L"&#xE74D;", Str(L"wClearClipboard"), Str(L"wClearClipboardDesc"), Btn(p + L"ClearClipboard", Str(L"wClearClipboard")));
+            }
+            else if (kind == L"screentime")
+            {
+                x += WHead(Str(L"wScreentime"), true);
+                x += Card(L"&#xE916;", Str(L"wScreenWeek"), Str(L"wScreenSettingsDesc"), L"");
+            }
+            else if (kind == L"github")
+            {
+                x += WHead(Str(L"wGithub"), true);
+                const bool saved = o.GetNamedBoolean(L"githubTokenSet", false);
+                std::wstring entry = L"<StackPanel Spacing=\"6\" HorizontalAlignment=\"Right\"><PasswordBox x:Name=\"" + p +
+                    L"GithubPassword\" PasswordRevealMode=\"Hidden\" MaxLength=\"512\" Width=\"" + std::to_wstring(kCtlW) +
+                    L"\" AutomationProperties.Name=\"" + Str(L"wGithubToken") + L"\"/>";
+                entry += Btn(p + L"GithubSave", Str(L"wGithubTokenSave"), false) + L"</StackPanel>";
+                x += Card(L"&#xE192;", Str(L"wGithubToken"), Str(L"wGithubTokenDesc"), entry);
+                if (saved)
+                    x += Card(L"&#xE73E;", Str(L"wGithubTokenSet"), L"", Btn(p + L"GithubRemove", Str(L"wGithubTokenRemove")));
+                if (o.GetNamedBoolean(L"githubTokenFailed", false))
+                    x += WNote(Str(L"wGithubTokenFailed"));
             }
 
             // How it looks: its size, its own options, and (a photo frame's frame is its
@@ -4847,6 +4897,27 @@ namespace dbx
                                       P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
                                       P{ L"Artist", L"opt.artist" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
                 OnToggle(root, p + name, L"widget", key, id);
+            OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);
+            OnToggle(root, p + L"AiCodex", L"widget", L"opt.aiCodex", id);
+            OnClick(root, p + L"ClearClipboard", L"widget", id, L"clearClipboard");
+            OnClick(root, p + L"GithubRemove", L"widget", id, L"clearGithubToken");
+            if (auto password = Find<muxc::PasswordBox>(root, p + L"GithubPassword"))
+            {
+                auto save = Find<muxc::Button>(root, p + L"GithubSave");
+                password.PasswordChanged([weak = winrt::make_weak(save)](auto&& sender, auto&&)
+                {
+                    if (auto b = weak.get()) b.IsEnabled(!sender.template as<muxc::PasswordBox>().Password().empty());
+                });
+                save.Click([id, weak = winrt::make_weak(password)](auto&&, auto&&)
+                {
+                    auto field = weak.get();
+                    if (!field) return;
+                    auto token = field.Password();
+                    field.Password(L"");
+                    if (!token.empty())
+                        Send(L"widgetSecret", id, L"githubToken", JsonValue::CreateStringValue(token), false);
+                });
+            }
             OnToggle(root, p + L"Side", L"widget", L"toSidebar", id);
             OnText(root, p + L"TodoTitle", L"widget", id, L"opt.title");
             OnText(root, p + L"Symbols", L"widget", id, L"symbols");

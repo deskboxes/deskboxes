@@ -715,10 +715,19 @@ pub fn web_get(url: &str, hosts: &[&str]) -> Result<Vec<u8>, String> {
 /// is sent goes to `url`'s host only), and no cookies kept. It says which app asks and where it
 /// is from (MET Norway turns away requests that do not).
 pub fn web_get_with(url: &str, hosts: &[&str], headers: &str) -> Result<Vec<u8>, String> {
+    widget_request(url, hosts, headers, None)
+}
+
+/// GitHub's GraphQL API takes a POST even for a query.
+pub fn github_graphql(headers: &str, query: &[u8]) -> Result<Vec<u8>, String> {
+    widget_request("https://api.github.com/graphql", &["api.github.com"], headers, Some(query))
+}
+
+fn widget_request(url: &str, hosts: &[&str], headers: &str, payload: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut body = vec![];
     let ok = |h: &str| hosts.iter().any(|a| h.eq_ignore_ascii_case(a));
     let agent = format!("Deskboxes/{} (+https://github.com/deskboxes/deskboxes)", current());
-    http::fetch(url, &ok, &agent, headers, false, 2 << 20, &mut |b| {
+    http::fetch(url, &ok, &agent, headers, payload, false, 2 << 20, &mut |b| {
         body.extend_from_slice(b);
         Ok(())
     })?;
@@ -767,12 +776,12 @@ mod http {
 
     pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let github = |h: &str| h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
-        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), "", true, max, sink)
+        fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), "", None, true, max, sink)
     }
 
-    /// GET `url` (HTTPS, on a host `allowed` takes; or this PC), with request `headers`, and
+    /// GET or POST (with a payload) over HTTPS, on a host `allowed` takes, and
     /// redirects followed or not (when not, no cookies are kept either).
-    pub fn fetch(url: &str, allowed: &dyn Fn(&str) -> bool, agent: &str, headers: &str, redirects: bool, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    pub fn fetch(url: &str, allowed: &dyn Fn(&str) -> bool, agent: &str, headers: &str, payload: Option<&[u8]>, redirects: bool, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
             (true, r)
         } else if let Some(r) = url.strip_prefix("http://") {
@@ -800,7 +809,8 @@ mod http {
                 return Err(format!("connect {host}: {}", windows::core::Error::from_thread()));
             }
             let hp = HSTRING::from(path.as_str());
-            let r = H(WinHttpOpenRequest(c.0, windows::core::w!("GET"), PCWSTR(hp.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) }));
+            let verb = if payload.is_some() { windows::core::w!("POST") } else { windows::core::w!("GET") };
+            let r = H(WinHttpOpenRequest(c.0, verb, PCWSTR(hp.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) }));
             if r.0.is_null() {
                 return Err(format!("request: {}", windows::core::Error::from_thread()));
             }
@@ -809,7 +819,8 @@ mod http {
                 WinHttpSetOption(Some(r.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off)).map_err(|e| format!("options: {e}"))?;
             }
             let h: Vec<u16> = headers.encode_utf16().collect();
-            WinHttpSendRequest(r.0, (!h.is_empty()).then_some(&h[..]), None, 0, 0, 0).map_err(|e| format!("send: {e}"))?;
+            let len = payload.map_or(0, |p| p.len() as u32);
+            WinHttpSendRequest(r.0, (!h.is_empty()).then_some(&h[..]), payload.map(|p| p.as_ptr() as *const _), len, len, 0).map_err(|e| format!("send: {e}"))?;
             WinHttpReceiveResponse(r.0, std::ptr::null_mut()).map_err(|e| format!("receive: {e}"))?;
             let mut code = 0u32;
             let mut len = 4u32;

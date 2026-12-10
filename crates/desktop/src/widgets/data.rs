@@ -23,6 +23,12 @@ pub enum Got {
     Media { now: Option<super::media::Playing>, art: Option<Option<IconImage>> },
     /// The internet came back: what failed is asked again.
     Online,
+    Ai(super::ai::Response),
+    Controls(u64, super::controls::Snapshot),
+    Clipboard(u64, super::clip::Snapshot),
+    Screentime(u64, super::screentime::Snapshot),
+    Github(u64, super::github::Snapshot),
+    GithubToken(u64, Option<String>),
 }
 
 fn post(g: Got) {
@@ -114,6 +120,21 @@ pub fn now_in(tz: &str) -> Now {
     }
     let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     Now { y: st.wYear as i32, mo: st.wMonth as u32, d: st.wDay as u32, h: st.wHour as u32, mi: st.wMinute as u32, s: st.wSecond as u32, ms: st.wMilliseconds as u32 }
+}
+
+/// Local wall time at a UTC Unix timestamp, in seconds since the Unix epoch.
+pub(super) fn local_epoch(unix: u64) -> Option<u64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
+    let ticks = unix.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        FileTimeToSystemTime(&file, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTimeEx(None, &utc, &mut local).ok()?;
+    }
+    let day = cal::days(local.wYear.into(), local.wMonth.into(), local.wDay.into());
+    (day * 86_400 + i64::from(local.wHour) * 3600 + i64::from(local.wMinute) * 60 + i64::from(local.wSecond)).try_into().ok()
 }
 
 type UOpen = unsafe extern "C" fn(*const u16, i32, *const u8, i32, *mut i32) -> *mut core::ffi::c_void;

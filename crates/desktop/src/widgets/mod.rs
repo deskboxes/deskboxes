@@ -8,17 +8,22 @@
 //! The kinds draw themselves (`clock.rs` …) in the widget's own coordinates; `gfx.rs` has the
 //! drawing, `data.rs` what comes from the web, the clock and the disk.
 
+mod ai;
 mod calendar;
+mod clip;
+mod controls;
 mod clock;
 pub mod data;
 mod edit;
 mod gfx;
+mod github;
 pub mod media;
 mod notefmt;
 mod notes;
 mod photos;
 mod resize;
 mod sidebar;
+mod screentime;
 mod sources;
 mod stocks;
 mod system;
@@ -41,7 +46,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1CommandList;
 
 pub const T_WIDGET: usize = 62;
 
-pub const KINDS: [&str; 9] = ["clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media"];
+pub const KINDS: [&str; 14] = ["clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media", "ai", "controls", "clipboard", "screentime", "github"];
 
 /// How long pointing at a widget takes to show its button.
 const HOVER_S: f32 = 0.14;
@@ -131,6 +136,10 @@ pub enum Part {
     Tool(u8),
     /// The calendar's month or year picked in its month / year view.
     Pick(i32),
+    Slider(controls::Slider),
+    Clip(u64, bool),
+    Drive(u64),
+    Notify(u64),
 }
 
 /// A press on a widget, a drag once it moves.
@@ -267,6 +276,11 @@ pub struct WidState {
     note_lays: RefCell<HashMap<u32, (String, notes::NoteLay)>>,
     pub sys: system::Sys,
     pub media: media::MediaState,
+    ai: ai::State,
+    clip: clip::State,
+    controls: controls::State,
+    screentime: screentime::State,
+    github: github::State,
     /// The sidebar rolled out or back, scrolled, its handle pointed at.
     pub side: sidebar::SideState,
     /// The wheel's part of a notch left over (a touchpad turns it bit by bit), on which widget.
@@ -307,6 +321,8 @@ pub fn dims(w: &Widget) -> (f32, f32) {
         return (d, d);
     }
     match (w.kind.as_str(), s) {
+        ("ai" | "controls", "m") => (344.0, 204.0),
+        ("screentime" | "github", "m") => (344.0, 224.0),
         ("clock", "l") => (524.0, 224.0),
         ("photos", "s") => (164.0, 164.0),
         ("photos", "l") => (524.0, 344.0),
@@ -716,6 +732,11 @@ impl App {
             "calendar" => self.paint_calendar(dc, w, rc, look),
             "weather" => self.paint_weather(dc, w, rc, look),
             "stocks" => self.paint_stocks(dc, w, rc, look),
+            "ai" => self.paint_ai(dc, w, rc, look),
+            "controls" => self.paint_controls(dc, w, rc, look),
+            "clipboard" => self.paint_clip(dc, w, rc, look),
+            "screentime" => self.paint_screentime(dc, w, rc, look),
+            "github" => self.paint_github(dc, w, rc, look),
             "notes" => self.paint_note(dc, w, rc, look),
             "todo" => self.paint_todo(dc, w, rc, look),
             "system" => self.paint_system(dc, w, rc, look),
@@ -738,6 +759,8 @@ impl App {
                 }
             }
             "system" => format!("{:?}", self.wid.sys.at),
+            "ai" => format!("{}:{}", n.h, n.mi),
+            "clipboard" => self.privacy_on().to_string(),
             "todo" => format!("{}|{:?}|{:?}", n.day(), self.wid.todo_scroll.get(&w.id), self.editing(w.id)),
             "notes" => {
                 let at = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
@@ -815,6 +838,10 @@ impl App {
             "calendar" => self.calendar_parts(w, rc),
             "photos" => self.photos_parts(w, rc),
             "stocks" => self.stocks_parts(w, rc),
+            "ai" => self.ai_parts(w, rc),
+            "controls" => self.controls_parts(w, rc),
+            "clipboard" => self.clip_parts(w, rc),
+            "github" => self.github_parts(w, rc),
             "weather" => self.weather_parts(w, rc),
             "todo" => self.todo_parts(w, rc),
             "media" => self.media_parts(w, rc),
@@ -844,12 +871,15 @@ impl App {
             windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
         }
         self.todo_aim(&w, part);
-        if dbl && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline)) {
+        if dbl && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline | Part::Slider(_))) {
             self.widget_double(&w, part);
             return true;
         }
         let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
         self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
+        if let Some(Part::Slider(slider)) = part {
+            self.control_slide(slider, at, p.x);
+        }
         self.invalidate_local();
         true
     }
@@ -865,6 +895,10 @@ impl App {
                 pr.scrub_x = Some(p.x);
                 self.invalidate_local();
             }
+            return true;
+        }
+        if let Some((Part::Slider(slider), at)) = self.wid.press.as_ref().and_then(|pr| Some((pr.part?, pr.rect))) {
+            self.control_slide(slider, at, p.x);
             return true;
         }
         // A task held and moved: it goes up or down the list (the widget stays).
@@ -953,6 +987,11 @@ impl App {
             self.widget_move(p);
             return true;
         }
+        if let Some(Part::Slider(slider)) = pr.part {
+            self.control_slide(slider, pr.rect, p.x);
+            self.widget_move(p);
+            return true;
+        }
         if pr.part == Some(Part::Timeline) {
             if let Some(w) = self.widget_by_id(pr.id).filter(|_| pr.scrub_x.is_some()) {
                 self.media_seek(w, pr.rect, p.x - pr.rect.x);
@@ -999,6 +1038,10 @@ impl App {
             "notes" => return self.note_click(w, part),
             "todo" => return self.todo_click(w, part),
             "media" => return self.media_click(part),
+            "ai" => return self.ai_click(w, part),
+            "controls" => return self.controls_click(part),
+            "clipboard" => return self.clip_click(part),
+            "github" => return self.github_click(w, part),
             _ => {}
         }
         match part {
@@ -1047,6 +1090,7 @@ impl App {
             ("todo" | "media", Some(p)) => self.widget_click(w, p),
             ("todo" | "media", None) => {}
             ("system", _) => system::task_manager(),
+            ("ai" | "clipboard" | "github" | "controls", Some(_)) => {}
             _ => self.widget_customize(w.id),
         }
     }
@@ -1092,6 +1136,14 @@ impl App {
                     // (Other days are under the pointer.)
                     self.widget_move(p);
                 }
+            }
+            "controls" if self.controls_can_scroll(&w, delta) => {
+                let by = self.wheel_steps(w.id, delta);
+                self.controls_scroll(&w, by);
+            }
+            "clipboard" if self.clip_can_scroll(&w, delta) => {
+                let by = self.wheel_steps(w.id, delta);
+                self.clip_scroll(&w, by);
             }
             "photos" if !scrolls => {
                 let by = self.wheel_steps(w.id, delta);
@@ -1369,6 +1421,12 @@ impl App {
                 v.push(json!({ "id": c("symbols"), "text": tr(l, "Edit symbols…", "Edytuj symbole…"), "glyph": "\u{E70F}" }));
                 v.push(json!({ "id": c("refresh"), "text": tr(l, "Refresh", "Odśwież"), "glyph": "\u{E72C}" }));
             }
+            "ai" | "github" => {
+                v.push(json!({ "id": c("servicerefresh"), "text": self.widget_label("wRefresh"), "glyph": "\u{E72C}" }));
+            }
+            "clipboard" => {
+                v.push(json!({ "id": c("clearclipboard"), "text": self.widget_label("wClearClipboard"), "glyph": "\u{E74D}" }));
+            }
             "notes" => {
                 v.push(json!({ "id": c("editnote"), "text": tr(l, "Edit note", "Edytuj notatkę"), "glyph": "\u{E70F}" }));
                 v.push(json!({ "id": c("copynote"), "text": tr(l, "Copy note", "Kopiuj notatkę"), "glyph": "\u{E8C8}", "enabled": !w.opt("note").trim().is_empty() }));
@@ -1432,6 +1490,11 @@ impl App {
             ("todo", tr(l, "To-do list", "Lista zadań"), "\u{E73A}"),
             ("system", tr(l, "System monitor", "Monitor systemu"), "\u{E9D9}"),
             ("media", tr(l, "Now playing", "Teraz odtwarzane"), "\u{E8D6}"),
+            ("ai", deskboxes_i18n::widget_text(l, "wAi"), "\u{E99A}"),
+            ("controls", deskboxes_i18n::widget_text(l, "wControls"), "\u{E9E9}"),
+            ("clipboard", deskboxes_i18n::widget_text(l, "wClipboard"), "\u{E8C8}"),
+            ("screentime", deskboxes_i18n::widget_text(l, "wScreentime"), "\u{E916}"),
+            ("github", deskboxes_i18n::widget_text(l, "wGithub"), "\u{E943}"),
         ]
         .iter()
         .map(|(k, n, g)| json!({ "id": format!("dbx.w.add.{k}"), "text": n, "glyph": g }))
@@ -1482,6 +1545,9 @@ impl App {
                 }
                 self.widget_changed();
             }
+            "servicerefresh" if w.kind == "ai" => self.ai_click(&w, Part::Tool(2)),
+            "servicerefresh" if w.kind == "github" => self.github_click(&w, Part::Tool(0)),
+            "clearclipboard" if w.kind == "clipboard" => self.clip_click(Part::Tool(0)),
             "next" => self.photos_step(id, 1),
             "open" => {
                 if let Some((p, _)) = self.wid.photos.get(&(self.cur, id)).and_then(|s| s.cur.as_ref()) {
@@ -1557,6 +1623,7 @@ impl App {
         let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
         self.wid.drawn_at = at;
         let now = Instant::now();
+        let mut services = WidgetServices::default();
         let (mut any, mut secs, mut media) = (false, false, false);
         // How soon the moving pictures go on, on any screen that shows some.
         let mut step: Option<u64> = None;
@@ -1567,6 +1634,9 @@ impl App {
             if all || second || a.photos_next().is_some_and(|t| now >= t) {
                 a.widget_due();
                 a.forget_gone_widgets();
+            }
+            for w in a.layout.widgets.iter().chain(&a.layout.sidebar.widgets).chain(a.layout.parked.values().flat_map(|p| &p.widgets)) {
+                services.add(w);
             }
             any |= a.shown_widgets().next().is_some();
             media |= a.shown_widgets().any(|w| w.kind == "media");
@@ -1662,10 +1732,11 @@ impl App {
         }
         secs |= self.weather_animating() || !self.wid.unseen.is_empty();
         secs |= media::watch(media);
+        let service_due = self.widget_services(services, now);
         self.wid.anims.borrow_mut().retain(|_, (t0, d)| t0.elapsed().as_secs_f32() < *d);
         self.media_release_previous();
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
-        if !any {
+        if !any && service_due.is_none() {
             self.wid.damage.clear();
             // (Left running, it would come at the last widget's pace for good.)
             unsafe {
@@ -1680,6 +1751,9 @@ impl App {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
         ms = ms.min(step.unwrap_or(u64::MAX));
+        if let Some(t) = service_due {
+            ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
+        }
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), T_WIDGET, ms.clamp(30, 60_000) as u32, None);
         }
@@ -1950,6 +2024,23 @@ impl App {
             Got::PhotoList { id, gen, files } => self.photos_listed(id, gen, files),
             Got::Photo { id, gen, path, px, fill, img } => self.photo_decoded(id, gen, path, px, fill, img),
             Got::Media { now, art } => self.media_got(now, art),
+            Got::Ai(result) => {
+                let found = self.wid.ai.found();
+                self.wid.ai.got(result);
+                if found != self.wid.ai.found() {
+                    self.widget_changed();
+                    return;
+                }
+                self.widget_due_all(false);
+            }
+            Got::Controls(gen, snapshot) => self.wid.controls.got(gen, snapshot),
+            Got::Clipboard(gen, snapshot) => self.wid.clip.got(gen, snapshot),
+            Got::Screentime(gen, snapshot) => self.wid.screentime.got(gen, snapshot),
+            Got::Github(gen, snapshot) => {
+                self.wid.github.got(gen, snapshot);
+                self.widget_due_all(false);
+            }
+            Got::GithubToken(gen, token) => return self.github_token_got(gen, token),
         }
         self.wid.gen += 1;
         self.invalidate();
@@ -1958,7 +2049,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.calendar, &self.settings.sources)).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.calendar, &self.settings.sources, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found())).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -1982,6 +2073,12 @@ impl App {
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "inSidebar": self.in_sidebar(w.id),
                     "opts": w.opts,
+                    "aiClaude": on(w, "aiClaude", false),
+                    "aiCodex": on(w, "aiCodex", false),
+                    "aiClaudeFound": self.wid.ai.found()[0],
+                    "aiCodexFound": self.wid.ai.found()[1],
+                    "githubTokenSet": !self.settings.github_token.is_empty(),
+                    "githubTokenFailed": self.wid.github.token_failed,
                     "face": if analog(w) { "analog" } else { "digital" },
                     "seconds": on(w, "seconds", analog(w)),
                     "date": on(w, "date", true),
@@ -2037,6 +2134,14 @@ impl App {
         })
     }
 
+    pub fn apply_widget_secret(&mut self, key: &str, id: u32, val: &Value) {
+        if key == "githubToken" && self.widget_by_id(id).is_some_and(|w| w.kind == "github") {
+            if let Some(token) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                self.github_set_token(token);
+            }
+        }
+    }
+
     /// A change made on Settings' widgets page (`id`: the widget's).
     pub fn apply_widget_setting(&mut self, key: &str, id: u32, val: &Value) {
         let s = match val {
@@ -2079,6 +2184,14 @@ impl App {
             }
             "folder" => self.widget_pick_folder(id),
             "clearDone" => self.todo_clear_done(id),
+            "opt.aiClaude" | "opt.aiCodex" if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") => {
+                let service = if key == "opt.aiClaude" { ai::Service::Claude } else { ai::Service::Codex };
+                if s != "1" || self.wid.ai.found()[service as usize] {
+                    self.widget_set_opt(id, service.opt(), if s == "1" { "1" } else { "" });
+                }
+            }
+            "clearClipboard" if self.widget_by_id(id).is_some_and(|w| w.kind == "clipboard") => self.clip_click(Part::Tool(0)),
+            "clearGithubToken" if self.widget_by_id(id).is_some_and(|w| w.kind == "github") => self.github_set_token(""),
             // (A note from Settings' many-line box: its line breaks as "\n".)
             "opt.note" => {
                 let t = val.as_str().unwrap_or("").replace("\r\n", "\n").replace('\r', "\n");
@@ -2179,4 +2292,91 @@ impl App {
         self.wid.event_date = Some(date.to_string());
         self.widget_customize(id);
     }
+}
+
+#[derive(Default)]
+struct WidgetServices {
+    ai: bool,
+    ai_enabled: [bool; 2],
+    controls: bool,
+    clipboard: bool,
+    screentime: bool,
+    github: bool,
+}
+
+impl WidgetServices {
+    fn add(&mut self, w: &Widget) {
+        match w.kind.as_str() {
+            "ai" => {
+                self.ai = true;
+                for service in ai::Service::ALL {
+                    self.ai_enabled[service as usize] |= on(w, service.opt(), false);
+                }
+            }
+            "controls" => self.controls = true,
+            "clipboard" => self.clipboard = true,
+            "screentime" => self.screentime = true,
+            "github" => self.github = true,
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    fn widget_services(&mut self, present: WidgetServices, now: Instant) -> Option<Instant> {
+        self.wid.controls.watch(present.controls);
+        self.wid.clip.watch(present.clipboard, self.privacy_on());
+        self.wid.screentime.watch(present.screentime, &self.paths.snapshot);
+        let ai = self.wid.ai.due(present.ai, present.ai_enabled, now);
+        let github = self.wid.github.due(present.github, &self.settings.github_token, now);
+        [ai, github].into_iter().flatten().min()
+    }
+
+    pub fn stop_widget_services(&mut self) {
+        self.widget_services(WidgetServices::default(), Instant::now());
+    }
+
+    fn widget_label(&self, key: &str) -> &'static str {
+        deskboxes_i18n::widget_text(self.lang, key)
+    }
+
+    fn widget_heading(&self, dc: &Dc, key: &str, rc: Rect, look: &Look) -> r::R<()> {
+        self.text(dc, self.widget_label(key), gfx::Face::Text, 15.0, 600, 12.0, 26.0, 0.0, rc.w - 24.0, look.fg).map(|_| ())
+    }
+
+    fn widget_button(&self, dc: &Dc, text: &str, at: Rect, look: &Look) -> r::R<()> {
+        r::fill_round(dc, rf(at), 5.0, look.line)?;
+        self.text(dc, text, gfx::Face::Text, 11.5, 600, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.0, 0.5, at.w - 6.0, look.fg).map(|_| ())
+    }
+
+    fn widget_copy_lines(&self, dc: &Dc, key: &str, at: Rect, look: &Look) -> r::R<()> {
+        let mut line = String::new();
+        let mut y = at.y + 10.0;
+        for word in self.widget_label(key).split_whitespace() {
+            let extended = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if !line.is_empty() && self.text_width(&extended, gfx::Face::Text, 11.0, 400) > at.w {
+                self.text(dc, &line, gfx::Face::Text, 11.0, 400, at.x, y, 0.0, at.w, look.fg2)?;
+                line = word.to_string();
+                y += 14.0;
+                if y > at.bottom() {
+                    return Ok(());
+                }
+            } else {
+                line = extended;
+            }
+        }
+        if !line.is_empty() && y <= at.bottom() {
+            self.text(dc, &line, gfx::Face::Text, 11.0, 400, at.x, y, 0.0, at.w, look.fg2)?;
+        }
+        Ok(())
+    }
+}
+
+fn widget_bar(dc: &Dc, at: Rect, progress: f32, color: Color, look: &Look) -> r::R<()> {
+    r::fill_round(dc, rf(at), at.h / 2.0, look.line)?;
+    let width = (at.w * progress.clamp(0.0, 1.0)).max(0.0);
+    if width > 0.0 {
+        r::fill_round(dc, rf(Rect::new(at.x, at.y, width, at.h)), (at.h / 2.0).min(width / 2.0), color)?;
+    }
+    Ok(())
 }
