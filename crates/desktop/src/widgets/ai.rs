@@ -763,30 +763,39 @@ impl App {
         }
     }
 
-    /// The small tile's service, its fullest limit: the mark, the name and the percentage on one
-    /// line, the bar, then one quiet line (which window, when it resets or how old it is).
+    /// The small tile's service: the mark, the name and how much is used on one line, the bar,
+    /// then the windows' own numbers ("5-hour 66% · Weekly 99%"). The bar and the number are the
+    /// fullest window, as the Claude app's ring: what runs out first stops you, whichever it is.
     #[allow(clippy::too_many_arguments)]
-    fn ai_compact(&self, dc: &Dc, service: Service, usage: &Usage, age: Option<&str>, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
-        let pct = |l: &Limit| usage.percent(l, now_ms).unwrap_or(f64::NEG_INFINITY);
-        let Some(limit) = usage.limits.iter().max_by(|a, b| pct(a).total_cmp(&pct(b))) else { return Ok(()) };
-        let percent = usage.percent(limit, now_ms);
+    fn ai_compact(&self, dc: &Dc, service: Service, usage: &Usage, _age: Option<&str>, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
+        let known = |l: &Limit| usage.percent(l, now_ms);
+        let fullest = usage.limits.iter().filter_map(known).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p))));
         let y = at.y + 12.0;
-        let value = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
+        let value = fullest.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
         let vw = self.text_width(&value, Face::Text, 12.5, 600).ceil() + 2.0;
         self.ai_mark(dc, service, (at.x + 7.0, at.y + 8.0), 6.0, look.fg)?;
         self.text(dc, self.widget_label(service.name()), Face::Text, 12.5, 600, at.x + 20.0, y, 0.0, at.w - 26.0 - vw, look.fg)?;
-        self.text(dc, &value, Face::Text, 12.5, 600, at.right(), y, 1.0, vw, if percent.is_some() { look.fg } else { look.fg2 })?;
-        let v = percent.unwrap_or(0.0);
+        self.text(dc, &value, Face::Text, 12.5, 600, at.right(), y, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
+        let v = fullest.unwrap_or(0.0);
         super::widget_bar(dc, Rect::new(at.x, at.y + 19.0, at.w, 4.0), v as f32 / 100.0, service.bar_color(v, look), look)?;
-        let window = self.ai_window_label(limit);
-        let caption = match (limit.reset, age) {
-            (Some(t), _) => {
-                let full = format!("{window} · {}", self.ai_reset_caption(t, now_ms / 1_000));
-                if self.text_width(&full, Face::Text, 10.5, 400) <= at.w { full } else { format!("{window} · {}", self.ai_reset_when(t, now_ms / 1_000)) }
-            }
-            (None, Some(age)) => format!("{window} · {age}"),
-            (None, None) => window,
+        // The shortest window and the week (Opus's own week counts in the bar, not here).
+        let short = usage.limits.iter().filter(|l| matches!(l.kind, WindowKind::Session | WindowKind::Hours(_))).min_by_key(|l| match l.kind {
+            WindowKind::Hours(n) => n,
+            _ => 5,
+        });
+        let week = usage.limits.iter().find(|l| l.kind == WindowKind::Week);
+        let num = |l: &Limit| known(l).map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
+        let line = |short_names: bool| {
+            let name = |l: &Limit| match (short_names, l.kind) {
+                (true, WindowKind::Session) => self.widget_label("wAi5hShort").to_string(),
+                (true, WindowKind::Hours(n)) => format!("{n}h"),
+                (true, WindowKind::Week) => self.widget_label("wAiWeekShort").to_string(),
+                _ => self.ai_window_label(l),
+            };
+            [short, week].into_iter().flatten().map(|l| format!("{} {}", name(l), num(l))).collect::<Vec<_>>().join(" · ")
         };
+        let long = line(false);
+        let caption = if self.text_width(&long, Face::Text, 10.5, 400) <= at.w { long } else { line(true) };
         self.text(dc, &caption, Face::Text, 10.5, 400, at.x, at.y + 37.0, 0.0, at.w, look.fg2).map(|_| ())
     }
 

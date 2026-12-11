@@ -637,6 +637,8 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wClaudeExpired", "Run claude auth login in a terminal.", "Uruchom w terminalu claude auth login."),
     ("wCodexExpired", "Run codex to renew the sign-in.", "Uruchom codex, by odnowić logowanie."),
     ("wAiFiveHour", "5-hour", "5 godzin"),
+    ("wAi5hShort", "5h", "5 godz."),
+    ("wAiWeekShort", "Week", "Tydz."),
     ("wAiHourWindow", "{n} h", "{n} godz."),
     ("wAiUnknown", "—", "—"),
     ("wAiAsOf", "As of {time}", "Stan z {time}"),
