@@ -376,10 +376,6 @@ pub struct ItemRename {
     brush: HBRUSH,
 }
 
-/// Box background blur presets for the box menu (DIPs).
-const BLUR_PRESETS: [(i32, S); 4] = [(0, S::BlurNone), (15, S::BlurLight), (30, S::BlurMedium), (60, S::BlurStrong)];
-/// Box transparency presets for the box menu (percent).
-const TRANSPARENCY_PRESETS: [u32; 6] = [0, 20, 40, 60, 80, 100];
 
 #[derive(Clone, Debug)]
 pub enum RenameTarget {
@@ -696,6 +692,8 @@ pub struct App {
     pub pending_tab: Option<(u32, usize)>,
     /// Page the settings window opens on next ("rules", "boxes", ...).
     pub settings_page: Option<String>,
+    /// A widget being carried out of the gallery (gallery.rs).
+    pub gallery_drag: Option<crate::gallery::GalleryDrag>,
     pub pending_drop: Option<(Instant, Pt, Option<u32>)>,
     /// The drag Windows runs for our icons now was started with the right button.
     pub right_drag: bool,
@@ -1239,6 +1237,12 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let (written, mut settings) = settings.join().expect("settings");
     // A fresh install (no settings written yet): the first scan sorts the desktop into boxes.
     let fresh_install = !written;
+    // ... in the Windows look (round 35; someone who had Deskboxes keeps the look they had).
+    if fresh_install {
+        if let Some(p) = deskboxes_core::model::LOOK_PRESETS.iter().find(|p| p.id == "windows") {
+            p.apply_to(&mut settings.look, &mut settings.tabs.style, &mut settings.default_style);
+        }
+    }
     // Setup's answer about Nilesoft Shell. Setup leaves the settings file alone (no file means a
     // fresh install), so the answer stays in the registry until the settings are written.
     let mut setup_answer = false;
@@ -1628,6 +1632,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hdr_rooms: HashMap::new(),
         pending_tab: None,
         settings_page: None,
+        gallery_drag: None,
         pending_drop: None,
         right_drag: false,
         right_drop: None,
@@ -4502,6 +4507,12 @@ impl App {
             // found none there: 2026-11-24).
             self.enter_screen(0);
             self.apply_template();
+            // Then setup: the look, the desktop, widgets (its window opens with the host).
+            if !self.settings.setup_offered && self.args.desktop_dir.is_none() {
+                self.settings.setup_offered = true;
+                self.settings_page = Some("setup".into());
+                self.send_settings(true, None);
+            }
         }
         self.sel.set.retain(|k| self.items.contains_key(k));
         if !self.scanned_once {
@@ -4708,9 +4719,11 @@ impl App {
                     ),
                     None => vec![],
                 };
-                // Deskboxes' own things on the desktop all live in one submenu, in groups.
-                let mut sub = vec![];
+                // Deskboxes' own things on the empty desktop, in one submenu: making a box or a
+                // folder box, the widget gallery, pages, privacy and Settings (round 35: a box's
+                // things are in Box settings, sorting and layouts in Settings).
                 if bid.is_none() {
+                    let mut sub = vec![];
                     sub.push(json!({ "id": "dbx.newbox", "text": t(self.lang, S::NewBox), "glyph": "\u{E710}" }));
                     let kf: Vec<Value> = items::known_folders()
                         .into_iter()
@@ -4732,55 +4745,30 @@ impl App {
                     }
                     kf.push(json!({ "id": "dbx.fbchoose", "text": t(self.lang, S::FolderBoxChoose), "glyph": "\u{ED25}" }));
                     sub.push(json!({ "id": "dbx.newfolderbox", "text": t(self.lang, S::NewFolderBox), "glyph": "\u{E8B7}", "children": kf }));
-                    sub.push(self.add_widget_entry());
-                    sub.push(self.side_toggle_entry());
+                    sub.push(json!({ "id": "dbx.widgets", "text": t(self.lang, S::WidgetsDots), "glyph": "\u{ECA5}" }));
                     // Desktop pages: go to one, make, rename or delete one.
                     if self.pages_on() {
                         sub.push(json!({ "id": "dbx.pagesmenu", "text": t(self.lang, S::PagesMenu), "glyph": crate::pages::PAGES_GLYPH, "children": self.pages_menu_entries() }));
                     }
                     sub.push(json!({ "separator": true }));
-                }
-                sub.push(json!({ "id": "dbx.sortnow", "text": t(self.lang, self.sort_now_text()), "glyph": "\u{E8CB}" }));
-                sub.push(json!({ "id": "dbx.rules", "text": t(self.lang, S::SortingRules), "glyph": "\u{E71C}" }));
-                sub.push(json!({ "separator": true }));
-                if self.settings.saved.in_menu {
-                    // Saved layouts: save now, go back to one of the newest, or manage them.
-                    let mut sv = vec![json!({ "id": "dbx.savenow", "text": t(self.lang, S::SaveLayoutNow), "glyph": "\u{E74E}" })];
-                    let list = self.newest_saved_ids(8);
-                    if !list.is_empty() {
-                        sv.push(json!({ "separator": true }));
-                        for id in list {
-                            sv.push(json!({ "id": format!("dbx.restore:{id}"), "text": crate::saved::shown(id), "glyph": "\u{E81C}" }));
-                        }
+                    if self.settings.privacy.allowed {
+                        sub.push(json!({ "id": "dbx.privacy", "text": t(self.lang, S::PrivacyMode), "glyph": "\u{ED1A}", "checkable": true, "checked": self.settings.privacy.on }));
                     }
-                    sv.push(json!({ "separator": true }));
-                    sv.push(json!({ "id": "dbx.savedpage", "text": t(self.lang, S::ManageSaved), "glyph": "\u{E713}" }));
-                    sub.push(json!({ "id": "dbx.savedmenu", "text": t(self.lang, S::SavedLayouts), "glyph": "\u{E81C}", "children": sv }));
+                    sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": "\u{E713}" }));
+                    extra.push(json!({ "id": "dbx.menu", "text": t(self.lang, S::BoxesSubmenu), "placement": "beforeNew", "children": sub, "icon": format!("{},0", std::env::current_exe().unwrap_or_default().display()) }));
                 }
-                if self.settings.privacy.allowed {
-                    sub.push(json!({ "id": "dbx.privacy", "text": t(self.lang, S::PrivacyMode), "glyph": "\u{ED1A}", "checkable": true, "checked": self.settings.privacy.on }));
-                }
-                sub.push(json!({ "id": "dbx.lockall", "text": t(self.lang, S::LockEverything), "glyph": "\u{E72E}", "checkable": true, "checked": self.settings.lock_all }));
-                sub.push(json!({ "separator": true }));
-                sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": "\u{E713}" }));
-                sub.push(json!({ "id": "dbx.disable", "text": t(self.lang, S::Disable), "glyph": "\u{E7E8}" }));
-                extra.push(json!({ "id": "dbx.menu", "text": t(self.lang, S::BoxesSubmenu), "placement": "beforeNew", "children": sub, "icon": format!("{},0", std::env::current_exe().unwrap_or_default().display()) }));
                 let _ = (at, new_rect);
                 // View and Sort by, as Explorer's desktop has them (Windows' own text, "@dll,-id").
-                let all = json!({ "id": "dbx.allviewmenu", "text": t(self.lang, S::AllBoxesView), "glyph": "\u{E8A9}", "children": self.view_entries("dbx.allview:", &self.all_boxes_preset()) });
                 // A box: its own view (as a File Explorer window's), then all boxes'. The desktop:
                 // its icon size, as Explorer's desktop has it, then all boxes'.
                 let view = match bid.and_then(|id| self.box_by_id(id)) {
                     Some(b) => {
-                        let mut v = self.view_entries("dbx.view:", crate::views::preset_of(b));
-                        v.push(json!({ "separator": true }));
-                        v.push(all);
-                        v
+                        self.view_entries("dbx.view:", crate::views::preset_of(b))
                     }
                     None => {
                         let mut v = self.icon_size_entries();
                         let show = v.pop().unwrap_or_default();
-                        v.extend([json!({ "separator": true }), all, json!({ "separator": true }), show]);
+                        v.extend([json!({ "separator": true }), show]);
                         v
                     }
                 };
@@ -4817,13 +4805,14 @@ impl App {
         ]
     }
 
-    /// What "Sort now" does: by the rules, or (none yet) into new boxes by type.
-    fn sort_now_text(&self) -> S {
-        if self.layout.rules.is_empty() {
-            S::SortByType
-        } else {
-            S::SortNow
-        }
+    /// The icon types sorted into a box's open tab by rules (Box settings' checks).
+    fn box_cats(&self, b: &BoxModel) -> Vec<&'static str> {
+        let Some(tab) = b.tabs.get(b.active_tab).map(|t| t.id) else { return vec![] };
+        deskboxes_core::rules::CATEGORIES
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|c| self.layout.rules.iter().any(|r| r.enabled && r.kind == "type" && r.op == *c && r.target == tab))
+            .collect()
     }
 
     /// Explorer's views as menu entries (`prefix` + preset id), `cur` checked.
@@ -4843,15 +4832,6 @@ impl App {
             json!({ "separator": true }),
             e("desktop", S::ViewAsDesktop),
         ]
-    }
-
-    /// The view every box has, if they all have the same one ("" else).
-    fn all_boxes_preset(&self) -> String {
-        let mut v = self.layout.boxes.iter().map(crate::views::preset_of);
-        match v.next() {
-            Some(first) if v.all(|x| x == first) => first.to_string(),
-            _ => String::new(),
-        }
     }
 
     /// What the settings window shows that the layout can change (not the slider positions it
@@ -4955,11 +4935,11 @@ impl App {
             .layout
             .boxes
             .iter()
-            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>()))
+            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>(), (&b.locks, crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
         let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
-        serde_json::to_string(&(boxes, &self.settings.default_style, &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
+        serde_json::to_string(&(boxes, (&self.settings.default_style, self.settings.setup_offered, self.settings.welcomed, self.style_clip.is_some()), &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
     }
 
     fn autostart_on() -> bool {
@@ -5042,7 +5022,11 @@ impl App {
                 json!({ "id": b.id, "title": b.title(), "style": style(&b.style), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
                         "fill": hex(self.box_look(b)), "light": self.box_is_light(b), "active": b.active_tab,
-                        "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>() })
+                        "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>(),
+                        // (Box settings: what its menus showed.)
+                        "locks": { "position": b.locks.position, "size": b.locks.size, "icons": b.locks.icons, "tabs": b.locks.tabs },
+                        "view": crate::views::preset_of(b), "folderPath": b.folder_now(), "inSub": b.is_folder() && b.tab_in_sub(b.active_tab),
+                        "cats": self.box_cats(b), "newHere": b.tabs.get(b.active_tab).map(|t| self.layout.new_items_to == Some(t.id)).unwrap_or(false) })
             })
             .collect();
         // The screen this page is on (its size in DIPs, as the boxes' rects are) and its wallpaper.
@@ -5125,7 +5109,8 @@ impl App {
             "sorting": { "keep": self.layout.keep_sorted, "newTo": self.layout.new_items_to.unwrap_or(0), "rules": rules },
             "strings": strings,
             "colors": colors,
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "privacy": self.settings.privacy.allowed, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
+            "styleClip": self.style_clip.is_some(),
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.allowed, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
@@ -5168,9 +5153,11 @@ impl App {
                 "titleButtons": self.settings.look.title_buttons,
                 "buttonsAlways": self.settings.look.buttons_always,
                 "scrollHover": self.settings.look.scroll_on_hover,
-                "preset": self.settings.look.preset(&self.settings.tabs.style).unwrap_or(""),
+                "preset": self.settings.look.preset(&self.settings.tabs.style, &self.settings.default_style).unwrap_or(""),
                 "presets": deskboxes_core::model::LOOK_PRESETS.iter().map(|p| json!({
                     "id": p.id, "titleBar": p.title_bar, "band": p.band, "align": p.align, "tabs": p.tabs, "titleSize": p.title_size, "radius": p.radius,
+                    "weight": p.weight, "font": p.font, "outline": p.outline, "plain": p.plain, "opacity": p.opacity,
+                    "color": p.color.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default(),
                 })).collect::<Vec<_>>(),
             },
             "default": style(&self.settings.default_style),
@@ -5278,6 +5265,24 @@ impl App {
         if scope == "sources" {
             return self.apply_sources_setting(key, val);
         }
+        // A command from a window face (Box settings, the gallery, setup): what the same entry of
+        // a menu did, for the box given (as if its title was right-clicked).
+        if scope == "cmd" {
+            log::info!("command from the window: {key} box={id}");
+            let ctx = self.box_by_id(id).map(|b| MenuCtx {
+                at: Pt { x: b.rect.x + 24.0, y: b.rect.y + 12.0 },
+                hit: Hit::Header { id, tab: Some(b.active_tab), add: false },
+                new_rect: None,
+            });
+            if id != 0 && ctx.is_none() {
+                return;
+            }
+            let key = key.to_string();
+            self.on_command(&key, ctx);
+            // (A change the window shows: sent to it at once, not when the next change pauses.)
+            self.send_settings(false, None);
+            return;
+        }
         log::info!("setting {scope}.{key} box={id} = {val}");
         let set_style = |st: &mut BoxStyle| match key {
             "color" => {
@@ -5326,6 +5331,15 @@ impl App {
                 self.settings.welcomed = val.as_bool().unwrap_or(true);
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();
+            }
+            // Setup finished, or its offer on Home answered.
+            ("app", "setupOffered") => {
+                self.settings.setup_offered = true;
+                if val.as_str() == Some("done") {
+                    self.settings.welcomed = true;
+                }
+                self.save_settings_soon();
+                self.send_settings(false, None);
             }
             ("app", "lockAll") => {
                 self.settings.lock_all = val.as_bool().unwrap_or(false);
@@ -5576,12 +5590,18 @@ impl App {
                 match k {
                     "preset" => {
                         if let Some(pr) = deskboxes_core::model::LOOK_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) {
-                            lk.title_bar = pr.title_bar.into();
-                            lk.band = pr.band;
-                            lk.align = pr.align.into();
-                            lk.title_size = pr.title_size;
-                            lk.radius = pr.radius;
-                            self.settings.tabs.style = pr.tabs.into();
+                            // Boxes with the old default glass take the new one; a box given its
+                            // own keeps it.
+                            let old = self.settings.default_style.clone();
+                            pr.apply_to(lk, &mut self.settings.tabs.style, &mut self.settings.default_style);
+                            let new = self.settings.default_style.clone();
+                            if old != new {
+                                self.change_layout(|l, _| {
+                                    for b in l.boxes.iter_mut().filter(|b| b.style == old) {
+                                        b.style = new.clone();
+                                    }
+                                });
+                            }
                             refresh = true;
                         }
                     }
@@ -5761,152 +5781,15 @@ impl App {
 
     /// The box's own entries, at the top of its menu: rename, color, transparency, blur, roll up,
     /// detach tab, remove.
+    /// A box's own entries in its menu: one, Box settings (round 35: everything about a box is in
+    /// that window, not in submenus). A folder box shown in a subfolder keeps Up, as File
+    /// Explorer's Back.
     fn box_menu(&self, b: &BoxModel, at_tab: Option<usize>) -> Vec<Value> {
         let l = self.lang;
-        let st = &b.style;
-        let mut colors = vec![json!({ "id": "dbx.color:auto", "text": t(l, S::ColorAuto), "radio": true, "checked": st.color.is_none() })];
-        for (i, (_, _, (r, g, bl))) in BOX_COLORS.iter().enumerate() {
-            let on = st.color.map(|c| (c.r, c.g, c.b) == (*r, *g, *bl)).unwrap_or(false);
-            colors.push(json!({ "id": format!("dbx.color:{i}"), "text": color_name(l, i), "radio": true, "checked": on, "color": format!("#{r:02X}{g:02X}{bl:02X}") }));
-        }
-        let custom = st.color.filter(|c| !BOX_COLORS.iter().any(|(_, _, (r, g, bl))| (c.r, c.g, c.b) == (*r, *g, *bl)));
-        colors.push(json!({ "separator": true }));
-        let mut cc = json!({ "id": "dbx.color:custom", "text": t(l, S::CustomColor), "radio": true, "checked": custom.is_some() });
-        if let Some(c) = custom {
-            cc["color"] = json!(format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
-        }
-        colors.push(cc);
-        let cur_t = ((1.0 - st.opacity.clamp(0.0, 1.0)) * 100.0).round() as u32;
-        let transp: Vec<Value> = TRANSPARENCY_PRESETS
-            .iter()
-            .map(|p| json!({ "id": format!("dbx.opacity:{p}"), "text": format!("{p}%"), "radio": true, "checked": cur_t == *p }))
-            .collect();
-        let blurs: Vec<Value> = BLUR_PRESETS
-            .iter()
-            .map(|(v, s)| json!({ "id": format!("dbx.blur:{v}"), "text": t(l, *s), "radio": true, "checked": st.blur.round() as i32 == *v }))
-            .collect();
-        // Everything about the box sits in one submenu at the top of its menu, in short groups:
-        // the box and its tabs, then Look, Sorting and Lock, then delete and more settings.
-        let palette = |prefix: &str, cur: Option<Rgba>| -> Vec<Value> {
-            let mut v = vec![json!({ "id": format!("{prefix}auto"), "text": t(l, S::ColorAuto), "radio": true, "checked": cur.is_none() })];
-            for (i, (_, _, (r, g, bl))) in BOX_COLORS.iter().enumerate() {
-                let on = cur.map(|c| (c.r, c.g, c.b) == (*r, *g, *bl)).unwrap_or(false);
-                v.push(json!({ "id": format!("{prefix}{i}"), "text": color_name(l, i), "radio": true, "checked": on, "color": format!("#{r:02X}{g:02X}{bl:02X}") }));
-            }
-            let custom = cur.filter(|c| !BOX_COLORS.iter().any(|(_, _, (r, g, bl))| (c.r, c.g, c.b) == (*r, *g, *bl)));
-            v.push(json!({ "separator": true }));
-            let mut cc = json!({ "id": format!("{prefix}custom"), "text": t(l, S::CustomColor), "radio": true, "checked": custom.is_some() });
-            if let Some(c) = custom {
-                cc["color"] = json!(format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
-            }
-            v.push(cc);
-            v
-        };
-        let multi = b.tabs.len() > 1;
-        let mut sub = vec![];
-        if !multi {
-            sub.push(json!({ "id": "dbx.renamebox", "text": t(l, S::RenameBox), "glyph": "\u{E8AC}" }));
-        }
-        sub.push(json!({ "id": "dbx.addtab", "text": t(l, S::AddTab), "glyph": "\u{E710}" }));
-        if multi {
-            let ti = at_tab.unwrap_or(b.active_tab).min(b.tabs.len() - 1);
-            let tab = &b.tabs[ti];
-            // A right-clicked tab has Rename / Remove at the top of the menu: not again here.
-            let tab_top = at_tab.is_some() && !self.locks(b).tabs;
-            let mut this = vec![];
-            if !tab_top {
-                this.push(json!({ "id": "dbx.renamebox", "text": t(l, S::RenameTab), "glyph": "\u{E8AC}" }));
-            }
-            this.push(json!({ "id": "dbx.tabcolormenu", "text": t(l, S::TabColor), "glyph": "\u{E790}", "children": palette("dbx.tabcolor:", tab.color) }));
-            this.push(json!({ "id": "dbx.tabboxmenu", "text": t(l, S::TabBoxColor), "glyph": "\u{E771}", "children": palette("dbx.tabbox:", tab.box_color) }));
-            this.push(json!({ "separator": true }));
-            this.push(json!({ "id": "dbx.detachtab", "text": t(l, S::SplitTab), "glyph": "\u{E8A7}" }));
-            if !tab_top {
-                this.push(json!({ "id": "dbx.removetab", "text": t(l, S::RemoveTab), "glyph": "\u{E711}" }));
-            }
-            sub.push(json!({ "id": "dbx.thistab", "text": format!("{} ({})", t(l, S::ThisTab), tab.title), "glyph": "\u{E8A9}", "children": this }));
-        }
-        sub.push(json!({ "separator": true }));
-        // Look: colors, glass, icons, copying the look.
-        let mut look = vec![
-            json!({ "id": "dbx.colormenu", "text": t(l, if multi { S::ColorAllTabs } else { S::ColorMenu }), "glyph": "\u{E790}", "children": colors }),
-            json!({ "id": "dbx.opacitymenu", "text": t(l, S::Transparency), "glyph": "\u{E81E}", "children": transp }),
-            json!({ "id": "dbx.blurmenu", "text": t(l, S::Blur), "glyph": "\u{E8B9}", "children": blurs }),
-            json!({ "separator": true }),
-        ];
-        let mut tints = vec![
-            json!({ "id": "dbx.tint:", "text": t(l, S::AsAllBoxes), "radio": true, "checked": b.tint.is_empty() }),
-            json!({ "id": "dbx.tint:off", "text": t(l, S::BlurNone), "radio": true, "checked": b.tint == "off" }),
-            json!({ "id": "dbx.tint:box", "text": t(l, S::BoxColor), "radio": true, "checked": b.tint == "box" }),
-            json!({ "separator": true }),
-        ];
-        for (i, (_, _, (r, g, bl))) in BOX_COLORS.iter().enumerate() {
-            let hx = format!("#{r:02X}{g:02X}{bl:02X}");
-            tints.push(json!({ "id": format!("dbx.tint:{hx}"), "text": color_name(l, i), "radio": true, "checked": b.tint.eq_ignore_ascii_case(&hx), "color": hx }));
-        }
-        look.push(json!({ "id": "dbx.tintmenu", "text": t(l, S::IconTint), "glyph": "\u{E7E6}", "children": tints }));
-        let bl = b.blend.as_str();
-        look.push(json!({ "id": "dbx.blendmenu", "text": t(l, S::BlendIn), "glyph": "\u{E91B}", "children": [
-            { "id": "dbx.blend:", "text": t(l, S::AsAllBoxes), "radio": true, "checked": bl.is_empty() },
-            { "id": "dbx.blend:on", "text": t(l, S::On), "radio": true, "checked": bl == "on" },
-            { "id": "dbx.blend:off", "text": t(l, S::Off), "radio": true, "checked": bl == "off" },
-        ] }));
-        if self.settings.hide.double_click {
-            look.push(json!({ "id": "dbx.stayvisible", "text": t(l, S::StayVisible), "checkable": true, "checked": b.stay_visible }));
-        }
-        look.push(json!({ "separator": true }));
-        look.push(json!({ "id": "dbx.copystyle", "text": t(l, S::CopyStyle), "glyph": "\u{E8C8}" }));
-        look.push(json!({ "id": "dbx.pastestyle", "text": t(l, S::PasteStyle), "glyph": "\u{E77F}", "enabled": self.style_clip.is_some() }));
-        sub.push(json!({ "id": "dbx.lookmenu", "text": t(l, S::LookMenu), "glyph": "\u{E771}", "children": look }));
-        // Sorting: icon types that go into this tab automatically, A–Z.
-        let tab_id = b.tabs.get(at_tab.unwrap_or(b.active_tab).min(b.tabs.len().saturating_sub(1))).map(|t| t.id).unwrap_or(0);
-        let mut auto = vec![];
-        for (cat, _) in deskboxes_core::rules::CATEGORIES.iter() {
-            let on = self.layout.rules.iter().any(|r| r.enabled && r.kind == "type" && r.op == *cat && r.target == tab_id);
-            auto.push(json!({ "id": format!("dbx.rulecat:{cat}"), "text": category_name(l, cat), "checkable": true, "checked": on }));
-        }
-        let sorting = vec![
-            json!({ "id": "dbx.automenu", "text": t(l, S::SortHere), "glyph": "\u{E8CB}", "children": auto }),
-            json!({ "id": "dbx.newhere", "text": t(l, S::NewIconsHere), "checkable": true, "checked": self.layout.new_items_to == Some(tab_id) }),
-            json!({ "id": "dbx.az", "text": t(l, S::AzIndex), "checkable": true, "checked": b.az }),
-            json!({ "separator": true }),
-            json!({ "id": "dbx.sortnow", "text": t(l, self.sort_now_text()), "glyph": "\u{E8CB}" }),
-            json!({ "id": "dbx.rules", "text": t(l, S::SortingRules), "glyph": "\u{E71C}" }),
-        ];
-        sub.push(json!({ "id": "dbx.sortmenu", "text": t(l, S::SortingMenu), "glyph": "\u{E8CB}", "children": sorting }));
-        let lk = b.locks;
-        sub.push(json!({ "id": "dbx.lockmenu", "text": t(l, S::LockMenu), "glyph": "\u{E72E}", "children": [
-            { "id": "dbx.lock:position", "text": t(l, S::LockPosition), "checkable": true, "checked": lk.position },
-            { "id": "dbx.lock:size", "text": t(l, S::LockSize), "checkable": true, "checked": lk.size },
-            { "id": "dbx.lock:icons", "text": t(l, S::LockIcons), "checkable": true, "checked": lk.icons },
-            { "id": "dbx.lock:tabs", "text": t(l, S::LockTabs), "checkable": true, "checked": lk.tabs },
-            { "separator": true },
-            { "id": "dbx.lockall", "text": t(l, S::LockEverything), "checkable": true, "checked": self.settings.lock_all },
-        ] }));
-        // (A box locked in place stays on its page too.)
-        if self.pages_on() && !self.locks(b).position {
-            sub.push(self.move_to_page_entry("dbx.pagebox:", None));
-        }
-        sub.push(json!({ "separator": true }));
-        // (A folder box's files are in their folder, not on the desktop: removing it leaves them there.)
-        sub.push(json!({ "id": "dbx.removebox", "text": t(l, if b.is_folder() { S::DeleteFolderBox } else { S::DeleteBox }), "glyph": "\u{E74D}" }));
-        sub.push(json!({ "id": "dbx.boxsettings", "text": t(l, S::MoreSettings), "glyph": "\u{E713}" }));
-        if b.is_folder() {
-            // No sorting rules here: it shows its folder as it is.
-            sub.retain(|e| !matches!(e["id"].as_str(), Some("dbx.sortmenu")));
-        }
-        let mut top = vec![json!({ "id": "dbx.boxmenu", "text": t(l, S::BoxSettings), "glyph": "\u{E8A9}", "children": sub, "placement": "top" })];
-        if b.is_folder() {
-            if b.tab_in_sub(b.active_tab) {
-                top.push(json!({ "id": "dbx.folderup", "text": t(l, S::FolderUp), "glyph": "\u{E72B}", "placement": "top" }));
-            }
-            top.push(json!({ "id": "dbx.folderexplore", "text": t(l, S::FolderOpenExplorer), "glyph": "\u{EC50}", "placement": "top" }));
-            top.push(json!({ "id": "dbx.fbchange", "text": t(l, S::FolderBoxChange), "glyph": "\u{ED25}", "placement": "top" }));
-        }
-        // Right-clicked a tab: what you do to a tab, right there.
-        if at_tab.is_some() && b.tabs.len() > 1 && !self.locks(b).tabs {
-            top.push(json!({ "id": "dbx.renamebox", "text": t(l, S::RenameTab), "glyph": "\u{E8AC}", "placement": "top" }));
-            top.push(json!({ "id": "dbx.removetab", "text": t(l, S::RemoveTab), "glyph": "\u{E711}", "placement": "top" }));
+        let _ = at_tab;
+        let mut top = vec![json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": "\u{E713}", "placement": "top" })];
+        if b.is_folder() && b.tab_in_sub(b.active_tab) {
+            top.push(json!({ "id": "dbx.folderup", "text": t(l, S::FolderUp), "glyph": "\u{E72B}", "placement": "top" }));
         }
         top.push(json!({ "separator": true, "placement": "top" }));
         top
@@ -6745,10 +6628,20 @@ impl App {
                 }
             }
             "dbx.settings" => self.send_settings(true, None),
+            // A box's own window (the host's Box settings face), for the box right-clicked.
             "dbx.boxsettings" => {
-                self.settings_page = Some("boxes".into());
-                self.send_settings(true, box_id);
+                if box_id.is_some() {
+                    self.settings_page = Some("boxsettings".into());
+                    self.send_settings(true, box_id);
+                }
             }
+            // The widget gallery (the host's Widgets face).
+            "dbx.widgets" => {
+                self.settings_page = Some("gallery".into());
+                self.send_settings(true, None);
+            }
+            // A tile dragged out of the gallery: followed until the button is let go.
+            c if c.starts_with("dbx.gdrag:") => self.gallery_drag_start(&c["dbx.gdrag:".len()..]),
             "dbx.rollup" => {
                 if let Some(id) = box_id {
                     self.change_layout(|l, _| {
@@ -9250,6 +9143,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     T_SAVE => app.save(),
                     crate::widgets::T_WIDGET => app.widget_timer(),
+                    crate::gallery::T_GALLERY => app.gallery_timer(),
                     crate::widgets::T_SIDEBAR => app.side_timer(),
                     T_SETTINGS_SYNC => app.settings_sync(),
                     T_PRIORITY => {
