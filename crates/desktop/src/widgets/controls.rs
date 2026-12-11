@@ -673,14 +673,14 @@ impl App {
     }
 
     pub(super) fn controls_can_scroll(&self, w: &Widget, delta: i16) -> bool {
-        let (width, height) = super::dims(w);
+        let (width, height) = super::inner_dims(w);
         let (offset, _, max) = self.control_drives(w.id, Rect::new(0.0, 0.0, width, height));
         (delta < 0 && offset < max) || (delta > 0 && offset > 0)
     }
 
     pub(super) fn controls_scroll(&mut self, w: &Widget, by: i32) {
         if by != 0 {
-            let (width, height) = super::dims(w);
+            let (width, height) = super::inner_dims(w);
             let (offset, _, max) = self.control_drives(w.id, Rect::new(0.0, 0.0, width, height));
             self.wid.controls.drive_scroll.insert(w.id, offset.saturating_add_signed(by as isize).min(max));
             self.widget_redraw();
