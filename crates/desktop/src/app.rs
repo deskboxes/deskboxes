@@ -299,13 +299,12 @@ pub enum Drag {
         bar: crate::scrollbar::Bar,
         grab: f32,
     },
-    /// The search pill held: moved, or (`end` -1 / 1: its left / right end) made wider or
-    /// narrower; let go where it was, it opens.
+    /// Search pill placement (end 0) or resize (end -1 left, 1 right).
     Pill {
         start: Pt,
         orig: Rect,
         end: i8,
-        moved: bool,
+        preview: Option<Rect>,
     },
     /// A tab dragged by its title: reordered in its box, moved to another box, or torn off.
     Tab {
@@ -4995,7 +4994,7 @@ impl App {
         let sig = self.settings_sig();
         let view = self.settings_view_sig();
         let upd = crate::update::status();
-        let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur });
+        let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "title": st.title_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur });
         // The fixed texts go with an open, a new language or a new host only: a refresh (one per
         // change made in the window) leaves them out and the host keeps the ones it has.
         let with_static = open || self.settings_static_sent != Some(self.lang);
@@ -5023,7 +5022,7 @@ impl App {
                         // (Box settings: what its menus showed.)
                         "locks": { "position": b.locks.position, "size": b.locks.size, "icons": b.locks.icons, "tabs": b.locks.tabs },
                         "view": crate::views::preset_of(b), "folderPath": b.folder_now(), "inSub": b.is_folder() && b.tab_in_sub(b.active_tab),
-                        "cats": self.box_cats(b), "newHere": b.tabs.get(b.active_tab).map(|t| self.layout.new_items_to == Some(t.id)).unwrap_or(false) })
+                        "cats": self.box_cats(b), "tabId": b.tabs.get(b.active_tab).map(|t| t.id).unwrap_or(0), "newHere": b.tabs.get(b.active_tab).map(|t| self.layout.new_items_to == Some(t.id)).unwrap_or(false) })
             })
             .collect();
         // The screen this page is on (its size in DIPs, as the boxes' rects are) and its wallpaper.
@@ -5155,6 +5154,7 @@ impl App {
                     "id": p.id, "titleBar": p.title_bar, "band": p.band, "align": p.align, "tabs": p.tabs, "titleSize": p.title_size, "radius": p.radius,
                     "weight": p.weight, "font": p.font, "outline": p.outline, "plain": p.plain, "opacity": p.opacity,
                     "color": p.color.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default(),
+                    "title": p.title.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default(),
                 })).collect::<Vec<_>>(),
             },
             "default": style(&self.settings.default_style),
@@ -5303,6 +5303,8 @@ impl App {
                     b: x as u8,
                     a: 255,
                 });
+                // (A color picked here is not a theme's: the titles go back to the theme's own.)
+                st.title_color = None;
             }
             "opacity" => st.opacity = val.as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32,
             "blur" => {
@@ -5359,6 +5361,9 @@ impl App {
             }
             ("app", "lockAll") => {
                 self.settings.lock_all = val.as_bool().unwrap_or(false);
+                if self.settings.lock_all {
+                    self.cancel_pill_drag();
+                }
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();
                 self.invalidate();
@@ -5389,6 +5394,13 @@ impl App {
                 self.invalidate();
             }
             ("search", k) => {
+                if matches!(k, "position" | "collapsed" | "reset" | "width" | "look.size") {
+                    if self.pill_locked() {
+                        return;
+                    }
+                    self.cancel_pill_drag();
+                    self.search.open_width = None;
+                }
                 let on = val.as_bool().unwrap_or(true);
                 match k {
                     "field" => self.settings.search.field = on,
@@ -5676,6 +5688,26 @@ impl App {
                 }
                 self.invalidate();
             }
+            // A color theme (Box colors): every box and the default, its glass and its titles.
+            ("default", "theme") => {
+                let hex = |k: &str| {
+                    let h = val.get(k).and_then(|v| v.as_str()).unwrap_or("").trim_start_matches('#');
+                    u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).map(|x| Rgba { r: (x >> 16) as u8, g: (x >> 8) as u8, b: x as u8, a: 255 })
+                };
+                let (color, title) = (hex("color"), hex("title"));
+                if color.is_some() {
+                    self.settings.default_style.color = color;
+                    self.settings.default_style.title_color = title;
+                    self.save_settings_soon();
+                    self.change_layout(|l, _| {
+                        for b in l.boxes.iter_mut().chain(l.parked.values_mut().flat_map(|c| std::sync::Arc::make_mut(c).boxes.iter_mut())) {
+                            b.style.color = color;
+                            b.style.title_color = title;
+                        }
+                    });
+                    self.send_settings(false, None);
+                }
+            }
             ("default", "applyAll") => {
                 let st = self.settings.default_style.clone();
                 // Every page's boxes (one undo step).
@@ -5711,12 +5743,16 @@ impl App {
             }
             ("sorting", "now") => self.sort_now(),
             ("rules", "add") => {
-                // A new rule for the first tab not yet used by a rule (or the first tab).
+                // A new rule for the tab asked for (Box settings), else for the first tab not yet
+                // used by a rule (or the first tab). Its type: one no rule sorts yet.
                 let used: Vec<u32> = self.layout.rules.iter().map(|r| r.target).collect();
                 let tabs: Vec<u32> = self.layout.boxes.iter().filter(|b| !b.is_folder()).flat_map(|b| b.tabs.iter().map(|t| t.id)).collect();
-                let target = tabs.iter().copied().find(|t| !used.contains(t)).or(tabs.first().copied()).unwrap_or(0);
+                let asked = val.as_f64().map(|v| v as u32).filter(|t| tabs.contains(t));
+                let target = asked.or(tabs.iter().copied().find(|t| !used.contains(t))).or(tabs.first().copied()).unwrap_or(0);
+                let taken = |c: &str| self.layout.rules.iter().any(|r| r.kind == "type" && r.op == c);
+                let cat = deskboxes_core::rules::CATEGORIES.iter().map(|(c, _)| *c).find(|c| !taken(c)).unwrap_or("documents");
                 self.change_layout(|l, _| {
-                    deskboxes_core::rules::new_rule(l, "type", "documents", target);
+                    deskboxes_core::rules::new_rule(l, "type", cat, target);
                 });
             }
             ("rules", "delete") => self.change_layout(|l, _| l.rules.retain(|r| r.id != id)),
@@ -5803,19 +5839,33 @@ impl App {
         json!(v)
     }
 
-    /// The box's own entries, at the top of its menu: rename, color, transparency, blur, roll up,
-    /// detach tab, remove.
-    /// A box's own entries in its menu: one, Box settings (round 35: everything about a box is in
-    /// that window, not in submenus). A folder box shown in a subfolder keeps Up, as File
-    /// Explorer's Back.
+    /// A box's own entries in its menu: the few done often (rename, a tab, lock in place, remove),
+    /// flat at the top, then Box settings for the rest (round 35: no submenus of settings). A
+    /// folder box shown in a subfolder has Up, as File Explorer's Back.
     fn box_menu(&self, b: &BoxModel, at_tab: Option<usize>) -> Vec<Value> {
         let l = self.lang;
-        let _ = at_tab;
-        let mut top = vec![json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": "\u{E713}", "placement": "top" })];
+        let locks = self.locks(b);
+        let mut top = vec![];
+        let mut push = |v: Value| top.push(v);
         if b.is_folder() && b.tab_in_sub(b.active_tab) {
-            top.push(json!({ "id": "dbx.folderup", "text": t(l, S::FolderUp), "glyph": "\u{E72B}", "placement": "top" }));
+            push(json!({ "id": "dbx.folderup", "text": t(l, S::FolderUp), "glyph": "\u{E72B}", "placement": "top" }));
         }
-        top.push(json!({ "separator": true, "placement": "top" }));
+        let tab_click = at_tab.is_some() && b.tabs.len() > 1;
+        push(json!({ "id": "dbx.renamebox", "text": t(l, if tab_click { S::RenameTab } else { S::RenameBox }), "glyph": "\u{E8AC}", "placement": "top" }));
+        if !locks.tabs {
+            if tab_click {
+                push(json!({ "id": "dbx.removetab", "text": t(l, S::RemoveTab), "glyph": "\u{E711}", "placement": "top" }));
+            } else {
+                push(json!({ "id": "dbx.addtab", "text": t(l, S::AddTab), "glyph": "\u{E710}", "placement": "top" }));
+            }
+        }
+        if b.is_folder() {
+            push(json!({ "id": "dbx.folderexplore", "text": t(l, S::FolderOpenExplorer), "glyph": "\u{EC50}", "placement": "top" }));
+        }
+        push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": b.locks.position && b.locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
+        push(json!({ "id": "dbx.removebox", "text": t(l, S::RemoveBoxShort), "glyph": "\u{E74D}", "placement": "top" }));
+        push(json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": "\u{E713}", "placement": "top" }));
+        push(json!({ "separator": true, "placement": "top" }));
         top
     }
 
@@ -6319,6 +6369,7 @@ impl App {
         match cmd {
             c if c.starts_with("dbx.page") => self.page_command(c, box_id),
             c if c.starts_with("dbx.w.") => self.widget_command(c, at),
+            c if c.starts_with("dbx.search.") => self.pill_command(c),
             c if c.starts_with("dbx.side.") => self.side_command(c),
             c if c.starts_with("dbx.rdrop:") => self.drop_menu_command(&c["dbx.rdrop:".len()..]),
             "rename" => {
@@ -6501,6 +6552,9 @@ impl App {
             }
             "dbx.lockall" => {
                 self.settings.lock_all = !self.settings.lock_all;
+                if self.settings.lock_all {
+                    self.cancel_pill_drag();
+                }
                 log::info!("lock everything: {}", self.settings.lock_all);
                 let _ = self.write_settings();
                 self.send_settings(false, None);
@@ -6511,6 +6565,13 @@ impl App {
                     let what = c.trim_start_matches("dbx.lock:").to_string();
                     self.change_layout(|l, _| {
                         if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                            // In place: where it is and its size, together.
+                            if what == "place" {
+                                let on = !(b.locks.position && b.locks.size);
+                                b.locks.position = on;
+                                b.locks.size = on;
+                                return;
+                            }
                             let f = match what.as_str() {
                                 "position" => &mut b.locks.position,
                                 "size" => &mut b.locks.size,
@@ -7213,7 +7274,15 @@ impl App {
         self.hide_tip();
         // A press: any let-go of this button still to be swallowed was lost (`page_button_up`).
         self.pages.swallow_up &= !1;
+        if self.pill_finish(p, true) {
+            self.pages.swallow_up |= 1;
+            self.set_cursor(p, &self.hit_test(p));
+            return;
+        }
         if self.above_click_outside(p) {
+            return;
+        }
+        if self.pill_down(p, dbl) {
             return;
         }
         if self.bar_down(p) {
@@ -7249,9 +7318,6 @@ impl App {
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
-        }
-        if !dbl && self.pill_down(p) {
-            return;
         }
         // A click in the title field being edited moves the caret (double-click: a word).
         if self.box_edit_layout().map(|(f, _, _)| f.contains(p)).unwrap_or(false) {
@@ -7358,14 +7424,15 @@ impl App {
     }
 
     fn on_mouse_move(&mut self, p: Pt) -> After {
+        if self.pill_drag_move(p) {
+            self.set_cursor(p, &Hit::Empty);
+            return After::None;
+        }
         self.side_move(p);
         if self.bar_move(p) {
             return After::None;
         }
         if self.widget_move(p) {
-            return After::None;
-        }
-        if self.pill_drag_move(p) {
             return After::None;
         }
         self.search_hover(p);
@@ -7704,6 +7771,12 @@ impl App {
     }
 
     fn set_cursor(&self, p: Pt, hit: &Hit) {
+        if let Some(c) = self.pill_cursor(p) {
+            unsafe {
+                SetCursor(LoadCursorW(None, c).ok());
+            }
+            return;
+        }
         let side = self.side_covers(p);
         // A folder box's back arrow and the title buttons are buttons, not the title to move; a
         // scroll bar lies on the box's resize edge.
@@ -7713,15 +7786,7 @@ impl App {
             }
             return;
         }
-        if let Some(c) = self.pill_cursor(p) {
-            unsafe {
-                SetCursor(LoadCursorW(None, c).ok());
-            }
-            return;
-        }
-        if (self.on_field(p) && !(self.search_query().trim().len() > 0 && p.x > self.pill_rect().right() - 34.0))
-            || (!side && self.box_search_field().is_some_and(|(_, f)| f.contains(p) && p.x < f.right() - 26.0))
-        {
+        if !side && self.box_search_field().is_some_and(|(_, f)| f.contains(p) && p.x < f.right() - 26.0) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
@@ -7762,20 +7827,19 @@ impl App {
         }
     }
 
-    fn on_lbutton_up(&mut self, _p: Pt) {
-        if self.page_button_up(false) {
+    fn on_lbutton_up(&mut self, p: Pt) {
+        if self.page_button_up(false) || self.pill_moving() {
             return;
         }
-        if self.widget_up(_p) {
+        if self.pill_finish(p, false) {
+            self.set_cursor(p, &self.hit_test(p));
             return;
         }
-        // (Taken before the capture goes: losing it cancels a drag.)
-        let pill = self.pill_up();
+        if self.widget_up(p) {
+            return;
+        }
         unsafe {
             let _ = ReleaseCapture();
-        }
-        if pill {
-            return;
         }
         if let Some(be) = self.box_edit.as_mut().filter(|b| b.selecting) {
             be.selecting = false;
@@ -7838,7 +7902,7 @@ impl App {
                 }
             }
             // (Let go away from a sidebar its bar kept out: it rolls back.)
-            Drag::Bar { .. } => self.side_move(_p),
+            Drag::Bar { .. } => self.side_move(p),
             _ => {}
         }
         // (A drag that went to other pages: done.)
@@ -7849,14 +7913,13 @@ impl App {
 
     /// Esc or a lost capture: a box being moved or resized goes back where it was.
     pub(crate) fn cancel_drag(&mut self) {
+        self.cancel_pill_drag();
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::MoveBox { id, orig, .. } | Drag::Resize { id, orig, .. } => {
                 if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
                     b.rect = orig;
                 }
             }
-            // The search pill stays where it was dragged.
-            Drag::Pill { moved: true, .. } => self.save_settings_soon(),
             _ => {}
         }
         self.preview_loose = None;
@@ -8131,7 +8194,16 @@ impl App {
         // A press: a let-go of the right button still to be swallowed was lost (the pages menu
         // opened on the press took it): else this click would open no menu.
         self.pages.swallow_up &= !2;
+        self.search.rpress = false;
+        if matches!(self.drag, Drag::Pill { .. }) {
+            self.pages.swallow_up |= 2;
+            return;
+        }
         if self.above_click_outside(p) {
+            return;
+        }
+        self.search.rpress = self.on_field(p);
+        if self.search.rpress {
             return;
         }
         if self.side_rdown(p) {
@@ -8174,8 +8246,13 @@ impl App {
     }
 
     fn on_rbutton_up(&mut self, p: Pt) {
+        let pill_pressed = std::mem::take(&mut self.search.rpress);
         if self.page_button_up(true) {
             log::info!("right button let go: taken by a page gesture, no menu");
+            return;
+        }
+        if pill_pressed {
+            self.pill_menu(p);
             return;
         }
         if self.side_rup(p) {
@@ -8764,7 +8841,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             // The host's outside-click hook dismisses the menu on mouse-down. If Windows also
             // activates our parent for that click, Explorer can raise its desktop over the
             // taskbar before the flyout finishes closing.
-            WM_MOUSEACTIVATE if is_surface && app.menu.is_some() && (l.0 as u32 >> 16) == WM_LBUTTONDOWN => {
+            WM_MOUSEACTIVATE if is_surface && app.menu.is_some() && !app.pill_moving() && (l.0 as u32 >> 16) == WM_LBUTTONDOWN => {
                 Some(LRESULT(MA_NOACTIVATEANDEAT as isize))
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if is_surface => {
@@ -8826,6 +8903,14 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 }
                 if l.0 != app.hwnd.0 as isize {
                     app.widget_press_lost();
+                }
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR if is_surface && matches!(app.drag, Drag::Pill { .. }) => {
+                if m != WM_CHAR && w.0 == VK_ESCAPE.0 as usize {
+                    app.cancel_pill_drag();
+                    let p = app.cursor_dip();
+                    app.set_cursor(p, &app.hit_test(p));
                 }
                 Some(LRESULT(0))
             }

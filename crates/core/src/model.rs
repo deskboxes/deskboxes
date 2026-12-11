@@ -1169,6 +1169,8 @@ pub struct SearchSettings {
     pub width: f32,
     /// At rest it is only a round magnifier (it opens on a click or typing).
     pub collapsed: bool,
+    /// Keep the field in place and at its current width.
+    pub locked: bool,
     /// How the field and its list look and behave (Settings › Search › Look), as the widget
     /// sidebar's look: a value by key, none for the default (`SEARCH_LOOK_KEYS`).
     pub look: BTreeMap<String, String>,
@@ -1187,6 +1189,10 @@ pub const SEARCH_LOOK_KEYS: &[&str] =
     &["scheme", "schemeAccent", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "snap", "hint"];
 
 impl SearchSettings {
+    pub fn position_locked(&self, lock_all: bool) -> bool {
+        self.locked || lock_all
+    }
+
     /// A look setting, or "" when it is the default.
     pub fn look(&self, k: &str) -> &str {
         self.look.get(k).map(|s| s.as_str()).unwrap_or("")
@@ -1238,8 +1244,26 @@ impl Default for SearchSettings {
             at: None,
             width: 0.0,
             collapsed: false,
+            locked: false,
             look: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod search_settings_tests {
+    use super::*;
+
+    #[test]
+    fn search_position_lock_defaults_off_and_combines_with_lock_all() {
+        let mut search: SearchSettings = serde_json::from_str("{}").unwrap();
+        assert!(!search.position_locked(false));
+        assert!(search.position_locked(true));
+
+        search.locked = true;
+        let restored: SearchSettings = serde_json::from_value(serde_json::to_value(search).unwrap()).unwrap();
+        assert!(restored.position_locked(false));
+        assert!(restored.position_locked(true));
     }
 }
 
@@ -1317,16 +1341,18 @@ pub struct LookPreset {
     pub color: Option<(u8, u8, u8)>,
     pub opacity: f32,
     pub blur: f32,
+    /// The title's text color (None: the theme's, by the glass's lightness).
+    pub title: Option<(u8, u8, u8)>,
 }
 
 /// The looks, in the order Settings shows them. "windows" is a new install's; "classic" is the
 /// look Deskboxes had before (and its defaults).
 pub const LOOK_PRESETS: &[LookPreset] = &[
-    LookPreset { id: "windows", title_bar: "line", band: 0.22, align: "left", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "Segoe UI Variable Text", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.8, blur: 60.0 },
-    LookPreset { id: "frosted", title_bar: "band", band: 0.10, align: "left", tabs: "underline", title_size: 13.0, radius: 14.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.45, blur: 45.0 },
-    LookPreset { id: "paper", title_bar: "clear", band: 0.22, align: "left", tabs: "underline", title_size: 14.0, radius: 6.0, weight: "semibold", font: "", outline: "black", outline_w: 0.5, plain: true, color: Some((0xF7, 0xF1, 0xE5)), opacity: 1.0, blur: 0.0 },
-    LookPreset { id: "night", title_bar: "band", band: 0.18, align: "left", tabs: "segments", title_size: 14.0, radius: 10.0, weight: "semibold", font: "", outline: "accent", outline_w: 1.0, plain: true, color: Some((0x20, 0x25, 0x2D)), opacity: 1.0, blur: 0.0 },
-    LookPreset { id: "classic", title_bar: "band", band: 0.22, align: "center", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.6, blur: 60.0 },
+    LookPreset { id: "windows", title_bar: "line", band: 0.22, align: "left", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "Segoe UI Variable Text", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.8, blur: 60.0, title: None },
+    LookPreset { id: "frosted", title_bar: "band", band: 0.10, align: "left", tabs: "underline", title_size: 13.0, radius: 14.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.45, blur: 45.0, title: None },
+    LookPreset { id: "paper", title_bar: "clear", band: 0.22, align: "left", tabs: "underline", title_size: 14.0, radius: 6.0, weight: "semibold", font: "", outline: "black", outline_w: 0.5, plain: true, color: Some((0xF7, 0xF1, 0xE5)), opacity: 1.0, blur: 0.0, title: None },
+    LookPreset { id: "night", title_bar: "band", band: 0.18, align: "left", tabs: "segments", title_size: 14.0, radius: 10.0, weight: "semibold", font: "", outline: "accent", outline_w: 1.0, plain: true, color: Some((0x20, 0x25, 0x2D)), opacity: 1.0, blur: 0.0, title: None },
+    LookPreset { id: "classic", title_bar: "band", band: 0.22, align: "center", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.6, blur: 60.0, title: None },
 ];
 
 impl LookPreset {

@@ -135,17 +135,26 @@ impl App {
         let Some((old, t)) = old else {
             return self.text(dc, now, Face::Display, size, weight, x, y, 0.0, max_w, c).map(|_| ());
         };
-        // What stays (the same first characters) stays; the rest rolls, kept to the line.
-        let same = old.chars().zip(now.chars()).take_while(|(a, b)| a == b).count();
-        let cut = now.char_indices().nth(same).map(|(i, _)| i).unwrap_or(now.len());
-        let cut_old = old.char_indices().nth(same).map(|(i, _)| i).unwrap_or(old.len());
-        let pw = if cut > 0 { self.text(dc, &now[..cut], Face::Display, size, weight, x, y, 0.0, max_w, c)? } else { 0.0 };
+        // Only the characters that changed roll: the same first ones and the same last ones (a
+        // minute's " PM", a second's ":0") stay where they are. (Digits are as wide as each
+        // other, Display's tabular figures: what stays does not shift.)
+        let (oc, nc): (Vec<char>, Vec<char>) = (old.chars().collect(), now.chars().collect());
+        let same = oc.iter().zip(&nc).take_while(|(a, b)| a == b).count();
+        let tail = oc[same..].iter().rev().zip(nc[same..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let s = |v: &[char]| v.iter().collect::<String>();
+        let (head, mid_old, mid_now, end) = (s(&nc[..same]), s(&oc[same..oc.len() - tail]), s(&nc[same..nc.len() - tail]), s(&nc[nc.len() - tail..]));
+        let pw = if head.is_empty() { 0.0 } else { self.text(dc, &head, Face::Display, size, weight, x, y, 0.0, max_w, c)? };
         let e = ease_out(t);
         let d = size * 0.55;
-        r::push_clip(dc, r::rect(x + pw - 1.0, y - size * (DIGIT_H + 0.22), max_w + size, size * (DIGIT_H + 0.44)));
-        self.text(dc, &old[cut_old..], Face::Display, size, weight, x + pw, y - e * d, 0.0, max_w, alpha(c, 1.0 - e))?;
-        self.text(dc, &now[cut..], Face::Display, size, weight, x + pw, y + (1.0 - e) * d, 0.0, max_w, alpha(c, e))?;
+        let mw = self.text_width(&mid_now, Face::Display, size, weight).max(self.text_width(&mid_old, Face::Display, size, weight));
+        r::push_clip(dc, r::rect(x + pw - 1.0, y - size * (DIGIT_H + 0.22), mw + 2.0, size * (DIGIT_H + 0.44)));
+        self.text(dc, &mid_old, Face::Display, size, weight, x + pw, y - e * d, 0.0, max_w, alpha(c, 1.0 - e))?;
+        self.text(dc, &mid_now, Face::Display, size, weight, x + pw, y + (1.0 - e) * d, 0.0, max_w, alpha(c, e))?;
         r::pop_clip(dc);
+        if !end.is_empty() {
+            let nw = self.text_width(&mid_now, Face::Display, size, weight);
+            self.text(dc, &end, Face::Display, size, weight, x + pw + nw, y, 0.0, max_w, c)?;
+        }
         Ok(())
     }
 
