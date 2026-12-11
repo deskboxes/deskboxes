@@ -232,8 +232,8 @@ pub struct WidState {
     weather_frames: std::collections::HashSet<(usize, u32)>,
     weather_clouds: RefCell<[Option<r::Bitmap>; 9]>,
     weather_moon: RefCell<Option<r::Bitmap>>,
-    /// The AI services' own app icons (Claude, Codex; dark, light): None = not looked for yet.
-    pub(super) ai_logos: RefCell<[Option<Option<r::Bitmap>>; 4]>,
+    /// The AI services' own logos (Claude, Codex): None = not looked for yet.
+    pub(super) ai_logos: RefCell<[Option<Option<r::Bitmap>>; 2]>,
     weather_drops: RefCell<[Option<r::Bitmap>; 3]>,
     weather_rivulets: RefCell<[Option<r::Bitmap>; 4]>,
     weather_wet_panes: RefCell<[[Option<r::Bitmap>; 3]; 2]>,
