@@ -921,6 +921,49 @@ pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     Rect::new(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
 }
 
+/// A dragged thing (a widget, the search field) easing into a snap as a box does, instead of
+/// jumping the last few DIPs: the snap's correction of the last move, and the offset it was
+/// drawn at (from where it now is) when the glide started.
+#[derive(Default)]
+pub struct SnapEase {
+    delta: Pt,
+    glide: Option<(Pt, Instant)>,
+}
+
+impl SnapEase {
+    /// A new drag: no correction yet.
+    pub fn reset(&mut self) {
+        self.delta = Pt { x: 0.0, y: 0.0 };
+        self.glide = None;
+    }
+
+    /// The pointer took it to `raw` and snapping to `snapped`: a new correction glides in.
+    pub fn follow(&mut self, raw: Rect, snapped: Rect) {
+        let delta = Pt { x: snapped.x - raw.x, y: snapped.y - raw.y };
+        if (delta.x - self.delta.x).abs() > 0.5 || (delta.y - self.delta.y).abs() > 0.5 {
+            let now = self.offset();
+            self.glide = Some((Pt { x: now.x + self.delta.x - delta.x, y: now.y + self.delta.y - delta.y }, Instant::now()));
+            crate::anim::set(true);
+        }
+        self.delta = delta;
+    }
+
+    /// Where it is drawn relative to where it is (gliding to 0).
+    pub fn offset(&self) -> Pt {
+        match self.glide {
+            Some((from, t0)) => {
+                let k = 1.0 - ease_out((t0.elapsed().as_secs_f32() / SNAP_GLIDE_S).min(1.0));
+                Pt { x: from.x * k, y: from.y * k }
+            }
+            None => Pt { x: 0.0, y: 0.0 },
+        }
+    }
+
+    pub fn animating(&self) -> bool {
+        self.glide.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < SNAP_GLIDE_S)
+    }
+}
+
 /// Where a gliding icon is at `now` on its way to `to` (no glide: at `to`).
 fn glide_pos(g: Option<&(Pt, Instant)>, to: Pt, now: Instant) -> Pt {
     match g {
@@ -9924,4 +9967,26 @@ fn take_foreground(frame: HWND, edit: HWND) {
 fn rename_line_px(h: HWND) -> i32 {
     let v = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as i32;
     if v > 0 { v } else { 16 }
+}
+
+#[cfg(test)]
+mod snap_ease_tests {
+    use super::{Pt, Rect, SnapEase, SNAP_GLIDE_S};
+
+    #[test]
+    fn a_snap_starts_where_the_pointer_had_it_and_eases_in() {
+        let mut s = SnapEase::default();
+        // Pulled 6 DIPs right onto an edge: drawn where the pointer had it first.
+        s.follow(Rect::new(100.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
+        let o = s.offset();
+        assert!((o.x + 6.0).abs() < 0.3 && o.y.abs() < 0.01, "{o:?}");
+        assert!(s.animating());
+        // The same correction on the next move: no new glide.
+        let before = s.glide.map(|(_, t0)| t0);
+        s.follow(Rect::new(101.0, 52.0, 80.0, 30.0), Rect::new(107.0, 52.0, 80.0, 30.0));
+        assert_eq!(before, s.glide.map(|(_, t0)| t0));
+        std::thread::sleep(std::time::Duration::from_secs_f32(SNAP_GLIDE_S + 0.02));
+        assert!(!s.animating());
+        assert_eq!(s.offset(), Pt { x: 0.0, y: 0.0 });
+    }
 }

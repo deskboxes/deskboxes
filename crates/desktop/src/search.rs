@@ -101,6 +101,8 @@ pub struct Panel {
 
 pub struct Search {
     pub ed: TextEdit,
+    /// The field being moved easing into a snap, as a box does.
+    pub snap: crate::app::SnapEase,
     /// Keys go to the search field.
     pub focused: bool,
     /// None: the whole desktop; Some(box): that box only (its field is in its title).
@@ -164,6 +166,7 @@ impl Default for Search {
         let past = Instant::now() - Duration::from_secs(5);
         Search {
             ed: TextEdit::new(""),
+            snap: Default::default(),
             focused: false,
             scope: None,
             scope_items: Default::default(),
@@ -391,14 +394,16 @@ impl App {
 
     /// The pill, where it is drawn now (its width eases between quiet and open).
     pub fn pill_rect(&self) -> Rect {
+        // (Moved onto a snap, or let go mid-glide: easing the last few DIPs in.)
+        let o = self.search.snap.offset();
         if let Drag::Pill { preview: Some(r), .. } = self.drag {
-            return r;
+            return r.offset(o.x, o.y);
         }
         let idle = self.pill_idle_w();
         let wide = self.search.open_width.unwrap_or_else(|| self.pill_wide_w());
         let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
         let (a, b) = if self.search.open { (idle, wide) } else { (wide, idle) };
-        self.pill_rect_at(self.pill_center(), a + (b - a) * t)
+        self.pill_rect_at(self.pill_center(), a + (b - a) * t).offset(o.x, o.y)
     }
 
     pub fn pill_locked(&self) -> bool {
@@ -510,8 +515,13 @@ impl App {
         // Hold Alt to bypass snapping.
         let snap = self.settings.search.look("snap") != "off" && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0;
         self.search.guides.clear();
+        if preview.is_none() {
+            self.search.snap.reset();
+        }
+        let mut raw_at = None;
         let (c, w) = if end == 0 {
             let at = orig.offset(dx, p.y - start.y);
+            raw_at = Some(at);
             let r = if snap {
                 let others: Vec<Rect> = self.layout.boxes.iter().map(|b| b.rect).collect();
                 let (r, g) = layout::snap_guided(at, &others, &k, 16.0, 8.0);
@@ -535,6 +545,9 @@ impl App {
             (Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w)
         };
         let r = self.pill_rect_at(c, w);
+        if let Some(at) = raw_at {
+            self.search.snap.follow(at, r);
+        }
         self.drag = Drag::Pill { start, orig, end, preview: Some(r) };
         self.invalidate();
         true
@@ -982,6 +995,7 @@ impl App {
             || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
             || self.search.dim_t.map(|t| t.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
             || self.search.scroll_from.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < crate::app::SCROLL_S)
+            || self.search.snap.animating()
     }
 
     /// Where the results list is scrolled to as drawn: gliding to `scroll`, as a box's list does.
