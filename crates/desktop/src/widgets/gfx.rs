@@ -115,6 +115,14 @@ impl App {
         let line = unsafe {
             let w16: Vec<u16> = s.encode_utf16().collect();
             let l = self.gpu.dwrite.CreateTextLayout(&w16, &tf, max_w.max(1.0), size * 3.0).ok()?;
+            // Display's numbers (a clock, a temperature, a price) in tabular figures: a time
+            // keeps its width as its digits change.
+            if face == Face::Display {
+                if let Ok(t) = self.gpu.dwrite.CreateTypography() {
+                    let _ = t.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 });
+                    let _ = l.SetTypography(&t, DWRITE_TEXT_RANGE { startPosition: 0, length: w16.len() as u32 });
+                }
+            }
             if let Ok(sign) = self.gpu.dwrite.CreateEllipsisTrimmingSign(&l) {
                 let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                 let _ = l.SetTrimming(&t, &sign);

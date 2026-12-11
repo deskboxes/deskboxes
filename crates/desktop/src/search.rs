@@ -6,19 +6,20 @@
 //! matches open; the best match is selected, ↑/↓ (or Tab) step through the matches, Enter opens
 //! the current one, Esc ends the search.
 //!
-//! The pill can be dragged anywhere (at rest, or by its magnifier when open), made wider or
-//! narrower by its ends, and dragged narrow enough it is only a round magnifier.
+//! The pill's menu can move it anywhere or lock its position. Drag its ends to resize it;
+//! narrow enough, it becomes a round magnifier at rest.
 //!
 //! The field opens into a panel (Settings › Search): how many were found and "Hide the others",
 //! type filters (chips), the matches best first (a click shows one, a double-click opens it), and
 //! "Make a box of these" / "Move to a box…".
 
-use crate::app::{ease_out, header_h, App, PAD};
+use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::textedit::TextEdit;
 use deskboxes_core::find::{Folded, Query, Scratch};
 use deskboxes_core::*;
 use deskboxes_i18n::{t, S};
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
+use serde_json::json;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -33,8 +34,7 @@ const PILL_ANIM_S: f32 = 0.16;
 const PILL_FADE_S: f32 = 0.12;
 /// Non-matching icons fading out, s.
 const DIM_S: f32 = 0.15;
-/// Its height at the usual size (Settings › Search › Size: 30, 34, 42). The magnifier's part of
-/// it is as wide (when it is open, it is where it is held to move it).
+/// Its height at the usual size (Settings › Search › Size: 30, 34, 42).
 const PILL_H: f32 = 34.0;
 const PILL_IDLE_W: f32 = 210.0;
 /// Narrowest the pill can be dragged; dragged narrower than `PILL_COLLAPSE_W`, it becomes a
@@ -42,7 +42,7 @@ const PILL_IDLE_W: f32 = 210.0;
 const PILL_MIN_W: f32 = 120.0;
 const PILL_COLLAPSE_W: f32 = 80.0;
 /// How far in from its ends the pill can be held to change its width, DIPs.
-const PILL_EDGE: f32 = 7.0;
+const PILL_EDGE: f32 = 5.0;
 /// How strongly non-matches show while searching.
 const DIM_ALPHA: f32 = 0.22;
 /// The quiet pill's opacity.
@@ -112,6 +112,10 @@ pub struct Search {
     /// The pill is open (wide); since when.
     pub open: bool,
     pub open_t: Instant,
+    /// Keep a width chosen while open until the next search opens.
+    pub open_width: Option<f32>,
+    /// A right press started on the field.
+    pub rpress: bool,
     /// Since when non-matches are fading (a query was typed).
     pub dim_t: Option<Instant>,
     pub caret_on: bool,
@@ -168,6 +172,8 @@ impl Default for Search {
             hover_t: past,
             open: false,
             open_t: past,
+            open_width: None,
+            rpress: false,
             dim_t: None,
             caret_on: true,
             hi: None,
@@ -288,6 +294,9 @@ impl App {
     /// The field is in the top half of the screen (Settings › Search, or dragged there): its
     /// panel opens downwards.
     pub fn search_on_top(&self) -> bool {
+        if let Drag::Pill { preview: Some(r), .. } = self.drag {
+            return r.y + r.h / 2.0 < self.work.y + self.work.h / 2.0;
+        }
         match self.settings.search.at {
             Some([_, fy]) => fy < 0.5,
             None => self.settings.search.position == "top",
@@ -382,72 +391,140 @@ impl App {
 
     /// The pill, where it is drawn now (its width eases between quiet and open).
     pub fn pill_rect(&self) -> Rect {
-        let (idle, wide) = (self.pill_idle_w(), self.pill_wide_w());
+        if let Drag::Pill { preview: Some(r), .. } = self.drag {
+            return r;
+        }
+        let idle = self.pill_idle_w();
+        let wide = self.search.open_width.unwrap_or_else(|| self.pill_wide_w());
         let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
         let (a, b) = if self.search.open { (idle, wide) } else { (wide, idle) };
         self.pill_rect_at(self.pill_center(), a + (b - a) * t)
     }
 
-    /// The pill held at `p`: one of its ends (-1 left, 1 right: its width), or 0 (moving it).
-    /// None: the field itself (open, past the magnifier) takes the click.
-    fn pill_hold_at(&self, p: Pt) -> Option<i8> {
-        if !self.on_field(p) {
+    pub fn pill_locked(&self) -> bool {
+        self.settings.search.position_locked(self.settings.lock_all)
+    }
+
+    /// The resize edge under the pointer (-1 left, 1 right).
+    fn pill_edge(&self, p: Pt) -> Option<i8> {
+        if self.pill_locked() || !self.on_field(p) {
             return None;
         }
         let r = self.pill_rect();
-        if !self.search.open {
-            return Some(if p.x < r.x + PILL_EDGE { -1 } else if p.x > r.right() - PILL_EDGE { 1 } else { 0 });
+        if p.x < r.x + PILL_EDGE {
+            Some(-1)
+        } else if p.x > r.right() - PILL_EDGE {
+            Some(1)
+        } else {
+            None
         }
-        (p.x < r.x + self.pill_h()).then_some(0)
     }
 
-    /// The cursor over the pill, when it is not the text cursor: ↔ on its ends, ✥ where it moves.
     pub fn pill_cursor(&self, p: Pt) -> Option<PCWSTR> {
-        if let crate::app::Drag::Pill { end, .. } = self.drag {
-            return Some(if end == 0 { IDC_SIZEALL } else { IDC_SIZEWE });
+        if !self.pill_locked() {
+            if let Drag::Pill { end, .. } = self.drag {
+                return Some(if end == 0 { IDC_SIZEALL } else { IDC_SIZEWE });
+            }
         }
-        match self.pill_hold_at(p)? {
-            0 if self.search.open => Some(IDC_SIZEALL),
-            0 => Some(IDC_HAND),
-            _ => Some(IDC_SIZEWE),
+        self.on_field(p).then(|| if self.pill_edge(p).is_some() { IDC_SIZEWE } else { IDC_IBEAM })
+    }
+
+    /// One click in the field focuses it, or clears it at the clear button.
+    fn pill_focus_at(&mut self, p: Pt) {
+        if self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(p) {
+            self.close_search();
+            self.open_search(None);
+        } else {
+            self.open_search(None);
+            self.search_caret_to(p);
         }
     }
 
-    /// A press on the pill at rest (or on the open pill's magnifier): held to move it or (at its
-    /// ends) to change its width; let go where it was, it opens (`pill_up`).
-    pub fn pill_down(&mut self, p: Pt) -> bool {
-        let Some(end) = self.pill_hold_at(p) else { return false };
-        self.end_rename(true);
-        self.drag = crate::app::Drag::Pill { start: p, orig: self.pill_rect(), end, moved: false };
+    pub fn pill_down(&mut self, p: Pt, dbl: bool) -> bool {
+        if !self.on_field(p) {
+            return false;
+        }
+        if let Some(end) = self.pill_edge(p).filter(|_| !dbl) {
+            self.end_rename(true);
+            self.drag = Drag::Pill { start: p, orig: self.pill_rect(), end, preview: None };
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+                SetCapture(self.hwnd);
+            }
+        } else {
+            self.pill_focus_at(p);
+        }
         true
     }
 
-    /// The pill being moved, or its width changed (the other end stays).
+    pub fn pill_menu(&mut self, p: Pt) {
+        let l = self.lang;
+        self.pages.menu_own = Some(vec![
+            json!({ "id": "dbx.search.move", "text": t(l, S::SearchMovePill), "glyph": "\u{E7C2}", "enabled": !self.pill_locked() }),
+            json!({ "id": "dbx.search.lock", "text": t(l, S::SearchLockPosition), "glyph": "\u{E72E}", "checkable": true, "checked": self.settings.search.locked, "enabled": !self.settings.lock_all }),
+            json!({ "separator": true }),
+            json!({ "id": "dbx.search.settings", "text": t(l, S::SearchSettings), "glyph": "\u{E713}" }),
+        ]);
+        self.show_menu(Hit::Empty, p, false, None);
+    }
+
+    pub fn pill_command(&mut self, cmd: &str) {
+        match cmd {
+            "dbx.search.move" if !self.pill_locked() && self.pill_shown() && matches!(self.drag, Drag::None) => {
+                self.end_rename(true);
+                let start = self.cursor_dip();
+                self.drag = Drag::Pill { start, orig: self.pill_rect(), end: 0, preview: None };
+                unsafe {
+                    let _ = SetForegroundWindow(GetAncestor(self.hwnd, GA_ROOT));
+                    let _ = SetFocus(Some(self.hwnd));
+                    SetCapture(self.hwnd);
+                    SetCursor(LoadCursorW(None, IDC_SIZEALL).ok());
+                }
+            }
+            "dbx.search.lock" if !self.settings.lock_all => {
+                self.settings.search.locked = !self.settings.search.locked;
+                self.cancel_pill_drag();
+                self.save_settings_soon();
+                self.invalidate();
+            }
+            "dbx.search.settings" => {
+                self.settings_page = Some("search".into());
+                self.send_settings(true, None);
+            }
+            _ => {}
+        }
+    }
+
+    /// Move or resize a preview. The saved position changes only when it is put down.
     pub fn pill_drag_move(&mut self, p: Pt) -> bool {
-        let crate::app::Drag::Pill { start, orig, end, moved } = self.drag else { return false };
-        let (dx, dy) = (p.x - start.x, p.y - start.y);
-        if !moved && dx.abs() < 4.0 && dy.abs() < 4.0 {
+        let Drag::Pill { start, orig, end, preview } = self.drag else { return false };
+        if self.pill_locked() {
+            self.cancel_pill_drag();
+            return true;
+        }
+        let dx = p.x - start.x;
+        if end != 0 && preview.is_none() && dx.abs() < 4.0 {
             return true;
         }
         let k = self.work;
-        // (Settings › Search › Snap; Alt held: not now.)
+        // Hold Alt to bypass snapping.
         let snap = self.settings.search.look("snap") != "off" && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0;
         self.search.guides.clear();
         let (c, w) = if end == 0 {
-            let mut c = Pt { x: orig.x + orig.w / 2.0 + dx, y: orig.y + orig.h / 2.0 + dy };
-            if snap {
-                // By its edges or middle to the screen's middle, its edges, and the boxes'.
+            let at = orig.offset(dx, p.y - start.y);
+            let r = if snap {
                 let others: Vec<Rect> = self.layout.boxes.iter().map(|b| b.rect).collect();
-                let at = Rect::new(c.x - orig.w / 2.0, c.y - orig.h / 2.0, orig.w, orig.h);
                 let (r, g) = layout::snap_guided(at, &others, &k, 16.0, 8.0);
-                c = Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
                 self.search.guides = g;
-            }
-            (c, orig.w)
+                r
+            } else {
+                at
+            };
+            (Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, r.w)
         } else {
             let raw = if end > 0 { orig.w + dx } else { orig.w - dx };
             let collapse = raw < PILL_COLLAPSE_W;
-            // (Snapping: to steps of 20, and to the usual width.)
+            // Snap to steps of 20 and to the usual width.
             let raw = if snap && !collapse {
                 let step = (raw / 20.0).round() * 20.0;
                 if (raw - PILL_IDLE_W).abs() <= 6.0 { PILL_IDLE_W } else if (raw - step).abs() <= 4.0 { step } else { raw }
@@ -455,40 +532,62 @@ impl App {
                 raw
             };
             let w = if collapse { self.pill_h() } else { raw.clamp(PILL_MIN_W, self.pill_max_w()) };
-            let s = &mut self.settings.search;
-            s.collapsed = collapse;
-            if !collapse {
-                s.width = w;
-            }
             (Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w)
         };
         let r = self.pill_rect_at(c, w);
-        let m = Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
-        self.settings.search.at = Some([((m.x - k.x) / k.w.max(1.0)).clamp(0.0, 1.0), ((m.y - k.y) / k.h.max(1.0)).clamp(0.0, 1.0)]);
-        self.drag = crate::app::Drag::Pill { start, orig, end, moved: true };
+        self.drag = Drag::Pill { start, orig, end, preview: Some(r) };
         self.invalidate();
         true
     }
 
-    /// The pill let go: kept where it was dragged, or (not moved) opened.
-    pub fn pill_up(&mut self) -> bool {
-        let crate::app::Drag::Pill { start, moved, .. } = self.drag else { return false };
-        self.drag = crate::app::Drag::None;
-        self.search.guides.clear();
-        if moved {
+    pub fn pill_moving(&self) -> bool {
+        matches!(self.drag, Drag::Pill { end: 0, .. })
+    }
+
+    /// Finish on a click for a move, or on release for a resize.
+    pub fn pill_finish(&mut self, p: Pt, moving: bool) -> bool {
+        if !matches!(self.drag, Drag::Pill { end, .. } if (end == 0) == moving) {
+            return false;
+        }
+        if self.pill_locked() {
+            return self.cancel_pill_drag();
+        }
+        self.pill_drag_move(p);
+        let Drag::Pill { start, preview, .. } = self.drag else { return false };
+        self.cancel_pill_drag();
+        if let Some(r) = preview {
+            let k = self.work;
+            let s = &mut self.settings.search;
+            s.at = Some([((r.x + r.w / 2.0 - k.x) / k.w.max(1.0)).clamp(0.0, 1.0), ((r.y + r.h / 2.0 - k.y) / k.h.max(1.0)).clamp(0.0, 1.0)]);
+            if !moving {
+                s.collapsed = r.w <= r.h + 0.5;
+                if !s.collapsed {
+                    s.width = r.w;
+                }
+                self.search.open_width = (self.search.open && !s.collapsed).then_some(r.w);
+            }
             self.save_settings_soon();
-            // An open Settings shows where and how wide it is now ("Only the magnifier", its
-            // width, "Put it back").
             if self.settings_open_request.is_some() && self.settings_sig() != self.settings_sent {
                 self.send_settings(false, None);
             }
-            self.invalidate();
-        } else if self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(start) {
-            self.close_search();
-            self.open_search(None);
-        } else {
-            self.open_search(None);
+        } else if !moving {
+            self.pill_focus_at(start);
         }
+        true
+    }
+
+    pub fn cancel_pill_drag(&mut self) -> bool {
+        if !matches!(self.drag, Drag::Pill { .. }) {
+            return false;
+        }
+        self.drag = Drag::None;
+        self.search.guides.clear();
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        self.invalidate();
         true
     }
 
@@ -564,6 +663,9 @@ impl App {
 
     fn set_open(&mut self, open: bool) {
         if self.search.open != open {
+            if open {
+                self.search.open_width = None;
+            }
             // Reverse from where the width is now.
             let done = (self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S).min(1.0);
             self.search.open = open;
@@ -925,19 +1027,9 @@ impl App {
         }
     }
 
-    /// A click: on the pill (open it, or clear it), on a box's magnifier, or elsewhere (the field
-    /// lets go of the keyboard; a click on empty desktop ends the search). True if it was ours.
-    pub fn search_click(&mut self, p: Pt, hit: &crate::app::Hit) -> bool {
-        if self.on_field(p) {
-            if self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(p) {
-                self.close_search();
-                self.open_search(None);
-            } else {
-                self.open_search(None);
-                self.search_caret_to(p);
-            }
-            return true;
-        }
+    /// A click on a box's search field or magnifier, or elsewhere (the field lets go of the
+    /// keyboard; a click on empty desktop ends the search). True if it was ours.
+    pub fn search_click(&mut self, p: Pt, hit: &Hit) -> bool {
         if let Some((id, f)) = self.box_search_field() {
             if f.contains(p) {
                 // The × at the field's right end closes it; elsewhere the field takes the keyboard.
@@ -1224,14 +1316,7 @@ impl App {
             r::fill_round(dc, rf(p.inflate(-1.0)), (rad - 1.0).max(0.0), lk.accent)?;
             r::pop_clip(dc);
         }
-        // Where it can be made wider: a short grip at each end while the pointer is on it.
         let collapsed = p.w <= p.h + 0.5;
-        if s.hover && !s.open && !collapsed && matches!(self.drag, crate::app::Drag::None) {
-            let gh = (p.h * 0.36).round();
-            for x in [p.x + 3.0, p.right() - 5.0] {
-                r::fill_round(dc, rf(Rect::new(x, p.y + (p.h - gh) / 2.0, 2.0, gh)), 1.0, lk.text(0.35 * a))?;
-            }
-        }
         // The magnifier: in the middle of a round one, else in the middle of its own square.
         self.glyph_centered(dc, "\u{E721}", Pt { x: if collapsed { p.x + p.w / 2.0 } else { p.x + p.h / 2.0 + 2.0 }, y: p.y + p.h / 2.0 }, lk.text(0.8 * a))?;
         if collapsed {

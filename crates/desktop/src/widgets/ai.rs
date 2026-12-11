@@ -1,13 +1,15 @@
-//! AI usage from the sign-in files maintained by Claude Code and Codex.
+//! AI usage from Claude Code, the Claude desktop app, and Codex.
 
 use super::{
     data::{post_widget, Got},
+    gfx::{self, Face},
     on, size_of, Look, Part,
 };
 use crate::app::App;
 use deskboxes_core::{cal, Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -65,10 +67,35 @@ impl Service {
         }
     }
 
-    fn file(self) -> &'static str {
-        match self {
+    fn cli_file(self) -> Option<PathBuf> {
+        let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+        Some(home.join(match self {
             Self::Claude => ".claude/.credentials.json",
             Self::Codex => ".codex/auth.json",
+        }))
+    }
+
+    fn history_file(self) -> Option<PathBuf> {
+        match self {
+            Self::Claude => Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Claude/plan-usage-history.json")),
+            Self::Codex => None,
+        }
+    }
+
+    fn bar_color(self, percent: f64, look: &Look) -> Color {
+        if percent >= 90.0 {
+            look.down
+        } else if percent >= 75.0 {
+            if look.light {
+                rgba(162, 97, 0, 1.0)
+            } else {
+                rgba(247, 185, 74, 1.0)
+            }
+        } else {
+            match self {
+                Self::Claude => CLAUDE_CLAY,
+                Self::Codex => look.accent,
+            }
         }
     }
 }
@@ -81,15 +108,9 @@ enum WindowKind {
     Hours(u64),
 }
 
-impl WindowKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Session | Self::Hours(_) => "wSession",
-            Self::Week => "wWeekly",
-            Self::Opus => "wWeeklyOpus",
-        }
-    }
-}
+const CLAUDE_CLAY: Color = Color { r: 217.0 / 255.0, g: 119.0 / 255.0, b: 87.0 / 255.0, a: 1.0 };
+const HOUR_MS: u64 = 3_600_000;
+const DAY_MS: u64 = 24 * HOUR_MS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Limit {
@@ -102,23 +123,41 @@ struct Limit {
 struct Usage {
     limits: Vec<Limit>,
     plan: String,
+    sampled_at_ms: Option<u64>,
+}
+
+impl Usage {
+    fn percent(&self, limit: &Limit, now_ms: u64) -> Option<f64> {
+        let max_age = match limit.kind {
+            WindowKind::Session => 5 * HOUR_MS,
+            WindowKind::Week => 7 * DAY_MS,
+            _ => return Some(limit.percent),
+        };
+        let stale = self.sampled_at_ms.is_some_and(|t| now_ms.saturating_sub(t) > max_age);
+        (!stale).then_some(limit.percent)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Failed {
     SignIn,
-    // A sign-in that was there and has run out (or was ended): the CLI's own, renewed only
-    // when that CLI runs. (The Claude app's sign-in is its own, not in this file.)
     Expired,
     RateLimited,
     Request,
+    History,
+}
+
+struct Reading {
+    result: Result<Usage, Failed>,
+    // A readable fallback must still respect the CLI endpoint's retry delay.
+    retry_delay: Option<Duration>,
 }
 
 pub(crate) struct Response {
     service: Service,
     gen: u64,
     exists: bool,
-    usage: Option<Result<Usage, Failed>>,
+    usage: Option<Reading>,
 }
 
 #[derive(Default)]
@@ -128,7 +167,7 @@ struct Poll {
     stop: Option<Arc<AtomicBool>>,
     gen: u64,
     next: Option<Instant>,
-    usage: Option<Result<Usage, Failed>>,
+    usage: Option<Reading>,
 }
 
 #[derive(Default)]
@@ -165,12 +204,14 @@ impl State {
                 poll.next = None;
                 let (gen, enabled) = (poll.gen, poll.enabled);
                 std::thread::spawn(move || {
-                    let path = std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join(service.file()));
-                    let exists = path.as_ref().is_some_and(|p| p.is_file());
+                    // Discovery checks metadata only. Opening either file requires opt-in.
+                    let cli = service.cli_file().filter(|path| path.is_file());
+                    let history = service.history_file().filter(|path| path.is_file());
+                    let exists = cli.is_some() || history.is_some();
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    let usage = enabled.then(|| path.filter(|_| exists).ok_or(Failed::SignIn).and_then(|path| fetch(service, &path, &stop)));
+                    let usage = enabled.then(|| read_usage(service, cli.as_deref(), history.as_deref(), &stop));
                     if !stop.load(Ordering::Acquire) {
                         post_widget(Got::Ai(Response { service, gen, exists, usage }));
                     }
@@ -187,19 +228,15 @@ impl State {
         }
         poll.stop = None;
         poll.exists = response.exists;
-        let delay = match response.usage {
-            Some(Err(Failed::RateLimited)) => 900,
-            Some(Err(Failed::Request)) => 600,
-            _ => 300,
-        };
-        poll.next = Some(Instant::now() + Duration::from_secs(delay));
+        let delay = response.usage.as_ref().and_then(|reading| reading.retry_delay);
+        poll.next = Some(Instant::now() + delay.unwrap_or(Duration::from_secs(300)));
         poll.usage = response.usage;
     }
 
     fn refresh(&mut self, widget: &Widget) {
         for service in Service::ALL.into_iter().filter(|s| on(widget, s.opt(), false)) {
             let poll = &mut self.0[service as usize];
-            if !matches!(poll.usage, Some(Err(Failed::RateLimited | Failed::Request))) {
+            if poll.usage.as_ref().is_none_or(|reading| reading.retry_delay.is_none()) {
                 poll.next = None;
             }
         }
@@ -210,11 +247,30 @@ fn now_epoch() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+fn now_epoch_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn read_usage(service: Service, cli: Option<&Path>, history: Option<&Path>, stop: &AtomicBool) -> Reading {
+    let result = cli.ok_or(Failed::SignIn).and_then(|path| fetch(service, path, stop));
+    let retry_delay = match result {
+        Err(Failed::RateLimited) => Some(Duration::from_secs(900)),
+        Err(Failed::Request) => Some(Duration::from_secs(600)),
+        _ => None,
+    };
+    let result = result.or_else(|failed| {
+        let Some(path) = history.filter(|_| !stop.load(Ordering::Acquire)) else { return Err(failed) };
+        let bytes = std::fs::read(path).map_err(|_| Failed::History)?;
+        claude_history(&bytes).ok_or(Failed::History)
+    });
+    Reading { result, retry_delay }
+}
+
 fn auth_value(text: &str) -> Option<&str> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())).then_some(text)
 }
 
-fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<Usage, Failed> {
+fn fetch(service: Service, path: &Path, stop: &AtomicBool) -> Result<Usage, Failed> {
     let bytes = std::fs::read(path).map_err(|_| Failed::SignIn)?;
     let auth: Value = serde_json::from_slice(&bytes).map_err(|_| Failed::SignIn)?;
     let now = now_epoch();
@@ -226,7 +282,7 @@ fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<
             }
             let expiry = oauth["expiresAt"].as_u64().unwrap_or(0);
             let ended = oauth.get("loginEnded").is_some() || oauth["accessToken"].as_str().is_none_or(str::is_empty);
-            if ended || u128::from(expiry) <= SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() {
+            if ended || expiry <= now_epoch_ms() {
                 return Err(Failed::Expired);
             }
             (
@@ -330,6 +386,26 @@ fn claude(body: &Value) -> Option<Usage> {
     (!limits.is_empty()).then_some(Usage { limits, ..Usage::default() })
 }
 
+fn claude_history(bytes: &[u8]) -> Option<Usage> {
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    if body["version"].as_u64() != Some(2) {
+        return None;
+    }
+    let (sampled_at_ms, sample) = body["samples"]
+        .as_array()?
+        .iter()
+        .filter_map(|sample| Some((sample["t"].as_u64().filter(|&t| t > 0)?, sample)))
+        .max_by_key(|&(t, _)| t)?;
+    let limits: Vec<_> = [("fh", WindowKind::Session), ("sd", WindowKind::Week)]
+        .into_iter()
+        .filter_map(|(key, kind)| {
+            let percent = sample["u"][key].as_f64().filter(|p| (0.0..=100.0).contains(p))?;
+            Some(Limit { kind, percent, reset: None })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(Usage { limits, sampled_at_ms: Some(sampled_at_ms), ..Usage::default() })
+}
+
 fn codex(body: &Value, now: u64) -> Option<Usage> {
     let limits: Vec<_> = ["primary_window", "secondary_window"]
         .into_iter()
@@ -346,21 +422,11 @@ fn codex(body: &Value, now: u64) -> Option<Usage> {
             Some(Limit { kind, percent: window["used_percent"].as_f64()?, reset })
         })
         .collect();
-    (!limits.is_empty()).then(|| Usage { limits, plan: body["plan_type"].as_str().unwrap_or("").to_string() })
-}
-
-fn color(look: &Look, percent: f64) -> Color {
-    if percent >= 90.0 {
-        look.down
-    } else if percent >= 70.0 {
-        if look.light {
-            rgba(162, 97, 0, 1.0)
-        } else {
-            rgba(247, 185, 74, 1.0)
-        }
-    } else {
-        look.up
-    }
+    (!limits.is_empty()).then(|| Usage {
+        limits,
+        plan: body["plan_type"].as_str().unwrap_or("").to_string(),
+        ..Usage::default()
+    })
 }
 
 fn offer_button(rc: Rect, count: usize, i: usize) -> Rect {
@@ -368,7 +434,7 @@ fn offer_button(rc: Rect, count: usize, i: usize) -> Rect {
         Rect::new(12.0, rc.h - 6.0 - (count - i) as f32 * 25.0, rc.w - 24.0, 22.0)
     } else {
         let col = rc.w / count as f32;
-        Rect::new(i as f32 * col + 12.0, 113.0, col - 24.0, 26.0)
+        Rect::new(i as f32 * col + 12.0, rc.h.min(204.0) - 36.0, col - 24.0, 26.0)
     }
 }
 
@@ -400,108 +466,195 @@ impl App {
 
     pub(super) fn paint_ai(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         self.widget_heading(dc, "wAi", rc, look)?;
-        let services = Self::ai_enabled(w);
+        r::fill_rect(dc, r::rect(12.0, 34.0, rc.w - 24.0, 1.0), look.line)?;
+        let compact = size_of(w) == "s";
+        let body = Rect::new(0.0, 39.0, rc.w, rc.h - 39.0);
+        let mut services = Self::ai_enabled(w);
         if services.is_empty() {
-            let offers = self.ai_offers();
-            if offers.is_empty() {
-                let key = if self.wid.ai.0.iter().all(|p| p.stop.is_some()) { "wLoading" } else { "wAiSignIn" };
-                return self.widget_copy_lines(dc, key, Rect::new(12.0, 41.0, rc.w - 24.0, 80.0), look);
-            }
-            if size_of(w) == "s" {
-                let consent = if offers.len() == 1 { offers[0].consent() } else { "wAiConsentBoth" };
-                let button = offer_button(rc, offers.len(), 0);
-                self.widget_copy_lines(dc, consent, Rect::new(12.0, 36.0, rc.w - 24.0, button.y - 39.0), look)?;
-            }
-            for (i, service) in offers.iter().enumerate() {
-                let at = offer_button(rc, offers.len(), i);
-                if size_of(w) != "s" {
-                    self.widget_copy_lines(dc, service.consent(), Rect::new(at.x, 40.0, at.w, 70.0), look)?;
-                }
-                self.widget_button(dc, self.widget_label(service.allow()), at, look)?;
-            }
-            return Ok(());
+            return self.paint_ai_offers(dc, rc, body, compact, look);
         }
-        if size_of(w) == "s" {
-            let best = services
-                .iter()
-                .flat_map(|&service| {
-                    self.wid.ai.0[service as usize]
-                        .usage
-                        .iter()
-                        .filter_map(|u| u.as_ref().ok())
-                        .flat_map(move |u| u.limits.iter().map(move |limit| (service, limit)))
-                })
-                .max_by(|(_, a), (_, b)| a.percent.total_cmp(&b.percent));
-            if let Some((service, limit)) = best {
-                self.widget_copy_lines(dc, service.name(), Rect::new(12.0, 46.0, rc.w - 24.0, 18.0), look)?;
-                return self.ai_limit(dc, limit, Rect::new(12.0, 72.0, rc.w - 24.0, 40.0), look);
+
+        if compact && services.len() > 1 {
+            if services.iter().any(|&s| matches!(self.ai_result(s), Some(Ok(_)))) {
+                services.retain(|&s| matches!(self.ai_result(s), Some(Ok(_))));
+            } else {
+                services.truncate(1);
             }
         }
-        let count = if size_of(w) == "s" { 1 } else { services.len() };
-        let col = rc.w / count as f32;
-        for (i, &service) in services.iter().take(count).enumerate() {
-            let at = Rect::new(i as f32 * col + 12.0, 40.0, col - 24.0, rc.h - 40.0);
-            let result = &self.wid.ai.0[service as usize].usage;
-            match result {
-                Some(Ok(usage)) => {
-                    let name = self.widget_label(service.name());
-                    let title = if usage.plan.is_empty() { name.to_string() } else { format!("{name} · {}", usage.plan) };
-                    self.text(dc, &title, super::gfx::Face::Text, 12.0, 600, at.x, at.y + 12.0, 0.0, at.w, look.fg)?;
-                    for (j, limit) in usage.limits.iter().enumerate() {
-                        self.ai_limit(dc, limit, Rect::new(at.x, at.y + 21.0 + j as f32 * 44.0, at.w, 40.0), look)?;
-                    }
-                }
-                other => {
-                    self.widget_copy_lines(dc, service.name(), at, look)?;
-                    let key = match other {
-                        Some(Err(Failed::SignIn)) => service.sign_in(),
-                        Some(Err(Failed::Expired)) => service.expired(),
-                        Some(Err(Failed::RateLimited)) => "wRateLimited",
-                        Some(Err(Failed::Request)) => "wRequestFailed",
-                        _ => "wLoading",
-                    };
-                    self.widget_copy_lines(dc, key, Rect::new(at.x, at.y + 20.0, at.w, (at.h - 34.0).max(58.0)), look)?;
-                }
+
+        let split = services.len() > 1;
+        if split && !compact {
+            r::fill_rect(dc, r::rect(rc.w / 2.0, body.y + 3.0, 1.0, rc.h - body.y - 17.0), look.line)?;
+        }
+        let now_ms = now_epoch_ms();
+        for (i, service) in services.into_iter().enumerate() {
+            let at = if split && compact {
+                Rect::new(12.0, body.y + i as f32 * 59.0, rc.w - 24.0, 59.0)
+            } else {
+                let col = if split { rc.w / 2.0 } else { rc.w };
+                Rect::new(i as f32 * col + 12.0, body.y, col - 24.0, body.h)
+            };
+            let result = self.ai_result(service);
+            let Some(Ok(usage)) = result else {
+                let key = match result {
+                    Some(Err(Failed::SignIn)) => service.sign_in(),
+                    Some(Err(Failed::Expired)) => service.expired(),
+                    Some(Err(Failed::RateLimited)) => "wRateLimited",
+                    Some(Err(Failed::Request)) => "wRequestFailed",
+                    Some(Err(Failed::History)) => "wClaudeHistoryUnavailable",
+                    _ => "wLoading",
+                };
+                self.ai_empty(dc, key, at, look, &[service])?;
+                continue;
+            };
+
+            let age = usage.sampled_at_ms.map(|t| self.ai_sample_age(t, now_ms));
+            self.ai_header(dc, service, &usage.plan, age.as_deref(), at, look)?;
+            let (top, step) = match size_of(w) {
+                "s" => (16.0, 33.0),
+                "l" => (28.0, 52.0),
+                _ => (25.0, 44.0),
+            };
+            let limits = if compact && split {
+                // In the small tile, give each service one row with its highest current limit.
+                let percent = |limit| usage.percent(limit, now_ms).unwrap_or(f64::NEG_INFINITY);
+                usage.limits.iter().max_by(|a, b| percent(a).total_cmp(&percent(b))).map(std::slice::from_ref).unwrap_or_default()
+            } else {
+                &usage.limits
+            };
+            for (j, limit) in limits.iter().enumerate() {
+                let row = Rect::new(at.x, at.y + top + j as f32 * step, at.w, step);
+                let reset = limit.reset.map(|t| self.ai_reset_caption(t, now_ms / 1_000));
+                self.ai_limit(dc, service, limit, usage.percent(limit, now_ms), reset.as_deref(), row, look)?;
             }
         }
         Ok(())
     }
 
-    fn ai_limit(&self, dc: &Dc, limit: &Limit, at: Rect, look: &Look) -> r::R<()> {
-        use super::gfx::Face;
-        let label = self.widget_label(limit.kind.label());
-        let label = match limit.kind {
-            WindowKind::Session => format!("{label} · 5 h"),
-            WindowKind::Hours(h) => format!("{label} · {h} h"),
-            _ => label.to_string(),
+    fn ai_result(&self, service: Service) -> Option<&Result<Usage, Failed>> {
+        self.wid.ai.0[service as usize].usage.as_ref().map(|reading| &reading.result)
+    }
+
+    fn paint_ai_offers(&self, dc: &Dc, rc: Rect, body: Rect, compact: bool, look: &Look) -> r::R<()> {
+        let offers = self.ai_offers();
+        if offers.is_empty() {
+            let key = if self.wid.ai.0.iter().all(|p| p.stop.is_some()) { "wLoading" } else { "wAiSignIn" };
+            return self.ai_empty(dc, key, body, look, &Service::ALL);
+        }
+        if compact {
+            let consent = if offers.len() == 1 { offers[0].consent() } else { "wAiConsentBoth" };
+            let button = offer_button(rc, offers.len(), 0);
+            self.widget_copy_lines(dc, consent, Rect::new(12.0, body.y, rc.w - 24.0, button.y - body.y - 3.0), look)?;
+        }
+        for (i, service) in offers.iter().copied().enumerate() {
+            let button = offer_button(rc, offers.len(), i);
+            if !compact {
+                let at = Rect::new(button.x, body.y, button.w, button.y - body.y);
+                self.ai_header(dc, service, "", None, at, look)?;
+                self.widget_copy_lines(dc, service.consent(), Rect::new(at.x, at.y + 22.0, at.w, at.h - 28.0), look)?;
+            }
+            self.widget_button(dc, self.widget_label(service.allow()), button, look)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ai_header(&self, dc: &Dc, service: Service, plan: &str, age: Option<&str>, at: Rect, look: &Look) -> r::R<()> {
+        let y = at.y + 12.0;
+        let name = self.widget_label(service.name());
+        let title = if plan.is_empty() { name.to_string() } else { format!("{name} · {plan}") };
+        let age_space = if let Some(age) = age {
+            let width = (self.text_width(age, Face::Text, 10.5, 400).ceil() + 2.0).min(at.w / 2.0);
+            self.text(dc, age, Face::Text, 10.5, 400, at.right(), y, 1.0, width, look.fg2)?;
+            width + 6.0
+        } else {
+            0.0
         };
-        let pct = format!("{:.0}%", limit.percent);
-        let pct_width = self.text_width(&pct, Face::Text, 11.5, 600);
-        self.text(dc, &label, Face::Text, 11.5, 500, at.x, at.y + 11.0, 0.0, at.w - pct_width - 6.0, look.fg)?;
-        let c = color(look, limit.percent);
-        self.text(dc, &pct, Face::Text, 11.5, 600, at.right(), at.y + 11.0, 1.0, pct_width + 2.0, c)?;
-        super::widget_bar(dc, Rect::new(at.x, at.y + 16.0, at.w, 5.0), limit.percent as f32 / 100.0, c, look)?;
-        if let Some(reset) = limit.reset {
-            let remaining = reset.saturating_sub(now_epoch()).div_ceil(60);
-            let text = if remaining < 24 * 60 {
-                let label = self.widget_label("wResetsIn");
-                let (h, m) = (remaining / 60, remaining % 60);
-                if h == 0 {
-                    format!("{label} {m} min")
-                } else {
-                    format!("{label} {h} h {m:02} min")
+        self.ai_mark(dc, service, (at.x + 7.0, at.y + 8.0), 6.0, look.fg)?;
+        self.text(dc, &title, Face::Text, 12.0, 600, at.x + 20.0, y, 0.0, at.w - 20.0 - age_space, look.fg).map(|_| ())
+    }
+
+    fn ai_empty(&self, dc: &Dc, key: &str, at: Rect, look: &Look, services: &[Service]) -> r::R<()> {
+        self.widget_empty_in(dc, key, at, look, |cx, cy| {
+            let offset = if services.len() == 2 { 15.0 } else { 0.0 };
+            for (i, &service) in services.iter().enumerate() {
+                let x = cx + offset * (2.0 * i as f32 - 1.0);
+                self.ai_mark(dc, service, (x, cy), 9.0, look.fg3)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn ai_mark(&self, dc: &Dc, service: Service, (x, y): (f32, f32), radius: f32, fg: Color) -> r::R<()> {
+        let style = &self.shapes()?.round;
+        match service {
+            Service::Claude => {
+                for i in 0..6 {
+                    let angle = i as f32 * std::f32::consts::PI / 6.0;
+                    let (dy, dx) = angle.sin_cos();
+                    let (dx, dy) = (dx * radius, dy * radius);
+                    gfx::seg(dc, x - dx, y - dy, x + dx, y + dy, CLAUDE_CLAY, radius * 0.23, style)?;
                 }
-            } else {
-                // Work in local wall time, including the offset on the reset date.
-                let label = self.widget_label("wResetsOn");
-                let local = super::data::local_epoch(reset).unwrap_or(reset);
-                let (y, m, d) = cal::date((local / 86_400) as i64);
-                let weekday = super::data::day_name(cal::weekday(y, m, d), true);
-                let hour = local / 3600 % 24;
-                let minute = local / 60 % 60;
-                format!("{label} {weekday} {hour:02}:{minute:02}")
-            };
-            self.text(dc, &text, Face::Text, 10.5, 400, at.x, at.y + 36.0, 0.0, at.w, look.fg2)?;
+                Ok(())
+            }
+            Service::Codex => {
+                let points: [_; 6] = std::array::from_fn(|i| {
+                    let angle = i as f32 * std::f32::consts::PI / 3.0;
+                    let (dy, dx) = angle.sin_cos();
+                    (x + dx * radius, y + dy * radius)
+                });
+                let path = gfx::polyline(&self.gpu.factory, &points, true)?;
+                gfx::stroke_c(dc, &path, fg, radius * 0.24, style)
+            }
+        }
+    }
+
+    fn ai_sample_age(&self, t: u64, now_ms: u64) -> String {
+        match now_ms.saturating_sub(t) / HOUR_MS {
+            0 => {
+                let time = t / 1_000;
+                let local = super::data::local_epoch(time).unwrap_or(time);
+                self.widget_label("wAiAsOf").replace("{time}", &format!("{:02}:{:02}", local / 3600 % 24, local / 60 % 60))
+            }
+            hours @ 1..=23 => self.widget_label("wAiHoursAgo").replace("{n}", &hours.to_string()),
+            24..=47 => self.widget_label("wAiDayAgo").to_string(),
+            hours => self.widget_label("wAiDaysAgo").replace("{n}", &(hours / 24).to_string()),
+        }
+    }
+
+    fn ai_reset_caption(&self, reset: u64, now: u64) -> String {
+        let label = self.widget_label("wResetsOn");
+        let local = super::data::local_epoch(reset).unwrap_or(reset);
+        let today = super::data::local_epoch(now).unwrap_or(now) / 86_400;
+        let day = local / 86_400;
+        if day == today {
+            format!("{label} {:02}:{:02}", local / 3600 % 24, local / 60 % 60)
+        } else {
+            let (y, m, d) = cal::date(day as i64);
+            let weekday = super::data::day_name(cal::weekday(y, m, d), true);
+            format!("{label} {weekday}")
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ai_limit(
+        &self, dc: &Dc, service: Service, limit: &Limit, percent: Option<f64>, caption: Option<&str>, at: Rect, look: &Look,
+    ) -> r::R<()> {
+        let label = match limit.kind {
+            WindowKind::Session => self.widget_label("wAiFiveHour").to_string(),
+            WindowKind::Hours(n) => self.widget_label("wAiHourWindow").replace("{n}", &n.to_string()),
+            WindowKind::Week => self.widget_label("wWeekly").to_string(),
+            WindowKind::Opus => self.widget_label("wWeeklyOpus").to_string(),
+        };
+        let pct = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
+        let pct_width = self.text_width(&pct, Face::Text, 12.0, 600).ceil() + 2.0;
+        self.text(dc, &label, Face::Text, 11.5, 500, at.x, at.y + 11.0, 0.0, at.w - pct_width - 6.0, look.fg)?;
+        let ink = if percent.is_some() { look.fg } else { look.fg2 };
+        self.text(dc, &pct, Face::Text, 12.0, 600, at.right(), at.y + 11.0, 1.0, pct_width, ink)?;
+        let value = percent.unwrap_or(0.0);
+        super::widget_bar(dc, Rect::new(at.x, at.y + 15.0, at.w, 4.0), value as f32 / 100.0, service.bar_color(value, look), look)?;
+        if let Some(caption) = caption {
+            self.text(dc, caption, Face::Text, 10.5, 400, at.x, at.y + 31.0, 0.0, at.w, look.fg2)?;
         }
         Ok(())
     }
@@ -542,6 +695,45 @@ mod tests {
         assert_eq!(usage.limits[2].kind, WindowKind::Opus);
         assert!(claude(&json!({"five_hour": null})).is_none());
         assert_eq!(iso_epoch("2026-02-31T01:00:00Z"), None);
+    }
+
+    #[test]
+    fn claude_history_picks_the_latest_sample_by_milliseconds() {
+        let usage = claude_history(br#"{"version":2,"samples":[
+            {"t":1001,"org":"b","u":{"fh":42.5,"sd":81}},
+            {"t":1000,"org":"a","u":{"fh":12,"sd":6}}
+        ]}"#).unwrap();
+
+        assert_eq!(usage.sampled_at_ms, Some(1001));
+        assert_eq!(usage.limits, [
+            Limit { kind: WindowKind::Session, percent: 42.5, reset: None },
+            Limit { kind: WindowKind::Week, percent: 81.0, reset: None },
+        ]);
+    }
+
+    #[test]
+    fn claude_history_ages_each_limit_independently() {
+        let usage = claude_history(br#"{"version":2,"samples":[{"t":1000,"u":{"fh":0,"sd":100}}]}"#).unwrap();
+        let [session, week] = usage.limits.as_slice() else { panic!("expected both limits") };
+
+        assert_eq!(usage.percent(session, 1000 + 5 * HOUR_MS), Some(0.0));
+        assert_eq!(usage.percent(session, 1001 + 5 * HOUR_MS), None);
+        assert_eq!(usage.percent(week, 1000 + 7 * DAY_MS), Some(100.0));
+        assert_eq!(usage.percent(week, 1001 + 7 * DAY_MS), None);
+    }
+
+    #[test]
+    fn claude_history_rejects_malformed_data() {
+        for bytes in [
+            b"{".as_slice(),
+            br#"{"version":1,"samples":[{"t":1000,"u":{"fh":12}}]}"#,
+            br#"{"version":2,"samples":[]}"#,
+            br#"{"version":2,"samples":[{"t":"1000","u":{"fh":12}}]}"#,
+            br#"{"version":2,"samples":[{"t":1000,"u":{"fh":-1,"sd":101}}]}"#,
+            br#"{"version":2,"samples":[{"t":2000,"u":{}},{"t":1000,"u":{"fh":12}}]}"#,
+        ] {
+            assert!(claude_history(bytes).is_none());
+        }
     }
 
     #[test]

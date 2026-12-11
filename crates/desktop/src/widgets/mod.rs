@@ -677,11 +677,17 @@ impl App {
         let round = analog(w);
         let rad = if round { at.w / 2.0 } else { widget_radius(w) };
         if look.bg == Bg::None {
-            // Pointed at: a faint pane shows what can be picked up.
+            // Pointed at: the mark desktop icons have (Settings › Selection: its color, strength
+            // and outline), as a pane that shows what can be picked up.
             let a = hov.max(lift);
             if a > 0.0 {
-                r::fill_round(dc, rf(at), rad, rgba(255, 255, 255, 0.07 * a))?;
-                r::stroke_round(dc, rf(at.inflate(-0.5)), rad - 0.5, rgba(255, 255, 255, 0.16 * a), 1.0)?;
+                let grays = [0x40, 0x60, 0x20].map(|g| rgba(255, 255, 255, g as f32 / 255.0));
+                let m = self.mark_for(grays, None);
+                r::fill_round(dc, rf(at), rad, deskboxes_render::Color { a: m.hover.a * a, ..m.hover })?;
+                if self.settings.select.outline == "always" {
+                    let ow = self.settings.select.outline_w.clamp(0.5, 4.0);
+                    r::stroke_round(dc, rf(at.inflate(-ow / 2.0)), (rad - ow / 2.0).max(0.0), deskboxes_render::Color { a: m.hover_line.a * a, ..m.hover_line }, ow)?;
+                }
             }
         } else {
             // (Resting, a soft shadow; lifted, a deeper one.)
@@ -2350,7 +2356,14 @@ impl App {
     /// Nothing to show yet: a faint glyph and what to do, centered under the heading (as the
     /// photo frame without pictures).
     fn widget_empty(&self, dc: &Dc, glyph: &str, key: &str, rc: Rect, look: &Look) -> r::R<()> {
-        let w = rc.w - 32.0;
+        let at = Rect::new(0.0, 40.0, rc.w, rc.h - 40.0);
+        self.widget_empty_in(dc, key, at, look, |cx, cy| self.glyph(dc, glyph, 24.0, cx, cy, look.fg3))
+    }
+
+    fn widget_empty_in(
+        &self, dc: &Dc, key: &str, at: Rect, look: &Look, draw_mark: impl FnOnce(f32, f32) -> r::R<()>,
+    ) -> r::R<()> {
+        let w = at.w - 32.0;
         let mut lines: Vec<String> = Vec::new();
         for word in self.widget_label(key).split_whitespace() {
             match lines.last_mut() {
@@ -2361,12 +2374,13 @@ impl App {
                 _ => lines.push(word.to_string()),
             }
         }
-        let lines = &lines[..lines.len().min(if rc.h < 180.0 { 3 } else { 4 })];
+        let lines = &lines[..lines.len().min(if at.h < 140.0 { 3 } else { 4 })];
         let block = 30.0 + 15.0 * lines.len() as f32;
-        let top = 40.0 + ((rc.h - 40.0 - block) / 2.0).max(0.0);
-        self.glyph(dc, glyph, 24.0, rc.w / 2.0, top + 10.0, look.fg3)?;
+        let top = at.y + ((at.h - block) / 2.0).max(0.0);
+        let cx = at.x + at.w / 2.0;
+        draw_mark(cx, top + 10.0)?;
         for (i, l) in lines.iter().enumerate() {
-            self.text(dc, l, gfx::Face::Text, 11.5, 400, rc.w / 2.0, top + 40.0 + i as f32 * 15.0, 0.5, w, look.fg2)?;
+            self.text(dc, l, gfx::Face::Text, 11.5, 400, cx, top + 40.0 + i as f32 * 15.0, 0.5, w, look.fg2)?;
         }
         Ok(())
     }

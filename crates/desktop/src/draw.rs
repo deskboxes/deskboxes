@@ -1410,6 +1410,11 @@ impl App {
             "box" => Some(shown_c.map(|c| rgba(c.r, c.g, c.b, 0.95 * bk)).unwrap_or(faint)),
             "white" => Some(rgba(255, 255, 255, 0.6 * bk)),
             "black" => Some(rgba(0, 0, 0, 0.5 * bk)),
+            // A color of its own ("#RRGGBB", a look's: Catppuccin's Surface 1).
+            s if s.len() == 7 && s.starts_with('#') => u32::from_str_radix(&s[1..], 16)
+                .ok()
+                .map(|v| rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, 0.95 * bk))
+                .or(Some(faint)),
             _ => Some(faint),
         };
         if let Some(c) = border {

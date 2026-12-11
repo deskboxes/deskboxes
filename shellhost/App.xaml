@@ -84,10 +84,6 @@
                                   HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
                                   VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
                 <Border x:Name="Ring" IsHitTestVisible="False" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
-                <Border x:Name="Check" IsHitTestVisible="False" Width="20" Height="20" CornerRadius="10" Margin="0,-6,-6,0"
-                        HorizontalAlignment="Right" VerticalAlignment="Top" Background="{TemplateBinding BorderBrush}">
-                  <FontIcon Glyph="&#xE73E;" FontSize="11" FontWeight="Bold" Foreground="{TemplateBinding Foreground}" />
-                </Border>
               </Grid>
             </ControlTemplate>
           </Setter.Value>
