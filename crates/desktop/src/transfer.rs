@@ -189,7 +189,12 @@ impl App {
             main_screen: self.main_screen_id(),
             items,
             // (Without this PC's usage ping ID and answer, and the user's keys for data sources.)
-            settings: serde_json::to_value(Settings { telemetry: Default::default(), sources: self.settings.sources.without_keys(), ..self.settings.clone() }).map_err(|e| e.to_string())?,
+            settings: serde_json::to_value(Settings {
+                telemetry: Default::default(),
+                sources: self.settings.sources.without_keys(),
+                github_token: String::new(),
+                ..self.settings.clone()
+            }).map_err(|e| e.to_string())?,
             layout: serde_json::to_value(&self.layout).map_err(|e| e.to_string())?,
             saved,
         };
@@ -263,26 +268,29 @@ impl App {
             profile: Some((e.profile.clone(), profile_now)).filter(|(o, n)| !o.is_empty() && !n.is_empty() && !o.eq_ignore_ascii_case(n)),
         };
         log::info!("import {} (from {}, {}): {} of {} icons matched by name", path.display(), e.app, e.exported, remap.keys.len(), e.items.len());
-        let layout: MonitorLayout = match serde_json::from_value(remap.value(e.layout)) {
+        let mut layout: MonitorLayout = match serde_json::from_value(remap.value(e.layout)) {
             Ok(l) => l,
             Err(err) => {
                 log::warn!("import layout: {err}");
                 return self.info_dialog(t(self.lang, S::ImportPickTitle), t(self.lang, S::ImportBad));
             }
         };
+        clear_imported_ai_consent(&mut layout);
         let mut settings: Settings = serde_json::from_value(e.settings).unwrap_or_else(|_| self.settings.clone());
         // (This PC's own: Deskboxes is on here.)
         settings.enabled = self.settings.enabled;
         settings.telemetry = self.settings.telemetry.clone();
         settings.sources.twelvedata_key = self.settings.sources.twelvedata_key.clone();
         settings.sources.finnhub_key = self.settings.sources.finnhub_key.clone();
+        settings.github_token = self.settings.github_token.clone();
         let dir = self.saved_dir();
         for (id, v) in e.saved {
             if persist::layout_path(&dir, &id).exists() {
                 continue;
             }
             match serde_json::from_value::<MonitorLayout>(remap.value(v)) {
-                Ok(m) => {
+                Ok(mut m) => {
+                    clear_imported_ai_consent(&mut m);
                     let _ = std::fs::create_dir_all(&dir);
                     if let Err(err) = persist::save_layout(&dir, &id, &m) {
                         log::warn!("import saved layout {id}: {err}");
@@ -313,6 +321,21 @@ impl App {
         let code = if watched { 4 } else { 0 };
         log::info!("import: starting again (exit {code})");
         unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code) };
+    }
+}
+
+/// AI sign-in access is granted on this PC through the widget or Settings.
+fn clear_imported_ai_consent(layout: &mut MonitorLayout) {
+    let clear = |widgets: &mut [deskboxes_core::Widget]| {
+        for w in widgets.iter_mut().filter(|w| w.kind == "ai") {
+            w.opts.remove("aiClaude");
+            w.opts.remove("aiCodex");
+        }
+    };
+    clear(&mut layout.widgets);
+    clear(&mut layout.sidebar.widgets);
+    for page in layout.parked.values_mut().filter(|p| p.widgets.iter().any(|w| w.kind == "ai")) {
+        clear(&mut std::sync::Arc::make_mut(page).widgets);
     }
 }
 

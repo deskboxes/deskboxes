@@ -940,6 +940,11 @@ namespace dbx
             { L"todo", L"&#xE73A;", L"wTodo", L"wTodoDesc" },
             { L"system", L"&#xE9D9;", L"wSystem", L"wSystemDesc" },
             { L"media", L"&#xE8D6;", L"wMedia", L"wMediaDesc" },
+            { L"ai", L"&#xE99A;", L"wAi", L"wAiDesc" },
+            { L"controls", L"&#xE9E9;", L"wControls", L"wControlsDesc" },
+            { L"clipboard", L"&#xE8C8;", L"wClipboard", L"wClipboardDesc" },
+            { L"screentime", L"&#xE916;", L"wScreentime", L"wScreentimeDesc" },
+            { L"github", L"&#xE943;", L"wGithub", L"wGithubDesc" },
         };
 
         const WKind& WKindOf(const std::wstring& kind)
@@ -1022,6 +1027,71 @@ namespace dbx
                     L"<StackPanel Orientation=\"Horizontal\" Spacing=\"7\" Margin=\"0,3,0,0\"><FontIcon Glyph=\"&#xE892;\" FontSize=\"8\" Foreground=\"White\"/>"
                     L"<Grid Width=\"16\" Height=\"16\"><Ellipse Fill=\"White\"/><FontIcon Glyph=\"&#xE768;\" FontSize=\"7\" Foreground=\"#FF101010\"/></Grid>"
                     L"<FontIcon Glyph=\"&#xE893;\" FontSize=\"8\" Foreground=\"White\"/></StackPanel></StackPanel></Grid></Border>";
+            else if (kind == L"ai")
+            {
+                // Two services, each a name, a meter and how much of it is used.
+                auto row = [&](const wchar_t* name, int used, const wchar_t* fill)
+                {
+                    return L"<Grid ColumnSpacing=\"6\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"36\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                           L"<TextBlock Text=\"" + std::wstring(name) + L"\" FontSize=\"9\" FontWeight=\"SemiBold\" Foreground=\"#E6FFFFFF\" VerticalAlignment=\"Center\"/>"
+                           L"<Grid Grid.Column=\"1\" VerticalAlignment=\"Center\"><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#33FFFFFF\"/>"
+                           L"<Rectangle Width=\"" + std::to_wstring(used * 46 / 100) + L"\" Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"" + fill + L"\" HorizontalAlignment=\"Left\"/></Grid>"
+                           L"<TextBlock Grid.Column=\"2\" Text=\"" + std::to_wstring(used) + L"%\" FontSize=\"9\" Foreground=\"#B3FFFFFF\" VerticalAlignment=\"Center\"/></Grid>";
+                };
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,0\"><StackPanel Spacing=\"9\" VerticalAlignment=\"Center\">" +
+                    row(L"Claude", 42, L"#FFE8875B") + row(L"Codex", 18, L"#FF60CDFF") + L"</StackPanel></Border>";
+            }
+            else if (kind == L"controls")
+            {
+                // Volume and brightness, each a glyph and a slider.
+                auto row = [&](const wchar_t* glyph, int at)
+                {
+                    return L"<Grid ColumnSpacing=\"7\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                           L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"12\" Foreground=\"White\"/>"
+                           L"<Grid Grid.Column=\"1\" VerticalAlignment=\"Center\"><Rectangle Height=\"4\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#33FFFFFF\"/>"
+                           L"<Rectangle Width=\"" + std::to_wstring(at) + L"\" Height=\"4\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#FF60CDFF\" HorizontalAlignment=\"Left\"/>"
+                           L"<Ellipse Width=\"10\" Height=\"10\" Fill=\"White\" HorizontalAlignment=\"Left\" Margin=\"" + std::to_wstring(at - 5) + L",0,0,0\"/></Grid></Grid>";
+                };
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,0\"><StackPanel Spacing=\"12\" VerticalAlignment=\"Center\">" +
+                    row(L"&#xE767;", 58) + row(L"&#xE706;", 36) + L"</StackPanel></Border>";
+            }
+            else if (kind == L"clipboard")
+            {
+                // A few copied texts, the newest pinned.
+                auto chip = [&](int w, bool pin)
+                {
+                    return L"<Border Background=\"#1AFFFFFF\" CornerRadius=\"4\" Padding=\"6,4\"><Grid><Rectangle Width=\"" + std::to_wstring(w) + L"\" Height=\"4\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#B3FFFFFF\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Center\"/>" +
+                           (pin ? std::wstring(L"<FontIcon Glyph=\"&#xE718;\" FontSize=\"8\" Foreground=\"#FF60CDFF\" HorizontalAlignment=\"Right\"/>") : std::wstring()) + L"</Grid></Border>";
+                };
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"8,0\"><StackPanel Spacing=\"4\" VerticalAlignment=\"Center\">" +
+                    chip(70, true) + chip(52, false) + chip(62, false) + L"</StackPanel></Border>";
+            }
+            else if (kind == L"screentime")
+            {
+                // Today's total over a week of bars.
+                std::wstring bars;
+                const int hs[] = { 18, 26, 14, 30, 22, 9, 24 };
+                for (int i = 0; i < 7; i++)
+                    bars += L"<Rectangle Width=\"7\" Height=\"" + std::to_wstring(hs[i]) + L"\" RadiusX=\"2\" RadiusY=\"2\" VerticalAlignment=\"Bottom\" Fill=\"" + std::wstring(i == 6 ? L"#FF60CDFF" : L"#66FFFFFF") + L"\"/>";
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                    L"<StackPanel VerticalAlignment=\"Center\"><TextBlock Text=\"4h 12m\" FontSize=\"13\" FontWeight=\"SemiBold\" Foreground=\"White\"/>" + bar(30, L"#80FFFFFF") + L"</StackPanel>"
+                    L"<StackPanel Grid.Column=\"1\" Orientation=\"Horizontal\" Spacing=\"3\" VerticalAlignment=\"Bottom\" HorizontalAlignment=\"Right\">" + bars + L"</StackPanel></Grid></Border>";
+            }
+            else if (kind == L"github")
+            {
+                // A contribution graph: weeks of green squares.
+                std::wstring cells;
+                const wchar_t* shades[] = { L"#26FFFFFF", L"#FF0E4429", L"#FF006D32", L"#FF26A641", L"#FF39D353" };
+                for (int c = 0; c < 12; c++)
+                    for (int r = 0; r < 5; r++)
+                        cells += L"<Rectangle Grid.Column=\"" + std::to_wstring(c) + L"\" Grid.Row=\"" + std::to_wstring(r) + L"\" Width=\"6\" Height=\"6\" RadiusX=\"1.5\" RadiusY=\"1.5\" Fill=\"" + shades[(c * 7 + r * 3 + c * r) % 5] + L"\"/>";
+                std::wstring cols, rows;
+                for (int c = 0; c < 12; c++) cols += L"<ColumnDefinition Width=\"Auto\"/>";
+                for (int r = 0; r < 5; r++) rows += L"<RowDefinition Height=\"Auto\"/>";
+                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"8,6\"><StackPanel Spacing=\"5\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">"
+                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"7\" Height=\"7\" Fill=\"#FF2F81F7\" VerticalAlignment=\"Center\"/>" + bar(40, L"#B3FFFFFF") + L"</StackPanel>"
+                    L"<Grid ColumnSpacing=\"2\" RowSpacing=\"2\"><Grid.ColumnDefinitions>" + cols + L"</Grid.ColumnDefinitions><Grid.RowDefinitions>" + rows + L"</Grid.RowDefinitions>" + cells + L"</Grid></StackPanel></Border>";
+            }
             else
                 m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
                     L"<TextBlock Text=\"AAPL\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
@@ -1314,6 +1384,47 @@ namespace dbx
                              Toggle(p + L"ArtAccent", autoAccent && flag(L"artaccent", true), autoAccent));
             }
 
+            else if (kind == L"ai")
+            {
+                x += WHead(Str(L"wAi"), true);
+                const bool claude = flag(L"aiClaude", false), codex = flag(L"aiCodex", false);
+                x += Card(L"&#xE99A;", Str(L"wClaude"), Str(claude || o.GetNamedBoolean(L"aiClaudeFound", false) ? L"wClaudeConsent" : L"wClaudeSignIn"),
+                          Toggle(p + L"AiClaude", claude, claude || o.GetNamedBoolean(L"aiClaudeFound", false)));
+                x += Card(L"&#xE99A;", Str(L"wCodex"), Str(codex || o.GetNamedBoolean(L"aiCodexFound", false) ? L"wCodexConsent" : L"wCodexSignIn"),
+                          Toggle(p + L"AiCodex", codex, codex || o.GetNamedBoolean(L"aiCodexFound", false)));
+            }
+            else if (kind == L"controls")
+            {
+                x += WHead(Str(L"wControls"), true);
+                x += Card(L"&#xE995;", Str(L"wVolume"), Str(L"wVolumeDesc"), L"");
+                x += Card(L"&#xE706;", Str(L"wBrightness"), Str(L"wBrightnessDesc"), L"");
+                x += Card(L"&#xE88E;", Str(L"wEject"), Str(L"wEjectDesc"), L"");
+            }
+            else if (kind == L"clipboard")
+            {
+                x += WHead(Str(L"wClipboard"), true);
+                x += Card(L"&#xE74D;", Str(L"wClearClipboard"), Str(L"wClearClipboardDesc"), Btn(p + L"ClearClipboard", Str(L"wClearClipboard")));
+            }
+            else if (kind == L"screentime")
+            {
+                x += WHead(Str(L"wScreentime"), true);
+                x += Card(L"&#xE916;", Str(L"wScreenWeek"), Str(L"wScreenSettingsDesc"), L"");
+            }
+            else if (kind == L"github")
+            {
+                x += WHead(Str(L"wGithub"), true);
+                const bool saved = o.GetNamedBoolean(L"githubTokenSet", false);
+                std::wstring entry = L"<StackPanel Spacing=\"6\" HorizontalAlignment=\"Right\"><PasswordBox x:Name=\"" + p +
+                    L"GithubPassword\" PasswordRevealMode=\"Hidden\" MaxLength=\"512\" Width=\"" + std::to_wstring(kCtlW) +
+                    L"\" AutomationProperties.Name=\"" + Str(L"wGithubToken") + L"\"/>";
+                entry += Btn(p + L"GithubSave", Str(L"wGithubTokenSave"), false) + L"</StackPanel>";
+                x += Card(L"&#xE192;", Str(L"wGithubToken"), Str(L"wGithubTokenDesc"), entry);
+                if (saved)
+                    x += Card(L"&#xE73E;", Str(L"wGithubTokenSet"), L"", Btn(p + L"GithubRemove", Str(L"wGithubTokenRemove")));
+                if (o.GetNamedBoolean(L"githubTokenFailed", false))
+                    x += WNote(Str(L"wGithubTokenFailed"));
+            }
+
             // How it looks: its size, its own options, and (a photo frame's frame is its
             // background) a background as a box has, its color, transparency and blur under it.
             x += WHead(Str(L"wHeadLook"));
@@ -1537,7 +1648,7 @@ namespace dbx
             {
                 return L"<TextBlock Text=\"" + t + L"\" FontSize=\"" + Num(fs) + L"\"" + (bold ? L" FontWeight=\"" + weight + L"\"" : std::wstring()) + L" Foreground=\"" + fg + L"\" Opacity=\"" + Num(op) + L"\" VerticalAlignment=\"Center\"/>";
             };
-            auto icons = L"<StackPanel Grid.Row=\"1\" Orientation=\"Horizontal\" Spacing=\"5\" Margin=\"7,7,0,0\"><Rectangle Width=\"9\" Height=\"9\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"" + dot + L"\"/><Rectangle Width=\"9\" Height=\"9\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#80FFFFFF\"/><Rectangle Width=\"9\" Height=\"9\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"" + dot + L"\"/></StackPanel>";
+            auto icons = L"<StackPanel Grid.Row=\"1\" Orientation=\"Horizontal\" Spacing=\"5\" Margin=\"7,7,0,0\"><Rectangle Width=\"9\" Height=\"9\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"" + dot + L"\"/><Rectangle Width=\"9\" Height=\"9\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"" + std::wstring(light ? L"#4D000000" : L"#80FFFFFF") + L"\"/><Rectangle Width=\"9\" Height=\"9\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"" + dot + L"\"/></StackPanel>";
             auto box = [&](const std::wstring& col, const std::wstring& header)
             {
                 return L"<Border Grid.Column=\"" + col + L"\" CornerRadius=\"" + r + L"\" Background=\"" + boxBg + L"\" BorderBrush=\"" + olBrush + L"\" BorderThickness=\"1\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"" + Num(hh) +
@@ -5121,6 +5232,29 @@ namespace dbx
                                       P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
                                       P{ L"Artist", L"opt.artist" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
                 OnToggle(root, p + name, L"widget", key, id);
+            OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);
+            OnToggle(root, p + L"AiCodex", L"widget", L"opt.aiCodex", id);
+            OnClick(root, p + L"ClearClipboard", L"widget", id, L"clearClipboard");
+            OnClick(root, p + L"GithubRemove", L"widget", id, L"clearGithubToken");
+            if (auto password = Find<muxc::PasswordBox>(root, p + L"GithubPassword"))
+            {
+                auto save = Find<muxc::Button>(root, p + L"GithubSave");
+                if (save)
+                password.PasswordChanged([weak = winrt::make_weak(save)](auto&& sender, auto&&)
+                {
+                    if (auto b = weak.get()) b.IsEnabled(!sender.template as<muxc::PasswordBox>().Password().empty());
+                });
+                if (save)
+                save.Click([id, weak = winrt::make_weak(password)](auto&&, auto&&)
+                {
+                    auto field = weak.get();
+                    if (!field) return;
+                    auto token = field.Password();
+                    field.Password(L"");
+                    if (!token.empty())
+                        Send(L"widgetSecret", id, L"githubToken", JsonValue::CreateStringValue(token), false);
+                });
+            }
             OnToggle(root, p + L"Side", L"widget", L"toSidebar", id);
             OnText(root, p + L"TodoTitle", L"widget", id, L"opt.title");
             OnText(root, p + L"Symbols", L"widget", id, L"symbols");
@@ -5442,7 +5576,9 @@ namespace dbx
                         {
                             Build();
                             FitFace(false);
-                            if (g.window) g.window.Title(winrt::hstring(Unesc(Str(IsFace(g.page) ? CurrentPage()->title : L"title"))));
+                            if (g.window)
+                                g.window.Title(IsFace(g.page) ? winrt::hstring(Unesc(Str(CurrentPage()->title)))
+                                                              : g.data.GetNamedObject(L"strings", JsonObject()).GetNamedString(L"title", L"Deskboxes"));
                         });
                 });
         }
@@ -5577,7 +5713,7 @@ namespace dbx
             WireColor(root, L"Tint" + n, ItemOwner(false, id), L"tint", [id](std::wstring v) { Send(L"box", id, L"tint", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"Blend" + n, [id](std::wstring v) { Send(L"box", id, L"blend", JsonValue::CreateStringValue(v)); });
             if (auto b = Find<muxc::Button>(root, L"BsRules")) b.Click([](auto&&, auto&&) { OpenFace(L"rules"); });
-            if (auto b = Find<muxc::Button>(root, L"BsAll")) b.Click([](auto&&, auto&&) { OpenFace(L"boxes"); });
+            if (auto b = Find<muxc::Primitives::ButtonBase>(root, L"BsAll")) b.Click([](auto&&, auto&&) { OpenFace(L"boxes"); });
         }
 
 
