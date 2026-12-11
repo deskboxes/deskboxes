@@ -123,6 +123,21 @@ impl State {
         }
     }
 
+    /// At exit, after `watch(false, ..)`: wait (at most `limit`) for the worker's last write, so
+    /// the time since its last save is kept. (It holds `writer` while it runs, and sees the stop
+    /// within a quarter second.)
+    pub(super) fn wait_written(&self, limit: Duration) {
+        let Some(writer) = &self.writer else { return };
+        let until = Instant::now() + limit;
+        while Instant::now() < until {
+            if writer.try_lock().is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log::warn!("screen time: its last write did not finish in {} ms", limit.as_millis());
+    }
+
     pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) {
         if gen == self.gen {
             self.snapshot = Some(snapshot);

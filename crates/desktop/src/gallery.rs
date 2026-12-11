@@ -53,6 +53,16 @@ impl App {
         let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
         let down = unsafe { GetAsyncKeyState(button.0 as i32) } as u16 & 0x8000 != 0;
         let esc = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000 != 0;
+        // Over another screen: that one is used from now on (its window, size and sidebar), its
+        // outline gone from the one left.
+        if let Some(k) = self.screen_at(pt.x, pt.y).filter(|k| *k != self.cur) {
+            if let Some(d) = self.gallery_drag.as_mut() {
+                if d.at.take().is_some() {
+                    self.invalidate_local();
+                }
+            }
+            self.use_screen(k);
+        }
         let p = self.screen_to_dip(pt.x, pt.y);
         let on_desk = self.desktop_at(pt) && Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1).contains(p);
         let side = on_desk && self.side_covers(p);
@@ -72,6 +82,11 @@ impl App {
             }
         }
         if down && !esc && !timed_out {
+            // (The timer is killed before each tick: armed again while the tile is carried.)
+            if unsafe { SetTimer(Some(self.msg_hwnd), T_GALLERY, 16, None) } == 0 {
+                self.gallery_drag = None;
+                self.invalidate_local();
+            }
             return;
         }
         let d = self.gallery_drag.take();
