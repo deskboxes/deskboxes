@@ -213,6 +213,8 @@ pub struct WidState {
     rpress: Option<u32>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
+    /// The dragged widget easing into a snap.
+    snap: crate::app::SnapEase,
     /// The widget pointed at (since), the one left (since), and the part pointed at.
     hover: Option<(u32, Instant)>,
     unhover: Option<(u32, Instant)>,
@@ -431,7 +433,8 @@ impl App {
     /// it is being dragged.
     pub fn widget_rect(&self, w: &Widget) -> Rect {
         if let Some(p) = self.wid.press.as_ref().filter(|p| p.id == w.id && p.moving.is_some()) {
-            return p.rect;
+            let o = self.wid.snap.offset();
+            return p.rect.offset(o.x, o.y);
         }
         let (dw, dh) = dims(w);
         if self.in_sidebar(w.id) {
@@ -624,7 +627,7 @@ impl App {
 
     /// Widgets moving with what is around them: the sidebar, one being lifted or resized.
     pub fn widgets_moving_together(&self) -> bool {
-        self.side_animating() || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false) || self.widget_gliding()
+        self.side_animating() || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false) || self.widget_gliding() || self.wid.snap.animating()
     }
 
     // ---------------------------------------------------------------- painting
@@ -951,12 +954,15 @@ impl App {
             if pr.moving.is_none() && far && !locked {
                 self.wid.press.as_mut().unwrap().moving = Some(Instant::now());
                 self.wid.hover_part = None;
+                self.wid.snap.reset();
             }
             if self.wid.press.as_ref().unwrap().moving.is_some() {
                 let pr = self.wid.press.as_ref().unwrap();
                 let r0 = Rect::new(p.x - pr.grab.x, p.y - pr.grab.y, pr.rect.w, pr.rect.h);
                 // (Over the sidebar: where the pointer takes it, to go in.)
                 let r = if self.side_covers(p) { r0 } else { self.snap_widget(id, r0) };
+                // (Snapping eases the last few DIPs in, as a box's does.)
+                self.wid.snap.follow(r0, r);
                 self.wid.press.as_mut().unwrap().rect = r;
                 // The sidebar's widgets make way for it (or close up behind it).
                 self.side_carry(id, p, r);
@@ -1051,6 +1057,13 @@ impl App {
                 return true;
             }
             log::info!("widget {} moved to {:.0},{:.0}", pr.id, to.x, to.y);
+            // (Let go mid-glide: it settles from where it was drawn.)
+            let o = self.wid.snap.offset();
+            if o.x.abs() > 0.5 || o.y.abs() > 0.5 {
+                self.wid.glide = Some((pr.id, to.offset(o.x, o.y), Instant::now()));
+                crate::anim::set(true);
+            }
+            self.wid.snap.reset();
             self.change_layout(|l, _| {
                 if let Some(w) = l.widgets.iter_mut().find(|w| w.id == pr.id) {
                     w.rect = to;
