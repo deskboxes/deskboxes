@@ -232,6 +232,8 @@ pub struct WidState {
     weather_frames: std::collections::HashSet<(usize, u32)>,
     weather_clouds: RefCell<[Option<r::Bitmap>; 9]>,
     weather_moon: RefCell<Option<r::Bitmap>>,
+    /// The AI services' own app icons (Claude, Codex; dark, light): None = not looked for yet.
+    pub(super) ai_logos: RefCell<[Option<Option<r::Bitmap>>; 4]>,
     weather_drops: RefCell<[Option<r::Bitmap>; 3]>,
     weather_rivulets: RefCell<[Option<r::Bitmap>; 4]>,
     weather_wet_panes: RefCell<[[Option<r::Bitmap>; 3]; 2]>,
@@ -1770,6 +1772,7 @@ impl App {
         *s.weather_wet_panes.get_mut() = Default::default();
         *s.weather_rain_layers.get_mut() = Default::default();
         *s.weather_letters.get_mut() = Default::default();
+        *s.ai_logos.get_mut() = Default::default();
         s.failed.get_mut().clear();
         for p in s.photos.values_mut() {
             p.cur = None;
