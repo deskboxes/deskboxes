@@ -560,18 +560,14 @@ impl App {
             services
                 .iter()
                 .map(|&s| match self.ai_result(s) {
-                    Some(Ok(u)) => {
-                        let pct = |l: &Limit| u.percent(l, now_ms).unwrap_or(f64::NEG_INFINITY);
-                        let top = u.limits.iter().max_by(|a, b| pct(a).total_cmp(&pct(b)));
-                        if top.is_some_and(|l| l.reset.is_some()) { 52.0 } else { 37.0 }
-                    }
+                    Some(Ok(_)) => 38.0,
                     _ => 52.0,
                 })
                 .collect()
         } else {
             vec![]
         };
-        const GAP: f32 = 16.0;
+        const GAP: f32 = 14.0;
         let total: f32 = stacked.iter().sum::<f32>() + GAP * stacked.len().saturating_sub(1) as f32;
         let mut stack_y = body.y + ((body.h - total) / 2.0).clamp(4.0, 24.0);
         for (i, service) in services.into_iter().enumerate() {
@@ -598,6 +594,10 @@ impl App {
             };
 
             let age = usage.sampled_at_ms.map(|t| self.ai_sample_age(t, now_ms));
+            if split && compact {
+                self.ai_compact(dc, service, usage, age.as_deref(), now_ms, at, look)?;
+                continue;
+            }
             self.ai_header(dc, service, &usage.plan, age.as_deref(), at, look)?;
             let (top, step) = match size_of(w) {
                 "s" => (16.0, 33.0),
@@ -737,29 +737,64 @@ impl App {
     }
 
     fn ai_reset_caption(&self, reset: u64, now: u64) -> String {
-        let label = self.widget_label("wResetsOn");
+        format!("{} {}", self.widget_label("wResetsOn"), self.ai_reset_when(reset, now))
+    }
+
+    /// When a limit resets: the time today, else the day's short name and the time.
+    fn ai_reset_when(&self, reset: u64, now: u64) -> String {
         let local = super::data::local_epoch(reset).unwrap_or(reset);
         let today = super::data::local_epoch(now).unwrap_or(now) / 86_400;
         let day = local / 86_400;
+        let time = format!("{:02}:{:02}", local / 3600 % 24, local / 60 % 60);
         if day == today {
-            format!("{label} {:02}:{:02}", local / 3600 % 24, local / 60 % 60)
+            time
         } else {
             let (y, m, d) = cal::date(day as i64);
-            let weekday = super::data::day_name(cal::weekday(y, m, d), false);
-            format!("{label} {weekday} {:02}:{:02}", local / 3600 % 24, local / 60 % 60)
+            format!("{} {time}", super::data::day_name(cal::weekday(y, m, d), false))
         }
+    }
+
+    fn ai_window_label(&self, limit: &Limit) -> String {
+        match limit.kind {
+            WindowKind::Session => self.widget_label("wAiFiveHour").to_string(),
+            WindowKind::Hours(n) => self.widget_label("wAiHourWindow").replace("{n}", &n.to_string()),
+            WindowKind::Week => self.widget_label("wWeekly").to_string(),
+            WindowKind::Opus => self.widget_label("wWeeklyOpus").to_string(),
+        }
+    }
+
+    /// The small tile's service, its fullest limit: the mark, the name and the percentage on one
+    /// line, the bar, then one quiet line (which window, when it resets or how old it is).
+    #[allow(clippy::too_many_arguments)]
+    fn ai_compact(&self, dc: &Dc, service: Service, usage: &Usage, age: Option<&str>, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
+        let pct = |l: &Limit| usage.percent(l, now_ms).unwrap_or(f64::NEG_INFINITY);
+        let Some(limit) = usage.limits.iter().max_by(|a, b| pct(a).total_cmp(&pct(b))) else { return Ok(()) };
+        let percent = usage.percent(limit, now_ms);
+        let y = at.y + 12.0;
+        let value = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
+        let vw = self.text_width(&value, Face::Text, 12.5, 600).ceil() + 2.0;
+        self.ai_mark(dc, service, (at.x + 7.0, at.y + 8.0), 6.0, look.fg)?;
+        self.text(dc, self.widget_label(service.name()), Face::Text, 12.5, 600, at.x + 20.0, y, 0.0, at.w - 26.0 - vw, look.fg)?;
+        self.text(dc, &value, Face::Text, 12.5, 600, at.right(), y, 1.0, vw, if percent.is_some() { look.fg } else { look.fg2 })?;
+        let v = percent.unwrap_or(0.0);
+        super::widget_bar(dc, Rect::new(at.x, at.y + 19.0, at.w, 4.0), v as f32 / 100.0, service.bar_color(v, look), look)?;
+        let window = self.ai_window_label(limit);
+        let caption = match (limit.reset, age) {
+            (Some(t), _) => {
+                let full = format!("{window} · {}", self.ai_reset_caption(t, now_ms / 1_000));
+                if self.text_width(&full, Face::Text, 10.5, 400) <= at.w { full } else { format!("{window} · {}", self.ai_reset_when(t, now_ms / 1_000)) }
+            }
+            (None, Some(age)) => format!("{window} · {age}"),
+            (None, None) => window,
+        };
+        self.text(dc, &caption, Face::Text, 10.5, 400, at.x, at.y + 37.0, 0.0, at.w, look.fg2).map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn ai_limit(
         &self, dc: &Dc, service: Service, limit: &Limit, percent: Option<f64>, caption: Option<&str>, at: Rect, look: &Look,
     ) -> r::R<()> {
-        let label = match limit.kind {
-            WindowKind::Session => self.widget_label("wAiFiveHour").to_string(),
-            WindowKind::Hours(n) => self.widget_label("wAiHourWindow").replace("{n}", &n.to_string()),
-            WindowKind::Week => self.widget_label("wWeekly").to_string(),
-            WindowKind::Opus => self.widget_label("wWeeklyOpus").to_string(),
-        };
+        let label = self.ai_window_label(limit);
         let pct = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
         let pct_width = self.text_width(&pct, Face::Text, 12.0, 600).ceil() + 2.0;
         self.text(dc, &label, Face::Text, 11.5, 500, at.x, at.y + 11.0, 0.0, at.w - pct_width - 6.0, look.fg)?;
