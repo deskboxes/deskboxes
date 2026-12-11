@@ -378,13 +378,13 @@ impl App {
     }
 
     pub(super) fn clip_can_scroll(&self, w: &Widget, delta: i16) -> bool {
-        let (offset, max) = self.clip_offset(w, visible_rows(super::dims(w).1));
+        let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1));
         !self.privacy_on() && ((delta < 0 && offset < max) || (delta > 0 && offset > 0))
     }
 
     pub(super) fn clip_scroll(&mut self, w: &Widget, by: i32) {
         if by != 0 {
-            let (offset, max) = self.clip_offset(w, visible_rows(super::dims(w).1));
+            let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1));
             self.wid.clip.scroll.insert(w.id, offset.saturating_add_signed(by as isize).min(max));
             self.widget_redraw();
         }

@@ -351,6 +351,27 @@ pub fn widget_radius(w: &Widget) -> f32 {
     w.opt("radius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| radius())
 }
 
+/// How far the widgets laid out from their edges (a heading 12 DIPs in, rows under it) move in
+/// from a round corner: nothing at Windows' 8, more as the corners grow (14 at the most).
+pub(super) fn corner_inset(w: &Widget) -> f32 {
+    if !matches!(w.kind.as_str(), "ai" | "controls" | "clipboard" | "screentime" | "github") {
+        return 0.0;
+    }
+    (widget_radius(w) * 0.45 - 4.0).clamp(0.0, 14.0)
+}
+
+/// Where such a widget lays itself out in `at` (its whole rect).
+pub(super) fn inner(w: &Widget, at: Rect) -> Rect {
+    let e = corner_inset(w);
+    Rect::new(at.x + e, at.y + e, at.w - 2.0 * e, at.h - 2.0 * e)
+}
+
+/// Its size to lay out in (`dims` less the corners' room).
+pub(super) fn inner_dims(w: &Widget) -> (f32, f32) {
+    let ((dw, dh), e) = (dims(w), corner_inset(w));
+    (dw - 2.0 * e, dh - 2.0 * e)
+}
+
 /// How long a new (or resized) widget takes to come in.
 const APPEAR_S: f32 = 0.42;
 
@@ -734,6 +755,14 @@ impl App {
     }
 
     fn paint_kind(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        let e = corner_inset(w);
+        if e > 0.0 {
+            return r::translated(dc, e, e, || self.paint_kind_in(dc, w, Rect::new(0.0, 0.0, rc.w - 2.0 * e, rc.h - 2.0 * e), look));
+        }
+        self.paint_kind_in(dc, w, rc, look)
+    }
+
+    fn paint_kind_in(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         match w.kind.as_str() {
             "clock" if analog(w) => self.paint_analog(dc, w, rc, look),
             "clock" => self.paint_digital(dc, w, rc, look),
@@ -840,8 +869,9 @@ impl App {
     /// The part of widget `w` (at `at`) under `p`.
     fn part_at(&self, w: &Widget, at: Rect, p: Pt) -> Option<Part> {
         self.set_font(w.opt("font"));
-        let local = Pt { x: p.x - at.x, y: p.y - at.y };
-        let rc = Rect::new(0.0, 0.0, at.w, at.h);
+        let inn = inner(w, at);
+        let local = Pt { x: p.x - inn.x, y: p.y - inn.y };
+        let rc = Rect::new(0.0, 0.0, inn.w, inn.h);
         let parts = match w.kind.as_str() {
             "calendar" => self.calendar_parts(w, rc),
             "photos" => self.photos_parts(w, rc),
@@ -886,7 +916,7 @@ impl App {
         let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
         self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
         if let Some(Part::Slider(slider)) = part {
-            self.control_slide(slider, at, p.x);
+            self.control_slide(slider, inner(&w, at), p.x);
         }
         self.invalidate_local();
         true
@@ -905,7 +935,8 @@ impl App {
             }
             return true;
         }
-        if let Some((Part::Slider(slider), at)) = self.wid.press.as_ref().and_then(|pr| Some((pr.part?, pr.rect))) {
+        if let Some((Part::Slider(slider), at, id)) = self.wid.press.as_ref().and_then(|pr| Some((pr.part?, pr.rect, pr.id))) {
+            let at = self.widget_by_id(id).map_or(at, |w| inner(w, at));
             self.control_slide(slider, at, p.x);
             return true;
         }
@@ -996,7 +1027,8 @@ impl App {
             return true;
         }
         if let Some(Part::Slider(slider)) = pr.part {
-            self.control_slide(slider, pr.rect, p.x);
+            let at = self.widget_by_id(pr.id).map_or(pr.rect, |w| inner(w, pr.rect));
+            self.control_slide(slider, at, p.x);
             self.widget_move(p);
             return true;
         }
