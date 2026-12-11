@@ -52,6 +52,28 @@ pub fn set_dword(key: &str, value: &str, data: u32) -> windows::core::Result<()>
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, pcw(&k), pcw(&v), REG_DWORD.0, Some(&data as *const u32 as _), 4).ok() }
 }
 
+/// The names of a key's subkeys (under HKCU).
+pub fn subkeys(key: &str) -> Vec<String> {
+    let k = wide(key);
+    let mut h = HKEY::default();
+    let mut out = Vec::new();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, pcw(&k), None, KEY_READ, &mut h).is_err() {
+            return out;
+        }
+        let mut buf = [0u16; 256];
+        for i in 0.. {
+            let mut n = buf.len() as u32;
+            if RegEnumKeyExW(h, i, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&buf[..n as usize]));
+        }
+        let _ = RegCloseKey(h);
+    }
+    out
+}
+
 /// The key exists (under HKCU).
 pub fn key_exists(key: &str) -> bool {
     let k = wide(key);

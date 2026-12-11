@@ -525,6 +525,40 @@ fn decode(path: &Path, px: (u32, u32), fill: bool) -> windows::core::Result<Icon
     }
 }
 
+/// An app's icon file (an .ico's largest picture, or a .png), at most `px` square.
+pub fn decode_icon(path: &Path, px: u32) -> windows::core::Result<IconImage> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let p = HSTRING::from(path.as_os_str());
+        let dec = wic.CreateDecoderFromFilename(PCWSTR(p.as_ptr()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let mut best = (0u32, 0u32);
+        for i in 0..dec.GetFrameCount()?.min(32) {
+            let (mut w, mut h) = (0u32, 0u32);
+            dec.GetFrame(i)?.GetSize(&mut w, &mut h)?;
+            if w > best.0 && w <= 1024 && h <= 1024 {
+                best = (w, i);
+            }
+        }
+        let frame = dec.GetFrame(best.1)?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        let k = (px as f32 / w.max(h) as f32).min(1.0);
+        let (sw, sh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+        let sc = wic.CreateBitmapScaler()?;
+        sc.Initialize(&frame, sw, sh, WICBitmapInterpolationModeFant)?;
+        let conv = wic.CreateFormatConverter()?;
+        conv.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+        let mut bgra = vec![0u8; (sw * sh * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), sw * 4, &mut bgra)?;
+        Ok(IconImage { w: sw, h: sh, bgra })
+    }
+}
+
 /// A picture in memory (an album cover), at about `px`, covering it.
 pub fn decode_bytes(bytes: &[u8], px: (u32, u32)) -> windows::core::Result<IconImage> {
     use windows::Win32::Graphics::Imaging::*;

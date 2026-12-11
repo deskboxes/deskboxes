@@ -16,7 +16,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Service {
     Claude,
     Codex,
@@ -106,6 +106,31 @@ enum WindowKind {
     Week,
     Opus,
     Hours(u64),
+}
+
+/// Where a service's own app keeps its icon: the Claude app (its own installer or the Store's),
+/// the Codex app (the Store's). None: not installed (the drawn mark instead).
+fn logo_file(service: Service, light: bool) -> Option<PathBuf> {
+    if service == Service::Claude {
+        let ico = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AnthropicClaude").join("app.ico");
+        if ico.is_file() {
+            return Some(ico);
+        }
+    }
+    let prefixes: &[&str] = match service {
+        Service::Claude => &["Claude_", "AnthropicPBC.Claude_", "Anthropic.Claude_"],
+        Service::Codex => &["OpenAI.Codex_"],
+    };
+    const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let name = deskboxes_shell::reg::subkeys(PACKAGES).into_iter().filter(|k| prefixes.iter().any(|p| k.starts_with(p))).max()?;
+    let root = PathBuf::from(deskboxes_shell::reg::get_string(&format!(r"{PACKAGES}\{name}"), "PackageRootFolder")?);
+    let alt = if light { "lightunplated" } else { "unplated" };
+    ["assets", "Assets", "images", "Images"].iter().find_map(|dir| {
+        [format!("Square44x44Logo.targetsize-256_altform-{alt}.png"), format!("Square44x44Logo.targetsize-48_altform-{alt}.png"), "Square44x44Logo.targetsize-256_altform-unplated.png".into(), "Square44x44Logo.png".into()]
+            .into_iter()
+            .map(|f| root.join(dir).join(f))
+            .find(|p| p.is_file())
+    })
 }
 
 const CLAUDE_CLAY: Color = Color { r: 217.0 / 255.0, g: 119.0 / 255.0, b: 87.0 / 255.0, a: 1.0 };
@@ -585,7 +610,27 @@ impl App {
         })
     }
 
+    /// The service's own app icon where its app is installed (read once per graphics device).
+    fn ai_logo(&self, service: Service, light: bool) -> Option<r::Bitmap> {
+        let i = (service == Service::Codex) as usize * 2 + light as usize;
+        if let Some(b) = &self.wid.ai_logos.borrow()[i] {
+            return b.clone();
+        }
+        let b = logo_file(service, light)
+            .and_then(|p| super::data::decode_icon(&p, 64).ok())
+            .and_then(|img| self.gpu.bitmap(&img).ok());
+        self.wid.ai_logos.borrow_mut()[i] = Some(b.clone());
+        b
+    }
+
     fn ai_mark(&self, dc: &Dc, service: Service, (x, y): (f32, f32), radius: f32, fg: Color) -> r::R<()> {
+        // (Light text on a light look: the icon made for light backgrounds.)
+        let light = 0.299 * fg.r + 0.587 * fg.g + 0.114 * fg.b < 0.5;
+        if let Some(b) = self.ai_logo(service, light) {
+            let s = radius * 2.3;
+            r::draw_bitmap(dc, &b, r::rect(x - s / 2.0, y - s / 2.0, s, s), fg.a.max(0.6));
+            return Ok(());
+        }
         let style = &self.shapes()?.round;
         match service {
             Service::Claude => {
