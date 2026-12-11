@@ -1309,3 +1309,42 @@ Codex did the Settings icons (branch `settings-icons`, merged); the rest was don
 - **Search field** (3f94190): centered magnifier, Settings follows a drag, snapping with guides, sizes, Ctrl+F hint, color schemes and look.
 - **Menus** (4ae689f): no double dividers; highlight and dividers visible in every scheme.
 - **Not run:** the second and third core-check runs (interrupted; on-screen input woke the monitor). The first run passed every interaction check. A real sign-in with the new build has not been seen yet: read `PHASE startup_steps` in deskboxes.log after the next sign-in.
+
+
+## 35. UI rework and Lucent widgets (2026-12-10/11, unattended)
+
+Committed locally on branch `ui-rework` (from `marketing-and-telemetry`, last commit 6ef2c9d). Nothing pushed or released. The Release installer was built from that commit and installed quietly on the dev PC. Design notes are in docs/UI-REWORK.md.
+
+- **One host window, several faces:** Settings; **Box settings** (a box's right-click menu now has only "Box settings…", plus "Up" in a folder box's subfolder); the **widget gallery** (Add, add to the sidebar, or drag a picture onto the desktop; the core follows the drag, timer `T_GALLERY`); **Setup** (welcome, look, desktop, widgets, try it).
+- **Setup** replaces the Welcome tour. New installs get it after the first sort. Existing users get a one-time offer on Home. Settings › App › Setup runs it again. Choices apply as they are picked.
+- **Whole-look presets:** Windows (new installs' default), Frosted glass, Paper, Night, Classic (the old default). Boxes still on the old default glass follow a new look on every page.
+- **Settings navigation regrouped:** Desktop, Appearance, Widgets, Sorting rules, Layouts, App. Per-box controls moved out of the Icons, Blend, Hide and A–Z pages into Box settings.
+- **Widgets from Lucent (MIT), built by Codex:**
+  - AI usage (Claude Code and Codex, opt-in per service, read-only);
+  - Quick controls;
+  - Clipboard history (memory only);
+  - Screen time;
+  - GitHub (token in DPAPI).
+  Merged with drawn gallery previews and centered empty states. PRIVACY.md and THIRD_PARTY_NOTICES were updated by Codex.
+- **Codex review:** 14 findings, all fixed in 6ef2c9d:
+  - gallery drag polling and multi-screen targeting;
+  - tab removal guards and Lock everything;
+  - Layouts missing from the navigation;
+  - tab box colors and custom colors;
+  - parked pages and new looks;
+  - disabled rule checks;
+  - setup flag timing;
+  - screen time's last write at exit;
+  - Home map links;
+  - the folder-box View entry;
+  - blur on solid looks;
+  - CRLF.
+- **Checks run:** core 86 and desktop 72 tests pass. UIA flows on a hidden desktop all pass:
+  - Boxes → Box settings → lock, add and remove a tab → All settings;
+  - Widgets → gallery → add, add to the sidebar → widget settings;
+  - App → Run setup → Paper → desktop switch → widget → Done closes.
+  XAML captures of every face were checked.
+- **Not verified:**
+  - the gallery drag onto the desktop (it needs real mouse input);
+  - Quick controls, Screen time and the AI and GitHub services on live hardware and accounts;
+  - anything on the real screen (the monitor stayed off).
