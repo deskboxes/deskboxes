@@ -678,6 +678,9 @@ pub struct Settings {
     pub lock_all: bool,
     /// The Welcome tour in Settings was seen (Settings opens on it until then).
     pub welcomed: bool,
+    /// Setup (round 35) was run or offered: a new install runs it once, and Settings' Home offers
+    /// it once to someone who had Deskboxes before.
+    pub setup_offered: bool,
     /// A–Z boxes: the letter bar and the letter tags.
     pub az: AzSettings,
     /// The desktop search field.
@@ -1054,6 +1057,7 @@ impl Default for Settings {
             look: LookSettings::default(),
             lock_all: false,
             welcomed: false,
+            setup_offered: false,
             explorer_menus: false,
             explorer_menus_asked: false,
             telemetry: TelemetrySettings::default(),
@@ -1290,7 +1294,8 @@ impl Default for LookSettings {
     }
 }
 
-/// A style preset: title bar, band, alignment, tab style, title size, corners.
+/// A whole look (round 35, Settings › Looks and setup): the title bar, the tabs, the title's
+/// font, the outline, and the glass new boxes get (and boxes that kept the old default).
 pub struct LookPreset {
     pub id: &'static str,
     pub title_bar: &'static str,
@@ -1299,21 +1304,60 @@ pub struct LookPreset {
     pub tabs: &'static str,
     pub title_size: f32,
     pub radius: f32,
+    pub weight: &'static str,
+    pub font: &'static str,
+    pub outline: &'static str,
+    pub outline_w: f32,
+    /// The box glass: plain (no blur) or Mica, its color (None: the theme's), opacity and blur.
+    pub plain: bool,
+    pub color: Option<(u8, u8, u8)>,
+    pub opacity: f32,
+    pub blur: f32,
 }
 
-/// The style presets (our own), in the order the settings window shows them.
+/// The looks, in the order Settings shows them. "windows" is a new install's; "classic" is the
+/// look Deskboxes had before (and its defaults).
 pub const LOOK_PRESETS: &[LookPreset] = &[
-    LookPreset { id: "standard", title_bar: "band", band: 0.22, align: "center", tabs: "pills", title_size: 13.0, radius: 8.0 },
-    LookPreset { id: "minimal", title_bar: "clear", band: 0.22, align: "left", tabs: "underline", title_size: 13.0, radius: 8.0 },
-    LookPreset { id: "classic", title_bar: "line", band: 0.22, align: "center", tabs: "segments", title_size: 13.0, radius: 4.0 },
-    LookPreset { id: "bold", title_bar: "solid", band: 0.22, align: "left", tabs: "pills", title_size: 15.0, radius: 6.0 },
-    LookPreset { id: "soft", title_bar: "band", band: 0.10, align: "center", tabs: "underline", title_size: 13.0, radius: 14.0 },
-    LookPreset { id: "sharp", title_bar: "band", band: 0.38, align: "left", tabs: "segments", title_size: 12.0, radius: 0.0 },
+    LookPreset { id: "windows", title_bar: "line", band: 0.22, align: "left", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "Segoe UI Variable Text", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.8, blur: 60.0 },
+    LookPreset { id: "frosted", title_bar: "band", band: 0.10, align: "left", tabs: "underline", title_size: 13.0, radius: 14.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.45, blur: 45.0 },
+    LookPreset { id: "paper", title_bar: "clear", band: 0.22, align: "left", tabs: "underline", title_size: 14.0, radius: 6.0, weight: "semibold", font: "", outline: "black", outline_w: 0.5, plain: true, color: Some((0xF7, 0xF1, 0xE5)), opacity: 1.0, blur: 0.0 },
+    LookPreset { id: "night", title_bar: "band", band: 0.18, align: "left", tabs: "segments", title_size: 14.0, radius: 10.0, weight: "semibold", font: "", outline: "accent", outline_w: 1.0, plain: true, color: Some((0x20, 0x25, 0x2D)), opacity: 1.0, blur: 0.0 },
+    LookPreset { id: "classic", title_bar: "band", band: 0.22, align: "center", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.6, blur: 60.0 },
 ];
 
+impl LookPreset {
+    /// The box glass this look gives new boxes.
+    pub fn style(&self) -> BoxStyle {
+        BoxStyle {
+            material: if self.plain { Material::Plain } else { Material::Mica },
+            color: self.color.map(|(r, g, b)| Rgba { r, g, b, a: 255 }),
+            opacity: self.opacity,
+            blur: self.blur,
+            title_color: None,
+        }
+    }
+
+    /// These settings become this look: the title bar and its text, the tabs, and the default box
+    /// glass. (What the look leaves alone, buttons and hover, stays.)
+    pub fn apply_to(&self, look: &mut LookSettings, tabs: &mut String, default_style: &mut BoxStyle) {
+        look.title_bar = self.title_bar.into();
+        look.band = self.band;
+        look.align = self.align.into();
+        look.title_size = self.title_size;
+        look.radius = self.radius;
+        look.title_weight = self.weight.into();
+        look.title_font = self.font.into();
+        look.outline = self.outline.into();
+        look.outline_w = self.outline_w;
+        *tabs = self.tabs.into();
+        *default_style = self.style();
+    }
+}
+
 impl LookSettings {
-    /// The preset these settings (with the tab style) are, if any.
-    pub fn preset(&self, tabs: &str) -> Option<&'static str> {
+    /// The look these settings (with the tab style and the default glass) are, if any.
+    pub fn preset(&self, tabs: &str, style: &BoxStyle) -> Option<&'static str> {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         LOOK_PRESETS
             .iter()
             .find(|p| {
@@ -1321,8 +1365,16 @@ impl LookSettings {
                     && (p.title_bar != "band" || (p.band - self.band).abs() < 0.005)
                     && p.align == self.align
                     && p.tabs == tabs
-                    && (p.title_size - self.title_size).abs() < 0.01
-                    && (p.radius - self.radius).abs() < 0.01
+                    && near(p.title_size, self.title_size)
+                    && near(p.radius, self.radius)
+                    && p.weight == self.title_weight
+                    && p.font == self.title_font
+                    && p.outline == self.outline
+                    && (p.outline == "none" || near(p.outline_w, self.outline_w))
+                    && p.style().material == style.material
+                    && p.style().color == style.color
+                    && near(p.opacity, style.opacity)
+                    && (p.plain || near(p.blur, style.blur))
             })
             .map(|p| p.id)
     }

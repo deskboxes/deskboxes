@@ -998,16 +998,8 @@ impl App {
     pub fn side_menu(&mut self, at: Pt) {
         let l = self.lang;
         let s = self.layout.sidebar.clone();
-        let mut add = self.add_widget_entry();
-        if let Some(ch) = add.get_mut("children").and_then(|c| c.as_array_mut()) {
-            for e in ch.iter_mut() {
-                if let Some(id) = e.get("id").and_then(|v| v.as_str()).map(|v| v.replace("dbx.w.add.", "dbx.side.add.")) {
-                    e["id"] = json!(id);
-                }
-            }
-        }
-        add["id"] = json!("dbx.side.addmenu");
-        let mut v = vec![add, json!({ "separator": true })];
+        // (Widgets are added from the gallery: dragged onto the sidebar, or added there.)
+        let mut v = vec![json!({ "id": "dbx.widgets", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WidgetsDots), "glyph": "\u{ECA5}" }), json!({ "separator": true })];
         v.push(json!({ "id": "dbx.side.pinned", "text": tr(l, "Always visible", "Zawsze widoczny"), "glyph": "\u{E718}", "checkable": true, "checked": s.pinned }));
         if !s.pinned {
             v.push(json!({ "id": "dbx.side.openmenu", "text": tr(l, "Opens when you", "Otwiera się, gdy"), "glyph": "\u{E8A7}", "children": [
@@ -1029,11 +1021,6 @@ impl App {
         v.push(json!({ "id": "dbx.side.off", "text": tr(l, "Turn off the sidebar", "Wyłącz pasek boczny"), "glyph": "\u{E711}" }));
         self.pages.menu_own = Some(v);
         self.show_menu(Hit::Empty, at, false, None);
-    }
-
-    /// The desktop menu's entry: the sidebar on or off.
-    pub fn side_toggle_entry(&self) -> Value {
-        json!({ "id": "dbx.side.toggle", "text": tr(self.lang, "Widget sidebar", "Pasek boczny z widżetami"), "glyph": "\u{E8A0}", "checkable": true, "checked": self.layout.sidebar.on })
     }
 
     /// A sidebar command from a menu ("dbx.side.<what>").

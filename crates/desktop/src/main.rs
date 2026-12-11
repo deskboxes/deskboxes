@@ -52,6 +52,7 @@ mod scrollbar;
 mod above;
 mod ahead;
 mod folderbox;
+mod gallery;
 mod guard;
 mod update;
 mod search;
