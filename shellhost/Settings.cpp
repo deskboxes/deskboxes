@@ -3504,7 +3504,11 @@ namespace dbx
                     double now = sv.VerticalOffset();
                     // A new glide starts from where the view is; one under way goes on from its target.
                     double from = st->target >= 0 && std::abs(st->target - now) > 1 ? st->target : now;
-                    double step = std::min(sv.ViewportHeight() * 0.8, 120.0);
+                    // Windows' "lines to scroll at a time" (3), a list row's height each (the native
+                    // lists' 3 rows a notch); "a screen at a time" is most of the list.
+                    UINT lines = 3;
+                    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+                    double step = lines == WHEEL_PAGESCROLL ? sv.ViewportHeight() * 0.9 : std::min(sv.ViewportHeight() * 0.8, std::max(1u, lines) * 32.0);
                     double to = std::clamp(from - delta / 120.0 * step, 0.0, max);
                     e.Handled(true);
                     if (std::abs(to - now) < 0.5) { st->target = -1; return; }
@@ -3512,9 +3516,11 @@ namespace dbx
                     sv.ChangeView(nullptr, to, nullptr, false);
                 })), true);
         }
-        void SmoothAll(mux::DependencyObject const& o)
+        // The pages scroll as WinUI scrolls them (smoothly already); a dropdown's list did not:
+        // its wheel glides (`inList`: inside an open dropdown).
+        void SmoothAll(mux::DependencyObject const& o, bool inList = false)
         {
-            if (auto sv = o.try_as<muxc::ScrollViewer>()) SmoothWheel(sv);
+            if (auto sv = o.try_as<muxc::ScrollViewer>(); sv && inList) SmoothWheel(sv);
             if (auto cb = o.try_as<muxc::ComboBox>(); cb && FirstSmooth(cb))
                 cb.DropDownOpened(Here([w = winrt::make_weak(cb)](auto&&, auto&&)
                     {
@@ -3522,10 +3528,10 @@ namespace dbx
                         if (!cb || !cb.XamlRoot()) return;
                         // (The list is in a popup of its own, outside the page's tree.)
                         for (auto const& pop : mux::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(cb.XamlRoot()))
-                            if (auto child = pop.Child()) SmoothAll(child);
+                            if (auto child = pop.Child()) SmoothAll(child, true);
                     }));
             int n = mux::Media::VisualTreeHelper::GetChildrenCount(o);
-            for (int i = 0; i < n; i++) SmoothAll(mux::Media::VisualTreeHelper::GetChild(o, i));
+            for (int i = 0; i < n; i++) SmoothAll(mux::Media::VisualTreeHelper::GetChild(o, i), inList);
         }
         // After the window's content changed (a page, a group's cards): once it is laid out.
         void SmoothSoon()
