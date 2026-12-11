@@ -58,6 +58,13 @@ impl Service {
         }
     }
 
+    fn expired(self) -> &'static str {
+        match self {
+            Self::Claude => "wClaudeExpired",
+            Self::Codex => "wCodexExpired",
+        }
+    }
+
     fn file(self) -> &'static str {
         match self {
             Self::Claude => ".claude/.credentials.json",
@@ -100,6 +107,9 @@ struct Usage {
 #[derive(Clone, Copy, PartialEq)]
 enum Failed {
     SignIn,
+    // A sign-in that was there and has run out (or was ended): the CLI's own, renewed only
+    // when that CLI runs. (The Claude app's sign-in is its own, not in this file.)
+    Expired,
     RateLimited,
     Request,
 }
@@ -211,9 +221,13 @@ fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<
     let (url, host, token, additional) = match service {
         Service::Claude => {
             let oauth = &auth["claudeAiOauth"];
-            let expiry = oauth["expiresAt"].as_u64().ok_or(Failed::SignIn)?;
-            if u128::from(expiry) <= SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() {
+            if !oauth.is_object() {
                 return Err(Failed::SignIn);
+            }
+            let expiry = oauth["expiresAt"].as_u64().unwrap_or(0);
+            let ended = oauth.get("loginEnded").is_some() || oauth["accessToken"].as_str().is_none_or(str::is_empty);
+            if ended || u128::from(expiry) <= SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() {
+                return Err(Failed::Expired);
             }
             (
                 "https://api.anthropic.com/api/oauth/usage",
@@ -226,7 +240,7 @@ fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<
             let tokens = &auth["tokens"];
             let token = tokens["access_token"].as_str().ok_or(Failed::SignIn)?;
             if jwt_expiry(token).is_some_and(|exp| exp <= now) {
-                return Err(Failed::SignIn);
+                return Err(Failed::Expired);
             }
             let account = tokens["account_id"].as_str().and_then(auth_value).ok_or(Failed::SignIn)?;
             ("https://chatgpt.com/backend-api/wham/usage", "chatgpt.com", Some(token), format!("ChatGPT-Account-Id: {account}\r\n"))
@@ -239,7 +253,7 @@ fn fetch(service: Service, path: &std::path::Path, stop: &AtomicBool) -> Result<
     let headers = format!("Authorization: Bearer {token}\r\n{additional}");
     let bytes = crate::update::web_get_with(url, &[host], &headers).map_err(|e| match e.as_str() {
         "HTTP 429" => Failed::RateLimited,
-        "HTTP 401" | "HTTP 403" => Failed::SignIn,
+        "HTTP 401" | "HTTP 403" => Failed::Expired,
         _ => Failed::Request,
     })?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| Failed::Request)?;
@@ -441,11 +455,12 @@ impl App {
                     self.widget_copy_lines(dc, service.name(), at, look)?;
                     let key = match other {
                         Some(Err(Failed::SignIn)) => service.sign_in(),
+                        Some(Err(Failed::Expired)) => service.expired(),
                         Some(Err(Failed::RateLimited)) => "wRateLimited",
                         Some(Err(Failed::Request)) => "wRequestFailed",
                         _ => "wLoading",
                     };
-                    self.widget_copy_lines(dc, key, Rect::new(at.x, at.y + 20.0, at.w, 58.0), look)?;
+                    self.widget_copy_lines(dc, key, Rect::new(at.x, at.y + 20.0, at.w, (at.h - 34.0).max(58.0)), look)?;
                 }
             }
         }
@@ -496,6 +511,23 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_ended_or_expired_sign_in_is_told_apart_from_none() {
+        let dir = std::env::temp_dir().join(format!("dbx-ai-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("creds.json");
+        let stop = AtomicBool::new(false);
+        let check = |v: Value| {
+            std::fs::write(&file, v.to_string()).unwrap();
+            fetch(Service::Claude, &file, &stop).err()
+        };
+        // As `claude auth status` leaves it once the sign-in has run out.
+        assert!(check(json!({ "claudeAiOauth": { "accessToken": "", "refreshToken": "", "expiresAt": 0, "loginEnded": "x" } })) == Some(Failed::Expired));
+        assert!(check(json!({ "claudeAiOauth": { "accessToken": "abc", "expiresAt": 1000 } })) == Some(Failed::Expired));
+        assert!(check(json!({ "other": 1 })) == Some(Failed::SignIn));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn claude_windows_and_iso_reset() {

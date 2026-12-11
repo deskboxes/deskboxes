@@ -619,6 +619,8 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wAiSignIn", "Open Claude Code or Codex once to sign in.", "Uruchom Claude Code lub Codex i zaloguj się."),
     ("wClaudeSignIn", "Open Claude Code to sign in.", "Uruchom Claude Code i zaloguj się."),
     ("wCodexSignIn", "Open Codex to sign in.", "Uruchom Codex i zaloguj się."),
+    ("wClaudeExpired", "The claude command's sign-in on this PC has ended. Run \"claude auth login\" in a terminal. (The Claude app's own sign-in can't be read.)", "Logowanie polecenia claude na tym PC wygasło. Uruchom \"claude auth login\" w terminalu. (Logowania aplikacji Claude nie da się odczytać.)"),
+    ("wCodexExpired", "Codex's sign-in on this PC has expired. Run codex once to renew it.", "Logowanie Codex na tym PC wygasło. Uruchom raz codex, aby je odnowić."),
     ("wSession", "Session", "Sesja"),
     ("wWeekly", "Weekly", "Tydzień"),
     ("wWeeklyOpus", "Weekly Opus", "Tydzień · Opus"),
