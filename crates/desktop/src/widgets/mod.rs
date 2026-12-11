@@ -2309,6 +2309,7 @@ impl App {
 
     pub fn stop_widget_services(&mut self) {
         self.widget_services(WidgetServices::default(), Instant::now());
+        self.wid.screentime.wait_written(std::time::Duration::from_millis(800));
     }
 
     fn widget_label(&self, key: &str) -> &'static str {

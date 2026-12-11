@@ -4509,8 +4509,8 @@ impl App {
             self.enter_screen(0);
             self.apply_template();
             // Then setup: the look, the desktop, widgets (its window opens with the host).
+            // (Marked as offered when it is answered: closed unanswered, Home offers it.)
             if !self.settings.setup_offered && self.args.desktop_dir.is_none() {
-                self.settings.setup_offered = true;
                 self.settings_page = Some("setup".into());
                 self.send_settings(true, None);
             }
@@ -4773,12 +4773,8 @@ impl App {
                         v
                     }
                 };
-                // A folder box's menu is its folder's (Windows' own, without our View): its view
-                // goes at the top with the box's entries, right under Box settings.
-                if bid.and_then(|id| self.box_by_id(id)).map(|b| b.is_folder()).unwrap_or(false) {
-                    let at = extra.iter().position(|e| e["id"] == "dbx.boxmenu").map(|i| i + 1).unwrap_or(0);
-                    extra.insert(at, json!({ "id": "dbx.viewmenu", "text": t(self.lang, S::ViewMenu), "glyph": "\u{E8A9}", "children": view.clone(), "placement": "top" }));
-                }
+                // (A folder box's menu is its folder's, without our View: its view is in Box
+                // settings, as every box's.)
                 let sort = vec![
                     json!({ "id": "sort.name", "text": "@propsys.dll,-38671" }),
                     json!({ "id": "sort.size", "text": "@propsys.dll,-38657" }),
@@ -5023,7 +5019,7 @@ impl App {
                 json!({ "id": b.id, "title": b.title(), "style": style(&b.style), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
                         "fill": hex(self.box_look(b)), "light": self.box_is_light(b), "active": b.active_tab,
-                        "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>(),
+                        "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "boxColor": t.box_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>(),
                         // (Box settings: what its menus showed.)
                         "locks": { "position": b.locks.position, "size": b.locks.size, "icons": b.locks.icons, "tabs": b.locks.tabs },
                         "view": crate::views::preset_of(b), "folderPath": b.folder_now(), "inSub": b.is_folder() && b.tab_in_sub(b.active_tab),
@@ -5281,6 +5277,16 @@ impl App {
             if id != 0 && ctx.is_none() {
                 return;
             }
+            // (Clicks faster than the window's refresh: a tab removed only while another stays, and
+            // nothing that changes tabs under Lock everything, as the menus did.)
+            let tabs = self.box_by_id(id).map_or(0, |b| b.tabs.len());
+            if key == "dbx.removetab" && tabs < 2 {
+                return;
+            }
+            if self.settings.lock_all && matches!(key, "dbx.removetab" | "dbx.addtab" | "dbx.detachtab") {
+                log::info!("command from the window: {key} refused, everything is locked");
+                return;
+            }
             let key = key.to_string();
             self.on_command(&key, ctx);
             // (A change the window shows: sent to it at once, not when the next change pauses.)
@@ -5299,7 +5305,13 @@ impl App {
                 });
             }
             "opacity" => st.opacity = val.as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32,
-            "blur" => st.blur = val.as_f64().unwrap_or(60.0).clamp(0.0, 200.0) as f32,
+            "blur" => {
+                st.blur = val.as_f64().unwrap_or(60.0).clamp(0.0, 200.0) as f32;
+                // (A solid box, as Paper's and Night's, shows no blur: blur asked for makes it glass.)
+                if st.blur > 0.0 && st.material == deskboxes_core::model::Material::Plain {
+                    st.material = deskboxes_core::model::Material::Mica;
+                }
+            }
             _ => {}
         };
         match (scope, key) {
@@ -5600,9 +5612,17 @@ impl App {
                             pr.apply_to(lk, &mut self.settings.tabs.style, &mut self.settings.default_style);
                             let new = self.settings.default_style.clone();
                             if old != new {
+                                // (On every page and screen: the default is everyone's.)
                                 self.change_layout(|l, _| {
                                     for b in l.boxes.iter_mut().filter(|b| b.style == old) {
                                         b.style = new.clone();
+                                    }
+                                    for c in l.parked.values_mut() {
+                                        if c.boxes.iter().any(|b| b.style == old) {
+                                            for b in std::sync::Arc::make_mut(c).boxes.iter_mut().filter(|b| b.style == old) {
+                                                b.style = new.clone();
+                                            }
+                                        }
                                     }
                                 });
                             }
@@ -6614,7 +6634,8 @@ impl App {
                     let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
                     let cat = c["dbx.rulecat:".len()..].to_string();
                     if let Some(tid) = self.box_by_id(id).and_then(|b| b.tabs.get(tab)).map(|t| t.id) {
-                        let exists = self.layout.rules.iter().any(|r| r.kind == "type" && r.op == cat && r.target == tid);
+                        // (A turned-off rule counts as none: as its check shows it.)
+                        let exists = self.layout.rules.iter().any(|r| r.enabled && r.kind == "type" && r.op == cat && r.target == tid);
                         let its: Vec<Item> = self.items.values().filter(|i| i.source != Source::Folder).cloned().collect();
                         self.change_layout(|l, _| {
                             if exists {
@@ -6634,6 +6655,12 @@ impl App {
             "dbx.settings" => self.send_settings(true, None),
             // A box's own window (the host's Box settings face), for the box right-clicked.
             "dbx.boxsettings" => {
+                // (For the tab right-clicked: the window shows and changes the box's open tab.)
+                if let (Some(id), Some(t)) = (box_id, tab_of(&ctx)) {
+                    if self.box_by_id(id).is_some_and(|b| b.active_tab != t && t < b.tabs.len()) {
+                        self.set_active_tab(id, t);
+                    }
+                }
                 if box_id.is_some() {
                     self.settings_page = Some("boxsettings".into());
                     self.send_settings(true, box_id);

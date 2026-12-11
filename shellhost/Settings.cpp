@@ -2758,13 +2758,19 @@ namespace dbx
         {
             auto colors = g.data.GetNamedArray(L"colors", JsonArray());
             std::wstring items = Opt(L"", Str(L"bsAuto"), curHex.empty());
+            bool known = curHex.empty();
             for (uint32_t i = 0; i < colors.Size(); i++)
             {
                 if (colors.GetAt(i).ValueType() != JsonValueType::Object) continue;
                 auto c = colors.GetObjectAt(i);
                 std::wstring rgb = c.GetNamedString(L"rgb", L"").c_str();
-                items += Opt(std::to_wstring(i), Esc(c.GetNamedString(L"name", L"").c_str()), !curHex.empty() && _wcsicmp(rgb.c_str(), curHex.c_str()) == 0);
+                bool is = !curHex.empty() && _wcsicmp(rgb.c_str(), curHex.c_str()) == 0;
+                known |= is;
+                items += Opt(std::to_wstring(i), Esc(c.GetNamedString(L"name", L"").c_str()), is);
             }
+            // A color picked by hand: shown as itself; Custom... opens the picker.
+            if (!known) items += Opt(L"cur", Esc(curHex), true);
+            items += Opt(L"custom", Str(L"selCustom") + L"&#x2026;", false);
             return ComboOf(name, items, enabled);
         }
 
@@ -2778,7 +2784,7 @@ namespace dbx
             bool folder = o.GetNamedBoolean(L"folder", false);
             auto tabs = o.GetNamedArray(L"tabs", JsonArray());
             auto locks = o.GetNamedObject(L"locks", JsonObject());
-            bool multi = tabs.Size() > 1, tabsLocked = locks.GetNamedBoolean(L"tabs", false);
+            bool multi = tabs.Size() > 1, tabsLocked = locks.GetNamedBoolean(L"tabs", false) || g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"lockAll", false);
             uint32_t active = std::min<uint32_t>((uint32_t)o.GetNamedNumber(L"active", 0), tabs.Size() ? tabs.Size() - 1 : 0);
             std::wstring x;
 
@@ -2984,6 +2990,7 @@ namespace dbx
             { L"organize", L"navOrganize", L"organize" },
             { L"desktop", L"navDesktop", L"desktop" },
             { L"look", L"pageLook", L"lookgroup" },
+            { L"layouts", L"navLayouts", L"pages" },
         };
 
         // A page's top: a picture of the feature on a desktop, and what it does beside it.
@@ -4178,6 +4185,7 @@ namespace dbx
         }
 
         void SwitchPage();
+        void OpenFace(const std::wstring& tag, long long box = 0);
 
         // The page left for another one, kept for going back (a new visit ends the way forward).
         void NoteVisit(const std::wstring& to)
@@ -5080,12 +5088,7 @@ namespace dbx
             {
                 long long id = (long long)v.GetObject().GetNamedNumber(L"id", 0);
                 if (auto b = Find<muxc::Button>(root, L"MapBox_" + std::to_wstring(id)))
-                    b.Click([id](auto&&, auto&&)
-                        {
-                            g.focusExp = L"Box" + std::to_wstring(id) + L"Exp";
-                            g.expanded.insert(id);
-                            GoTo(L"boxes");
-                        });
+                    b.Click([id](auto&&, auto&&) { OpenFace(L"boxsettings", id); });
             }
         }
 
@@ -5563,7 +5566,7 @@ namespace dbx
         }
 
         // Another face (or, from a face, a page of Settings): the window made anew for it.
-        void OpenFace(const std::wstring& tag, long long box = 0)
+        void OpenFace(const std::wstring& tag, long long box)
         {
             if (!g.window) return;
             if (!IsFace(tag) && !IsFace(g.page)) { GoTo(tag); return; }
@@ -5655,8 +5658,8 @@ namespace dbx
             btn(L"BsFolderUp", L"dbx.folderup");
             btn(L"BsFolderChange", L"dbx.fbchange");
             btn(L"BsFolderOpen", L"dbx.folderexplore");
-            OnCombo(root, L"BsTabColor", [id](std::wstring v) { SendCmd(L"dbx.tabcolor:" + v, id); });
-            OnCombo(root, L"BsTabBox", [id](std::wstring v) { SendCmd(L"dbx.tabbox:" + v, id); });
+            OnCombo(root, L"BsTabColor", [id](std::wstring v) { if (v != L"cur") SendCmd(L"dbx.tabcolor:" + v, id); });
+            OnCombo(root, L"BsTabBox", [id](std::wstring v) { if (v != L"cur") SendCmd(L"dbx.tabbox:" + v, id); });
             OnCombo(root, L"BsPage", [id](std::wstring v) { if (!v.empty()) SendCmd(L"dbx.pagebox:" + v, id); });
             OnCombo(root, L"BsView", [id](std::wstring v)
                 {
@@ -8379,10 +8382,9 @@ namespace dbx
             }
             else if (data.HasKey(L"focusBox") && data.GetNamedValue(L"focusBox").ValueType() == JsonValueType::Number)
             {
-                long long id = (long long)data.GetNamedNumber(L"focusBox");
-                g.focusExp = L"Box" + std::to_wstring(id) + L"Exp";
-                g.expanded.insert(id);
-                g.page = L"boxes";
+                // (A box's settings are its own window face now.)
+                g.faceBox = (long long)data.GetNamedNumber(L"focusBox");
+                g.page = FaceBoxData() ? L"boxsettings" : L"boxes";
             }
             // A widget's "Customize": its group; a calendar day's "Add event": the new event, on that day.
             auto wd = data.GetNamedObject(L"widgets", JsonObject());
