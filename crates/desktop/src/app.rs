@@ -3850,6 +3850,7 @@ impl App {
             return;
         }
         self.settings.privacy.on = on;
+        self.clip_privacy_changed();
         log::info!("privacy mode: {on}");
         if on {
             // (Nothing left showing a name: a name being typed, the search's results.)
@@ -5252,6 +5253,9 @@ impl App {
         if scope == "pages" {
             log::info!("setting pages.{key} = {val}");
             return self.apply_pages_setting(key, val);
+        }
+        if scope == "widgetSecret" || (scope == "widget" && key == "githubToken") {
+            return self.apply_widget_secret(key, id, val);
         }
         if scope == "widget" {
             log::info!("setting widget.{key} {id} = {val}");
@@ -8518,6 +8522,7 @@ impl App {
         }
         crate::anim::stop();
         crate::widgets::media::watch(false);
+        self.stop_widget_services();
         self.end_rename(false);
         self.flush_settings();
         self.save();

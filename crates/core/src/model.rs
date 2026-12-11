@@ -707,6 +707,9 @@ pub struct Settings {
     pub calendar: CalendarSettings,
     /// Where the weather and stock widgets get what they show.
     pub sources: SourceSettings,
+    /// GitHub personal access token, encrypted for this Windows user by DPAPI.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub github_token: String,
     /// The desktop's and its icons' menus are Explorer's classic ones (so Nilesoft Shell, if
     /// installed, draws them).
     pub explorer_menus: bool,
@@ -1075,6 +1078,7 @@ impl Default for Settings {
             pages: PagesSettings::default(),
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
+            github_token: String::new(),
         }
     }
 }
@@ -1476,5 +1480,36 @@ mod beta_ping_tests {
         assert!(!t.for_beta(true, || "x".into()));
         assert!(!t.for_beta(false, || "x".into()));
         assert!(t.on && !t.beta && t.id == "id2");
+    }
+}
+
+#[cfg(test)]
+mod look_preset_tests {
+    use super::*;
+
+    #[test]
+    fn every_look_is_recognized_once_applied_and_the_windows_look_is_distinct() {
+        for p in LOOK_PRESETS {
+            let mut look = LookSettings::default();
+            let mut tabs = String::new();
+            let mut style = BoxStyle::default();
+            p.apply_to(&mut look, &mut tabs, &mut style);
+            assert_eq!(look.preset(&tabs, &style), Some(p.id), "{}", p.id);
+            assert_eq!(style, p.style());
+        }
+        let ids: std::collections::HashSet<_> = LOOK_PRESETS.iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), LOOK_PRESETS.len());
+        assert!(ids.contains("windows") && ids.contains("classic"));
+    }
+
+    #[test]
+    fn a_changed_look_is_no_preset() {
+        let p = LOOK_PRESETS.iter().find(|p| p.id == "windows").unwrap();
+        let mut look = LookSettings::default();
+        let mut tabs = String::new();
+        let mut style = BoxStyle::default();
+        p.apply_to(&mut look, &mut tabs, &mut style);
+        look.radius += 3.0;
+        assert_eq!(look.preset(&tabs, &style), None);
     }
 }

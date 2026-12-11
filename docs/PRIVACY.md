@@ -88,5 +88,19 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 ### The widgets' sources
 
 - Each source sees your internet address and the app's name and version (`Deskboxes/<version> (+https://github.com/deskboxes/deskboxes)`), as any website does. These requests keep no cookies and do not follow redirects, so nothing goes to another server.
-- A key goes in a request header (not in the address) and only to its own source's server. It is kept in plain text in `%APPDATA%\Deskboxes\settings.json` on this PC, is never written to the logs, and is left out of exports. Importing a layout keeps the keys you have.
+- A stock data key goes in a request header and only to its own source's server. It is kept in plain text in `%APPDATA%\Deskboxes\settings.json` on this PC, is never written to the logs, and is left out of exports. Importing a layout keeps the keys you have.
 - Twelve Data's, Finnhub's and Yahoo's own privacy policies apply to what they receive. Yahoo's stock data is not an official service.
+
+## Widgets
+
+These widgets start their own work only while a widget of that kind exists, including on another desktop page.
+
+| Widget | What it reads and where it goes |
+| --- | --- |
+| AI usage | Each service is off by default. To offer a service, Deskboxes checks whether its sign-in file exists. With your permission, it reads Claude Code's access token and expiry from %USERPROFILE%\.claude\.credentials.json and sends the token in an HTTPS request header only to api.anthropic.com. With Codex enabled, it reads the Codex CLI access token and account ID from %USERPROFILE%\.codex\auth.json and sends them in HTTPS request headers only to chatgpt.com. Deskboxes reads these files in place. It keeps polling results in memory and leaves sign-in and renewal to the respective CLI. Imported layouts ask for permission again. |
+| Quick controls | Reads and changes the default Windows audio output and the laptop panel or first supported DDC/CI monitor. It reads drive letters, volume labels and USB device IDs, and requests safe removal from Windows when you click Eject. This information stays in memory on your PC. |
+| Clipboard history | Keeps up to 20 recent text entries, including up to five pins, in memory on your PC. Deskboxes skips copies marked private by the source app and pauses capture and hides history in Deskboxes privacy mode. Clear history or remove the last clipboard widget to discard Deskboxes' copy. Restoring an entry puts it on the Windows clipboard with markers that opt it out of Windows clipboard history and cloud sync. |
+| Screen time | Counts foreground time by executable path and friendly app name while the Windows session is unlocked and you've provided input in the last two minutes. It stores daily totals for up to seven calendar days in `screentime.json` beside `snapshot.bin` in your local Deskboxes profile. The file stays on your PC. |
+| GitHub | Sends your personal access token in an HTTPS header only to api.github.com to read unread notifications and your contribution calendar. Windows DPAPI encrypts the token for your Windows account in `settings.json`. Layout exports omit it. Notification details and the calendar stay in memory. Clicking a notification opens its GitHub web page in your browser. Deskboxes may first look up the page address on api.github.com. Remove the token in Settings › Widgets to stop requests and delete the stored token. |
+
+These requests use HTTPS without redirects or cookies. Anthropic, OpenAI and GitHub see your IP address and the Deskboxes user agent when you enable their corresponding features.
