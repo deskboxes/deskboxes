@@ -227,7 +227,6 @@ pub enum S {
     ElevatedBody,
     UpdateFailedTitle,
     UpdateFailedBody,
-    TurnOffDots,
     TurnOffTitle,
     TurnOffBody,
     TurnOffOk,
@@ -847,8 +846,6 @@ pub fn t(lang: Lang, s: S) -> &'static str {
         (Lang::En, ImportOk) => "Import",
         (Lang::Pl, ImportBad) => "To nie jest plik eksportu Deskboxes albo jest uszkodzony.",
         (Lang::En, ImportBad) => "This is not a Deskboxes export, or it is damaged.",
-        (Lang::Pl, TurnOffDots) => "Wyłącz Deskboxes…",
-        (Lang::En, TurnOffDots) => "Turn off Deskboxes…",
         (Lang::Pl, TurnOffTitle) => "Wyłączyć Deskboxes?",
         (Lang::En, TurnOffTitle) => "Turn off Deskboxes?",
         (Lang::Pl, TurnOffBody) => "Twoje ikony wrócą na zwykły pulpit, a Deskboxes się zamknie. Pola zostaną zachowane: włączysz go ponownie z menu pulpitu albo z menu Start.",
@@ -2267,6 +2264,7 @@ mod tests {
         assert_eq!(Lang::pick("", 0x0415), Lang::Pl);
         assert_eq!(Lang::pick("", 0x0409), Lang::En);
         assert_eq!(Lang::pick("en", 0x0415), Lang::En);
+        assert_eq!(t(Lang::En, S::Disable), "Turn off Deskboxes");
         assert_eq!(t(Lang::Pl, S::Disable), "Wyłącz Deskboxes");
     }
 }

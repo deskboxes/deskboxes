@@ -5035,7 +5035,7 @@ impl App {
                     }
                     sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": "\u{E713}" }));
                     sub.push(json!({ "separator": true }));
-                    sub.push(json!({ "id": "dbx.turnoff", "text": t(self.lang, S::TurnOffDots), "glyph": "\u{E7E8}" }));
+                    sub.push(json!({ "id": "dbx.turnoff", "text": t(self.lang, S::Disable), "glyph": "\u{E7E8}" }));
                     extra.push(json!({ "id": "dbx.menu", "text": t(self.lang, S::BoxesSubmenu), "placement": "beforeNew", "children": sub, "icon": format!("{},0", std::env::current_exe().unwrap_or_default().display()) }));
                 }
                 let _ = (at, new_rect);
