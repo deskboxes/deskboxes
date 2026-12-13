@@ -196,12 +196,8 @@ impl App {
 
     /// The folder box whose back arrow is at `p`.
     pub fn folder_back_at(&self, p: Pt) -> Option<u32> {
-        for b in self.layout.boxes.iter().rev() {
-            if self.shown_rect(b).contains(p) {
-                return self.folder_back_rect(b).filter(|r| r.inflate(2.0).contains(p)).map(|_| b.id);
-            }
-        }
-        None
+        let (b, _) = self.box_at(p, 0.0, None)?;
+        self.folder_back_rect(b).filter(|r| r.inflate(2.0).contains(p)).map(|_| b.id)
     }
 
 
