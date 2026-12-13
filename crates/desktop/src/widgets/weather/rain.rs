@@ -29,29 +29,29 @@ const PLANES: [RainPlane; 3] = [
         speed: 157.0,
         length: 10.0,
         blur: 0.77,
-        opacity: 0.47,
+        opacity: 0.64,
     },
     RainPlane {
         count: 220.0,
         speed: 253.0,
         length: 19.0,
         blur: 0.83,
-        opacity: 0.66,
+        opacity: 0.84,
     },
     RainPlane {
         count: 54.0,
         speed: 410.0,
         length: 29.0,
         blur: 1.95,
-        opacity: 0.40,
+        opacity: 0.60,
     },
 ];
 
 fn rain_intensity(code: u32) -> usize {
     match code {
         51..=57 => 0,
-        61 | 80 => 1,
-        65 | 82 | 95..=99 => 3,
+        61 | 66 | 80 => 1,
+        65 | 67 | 82 | 96..=99 => 3,
         _ => 2,
     }
 }
@@ -61,8 +61,8 @@ fn rain_intensity(code: u32) -> usize {
 /// `dark`: slate streaks, for light glass (pale ones would not show on it).
 fn airborne_texture(plane: usize, intensity: usize, dark: bool) -> IconImage {
     let style = &PLANES[plane];
-    let density = [0.74, 0.79, 1.0, 1.36][intensity];
-    let length_scale = [0.52, 0.81, 1.0, 1.13][intensity];
+    let density = [1.1, 0.84, 1.12, 1.62][intensity];
+    let length_scale = [0.63, 0.88, 1.0, 1.13][intensity];
     let n = RAIN_PIXELS as i32;
     let mut alpha = vec![0.0f32; (n * n) as usize];
     for i in 0..(style.count * density) as u32 {
@@ -71,9 +71,9 @@ fn airborne_texture(plane: usize, intensity: usize, dark: bool) -> IconImage {
         let y = hash01(seed, 92) * n as f32;
         let length = style.length * length_scale * (0.32 + hash01(seed, 93).powf(1.7) * 1.36);
         let width = style.blur * (0.62 + 0.76 * hash01(seed, 94));
-        let slant = (hash01(seed, 95) - 0.50) * (0.23 + 0.11 * plane as f32);
-        let curl = (hash01(seed, 96) - 0.50) * 5.2;
-        let brightness = style.opacity * (0.33 + 0.67 * hash01(seed, 97));
+        let slant = (hash01(seed, 95) - 0.50) * (0.073 + 0.031 * plane as f32);
+        let curl = (hash01(seed, 96) - 0.50) * 1.1;
+        let brightness = style.opacity * (0.47 + 0.53 * hash01(seed, 97));
         for row in y.floor() as i32..(y + length).ceil() as i32 {
             let p = ((row as f32 + 0.5 - y) / length).clamp(0.0, 1.0);
             let center = x + slant * length * p + curl * p * (1.0 - p);
@@ -88,7 +88,7 @@ fn airborne_texture(plane: usize, intensity: usize, dark: bool) -> IconImage {
             }
         }
     }
-    let [b, g, r] = if dark { [128.0, 102.0, 84.0] } else { [244.0, 222.0, 202.0] };
+    let [b, g, r] = if dark { [128.0, 102.0, 84.0] } else { [255.0, 245.0, 230.0] };
     let bgra = alpha
         .into_iter()
         .flat_map(|a| {
@@ -172,10 +172,10 @@ fn bead(variant: usize) -> IconImage {
             let edge = ((1.01 - d) * 28.0).clamp(0.0, 1.0);
             let rim = (-((d - 0.90) * 10.0).powi(2)).exp();
             let reflected_cloud = (-((v + 0.16 + 0.28 * u) * 4.2).powi(2)).exp();
-            let shade = (0.07 + 0.49 * rim + 0.22 * reflected_cloud).min(1.0);
-            let specular = (-((u + 0.29) * 3.8).powi(2) - ((v + 0.48) * 6.5).powi(2)).exp();
+            let shade = (0.025 + 0.31 * rim + 0.14 * reflected_cloud).min(1.0);
+            let specular = (-((u - 0.29) * 3.8).powi(2) - ((v + 0.48) * 6.5).powi(2)).exp();
             let horizon = rim * (v * 1.3).clamp(0.0, 1.0);
-            let light = (0.98 * specular + 0.75 * horizon).min(1.0);
+            let light = (0.87 * specular + 0.51 * horizon).min(1.0);
             bgra.extend_from_slice(&wet_pixel(shade, light, edge));
         }
     }
@@ -187,6 +187,9 @@ impl App {
         let intensity = rain_intensity(code);
         let mut layers = self.wid.weather_rain_layers.borrow_mut();
         let y = at.y + at.h * 0.5;
+        let slope = -0.115 + 0.045 * super::scene::wind(t);
+        let frozen = matches!(code, 56 | 57 | 66 | 67 | 96 | 99);
+        let drag = if frozen { 0.67 } else { 1.0 };
         for (i, plane) in PLANES.iter().enumerate() {
             let slot = &mut layers[usize::from(dark)][intensity][i];
             if slot.is_none() {
@@ -196,11 +199,20 @@ impl App {
             let depth = i as f32;
             let phase = t * (0.73 + depth * 0.27) + depth * 1.23;
             let gust = phase.sin() + 0.42 * (phase * 0.61 + 0.8).sin();
-            let lean = -0.035 - depth * 0.033 + gust * (0.055 + depth * 0.025);
-            let sway = -t * (8.0 + depth * 7.0) - 13.0 * phase.cos();
-            let speed = plane.speed * [0.66, 0.92, 1.0, 1.17][intensity];
-            let left = at.x + (sway - 55.0).rem_euclid(RAIN_DIP) - RAIN_DIP - 55.0;
-            let top = at.y + (t * speed + depth * 107.0).rem_euclid(RAIN_DIP) - RAIN_DIP;
+            let lean = slope * drag + gust * 0.012;
+            let speed = plane.speed * [0.63, 0.92, 1.0, 1.14][intensity] * if frozen { 1.23 } else { 1.0 };
+            // Shearing the vertically scrolling tile already moves each drop
+            // along the streak. Only add a little independent lateral drift.
+            let sway = 11.0 * phase.cos() + depth * 97.0;
+            // Short, fast tracks in the near plane distinguish hail from rain.
+            let pitch = RAIN_DIP * match (code, i) {
+                (99, 2) => 0.33,
+                (96, 2) => 0.48,
+                (56 | 57 | 66 | 67, 2) => 0.74,
+                _ => 1.0,
+            };
+            let left = at.x + (sway + 55.0).rem_euclid(RAIN_DIP) - RAIN_DIP - 55.0;
+            let top = at.y + (t * speed + depth * 107.0).rem_euclid(pitch) - pitch;
             let opacity = (strength * (0.93 + 0.07 * gust)).clamp(0.0, 1.0);
             let matrix = Matrix3x2 {
                 M11: 1.0,
@@ -215,10 +227,10 @@ impl App {
                 while top < at.bottom() {
                     let mut left = left;
                     while left < at.right() + 55.0 {
-                        r::draw_bitmap(dc, layer, r::rect(left, top, RAIN_DIP, RAIN_DIP), opacity);
+                        r::draw_bitmap(dc, layer, r::rect(left, top, RAIN_DIP, pitch), opacity);
                         left += RAIN_DIP;
                     }
-                    top += RAIN_DIP;
+                    top += pitch;
                 }
                 Ok(())
             })?;
@@ -250,7 +262,7 @@ impl App {
         let layer = self.gpu.offscreen(w as u32, h as u32, |dc| {
             for i in 0..count {
                 let depth = hash01(i, 62);
-                let size = 1.9 + depth.powi(3) * 10.1;
+                let size = 1.5 + depth.powi(3) * 8.1;
                 let x = hash01(i, 63).powf(0.82) * w;
                 let y = hash01(i, 64).powf(1.09) * h;
                 draw_bead(dc, &drops[i as usize % 3], x, y, size, size * (0.87 + 0.30 * depth), 0.49 + 0.51 * depth);
@@ -267,10 +279,10 @@ impl App {
         let pane = self.wet_pane(w, intensity, &drops)?;
         r::draw_bitmap(dc, &pane, gfx::rf(at), strength);
 
-        let running = if code <= 57 {
+        let running = if code <= 57 || intensity == 0 {
             1
-        } else if at.h > 220.0 {
-            4
+        } else if intensity == 1 {
+            2
         } else {
             3
         };
@@ -287,9 +299,9 @@ impl App {
             }
             let image = slot.as_ref().unwrap();
             let start = at.y + at.h * (0.03 + 0.27 * hash01(i + pass * 7, 75));
-            let x = at.x + at.w * (0.11 + 0.80 * hash01(i + pass * 11, 76));
+            let x = at.x + at.w * (0.49 + 0.46 * hash01(i + pass * 11, 76));
             let distance = at.bottom() + 16.0 - start;
-            let drop_size = 5.7 + 5.8 * hash01(i, 77);
+            let drop_size = 4.7 + 4.5 * hash01(i, 77);
             let offset = |y| x + (center(seed, y) - 0.5) * TRAIL_DIP;
             // A drop swells where it pinned, releases, then briefly slows as it
             // wets another patch. Its residual film stays after it leaves the pane.
@@ -338,4 +350,19 @@ impl App {
 
 fn draw_bead(dc: &Dc, b: &Bitmap, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
     r::draw_bitmap(dc, b, r::rect(x - w * 0.5, y - h * 0.5, w, h), opacity);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rain_and_freezing_rain_use_the_correct_texture_density() {
+        for [light, heavy] in [[61, 65], [66, 67], [80, 82], [95, 97]] {
+            assert!(rain_intensity(light) < rain_intensity(heavy));
+        }
+        for code in [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 97, 99] {
+            assert!(rain_intensity(code) < 4);
+        }
+    }
 }

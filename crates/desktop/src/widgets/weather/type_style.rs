@@ -1,7 +1,7 @@
-use super::{gfx, App, Color, Dc, Look, Paint, Widget};
+use super::{gfx, App, Color, Dc, Look, Widget};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_render::{self as r, rgba, Bitmap};
-use gfx::{alpha, mix, Face, Line};
+use gfx::{mix, Face, Line};
 use std::collections::HashMap;
 
 const MASK_SCALE: f32 = 3.0;
@@ -24,14 +24,13 @@ pub(super) struct WeatherText<'a> {
     app: &'a App,
     pub dc: &'a Dc,
     glass: bool,
-    custom: bool,
     contrast_edge: f32,
 }
 
 impl<'a> WeatherText<'a> {
     pub fn new(app: &'a App, dc: &'a Dc, w: &Widget, look: &Look) -> Self {
         let glass = liquid(w);
-        let contrast_edge = if app.weather_has_scene(w) {
+        let contrast_edge = if !app.weather_has_scene(w) && look.bg != super::Bg::None {
             (1.0 - look.opacity / 0.56).clamp(0.0, 1.0)
         } else {
             0.0
@@ -40,7 +39,6 @@ impl<'a> WeatherText<'a> {
             app,
             dc,
             glass,
-            custom: gfx::hex(w.opt("text")).is_some(),
             contrast_edge,
         }
     }
@@ -59,46 +57,19 @@ impl<'a> WeatherText<'a> {
         let x = x - line.w * align;
         let top = y - line.base;
         let light = gfx::lum(c) >= 0.48;
-        if self.contrast_edge > 0.0 && (!self.glass || size < 24.0) {
+        if self.contrast_edge > 0.0 {
             let v = if light { 0 } else { 255 };
             let edge = rgba(v, v, v, c.a * self.contrast_edge * 0.74);
             for (dx, dy) in [(-0.74, 0.0), (0.74, 0.0), (0.0, -0.74), (0.0, 0.9)] {
                 r::draw_text(self.dc, &line.l, x + dx, top + dy, edge)?;
             }
         }
-        if !self.glass {
-            r::draw_text(self.dc, &line.l, x, top, c)?;
-            return Ok(line.w);
-        }
-        let white = rgba(255, 255, 255, c.a);
-        let black = rgba(0, 0, 0, c.a);
-        if size >= 24.0 {
+        // Keep small type at the exact ink color used by the contrast solver.
+        if self.glass && size >= 24.0 {
             self.glass_word(s, face, size, weight, max_w, &line, x, top, c)?;
-            return Ok(line.w);
-        }
-
-        // Small labels keep a strong core and a narrow highlight.
-        r::draw_text(self.dc, &line.l, x - 0.10, top - 0.26, alpha(white, 0.28))?;
-
-        let (cap, lens, sheen, toe) = if self.custom {
-            // Keep the selected hue. Bias facets toward the same contrast pole.
-            let pole = if light { white } else { black };
-            (mix(c, pole, 0.18), c, mix(c, pole, 0.09), mix(c, pole, 0.16))
-        } else if light {
-            let tint = 0.14;
-            (mix(c, white, 0.8), mix(c, black, tint), mix(c, white, 0.38), mix(c, black, tint * 0.6))
         } else {
-            let tint = 0.08;
-            (mix(c, white, tint), mix(c, black, 0.19), mix(c, white, tint * 0.65), mix(c, black, 0.32))
-        };
-        let paint = Paint::linear(
-            x,
-            y - size * 0.77,
-            x + (line.w * 0.08).min(8.0),
-            y + size * 0.03,
-            &[(0.0, cap), (0.32, cap), (0.52, lens), (0.76, sheen), (1.0, toe)],
-        );
-        self.dc.painted_text(&line.l, x, top, paint, false, None)?;
+            r::draw_text(self.dc, &line.l, x, top, c)?;
+        }
         Ok(line.w)
     }
 
@@ -161,13 +132,13 @@ fn glass_pixels(mut mask: Vec<u8>, w: u32, h: u32, ink: Color) -> IconImage {
     let white = rgba(255, 255, 255, ink.a);
     let black = rgba(0, 0, 0, ink.a);
     let interior = ink;
-    let lower_edge = mix(ink, black, if light { 0.32 } else { 0.12 });
+    let lower_edge = mix(ink, black, if light { 0.10 } else { 0.04 });
     for (i, p) in mask.chunks_exact_mut(4).enumerate() {
         let a = coverage[i] as f32 / 255.0;
         let (x, y) = (i as i32 % width, i as i32 / width);
         if a == 0.0 {
             // Cast a tight shadow outside the silhouette, leaving the glass center clear.
-            let shadow = (0.25 * sample(x - 1, y - 2) as f32 + 0.17 * sample(x, y - 1) as f32) * ink.a;
+            let shadow = (0.12 * sample(x - 1, y - 2) as f32 + 0.09 * sample(x, y - 1) as f32) * ink.a;
             p[..3].fill(0);
             p[3] = shadow.round() as u8;
             continue;
@@ -194,10 +165,10 @@ fn glass_pixels(mut mask: Vec<u8>, w: u32, h: u32, ink: Color) -> IconImage {
         let facing = (-0.50 * normal.0 - 0.87 * normal.1) / normal_len;
         let gloss = facing.max(0.0).powf(1.2);
         let bounce = (-facing).max(0.0);
-        let reflected = mix(lower_edge, white, gloss * if light { 0.96 } else { 0.56 });
+        let reflected = mix(lower_edge, white, gloss * if light { 0.94 } else { 0.16 });
         let c = mix(interior, reflected, rim.sqrt());
-        let core = if light { 0.65 } else { 0.72 };
-        let transmission = core + rim.sqrt() * (0.32 + 0.30 * gloss + 0.16 * bounce);
+        let core = if light { 0.89 } else { 0.92 };
+        let transmission = core + rim.sqrt() * (0.10 + 0.10 * gloss + 0.05 * bounce);
         let a = a * ink.a * transmission.min(1.0);
         for (dst, src) in p.iter_mut().zip([c.b * a, c.g * a, c.r * a, a]) {
             *dst = (src * 255.0).round() as u8;
