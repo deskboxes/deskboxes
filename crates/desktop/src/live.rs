@@ -5,8 +5,8 @@
 //! and our windows stay over it and over Explorer's icon view, wherever that goes (asked for a place
 //! for such a window, Explorer before Windows 11 24H2 moves its icon view into another one).
 //!
-//! Found by looking, when something says it may have changed: a window given another parent (how
-//! they come), the windows of a program found (how they go), another window in front, and a few
+//! Found by looking, when something says it may have changed: a window given another parent or shown
+//! there (how they come: Wallpaper Engine gives its window to Explorer hidden, and shows it later), the windows of a program found (how they go), another window in front, and a few
 //! times after the start. Nothing is looked at while nothing happens.
 
 use crate::app::{App, T_LIVE};
@@ -33,6 +33,8 @@ pub struct Live {
     found: Vec<Found>,
     /// Global parent-change hook.
     parent_hook: HWINEVENTHOOK,
+    /// Global hook for windows shown (one under Explorer's wallpaper window).
+    show_hook: HWINEVENTHOOK,
     /// Each program's windows are watched.
     hooks: Vec<(u32, HWINEVENTHOOK)>,
     /// Looked at last.
@@ -43,15 +45,19 @@ pub struct Live {
     later_at: Option<Instant>,
     /// The compositor's glass could not be had.
     pub no_glass: bool,
+    /// Looks still to come, a second apart, after a window there changed (it may be sized after).
+    pub again: u8,
     /// Those Explorer's icon view was told of (`live_unveil`).
     unveiled: Vec<isize>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        if !self.parent_hook.is_invalid() {
-            let _ = unsafe { UnhookWinEvent(self.parent_hook) };
-            self.parent_hook = HWINEVENTHOOK::default();
+        for h in [&mut self.parent_hook, &mut self.show_hook] {
+            if !h.is_invalid() {
+                let _ = unsafe { UnhookWinEvent(*h) };
+                *h = HWINEVENTHOOK::default();
+            }
         }
         for (_, h) in self.hooks.drain(..) {
             let _ = unsafe { UnhookWinEvent(h) };
@@ -147,7 +153,7 @@ unsafe fn tell() {
     let _ = PostMessageW(Some(HWND(TARGET.load(SeqCst) as _)), WM_APP_LIVE, WPARAM(0), LPARAM(0));
 }
 
-/// A window (of any program) has another parent.
+/// A window (of any program) has another parent, or was shown: one in Explorer's wallpaper window.
 unsafe extern "system" fn on_parent(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, _: i32, _: u32, _: u32) {
     if object != OBJID_WINDOW.0 || h.is_invalid() {
         return;
@@ -179,6 +185,12 @@ impl App {
             } else {
                 self.live.parent_hook = h;
             }
+            // (A window given to Explorer hidden is not one yet: when it is shown it is. Looked at
+            // only for windows there, as above.)
+            let h = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_parent), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            if !h.is_invalid() {
+                self.live.show_hook = h;
+            }
         }
         // (They start at sign-in too, and can take their time.)
         // (Looked at about 1, 3, 7, 15, 35 and 95 s after the start: closer early on, when most start.)
@@ -191,9 +203,11 @@ impl App {
     pub fn live_stop(&mut self) {
         TARGET.store(0, SeqCst);
         KNOWN.lock().unwrap_or_else(|p| p.into_inner()).clear();
-        if !self.live.parent_hook.is_invalid() {
-            let _ = unsafe { UnhookWinEvent(self.live.parent_hook) };
-            self.live.parent_hook = HWINEVENTHOOK::default();
+        for h in [&mut self.live.parent_hook, &mut self.live.show_hook] {
+            if !h.is_invalid() {
+                let _ = unsafe { UnhookWinEvent(*h) };
+                *h = HWINEVENTHOOK::default();
+            }
         }
         for (_, h) in self.live.hooks.drain(..) {
             let _ = unsafe { UnhookWinEvent(h) };
@@ -263,6 +277,11 @@ impl App {
                 let rem = (due - now).as_millis().clamp(50, u32::MAX as u128) as u32;
                 self.live_soon(rem);
             }
+        }
+        // (Sooner than the startup's next look: that one is kept by `later_at`.)
+        if self.live.again > 0 {
+            self.live.again -= 1;
+            self.live_soon(1000);
         }
     }
 

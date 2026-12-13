@@ -9887,7 +9887,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_LIVE => {
-                // (A few come together; what it does to the windows is done by then.)
+                // (A few come together; what it does to the windows is done by then. Twice more after:
+                // a window shown small may be given the screen later.)
+                app.live.again = 2;
                 app.live_soon(150);
                 Some(LRESULT(0))
             }
