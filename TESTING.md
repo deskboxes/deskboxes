@@ -14,7 +14,7 @@ Two parts:
   setting, and Deskboxes only switches it.
 - **Uninstall:** `deskboxes --uninstall`. It restores the icons and removes the autostart entry.
 - **Turn off without uninstalling:** the desktop background menu → Deskboxes → Deskboxes
-  settings → App → Disable Deskboxes. It stays off across reboots (autostart does not bring it back). Starting Deskboxes
+  settings → General → Turn off Deskboxes. It stays off across reboots (autostart does not bring it back). Starting Deskboxes
   from the Start menu, or setup's "Open Deskboxes now", turns it on again (`--enable`).
 - **Layout and data live in:**
   - `%APPDATA%\Deskboxes\` for settings, layouts and backups
@@ -290,7 +290,7 @@ Polish following Windows' display language (`--lang pl|en` to force one).
     "Also remove my boxes and settings" off, `%APPDATA%\Deskboxes` stays. Afterwards the
     desktop shows the usual icons, the install folder is gone (a few seconds after Close), and
     Deskboxes is gone from Start and from Installed apps.
-76. Deskboxes › Disable Deskboxes, then start it from Start: it is on again (`--enable`).
+76. Deskboxes › Turn off Deskboxes, then start it from Start: it is on again (`--enable`).
 77. Quiet use (for scripts): `DeskboxesSetup.exe --quiet [--dir DIR] [--no-autostart]
     [--no-start-menu] [--launch]`; `uninstall.exe --uninstall --quiet [--remove-data]`. Exit
     codes 0 done, 1 failed, 2 Deskboxes could not be closed, 3 nothing to install. Log:

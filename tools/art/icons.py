@@ -214,6 +214,17 @@ def menus(n):
             f'<rect x="11" y="34" width="26" height="5" rx="2.5" fill="#7D8EA2"/>')
 
 
+@icon([('#FAFDFF', '#BACFFF'), ('#37D6FF', '#174BEA'), ('#BC67FF', '#5C20DC')])
+def window(n):
+    # A window with two color sliders. Keep the thumbs distinct at navigation size.
+    return (f'<rect x="2" y="5" width="44" height="38" rx="7" fill="{g(n, 0)}" stroke="#7196D2" stroke-width="1"/>'
+            f'<path d="M9 5h30a7 7 0 0 1 7 7v3H2v-3a7 7 0 0 1 7-7z" fill="{g(n, 1)}"/>'
+            f'<rect x="7" y="8.5" width="12" height="3" rx="1.5" fill="{WHITE}"/>'
+            f'<path d="M10 23H38M10 34H38" stroke="#748CC1" stroke-width="3.5" stroke-linecap="round"/>'
+            f'<circle cx="18" cy="23" r="5" fill="{g(n, 1)}"/>'
+            f'<circle cx="31" cy="34" r="5" fill="{g(n, 2)}"/>')
+
+
 @icon([YELLOW, ORANGE])
 def touches(n):
     star = lambda cx, cy, r: (f'M{cx} {cy - r}C{cx + r * .18} {cy - r * .18} {cx + r * .18} {cy - r * .18} {cx + r} {cy}'

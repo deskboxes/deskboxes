@@ -647,9 +647,7 @@ namespace dbx
             return x + L"</Grid></Border>";
         }
 
-        // This window's look (as PowerToys' Appearance & behavior: the app's theme first): a group
-        // on Appearance (it was on App until round 38).
-        std::wstring WindowLookRows()
+        std::wstring PageWindow()
         {
             std::wstring x;
             {
@@ -1810,8 +1808,6 @@ namespace dbx
             x += Card(L"&#xE7B3;", Str(L"titlesHover"), Str(L"titlesHoverDesc"), Toggle(L"TitlesHover", lk.GetNamedBoolean(L"titlesHover", false)));
             x += Card(L"&#xE8CB;", Str(L"scrollHover"), Str(L"scrollHoverDesc"), Toggle(L"ScrollHover", lk.GetNamedBoolean(L"scrollHover", false)));
             page += group(L"LookControls", L"&#xE712;", L"boxControlsGroup", std::move(x));
-            g.indexGroup = L"LookWindow";
-            page += group(L"LookWindow", L"&#xE737;", L"winLookGroup", WindowLookRows());
             g.indexGroup.clear();
             page += Card(L"&#xE777;", Str(L"boxReset"), Str(L"boxResetDesc"), Btn(L"LookReset", Str(L"boxResetButton")));
             page += Card(L"&#xE8B3;", Str(L"applyAll"), Str(L"applyAllDesc"), Btn(L"ApplyAll", Str(L"apply")));
@@ -3157,6 +3153,7 @@ namespace dbx
             { L"blend", L"blend", L"&#xE81E;", PageBlend, L"look", true, L"heroBlend", L"blend" },
             { L"select", L"pageSelect", L"&#xE8B3;", PageSelect, L"look", false, L"heroSelect", nullptr },
             { L"menus", L"pageMenus", L"&#xE700;", PageMenus, L"look", false, L"heroMenus", nullptr },
+            { L"window", L"pageWindow", L"&#xE737;", PageWindow, L"look", false, L"heroWindow", nullptr },
             { L"touches", L"pageTouches", L"&#xE945;", PageTouches, L"look", false, L"touchesDesc", nullptr },
             { L"welcome", L"pageSetup", L"&#xF133;", PageWelcome, nullptr, false, nullptr, nullptr },
             { L"bug", L"pageBug", L"&#xEBE8;", PageBug, nullptr, false, L"bugIntro", nullptr },
@@ -3465,7 +3462,7 @@ namespace dbx
                        L"</NavigationViewItem.Icon>" + (kids.empty() ? L"" : L"<NavigationViewItem.MenuItems>" + kids + L"</NavigationViewItem.MenuItems>") + L"</NavigationViewItem>";
             };
             // Home; a line; Desktop (desktop pages there too), Appearance, Widgets, Sorting rules,
-            // Saved layouts, App (round 35: seven
+            // Saved layouts, General (round 35: seven
             // places instead of three groups of 27 pages); at the bottom of the pane, as in
             // Windows' own apps, Updates, Report a bug and About (a line above them).
             auto group = [&](const wchar_t* id)
@@ -7085,9 +7082,10 @@ namespace dbx
                         b.Click([id](auto&&, auto&&) { OpenFace(L"boxsettings", id); });
                 }
             }
+            else if (p == L"window")
+                WireWindowLook(root);
             else if (p == L"look")
             {
-                WireWindowLook(root);
                 g.lookRoot = winrt::make_weak(root);
                 for (auto const& pv : g.data.GetNamedObject(L"look", JsonObject()).GetNamedArray(L"presets", JsonArray()))
                 {
@@ -7107,7 +7105,7 @@ namespace dbx
                             PaintBoxSample();
                             Send(L"tabs", 0, L"style", style);
                         });
-                for (auto name : { L"LookSurface", L"LookTitles", L"LookControls", L"LookWindow" })
+                for (auto name : { L"LookSurface", L"LookTitles", L"LookControls" })
                     if (auto ex = Find<muxc::Expander>(root, name))
                     {
                         ex.Expanding([name](auto&&, auto&&) { g.lookGroups.insert(name); });

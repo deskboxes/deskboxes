@@ -1179,7 +1179,7 @@ pub enum Ask {
     Nilesoft,
     /// Turn the usage ping on? (once, `App::telemetry_offer`)
     Telemetry,
-    /// Turn Deskboxes off? (the desktop menu, Settings › App)
+    /// Turn Deskboxes off? (the desktop menu, Settings › General)
     TurnOff,
 }
 

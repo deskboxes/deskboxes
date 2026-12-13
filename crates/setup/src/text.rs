@@ -157,8 +157,8 @@ pub fn t(l: Lang, k: T) -> &'static str {
             "Ta kopia instalatora nie zawiera plików do zainstalowania. Pełny instalator tworzy build.ps1 ‑Installer.",
         ),
         ErrRunning => (
-            "Deskboxes is still running and could not be closed. Close it (right-click the desktop › Deskboxes › Deskboxes settings › App › Disable Deskboxes) and try again.",
-            "Deskboxes nadal działa i nie udało się go zamknąć. Zamknij go (prawy przycisk na pulpicie › Deskboxes › Ustawienia Deskboxes › Aplikacja › Wyłącz Deskboxes) i spróbuj ponownie.",
+            "Deskboxes is still running and could not be closed. Close it (right-click the desktop › Deskboxes › Deskboxes settings › General › Turn off Deskboxes) and try again.",
+            "Deskboxes nadal działa i nie udało się go zamknąć. Zamknij go (prawy przycisk na pulpicie › Deskboxes › Ustawienia Deskboxes › Ogólne › Wyłącz Deskboxes) i spróbuj ponownie.",
         ),
         ErrShortcut => ("Deskboxes was installed, but its Start menu shortcut couldn't be made. Try again, or open Deskboxes from its folder.", "Deskboxes zostało zainstalowane, ale nie udało się utworzyć skrótu w menu Start. Spróbuj ponownie albo otwórz Deskboxes z jego folderu."),
         ErrFilesLeft => ("{} files couldn't be removed, for example {}. Close any program that uses them and run the uninstaller again. Your layouts and settings were kept.", "Nie udało się usunąć plików: {}, na przykład {}. Zamknij programy, które ich używają, i uruchom deinstalator ponownie. Twoje układy i ustawienia zostały zachowane."),

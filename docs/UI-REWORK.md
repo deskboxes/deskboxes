@@ -17,7 +17,7 @@ The host has a single WinUI window. Its state (`g` in `Settings.cpp`) drives the
 | **Settings** | Tray, desktop menu, search | As before |
 | **Box settings** | The box's right-click menu (its only Deskboxes entry), the box list in Settings | Compact, beside the box |
 | **Widgets** (gallery) | Desktop menu › Widgets…, a widget's or the sidebar's menu | Medium |
-| **Setup** | First start, the one-time offer, Settings › App › Run setup again | Medium, fixed |
+| **Setup** | First start, the one-time offer, Settings › General › Run setup again | Medium, fixed |
 
 Asking for another face while the window is open switches it, and the window moves and resizes for that face. Every face uses the same cards, controls and styles (docs/SETTINGS-DESIGN.md), so they look like one app.
 
@@ -29,11 +29,11 @@ The pages stay as they were, so every link from the core, the menus and search k
 
 - **Home**, with the one-time setup offer for existing users.
 - **Desktop** (group): Boxes (one row per box, opening its Box settings), Tabs, Roll-up, A–Z index, Folder boxes, Locks, Boxes above windows, Hide all, Search, Privacy mode.
-- **Appearance** (group): Looks (presets and fine-tuning), Box colors, Icons, Blend into wallpaper, Selection, Menus, Little touches.
+- **Appearance** (group): Box looks, Icons, Blend into wallpaper, Selection, Menus, Settings window, Little touches.
 - **Widgets**, with Widget sidebar under it. Its page opens the gallery instead of listing its own add buttons; each widget's options stay here.
 - **Sorting rules.**
 - **Layouts** (group): Desktop pages, Saved layouts.
-- **App** (was General): Run setup, language, start with Windows, menus provider, usage data.
+- **General**: Run setup, language, start with Windows, menus provider, usage data.
 - Footer: Updates, Report a bug, About.
 
 Per-box controls were removed from the Icons, Blend, Hide all and A–Z pages: each says where they are now (Box settings). The search index leaves the faces out.
@@ -87,6 +87,6 @@ A welcome, then four steps, about a minute:
 3. **Widgets:** the gallery's tiles (Add, add to the sidebar, drag) and the sidebar switch.
 4. **Try it:** five things to try on the desktop, and Open Settings.
 
-Each choice applies when it is made, as on the Settings pages, so there is nothing to apply at the end and nothing lost if the window is closed. **Done** and **Not now** close the window and mark setup as offered. New installs get setup after the first sort of the desktop. Existing users see a one-time offer on Home (**Run setup** / **Not now**). Settings › App › Setup runs it again. It replaces the Welcome tour.
+Each choice applies when it is made, as on the Settings pages, so there is nothing to apply at the end and nothing lost if the window is closed. **Done** and **Not now** close the window and mark setup as offered. New installs get setup after the first sort of the desktop. Existing users see a one-time offer on Home (**Run setup** / **Not now**). Settings › General › Setup runs it again. It replaces the Welcome tour.
 
 *Not done:* Try it does not tick items off by itself (the core would need to report each gesture), and "start with one empty box" was left out of step 2.
