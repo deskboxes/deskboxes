@@ -147,11 +147,16 @@ impl App {
         };
         self.scroll.clear();
         self.replace_saved_layout(m);
+        self.hist.label_last("layout");
+        self.offer_undo("layout");
         log::info!("restored layout {id}");
     }
 
     pub fn delete_saved_layout(&mut self, id: u64) {
         let p = persist::layout_path(&self.saved_dir(), &id.to_string());
+        if let Ok(bytes) = std::fs::read(&p) {
+            self.settings_undo = Some(crate::app::SettingsUndo::Saved(p.clone(), bytes));
+        }
         if let Err(e) = std::fs::remove_file(&p).or_else(|e| if p.exists() { Err(e) } else { Ok(()) }) {
             log::warn!("delete saved layout {id}: {e}");
             let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::ExportFailed).replace("{error}", &e.to_string());
@@ -161,7 +166,7 @@ impl App {
     }
 
     /// The list in Settings changed.
-    fn saved_changed(&mut self) {
+    pub(crate) fn saved_changed(&mut self) {
         if self.host.is_some() {
             self.send_settings(false, None);
         }

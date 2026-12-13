@@ -494,6 +494,7 @@ impl App {
         if i0 == i1 {
             return;
         }
+        self.note_tried("pages");
         let dir = if i1 > i0 { 1.0 } else { -1.0 };
         // (Mid-slide: on from where the page shown is drawn now.)
         let cur = match (&self.pages.gesture, self.page_frame()) {
@@ -1178,6 +1179,8 @@ pub enum Ask {
     Nilesoft,
     /// Turn the usage ping on? (once, `App::telemetry_offer`)
     Telemetry,
+    /// Turn Deskboxes off? (the desktop menu, Settings › App)
+    TurnOff,
 }
 
 impl App {
@@ -1501,6 +1504,7 @@ impl App {
             Ask::Import(path) if ok => self.import_all(&path),
             Ask::Nilesoft => self.set_nilesoft(ok),
             Ask::Telemetry => self.set_telemetry(ok),
+            Ask::TurnOff if ok => self.turn_off(),
             _ => {}
         }
         // (Waiting for this one to close.)

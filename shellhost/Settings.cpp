@@ -71,6 +71,7 @@ namespace dbx
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer fillTimer{ nullptr };
             std::vector<winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer> tourTimers;
             int welcomeStep = 0;             // the Welcome tour's step shown (0: the welcome itself)
+            bool setupAllWidgets = false;    // Setup's widgets step shows every kind, not the starters
             long long faceBox = 0;           // the box Box settings shows (round 35)
             bool welcomeShown = false;       // the tour was on screen since the window opened
             std::wstring mapXaml;            // Home's map of the boxes as shown (see PutMap)
@@ -3136,7 +3137,7 @@ namespace dbx
         // Setup (round 35): the welcome, then four steps that set things up as they go (a look,
         // the desktop, widgets, what to try); the last one finishes. Each step's page tag is
         // the icon it shows, and where the hero's tile of that feature leads.
-        const wchar_t* kTour[] = { L"look", L"boxes", L"widgets", L"select" };
+        const wchar_t* kTour[] = { L"boxes", L"look", L"widgets", L"select" };
         constexpr int kTourSteps = (int)std::size(kTour) + 1;  // the welcome and the steps
 
         // The features on the hero's tiles, the first closest to the logo (each a page; see WireHero).
@@ -3209,42 +3210,70 @@ namespace dbx
             std::wstring of = Str(L"welcomeStepOf");
             if (auto at = of.find(L"{n}"); at != std::wstring::npos) of.replace(at, 3, std::to_wstring(step));
             if (auto at = of.find(L"{total}"); at != std::wstring::npos) of.replace(at, 7, std::to_wstring(n));
-            static const wchar_t* kTitles[] = { L"setupLookTitle", L"setupDeskTitle", L"setupWidgetsTitle", L"setupTryTitle" };
-            static const wchar_t* kDescs[] = { L"setupLookDesc", L"setupDeskDesc", L"setupWidgetsDesc", L"setupTryDesc" };
+            static const wchar_t* kTitles[] = { L"setupStartTitle", L"setupLookTitle", L"setupWidgetsTitle", L"setupTryTitle" };
+            static const wchar_t* kDescs[] = { L"setupStartDesc", L"setupLookDesc", L"setupWidgetsDesc", L"setupTryDesc" };
             std::wstring body;
+            auto app = g.data.GetNamedObject(L"app", JsonObject());
             if (step == 1)
+            {
+                // How it starts: nothing on the desktop moves until one is picked (each a click,
+                // then the next step; once a run).
+                std::wstring chosen = app.GetNamedString(L"setupStart", L"").c_str();
+                bool open = chosen.empty();
+                body = Card(L"&#xE8CB;", Str(L"setupOrganize"), Str(L"setupOrganizeDesc"), Btn(L"StartOrganize", Str(L"setupOrganizeBtn"), open));
+                body += Card(L"&#xE710;", Str(L"setupEmpty"), Str(L"setupEmptyDesc"), Btn(L"StartEmpty", Str(L"setupEmptyBtn"), open));
+                body += Card(L"&#xE8D5;", Str(L"setupKeep"), Str(L"setupKeepDesc"), Btn(L"StartKeep", Str(L"setupKeepBtn"), open));
+                if (!open) body += Caption(Str(chosen == L"keep" ? L"setupStartKept" : L"setupStartDone"));
+            }
+            else if (step == 2)
             {
                 std::vector<std::wstring> tiles;
                 for (auto const& v : g.data.GetNamedObject(L"look", JsonObject()).GetNamedArray(L"presets", JsonArray()))
                     if (v.ValueType() == JsonValueType::Object) tiles.push_back(PresetPreview(v.GetObject()));
                 body = TileGrid(tiles, 4, 125) + Caption(Str(L"setupLookNote"));
             }
-            else if (step == 2)
-            {
-                auto app = g.data.GetNamedObject(L"app", JsonObject());
-                body = Card(L"&#xE7E8;", Str(L"autostart"), Str(L"autostartDesc"), Toggle(L"Autostart", app.GetNamedBoolean(L"autostart", true)));
-                body += Card(L"&#xE8CB;", Str(L"setupSort"), Str(L"setupSortDesc"), Btn(L"SetupSort", Str(L"setupSortBtn")));
-                body += Card(L"&#xE70E;", Str(L"rollupEdges"), Str(L"rollupEdgesDesc"), Toggle(L"RollEdges", g.data.GetNamedObject(L"rollup", JsonObject()).GetNamedBoolean(L"edges", true)));
-                body += Card(L"&#xE91B;", Str(L"hideDbl"), Str(L"hideDblDesc"), Toggle(L"HideDbl", g.data.GetNamedObject(L"hide", JsonObject()).GetNamedBoolean(L"doubleClick", false)));
-            }
             else if (step == 3)
             {
+                // Four to start with; the rest when asked for.
+                static const wchar_t* kStarters[] = { L"clock", L"weather", L"notes", L"calendar" };
                 std::vector<std::wstring> tiles;
-                for (auto const& c : kGalleryCats)
-                    for (auto k : c.kinds)
-                        if (k && HasKind(k)) tiles.push_back(GalleryTile(WKindOf(k)));
+                if (g.setupAllWidgets)
+                {
+                    for (auto const& c : kGalleryCats)
+                        for (auto k : c.kinds)
+                            if (k && HasKind(k)) tiles.push_back(GalleryTile(WKindOf(k)));
+                }
+                else
+                    for (auto k : kStarters)
+                        if (HasKind(k)) tiles.push_back(GalleryTile(WKindOf(k)));
                 body = TileGrid(tiles, 4, 170);
+                if (!g.setupAllWidgets)
+                    body += L"<Grid Margin=\"0,8,0,0\">" + Card(L"&#xE74C;", Str(L"setupMoreWidgets"), Str(L"setupMoreWidgetsDesc"), Btn(L"SetupAllWidgets", Str(L"setupMoreWidgetsBtn"))) + L"</Grid>";
                 body += L"<Grid Margin=\"0,8,0,0\">" + Card(L"&#xE8A0;", Str(L"pageSidebar"), Str(L"galSidebarDesc"),
                              Toggle(L"GalSidebar", g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"sidebar", JsonObject()).GetNamedBoolean(L"on", false))) + L"</Grid>";
             }
             else
             {
-                static const std::pair<const wchar_t*, const wchar_t*> kTry[] = {
-                    { L"&#xE7C2;", L"setupTry1" }, { L"&#xE70E;", L"setupTry2" }, { L"&#xE713;", L"setupTry3" }, { L"&#xE8B3;", L"setupTry4" }, { L"&#xE721;", L"setupTry5" } };
-                for (auto const& [glyph, key] : kTry)
+                // Each checks itself off when it is done on the desktop (the core's "tried").
+                struct TryIt { const wchar_t* glyph; const wchar_t* text; const wchar_t* done; };
+                static const TryIt kTry[] = {
+                    { L"&#xE7C2;", L"setupTry1", L"move" }, { L"&#xE70E;", L"setupTry2", L"roll" }, { L"&#xE713;", L"setupTry3", L"boxsettings" }, { L"&#xE8B3;", L"setupTry4", L"drop" },
+                    { L"&#xE721;", L"setupTry5", L"search" }, { L"&#xE737;", L"setupTry6", L"above" }, { L"&#xE8A9;", L"setupTry7", L"pages" } };
+                auto tried = app.GetNamedArray(L"tried", JsonArray());
+                auto did = [&](const wchar_t* what)
+                {
+                    for (auto const& v : tried)
+                        if (v.ValueType() == JsonValueType::String && v.GetString() == what) return true;
+                    return false;
+                };
+                for (auto const& k : kTry)
+                {
+                    bool done = did(k.done);
                     body += L"<Border Style=\"{StaticResource DbxCardStyle}\"><Grid ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                            L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"/>"
-                            L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(key) + L"\" TextWrapping=\"Wrap\" VerticalAlignment=\"Center\"/></Grid></Border>";
+                            L"<FontIcon Glyph=\"" + std::wstring(done ? L"&#xE73E;" : k.glyph) + L"\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"" +
+                            (done ? L" Foreground=\"{ThemeResource AccentTextFillColorPrimaryBrush}\" AutomationProperties.Name=\"" + Str(L"setupTryDone") + L"\"" : L" AutomationProperties.AccessibilityView=\"Raw\"") + L"/>"
+                            L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(k.text) + L"\" TextWrapping=\"Wrap\" VerticalAlignment=\"Center\"" + (done ? L" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\"" : L"") + L"/></Grid></Border>";
+                }
                 body += L"<Grid Margin=\"0,8,0,0\">" + Card(L"&#xE712;", Str(L"setupMore"), Str(L"setupMoreDesc"), Btn(L"WOpenSettings", Str(L"setupMoreBtn"))) + L"</Grid>";
             }
             bool last = step >= n;
@@ -3391,7 +3420,10 @@ namespace dbx
             top(L"updates");
             top(L"bug");
             top(L"about");
-            x += L"</NavigationView.FooterMenuItems>" + page + L"</NavigationView></Grid>";
+            x += L"</NavigationView.FooterMenuItems>" + page + L"</NavigationView>";
+            // Settings' Undo bar (ShowUndoBar).
+            x += L"<InfoBar x:Name=\"UndoBar\" Grid.Row=\"1\" IsOpen=\"False\" Severity=\"Informational\" IsClosable=\"True\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" MinWidth=\"360\" Margin=\"0,0,0,24\""
+                 L" Background=\"{ThemeResource SolidBackgroundFillColorTertiaryBrush}\"><InfoBar.ActionButton><Button x:Name=\"UndoBarBtn\" Content=\"" + Str(L"undoButton") + L"\"/></InfoBar.ActionButton></InfoBar></Grid>";
             return x;
         }
 
@@ -3704,6 +3736,53 @@ namespace dbx
         {
             if (auto b = Find<muxc::Button>(root, name))
                 b.Click([scope, id, key](auto&&, auto&&) { Send(scope, id, key, JsonValue::CreateBooleanValue(true), false); });
+        }
+
+        // Settings' Undo bar (in the window, under the page): what was just removed or reset, and
+        // Undo, for 10 seconds.
+        int g_undoGen = 0;
+        void ShowUndoBar(const wchar_t* key)
+        {
+            auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr;
+            auto bar = root ? Find<muxc::InfoBar>(root, L"UndoBar") : nullptr;
+            if (!bar) return;
+            bar.Message(winrt::hstring(Unesc(Str(key))));
+            bar.IsOpen(true);
+            int gen = ++g_undoGen;
+            auto t = g.window.DispatcherQueue().CreateTimer();
+            t.IsRepeating(false);
+            t.Interval(std::chrono::seconds(10));
+            t.Tick([gen, weak = winrt::make_weak(bar)](auto&& timer, auto&&)
+                {
+                    timer.Stop();
+                    if (auto b = weak.get(); b && gen == g_undoGen) b.IsOpen(false);
+                });
+            t.Start();
+        }
+
+        // A button that removes or resets something: asked first, then done, then (`undone`)
+        // offered back on the Undo bar.
+        void OnConfirm(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* ask, const wchar_t* body, const wchar_t* ok, const wchar_t* undone, std::function<void()> act)
+        {
+            auto b = Find<muxc::Button>(root, name);
+            if (!b) return;
+            b.Click([ask, body, ok, undone, act](auto&&, auto&&)
+                {
+                    JsonObject d;
+                    auto put = [&](const wchar_t* k, const wchar_t* key) { d.SetNamedValue(k, JsonValue::CreateStringValue(key ? Unesc(Str(key)) : L"")); };
+                    d.SetNamedValue(L"kind", JsonValue::CreateStringValue(L"confirm"));
+                    put(L"title", ask);
+                    put(L"body", body);
+                    put(L"ok", ok);
+                    put(L"cancel", L"dlgCancel");
+                    ShowDialog(d, [undone, act](JsonObject r)
+                        {
+                            if (!r.GetNamedBoolean(L"ok", false)) return;
+                            FlushWaiting();
+                            act();
+                            if (undone) ShowUndoBar(undone);
+                        });
+                });
         }
 
         // A text field sends its text when it loses focus or on Enter (only if it changed).
@@ -4382,7 +4461,7 @@ namespace dbx
             flag(L"MenuIcons", L"icons");
             flag(L"MenuBlur", L"blur");
             flag(L"MenuShadow", L"shadow");
-            OnClick(root, L"MenuReset", L"menu", 0, L"reset");
+            OnConfirm(root, L"MenuReset", L"askResetMenu", nullptr, L"okReset", L"undoneMenu", [] { Send(L"menu", 0, L"reset", JsonValue::CreateBooleanValue(true), false); });
             PaintMenu();
         }
 
@@ -5615,7 +5694,7 @@ namespace dbx
                 OnToggle(root, p + name, L"widget", key, id);
             OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);
             OnToggle(root, p + L"AiCodex", L"widget", L"opt.aiCodex", id);
-            OnClick(root, p + L"ClearClipboard", L"widget", id, L"clearClipboard");
+            OnConfirm(root, p + L"ClearClipboard", L"askClearClip", L"askClearClipBody", L"okClear", nullptr, [id] { Send(L"widget", id, L"clearClipboard", JsonValue::CreateBooleanValue(true), false); });
             OnClick(root, p + L"GithubRemove", L"widget", id, L"clearGithubToken");
             if (auto password = Find<muxc::PasswordBox>(root, p + L"GithubPassword"))
             {
@@ -5640,7 +5719,7 @@ namespace dbx
             OnText(root, p + L"TodoTitle", L"widget", id, L"opt.title");
             OnText(root, p + L"Symbols", L"widget", id, L"symbols");
             OnText(root, p + L"NoteTitle", L"widget", id, L"opt.title");
-            OnClick(root, p + L"ClearDone", L"widget", id, L"clearDone");
+            OnConfirm(root, p + L"ClearDone", L"askClearDone", nullptr, L"okClear", L"undoneDone", [id] { Send(L"widget", id, L"clearDone", JsonValue::CreateBooleanValue(true), false); });
             OnClick(root, p + L"Pick", L"widget", id, L"folder");
             OnClick(root, p + L"Remove", L"widget", id, L"remove");
             OnClick(root, p + L"PlaceClear", L"widget", id, L"clearPlace");
@@ -5694,8 +5773,7 @@ namespace dbx
             OnSlider(root, L"SideOutlineW", [](double v) { Send(L"widget", 0, L"sidebar.look.outlineW", JsonValue::CreateNumberValue(v)); });
             auto events = wd.GetNamedObject(L"calendar", JsonObject()).GetNamedArray(L"events", JsonArray());
             for (uint32_t i = 0; i < events.Size(); i++)
-                if (auto b = Find<muxc::Button>(root, L"CalDel" + std::to_wstring(i)))
-                    b.Click([i](auto&&, auto&&) { Send(L"calendar", 0, L"removeEvent", JsonValue::CreateNumberValue(i)); });
+                OnConfirm(root, L"CalDel" + std::to_wstring(i), L"askRemoveEvent", nullptr, L"okDelete", L"undoneEvent", [i] { Send(L"calendar", 0, L"removeEvent", JsonValue::CreateNumberValue(i), false); });
             auto title = Find<muxc::TextBox>(root, L"CalTitle");
             auto date = Find<muxc::CalendarDatePicker>(root, L"CalDate");
             auto time = Find<muxc::TimePicker>(root, L"CalTime");
@@ -6162,7 +6240,7 @@ namespace dbx
                 OnCombo(root, rp + L"Target", [id](std::wstring v) { Send(L"rules", id, L"target", JsonValue::CreateNumberValue(_wtof(v.c_str()))); });
                 OnClick(root, rp + L"Up", L"rules", id, L"up");
                 OnClick(root, rp + L"Down", L"rules", id, L"down");
-                OnClick(root, rp + L"Del", L"rules", id, L"delete");
+                OnConfirm(root, rp + L"Del", L"askDeleteRule", L"askDeleteRuleBody", L"okDelete", L"undoneRule", [id] { Send(L"rules", id, L"delete", JsonValue::CreateBooleanValue(true), false); });
             }
         }
 
@@ -6589,10 +6667,15 @@ namespace dbx
                 }
             }
             PaintPresets();
-            OnToggle(root, L"Autostart", L"app", L"autostart");
-            OnToggle(root, L"RollEdges", L"rollup", L"edges");
-            OnToggle(root, L"HideDbl", L"hide", L"doubleClick");
-            OnClick(root, L"SetupSort", L"sorting", 0, L"now");
+            auto start = [](const wchar_t* how)
+            {
+                Send(L"setup", 0, L"start", JsonValue::CreateStringValue(how), false);
+                ShowWelcomeStep(2, 1);
+            };
+            on(L"StartOrganize", [start] { start(L"organize"); });
+            on(L"StartEmpty", [start] { start(L"empty"); });
+            on(L"StartKeep", [start] { start(L"keep"); });
+            on(L"SetupAllWidgets", [step] { g.setupAllWidgets = true; ShowWelcomeStep(step, 0); });
             WireGallery(root);
             WireHero(root);
         }
@@ -6682,6 +6765,14 @@ namespace dbx
             WireReflow(root);
             WireClip(root, Find<mux::FrameworkElement>(root, L"ClipG_hero"), Find<mux::FrameworkElement>(root, L"Clip_hero"), true);
             WireFind(root);
+            if (auto b = Find<muxc::Button>(root, L"UndoBarBtn"))
+                b.Click([](auto&&, auto&&)
+                    {
+                        g_undoGen++;
+                        if (auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr)
+                            if (auto bar = Find<muxc::InfoBar>(root, L"UndoBar")) bar.IsOpen(false);
+                        Send(L"app", 0, L"undo", JsonValue::CreateBooleanValue(true), false);
+                    });
             if (auto nav = Find<muxc::NavigationView>(root, L"Nav"))
             {
                 // The pane closed by its button (to icons) stays so, in this window and the next.
@@ -6981,8 +7072,7 @@ namespace dbx
                 OnToggle(root, L"TitleButtons", L"look", L"titleButtons");
                 OnToggle(root, L"ButtonsAlways", L"look", L"buttonsAlways");
                 OnToggle(root, L"ScrollHover", L"look", L"scrollHover");
-                if (auto b = Find<muxc::Button>(root, L"LookReset"))
-                    b.Click([](auto&&, auto&&) { FlushWaiting(); Send(L"look", 0, L"reset", JsonValue::CreateBooleanValue(true), false); });
+                OnConfirm(root, L"LookReset", L"askResetLooks", L"askResetLooksBody", L"okReset", L"undoneLooks", [] { Send(L"look", 0, L"reset", JsonValue::CreateBooleanValue(true), false); });
                 if (auto b = Find<muxc::Button>(root, L"ApplyAll"))
                     b.Click([](auto&&, auto&&) { FlushWaiting(); Send(L"default", 0, L"applyAll", JsonValue::CreateBooleanValue(true), false); });
                 PaintPresets();
@@ -7091,7 +7181,7 @@ namespace dbx
                         double id = e.GetObject().GetNamedNumber(L"id");
                         std::wstring s = std::to_wstring((long long)id);
                         OnClick(root, L"Restore" + s, L"saved", id, L"restore");
-                        OnClick(root, L"DelSaved" + s, L"saved", id, L"delete");
+                        OnConfirm(root, L"DelSaved" + s, L"askDeleteSaved", nullptr, L"okDelete", L"undoneSaved", [id] { Send(L"saved", id, L"delete", JsonValue::CreateBooleanValue(true), false); });
                     }
             }
             else if (p == L"select")

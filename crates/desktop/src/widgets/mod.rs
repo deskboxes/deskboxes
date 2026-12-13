@@ -2286,7 +2286,12 @@ impl App {
                 self.widget_set_opts(id, &[("place", ""), ("lat", ""), ("lon", ""), ("tz", "")]);
             }
             "folder" => self.widget_pick_folder(id),
-            "clearDone" => self.todo_clear_done(id),
+            "clearDone" => {
+                if let Some(w) = self.widget_by_id(id) {
+                    self.settings_undo = Some(crate::app::SettingsUndo::Todo(id, w.opt("items").to_string()));
+                }
+                self.todo_clear_done(id)
+            }
             "opt.aiClaude" | "opt.aiCodex" if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") => {
                 let service = if key == "opt.aiClaude" { ai::Service::Claude } else { ai::Service::Codex };
                 if s != "1" || self.wid.ai.found()[service as usize] {
@@ -2342,7 +2347,8 @@ impl App {
             "removeEvent" => {
                 let i = val.as_u64().unwrap_or(u64::MAX) as usize;
                 if i < c.events.len() {
-                    c.events.remove(i);
+                    let e = c.events.remove(i);
+                    self.settings_undo = Some(crate::app::SettingsUndo::Event(i, e));
                 }
             }
             _ => return,

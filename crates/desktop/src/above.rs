@@ -335,6 +335,9 @@ impl App {
             return;
         }
         if on {
+            self.note_tried("above");
+        }
+        if on {
             let t0 = Instant::now();
             // The windows behind, as they are now: the boxes' backdrop while above them (in place
             // of the wallpaper, which is not behind them now).

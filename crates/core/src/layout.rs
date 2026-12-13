@@ -922,7 +922,8 @@ pub struct FileStep {
 }
 
 enum Entry {
-    Layout(MonitorLayout),
+    /// The layout before, and what the change was called (for "Undo sorting"), if it has a name.
+    Layout(MonitorLayout, Option<&'static str>),
     Files(FileStep),
 }
 
@@ -971,11 +972,27 @@ impl History {
         }
     }
     pub fn record(&mut self, before: &MonitorLayout) {
-        self.push(Entry::Layout(before.clone()));
+        self.push(Entry::Layout(before.clone(), None));
     }
     /// `record` for a layout the caller has no more use for (no second copy).
     pub fn record_owned(&mut self, before: MonitorLayout) {
-        self.push(Entry::Layout(before));
+        self.push(Entry::Layout(before, None));
+    }
+    /// Names the change just recorded (`what`: "sorting", "layout", "box"...).
+    pub fn label_last(&mut self, what: &'static str) {
+        if let Some(Entry::Layout(_, label)) = self.undo.last_mut() {
+            *label = Some(what);
+        }
+    }
+    /// The name of the next undo (or redo), when it is a named layout change.
+    pub fn next_label(&self, undo: bool) -> Option<&'static str> {
+        if self.busy.is_some() {
+            return None;
+        }
+        match if undo { self.undo.last() } else { self.redo.last() } {
+            Some(Entry::Layout(_, label)) => *label,
+            _ => None,
+        }
     }
     pub fn record_files(&mut self, step: FileStep) {
         self.push(Entry::Files(step));
@@ -997,7 +1014,7 @@ impl History {
             return None;
         }
         self.undo.last().map(|e| match e {
-            Entry::Layout(_) => None,
+            Entry::Layout(..) => None,
             Entry::Files(s) => Some(&s.op),
         })
     }
@@ -1006,7 +1023,7 @@ impl History {
             return None;
         }
         self.redo.last().map(|e| match e {
-            Entry::Layout(_) => None,
+            Entry::Layout(..) => None,
             Entry::Files(s) => Some(&s.op),
         })
     }
@@ -1015,8 +1032,8 @@ impl History {
             return None;
         }
         match self.undo.pop()? {
-            Entry::Layout(prev) => {
-                self.redo.push(Entry::Layout(std::mem::replace(current, prev)));
+            Entry::Layout(prev, label) => {
+                self.redo.push(Entry::Layout(std::mem::replace(current, prev), label));
                 Some(Step::Layout)
             }
             Entry::Files(s) => {
@@ -1030,8 +1047,8 @@ impl History {
             return None;
         }
         match self.redo.pop()? {
-            Entry::Layout(next) => {
-                self.undo.push(Entry::Layout(std::mem::replace(current, next)));
+            Entry::Layout(next, label) => {
+                self.undo.push(Entry::Layout(std::mem::replace(current, next), label));
                 Some(Step::Layout)
             }
             Entry::Files(s) => {
@@ -1542,12 +1559,12 @@ mod tests {
         // A change on the page shown; the reconcile that follows a scan finds nothing gone there.
         create_box(&mut l, Rect::new(0.0, 0.0, 100.0, 100.0), "x", BoxStyle::default());
         assert!(!reconcile(&mut l, &k, &g));
-        let Some(Entry::Layout(before)) = h.undo.last() else { panic!() };
+        let Some(Entry::Layout(before, _)) = h.undo.last() else { panic!() };
         assert!(std::sync::Arc::ptr_eq(&before.parked[&p2], &l.parked[&p2]));
         assert!(std::sync::Arc::ptr_eq(&before.loose.keys().next().unwrap().0, &l.loose.keys().next().unwrap().0));
         // An item there gone: that page is copied, the undo step keeps it as it was.
         reconcile(&mut l, &k[..2], &g);
-        let Some(Entry::Layout(before)) = h.undo.last() else { panic!() };
+        let Some(Entry::Layout(before, _)) = h.undo.last() else { panic!() };
         assert!(!std::sync::Arc::ptr_eq(&before.parked[&p2], &l.parked[&p2]));
         assert_eq!(before.parked[&p2].loose.len(), 2);
         assert_eq!(l.parked[&p2].loose.len(), 1);

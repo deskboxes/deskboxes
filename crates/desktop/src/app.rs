@@ -97,6 +97,37 @@ pub const BACKDROP_DOWN: u32 = 4;
 const T_SETTINGS_SYNC: usize = 64;
 /// Started at sign-in at above-normal priority; drop back to normal once up.
 const T_PRIORITY: usize = 66;
+/// The undo bar goes after a while.
+const T_UNDOBAR: usize = 67;
+/// How long the undo bar stays (ms).
+const UNDOBAR_MS: u32 = 8000;
+/// What Settings' Undo bar puts back: the last thing removed or reset there.
+pub enum SettingsUndo {
+    /// A sorting rule (the layout's own undo, while it is the next one).
+    Rule,
+    /// Box looks: the settings from before.
+    Looks(Box<Settings>),
+    /// Menu looks.
+    Menu(Box<deskboxes_core::menulook::MenuLook>),
+    /// A calendar event, at its place in the list.
+    Event(usize, CalEvent),
+    /// A saved layout's file.
+    Saved(std::path::PathBuf, Vec<u8>),
+    /// A to-do list's items before completed ones were cleared.
+    Todo(u32, String),
+}
+
+/// A named change: what the undo bar says, and the menu's Undo and Redo for it.
+pub fn undo_names(what: &str) -> Option<(S, S, S)> {
+    Some(match what {
+        "sorting" => (S::UndoBarSorting, S::UndoSorting, S::RedoSorting),
+        "layout" => (S::UndoBarLayout, S::UndoLayout, S::RedoLayout),
+        "box" => (S::UndoBarBox, S::UndoRemoveBox, S::RedoRemoveBox),
+        "rule" => (S::UndoBarRule, S::UndoRemoveRule, S::RedoRemoveRule),
+        _ => return None,
+    })
+}
+
 /// The layout file's name: one for every screen setup.
 pub const LAYOUT_NAME: &str = "desktop";
 /// Hover highlights fading in, s.
@@ -766,8 +797,17 @@ pub struct App {
     pub frame_ok: bool,
     /// What was moving on this screen when its last frame was drawn.
     pub moved: Motion,
-    /// Sort into the default boxes after the first scan (a fresh install; see `template`).
+    /// Setup after the first scan (a fresh install): it asks before anything is sorted (and the
+    /// default boxes come at once only with `--first-run-template`, for tests).
     pub template_pending: bool,
+    /// What Setup's first step did this time: "organize", "empty" or "keep".
+    pub setup_start: Option<String>,
+    /// What Settings' Undo bar would put back.
+    pub settings_undo: Option<SettingsUndo>,
+    /// The undo bar at the bottom of the screen: the named change it offers to undo, since.
+    pub undo_bar: Option<(&'static str, Instant)>,
+    /// What Setup's "Try it" has seen done since Deskboxes started.
+    pub tried: std::collections::BTreeSet<&'static str>,
     /// Every frame's draw time (ms), for the stats and the diagnostics overlay.
     pub draw_times: Vec<f32>,
     pub frame_marks: std::collections::VecDeque<Instant>,
@@ -1730,6 +1770,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         frame_ok: false,
         moved: Motion::default(),
         template_pending,
+        setup_start: None,
+        undo_bar: None,
+        settings_undo: None,
+        tried: Default::default(),
         draw_times: Vec::new(),
         frame_marks: std::collections::VecDeque::new(),
         diag: false,
@@ -3118,6 +3162,7 @@ impl App {
             || self.highlight_animating()
             || self.tuck_animating()
             || self.privacy_animating()
+            || self.undo_bar.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < 0.2)
             || self.above_animating()
             || self.pages_animating()
             || self.scroll_animating()
@@ -3219,6 +3264,10 @@ impl App {
     /// stays so until the pointer has left it); a rolled-up one opens and stays open (at a screen
     /// edge, where boxes roll up by themselves: until the pointer leaves).
     pub fn toggle_roll(&mut self, id: u32) {
+        if self.box_by_id(id).is_none() {
+            return;
+        }
+        self.note_tried("roll");
         let Some(b) = self.box_by_id(id) else { return };
         let (open, itself, rolled) = (self.want_open(b), self.rolls_up(b), b.rolled_up);
         if !itself && self.auto_edge(b) {
@@ -3992,6 +4041,13 @@ impl App {
         }
     }
 
+    /// Something Setup's "Try it" lists was done: checked off there (if it is open).
+    pub fn note_tried(&mut self, what: &'static str) {
+        if self.tried.insert(what) && self.settings_open_request.is_some() {
+            self.send_settings(false, None);
+        }
+    }
+
     pub fn privacy_animating(&self) -> bool {
         self.privacy_anim.is_some_and(|t0| t0.elapsed().as_secs_f32() < PRIVACY_S)
     }
@@ -4226,14 +4282,19 @@ impl App {
     /// for each (it did nothing before, which said nothing about what it is for).
     pub fn sort_now(&mut self) {
         if self.layout.rules.is_empty() {
-            self.apply_template();
+            if self.apply_template() > 0 {
+                self.hist.label_last("sorting");
+                self.offer_undo("sorting");
+            }
             return;
         }
         let before = self.layout.clone();
         if self.apply_rules(None, false) {
             layout::evict_from_boxes(&mut self.layout, &self.grid);
             self.hist.record_owned(before);
+            self.hist.label_last("sorting");
             self.layout_changed();
+            self.offer_undo("sorting");
         }
         log::info!("sort now: {} rule(s)", self.layout.rules.len());
     }
@@ -4652,12 +4713,15 @@ impl App {
         if first && self.template_pending {
             self.template_pending = false;
             self.save_settings_soon();
-            log::info!("first run: the default boxes");
-            // New icons are on the main screen (with the pointer on another one, the template
-            // found none there: 2026-11-24).
-            self.enter_screen(0);
-            self.apply_template();
-            // Then setup: the look, the desktop, widgets (its window opens with the host).
+            // Nothing is sorted before Setup's first step asks (organize, one empty box, or keep).
+            if self.args.first_run_template {
+                log::info!("first run: the default boxes");
+                // New icons are on the main screen (with the pointer on another one, the
+                // template found none there: 2026-11-24).
+                self.enter_screen(0);
+                self.apply_template();
+            }
+            // Setup: the start, the look, widgets (its window opens with the host).
             // (Marked as offered when it is answered: closed unanswered, Home offers it.)
             if !self.settings.setup_offered && self.args.desktop_dir.is_none() {
                 self.settings_page = Some("setup".into());
@@ -4905,6 +4969,8 @@ impl App {
                         sub.push(json!({ "id": "dbx.privacy", "text": t(self.lang, S::PrivacyMode), "glyph": "\u{ED1A}", "checkable": true, "checked": self.settings.privacy.on }));
                     }
                     sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": "\u{E713}" }));
+                    sub.push(json!({ "separator": true }));
+                    sub.push(json!({ "id": "dbx.turnoff", "text": t(self.lang, S::TurnOffDots), "glyph": "\u{E7E8}" }));
                     extra.push(json!({ "id": "dbx.menu", "text": t(self.lang, S::BoxesSubmenu), "placement": "beforeNew", "children": sub, "icon": format!("{},0", std::env::current_exe().unwrap_or_default().display()) }));
                 }
                 let _ = (at, new_rect);
@@ -5256,7 +5322,7 @@ impl App {
             "strings": strings,
             "colors": colors,
             "styleClip": self.style_clip.is_some(),
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "setupStart": self.setup_start.as_deref().unwrap_or(""), "tried": self.tried.iter().collect::<Vec<_>>(), "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
@@ -5513,7 +5579,8 @@ impl App {
                 self.save_settings_soon();
                 self.send_settings(false, None);
             }
-            ("app", "disable") => self.on_command("dbx.disable", None),
+            ("app", "disable") => self.ask_turn_off(),
+            ("app", "undo") => self.settings_undo_now(),
             ("app", "explorerMenus") => {
                 self.set_nilesoft(val.as_bool().unwrap_or(false));
                 self.settings_sent = self.settings_sig();
@@ -5565,6 +5632,30 @@ impl App {
                 self.settings_sent = self.settings_sig();
             }
             // Setup finished, or its offer on Home answered.
+            // Setup's first step: once each time Deskboxes runs (Ctrl+Z undoes it).
+            ("setup", "start") => {
+                let how = val.as_str().unwrap_or("keep");
+                if self.setup_start.is_some() || !matches!(how, "organize" | "empty" | "keep") {
+                    return;
+                }
+                log::info!("setup: start {how}");
+                self.setup_start = Some(how.to_string());
+                match how {
+                    "organize" => {
+                        self.enter_screen(0);
+                        if self.apply_template() > 0 {
+                            self.hist.label_last("sorting");
+                            self.offer_undo("sorting");
+                        }
+                    }
+                    "empty" => {
+                        self.enter_screen(0);
+                        self.setup_empty_box();
+                    }
+                    _ => {}
+                }
+                self.send_settings(false, None);
+            }
             ("app", "setupOffered") => {
                 self.settings.setup_offered = true;
                 if val.as_str() == Some("done") {
@@ -5707,6 +5798,9 @@ impl App {
                 }
             }
             ("menu", k) => {
+                if k == "reset" {
+                    self.settings_undo = Some(SettingsUndo::Menu(Box::new(self.settings.menu.clone())));
+                }
                 if self.settings.menu.apply(k, &val) {
                     self.save_settings_soon();
                     self.settings_sent = self.settings_sig();
@@ -5839,6 +5933,7 @@ impl App {
             ("look", "preset" | "reset") => {
                 let old = self.settings.default_style.clone();
                 if key == "reset" {
+                    self.settings_undo = Some(SettingsUndo::Looks(Box::new(self.settings.clone())));
                     self.settings.look = LookSettings::default();
                     self.settings.default_style = BoxStyle::default();
                     self.settings.tabs.style = TabSettings::default().style;
@@ -5960,7 +6055,15 @@ impl App {
                     deskboxes_core::rules::new_rule(l, "type", cat, target);
                 });
             }
-            ("rules", "delete") => self.change_layout(|l, _| l.rules.retain(|r| r.id != id)),
+            ("rules", "delete") => {
+                self.settings_undo = Some(SettingsUndo::Rule);
+                let before = self.layout.rules.len();
+                self.change_layout(|l, _| l.rules.retain(|r| r.id != id));
+                if self.layout.rules.len() < before {
+                    self.hist.label_last("rule");
+                    self.offer_undo("rule");
+                }
+            }
             ("rules", "up") | ("rules", "down") => {
                 let up = key == "up";
                 self.change_layout(|l, _| {
@@ -6680,6 +6783,10 @@ impl App {
                     self.change_layout(|l, g| {
                         layout::delete_box(l, id, g);
                     });
+                    if self.box_by_id(id).is_none() {
+                        self.hist.label_last("box");
+                        self.offer_undo("box");
+                    }
                 }
             }
             "dbx.detachtab" => {
@@ -6928,6 +7035,7 @@ impl App {
                     }
                 }
                 if box_id.is_some() {
+                    self.note_tried("boxsettings");
                     self.settings_page = Some("boxsettings".into());
                     self.send_settings(true, box_id);
                 }
@@ -6966,7 +7074,22 @@ impl App {
                     });
                 }
             }
-            "dbx.disable" => {
+            "dbx.turnoff" => self.ask_turn_off(),
+            "dbx.disable" => self.turn_off(),
+            other => log::info!("command {other} is not implemented in Phase 1"),
+        }
+    }
+
+    /// Turn Deskboxes off? (asked first: it closes, and the desktop's own icons come back)
+    pub fn ask_turn_off(&mut self) {
+        let l = self.lang;
+        let body = json!({ "kind": "confirm", "title": t(l, S::TurnOffTitle), "body": t(l, S::TurnOffBody), "ok": t(l, S::TurnOffOk), "cancel": t(l, S::Cancel) });
+        self.open_dialog(crate::pages::Ask::TurnOff, body);
+    }
+
+    /// Off: the desktop's own icons back, "Turn on Deskboxes" in its menu, and the app closes.
+    pub fn turn_off(&mut self) {
+        {
                 self.settings.enabled = false;
                 if let Err(e) = self.write_settings() {
                     log::warn!("could not save the disabled setting: {e}");
@@ -6981,8 +7104,6 @@ impl App {
                 unsafe {
                     let _ = PostMessageW(Some(self.msg_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
-            }
-            other => log::info!("command {other} is not implemented in Phase 1"),
         }
     }
 
@@ -7066,7 +7187,69 @@ impl App {
 
     /// Undo goes back through what was done, as Explorer's: icon moves and box changes here,
     /// and moves into folders, the Recycle Bin and renames on disk.
+    /// Settings' Undo: the last thing removed or reset there comes back.
+    fn settings_undo_now(&mut self) {
+        let Some(u) = self.settings_undo.take() else { return };
+        match u {
+            SettingsUndo::Rule => {
+                if self.hist.next_label(true) == Some("rule") {
+                    self.undo();
+                }
+            }
+            SettingsUndo::Looks(s) => {
+                let old = self.settings.default_style.clone();
+                self.settings.look = s.look;
+                self.settings.default_style = s.default_style;
+                self.settings.tabs.style = s.tabs.style;
+                self.apply_look();
+                self.box_defaults_changed(old);
+            }
+            SettingsUndo::Menu(m) => self.settings.menu = *m,
+            SettingsUndo::Event(i, e) => {
+                let ev = &mut self.settings.calendar.events;
+                ev.insert(i.min(ev.len()), e);
+                self.widget_changed();
+            }
+            SettingsUndo::Saved(path, bytes) => {
+                if let Err(e) = std::fs::write(&path, bytes) {
+                    log::warn!("undo saved layout delete: {e}");
+                }
+                self.saved_changed();
+            }
+            SettingsUndo::Todo(id, items) => self.widget_set_opt(id, "items", &items),
+        }
+        log::info!("settings: undone");
+        self.save_settings_soon();
+        self.send_settings(false, None);
+        self.invalidate();
+    }
+
+    /// A big change (named `what`, as `History::label_last`) was made: a bar at the bottom of the
+    /// screen offers to undo it for a few seconds.
+    pub fn offer_undo(&mut self, what: &'static str) {
+        if undo_names(what).is_none() || self.hist.next_label(true) != Some(what) {
+            return;
+        }
+        self.undo_bar = Some((what, Instant::now()));
+        unsafe {
+            SetTimer(Some(self.msg_hwnd), T_UNDOBAR, UNDOBAR_MS, None);
+        }
+        self.invalidate();
+    }
+
+    /// The undo bar, while what it offers is still the next undo.
+    pub fn undo_bar_shown(&self) -> Option<&'static str> {
+        self.undo_bar.map(|(w, _)| w).filter(|w| self.hist.next_label(true) == Some(*w))
+    }
+
+    /// The undo bar's place: the bottom middle of the screen in use (`text_w`: its text's width).
+    pub fn undo_bar_rect(&self, text_w: f32) -> Rect {
+        let w = (text_w + 120.0).round();
+        Rect::new((self.work.x + (self.work.w - w) / 2.0).round(), (self.work.bottom() - 64.0).round(), w, 40.0)
+    }
+
     fn undo(&mut self) {
+        self.undo_bar = None;
         match self.hist.undo(&mut self.layout) {
             Some(Step::Layout) => self.layout_restored(),
             Some(Step::Files(s)) => self.run_file_step(s, true),
@@ -7110,6 +7293,9 @@ impl App {
 
     /// The menu's "Undo Move" / "Redo Delete" for a file step next ("" for a layout change: plain Undo).
     fn undo_text(&self, undo: bool) -> &'static str {
+        if let Some((_, u, r)) = self.hist.next_label(undo).and_then(undo_names) {
+            return t(self.lang, if undo { u } else { r });
+        }
         let next = if undo { self.hist.next_undo() } else { self.hist.next_redo() };
         let s = match next.flatten() {
             Some(FileOp::Moved(_)) => if undo { S::UndoMove } else { S::RedoMove },
@@ -7480,6 +7666,11 @@ impl App {
     fn on_lbutton_down(&mut self, p: Pt, dbl: bool) {
         let first_title = self.pressed_roll_header.take();
         self.hide_tip();
+        if self.undo_bar_hit(p) {
+            self.undo();
+            self.invalidate();
+            return;
+        }
         // A press: any let-go of this button still to be swallowed was lost (`page_button_up`).
         self.pages.swallow_up &= !1;
         if self.pill_finish(p, true) {
@@ -8079,6 +8270,9 @@ impl App {
             Drag::Items { keys, start, cur } => self.drop_items(keys, start, cur),
             Drag::Tab { id, tab, cur, .. } => self.drop_tab(id, tab, cur),
             Drag::MoveBox { id, cur, orig, .. } => {
+                if self.box_by_id(id).is_some_and(|b| b.rect != orig) {
+                    self.note_tried("move");
+                }
                 self.reveal(id);
                 // Released over another box's header: combine into tabs.
                 let target = if self.settings.tabs.combine && !self.locks_of(id).tabs { self.header_target(id, cur) } else { None };
@@ -8143,6 +8337,9 @@ impl App {
     }
 
     pub fn drop_items(&mut self, keys: Vec<ItemKey>, start: Pt, cur: Pt) {
+        if self.box_at(cur, 0.0, None).is_some() {
+            self.note_tried("drop");
+        }
         // Where the user drops icons is exact: no glide from where they were before the drag
         // (see `settle_dropped` for the last bit from the drag image into place).
         self.no_glide.extend(keys.iter().cloned());
@@ -9450,6 +9647,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_HDRCHECK => app.hdr_check(),
                     T_TIP => app.tip_due(),
                     T_BTNTIP => app.btn_tip_due(),
+                    T_UNDOBAR => {
+                        app.undo_bar = None;
+                        app.invalidate();
+                    }
                     T_ABOVE => {
                         app.corner_tick();
                         app.above_check_foreground();
