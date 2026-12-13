@@ -408,7 +408,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
 | host→core | `ready` | `proto` |
 | host→core | `shown` | `id`, `ms` (request → visible) |
 | host→core | `closed` | `id`, `invoked` (verb/command or null) |
-| host→core | `command` | `id`, `cmd` (Deskboxes-handled: `rename`, `view.*`, `sort.*`, `undo`, `configure`, `box.*`) |
+| host→core | `command` | `id`, `cmd` (Deskboxes handles `rename`, `delete`, `copy`, `cut`, `view.*`, `sort.*`, `undo`, `configure`, `box.*`). For `copy` and `cut`, `items` holds the parsing names from the original menu request. |
 | host→core | `log` | `level`, `msg` |
 | host→core | `setting` | `scope`, `box` (an id), `key`, `value`; `live: true` for one of many in a row (a color picker's ring). A number or a live value is not answered with the whole state at once: the core sends it once the changes pause (`T_SETTINGS_SYNC`, 400 ms, the button up). Settings sends a repeated value at most every 90 ms, the last always (REPORT §28). |
 

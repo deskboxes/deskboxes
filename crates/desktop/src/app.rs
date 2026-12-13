@@ -4967,6 +4967,12 @@ impl App {
         self.args.desktop_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default()
     }
 
+    fn copy_items(&self, paths: Vec<String>, cut: bool) {
+        if !paths.is_empty() {
+            let _ = self.worker.send(Req::Clipboard { paths, cut });
+        }
+    }
+
     fn selection_paths(&self) -> Vec<String> {
         self.selected_in_order().iter().filter_map(|k| self.items.get(k)).map(|i| i.parsing_name.clone()).collect()
     }
@@ -6652,7 +6658,7 @@ impl App {
         }
     }
 
-    fn on_host_msg(&mut self, v: Value) {
+    fn on_host_msg(&mut self, mut v: Value) {
         let t = v["t"].as_str().unwrap_or("");
         match t {
             "got" => self.menu_progress(v["id"].as_f64().unwrap_or(-1.0), "got by", MENU_START_MS),
@@ -6689,6 +6695,13 @@ impl App {
             }
             "command" => {
                 let cmd = v["cmd"].as_str().unwrap_or("").to_string();
+                if matches!(cmd.as_str(), "copy" | "cut") {
+                    match serde_json::from_value(v["items"].take()) {
+                        Ok(paths) => self.copy_items(paths, cmd == "cut"),
+                        Err(e) => log::warn!("invalid {cmd} selection: {e}"),
+                    }
+                    return;
+                }
                 let ctx = self.menu.as_ref().map(|(_, c)| c.clone());
                 self.on_command(&cmd, ctx);
             }
@@ -6708,7 +6721,7 @@ impl App {
                         self.pending_new = Some((Instant::now(), c.at, menu_box(&c.hit), self.items.keys().cloned().collect()));
                     }
                 }
-                if v["invoked"].as_str().map(|s| !s.is_empty()).unwrap_or(false) {
+                if !matches!(v["invoked"].as_str(), None | Some("" | "copy" | "cut")) {
                     let _ = self.worker.send(Req::Scan);
                 }
                 self.menu = None;
@@ -8982,12 +8995,7 @@ impl App {
                 }
                 b'Z' => self.undo(),
                 b'Y' => self.redo(),
-                b'C' | b'X' => {
-                    let paths = self.selection_paths();
-                    if !paths.is_empty() {
-                        let _ = self.worker.send(Req::Clipboard { paths, cut: vk.0 as u8 == b'X' });
-                    }
-                }
+                b'C' | b'X' => self.copy_items(self.selection_paths(), vk.0 as u8 == b'X'),
                 b'V' => {
                     let at = self.focus_cell().map(|(_, r)| Pt { x: r.x, y: r.bottom() }).unwrap_or(Pt {
                         x: self.work.x + 10.0,

@@ -123,6 +123,17 @@ namespace dbx
         return m.classic ? m.classic->InvokeCommand(reinterpret_cast<CMINVOKECOMMANDINFO*>(&ici)) : E_UNEXPECTED;
     }
 
+    // Both menu styles use the core for in-place rename, undoable delete and the same
+    // OLE clipboard as Ctrl+C/X. The shell can report success for Copy/Cut without
+    // putting anything on the clipboard when there is no Explorer view.
+    const wchar_t* CoreItemCommand(const MenuRequest& req, const std::wstring& verb)
+    {
+        if (req.background || req.items.empty()) return nullptr;
+        for (auto cmd : { L"rename", L"delete", L"copy", L"cut" })
+            if (_wcsicmp(verb.c_str(), cmd) == 0) return cmd;
+        return nullptr;
+    }
+
     HRESULT InvokeClassic(BuiltMenu& m, const MenuEntry& e, HWND owner, POINT pt)
     {
         if (e.classicId < m.idFirst) return E_INVALIDARG;
@@ -376,9 +387,7 @@ namespace dbx
                 if (GetMenuItemID(newMenu, i) == cmd) isNew = true;
             auto verb = VerbOf(cm.get(), cmd - first);
             pick.invoked = isNew ? L"new" : verb.empty() ? L"classic" : verb;
-            // (The core renames in place, and deletes so that Undo can bring it back.)
-            if (!isNew && _wcsicmp(verb.c_str(), L"rename") == 0) pick.command = L"rename";
-            else if (!isNew && _wcsicmp(verb.c_str(), L"delete") == 0) pick.command = L"delete";
+            if (auto core = isNew ? nullptr : CoreItemCommand(m.req, verb)) pick.command = core;
             else
             {
                 CMINVOKECOMMANDINFOEX ici{ sizeof(ici) };

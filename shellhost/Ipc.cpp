@@ -369,9 +369,16 @@ namespace dbx
                     s.SetNamedValue(L"ms", JsonValue::CreateNumberValue(NowMs() - t0));
                     Send(s);
                 };
-                ev.command = [id](const std::wstring& cmd) {
+                ev.command = [id, m](const std::wstring& cmd) {
                     auto c = Msg(L"command", id);
                     c.SetNamedValue(L"cmd", JsonValue::CreateStringValue(cmd));
+                    if (cmd == L"copy" || cmd == L"cut")
+                    {
+                        // Keep the menu's exact selection even if its box rolls up.
+                        JsonArray items;
+                        for (const auto& path : m->req.items) items.Append(JsonValue::CreateStringValue(path));
+                        c.SetNamedValue(L"items", items);
+                    }
                     Send(c);
                 };
                 // Opened, but nothing of it on a screen (MenuView): the core asks a fresh host to

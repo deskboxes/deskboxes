@@ -1227,15 +1227,12 @@ namespace dbx
         switch (e->source)
         {
         case Source::Classic:
-            if (_wcsicmp(e->id.c_str(), L"rename") == 0)
+            if (auto cmd = CoreItemCommand(m->req, e->id))
             {
-                // The click on the entry was ours: let the core take the foreground, so the name
-                // field gets the keys (not the app that had them before the menu).
-                AllowSetForegroundWindow(ASFW_ANY);
-                Choose(e->id, [ev = g_view->ev] { if (ev.command) ev.command(L"rename"); }); // the core edits in place
+                // In-place rename needs the foreground for its text field.
+                if (wcscmp(cmd, L"rename") == 0) AllowSetForegroundWindow(ASFW_ANY);
+                Choose(e->id, [ev = v->ev, cmd] { if (ev.command) ev.command(cmd); });
             }
-            else if (_wcsicmp(e->id.c_str(), L"delete") == 0)
-                Choose(e->id, [ev = g_view->ev] { if (ev.command) ev.command(L"delete"); }); // the core deletes, so Undo can bring it back
             else
                 Choose(e->id, [m, e, owner, pt] { HRESULT hr = InvokeClassic(*m, *e, owner, pt); Log(L"classic %s -> 0x%08X", e->id.c_str(), hr); });
             break;
