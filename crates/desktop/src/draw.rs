@@ -319,6 +319,7 @@ impl App {
     /// A frame: every screen's (each other screen first, the one in use last).
     pub fn draw_requested(&mut self) {
         let t = Instant::now();
+        self.step_search_change();
         self.update_highlights();
         let full = crate::anim::take_full();
         let damage = std::mem::take(&mut self.wid.damage);
@@ -334,12 +335,15 @@ impl App {
             false
         };
         let mine = self.draw_screen_only(full, &damage);
-        // (Only widgets move, each by itself, and nothing is held: nobody sees every frame of it.
-        // Weather's rain and clouds do: they run at the monitor's rate, as asked 2026-12-03.)
-        let easy = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
+        let widgets_only = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
         let weather = self.weather_animating();
-        crate::anim::run_paced(mine || others, easy && !weather, !easy);
-        self.note_long_animation((mine || others) && !(weather && easy), mine);
+        let pace = if widgets_only {
+            crate::anim::Pace::widgets(weather, self.calendar_monitor())
+        } else {
+            crate::anim::Pace::Interactive
+        };
+        crate::anim::run(mine || others, pace);
+        self.note_long_animation((mine || others) && !(weather && widgets_only), mine);
         // (Widgets moving by themselves are not in its tree.)
         if full {
             crate::uia::update(self);
@@ -669,7 +673,7 @@ impl App {
         for (k, c) in self.loose_view().iter() {
             if self.items.contains_key(k) {
                 let fx = self.icon_fx(None, k);
-                self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, true, 1.0, fx, &desk)?;
+                self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, true, self.search_loose_alpha(k), fx, &desk)?;
             }
         }
         Ok(())
@@ -867,12 +871,12 @@ impl App {
                         continue;
                     }
                     let fx = self.icon_fx(None, k);
-                    self.paint_item(dc, k, cell, &dt, true, true, 1.0, fx, &desk)?;
+                    self.paint_item(dc, k, cell, &dt, true, true, self.search_loose_alpha(k), fx, &desk)?;
                 }
             }
             if let Some((k, cell)) = last {
                 let fx = self.icon_fx(None, &k);
-                self.paint_item(dc, &k, cell, &dt, true, true, 1.0, fx, &desk)?;
+                self.paint_item(dc, &k, cell, &dt, true, true, self.search_loose_alpha(&k), fx, &desk)?;
             }
             self.paint_vanishing(dc, None, &dt, true)?;
             if ta < 0.998 {
@@ -901,7 +905,7 @@ impl App {
             }
         }
         // Boxes, in z-order.
-        for b in &self.layout.boxes {
+        for b in self.boxes_in_z_order() {
             let ba = self.tuck_alpha(Some(b)) * (1.0 - self.search_box_gone(b));
             if ba <= 0.002 {
                 continue;
@@ -1076,14 +1080,16 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn paint_item(&self, dc: &Dc, k: &ItemKey, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, opacity: f32, fx: crate::iconfx::IconFx, m: &crate::views::Metrics) -> r::R<()> {
         let Some(it) = self.items.get(k) else { return Ok(()) };
-        // Searching: what does not match fades.
+        if opacity <= 0.002 {
+            return Ok(());
+        }
         // Just appeared: fading in (and the icon growing, below).
         let grow = self.appear_t(k);
-        let opacity = opacity * self.search_alpha(k) * grow;
+        let opacity = opacity * grow;
         let (lw, full, row) = self.label_spec(k, cell, m);
         let (icon, label) = self.item_parts(k, cell, full, m);
         let marked = self.highlight_of(k);
-        self.paint_mark(dc, k, self.hit_rect(k, cell, m), th, marked)?;
+        self.paint_mark(dc, k, self.hit_rect(k, cell, m), th, (marked.0 * opacity, marked.1 * opacity))?;
         // Pointed at: the icon a little bigger (Settings › Look › Selection).
         let lift = self.highlight_grow(marked.0);
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
@@ -1168,6 +1174,15 @@ impl App {
             self.paint_item_texts(dc, k, cell, label, m, dim, shadow)?;
         }
         let lk = App::lkey(k, lw, full, row);
+        if let Some(l) = self.labels.get(&lk).filter(|_| self.search.dim_t.is_some()) {
+            let color = if th.mark.gray {
+                let (r, g, b) = accent();
+                rgba(r, g, b, 1.0)
+            } else {
+                th.mark.sel_line
+            };
+            self.paint_search_hits(dc, k, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c }, color)?;
+        }
         match (shadow, self.label_bmps.get(&lk), self.labels.get(&lk)) {
             (true, Some(b), Some(l)) => {
                 // The shadow (cached), then the text.
@@ -1378,10 +1393,10 @@ impl App {
         let hdr_a = shown_title * (1.0 - 0.7 * self.box_blend(b));
         let header_layer = hdr_a < 0.999;
         let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_h() - body.y + 1.0));
-        let band = match look.title_bar.as_str() {
-            "band" => Some(rgba(0, 0, 0, if light { look.band * 0.45 } else { look.band })),
-            "solid" => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
-            _ => None,
+        let band = match look.title_bar {
+            TitleBarStyle::Band => Some(rgba(0, 0, 0, if light { look.band * 0.45 } else { look.band })),
+            TitleBarStyle::Solid => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
+            TitleBarStyle::Clear => None,
         };
         if let Some(c) = band {
             if header_layer {
@@ -1390,7 +1405,7 @@ impl App {
             let top = Rect::new(body.x, body.y, body.w, (rect.y + header_h() - body.y).min(body.h));
             r::push_clip(dc, rf(top));
             r::fill_round(dc, rf(body), radius(), c)?;
-            if look.title_bar == "solid" {
+            if look.title_bar == TitleBarStyle::Solid {
                 r::fill_round(dc, rf(body), radius(), Color { a: 0.55, ..tint })?;
             }
             r::pop_clip(dc);
@@ -1438,7 +1453,7 @@ impl App {
         let style = self.settings.tabs.style.as_str();
         // A search field over the title hides it.
         let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
-        let (ar, ag, ab) = accent();
+        let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(accent);
         let hover_fill = if light { rgba(0, 0, 0, 0.06) } else { rgba(255, 255, 255, 0.07) };
         // A tab just opened: its highlight slides over from the previous one, its icons fade in.
         let ta = self.tab_anim.filter(|(id, _, _)| *id == b.id).map(|(_, from, t0)| (from, ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S)));
@@ -1472,11 +1487,17 @@ impl App {
                         if hovered {
                             r::fill_round(dc, rf(tr), btn_rad, hover_c)?;
                         }
-                        let line = if active { Some(tc.unwrap_or(rgba(ar, ag, ab, 1.0))) } else { tc.map(|c| Color { a: 0.55, ..c }) };
+                        let line = if active { Some(tc.unwrap_or(rgba(ar, ag, ab, 1.0))) } else { tc.map(|c| Color { a: 0.65, ..c }) };
                         if let Some(c) = line {
                             let lr = if active { slide(tr) } else { tr };
-                            let (lw, lh) = if active { (lr.w - 16.0, 3.0) } else { (lr.w - 24.0, 2.0) };
-                            r::fill_round(dc, rf(Rect::new(lr.x + (lr.w - lw) / 2.0, rect.y + header_h() - 4.0, lw.max(6.0), lh)), lh / 2.0, c)?;
+                            if active {
+                                r::fill_round(dc, rf(lr), btn_rad, Color { a: 0.14, ..c })?;
+                            }
+                            // Clip the same rounded shape for both states. Only the color intensity changes.
+                            r::push_clip(dc, rf(Rect::new(lr.x, lr.bottom() - 2.0, lr.w, 2.0)));
+                            let result = r::fill_round(dc, rf(lr), btn_rad, c);
+                            r::pop_clip(dc);
+                            result?;
                         }
                     }
                     _ => {
@@ -1488,7 +1509,9 @@ impl App {
                             (false, false) => rgba(0, 0, 0, 0.30),
                         };
                         let f = if active {
-                            Some(tc.map(|c| Color { a: 0.85, ..c }).unwrap_or(neutral))
+                            Some(tc.map(|c| Color { a: 0.85, ..c }).unwrap_or_else(|| {
+                                if st.tab_accent.is_some() { rgba(ar, ag, ab, 0.24) } else { neutral }
+                            }))
                         } else if let Some(c) = tc {
                             // A colored tab shows the pointer by deepening its color.
                             Some(Color { a: 0.30 + 0.22 * hf, ..c })
@@ -1532,12 +1555,13 @@ impl App {
                 if dragged {
                     c.a *= 0.45;
                 }
-                let (x, y) = (tr.x + 8.0, tr.y + (tr.h - h) / 2.0);
+                let text_h = if n > 1 && style == "underline" { tr.h - 2.0 } else { tr.h };
+                let (x, y) = (tr.x + 8.0, tr.y + (text_h - h) / 2.0);
                 if self.privacy_on() {
                     // Privacy mode: the title as a dash per word, where its words would be.
                     let tw = r::text_width(&l).min((tr.w - 16.0).max(4.0));
                     let x0 = if center { x + ((tr.w - 16.0).max(4.0) - tw) / 2.0 } else { x };
-                    self.paint_dashes(dc, &title, x0, tr.y + tr.h / 2.0, tw, c, !light && filled.is_none())?;
+                    self.paint_dashes(dc, &title, x0, tr.y + text_h / 2.0, tw, c, !light && filled.is_none())?;
                     continue;
                 }
                 if !light && filled.is_none() {
@@ -1634,10 +1658,6 @@ impl App {
             r::fill_rect(dc, rf(Rect::new(cx - 5.0, cy - 0.5, 10.0, 1.0)), c)?;
             r::fill_rect(dc, rf(Rect::new(cx - 0.5, cy - 5.0, 1.0, 10.0)), c)?;
         }
-        if self.openness(b) > 0.05 && self.settings.look.title_bar == "line" {
-            let sep = if light { rgba(0, 0, 0, 0.10) } else { rgba(255, 255, 255, 0.10) };
-            r::fill_rect(dc, rf(Rect::new(rect.x + 10.0, rect.y + header_h() - 1.0, rect.w - 20.0, 1.0)), sep)?;
-        }
         if header_layer {
             r::pop_layer(dc);
         }
@@ -1699,26 +1719,31 @@ impl App {
     fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, light: bool, a: f32) -> r::R<()> {
         let m = *m;
         self.paint_az_dividers(dc, b, vis, dy, th.text, !light, a)?;
+        for (k, cell, alpha) in self.search_departing(b) {
+            let fx = self.icon_fx(Some(b), k);
+            self.paint_item(dc, k, cell.offset(0.0, dy), th, !light, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+        }
         // The selected icon's whole name over the icons below it: drawn last.
         let mut last = None;
         for (_, k, cell) in self.box_cells_in(b, vis.y - dy, vis.bottom() - dy) {
             if self.is_box_room_gap(b.id, &k) {
                 continue;
             }
-            let cell = self.box_glided(b, &k, cell).offset(0.0, dy);
+            let (cell, alpha) = self.search_cell(b, &k, self.box_glided(b, &k, cell));
+            let cell = cell.offset(0.0, dy);
             if cell.bottom() < vis.y || cell.y > vis.bottom() {
                 continue;
             }
             if self.is_full_label(&k) && !m.row() {
-                last = Some((k.clone(), cell));
+                last = Some((k.clone(), cell, alpha));
             } else {
                 let fx = self.icon_fx(Some(b), &k);
-                self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a, fx, &m)?;
+                self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a * alpha, fx, &m)?;
             }
         }
-        if let Some((k, cell)) = last {
+        if let Some((k, cell, alpha)) = last {
             let fx = self.icon_fx(Some(b), &k);
-            self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a, fx, &m)?;
+            self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a * alpha, fx, &m)?;
         }
         self.paint_vanishing(dc, Some(b.id), th, !light)
     }

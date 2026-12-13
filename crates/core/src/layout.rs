@@ -523,6 +523,20 @@ pub fn move_to_tab(l: &mut MonitorLayout, keys: &[ItemKey], box_id: u32, tab: us
     true
 }
 
+/// Only boxes that followed the previous default inherit edits. Keep parked
+/// pages shared unless at least one of their boxes needs updating.
+pub fn replace_default_style(l: &mut MonitorLayout, old: &BoxStyle, new: &BoxStyle) {
+    let update = |boxes: &mut [BoxModel]| {
+        for b in boxes.iter_mut().filter(|b| &b.style == old) {
+            b.style = new.clone();
+        }
+    };
+    update(&mut l.boxes);
+    for page in l.parked.values_mut().filter(|p| p.boxes.iter().any(|b| &b.style == old)) {
+        update(&mut std::sync::Arc::make_mut(page).boxes);
+    }
+}
+
 pub fn create_box(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyle) -> u32 {
     let id = alloc_id(l);
     let tab = alloc_id(l);
@@ -534,6 +548,7 @@ pub fn create_box(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyl
 
         active_tab: 0,
         rolled_up: false,
+        edge_roll_disabled: false,
         locks: Default::default(),
         az: false,
         tint: String::new(),
@@ -732,6 +747,7 @@ pub fn split_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, rect: Rect) 
         tabs: vec![tab],
         active_tab: 0,
         rolled_up: false,
+        edge_roll_disabled: false,
         locks: Default::default(),
         az: false,
         tint: String::new(),
@@ -1313,6 +1329,80 @@ mod tests {
             assert!(!blocked_by_boxes(&l, &g, *c), "{c:?} still under the box");
         }
         assert!(!evict_from_boxes(&mut l, &g));
+    }
+
+    #[test]
+    fn box_look_updates_defaults_across_pages_without_overwriting_custom_glass() {
+        let mut l = MonitorLayout::default();
+        let original = BoxStyle::default();
+        let custom = BoxStyle { opacity: 0.75, ..original.clone() };
+        let next = BoxStyle { blur: 45.0, opacity: 0.45, ..original.clone() };
+        let rect = Rect::new(0.0, 0.0, 250.0, 200.0);
+        create_box(&mut l, rect, "A", original.clone());
+        create_box(&mut l, rect, "B", custom.clone());
+        let first = l.page;
+        let other = crate::pages::new_page(&mut l, "", None);
+        crate::pages::switch_to(&mut l, other);
+        create_box(&mut l, rect, "C", original.clone());
+        replace_default_style(&mut l, &original, &next);
+        assert_eq!(l.boxes[0].style, next);
+        crate::pages::switch_to(&mut l, first);
+        assert_eq!(l.boxes[0].style, next);
+        assert_eq!(l.boxes[1].style, custom);
+    }
+
+    #[test]
+    fn ink_and_paper_keep_blur_on_tab_tinted_boxes_and_preserve_custom_blur() {
+        let mut settings = Settings::default();
+        let mut layout = MonitorLayout::default();
+        let rect = Rect::new(0.0, 0.0, 250.0, 200.0);
+        let tint = Some(Rgba { r: 160, g: 30, b: 40, a: 255 });
+        let custom = BoxStyle { color: tint, blur: 15.0, ..BoxStyle::default() };
+        create_box(&mut layout, rect, "A", settings.default_style.clone());
+        layout.boxes[0].tabs[0].color = tint;
+        create_box(&mut layout, rect, "B", custom.clone());
+        for id in ["ink", "paper", "classic"] {
+            let old = settings.default_style.clone();
+            settings.apply_box_preset(LOOK_PRESETS.iter().find(|p| p.id == id).unwrap());
+            replace_default_style(&mut layout, &old, &settings.default_style);
+            let inherited = &layout.boxes[0];
+            assert_eq!(inherited.style, settings.default_style);
+            assert_eq!(inherited.style.material, Material::Mica);
+            assert_eq!(inherited.style.blur, BoxStyle::default().blur);
+            assert!(inherited.style.opacity < 1.0);
+            assert_eq!(inherited.tabs[0].color, tint);
+            assert_eq!(layout.boxes[1].style, custom);
+        }
+    }
+
+    #[test]
+    fn edge_roll_override_is_local_persistent_and_reversible() {
+        let mut l = MonitorLayout::default();
+        l.roll = crate::model::RollCtx { edges: true, work: Rect::new(0.0, 0.0, 800.0, 600.0), header: 30.0, keep_out: Rect::default() };
+        for y in [0.0, 400.0] {
+            create_box(&mut l, Rect::new(50.0, y, 250.0, 200.0), "B", BoxStyle::default());
+        }
+        for i in 0..2 {
+            let title = l.roll.block(&l.boxes[i]);
+            assert_eq!(title.y, if i == 0 { 0.0 } else { 570.0 });
+            assert_eq!(title.h, 30.0);
+            l.boxes[i].toggle_roll_up(true);
+            assert_eq!(l.roll.block(&l.boxes[i]), l.boxes[i].rect);
+            assert_eq!(l.roll.block(&l.boxes[1 - i]).h, 30.0);
+            let mut saved = serde_json::to_value(&l.boxes[i]).unwrap();
+            let restored = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(l.roll.block(&restored), restored.rect);
+            saved.as_object_mut().unwrap().remove("edge_roll_disabled");
+            assert_eq!(l.roll.block(&serde_json::from_value(saved).unwrap()), title);
+            l.boxes[i].toggle_roll_up(true);
+            assert_eq!(l.roll.block(&l.boxes[i]), title);
+            assert!(!l.boxes[i].rolls_up(false));
+        }
+        let b = &mut l.boxes[0];
+        b.toggle_roll_up(false);
+        assert!(b.rolls_up(false));
+        b.toggle_roll_up(true);
+        assert!(!b.rolls_up(true));
     }
 
     #[test]

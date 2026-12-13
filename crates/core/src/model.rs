@@ -160,6 +160,8 @@ pub struct BoxStyle {
     pub blur: f32,
     /// Title text color; `None` = theme.
     pub title_color: Option<Rgba>,
+    /// Color for the selected tab when the tab has no explicit color.
+    pub tab_accent: Option<Rgba>,
 }
 
 impl Default for BoxStyle {
@@ -170,6 +172,7 @@ impl Default for BoxStyle {
             opacity: 0.6,
             blur: 60.0,
             title_color: None,
+            tab_accent: None,
         }
     }
 }
@@ -261,6 +264,9 @@ pub struct BoxModel {
     pub active_tab: usize,
     #[serde(default)]
     pub rolled_up: bool,
+    /// This box stays open even when automatic edge roll-up is enabled.
+    #[serde(default)]
+    pub edge_roll_disabled: bool,
     /// What the user cannot change by hand.
     #[serde(default)]
     pub locks: BoxLocks,
@@ -319,6 +325,17 @@ impl BoxLocks {
 }
 
 impl BoxModel {
+    pub fn rolls_up(&self, auto_edge: bool) -> bool {
+        self.rolled_up || (auto_edge && !self.edge_roll_disabled)
+    }
+
+    /// Re-enabling at an edge restores automatic behavior, so undocking still works.
+    pub fn toggle_roll_up(&mut self, auto_edge: bool) {
+        let enable = !self.rolls_up(auto_edge);
+        self.rolled_up = enable && !auto_edge;
+        self.edge_roll_disabled = !enable && auto_edge;
+    }
+
     pub fn is_folder(&self) -> bool {
         !self.folder.is_empty()
     }
@@ -431,7 +448,7 @@ impl RollCtx {
         let (w, e) = (self.work, 2.0);
         let top = w.h > 0.0 && b.rect.y <= w.y + e;
         let bottom = w.h > 0.0 && b.rect.bottom() >= w.bottom() - e;
-        if !(b.rolled_up || (self.edges && (top || bottom))) {
+        if !b.rolls_up(self.edges && (top || bottom)) {
             return b.rect;
         }
         let h = self.header.min(b.rect.h);
@@ -703,6 +720,11 @@ pub struct Settings {
     pub update: UpdateSettings,
     /// Desktop pages.
     pub pages: PagesSettings,
+    /// Tint widget glass with the accent color and light its edges.
+    pub widget_accent_glass: bool,
+    pub widget_match_boxes: bool,
+    /// Snapshot of the former shared defaults, taken once when upgrading.
+    pub widget_defaults: Option<WidgetDefaults>,
     /// The calendar widgets' events and holidays.
     pub calendar: CalendarSettings,
     /// Where the weather and stock widgets get what they show.
@@ -1045,6 +1067,15 @@ pub struct HideSettings {
     pub double_click: bool,
 }
 
+#[test]
+fn widget_accent_glass_is_opt_in() {
+    let mut settings: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!settings.widget_accent_glass);
+    settings.widget_accent_glass = true;
+    let saved = serde_json::to_string(&settings).unwrap();
+    assert!(serde_json::from_str::<Settings>(&saved).unwrap().widget_accent_glass);
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -1076,6 +1107,9 @@ impl Default for Settings {
             above: AboveSettings::default(),
             update: UpdateSettings::default(),
             pages: PagesSettings::default(),
+            widget_accent_glass: false,
+            widget_match_boxes: false,
+            widget_defaults: None,
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
             github_token: String::new(),
@@ -1267,13 +1301,23 @@ mod search_settings_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarStyle {
+    Band,
+    Solid,
+    /// Older settings with a title divider keep their transparent background.
+    #[serde(other)]
+    Clear,
+}
+
 /// How box titles look.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LookSettings {
-    /// The title bar: "band" (a darker band), "solid" (an opaque band), "line" (a thin line under
-    /// the title) or "clear" (nothing: the title sits on the box).
-    pub title_bar: String,
+    /// Source of the original palette, even after the surface is fine-tuned.
+    pub base_preset: String,
+    pub title_bar: TitleBarStyle,
     /// How dark the band is, 0..1 ("band").
     pub band: f32,
     /// "center" or "left" (a box with one title; tabs always start at the left).
@@ -1305,7 +1349,8 @@ pub struct LookSettings {
 impl Default for LookSettings {
     fn default() -> Self {
         LookSettings {
-            title_bar: "band".into(),
+            base_preset: "classic".into(),
+            title_bar: TitleBarStyle::Band,
             band: 0.22,
             align: "center".into(),
             title_size: 13.0,
@@ -1322,91 +1367,110 @@ impl Default for LookSettings {
     }
 }
 
-/// A whole look (round 35, Settings › Looks and setup): the title bar, the tabs, the title's
-/// font, the outline, and the glass new boxes get (and boxes that kept the old default).
-pub struct LookPreset {
-    pub id: &'static str,
-    pub title_bar: &'static str,
-    pub band: f32,
-    pub align: &'static str,
-    pub tabs: &'static str,
-    pub title_size: f32,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WidgetDefaults {
+    pub style: BoxStyle,
     pub radius: f32,
-    pub weight: &'static str,
-    pub font: &'static str,
-    pub outline: &'static str,
-    pub outline_w: f32,
-    /// The box glass: plain (no blur) or Mica, its color (None: the theme's), opacity and blur.
-    pub plain: bool,
-    pub color: Option<(u8, u8, u8)>,
-    pub opacity: f32,
-    pub blur: f32,
-    /// The title's text color (None: the theme's, by the glass's lightness).
-    pub title: Option<(u8, u8, u8)>,
 }
 
-/// The looks, in the order Settings shows them. "windows" is a new install's; "classic" is the
-/// look Deskboxes had before (and its defaults).
-pub const LOOK_PRESETS: &[LookPreset] = &[
-    LookPreset { id: "windows", title_bar: "line", band: 0.22, align: "left", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "Segoe UI Variable Text", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.8, blur: 60.0, title: None },
-    LookPreset { id: "frosted", title_bar: "band", band: 0.10, align: "left", tabs: "underline", title_size: 13.0, radius: 14.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.45, blur: 45.0, title: None },
-    LookPreset { id: "paper", title_bar: "clear", band: 0.22, align: "left", tabs: "underline", title_size: 14.0, radius: 6.0, weight: "semibold", font: "", outline: "black", outline_w: 0.5, plain: true, color: Some((0xF7, 0xF1, 0xE5)), opacity: 1.0, blur: 0.0, title: None },
-    LookPreset { id: "night", title_bar: "band", band: 0.18, align: "left", tabs: "segments", title_size: 14.0, radius: 10.0, weight: "semibold", font: "", outline: "accent", outline_w: 1.0, plain: true, color: Some((0x20, 0x25, 0x2D)), opacity: 1.0, blur: 0.0, title: None },
-    LookPreset { id: "classic", title_bar: "band", band: 0.22, align: "center", tabs: "pills", title_size: 13.0, radius: 8.0, weight: "semibold", font: "", outline: "", outline_w: 1.0, plain: false, color: None, opacity: 0.6, blur: 60.0, title: None },
-];
-
-impl LookPreset {
-    /// The box glass this look gives new boxes.
-    pub fn style(&self) -> BoxStyle {
-        BoxStyle {
-            material: if self.plain { Material::Plain } else { Material::Mica },
-            color: self.color.map(|(r, g, b)| Rgba { r, g, b, a: 255 }),
-            opacity: self.opacity,
-            blur: self.blur,
-            title_color: None,
+impl Settings {
+    pub fn init_widget_defaults(&mut self) {
+        if self.widget_defaults.is_none() {
+            self.widget_defaults = Some(WidgetDefaults { style: self.default_style.clone(), radius: self.look.radius });
+            // Recognize the original Paper and Night colors on existing installations.
+            if self.default_style.title_color.is_none() {
+                match self.default_style.color.map(|c| (c.r, c.g, c.b)) {
+                    Some((0xF7, 0xF1, 0xE5)) => self.look.base_preset = "paper".into(),
+                    Some((0x20, 0x25, 0x2D)) => self.look.base_preset = "night".into(),
+                    _ => {}
+                }
+            }
         }
     }
 
-    /// These settings become this look: the title bar and its text, the tabs, and the default box
-    /// glass. (What the look leaves alone, buttons and hover, stays.)
-    pub fn apply_to(&self, look: &mut LookSettings, tabs: &mut String, default_style: &mut BoxStyle) {
-        look.title_bar = self.title_bar.into();
-        look.band = self.band;
-        look.align = self.align.into();
-        look.title_size = self.title_size;
-        look.radius = self.radius;
-        look.title_weight = self.weight.into();
-        look.title_font = self.font.into();
-        look.outline = self.outline.into();
-        look.outline_w = self.outline_w;
-        *tabs = self.tabs.into();
-        *default_style = self.style();
+    pub fn widget_style(&self) -> &BoxStyle {
+        match &self.widget_defaults {
+            Some(d) if !self.widget_match_boxes => &d.style,
+            _ => &self.default_style,
+        }
+    }
+
+    pub fn widget_radius(&self) -> f32 {
+        match &self.widget_defaults {
+            Some(d) if !self.widget_match_boxes => d.radius,
+            _ => self.look.radius,
+        }
+    }
+
+    pub fn use_original_palette(&mut self) {
+        self.default_style.color = self.look.original_color();
+        self.default_style.title_color = None;
+        self.default_style.tab_accent = None;
+    }
+
+    /// A surface choice never changes tab style, font, alignment or a chosen palette.
+    pub fn apply_box_preset(&mut self, p: &LookPreset) {
+        let original = self.uses_original_palette();
+        self.look.base_preset = p.id.into();
+        self.look.title_bar = p.title_bar;
+        self.look.band = p.band;
+        self.look.radius = p.radius;
+        self.look.outline = p.outline.into();
+        self.look.outline_w = p.outline_w;
+        self.default_style.material = if p.blur > 0.0 { Material::Mica } else { Material::Plain };
+        self.default_style.opacity = p.opacity;
+        self.default_style.blur = p.blur;
+        if original {
+            self.use_original_palette();
+        }
+    }
+
+    pub fn uses_original_palette(&self) -> bool {
+        self.default_style.color == self.look.original_color() && self.default_style.title_color.is_none()
     }
 }
 
+pub struct LookPreset {
+    pub id: &'static str,
+    pub title_bar: TitleBarStyle,
+    pub band: f32,
+    pub radius: f32,
+    pub outline: &'static str,
+    pub outline_w: f32,
+    pub color: Option<(u8, u8, u8)>,
+    pub opacity: f32,
+    pub blur: f32,
+}
+
+// Even the denser tints need a blurred backdrop when a box blends into the wallpaper.
+pub const LOOK_PRESETS: &[LookPreset] = &[
+    LookPreset { id: "classic", title_bar: TitleBarStyle::Band, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.60, blur: 60.0 },
+    LookPreset { id: "frosted", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 14.0, outline: "", outline_w: 1.0, color: None, opacity: 0.45, blur: 45.0 },
+    LookPreset { id: "ink", title_bar: TitleBarStyle::Solid, band: 0.22, radius: 9.0, outline: "none", outline_w: 1.0, color: Some((0x15, 0x16, 0x1B)), opacity: 0.95, blur: 60.0 },
+    LookPreset { id: "paper", title_bar: TitleBarStyle::Clear, band: 0.22, radius: 6.0, outline: "black", outline_w: 0.5, color: Some((0xF7, 0xF1, 0xE5)), opacity: 0.95, blur: 60.0 },
+];
+
 impl LookSettings {
-    /// The look these settings (with the tab style and the default glass) are, if any.
-    pub fn preset(&self, tabs: &str, style: &BoxStyle) -> Option<&'static str> {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
-        LOOK_PRESETS
-            .iter()
-            .find(|p| {
-                p.title_bar == self.title_bar
-                    && (p.title_bar != "band" || (p.band - self.band).abs() < 0.005)
-                    && p.align == self.align
-                    && p.tabs == tabs
-                    && near(p.title_size, self.title_size)
-                    && near(p.radius, self.radius)
-                    && p.weight == self.title_weight
-                    && p.font == self.title_font
-                    && p.outline == self.outline
-                    && (p.outline == "none" || near(p.outline_w, self.outline_w))
-                    && p.style().material == style.material
-                    && p.style().color == style.color
-                    && near(p.opacity, style.opacity)
-                    && (p.plain || near(p.blur, style.blur))
-            })
-            .map(|p| p.id)
+    pub fn original_color(&self) -> Option<Rgba> {
+        let color = if self.base_preset == "night" {
+            Some((0x20, 0x25, 0x2D))
+        } else {
+            LOOK_PRESETS.iter().find(|p| p.id == self.base_preset).and_then(|p| p.color)
+        };
+        color.map(|(r, g, b)| Rgba { r, g, b, a: 255 })
+    }
+
+    pub fn preset(&self, style: &BoxStyle) -> Option<&'static str> {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+        LOOK_PRESETS.iter().find(|p| {
+            p.title_bar == self.title_bar
+                && (p.title_bar != TitleBarStyle::Band || near(p.band, self.band))
+                && near(p.radius, self.radius)
+                && p.outline == self.outline
+                && (p.outline == "none" || near(p.outline_w, self.outline_w))
+                && near(p.opacity, style.opacity)
+                && near(p.blur, style.blur)
+        }).map(|p| p.id)
     }
 }
 
@@ -1514,28 +1578,55 @@ mod look_preset_tests {
     use super::*;
 
     #[test]
-    fn every_look_is_recognized_once_applied_and_the_windows_look_is_distinct() {
+    fn box_styles_keep_tabs_typography_and_palette_independent() {
+        let mut s = Settings::default();
+        assert_eq!(s.look.preset(&s.default_style), Some("classic"));
+        s.tabs.style = "underline".into();
+        s.look.title_font = "Georgia".into();
+        s.look.align = "left".into();
+        let tint = Some(Rgba { r: 30, g: 30, b: 46, a: 255 });
+        s.default_style.color = tint;
+        s.default_style.title_color = tint;
+        s.default_style.tab_accent = tint;
         for p in LOOK_PRESETS {
-            let mut look = LookSettings::default();
-            let mut tabs = String::new();
-            let mut style = BoxStyle::default();
-            p.apply_to(&mut look, &mut tabs, &mut style);
-            assert_eq!(look.preset(&tabs, &style), Some(p.id), "{}", p.id);
-            assert_eq!(style, p.style());
+            s.apply_box_preset(p);
+            assert_eq!(s.look.preset(&s.default_style), Some(p.id));
+            assert_eq!(s.tabs.style, "underline");
+            assert_eq!(s.look.title_font, "Georgia");
+            assert_eq!(s.look.align, "left");
+            assert_eq!(s.default_style.color, tint);
+            assert_eq!(s.default_style.title_color, tint);
+            assert_eq!(s.default_style.tab_accent, tint);
         }
-        let ids: std::collections::HashSet<_> = LOOK_PRESETS.iter().map(|p| p.id).collect();
-        assert_eq!(ids.len(), LOOK_PRESETS.len());
-        assert!(ids.contains("windows") && ids.contains("classic"));
+        s.use_original_palette();
+        assert_eq!(s.default_style.color.unwrap().r, 0xF7);
+        s.apply_box_preset(&LOOK_PRESETS[0]);
+        assert_eq!(s.default_style, BoxStyle::default());
+        s.look.radius += 3.0;
+        assert_eq!(s.look.preset(&s.default_style), None);
     }
 
     #[test]
-    fn a_changed_look_is_no_preset() {
-        let p = LOOK_PRESETS.iter().find(|p| p.id == "windows").unwrap();
-        let mut look = LookSettings::default();
-        let mut tabs = String::new();
-        let mut style = BoxStyle::default();
-        p.apply_to(&mut look, &mut tabs, &mut style);
-        look.radius += 3.0;
-        assert_eq!(look.preset(&tabs, &style), None);
+    fn widgets_keep_the_installed_look_until_explicitly_linked() {
+        let mut s: Settings = serde_json::from_str(r#"{"default_style":{"opacity":0.8},"look":{"radius":12}}"#).unwrap();
+        s.init_widget_defaults();
+        s.apply_box_preset(&LOOK_PRESETS[1]);
+        let mut s: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        s.init_widget_defaults();
+        assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.8, 12.0));
+        s.widget_match_boxes = true;
+        assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.45, 14.0));
+        s.widget_match_boxes = false;
+        assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.8, 12.0));
+    }
+
+    #[test]
+    fn retired_title_divider_loads_as_clear_without_resetting_the_look() {
+        let saved = serde_json::json!({"title_bar": "line", "radius": 17.0, "title_weight": "bold"});
+        let look: LookSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(look.title_bar, TitleBarStyle::Clear);
+        assert_eq!(look.radius, 17.0);
+        assert_eq!(look.title_weight, "bold");
+        assert_eq!(serde_json::to_value(look).unwrap()["title_bar"], "clear");
     }
 }
