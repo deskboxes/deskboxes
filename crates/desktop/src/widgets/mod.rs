@@ -228,6 +228,8 @@ pub struct WidState {
     weather_exposure: RefCell<HashMap<u32, (u64, r::Bitmap)>>,
     weather_snow: RefCell<weather::SnowCache>,
     weather_moon: RefCell<Option<r::Bitmap>>,
+    /// Forecast symbols (Windows 11's weather emoji), by kind and size in pixels.
+    weather_icons: RefCell<HashMap<(u8, u32), r::Bitmap>>,
     /// The AI services' own logos (Claude, Codex): None = not looked for yet.
     pub(super) ai_logos: RefCell<[Option<Option<r::Bitmap>>; 2]>,
     weather_drops: RefCell<[Option<r::Bitmap>; 3]>,
@@ -1854,6 +1856,7 @@ impl App {
         *s.weather_exposure.get_mut() = Default::default();
         *s.weather_snow.get_mut() = Default::default();
         *s.weather_moon.get_mut() = None;
+        s.weather_icons.get_mut().clear();
         *s.weather_drops.get_mut() = Default::default();
         *s.weather_rivulets.get_mut() = Default::default();
         *s.weather_wet_panes.get_mut() = Default::default();
@@ -1889,6 +1892,7 @@ impl App {
             *s.weather_clouds.get_mut() = Default::default();
             *s.weather_snow.get_mut() = Default::default();
             *s.weather_moon.get_mut() = None;
+            s.weather_icons.get_mut().clear();
             *s.weather_drops.get_mut() = Default::default();
             *s.weather_rivulets.get_mut() = Default::default();
             *s.weather_wet_panes.get_mut() = Default::default();

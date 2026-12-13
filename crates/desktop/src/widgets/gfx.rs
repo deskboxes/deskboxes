@@ -230,46 +230,8 @@ pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<Path> 
     })
 }
 
-/// The union of circles (cx, cy, r) and rounded rects: a cloud. Drawn once, so its pieces
-/// don't darken where they overlap.
-pub fn blob(f: &ID2D1Factory1, circles: &[(f32, f32, f32)], rects: &[(Rect, f32)]) -> R<Path> {
-    let h = circles.iter().fold(Hash::new(2), |h, (x, y, r)| h.f(*x).f(*y).f(*r));
-    let h = rects.iter().fold(h, |h, (r, rad)| h.rect(rf(*r)).f(*rad)).done();
-    let mut corners: Vec<(f32, f32)> = vec![];
-    for &(x, y, r) in circles {
-        corners.extend([(x - r, y - r), (x + r, y + r)]);
-    }
-    for (r, _) in rects {
-        corners.extend([(r.x, r.y), (r.right(), r.bottom())]);
-    }
-    Path::kept(f, h, around(&corners), || unsafe {
-        let mut gs: Vec<Option<ID2D1Geometry>> = vec![];
-        for &(x, y, rad) in circles {
-            gs.push(Some(f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(x, y), radiusX: rad, radiusY: rad })?.cast()?));
-        }
-        for (rc, rad) in rects {
-            gs.push(Some(round_rect(f, *rc, *rad)?));
-        }
-        f.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &gs)?.cast()
-    })
-}
-
 fn round_rect(f: &ID2D1Factory1, rc: Rect, rad: f32) -> R<ID2D1Geometry> {
     unsafe { f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast() }
-}
-
-/// A crescent moon: a disc less a disc moved by `off` (× radius).
-pub fn crescent(f: &ID2D1Factory1, cx: f32, cy: f32, rad: f32, off: (f32, f32)) -> R<Path> {
-    let h = Hash::new(3).f(cx).f(cy).f(rad).f(off.0).f(off.1).done();
-    Path::kept(f, h, rf(Rect::new(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad)), || unsafe {
-        let a = f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: rad, radiusY: rad })?;
-        let b = f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(cx + off.0 * rad, cy + off.1 * rad), radiusX: rad * 0.86, radiusY: rad * 0.86 })?;
-        let g = f.CreatePathGeometry()?;
-        let s = g.Open()?;
-        a.CombineWithGeometry(&b, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &s)?;
-        s.Close()?;
-        g.cast()
-    })
 }
 
 pub fn fill(dc: &Dc, g: &Path, p: &Paint) -> R<()> {
