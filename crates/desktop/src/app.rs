@@ -113,6 +113,9 @@ const HDR_ROOM_S: f32 = 0.16;
 const TAB_GROW_S: f32 = 0.18;
 /// Tooltip fade-in, s.
 pub const TIP_FADE_S: f32 = 0.12;
+/// Privacy mode turning on or off: what it hides fades out over the first half, what it shows
+/// instead in over the second (fast, so nothing stays seen for long).
+pub const PRIVACY_S: f32 = 0.18;
 /// TrackMouseEvent's notification (winuser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Space between tabs in a box title.
@@ -833,6 +836,8 @@ pub struct App {
     pub desk_active: (bool, Instant),
     /// Everything hidden with a double-click on the desktop (Settings › Hide all), since.
     pub tucked: (bool, Instant),
+    /// Privacy mode turned on or off, fading, since.
+    pub privacy_anim: Option<Instant>,
     /// Boxes above windows: the window showing them, the desktop surface window, since.
     pub above: Option<(HWND, HWND, Instant)>,
     /// Our window had the front while the boxes were up (so another app taking it puts them back).
@@ -1761,6 +1766,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         blend_hover: (None, None, Instant::now()),
         desk_active: (false, Instant::now()),
         tucked: (false, Instant::now() - std::time::Duration::from_secs(5)),
+        privacy_anim: None,
         above: None,
         above_had_front: false,
         above_drag: None,
@@ -1895,6 +1901,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     app.above_poll();
     // (Beta versions turned on in a version before this one, with their warning: the ping too.)
     app.telemetry_for_beta();
+    app.seal_source_keys();
     crate::update::start(app.paths.update.clone(), app.settings.update.auto, app.settings.update.beta);
     APP.with(|a| *a.borrow_mut() = Some(app));
 
@@ -3083,7 +3090,7 @@ impl App {
             ("tabcolor", self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)),
             ("tip", self.tip.as_ref().map(|t| t.4.elapsed().as_secs_f32() < TIP_FADE_S).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
-            ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
+            ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
             ("scroll", self.scroll_animating()), ("bars", self.bars_animating()), ("vanish", !self.vanishing.is_empty()), ("appear", !self.appearing.is_empty()),
             ("widgets", !self.widgets_moving().is_empty() || self.widgets_moving_together()),
         ];
@@ -3110,6 +3117,7 @@ impl App {
             || self.blend_animating()
             || self.highlight_animating()
             || self.tuck_animating()
+            || self.privacy_animating()
             || self.above_animating()
             || self.pages_animating()
             || self.scroll_animating()
@@ -3408,7 +3416,7 @@ impl App {
     /// The pointer rested on an icon: ask the worker for Explorer's tooltip text.
     fn tip_due(&mut self) {
         // Privacy mode: no names in tooltips either.
-        if !matches!(self.drag, Drag::None) || self.menu_up() || self.rename.is_some() || self.privacy_on() {
+        if !matches!(self.drag, Drag::None) || self.menu_up() || self.rename.is_some() || self.hides_names() {
             return;
         }
         let Some(k) = self.hover.clone() else { return };
@@ -3419,7 +3427,7 @@ impl App {
 
     fn on_info_tip(&mut self, key: ItemKey, text: String) {
         // (Privacy mode or a menu may have come on while the worker looked.)
-        if self.hover.as_ref() != Some(&key) || !matches!(self.drag, Drag::None) || self.menu_up() || self.privacy_on() {
+        if self.hover.as_ref() != Some(&key) || !matches!(self.drag, Drag::None) || self.menu_up() || self.hides_names() {
             return;
         }
         let Some(name) = self.items.get(&key).map(|i| i.display_name.clone()) else { return };
@@ -3943,8 +3951,49 @@ impl App {
     }
 
     /// Privacy mode is drawn (on, and the feature not turned off in Settings).
+    /// Privacy mode as drawn: while it fades, what was until halfway (what it does, such as
+    /// keeping search closed, follows `settings.privacy.on`).
     pub fn privacy_on(&self) -> bool {
-        self.settings.privacy.on
+        match self.privacy_anim {
+            Some(t0) if t0.elapsed().as_secs_f32() < PRIVACY_S / 2.0 => !self.settings.privacy.on,
+            _ => self.settings.privacy.on,
+        }
+    }
+
+    /// Names and icons are hidden (as drawn).
+    pub fn hides_names(&self) -> bool {
+        self.privacy_on() && self.settings.privacy.names
+    }
+
+    /// Box and tab titles are hidden (as drawn).
+    pub fn hides_titles(&self) -> bool {
+        self.privacy_on() && self.settings.privacy.titles
+    }
+
+    /// The weather widget's place is hidden (as drawn).
+    pub fn hides_place(&self) -> bool {
+        self.privacy_on() && self.settings.privacy.place
+    }
+
+    /// Search and renaming stay closed: they show real names.
+    pub fn names_private(&self) -> bool {
+        self.settings.privacy.on && self.settings.privacy.names
+    }
+
+    /// How much shows of what privacy mode changes (`touched`): the old fading out over the first
+    /// half of `PRIVACY_S`, the new in over the second; 1 otherwise.
+    pub fn privacy_alpha(&self, touched: bool) -> f32 {
+        match self.privacy_anim {
+            Some(t0) if touched => {
+                let p = (t0.elapsed().as_secs_f32() / PRIVACY_S).min(1.0);
+                ease_out((2.0 * p - 1.0).abs())
+            }
+            _ => 1.0,
+        }
+    }
+
+    pub fn privacy_animating(&self) -> bool {
+        self.privacy_anim.is_some_and(|t0| t0.elapsed().as_secs_f32() < PRIVACY_S)
     }
 
     fn set_privacy(&mut self, on: bool) {
@@ -3952,6 +4001,8 @@ impl App {
             return;
         }
         self.settings.privacy.on = on;
+        // (Quick: what it hides is gone within PRIVACY_S / 2.)
+        self.privacy_anim = (self.settings.privacy.fade && crate::pages::windows_animates()).then(Instant::now);
         self.clip_privacy_changed();
         log::info!("privacy mode: {on}");
         if on {
@@ -5033,7 +5084,7 @@ impl App {
             .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>(), (&b.locks, crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
-        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, (self.settings.privacy.in_menu, self.settings.privacy.on), &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
+        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, &self.settings.privacy, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
         serde_json::to_string(&(boxes, (&self.settings.default_style, self.settings.setup_offered, self.settings.welcomed, self.style_clip.is_some()), &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
     }
 
@@ -5205,7 +5256,7 @@ impl App {
             "strings": strings,
             "colors": colors,
             "styleClip": self.style_clip.is_some(),
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
@@ -5229,6 +5280,7 @@ impl App {
                 "list": self.layout.boxes.iter().filter(|b| b.is_folder()).map(|b| json!({ "id": b.id, "title": b.title(), "path": b.folder })).collect::<Vec<_>>(),
             },
             "saved": {
+                "exportPersonal": self.settings.saved.export_personal,
                 "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes })).collect::<Vec<_>>(),
                 "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes })).collect::<Vec<_>>(),
             },
@@ -5475,6 +5527,38 @@ impl App {
                 self.set_privacy(val.as_bool().unwrap_or(false));
                 self.settings_sent = self.settings_sig();
             }
+            ("app", k) if k.starts_with("privacy") => {
+                let on = val.as_bool().unwrap_or(true);
+                let p = &mut self.settings.privacy;
+                match k {
+                    "privacyFade" => p.fade = on,
+                    "privacyNames" => p.names = on,
+                    "privacyTitles" => p.titles = on,
+                    "privacyPlace" => p.place = on,
+                    _ => match k.strip_prefix("privacyHide.").filter(|kind| deskboxes_core::model::PRIVATE_KINDS.contains(kind)) {
+                        Some(kind) => {
+                            p.widgets.retain(|x| x != kind);
+                            if on {
+                                p.widgets.push(kind.to_string());
+                            }
+                        }
+                        None => return,
+                    },
+                }
+                if k == "privacyNames" && on && self.settings.privacy.on {
+                    self.end_rename(true);
+                    self.close_search();
+                }
+                if self.settings.privacy.on {
+                    self.clip_privacy_changed();
+                    self.widget_edit_close(true);
+                    self.hide_tip();
+                    self.still_forget();
+                    self.draw_all_again();
+                }
+                self.save_settings_soon();
+                self.settings_sent = self.settings_sig();
+            }
             ("app", "welcomed") => {
                 self.settings.welcomed = val.as_bool().unwrap_or(true);
                 self.save_settings_soon();
@@ -5655,6 +5739,11 @@ impl App {
                     "now" => self.save_layout_now(),
                     "restore" => self.restore_layout(sid),
                     "delete" => self.delete_saved_layout(sid),
+                    "exportPersonal" => {
+                        self.settings.saved.export_personal = val.as_bool().unwrap_or(true);
+                        self.save_settings_soon();
+                        self.settings_sent = self.settings_sig();
+                    }
                     _ => {}
                 }
             }
@@ -7108,7 +7197,7 @@ impl App {
     pub fn begin_rename(&mut self, target: RenameTarget) {
         self.end_rename(false);
         // (The name would be shown: not in privacy mode.)
-        if self.privacy_on() {
+        if self.names_private() {
             return;
         }
         if let RenameTarget::Box { id, tab } = target {

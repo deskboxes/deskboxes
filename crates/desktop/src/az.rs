@@ -195,11 +195,11 @@ impl App {
             let mid = y + DIV_H / 2.0;
             let mut lx = x0;
             // Privacy mode: the line only (no first letters of the names).
-            if !self.privacy_on() {
+            if !self.hides_names() {
                 if let Ok(l) = self.gpu.label(&self.az_bar_on_tf, &s.letter.to_string(), 40.0, DIV_H, 0, true) {
                     let h = r::text_height(&l);
                     let w = r::text_width(&l);
-                    let col = Color { a: text.a * 0.9 * alpha, ..text };
+                    let col = Color { a: text.a * 0.9 * alpha * self.privacy_alpha(self.settings.privacy.names), ..text };
                     // (The label is centered in its 40: the letter itself starts at x0.)
                     let x = x0 - (40.0 - w) / 2.0;
                     if shadow {
@@ -336,7 +336,7 @@ impl App {
             let on = cur == Some(*c);
             let near = hover.map(|x| (x - cx).abs() < rct.w.max(DENSE_STEP) * 0.5).unwrap_or(false);
             // Privacy mode: dots, so the first letters of the names don't show.
-            if self.privacy_on() || (dense && i % 2 == 1 && !on && !near) {
+            if self.hides_names() || (dense && i % 2 == 1 && !on && !near) {
                 let d = 2.5;
                 r::fill_round(dc, rf(Rect::new(cx - d / 2.0, rct.y + rct.h / 2.0 - d / 2.0 - 1.0, d, d)), d / 2.0, Color { a: text.a * 0.4 * alpha, ..text })?;
                 continue;

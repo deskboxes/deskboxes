@@ -526,7 +526,7 @@ impl App {
     /// Details: date, type and size in their columns; Tiles: type and size under the name.
     #[allow(clippy::too_many_arguments)]
     pub fn paint_item_texts(&self, dc: &deskboxes_render::Dc, k: &ItemKey, cell: Rect, label: Rect, m: &Metrics, c: deskboxes_render::Color, shadow: bool) -> deskboxes_render::R<()> {
-        if self.privacy_on() {
+        if self.hides_names() {
             return Ok(());
         }
         if m.view == View::Tiles {

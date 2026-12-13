@@ -185,8 +185,19 @@ impl App {
         vec![]
     }
 
+    /// The place's name, or dots for it in privacy mode.
+    pub(super) fn weather_place<'a>(&self, w: &'a Widget) -> &'a str {
+        if self.hides_place() && !w.opt("place").is_empty() {
+            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"
+        } else {
+            w.opt("place")
+        }
+    }
+
     pub(super) fn paint_weather(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
+        // (The place fading over to its dots, and back, with privacy mode.)
+        let place_c = Color { a: look.fg.a * self.privacy_alpha(self.settings.privacy.place), ..look.fg };
         let text = type_style::WeatherText::new(self, dc, w, look);
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
@@ -196,13 +207,13 @@ impl App {
         }
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (tr(l, "Getting the weather…", "Pobieranie pogody…"), "") } else { (tr(l, "Can't get the weather", "Nie można pobrać pogody"), tr(l, "Trying again soon", "Ponowna próba wkrótce")) };
-            text.draw(w.opt("place"), Face::Text, 13.0, 600, 16.0, 30.0, 0.0, rc.w - 50.0, look.fg)?;
+            text.draw(self.weather_place(w), Face::Text, 13.0, 600, 16.0, 30.0, 0.0, rc.w - 50.0, place_c)?;
             text.draw(t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
             text.draw(t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 24.0, 0.5, rc.w - 24.0, look.fg3)?;
             return Ok(());
         };
         let p = 16.0;
-        let place = w.opt("place");
+        let place = self.weather_place(w);
         let today = wx.days.first();
         let hl = today.map(|d| (deg(d.max), deg(d.min)));
         let (code, day) = Self::sky_of(w, wx);
@@ -213,7 +224,7 @@ impl App {
         let step = |delay: f32| ease_out(((t * IN_S - delay) / 0.4).clamp(0.0, 1.0));
         let whole = Rect::new(0.0, 0.0, rc.w, rc.h);
         if size_of(w) == "s" {
-            text.draw(place, Face::Text, 13.0, 600, p, 27.0, 0.0, rc.w - 2.0 * p - 14.0, look.fg)?;
+            text.draw(place, Face::Text, 13.0, 600, p, 27.0, 0.0, rc.w - 2.0 * p - 14.0, place_c)?;
             self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
                 if !illustrated {
                     self.weather_icon(dc, code, day, rc.w - p - 24.0, 64.0, 50.0, look)?;
@@ -230,7 +241,7 @@ impl App {
             return Ok(());
         }
         // Group the current readings together, leaving open sky on the right.
-        text.draw(place, Face::Text, 13.0, 600, p, 26.0, 0.0, rc.w * 0.55, look.fg)?;
+        text.draw(place, Face::Text, 13.0, 600, p, 26.0, 0.0, rc.w * 0.55, place_c)?;
         self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
             let tw = text.draw(&deg(wx.temp), Face::Display, 42.0, 400, p - 2.0, 68.0, 0.0, 150.0, look.fg)?;
             let x = p + tw + 10.0;

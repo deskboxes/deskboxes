@@ -98,7 +98,7 @@ impl State {
     }
 }
 
-fn dpapi(input: &[u8], protect: bool) -> Option<Vec<u8>> {
+pub(super) fn dpapi(input: &[u8], protect: bool) -> Option<Vec<u8>> {
     let source = CRYPT_INTEGER_BLOB { cbData: input.len().try_into().ok()?, pbData: input.as_ptr().cast_mut() };
     let mut result = CRYPT_INTEGER_BLOB::default();
     unsafe {

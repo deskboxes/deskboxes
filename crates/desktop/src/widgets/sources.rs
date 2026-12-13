@@ -122,6 +122,34 @@ pub fn clean_key(k: &str) -> String {
     k.trim().chars().filter(|c| !c.is_control()).collect()
 }
 
+/// How a stock source's key is kept in settings.json: encrypted for this Windows user (DPAPI, as
+/// the GitHub token), behind this mark. A key without it is from before 0.2.0 beta 5.
+const SEALED: &str = "dpapi:";
+
+/// A key as settings.json keeps it ("" stays "").
+pub fn seal_key(k: &str) -> String {
+    if k.is_empty() || k.starts_with(SEALED) {
+        return k.to_string();
+    }
+    match super::github::dpapi(k.as_bytes(), true) {
+        Some(b) => format!("{SEALED}{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
+        None => {
+            log::warn!("data sources: the key could not be encrypted; it is kept as typed");
+            k.to_string()
+        }
+    }
+}
+
+/// The key itself ("" when it can't be read: another Windows user's, or damaged).
+pub fn open_key(k: &str) -> String {
+    let Some(hex) = k.strip_prefix(SEALED) else { return k.to_string() };
+    if hex.len() % 2 != 0 || !hex.is_ascii() {
+        return String::new();
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
+    bytes.and_then(|b| super::github::dpapi(&b, false)).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+
 /// Where prices come from. (Not `Debug`: it holds the user's key.)
 #[derive(Clone, PartialEq)]
 pub enum StocksFrom {
@@ -147,8 +175,8 @@ impl StocksFrom {
 
     pub fn of(s: &SourceSettings) -> StocksFrom {
         match s.stocks.as_str() {
-            "twelvedata" => StocksFrom::TwelveData(clean_key(&s.twelvedata_key)),
-            "finnhub" => StocksFrom::Finnhub(clean_key(&s.finnhub_key)),
+            "twelvedata" => StocksFrom::TwelveData(clean_key(&open_key(&s.twelvedata_key))),
+            "finnhub" => StocksFrom::Finnhub(clean_key(&open_key(&s.finnhub_key))),
             "yahoo" => StocksFrom::Yahoo,
             _ => StocksFrom::Nothing,
         }
