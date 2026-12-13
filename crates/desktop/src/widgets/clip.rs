@@ -353,16 +353,17 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
     }
 }
 
-fn visible_rows(h: f32) -> usize {
-    ((h - 70.0) / 28.0).floor().max(1.0) as usize
+fn visible_rows(h: f32, message: bool) -> usize {
+    let reserved = if message { 106.0 } else { 78.0 };
+    ((h - reserved) / 28.0).floor().max(1.0) as usize
 }
 
 fn row_rect(rc: Rect, i: usize) -> Rect {
-    Rect::new(12.0, 37.0 + i as f32 * 28.0, rc.w - 24.0, 26.0)
+    Rect::new(12.0, 40.0 + i as f32 * 28.0, rc.w - 24.0, 26.0)
 }
 
 fn clear_rect(rc: Rect) -> Rect {
-    Rect::new(12.0, rc.h - 30.0, (rc.w - 24.0).min(125.0), 22.0)
+    Rect::new(12.0, rc.h - 34.0, (rc.w - 24.0).min(125.0), 24.0)
 }
 
 impl App {
@@ -378,13 +379,13 @@ impl App {
     }
 
     pub(super) fn clip_can_scroll(&self, w: &Widget, delta: i16) -> bool {
-        let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1));
+        let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1, self.wid.clip.snapshot.message.is_some()));
         !self.privacy_on() && ((delta < 0 && offset < max) || (delta > 0 && offset > 0))
     }
 
     pub(super) fn clip_scroll(&mut self, w: &Widget, by: i32) {
         if by != 0 {
-            let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1));
+            let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1, self.wid.clip.snapshot.message.is_some()));
             self.wid.clip.scroll.insert(w.id, offset.saturating_add_signed(by as isize).min(max));
             self.widget_redraw();
         }
@@ -394,7 +395,7 @@ impl App {
         if self.privacy_on() {
             return vec![];
         }
-        let capacity = visible_rows(rc.h);
+        let capacity = visible_rows(rc.h, self.wid.clip.snapshot.message.is_some());
         let (offset, _) = self.clip_offset(w, capacity);
         let mut parts = Vec::new();
         for (i, row) in self.wid.clip.snapshot.rows.iter().skip(offset).take(capacity).enumerate() {
@@ -427,7 +428,8 @@ impl App {
     }
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        self.widget_heading(dc, "wClipboard", rc, look)?;
+        let heading = if rc.w < 200.0 { "wClipboardShort" } else { "wClipboard" };
+        self.widget_heading(dc, heading, "\u{E77F}", rc.w - 12.0, look)?;
         if self.privacy_on() {
             return self.widget_empty(dc, "\u{ED1A}", "wClipPaused", rc, look);
         }
@@ -435,25 +437,33 @@ impl App {
         if snapshot.rows.is_empty() {
             return self.widget_empty(dc, "\u{E8C8}", snapshot.message.unwrap_or("wClipEmpty"), rc, look);
         }
-        let capacity = visible_rows(rc.h);
+        let capacity = visible_rows(rc.h, self.wid.clip.snapshot.message.is_some());
         let (offset, max) = self.clip_offset(w, capacity);
         let hover = self.wid.hover.filter(|(id, _)| *id == w.id).and(self.wid.hover_part);
         for (i, row) in snapshot.rows.iter().skip(offset).take(capacity).enumerate() {
             let at = row_rect(rc, i);
             let over = matches!(hover, Some(Part::Clip(id, _)) if id == row.id);
-            if over {
-                r::fill_round(dc, super::rf(at), 5.0, look.line)?;
+            if over || row.pinned {
+                let fill = if over { look.line } else { super::gfx::alpha(look.accent, 0.1) };
+                r::fill_round(dc, super::rf(at), 6.0, fill)?;
             }
-            self.text(dc, &row.preview, Face::Text, 12.0, 400, at.x + 3.0, at.y + 17.0, 0.0, at.w - 31.0, look.fg)?;
-            self.glyph(dc, "\u{E718}", 12.0, at.right() - 11.0, at.y + 13.0, if row.pinned { look.accent } else { look.fg3 })?;
+            let pad = if rc.w >= 200.0 {
+                self.glyph(dc, "\u{E8A5}", 13.0, at.x + 14.0, at.y + 13.0, if row.pinned { look.accent } else { look.fg2 })?;
+                29.0
+            } else {
+                5.0
+            };
+            self.text(dc, &row.preview, Face::Text, 12.5, 400, at.x + pad, at.y + 17.0, 0.0, at.w - pad - 28.0, look.fg)?;
+            let ink = if hover == Some(Part::Clip(row.id, true)) { look.fg } else if row.pinned { look.accent } else { look.fg3 };
+            self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, at.y + 13.0, ink)?;
         }
-        self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), look)?;
+        self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), hover == Some(Part::Tool(0)), look)?;
         if let Some(message) = snapshot.message {
-            self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 57.0, rc.w - 24.0, 28.0), look)?;
+            self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 63.0, rc.w - 24.0, 28.0), look)?;
         }
         if max > 0 {
             let ratio = offset as f32 / max as f32;
-            let y = 37.0 + ratio * ((capacity as f32 - 1.0) * 28.0);
+            let y = 40.0 + ratio * ((capacity as f32 - 1.0) * 28.0);
             r::fill_round(dc, r::rect(rc.w - 7.0, y, 2.0, 18.0), 1.0, look.fg3)?;
         }
         Ok(())
@@ -463,6 +473,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_never_runs_into_the_message_or_clear_button() {
+        for height in [136.0, 164.0, 316.0, 344.0] {
+            let rc = Rect::new(0.0, 0.0, 164.0, height);
+            for message in [false, true] {
+                let rows = visible_rows(height, message);
+                let end = if message { height - 63.0 } else { clear_rect(rc).y };
+                assert!(rows > 0 && row_rect(rc, rows - 1).bottom() <= end);
+            }
+        }
+    }
 
     #[test]
     fn honors_all_exclusion_markers() {

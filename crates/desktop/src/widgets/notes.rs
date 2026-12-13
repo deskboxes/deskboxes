@@ -358,7 +358,11 @@ impl App {
                 rules(HEAD_H + 9.0, size, (size * 1.75).round(), rc.h - 4.0)?;
             }
             let t = tr(self.lang, "Click to write a note", "Kliknij, aby napisać notatkę");
-            self.text(dc, t, Face::Text, 13.0, 400, rc.w / 2.0, HEAD_H + (rc.h - HEAD_H) / 2.0 + 4.0, 0.5, rc.w - 24.0, look.fg3)?;
+            let cy = HEAD_H + (rc.h - HEAD_H) / 2.0;
+            if !lined {
+                self.widget_mark(dc, "\u{E70F}", rc.w / 2.0, cy - 15.0, look)?;
+            }
+            self.text(dc, t, Face::Text, 12.5, 500, rc.w / 2.0, cy + if lined { 4.0 } else { 29.0 }, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
         };
         let off = view.y + 8.0 - top;
@@ -573,14 +577,26 @@ impl App {
         let all = items(w);
         let left = all.iter().filter(|(d, _)| !d).count();
         let title = if w.opt("title").is_empty() { tr(l, "To do", "Do zrobienia") } else { w.opt("title") };
-        self.text(dc, title, Face::Text, 14.0, 600, PAD, 29.0, 0.0, rc.w - 2.0 * PAD - 40.0, look.fg)?;
-        if left > 0 && on(w, "count", true) {
+        let count = left > 0 && on(w, "count", true);
+        let width = rc.w - 2.0 * PAD - if count { 40.0 } else { 0.0 };
+        let icon = if width >= 160.0 {
+            self.glyph(dc, "\u{E8FD}", 16.0, PAD + 8.0, 24.0, look.accent)?;
+            24.0
+        } else {
+            0.0
+        };
+        self.text(dc, title, Face::Text, 15.0, 600, PAD + icon, 29.0, 0.0, width - icon, look.fg)?;
+        if count {
             let n = left.to_string();
             let tw = self.text_width(&n, Face::Text, 11.5, 600);
             let pw = (tw + 14.0).max(22.0);
             let pill = Rect::new(rc.w - PAD - pw, 15.0, pw, 20.0);
             r::fill_round(dc, super::gfx::rf(pill), 10.0, look.accent)?;
             self.text(dc, &n, Face::Text, 11.5, 600, pill.x + pw / 2.0, 29.0, 0.5, pw, look.on_accent)?;
+        }
+        if !all.is_empty() {
+            let done = (all.len() - left) as f32 / all.len() as f32;
+            super::widget_bar(dc, Rect::new(PAD, 40.0, rc.w - 2.0 * PAD, 3.0), done, look.accent, look)?;
         }
         let rh = row_h(w);
         let fs = if size_of(w) == "s" { 13.0 } else { 13.5 };

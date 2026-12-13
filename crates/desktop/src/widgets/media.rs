@@ -48,9 +48,40 @@ pub struct Playing {
 #[derive(Default)]
 pub struct MediaState {
     pub now: Option<Playing>,
+    pending_seek: Option<PendingSeek>,
     previous_track: Option<Playing>,
     art: Option<style::Artwork>,
     previous_art: Option<style::Artwork>,
+}
+
+/// The drag has ended, but Windows may still report the position from before it.
+#[derive(Clone, Copy)]
+struct PendingSeek {
+    pos: i64,
+    at: Instant,
+}
+
+impl PendingSeek {
+    fn position(self, n: &Playing, now: Instant) -> i64 {
+        let elapsed = if n.playing { now.saturating_duration_since(self.at).as_millis() as i64 } else { 0 };
+        self.pos.saturating_add(elapsed).clamp(0, n.end)
+    }
+
+    fn waiting(self, n: &Playing, now: Instant, wall_ms: i64) -> bool {
+        if !n.can_seek || n.end <= 0 || now >= self.at + HOLD {
+            return false;
+        }
+        // Some players publish whole seconds, others the exact requested position.
+        let target = self.position(n, now);
+        n.position(wall_ms).abs_diff(target) > 750
+    }
+}
+
+impl Playing {
+    fn position(&self, wall_ms: i64) -> i64 {
+        let elapsed = if self.playing { wall_ms.saturating_sub(self.at) } else { 0 };
+        self.pos.saturating_add(elapsed).clamp(0, self.end.max(0))
+    }
 }
 
 const TRACK_CHANGE: &str = "media track";
@@ -137,7 +168,7 @@ pub fn watch(on: bool) -> bool {
                         Ok(c) => {
                             w.command(c);
                             props |= matches!(c, Cmd::Prev | Cmd::Next);
-                            until = until.min(Instant::now() + AFTER_CMD);
+                            until = until.min(Instant::now() + AFTER_CMD).min(w.due());
                         }
                         Err(RecvTimeoutError::Timeout) => break,
                     }
@@ -184,6 +215,8 @@ struct Watcher {
     art_again: Vec<Instant>,
     /// A play or pause asked for here, shown until the app says so or until then.
     asked: Option<(bool, Instant)>,
+    /// An early timeline event can still contain the old position. Check once more before the hold ends.
+    seek_check: Option<Instant>,
     /// It has found nothing playing once (an earlier watcher's song may have been shown).
     looked: bool,
     /// Cached display names for AUMIDs so polls don't re-query AppInfo every 10 s.
@@ -302,6 +335,9 @@ impl Watcher {
             let was = self.asked.map(|a| a.0).or(self.last.as_ref().map(|l| l.playing)).unwrap_or(false);
             self.asked = Some((!was, Instant::now() + HOLD));
         }
+        if matches!(c, Cmd::Seek(_)) {
+            self.seek_check = Some(Instant::now() + HOLD - Duration::from_millis(300));
+        }
         let r = match c {
             Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
             Cmd::Prev => s.TrySkipPreviousAsync().and_then(|a| a.join()),
@@ -330,12 +366,15 @@ impl Watcher {
         let far = Instant::now() + LOOK_EVERY;
         let cover = self.art_again.first().copied().unwrap_or(far);
         let asked = self.asked.map(|a| a.1 + Duration::from_millis(5)).unwrap_or(far);
-        cover.min(asked)
+        cover.min(asked).min(self.seek_check.unwrap_or(far))
     }
 
     /// `props`: the app said the title and cover may have changed.
     fn look(&mut self, mut props: bool) {
         let t = Instant::now();
+        if self.seek_check.is_some_and(|deadline| t >= deadline) {
+            self.seek_check = None;
+        }
         // (A cover read again when the app says something changed, or when it is time.)
         let mut art_too = props;
         while self.art_again.first().is_some_and(|a| *a <= t) {
@@ -641,11 +680,26 @@ impl App {
         press.scrub_x.map(|x| x - press.rect.x)
     }
 
-    pub(super) fn media_seek(&self, w: &Widget, at: Rect, x: f32) {
+    pub(super) fn media_seek(&mut self, w: &Widget, at: Rect, x: f32) {
         let Some(n) = self.wid.media.now.as_ref().filter(|n| n.can_seek) else { return };
         let Some(bar) = lay(w, at, n).bar else { return };
-        let ms = n.start.saturating_add(timeline_pos(n, bar, x));
+        let pos = timeline_pos(n, bar, x);
+        let ms = n.start.saturating_add(pos);
+        self.wid.media.pending_seek = Some(PendingSeek { pos, at: Instant::now() });
         send(Cmd::Seek(ms.saturating_mul(10_000)));
+        self.wid.gen += 1;
+        self.widget_tick();
+    }
+
+    /// Keep a deadline even while paused, in case the player rejects the seek silently.
+    pub(super) fn media_seek_deadline(&mut self, now: Instant) -> Option<Instant> {
+        let until = self.wid.media.pending_seek?.at + HOLD;
+        if now < until {
+            return Some(until);
+        }
+        self.wid.media.pending_seek = None;
+        self.widget_redraw();
+        None
     }
 
     pub(super) fn media_click(&mut self, part: Part) {
@@ -669,6 +723,11 @@ impl App {
         let song_changed = old_track.map(|n| &n.track_key) != now.as_ref().map(|n| &n.track_key);
         let track_motion = song_changed && old_track.is_some() && now.is_some();
         let art_motion = art.is_some() && now.is_some() && old_track.is_some();
+        if let Some(seek) = self.wid.media.pending_seek {
+            if song_changed || !now.as_ref().is_some_and(|n| seek.waiting(n, Instant::now(), unix_ms())) {
+                self.wid.media.pending_seek = None;
+            }
+        }
         if song_changed || !now.as_ref().is_some_and(|n| n.can_seek && n.end > 0) {
             if let Some(p) = self.wid.press.as_mut().filter(|p| p.part == Some(Part::Timeline)) {
                 p.scrub_x = None;
@@ -726,10 +785,10 @@ impl App {
     pub(super) fn paint_media(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let Some(n) = self.wid.media.now.as_ref() else {
-            self.glyph(dc, "\u{E8D6}", 24.0, rc.w / 2.0, rc.h / 2.0 - 14.0, look.fg3)?;
-            self.text(dc, tr(l, "Nothing playing", "Nic nie jest odtwarzane"), Face::Text, 13.0, 600, rc.w / 2.0, rc.h / 2.0 + 18.0, 0.5, rc.w - 24.0, look.fg2)?;
+            self.widget_mark(dc, "\u{E8D6}", rc.w / 2.0, rc.h / 2.0 - 20.0, look)?;
+            self.text(dc, tr(l, "Nothing playing", "Nic nie jest odtwarzane"), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
             if size_of(w) != "s" {
-                self.text(dc, tr(l, "Play music or a video and it shows here", "Włącz muzykę lub film, a pojawi się tutaj"), Face::Small, 11.5, 400, rc.w / 2.0, rc.h / 2.0 + 37.0, 0.5, rc.w - 24.0, look.fg3)?;
+                self.text(dc, tr(l, "Play music or a video and it shows here", "Włącz muzykę lub film, a pojawi się tutaj"), Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
             }
             return Ok(());
         };
@@ -768,7 +827,7 @@ impl App {
         if let Some(bar) = ly.bar {
             let scrub_x = self.media_scrub_x(w.id);
             let pos = scrub_x.map_or_else(
-                || (n.pos + if n.playing { unix_ms() - n.at } else { 0 }).clamp(0, n.end),
+                || self.wid.media.pending_seek.map_or_else(|| n.position(unix_ms()), |seek| seek.position(n, Instant::now())),
                 |x| timeline_pos(n, bar, x),
             );
             let active = scrub_x.is_some() || (n.can_seek && hover == Some(Part::Timeline));
@@ -881,6 +940,25 @@ mod tests {
         assert_ne!(art_hash(Some(&[])), 0);
         assert_ne!(art_hash(Some(&[1, 2, 3])), art_hash(Some(&[1, 2, 4])));
         assert_eq!(art_hash(Some(&[1, 2, 3])), art_hash(Some(&[1, 2, 3])));
+    }
+
+    #[test]
+    fn seek_ignores_stale_playback_until_acknowledged_or_expired() {
+        let at = Instant::now();
+        let seek = PendingSeek { pos: 80_000, at };
+        let mut n = Playing { playing: true, can_seek: true, pos: 12_000, at: 1000, end: 100_000, ..Default::default() };
+        let later = at + Duration::from_millis(300);
+        assert!(seek.waiting(&n, later, 1300));
+        assert_eq!(seek.position(&n, later), 80_300);
+        n.playing = false;
+        assert_eq!(seek.position(&n, later), 80_000);
+        assert!(!seek.waiting(&n, at + HOLD, 3000));
+        n.pos = 80_000;
+        assert!(!seek.waiting(&n, later, 1300));
+        let next = PendingSeek { pos: 4_000, at: later };
+        assert!(next.waiting(&n, later, 1300));
+        n.can_seek = false;
+        assert!(!next.waiting(&n, later, 1300));
     }
 
     #[test]

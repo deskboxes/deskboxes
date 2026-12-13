@@ -95,9 +95,10 @@ impl App {
         let x = pad + (rc.w - 2.0 * pad) * align;
         let text_c = look.fg;
         let soft = look.fg2;
+        let detail = if look.bg == Bg::None && w.opt("accent").is_empty() { soft } else { look.accent };
         if !label.is_empty() {
             y += labsz * DIGIT_H;
-            self.text(dc, &label.to_uppercase(), Face::Text, labsz, 600, x, y, align, avail, soft)?;
+            self.text(dc, &label.to_uppercase(), Face::Text, labsz, 600, x, y, align, avail, detail)?;
             y += gap1;
         }
         y += big * DIGIT_H;
@@ -106,7 +107,7 @@ impl App {
         let mw = self.text_width(&time, Face::Display, big, weight).min(avail);
         self.rolled_text(dc, mv, w.id, &time, big, weight, x0, y, avail, text_c)?;
         if !tail.is_empty() {
-            self.rolled_text(dc, mv, w.id | TAIL, &tail, big * 0.36, weight.min(600), x0 + mw + 3.0, y, avail, soft)?;
+            self.rolled_text(dc, mv, w.id | TAIL, &tail, big * 0.36, weight.min(600), x0 + mw + 3.0, y, avail, detail)?;
         }
         if !date.is_empty() {
             y += gap2 + datesz * DIGIT_H;
@@ -180,7 +181,7 @@ impl App {
             if marks == "none" || (!hour && marks == "hours") {
                 continue;
             }
-            let (len, wd, c) = if hour { (d * 0.062, (d * 0.016).max(2.0), fg) } else { (d * 0.026, (d * 0.0065).max(1.0), minor) };
+            let (len, wd, c) = if i == 0 { (d * 0.074, d * 0.022, look.accent) } else if hour { (d * 0.062, (d * 0.016).max(2.0), fg) } else { (d * 0.026, (d * 0.0065).max(1.0), minor) };
             let a = i as f32 * 6.0;
             let (x0, y0) = at(a, edge - len);
             let (x1, y1) = at(a, edge);
@@ -200,7 +201,8 @@ impl App {
         }
         if on(w, "date", true) {
             let s = format!("{} {}", data::day_name(n.weekday(), false), n.d).to_uppercase();
-            self.text(dc, &s, Face::Text, small, 600, cx, cy + rad * 0.38 + small * DIGIT_H, 0.5, rad, look.fg2)?;
+            let baseline = cy + rad * 0.32 + small * DIGIT_H;
+            self.text(dc, &s, Face::Text, small, 600, cx, baseline, 0.5, rad, look.fg2)?;
         }
         // The hands (a soft shadow under them on glass).
         let hours = ((n.h % 12) as f32 + n.mi as f32 / 60.0 + n.s as f32 / 3600.0) * 30.0;

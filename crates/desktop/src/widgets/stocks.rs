@@ -141,15 +141,15 @@ impl App {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
         if let Some((t, t2)) = self.stocks_wants(w) {
-            self.glyph(dc, "\u{E9D2}", 24.0, rc.w / 2.0, rc.h / 2.0 - 16.0, look.fg2)?;
-            self.text(dc, t, Face::Text, 13.5, 600, rc.w / 2.0, rc.h / 2.0 + 18.0, 0.5, rc.w - 24.0, look.fg)?;
-            self.text(dc, t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 36.0, 0.5, rc.w - 24.0, look.fg3)?;
+            self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 20.0, look)?;
+            self.text(dc, t, Face::Text, 13.5, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
+            self.text(dc, t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
         }
         let Some(qs) = got.filter(|q| !q.is_empty()) else {
             let t = if err.is_some() { tr(l, "Can't get prices", "Nie można pobrać notowań") } else { tr(l, "Getting prices…", "Pobieranie notowań…") };
-            self.glyph(dc, "\u{E9D2}", 24.0, rc.w / 2.0, rc.h / 2.0 - 12.0, look.fg3)?;
-            self.text(dc, t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 22.0, 0.5, rc.w - 24.0, look.fg2)?;
+            self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 15.0, look)?;
+            self.text(dc, t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 30.0, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
         };
         let p = 16.0;
@@ -251,7 +251,7 @@ impl App {
         if !index {
             self.text(dc, &q.name, Face::Text, 11.5, 400, row.x, low_base, 0.0, 110.0, look.fg2)?;
         }
-        self.spark(dc, q, Rect::new(row.x + 122.0, mid - 12.0, 76.0, 24.0), c, false, look, k, mv)?;
+        self.spark(dc, q, Rect::new(row.x + 122.0, mid - 12.0, 76.0, 24.0), c, true, look, k, mv)?;
         let rx = row.right();
         let pr = price(q.price);
         let pw = self.text_width(&pr, Face::Text, 13.5, 600);

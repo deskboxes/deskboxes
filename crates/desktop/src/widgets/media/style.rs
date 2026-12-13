@@ -1,4 +1,4 @@
-use super::super::gfx::{alpha, glass_outline, lum, mix, rf, round_clipped};
+use super::super::gfx::{alpha, lum, mix, rf, round_clipped};
 use super::super::{on, Look};
 use crate::app::App;
 use deskboxes_core::{snapshot::IconImage, Rect, Widget};
@@ -164,12 +164,13 @@ impl App {
     }
 
     pub(in crate::widgets) fn paint_media_surface(&self, dc: &Dc, w: &Widget, at: Rect, rad: f32, look: &Look) -> r::R<()> {
-        self.glass_backdrop(dc, at, rad, look)?;
         let mode = backdrop(w);
         let strength = f32::from(strength(w)) / 100.0;
-        if mode == Backdrop::Glass || strength == 0.0 {
-            r::fill_round(dc, rf(at), rad, alpha(look.tint, look.opacity))?;
-        } else {
+        if mode == Backdrop::Glass || strength == 0.0 || (self.wid.media.art.is_none() && self.wid.media.previous_art.is_none()) {
+            return self.glass(dc, at, rad, look);
+        }
+        self.glass_backdrop(dc, at, rad, look)?;
+        {
             let t = self.media_transition(w, super::ART_CHANGE);
             let draw = |art| self.paint_media_backdrop(dc, at, look, art, strength, mode, num_blur(w));
             self.coming_in(dc, at, look.opacity, 0.0, 0.0, || round_clipped(dc, &self.gpu.factory, at, rad, || {
@@ -179,7 +180,7 @@ impl App {
                 self.coming_in(dc, at, t, 0.0, 0.0, || draw(self.wid.media.art.as_ref()))
             }))?;
         }
-        glass_outline(dc, at, rad, look.light)
+        self.glass_outline(dc, at, rad, look.light)
     }
 
     fn paint_media_backdrop(&self, dc: &Dc, at: Rect, look: &Look, art: Option<&Artwork>, strength: f32, mode: Backdrop, blur: u8) -> r::R<()> {
