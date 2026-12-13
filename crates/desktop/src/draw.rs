@@ -9,6 +9,16 @@ use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::time::Instant;
 
+/// The same rounded line replaces an icon name or a weather location.
+pub(crate) fn private_bar(x: f32, mid: f32, chars: usize, max_w: f32) -> Rect {
+    let w = (chars as f32 * 5.6).round().max(14.0).min(max_w.max(0.0));
+    Rect::new(x.round(), (mid - 3.0).round(), w, 6.0)
+}
+
+pub(crate) fn paint_private_bar(dc: &Dc, rr: Rect, color: Color, opacity: f32) -> r::R<()> {
+    r::fill_round(dc, rf(rr), rr.h / 2.0, Color { a: color.a * 0.80 * opacity, ..color })
+}
+
 pub(crate) fn rf(x: Rect) -> RectF {
     RectF {
         left: x.x,
@@ -319,6 +329,7 @@ impl App {
     /// A frame: every screen's (each other screen first, the one in use last).
     pub fn draw_requested(&mut self) {
         let t = Instant::now();
+        self.step_privacy(t);
         self.step_search_change();
         self.update_highlights();
         let full = crate::anim::take_full();
@@ -828,7 +839,6 @@ impl App {
         // (Another screen than the one in use: only its page's name; the rest follows the pointer.)
         // The sidebar over the pages (the same on all of them), the widget being dragged over it.
         self.paint_sidebar(dc)?;
-        self.paint_privacy_mark(dc)?;
         if self.paint_inactive {
             return self.paint_page_pill(dc);
         }
@@ -999,19 +1009,6 @@ impl App {
         Ok(())
     }
 
-    /// Privacy mode is on: a small shield and its name in the work area's top right corner, so
-    /// whoever sees the screen knows names are hidden on purpose.
-    fn paint_privacy_mark(&self, dc: &Dc) -> r::R<()> {
-        if !self.privacy_on() {
-            return Ok(());
-        }
-        let fade = self.privacy_alpha(true);
-        r::push_layer(dc, rf(self.work), fade)?;
-        let res = self.paint_privacy_pill(dc);
-        r::pop_layer(dc);
-        res
-    }
-
     /// The undo bar: what was done and Undo, at the bottom of the screen, sliding up and fading in.
     fn paint_undo_bar(&self, dc: &Dc) -> r::R<()> {
         let (Some(what), Some((_, t0))) = (self.undo_bar_shown(), self.undo_bar) else { return Ok(()) };
@@ -1058,18 +1055,6 @@ impl App {
         let Some((text_s, _, _)) = crate::app::undo_names(what) else { return false };
         let Ok(text) = self.gpu.label(&self.tip_tf, deskboxes_i18n::t(self.lang, text_s), 360.0, 16.0, 0, false) else { return false };
         self.undo_bar_rect(r::text_width(&text).ceil()).contains(p)
-    }
-
-    fn paint_privacy_pill(&self, dc: &Dc) -> r::R<()> {
-        let (bg, fg) = if self.light { (rgba(0xF9, 0xF9, 0xF9, 0.92), rgba(0, 0, 0, 0.85)) } else { (rgba(0x20, 0x20, 0x20, 0.88), rgba(255, 255, 255, 0.92)) };
-        let text = self.gpu.label(&self.tip_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::PrivacyMode), 240.0, 16.0, 0, false)?;
-        let glyph = self.gpu.label(&self.glyph_tf, "\u{ED1A}", 16.0, 16.0, 1, true)?;
-        let w = r::text_width(&text).ceil() + 40.0;
-        let pill = Rect::new((self.work.right() - w - 12.0).round(), (self.work.y + 12.0).round(), w, 28.0);
-        r::fill_round(dc, rf(pill), 14.0, bg)?;
-        r::stroke_round(dc, rf(pill.inflate(-0.5)), 14.0, rgba(128, 128, 128, 0.25), 1.0)?;
-        r::draw_text(dc, &glyph, pill.x + 11.0, pill.y + 7.0, fg)?;
-        r::draw_text(dc, &text, pill.x + 31.0, pill.y + (28.0 - r::text_height(&text)) / 2.0, fg)
     }
 
     /// An icon's tooltip as Windows 11 draws one: a small rounded card under the pointer with the
@@ -1167,15 +1152,19 @@ impl App {
         let marked = self.highlight_of(k);
         self.paint_mark(dc, k, self.hit_rect(k, cell, m), th, (marked.0 * opacity, marked.1 * opacity))?;
         // (Privacy mode coming or going: the icon and its name fading over to the other.)
-        let opacity = opacity * self.privacy_alpha(self.settings.privacy.names);
+        let (visible, masked) = self.privacy_opacity(self.settings.privacy.names);
         // Pointed at: the icon a little bigger (Settings › Look › Selection).
         let lift = self.highlight_grow(marked.0);
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
-        if self.hides_names() {
+        if masked > 0.0 {
             // (The name's own lines: a selected one's, all of it, as its highlight has grown to.)
             let lay = self.labels.get(&App::lkey(k, lw, full, row));
-            return self.paint_private(dc, &it.display_name, lay, icon, label, cell, th, shadow, on_wall, opacity * cut_ghost);
+            self.paint_private(dc, &it.display_name, lay, icon, label, cell, th, shadow, on_wall, opacity * masked * cut_ghost)?;
         }
+        if visible <= 0.0 {
+            return Ok(());
+        }
+        let opacity = opacity * visible;
         let a = opacity * cut_ghost;
         // Covers: the game's cover, or a cover-sized tile with its icon in the middle.
         let mut icon = scaled_about_center(icon, lift);
@@ -1324,18 +1313,16 @@ impl App {
         // starts; under it, centered.
         let beside = label.x >= icon.right() - 1.0;
         let max_w = if beside { label.w.clamp(10.0, 220.0) } else { (cell.w - 12.0).max(10.0) };
-        const UNIT: f32 = 5.6;
-        const BAR: f32 = 6.0;
-        let bar = Color { a: th.text.a * 0.80 * a, ..th.text };
         for (chars, mid) in private_lines(name, lay, beside, label) {
-            let w = (chars as f32 * UNIT).clamp(14.0, max_w).round();
-            let x = if beside { label.x.round() } else { (cell.x + (cell.w - w) / 2.0).round() };
-            let rr = Rect::new(x, (mid - BAR / 2.0).round(), w, BAR);
-            if soft {
-                r::fill_round(dc, rf(rr.offset(0.0, 1.0).inflate(0.5)), BAR / 2.0 + 0.5, Color { a: 0.30 * a, ..under })?;
-                r::fill_round(dc, rf(rr.inflate(1.0)), BAR / 2.0 + 1.0, Color { a: 0.28 * a, ..under })?;
+            let mut rr = private_bar(label.x, mid, chars, max_w);
+            if !beside {
+                rr.x = (cell.x + (cell.w - rr.w) / 2.0).round();
             }
-            r::fill_round(dc, rf(rr), BAR / 2.0, bar)?;
+            if soft {
+                r::fill_round(dc, rf(rr.offset(0.0, 1.0).inflate(0.5)), rr.h / 2.0 + 0.5, Color { a: 0.30 * a, ..under })?;
+                r::fill_round(dc, rf(rr.inflate(1.0)), rr.h / 2.0 + 1.0, Color { a: 0.28 * a, ..under })?;
+            }
+            paint_private_bar(dc, rr, th.text, a)?;
         }
         Ok(())
     }
@@ -1633,16 +1620,19 @@ impl App {
                 if dragged {
                     c.a *= 0.45;
                 }
-                c.a *= self.privacy_alpha(self.settings.privacy.titles);
+                let (visible, masked) = self.privacy_opacity(self.settings.privacy.titles);
                 let text_h = if n > 1 && style == "underline" { tr.h - 2.0 } else { tr.h };
                 let (x, y) = (tr.x + 8.0, tr.y + (text_h - h) / 2.0);
-                if self.hides_titles() {
+                if masked > 0.0 {
                     // Privacy mode: the title as a dash per word, where its words would be.
                     let tw = r::text_width(&l).min((tr.w - 16.0).max(4.0));
                     let x0 = if center { x + ((tr.w - 16.0).max(4.0) - tw) / 2.0 } else { x };
-                    self.paint_dashes(dc, &title, x0, tr.y + text_h / 2.0, tw, c, !light && filled.is_none())?;
+                    self.paint_dashes(dc, &title, x0, tr.y + text_h / 2.0, tw, Color { a: c.a * masked, ..c }, !light && filled.is_none())?;
+                }
+                if visible <= 0.0 {
                     continue;
                 }
+                c.a *= visible;
                 if !light && filled.is_none() {
                     r::draw_text(dc, &l, x, y + 1.0, rgba(0, 0, 0, 0.45 * c.a))?;
                 }

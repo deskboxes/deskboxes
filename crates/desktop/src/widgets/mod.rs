@@ -743,7 +743,11 @@ impl App {
         let (_, gt) = if moving { (at, 1.0) } else { self.widget_glide(w, to) };
         let at = if gt < 1.0 { to } else { at };
         // (And privacy mode coming or going, when it changes what this one shows.)
-        let gt = gt * self.privacy_alpha(w.kind != "weather" && self.settings.privacy.hides_kind(&w.kind));
+        let gt = if self.settings.privacy.hides_kind(&w.kind) && w.kind != "weather" {
+            gt * self.privacy_widget_alpha()
+        } else {
+            gt
+        };
         if gt < 1.0 {
             r::push_layer(dc, rf(self.widget_rect(w)), gt)?;
         }

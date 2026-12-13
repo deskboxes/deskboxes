@@ -171,7 +171,7 @@ impl App {
         }
         let small = size == "s";
         let (width, height) = super::super::dims(w);
-        let place = self.text_width(self.weather_place(w), Face::Text, 13.0, 600);
+        let place = self.text_width(w.opt("place"), Face::Text, 13.0, 600);
         let temp = self.text_width(&super::deg(wx.temp), Face::Display, if small { 46.0 } else { 42.0 }, 400);
         let right = if small {
             (16.0 + temp.min(96.0)).max(16.0 + place.min(118.0))
