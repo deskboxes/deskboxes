@@ -215,7 +215,10 @@ Run B.1–B.9 there, plus:
     Double-click a title: the box rolls up and stays up until the pointer leaves and returns.
 54. Deleting an icon: it shrinks and fades out. Rolling a box out: its icons fade in with it.
     A box snapping to an edge glides the last few pixels.
-55. Copy a fixture file and open the background menu near both ends of the screen. Paste
+55. Right-click a fixture folder in a box and choose Copy. Open the desktop menu and paste.
+    Verify a second folder with the same contents appears. Repeat via Show more options,
+    then Cut and paste into a different fixture folder and verify that the source moved.
+    Copy a fixture file and open the background menu near both ends of the screen. Paste
     appears in the action row. With the Rosé Pine scheme, check that the purple outline stays
     on the outside and the line between the row and list matches the other dividers.
     Dismiss and reopen after copying a virtual file (such as an attachment), then plain text.

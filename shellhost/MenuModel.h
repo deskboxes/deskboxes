@@ -99,8 +99,9 @@ namespace dbx
     void ReadClassicMenu(IContextMenu* cm, HMENU h, UINT idFirst, std::vector<MenuEntry>& out, int depth);
     HRESULT InvokeClassic(BuiltMenu& m, const MenuEntry& e, HWND owner, POINT pt);
     HRESULT InvokeClassicVerb(BuiltMenu& m, const wchar_t* verb, HWND owner, POINT pt);
+    const wchar_t* CoreItemCommand(const MenuRequest& req, const std::wstring& verb);
     // "Show more options": the classic menu, tracked here until it closes. `command`: an entry
-    // Deskboxes does (one of its own, rename, delete); `invoked`: what was picked ("" for none).
+    // Deskboxes handles; `invoked`: what was picked ("" for none).
     struct ClassicPick { std::wstring command, invoked; };
     ClassicPick ShowClassicMenu(BuiltMenu& m, POINT pt);
     HWND ClassicOwner();                          // the window that owns it
