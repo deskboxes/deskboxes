@@ -21,8 +21,10 @@
 # installer's SHA-256 table at the top, as "## Installer hashes".
 #
 # Installed copies read https://github.com/deskboxes/deskboxes/releases/latest/download/latest.json
-# once a day (crates/desktop/src/update.rs): {version, url, sha256, size}. They download the
-# installer from `url`, check the size and SHA-256, and install it the next time Deskboxes starts.
+# once a day (crates/desktop/src/update.rs): {version, url, sha256, size, signature}. They check
+# the signature (ECDSA P-256 over "deskboxes-update-v1", version, url, sha256 and size, one per
+# line) with the key in the app, download the installer from `url`, check the size and SHA-256,
+# and install it the next time Deskboxes starts. The key: tools\signing-key.ps1.
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+(-beta\.\d+)?$')][string]$Version,
     [switch]$Publish,
@@ -38,6 +40,9 @@ if ($beta -and $Legacy) { throw 'Betas are not published to the old repository.'
 $gh = (Get-Command gh -ErrorAction SilentlyContinue).Source
 if (-not $gh) { $gh = 'C:\Program Files\GitHub CLI\gh.exe' }
 Set-Location $root
+
+$signingKey = Join-Path $env:USERPROFILE '.deskboxes\update-signing-key.pem'
+if (-not (Test-Path $signingKey)) { throw "No update signing key at $signingKey (restore it from its backup; see tools\signing-key.ps1)." }
 
 $notesFile = Join-Path $root "docs\releases\$Version.md"
 if (-not (Test-Path $notesFile)) { throw "Write the release notes first: $notesFile (see docs\releases\TEMPLATE.md)." }
@@ -81,11 +86,18 @@ Copy-Item (Join-Path $root 'out\Release\DeskboxesSetup.exe') $setup
 $f = Get-Item $setup
 $sha = (Get-FileHash $setup -Algorithm SHA256).Hash
 function Write-Feed($r, $path) {
+    $url = "https://github.com/$r/releases/download/v$Version/DeskboxesSetup.exe"
+    $signed = "deskboxes-update-v1`n$Version`n$url`n$($sha.ToLower())`n$($f.Length)"
+    $k = [System.Security.Cryptography.ECDsa]::Create()
+    $k.ImportFromPem((Get-Content $signingKey -Raw))
+    $sig = [Convert]::ToBase64String($k.SignData([Text.Encoding]::UTF8.GetBytes($signed), [System.Security.Cryptography.HashAlgorithmName]::SHA256))
+    $k.Dispose()
     [ordered]@{
-        version = $Version
-        url     = "https://github.com/$r/releases/download/v$Version/DeskboxesSetup.exe"
-        sha256  = $sha.ToLower()
-        size    = $f.Length
+        version   = $Version
+        url       = $url
+        sha256    = $sha.ToLower()
+        size      = $f.Length
+        signature = $sig
     } | ConvertTo-Json | Set-Content $path -Encoding utf8NoBOM
 }
 Write-Feed $repo (Join-Path $out 'latest.json')

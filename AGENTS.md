@@ -27,7 +27,7 @@ Run commands from the repository root in PowerShell.
 
 - The version lives once, in the workspace `Cargo.toml`; `tools\release.ps1` bumps it.
 - Numbering is semver. `0.2.0` is a release. `0.2.0-beta.1`, `0.2.0-beta.2`, … are betas of it (shown "0.2.0 beta 1") and come before `0.2.0`. Never use `X.Y.Z-N` for a fix: a version with `-` counts as older than `X.Y.Z`. A fix is the next patch (`0.2.1`).
-- `tools\release.ps1 -Version <v>` builds the installer and `latest.json` without publishing. Add `-Publish` to tag, push, and create the GitHub release from `main`. It needs `docs\releases\<v>.md` (see `TEMPLATE.md`).
+- `tools\release.ps1 -Version <v>` builds the installer and `latest.json` without publishing. Add `-Publish` to tag, push, and create the GitHub release from `main`. It needs `docs\releases\<v>.md` (see `TEMPLATE.md`) and the update signing key, `%USERPROFILE%\.deskboxes\update-signing-key.pem` (`tools\signing-key.ps1`): installed copies from 0.2.0 beta 5 on take only a `latest.json` it signed. The key never goes into git or a release.
 - A release is GitHub's "latest", and every installed copy reads `releases/latest/download/latest.json`. A beta is published as a pre-release, never "latest". Only copies with Settings › Updates › "Get beta versions" on take a beta: they read the release list from the API (`crates/desktop/src/update.rs`).
 - Builds not made by `-Publish` (no `DBX_RELEASE=1`) are dev builds, shown as "<version> beta". They take their own version's release as an update.
 

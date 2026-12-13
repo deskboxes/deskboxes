@@ -42,6 +42,9 @@ pub enum T {
     NilesoftDesc,
     Footnote,
     RunningNote,
+    AdminNote,
+    WhatsSent,
+    PrivacyPolicy,
     Cancel,
     Next,
     Back,
@@ -181,6 +184,12 @@ pub fn t(l: Lang, k: T) -> &'static str {
             "Deskboxes needs Windows 11 (or at least Windows 10). It can't be installed on this version of Windows.",
             "Deskboxes wymaga systemu Windows 11 (lub co najmniej Windows 10). Nie można go zainstalować w tej wersji systemu Windows.",
         ),
+        AdminNote => (
+            "Windows will ask once for administrator permission, to add “Turn on Deskboxes” to the desktop menu for when Deskboxes is off. If you say no, everything else installs the same; Deskboxes can then be turned on from the Start menu.",
+            "Windows raz poprosi o uprawnienia administratora, by dodać „Włącz Deskboxes” do menu pulpitu na czas, gdy Deskboxes jest wyłączony. Jeśli odmówisz, cała reszta zainstaluje się tak samo; Deskboxes można wtedy włączyć z menu Start.",
+        ),
+        WhatsSent => ("What's sent", "Co jest wysyłane"),
+        PrivacyPolicy => ("Privacy policy", "Polityka prywatności"),
         Win10Note => (
             "Deskboxes is made for Windows 11. On Windows 10 some parts may not work or look right.",
             "Deskboxes jest stworzony dla systemu Windows 11. W systemie Windows 10 niektóre elementy mogą nie działać lub wyglądać nieprawidłowo.",

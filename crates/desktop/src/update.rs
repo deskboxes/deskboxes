@@ -7,8 +7,11 @@
 //!   "sha256": "…64 hex…", "size": 22000000 }
 //! ```
 //!
-//! A newer version is downloaded in the background into `%LOCALAPPDATA%\Deskboxes\update`, and
-//! kept only if its size and SHA-256 match. The next time Deskboxes starts (or at once with
+//! A newer version is taken only when `signature` (in the file since 0.2.0 beta 5) is the release
+//! key's (`UPDATE_KEY`; ECDSA P-256, made by `tools\signing-key.ps1` and kept off GitHub) over
+//! `"deskboxes-update-v1\n{version}\n{url}\n{sha256}\n{size}"`: a changed feed on GitHub alone
+//! can't make copies install something else. It is downloaded in the background into
+//! `%LOCALAPPDATA%\Deskboxes\update`, and kept only if its size and SHA-256 match. The next time Deskboxes starts (or at once with
 //! "Install now") the core starts that installer with `--quiet --update` and exits; the installer
 //! closes what is left of Deskboxes, replaces the files and starts it again. A failed install is
 //! tried twice at most. Copies that are not installed (a build folder) never update themselves.
@@ -47,6 +50,83 @@ struct Feed {
     url: String,
     sha256: String,
     size: u64,
+    /// Base64 of the release key's signature (r and s, 64 bytes).
+    #[serde(default)]
+    signature: String,
+}
+
+/// The release key's public half: x, then y (P-256). See `tools\signing-key.ps1`.
+const UPDATE_KEY: &str = "f5411a17a66e58394bb963fac91eb11d8507d5087eaef8557e96810ecbbf2fd857ba058e8d8c2bbad308a7d1f8f8ed825b1e47d29d4aab54dab340493dfd5362";
+
+impl Feed {
+    fn signed_text(&self) -> String {
+        format!("deskboxes-update-v1\n{}\n{}\n{}\n{}", self.version, self.url, self.sha256.to_ascii_lowercase(), self.size)
+    }
+
+    /// Signed with the release key. (A test feed on this PC, `DBX_UPDATE_FEED`, in a build not
+    /// made for release, needs no signature.)
+    fn verified(&self) -> Result<(), String> {
+        if dev_build() && std::env::var_os("DBX_UPDATE_FEED").is_some() && self.signature.is_empty() {
+            return Ok(());
+        }
+        let sig = base64(&self.signature).ok_or("latest.json: no signature")?;
+        if verify_p256(UPDATE_KEY, self.signed_text().as_bytes(), &sig) {
+            Ok(())
+        } else {
+            Err("latest.json: the signature is not the release key's".into())
+        }
+    }
+}
+
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let s = s.trim().trim_end_matches('=').as_bytes();
+    let (mut out, mut acc, mut bits) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
+    for &c in s {
+        acc = (acc << 6) | val(c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Whether `sig` (r and s) is `key`'s (hex x and y) ECDSA P-256 signature of SHA-256(`data`).
+fn verify_p256(key: &str, data: &[u8], sig: &[u8]) -> bool {
+    use windows::Win32::Security::Cryptography::*;
+    let Some(xy) = (0..key.len()).step_by(2).map(|i| u8::from_str_radix(key.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>() else { return false };
+    if xy.len() != 64 || sig.len() != 64 {
+        return false;
+    }
+    let mut blob = Vec::with_capacity(8 + 64);
+    blob.extend_from_slice(&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
+    blob.extend_from_slice(&32u32.to_le_bytes());
+    blob.extend_from_slice(&xy);
+    let mut h = sha256::Sha256::new();
+    h.update(data);
+    let hash = h.finish();
+    unsafe {
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_ECDSA_P256_ALGORITHM, None, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)).is_err() {
+            return false;
+        }
+        let mut k = BCRYPT_KEY_HANDLE::default();
+        let ok = BCryptImportKeyPair(alg, None, BCRYPT_ECCPUBLIC_BLOB, &mut k, &blob, 0).is_ok() && BCryptVerifySignature(k, None, &hash, sig, BCRYPT_FLAGS(0)).is_ok();
+        if !k.is_invalid() {
+            let _ = BCryptDestroyKey(k);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        ok
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -404,7 +484,7 @@ fn error_kind(e: &str) -> &'static str {
         "server"
     } else if e.contains("0x80072E") || e.contains("0x80072F") || e.starts_with("connect ") {
         "net"
-    } else if e.contains("SHA-256") || e.starts_with("size ") || e.starts_with("latest.json") || e.contains("larger than") {
+    } else if e.contains("SHA-256") || e.starts_with("size ") || e.starts_with("latest.json") || e.contains("larger than") || e.contains("signature") {
         "file"
     } else {
         "other"
@@ -492,6 +572,7 @@ fn check_inner(dir: &Path) -> Result<(), String> {
         });
         return Ok(());
     }
+    f.verified()?;
     let want = f.sha256.to_ascii_lowercase();
     if want.len() != 64 || f.size == 0 || f.size > MAX_SETUP {
         return Err("latest.json: bad sha256 or size".into());
@@ -944,6 +1025,26 @@ mod sha256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_signature() {
+        let mut f = Feed {
+            version: "0.0.1".into(),
+            url: "https://github.com/deskboxes/deskboxes/releases/download/v0.0.1/DeskboxesSetup.exe".into(),
+            sha256: "0".repeat(64),
+            size: 1,
+            signature: "bGPLHKefJXAaQ+O37pPgvG0Me3+97TmKyXbxqC3b/oqmq2kBqndb728bwZ3JrfqPdia5JtEPzTrrzFVpVyT17g==".into(),
+        };
+        assert!(f.verified().is_ok());
+        f.size = 2;
+        assert!(f.verified().is_err());
+        f.size = 1;
+        f.url.push('x');
+        assert!(f.verified().is_err());
+        f.url.pop();
+        f.signature.clear();
+        assert!(std::env::var_os("DBX_UPDATE_FEED").is_some() || f.verified().is_err());
+    }
 
     #[test]
     fn sha256_vectors() {

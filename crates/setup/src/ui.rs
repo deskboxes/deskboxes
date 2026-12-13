@@ -69,6 +69,7 @@ enum Id {
     StartMenu,
     Nilesoft,
     Telemetry,
+    Privacy,
     LaunchNow,
     RemoveData,
     Primary,
@@ -133,6 +134,8 @@ struct App {
     payload: Option<Arc<Payload>>,
     installed: Option<Installed>,
     running_at_start: bool,
+    /// Windows 11 will ask for administrator rights to register the desktop-menu package.
+    menu_asks: bool,
     dir: PathBuf,
     autostart: bool,
     start_menu: bool,
@@ -329,7 +332,7 @@ impl App {
         let mut busy = false;
 
         // Hover and switch animations.
-        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::Telemetry, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
+        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::Telemetry, Id::Privacy, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
         for id in ids {
             let target = if self.hot == Some(id) { 1.0 } else { 0.0 };
             let v = self.hover.entry(id).or_insert(0.0);
@@ -688,7 +691,10 @@ impl App {
                 y = self.page_title(0, y, app_text(lang, S::TelemetryTitle));
                 y = self.hero(1, y, Hero::App, app_text(lang, S::TelemetryBody), None);
                 y = self.card(2, y, G_PING, app_text(lang, S::TelemetrySwitch), Some(app_text(lang, S::TelemetrySwitchDesc)), Control::Toggle(Id::Telemetry, self.telemetry));
-                self.note(3, y + 8.0, app_text(lang, S::TelemetryChange));
+                // The message itself, as PRIVACY.md shows it.
+                let sample = format!("{{\"id\":\"<random ID>\",\"version\":\"{version}\"}}");
+                y = self.card(3, y, G_INFO, self.s(T::WhatsSent), Some(&sample), Control::Button(Id::Privacy, self.s(T::PrivacyPolicy).into()));
+                self.note(4, y + 8.0, app_text(lang, S::TelemetryChange));
             }
             Page::Work => {
                 let title = match self.mode {
@@ -718,7 +724,12 @@ impl App {
                 };
                 let glyph = if self.mode == Mode::Install { G_DOWNLOAD } else { G_DELETE };
                 let f = self.frac_shown;
-                self.card(2, y, glyph, &step, None, Control::Progress(f));
+                let y = self.card(2, y, glyph, &step, None, Control::Progress(f));
+                // (Up before Windows asks, and while it does: what the prompt is for, and that
+                // no is fine.)
+                if self.mode == Mode::Install && self.menu_asks {
+                    self.note(3, y + 8.0, self.s(T::AdminNote));
+                }
             }
             Page::Done => {
                 y = self.page_title(0, y, self.s(if self.installed.is_some() { T::DoneUpdated } else { T::DoneTitle }));
@@ -847,6 +858,9 @@ impl App {
             Id::StartMenu => self.start_menu = !self.start_menu,
             Id::Nilesoft => self.nilesoft = self.nilesoft.map(|on| !on),
             Id::Telemetry => self.telemetry = !self.telemetry,
+            Id::Privacy => unsafe {
+                let _ = windows::Win32::UI::Shell::ShellExecuteW(Some(self.hwnd), w!("open"), w!("https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+            },
             Id::LaunchNow => self.launch_now = !self.launch_now,
             Id::RemoveData => self.remove_data = !self.remove_data,
             Id::Secondary => match self.page {
@@ -1360,6 +1374,7 @@ pub fn run(init: Init) -> i32 {
             h,
             installed,
             running_at_start: ops::app_running(),
+            menu_asks: ops::os() == ops::Os::Win11 && !ops::token_elevated() && ops::menu_package_location().is_none_or(|l| !ops::same_dir(&l, &dir)),
             dir,
             launch_now: true,
             remove_data: false,
