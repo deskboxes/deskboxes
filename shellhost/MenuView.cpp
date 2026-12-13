@@ -1371,6 +1371,7 @@ namespace dbx
             {
                 // Nested submenus are filled when built (classic: one level; commands: their children).
                 muxc::MenuFlyoutSubItem sub; sub.Text(e->text);
+                if (!e->id.empty()) mux::Automation::AutomationProperties::SetAutomationId(sub, e->id);
                 LookItem(sub);
                 if (WantIcon(*e, false))
                     if (auto ic = IconFor(*e, v->iconPx)) sub.Icon(ic);
@@ -1387,6 +1388,7 @@ namespace dbx
             else if (e->checkable) { muxc::ToggleMenuFlyoutItem t; t.IsChecked(e->checked); it = t; }
             else it = muxc::MenuFlyoutItem();
             it.Text(e->text);
+            if (!e->id.empty()) mux::Automation::AutomationProperties::SetAutomationId(it, e->id);
             LookItem(it);
             if (WantIcon(*e, false))
                 if (auto ic = IconFor(*e, v->iconPx)) it.Icon(ic);
