@@ -170,12 +170,21 @@ impl App {
                 Some((k.0.to_string(), ExportItem { name, public: it.source == Source::Public }))
             })
             .collect();
+        // (Notes, to-dos and events left out when Settings › Saved layouts says so.)
+        let personal = self.settings.saved.export_personal;
+        let mut layout = self.layout.clone();
+        if !personal {
+            clear_personal(&mut layout);
+        }
         let mut saved = BTreeMap::new();
         for e in std::fs::read_dir(self.saved_dir()).into_iter().flatten().flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "json") {
                 let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(m) = persist::load_layout(&self.saved_dir(), &id) {
+                if let Some(mut m) = persist::load_layout(&self.saved_dir(), &id) {
+                    if !personal {
+                        clear_personal(&mut m);
+                    }
                     saved.insert(id, serde_json::to_value(&m).map_err(|e| e.to_string())?);
                 }
             }
@@ -193,9 +202,10 @@ impl App {
                 telemetry: Default::default(),
                 sources: self.settings.sources.without_keys(),
                 github_token: String::new(),
+                calendar: CalendarSettings { events: if personal { self.settings.calendar.events.clone() } else { vec![] }, ..self.settings.calendar.clone() },
                 ..self.settings.clone()
             }).map_err(|e| e.to_string())?,
-            layout: serde_json::to_value(&self.layout).map_err(|e| e.to_string())?,
+            layout: serde_json::to_value(&layout).map_err(|e| e.to_string())?,
             saved,
         };
         let bytes = serde_json::to_vec_pretty(&e).map_err(|e| e.to_string())?;
@@ -336,6 +346,21 @@ impl App {
         let code = if watched { deskboxes_shell::telemetry::RESTART_EXIT as i32 } else { 0 };
         log::info!("import: starting again (exit {code})");
         unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code) };
+    }
+}
+
+/// What was written into notes and to-do lists, out of an export.
+fn clear_personal(layout: &mut MonitorLayout) {
+    let clear = |widgets: &mut [deskboxes_core::Widget]| {
+        for w in widgets.iter_mut() {
+            w.opts.remove("note");
+            w.opts.remove("items");
+        }
+    };
+    clear(&mut layout.widgets);
+    clear(&mut layout.sidebar.widgets);
+    for page in layout.parked.values_mut() {
+        clear(&mut std::sync::Arc::make_mut(page).widgets);
     }
 }
 

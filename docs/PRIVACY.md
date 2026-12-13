@@ -88,7 +88,7 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 ### The widgets' sources
 
 - Each source sees your internet address and the app's name and version (`Deskboxes/<version> (+https://github.com/deskboxes/deskboxes)`), as any website does. These requests keep no cookies and do not follow redirects, so nothing goes to another server.
-- A stock data key goes in a request header and only to its own source's server. It is kept in plain text in `%APPDATA%\Deskboxes\settings.json` on this PC, is never written to the logs, and is left out of exports. Importing a layout keeps the keys you have.
+- A stock data key goes in a request header and only to its own source's server. Windows DPAPI encrypts it for your Windows account in `%APPDATA%\Deskboxes\settings.json` (a key typed in an older version is encrypted at the next start). It is never written to the logs and is left out of exports. Importing a layout keeps the keys you have.
 - Twelve Data's, Finnhub's and Yahoo's own privacy policies apply to what they receive. Yahoo's stock data is not an official service.
 
 ## Widgets

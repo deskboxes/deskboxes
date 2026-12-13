@@ -104,7 +104,7 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 - **Saved layouts.** Save how your boxes are arranged and go back to it, or to any of the last seven days.
 - **Move to another PC.** Export boxes, pages, rules and settings to one file and import it on the new PC.
 - **Locks.** Stop boxes and icons from being moved or resized by accident.
-- **Privacy mode.** Hide icon names and pictures, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time and AI usage widgets show, when someone is looking over your shoulder.
+- **Privacy mode.** Hide icon names and pictures, box titles, the weather widget's place, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time, AI usage and clipboard widgets show, when someone is looking over your shoulder. Choose what it hides in Settings › Privacy mode; it fades in and out quickly, or at once if you turn that off.
 - **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them.
 - **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
 - **Menu appearance.** In Settings → Look → Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.

@@ -967,6 +967,22 @@ namespace dbx
             { L"github", L"&#xE943;", L"wGithub", L"wGithubDesc" },
         };
 
+        // The kinds privacy mode can hide (deskboxes_core::model::PRIVATE_KINDS): their switches
+        // and what each sends.
+        struct PKind { const wchar_t* kind; const wchar_t* control; const wchar_t* key; };
+        const PKind kPrivateKinds[] = {
+            { L"notes", L"PrivHideNotes", L"privacyHide.notes" },
+            { L"todo", L"PrivHideTodo", L"privacyHide.todo" },
+            { L"calendar", L"PrivHideCalendar", L"privacyHide.calendar" },
+            { L"photos", L"PrivHidePhotos", L"privacyHide.photos" },
+            { L"stocks", L"PrivHideStocks", L"privacyHide.stocks" },
+            { L"ai", L"PrivHideAi", L"privacyHide.ai" },
+            { L"github", L"PrivHideGithub", L"privacyHide.github" },
+            { L"screentime", L"PrivHideScreentime", L"privacyHide.screentime" },
+            { L"clipboard", L"PrivHideClipboard", L"privacyHide.clipboard" },
+            { L"media", L"PrivHideMedia", L"privacyHide.media" },
+        };
+
         const WKind& WKindOf(const std::wstring& kind)
         {
             for (auto const& k : kWKinds)
@@ -2175,6 +2191,7 @@ namespace dbx
             // Everything to one file, and back (another PC).
             x += Section(Str(L"transfer"));
             x += Card(L"&#xEDE1;", Str(L"exportAll"), Str(L"exportAllDesc"), Btn(L"ExportAll", Str(L"exportButton")));
+            x += Card(L"&#xE70B;", Str(L"exportPersonal"), Str(L"exportPersonalDesc"), Toggle(L"ExportPersonal", sv.GetNamedBoolean(L"exportPersonal", true)));
             x += Card(L"&#xE8B5;", Str(L"importAll"), Str(L"importAllDesc"), Btn(L"ImportAll", Str(L"importButton")));
             return x;
         }
@@ -2261,8 +2278,28 @@ namespace dbx
         std::wstring PagePrivacy()
         {
             auto app = g.data.GetNamedObject(L"app", JsonObject());
-            return Card(L"&#xED1A;", Str(L"privacyAllow"), Str(L"privacyAllowDesc"), Toggle(L"Privacy", app.GetNamedBoolean(L"privacy", false))) +
-                   Card(L"&#xE700;", Str(L"privacyMenu"), Str(L"privacyMenuDesc"), Toggle(L"PrivacyMenu", app.GetNamedBoolean(L"privacyMenu", true)));
+            std::wstring x = Card(L"&#xED1A;", Str(L"privacyAllow"), Str(L"privacyAllowDesc"), Toggle(L"Privacy", app.GetNamedBoolean(L"privacy", false))) +
+                             Card(L"&#xE700;", Str(L"privacyMenu"), Str(L"privacyMenuDesc"), Toggle(L"PrivacyMenu", app.GetNamedBoolean(L"privacyMenu", true))) +
+                             Card(L"&#xE916;", Str(L"privacyFade"), Str(L"privacyFadeDesc"), Toggle(L"PrivacyFade", app.GetNamedBoolean(L"privacyFade", true)));
+            x += Section(Str(L"privacyHides"));
+            x += Card(L"&#xE8B7;", Str(L"privacyNames"), Str(L"privacyNamesDesc"), Toggle(L"PrivacyNames", app.GetNamedBoolean(L"privacyNames", true)));
+            x += Card(L"&#xE8A9;", Str(L"privacyTitles"), Str(L"privacyTitlesDesc"), Toggle(L"PrivacyTitles", app.GetNamedBoolean(L"privacyTitles", true)));
+            x += Card(L"&#xE707;", Str(L"privacyPlace"), Str(L"privacyPlaceDesc"), Toggle(L"PrivacyPlace", app.GetNamedBoolean(L"privacyPlace", true)));
+            auto hidden = app.GetNamedArray(L"privacyWidgets", JsonArray());
+            auto hides = [&](const wchar_t* kind)
+            {
+                for (auto const& v : hidden)
+                    if (v.ValueType() == JsonValueType::String && v.GetString() == kind) return true;
+                return false;
+            };
+            std::wstring rows;
+            for (auto const& p : kPrivateKinds)
+            {
+                auto const& k = WKindOf(p.kind);
+                rows += Card(k.glyph, Str(k.name), L"", Toggle(p.control, hides(p.kind)));
+            }
+            x += Group(L"PrivacyWidgetsGroup", L"&#xE74C;", Str(L"privacyWidgets"), false, rows, Str(L"privacyWidgetsDesc"), L"PrivacyWidgetsSub", false);
+            return x;
         }
 
         std::wstring ExeDir()
@@ -6770,6 +6807,11 @@ namespace dbx
                 OnToggle(root, L"LockAll", L"app", L"lockAll");
                 OnToggle(root, L"Privacy", L"app", L"privacy");
                 OnToggle(root, L"PrivacyMenu", L"app", L"privacyMenu");
+                OnToggle(root, L"PrivacyFade", L"app", L"privacyFade");
+                OnToggle(root, L"PrivacyNames", L"app", L"privacyNames");
+                OnToggle(root, L"PrivacyTitles", L"app", L"privacyTitles");
+                OnToggle(root, L"PrivacyPlace", L"app", L"privacyPlace");
+                for (auto const& pk : kPrivateKinds) OnToggle(root, pk.control, L"app", pk.key);
                 OnCombo(root, L"Language", [](std::wstring v) { Send(L"app", 0, L"language", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinTheme", [](std::wstring v) { Send(L"window", 0, L"theme", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinBackdrop", [](std::wstring v) { Send(L"window", 0, L"backdrop", JsonValue::CreateStringValue(v)); });
@@ -7041,6 +7083,7 @@ namespace dbx
                 // Saved layouts
                 OnClick(root, L"SaveNow", L"saved", 0, L"now");
                 OnClick(root, L"ExportAll", L"transfer", 0, L"export");
+                OnToggle(root, L"ExportPersonal", L"saved", L"exportPersonal");
                 OnClick(root, L"ImportAll", L"transfer", 0, L"import");
                 for (const wchar_t* k : { L"list", L"backups" })
                     for (auto const& e : g.data.GetNamedObject(L"saved", JsonObject()).GetNamedArray(k, JsonArray()))

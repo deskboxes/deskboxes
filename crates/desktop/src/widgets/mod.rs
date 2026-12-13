@@ -748,6 +748,8 @@ impl App {
         let to = Rect::new(w.rect.x, w.rect.y, dw, dh);
         let (_, gt) = if moving { (at, 1.0) } else { self.widget_glide(w, to) };
         let at = if gt < 1.0 { to } else { at };
+        // (And privacy mode coming or going, when it changes what this one shows.)
+        let gt = gt * self.privacy_alpha(w.kind != "weather" && self.settings.privacy.hides_kind(&w.kind));
         if gt < 1.0 {
             r::push_layer(dc, rf(self.widget_rect(w)), gt)?;
         }
@@ -799,7 +801,17 @@ impl App {
     /// accounts, habits, pictures and money (the clipboard pauses on its own), as it hides
     /// icon names.
     pub(crate) fn widget_hidden(&self, w: &Widget) -> bool {
-        self.privacy_on() && matches!(w.kind.as_str(), "notes" | "todo" | "calendar" | "github" | "screentime" | "photos" | "stocks" | "ai")
+        w.kind != "clipboard" && self.privacy_on() && self.settings.privacy.hides_kind(&w.kind)
+    }
+
+    /// The clipboard widget shows nothing and takes no clicks (as drawn).
+    pub(crate) fn clip_hidden(&self) -> bool {
+        self.privacy_on() && self.settings.privacy.hides_kind("clipboard")
+    }
+
+    /// The clipboard is not looked at (privacy mode as set, not as drawn).
+    pub(crate) fn clip_paused(&self) -> bool {
+        self.settings.privacy.on && self.settings.privacy.hides_kind("clipboard")
     }
 
     /// What a widget with no background shows (its shadow is made again when this changes).
@@ -817,7 +829,8 @@ impl App {
             }
             "system" => format!("{:?}", self.wid.sys.at),
             "ai" => format!("{}:{}", n.h, n.mi),
-            "clipboard" => self.privacy_on().to_string(),
+            "clipboard" => self.clip_hidden().to_string(),
+            "weather" => format!("{}|{}", n.day(), self.hides_place()),
             "todo" => format!("{}|{:?}|{:?}", n.day(), self.wid.todo_scroll.get(&w.id), self.editing(w.id)),
             "notes" => {
                 let at = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
@@ -831,7 +844,7 @@ impl App {
             && !self.effects_paused(w.id)
             && ((self.stocks_live(w) && self.moves(w)) || self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S));
         // (Moving: drawn again each frame.)
-        let t = if self.anim_running(w.id) || (self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w)) || stocks_anim {
+        let t = if self.anim_running(w.id) || (self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w)) || stocks_anim || self.privacy_animating() {
             format!("{t}|{:?}", Instant::now())
         } else {
             t
@@ -2338,13 +2351,25 @@ impl App {
         self.widget_changed();
     }
 
+    /// Stock keys typed before they were kept encrypted: encrypted now.
+    pub fn seal_source_keys(&mut self) {
+        let s = &mut self.settings.sources;
+        let (a, b) = (sources::seal_key(&s.twelvedata_key), sources::seal_key(&s.finnhub_key));
+        if a != s.twelvedata_key || b != s.finnhub_key {
+            s.twelvedata_key = a;
+            s.finnhub_key = b;
+            log::info!("data sources: stock keys encrypted for this Windows user");
+            self.save_settings_soon();
+        }
+    }
+
     /// Settings › Widgets › Data sources: what is chosen, and the chosen stock source's key.
     fn sources_json(&self) -> Value {
         let s = &self.settings.sources;
         json!({
             "weather": s.weather, "weatherUrl": s.weather_url,
             "weatherUrlOk": s.weather != "custom" || sources::custom_base(&s.weather_url).is_ok(),
-            "stocks": s.stocks, "key": s.stocks_key(),
+            "stocks": s.stocks, "key": sources::open_key(s.stocks_key()),
         })
     }
 
@@ -2358,7 +2383,7 @@ impl App {
             "stocks" if matches!(v.as_str(), "" | "twelvedata" | "finnhub" | "yahoo") => s.stocks = v,
             // (The key of the stock source chosen.)
             "key" => {
-                let v = sources::clean_key(&v);
+                let v = sources::seal_key(&sources::clean_key(&v));
                 match s.stocks.as_str() {
                     "twelvedata" => s.twelvedata_key = v,
                     "finnhub" => s.finnhub_key = v,
@@ -2415,7 +2440,7 @@ impl WidgetServices {
 impl App {
     fn widget_services(&mut self, present: WidgetServices, now: Instant) -> Option<Instant> {
         self.wid.controls.watch(present.controls);
-        self.wid.clip.watch(present.clipboard, self.privacy_on());
+        self.wid.clip.watch(present.clipboard, self.clip_paused());
         self.wid.screentime.watch(present.screentime, &self.paths.snapshot);
         let ai = self.wid.ai.due(present.ai, present.ai_enabled, now);
         let github = self.wid.github.due(present.github, &self.settings.github_token, now);

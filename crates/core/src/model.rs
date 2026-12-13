@@ -1047,9 +1047,18 @@ impl Default for AboveSettings {
 
 /// Settings › Saved layouts. (Its "In the desktop menu" went with saved layouts' place in that
 /// menu; an older file's `in_menu` is ignored.)
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SavedSettings {}
+pub struct SavedSettings {
+    /// Export everything takes notes, to-dos and calendar events along.
+    pub export_personal: bool,
+}
+
+impl Default for SavedSettings {
+    fn default() -> Self {
+        SavedSettings { export_personal: true }
+    }
+}
 
 /// Settings › Hide all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1498,11 +1507,39 @@ pub struct PrivacySettings {
     pub in_menu: bool,
     /// Privacy mode is on (Settings › Privacy mode, Home, or the desktop menu).
     pub on: bool,
+    /// What it hides: icons and their names (and the letter index, details, tooltips)...
+    pub names: bool,
+    /// ...box and tab titles...
+    pub titles: bool,
+    /// ...the weather widget's place...
+    pub place: bool,
+    /// ...and what widgets of these kinds show (of `PRIVATE_KINDS`).
+    pub widgets: Vec<String>,
+    /// It fades in and out quickly (and only when Windows animates).
+    pub fade: bool,
 }
+
+/// The widget kinds privacy mode can hide, as Settings › Privacy mode lists them.
+pub const PRIVATE_KINDS: [&str; 10] = ["notes", "todo", "calendar", "photos", "stocks", "ai", "github", "screentime", "clipboard", "media"];
 
 impl Default for PrivacySettings {
     fn default() -> Self {
-        PrivacySettings { in_menu: true, on: false }
+        PrivacySettings {
+            in_menu: true,
+            on: false,
+            names: true,
+            titles: true,
+            place: true,
+            widgets: PRIVATE_KINDS.iter().filter(|k| **k != "media").map(|k| k.to_string()).collect(),
+            fade: true,
+        }
+    }
+}
+
+impl PrivacySettings {
+    /// Whether it hides what widgets of `kind` show.
+    pub fn hides_kind(&self, kind: &str) -> bool {
+        self.widgets.iter().any(|k| k == kind)
     }
 }
 

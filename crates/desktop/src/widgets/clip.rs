@@ -369,7 +369,7 @@ fn clear_rect(rc: Rect) -> Rect {
 impl App {
     pub fn clip_privacy_changed(&self) {
         if let Some((_, privacy)) = &self.wid.clip.worker {
-            privacy.set(self.privacy_on());
+            privacy.set(self.clip_paused());
         }
     }
 
@@ -380,7 +380,7 @@ impl App {
 
     pub(super) fn clip_can_scroll(&self, w: &Widget, delta: i16) -> bool {
         let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1, self.wid.clip.snapshot.message.is_some()));
-        !self.privacy_on() && ((delta < 0 && offset < max) || (delta > 0 && offset > 0))
+        !self.clip_hidden() && ((delta < 0 && offset < max) || (delta > 0 && offset > 0))
     }
 
     pub(super) fn clip_scroll(&mut self, w: &Widget, by: i32) {
@@ -392,7 +392,7 @@ impl App {
     }
 
     pub(super) fn clip_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        if self.privacy_on() {
+        if self.clip_hidden() {
             return vec![];
         }
         let capacity = visible_rows(rc.h, self.wid.clip.snapshot.message.is_some());
@@ -415,11 +415,11 @@ impl App {
                 self.wid.clip.scroll.clear();
                 Command::Clear
             }
-            Part::Clip(id, false) if !self.privacy_on() => {
+            Part::Clip(id, false) if !self.clip_hidden() => {
                 self.wid.clip.scroll.clear();
                 Command::Restore(id)
             }
-            Part::Clip(id, true) if !self.privacy_on() => Command::Pin(id),
+            Part::Clip(id, true) if !self.clip_hidden() => Command::Pin(id),
             _ => return,
         };
         if let Some((worker, _)) = &self.wid.clip.worker {
@@ -430,7 +430,7 @@ impl App {
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let heading = if rc.w < 200.0 { "wClipboardShort" } else { "wClipboard" };
         self.widget_heading(dc, heading, "\u{E77F}", rc.w - 12.0, look)?;
-        if self.privacy_on() {
+        if self.clip_hidden() {
             return self.widget_empty(dc, "\u{ED1A}", "wClipPaused", rc, look);
         }
         let snapshot = &self.wid.clip.snapshot;

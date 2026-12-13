@@ -574,7 +574,7 @@ impl App {
         for (k, cell, bx) in self.drag_cells().iter().filter(|(k, _, _)| set.contains(k)).take(64) {
             let m = self.metrics_of(*bx);
             let (icon, label) = self.item_parts(k, *cell, false, &m);
-            if self.privacy_on() {
+            if self.hides_names() {
                 let name = self.items.get(k).map(|i| i.display_name.as_str()).unwrap_or("");
                 let (lw, full, row) = self.label_spec(k, *cell, &m);
                 let lay = self.labels.get(&App::lkey(k, lw, full, row));
@@ -1003,6 +1003,14 @@ impl App {
         if !self.privacy_on() {
             return Ok(());
         }
+        let fade = self.privacy_alpha(true);
+        r::push_layer(dc, rf(self.work), fade)?;
+        let res = self.paint_privacy_pill(dc);
+        r::pop_layer(dc);
+        res
+    }
+
+    fn paint_privacy_pill(&self, dc: &Dc) -> r::R<()> {
         let (bg, fg) = if self.light { (rgba(0xF9, 0xF9, 0xF9, 0.92), rgba(0, 0, 0, 0.85)) } else { (rgba(0x20, 0x20, 0x20, 0.88), rgba(255, 255, 255, 0.92)) };
         let text = self.gpu.label(&self.tip_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::PrivacyMode), 240.0, 16.0, 0, false)?;
         let glyph = self.gpu.label(&self.glyph_tf, "\u{ED1A}", 16.0, 16.0, 1, true)?;
@@ -1108,10 +1116,12 @@ impl App {
         let (icon, label) = self.item_parts(k, cell, full, m);
         let marked = self.highlight_of(k);
         self.paint_mark(dc, k, self.hit_rect(k, cell, m), th, (marked.0 * opacity, marked.1 * opacity))?;
+        // (Privacy mode coming or going: the icon and its name fading over to the other.)
+        let opacity = opacity * self.privacy_alpha(self.settings.privacy.names);
         // Pointed at: the icon a little bigger (Settings › Look › Selection).
         let lift = self.highlight_grow(marked.0);
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
-        if self.privacy_on() {
+        if self.hides_names() {
             // (The name's own lines: a selected one's, all of it, as its highlight has grown to.)
             let lay = self.labels.get(&App::lkey(k, lw, full, row));
             return self.paint_private(dc, &it.display_name, lay, icon, label, cell, th, shadow, on_wall, opacity * cut_ghost);
@@ -1314,7 +1324,7 @@ impl App {
 
     /// Deleted (or moved away) icons shrinking and fading out where they were.
     fn paint_vanishing(&self, dc: &Dc, in_box: Option<u32>, th: &Theme, shadow: bool) -> r::R<()> {
-        if self.privacy_on() {
+        if self.hides_names() {
             return Ok(());
         }
         for v in self.vanishing.iter().filter(|v| v.in_box == in_box) {
@@ -1573,9 +1583,10 @@ impl App {
                 if dragged {
                     c.a *= 0.45;
                 }
+                c.a *= self.privacy_alpha(self.settings.privacy.titles);
                 let text_h = if n > 1 && style == "underline" { tr.h - 2.0 } else { tr.h };
                 let (x, y) = (tr.x + 8.0, tr.y + (text_h - h) / 2.0);
-                if self.privacy_on() {
+                if self.hides_titles() {
                     // Privacy mode: the title as a dash per word, where its words would be.
                     let tw = r::text_width(&l).min((tr.w - 16.0).max(4.0));
                     let x0 = if center { x + ((tr.w - 16.0).max(4.0) - tw) / 2.0 } else { x };
