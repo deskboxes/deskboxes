@@ -137,7 +137,7 @@ Deskboxes starts when you sign in, and installed copies update themselves (Setti
 <summary><strong>Turn off, uninstall, and bring the icons back</strong></summary>
 <br>
 
-- **Turn off:** right-click the desktop › Deskboxes › Deskboxes settings › App › Disable Deskboxes. To turn it back on, right-click the desktop › Turn on Deskboxes.
+- **Turn off:** right-click the desktop › Deskboxes › Deskboxes settings › General › Turn off Deskboxes. To turn it back on, right-click the desktop › Turn on Deskboxes.
 - **Uninstall:** Windows Settings › Apps › Installed apps › Deskboxes. Windows' own desktop icons come back as they were.
 - **Icons gone?** If Deskboxes ever leaves the desktop without icons, this command brings Windows' own icons back:
 
@@ -172,7 +172,7 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Privacy statement
 
-Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › App, where you can also see exactly what it sends and turn it off again. **Beta versions** always send the ping, with a count of crashes per part of Deskboxes; turning betas on is your yes to that, and turning them off stops it. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › General, where you can also see exactly what it sends and turn it off again. **Beta versions** always send the ping, with a count of crashes per part of Deskboxes; turning betas on is your yes to that, and turning them off stops it. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 Deskboxes makes these network requests:
 
