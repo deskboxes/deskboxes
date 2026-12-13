@@ -744,6 +744,8 @@ impl App {
                     Some(Failure::NoPayload) => (self.s(T::ErrNoPayload).to_string(), None),
                     Some(Failure::StillRunning) => (self.s(T::ErrRunning).to_string(), None),
                     Some(Failure::Location(e)) => (self.s(T::ErrLocation).to_string(), Some(tf(lang, T::Details, &[e]))),
+                    Some(Failure::Shortcut(e)) => (self.s(T::ErrShortcut).to_string(), Some(tf(lang, T::Details, &[e]))),
+                    Some(Failure::FilesLeft(n, one)) => (tf(lang, T::ErrFilesLeft, &[&n.to_string(), one]), None),
                     Some(Failure::Other(e)) => (tf(lang, T::Details, &[e]), None),
                     None => (String::new(), None),
                 };

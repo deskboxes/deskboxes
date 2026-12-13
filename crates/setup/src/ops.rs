@@ -288,6 +288,10 @@ pub enum Failure {
     NoPayload,
     StillRunning,
     Location(String),
+    /// The Start menu shortcut couldn't be made (Windows' error).
+    Shortcut(String),
+    /// Uninstalling: how many files stayed, and one of them.
+    FilesLeft(usize, String),
     Other(String),
 }
 
@@ -837,7 +841,7 @@ fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep:
     if o.start_menu {
         if let Some(link) = start_menu_link() {
             // `--enable`: opening Deskboxes from Start turns it back on after "Disable Deskboxes".
-            create_shortcut(&link, &wd, "--launch --enable", &o.dir, &o.dir.join(CORE), &o.shortcut_desc).map_err(|e| Failure::Other(format!("Start menu shortcut: {e}")))?;
+            create_shortcut(&link, &wd, "--launch --enable", &o.dir, &o.dir.join(CORE), &o.shortcut_desc).map_err(|e| Failure::Shortcut(e.to_string()))?;
         }
     } else {
         remove_shortcut_if_ours(Some(&o.dir));
@@ -939,7 +943,7 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     if !failed.is_empty() {
         log(&format!("could not remove: {failed:?}; user data kept"));
         report(Report::Fraction(1.0));
-        return Err(Failure::Other(format!("{} file(s) could not be removed, e.g. {}", failed.len(), failed[0].display())));
+        return Err(Failure::FilesLeft(failed.len(), failed[0].display().to_string()));
     }
     if o.remove_data {
         for d in data_dirs(o.data_root.as_deref()) {

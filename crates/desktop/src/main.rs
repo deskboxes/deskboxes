@@ -243,7 +243,7 @@ fn restore_icons_cmd() -> i32 {
     }
 }
 
-fn token_elevated() -> bool {
+pub(crate) fn token_elevated() -> bool {
     use windows::Win32::Security::*;
     unsafe {
         let mut tok = HANDLE::default();

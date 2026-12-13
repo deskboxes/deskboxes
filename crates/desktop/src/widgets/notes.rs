@@ -11,7 +11,7 @@
 use super::edit::EditWhat;
 use super::notefmt::{parse, toggle_line, Parsed};
 use super::gfx::{alpha, mix, polyline, seg, Face};
-use super::{ease_out_back, on, size_of, tr, Look, Part};
+use super::{ease_out_back, on, size_of, Look, Part};
 use deskboxes_core::Pt;
 use crate::app::App;
 use deskboxes_core::{Rect, Widget};
@@ -270,11 +270,11 @@ impl App {
         let m = ago / 60;
         let (h, d) = (m / 60, m / (60 * 24));
         Some(match (m, h, d) {
-            (0, _, _) => tr(l, "Edited just now", "Edytowano przed chwilą").to_string(),
-            (m, 0, _) => format!("{} {m} {}", tr(l, "Edited", "Edytowano"), tr(l, "min ago", "min temu")),
-            (_, h, 0) => format!("{} {h} {}", tr(l, "Edited", "Edytowano"), tr(l, "h ago", "godz. temu")),
-            (_, _, 1) => tr(l, "Edited yesterday", "Edytowano wczoraj").to_string(),
-            (_, _, d) => format!("{} {d} {}", tr(l, "Edited", "Edytowano"), tr(l, "days ago", "dni temu")),
+            (0, _, _) => deskboxes_i18n::t(l, deskboxes_i18n::S::WEditedJustNow).to_string(),
+            (m, 0, _) => format!("{} {m} {}", deskboxes_i18n::t(l, deskboxes_i18n::S::WEdited), deskboxes_i18n::t(l, deskboxes_i18n::S::WMinAgo)),
+            (_, h, 0) => format!("{} {h} {}", deskboxes_i18n::t(l, deskboxes_i18n::S::WEdited), deskboxes_i18n::t(l, deskboxes_i18n::S::WHAgo)),
+            (_, _, 1) => deskboxes_i18n::t(l, deskboxes_i18n::S::WEditedYesterday).to_string(),
+            (_, _, d) => format!("{} {d} {}", deskboxes_i18n::t(l, deskboxes_i18n::S::WEdited), deskboxes_i18n::t(l, deskboxes_i18n::S::WDaysAgo)),
         })
     }
 
@@ -286,7 +286,7 @@ impl App {
     }
 
     fn note_title<'a>(&self, w: &'a Widget) -> &'a str {
-        if w.opt("title").trim().is_empty() { tr(self.lang, "Note", "Notatka") } else { w.opt("title") }
+        if w.opt("title").trim().is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNote) } else { w.opt("title") }
     }
 
     pub(super) fn paint_note(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -357,7 +357,7 @@ impl App {
                 let size = note_size(w);
                 rules(HEAD_H + 9.0, size, (size * 1.75).round(), rc.h - 4.0)?;
             }
-            let t = tr(self.lang, "Click to write a note", "Kliknij, aby napisać notatkę");
+            let t = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WClickToWriteANote);
             let cy = HEAD_H + (rc.h - HEAD_H) / 2.0;
             if !lined {
                 self.widget_mark(dc, "\u{E70F}", rc.w / 2.0, cy - 15.0, look)?;
@@ -576,7 +576,7 @@ impl App {
         let l = self.lang;
         let all = items(w);
         let left = all.iter().filter(|(d, _)| !d).count();
-        let title = if w.opt("title").is_empty() { tr(l, "To do", "Do zrobienia") } else { w.opt("title") };
+        let title = if w.opt("title").is_empty() { deskboxes_i18n::t(l, deskboxes_i18n::S::WToDo) } else { w.opt("title") };
         let count = left > 0 && on(w, "count", true);
         let width = rc.w - 2.0 * PAD - if count { 40.0 } else { 0.0 };
         let icon = if width >= 160.0 {
@@ -640,7 +640,7 @@ impl App {
                         continue;
                     }
                     self.glyph(dc, "\u{E710}", 12.0, cx, mid, look.accent)?;
-                    self.text(dc, tr(l, "Add a task", "Dodaj zadanie"), Face::Text, fs, 400, PAD + 26.0, mid + fs * 0.36, 0.0, rc.w - 2.0 * PAD - 26.0, look.accent)?;
+                    self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WAddATask), Face::Text, fs, 400, PAD + 26.0, mid + fs * 0.36, 0.0, rc.w - 2.0 * PAD - 26.0, look.accent)?;
                 }
                 Some(i) => {
                     let (done, t) = &all[*i];

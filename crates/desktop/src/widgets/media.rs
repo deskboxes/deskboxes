@@ -17,7 +17,7 @@ mod style;
 pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
 
 use super::gfx::{self, alpha, rf, round_clipped, Face};
-use super::{on, size_of, tr, Look, Part};
+use super::{on, size_of, Look, Part};
 use crate::app::{ease_out, App};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
@@ -786,9 +786,9 @@ impl App {
         let l = self.lang;
         let Some(n) = self.wid.media.now.as_ref() else {
             self.widget_mark(dc, "\u{E8D6}", rc.w / 2.0, rc.h / 2.0 - 20.0, look)?;
-            self.text(dc, tr(l, "Nothing playing", "Nic nie jest odtwarzane"), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
+            self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
             if size_of(w) != "s" {
-                self.text(dc, tr(l, "Play music or a video and it shows here", "Włącz muzykę lub film, a pojawi się tutaj"), Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
+                self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WPlayMusicOrAVideo), Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
             }
             return Ok(());
         };
@@ -851,7 +851,7 @@ impl App {
     }
 
     fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
-        let title = if n.title.is_empty() { tr(self.lang, "Untitled", "Bez tytułu") } else { &n.title };
+        let title = if n.title.is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WUntitled) } else { &n.title };
         let size = match size_of(w) { "s" => 14.5, "m" => 17.0, _ => 21.0 };
         self.text(dc, title, Face::Display, size, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
         if let Some(y) = ly.artist_y {

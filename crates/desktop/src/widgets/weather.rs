@@ -9,7 +9,7 @@ mod type_style;
 pub(super) use type_style::GlassLetters;
 
 use super::gfx::{self, alpha, blob, crescent, fill, fill_circle_b, polyline, seg, Face};
-use super::{bg_of, data, on, size_of, tr, Bg, Look, Part};
+use super::{bg_of, data, on, size_of, Bg, Look, Part};
 use crate::app::{ease_out, App};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -86,26 +86,26 @@ fn sky(code: u32) -> Sky {
 
 pub fn condition(l: Lang, code: u32) -> &'static str {
     match code {
-        0 => tr(l, "Clear", "Bezchmurnie"),
-        1 => tr(l, "Mostly clear", "Przeważnie bezchmurnie"),
-        2 => tr(l, "Partly cloudy", "Częściowe zachmurzenie"),
-        3 => tr(l, "Cloudy", "Pochmurno"),
-        45 | 48 => tr(l, "Fog", "Mgła"),
-        51 | 53 | 55 => tr(l, "Drizzle", "Mżawka"),
-        56 | 57 => tr(l, "Freezing drizzle", "Marznąca mżawka"),
-        61 => tr(l, "Light rain", "Słaby deszcz"),
-        63 => tr(l, "Rain", "Deszcz"),
-        65 => tr(l, "Heavy rain", "Ulewa"),
-        66 | 67 => tr(l, "Freezing rain", "Marznący deszcz"),
-        71 => tr(l, "Light snow", "Słaby śnieg"),
-        73 => tr(l, "Snow", "Śnieg"),
-        75 => tr(l, "Heavy snow", "Intensywny śnieg"),
-        77 => tr(l, "Snow grains", "Krupa śnieżna"),
-        80 | 81 => tr(l, "Showers", "Przelotne opady"),
-        82 => tr(l, "Heavy showers", "Silne przelotne opady"),
-        85 | 86 => tr(l, "Snow showers", "Przelotny śnieg"),
-        95 | 97 => tr(l, "Thunderstorm", "Burza"),
-        96 | 99 => tr(l, "Thunderstorm, hail", "Burza z gradem"),
+        0 => deskboxes_i18n::t(l, deskboxes_i18n::S::WClear),
+        1 => deskboxes_i18n::t(l, deskboxes_i18n::S::WMostlyClear),
+        2 => deskboxes_i18n::t(l, deskboxes_i18n::S::WPartlyCloudy),
+        3 => deskboxes_i18n::t(l, deskboxes_i18n::S::WCloudy),
+        45 | 48 => deskboxes_i18n::t(l, deskboxes_i18n::S::WFog),
+        51 | 53 | 55 => deskboxes_i18n::t(l, deskboxes_i18n::S::WDrizzle),
+        56 | 57 => deskboxes_i18n::t(l, deskboxes_i18n::S::WFreezingDrizzle),
+        61 => deskboxes_i18n::t(l, deskboxes_i18n::S::WLightRain),
+        63 => deskboxes_i18n::t(l, deskboxes_i18n::S::WRain),
+        65 => deskboxes_i18n::t(l, deskboxes_i18n::S::WHeavyRain),
+        66 | 67 => deskboxes_i18n::t(l, deskboxes_i18n::S::WFreezingRain),
+        71 => deskboxes_i18n::t(l, deskboxes_i18n::S::WLightSnow),
+        73 => deskboxes_i18n::t(l, deskboxes_i18n::S::WSnow),
+        75 => deskboxes_i18n::t(l, deskboxes_i18n::S::WHeavySnow),
+        77 => deskboxes_i18n::t(l, deskboxes_i18n::S::WSnowGrains),
+        80 | 81 => deskboxes_i18n::t(l, deskboxes_i18n::S::WShowers),
+        82 => deskboxes_i18n::t(l, deskboxes_i18n::S::WHeavyShowers),
+        85 | 86 => deskboxes_i18n::t(l, deskboxes_i18n::S::WSnowShowers),
+        95 | 97 => deskboxes_i18n::t(l, deskboxes_i18n::S::WThunderstorm),
+        96 | 99 => deskboxes_i18n::t(l, deskboxes_i18n::S::WThunderstormHail),
         _ => "",
     }
 }
@@ -202,11 +202,11 @@ impl App {
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
             self.glyph(dc, "\u{E707}", 26.0, rc.w / 2.0, rc.h / 2.0 - 14.0, look.fg2)?;
-            text.draw(tr(l, "Choose a place", "Wybierz miejsce"), Face::Text, 14.0, 600, rc.w / 2.0, rc.h / 2.0 + 22.0, 0.5, rc.w - 24.0, look.fg)?;
+            text.draw(deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), Face::Text, 14.0, 600, rc.w / 2.0, rc.h / 2.0 + 22.0, 0.5, rc.w - 24.0, look.fg)?;
             return Ok(());
         }
         let Some(wx) = got else {
-            let (t, t2) = if busy && err.is_none() { (tr(l, "Getting the weather…", "Pobieranie pogody…"), "") } else { (tr(l, "Can't get the weather", "Nie można pobrać pogody"), tr(l, "Trying again soon", "Ponowna próba wkrótce")) };
+            let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };
             text.draw(self.weather_place(w), Face::Text, 13.0, 600, 16.0, 30.0, 0.0, rc.w - 50.0, place_c)?;
             text.draw(t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
             text.draw(t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 24.0, 0.5, rc.w - 24.0, look.fg3)?;
@@ -269,12 +269,12 @@ impl App {
                 let Some(d) = wx.days.get(i) else { break };
                 let (y, mo, dd) = d.date;
                 let n = data::Now { y, mo, d: dd, ..Default::default() };
-                let lab = if i == 0 { tr(l, "Today", "Dziś").to_string() } else { data::day_name(n.weekday(), false) };
+                let lab = if i == 0 { deskboxes_i18n::t(l, deskboxes_i18n::S::WToday2).to_string() } else { data::day_name(n.weekday(), false) };
                 (lab, d.code, true, deg(d.max), Some(deg(d.min)))
             } else {
                 let Some(h) = wx.hours.get(i) else { break };
                 let lab = if i == 0 {
-                    tr(l, "Now", "Teraz").to_string()
+                    deskboxes_i18n::t(l, deskboxes_i18n::S::WNow).to_string()
                 } else if h24 {
                     format!("{:02}", h.h)
                 } else {
@@ -321,7 +321,7 @@ impl App {
             self.coming_in(dc, Rect::new(0.0, y, rc.w, 35.0), e, 0.0, 8.0, || {
             let (yy, mo, dd) = d.date;
             let n = data::Now { y: yy, mo, d: dd, ..Default::default() };
-            let name = if i == 0 { tr(l, "Today", "Dziś").to_string() } else { data::day_name(n.weekday(), false) };
+            let name = if i == 0 { deskboxes_i18n::t(l, deskboxes_i18n::S::WToday2).to_string() } else { data::day_name(n.weekday(), false) };
             text.draw(&name, Face::Text, 13.0, 600, p, y + 21.0, 0.0, 70.0, look.fg)?;
             self.weather_icon(dc, d.code, true, p + 86.0, y + 16.0, 22.0, look)?;
             if d.rain >= 20.0 {

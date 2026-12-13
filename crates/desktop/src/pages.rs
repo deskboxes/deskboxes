@@ -1508,6 +1508,7 @@ impl App {
             _ => {}
         }
         // (Waiting for this one to close.)
+        self.next_notice();
         self.nilesoft_offer();
         self.telemetry_offer();
         self.invalidate();
