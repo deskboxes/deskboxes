@@ -1045,19 +1045,11 @@ impl Default for AboveSettings {
     }
 }
 
-/// Settings › Saved layouts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Settings › Saved layouts. (Its "In the desktop menu" went with saved layouts' place in that
+/// menu; an older file's `in_menu` is ignored.)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SavedSettings {
-    /// Deskboxes › Saved layouts in the desktop menu.
-    pub in_menu: bool,
-}
-
-impl Default for SavedSettings {
-    fn default() -> Self {
-        SavedSettings { in_menu: true }
-    }
-}
+pub struct SavedSettings {}
 
 /// Settings › Hide all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -699,7 +699,7 @@ impl App {
         if old && (w.kind == "photos" || look.bg == Bg::None) {
             return Ok(());
         }
-        if w.kind == "photos" {
+        if w.kind == "photos" && !self.widget_hidden(w) {
             return self.paint_photos(dc, w, at, &look, hov, lift);
         }
         let round = analog(w);
@@ -773,6 +773,9 @@ impl App {
     }
 
     fn paint_kind_in(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        if self.widget_hidden(w) {
+            return self.widget_empty_in(dc, "wPrivateHidden", rc, look, |cx, cy| self.widget_mark(dc, "\u{ED1A}", cx, cy, look));
+        }
         match w.kind.as_str() {
             "clock" if analog(w) => self.paint_analog(dc, w, rc, look),
             "clock" => self.paint_digital(dc, w, rc, look),
@@ -790,6 +793,13 @@ impl App {
             "media" => self.paint_media(dc, w, rc, look),
             _ => Ok(()),
         }
+    }
+
+    /// Whether privacy mode hides what widget `w` shows: the person's own notes, plans,
+    /// accounts, habits, pictures and money (the clipboard pauses on its own), as it hides
+    /// icon names.
+    pub(crate) fn widget_hidden(&self, w: &Widget) -> bool {
+        self.privacy_on() && matches!(w.kind.as_str(), "notes" | "todo" | "calendar" | "github" | "screentime" | "photos" | "stocks" | "ai")
     }
 
     /// What a widget with no background shows (its shadow is made again when this changes).
@@ -828,8 +838,9 @@ impl App {
         };
         let acc = crate::app::accent();
         format!(
-            "{}|{t}|{}|{:?}|{:?}|{:?}|{:?}|{}|{:02x}{:02x}{:02x}",
+            "{}|{}|{t}|{}|{:?}|{:?}|{:?}|{:?}|{}|{:02x}{:02x}{:02x}",
             self.wid.gen,
+            self.widget_hidden(w),
             size_of(w),
             dims(w),
             w.opts,
@@ -878,6 +889,9 @@ impl App {
 
     /// The part of widget `w` (at `at`) under `p`.
     fn part_at(&self, w: &Widget, at: Rect, p: Pt) -> Option<Part> {
+        if self.widget_hidden(w) {
+            return None;
+        }
         self.set_font(w.opt("font"));
         let inn = inner(w, at);
         let local = Pt { x: p.x - inn.x, y: p.y - inn.y };
@@ -1129,6 +1143,9 @@ impl App {
     }
 
     fn widget_double(&mut self, w: &Widget, part: Option<Part>) {
+        if self.widget_hidden(w) {
+            return;
+        }
         match (w.kind.as_str(), part) {
             ("calendar", Some(Part::Day(z))) => {
                 let (y, m, d) = cal::date(z);
@@ -1188,6 +1205,9 @@ impl App {
             return false;
         }
         let Some(w) = self.widget_at(p).and_then(|id| self.widget_by_id(id)).cloned() else { return false };
+        if self.widget_hidden(&w) {
+            return false;
+        }
         match w.kind.as_str() {
             "calendar" if size_of(&w) == "l" && !scrolls => {
                 let by = self.wheel_steps(w.id, delta);
@@ -1458,7 +1478,8 @@ impl App {
             .collect();
         v.push(json!({ "id": c("sizemenu"), "text": tr(l, "Size", "Rozmiar"), "glyph": "\u{E740}", "children": sizes }));
         v.push(json!({ "separator": true }));
-        match w.kind.as_str() {
+        // (Hidden in privacy mode: nothing that shows or changes what it holds.)
+        match if self.widget_hidden(&w) { "" } else { w.kind.as_str() } {
             "clock" => {
                 let a = analog(&w);
                 v.push(json!({ "id": c("face"), "text": if a { tr(l, "Digital clock", "Zegar cyfrowy") } else { tr(l, "Analog clock", "Zegar analogowy") }, "glyph": "\u{E823}" }));
@@ -1547,6 +1568,9 @@ impl App {
         let Some((what, id)) = rest.rsplit_once(':') else { return };
         let Ok(id) = id.parse::<u32>() else { return };
         let Some(w) = self.widget_by_id(id).cloned() else { return };
+        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock") && !what.starts_with("size.") {
+            return;
+        }
         match what {
             "customize" | "symbols" | "place" => self.widget_customize(id),
             "remove" => self.remove_widget(id),

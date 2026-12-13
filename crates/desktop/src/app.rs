@@ -1339,8 +1339,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         let _ = persist::save_settings(&paths.settings, &settings);
     }
     // A downloaded update installs now, before anything is shown; the installer starts
-    // Deskboxes again (unless it is turned off).
-    if update.join().unwrap_or(true) && crate::update::install_pending(&paths.update, settings.enabled && args.desktop_dir.is_none() && !args.window) {
+    // Deskboxes again (unless it is turned off). With Update automatically off it waits for
+    // Settings › Updates › Restart now.
+    if update.join().unwrap_or(true) && settings.update.auto && crate::update::install_pending(&paths.update, settings.enabled && args.desktop_dir.is_none() && !args.window) {
         // (The installer looks after Explorer's icons.)
         autostart::note_came_up();
         // (Not to end while the driver is loading.)
@@ -3954,9 +3955,11 @@ impl App {
         self.clip_privacy_changed();
         log::info!("privacy mode: {on}");
         if on {
-            // (Nothing left showing a name: a name being typed, the search's results.)
+            // (Nothing left showing a name: a name being typed, the search's results, a note
+            // or task being typed on a widget it hides.)
             self.end_rename(true);
             self.close_search();
+            self.widget_edit_close(true);
         }
         let _ = self.write_settings();
         self.still_forget();
@@ -5210,7 +5213,7 @@ impl App {
             "window": self.window_json(),
             "search": self.search_json(),
             "hide": { "doubleClick": self.settings.hide.double_click },
-            "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId), self.settings.update.beta.then_some(self.paths.update.as_path())), "beta": self.settings.update.beta },
+            "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId), crate::telemetry::sends_crashes(self.settings.update.beta).then_some(self.paths.update.as_path())), "beta": self.settings.update.beta },
             "update": {
                 "auto": self.settings.update.auto,
                 "beta": self.settings.update.beta,
@@ -5224,7 +5227,6 @@ impl App {
                 "list": self.layout.boxes.iter().filter(|b| b.is_folder()).map(|b| json!({ "id": b.id, "title": b.title(), "path": b.folder })).collect::<Vec<_>>(),
             },
             "saved": {
-                "inMenu": self.settings.saved.in_menu,
                 "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes })).collect::<Vec<_>>(),
                 "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes })).collect::<Vec<_>>(),
             },
@@ -5650,11 +5652,7 @@ impl App {
                     "now" => self.save_layout_now(),
                     "restore" => self.restore_layout(sid),
                     "delete" => self.delete_saved_layout(sid),
-                    _ => {
-                        self.settings.saved.in_menu = val.as_bool().unwrap_or(true);
-                        self.save_settings_soon();
-                        self.settings_sent = self.settings_sig();
-                    }
+                    _ => {}
                 }
             }
             ("folderbox", "new") => {
@@ -5672,7 +5670,13 @@ impl App {
                     self.settings_sent = self.settings_sig();
                 }
                 "beta" => {
+                    let was = self.settings.update.beta;
                     self.settings.update.beta = val.as_bool().unwrap_or(false);
+                    // (Counting starts afresh: crashes from before betas were on are not sent,
+                    // with the ping on already or not.)
+                    if self.settings.update.beta && !was {
+                        deskboxes_shell::telemetry::forget_crashes(&self.paths.update, None);
+                    }
                     log::info!("beta versions: {}", if self.settings.update.beta { "on" } else { "off" });
                     crate::update::set_beta(self.settings.update.beta);
                     self.telemetry_for_beta();

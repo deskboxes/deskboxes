@@ -152,8 +152,8 @@ pub fn t(l: Lang, k: T) -> &'static str {
             "Ta kopia instalatora nie zawiera plików do zainstalowania. Pełny instalator tworzy build.ps1 ‑Installer.",
         ),
         ErrRunning => (
-            "Deskboxes is still running and could not be closed. Close it (right-click the desktop › Deskboxes › Disable Deskboxes) and try again.",
-            "Deskboxes nadal działa i nie udało się go zamknąć. Zamknij go (prawy przycisk na pulpicie › Deskboxes › Wyłącz Deskboxes) i spróbuj ponownie.",
+            "Deskboxes is still running and could not be closed. Close it (right-click the desktop › Deskboxes › Deskboxes settings › App › Disable Deskboxes) and try again.",
+            "Deskboxes nadal działa i nie udało się go zamknąć. Zamknij go (prawy przycisk na pulpicie › Deskboxes › Ustawienia Deskboxes › Aplikacja › Wyłącz Deskboxes) i spróbuj ponownie.",
         ),
         ErrLocation => ("Deskboxes can't be installed in this folder. Choose another location.", "Nie można zainstalować Deskboxes w tym folderze. Wybierz inne miejsce."),
         UninstallTitle => ("Uninstall Deskboxes", "Odinstaluj Deskboxes"),

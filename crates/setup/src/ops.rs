@@ -934,6 +934,13 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     report(Report::Step(Step::Removing));
     let failed = remove_files(&o.dir);
     report(Report::Fraction(0.85));
+    // (Not all of Deskboxes could be removed: the user's layouts and settings stay, for a copy
+    // that is still there or a second try.)
+    if !failed.is_empty() {
+        log(&format!("could not remove: {failed:?}; user data kept"));
+        report(Report::Fraction(1.0));
+        return Err(Failure::Other(format!("{} file(s) could not be removed, e.g. {}", failed.len(), failed[0].display())));
+    }
     if o.remove_data {
         for d in data_dirs(o.data_root.as_deref()) {
             if d.exists() {
@@ -945,10 +952,6 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
         }
     }
     report(Report::Fraction(1.0));
-    if !failed.is_empty() {
-        log(&format!("could not remove: {failed:?}"));
-        return Err(Failure::Other(format!("{} file(s) could not be removed, e.g. {}", failed.len(), failed[0].display())));
-    }
     delete_key(UNINSTALL_KEY);
     log("uninstall done");
     Ok(())

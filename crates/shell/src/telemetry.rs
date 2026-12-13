@@ -69,6 +69,10 @@ pub enum Part {
     Settings,
 }
 
+/// The core's exit code when it asks its watchdog to start it again on purpose (after importing
+/// a layout): not a crash, so not counted as one.
+pub const RESTART_EXIT: u32 = 75;
+
 const PARTS: [(Part, &str); 3] = [(Part::Desktop, "crashes-desktop"), (Part::Menus, "crashes-menus"), (Part::Settings, "crashes-settings")];
 
 /// Where Deskboxes keeps them, as the watchdog finds it (the core's own update folder: the same

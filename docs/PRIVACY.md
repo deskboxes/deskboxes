@@ -25,7 +25,7 @@ If you turn the ping on in the installer, one more message is sent when the inst
 
 The messages go over HTTPS to a Cloudflare Worker operated by Deskboxes. The message includes no file names, hardware or Windows information, user name, language, or settings. Cloudflare receives your IP address as part of the connection. The Worker does not store it in the ping database.
 
-**Settings › General › See what's sent** shows the exact message your copy sends.
+**Settings › App › See what's sent** shows the exact message your copy sends.
 
 ### When it is sent
 
@@ -33,13 +33,13 @@ Only after you say yes, in one of these places:
 
 - **The installer:** a page with a switch that is off until you turn it on.
 - **After an update from an older version:** one question, with Yes and No thanks. Closing it counts as no. If you say no, you aren't asked again.
-- **Settings › General › Daily usage ping.**
+- **Settings › App › Daily usage ping.**
 
 A quiet or automatic installation never turns it on. Copies that run from a build folder never send it.
 
 ### How to turn it off
 
-**Settings › General › Daily usage ping.** Turning it off stops the pings at once and deletes the ID from your PC. If you turn it on again, a new ID is made, which can't be connected to the old one.
+**Settings › App › Daily usage ping.** Turning it off stops the pings at once and deletes the ID from your PC. If you turn it on again, a new ID is made, which can't be connected to the old one.
 
 Turning it off doesn't change anything else in Deskboxes. Uninstalling with "Also remove my boxes and settings" deletes the ID too.
 

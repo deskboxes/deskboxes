@@ -318,7 +318,7 @@ impl App {
         if !watched {
             RESPAWN.store(true, Ordering::Release);
         }
-        let code = if watched { 4 } else { 0 };
+        let code = if watched { deskboxes_shell::telemetry::RESTART_EXIT as i32 } else { 0 };
         log::info!("import: starting again (exit {code})");
         unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code) };
     }
