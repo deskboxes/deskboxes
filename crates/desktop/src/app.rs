@@ -3944,7 +3944,7 @@ impl App {
 
     /// Privacy mode is drawn (on, and the feature not turned off in Settings).
     pub fn privacy_on(&self) -> bool {
-        self.settings.privacy.allowed && self.settings.privacy.on
+        self.settings.privacy.on
     }
 
     fn set_privacy(&mut self, on: bool) {
@@ -3964,6 +3964,8 @@ impl App {
         let _ = self.write_settings();
         self.still_forget();
         self.hide_tip();
+        // (Settings and Home show its switch.)
+        self.send_settings(false, None);
         // Every screen drawn whole at once, nothing kept from before.
         self.draw_all_again();
     }
@@ -4848,7 +4850,7 @@ impl App {
                         sub.push(json!({ "id": "dbx.pagesmenu", "text": t(self.lang, S::PagesMenu), "glyph": crate::pages::PAGES_GLYPH, "children": self.pages_menu_entries() }));
                     }
                     sub.push(json!({ "separator": true }));
-                    if self.settings.privacy.allowed {
+                    if self.settings.privacy.in_menu {
                         sub.push(json!({ "id": "dbx.privacy", "text": t(self.lang, S::PrivacyMode), "glyph": "\u{ED1A}", "checkable": true, "checked": self.settings.privacy.on }));
                     }
                     sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": "\u{E713}" }));
@@ -5031,7 +5033,7 @@ impl App {
             .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>(), (&b.locks, crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
-        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, self.settings.privacy.allowed, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
+        let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, (self.settings.privacy.in_menu, self.settings.privacy.on), &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
         serde_json::to_string(&(boxes, (&self.settings.default_style, self.settings.setup_offered, self.settings.welcomed, self.style_clip.is_some()), &self.settings.language, sorting, &self.settings.tabs, &self.settings.rollup, look, self.pages_sig(), self.widgets_sig())).unwrap_or_default()
     }
 
@@ -5203,7 +5205,7 @@ impl App {
             "strings": strings,
             "colors": colors,
             "styleClip": self.style_clip.is_some(),
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.allowed, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
@@ -5464,12 +5466,13 @@ impl App {
                 self.set_nilesoft(val.as_bool().unwrap_or(false));
                 self.settings_sent = self.settings_sig();
             }
-            ("app", "privacy") => {
-                self.settings.privacy.allowed = val.as_bool().unwrap_or(true);
-                if !self.settings.privacy.allowed {
-                    self.set_privacy(false);
-                }
+            ("app", "privacyMenu") => {
+                self.settings.privacy.in_menu = val.as_bool().unwrap_or(true);
                 self.save_settings_soon();
+                self.settings_sent = self.settings_sig();
+            }
+            ("app", "privacy") => {
+                self.set_privacy(val.as_bool().unwrap_or(false));
                 self.settings_sent = self.settings_sig();
             }
             ("app", "welcomed") => {
@@ -6660,7 +6663,7 @@ impl App {
                 }
             }
             "dbx.privacy" => {
-                let on = !self.settings.privacy.on && self.settings.privacy.allowed;
+                let on = !self.settings.privacy.on;
                 self.set_privacy(on);
             }
             "dbx.lockall" => {
@@ -7104,6 +7107,10 @@ impl App {
 
     pub fn begin_rename(&mut self, target: RenameTarget) {
         self.end_rename(false);
+        // (The name would be shown: not in privacy mode.)
+        if self.privacy_on() {
+            return;
+        }
         if let RenameTarget::Box { id, tab } = target {
             // Box titles are edited in place, in the header, drawn by us (themed with the box).
             let Some(b) = self.box_by_id(id) else { return };

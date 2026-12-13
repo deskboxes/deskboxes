@@ -828,6 +828,7 @@ impl App {
         // (Another screen than the one in use: only its page's name; the rest follows the pointer.)
         // The sidebar over the pages (the same on all of them), the widget being dragged over it.
         self.paint_sidebar(dc)?;
+        self.paint_privacy_mark(dc)?;
         if self.paint_inactive {
             return self.paint_page_pill(dc);
         }
@@ -994,6 +995,23 @@ impl App {
             r::pop_clip(dc);
         }
         Ok(())
+    }
+
+    /// Privacy mode is on: a small shield and its name in the work area's top right corner, so
+    /// whoever sees the screen knows names are hidden on purpose.
+    fn paint_privacy_mark(&self, dc: &Dc) -> r::R<()> {
+        if !self.privacy_on() {
+            return Ok(());
+        }
+        let (bg, fg) = if self.light { (rgba(0xF9, 0xF9, 0xF9, 0.92), rgba(0, 0, 0, 0.85)) } else { (rgba(0x20, 0x20, 0x20, 0.88), rgba(255, 255, 255, 0.92)) };
+        let text = self.gpu.label(&self.tip_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::PrivacyMode), 240.0, 16.0, 0, false)?;
+        let glyph = self.gpu.label(&self.glyph_tf, "\u{ED1A}", 16.0, 16.0, 1, true)?;
+        let w = r::text_width(&text).ceil() + 40.0;
+        let pill = Rect::new((self.work.right() - w - 12.0).round(), (self.work.y + 12.0).round(), w, 28.0);
+        r::fill_round(dc, rf(pill), 14.0, bg)?;
+        r::stroke_round(dc, rf(pill.inflate(-0.5)), 14.0, rgba(128, 128, 128, 0.25), 1.0)?;
+        r::draw_text(dc, &glyph, pill.x + 11.0, pill.y + 7.0, fg)?;
+        r::draw_text(dc, &text, pill.x + 31.0, pill.y + (28.0 - r::text_height(&text)) / 2.0, fg)
     }
 
     /// An icon's tooltip as Windows 11 draws one: a small rounded card under the pointer with the

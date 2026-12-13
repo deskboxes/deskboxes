@@ -111,11 +111,24 @@ impl App {
     }
 
     pub fn save_layout_now(&mut self) {
+        if let Err(e) = self.try_save_layout_now() {
+            let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SaveFailed).replace("{error}", &e.to_string());
+            self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
+        }
+    }
+
+    /// The layout as it is now, kept under Saved layouts (written and read back).
+    pub fn try_save_layout_now(&mut self) -> std::io::Result<()> {
         let id = local_stamp();
-        if let Err(e) = persist::save_layout(&self.saved_dir(), &id.to_string(), &self.layout) {
+        let dir = self.saved_dir();
+        let r = std::fs::create_dir_all(&dir).and_then(|_| persist::save_layout(&dir, &id.to_string(), &self.layout)).and_then(|_| {
+            persist::load_layout(&dir, &id.to_string()).map(|_| ()).ok_or_else(|| std::io::Error::other("it could not be read back"))
+        });
+        if let Err(e) = &r {
             log::warn!("save layout {id}: {e}");
         }
         self.saved_changed();
+        r
     }
 
     /// Go back to a saved layout (or a day's backup): one step, Undo takes it back.
@@ -128,6 +141,8 @@ impl App {
         };
         let Some(m) = m else {
             log::warn!("restore layout {id}: not found");
+            self.saved_changed();
+            self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedGone));
             return;
         };
         self.scroll.clear();
@@ -136,7 +151,12 @@ impl App {
     }
 
     pub fn delete_saved_layout(&mut self, id: u64) {
-        let _ = std::fs::remove_file(persist::layout_path(&self.saved_dir(), &id.to_string()));
+        let p = persist::layout_path(&self.saved_dir(), &id.to_string());
+        if let Err(e) = std::fs::remove_file(&p).or_else(|e| if p.exists() { Err(e) } else { Ok(()) }) {
+            log::warn!("delete saved layout {id}: {e}");
+            let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::ExportFailed).replace("{error}", &e.to_string());
+            self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
+        }
         self.saved_changed();
     }
 

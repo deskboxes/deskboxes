@@ -254,7 +254,10 @@ impl App {
                 return self.info_dialog(t(self.lang, S::ImportPickTitle), t(self.lang, S::ImportBad));
             }
         };
-        self.save_layout_now();
+        if let Err(err) = self.try_save_layout_now() {
+            let body = t(self.lang, S::ImportNoBackup).replace("{error}", &err.to_string());
+            return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
+        }
         let here: Vec<(String, String, bool)> = self
             .items
             .iter()
@@ -280,6 +283,10 @@ impl App {
         // (This PC's own: Deskboxes is on here.)
         settings.enabled = self.settings.enabled;
         settings.telemetry = self.settings.telemetry.clone();
+        // (Betas and automatic updates are this PC's own answers: betas turn the usage ping on,
+        // which needs this PC's yes after their warning.)
+        settings.update.beta = self.settings.update.beta;
+        settings.update.auto = self.settings.update.auto;
         settings.sources.twelvedata_key = self.settings.sources.twelvedata_key.clone();
         settings.sources.finnhub_key = self.settings.sources.finnhub_key.clone();
         settings.github_token = self.settings.github_token.clone();
@@ -299,18 +306,26 @@ impl App {
                 Err(err) => log::warn!("import saved layout {id}: {err}"),
             }
         }
-        self.settings = settings;
+        // The layout first (after any save still being written, which it must not be written
+        // under): if it can't be written, nothing is replaced and Deskboxes keeps running.
+        crate::saver::flush(std::time::Duration::from_secs(15));
+        if let Err(err) = persist::save_layout(&self.paths.layouts, &self.topology, &layout) {
+            log::warn!("import layout: {err}");
+            let body = t(self.lang, S::ImportNotWritten).replace("{error}", &err.to_string());
+            return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
+        }
+        let before = std::mem::replace(&mut self.settings, settings);
         self.still_forget();
         self.settings_dirty = false;
         if let Err(err) = self.write_settings() {
+            // (Back to what was: the layout file too, so the two belong together.)
             log::warn!("import settings: {err}");
+            self.settings = before;
+            let _ = persist::save_layout(&self.paths.layouts, &self.topology, &self.layout);
+            let body = t(self.lang, S::ImportNotWritten).replace("{error}", &err.to_string());
+            return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
         }
         self.layout = layout;
-        // (After any save still being written, which this one must not be written under.)
-        crate::saver::flush(std::time::Duration::from_secs(15));
-        if let Err(err) = persist::save_layout(&self.paths.layouts, &self.topology, &self.layout) {
-            log::warn!("import layout: {err}");
-        }
         crate::saver::forget_written();
         // Start again on the imported files: the watchdog does it (as after an Explorer restart
         // with nothing on screen); a test window starts itself.
