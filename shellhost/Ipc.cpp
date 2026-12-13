@@ -231,6 +231,9 @@ namespace dbx
         std::wstring Key(const MenuRequest& r)
         {
             std::wstring k = r.background ? L"bg|" + r.folder : L"items";
+            // A folder box gets Paste from the shell itself. Rebuild that menu after a
+            // copy or cut. Desktop Paste is assembled afresh even on a cache hit.
+            if (r.background && !r.desktop) k += L"|clip:" + std::to_wstring(GetClipboardSequenceNumber());
             for (auto& i : r.items) k += L"|" + i;
             if (r.shift) k += L"|shift";
             return k;
