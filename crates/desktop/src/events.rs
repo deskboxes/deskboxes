@@ -82,6 +82,8 @@ pub enum Ev {
     Installing {
         started: bool,
         relaunch: bool,
+        /// Not started though there was one to install (said in a dialog).
+        failed: bool,
     },
     Scanned {
         items: Vec<Item>,

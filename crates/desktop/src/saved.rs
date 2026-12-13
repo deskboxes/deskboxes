@@ -12,6 +12,22 @@ pub struct SavedLayout {
     pub id: u64,
     pub when: String,
     pub boxes: usize,
+    /// The name it was given (Settings › Saved layouts › Rename), or "".
+    pub name: String,
+    /// Its boxes' places on the main screen, as fractions of the screen (for a small picture).
+    pub rects: Vec<[f32; 4]>,
+}
+
+/// What Settings shows of a layout file: how many boxes, and where (see `SavedLayout::rects`).
+pub type SavedInfo = (usize, Vec<[f32; 4]>);
+
+/// The names given to saved layouts, by id, in `names.json` beside them.
+fn names_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("names.json")
+}
+
+fn read_names(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    std::fs::read(names_path(dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub fn local_stamp() -> u64 {
@@ -56,14 +72,16 @@ impl App {
 
     /// Saved layouts of this screen setup, newest first (each read, for its box count).
     pub fn saved_layouts(&self) -> Vec<SavedLayout> {
+        let names = read_names(&self.saved_dir());
         let mut v: Vec<SavedLayout> = std::fs::read_dir(self.saved_dir())
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| {
                 let id: u64 = e.path().file_stem()?.to_str()?.parse().ok()?;
-                let boxes = self.box_count(&self.saved_dir(), &id.to_string())?;
-                Some(SavedLayout { id, when: shown(id), boxes })
+                let (boxes, rects) = self.box_count(&self.saved_dir(), &id.to_string())?;
+                let name = names.get(&id.to_string()).cloned().unwrap_or_default();
+                Some(SavedLayout { id, when: shown(id), boxes, name, rects })
             })
             .collect();
         v.sort_by(|a, b| b.id.cmp(&a.id));
@@ -80,8 +98,8 @@ impl App {
                 let day = e.file_name().to_str()?.to_string();
                 let id: u64 = day.replace('-', "").parse().ok()?;
                 let p = e.path();
-                let boxes = self.box_count(&p, &self.topology).or_else(|| self.box_count(&p, &self.legacy_topology))?;
-                Some(SavedLayout { id, when: shown(id), boxes })
+                let (boxes, rects) = self.box_count(&p, &self.topology).or_else(|| self.box_count(&p, &self.legacy_topology))?;
+                Some(SavedLayout { id, when: shown(id), boxes, name: String::new(), rects })
             })
             .collect();
         v.sort_by(|a, b| b.id.cmp(&a.id));
@@ -91,17 +109,21 @@ impl App {
     /// How many boxes the layout file `name` in `dir` has (None: none there, or unreadable).
     /// Read once per version of the file: Settings lists every saved layout and backup on each
     /// refresh, and reading them all each time was the slow part of it.
-    fn box_count(&self, dir: &std::path::Path, name: &str) -> Option<usize> {
+    fn box_count(&self, dir: &std::path::Path, name: &str) -> Option<SavedInfo> {
         let file = persist::layout_path(dir, name);
         let md = std::fs::metadata(&file).ok()?;
         let stamp = (md.modified().ok(), md.len());
         if let Some((s, n)) = self.saved_meta.borrow().get(&file) {
             if *s == stamp {
-                return *n;
+                return n.clone();
             }
         }
-        let n = persist::load_layout(dir, name).map(|l| l.boxes.len());
-        self.saved_meta.borrow_mut().insert(file, (stamp, n));
+        let (sw, sh) = (self.size_dip.0.max(1.0), self.size_dip.1.max(1.0));
+        let n = persist::load_layout(dir, name).map(|l| {
+            let rects = l.boxes.iter().take(40).map(|b| [b.rect.x / sw, b.rect.y / sh, b.rect.w / sw, b.rect.h / sh].map(|v| v.clamp(0.0, 1.0))).collect();
+            (l.boxes.len(), rects)
+        });
+        self.saved_meta.borrow_mut().insert(file, (stamp, n.clone()));
         n
     }
 
@@ -150,6 +172,25 @@ impl App {
         self.hist.label_last("layout");
         self.offer_undo("layout");
         log::info!("restored layout {id}");
+    }
+
+    /// Give saved layout `id` a name ("": none, its date shows).
+    pub fn rename_saved_layout(&mut self, id: u64, name: &str) {
+        let dir = self.saved_dir();
+        let mut names = read_names(&dir);
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+        if name.is_empty() {
+            names.remove(&id.to_string());
+        } else {
+            names.insert(id.to_string(), name);
+        }
+        let r = serde_json::to_vec_pretty(&names).map_err(std::io::Error::other).and_then(|b| std::fs::write(names_path(&dir), b));
+        if let Err(e) = r {
+            log::warn!("rename saved layout {id}: {e}");
+            let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SaveFailed).replace("{error}", &e.to_string());
+            self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
+        }
+        self.saved_changed();
     }
 
     pub fn delete_saved_layout(&mut self, id: u64) {

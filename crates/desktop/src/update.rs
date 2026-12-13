@@ -759,11 +759,15 @@ pub fn install_pending_soon(dir: PathBuf, relaunch: bool) {
         return;
     }
     let job = move || {
+        let had = {
+            let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            load_state(&dir).pending.is_some_and(|p| wanted(&p.version)) && installed_copy()
+        };
         let started = install_pending(&dir, relaunch);
         if !started {
             INSTALLING.store(false, std::sync::atomic::Ordering::Release);
         }
-        crate::events::post(crate::events::Ev::Installing { started, relaunch });
+        crate::events::post(crate::events::Ev::Installing { started, relaunch, failed: had && !started });
     };
     if let Err(e) = std::thread::Builder::new().name("install".into()).spawn(job) {
         log::warn!("update: no thread to install with: {e}");

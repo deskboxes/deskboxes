@@ -838,6 +838,7 @@ impl App {
         self.paint_search(dc)?;
         self.paint_page_pill(dc)?;
         self.paint_undo_bar(dc)?;
+        self.paint_folder_drop(dc)?;
         self.paint_tip(dc)?;
         if self.diag {
             self.paint_diagnostics(dc)?;
@@ -1033,6 +1034,22 @@ impl App {
         })();
         r::pop_layer(dc);
         res
+    }
+
+    /// Our icons dragged over a folder box: "Move to <folder>" (Ctrl: "Copy to") under the
+    /// pointer, as Explorer says it, since that moves the files themselves.
+    fn paint_folder_drop(&self, dc: &Dc) -> r::R<()> {
+        let Drag::Items { keys, cur, .. } = &self.drag else { return Ok(()) };
+        let Some((b, _)) = self.box_at(*cur, 0.0, None) else { return Ok(()) };
+        if !b.is_folder() || !self.icons_movable(keys, Some(b.id)) {
+            return Ok(());
+        }
+        let Some(path) = self.folder_box_path(b.id) else { return Ok(()) };
+        let name = if self.hides_titles() { "\u{2022}\u{2022}\u{2022}\u{2022}".to_string() } else { path.trim_end_matches('\\').rsplit('\\').next().unwrap_or(&path).to_string() };
+        let copy = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0 as i32) } < 0;
+        let s = deskboxes_i18n::t(self.lang, if copy { deskboxes_i18n::S::DropCopyTo } else { deskboxes_i18n::S::DropMoveTo }).replace("%1", &name);
+        let shown = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap_or_else(Instant::now);
+        self.paint_tip_card(dc, &s, "", Pt { x: cur.x + 14.0, y: cur.y + 22.0 }, shown)
     }
 
     /// Whether `p` is on the undo bar.

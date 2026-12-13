@@ -705,7 +705,7 @@ pub struct App {
     settings_static_sent: Option<Lang>,
     /// Saved layouts' and backups' box counts, by file, with the file's time and size they were
     /// read at (see `saved::box_count`).
-    pub saved_meta: RefCell<HashMap<std::path::PathBuf, ((Option<std::time::SystemTime>, u64), Option<usize>)>>,
+    pub saved_meta: RefCell<HashMap<std::path::PathBuf, ((Option<std::time::SystemTime>, u64), Option<crate::saved::SavedInfo>)>>,
     /// The update status in the data last sent to the settings window (JSON).
     pub update_sent: String,
     /// Rolled-up boxes opened because the pointer is on them.
@@ -804,6 +804,8 @@ pub struct App {
     pub setup_start: Option<String>,
     /// What Settings' Undo bar would put back.
     pub settings_undo: Option<SettingsUndo>,
+    /// The folder box whose title the pointer is on (its path shows as a tooltip).
+    pub folder_title_hover: Option<u32>,
     /// The undo bar at the bottom of the screen: the named change it offers to undo, since.
     pub undo_bar: Option<(&'static str, Instant)>,
     /// What Setup's "Try it" has seen done since Deskboxes started.
@@ -1772,6 +1774,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         template_pending,
         setup_start: None,
         undo_bar: None,
+        folder_title_hover: None,
         settings_undo: None,
         tried: Default::default(),
         draw_times: Vec::new(),
@@ -4078,6 +4081,15 @@ impl App {
     }
 
     fn btn_tip_due(&mut self) {
+        // A folder box's title: where its folder is.
+        if self.hdr_btn.is_none() {
+            let path = self.folder_title_hover.and_then(|id| self.folder_box_path(id));
+            if let Some(path) = path.filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.hides_titles()) {
+                self.btn_tip = Some((path, self.cursor_dip(), Instant::now()));
+                self.invalidate();
+            }
+            return;
+        }
         let Some((id, k, _)) = self.hdr_btn else { return };
         if !matches!(self.drag, Drag::None) || self.menu.is_some() || self.box_by_id(id).is_none() {
             return;
@@ -5232,6 +5244,8 @@ impl App {
             .iter()
             .map(|b| {
                 json!({ "id": b.id, "title": b.title(), "style": style(&b.style), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
+                        // (At an edge where boxes roll up by themselves: whether this one is kept open.)
+                        "atEdge": self.auto_edge(b), "keepOpen": b.edge_roll_disabled,
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
                         "fill": hex(self.box_look(b)), "light": self.box_is_light(b), "active": b.active_tab,
                         "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "boxColor": t.box_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>(),
@@ -5347,8 +5361,8 @@ impl App {
             },
             "saved": {
                 "exportPersonal": self.settings.saved.export_personal,
-                "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes })).collect::<Vec<_>>(),
-                "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes })).collect::<Vec<_>>(),
+                "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "name": s.name, "rects": s.rects })).collect::<Vec<_>>(),
+                "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "rects": s.rects })).collect::<Vec<_>>(),
             },
             "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "liftBox": self.settings.extras.lift_box, "ctrlWheel": self.settings.extras.ctrl_wheel_size },
             "look": {
@@ -5833,12 +5847,24 @@ impl App {
                     "now" => self.save_layout_now(),
                     "restore" => self.restore_layout(sid),
                     "delete" => self.delete_saved_layout(sid),
+                    "rename" => self.rename_saved_layout(sid, val.as_str().unwrap_or("")),
                     "exportPersonal" => {
                         self.settings.saved.export_personal = val.as_bool().unwrap_or(true);
                         self.save_settings_soon();
                         self.settings_sent = self.settings_sig();
                     }
                     _ => {}
+                }
+            }
+            ("folderbox", "choose") => {
+                let at = Pt { x: self.work.x + 60.0, y: self.work.y + 60.0 };
+                self.ask_folder(None, at);
+            }
+            ("folderbox", "change") => {
+                let id = v["box"].as_f64().unwrap_or(0.0) as u32;
+                let at = self.box_by_id(id).map(|b| Pt { x: b.rect.x, y: b.rect.y }).unwrap_or(Pt { x: self.work.x + 60.0, y: self.work.y + 60.0 });
+                if self.box_by_id(id).is_some_and(|b| b.is_folder()) {
+                    self.ask_folder(Some(id), at);
                 }
             }
             ("folderbox", "new") => {
@@ -5903,6 +5929,17 @@ impl App {
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();
                 self.invalidate();
+            }
+            ("box", "keepOpen") => {
+                let on = val.as_bool().unwrap_or(false);
+                self.change_layout(|l, _| {
+                    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                        b.edge_roll_disabled = on;
+                        if on {
+                            b.rolled_up = false;
+                        }
+                    }
+                });
             }
             ("box", "stayVisible") => {
                 let on = val.as_bool().unwrap_or(false);
@@ -7841,6 +7878,18 @@ impl App {
             self.folder_back_hover = fb;
             self.invalidate_local();
         }
+        let ft = if matches!(self.drag, Drag::None) { self.folder_title_at(p) } else { None };
+        if ft != self.folder_title_hover {
+            self.folder_title_hover = ft;
+            if self.hdr_btn.is_none() && self.btn_tip.take().is_some() {
+                self.invalidate();
+            }
+            if ft.is_some() {
+                unsafe {
+                    SetTimer(Some(self.msg_hwnd), T_BTNTIP, GetDoubleClickTime().clamp(200, 1500) + 300, None);
+                }
+            }
+        }
         self.update_title_btn(p);
         if self.box_edit.as_ref().map(|b| b.selecting).unwrap_or(false) {
             if let Some(i) = self.box_edit_pos(p) {
@@ -9517,8 +9566,15 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::IconsAt { px, map, icons } => app.apply_sized_icons(px, map, icons),
                         Ev::Covers(v) => app.apply_covers(v),
                         Ev::Widget(g) => app.widget_got(g),
-                        Ev::Installing { started: false, .. } => {}
-                        Ev::Installing { started: true, relaunch } => {
+                        Ev::Installing { started: false, failed: false, .. } => app.send_settings(false, None),
+                        Ev::Installing { started: false, .. } => {
+                            // (The downloaded file was gone, changed, or wouldn't start: said, so
+                            // Restart now doesn't just do nothing.)
+                            let l = app.lang;
+                            app.info_dialog(t(l, S::UpdateFailedTitle), t(l, S::UpdateFailedBody));
+                            app.send_settings(false, None);
+                        }
+                        Ev::Installing { started: true, relaunch, .. } => {
                             // The installer starts Deskboxes again: Explorer's icons stay hidden
                             // through it (it shows them if the update fails).
                             app.keep_hidden = relaunch;

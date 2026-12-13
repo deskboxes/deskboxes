@@ -194,6 +194,18 @@ impl App {
         Some(deskboxes_core::geom::Rect::new(r.x, r.y, 26.0, r.h))
     }
 
+    /// The folder box whose title is at `p` (its path shows as a tooltip there).
+    pub fn folder_title_at(&self, p: Pt) -> Option<u32> {
+        let (b, _) = self.box_at(p, 0.0, None)?;
+        (b.is_folder() && self.title_area(b).contains(p)).then_some(b.id)
+    }
+
+    /// Where a folder box's active tab is, for its tooltip and drag caption.
+    pub fn folder_box_path(&self, id: u32) -> Option<String> {
+        let b = self.box_by_id(id).filter(|b| b.is_folder())?;
+        Some(b.tab_now(b.active_tab).to_string())
+    }
+
     /// The folder box whose back arrow is at `p`.
     pub fn folder_back_at(&self, p: Pt) -> Option<u32> {
         let (b, _) = self.box_at(p, 0.0, None)?;

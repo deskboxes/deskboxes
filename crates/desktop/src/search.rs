@@ -45,6 +45,9 @@ const PILL_MIN_W: f32 = 120.0;
 const PILL_COLLAPSE_W: f32 = 80.0;
 /// How far in from its ends the pill can be held to change its width, DIPs.
 const PILL_EDGE: f32 = 5.0;
+/// `Drag::Pill`'s `end` for a press on the idle field: a move once it is dragged, a click (the
+/// field opens) if it is let go where it was.
+const PILL_PRESS: i8 = 2;
 /// How strongly non-matches show while searching.
 const DIM_ALPHA: f32 = 0.22;
 /// The quiet pill's opacity.
@@ -146,6 +149,8 @@ pub struct Search {
     pub hover_ctl: Option<PanelCtl>,
     /// Choosing the box to move the matches to (the list shows boxes).
     pub picking: bool,
+    /// The box chosen with the keyboard while picking (Up, Down, Enter).
+    pub pick_cur: usize,
     /// "Hide the others" turned on or off; since when (fading).
     pub hide_t: Instant,
     /// Filtering applied to the current match set, before the next edit.
@@ -199,6 +204,7 @@ impl Default for Search {
             scroll_from: None,
             hover_ctl: None,
             picking: false,
+            pick_cur: 0,
             hide_t: past,
             hiding: false,
             motion: None,
@@ -438,8 +444,13 @@ impl App {
 
     pub fn pill_cursor(&self, p: Pt) -> Option<PCWSTR> {
         if !self.pill_locked() {
-            if let Drag::Pill { end, .. } = self.drag {
-                return Some(if end == 0 { IDC_SIZEALL } else { IDC_SIZEWE });
+            if let Drag::Pill { end, preview, .. } = self.drag {
+                return Some(match end {
+                    0 => IDC_SIZEALL,
+                    PILL_PRESS if preview.is_some() => IDC_SIZEALL,
+                    PILL_PRESS => IDC_IBEAM,
+                    _ => IDC_SIZEWE,
+                });
             }
         }
         self.on_field(p).then(|| if self.pill_edge(p).is_some() { IDC_SIZEWE } else { IDC_IBEAM })
@@ -463,6 +474,15 @@ impl App {
         if let Some(end) = self.pill_edge(p).filter(|_| !dbl) {
             self.end_rename(true);
             self.drag = Drag::Pill { start: p, orig: self.pill_rect(), end, preview: None };
+            unsafe {
+                let _ = SetFocus(Some(self.hwnd));
+                SetCapture(self.hwnd);
+            }
+        } else if !dbl && !self.pill_locked() && !self.searching() {
+            // The idle field: dragged, it moves (no need for its menu's Move); let go where it
+            // was, it opens.
+            self.end_rename(true);
+            self.drag = Drag::Pill { start: p, orig: self.pill_rect(), end: PILL_PRESS, preview: None };
             unsafe {
                 let _ = SetFocus(Some(self.hwnd));
                 SetCapture(self.hwnd);
@@ -519,7 +539,8 @@ impl App {
             return true;
         }
         let dx = p.x - start.x;
-        if end != 0 && preview.is_none() && dx.abs() < 4.0 {
+        let went = if end == PILL_PRESS { dx.abs().max((p.y - start.y).abs()) } else { dx.abs() };
+        if end != 0 && preview.is_none() && went < 4.0 {
             return true;
         }
         let k = self.work;
@@ -530,7 +551,7 @@ impl App {
             self.search.snap.reset();
         }
         let mut raw_at = None;
-        let (c, w) = if end == 0 {
+        let (c, w) = if end == 0 || end == PILL_PRESS {
             let at = orig.offset(dx, p.y - start.y);
             raw_at = Some(at);
             let r = if snap {
@@ -577,13 +598,14 @@ impl App {
             return self.cancel_pill_drag();
         }
         self.pill_drag_move(p);
-        let Drag::Pill { start, preview, .. } = self.drag else { return false };
+        let Drag::Pill { start, preview, end, .. } = self.drag else { return false };
+        let moved = matches!(end, 0 | PILL_PRESS);
         self.cancel_pill_drag();
         if let Some(r) = preview {
             let k = self.work;
             let s = &mut self.settings.search;
             s.at = Some([((r.x + r.w / 2.0 - k.x) / k.w.max(1.0)).clamp(0.0, 1.0), ((r.y + r.h / 2.0 - k.y) / k.h.max(1.0)).clamp(0.0, 1.0)]);
-            if !moving {
+            if !moved {
                 s.collapsed = r.w <= r.h + 0.5;
                 if !s.collapsed {
                     s.width = r.w;
@@ -1121,6 +1143,27 @@ impl App {
                 return self.invalidate();
             }
             VK_ESCAPE => return self.close_search(),
+            VK_RETURN if self.search.picking => {
+                if let Some(id) = self.move_targets().get(self.search.pick_cur).copied() {
+                    self.move_matches_to(id);
+                }
+                return self.invalidate();
+            }
+            VK_DOWN | VK_UP | VK_TAB if self.search.picking => {
+                let n = self.move_targets().len();
+                if n > 0 {
+                    let back = vk == VK_UP || (vk == VK_TAB && shift);
+                    self.search.pick_cur = if back { (self.search.pick_cur + n - 1) % n } else { (self.search.pick_cur + 1) % n };
+                    let (top, rows) = (self.search.pick_cur as f32 * ROW_H, self.panel_layout().map(|p| p.rows).unwrap_or(1) as f32);
+                    if top < self.search.scroll {
+                        self.search.scroll = top;
+                    } else if top + ROW_H > self.search.scroll + rows * ROW_H {
+                        self.search.scroll = top + ROW_H - rows * ROW_H;
+                    }
+                    self.search.scroll_from = None;
+                }
+                return self.invalidate();
+            }
             VK_RETURN => {
                 if let Some(k) = self.search.matches.get(self.search.cur) {
                     if let Some(p) = self.items.get(k).map(|i| i.parsing_name.clone()) {
@@ -1650,6 +1693,7 @@ impl App {
             Some(PanelCtl::Make) => self.make_box_of_matches(),
             Some(PanelCtl::Move) => {
                 self.search.picking = true;
+                self.search.pick_cur = 0;
                 self.search.scroll = 0.0;
                 self.search.scroll_from = None;
             }
@@ -1951,7 +1995,7 @@ impl App {
             }
             for i in first..pl.count.min(first + pl.rows + 1) {
                 let row = Rect::new(lr.x, lr.y + i as f32 * ROW_H - scroll, lr.w, ROW_H);
-                if !self.search.picking && i == self.search.cur {
+                if (!self.search.picking && i == self.search.cur) || (self.search.picking && i == self.search.pick_cur) {
                     r::fill_round(dc, rf(row.inflate(-1.0)), 6.0, accent(0.22))?;
                     r::fill_round(dc, rf(Rect::new(row.x + 1.0, row.y + 12.0, 3.0, ROW_H - 24.0)), 1.5, accent(1.0))?;
                 } else if hov == Some(PanelCtl::Row(i)) {

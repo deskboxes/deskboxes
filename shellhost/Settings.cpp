@@ -2078,7 +2078,8 @@ namespace dbx
         std::wstring PageFolder()
         {
             auto fb = g.data.GetNamedObject(L"folderBoxes", JsonObject());
-            std::wstring x;
+            std::wstring x = Card(L"&#xED25;", Str(L"fbChoose"), Str(L"fbChooseDesc"), Btn(L"FbChoose", Str(L"fbChooseBtn"), true, true));
+            x += Section(Str(L"fbKnown"));
             int i = 0;
             for (auto const& e : fb.GetNamedArray(L"known", JsonArray()))
             {
@@ -2092,7 +2093,8 @@ namespace dbx
             for (auto const& e : list)
             {
                 auto o = e.GetObject();
-                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title").c_str())), Esc(std::wstring(o.GetNamedString(L"path").c_str())), L"");
+                x += Card(L"&#xE8A9;", Esc(std::wstring(o.GetNamedString(L"title").c_str())), Esc(std::wstring(o.GetNamedString(L"path").c_str())),
+                          Btn(L"FbChange" + std::to_wstring((long long)o.GetNamedNumber(L"id")), Str(L"fbChange")));
             }
             return x;
         }
@@ -2181,10 +2183,22 @@ namespace dbx
                 {
                     auto o = e.GetObject();
                     std::wstring id = std::to_wstring((long long)o.GetNamedNumber(L"id"));
-                    std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\">" + Btn(L"Restore" + id, Str(L"restoreButton"));
-                    if (del) ctl += IconButton(L"DelSaved" + id, L"&#xE74D;", Str(L"deleteSaved"), true);
+                    // A small picture of where its boxes are (as Home's map draws them).
+                    std::wstring pic = L"<Border Width=\"96\" Height=\"54\" CornerRadius=\"4\" BorderThickness=\"1\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" Background=\"{ThemeResource SubtleFillColorSecondaryBrush}\" AutomationProperties.AccessibilityView=\"Raw\" Margin=\"0,0,8,0\"><Canvas>";
+                    for (auto const& rv : o.GetNamedArray(L"rects", JsonArray()))
+                    {
+                        auto r = rv.GetArray();
+                        if (r.Size() < 4) continue;
+                        double rx = r.GetNumberAt(0) * 94, ry = r.GetNumberAt(1) * 52, rw = std::max(2.0, r.GetNumberAt(2) * 94), rh = std::max(2.0, r.GetNumberAt(3) * 52);
+                        pic += L"<Rectangle Canvas.Left=\"" + Num(rx) + L"\" Canvas.Top=\"" + Num(ry) + L"\" Width=\"" + Num(rw) + L"\" Height=\"" + Num(rh) + L"\" RadiusX=\"1.5\" RadiusY=\"1.5\" Fill=\"{ThemeResource AccentFillColorDefaultBrush}\" Opacity=\"0.7\"/>";
+                    }
+                    pic += L"</Canvas></Border>";
+                    std::wstring ctl = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\" VerticalAlignment=\"Center\">" + pic + Btn(L"Restore" + id, Str(L"restoreButton"));
+                    if (del) ctl += IconButton(L"RenSaved" + id, L"&#xE8AC;", Str(L"renameSaved"), true) + IconButton(L"DelSaved" + id, L"&#xE74D;", Str(L"deleteSaved"), true);
                     ctl += L"</StackPanel>";
-                    x += Card(L"&#xE81C;", Esc(std::wstring(o.GetNamedString(L"when").c_str())), Str(L"boxesN") + std::to_wstring((long long)o.GetNamedNumber(L"boxes")), ctl);
+                    std::wstring when = Esc(std::wstring(o.GetNamedString(L"when").c_str())), name = Esc(std::wstring(o.GetNamedString(L"name", L"").c_str()));
+                    std::wstring boxes = Str(L"boxesN") + std::to_wstring((long long)o.GetNamedNumber(L"boxes"));
+                    x += Card(L"&#xE81C;", name.empty() ? when : name, name.empty() ? boxes : when + L" \u00B7 " + boxes, ctl);
                 }
             };
             list(L"list", L"savedList", true);
@@ -2947,12 +2961,17 @@ namespace dbx
                       Buttons(Btn(L"BsCopy", Str(L"bsCopy")) + Btn(L"BsPaste", Str(L"bsPaste"), g.data.GetNamedBoolean(L"styleClip", false))));
 
             x += Section(Str(L"bsBehavior"));
-            x += Card(L"&#xE72E;", Str(L"bsLockPos"), Str(L"bsLockPosDesc"), Toggle(L"BsLock_position", locks.GetNamedBoolean(L"position", false)));
-            x += Card(L"&#xE740;", Str(L"bsLockSize"), Str(L"bsLockSizeDesc"), Toggle(L"BsLock_size", locks.GetNamedBoolean(L"size", false)));
-            x += Card(L"&#xE8B3;", Str(L"bsLockIcons"), Str(L"bsLockIconsDesc"), Toggle(L"BsLock_icons", locks.GetNamedBoolean(L"icons", false)));
-            x += Card(L"&#xE8F1;", Str(L"bsLockTabs"), Str(L"bsLockTabsDesc"), Toggle(L"BsLock_tabs", tabsLocked));
+            // (Lock everything on: every lock is on, and only that switch turns them off.)
+            bool all = g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"lockAll", false);
+            if (all) x += Note(Str(L"bsLockAllOn"));
+            x += Card(L"&#xE72E;", Str(L"bsLockPos"), Str(L"bsLockPosDesc"), Toggle(L"BsLock_position", all || locks.GetNamedBoolean(L"position", false), !all));
+            x += Card(L"&#xE740;", Str(L"bsLockSize"), Str(L"bsLockSizeDesc"), Toggle(L"BsLock_size", all || locks.GetNamedBoolean(L"size", false), !all));
+            x += Card(L"&#xE8B3;", Str(L"bsLockIcons"), Str(L"bsLockIconsDesc"), Toggle(L"BsLock_icons", all || locks.GetNamedBoolean(L"icons", false), !all));
+            x += Card(L"&#xE8F1;", Str(L"bsLockTabs"), Str(L"bsLockTabsDesc"), Toggle(L"BsLock_tabs", tabsLocked, !all));
             if (g.data.GetNamedObject(L"hide", JsonObject()).GetNamedBoolean(L"doubleClick", false))
                 x += Card(L"&#xE7B3;", Str(L"bsStay"), Str(L"bsStayDesc"), Toggle(L"Stay" + n, o.GetNamedBoolean(L"stayVisible", false)));
+            if (o.GetNamedBoolean(L"atEdge", false) || o.GetNamedBoolean(L"keepOpen", false))
+                x += Card(L"&#xE8A0;", Str(L"bsKeepOpen"), Str(L"bsKeepOpenDesc"), Toggle(L"KeepOpen" + n, o.GetNamedBoolean(L"keepOpen", false)));
 
             x += Section(Str(L"bsViewSort"));
             std::wstring view = o.GetNamedString(L"view", L"").c_str();
@@ -6200,6 +6219,7 @@ namespace dbx
                         if (o && on != o.GetNamedObject(L"locks", JsonObject()).GetNamedBoolean(what, false)) SendCmd(L"dbx.lock:" + what, id);
                     });
             OnToggle(root, L"Stay" + n, L"box", L"stayVisible", id);
+            OnToggle(root, L"KeepOpen" + n, L"box", L"keepOpen", id);
             OnToggle(root, L"BsAz", L"box", L"az", id);
             OnSwitch(root, L"BsNewHere", [id](bool on)
                 {
@@ -6546,7 +6566,8 @@ namespace dbx
                 auto h = weak.get();
                 if (!h || !label || !labelText || !st->scene) return;
                 if (i < 0) { label.Opacity(0); return; }
-                if (auto page = PageByTag(kHeroFeatures[i])) labelText.Text(Str(page->title));
+                if (std::wstring(kHeroFeatures[i]) == L"colors") labelText.Text(Unesc(Str(L"heroColors")));
+                else if (auto page = PageByTag(kHeroFeatures[i])) labelText.Text(Unesc(Str(page->title)));
                 label.Measure({ 1e6f, 1e6f });
                 auto size = label.DesiredSize();
                 whero::float2 at{ (float)p.X - st->scene->Apex.x, (float)p.Y - st->scene->Apex.y };
@@ -6574,6 +6595,16 @@ namespace dbx
                             st->scene->SetHighlightedTile(i);
                             showLabel(i, p);
                         });
+                });
+            // A tile clicked: its page (the colors tile: Appearance, where the color themes are).
+            hero.PointerReleased([st, hitAt](auto&& sender, mux::Input::PointerRoutedEventArgs const& e)
+                {
+                    if (!st->started) return;
+                    int i = hitAt(e.GetCurrentPoint(sender.template as<mux::UIElement>()).Position());
+                    if (i < 0) return;
+                    std::wstring tag = kHeroFeatures[i];
+                    if (tag == L"colors") tag = L"look";
+                    if (PageByTag(tag.c_str())) GoTo(tag);
                 });
             hero.PointerExited([st, label](auto&&, auto&&)
                 {
@@ -7127,6 +7158,12 @@ namespace dbx
                         winrt::hstring path = known.GetObjectAt(i).GetNamedString(L"path");
                         b.Click([path](auto&&, auto&&) { Send(L"folderbox", 0, L"new", JsonValue::CreateStringValue(path)); });
                     }
+                OnClick(root, L"FbChoose", L"folderbox", 0, L"choose");
+                for (auto const& e : g.data.GetNamedObject(L"folderBoxes", JsonObject()).GetNamedArray(L"list", JsonArray()))
+                {
+                    double id = e.GetObject().GetNamedNumber(L"id");
+                    OnClick(root, L"FbChange" + std::to_wstring((long long)id), L"folderbox", id, L"change");
+                }
             }
             else if (p == L"above")
             {
@@ -7181,6 +7218,24 @@ namespace dbx
                         double id = e.GetObject().GetNamedNumber(L"id");
                         std::wstring s = std::to_wstring((long long)id);
                         OnClick(root, L"Restore" + s, L"saved", id, L"restore");
+                        if (auto b = Find<muxc::Button>(root, L"RenSaved" + s))
+                        {
+                            std::wstring name = e.GetObject().GetNamedString(L"name", L"").c_str(), when = e.GetObject().GetNamedString(L"when", L"").c_str();
+                            b.Click([id, name, when](auto&&, auto&&)
+                                {
+                                    JsonObject d;
+                                    d.SetNamedValue(L"kind", JsonValue::CreateStringValue(L"text"));
+                                    d.SetNamedValue(L"title", JsonValue::CreateStringValue(Unesc(Str(L"renameSavedTitle"))));
+                                    d.SetNamedValue(L"value", JsonValue::CreateStringValue(name));
+                                    d.SetNamedValue(L"placeholder", JsonValue::CreateStringValue(when));
+                                    d.SetNamedValue(L"ok", JsonValue::CreateStringValue(Unesc(Str(L"renameSavedOk"))));
+                                    d.SetNamedValue(L"cancel", JsonValue::CreateStringValue(Unesc(Str(L"dlgCancel"))));
+                                    ShowDialog(d, [id](JsonObject r)
+                                        {
+                                            if (r.GetNamedBoolean(L"ok", false)) Send(L"saved", id, L"rename", JsonValue::CreateStringValue(r.GetNamedString(L"value", L"")), false);
+                                        });
+                                });
+                        }
                         OnConfirm(root, L"DelSaved" + s, L"askDeleteSaved", nullptr, L"okDelete", L"undoneSaved", [id] { Send(L"saved", id, L"delete", JsonValue::CreateBooleanValue(true), false); });
                     }
             }

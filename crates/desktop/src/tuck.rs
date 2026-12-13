@@ -22,7 +22,8 @@ impl App {
             return 1.0;
         }
         let (on, t0) = self.tucked;
-        let t = ease_out(t0.elapsed().as_secs_f32() / TUCK_S);
+        // (Windows' Animation effects off: at once.)
+        let t = if crate::pages::windows_animates() { ease_out(t0.elapsed().as_secs_f32() / TUCK_S) } else { 1.0 };
         if on {
             1.0 - t
         } else {
