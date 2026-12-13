@@ -49,6 +49,7 @@ A regular release (`X.Y.Z`, no `-beta`) is made the same way, but only when the 
 - No AI attribution in commits, PRs, or files: no `Co-Authored-By` for an assistant, no "Generated with …". The repository's git email is the GitHub no-reply address; keep it.
 - Most `.rs`, `.cpp`, and i18n files use CRLF line endings. Edit them with an editor tool or a binary-safe script. Git Bash `sed -i` converts them to LF.
 - Every user-visible string goes in `crates/i18n` in English and Polish.
+- Never end a context-menu label with an ellipsis (… or ...), even when the command opens a dialog.
 - Settings pictures are drawn (`tools/art`), never screenshots.
 - Don't open windows on the user's screen while they work. Check the UI on a hidden desktop or with captures, and never run GPU or WinUI stress tests without asking: they have frozen the PC.
 - Work the user rejected stays reverted; don't redo it unless they ask.
