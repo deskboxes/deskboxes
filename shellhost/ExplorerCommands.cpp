@@ -2,6 +2,7 @@
 #include "MenuModel.h"
 #include "Log.h"
 #include <future>
+#include <set>
 #include <sstream>
 
 using namespace winrt;
@@ -349,7 +350,12 @@ namespace dbx
             HRESULT hr = E_NOINTERFACE;
             if (svc == SID_SFolderView || svc == SID_STopLevelBrowser || svc == SID_SShellBrowser)
                 hr = QueryInterface(riid, ppv);
-            Log(L"site QueryService(%s, %s) -> 0x%08X", GuidStr(svc).c_str(), GuidStr(riid).c_str(), hr);
+            // Each kind of query once per host: handlers ask the same ones on every menu (about
+            // 50 lines a menu, 3 of every 4 lines of the log, written as the menu is built).
+            static std::set<std::wstring> logged;
+            std::wstring what = GuidStr(svc) + L", " + GuidStr(riid);
+            if (logged.size() < 256 && logged.insert(what + L" " + std::to_wstring(hr)).second)
+                Log(L"site QueryService(%s) -> 0x%08X (logged once)", what.c_str(), hr);
             return hr;
         }
         // IFolderView

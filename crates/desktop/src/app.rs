@@ -2759,6 +2759,12 @@ impl App {
     /// without laying out every icon on the desktop for it (a menu for one icon went through
     /// every row of every open box first). Loose icons by their cell, then each open box's.
     pub fn selected_in_order(&self) -> Vec<ItemKey> {
+        self.selected_in_order_from(self.sel.focus.as_ref())
+    }
+
+    /// The selection in order with `first` (the focused item, or the one a right-click is about
+    /// to focus) at the front: the order the menu is asked for in.
+    fn selected_in_order_from(&self, first: Option<&ItemKey>) -> Vec<ItemKey> {
         let set = &self.sel.set;
         if set.is_empty() {
             return vec![];
@@ -2783,7 +2789,7 @@ impl App {
                 v.extend(items.iter().filter(|k| set.contains(*k)).cloned());
             }
         }
-        if let Some(f) = &self.sel.focus {
+        if let Some(f) = first {
             if let Some(i) = v.iter().position(|k| k == f) {
                 let k = v.remove(i);
                 v.insert(0, k);
@@ -6339,20 +6345,22 @@ impl App {
         self.send_prefetch(items, false);
     }
 
-    /// The pointer rested on an unselected item: a right-click would select only it, so build
-    /// that menu now and the click only has to draw it.
+    /// The pointer rested on an item: build the menu a right-click on it would ask for now, so
+    /// the click only has to draw it: an unselected item's own (the click selects only it), or,
+    /// on a selected one, the selection's with it first (the click focuses it). Before, one of
+    /// several selected other than the focused one was built only at the press. The same menu
+    /// asked for again is not sent (`send_prefetch`).
     fn prefetch_hover(&mut self) {
         if self.menu.is_some() || !matches!(self.drag, Drag::None) {
             return;
         }
         let Some(k) = self.hover.clone() else { return };
-        if self.sel.is_selected(&k) {
-            return;
-        }
-        if let Some(i) = self.items.get(&k) {
-            let items = vec![i.parsing_name.clone()];
-            self.send_prefetch(items, false);
-        }
+        let items: Vec<String> = if self.sel.is_selected(&k) {
+            self.selected_in_order_from(Some(&k)).iter().filter_map(|k| self.items.get(k)).map(|i| i.parsing_name.clone()).collect()
+        } else {
+            self.items.get(&k).map(|i| vec![i.parsing_name.clone()]).unwrap_or_default()
+        };
+        self.send_prefetch(items, false);
     }
 
     fn prefetch(&mut self, hit: &Hit) {
@@ -8269,7 +8277,7 @@ impl App {
                     self.hide_item_tip();
                     unsafe {
                         match &h {
-                            Some(k) if self.host.is_some() && !self.sel.is_selected(k) => {
+                            Some(_) if self.host.is_some() => {
                                 SetTimer(Some(self.msg_hwnd), T_HOVER, HOVER_PREFETCH_MS, None);
                             }
                             _ => {

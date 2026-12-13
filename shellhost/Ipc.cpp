@@ -296,10 +296,22 @@ namespace dbx
             {
                 // Build ahead (on hover / selection) so "show" only has to draw.
                 MenuRequest r = Request(o);
-                g_prefetchKey = Key(r);
-                g_prefetched = BuildShellMenu(r);
+                std::wstring key = Key(r);
+                // Held already (a dismissed menu is kept, and the core asks for the selection's
+                // again after every menu): not built twice, 40-300 ms of shell handlers each.
+                // Only a recent one: the files may have changed since (a file made a folder).
+                if (g_prefetched && g_prefetched->shellOk && g_prefetchKey == key && NowMs() - g_prefetched->builtAt < 30000 && CommandsAlive(*g_prefetched))
+                {
+                    Log(L"prefetch %zu item(s): held already (built %.0f ms before)", r.items.size(), NowMs() - g_prefetched->builtAt);
+                    return;
+                }
+                // The key goes with the menu only once it is built: a build that throws must not
+                // leave the old selection's menu under the new selection's key.
+                g_prefetched.reset(); g_prefetchKey.clear();
+                std::shared_ptr<BuiltMenu> m = BuildShellMenu(r);
+                g_prefetched = m; g_prefetchKey = key;
                 Log(L"prefetch %zu item(s): resolve %.1f, classic %.1f, packaged %.1f, total %.1f ms",
-                    r.items.size(), g_prefetched->msResolve, g_prefetched->msClassic, g_prefetched->msPackaged, g_prefetched->msTotal);
+                    r.items.size(), m->msResolve, m->msClassic, m->msPackaged, m->msTotal);
             }
             else if (t == L"warm")
             {
@@ -348,7 +360,7 @@ namespace dbx
                     m = BuildShellMenu(r);
                     if (!r.ownOnly)
                         Log(L"show %zu item(s): built at show (%s): resolve %.1f, classic %.1f, packaged %.1f, total %.1f ms",
-                            r.items.size(), g_prefetched ? L"prefetch key differed" : L"no prefetch",
+                            r.items.size(), !g_prefetched ? L"no prefetch" : g_prefetchKey != key ? L"prefetch key differed" : L"prefetch not usable",
                             m->msResolve, m->msClassic, m->msPackaged, m->msTotal);
                 }
                 g_prefetched.reset(); g_prefetchKey.clear();
