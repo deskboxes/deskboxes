@@ -2162,7 +2162,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("privacyTitles", s("Box titles", "Tytuły pól")),
         ("privacyTitlesDesc", s("Box and tab titles become bars", "Tytuły pól i kart stają się kreskami")),
         ("privacyPlace", s("Weather place", "Miejsce pogody")),
-        ("privacyPlaceDesc", s("The weather widget's city becomes dots", "Miasto w widżecie pogody staje się kropkami")),
+        ("privacyPlaceDesc", s("A line replaces the city name in the weather widget", "Kreska zastępuje nazwę miasta w widżecie pogody")),
         ("privacyWidgets", s("Widgets", "Widżety")),
         ("privacyWidgetsDesc", s("What these widgets show is hidden; the clipboard also stops keeping copies", "To, co pokazują te widżety, jest ukryte; schowek przestaje też zapamiętywać kopie")),
         ("privacyMenuDesc", s("Right-click the desktop › Deskboxes › Privacy mode turns it on and off", "Prawy przycisk na pulpicie › Deskboxes › Tryb prywatności włącza go i wyłącza")),

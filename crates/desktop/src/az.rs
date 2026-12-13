@@ -199,7 +199,7 @@ impl App {
                 if let Ok(l) = self.gpu.label(&self.az_bar_on_tf, &s.letter.to_string(), 40.0, DIV_H, 0, true) {
                     let h = r::text_height(&l);
                     let w = r::text_width(&l);
-                    let col = Color { a: text.a * 0.9 * alpha * self.privacy_alpha(self.settings.privacy.names), ..text };
+                    let col = Color { a: text.a * 0.9 * alpha * self.privacy_opacity(self.settings.privacy.names).0, ..text };
                     // (The label is centered in its 40: the letter itself starts at x0.)
                     let x = x0 - (40.0 - w) / 2.0;
                     if shadow {

@@ -152,9 +152,30 @@ const HDR_ROOM_S: f32 = 0.16;
 const TAB_GROW_S: f32 = 0.18;
 /// Tooltip fade-in, s.
 pub const TIP_FADE_S: f32 = 0.12;
-/// Privacy mode turning on or off: what it hides fades out over the first half, what it shows
-/// instead in over the second (fast, so nothing stays seen for long).
-pub const PRIVACY_S: f32 = 0.18;
+/// The private shapes settle over 225 ms. Real content is gone after 90 ms.
+const PRIVACY_S: f32 = 0.225;
+const PRIVATE_AT: f32 = 0.4;
+
+struct PrivacyFade {
+    phase: f32,
+    last: Instant,
+}
+
+impl PrivacyFade {
+    fn step(&mut self, now: Instant, on: bool) -> bool {
+        let dt = now.duration_since(self.last).as_secs_f32() / PRIVACY_S;
+        self.last = now;
+        self.phase = (self.phase + if on { dt } else { -dt }).clamp(0.0, 1.0);
+        self.phase != u8::from(on) as f32
+    }
+}
+
+/// Opacity of the original and its mask. Overlap them so the desktop never blinks empty.
+fn privacy_weights(phase: f32) -> (f32, f32) {
+    let t = (phase / PRIVATE_AT).min(1.0);
+    (1.0 - t * t * (3.0 - 2.0 * t), ease_out(phase))
+}
+
 /// TrackMouseEvent's notification (winuser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Space between tabs in a box title.
@@ -888,8 +909,8 @@ pub struct App {
     pub desk_active: (bool, Instant),
     /// Everything hidden with a double-click on the desktop (Settings › Hide all), since.
     pub tucked: (bool, Instant),
-    /// Privacy mode turned on or off, fading, since.
-    pub privacy_anim: Option<Instant>,
+    /// Sampled once for all screens in a frame.
+    privacy_anim: Option<PrivacyFade>,
     /// Boxes above windows: the window showing them, the desktop surface window, since.
     pub above: Option<(HWND, HWND, Instant)>,
     /// Our window had the front while the boxes were up (so another app taking it puts them back).
@@ -4018,14 +4039,28 @@ impl App {
         self.invalidate();
     }
 
-    /// Privacy mode is drawn (on, and the feature not turned off in Settings).
-    /// Privacy mode as drawn: while it fades, what was until halfway (what it does, such as
-    /// keeping search closed, follows `settings.privacy.on`).
-    pub fn privacy_on(&self) -> bool {
-        match self.privacy_anim {
-            Some(t0) if t0.elapsed().as_secs_f32() < PRIVACY_S / 2.0 => !self.settings.privacy.on,
-            _ => self.settings.privacy.on,
+    pub fn step_privacy(&mut self, now: Instant) {
+        if let Some(fade) = &mut self.privacy_anim {
+            if !fade.step(now, self.settings.privacy.on) {
+                self.privacy_anim = None;
+            }
         }
+    }
+
+    fn privacy_phase(&self) -> f32 {
+        // Never save a partially revealed frame for the next startup.
+        match &self.privacy_anim {
+            Some(fade) if !self.still.drawing => fade.phase,
+            _ => u8::from(self.settings.privacy.on) as f32,
+        }
+    }
+
+    pub fn privacy_on(&self) -> bool {
+        self.privacy_phase() >= PRIVATE_AT
+    }
+
+    pub fn privacy_opacity(&self, touched: bool) -> (f32, f32) {
+        if touched { privacy_weights(self.privacy_phase()) } else { (1.0, 0.0) }
     }
 
     /// Names and icons are hidden (as drawn).
@@ -4048,16 +4083,10 @@ impl App {
         self.settings.privacy.on && self.settings.privacy.names
     }
 
-    /// How much shows of what privacy mode changes (`touched`): the old fading out over the first
-    /// half of `PRIVACY_S`, the new in over the second; 1 otherwise.
-    pub fn privacy_alpha(&self, touched: bool) -> f32 {
-        match self.privacy_anim {
-            Some(t0) if touched => {
-                let p = (t0.elapsed().as_secs_f32() / PRIVACY_S).min(1.0);
-                ease_out((2.0 * p - 1.0).abs())
-            }
-            _ => 1.0,
-        }
+    /// A widget switches its whole contents at the point where real data is gone.
+    pub fn privacy_widget_alpha(&self) -> f32 {
+        let p = self.privacy_phase();
+        if p < PRIVATE_AT { privacy_weights(p).0 } else { ease_out((p - PRIVATE_AT) / (1.0 - PRIVATE_AT)) }
     }
 
     /// Something Setup's "Try it" lists was done: checked off there (if it is open).
@@ -4068,16 +4097,18 @@ impl App {
     }
 
     pub fn privacy_animating(&self) -> bool {
-        self.privacy_anim.is_some_and(|t0| t0.elapsed().as_secs_f32() < PRIVACY_S)
+        self.privacy_anim.is_some()
     }
 
     fn set_privacy(&mut self, on: bool) {
         if self.settings.privacy.on == on {
             return;
         }
+        // Reverse from what was last painted, including a quick second toggle.
+        let phase = self.privacy_phase();
         self.settings.privacy.on = on;
-        // (Quick: what it hides is gone within PRIVACY_S / 2.)
-        self.privacy_anim = (self.settings.privacy.fade && crate::pages::windows_animates()).then(Instant::now);
+        self.privacy_anim = (self.settings.privacy.fade && crate::pages::windows_animates())
+            .then(|| PrivacyFade { phase, last: Instant::now() });
         self.clip_privacy_changed();
         log::info!("privacy mode: {on}");
         if on {
@@ -10465,6 +10496,41 @@ mod roll_prep_tests {
             }
             assert!(roll_prep_bottom(b, b.h, 0.02, row) < b.y + header_h() + 2.0 * row);
         }
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::{privacy_weights, PrivacyFade};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn privacy_overlaps_without_extending_the_time_names_are_visible() {
+        let start = Instant::now();
+        let mut fade = PrivacyFade { phase: 0.0, last: start };
+        assert_eq!(privacy_weights(fade.phase), (1.0, 0.0));
+        for ms in 1..=230 {
+            fade.step(start + Duration::from_millis(ms), true);
+            let (name, bar) = privacy_weights(fade.phase);
+            assert!(name + bar > 0.65);
+            if ms >= 90 {
+                assert!(name <= 0.00001);
+            }
+        }
+        assert_eq!(privacy_weights(fade.phase), (0.0, 1.0));
+    }
+
+    #[test]
+    fn privacy_reverses_from_the_last_frame() {
+        let start = Instant::now();
+        let mut fade = PrivacyFade { phase: 0.0, last: start };
+        let turn = start + Duration::from_millis(55);
+        assert!(fade.step(turn, true));
+        let before = privacy_weights(fade.phase);
+        assert!(fade.step(turn, false));
+        assert_eq!(before, privacy_weights(fade.phase));
+        assert!(!fade.step(turn + Duration::from_millis(60), false));
+        assert_eq!(privacy_weights(fade.phase), (1.0, 0.0));
     }
 }
 

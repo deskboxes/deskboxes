@@ -220,20 +220,22 @@ impl App {
         vec![]
     }
 
-    /// The place's name, or dots for it in privacy mode.
-    pub(super) fn weather_place<'a>(&self, w: &'a Widget) -> &'a str {
-        if self.hides_place() && !w.opt("place").is_empty() {
-            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}"
-        } else {
-            w.opt("place")
-        }
-    }
-
     pub(super) fn paint_weather(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
-        // (The place fading over to its dots, and back, with privacy mode.)
-        let place_c = Color { a: look.fg.a * self.privacy_alpha(self.settings.privacy.place), ..look.fg };
         let text = type_style::WeatherText::new(self, dc, w, look);
+        let p = 16.0;
+        let draw_place = |baseline: f32, max_w: f32| -> r::R<()> {
+            let place = w.opt("place");
+            let (visible, masked) = self.privacy_opacity(self.settings.privacy.place);
+            if masked > 0.0 && !place.is_empty() {
+                let bar = crate::draw::private_bar(p, baseline - 5.0, place.chars().count(), max_w);
+                crate::draw::paint_private_bar(dc, bar, look.fg, masked)?;
+            }
+            if visible > 0.0 {
+                text.draw(place, Face::Text, 13.0, 600, p, baseline, 0.0, max_w, alpha(look.fg, visible))?;
+            }
+            Ok(())
+        };
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
             self.glyph(dc, "\u{E707}", 26.0, rc.w / 2.0, rc.h / 2.0 - 14.0, look.fg2)?;
@@ -242,13 +244,11 @@ impl App {
         }
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };
-            text.draw(self.weather_place(w), Face::Text, 13.0, 600, 16.0, 30.0, 0.0, rc.w - 50.0, place_c)?;
+            draw_place(30.0, rc.w - 50.0)?;
             text.draw(t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
             text.draw(t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 24.0, 0.5, rc.w - 24.0, look.fg3)?;
             return Ok(());
         };
-        let p = 16.0;
-        let place = self.weather_place(w);
         let today = wx.days.first();
         let hl = today.map(|d| (deg(d.max), deg(d.min)));
         let (code, day) = Self::sky_of(w, wx);
@@ -259,7 +259,7 @@ impl App {
         let step = |delay: f32| ease_out(((t * IN_S - delay) / 0.4).clamp(0.0, 1.0));
         let whole = Rect::new(0.0, 0.0, rc.w, rc.h);
         if size_of(w) == "s" {
-            text.draw(place, Face::Text, 13.0, 600, p, 27.0, 0.0, rc.w - 2.0 * p - 14.0, place_c)?;
+            draw_place(27.0, rc.w - 2.0 * p - 14.0)?;
             self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
                 if !illustrated {
                     self.weather_icon(dc, code, day, rc.w - p - 24.0, 64.0, 50.0, look)?;
@@ -276,7 +276,7 @@ impl App {
             return Ok(());
         }
         // Group the current readings together, leaving open sky on the right.
-        text.draw(place, Face::Text, 13.0, 600, p, 26.0, 0.0, rc.w * 0.55, place_c)?;
+        draw_place(26.0, rc.w * 0.55)?;
         self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
             let tw = text.draw(&deg(wx.temp), Face::Display, 42.0, 400, p - 2.0, 68.0, 0.0, 150.0, look.fg)?;
             let x = p + tw + 10.0;
@@ -427,6 +427,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_place_fits_the_label_even_for_long_city_names() {
+        let line = crate::draw::private_bar(16.0, 22.0, 70, 118.0);
+        assert_eq!((line.x, line.y, line.w, line.h), (16.0, 19.0, 118.0, 6.0));
+        assert_eq!(crate::draw::private_bar(16.0, 22.0, 1, 118.0).w, 14.0);
+    }
 
     #[test]
     fn every_forecast_code_has_day_and_night_colors_and_both_labels() {
