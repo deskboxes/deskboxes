@@ -31,9 +31,10 @@ fn due(last: u64, now: u64) -> bool {
 }
 
 /// The settings as they are now, for the update thread. Off: when the last ping was is forgotten
-/// too.
+/// too. `beta`: betas are turned on; crash counts go with the ping only while a beta runs, too
+/// (docs/PRIVACY.md: a regular version never sends them).
 pub fn set(dir: &Path, s: &TelemetrySettings, beta: bool) {
-    CRASHES.store(beta, Ordering::SeqCst);
+    CRASHES.store(sends_crashes(beta), Ordering::SeqCst);
     let id = Some(s.id.clone()).filter(|id| s.on && !id.is_empty());
     let enabled = id.is_some();
     let mut g = ID.lock().unwrap_or_else(|p| p.into_inner());
@@ -45,6 +46,11 @@ pub fn set(dir: &Path, s: &TelemetrySettings, beta: bool) {
     if enabled {
         crate::update::notify_config();
     }
+}
+
+/// Whether crash counts go with the ping: betas turned on, and a beta running.
+pub fn sends_crashes(beta_on: bool) -> bool {
+    beta_on && crate::update::beta()
 }
 
 pub fn enabled() -> bool {

@@ -104,7 +104,7 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 - **Saved layouts.** Save how your boxes are arranged and go back to it, or to any of the last seven days.
 - **Move to another PC.** Export boxes, pages, rules and settings to one file and import it on the new PC.
 - **Locks.** Stop boxes and icons from being moved or resized by accident.
-- **Privacy mode.** Hide icon names and pictures when someone is looking over your shoulder.
+- **Privacy mode.** Hide icon names and pictures, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time and AI usage widgets show, when someone is looking over your shoulder.
 - **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them.
 - **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
 - **Menu appearance.** In Settings → Look → Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
@@ -132,7 +132,7 @@ Deskboxes starts when you sign in, and installed copies update themselves (Setti
 <summary><strong>Turn off, uninstall, and bring the icons back</strong></summary>
 <br>
 
-- **Turn off:** right-click the desktop › Deskboxes › Turn off. To turn it back on, right-click the desktop › Turn on Deskboxes.
+- **Turn off:** right-click the desktop › Deskboxes › Deskboxes settings › App › Disable Deskboxes. To turn it back on, right-click the desktop › Turn on Deskboxes.
 - **Uninstall:** Windows Settings › Apps › Installed apps › Deskboxes. Windows' own desktop icons come back as they were.
 - **Icons gone?** If Deskboxes ever leaves the desktop without icons, this command brings Windows' own icons back:
 
@@ -167,7 +167,7 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Privacy statement
 
-Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › General, where you can also see exactly what it sends and turn it off again. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › App, where you can also see exactly what it sends and turn it off again. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 Deskboxes makes these network requests:
 

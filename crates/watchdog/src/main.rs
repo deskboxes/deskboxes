@@ -117,6 +117,8 @@ fn pump() {
 enum Outcome {
     Clean,
     Crashed(u32),
+    /// It asked to be started again (`telemetry::RESTART_EXIT`): not a crash.
+    Restart,
     Hung,
     Stopped,
     SessionEnd,
@@ -191,7 +193,11 @@ fn supervise(core: &Core) -> Outcome {
         }
         if r == WAIT_OBJECT_0 {
             let code = core.code();
-            return if code == 0 { Outcome::Clean } else { Outcome::Crashed(code) };
+            return match code {
+                0 => Outcome::Clean,
+                deskboxes_shell::telemetry::RESTART_EXIT => Outcome::Restart,
+                _ => Outcome::Crashed(code),
+            };
         }
         // (While the session ends the core is busy saving: not a hang.)
         if last_check.elapsed() >= CHECK && !ending() {
@@ -381,6 +387,10 @@ fn main() {
             }
             Outcome::Crashed(code) => {
                 log(&format!("core exited with {code:#x}: restoring icons, restarting"));
+                deskboxes_shell::hide::restore();
+            }
+            Outcome::Restart => {
+                log("core asked to be started again: restoring icons, restarting");
                 deskboxes_shell::hide::restore();
             }
             Outcome::Hung => {

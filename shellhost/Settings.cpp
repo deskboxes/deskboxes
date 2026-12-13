@@ -2155,7 +2155,6 @@ namespace dbx
         {
             auto sv = g.data.GetNamedObject(L"saved", JsonObject());
             std::wstring x = Card(L"&#xE74E;", Str(L"saveNow"), Str(L"saveNowDesc"), Btn(L"SaveNow", Str(L"saveNowButton"), true, true));
-            x += Card(L"&#xE700;", Str(L"savedInMenu"), Str(L"savedInMenuDesc"), Toggle(L"SavedMenu", sv.GetNamedBoolean(L"inMenu", true)));
             auto list = [&](const wchar_t* key, const wchar_t* title, bool del)
             {
                 x += Section(Str(title));
@@ -7041,7 +7040,6 @@ namespace dbx
                 OnClick(root, L"SaveNow", L"saved", 0, L"now");
                 OnClick(root, L"ExportAll", L"transfer", 0, L"export");
                 OnClick(root, L"ImportAll", L"transfer", 0, L"import");
-                OnToggle(root, L"SavedMenu", L"saved", L"inMenu");
                 for (const wchar_t* k : { L"list", L"backups" })
                     for (auto const& e : g.data.GetNamedObject(L"saved", JsonObject()).GetNamedArray(k, JsonArray()))
                     {
