@@ -532,13 +532,12 @@ impl App {
     }
 
     pub(super) fn paint_ai(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        self.widget_heading(dc, "wAi", rc, look)?;
-        r::fill_rect(dc, r::rect(12.0, 34.0, rc.w - 24.0, 1.0), look.line)?;
+        self.widget_heading(dc, "wAi", "\u{E945}", rc.w - 12.0, look)?;
         let compact = size_of(w) == "s";
         let body = Rect::new(0.0, 39.0, rc.w, rc.h - 39.0);
         let mut services = Self::ai_enabled(w);
         if services.is_empty() {
-            return self.paint_ai_offers(dc, rc, body, compact, look);
+            return self.paint_ai_offers(dc, w, rc, body, compact, look);
         }
 
         if compact && services.len() > 1 {
@@ -554,8 +553,8 @@ impl App {
             r::fill_rect(dc, r::rect(rc.w / 2.0, body.y + 3.0, 1.0, rc.h - body.y - 17.0), look.line)?;
         }
         let now_ms = now_epoch_ms();
-        // The small tile, two services: each as tall as what it shows (a reset line or not, a
-        // message), stacked with one gap and centered in the room under the heading.
+        // Keep the two compact rows together. The heading already has bottom padding,
+        // so lift the stack slightly to balance the visible top and bottom margins.
         let stacked: Vec<f32> = if split && compact {
             services
                 .iter()
@@ -569,7 +568,7 @@ impl App {
         };
         const GAP: f32 = 14.0;
         let total: f32 = stacked.iter().sum::<f32>() + GAP * stacked.len().saturating_sub(1) as f32;
-        let mut stack_y = body.y + ((body.h - total) / 2.0).clamp(4.0, 24.0);
+        let mut stack_y = body.y + ((body.h - total) / 2.0 - 5.0).clamp(0.0, 24.0);
         for (i, service) in services.into_iter().enumerate() {
             let at = if split && compact {
                 let r = Rect::new(12.0, stack_y, rc.w - 24.0, stacked[i]);
@@ -601,18 +600,31 @@ impl App {
             self.ai_header(dc, service, &usage.plan, age.as_deref(), at, look)?;
             let (top, step) = match size_of(w) {
                 "s" => (16.0, 33.0),
-                "l" => (28.0, 52.0),
+                "l" => (28.0, 53.0),
                 _ => (25.0, 44.0),
             };
-            let limits = if compact && split {
-                // In the small tile, give each service one row with its highest current limit.
-                let percent = |limit| usage.percent(limit, now_ms).unwrap_or(f64::NEG_INFINITY);
-                usage.limits.iter().max_by(|a, b| percent(a).total_cmp(&percent(b))).map(std::slice::from_ref).unwrap_or_default()
-            } else {
-                &usage.limits
-            };
-            // (A row without a reset line is that much shorter: no hole where it would be.)
+            let mut limits = usage.limits.as_slice();
             let mut y = at.y + top;
+            if size_of(w) == "l" {
+                if let Some((first, rest)) = limits.split_first() {
+                    let center = at.x + at.w / 2.0;
+                    let percent = usage.percent(first, now_ms);
+                    let value = percent.unwrap_or(0.0);
+                    let color = service.bar_color(value, look);
+                    let cy = y + 39.0;
+                    self.widget_ring(dc, center, cy, 36.0, value as f32 / 100.0, color, look)?;
+                    let label = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |v| format!("{v:.0}%"));
+                    self.text(dc, &label, Face::Display, 20.0, 600, center, cy + 7.0, 0.5, 65.0, look.fg)?;
+                    self.text(dc, &self.ai_window_label(first), Face::Text, 13.0, 600, center, cy + 59.0, 0.5, at.w, look.fg)?;
+                    if let Some(t) = first.reset {
+                        let caption = self.ai_reset_caption(t, now_ms / 1_000);
+                        self.text(dc, &caption, Face::Text, 11.5, 400, center, cy + 76.0, 0.5, at.w, look.fg2)?;
+                    }
+                    y = cy + 94.0;
+                    limits = rest;
+                }
+            }
+            // (A row without a reset line is that much shorter: no hole where it would be.)
             for limit in limits {
                 let row = Rect::new(at.x, y, at.w, step);
                 let reset = limit.reset.map(|t| self.ai_reset_caption(t, now_ms / 1_000));
@@ -627,7 +639,7 @@ impl App {
         self.wid.ai.0[service as usize].usage.as_ref().map(|reading| &reading.result)
     }
 
-    fn paint_ai_offers(&self, dc: &Dc, rc: Rect, body: Rect, compact: bool, look: &Look) -> r::R<()> {
+    fn paint_ai_offers(&self, dc: &Dc, w: &Widget, rc: Rect, body: Rect, compact: bool, look: &Look) -> r::R<()> {
         let offers = self.ai_offers();
         if offers.is_empty() {
             let key = if self.wid.ai.0.iter().all(|p| p.stop.is_some()) { "wLoading" } else { "wAiSignIn" };
@@ -645,7 +657,7 @@ impl App {
                 self.ai_header(dc, service, "", None, at, look)?;
                 self.widget_copy_lines(dc, service.consent(), Rect::new(at.x, at.y + 22.0, at.w, at.h - 28.0), look)?;
             }
-            self.widget_button(dc, self.widget_label(service.allow()), button, look)?;
+            self.widget_button(dc, self.widget_label(service.allow()), button, self.widget_hot(w.id, Part::Tool(service as u8)), look)?;
         }
         Ok(())
     }
@@ -662,16 +674,17 @@ impl App {
         } else {
             0.0
         };
-        self.ai_mark(dc, service, (at.x + 7.0, at.y + 8.0), 6.0, look.fg)?;
-        self.text(dc, &title, Face::Text, 12.0, 600, at.x + 20.0, y, 0.0, at.w - 20.0 - age_space, look.fg).map(|_| ())
+        self.ai_mark(dc, service, (at.x + 8.0, at.y + 8.0), 7.0, look.fg)?;
+        self.text(dc, &title, Face::Text, 13.0, 600, at.x + 22.0, y, 0.0, at.w - 22.0 - age_space, look.fg).map(|_| ())
     }
 
     fn ai_empty(&self, dc: &Dc, key: &str, at: Rect, look: &Look, services: &[Service]) -> r::R<()> {
         self.widget_empty_in(dc, key, at, look, |cx, cy| {
-            let offset = if services.len() == 2 { 15.0 } else { 0.0 };
+            let radius = if at.h >= 120.0 { 15.0 } else { 10.0 };
+            let offset = if services.len() == 2 { radius + 5.0 } else { 0.0 };
             for (i, &service) in services.iter().enumerate() {
                 let x = cx + offset * (2.0 * i as f32 - 1.0);
-                self.ai_mark(dc, service, (x, cy), 9.0, look.fg3)?;
+                self.ai_mark(dc, service, (x, cy), radius, look.fg)?;
             }
             Ok(())
         })
@@ -810,7 +823,7 @@ impl App {
         let ink = if percent.is_some() { look.fg } else { look.fg2 };
         self.text(dc, &pct, Face::Text, 12.0, 600, at.right(), at.y + 11.0, 1.0, pct_width, ink)?;
         let value = percent.unwrap_or(0.0);
-        super::widget_bar(dc, Rect::new(at.x, at.y + 15.0, at.w, 4.0), value as f32 / 100.0, service.bar_color(value, look), look)?;
+        super::widget_bar(dc, Rect::new(at.x, at.y + 15.0, at.w, 5.0), value as f32 / 100.0, service.bar_color(value, look), look)?;
         if let Some(caption) = caption {
             self.text(dc, caption, Face::Text, 10.5, 400, at.x, at.y + 31.0, 0.0, at.w, look.fg2)?;
         }

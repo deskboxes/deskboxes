@@ -200,66 +200,75 @@ impl App {
         let t_mem = tr(l, "Memory", "Pamięć");
         match size_of(w) {
             "s" => {
-                let rad = 30.0;
-                let cy = if net { 62.0 } else { 74.0 };
+                let rad = 29.0;
+                let cy = if net { 54.0 } else { 72.0 };
                 for (k, (f, c, name)) in [(cpu, c_cpu, tr(l, "CPU", "CPU")), (frac(s.mem), c_mem, t_mem)].into_iter().enumerate() {
                     let cx = rc.w / 2.0 + if k == 0 { -38.0 } else { 38.0 };
-                    self.ring(dc, cx, cy, rad, f, c, look)?;
-                    self.text(dc, &pct(f), Face::Display, 15.0, 600, cx, cy + 5.0, 0.5, 2.0 * rad, look.fg)?;
-                    self.text(dc, name, Face::Text, 11.5, 400, cx, cy + rad + 17.0, 0.5, 74.0, look.fg2)?;
+                    self.widget_ring(dc, cx, cy, rad, f, c, look)?;
+                    self.text(dc, &pct(f), Face::Display, 17.0, 600, cx, cy + 6.0, 0.5, 2.0 * rad, look.fg)?;
+                    self.text(dc, name, Face::Text, 12.0, 600, cx, cy + rad + 21.0, 0.5, 74.0, look.fg)?;
                 }
                 if net {
-                    self.text(dc, &format!("\u{2193} {}   \u{2191} {}", rate(down), rate(up)), Face::Small, 11.0, 400, rc.w / 2.0, rc.h - 13.0, 0.5, rc.w - 16.0, look.fg3)?;
+                    r::fill_rect(dc, r::rect(p, 117.0, rc.w - 2.0 * p, 1.0), look.line)?;
+                    for (x, arrow, v) in [(44.0, "\u{2193}", down), (120.0, "\u{2191}", up)] {
+                        self.text(dc, &format!("{arrow} {}", rate(v)), Face::Small, 10.5, 500, x, 139.0, 0.5, 75.0, look.fg2)?;
+                    }
                 }
                 Ok(())
             }
             "m" => {
-                // Left: the processor's minute. Right: memory, disk, network.
-                let half = rc.w / 2.0;
-                self.text(dc, t_cpu, Face::Text, 12.0, 400, p, 28.0, 0.0, half - p, look.fg2)?;
-                self.text(dc, &pct(cpu), Face::Display, 26.0, 600, p, 60.0, 0.0, half - p, look.fg)?;
-                self.graph(dc, &s.cpu.iter().map(|v| *v as f64).collect::<Vec<_>>(), Some(1.0), Rect::new(p, 72.0, half - p - 8.0, rc.h - 72.0 - p), c_cpu, look)?;
-                let x = half + 8.0;
+                let x = 173.0;
                 let bw = rc.w - x - p;
-                let mut y = 28.0;
-                let bar = |dc: &Dc, name: &str, val: String, f: f32, c: Color, y: f32| -> r::R<()> {
-                    self.text(dc, name, Face::Text, 12.0, 400, x, y, 0.0, bw * 0.55, look.fg2)?;
-                    self.text(dc, &val, Face::Text, 12.0, 600, x + bw, y, 1.0, bw * 0.6, look.fg)?;
-                    self.bar(dc, Rect::new(x, y + 7.0, bw, 5.0), f, c, look)
+                self.text(dc, t_cpu, Face::Text, 13.0, 600, p, 28.0, 0.0, x - p, look.fg)?;
+                self.text(dc, &pct(cpu), Face::Display, 32.0, 600, p, 64.0, 0.0, x - p, c_cpu)?;
+                self.graph(dc, &s.cpu.iter().map(|v| *v as f64).collect::<Vec<_>>(), Some(1.0), Rect::new(p, 78.0, x - p - 24.0, 66.0), c_cpu, look)?;
+                let meter = |name: &str, val: String, f: f32, c: Color, y: f32| -> r::R<()> {
+                    self.text(dc, name, Face::Text, 12.5, 600, x, y, 0.0, bw - 45.0, look.fg)?;
+                    self.text(dc, &pct(f), Face::Display, 13.0, 600, x + bw, y, 1.0, 44.0, c)?;
+                    super::widget_bar(dc, Rect::new(x, y + 7.0, bw, 6.0), f, c, look)?;
+                    self.text(dc, &val, Face::Text, 11.5, 400, x, y + 29.0, 0.0, bw, look.fg2)?;
+                    Ok(())
                 };
-                bar(dc, t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, y)?;
-                y += 42.0;
+                let top = match (disk, net) {
+                    (true, true) => 28.0,
+                    (true, false) => 39.0,
+                    (false, true) => 48.0,
+                    _ => 69.0,
+                };
+                meter(t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, top)?;
                 if disk {
-                    bar(dc, &format!("{} {drive}", tr(l, "Disk", "Dysk")), format!("{} {}", gb(space.1.saturating_sub(space.0)), tr(l, "free", "wolne")), frac(space), c_disk, y)?;
-                    y += 42.0;
+                    let free = format!("{} {}", gb(space.1.saturating_sub(space.0)), tr(l, "free", "wolne"));
+                    meter(&format!("{} {drive}", tr(l, "Disk", "Dysk")), free, frac(space), c_disk, top + if net { 56.0 } else { 65.0 })?;
                 }
                 if net {
-                    self.text(dc, &format!("\u{2193} {}", rate(down)), Face::Text, 12.0, 600, x, y, 0.0, bw / 2.0, look.fg)?;
-                    self.text(dc, &format!("\u{2191} {}", rate(up)), Face::Text, 12.0, 600, x + bw, y, 1.0, bw / 2.0, look.fg2)?;
+                    let y = if disk { 145.0 } else { 120.0 };
+                    for (offset, align, arrow, rate) in [(0.0, 0.0, "\u{2193}", rate(down)), (bw, 1.0, "\u{2191}", rate(up))] {
+                        self.text(dc, &format!("{arrow} {rate}"), Face::Small, 11.5, 600, x + offset, y, align, bw / 2.0, look.fg)?;
+                    }
                 }
                 Ok(())
             }
             _ => {
                 let iw = rc.w - 2.0 * p;
                 let mut y = 28.0;
-                self.text(dc, t_cpu, Face::Text, 12.0, 400, p, y, 0.0, iw / 2.0, look.fg2)?;
-                self.text(dc, &pct(cpu), Face::Display, 22.0, 600, p + iw, y + 2.0, 1.0, iw / 2.0, look.fg)?;
-                let gh = if net { 70.0 } else { 120.0 };
+                self.text(dc, t_cpu, Face::Text, 14.0, 600, p, y, 0.0, iw / 2.0, look.fg)?;
+                self.text(dc, &pct(cpu), Face::Display, 24.0, 600, p + iw, y + 4.0, 1.0, iw / 2.0, c_cpu)?;
+                let gh = if net { 85.0 } else { 183.0 } + if disk { 0.0 } else { 38.0 };
                 self.graph(dc, &s.cpu.iter().map(|v| *v as f64).collect::<Vec<_>>(), Some(1.0), Rect::new(p, y + 10.0, iw, gh), c_cpu, look)?;
                 y += gh + 34.0;
                 if net {
                     self.text(dc, tr(l, "Network", "Sieć"), Face::Text, 12.0, 400, p, y, 0.0, iw / 3.0, look.fg2)?;
                     self.text(dc, &format!("\u{2193} {}   \u{2191} {}", rate(down), rate(up)), Face::Text, 12.0, 600, p + iw, y, 1.0, iw * 0.7, look.fg)?;
                     let hi = s.down.iter().chain(s.up.iter()).copied().fold(64_000.0f64, f64::max);
-                    let at = Rect::new(p, y + 10.0, iw, 56.0);
+                    let at = Rect::new(p, y + 10.0, iw, 72.0);
                     self.graph(dc, &s.down.iter().copied().collect::<Vec<_>>(), Some(hi), at, c_net, look)?;
                     self.graph(dc, &s.up.iter().copied().collect::<Vec<_>>(), Some(hi), at, mix(look.fg2, c_net, 0.25), look)?;
-                    y += 56.0 + 34.0;
+                    y += 72.0 + 34.0;
                 }
                 let bar = |dc: &Dc, name: &str, val: String, f: f32, c: Color, y: f32| -> r::R<()> {
                     self.text(dc, name, Face::Text, 12.0, 400, p, y, 0.0, iw * 0.5, look.fg2)?;
                     self.text(dc, &val, Face::Text, 12.0, 600, p + iw, y, 1.0, iw * 0.6, look.fg)?;
-                    self.bar(dc, Rect::new(p, y + 7.0, iw, 5.0), f, c, look)
+                    super::widget_bar(dc, Rect::new(p, y + 7.0, iw, 6.0), f, c, look)
                 };
                 bar(dc, t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, y)?;
                 if disk {
@@ -268,32 +277,6 @@ impl App {
                 Ok(())
             }
         }
-    }
-
-    /// A ring filled `f` of the way round from the top, clockwise.
-    #[allow(clippy::too_many_arguments)]
-    fn ring(&self, dc: &Dc, cx: f32, cy: f32, rad: f32, f: f32, c: Color, look: &Look) -> r::R<()> {
-        r::stroke_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, look.line, 5.0)?;
-        let f = f.clamp(0.0, 1.0);
-        if f <= 0.002 {
-            return Ok(());
-        }
-        let n = (f * 72.0).ceil().max(2.0) as usize;
-        let pts: Vec<(f32, f32)> = (0..=n)
-            .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2 + f * std::f32::consts::TAU * i as f32 / n as f32;
-                (cx + rad * a.cos(), cy + rad * a.sin())
-            })
-            .collect();
-        let g = polyline(&self.gpu.factory, &pts, false)?;
-        let sh = self.shapes()?;
-        super::gfx::stroke_c(dc, &g, c, 5.0, &sh.round)
-    }
-
-    fn bar(&self, dc: &Dc, at: Rect, f: f32, c: Color, look: &Look) -> r::R<()> {
-        r::fill_round(dc, super::gfx::rf(at), at.h / 2.0, look.line)?;
-        let w = (at.w * f.clamp(0.0, 1.0)).max(at.h);
-        r::fill_round(dc, r::rect(at.x, at.y, w, at.h), at.h / 2.0, c)
     }
 
     /// The last minute as a line over a fading fill, the newest at the right; `hi` the top
@@ -312,11 +295,16 @@ impl App {
         poly.push((at.right(), at.bottom()));
         poly.push((x0, at.bottom()));
         let g = polyline(f, &poly, true)?;
-        let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.3)), (1.0, alpha(c, 0.0))]);
+        let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.42)), (1.0, alpha(c, 0.025))]);
         super::gfx::fill(dc, &g, &br)?;
         let g = polyline(f, &pts, false)?;
         let sh = self.shapes()?;
-        super::gfx::stroke_c(dc, &g, c, 1.6, &sh.round)
+        super::gfx::stroke_c(dc, &g, c, 1.7, &sh.round)?;
+        if let Some(&(x, y)) = pts.last() {
+            dc.fill(r::Shape::Circle(x, y, 5.0), alpha(c, 0.22))?;
+            dc.fill(r::Shape::Circle(x, y, 2.6), c)?;
+        }
+        Ok(())
     }
 
     /// Look again if a System widget is visible on this screen (true: something changed).

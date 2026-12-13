@@ -89,6 +89,7 @@ struct Shown {
 
 /// A calendar moving from what it showed to what it shows.
 pub struct CalAnim {
+    monitor: isize,
     mode: u8,
     /// The month, year or decade it scrolls to (and where it is on the way).
     spring: Spring,
@@ -96,6 +97,21 @@ pub struct CalAnim {
     zoom: Option<(u8, f64, Instant)>,
     /// The day picked before, since.
     sel: Option<(Option<i64>, Instant)>,
+}
+
+impl CalAnim {
+    /// A selection or zoom can overlap a scroll already in progress.
+    fn remaining(&self, now: Instant) -> f32 {
+        let left = |start, duration: f32| duration - now.saturating_duration_since(start).as_secs_f32();
+        let scroll = if self.spring.from != self.spring.to || self.spring.v != 0.0 {
+            left(self.spring.t0, SETTLED_S as f32)
+        } else {
+            0.0
+        };
+        let zoom = self.zoom.map_or(0.0, |(_, _, t)| left(t, ZOOM_S));
+        let pick = self.sel.map_or(0.0, |(_, t)| left(t, PICK_S));
+        scroll.max(zoom).max(pick).max(0.0)
+    }
 }
 
 /// Month `i` (counted from year 0).
@@ -246,6 +262,16 @@ impl App {
         Shown { mode, val, sel, off: self.cal_off_today(id) }
     }
 
+    /// Follow the most recently operated calendar, even if the pointer has crossed screens.
+    pub fn calendar_monitor(&self) -> Option<isize> {
+        self.wid.anims.borrow()
+            .iter()
+            .filter(|((_, name), (start, dur))| *name == "cal" && start.elapsed().as_secs_f32() < *dur)
+            .filter_map(|((id, _), (start, _))| self.wid.cal_anim.get(id).map(|a| (*start, a.monitor)))
+            .max_by_key(|&(start, _)| start)
+            .map(|(_, monitor)| monitor)
+    }
+
     /// The calendar shows something else than `was`: it goes there.
     fn calendar_moved(&mut self, id: u32, was: Shown) {
         let now = self.cal_shown(id);
@@ -254,27 +280,31 @@ impl App {
             self.wid.cal_anim.remove(&id);
         } else if now != was {
             let t = Instant::now();
+            let monitor = crate::anim::monitor_of(self.hwnd);
             let mut a = self.wid.cal_anim.remove(&id).filter(|a| a.mode == was.mode && a.spring.to == was.val as f64).unwrap_or(CalAnim {
+                monitor,
                 mode: was.mode,
                 spring: Spring::rest(was.val as f64),
                 zoom: None,
                 sel: None,
             });
             if now.mode != was.mode {
-                a = CalAnim { mode: now.mode, spring: Spring::rest(now.val as f64), zoom: Some((was.mode, a.spring.now().0, t)), sel: a.sel };
+                a = CalAnim { mode: now.mode, spring: Spring::rest(now.val as f64), zoom: Some((was.mode, a.spring.now().0, t)), ..a };
             } else if now.val != was.val {
                 a.spring = a.spring.toward(now.val as f64, FAR, a.spring.t0.elapsed().as_secs_f64());
             }
             if now.sel != was.sel {
                 a.sel = Some((was.sel, t));
             }
-            self.wid.cal_anim.insert(id, a);
-            self.anim_start(id, "cal", SETTLED_S as f32 + 0.02);
+            let duration = a.remaining(t).max(if now.off != was.off { PICK_S } else { 0.0 });
+            self.wid.cal_anim.insert(id, CalAnim { monitor, ..a });
+            self.anim_start(id, "cal", duration + 0.02);
             if now.off != was.off {
                 self.anim_start(id, "cal_today", PICK_S);
             }
         }
-        self.widget_changed();
+        // Navigating changes only the view. No need to poll every widget on each wheel step.
+        self.widget_redraw();
     }
 
     pub(super) fn calendar_click(&mut self, w: &Widget, part: Part) {
@@ -417,8 +447,7 @@ impl App {
             "s" => self.cal_tile(dc, rc, look, &n, true),
             "m" => {
                 self.cal_tile(dc, Rect::new(rc.x, rc.y, 150.0, rc.h), look, &n, false)?;
-                r::fill_rect(dc, r::rect(rc.x + 150.0, rc.y + 18.0, 1.0, rc.h - 36.0), look.line)?;
-                self.cal_agenda(dc, Rect::new(rc.x + 166.0, rc.y, rc.w - 166.0 - 16.0, rc.h), look, today)
+                self.cal_agenda(dc, Rect::new(rc.x + 154.0, rc.y, rc.w - 154.0 - 16.0, rc.h), look, today)
             }
             _ => self.cal_month(dc, w, rc, look, today),
         }
@@ -426,21 +455,28 @@ impl App {
 
     /// Today: the weekday in the accent color, the day large, the month (or today's first event).
     fn cal_tile(&self, dc: &Dc, rc: Rect, look: &Look, n: &data::Now, events: bool) -> r::R<()> {
-        let x = rc.x + 18.0;
+        // The date sits on its own leaf beside the agenda.
+        if !events && look.bg != super::Bg::None {
+            let leaf = rc.inflate(-10.0);
+            r::fill_round(dc, super::rf(leaf), 13.0, alpha(look.accent, 0.11))?;
+            r::stroke_round(dc, super::rf(leaf.inflate(-0.5)), 12.5, alpha(look.accent, 0.21), 1.0)?;
+        }
+        let x = rc.x + rc.w / 2.0;
         let mw = rc.w - 32.0;
-        self.text(dc, &data::day_name(n.weekday(), false), Face::Text, 15.0, 600, x, rc.y + 38.0, 0.0, mw, look.accent)?;
-        self.text(dc, &n.d.to_string(), Face::Display, 66.0, 400, x - 3.0, rc.y + 106.0, 0.0, mw + 6.0, look.fg)?;
+        self.text(dc, &data::day_name(n.weekday(), false), Face::Text, 15.0, 600, x, rc.y + 38.0, 0.5, mw, look.accent)?;
+        self.text(dc, &n.d.to_string(), Face::Display, 70.0, 600, x, rc.y + 107.0, 0.5, mw + 6.0, look.fg)?;
         let first = if events { self.day_items(n.day()).into_iter().next() } else { None };
         match first {
             Some(it) => {
                 let c = if it.holiday { look.red } else { look.accent };
+                let x = rc.x + 18.0;
                 r::fill_round(dc, r::rect(x, rc.y + 128.0, 6.0, 6.0), 3.0, c)?;
                 let t = if it.time.is_empty() { it.title } else { format!("{} {}", it.time, it.title) };
                 self.text(dc, &t, Face::Text, 12.5, 500, x + 11.0, rc.y + 135.0, 0.0, mw - 11.0, look.fg2)?;
             }
             None => {
                 let t = format!("{} {}", data::month_name(n.mo), n.y);
-                self.text(dc, &t, Face::Text, 13.0, 500, x, rc.y + 135.0, 0.0, mw, look.fg2)?;
+                self.text(dc, &t, Face::Text, 13.0, 500, x, rc.y + 135.0, 0.5, mw, look.fg2)?;
             }
         }
         Ok(())
@@ -449,13 +485,13 @@ impl App {
     /// The next few things coming up.
     fn cal_agenda(&self, dc: &Dc, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let l = self.lang;
-        self.text(dc, tr(l, "Coming up", "Wkrótce"), Face::Text, 12.0, 600, rc.x, rc.y + 34.0, 0.0, rc.w - 30.0, look.fg2)?;
+        self.text(dc, tr(l, "Coming up", "Wkrótce"), Face::Text, 14.0, 600, rc.x, rc.y + 30.0, 0.0, rc.w - 30.0, look.fg2)?;
         let items = self.upcoming(today, 3);
         if items.is_empty() {
             let t = tr(l, "Nothing in the next weeks", "Nic w najbliższych tygodniach");
             return self.text(dc, t, Face::Text, 13.0, 400, rc.x, rc.y + 86.0, 0.0, rc.w, look.fg3).map(|_| ());
         }
-        let mut y = rc.y + 48.0;
+        let mut y = rc.y + 40.0;
         for (z, it) in items {
             let c = if it.holiday { look.red } else { look.accent };
             r::fill_round(dc, r::rect(rc.x, y + 3.0, 3.0, 28.0), 1.5, c)?;
@@ -731,6 +767,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_frames_last_until_the_last_transition_finishes() {
+        let spring = Spring::rest(1.0);
+        let t = spring.t0;
+        let mut a = CalAnim { monitor: 1, mode: 0, spring, zoom: None, sel: Some((None, t)) };
+        assert_eq!(a.remaining(t), PICK_S);
+        a.zoom = Some((1, 0.0, t));
+        assert_eq!(a.remaining(t), ZOOM_S);
+        a.spring.to = 2.0;
+        assert_eq!(a.remaining(t), SETTLED_S as f32);
+        let later = t + std::time::Duration::from_millis(500);
+        a.sel = Some((None, later));
+        assert_eq!(a.remaining(later), PICK_S);
+        assert_eq!(a.remaining(t + std::time::Duration::from_secs(1)), 0.0);
+    }
 
     #[test]
     fn spring_goes_from_one_to_the_other_and_rests() {

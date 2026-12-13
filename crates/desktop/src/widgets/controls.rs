@@ -644,18 +644,26 @@ fn hardware_worker(gen: u64, receive: Receiver<HardwareCommand>, stop: &AtomicBo
     }
 }
 
+// Local coordinates, also used to hit-test and to drag the thumb.
 fn slider_track(rc: Rect, slider: Slider) -> Rect {
-    let y = if slider == Slider::Volume { 52.0 } else { 90.0 };
-    Rect::new(12.0, y, rc.w - 24.0, 5.0)
+    let second = slider == Slider::Brightness;
+    if rc.w < 200.0 {
+        return Rect::new(35.0, if second { 75.0 } else { 46.0 }, rc.w - 89.0, 5.0);
+    }
+    let step = ((rc.h - 86.0) / 2.0).clamp(43.0, 68.0);
+    Rect::new(16.0, 65.0 + if second { step } else { 0.0 }, rc.w - 32.0, 6.0)
 }
 
 fn mute_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - 69.0, 27.0, 57.0, 22.0)
+    let width = if rc.w < 200.0 { 26.0 } else { 96.0 };
+    Rect::new(rc.w - 12.0 - width, 8.0, width, 26.0)
 }
 
 fn drive_rect(rc: Rect, brightness: bool, index: usize) -> Rect {
-    let y = if brightness { 103.0 } else { 66.0 };
-    Rect::new(12.0, y + index as f32 * 25.0, rc.w - 24.0, 24.0)
+    let last = if brightness { Slider::Brightness } else { Slider::Volume };
+    let track = slider_track(rc, last);
+    let y = if rc.w < 200.0 { track.y + 16.0 } else { track.y + 21.0 };
+    Rect::new(12.0, y + index as f32 * 28.0, rc.w - 24.0, 24.0)
 }
 
 fn eject_rect(row: Rect) -> Rect {
@@ -667,7 +675,7 @@ impl App {
         let state = &self.wid.controls;
         let y = drive_rect(rc, state.brightness.is_some(), 0).y;
         let reserved = if state.hardware_message.is_some() || state.audio_failed { 34.0 } else { 5.0 };
-        let count = ((rc.h - y - reserved) / 25.0).floor().max(1.0) as usize;
+        let count = ((rc.h - y - reserved) / 28.0).floor().max(1.0) as usize;
         let max = state.drives.len().saturating_sub(count);
         (state.drive_scroll.get(&id).copied().unwrap_or_default().min(max), count, max)
     }
@@ -730,47 +738,101 @@ impl App {
     }
 
     pub(super) fn paint_controls(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        self.widget_heading(dc, "wControls", rc, look)?;
         let state = &self.wid.controls;
+        let small = rc.w < 200.0;
+        let mute = mute_rect(rc);
+        let right = if state.volume.is_some() { mute.x - 6.0 } else { rc.w - 12.0 };
+        self.widget_heading(dc, if small { "wControlsShort" } else { "wControls" }, "\u{E9E9}", right, look)?;
         if let Some(audio) = state.volume {
-            self.widget_button(dc, self.widget_label(if audio.mute { "wUnmute" } else { "wMute" }), mute_rect(rc), look)?;
+            let hot = self.widget_hot(w.id, Part::Tool(0));
+            if small {
+                self.widget_button_face(dc, mute, hot, look)?;
+                self.glyph(dc, if audio.mute { "\u{E74F}" } else { "\u{E767}" }, 14.0, mute.x + 13.0, mute.y + 13.0, look.fg)?;
+            } else {
+                self.widget_button(dc, self.widget_label(if audio.mute { "wUnmute" } else { "wMute" }), mute, hot, look)?;
+            }
         } else {
             let key = if state.got_audio { "wNoAudio" } else { "wLoading" };
-            self.text(dc, self.widget_label(key), Face::Text, 11.5, 400, 12.0, 45.0, 0.0, rc.w - 24.0, look.fg2)?;
+            self.widget_copy_lines(dc, key, Rect::new(12.0, 39.0, rc.w - 24.0, 26.0), look)?;
         }
         for slider in [Slider::Volume, Slider::Brightness] {
             let Some(pct) = state.percent(slider) else { continue };
             let at = slider_track(rc, slider);
-            let title = match slider {
-                Slider::Volume => "wVolume",
-                Slider::Brightness => "wBrightness",
+            let (title, icon) = match slider {
+                Slider::Volume => ("wVolume", if state.volume.is_some_and(|a| a.mute) { "\u{E74F}" } else { "\u{E767}" }),
+                Slider::Brightness => ("wBrightness", "\u{E706}"),
             };
-            let label = format!("{} · {pct}%", self.widget_label(title));
-            let width = if slider == Slider::Volume { rc.w - 85.0 } else { at.w };
-            self.text(dc, &label, Face::Text, 11.5, 500, at.x, at.y - 8.0, 0.0, width, look.fg)?;
+            let cy = at.y + at.h / 2.0;
+            let y = if small { cy } else { at.y - 14.0 };
+            self.glyph(dc, icon, 14.0, if small { 19.0 } else { 23.0 }, y, look.fg2)?;
+            if !small {
+                self.text(dc, self.widget_label(title), Face::Text, 13.0, 500, 38.0, y + 4.5, 0.0, rc.w - 98.0, look.fg)?;
+            }
+            self.text(dc, &format!("{pct}%"), Face::Display, if small { 12.0 } else { 14.0 }, 600, rc.w - 12.0, y + 4.5, 1.0, 38.0, look.fg)?;
             let pos = f32::from(pct) / 100.0;
             super::widget_bar(dc, at, pos, look.accent, look)?;
-            let thumb = Rect::new(at.x + at.w * pos - 4.0, at.y - 2.0, 8.0, 9.0);
-            r::fill_round(dc, super::rf(thumb), 4.0, look.fg)?;
+            let x = at.x + at.w * pos;
+            let radius = if self.widget_hot(w.id, Part::Slider(slider)) { 8.0 } else { 6.5 };
+            dc.fill(r::Shape::Circle(x, cy, radius + 1.0), look.line)?;
+            dc.fill(r::Shape::Circle(x, cy, radius), r::rgba(255, 255, 255, 1.0))?;
+            dc.fill(r::Shape::Circle(x, cy, radius - 2.5), look.accent)?;
         }
         let bright = state.brightness.is_some();
-        if state.drives.is_empty() && state.got_hardware {
-            let row = drive_rect(rc, bright, 0);
-            self.widget_copy_lines(dc, "wNoDrives", Rect::new(row.x, row.y + 2.0, row.w, 32.0), look)?;
+        let first = drive_rect(rc, bright, 0);
+        let message = state.hardware_message.or(state.audio_failed.then_some("wControlFailed"));
+        if !small {
+            r::fill_rect(dc, r::rect(16.0, first.y - 4.0, rc.w - 32.0, 1.0), look.line)?;
+        }
+        if state.drives.is_empty() && state.got_hardware && message.is_none() {
+            if small {
+                self.widget_copy_lines(dc, "wNoDrives", Rect::new(first.x, first.y + 4.0, first.w, 30.0), look)?;
+            } else {
+                let cy = (first.y + rc.h) / 2.0;
+                self.glyph(dc, "\u{E88E}", 16.0, 24.0, cy, look.fg2)?;
+                self.text(dc, self.widget_label("wNoDrives"), Face::Text, 12.5, 400, 40.0, cy + 4.0, 0.0, rc.w - 56.0, look.fg2)?;
+            }
         }
         let (offset, count, max) = self.control_drives(w.id, rc);
         for (i, drive) in state.drives.iter().skip(offset).take(count).enumerate() {
             let row = drive_rect(rc, bright, i);
-            self.text(dc, &format!("{}:  {}", drive.letter, drive.label), Face::Text, 11.5, 500, row.x, row.y + 16.0, 0.0, row.w - 65.0, look.fg)?;
-            self.widget_button(dc, self.widget_label("wEject"), eject_rect(row), look)?;
+            self.text(dc, &format!("{}:  {}", drive.letter, drive.label), Face::Text, 12.0, 500, row.x, row.y + 16.0, 0.0, row.w - 65.0, look.fg)?;
+            self.widget_button(dc, self.widget_label("wEject"), eject_rect(row), self.widget_hot(w.id, Part::Drive(drive.id())), look)?;
         }
         if max > 0 {
-            let y = drive_rect(rc, bright, 0).y + offset as f32 / max as f32 * ((count - 1) as f32 * 25.0);
+            let y = first.y + offset as f32 / max as f32 * ((count - 1) as f32 * 28.0);
             r::fill_round(dc, r::rect(rc.w - 7.0, y + 3.0, 2.0, 18.0), 1.0, look.fg3)?;
         }
-        if let Some(key) = state.hardware_message.or(state.audio_failed.then_some("wControlFailed")) {
-            self.widget_copy_lines(dc, key, Rect::new(12.0, rc.h - 30.0, rc.w - 24.0, 28.0), look)?;
+        if let Some(key) = message {
+            let y = (rc.h - 32.0).max(if state.drives.is_empty() { first.y } else { first.bottom() });
+            self.widget_copy_lines(dc, key, Rect::new(12.0, y, rc.w - 24.0, rc.h - y), look)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_hit_targets_stay_separate_at_every_size() {
+        for size in ["s", "m", "l"] {
+            for radius in ["0", "16", "40"] {
+                let mut widget = Widget { kind: "controls".into(), size: size.into(), ..Default::default() };
+                widget.opts.insert("radius".into(), radius.into());
+                let (w, h) = super::super::inner_dims(&widget);
+                let rc = Rect::new(0.0, 0.0, w, h);
+                let volume = slider_track(rc, Slider::Volume);
+                let brightness = slider_track(rc, Slider::Brightness);
+                assert!(volume.w > 0.0 && volume.right() < w);
+                assert!(mute_rect(rc).bottom() <= volume.y - 7.0);
+                assert!(volume.bottom() + 7.0 <= brightness.y - 7.0);
+                for bright in [true, false] {
+                    let last = if bright { brightness } else { volume };
+                    let eject = eject_rect(drive_rect(rc, bright, 0));
+                    assert!(eject.y >= last.bottom() + 7.0 && eject.bottom() <= h);
+                }
+            }
+        }
     }
 }

@@ -26,6 +26,8 @@ static WEATHER_MONITOR: AtomicIsize = AtomicIsize::new(0);
 static WEATHER_HZ: AtomicU32 = AtomicU32::new(0);
 /// Interactive/non-widget animations are running (never throttle to a slower weather monitor).
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
+/// A calendar transition follows the display where the user started it.
+static CALENDAR_MONITOR: AtomicIsize = AtomicIsize::new(0);
 /// Only widgets moving each by itself run: 60 to 100 frames a second will do.
 static EASY: AtomicBool = AtomicBool::new(false);
 /// Frames asked for so far (queued or not): tells whether handling an input asked for one.
@@ -112,16 +114,23 @@ pub fn start(target: HWND) {
                     std::thread::park();
                 }
                 let wanted = {
+                    let calendar = CALENDAR_MONITOR.load(Ordering::Relaxed);
                     let wm = WEATHER_MONITOR.load(Ordering::Relaxed);
-                    if wm == 0 || (INTERACTIVE.load(Ordering::Relaxed) && WEATHER_HZ.load(Ordering::Relaxed) < primary_hz()) {
+                    if calendar != 0 {
+                        calendar
+                    } else if wm == 0 || (INTERACTIVE.load(Ordering::Relaxed) && WEATHER_HZ.load(Ordering::Relaxed) < primary_hz()) {
                         0
                     } else {
                         wm
                     }
                 };
                 if monitor != wanted {
+                    // The primary display may also be named by its handle. Reuse its DXGI
+                    // output when a calendar starts or stops on that same display.
+                    if output_monitor(monitor) != output_monitor(wanted) {
+                        out = output(wanted);
+                    }
                     monitor = wanted;
-                    out = output(monitor);
                 }
                 let t = std::time::Instant::now();
                 let ok = out.as_ref().map(|o| unsafe { o.WaitForVBlank().is_ok() }).unwrap_or(false);
@@ -152,7 +161,7 @@ pub fn set(on: bool) {
     if on {
         want_full();
     }
-    run(on, false);
+    run(on, Pace::Interactive);
 }
 
 /// The least time between two frames of nothing but widgets moving by themselves (every other
@@ -173,16 +182,33 @@ pub fn refresh_display() {
     PRIMARY_HZ.store(0, Ordering::Relaxed);
 }
 
-/// Animations running (keep frames coming at the refresh rate, or for `easy` ones less often) or
-/// not.
-pub fn run(on: bool, easy: bool) {
-    run_paced(on, easy, !easy);
+#[derive(Debug, PartialEq)]
+pub enum Pace {
+    Interactive,
+    Background,
+    Weather,
+    Calendar(isize),
 }
 
-/// Like `run`, specifying whether interactive (non-widget) animations are active.
-pub fn run_paced(on: bool, easy: bool, interactive: bool) {
-    EASY.store(easy, Ordering::Relaxed);
-    INTERACTIVE.store(interactive, Ordering::Relaxed);
+impl Pace {
+    pub fn widgets(weather: bool, calendar: Option<isize>) -> Self {
+        match calendar {
+            Some(monitor) => Self::Calendar(monitor),
+            None if weather => Self::Weather,
+            None => Self::Background,
+        }
+    }
+
+    fn throttled(&self) -> bool {
+        matches!(self, Self::Background)
+    }
+}
+
+/// Keep frames coming while anything moves. Only background widgets may skip refreshes.
+pub fn run(on: bool, pace: Pace) {
+    EASY.store(pace.throttled(), Ordering::Relaxed);
+    INTERACTIVE.store(pace == Pace::Interactive, Ordering::Relaxed);
+    CALENDAR_MONITOR.store(if let Pace::Calendar(monitor) = pace { monitor } else { 0 }, Ordering::Relaxed);
     let on = on && !STOPPED.load(Ordering::Acquire);
     let was = ON.swap(on, Ordering::AcqRel);
     if on && !was {
@@ -216,15 +242,19 @@ fn primary_hz() -> u32 {
     if cached != 0 {
         return cached;
     }
-    let hz = monitor_hz(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }).max(60);
+    let hz = monitor_hz(output_monitor(0)).max(60);
     PRIMARY_HZ.store(hz, Ordering::Relaxed);
     hz
 }
 
+pub fn monitor_of(hwnd: HWND) -> isize {
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize }
+}
+
 /// Sampled when widget visibility is checked, never on the drawing hot path.
 pub fn display_clock(hwnd: HWND) -> (u32, isize) {
-    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    (monitor_hz(mon), mon.0 as isize)
+    let mon = monitor_of(hwnd);
+    (monitor_hz(HMONITOR(mon as _)), mon)
 }
 
 pub fn weather_monitor(clock: (u32, isize)) {
@@ -232,9 +262,13 @@ pub fn weather_monitor(clock: (u32, isize)) {
     WEATHER_MONITOR.store(clock.1, Ordering::Relaxed);
 }
 
+fn output_monitor(monitor: isize) -> HMONITOR {
+    if monitor == 0 { unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } } else { HMONITOR(monitor as _) }
+}
+
 fn output(monitor: isize) -> Option<IDXGIOutput> {
     unsafe {
-        let mon = if monitor == 0 { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) } else { HMONITOR(monitor as _) };
+        let mon = output_monitor(monitor);
         let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut ai = 0;
         while let Ok(a) = f.EnumAdapters1(ai) {
@@ -255,6 +289,18 @@ fn output(monitor: isize) -> Option<IDXGIOutput> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn calendar_follows_its_display_even_with_weather() {
+        for weather in [false, true] {
+            let pace = Pace::widgets(weather, Some(2));
+            assert_eq!(pace, Pace::Calendar(2));
+            assert!(!pace.throttled());
+        }
+        assert!(Pace::widgets(false, None).throttled());
+        assert_eq!(Pace::widgets(true, None), Pace::Weather);
+        assert!(!Pace::widgets(true, None).throttled());
+    }
 
     #[test]
     fn waits_that_are_none() {

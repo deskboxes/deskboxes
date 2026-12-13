@@ -371,13 +371,46 @@ pub fn lift_shadow(dc: &Dc, rc: Rect, rad: f32, k: f32) -> R<()> {
 // ------------------------------------------------------------------ the surface
 
 impl App {
+    /// A ring filled `f` of the way round from the top, clockwise.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn widget_ring(&self, dc: &Dc, cx: f32, cy: f32, rad: f32, f: f32, c: Color, look: &Look) -> r::R<()> {
+        r::stroke_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, alpha(c, 0.18), 6.0)?;
+        let f = f.clamp(0.0, 1.0);
+        if f <= 0.002 {
+            return Ok(());
+        }
+        let n = (f * 72.0).ceil().max(2.0) as usize;
+        let pts: Vec<(f32, f32)> = (0..=n)
+            .map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2 + f * std::f32::consts::TAU * i as f32 / n as f32;
+                (cx + rad * a.cos(), cy + rad * a.sin())
+            })
+            .collect();
+        let g = polyline(&self.gpu.factory, &pts, false)?;
+        let sh = self.shapes()?;
+        dc.stroke(r::Shape::Path(g), Paint::linear(cx, cy - rad, cx, cy + rad, &[
+            (0.0, c), (1.0, mix(c, look.fg, 0.24)),
+        ]), 6.0, Some(&sh.round))
+    }
+
     /// A widget's glass, as a box's Mica is made: the blurred wallpaper under it, a luminosity
     /// layer that evens out bright and dark spots, the tint, a hairline edge. `rad` = half the
     /// width: a disc.
     pub(super) fn glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
         self.glass_backdrop(dc, rc, rad, look)?;
-        r::fill_round(dc, rf(rc), rad, Color { a: look.opacity.clamp(0.0, 1.0), ..look.tint })?;
-        glass_outline(dc, rc, rad, look.light)
+        if self.settings.widget_accent_glass {
+            // Light catches the upper corner. Keep opacity constant across the pane so the
+            // wallpaper and the user's blur setting still do the work underneath.
+            let tint = |amount| Color { a: look.opacity.clamp(0.0, 1.0), ..mix(look.tint, look.accent, amount) };
+            let wash = Paint::radial(rc.x + rc.w * 0.1, rc.y, rc.w.max(rc.h) * 0.94, 0.0, 0.0, &[
+                (0.0, tint(if look.light { 0.10 } else { 0.15 })),
+                (1.0, tint(0.0)),
+            ]);
+            fill_round_b(dc, rc, rad, &wash)?;
+        } else {
+            r::fill_round(dc, rf(rc), rad, Color { a: look.opacity.clamp(0.0, 1.0), ..look.tint })?;
+        }
+        self.glass_outline(dc, rc, rad, look.light)
     }
 
     pub(super) fn glass_backdrop(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
@@ -402,9 +435,18 @@ impl App {
         };
         r::translated(dc, at.0, at.1, || dc.shadowed(&cl))
     }
-}
 
-pub(super) fn glass_outline(dc: &Dc, rc: Rect, rad: f32, light: bool) -> R<()> {
-    let edge = if light { rgba(0, 0, 0, 0.10) } else { rgba(255, 255, 255, 0.12) };
-    r::stroke_round(dc, rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0), edge, 1.0)
+    pub(super) fn glass_outline(&self, dc: &Dc, rc: Rect, rad: f32, light: bool) -> R<()> {
+        if !self.settings.widget_accent_glass {
+            let edge = if light { rgba(0, 0, 0, 0.10) } else { rgba(255, 255, 255, 0.12) };
+            return r::stroke_round(dc, rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0), edge, 1.0);
+        }
+        let (top, bottom) = if light {
+            (rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.16))
+        } else {
+            (rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.075))
+        };
+        let rim = Paint::linear(rc.x, rc.y, rc.x, rc.bottom(), &[(0.0, top), (1.0, bottom)]);
+        dc.stroke(Shape::Round(rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0)), rim, 1.0, None)
+    }
 }

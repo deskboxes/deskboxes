@@ -111,11 +111,12 @@ impl App {
         let st = self.photos_of(w.id);
         let Some((path, bmp)) = st.and_then(|s| s.cur.as_ref()) else {
             // Nothing to show yet, or nothing there.
-            gfx::lift_shadow(dc, at, rad, lift)?;
+            gfx::lift_shadow(dc, at, rad, lift.max(shade * super::REST_SHADOW))?;
             self.glass(dc, at, rad, look)?;
             let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-            self.glyph(dc, "\u{EB9F}", 28.0, cx, cy - 18.0, look.fg3)?;
-            if st.map(|s| s.listed && s.files.is_empty()).unwrap_or(false) {
+            let empty = st.is_some_and(|s| s.listed && s.files.is_empty());
+            self.widget_mark(dc, "\u{EB9F}", cx, if empty { cy - 23.0 } else { cy }, look)?;
+            if empty {
                 let folder = st.map(|s| s.key.split('|').next().unwrap_or("").to_string()).unwrap_or_default();
                 let name = std::path::Path::new(&folder).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(folder);
                 let t = format!("{} {name}", tr(l, "No pictures in", "Brak zdjęć w folderze"));

@@ -16,7 +16,7 @@
 //! each glides to its place (`side_pos`).
 
 use super::{dims, tr, Bg, Look, KINDS};
-use crate::app::{ease_out, lerp_rect, radius, App, Drag, Hit, SCROLL_S};
+use crate::app::{ease_out, lerp_rect, widget_default_radius, App, Drag, Hit, SCROLL_S};
 use crate::scrollbar::{Bar, Track, ZONE_W};
 use deskboxes_core::*;
 use deskboxes_render as r;
@@ -440,7 +440,7 @@ impl App {
         let left = self.layout.sidebar.left;
         let edge = if left { panel.x + 4.0 } else { panel.right() - 4.0 };
         let zone = if left { Rect::new(strip.x, panel.y, edge + ZONE_W - strip.x, panel.h) } else { Rect::new(edge - ZONE_W, panel.y, strip.right() - edge + ZONE_W, panel.h) };
-        let inset = radius() + 4.0;
+        let inset = widget_default_radius() + 4.0;
         Some(Track { zone, y: panel.y + inset, h: (panel.h - 2.0 * inset).max(1.0), view: panel.h, max, s: self.side_scroll_shown(), edge, at_right: !left })
     }
 
@@ -894,7 +894,7 @@ impl App {
 
     /// Its corners (Settings › Widgets: the sidebar's look).
     fn side_radius(&self) -> f32 {
-        self.layout.sidebar.look.get("radius").and_then(|v| v.parse::<f32>().ok()).map(|r| r.clamp(0.0, 24.0)).unwrap_or(radius() + 4.0)
+        self.layout.sidebar.look.get("radius").and_then(|v| v.parse::<f32>().ok()).map(|r| r.clamp(0.0, 24.0)).unwrap_or(widget_default_radius() + 4.0)
     }
 
     /// The sidebar (over the boxes and icons) or its handle; its widgets in it.
@@ -1151,10 +1151,10 @@ impl App {
         let screens: Vec<Value> = if self.multi_screen() { self.screens.iter().enumerate().map(|(i, sc)| json!({ "id": i, "name": self.screen_title(&sc.mon.id) })).collect() } else { vec![] };
         let look = |k: &str| s.look.get(k).cloned().unwrap_or_default();
         let num = |k: &str, d: f64| s.look.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
-        let st = &self.settings.default_style;
+        let st = self.settings.widget_style();
         json!({ "on": s.on, "pinned": s.pinned, "left": s.left, "click": s.click, "screen": self.side_screen(), "screens": screens, "count": s.widgets.len(),
                 "look": { "bg": look("bg"), "color": look("color"), "opacity": num("opacity", if look("bg") == "scheme" { 0.9 } else { st.opacity as f64 }), "blur": num("blur", st.blur as f64),
-                          "radius": num("radius", (radius() + 4.0) as f64), "radiusDef": (radius() + 4.0) as f64, "shadow": look("shadow") != "off",
+                          "radius": num("radius", (widget_default_radius() + 4.0) as f64), "radiusDef": (widget_default_radius() + 4.0) as f64, "shadow": look("shadow") != "off",
                           "scheme": if look("scheme").is_empty() { "window".to_string() } else { look("scheme") }, "schemeWidgets": look("schemeWidgets") != "off",
                           "schemeAccent": self.side_scheme_accent(),
                           "accents": self.side_scheme_accents(), "schemeOk": self.side_scheme().is_some(),
@@ -1207,9 +1207,9 @@ impl App {
                 if !matches!(k.as_str(), "bg" | "color" | "opacity" | "blur" | "radius" | "shadow" | "scheme" | "schemeAccent" | "schemeWidgets" | "margin" | "gap" | "outline" | "outlineColor" | "outlineW") {
                     return;
                 }
-                // (Its own glass starts from the boxes' look.)
+                // (Its own glass starts from the widget defaults.)
                 if k == "bg" && v == "glass" && !self.layout.sidebar.look.contains_key("opacity") {
-                    let st = self.settings.default_style.clone();
+                    let st = self.settings.widget_style().clone();
                     self.layout.sidebar.look.insert("opacity".into(), st.opacity.to_string());
                     self.layout.sidebar.look.insert("blur".into(), st.blur.to_string());
                     if let Some(c) = st.color {

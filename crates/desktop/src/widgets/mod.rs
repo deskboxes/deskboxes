@@ -32,7 +32,7 @@ mod weather;
 pub use data::Got;
 pub use sidebar::T_SIDEBAR;
 
-use crate::app::{accent, ease_out, radius, App, Drag, Hit};
+use crate::app::{accent, ease_out, widget_default_radius, App, Drag, Hit};
 use deskboxes_core::pages as pg;
 use deskboxes_core::*;
 use deskboxes_i18n::Lang;
@@ -66,7 +66,7 @@ pub fn tr(l: Lang, en: &'static str, pl: &'static str) -> &'static str {
 /// What a widget sits on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bg {
-    /// The boxes' glass (Settings › New boxes' color, transparency and blur).
+    /// Shared widget glass, optionally linked to boxes.
     Boxes,
     /// Glass of its own color, transparency and blur.
     Glass,
@@ -344,15 +344,15 @@ pub fn bg_of(w: &Widget) -> Bg {
         "boxes" => Bg::Boxes,
         "glass" => Bg::Glass,
         "none" => Bg::None,
-        // (A clock floats on the wallpaper; the others sit on the boxes' glass.)
+        // (A clock floats on the wallpaper; the others share the widget defaults.)
         _ if w.kind == "clock" => Bg::None,
         _ => Bg::Boxes,
     }
 }
 
-/// Its corners: its own, else the boxes'.
+/// Its corners: its own, else the widget defaults.
 pub fn widget_radius(w: &Widget) -> f32 {
-    w.opt("radius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| radius())
+    w.opt("radius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| widget_default_radius())
 }
 
 /// How far the widgets laid out from their edges (a heading 12 DIPs in, rows under it) move in
@@ -456,7 +456,7 @@ impl App {
         let auto = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
         let (tint, own, opacity, blur) = if let Some(p) = paper { (p, true, 1.0, 0.0) } else { match bg {
             Bg::Boxes => {
-                let st = &self.settings.default_style;
+                let st = self.settings.widget_style();
                 (st.color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto), st.color.is_some(), st.opacity, st.blur)
             }
             Bg::Glass => {
@@ -720,13 +720,18 @@ impl App {
         } else {
             // (Resting, a soft shadow; lifted, a deeper one.)
             gfx::lift_shadow(dc, at, rad, if shadow { lift.max(REST_SHADOW) } else { lift })?;
-            if notes::paper(w).is_some() {
+            if let Some(paper) = notes::paper(w) {
                 let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;
-                gfx::masked(dc, &g, at, || self.glass(dc, at, rad, &look))?;
-            } else if w.kind == "weather" && !still && self.weather_has_scene(w) {
+                gfx::fill_c(dc, &g, paper)?;
+                gfx::masked(dc, &g, at, || self.glass_outline(dc, at, rad, look.light))?;
+            } else if w.kind == "weather" {
                 self.glass_backdrop(dc, at, rad, &look)?;
-                self.paint_weather_scene(dc, w, at, rad, &look)?;
-                gfx::glass_outline(dc, at, rad, look.light)?;
+                if !still && self.weather_has_scene(w) {
+                    self.paint_weather_scene(dc, w, at, rad, &look)?;
+                } else {
+                    r::fill_round(dc, rf(at), rad, gfx::alpha(look.tint, look.opacity))?;
+                }
+                self.glass_outline(dc, at, rad, look.light)?;
             } else if w.kind == "media" && !still {
                 self.paint_media_surface(dc, w, at, rad, &look)?;
             } else {
@@ -884,7 +889,7 @@ impl App {
             "ai" => self.ai_parts(w, rc),
             "controls" => self.controls_parts(w, rc),
             "clipboard" => self.clip_parts(w, rc),
-            "github" => self.github_parts(w, rc),
+            "github" => self.github_parts(rc),
             "weather" => self.weather_parts(w, rc),
             "todo" => self.todo_parts(w, rc),
             "media" => self.media_parts(w, rc),
@@ -1041,8 +1046,8 @@ impl App {
             return true;
         }
         if pr.part == Some(Part::Timeline) {
-            if let Some(w) = self.widget_by_id(pr.id).filter(|_| pr.scrub_x.is_some()) {
-                self.media_seek(w, pr.rect, p.x - pr.rect.x);
+            if let Some(w) = self.widget_by_id(pr.id).filter(|_| pr.scrub_x.is_some()).cloned() {
+                self.media_seek(&w, pr.rect, p.x - pr.rect.x);
             }
             self.widget_move(p);
             self.invalidate_local();
@@ -1390,7 +1395,7 @@ impl App {
 
     /// Only how a widget shows changed (a task dragged, a note scrolled): drawn again, nothing
     /// asked for or told.
-    pub(super) fn widget_redraw(&mut self) {
+    pub(crate) fn widget_redraw(&mut self) {
         self.wid.gen += 1;
         self.invalidate();
     }
@@ -1653,6 +1658,7 @@ impl App {
         let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
         self.wid.drawn_at = at;
         let now = Instant::now();
+        let seek_due = self.media_seek_deadline(now);
         let mut services = WidgetServices::default();
         let (mut any, mut secs, mut media) = (false, false, false);
         // How soon the moving pictures go on, on any screen that shows some.
@@ -1777,6 +1783,9 @@ impl App {
         // The next tick: the next second (a clock with seconds), else the next minute; a
         // picture due sooner sooner.
         let mut ms = if secs || n.s >= 60 { 1000 - n.ms as u64 + 5 } else { (60 - n.s as u64) * 1000 - n.ms as u64 + 20 };
+        if let Some(t) = seek_due {
+            ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 5);
+        }
         if let Some(t) = photo_due {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
@@ -2084,7 +2093,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.calendar, &self.settings.sources, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found())).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found())).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -2095,11 +2104,11 @@ impl App {
             .iter()
             .chain(self.layout.sidebar.widgets.iter())
             .map(|w| {
-                // (Until changed here, its glass is the boxes' default: shown as its own.)
+                // (Until changed here, its glass is the shared widget default.)
                 let style = match bg_of(w) {
                     Bg::Glass => json!({ "color": w.opt("color"), "opacity": w.opt("opacity").parse::<f32>().unwrap_or(0.6), "blur": w.opt("blur").parse::<f32>().unwrap_or(60.0) }),
                     _ => {
-                        let st = &self.settings.default_style;
+                        let st = self.settings.widget_style();
                         json!({ "color": hex_of(st), "opacity": st.opacity, "blur": st.blur })
                     }
                 };
@@ -2161,6 +2170,10 @@ impl App {
         json!({
             "list": list,
             "sidebar": self.side_json(),
+            "accentGlass": self.settings.widget_accent_glass,
+            "matchBoxes": self.settings.widget_match_boxes,
+            "radius": self.settings.widget_radius(),
+            "default": { "color": hex_of(self.settings.widget_style()), "opacity": self.settings.widget_style().opacity, "blur": self.settings.widget_style().blur },
             "focus": self.wid.focus.take(),
             "eventDate": self.wid.event_date.take(),
             "focusSources": std::mem::take(&mut self.wid.focus_sources),
@@ -2186,6 +2199,24 @@ impl App {
             _ => String::new(),
         };
         match key {
+            "matchBoxes" => {
+                self.settings.widget_match_boxes = s == "1";
+                crate::app::set_look_metrics(&self.settings);
+                self.save_settings_soon();
+                self.widget_redraw();
+                if self.multi_screen() {
+                    self.for_each_screen(|a| a.ensure_backdrops());
+                } else {
+                    self.ensure_backdrops();
+                }
+                self.send_settings(false, None);
+            }
+            "accentGlass" => {
+                self.settings.widget_accent_glass = s == "1";
+                self.save_settings_soon();
+                self.widget_redraw();
+                self.send_settings(false, None);
+            }
             "add" => self.add_widget(&s, None),
             "remove" => self.remove_widget(id),
             "size" => self.widget_resize(id, &s),
@@ -2236,15 +2267,15 @@ impl App {
                 let v: Vec<String> = s.split([',', ' ', ';']).map(|x| x.trim().to_uppercase()).filter(|x| !x.is_empty()).take(8).collect();
                 self.widget_set_opt(id, "symbols", &v.join(","));
             }
-            // On: its own glass again if it had one, else the boxes'.
+            // On: its own glass again if it had one, else the widget defaults.
             "background" => {
                 let own = self.widget_by_id(id).map(|w| ["color", "opacity", "blur"].iter().any(|k| !w.opt(k).is_empty())).unwrap_or(false);
                 self.widget_set_opt(id, "bg", if s != "1" { "none" } else if own { "glass" } else { "boxes" });
             }
-            // A change to the boxes' glass it had makes it its own (starting from theirs).
+            // Start with the effective defaults when customizing a widget.
             "color" | "opacity" | "blur" => {
                 if self.widget_by_id(id).map(bg_of) != Some(Bg::Glass) {
-                    let st = &self.settings.default_style;
+                    let st = self.settings.widget_style();
                     let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("bg", "glass".to_string())];
                     let all: Vec<(&str, &str)> = own.iter().map(|(k, v)| (*k, if *k == key { s.as_str() } else { v.as_str() })).collect();
                     self.widget_set_opts(id, &all);
@@ -2376,13 +2407,41 @@ impl App {
         deskboxes_i18n::widget_text(self.lang, key)
     }
 
-    fn widget_heading(&self, dc: &Dc, key: &str, rc: Rect, look: &Look) -> r::R<()> {
-        self.text(dc, self.widget_label(key), gfx::Face::Text, 15.0, 600, 12.0, 26.0, 0.0, rc.w - 24.0, look.fg).map(|_| ())
+    /// Keep a trailing action clear, dropping the icon first on narrow tiles.
+    fn widget_heading(&self, dc: &Dc, key: &str, glyph: &str, right: f32, look: &Look) -> r::R<()> {
+        let title = self.widget_label(key);
+        let width = right - 12.0;
+        let size = if width >= 138.0 { 15.0 } else { 13.0 };
+        let icon = self.text_width(title, gfx::Face::Text, size, 600) + 24.0 <= width;
+        let x = if icon {
+            self.glyph(dc, glyph, 16.0, 20.0, 21.0, look.accent)?;
+            36.0
+        } else {
+            12.0
+        };
+        let size = if self.text_width(title, gfx::Face::Text, size, 600) > right - x { 11.5 } else { size };
+        self.text(dc, title, gfx::Face::Text, size, 600, x, 21.0 + size * 0.35, 0.0, right - x, look.fg).map(|_| ())
     }
 
-    fn widget_button(&self, dc: &Dc, text: &str, at: Rect, look: &Look) -> r::R<()> {
-        r::fill_round(dc, rf(at), 5.0, look.line)?;
+    fn widget_hot(&self, id: u32, part: Part) -> bool {
+        self.wid.hover.is_some_and(|(h, _)| h == id) && self.wid.hover_part == Some(part)
+    }
+
+    fn widget_button_face(&self, dc: &Dc, at: Rect, hot: bool, look: &Look) -> r::R<()> {
+        let fill = gfx::alpha(look.accent, if hot { 0.25 } else { 0.12 });
+        r::fill_round(dc, rf(at), 6.0, fill)?;
+        r::stroke_round(dc, rf(at.inflate(-0.5)), 5.5, if hot { gfx::alpha(look.accent, 0.6) } else { look.line }, 1.0)
+    }
+
+    fn widget_button(&self, dc: &Dc, text: &str, at: Rect, hot: bool, look: &Look) -> r::R<()> {
+        self.widget_button_face(dc, at, hot, look)?;
         self.text(dc, text, gfx::Face::Text, 11.5, 600, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.0, 0.5, at.w - 6.0, look.fg).map(|_| ())
+    }
+
+    /// The empty state uses the same accent as the live controls.
+    fn widget_mark(&self, dc: &Dc, glyph: &str, cx: f32, cy: f32, look: &Look) -> r::R<()> {
+        r::fill_round(dc, r::rect(cx - 22.0, cy - 22.0, 44.0, 44.0), 22.0, gfx::alpha(look.accent, 0.13))?;
+        self.glyph(dc, glyph, 22.0, cx, cy, look.accent)
     }
 
     fn widget_copy_lines(&self, dc: &Dc, key: &str, at: Rect, look: &Look) -> r::R<()> {
@@ -2407,17 +2466,17 @@ impl App {
         Ok(())
     }
 
-    /// Nothing to show yet: a faint glyph and what to do, centered under the heading (as the
+    /// Nothing to show yet: an accent glyph and what to do, centered under the heading (as the
     /// photo frame without pictures).
     fn widget_empty(&self, dc: &Dc, glyph: &str, key: &str, rc: Rect, look: &Look) -> r::R<()> {
         let at = Rect::new(0.0, 40.0, rc.w, rc.h - 40.0);
-        self.widget_empty_in(dc, key, at, look, |cx, cy| self.glyph(dc, glyph, 24.0, cx, cy, look.fg3))
+        self.widget_empty_in(dc, key, at, look, |cx, cy| self.widget_mark(dc, glyph, cx, cy, look))
     }
 
     fn widget_empty_in(
         &self, dc: &Dc, key: &str, at: Rect, look: &Look, draw_mark: impl FnOnce(f32, f32) -> r::R<()>,
     ) -> r::R<()> {
-        let w = at.w - 32.0;
+        let w = at.w - 24.0;
         let mut lines: Vec<String> = Vec::new();
         for word in self.widget_label(key).split_whitespace() {
             match lines.last_mut() {
@@ -2429,22 +2488,26 @@ impl App {
             }
         }
         let lines = &lines[..lines.len().min(if at.h < 140.0 { 3 } else { 4 })];
-        let block = 30.0 + 15.0 * lines.len() as f32;
+        let icon = if at.h < 94.0 { 30.0 } else { 54.0 };
+        let block = icon + 15.0 * lines.len() as f32;
         let top = at.y + ((at.h - block) / 2.0).max(0.0);
         let cx = at.x + at.w / 2.0;
-        draw_mark(cx, top + 10.0)?;
+        draw_mark(cx, top + (icon - 10.0) / 2.0)?;
         for (i, l) in lines.iter().enumerate() {
-            self.text(dc, l, gfx::Face::Text, 11.5, 400, cx, top + 40.0 + i as f32 * 15.0, 0.5, w, look.fg2)?;
+            self.text(dc, l, gfx::Face::Text, 11.5, 400, cx, top + icon + 11.0 + i as f32 * 15.0, 0.5, w, look.fg2)?;
         }
         Ok(())
     }
 }
 
 fn widget_bar(dc: &Dc, at: Rect, progress: f32, color: Color, look: &Look) -> r::R<()> {
-    r::fill_round(dc, rf(at), at.h / 2.0, look.line)?;
+    r::fill_round(dc, rf(at), at.h / 2.0, mix(look.line, gfx::alpha(color, 0.19), 0.5))?;
     let width = (at.w * progress.clamp(0.0, 1.0)).max(0.0);
     if width > 0.0 {
-        r::fill_round(dc, rf(Rect::new(at.x, at.y, width, at.h)), (at.h / 2.0).min(width / 2.0), color)?;
+        let brush = r::Paint::linear(at.x, at.y, at.right(), at.y, &[
+            (0.0, gfx::alpha(color, 0.72)), (1.0, color),
+        ]);
+        gfx::fill_round_b(dc, Rect::new(at.x, at.y, width, at.h), (at.h / 2.0).min(width / 2.0), &brush)?;
     }
     Ok(())
 }
