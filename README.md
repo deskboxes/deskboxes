@@ -6,7 +6,7 @@
 </p>
 
 <h1 align="center">
-  <img src="res/deskboxes-256.png" alt="" height="40" align="center">
+  <img src="docs/media/readme-icon.png" alt="" height="40" align="center">
   <span>Deskboxes</span>
 </h1>
 
@@ -69,7 +69,7 @@ Deskboxes only changes how your icons are shown. Your files stay where they are,
 
 ### Widgets
 
-Put widgets on your wallpaper with a right-click on the desktop › **Deskboxes › Add widget**, or in **Settings › Widgets**. Icons keep clear of them, and each desktop page has its own.
+Put widgets on your wallpaper from the widget gallery: right-click the desktop › **Deskboxes › Widgets**, or **Settings › Widgets**. Icons keep clear of them, and each desktop page has its own.
 
 | Widget | What it shows |
 | --- | --- |
@@ -106,7 +106,7 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 - **Hide all.** Double-click an empty spot to show only the wallpaper.
 - **Icon looks.** Tint icons, or let them blend into the wallpaper until you point at them.
 - **Selection styles.** Choose how icons look when you point at them and select them: five styles, or your own colors, corners, outline and animation.
-- **Saved layouts.** Save how your boxes are arranged and go back to it, or to any of the last seven days.
+- **Saved layouts.** Save how your boxes are arranged, under a name and with a picture of it, and go back to it, or to any of the last seven days.
 - **Move to another PC.** Export boxes, pages, rules and settings to one file and import it on the new PC.
 - **Locks.** Stop boxes and icons from being moved or resized by accident.
 - **Privacy mode.** Hide icon names and pictures, box titles, the weather widget's place, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time, AI usage and clipboard widgets show, when someone is looking over your shoulder. Choose what it hides in Settings › Desktop › Locks and privacy; it fades in and out quickly, or at once if you turn that off.
@@ -137,7 +137,7 @@ Deskboxes starts when you sign in, and installed copies update themselves (Setti
 <summary><strong>Turn off, uninstall, and bring the icons back</strong></summary>
 <br>
 
-- **Turn off:** right-click the desktop › Deskboxes › Deskboxes settings › General › Turn off Deskboxes. To turn it back on, right-click the desktop › Turn on Deskboxes.
+- **Turn off:** right-click the desktop › Deskboxes › Turn off Deskboxes (it asks first), or Settings › General › Turn off Deskboxes. To turn it back on, right-click the desktop › Turn on Deskboxes.
 - **Uninstall:** Windows Settings › Apps › Installed apps › Deskboxes. Windows' own desktop icons come back as they were.
 - **Icons gone?** If Deskboxes ever leaves the desktop without icons, this command brings Windows' own icons back:
 
