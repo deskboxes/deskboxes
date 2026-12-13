@@ -13,8 +13,8 @@ Two parts:
 - **Without our files:** right-click the desktop → View → Show desktop icons. That is Windows' own
   setting, and Deskboxes only switches it.
 - **Uninstall:** `deskboxes --uninstall`. It restores the icons and removes the autostart entry.
-- **Turn off without uninstalling:** the desktop background menu → Deskboxes → Disable
-  Deskboxes. It stays off across reboots (autostart does not bring it back). Starting Deskboxes
+- **Turn off without uninstalling:** the desktop background menu → Deskboxes → Deskboxes
+  settings → App → Disable Deskboxes. It stays off across reboots (autostart does not bring it back). Starting Deskboxes
   from the Start menu, or setup's "Open Deskboxes now", turns it on again (`--enable`).
 - **Layout and data live in:**
   - `%APPDATA%\Deskboxes\` for settings, layouts and backups
