@@ -232,7 +232,9 @@ pub struct WidState {
     stepped: HashMap<(usize, u32), Instant>,
     /// Weather drawn on each vblank, keyed by screen as a sidebar may show on several.
     weather_frames: std::collections::HashSet<(usize, u32)>,
-    weather_clouds: RefCell<[Option<r::Bitmap>; 9]>,
+    weather_clouds: RefCell<[Option<r::Bitmap>; 12]>,
+    weather_exposure: RefCell<HashMap<u32, (u64, r::Bitmap)>>,
+    weather_snow: RefCell<weather::SnowCache>,
     weather_moon: RefCell<Option<r::Bitmap>>,
     /// The AI services' own logos (Claude, Codex): None = not looked for yet.
     pub(super) ai_logos: RefCell<[Option<Option<r::Bitmap>>; 2]>,
@@ -1811,6 +1813,8 @@ impl App {
         s.shadows.get_mut().clear();
         *s.shapes.get_mut() = None;
         *s.weather_clouds.get_mut() = Default::default();
+        *s.weather_exposure.get_mut() = Default::default();
+        *s.weather_snow.get_mut() = Default::default();
         *s.weather_moon.get_mut() = None;
         *s.weather_drops.get_mut() = Default::default();
         *s.weather_rivulets.get_mut() = Default::default();
@@ -1845,6 +1849,7 @@ impl App {
         }
         if !has_weather {
             *s.weather_clouds.get_mut() = Default::default();
+            *s.weather_snow.get_mut() = Default::default();
             *s.weather_moon.get_mut() = None;
             *s.weather_drops.get_mut() = Default::default();
             *s.weather_rivulets.get_mut() = Default::default();
@@ -1858,6 +1863,7 @@ impl App {
             p.prev = None;
         }
         s.shadows.get_mut().retain(|(k, id), _| *k < screens && ids.contains(id));
+        s.weather_exposure.get_mut().retain(|id, _| ids.contains(id));
         s.note_lays.get_mut().retain(|id, _| ids.contains(id));
         s.shown.get_mut().retain(|id, _| ids.contains(&(id & !clock::TAIL)));
         s.cal.retain(|id, _| ids.contains(id));

@@ -2,6 +2,8 @@
 //! The atmospheric background is drawn in `scene`.
 
 mod scene;
+mod snow;
+pub(super) use snow::SnowCache;
 mod rain;
 mod type_style;
 pub(super) use type_style::GlassLetters;
@@ -102,7 +104,7 @@ pub fn condition(l: Lang, code: u32) -> &'static str {
         80 | 81 => tr(l, "Showers", "Przelotne opady"),
         82 => tr(l, "Heavy showers", "Silne przelotne opady"),
         85 | 86 => tr(l, "Snow showers", "Przelotny śnieg"),
-        95 => tr(l, "Thunderstorm", "Burza"),
+        95 | 97 => tr(l, "Thunderstorm", "Burza"),
         96 | 99 => tr(l, "Thunderstorm, hail", "Burza z gradem"),
         _ => "",
     }
@@ -216,8 +218,13 @@ impl App {
                 if !illustrated {
                     self.weather_icon(dc, code, day, rc.w - p - 24.0, 64.0, 50.0, look)?;
                 }
-                text.draw(&deg(wx.temp), Face::Display, 46.0, 400, p - 2.0, 92.0, 0.0, rc.w - 70.0, look.fg)?;
-                text.draw(cond, Face::Text, 12.5, 500, p, 123.0, 0.0, rc.w - 2.0 * p, look.fg)?;
+                let temp = deg(wx.temp);
+                let width = rc.w - if illustrated { 68.0 } else { 77.0 };
+                let size = 46.0 * (width / self.text_width(&temp, Face::Display, 46.0, 400).max(1.0)).min(1.0);
+                text.draw(&temp, Face::Display, size, 400, p - 2.0, 92.0, 0.0, width + 1.0, look.fg)?;
+                let available = rc.w - 2.0 * p;
+                let size = self.condition_size(cond, 12.5, available);
+                text.draw(cond, Face::Text, size, 500, p, 123.0, 0.0, available, look.fg)?;
                 self.hi_lo(&text, &hl, p, 145.0, look)
             })?;
             return Ok(());
@@ -227,7 +234,9 @@ impl App {
         self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
             let tw = text.draw(&deg(wx.temp), Face::Display, 42.0, 400, p - 2.0, 68.0, 0.0, 150.0, look.fg)?;
             let x = p + tw + 10.0;
-            text.draw(cond, Face::Text, 13.0, 500, x, 48.0, 0.0, rc.w * 0.64 - x, look.fg)?;
+            let available = (rc.w * 0.74 - x).max(1.0);
+            let size = self.condition_size(cond, 13.0, available);
+            text.draw(cond, Face::Text, size, 500, x, 48.0, 0.0, available, look.fg)?;
             self.hi_lo(&text, &hl, x, 66.0, look)?;
             if !illustrated {
                 self.weather_icon(dc, code, day, rc.w - p - 21.0, 45.0, 42.0, look)?;
@@ -269,9 +278,10 @@ impl App {
                     Some(lo) => {
                         let a = self.text_width(&t, Face::Text, 13.0, 600);
                         let b = self.text_width(lo, Face::Text, 12.0, 400);
-                        let x = cx - (a + 4.0 + b) / 2.0;
-                        text.draw(&t, Face::Text, 13.0, 600, x, 148.0, 0.0, cw, look.fg)?;
-                        text.draw(lo, Face::Text, 12.0, 400, x + a + 4.0, 148.0, 0.0, cw, look.fg2)?;
+                        let k = ((cw - 3.0) / (a + 4.0 + b)).min(1.0);
+                        let x = cx - (a + 4.0 + b) * k / 2.0;
+                        text.draw(&t, Face::Text, 13.0 * k, 600, x, 148.0, 0.0, cw, look.fg)?;
+                        text.draw(lo, Face::Text, 12.0 * k, 400, x + (a + 4.0) * k, 148.0, 0.0, cw, look.fg2)?;
                     }
                     None => {
                         text.draw(&t, Face::Text, 13.0, 600, cx, 148.0, 0.5, cw, look.fg)?;
@@ -290,7 +300,7 @@ impl App {
         let hi = days.iter().map(|d| d.max).fold(f32::MIN, f32::max);
         let f = units(w) == "f";
         let c_of = |t: f32| if f { (t - 32.0) / 1.8 } else { t };
-        let (bx0, bx1) = (p + 168.0, rc.w - p - 40.0);
+        let (bx0, bx1) = (p + 176.0, rc.w - p - 40.0);
         for (i, d) in days.iter().enumerate() {
             let y = 166.0 + i as f32 * 35.0;
             let e = step(0.4 + i as f32 * 0.07);
@@ -325,6 +335,11 @@ impl App {
             })?;
         }
         Ok(())
+    }
+
+    fn condition_size(&self, cond: &str, preferred: f32, available: f32) -> f32 {
+        let width = self.text_width(cond, Face::Text, preferred, 500);
+        (preferred * (available - 1.0) / width.max(1.0)).clamp(10.5, preferred)
     }
 
     /// Today's high and low, each after an arrow.
@@ -369,27 +384,28 @@ impl App {
             let u = s * k;
             let g = blob(f, &[(x - 0.17 * u, y + 0.04 * u, 0.16 * u), (x + 0.03 * u, y - 0.07 * u, 0.22 * u), (x + 0.21 * u, y + 0.06 * u, 0.14 * u)], &[(Rect::new(x - 0.33 * u, y + 0.03 * u, 0.68 * u, 0.17 * u), 0.085 * u)])?;
             let (a, b) = match (dark, look.light) {
-                (true, _) => (rgba(0xB4, 0xBE, 0xCC, 1.0), rgba(0x7E, 0x8B, 0x9E, 1.0)),
+                (true, _) => (rgba(0xE2, 0xEA, 0xF5, 1.0), rgba(0x8B, 0xA3, 0xBF, 1.0)),
                 (false, true) => (rgba(0xFC, 0xFD, 0xFF, 1.0), rgba(0xC4, 0xCE, 0xDB, 1.0)),
                 (false, false) => (rgba(0xFF, 0xFF, 0xFF, 1.0), rgba(0xD5, 0xDC, 0xE6, 1.0)),
             };
-            let br = Paint::linear(x, y - 0.3 * u, x, y + 0.2 * u, &[(0.0, a), (1.0, b)]);
-            fill(dc, &g, &br)?;
-            // (On light glass a white cloud needs its edge.)
+            let br = Paint::linear(x + 0.10 * u, y - 0.26 * u, x, y + 0.22 * u,
+                &[(0.0, a), (0.46, gfx::mix(a, b, 0.22)), (1.0, b)]);
+            // Outline behind the opaque fill so the overlapping lobes have no internal seams.
             if look.light {
-                gfx::stroke_c(dc, &g, rgba(0x40, 0x50, 0x68, 0.22), 1.0, st)?;
+                gfx::stroke_c(dc, &g, rgba(0x40, 0x50, 0x68, 0.32), 1.6, st)?;
             }
+            fill(dc, &g, &br)?;
             Ok(())
         };
         let drops = |dc: &Dc, n: usize, snow: bool| -> r::R<()> {
             for i in 0..n {
-                let x = cx + (i as f32 - 1.0) * s * 0.16;
+                let x = cx + (i as f32 - (n - 1) as f32 * 0.5) * s * 0.16;
                 let y = cy + s * 0.27;
                 if snow {
-                    let c = if look.light { rgba(0x8C, 0xB8, 0xE8, 1.0) } else { rgba(0xF4, 0xF8, 0xFF, 1.0) };
+                    let c = if look.light { rgba(0x45, 0x72, 0x9E, 1.0) } else { rgba(0xF4, 0xF8, 0xFF, 1.0) };
                     r::fill_round(dc, r::rect(x - s * 0.04, y - s * 0.02, s * 0.08, s * 0.08), s * 0.04, c)?;
                 } else {
-                    seg(dc, x + s * 0.03, y - s * 0.04, x - s * 0.03, y + s * 0.1, rgba(0x4F, 0xA8, 0xFF, 1.0), (s * 0.055).max(1.2), st)?;
+                    seg(dc, x + s * 0.03, y - s * 0.04, x - s * 0.03, y + s * 0.1, if look.light { rgba(0x19, 0x68, 0xB6, 1.0) } else { rgba(0x75, 0xCA, 0xFF, 1.0) }, (s * 0.055).max(1.2), st)?;
                 }
             }
             Ok(())
@@ -432,6 +448,21 @@ impl App {
                 let g = polyline(f, &pts, true)?;
                 gfx::fill_c(dc, &g, rgba(0xFF, 0xC8, 0x3D, 1.0))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_forecast_code_has_day_and_night_colors_and_both_labels() {
+        for code in [0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99] {
+            for lang in [Lang::En, Lang::Pl] {
+                assert!(!condition(lang, code).is_empty(), "{code}");
+            }
+            assert_ne!(scene::sky_colors(sky(code), true), scene::sky_colors(sky(code), false));
         }
     }
 }
