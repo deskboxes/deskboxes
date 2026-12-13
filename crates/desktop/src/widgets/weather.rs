@@ -8,7 +8,7 @@ mod rain;
 mod type_style;
 pub(super) use type_style::GlassLetters;
 
-use super::gfx::{self, alpha, blob, crescent, fill, fill_circle_b, polyline, seg, Face};
+use super::gfx::{self, alpha, Face};
 use super::{bg_of, data, on, size_of, Bg, Look, Part};
 use crate::app::{ease_out, App};
 use std::sync::OnceLock;
@@ -70,6 +70,41 @@ enum Sky {
 }
 
 /// WMO weather code → what it looks like.
+/// Forecast symbols, in `Icon` order.
+const ICONS: [&[u8]; 11] = [
+    include_bytes!("../../../../res/weather/icons/clear-day.png"),
+    include_bytes!("../../../../res/weather/icons/clear-night.png"),
+    include_bytes!("../../../../res/weather/icons/mostly-day.png"),
+    include_bytes!("../../../../res/weather/icons/partly-day.png"),
+    include_bytes!("../../../../res/weather/icons/partly-night.png"),
+    include_bytes!("../../../../res/weather/icons/cloudy.png"),
+    include_bytes!("../../../../res/weather/icons/fog.png"),
+    include_bytes!("../../../../res/weather/icons/showers-day.png"),
+    include_bytes!("../../../../res/weather/icons/rain.png"),
+    include_bytes!("../../../../res/weather/icons/snow.png"),
+    include_bytes!("../../../../res/weather/icons/storm.png"),
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Icon { ClearDay, ClearNight, MostlyDay, PartlyDay, PartlyNight, Cloudy, Fog, ShowersDay, Rain, Snow, Storm }
+
+/// The symbol for a WMO weather code, by day or night.
+fn icon_of(code: u32, day: bool) -> Icon {
+    match code {
+        0 if day => Icon::ClearDay,
+        0 => Icon::ClearNight,
+        1 if day => Icon::MostlyDay,
+        2 if day => Icon::PartlyDay,
+        1 | 2 => Icon::PartlyNight,
+        45 | 48 => Icon::Fog,
+        51..=57 | 80..=82 if day => Icon::ShowersDay,
+        51..=57 | 61..=67 | 80..=82 => Icon::Rain,
+        71..=77 | 85 | 86 => Icon::Snow,
+        95..=99 => Icon::Storm,
+        _ => Icon::Cloudy,
+    }
+}
+
 fn sky(code: u32) -> Sky {
     match code {
         0 => Sky::Clear,
@@ -367,99 +402,25 @@ impl App {
         Ok(())
     }
 
-    /// Compact forecast symbol, centered on (cx, cy).
+    /// Compact forecast symbol, centered on (cx, cy), about `s` across: Windows 11's weather
+    /// emoji (res/weather/icons, tools/art/weather_icons.py), the same on light and dark.
     #[allow(clippy::too_many_arguments)]
-    fn weather_icon(&self, dc: &Dc, code: u32, day: bool, cx: f32, cy: f32, s: f32, look: &Look) -> r::R<()> {
-        let kind = sky(code);
-        let f = &self.gpu.factory;
-        let sh = self.shapes()?;
-        let st = &sh.round;
-        let sun = |dc: &Dc, x: f32, y: f32, k: f32| -> r::R<()> {
-            for i in 0..8 {
-                let (sn, cs) = (i as f32 * 45.0).to_radians().sin_cos();
-                let (r0, r1) = (s * 0.3 * k, s * 0.42 * k);
-                seg(dc, x + sn * r0, y - cs * r0, x + sn * r1, y - cs * r1, rgba(0xFF, 0xC1, 0x3B, 1.0), (s * 0.06 * k).max(1.2), st)?;
+    fn weather_icon(&self, dc: &Dc, code: u32, day: bool, cx: f32, cy: f32, s: f32, _look: &Look) -> r::R<()> {
+        let kind = icon_of(code, day);
+        // (The pictures fill their square; the drawn symbols they replace filled about 85 %.)
+        let s = s * 0.9;
+        let px = (s * self.scale).round().clamp(8.0, 512.0) as u32;
+        let mut cache = self.wid.weather_icons.borrow_mut();
+        let b = match cache.get(&(kind as u8, px)) {
+            Some(b) => b.clone(),
+            None => {
+                let b = self.gpu.bitmap(&data::decode_bytes(ICONS[kind as usize], (px, px))?)?;
+                cache.insert((kind as u8, px), b.clone());
+                b
             }
-            let br = Paint::radial(x, y, s * 0.22 * k, -s * 0.05 * k, -s * 0.05 * k, &[(0.0, rgba(0xFF, 0xE0, 0x7A, 1.0)), (1.0, rgba(0xFF, 0xAE, 0x1F, 1.0))]);
-            fill_circle_b(dc, x, y, s * 0.22 * k, &br)
         };
-        let moon = |dc: &Dc, x: f32, y: f32, k: f32| -> r::R<()> {
-            let g = crescent(f, x, y, s * 0.27 * k, (0.42, -0.32))?;
-            // (On light glass a golden moon: a pale one would not show.)
-            let (a, b) = if look.light { (rgba(0xF7, 0xD3, 0x6B, 1.0), rgba(0xDB, 0xA1, 0x32, 1.0)) } else { (rgba(0xFA, 0xF6, 0xE4, 1.0), rgba(0xD6, 0xCF, 0xB0, 1.0)) };
-            let br = Paint::linear(x - s * 0.2 * k, y - s * 0.25 * k, x + s * 0.2 * k, y + s * 0.25 * k, &[(0.0, a), (1.0, b)]);
-            fill(dc, &g, &br)
-        };
-        // (A cloud's puffs and base as one shape: no seams where they overlap.)
-        let cloud = |dc: &Dc, x: f32, y: f32, k: f32, dark: bool| -> r::R<()> {
-            let u = s * k;
-            let g = blob(f, &[(x - 0.17 * u, y + 0.04 * u, 0.16 * u), (x + 0.03 * u, y - 0.07 * u, 0.22 * u), (x + 0.21 * u, y + 0.06 * u, 0.14 * u)], &[(Rect::new(x - 0.33 * u, y + 0.03 * u, 0.68 * u, 0.17 * u), 0.085 * u)])?;
-            let (a, b) = match (dark, look.light) {
-                (true, _) => (rgba(0xE2, 0xEA, 0xF5, 1.0), rgba(0x8B, 0xA3, 0xBF, 1.0)),
-                (false, true) => (rgba(0xFC, 0xFD, 0xFF, 1.0), rgba(0xC4, 0xCE, 0xDB, 1.0)),
-                (false, false) => (rgba(0xFF, 0xFF, 0xFF, 1.0), rgba(0xD5, 0xDC, 0xE6, 1.0)),
-            };
-            let br = Paint::linear(x + 0.10 * u, y - 0.26 * u, x, y + 0.22 * u,
-                &[(0.0, a), (0.46, gfx::mix(a, b, 0.22)), (1.0, b)]);
-            // Outline behind the opaque fill so the overlapping lobes have no internal seams.
-            if look.light {
-                gfx::stroke_c(dc, &g, rgba(0x40, 0x50, 0x68, 0.32), 1.6, st)?;
-            }
-            fill(dc, &g, &br)?;
-            Ok(())
-        };
-        let drops = |dc: &Dc, n: usize, snow: bool| -> r::R<()> {
-            for i in 0..n {
-                let x = cx + (i as f32 - (n - 1) as f32 * 0.5) * s * 0.16;
-                let y = cy + s * 0.27;
-                if snow {
-                    let c = if look.light { rgba(0x45, 0x72, 0x9E, 1.0) } else { rgba(0xF4, 0xF8, 0xFF, 1.0) };
-                    r::fill_round(dc, r::rect(x - s * 0.04, y - s * 0.02, s * 0.08, s * 0.08), s * 0.04, c)?;
-                } else {
-                    seg(dc, x + s * 0.03, y - s * 0.04, x - s * 0.03, y + s * 0.1, if look.light { rgba(0x19, 0x68, 0xB6, 1.0) } else { rgba(0x75, 0xCA, 0xFF, 1.0) }, (s * 0.055).max(1.2), st)?;
-                }
-            }
-            Ok(())
-        };
-        match kind {
-            Sky::Clear if day => sun(dc, cx, cy, 1.0),
-            Sky::Clear => moon(dc, cx, cy, 1.0),
-            Sky::Partly => {
-                if day {
-                    sun(dc, cx - s * 0.12, cy - s * 0.12, 0.78)?;
-                } else {
-                    moon(dc, cx - s * 0.1, cy - s * 0.14, 0.8)?;
-                }
-                cloud(dc, cx + s * 0.06, cy + s * 0.08, 0.82, false)
-            }
-            Sky::Cloudy => {
-                cloud(dc, cx + s * 0.12, cy - s * 0.1, 0.7, true)?;
-                cloud(dc, cx - s * 0.02, cy + s * 0.04, 0.95, false)
-            }
-            Sky::Fog => {
-                cloud(dc, cx, cy - s * 0.08, 0.9, false)?;
-                for (i, wd) in [(0, 0.5), (1, 0.38)] {
-                    let y = cy + s * (0.24 + 0.11 * i as f32);
-                    seg(dc, cx - s * wd / 2.0, y, cx + s * wd / 2.0, y, rgba(0xC9, 0xD1, 0xDB, 1.0), (s * 0.06).max(1.2), st)?;
-                }
-                Ok(())
-            }
-            Sky::Drizzle | Sky::Rain => {
-                cloud(dc, cx, cy - s * 0.1, 0.95, kind == Sky::Rain)?;
-                drops(dc, if kind == Sky::Rain { 3 } else { 2 }, false)
-            }
-            Sky::Snow => {
-                cloud(dc, cx, cy - s * 0.1, 0.95, false)?;
-                drops(dc, 3, true)
-            }
-            Sky::Storm => {
-                cloud(dc, cx, cy - s * 0.12, 0.95, true)?;
-                let u = s;
-                let pts = [(cx + 0.02 * u, cy + 0.02 * u), (cx - 0.1 * u, cy + 0.24 * u), (cx - 0.01 * u, cy + 0.24 * u), (cx - 0.06 * u, cy + 0.42 * u), (cx + 0.12 * u, cy + 0.17 * u), (cx + 0.03 * u, cy + 0.17 * u), (cx + 0.09 * u, cy + 0.02 * u)];
-                let g = polyline(f, &pts, true)?;
-                gfx::fill_c(dc, &g, rgba(0xFF, 0xC8, 0x3D, 1.0))
-            }
-        }
+        r::draw_bitmap(dc, &b, r::rect(cx - s / 2.0, cy - s / 2.0, s, s), 1.0);
+        Ok(())
     }
 }
 
@@ -474,6 +435,10 @@ mod tests {
                 assert!(!condition(lang, code).is_empty(), "{code}");
             }
             assert_ne!(scene::sky_colors(sky(code), true), scene::sky_colors(sky(code), false));
+            // A symbol for every code; the sun only by day, the moon only by night.
+            let (d, n) = (icon_of(code, true), icon_of(code, false));
+            assert!(!matches!(n, Icon::ClearDay | Icon::MostlyDay | Icon::PartlyDay | Icon::ShowersDay), "{code}");
+            assert!(!matches!(d, Icon::ClearNight | Icon::PartlyNight), "{code}");
         }
     }
 }
