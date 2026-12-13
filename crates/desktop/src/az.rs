@@ -238,7 +238,7 @@ impl App {
 
     /// The box whose letter bar is under `p`.
     pub fn az_bar_at(&self, p: Pt) -> Option<u32> {
-        let b = self.layout.boxes.iter().rev().find(|b| self.shown_rect(b).contains(p))?;
+        let (b, _) = self.box_at(p, 0.0, None)?;
         let bar = self.az_bar(b)?;
         let letters = self.az_letters(b);
         let (first, last) = (letters.first()?.2, letters.last()?.2);

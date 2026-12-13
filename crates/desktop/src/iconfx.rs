@@ -235,7 +235,7 @@ impl App {
     /// The pointer moved: the box it is on brings its icons back.
     pub fn blend_pointer(&mut self, p: Pt) {
         // From where its resize edge starts, just outside it (as `hit_test`).
-        let on = self.layout.boxes.iter().rev().find(|b| self.shown_rect(b).inflate(crate::app::EDGE / 2.0).contains(p)).map(|b| b.id);
+        let on = self.box_at(p, crate::app::EDGE / 2.0, None).map(|(b, _)| b.id);
         // The box whose menu is up stays as if pointed at until the menu closes.
         let on = self.menu_open_box().or(on);
         if on != self.blend_hover.0 {

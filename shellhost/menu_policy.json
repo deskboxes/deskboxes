@@ -82,7 +82,7 @@
           "New": "windows.newitem", "Windows.CompressTo": "Windows.Zip.Action", "arrange": "SortBy",
           "view": "View", "groupby": "windows.groupbycolumn", "Display": "DisplaySettings",
           "opencontaining": "windows.shortcut.opencontaining", "pastelink": "windows.pasteshortcut",
-          "createlink": "link"
+          "createlink": "link", "showMoreOptions": "expandtoclassic"
         }
       },
       "glyphs": {

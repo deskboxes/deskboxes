@@ -172,6 +172,10 @@ pub struct ScreenRt {
     pub label_bmps: deskboxes_core::fast::FastMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
     pub frame_ok: bool,
     pub moved: crate::app::Motion,
+    // Stepping rolls on one screen removes stale boxes from its map.
+    open_t: HashMap<u32, f32>,
+    anim_last: Option<Instant>,
+    anim_roll: bool,
     pub page_anim: Option<crate::pages::Slide>,
     pub page_other: Option<u32>,
     pub page_pill: Option<crate::pages::Pill>,
@@ -205,6 +209,9 @@ impl ScreenRt {
             label_bmps: Default::default(),
             frame_ok: false,
             moved: Default::default(),
+            open_t: Default::default(),
+            anim_last: None,
+            anim_roll: false,
             page_anim: None,
             page_other: None,
             page_pill: None,
@@ -245,6 +252,9 @@ impl App {
         std::mem::swap(&mut self.label_bmps, &mut s.label_bmps);
         std::mem::swap(&mut self.frame_ok, &mut s.frame_ok);
         std::mem::swap(&mut self.moved, &mut s.moved);
+        std::mem::swap(&mut self.open_t, &mut s.open_t);
+        std::mem::swap(&mut self.anim_last, &mut s.anim_last);
+        std::mem::swap(&mut self.anim_roll, &mut s.anim_roll);
         std::mem::swap(&mut self.pages.anim, &mut s.page_anim);
         std::mem::swap(&mut self.pages.other, &mut s.page_other);
         std::mem::swap(&mut self.pages.pill, &mut s.page_pill);
