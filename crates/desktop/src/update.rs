@@ -330,7 +330,18 @@ fn set_status(f: impl FnOnce(&mut Status)) {
 }
 
 fn load_state(dir: &Path) -> State {
-    std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let mut st: State = std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // Setup writes a fresh exe. A cached release of the same version from before
+    // that install would immediately replace a manually installed dev build.
+    // Let a fresh feed check offer it again, with its own two attempts.
+    if dev_build() && st.pending.as_ref().is_some_and(|p| !newer(&p.version, current()) && !newer(current(), &p.version)) {
+        let installed = std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified());
+        if installed.is_ok_and(|t| st.last_check < t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()) {
+            st.pending = None;
+            st.attempts = 0;
+        }
+    }
+    st
 }
 
 fn save_state(dir: &Path, s: &State) -> std::io::Result<()> {
@@ -1029,6 +1040,37 @@ mod sha256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reinstall_ignores_only_stale_same_version_updates() {
+        let dir = std::env::temp_dir().join(format!("dbx-update-reinstall-{}-{}", std::process::id(), now()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = "setup.exe";
+        std::fs::write(dir.join(file), b"fixture").unwrap();
+        let mut st = State {
+            last_check: 1,
+            pending: Some(Pending { version: current().into(), file: file.into(), sha256: String::new() }),
+            attempts: 1,
+            ..Default::default()
+        };
+        save_state(&dir, &st).unwrap();
+        assert!(!has_pending(&dir));
+        assert!(pending_on_disk(&dir, &load_state(&dir)).is_none());
+
+        // A successful check after setup can still offer this version to a dev build.
+        st.last_check = now();
+        save_state(&dir, &st).unwrap();
+        assert_eq!(has_pending(&dir), dev_build());
+
+        // A newer release stays ready even if the user reinstalled in the meantime.
+        st.last_check = 1;
+        st.pending.as_mut().unwrap().version = "9999.0.0".into();
+        save_state(&dir, &st).unwrap();
+        assert!(has_pending(&dir));
+        std::fs::remove_file(dir.join(file)).unwrap();
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn feed_signature() {
