@@ -55,6 +55,40 @@ namespace dbx
         into.insert(at, add.begin(), add.end());
     }
 
+    // Files from Explorer usually have paths. Virtual files (e.g. attachments) and shell
+    // selections may have only a file descriptor or an ID list. For these let the same
+    // Windows drop target that handles Paste decide, without copying anything.
+    static DWORD DesktopPasteEffects(const MenuRequest& r)
+    {
+        if (IsClipboardFormatAvailable(CF_HDROP)) return DROPEFFECT_COPY | DROPEFFECT_LINK;
+        static const UINT ids = RegisterClipboardFormatW(CFSTR_SHELLIDLIST);
+        static const UINT wide = RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW);
+        static const UINT ansi = RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORA);
+        if (!IsClipboardFormatAvailable(ids) && !IsClipboardFormatAvailable(wide) && !IsClipboardFormatAvailable(ansi))
+            return DROPEFFECT_NONE;
+
+        com_ptr<IDataObject> data;
+        com_ptr<IShellFolder> folder;
+        com_ptr<IShellItem> item;
+        com_ptr<IDropTarget> target;
+        if (FAILED(OleGetClipboard(data.put())) || !data ||
+            FAILED(ResolveFolder(r.folder, folder, item)) ||
+            FAILED(folder->CreateViewObject(r.owner, IID_PPV_ARGS(target.put())))) return DROPEFFECT_NONE;
+
+        auto accepts = [&](DWORD effect, DWORD keys)
+        {
+            DWORD allowed = effect;
+            POINTL pt{ r.pt.x, r.pt.y };
+            if (FAILED(target->DragEnter(data.get(), keys, pt, &allowed))) return false;
+            target->DragLeave();
+            return (allowed & effect) != 0;
+        };
+        DWORD effects = DROPEFFECT_NONE;
+        if (accepts(DROPEFFECT_COPY, 0)) effects |= DROPEFFECT_COPY;
+        if (r.shift && accepts(DROPEFFECT_LINK, MK_CONTROL | MK_SHIFT)) effects |= DROPEFFECT_LINK;
+        return effects;
+    }
+
     // Windows' localized text for the desktop view's own entries, read once from the view's menu
     // resource (shell32 MENU 215 on 26H2). The core implements these commands.
     static std::vector<MenuEntry> DesktopOwnEntries(const MenuRequest& r, const Policy& pol)
@@ -113,12 +147,12 @@ namespace dbx
             DestroyMenu(menu);
             FreeLibrary(mod);
         }
-        const bool files = IsClipboardFormatAvailable(CF_HDROP) != FALSE;
+        const DWORD paste = DesktopPasteEffects(r);
         int group = 1;
         for (size_t idx = 0; idx < pol.desktopOwn.size(); ++idx)
         {
             auto& oe = pol.desktopOwn[idx];
-            if (oe.when == L"clipboardHasFiles" && !files) continue;
+            if (oe.when == L"clipboardHasFiles" && !(paste & (oe.id == L"pastelink" ? DROPEFFECT_LINK : DROPEFFECT_COPY))) continue;
             if (oe.when == L"coreUndo" && !r.coreUndo) continue;
             if (oe.when == L"coreRedo" && !r.coreRedo) continue;
             std::wstring text = cached[idx].rawText;

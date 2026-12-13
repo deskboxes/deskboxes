@@ -687,24 +687,45 @@ namespace dbx
         return nullptr;
     }
 
-    static void LookQuickActionsDivider(muxc::Grid const& panel, mux::Media::Brush const& brush, bool up)
+    static void LookQuickActionsDivider(muxc::Grid const& panel, muxc::CommandBarOverflowPresenter const& list,
+                                        mux::Media::Brush const& brush, bool requestedUp)
     {
-        auto edge = panel.BorderThickness();
-        if (up) edge.Top = 0;
-        else edge.Bottom = 0;
-        panel.BorderThickness(edge);
-
         // A retry can reach the same row while the overflow is still loading.
         for (auto const& child : panel.Children())
             if (auto part = child.try_as<mux::FrameworkElement>(); part && part.Name() == L"QuickActionsDivider") return;
         muxc::Border divider;
         divider.Name(L"QuickActionsDivider");
         divider.Height(1);
-        divider.VerticalAlignment(up ? mux::VerticalAlignment::Top : mux::VerticalAlignment::Bottom);
         divider.Background(brush);
         divider.IsHitTestVisible(false);
         muxc::Grid::SetColumnSpan(divider, (std::max)(1, (int)panel.ColumnDefinitions().Size()));
         panel.Children().Append(divider);
+
+        // WinUI can reverse our placement after measuring the overflow. ExpandedUp anchors
+        // PrimaryItemsRoot at the bottom, ExpandedDown at the top. Follow that state, including
+        // late changes, and start from the full outline each time so neither outer edge is lost.
+        auto align = [edge = panel.BorderThickness(), w = g_look.border, requestedUp,
+                      line = winrt::make_weak(divider), overflow = winrt::make_weak(list)](muxc::Grid const& row)
+        {
+            auto d = line.get();
+            auto op = overflow.get();
+            if (!d || !op) return;
+            using A = mux::VerticalAlignment;
+            auto at = row.VerticalAlignment();
+            bool up = at == A::Bottom || (at != A::Top && requestedUp);
+            auto outline = edge;
+            if (up) outline.Top = 0;
+            else outline.Bottom = 0;
+            row.BorderThickness(outline);
+            d.VerticalAlignment(up ? A::Top : A::Bottom);
+            if (w >= 0) op.BorderThickness(up ? mux::ThicknessHelper::FromLengths(w, w, w, 0) : mux::ThicknessHelper::FromLengths(w, 0, w, w));
+        };
+        panel.RegisterPropertyChangedCallback(mux::FrameworkElement::VerticalAlignmentProperty(),
+            [align](mux::DependencyObject const& sender, mux::DependencyProperty const&)
+            {
+                Guarded(L"menu divider placement", [&] { align(sender.as<muxc::Grid>()); });
+            });
+        align(panel);
     }
 
     // WinUI's overflow template caps the list at 480 DIPs. Allow it to fill the work area
@@ -720,6 +741,8 @@ namespace dbx
             auto c = DarkTheme() ? winrt::Windows::UI::Color{ 0x15, 255, 255, 255 } : winrt::Windows::UI::Color{ 0x0F, 0, 0, 0 };
             divider = mux::Media::SolidColorBrush(c);
         }
+        muxc::Grid primary{ nullptr };
+        muxc::CommandBarOverflowPresenter overflow{ nullptr };
         bool rowReady = !rowTint && !divider, listReady = !list;
         WalkTree(bar, [&](mux::DependencyObject const& o)
         {
@@ -734,15 +757,14 @@ namespace dbx
                             panel.Background(rowTint);
                             root.Background(nullptr);
                         }
-                        // The joining edge is an internal divider, independent of the outline.
-                        if (divider) LookQuickActionsDivider(panel, divider, up);
+                        primary = panel;
                         rowReady = true;
                     }
             if (auto op = o.try_as<muxc::CommandBarOverflowPresenter>())
             {
                 op.MaxHeight(listMaxHeight);
-                double w = L.border;
-                if (w >= 0) op.BorderThickness(!row ? mux::ThicknessHelper::FromUniformLength(w) : up ? mux::ThicknessHelper::FromLengths(w, w, w, 0) : mux::ThicknessHelper::FromLengths(w, 0, w, w));
+                overflow = op;
+                if (!row && L.border >= 0) op.BorderThickness(mux::ThicknessHelper::FromUniformLength(L.border));
                 if (L.padding <= 0) listReady = true;
                 else
                     WalkTree(op, [&](mux::DependencyObject const& child)
@@ -759,6 +781,7 @@ namespace dbx
             if (!L.shadow)
                 if (auto e = o.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
         });
+        if (divider && primary && overflow) LookQuickActionsDivider(primary, overflow, divider, up);
         if (!L.shadow)
             for (mux::DependencyObject p = mux::Media::VisualTreeHelper::GetParent(bar); p; p = mux::Media::VisualTreeHelper::GetParent(p))
                 if (auto e = p.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);

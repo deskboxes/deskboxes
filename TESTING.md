@@ -215,8 +215,13 @@ Run B.1–B.9 there, plus:
     Double-click a title: the box rolls up and stays up until the pointer leaves and returns.
 54. Deleting an icon: it shrinks and fades out. Rolling a box out: its icons fade in with it.
     A box snapping to an edge glides the last few pixels.
-55. Menus: Paste is in the top icon row of the background menu; New › Folder has the yellow
-    folder icon; no "..." on entries; icons as soft as Explorer's.
+55. Copy a fixture file and open the background menu near both ends of the screen. Paste
+    appears in the action row. With the Rosé Pine scheme, check that the purple outline stays
+    on the outside and the line between the row and list matches the other dividers.
+    Dismiss and reopen after copying a virtual file (such as an attachment), then plain text.
+    Paste should follow what Windows can paste into the folder, including in a folder box.
+    Check that New › Folder has the yellow folder icon, entries have no trailing "...", and
+    the icons look as soft as Explorer's.
 
 ### B.13 Round 5 additions (2026-11-20)
 
