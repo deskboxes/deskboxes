@@ -13,6 +13,8 @@
 //! type filters (chips), the matches best first (a click shows one, a double-click opens it), and
 //! "Make a box of these" / "Move to a box…".
 
+mod motion;
+
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::textedit::TextEdit;
 use deskboxes_core::find::{Folded, Query, Scratch};
@@ -146,6 +148,11 @@ pub struct Search {
     pub picking: bool,
     /// "Hide the others" turned on or off; since when (fading).
     pub hide_t: Instant,
+    /// Filtering applied to the current match set, before the next edit.
+    hiding: bool,
+    motion: Option<motion::Motion>,
+    query: Query,
+    highlights: std::cell::RefCell<std::collections::HashMap<ItemKey, Vec<std::ops::Range<u32>>>>,
     /// The lines the pill snapped to while it is dragged.
     pub guides: Vec<layout::Guide>,
     /// Names folded for matching, kept between keystrokes: per icon, the display name and file
@@ -193,6 +200,10 @@ impl Default for Search {
             hover_ctl: None,
             picking: false,
             hide_t: past,
+            hiding: false,
+            motion: None,
+            query: Query::default(),
+            highlights: Default::default(),
             guides: vec![],
             folded: Default::default(),
         }
@@ -744,6 +755,9 @@ impl App {
     pub fn update_search(&mut self) {
         let q = Query::parse(&self.search_query());
         let filter = self.search.filter;
+        let hiding = self.hide_requested();
+        let motion = self.begin_search_change(hiding);
+        self.search.highlights.get_mut().clear();
         let was = !self.search.set.is_empty() || self.search.dim_t.is_some();
         self.search.matches.clear();
         self.search.set.clear();
@@ -752,6 +766,8 @@ impl App {
         self.search.scroll = 0.0;
         self.search.scroll_from = None;
         if q.is_empty() && filter.is_none() {
+            self.search.query = q;
+            self.finish_search_change(false, motion);
             self.search.dim_t = None;
             self.search.picking = false;
             self.sync_panel();
@@ -845,6 +861,8 @@ impl App {
         found.sort_by(|a, b| b.1.cmp(&a.1));
         self.search.matches = found.into_iter().map(|(k, _)| k).collect();
         self.search.set = self.search.matches.iter().cloned().collect();
+        self.search.query = q;
+        self.finish_search_change(hiding, motion);
         self.search.cur = 0;
         self.show_current_match();
         self.sync_panel();
@@ -907,8 +925,12 @@ impl App {
         }
         match self.search.scope {
             Some(id) => id == b.id,
-            None => b.tabs.iter().any(|t| t.items.iter().any(|k| self.search.set.contains(k))),
+            None => self.box_matches(b),
         }
+    }
+
+    fn box_matches(&self, b: &BoxModel) -> bool {
+        b.tabs.iter().any(|t| t.items.iter().any(|k| self.search.set.contains(k)))
     }
 
     /// How strongly an icon shows: non-matches fade while searching.
@@ -916,6 +938,9 @@ impl App {
         let Some(t0) = self.search.dim_t else { return 1.0 };
         if self.search.set.contains(k) {
             return 1.0;
+        }
+        if self.search.hiding {
+            return 0.0;
         }
         if let Some(id) = self.search.scope {
             // Searching one box: the rest of the desktop is left alone.
@@ -935,10 +960,7 @@ impl App {
             }
         }
         let t = ease_out(t0.elapsed().as_secs_f32() / DIM_S);
-        // "Hide the others": all the way out.
-        let h = self.hide_amount();
-        let target = DIM_ALPHA * (1.0 - h);
-        1.0 + (target - 1.0) * t
+        1.0 + (DIM_ALPHA - 1.0) * t
     }
 
     /// How far searching has gone in (0..1, with the others' fading): icons and boxes stop
@@ -950,26 +972,22 @@ impl App {
         }
     }
 
-    /// "Hide the others": how far a box without matches is gone (0 = there, 1 = gone; not
-    /// just rolled up, which a box that doesn't roll up can't be).
-    pub fn search_box_gone(&self, b: &BoxModel) -> f32 {
-        if self.search.dim_t.is_none() || !self.searching() || self.search.scope.is_some() || self.search_holds_open(b) {
-            return 0.0;
-        }
-        self.search_unblend() * self.hide_amount()
-    }
-
-    /// "Hide the others" applies now: offered, on, and something searched for.
-    pub fn search_hiding(&self) -> bool {
+    fn hide_requested(&self) -> bool {
         self.settings.search.hide_toggle && self.settings.search.hide && self.search.scope.is_none() && self.searching()
     }
 
-    /// How far "Hide the others" has faded the others out (0..1).
-    fn hide_amount(&self) -> f32 {
-        if !self.settings.search.hide_toggle || self.search.scope.is_some() {
-            return 0.0;
+    pub fn search_hiding(&self) -> bool {
+        self.search.hiding
+    }
+
+    pub fn sync_search_hide(&mut self) {
+        let hiding = self.hide_requested();
+        if self.search.hiding != hiding {
+            let motion = self.begin_search_change(hiding);
+            self.finish_search_change(hiding, motion);
+            self.search.gen = self.search.gen.wrapping_add(1);
+            self.invalidate();
         }
-        eased(self.settings.search.hide, self.search.hide_t, HIDE_S)
     }
 
     /// The matches a box shows while "Hide the others" closes them up (None: all its icons).
@@ -989,7 +1007,8 @@ impl App {
     }
 
     pub fn search_animating(&self) -> bool {
-        self.search.panel_t.elapsed().as_secs_f32() < PANEL_S
+        self.search.motion.is_some()
+            || self.search.panel_t.elapsed().as_secs_f32() < PANEL_S
             || self.search.hide_t.elapsed().as_secs_f32() < HIDE_S
             || self.search.open_t.elapsed().as_secs_f32() < PILL_ANIM_S
             || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
@@ -1045,7 +1064,7 @@ impl App {
     /// keyboard; a click on empty desktop ends the search). True if it was ours.
     pub fn search_click(&mut self, p: Pt, hit: &Hit) -> bool {
         if let Some((id, f)) = self.box_search_field() {
-            if f.contains(p) {
+            if f.contains(p) && matches!(hit, crate::app::Hit::Header { id: h, .. } if *h == id) {
                 // The × at the field's right end closes it; elsewhere the field takes the keyboard.
                 if p.x > f.right() - 26.0 {
                     self.close_search();
@@ -1703,7 +1722,7 @@ impl App {
         }
         self.settings.search.hide = on;
         flip(&mut self.search.hide_t, HIDE_S);
-        self.search.gen = self.search.gen.wrapping_add(1);
+        self.sync_search_hide();
         self.save_settings_soon();
         self.settings_sent = self.settings_sig();
         self.invalidate();
@@ -1785,6 +1804,56 @@ impl App {
             }
         }
         String::new()
+    }
+
+    /// Mark the matched runs without changing the shared label layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_search_hits(&self, dc: &Dc, key: &ItemKey, layout: &r::TextLayout, x: f32, y: f32, fg: Color, accent: Color) -> r::R<()> {
+        let q = &self.search.query;
+        if q.is_empty() || !self.search.set.contains(key) {
+            return Ok(());
+        }
+        // Only resolve the labels actually painted, once per query.
+        let mut cache = self.search.highlights.borrow_mut();
+        let ranges = cache.entry(key.clone()).or_insert_with(|| {
+            let Some(it) = self.items.get(key) else { return vec![] };
+            let name = &it.display_name;
+            let mut scratch = Scratch::default();
+            match self.search.folded.get(key).filter(|f| f.display == *name) {
+                Some(f) => f.name.highlights(name, q, &mut scratch),
+                None => Folded::new(name).highlights(name, q, &mut scratch),
+            }
+        });
+        // DirectWrite splits wrapped and bidirectional ranges into the actual runs on screen.
+        // Shade the accent away from the label's foreground so the letters stay legible.
+        let light_text = 0.21 * fg.r + 0.72 * fg.g + 0.07 * fg.b > 0.55;
+        let tint = |v: f32| if light_text { v * 0.57 } else { 0.54 + v * 0.46 };
+        let fill = Color { r: tint(accent.r), g: tint(accent.g), b: tint(accent.b), a: 0.78 * fg.a };
+        let mut hits = [windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default(); 8];
+        for span in ranges {
+            let mut count = 0;
+            let hit = |out: &mut [_], n: &mut u32| unsafe { layout.HitTestTextRange(span.start, span.end - span.start, x, y, Some(out), n) };
+            let mut extra;
+            let runs = if hit(&mut hits, &mut count).is_ok() {
+                &hits[..count as usize]
+            } else if count as usize > hits.len() {
+                extra = vec![Default::default(); count as usize];
+                if hit(&mut extra, &mut count).is_err() {
+                    continue;
+                }
+                &extra[..count as usize]
+            } else {
+                continue;
+            };
+            for h in runs {
+                if h.isText.as_bool() && !h.isTrimmed.as_bool() && h.width > 0.0 {
+                    let rect = r::rect(h.left - 1.0, h.top + 0.5, h.width + 2.0, h.height - 1.0);
+                    r::fill_round(dc, rect, 2.5, fill)?;
+                    r::fill_round(dc, r::rect(h.left, h.top + h.height - 1.5, h.width, 1.25), 0.6, Color { a: fg.a, ..accent })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The panel above (or below) the field.
@@ -1913,7 +1982,9 @@ impl App {
                     r::draw_text(dc, &pll, row.right() - 12.0 - r::text_width(&pll), row.y + (ROW_H - r::text_height(&pll)) / 2.0, Color { a: fg.a * 0.55, ..fg })?;
                 }
                 let nl = self.gpu.label(&self.search_tf, &it.display_name, (row.right() - 24.0 - pw - tx).max(20.0), 20.0, 1, false)?;
-                r::draw_text(dc, &nl, tx, row.y + (ROW_H - r::text_height(&nl)) / 2.0, fg)?;
+                let ty = row.y + (ROW_H - r::text_height(&nl)) / 2.0;
+                self.paint_search_hits(dc, k, &nl, tx, ty, fg, lk.accent)?;
+                r::draw_text(dc, &nl, tx, ty, fg)?;
             }
             r::pop_clip(dc);
             // More than fits: a thin bar showing where the list is.

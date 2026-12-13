@@ -75,7 +75,7 @@ impl Query {
         }
         let mut total = 0;
         for w in &self.words {
-            total += word_score(w, f, scratch)?;
+            total += word_score(w, f, scratch)?.0;
         }
         // Shorter names first among equals ("Chrome" before "Chrome Remote Desktop").
         Some(total * 4 + 100u32.saturating_sub(f.len as u32).min(100) / 4)
@@ -100,6 +100,57 @@ impl Folded {
         Folded { n, tokens, initials, len }
     }
 
+    /// Ranges in the original display name, in UTF-16 units for DirectWrite. A lower-case
+    /// expansion still refers to a single original character, including a surrogate pair.
+    pub fn highlights(&self, name: &str, q: &Query, scratch: &mut Scratch) -> Vec<std::ops::Range<u32>> {
+        let mut spans = Vec::with_capacity(self.len);
+        let mut pos = 0;
+        for c in name.chars() {
+            let end = pos + c.len_utf16() as u32;
+            spans.extend(c.to_lowercase().map(|_| pos..end));
+            pos = end;
+        }
+        let mut starts = Vec::with_capacity(self.tokens.len());
+        let mut inside = false;
+        for (i, c) in self.n.chars().enumerate() {
+            if c.is_alphanumeric() && !inside {
+                starts.push(i);
+            }
+            inside = c.is_alphanumeric();
+        }
+        let mut ranges = Vec::new();
+        let mut mark = |i: usize, n: usize| {
+            if n == 0 {
+                return;
+            }
+            if let (Some(a), Some(b)) = (spans.get(i), spans.get(i + n - 1)) {
+                ranges.push(a.start..b.end);
+            }
+        };
+        for word in &q.words {
+            let Some((_, hit)) = word_score(word, self, scratch) else { continue };
+            match hit {
+                Hit::At(at) => mark(self.n[..at].chars().count(), word.chars().count()),
+                Hit::Token(i, len) => mark(starts[i], len),
+                Hit::Initials => starts.iter().take(word.chars().count()).for_each(|&i| mark(i, 1)),
+            }
+        }
+        if let Some((stem, ext)) = self.n.rsplit_once('.') {
+            if q.exts.iter().any(|e| e == ext) {
+                mark(stem.chars().count() + 1, ext.chars().count());
+            }
+        }
+        ranges.sort_unstable_by_key(|r| r.start);
+        ranges.dedup_by(|b, a| {
+            if b.start > a.end {
+                return false;
+            }
+            a.end = a.end.max(b.end);
+            true
+        });
+        ranges
+    }
+
     /// The same text was folded (two names that fold alike score alike).
     pub fn same(&self, other: &Folded) -> bool {
         self.n == other.n
@@ -114,23 +165,30 @@ pub struct Scratch {
     tok: Vec<char>,
 }
 
-fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
+/// The same choice that determined ranking also determines which letters to mark.
+enum Hit {
+    At(usize), // folded byte offset
+    Token(usize, usize), // token index and number of characters
+    Initials,
+}
+
+fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<(u32, Hit)> {
     let n = f.n.as_str();
     if n == w {
-        return Some(1000);
+        return Some((1000, Hit::At(0)));
     }
     if n.starts_with(w) {
-        return Some(900);
+        return Some((900, Hit::At(0)));
     }
-    if f.tokens.iter().any(|t| t.starts_with(w)) {
-        return Some(800);
+    if let Some(i) = f.tokens.iter().position(|t| t.starts_with(w)) {
+        return Some((800, Hit::Token(i, w.chars().count())));
     }
     let wl = w.chars().count();
     if wl >= 2 && f.initials.starts_with(w) {
-        return Some(700);
+        return Some((700, Hit::Initials));
     }
-    if n.contains(w) {
-        return Some(600);
+    if let Some(at) = n.find(w) {
+        return Some((600, Hit::At(at)));
     }
     // A typo: a word (or its start) at most one edit away, two for long words.
     if wl >= 4 {
@@ -140,7 +198,8 @@ fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
         wc.clear();
         wc.extend(w.chars());
         let mut best = usize::MAX;
-        for tok in &f.tokens {
+        let mut hit = (0, 0);
+        for (i, tok) in f.tokens.iter().enumerate() {
             tc.clear();
             tc.extend(tok.chars());
             // The whole word, or its start (the rest not typed yet): each length once.
@@ -154,7 +213,10 @@ fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
                 last = k;
                 let limit = most.min(best.saturating_sub(1));
                 if let Some(d) = edits_within(&wc, &tc[..k], limit, &mut scratch.rows) {
-                    best = best.min(d);
+                    if d < best {
+                        best = d;
+                        hit = (i, k);
+                    }
                 }
                 if best == 0 {
                     break;
@@ -167,7 +229,7 @@ fn word_score(w: &str, f: &Folded, scratch: &mut Scratch) -> Option<u32> {
         scratch.word = wc;
         scratch.tok = tc;
         if best <= most {
-            return Some(400 - 100 * best as u32);
+            return Some((400 - 100 * best as u32, Hit::Token(hit.0, hit.1)));
         }
     }
     None
@@ -239,6 +301,17 @@ mod tests {
 
     fn s(q: &str, name: &str) -> Option<u32> {
         Query::parse(q).score(name)
+    }
+
+    #[test]
+    fn highlighted_ranges_follow_the_match_and_original_utf16() {
+        let spans = |q: &str, name: &str| Folded::new(name).highlights(name, &Query::parse(q), &mut Scratch::default());
+        assert_eq!(spans("zolc pdf:", "\u{1f4c4} \u{17b}\u{f3}\u{142}\u{107}.pdf"), [3..7, 8..11]);
+        assert_eq!(spans("vs", "Visual Studio"), [0..1, 7..8]);
+        assert_eq!(spans("chorme", "Google Chrome"), [7..13]);
+        assert_eq!(spans("chro rom", "Chrome"), [0..5]);
+        assert_eq!(spans("txt:", "Notes"), []);
+        assert_eq!(spans("abc", "\u{130} ABC"), [2..5]);
     }
 
     #[test]
