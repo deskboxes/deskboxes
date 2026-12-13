@@ -6,7 +6,7 @@
 
 use super::gfx::{alpha, polyline, Face};
 use super::sources::{self, StocksFrom};
-use super::{data, size_of, tr, Look, Part, FLASH_S};
+use super::{data, size_of, Look, Part, FLASH_S};
 use crate::app::{ease_out, App};
 use deskboxes_core::{Rect, SourceSettings, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
@@ -87,11 +87,11 @@ impl App {
         let from = StocksFrom::of(&self.settings.sources);
         let (got, err) = self.quotes_of(w);
         if from == StocksFrom::Nothing {
-            Some((tr(l, "Choose where prices come from", "Wybierz, skąd pobierać notowania"), tr(l, "In Settings › Widgets", "W Ustawieniach › Widżety")))
+            Some((deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseWherePricesComeFrom), deskboxes_i18n::t(l, deskboxes_i18n::S::WInSettingsWidgets)))
         } else if from.wants_key() {
-            Some((tr(l, "Add your key for prices", "Dodaj swój klucz do notowań"), tr(l, "In Settings › Widgets", "W Ustawieniach › Widżety")))
+            Some((deskboxes_i18n::t(l, deskboxes_i18n::S::WAddYourKeyForPrices), deskboxes_i18n::t(l, deskboxes_i18n::S::WInSettingsWidgets)))
         } else if got.is_none() && err.map(sources::key_refused).unwrap_or(false) {
-            Some((tr(l, "The key was not accepted", "Klucz nie został przyjęty"), tr(l, "Check it in Settings › Widgets", "Sprawdź go w Ustawieniach › Widżety")))
+            Some((deskboxes_i18n::t(l, deskboxes_i18n::S::WTheKeyWasNotAccepted), deskboxes_i18n::t(l, deskboxes_i18n::S::WCheckItInSettingsWidgets)))
         } else {
             None
         }
@@ -147,7 +147,7 @@ impl App {
             return Ok(());
         }
         let Some(qs) = got.filter(|q| !q.is_empty()) else {
-            let t = if err.is_some() { tr(l, "Can't get prices", "Nie można pobrać notowań") } else { tr(l, "Getting prices…", "Pobieranie notowań…") };
+            let t = if err.is_some() { deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetPrices) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingPrices) };
             self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 15.0, look)?;
             self.text(dc, t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 30.0, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());

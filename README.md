@@ -82,16 +82,21 @@ Put widgets on your wallpaper with a right-click on the desktop › **Deskboxes 
 | To-do list | Tasks to add, check off and delete |
 | System monitor | Processor, memory, disk and network |
 | Now playing | The song or video playing in Spotify, your browser and other apps, with controls |
+| Quick controls | Volume, brightness and USB drives |
+| Clipboard history | Recent text you copied, kept in memory only |
+| Screen time | Active time per app over the last seven days, counted on your PC |
+| AI usage | How much of your Claude and Codex usage limits is left (off until you allow each one) |
+| GitHub | Unread notifications and your contributions, with your own token |
 
 Drag a widget by its edges to resize it; right-click it for its options. Each has its own background, font, colors, corners and shadow. The **widget sidebar** keeps widgets in a strip at the left or right edge of a screen, the same on every desktop page: always visible, or rolled up to a handle until you point at it.
 
 ### Everything Deskboxes does
 
-- **Widgets.** Nine kinds on the wallpaper, and a sidebar for them: see [Widgets](#widgets).
+- **Widgets.** Fourteen kinds on the wallpaper, and a sidebar for them: see [Widgets](#widgets).
 - **Boxes.** Move, resize and snap boxes to screen edges and to each other. Each box has its own color, transparency, background blur, icon size and view (icons, list, details, tiles, or covers for games, with Steam's own cover art).
 - **Tabs.** Several groups of icons in one box. Drag a box onto another to combine them, or a tab out to make it a box.
 - **Roll-up.** A box docked at a screen edge can fold down to its title and open when you point at it.
-- **Sorting rules.** File type (documents, images, games, game launchers, installers and more), name, extension, shortcut target, age and size. "Sort now" tidies everything at once; on a new install Deskboxes suggests a set of boxes.
+- **Sorting rules.** File type (documents, images, games, game launchers, installers and more), name, extension, shortcut target, age and size. "Sort now" tidies everything at once. On a new install, setup asks first: sort the desktop into boxes, start with one empty box, or leave it as it is.
 - **A–Z index.** Keep a box in name order with a letter bar for jumping to a letter and dividers between letters.
 - **Folder boxes.** A folder's files in a box, with navigation into subfolders and tabs.
 - **Desktop pages.** More desktops side by side; new files go to the page you're on or the first page.
@@ -104,10 +109,10 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 - **Saved layouts.** Save how your boxes are arranged and go back to it, or to any of the last seven days.
 - **Move to another PC.** Export boxes, pages, rules and settings to one file and import it on the new PC.
 - **Locks.** Stop boxes and icons from being moved or resized by accident.
-- **Privacy mode.** Hide icon names and pictures, box titles, the weather widget's place, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time, AI usage and clipboard widgets show, when someone is looking over your shoulder. Choose what it hides in Settings › Privacy mode; it fades in and out quickly, or at once if you turn that off.
-- **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them.
+- **Privacy mode.** Hide icon names and pictures, box titles, the weather widget's place, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time, AI usage and clipboard widgets show, when someone is looking over your shoulder. Choose what it hides in Settings › Desktop › Locks and privacy; it fades in and out quickly, or at once if you turn that off.
+- **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them. After a big change (sorting, restoring a layout, removing a box) an Undo button shows at the bottom of the screen, and Settings offers Undo after it removes or resets something.
 - **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
-- **Menu appearance.** In Settings → Look → Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
+- **Menu appearance.** In Settings › Appearance › Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
 - **Classic menus and Nilesoft Shell.** Use File Explorer's classic menus instead; if you have [Nilesoft Shell](https://nilesoft.org), it draws them.
 - **Accessible.** Narrator reads the boxes and icons; Tab and F6 move between boxes. Settings has a search box.
 - **English and Polish**, following the Windows display language.
@@ -167,7 +172,7 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Privacy statement
 
-Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › App, where you can also see exactly what it sends and turn it off again. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › App, where you can also see exactly what it sends and turn it off again. **Beta versions** always send the ping, with a count of crashes per part of Deskboxes; turning betas on is your yes to that, and turning them off stops it. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 Deskboxes makes these network requests:
 
@@ -175,7 +180,9 @@ Deskboxes makes these network requests:
 - **Usage ping:** only if you turned it on.
 - **Weather widget:** asks [Open-Meteo](https://open-meteo.com) for the weather at the place you chose, or [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
-- **Stocks widget:** asks nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key, or Yahoo Finance. It then sends your symbols.
+- **Stocks widget:** asks nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key (kept encrypted for your Windows account), or Yahoo Finance. It then sends your symbols.
+- **AI usage widget:** off until you allow Claude or Codex. It then reuses their own sign-ins on your PC to ask api.anthropic.com or chatgpt.com how much of your limits is left.
+- **GitHub widget:** sends the token you give it only to api.github.com, to read your notifications and contributions. The token is kept encrypted for your Windows account and left out of exports.
 
 The widgets ask only while you use them. Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), or by [MET Norway](https://api.met.no) (CC BY 4.0) when chosen; place names from [GeoNames](https://www.geonames.org).
 

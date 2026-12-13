@@ -15,7 +15,7 @@
 //! carried over it the others make way where it would go, and close up behind one carried out;
 //! each glides to its place (`side_pos`).
 
-use super::{dims, tr, Bg, Look, KINDS};
+use super::{dims, Bg, Look, KINDS};
 use crate::app::{ease_out, lerp_rect, widget_default_radius, App, Drag, Hit, SCROLL_S};
 use crate::scrollbar::{Bar, Track, ZONE_W};
 use deskboxes_core::*;
@@ -931,7 +931,7 @@ impl App {
         }
         if self.layout.sidebar.widgets.iter().all(|w| Some(w.id) == held) {
             // Empty: how to fill it.
-            let text = tr(self.lang, "Drag widgets here, or right-click to add one", "Przeciągnij tu widżety albo kliknij prawym przyciskiem, aby dodać");
+            let text = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WDragWidgetsHereOrRight);
             let tw = (panel.w - 64.0).max(40.0);
             let l = self.gpu.label(&self.tip_tf, text, tw, 20.0, 3, true)?;
             r::draw_text(dc, &l, panel.x + (panel.w - tw) / 2.0, panel.y + (panel.h - r::text_height(&l)) / 2.0, look.fg2)?;
@@ -1000,25 +1000,25 @@ impl App {
         let s = self.layout.sidebar.clone();
         // (Widgets are added from the gallery: dragged onto the sidebar, or added there.)
         let mut v = vec![json!({ "id": "dbx.widgets", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WidgetsDots), "glyph": "\u{ECA5}" }), json!({ "separator": true })];
-        v.push(json!({ "id": "dbx.side.pinned", "text": tr(l, "Always visible", "Zawsze widoczny"), "glyph": "\u{E718}", "checkable": true, "checked": s.pinned }));
+        v.push(json!({ "id": "dbx.side.pinned", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WAlwaysVisible), "glyph": "\u{E718}", "checkable": true, "checked": s.pinned }));
         if !s.pinned {
-            v.push(json!({ "id": "dbx.side.openmenu", "text": tr(l, "Opens when you", "Otwiera się, gdy"), "glyph": "\u{E8A7}", "children": [
-                { "id": "dbx.side.open.point", "text": tr(l, "Point at its handle", "wskażesz jego uchwyt"), "radio": true, "checked": !s.click },
-                { "id": "dbx.side.open.click", "text": tr(l, "Click its handle", "klikniesz jego uchwyt"), "radio": true, "checked": s.click },
+            v.push(json!({ "id": "dbx.side.openmenu", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WOpensWhenYou), "glyph": "\u{E8A7}", "children": [
+                { "id": "dbx.side.open.point", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WPointAtItsHandle), "radio": true, "checked": !s.click },
+                { "id": "dbx.side.open.click", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WClickItsHandle), "radio": true, "checked": s.click },
             ] }));
         }
-        v.push(json!({ "id": "dbx.side.edgemenu", "text": tr(l, "Edge", "Krawędź"), "glyph": "\u{E8AB}", "children": [
-            { "id": "dbx.side.edge.left", "text": tr(l, "Left", "Lewa"), "radio": true, "checked": s.left },
-            { "id": "dbx.side.edge.right", "text": tr(l, "Right", "Prawa"), "radio": true, "checked": !s.left },
+        v.push(json!({ "id": "dbx.side.edgemenu", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WEdge), "glyph": "\u{E8AB}", "children": [
+            { "id": "dbx.side.edge.left", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WLeft), "radio": true, "checked": s.left },
+            { "id": "dbx.side.edge.right", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WRight), "radio": true, "checked": !s.left },
         ] }));
         if self.multi_screen() {
             let cur = self.side_screen();
             let ch: Vec<Value> = self.screens.iter().enumerate().map(|(i, sc)| json!({ "id": format!("dbx.side.screen.{i}"), "text": self.screen_title(&sc.mon.id), "radio": true, "checked": i == cur })).collect();
-            v.push(json!({ "id": "dbx.side.screenmenu", "text": tr(l, "Screen", "Ekran"), "glyph": "\u{E7F4}", "children": ch }));
+            v.push(json!({ "id": "dbx.side.screenmenu", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WScreen), "glyph": "\u{E7F4}", "children": ch }));
         }
         v.push(json!({ "separator": true }));
-        v.push(json!({ "id": "dbx.side.settings", "text": tr(l, "Widget settings", "Ustawienia widżetów"), "glyph": "\u{E713}" }));
-        v.push(json!({ "id": "dbx.side.off", "text": tr(l, "Turn off the sidebar", "Wyłącz pasek boczny"), "glyph": "\u{E711}" }));
+        v.push(json!({ "id": "dbx.side.settings", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WWidgetSettings), "glyph": "\u{E713}" }));
+        v.push(json!({ "id": "dbx.side.off", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WTurnOffTheSidebar), "glyph": "\u{E711}" }));
         self.pages.menu_own = Some(v);
         self.show_menu(Hit::Empty, at, false, None);
     }

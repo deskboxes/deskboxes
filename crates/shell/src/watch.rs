@@ -19,6 +19,30 @@ type OnChange = Box<dyn Fn() + Send>;
 enum Command {
     Add(usize, PathBuf, OnChange),
     Remove(usize),
+    /// A watch that ended unexpectedly, opened again (its try).
+    Retry(usize, PathBuf, OnChange, u32),
+}
+
+/// Tries for a watch that keeps ending (2, 4, 8, ... s apart) before it is given up.
+const RETRIES: u32 = 6;
+
+/// Open `dir` again after a pause, unless the watch is removed meanwhile (`retrying`).
+fn retry_later(id: usize, dir: PathBuf, on_change: OnChange, attempt: u32) {
+    if attempt >= RETRIES {
+        log::warn!("watch {}: given up after {attempt} tries", dir.display());
+        return;
+    }
+    let wait = std::time::Duration::from_secs(2u64 << attempt.min(5));
+    log::info!("watch {}: trying again in {} s", dir.display(), wait.as_secs());
+    let r = std::thread::Builder::new().name("fs-watch-retry".into()).spawn(move || {
+        std::thread::sleep(wait);
+        if let Some(d) = DISPATCH.as_ref() {
+            d.send(Command::Retry(id, dir, on_change, attempt + 1));
+        }
+    });
+    if let Err(e) = r {
+        log::warn!("watch retry: {e}");
+    }
 }
 
 struct Dispatcher {
@@ -62,6 +86,17 @@ impl Dispatcher {
     fn run(&self) {
         let port = HANDLE(self.port.as_raw_handle());
         let mut active = HashMap::<usize, Box<Pending>>::new();
+        // Watches waiting to be opened again (removed meanwhile: not opened).
+        let mut retrying = std::collections::HashSet::<usize>::new();
+        // (Ended unexpectedly: taken out and tried again later.)
+        let end = |active: &mut HashMap<usize, Box<Pending>>, retrying: &mut std::collections::HashSet<usize>, id: usize, attempt: u32| {
+            if let Some(w) = active.remove(&id) {
+                let Pending { dir, on_change, .. } = *w;
+                retrying.insert(id);
+                retry_later(id, dir, on_change, attempt);
+            }
+        };
+        let mut tries = HashMap::<usize, u32>::new();
         loop {
             let (mut bytes, mut key, mut ov) = (0, 0, std::ptr::null_mut());
             let result = unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut ov, INFINITE) };
@@ -78,6 +113,29 @@ impl Dispatcher {
                 let commands = std::mem::take(&mut *self.commands.lock().unwrap_or_else(|e| e.into_inner()));
                 for command in commands {
                     match command {
+                        Command::Retry(id, dir, on_change, attempt) => {
+                            if !retrying.remove(&id) {
+                                continue;
+                            }
+                            tries.insert(id, attempt);
+                            match Pending::open(port, id, &dir, on_change) {
+                                Ok(watch) => {
+                                    let watch = active.entry(id).or_insert_with(|| Box::new(watch));
+                                    if let Err(e) = watch.read(port, id) {
+                                        log::warn!("watch {}: {e}", dir.display());
+                                        end(&mut active, &mut retrying, id, attempt);
+                                    } else {
+                                        log::info!("watch {}: watching again", dir.display());
+                                    }
+                                }
+                                // (The folder not there for now: later.)
+                                Err((e, on_change)) => {
+                                    log::warn!("watch {}: {e}", dir.display());
+                                    retrying.insert(id);
+                                    retry_later(id, dir, on_change, attempt);
+                                }
+                            }
+                        }
                         Command::Add(id, dir, on_change) => match Pending::open(port, id, &dir, on_change) {
                             Ok(watch) => {
                                 let watch = active.entry(id).or_insert_with(|| Box::new(watch));
@@ -86,9 +144,11 @@ impl Dispatcher {
                                     active.remove(&id);
                                 }
                             }
-                            Err(e) => log::warn!("watch {}: {e}", dir.display()),
+                            Err((e, _)) => log::warn!("watch {}: {e}", dir.display()),
                         },
                         Command::Remove(id) => {
+                            retrying.remove(&id);
+                            tries.remove(&id);
                             if let Some(watch) = active.get(&id) {
                                 watch.cancel();
                             }
@@ -106,10 +166,13 @@ impl Dispatcher {
             if let Err(e) = result {
                 if e.code() != ERROR_NOTIFY_ENUM_DIR.to_hresult() {
                     log::warn!("watch {} ended: {e}", watch.dir.display());
-                    active.remove(&key);
+                    let attempt = tries.get(&key).copied().unwrap_or(0);
+                    end(&mut active, &mut retrying, key, attempt);
                     continue;
                 }
             }
+            // (Working: a later failure starts its tries afresh.)
+            tries.remove(&key);
             // A buffer overflow also requires a scan. The notification buffer is deliberately
             // small, since the callback just asks the desktop to list the directory again.
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (watch.on_change)())).is_err() {
@@ -119,7 +182,7 @@ impl Dispatcher {
             }
             if let Err(e) = watch.read(port, key) {
                 log::warn!("watch {} ended: {e}", watch.dir.display());
-                active.remove(&key);
+                end(&mut active, &mut retrying, key, 0);
             }
         }
     }
@@ -136,12 +199,18 @@ struct Pending {
 }
 
 impl Pending {
-    fn open(port: HANDLE, id: usize, dir: &Path, on_change: OnChange) -> windows::core::Result<Self> {
+    /// (Failing, the callback comes back with the error, for another try.)
+    fn open(port: HANDLE, id: usize, dir: &Path, on_change: OnChange) -> Result<Self, (windows::core::Error, OnChange)> {
         unsafe {
             let path = HSTRING::from(dir.as_os_str());
-            let file = CreateFileW(pcw(&path), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, None)?;
+            let file = match CreateFileW(pcw(&path), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, None) {
+                Ok(f) => f,
+                Err(e) => return Err((e, on_change)),
+            };
             let file = OwnedHandle::from_raw_handle(file.0);
-            CreateIoCompletionPort(HANDLE(file.as_raw_handle()), Some(port), id, 0)?;
+            if let Err(e) = CreateIoCompletionPort(HANDLE(file.as_raw_handle()), Some(port), id, 0) {
+                return Err((e, on_change));
+            }
             Ok(Self {
                 dir: dir.to_owned(),
                 file,

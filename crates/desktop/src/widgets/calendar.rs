@@ -4,7 +4,7 @@
 //! public holidays come from `cal::holidays` (the Windows region's, or one chosen).
 
 use super::gfx::{alpha, mix, polyline, Face};
-use super::{data, on, size_of, tr, Look, Part};
+use super::{data, on, size_of, Look, Part};
 use crate::app::{ease_out, App};
 use deskboxes_core::cal;
 use deskboxes_core::{Rect, Widget};
@@ -201,8 +201,8 @@ impl App {
     fn when(&self, z: i64, today: i64) -> String {
         let l = self.lang;
         match z - today {
-            0 => tr(l, "Today", "Dzisiaj").into(),
-            1 => tr(l, "Tomorrow", "Jutro").into(),
+            0 => deskboxes_i18n::t(l, deskboxes_i18n::S::WToday).into(),
+            1 => deskboxes_i18n::t(l, deskboxes_i18n::S::WTomorrow).into(),
             _ => {
                 let (y, mo, d) = cal::date(z);
                 data::date_text(&data::Now { y, mo, d, ..Default::default() }, "ddd, d MMM")
@@ -485,10 +485,10 @@ impl App {
     /// The next few things coming up.
     fn cal_agenda(&self, dc: &Dc, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let l = self.lang;
-        self.text(dc, tr(l, "Coming up", "Wkrótce"), Face::Text, 14.0, 600, rc.x, rc.y + 30.0, 0.0, rc.w - 30.0, look.fg2)?;
+        self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WComingUp), Face::Text, 14.0, 600, rc.x, rc.y + 30.0, 0.0, rc.w - 30.0, look.fg2)?;
         let items = self.upcoming(today, 3);
         if items.is_empty() {
-            let t = tr(l, "Nothing in the next weeks", "Nic w najbliższych tygodniach");
+            let t = deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingInTheNextWeeks);
             return self.text(dc, t, Face::Text, 13.0, 400, rc.x, rc.y + 86.0, 0.0, rc.w, look.fg3).map(|_| ());
         }
         let mut y = rc.y + 40.0;
@@ -750,7 +750,7 @@ impl App {
         let dw = self.text(dc, &day, Face::Text, 12.5, 600, x, base, 0.0, 120.0, look.fg2)?;
         let items = self.day_items(z);
         let (t, c) = match items.first() {
-            None => (tr(self.lang, "No events", "Brak wydarzeń").to_string(), look.fg3),
+            None => (deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNoEvents).to_string(), look.fg3),
             Some(it) => {
                 let mut t = if it.time.is_empty() { it.title.clone() } else { format!("{} {}", it.time, it.title) };
                 if items.len() > 1 {

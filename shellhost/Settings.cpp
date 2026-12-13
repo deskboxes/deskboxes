@@ -2018,7 +2018,7 @@ namespace dbx
             std::wstring x = _wtoi(build.c_str()) >= 22000 ? L"Windows 11" : L"Windows 10";
             std::wstring dv = RegText(L"DisplayVersion");
             if (!dv.empty()) x += L" " + dv;
-            if (!build.empty()) x += L" (OS Build " + build + (ubr ? L"." + std::to_wstring(ubr) : std::wstring()) + L")";
+            if (!build.empty()) x += L" (" + Str(L"osBuild") + L" " + build + (ubr ? L"." + std::to_wstring(ubr) : std::wstring()) + L")";
             return x;
             }();
             return text;
@@ -2116,7 +2116,7 @@ namespace dbx
             auto a = g.data.GetNamedObject(L"above", JsonObject());
             std::wstring hk = a.GetNamedString(L"hotkey", L"win+shift+d").c_str(), corner = a.GetNamedString(L"corner", L"").c_str();
             std::wstring keys = Combo(L"AboveKey", hk, { { L"", Str(L"aboveNone") }, { L"win+shift+d", L"Win + Shift + D" }, { L"ctrl+alt+d", L"Ctrl + Alt + D" },
-                                                         { L"ctrl+shift+space", L"Ctrl + Shift + Space" }, { L"ctrl+alt+b", L"Ctrl + Alt + B" } });
+                                                         { L"ctrl+shift+space", L"Ctrl + Shift + " + Str(L"keySpace") }, { L"ctrl+alt+b", L"Ctrl + Alt + B" } });
             std::wstring x = Card(L"&#xE765;", Str(L"aboveKey"), Str(L"aboveKeyDesc"), keys);
             if (!hk.empty() && !a.GetNamedBoolean(L"hotkeyOk", true))
                 x += L"<InfoBar IsOpen=\"True\" IsClosable=\"False\" Severity=\"Warning\" Message=\"" + Str(L"aboveKeyTaken") + L"\"/>";
@@ -2834,6 +2834,9 @@ namespace dbx
                     x += L"<FontIcon x:Name=\"MenuSampleHint" + n + L"\" Grid.Column=\"2\" Glyph=\"&#xE76C;\" FontSize=\"11\"/>";
                 if (i == 5)
                     x += L"<FontIcon x:Name=\"MenuSampleHint" + n + L"\" Grid.Column=\"2\" Glyph=\"&#xE73E;\" FontSize=\"14\"/>";
+                // Shortcuts, as the real menu shows them (Paste's dimmed with it).
+                if (i == 2 || i == 3)
+                    x += L"<TextBlock x:Name=\"MenuSampleKey" + n + L"\" Grid.Column=\"2\" VerticalAlignment=\"Center\" FontSize=\"12\" Text=\"" + std::wstring(i == 2 ? L"F5" : L"Ctrl+V") + L"\"/>";
                 x += L"</Grid></Grid></Border>";
             }
             x += L"</StackPanel></Border></Grid></Viewbox></Grid>" + Caption(Str(L"menuTry"));
@@ -4311,7 +4314,7 @@ namespace dbx
             {
                 muxc::Border frame{ nullptr }, hover{ nullptr }, pressed{ nullptr };
                 muxc::FontIcon icon{ nullptr }, hint{ nullptr };
-                muxc::TextBlock text{ nullptr };
+                muxc::TextBlock text{ nullptr }, key{ nullptr };
             };
             muxc::Border frame{ nullptr }, shadow{ nullptr }, rule{ nullptr };
             Row rows[std::size(kMenuSampleIcons)];
@@ -4401,6 +4404,12 @@ namespace dbx
                 row.icon.Visibility(icons);
                 row.icon.Foreground(i == 3 ? dim : symbol);
                 if (row.hint) row.hint.Foreground(i == 5 ? check : hint);
+                if (row.key)
+                {
+                    row.key.Foreground(i == 3 ? dim : hint);
+                    row.key.FontFamily(family);
+                    row.key.FontSize(std::max(9.0, fs - 2));
+                }
             }
 
             std::wstring palette = m.GetNamedString(L"palette", L"windows").c_str(), design;
@@ -4448,6 +4457,7 @@ namespace dbx
                 row.icon = Find<muxc::FontIcon>(root, L"MenuSampleIcon" + n);
                 row.text = Find<muxc::TextBlock>(root, L"MenuSampleText" + n);
                 row.hint = Find<muxc::FontIcon>(root, L"MenuSampleHint" + n);
+                row.key = Find<muxc::TextBlock>(root, L"MenuSampleKey" + n);
                 if (i == 3) continue; // the preview's unavailable entry
                 auto state = [i](auto const& sender, bool over, bool pressed)
                 {

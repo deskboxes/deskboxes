@@ -55,14 +55,6 @@ const LIFT_S: f32 = 0.16;
 const GAP: f32 = 16.0;
 const SNAP: f32 = 10.0;
 
-pub fn tr(l: Lang, en: &'static str, pl: &'static str) -> &'static str {
-    if l == Lang::Pl {
-        pl
-    } else {
-        en
-    }
-}
-
 /// What a widget sits on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bg {
@@ -1480,40 +1472,40 @@ impl App {
         let Some(w) = self.widget_by_id(id).cloned() else { return };
         let l = self.lang;
         let c = |cmd: &str| format!("dbx.w.{cmd}:{id}");
-        let mut v = vec![json!({ "id": c("customize"), "text": tr(l, "Customize widget", "Dostosuj widżet"), "glyph": "\u{E771}" })];
+        let mut v = vec![json!({ "id": c("customize"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WCustomizeWidget), "glyph": "\u{E771}" })];
         let size = size_of(&w);
         let side = self.in_sidebar(id);
         // (In the sidebar: the sizes that fit in it.)
         let fits = |s: &str| !side || sidebar::side_fits(dims(&Widget { size: s.into(), ..w.clone() }).0);
-        let sizes: Vec<Value> = [("s", tr(l, "Small", "Mały")), ("m", tr(l, "Medium", "Średni")), ("l", tr(l, "Large", "Duży"))]
+        let sizes: Vec<Value> = [("s", deskboxes_i18n::t(l, deskboxes_i18n::S::WSmall)), ("m", deskboxes_i18n::t(l, deskboxes_i18n::S::WMedium)), ("l", deskboxes_i18n::t(l, deskboxes_i18n::S::WLarge))]
             .iter()
             .map(|(s, n)| json!({ "id": c(&format!("size.{s}")), "text": n, "radio": true, "checked": *s == size, "enabled": fits(s) }))
             .collect();
-        v.push(json!({ "id": c("sizemenu"), "text": tr(l, "Size", "Rozmiar"), "glyph": "\u{E740}", "children": sizes }));
+        v.push(json!({ "id": c("sizemenu"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WSize), "glyph": "\u{E740}", "children": sizes }));
         v.push(json!({ "separator": true }));
         // (Hidden in privacy mode: nothing that shows or changes what it holds.)
         match if self.widget_hidden(&w) { "" } else { w.kind.as_str() } {
             "clock" => {
                 let a = analog(&w);
-                v.push(json!({ "id": c("face"), "text": if a { tr(l, "Digital clock", "Zegar cyfrowy") } else { tr(l, "Analog clock", "Zegar analogowy") }, "glyph": "\u{E823}" }));
-                v.push(json!({ "id": c("seconds"), "text": tr(l, "Seconds", "Sekundy"), "checkable": true, "checked": on(&w, "seconds", a) }));
+                v.push(json!({ "id": c("face"), "text": if a { deskboxes_i18n::t(l, deskboxes_i18n::S::WDigitalClock) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WAnalogClock) }, "glyph": "\u{E823}" }));
+                v.push(json!({ "id": c("seconds"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WSeconds), "checkable": true, "checked": on(&w, "seconds", a) }));
             }
             "calendar" => {
-                v.push(json!({ "id": c("addevent"), "text": tr(l, "Add an event…", "Dodaj wydarzenie…"), "glyph": "\u{E710}" }));
-                v.push(json!({ "id": c("today"), "text": tr(l, "Go to today", "Przejdź do dzisiaj"), "glyph": "\u{E8D1}" }));
+                v.push(json!({ "id": c("addevent"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WAddAnEvent), "glyph": "\u{E710}" }));
+                v.push(json!({ "id": c("today"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WGoToToday), "glyph": "\u{E8D1}" }));
             }
             "weather" => {
-                v.push(json!({ "id": c("place"), "text": tr(l, "Change location…", "Zmień lokalizację…"), "glyph": "\u{E707}" }));
-                v.push(json!({ "id": c("refresh"), "text": tr(l, "Refresh", "Odśwież"), "glyph": "\u{E72C}" }));
+                v.push(json!({ "id": c("place"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WChangeLocation), "glyph": "\u{E707}" }));
+                v.push(json!({ "id": c("refresh"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WRefresh), "glyph": "\u{E72C}" }));
             }
             "photos" => {
-                v.push(json!({ "id": c("next"), "text": tr(l, "Next picture", "Następne zdjęcie"), "glyph": "\u{E893}" }));
-                v.push(json!({ "id": c("open"), "text": tr(l, "Open this picture", "Otwórz to zdjęcie"), "glyph": "\u{E8A7}" }));
-                v.push(json!({ "id": c("folder"), "text": tr(l, "Choose folder…", "Wybierz folder…"), "glyph": "\u{ED25}" }));
+                v.push(json!({ "id": c("next"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WNextPicture), "glyph": "\u{E893}" }));
+                v.push(json!({ "id": c("open"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WOpenThisPicture), "glyph": "\u{E8A7}" }));
+                v.push(json!({ "id": c("folder"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseFolder), "glyph": "\u{ED25}" }));
             }
             "stocks" => {
-                v.push(json!({ "id": c("symbols"), "text": tr(l, "Edit symbols…", "Edytuj symbole…"), "glyph": "\u{E70F}" }));
-                v.push(json!({ "id": c("refresh"), "text": tr(l, "Refresh", "Odśwież"), "glyph": "\u{E72C}" }));
+                v.push(json!({ "id": c("symbols"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WEditSymbols), "glyph": "\u{E70F}" }));
+                v.push(json!({ "id": c("refresh"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WRefresh), "glyph": "\u{E72C}" }));
             }
             "ai" | "github" => {
                 v.push(json!({ "id": c("servicerefresh"), "text": self.widget_label("wRefresh"), "glyph": "\u{E72C}" }));
@@ -1522,39 +1514,39 @@ impl App {
                 v.push(json!({ "id": c("clearclipboard"), "text": self.widget_label("wClearClipboard"), "glyph": "\u{E74D}" }));
             }
             "notes" => {
-                v.push(json!({ "id": c("editnote"), "text": tr(l, "Edit note", "Edytuj notatkę"), "glyph": "\u{E70F}" }));
-                v.push(json!({ "id": c("copynote"), "text": tr(l, "Copy note", "Kopiuj notatkę"), "glyph": "\u{E8C8}", "enabled": !w.opt("note").trim().is_empty() }));
+                v.push(json!({ "id": c("editnote"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WEditNote), "glyph": "\u{E70F}" }));
+                v.push(json!({ "id": c("copynote"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WCopyNote), "glyph": "\u{E8C8}", "enabled": !w.opt("note").trim().is_empty() }));
             }
             "todo" => {
                 let part = self.part_at(&w, self.widget_rect(&w), at);
                 if self.todo_aim(&w, part) {
                     let (up, down) = self.todo_can_step(&w);
-                    v.push(json!({ "id": c("taskup"), "text": tr(l, "Move up", "Przenieś w górę"), "glyph": "\u{E74A}", "enabled": up }));
-                    v.push(json!({ "id": c("taskdown"), "text": tr(l, "Move down", "Przenieś w dół"), "glyph": "\u{E74B}", "enabled": down }));
-                    v.push(json!({ "id": c("deltask"), "text": tr(l, "Delete task", "Usuń zadanie"), "glyph": "\u{E711}" }));
+                    v.push(json!({ "id": c("taskup"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WMoveUp), "glyph": "\u{E74A}", "enabled": up }));
+                    v.push(json!({ "id": c("taskdown"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WMoveDown), "glyph": "\u{E74B}", "enabled": down }));
+                    v.push(json!({ "id": c("deltask"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WDeleteTask), "glyph": "\u{E711}" }));
                 }
-                v.push(json!({ "id": c("addtask"), "text": tr(l, "Add a task", "Dodaj zadanie"), "glyph": "\u{E710}" }));
+                v.push(json!({ "id": c("addtask"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WAddATask), "glyph": "\u{E710}" }));
                 let any_done = notes::items(&w).iter().any(|(d, _)| *d);
-                v.push(json!({ "id": c("cleardone"), "text": tr(l, "Clear completed", "Usuń ukończone"), "glyph": "\u{E894}", "enabled": any_done }));
-                v.push(json!({ "id": c("hidedone"), "text": tr(l, "Hide completed", "Ukryj ukończone"), "checkable": true, "checked": on(&w, "hidedone", false) }));
+                v.push(json!({ "id": c("cleardone"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WClearCompleted), "glyph": "\u{E894}", "enabled": any_done }));
+                v.push(json!({ "id": c("hidedone"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WHideCompleted), "checkable": true, "checked": on(&w, "hidedone", false) }));
             }
             "system" => {
-                v.push(json!({ "id": c("taskmgr"), "text": tr(l, "Open Task Manager", "Otwórz Menedżera zadań"), "glyph": "\u{E9D9}" }));
+                v.push(json!({ "id": c("taskmgr"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WOpenTaskManager), "glyph": "\u{E9D9}" }));
             }
             "media" => {
                 if let Some(n) = self.wid.media.now.as_ref() {
-                    v.push(json!({ "id": c("mtoggle"), "text": if n.playing { tr(l, "Pause", "Wstrzymaj") } else { tr(l, "Play", "Odtwórz") }, "glyph": if n.playing { "\u{E769}" } else { "\u{E768}" }, "enabled": n.can_toggle }));
-                    v.push(json!({ "id": c("mnext"), "text": tr(l, "Next", "Następny"), "glyph": "\u{E893}", "enabled": n.can_next }));
-                    v.push(json!({ "id": c("mprev"), "text": tr(l, "Previous", "Poprzedni"), "glyph": "\u{E892}", "enabled": n.can_prev }));
+                    v.push(json!({ "id": c("mtoggle"), "text": if n.playing { deskboxes_i18n::t(l, deskboxes_i18n::S::WPause) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WPlay) }, "glyph": if n.playing { "\u{E769}" } else { "\u{E768}" }, "enabled": n.can_toggle }));
+                    v.push(json!({ "id": c("mnext"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WNext), "glyph": "\u{E893}", "enabled": n.can_next }));
+                    v.push(json!({ "id": c("mprev"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WPrevious), "glyph": "\u{E892}", "enabled": n.can_prev }));
                 }
             }
             _ => {}
         }
         v.push(json!({ "separator": true }));
         if side {
-            v.push(json!({ "id": c("todesk"), "text": tr(l, "Move to the desktop", "Przenieś na pulpit"), "glyph": "\u{E8A9}" }));
+            v.push(json!({ "id": c("todesk"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WMoveToTheDesktop), "glyph": "\u{E8A9}" }));
         } else {
-            v.push(json!({ "id": c("toside"), "text": tr(l, "Move to the sidebar", "Przenieś na pasek boczny"), "glyph": "\u{E8A0}" }));
+            v.push(json!({ "id": c("toside"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WMoveToTheSidebar), "glyph": "\u{E8A0}" }));
         }
         if self.pages_on() && !side {
             let ch: Vec<Value> = pg::ids(&self.layout).into_iter().filter(|p| *p != self.layout.page).map(|p| json!({ "id": format!("dbx.w.topage.{p}:{id}"), "text": self.page_title(p) })).collect();
@@ -1563,10 +1555,10 @@ impl App {
             }
         }
         if !side {
-            v.push(json!({ "id": c("lock"), "text": tr(l, "Lock position", "Zablokuj położenie"), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
+            v.push(json!({ "id": c("lock"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WLockPosition), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
         }
         v.push(json!({ "separator": true }));
-        v.push(json!({ "id": c("remove"), "text": tr(l, "Remove widget", "Usuń widżet"), "glyph": "\u{E74D}" }));
+        v.push(json!({ "id": c("remove"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WRemoveWidget), "glyph": "\u{E74D}" }));
         self.pages.menu_own = Some(v);
         self.show_menu(Hit::Empty, at, false, None);
     }

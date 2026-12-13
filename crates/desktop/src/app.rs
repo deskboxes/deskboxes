@@ -101,6 +101,14 @@ const T_PRIORITY: usize = 66;
 const T_UNDOBAR: usize = 67;
 /// How long the undo bar stays (ms).
 const UNDOBAR_MS: u32 = 8000;
+/// Something that went wrong unseen, said once Deskboxes is up (one dialog at a time).
+pub enum Notice {
+    /// The layout couldn't be read: started without boxes; the file kept as this.
+    LayoutLost(Option<std::path::PathBuf>),
+    /// Running as administrator: Windows blocks drags from File Explorer.
+    Elevated,
+}
+
 /// What Settings' Undo bar puts back: the last thing removed or reset there.
 pub enum SettingsUndo {
     /// A sorting rule (the layout's own undo, while it is the next one).
@@ -802,6 +810,8 @@ pub struct App {
     pub template_pending: bool,
     /// What Setup's first step did this time: "organize", "empty" or "keep".
     pub setup_start: Option<String>,
+    /// Said once the host is there (`next_notice`).
+    pub notices: Vec<Notice>,
     /// What Settings' Undo bar would put back.
     pub settings_undo: Option<SettingsUndo>,
     /// The folder box whose title the pointer is on (its path shows as a tooltip).
@@ -1567,15 +1577,20 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         Ok(r) if !from_legacy => r,
         _ => persist::load_layout_checked(&paths.layouts, &read_name),
     };
+    let mut notices = Vec::new();
     let lay = match read {
         Ok(l) => l.unwrap_or_default(),
         Err(e) => {
             // Not overwritten unseen: a copy stays next to it (a newer version's layout, say).
             let kept = persist::keep_unreadable(&persist::layout_path(&paths.layouts, &read_name));
             log::warn!("layout {read_name} unreadable ({e}): starting empty; the file is kept as {kept:?}");
+            notices.push(Notice::LayoutLost(kept));
             Default::default()
         }
     };
+    if args.desktop_dir.is_none() && crate::token_elevated() {
+        notices.push(Notice::Elevated);
+    }
     let first_run = !persist::layout_path(&paths.layouts, &read_name).exists();
     let template_pending = args.first_run_template || (fresh_install && first_run && args.desktop_dir.is_none());
     if fresh_install && first_run && args.desktop_dir.is_none() {
@@ -1776,6 +1791,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         undo_bar: None,
         folder_title_hover: None,
         settings_undo: None,
+        notices,
         tried: Default::default(),
         draw_times: Vec::new(),
         frame_marks: std::collections::VecDeque::new(),
@@ -6331,6 +6347,12 @@ impl App {
         let Some(h) = self.host.clone() else {
             // Shown once a host is there (started now if none is starting).
             log::warn!("context menu asked for while no shell host is ready: shown when one is");
+            // (The host failing again and again, paused: said at the pointer, not a menu that
+            // never comes.)
+            if self.host_backoff.is_some_and(|t| t > Instant::now()) {
+                self.btn_tip = Some((t(self.lang, S::MenusPaused).to_string(), at, Instant::now()));
+                self.invalidate();
+            }
             self.menu_replay = Some((Instant::now(), MenuAsk { hit, at, keyboard, new_rect, screen: self.cur }));
             if self.host_child.is_none() && !self.args.no_host {
                 self.start_host();
@@ -6613,6 +6635,7 @@ impl App {
                 }
                 // A screen disconnected before the host was there.
                 self.next_screen_notice();
+                self.next_notice();
                 self.nilesoft_offer();
                 self.telemetry_offer();
                 self.warm_item_menu();
@@ -7224,6 +7247,22 @@ impl App {
 
     /// Undo goes back through what was done, as Explorer's: icon moves and box changes here,
     /// and moves into folders, the Recycle Bin and renames on disk.
+    /// The next thing that went wrong unseen (`notices`), unless a dialog is open.
+    pub fn next_notice(&mut self) {
+        if self.pages.dialog.is_some() || self.notices.is_empty() {
+            return;
+        }
+        let l = self.lang;
+        let n = self.notices.remove(0);
+        match n {
+            Notice::LayoutLost(kept) => {
+                let body = t(l, S::LayoutLostBody).replace("{file}", &kept.map(|p| p.display().to_string()).unwrap_or_default());
+                self.info_dialog(t(l, S::LayoutLostTitle), &body);
+            }
+            Notice::Elevated => self.info_dialog(t(l, S::ElevatedTitle), t(l, S::ElevatedBody)),
+        }
+    }
+
     /// Settings' Undo: the last thing removed or reset there comes back.
     fn settings_undo_now(&mut self) {
         let Some(u) = self.settings_undo.take() else { return };
@@ -7377,6 +7416,9 @@ impl App {
             if undo {
                 self.returning = None;
             }
+            // (Said: an undo that did nothing looked like a broken Undo.)
+            let l = self.lang;
+            self.info_dialog(t(l, if undo { S::UndoFilesFailedTitle } else { S::RedoFilesFailedTitle }), t(l, S::UndoFilesFailedBody));
         }
         self.hist.files_done(undo, op);
     }
@@ -9214,7 +9256,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
     // The folder picker for a folder box: modal, so outside the App's borrow (our windows keep
     // drawing and answering meanwhile).
     if m == crate::events::WM_APP_PICKFOLDER && w.0 == 2 {
-        let req = with(|app| app.wid.pick.take().map(|id| (id, app.hwnd, crate::widgets::tr(app.lang, "Choose a folder with pictures", "Wybierz folder ze zdjęciami").to_string(), app.widget_pick_start(id)))).flatten();
+        let req = with(|app| app.wid.pick.take().map(|id| (id, app.hwnd, deskboxes_i18n::t(app.lang, deskboxes_i18n::S::WChooseAFolderWithPictures).to_string(), app.widget_pick_start(id)))).flatten();
         if let Some((id, owner, title, start)) = req {
             if let Some(p) = crate::folderbox::pick_folder(owner, &title, &start) {
                 with(|app| app.widget_folder_picked(id, &p));

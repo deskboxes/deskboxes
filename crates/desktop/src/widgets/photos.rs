@@ -4,7 +4,7 @@
 //! in it. Arrows on its sides when pointed at, the wheel, and a double-click opens the picture.
 
 use super::gfx::{self, hash01, rf, Face};
-use super::{data, dims, ease_in_out, on, tr, widget_radius, Look, Part, Photos};
+use super::{data, dims, ease_in_out, on, widget_radius, Look, Part, Photos};
 use crate::app::{ease_out, App};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
@@ -119,9 +119,9 @@ impl App {
             if empty {
                 let folder = st.map(|s| s.key.split('|').next().unwrap_or("").to_string()).unwrap_or_default();
                 let name = std::path::Path::new(&folder).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(folder);
-                let t = format!("{} {name}", tr(l, "No pictures in", "Brak zdjęć w folderze"));
+                let t = format!("{} {name}", deskboxes_i18n::t(l, deskboxes_i18n::S::WNoPicturesIn));
                 self.text(dc, &t, Face::Text, 13.5, 600, cx, cy + 20.0, 0.5, at.w - 24.0, look.fg)?;
-                self.text(dc, tr(l, "Click to choose a folder", "Kliknij, aby wybrać folder"), Face::Text, 12.0, 400, cx, cy + 39.0, 0.5, at.w - 24.0, look.fg2)?;
+                self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WClickToChooseAFolder), Face::Text, 12.0, 400, cx, cy + 39.0, 0.5, at.w - 24.0, look.fg2)?;
             }
             return Ok(());
         };

@@ -8,7 +8,7 @@
 //! Manager.
 
 use super::gfx::{alpha, mix, polyline, Face};
-use super::{on, size_of, tr, Look};
+use super::{on, size_of, Look};
 use crate::app::App;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
@@ -196,13 +196,13 @@ impl App {
         let space = s.disk(&drive);
         let down = s.down.back().copied().unwrap_or(0.0);
         let up = s.up.back().copied().unwrap_or(0.0);
-        let t_cpu = tr(l, "Processor", "Procesor");
-        let t_mem = tr(l, "Memory", "Pamięć");
+        let t_cpu = deskboxes_i18n::t(l, deskboxes_i18n::S::WProcessor);
+        let t_mem = deskboxes_i18n::t(l, deskboxes_i18n::S::WMemory);
         match size_of(w) {
             "s" => {
                 let rad = 29.0;
                 let cy = if net { 54.0 } else { 72.0 };
-                for (k, (f, c, name)) in [(cpu, c_cpu, tr(l, "CPU", "CPU")), (frac(s.mem), c_mem, t_mem)].into_iter().enumerate() {
+                for (k, (f, c, name)) in [(cpu, c_cpu, deskboxes_i18n::t(l, deskboxes_i18n::S::WCPU)), (frac(s.mem), c_mem, t_mem)].into_iter().enumerate() {
                     let cx = rc.w / 2.0 + if k == 0 { -38.0 } else { 38.0 };
                     self.widget_ring(dc, cx, cy, rad, f, c, look)?;
                     self.text(dc, &pct(f), Face::Display, 17.0, 600, cx, cy + 6.0, 0.5, 2.0 * rad, look.fg)?;
@@ -237,8 +237,8 @@ impl App {
                 };
                 meter(t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, top)?;
                 if disk {
-                    let free = format!("{} {}", gb(space.1.saturating_sub(space.0)), tr(l, "free", "wolne"));
-                    meter(&format!("{} {drive}", tr(l, "Disk", "Dysk")), free, frac(space), c_disk, top + if net { 56.0 } else { 65.0 })?;
+                    let free = format!("{} {}", gb(space.1.saturating_sub(space.0)), deskboxes_i18n::t(l, deskboxes_i18n::S::WFree));
+                    meter(&format!("{} {drive}", deskboxes_i18n::t(l, deskboxes_i18n::S::WDisk)), free, frac(space), c_disk, top + if net { 56.0 } else { 65.0 })?;
                 }
                 if net {
                     let y = if disk { 145.0 } else { 120.0 };
@@ -257,7 +257,7 @@ impl App {
                 self.graph(dc, &s.cpu.iter().map(|v| *v as f64).collect::<Vec<_>>(), Some(1.0), Rect::new(p, y + 10.0, iw, gh), c_cpu, look)?;
                 y += gh + 34.0;
                 if net {
-                    self.text(dc, tr(l, "Network", "Sieć"), Face::Text, 12.0, 400, p, y, 0.0, iw / 3.0, look.fg2)?;
+                    self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNetwork), Face::Text, 12.0, 400, p, y, 0.0, iw / 3.0, look.fg2)?;
                     self.text(dc, &format!("\u{2193} {}   \u{2191} {}", rate(down), rate(up)), Face::Text, 12.0, 600, p + iw, y, 1.0, iw * 0.7, look.fg)?;
                     let hi = s.down.iter().chain(s.up.iter()).copied().fold(64_000.0f64, f64::max);
                     let at = Rect::new(p, y + 10.0, iw, 72.0);
@@ -272,7 +272,7 @@ impl App {
                 };
                 bar(dc, t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, y)?;
                 if disk {
-                    bar(dc, &format!("{} {drive}", tr(l, "Disk", "Dysk")), format!("{} {} {}", gb(space.1.saturating_sub(space.0)), tr(l, "free of", "wolne z"), gb(space.1)), frac(space), c_disk, y + 38.0)?;
+                    bar(dc, &format!("{} {drive}", deskboxes_i18n::t(l, deskboxes_i18n::S::WDisk)), format!("{} {} {}", gb(space.1.saturating_sub(space.0)), deskboxes_i18n::t(l, deskboxes_i18n::S::WFreeOf), gb(space.1)), frac(space), c_disk, y + 38.0)?;
                 }
                 Ok(())
             }
