@@ -139,6 +139,26 @@ pub struct Vanish {
     pub in_box: Option<u32>,
     pub t0: Instant,
 }
+/// Back to front, without sorting or changing the saved layout. A newly revealed
+/// box sits above others that may still be sliding closed.
+fn roll_stack<'a>(boxes: &'a [BoxModel], newest: Option<u32>, lifted: impl Fn(&BoxModel) -> bool + Copy + 'a) -> impl DoubleEndedIterator<Item = &'a BoxModel> {
+    let front = newest.and_then(|id| boxes.iter().find(|b| b.id == id && lifted(b)));
+    let rest = boxes.iter().filter(move |b| Some(b.id) != front.map(|f| f.id));
+    rest.clone().filter(move |b| !lifted(b)).chain(rest.filter(move |b| lifted(b))).chain(front)
+}
+
+/// Height of the box from the title through the rows revealed so far.
+fn roll_height(height: f32, open: f32) -> f32 {
+    let title = header_h();
+    title + (height - title).max(0.0) * open
+}
+
+/// Cells are laid out relative to the original top even when the box opens upward.
+/// The painter moves them with the title. Prepare one extra row before it enters the clip.
+fn roll_prep_bottom(bounds: Rect, height: f32, open: f32, row_h: f32) -> f32 {
+    (bounds.y + roll_height(height, open) + row_h).min(bounds.bottom())
+}
+
 /// A tab opening: the highlight slides over and the icons fade in, s.
 pub const TAB_ANIM_S: f32 = 0.16;
 /// The box background crossfading to another tab's color, s.
@@ -191,7 +211,15 @@ fn reset_accent() {
     ACCENT.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn set_look_metrics(l: &deskboxes_core::model::LookSettings) {
+static WIDGET_RADIUS_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4100_0000);
+
+pub(crate) fn widget_default_radius() -> f32 {
+    f32::from_bits(WIDGET_RADIUS_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub(crate) fn set_look_metrics(settings: &Settings) {
+    WIDGET_RADIUS_BITS.store(settings.widget_radius().clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    let l = &settings.look;
     let h = (l.title_size.clamp(9.0, 24.0) * 2.3).round().clamp(24.0, 52.0);
     HEADER_BITS.store(h.to_bits(), std::sync::atomic::Ordering::Relaxed);
     RADIUS_BITS.store(l.radius.clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -647,7 +675,9 @@ pub struct App {
     /// The update status in the data last sent to the settings window (JSON).
     pub update_sent: String,
     /// Rolled-up boxes opened because the pointer is on them.
-    pub revealed: std::collections::HashSet<u32>,
+    pub revealed: Vec<u32>,
+    /// A bottom title can slide away between the two clicks of a double-click.
+    pressed_roll_header: Option<u32>,
     /// How far open each box is drawn, 0 (title only) .. 1 (animated toward its target).
     pub open_t: HashMap<u32, f32>,
     pub anim_last: Option<Instant>,
@@ -1279,12 +1309,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let (written, mut settings) = settings.join().expect("settings");
     // A fresh install (no settings written yet): the first scan sorts the desktop into boxes.
     let fresh_install = !written;
-    // ... in the Windows look (round 35; someone who had Deskboxes keeps the look they had).
-    if fresh_install {
-        if let Some(p) = deskboxes_core::model::LOOK_PRESETS.iter().find(|p| p.id == "windows") {
-            p.apply_to(&mut settings.look, &mut settings.tabs.style, &mut settings.default_style);
-        }
-    }
+    // Capture inherited widget glass before the first change to box appearance.
+    settings.init_widget_defaults();
     // Setup's answer about Nilesoft Shell. Setup leaves the settings file alone (no file means a
     // fresh install), so the answer stays in the registry until the settings are written.
     let mut setup_answer = false;
@@ -1462,7 +1488,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         let sp = (font.1 * 1.25 * scale).round() / scale;
         let _ = label_tf.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, sp, sp * 0.8);
     }
-    set_look_metrics(&settings.look);
+    set_look_metrics(&settings);
     let title_fam = if settings.look.title_font.is_empty() { font.0.clone() } else { settings.look.title_font.clone() };
     let tw = title_weight(&settings.look.title_weight);
     let title_tf = gpu.text_format_weight(&title_fam, settings.look.title_size, if tw >= 600 { 400 } else { (tw - 100).max(300) }).expect("text format");
@@ -1652,7 +1678,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         settings_static_sent: None,
         saved_meta: RefCell::new(HashMap::new()),
         update_sent: String::new(),
-        revealed: Default::default(),
+        revealed: Vec::new(),
+        pressed_roll_header: None,
         open_t: HashMap::new(),
         anim_last: None,
         pending_reveal: None,
@@ -2108,6 +2135,9 @@ impl App {
             .map(|(_, b)| b.style.blur as i32)
             .collect();
         blurs.push(self.settings.default_style.blur as i32);
+        if !self.layout.widgets.is_empty() || self.layout.sidebar.on || self.layout.parked.values().any(|p| !p.widgets.is_empty()) {
+            blurs.push(self.settings.widget_style().blur as i32);
+        }
         blurs.extend(self.widget_blurs());
         blurs.retain(|b| *b >= 1);
         blurs.sort();
@@ -2578,8 +2608,8 @@ impl App {
         v
     }
 
-    /// The items that can be seen now (loose ones, and the rows of open boxes in view), for the
-    /// per-frame preparation: a box of 800 icons prepares the 50 it shows, not all of them.
+    /// Prepare visible rows before painting, including the first frame of a roll-down.
+    /// Hit testing and selection still use fully open boxes only.
     pub fn cells_in_view(&self) -> Vec<(ItemKey, Rect, Option<u32>)> {
         let mut v: Vec<(ItemKey, Rect, Option<u32>)> = self
             .layout
@@ -2589,11 +2619,19 @@ impl App {
             .map(|(k, c)| (k.clone(), self.grid.cell_rect(*c), None))
             .collect();
         for b in &self.layout.boxes {
-            if !self.fully_open(b) {
+            let open = self.openness(b);
+            if open <= 0.0 {
                 continue;
             }
             let c = Self::content_rect(b);
-            v.extend(self.box_cells_in(b, c.y, c.bottom()).into_iter().map(|(_, k, r)| (k, r, Some(b.id))));
+            let bottom = if open >= 0.999 {
+                c.bottom()
+            } else {
+                roll_prep_bottom(b.rect, self.sized_rect(b).h, open, self.metrics(Some(b)).cell_h)
+            };
+            if bottom > c.y {
+                v.extend(self.box_cells_in(b, c.y, bottom).into_iter().map(|(_, k, r)| (k, r, Some(b.id))));
+            }
         }
         v
     }
@@ -2767,23 +2805,42 @@ impl App {
         }
     }
 
-    /// Rolls up while the pointer is away: rolled up by hand, or docked at the top or bottom
-    /// screen edge (not the sides: a box there has nowhere to roll to).
-    pub fn rolls_up(&self, b: &BoxModel) -> bool {
+    fn auto_edge(&self, b: &BoxModel) -> bool {
         let d = self.dock(b);
-        b.rolled_up || (self.settings.rollup.edges && (d.top || d.bottom))
+        self.settings.rollup.edges && (d.top || d.bottom)
+    }
+
+    pub fn rolls_up(&self, b: &BoxModel) -> bool {
+        b.rolls_up(self.auto_edge(b))
+    }
+
+    pub(crate) fn boxes_in_z_order(&self) -> impl DoubleEndedIterator<Item = &BoxModel> {
+        roll_stack(&self.layout.boxes, self.revealed.last().copied(), |b| {
+            self.rolls_up(b) && (self.revealed.contains(&b.id) || self.openness(b) > 0.0)
+        })
+    }
+
+    /// Only the frontmost visible box can receive pointer input, including its controls.
+    pub(crate) fn box_at(&self, p: Pt, margin: f32, except: Option<u32>) -> Option<(&BoxModel, Rect)> {
+        self.boxes_in_z_order().rev().find_map(|b| {
+            if Some(b.id) == except || self.is_tucked(Some(b)) {
+                return None;
+            }
+            let r = self.shown_rect(b);
+            (r.inflate(margin).contains(p) && self.search_box_gone(b) <= 0.5).then_some((b, r))
+        })
     }
 
     pub(crate) fn want_open(&self, b: &BoxModel) -> bool {
         let busy = matches!(self.drag, Drag::MoveBox { id, .. } | Drag::Resize { id, .. } if id == b.id)
             || matches!(self.drag, Drag::Bar { bar: crate::scrollbar::Bar::Box(s), .. } if s == b.id)
             || self.box_edit.as_ref().map(|e| e.id == b.id).unwrap_or(false);
-        !self.rolls_up(b) || busy || self.revealed.contains(&b.id) || self.search_holds_open(b)
+        !self.rolls_up(b) || busy || (!self.search_hiding() && self.revealed.contains(&b.id)) || self.search_holds_open(b)
     }
 
     /// How far open a box is drawn (eased), 0 = title only.
     pub fn openness(&self, b: &BoxModel) -> f32 {
-        let t = self.open_t.get(&b.id).copied().unwrap_or(if self.want_open(b) { 1.0 } else { 0.0 });
+        let t = self.open_t.get(&b.id).copied().unwrap_or_else(|| if self.want_open(b) { 1.0 } else { 0.0 });
         t * t * (3.0 - 2.0 * t)
     }
 
@@ -2795,10 +2852,11 @@ impl App {
     /// keeps its title at the bottom when rolled up and opens upward.
     pub fn shown_rect(&self, b: &BoxModel) -> Rect {
         let br = self.sized_rect(b);
-        let h = header_h() + (br.h - header_h()).max(0.0) * self.openness(b);
+        let h = roll_height(br.h, self.openness(b));
         let d = self.dock(b);
         let o = self.snap_offset(b.id);
-        if d.bottom && !d.top && self.rolls_up(b) {
+        // Keep the bottom anchored even if roll-up is disabled mid-animation.
+        if d.bottom && !d.top {
             Rect::new(br.x + o.x, br.bottom() - h + o.y, br.w, h)
         } else {
             Rect::new(br.x + o.x, br.y + o.y, br.w, h)
@@ -3064,7 +3122,7 @@ impl App {
 
     /// The title size or corners changed: new title text formats and metrics, everything redrawn.
     pub fn apply_look(&mut self) {
-        set_look_metrics(&self.settings.look);
+        set_look_metrics(&self.settings);
         let sz = self.settings.look.title_size;
         let fam = if self.settings.look.title_font.is_empty() { self.font.0.clone() } else { self.settings.look.title_font.clone() };
         let w = title_weight(&self.settings.look.title_weight);
@@ -3123,32 +3181,29 @@ impl App {
 
     /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
     pub fn title_btn_at(&self, p: Pt) -> Option<(u32, u8)> {
-        if let Some((id, ..)) = self.hover_hdr {
-            if let Some(b) = self.box_by_id(id) {
-                if let Some(r) = self.title_btn_rects(b) {
-                    if let Some(i) = r.iter().position(|r| r.inflate(1.0).contains(p)) {
-                        return Some((id, i as u8));
-                    }
-                }
-            }
+        if !self.settings.look.title_buttons {
+            return None;
         }
-        for b in self.layout.boxes.iter().rev() {
-            if self.is_tucked(Some(b)) || self.search_box_gone(b) > 0.5 {
-                continue;
-            }
-            if !self.shown_rect(b).inflate(1.0).contains(p) {
-                continue;
-            }
-            if self.hdr_kept(b) > 0.5 {
-                if let Some(r) = self.title_btn_rects(b) {
-                    if let Some(i) = r.iter().position(|r| r.inflate(1.0).contains(p)) {
-                        return Some((b.id, i as u8));
-                    }
-                }
-            }
-            break;
+        let (b, _) = self.box_at(p, 1.0, None)?;
+        if self.hover_hdr.is_some_and(|h| h.0 == b.id) || self.hdr_kept(b) > 0.5 {
+            let i = self.title_btn_rects(b)?.iter().position(|r| r.inflate(1.0).contains(p))?;
+            return Some((b.id, i as u8));
         }
         None
+    }
+
+    /// Toggle the persistent behavior, regardless of whether hover has opened the box.
+    fn toggle_box_roll_mode(&mut self, id: u32) {
+        let Some(b) = self.box_by_id(id) else { return };
+        let auto_edge = self.auto_edge(b);
+        self.no_reveal = (!b.rolls_up(auto_edge)).then_some(id);
+        self.revealed.retain(|&other| other != id);
+        self.pending_reveal = None;
+        self.change_layout(|l, _| {
+            if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                b.toggle_roll_up(auto_edge);
+            }
+        });
     }
 
     /// The roll-up button: an open box rolls up (one that rolls up by itself just closes, and
@@ -3157,7 +3212,12 @@ impl App {
     pub fn toggle_roll(&mut self, id: u32) {
         let Some(b) = self.box_by_id(id) else { return };
         let (open, itself, rolled) = (self.want_open(b), self.rolls_up(b), b.rolled_up);
-        self.revealed.remove(&id);
+        if !itself && self.auto_edge(b) {
+            self.toggle_box_roll_mode(id);
+            self.invalidate();
+            return;
+        }
+        self.revealed.retain(|&other| other != id);
         self.pending_reveal = None;
         self.no_reveal = if open { Some(id) } else { None };
         let want = open && (rolled || !itself);
@@ -3308,7 +3368,15 @@ impl App {
         }
         self.color_pick = None;
         if !v["cancel"].as_bool().unwrap_or(false) && color != orig {
-            self.change_layout(|l, _| set(l, color));
+            self.change_layout(|l, _| {
+                set(l, color);
+                if tab.is_none() {
+                    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                        b.style.title_color = None;
+                        b.style.tab_accent = None;
+                    }
+                }
+            });
         } else {
             self.invalidate();
         }
@@ -3359,7 +3427,8 @@ impl App {
     }
 
     fn reveal(&mut self, id: u32) {
-        if self.revealed.insert(id) {
+        if !self.revealed.contains(&id) {
+            self.revealed.push(id);
             unsafe {
                 SetTimer(Some(self.msg_hwnd), T_ROLLCHECK, 200, None);
             }
@@ -3543,7 +3612,7 @@ impl App {
     fn reveal_pending(&mut self) {
         let Some(id) = self.pending_reveal.take() else { return };
         let p = self.cursor_dip();
-        if self.box_by_id(id).map(|b| self.shown_rect(b).inflate(4.0).contains(p)).unwrap_or(false) {
+        if menu_box(&self.hit_test(p)) == Some(id) && self.box_by_id(id).is_some_and(|b| self.rolls_up(b)) {
             self.reveal(id);
         }
     }
@@ -3603,7 +3672,7 @@ impl App {
             })
             .collect();
         if keep.len() != self.revealed.len() {
-            self.revealed = keep.into_iter().collect();
+            self.revealed = keep;
             self.invalidate();
         }
         // The pointer is over another window now (maybe still above the box): the box is not
@@ -3704,8 +3773,7 @@ impl App {
     }
 
     /// Where a box's title has its tabs, fields and buttons: `TITLE_GAP` inside what is drawn at
-    /// each side of it (the outline, none at the screen's edge; under it, the outline of a
-    /// rolled-up box or the line of a title bar with one).
+    /// each side, accounting for the outline of a rolled-up box and docked edges.
     pub fn title_area(&self, b: &BoxModel) -> Rect {
         let r = self.shown_rect(b);
         let d = self.dock(b);
@@ -3714,8 +3782,7 @@ impl App {
         let side = |docked: bool| TITLE_GAP + if docked { 0.0 } else { ow };
         let (l, t, rt) = (side(d.left), side(d.top), side(d.right));
         let o = self.openness(b);
-        let line = if look.title_bar == "line" { o } else { 0.0 };
-        let bot = TITLE_GAP + line + if d.bottom { 0.0 } else { ow * (1.0 - o) };
+        let bot = TITLE_GAP + if d.bottom { 0.0 } else { ow * (1.0 - o) };
         Rect::new(r.x + l, r.y + t, (r.w - l - rt).max(20.0), (header_h() - t - bot).max(8.0))
     }
 
@@ -3775,16 +3842,8 @@ impl App {
 
     /// Another box whose title is under `p` (for combining boxes and moving tabs).
     pub fn header_target(&self, except: u32, p: Pt) -> Option<u32> {
-        self.layout
-            .boxes
-            .iter()
-            .rev()
-            .filter(|b| b.id != except && !self.locks(b).tabs)
-            .find(|b| {
-                let r = self.shown_rect(b);
-                Rect::new(r.x, r.y, r.w, header_h()).inflate(2.0).contains(p)
-            })
-            .map(|b| b.id)
+        let (b, r) = self.box_at(p, 2.0, Some(except))?;
+        (!self.locks(b).tabs && Rect::new(r.x, r.y, r.w, header_h()).inflate(2.0).contains(p)).then_some(b.id)
     }
 
     /// The pointer is on tab `t` of a box: open it after `ms` if it stays there.
@@ -4012,16 +4071,8 @@ impl App {
         if !self.settings.show_icons || self.on_pill(p) || self.side_covers(p) {
             return Hit::Empty;
         }
-        for b in self.layout.boxes.iter().rev() {
-            if self.is_tucked(Some(b)) || self.search_box_gone(b) > 0.5 {
-                continue;
-            }
-            let r = self.shown_rect(b);
+        if let Some((b, r)) = self.box_at(p, EDGE / 2.0, None) {
             let open = self.fully_open(b);
-            let outer = r.inflate(EDGE / 2.0);
-            if !outer.contains(p) {
-                continue;
-            }
             let (l, t, rr, bb) = (p.x < r.x + EDGE / 2.0, p.y < r.y + EDGE / 2.0, p.x > r.right() - EDGE / 2.0, p.y > r.bottom() - EDGE / 2.0);
             let lk = self.locks(b);
             if (l || t || rr || bb) && open && !lk.size {
@@ -5192,12 +5243,14 @@ impl App {
                 "titleButtons": self.settings.look.title_buttons,
                 "buttonsAlways": self.settings.look.buttons_always,
                 "scrollHover": self.settings.look.scroll_on_hover,
-                "preset": self.settings.look.preset(&self.settings.tabs.style, &self.settings.default_style).unwrap_or(""),
+                "preset": self.settings.look.preset(&self.settings.default_style).unwrap_or(""),
+                "original": self.settings.uses_original_palette(),
+                "light": self.light,
+                "tabAccent": self.settings.default_style.tab_accent.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(),
                 "presets": deskboxes_core::model::LOOK_PRESETS.iter().map(|p| json!({
-                    "id": p.id, "titleBar": p.title_bar, "band": p.band, "align": p.align, "tabs": p.tabs, "titleSize": p.title_size, "radius": p.radius,
-                    "weight": p.weight, "font": p.font, "outline": p.outline, "plain": p.plain, "opacity": p.opacity,
+                    "id": p.id, "titleBar": p.title_bar, "band": p.band, "radius": p.radius,
+                    "outline": p.outline, "outlineW": p.outline_w, "opacity": p.opacity, "blur": p.blur,
                     "color": p.color.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default(),
-                    "title": p.title.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default(),
                 })).collect::<Vec<_>>(),
             },
             "default": style(&self.settings.default_style),
@@ -5280,6 +5333,34 @@ impl App {
         }
     }
 
+    fn box_defaults_changed(&mut self, old: BoxStyle) {
+        self.save_settings_soon();
+        if self.settings.widget_match_boxes {
+            self.widget_redraw();
+        }
+        let new = self.settings.default_style.clone();
+        if old != new {
+            // A continuous slider must not clone the layout into undo history on each tick.
+            if self.settings_hold {
+                layout::replace_default_style(&mut self.layout, &old, &new);
+                self.layout_gen = self.layout_gen.wrapping_add(1);
+                self.preview_cache = None;
+                self.save_soon();
+                if old.blur != new.blur {
+                    if self.multi_screen() {
+                        self.for_each_screen(|a| a.ensure_backdrops());
+                    } else {
+                        self.ensure_backdrops();
+                    }
+                }
+            } else {
+                self.change_layout(|l, _| layout::replace_default_style(l, &old, &new));
+            }
+        }
+        self.invalidate();
+        self.send_settings(false, None);
+    }
+
     fn apply_setting(&mut self, v: &Value) {
         let (scope, key, val) = (v["scope"].as_str().unwrap_or(""), v["key"].as_str().unwrap_or(""), &v["value"]);
         let id = v["box"].as_f64().unwrap_or(0.0) as u32;
@@ -5348,6 +5429,7 @@ impl App {
                 });
                 // (A color picked here is not a theme's: the titles go back to the theme's own.)
                 st.title_color = None;
+                st.tab_accent = None;
             }
             "opacity" => st.opacity = val.as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32,
             "blur" => {
@@ -5448,7 +5530,10 @@ impl App {
                 match k {
                     "field" => self.settings.search.field = on,
                     "results" => self.settings.search.results = on,
-                    "hideToggle" => self.settings.search.hide_toggle = on,
+                    "hideToggle" => {
+                        self.settings.search.hide_toggle = on;
+                        self.sync_search_hide();
+                    }
                     "hide" => self.set_search_hide(on),
                     "position" => {
                         self.settings.search.position = if val.as_str() == Some("top") { "top".into() } else { "bottom".into() };
@@ -5655,36 +5740,24 @@ impl App {
                 self.save_settings_soon();
                 self.invalidate();
             }
+            ("look", "preset" | "reset") => {
+                let old = self.settings.default_style.clone();
+                if key == "reset" {
+                    self.settings.look = LookSettings::default();
+                    self.settings.default_style = BoxStyle::default();
+                    self.settings.tabs.style = TabSettings::default().style;
+                    self.apply_look();
+                } else {
+                    let Some(p) = LOOK_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) else { return };
+                    self.settings.apply_box_preset(p);
+                    set_look_metrics(&self.settings);
+                }
+                self.box_defaults_changed(old);
+            }
             ("look", k) => {
                 let lk = &mut self.settings.look;
-                let mut refresh = false;
                 match k {
-                    "preset" => {
-                        if let Some(pr) = deskboxes_core::model::LOOK_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) {
-                            // Boxes with the old default glass take the new one; a box given its
-                            // own keeps it.
-                            let old = self.settings.default_style.clone();
-                            pr.apply_to(lk, &mut self.settings.tabs.style, &mut self.settings.default_style);
-                            let new = self.settings.default_style.clone();
-                            if old != new {
-                                // (On every page and screen: the default is everyone's.)
-                                self.change_layout(|l, _| {
-                                    for b in l.boxes.iter_mut().filter(|b| b.style == old) {
-                                        b.style = new.clone();
-                                    }
-                                    for c in l.parked.values_mut() {
-                                        if c.boxes.iter().any(|b| b.style == old) {
-                                            for b in std::sync::Arc::make_mut(c).boxes.iter_mut().filter(|b| b.style == old) {
-                                                b.style = new.clone();
-                                            }
-                                        }
-                                    }
-                                });
-                            }
-                            refresh = true;
-                        }
-                    }
-                    "titleBar" => lk.title_bar = val.as_str().unwrap_or("band").to_string(),
+                    "titleBar" => lk.title_bar = serde_json::from_value(val.clone()).unwrap_or(TitleBarStyle::Band),
                     "align" => lk.align = val.as_str().unwrap_or("center").to_string(),
                     "band" => lk.band = val.as_f64().unwrap_or(0.22).clamp(0.0, 1.0) as f32,
                     "titleSize" => lk.title_size = val.as_f64().unwrap_or(13.0).clamp(9.0, 24.0) as f32,
@@ -5701,17 +5774,16 @@ impl App {
                 }
                 self.save_settings_soon();
                 // Only fonts and sizes need new text formats (a slider sends many values).
-                if refresh || matches!(k, "titleSize" | "titleFont" | "titleWeight" | "radius") {
+                if matches!(k, "titleSize" | "titleFont" | "titleWeight") {
                     self.apply_look();
                 } else {
-                    set_look_metrics(&self.settings.look);
+                    set_look_metrics(&self.settings);
                     self.invalidate();
                 }
-                if refresh {
-                    self.send_settings(false, None);
-                } else {
-                    self.settings_sent = self.settings_sig();
+                if k == "radius" && self.settings.widget_match_boxes {
+                    self.widget_redraw();
                 }
+                self.settings_sent = self.settings_sig();
             }
             ("rollup", k) => {
                 match k {
@@ -5731,25 +5803,21 @@ impl App {
                 }
                 self.invalidate();
             }
-            // A color theme (Box colors): every box and the default, its glass and its titles.
             ("default", "theme") => {
-                let hex = |k: &str| {
-                    let h = val.get(k).and_then(|v| v.as_str()).unwrap_or("").trim_start_matches('#');
-                    u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).map(|x| Rgba { r: (x >> 16) as u8, g: (x >> 8) as u8, b: x as u8, a: 255 })
-                };
-                let (color, title) = (hex("color"), hex("title"));
-                if color.is_some() {
-                    self.settings.default_style.color = color;
-                    self.settings.default_style.title_color = title;
-                    self.save_settings_soon();
-                    self.change_layout(|l, _| {
-                        for b in l.boxes.iter_mut().chain(l.parked.values_mut().flat_map(|c| std::sync::Arc::make_mut(c).boxes.iter_mut())) {
-                            b.style.color = color;
-                            b.style.title_color = title;
-                        }
-                    });
-                    self.send_settings(false, None);
+                let old = self.settings.default_style.clone();
+                if val.as_str() == Some("original") {
+                    self.settings.use_original_palette();
+                } else {
+                    let hex = |k: &str| {
+                        let h = val.get(k)?.as_str()?.trim_start_matches('#');
+                        u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).map(|x| Rgba { r: (x >> 16) as u8, g: (x >> 8) as u8, b: x as u8, a: 255 })
+                    };
+                    let Some(color) = hex("color") else { return };
+                    self.settings.default_style.color = Some(color);
+                    self.settings.default_style.title_color = hex("title");
+                    self.settings.default_style.tab_accent = hex("accent");
                 }
+                self.box_defaults_changed(old);
             }
             ("default", "applyAll") => {
                 let st = self.settings.default_style.clone();
@@ -5762,11 +5830,9 @@ impl App {
                 self.send_settings(false, None);
             }
             ("default", _) => {
+                let old = self.settings.default_style.clone();
                 set_style(&mut self.settings.default_style);
-                self.save_settings_soon();
-                self.settings_sent = self.settings_sig();
-                // New blur values need their backdrop when a box gets created.
-                self.layout_changed();
+                self.box_defaults_changed(old);
             }
             ("box", "title") => {
                 let text = val.as_str().unwrap_or("").trim().to_string();
@@ -6779,11 +6845,7 @@ impl App {
             c if c.starts_with("dbx.gdrag:") => self.gallery_drag_start(&c["dbx.gdrag:".len()..]),
             "dbx.rollup" => {
                 if let Some(id) = box_id {
-                    self.change_layout(|l, _| {
-                        if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                            b.rolled_up = !b.rolled_up;
-                        }
-                    });
+                    self.toggle_box_roll_mode(id);
                 }
             }
             c if c.starts_with("dbx.color:") || c.starts_with("dbx.opacity:") || c.starts_with("dbx.blur:") => {
@@ -6795,6 +6857,8 @@ impl App {
                         match k.as_str() {
                             "color" => {
                                 // The whole box (every tab) takes it.
+                                b.style.title_color = None;
+                                b.style.tab_accent = None;
                                 b.style.color = v.parse::<usize>().ok().and_then(|i| BOX_COLORS.get(i)).map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
                                 for t in b.tabs.iter_mut() {
                                     t.box_color = None;
@@ -7314,6 +7378,7 @@ impl App {
     // ---------------------------------------------------------------- input
 
     fn on_lbutton_down(&mut self, p: Pt, dbl: bool) {
+        let first_title = self.pressed_roll_header.take();
         self.hide_tip();
         // A press: any let-go of this button still to be swallowed was lost (`page_button_up`).
         self.pages.swallow_up &= !1;
@@ -7327,6 +7392,15 @@ impl App {
         }
         if self.pill_down(p, dbl) {
             return;
+        }
+        // On a bottom box the second press may now be over a file or scrollbar.
+        if dbl && self.settings.rollup.double_click {
+            if let Some(id) = first_title.filter(|&id| menu_box(&self.hit_test(p)) == Some(id)) {
+                self.toggle_box_roll_mode(id);
+                self.drag = Drag::None;
+                self.invalidate();
+                return;
+            }
         }
         if self.bar_down(p) {
             return;
@@ -7412,18 +7486,7 @@ impl App {
                 // Found what was searched for: the search is done.
                 self.close_search();
             } else if let (Hit::Header { id, add: false, .. }, true) = (&hit, self.settings.rollup.double_click) {
-                // A rolled-up box opens and stays open (roll-up off for it), even when hovering
-                // has already slid it open; any other box rolls up.
-                let id = *id;
-                let roll = self.box_by_id(id).map(|b| !b.rolled_up).unwrap_or(false);
-                self.revealed.remove(&id);
-                self.pending_reveal = None;
-                self.no_reveal = if roll { Some(id) } else { None };
-                self.change_layout(|l, _| {
-                    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        b.rolled_up = roll;
-                    }
-                });
+                self.toggle_box_roll_mode(*id);
             } else if matches!(hit, Hit::Empty) && self.settings.hide.double_click {
                 let on = !self.tucked.0;
                 self.set_tucked(on);
@@ -7447,7 +7510,10 @@ impl App {
                 }
             }
             Hit::Header { id, tab, add } => {
-                if self.box_by_id(*id).map(|b| self.rolls_up(b)).unwrap_or(false) {
+                if self.box_by_id(*id).is_some_and(|b| self.rolls_up(b)) {
+                    if !add {
+                        self.pressed_roll_header = Some(*id);
+                    }
                     self.reveal(*id);
                 }
                 if let (Some(t), false) = (tab, *add) {
@@ -7829,7 +7895,7 @@ impl App {
             }
             return;
         }
-        if !side && self.box_search_field().is_some_and(|(_, f)| f.contains(p) && p.x < f.right() - 26.0) {
+        if !side && self.box_search_field().is_some_and(|(id, f)| f.contains(p) && p.x < f.right() - 26.0 && menu_box(hit) == Some(id)) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
@@ -8255,7 +8321,7 @@ impl App {
         if self.page_rbutton_down(p) {
             return;
         }
-        if self.on_pill(p) || self.box_search_field().map(|(_, f)| f.contains(p)).unwrap_or(false) {
+        if self.on_pill(p) || self.box_search_field().is_some_and(|(id, f)| f.contains(p) && self.drop_box(p) == Some(id)) {
             return;
         }
         if self.widget_rdown(p) {
@@ -9967,6 +10033,40 @@ fn take_foreground(frame: HWND, edit: HWND) {
 fn rename_line_px(h: HWND) -> i32 {
     let v = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as i32;
     if v > 0 { v } else { 16 }
+}
+
+#[cfg(test)]
+mod roll_prep_tests {
+    use super::{header_h, layout, roll_height, roll_prep_bottom, roll_stack, BoxStyle, MonitorLayout, Rect};
+
+    #[test]
+    fn expanded_boxes_paint_last_and_receive_input_first() {
+        let mut l = MonitorLayout::default();
+        let ids = ["Apps", "Other roll", "New box"].map(|name| layout::create_box(&mut l, Rect::new(0.0, 0.0, 320.0, 200.0), name, BoxStyle::default()));
+        let [apps, other, ordinary] = ids;
+        let stack = roll_stack(&l.boxes, Some(apps), |b| b.id != ordinary);
+        assert_eq!(stack.rev().map(|b| b.id).collect::<Vec<_>>(), [apps, other, ordinary]);
+        let closing = roll_stack(&l.boxes, None, |b| b.id == apps);
+        assert_eq!(closing.map(|b| b.id).collect::<Vec<_>>(), [other, ordinary, apps]);
+        let closed = roll_stack(&l.boxes, None, |_| false);
+        assert_eq!(closed.map(|b| b.id).collect::<Vec<_>>(), ids);
+    }
+
+    #[test]
+    fn first_hover_prepares_the_painted_rows_and_at_most_one_more() {
+        let row = 48.0;
+        for y in [0.0, 620.0] {
+            let b = Rect::new(0.0, y, 360.0, header_h() + 8.0 * row);
+            for step in 1..=100 {
+                let open = step as f32 / 100.0;
+                let visible_end = b.y + roll_height(b.h, open);
+                let end = roll_prep_bottom(b, b.h, open, row);
+                assert!(end >= visible_end && end <= b.bottom());
+                assert!((end - (visible_end + row).min(b.bottom())).abs() < 0.001);
+            }
+            assert!(roll_prep_bottom(b, b.h, 0.02, row) < b.y + header_h() + 2.0 * row);
+        }
+    }
 }
 
 #[cfg(test)]
