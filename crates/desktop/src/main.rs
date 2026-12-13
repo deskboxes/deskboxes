@@ -228,6 +228,12 @@ fn restore_icons_cmd() -> i32 {
         }
     }
     let s = hide::restore();
+    // (Explorer's desktop view not reachable: Windows' own setting, read when Explorer starts,
+    // as the watchdog does at sign-in.)
+    if !s.visible() && hide::reg_hidden() == Some(true) {
+        let _ = deskboxes_shell::reg::set_dword(deskboxes_shell::reg::ADVANCED, "HideIcons", 0);
+        log::warn!("--restore-icons: the view did not answer; HideIcons set to 0");
+    }
     log::info!("--restore-icons: {s:?}");
     println!("native icons visible={} ({s:?})", s.visible());
     if s.visible() {

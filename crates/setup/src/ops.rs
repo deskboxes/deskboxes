@@ -953,6 +953,9 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     }
     report(Report::Fraction(1.0));
     delete_key(UNINSTALL_KEY);
+    // (Setup's answers and the sign-in mark: nothing of the user's.)
+    delete_key(r"Software\Deskboxes");
+    delete_key(r"Software\Deskboxes came up");
     log("uninstall done");
     Ok(())
 }

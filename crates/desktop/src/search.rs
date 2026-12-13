@@ -700,6 +700,10 @@ impl App {
 
     /// Start searching (the whole desktop, or one box), with the keyboard in the field.
     pub fn open_search(&mut self, scope: Option<u32>) {
+        // (Its results are real names: not in privacy mode.)
+        if self.privacy_on() {
+            return;
+        }
         self.set_tucked(false);
         self.end_rename(true);
         if self.search.scope != scope {

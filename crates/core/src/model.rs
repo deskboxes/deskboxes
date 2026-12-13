@@ -1492,15 +1492,17 @@ impl Default for RollupSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrivacySettings {
-    /// The feature is there (its desktop menu entry). Off: privacy mode can't be turned on.
-    pub allowed: bool,
-    /// Privacy mode is on (only the desktop menu turns it on).
+    /// Its entry in the desktop menu (Deskboxes › Privacy mode). Before 0.2.0 beta 5 this was
+    /// `allowed`, which also kept privacy mode off: off there, it stays off until turned on.
+    #[serde(alias = "allowed")]
+    pub in_menu: bool,
+    /// Privacy mode is on (Settings › Privacy mode, Home, or the desktop menu).
     pub on: bool,
 }
 
 impl Default for PrivacySettings {
     fn default() -> Self {
-        PrivacySettings { allowed: true, on: false }
+        PrivacySettings { in_menu: true, on: false }
     }
 }
 

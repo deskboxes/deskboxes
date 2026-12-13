@@ -2261,7 +2261,8 @@ namespace dbx
         std::wstring PagePrivacy()
         {
             auto app = g.data.GetNamedObject(L"app", JsonObject());
-            return Card(L"&#xED1A;", Str(L"privacyAllow"), Str(L"privacyAllowDesc"), Toggle(L"Privacy", app.GetNamedBoolean(L"privacy", true)));
+            return Card(L"&#xED1A;", Str(L"privacyAllow"), Str(L"privacyAllowDesc"), Toggle(L"Privacy", app.GetNamedBoolean(L"privacy", false))) +
+                   Card(L"&#xE700;", Str(L"privacyMenu"), Str(L"privacyMenuDesc"), Toggle(L"PrivacyMenu", app.GetNamedBoolean(L"privacyMenu", true)));
         }
 
         std::wstring ExeDir()
@@ -2380,7 +2381,7 @@ namespace dbx
         {
             if (!t.scope) return false;
             std::wstring sc = t.scope, k = t.key;
-            if (sc == L"app") return g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(k == L"lockAll" ? L"lockAll" : L"privacy", k != L"lockAll");
+            if (sc == L"app") return g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(k == L"lockAll" ? L"lockAll" : L"privacy", false);
             bool def = sc == L"search" || sc == L"pages";
             return g.data.GetNamedObject(t.scope, JsonObject()).GetNamedBoolean(t.key, def);
         }
@@ -6768,6 +6769,7 @@ namespace dbx
                 OnClick(root, L"UpdateInstall", L"update", 0, L"install");
                 OnToggle(root, L"LockAll", L"app", L"lockAll");
                 OnToggle(root, L"Privacy", L"app", L"privacy");
+                OnToggle(root, L"PrivacyMenu", L"app", L"privacyMenu");
                 OnCombo(root, L"Language", [](std::wstring v) { Send(L"app", 0, L"language", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinTheme", [](std::wstring v) { Send(L"window", 0, L"theme", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"WinBackdrop", [](std::wstring v) { Send(L"window", 0, L"backdrop", JsonValue::CreateStringValue(v)); });
