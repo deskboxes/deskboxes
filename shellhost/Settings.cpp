@@ -3422,7 +3422,7 @@ namespace dbx
             return LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="48" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
-<Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + Str(cur->title) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
+<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + Str(cur->title) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="LeftMinimal" IsPaneVisible="False" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" IsTitleBarAutoPaddingEnabled="False">)" +
                    page + L"</NavigationView></Grid>";
         }
@@ -3440,7 +3440,7 @@ namespace dbx
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="48" Background="Transparent"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/></Grid.ColumnDefinitions>
 <StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
-<Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + Str(L"title") + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>)" + beta + LR"(</StackPanel>
+<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + Str(L"title") + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>)" + beta + LR"(</StackPanel>
 <AutoSuggestBox x:Name="Find" Grid.Column="1" MaxWidth="520" HorizontalAlignment="Stretch" VerticalAlignment="Center" PlaceholderText=")" + Str(L"findPlaceholder") + LR"(" QueryIcon="Find" AutomationProperties.Name=")" + Str(L"findPlaceholder") + LR"("/></Grid>
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="1007" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="True" OpenPaneLength="250" IsTitleBarAutoPaddingEnabled="False">
 <NavigationView.MenuItems>)";
@@ -8767,7 +8767,7 @@ namespace dbx
         std::wstring x = LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="40" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,0,0" VerticalAlignment="Center">
-<Image Source="ms-appx:///deskboxes.png" Width="16" Height="16"/><TextBlock Text=")" + esc(data.GetNamedString(L"title", L"")) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
+<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + esc(data.GetNamedString(L"title", L"")) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
 <ColorPicker x:Name="Picker" AutomationProperties.Name=")" + esc(data.GetNamedString(L"title", L"")) + LR"(" Grid.Row="1" Margin="24,4,24,12" HorizontalAlignment="Center" ColorSpectrumShape="Ring" IsAlphaEnabled="False" IsMoreButtonVisible="False" IsColorChannelTextInputVisible="False" IsHexInputVisible="True" IsColorPreviewVisible="True" Color=")" + Esc(start) + LR"("/>
 <Grid Grid.Row="2" Padding="24,16" ColumnSpacing="8" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

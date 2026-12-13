@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="page" gradientUnits="userSpaceOnUse" x1="0" y1="28.6" x2="0" y2="142.9">
+      <stop offset="0" stop-color="#F6F7FC"/><stop offset="1" stop-color="#BCC3F9"/>
+    </linearGradient>
+    <linearGradient id="flap" gradientUnits="userSpaceOnUse" x1="0" y1="28" x2="0" y2="56.3">
+      <stop offset="0" stop-color="#C3B8F9"/><stop offset="1" stop-color="#B5AFFA"/>
+    </linearGradient>
+    <linearGradient id="folder" gradientUnits="userSpaceOnUse" x1="34.7" y1="73.5" x2="114.3" y2="142.9">
+      <stop offset="0" stop-color="#FDE81F"/><stop offset="0.5" stop-color="#FDC10C"/><stop offset="1" stop-color="#FD9401"/>
+    </linearGradient>
+    <linearGradient id="card" gradientUnits="userSpaceOnUse" x1="179.6" y1="58.2" x2="173.5" y2="136.8">
+      <stop offset="0" stop-color="#FA4ADA"/><stop offset="0.5" stop-color="#C232F2"/><stop offset="1" stop-color="#8A1AF9"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="24.5" y1="0" x2="221.5" y2="0">
+      <stop offset="0" stop-color="#1AAAFC"/><stop offset="1" stop-color="#119BFD"/>
+    </linearGradient>
+    <linearGradient id="hole" gradientUnits="userSpaceOnUse" x1="0" y1="128.2" x2="0" y2="142.9">
+      <stop offset="0" stop-color="#014CBD"/><stop offset="1" stop-color="#043699"/>
+    </linearGradient>
+    <linearGradient id="front" gradientUnits="userSpaceOnUse" x1="0" y1="148" x2="0" y2="224.6">
+      <stop offset="0" stop-color="#088DFC"/><stop offset="1" stop-color="#004BFC"/>
+    </linearGradient>
+    <clipPath id="pg"><path d="M134.7 27.5L106.1 27.5A18.8 18.8 0 0 0 87.3 46.3L87.3 161.3L162.3 161.3L162.3 56.4L136.2 28.1A2 2 0 0 0 134.7 27.5Z"/></clipPath>
+    <clipPath id="box"><path d="M221.3 139.3L207.6 206.5A22.6 22.6 0 0 1 185.5 224.6L56.5 224.6A23 23 0 0 1 33.7 205L23.8 138.7A12.9 12.9 0 0 1 36.5 123.9L208.7 123.9A12.9 12.9 0 0 1 221.3 139.3Z"/></clipPath>
+    <clipPath id="fore"><path d="M220.6 142.9L207.6 206.5A22.6 22.6 0 0 1 185.5 224.6L56.5 224.6A23 23 0 0 1 33.7 205L24.4 142.9L220.6 142.9Z"/></clipPath>
+  </defs>
+  <path d="M221.3 139.3L207.6 206.5A22.6 22.6 0 0 1 185.5 224.6L56.5 224.6A23 23 0 0 1 33.7 205L23.8 138.7A12.9 12.9 0 0 1 36.5 123.9L208.7 123.9A12.9 12.9 0 0 1 221.3 139.3Z" fill="url(#front)"/>
+  <g clip-path="url(#box)">
+    <rect x="24.1" y="102.1" width="197.2" height="45.9" rx="14.7" ry="13.9" fill="url(#rim)"/>
+  </g>
+  <rect x="31.6" y="128.2" width="182.3" height="14.7" rx="7.3" fill="url(#hole)"/>
+  <path d="M134.7 27.5L106.1 27.5A18.8 18.8 0 0 0 87.3 46.3L87.3 161.3L162.3 161.3L162.3 56.4L136.2 28.1A2 2 0 0 0 134.7 27.5Z" fill="url(#page)"/>
+  <path d="M133.5 29.4L133.5 51.2A5.1 5.1 0 0 0 138.6 56.3L162.2 56.3L136.3 28.3A1.6 1.6 0 0 0 133.5 29.4Z" fill="url(#flap)" clip-path="url(#pg)"/>
+  <path d="M53.4 69.5L34.9 74.5A12.8 12.8 0 0 0 25.9 90.1L45.3 161.3L125.5 161.3L108.9 81.3A11.2 11.2 0 0 0 95.3 72.7L70.5 78.6A3.6 3.6 0 0 1 67 77.4L62.4 72.2A8.9 8.9 0 0 0 53.4 69.5Z" fill="url(#folder)"/>
+  <path d="M213.5 67.7L166.2 57.1A15.1 15.1 0 0 0 148.3 67.8L135.7 114.1A12.9 12.9 0 0 0 145.7 130.2L195.8 139.7A12.9 12.9 0 0 0 210.7 130.3L223 83.3A12.8 12.8 0 0 0 213.5 67.7Z" fill="url(#card)"/>
+  <path d="M189.8 86.4L178.9 97.8A0.7 0.7 0 0 1 177.7 97.5L175.1 88.1A3.8 3.8 0 0 0 168.8 86.4L154 100.5A3.3 3.3 0 0 0 155.6 106.1L199.1 115.6A3.5 3.5 0 0 0 203.2 111.2L196.7 88.1A4.1 4.1 0 0 0 189.8 86.4Z" fill="#FFF"/>
+  <g clip-path="url(#fore)">
+    <path d="M221.3 139.3L207.6 206.5A22.6 22.6 0 0 1 185.5 224.6L56.5 224.6A23 23 0 0 1 33.7 205L23.8 138.7A12.9 12.9 0 0 1 36.5 123.9L208.7 123.9A12.9 12.9 0 0 1 221.3 139.3Z" fill="url(#front)"/>
+    <rect x="24.1" y="102.1" width="197.2" height="45.9" rx="14.7" ry="13.9" fill="url(#rim)"/>
+  </g>
+  <rect x="91.3" y="164.5" width="61.2" height="14.9" rx="7.5" fill="#FFF"/>
+  <path d="M188.5 126.7L195 172.7A2.7 2.7 0 0 0 199.7 174.1L205.8 167.2L214.8 184.7A5.2 5.2 0 0 0 222 186.8L225.6 184.7A5.5 5.5 0 0 0 227.7 177.2L219.1 161.4L231.7 159.9A2.9 2.9 0 0 0 233.1 154.7L192.9 124.2A2.8 2.8 0 0 0 188.5 126.7Z" fill="#FFF" stroke="#021A5A" stroke-width="4.1" stroke-linejoin="round"/>
+</svg>

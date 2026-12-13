@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="folder" gradientUnits="userSpaceOnUse" x1="54.1" y1="70.4" x2="106.2" y2="142.9">
+      <stop offset="0" stop-color="#FFEA2C"/><stop offset="0.55" stop-color="#FDB20B"/><stop offset="1" stop-color="#FD7402"/>
+    </linearGradient>
+    <linearGradient id="card" gradientUnits="userSpaceOnUse" x1="140.9" y1="78.6" x2="151.1" y2="142.9">
+      <stop offset="0.05" stop-color="#FA47DA"/><stop offset="0.21" stop-color="#E93FE7"/><stop offset="0.37" stop-color="#D337EF"/>
+      <stop offset="0.56" stop-color="#B42CF6"/><stop offset="0.75" stop-color="#9022FA"/><stop offset="0.87" stop-color="#731BF7"/>
+      <stop offset="0.97" stop-color="#5917E6"/>
+    </linearGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="32.7" y1="0" x2="220.5" y2="0">
+      <stop offset="0" stop-color="#26BCFC"/><stop offset="1" stop-color="#1592FD"/>
+    </linearGradient>
+    <linearGradient id="hole" gradientUnits="userSpaceOnUse" x1="0" y1="119.8" x2="0" y2="142.9">
+      <stop offset="0" stop-color="#014CBD"/><stop offset="1" stop-color="#043699"/>
+    </linearGradient>
+    <linearGradient id="front" gradientUnits="userSpaceOnUse" x1="0" y1="149" x2="0" y2="224.6">
+      <stop offset="0" stop-color="#0287FC"/><stop offset="1" stop-color="#0046FB"/>
+    </linearGradient>
+    <clipPath id="box"><path d="M220.7 138.5L207.7 204.6A24.3 24.3 0 0 1 183.8 224.2L68.3 224.2A25.5 25.5 0 0 1 43.2 202.7L32.7 137.8A21.4 21.4 0 0 1 53.8 112.9L199.7 112.9A21.4 21.4 0 0 1 220.7 138.5Z"/></clipPath>
+    <clipPath id="fore"><path d="M219.9 142.9L207.7 204.6A24.3 24.3 0 0 1 183.8 224.2L68.3 224.2A25.5 25.5 0 0 1 43.2 202.7L33.5 142.9L219.9 142.9Z"/></clipPath>
+  </defs>
+  <path d="M220.7 138.5L207.7 204.6A24.3 24.3 0 0 1 183.8 224.2L68.3 224.2A25.5 25.5 0 0 1 43.2 202.7L32.7 137.8A21.4 21.4 0 0 1 53.8 112.9L199.7 112.9A21.4 21.4 0 0 1 220.7 138.5Z" fill="url(#front)"/>
+  <g clip-path="url(#box)">
+    <rect x="31.6" y="95.9" width="189.4" height="54.1" rx="17.4" ry="16.3" fill="url(#rim)"/>
+  </g>
+  <rect x="41.4" y="119.8" width="170.1" height="23.1" rx="11.6" fill="url(#hole)"/>
+  <path d="M78.3 67.1L57.1 71.4A16.2 16.2 0 0 0 44.5 90.6L59.7 161.3L161.6 161.3L144 79.3A11.3 11.3 0 0 0 131.4 70.5L95.9 75.8A3.9 3.9 0 0 1 92.8 74.8L86.6 69.3A9.5 9.5 0 0 0 78.3 67.1Z" fill="url(#folder)"/>
+  <path d="M190.6 83.2L137.1 77.3A19.8 19.8 0 0 0 115.4 94.2L105.5 161.3L194.7 161.3L205.1 102.6A16.6 16.6 0 0 0 190.6 83.2Z" fill="url(#card)"/>
+  <path d="M167.7 104L157.4 117.1A0.7 0.7 0 0 1 156.2 117L151 106.7A4.6 4.6 0 0 0 143.4 105.8L128.2 123.7A3.9 3.9 0 0 0 130.9 130.2L182.7 134A4.2 4.2 0 0 0 186.8 127.9L175.3 104.8A4.5 4.5 0 0 0 167.7 104Z" fill="#FFF"/>
+  <g clip-path="url(#fore)">
+    <path d="M220.7 138.5L207.7 204.6A24.3 24.3 0 0 1 183.8 224.2L68.3 224.2A25.5 25.5 0 0 1 43.2 202.7L32.7 137.8A21.4 21.4 0 0 1 53.8 112.9L199.7 112.9A21.4 21.4 0 0 1 220.7 138.5Z" fill="url(#front)"/>
+    <rect x="31.6" y="95.9" width="189.4" height="54.1" rx="17.4" ry="16.3" fill="url(#rim)"/>
+  </g>
+  <rect x="91.3" y="164.5" width="61.9" height="14.9" rx="7.5" fill="#FFF"/>
+</svg>
