@@ -704,6 +704,7 @@ impl App {
         if self.names_private() {
             return;
         }
+        self.note_tried("search");
         self.set_tucked(false);
         self.end_rename(true);
         if self.search.scope != scope {

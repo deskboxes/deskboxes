@@ -28,6 +28,25 @@ const GAP: f32 = 14.0;
 impl App {
     /// Make the template's boxes for the loose icons there are (system icons and other files
     /// stay on the desktop, moved together at the top left). Returns how many boxes were made.
+    /// Setup's "Start with one empty box": one box near the main screen's top right corner, clear
+    /// of the others.
+    pub fn setup_empty_box(&mut self) {
+        let (cw, ch, work) = (self.grid.cell_w, self.grid.cell_h, self.room());
+        let (w, h) = (4.0 * cw + 2.0 * PAD, header_h() + 2.0 * ch + 8.0);
+        let mut r = Rect::new(work.right() - GAP - w, work.y + GAP, w, h);
+        while let Some(o) = self.layout.boxes.iter().map(|b| b.rect).find(|o| o.inflate(GAP / 2.0).intersects(&r)) {
+            r.y = o.bottom() + GAP;
+            if r.bottom() > work.bottom() {
+                r = Rect::new(work.x + GAP, work.y + GAP, w, h);
+                break;
+            }
+        }
+        let (title, style) = (t(self.lang, S::NewBoxTitle).to_string(), self.settings.default_style.clone());
+        self.change_layout(|l, _| {
+            layout::create_box(l, r, &title, style);
+        });
+    }
+
     pub fn apply_template(&mut self) -> usize {
         let candidates: Vec<Item> = self
             .layout
