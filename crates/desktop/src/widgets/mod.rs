@@ -1337,12 +1337,18 @@ impl App {
     }
 
     pub fn remove_widget(&mut self, id: u32) {
+        if self.widget_by_id(id).is_none() {
+            return;
+        }
         if self.editing(id).is_some() {
             self.widget_edit_close(false);
         }
         self.change_layout(|l, _| {
             l.remove_widget(id);
         });
+        // (As a removed box: a bar offers it back; a note or a list can hold a lot.)
+        self.hist.label_last("widget");
+        self.offer_undo("widget");
         self.wid.photos.retain(|&(_, wid), _| wid != id);
         self.wid.shadows.borrow_mut().retain(|&(_, wid), _| wid != id);
         self.wid.cal.remove(&id);

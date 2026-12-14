@@ -130,6 +130,8 @@ pub fn undo_names(what: &str) -> Option<(S, S, S)> {
         "sorting" => (S::UndoBarSorting, S::UndoSorting, S::RedoSorting),
         "layout" => (S::UndoBarLayout, S::UndoLayout, S::RedoLayout),
         "box" => (S::UndoBarBox, S::UndoRemoveBox, S::RedoRemoveBox),
+        "widget" => (S::UndoBarWidget, S::UndoRemoveWidget, S::RedoRemoveWidget),
+        "tab" => (S::UndoBarTab, S::UndoRemoveTab, S::RedoRemoveTab),
         "rule" => (S::UndoBarRule, S::UndoRemoveRule, S::RedoRemoveRule),
         _ => return None,
     })
@@ -7021,9 +7023,14 @@ impl App {
             "dbx.removetab" => {
                 if let Some(id) = box_id {
                     let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
+                    let before = self.box_by_id(id).map(|b| b.tabs.len());
                     self.change_layout(|l, g| {
                         layout::remove_tab(l, id, tab, g);
                     });
+                    if self.box_by_id(id).map(|b| b.tabs.len()) != before {
+                        self.hist.label_last("tab");
+                        self.offer_undo("tab");
+                    }
                 }
             }
             c @ ("dbx.tabcolor:custom" | "dbx.color:custom" | "dbx.tabbox:custom") => {
