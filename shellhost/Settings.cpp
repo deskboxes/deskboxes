@@ -730,6 +730,8 @@ namespace dbx
                 x += Card(L"&#xE8FD;", Str(ns ? L"nilesoft" : L"classicMenus"), Str(ns ? L"nilesoftDesc" : L"classicMenusDesc"), Toggle(L"ExplorerMenus", app.GetNamedBoolean(L"explorerMenus", false)));
             }
             x += Card(L"&#xE823;", Str(L"autostart"), Str(L"autostartDesc"), Toggle(L"Autostart", app.GetNamedBoolean(L"autostart", false)));
+            // (With starting with Windows, not under Advanced: it closes Deskboxes, asked first.)
+            x += Card(L"&#xE7E8;", Str(L"disable"), Str(L"disableDesc"), Btn(L"Disable", Str(L"disableButton")));
             // The usage ping: off unless turned on here, in setup or in the one-time question.
             auto tel = g.data.GetNamedObject(L"telemetry", JsonObject());
             x += Section(Str(L"telemetryHead"));
@@ -742,9 +744,6 @@ namespace dbx
                       L"<HyperlinkButton AutomationProperties.Name=\"" + Str(L"telemetryPolicy") + L"\" Content=\"PRIVACY.md\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
             x += Section(Str(L"advancedHead"));
             x += Card(L"&#xE72C;", Str(L"iconCache"), Str(L"iconCacheDesc"), Btn(L"IconCache", Str(L"iconCacheButton")));
-            // (Last, SETTINGS-DESIGN.md: it closes Deskboxes, asked first.)
-            x += L"<Border Height=\"20\"/>";
-            x += Card(L"&#xE7E8;", Str(L"disable"), Str(L"disableDesc"), Btn(L"Disable", Str(L"disableButton")));
             return x;
         }
 
