@@ -1375,8 +1375,10 @@ Committed locally on branch `ui-rework` (from `marketing-and-telemetry`, last co
 - **One lock wording:** boxes, widgets and the search bar say "Lock in place" (all three stop moving
   and resizing). Locks, Hide all and Privacy mode are their own Settings pages again (merged in
   round 38, which put Locks under privacy, where it does not belong).
-- **Icon cache:** Settings › General › Advanced › Icon cache › Rebuild (asked first). Explorer is
-  closed through the Restart Manager, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db` and
+- **Icon cache:** Settings › General › Advanced › Icon cache › Rebuild (asked first). The Restart
+  Manager took 30 s (Explorer's process lived on ~25 s after its windows were gone), so: Explorer's
+  own Exit Explorer (`WM_USER+436` to `Shell_TrayWnd`), folder windows closed, any Explorer left
+  after 3 s ended; the card shows each step with a bar. First version: closed through the Restart Manager, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db` and
   `IconCache.db` deleted, Explorer started again (by us if the taskbar is not back in 8 s), then
   `SHCNE_ASSOCCHANGED` and `FileIconInit`; Deskboxes reads every icon again as at a size change.
 - **Privacy mode on widgets:** a widget whose contents it hides crossfades into the hidden look

@@ -100,6 +100,8 @@ pub enum Ev {
     Rescan,
     /// Windows' icon cache was made again (`App::rebuild_icon_cache`): what was done, or why not.
     IconCacheRebuilt(Result<String, String>),
+    /// The step of it now being done (Settings shows it).
+    IconCacheStep(&'static str),
     /// Something changed in this folder (its watcher): only it needs listing again.
     DirChanged(String),
     /// (With the host's number, `App::host_count`: one replaced since is let go.)

@@ -537,8 +537,9 @@ pub struct App {
     pub device: crate::device::DeviceState,
     /// Checks of `over_icons` left to do.
     pub over_icons_checks: u32,
-    /// Windows' icon cache is being made again (`rebuild_icon_cache`).
-    pub icons_rebuilding: bool,
+    /// Windows' icon cache is being made again (`rebuild_icon_cache`): the step, for Settings
+    /// ("" when not; "reading" until the icons are read again).
+    pub icons_rebuilding: &'static str,
     /// Privacy mode as a widget's contents are drawn while it fades (`privacy_on`): both ways at
     /// once, crossfading.
     pub privacy_as: std::cell::Cell<Option<bool>>,
@@ -1682,7 +1683,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         t0,
         device: Default::default(),
         over_icons_checks: 0,
-        icons_rebuilding: false,
+        icons_rebuilding: "",
         privacy_as: std::cell::Cell::new(None),
         msg_hwnd,
         hwnd,
@@ -5388,7 +5389,7 @@ impl App {
             "strings": strings,
             "colors": colors,
             "styleClip": self.style_clip.is_some(),
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "setupStart": self.setup_start.as_deref().unwrap_or(""), "tried": self.tried.iter().collect::<Vec<_>>(), "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed() },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "setupStart": self.setup_start.as_deref().unwrap_or(""), "tried": self.tried.iter().collect::<Vec<_>>(), "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed(), "iconCacheStep": self.icons_rebuilding },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
@@ -7276,19 +7277,38 @@ impl App {
     /// Settings › General › Advanced: Windows' icon cache made again (Explorer restarts), then
     /// every icon here. On a thread of its own: it takes a few seconds.
     fn rebuild_icon_cache(&mut self) {
-        if self.icons_rebuilding {
+        if !self.icons_rebuilding.is_empty() {
             return;
         }
-        self.icons_rebuilding = true;
+        self.icon_cache_step("closing");
         log::info!("icon cache: making it again (Explorer restarts)");
         std::thread::spawn(|| {
-            let r = deskboxes_shell::iconcache::rebuild().map(|d| format!("{d:?}"));
+            use deskboxes_shell::iconcache::{rebuild, Step};
+            let r = rebuild(|s| {
+                events::post(Ev::IconCacheStep(match s {
+                    Step::Closing => "closing",
+                    Step::Deleting => "deleting",
+                    Step::Starting => "starting",
+                }))
+            })
+            .map(|d| format!("{d:?}"));
             events::post(Ev::IconCacheRebuilt(r));
         });
     }
 
+    /// The step shown on Settings' Icon cache card.
+    pub fn icon_cache_step(&mut self, step: &'static str) {
+        if self.icons_rebuilding != step {
+            self.icons_rebuilding = step;
+            if self.settings_open_request.is_some() {
+                self.send_settings(false, None);
+            }
+        }
+    }
+
     fn icon_cache_rebuilt(&mut self, r: Result<String, String>) {
-        self.icons_rebuilding = false;
+        // (Until the first scan with the new icons is in: `apply_scan`.)
+        self.icon_cache_step("reading");
         match &r {
             Ok(d) => log::info!("icon cache made again: {d}"),
             Err(e) => log::warn!("icon cache not made again: {e}"),
@@ -9617,6 +9637,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             app.stats.scan_resolved = resolved;
                             app.apply_scan(items, icons, native, ms, first);
                             app.evict_icons(&keep);
+                            if first && app.icons_rebuilding == "reading" {
+                                app.icon_cache_step("");
+                            }
                         }
                         Ev::DirChanged(d) => {
                             app.fs_dirty.1.insert(crate::worker::dir_key(&d));
@@ -9687,6 +9710,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         }
                         Ev::Pictures { items, icons } => app.apply_pictures(items, icons),
                         Ev::IconCacheRebuilt(r) => app.icon_cache_rebuilt(r),
+                        Ev::IconCacheStep(s) => app.icon_cache_step(s),
                         Ev::PicturesPending(on) => {
                             app.pictures_pending = on;
                             app.pictures_asked = 0;
