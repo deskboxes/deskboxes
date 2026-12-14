@@ -47,7 +47,6 @@ mod saved;
 mod saver;
 mod screens;
 mod seen;
-mod still;
 mod scrollbar;
 mod above;
 mod ahead;
@@ -108,8 +107,6 @@ pub struct Args {
     pub watched: bool,
     /// Compare every frame with all of it drawn anew (tests of what is drawn again; slow).
     pub check_frames: bool,
-    /// With --window: the last picture of the desktop is shown first, and kept (`still.rs`).
-    pub still: bool,
     /// With --window: the wallpaper is not drawn, as on the desktop.
     pub see_through: bool,
     /// Fixture monitors (`--screens 1200x800,900x700`, with --window).
@@ -159,7 +156,6 @@ fn parse_args() -> Args {
             "--first-run-template" => a.first_run_template = true,
             "--check-frames" => a.check_frames = true,
             "--watched" => a.watched = true,
-            "--still" => a.still = true,
             "--see-through" => a.see_through = true,
             "--screens" => a.screens = Some(next(&mut i)),
             other => eprintln!("unknown argument {other}"),
@@ -282,7 +278,7 @@ fn main() {
         unsafe {
             let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        ahead::Ahead::begin(&args, &paths, t0)
+        ahead::Ahead::begin(&args, &paths)
     });
     log::info!(
         "deskboxes {} start args={:?} elevated={} ({:.0} ms after the process was created)",

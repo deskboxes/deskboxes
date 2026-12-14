@@ -1348,3 +1348,22 @@ Committed locally on branch `ui-rework` (from `marketing-and-telemetry`, last co
   - the gallery drag onto the desktop (it needs real mouse input);
   - Quick controls, Screen time and the AI and GitHub services on live hardware and accounts;
   - anything on the real screen (the monitor stayed off).
+
+## 36. Start picture removed; app icon size (2026-12-14)
+
+- **The saved picture of the desktop at start is gone** (`desktop/src/still.rs`, §25; the `--still`
+  switch). The user saw it over Wallpaper Engine at every sign-in: a GDI picture cannot blur what moves,
+  so the boxes' and widgets' glass in it was a blurred copy of Windows' still wallpaper, for about
+  1.5 s (sign-in log: shown at 0.43 s, gone at 2.0 s). It was meant to be left out over live
+  wallpapers, but §34 turned that on to hide a 4 s delay that the cache fix in the same round removed.
+  A start now shows the desktop with its first frame; an old `still.bin` is deleted at start. What
+  stays from that module: Explorer's icon view put back under our windows while Explorer starts
+  (`App::over_icons`), and the monitor list for live wallpapers (`live.rs`).
+- **Live wallpapers shown after the start are found at once:** a global `EVENT_OBJECT_SHOW` hook
+  besides the parent-change one (Wallpaper Engine gives its window to Explorer hidden), and two more
+  looks a second apart. A stand-in window was found 161 ms after it showed; before, not until a
+  timed look (35 s at one sign-in).
+- **App icon:** the drawing filled 75% of the icon's width (12 x 10 px at 16 px) while Windows' own
+  icons fill all of it. `tools/make-icon.py` cuts the masters to the drawing and fills the square
+  but for a 1.5% margin: 16 x 14 px at 16 px, 32 x 26 at 32. Compared by eye with Explorer, Notepad
+  and Firefox at 16-32 px on dark and light backgrounds.

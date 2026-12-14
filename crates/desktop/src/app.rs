@@ -82,7 +82,6 @@ const T_TASKBAR: usize = 43;
 /// Explorer's desktop view was not there to hide its icons (at sign-in): asked again.
 const T_HIDE_RETRY: usize = 44;
 /// The desktop as it is now is kept as a picture (`still.rs`).
-pub const T_STILL: usize = 45;
 /// Our windows stay over Explorer's icon view (it came up after us).
 pub const T_OVER_ICONS: usize = 46;
 /// Is a live wallpaper there, and are our windows over it and Explorer's icons (`live.rs`)?
@@ -534,7 +533,8 @@ pub struct App {
     pub desktop_mode: bool,
     pub gpu: Gpu,
     pub device: crate::device::DeviceState,
-    pub still: crate::still::Still,
+    /// Checks of `over_icons` left to do.
+    pub over_icons_checks: u32,
     pub surf: Option<Surface>,
     pub scale: f32,
     /// Monitor rect in screen px and the surface's screen origin in px.
@@ -651,8 +651,6 @@ pub struct App {
     /// At start over a live wallpaper, the first frame was drawn before the wallpaper was read
     /// (the compositor blurs it): read when it is ready (`T_WALL_PRE`).
     pub wall_pending: Option<Instant>,
-    /// The picture of the last time stays until the live glass shows (`still_release`).
-    pub still_until_glass: bool,
     /// Live wallpapers (`live.rs`).
     pub live: crate::live::Live,
     /// The decoded wallpaper as laid out: (image and its original size, background color,
@@ -1437,7 +1435,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         pending_device.wait();
         return 0;
     }
-    crate::still::go();
     if args.with_watchdog {
         crate::guard::start();
     }
@@ -1646,7 +1643,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         lang,
         t0,
         device: Default::default(),
-        still: Default::default(),
+        over_icons_checks: 0,
         msg_hwnd,
         hwnd,
         desktop_mode,
@@ -1714,7 +1711,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         glass_asked: false,
         glass_late_n: 0,
         wall_pending: None,
-        still_until_glass: false,
         backdrop_down: BACKDROP_DOWN,
         over_wallpaper,
         wall_unread: false,
@@ -1905,22 +1901,16 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     app.draw();
     // Shown only now, with its first frame: created visible, the empty surface covered the
     // desktop (gray) until the first frame, seconds at sign-in.
-    // (Over the picture of the last time and Explorer's icon view, which may have come meanwhile.)
-    crate::still::hold();
+    // (Over Explorer's icon view, which may have come meanwhile.)
     if desktop_mode {
         let _ = SetWindowPos(app.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     } else {
         let _ = ShowWindow(app.hwnd, SW_SHOW);
     }
-    // Over a live wallpaper the glass shows a frame or two after the window: the picture stays
-    // over it until then (`glass_up`), rather than boxes with no blur for a moment. (Put back over
-    // the window now, not after the other screens' wallpapers are read: it would go meanwhile.)
-    if (app.glass_live() && !app.glass_up) || app.wall_pending.is_some() {
-        app.still_until_glass = true;
-        crate::still::keep_over();
-        if app.glass_live() {
-            let _ = SetTimer(Some(app.msg_hwnd), T_GLASS, 1500, None);
-        }
+    // Over a live wallpaper the glass shows a frame or two after the window: asked about again if
+    // the compositor does not say so (`glass_late`).
+    if app.glass_live() && !app.glass_up {
+        let _ = SetTimer(Some(app.msg_hwnd), T_GLASS, 1500, None);
     }
     app.stats.first_paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let since_sign_in = if real_desktop { seconds_since_sign_in().map(|s| s - t0.elapsed().as_secs_f64()) } else { None };
@@ -1953,15 +1943,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     }
     app.screens = vec![crate::screens::ScreenRt::empty(monitors[0].clone())];
     app.add_other_screens(monitors);
-    if !app.still_until_glass {
-        crate::still::over();
-    }
     if early {
-        app.still.checks = 30;
+        app.over_icons_checks = 30;
         SetTimer(Some(app.msg_hwnd), T_OVER_ICONS, 1000, None);
-    }
-    if app.args.check_frames {
-        app.still_compare();
     }
     deskboxes_shell::watch::watch(dirs.iter().map(|d| d.path.clone()).collect(), |d| events::post(Ev::DirChanged(d.display().to_string())));
     // The shell host (menus, Settings), at below-normal priority, as soon as the first frame is
@@ -2052,7 +2036,7 @@ impl App {
         let busy = || WALL_PREFETCH.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|h| !h.is_finished()));
         // (A still wallpaper: its blurred copy is the boxes' glass. Waited for a little; if it is
         // slower (not in the cache, the disk busy at sign-in), the first frame is drawn without it
-        // and the picture of the last time stays over it until it is there: `still_release`.)
+        // and drawn again when it is there.)
         let t = Instant::now();
         while busy() && !(self.wall_live && !self.live.no_glass) && t.elapsed().as_millis() < 300 {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2069,17 +2053,13 @@ impl App {
     }
 
     /// `T_WALL_PRE` (killed at each tick, set again here while it is read): the picture read at
-    /// start, once it is ready. Never waited for on this thread: after 15 s the picture of the last
-    /// time goes anyway, and the reading is looked at once a second until it is done.
+    /// start, once it is ready. Never waited for on this thread: after 15 s the reading is looked
+    /// at once a second until it is done.
     pub fn wallpaper_pending(&mut self) {
         let Some(t) = self.wall_pending else { return };
         let busy = WALL_PREFETCH.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|h| !h.is_finished()));
         if busy {
             let late = t.elapsed().as_secs() >= 15;
-            if late && self.still_until_glass {
-                log::warn!("wallpaper at start: its picture not read after 15 s; the picture of the last time goes");
-                self.still_release(true);
-            }
             unsafe {
                 let _ = SetTimer(Some(self.msg_hwnd), T_WALL_PRE, if late { 1000 } else { 100 }, None);
             }
@@ -2093,24 +2073,7 @@ impl App {
         self.load_wallpaper();
         self.use_screen(cur);
         self.invalidate();
-        // (Drawn with its glass first, then the picture of the last time goes.)
         self.draw();
-        self.still_release(false);
-    }
-
-    /// The picture of the last time, kept over the desktop at start, goes once the desktop's glass
-    /// can be shown: the wallpaper's picture read, and over a live wallpaper the compositor's glass
-    /// on screen (or, `force`, it never will be).
-    pub fn still_release(&mut self, force: bool) {
-        if !self.still_until_glass {
-            return;
-        }
-        let ready = self.wall_pending.is_none() && (!self.glass_live() || self.glass_up);
-        if ready || force {
-            self.still_until_glass = false;
-            log::info!("still: let go ({})", if ready { "the glass is there" } else { "waited long enough" });
-            crate::still::over();
-        }
     }
 
     pub fn load_wallpaper(&mut self) {
@@ -4056,7 +4019,7 @@ impl App {
     fn privacy_phase(&self) -> f32 {
         // Never save a partially revealed frame for the next startup.
         match &self.privacy_anim {
-            Some(fade) if !self.still.drawing => fade.phase,
+            Some(fade) => fade.phase,
             _ => u8::from(self.settings.privacy.on) as f32,
         }
     }
@@ -4125,7 +4088,6 @@ impl App {
             self.widget_edit_close(true);
         }
         let _ = self.write_settings();
-        self.still_forget();
         self.hide_tip();
         // (Settings and Home show its switch.)
         self.send_settings(false, None);
@@ -5693,7 +5655,6 @@ impl App {
                     self.clip_privacy_changed();
                     self.widget_edit_close(true);
                     self.hide_tip();
-                    self.still_forget();
                     self.draw_all_again();
                 }
                 self.save_settings_soon();
@@ -9030,7 +8991,7 @@ impl App {
         let now = hide::host();
         if !now.is_invalid() && unsafe { IsWindow(Some(self.hwnd)).as_bool() && GetParent(self.hwnd).is_ok_and(|p| p == now) } {
             log::info!("TaskbarCreated: the same desktop");
-            self.still_over_icons();
+            self.over_icons();
             self.on_display_change();
             return;
         }
@@ -9174,9 +9135,6 @@ impl App {
         self.end_rename(false);
         self.flush_settings();
         self.save();
-        if self.keep_hidden || self.args.window {
-            self.still_at_end();
-        }
         // The layout and the snapshot are written on a thread of their own: finished before the
         // process goes.
         crate::saver::flush(std::time::Duration::from_secs(15));
@@ -9562,7 +9520,6 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_SETCURSOR if is_surface => Some(LRESULT(1)),
             WM_MOUSELEAVE if is_surface => {
                 app.tracking_leave = false;
-                app.still_resume();
                 app.no_reveal = None;
                 app.update_hdr_btn(Pt { x: -1.0e6, y: -1.0e6 }, None);
                 app.hide_tip();
@@ -9829,8 +9786,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     T_SAVE_SETTINGS => app.flush_settings(),
                     T_TASKBAR => keep_taskbar_on_top(),
-                    T_STILL => app.still_timer(),
-                    T_OVER_ICONS => app.still_over_icons(),
+                    T_OVER_ICONS => app.over_icons(),
                     T_LIVE => app.live_check(),
                     T_GLASS => {
                         let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);
@@ -9875,7 +9831,6 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 if !app.glass_up {
                     app.glass_up = true;
                     log::info!("live glass on screen");
-                    app.still_release(false);
                     // (The blurred copies under it go, and the frames are drawn without them.)
                     if app.multi_screen() {
                         app.for_each_screen(|a| a.ensure_backdrops());
@@ -10572,4 +10527,42 @@ mod snap_ease_tests {
         assert!(!s.animating());
         assert_eq!(s.offset(), Pt { x: 0.0, y: 0.0 });
     }
+}
+
+impl App {
+    /// Came up before Explorer had: its icon view (empty, but it takes the mouse) can come over our
+    /// windows while it goes on starting. Back under them, for the first half minute.
+    pub fn over_icons(&mut self) {
+        self.over_icons_checks = self.over_icons_checks.saturating_sub(1);
+        if self.over_icons_checks == 0 {
+            unsafe {
+                let _ = KillTimer(Some(self.msg_hwnd), T_OVER_ICONS);
+            }
+        }
+        if !self.desktop_mode || self.is_above() {
+            return;
+        }
+        let others = self.screens.iter().enumerate().filter(|(k, _)| *k != self.cur).map(|(_, s)| s.hwnd);
+        for h in others.chain([self.hwnd]).filter(|h| !h.is_invalid()) {
+            unsafe {
+                if under_icons(hide::host(), h) {
+                    log::info!("Explorer's icon view came over the desktop: back under it");
+                    let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+}
+
+/// Explorer's icon view is above `ours` in `parent`.
+unsafe fn under_icons(parent: HWND, ours: HWND) -> bool {
+    let view = hide::defview();
+    let mut h = GetWindow(parent, GW_CHILD).unwrap_or_default();
+    while !h.is_invalid() && h != ours {
+        if h == view {
+            return true;
+        }
+        h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+    }
+    false
 }

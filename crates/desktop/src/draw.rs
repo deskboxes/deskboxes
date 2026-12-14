@@ -490,9 +490,6 @@ impl App {
         self.surf = Some(surf);
         // (What is shown is what there is to show: nothing to hand over.)
         let nothing = matches!(res, Ok(Some(r::Drawn::Nothing)));
-        if !nothing && parts.is_none() {
-            self.still_soon();
-        }
         self.stats.still_draws += nothing as usize;
         self.stats.part_draws += matches!(res, Ok(Some(r::Drawn::Parts(_)))) as usize;
         self.frame_ok = match res.and_then(|_| if nothing { Ok(()) } else { self.gpu.commit() }) {
@@ -1354,9 +1351,9 @@ impl App {
     }
 
     /// The glass is what is behind the window, blurred by the compositor: the wallpaper moves. (Not
-    /// above the windows, nor in the picture kept of the desktop: the wallpaper's blurred copy.)
+    /// above the windows: the wallpaper's blurred copy.)
     pub fn glass_live(&self) -> bool {
-        (self.wall_live || self.wall_unread) && !self.live.no_glass && !self.is_above() && !self.still.drawing
+        (self.wall_live || self.wall_unread) && !self.live.no_glass && !self.is_above()
     }
 
     /// Deleted (or moved away) icons shrinking and fading out where they were.

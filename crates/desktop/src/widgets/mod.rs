@@ -687,12 +687,6 @@ impl App {
         let hov = if self.paint_inactive { 0.0 } else { self.hover_alpha(w.id) };
         self.set_font(w.opt("font"));
         let shadow = on(w, "shadow", true);
-        // (A picture for the next start: without what would be old by then.)
-        let still = self.still.drawing;
-        let old = still && !matches!(w.kind.as_str(), "notes" | "todo");
-        if old && (w.kind == "photos" || look.bg == Bg::None) {
-            return Ok(());
-        }
         if w.kind == "photos" && !self.widget_hidden(w) {
             return self.paint_photos(dc, w, at, &look, hov, lift);
         }
@@ -720,20 +714,17 @@ impl App {
                 gfx::masked(dc, &g, at, || self.glass_outline(dc, at, rad, look.light))?;
             } else if w.kind == "weather" {
                 self.glass_backdrop(dc, at, rad, &look)?;
-                if !still && self.weather_has_scene(w) {
+                if self.weather_has_scene(w) {
                     self.paint_weather_scene(dc, w, at, rad, &look)?;
                 } else {
                     r::fill_round(dc, rf(at), rad, gfx::alpha(look.tint, look.opacity))?;
                 }
                 self.glass_outline(dc, at, rad, look.light)?;
-            } else if w.kind == "media" && !still {
+            } else if w.kind == "media" {
                 self.paint_media_surface(dc, w, at, rad, &look)?;
             } else {
                 self.glass(dc, at, rad, &look)?;
             }
-        }
-        if old {
-            return Ok(());
         }
         // Gliding to a new size: the contents are laid out at that size and fade in as the
         // glass gets there (unless being dragged right now, in which case `at` is the live drag rect).

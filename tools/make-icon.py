@@ -17,12 +17,29 @@ OUT = os.path.join(ROOT, "res")
 SMALL_UP_TO = 48
 
 
+# Room left around the drawing, each side, as a part of the icon's width. Windows' own app icons
+# fill their square edge to edge (at 32 px: 31-32 px wide); the masters have a wide empty border,
+# which made the icon look about half the size of the others in menus, title bars and the taskbar.
+MARGIN = 0.015
+
+
+def fill(master):
+    """The drawing cut to its edges and centered in a square it fills, but for MARGIN."""
+    box = master.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+    art = master.crop(box)
+    side = round(max(art.size) / (1 - 2 * MARGIN))
+    out = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    out.alpha_composite(art, ((side - art.width) // 2, (side - art.height) // 2))
+    return out
+
+
 def load(name, sizes):
     with Image.open(os.path.join(OUT, name)) as master:
         if master.mode != "RGBA" or master.width != master.height or master.width < max(sizes):
             raise ValueError(f"Expected {name} to be a square RGBA master at least {max(sizes)} px wide")
+        square = fill(master)
         # Every size straight from the master, not resampled twice.
-        return {s: master.resize((s, s), Image.Resampling.LANCZOS) for s in sizes}
+        return {s: square.resize((s, s), Image.Resampling.LANCZOS) for s in sizes}
 
 
 def main():

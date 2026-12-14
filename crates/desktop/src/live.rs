@@ -137,7 +137,16 @@ fn find(ms: &[RECT]) -> Vec<Found> {
 
 /// The monitors (before the App has any).
 fn monitors() -> Vec<RECT> {
-    crate::still::screens().iter().map(|m| RECT { left: m[0], top: m[1], right: m[2], bottom: m[3] }).collect()
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn each(_: HMONITOR, _: HDC, r: *mut RECT, l: LPARAM) -> BOOL {
+        unsafe { (*(l.0 as *mut Vec<RECT>)).push(*r) };
+        TRUE
+    }
+    let mut v: Vec<RECT> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
 }
 
 // ------------------------------------------------------------------ being told
@@ -358,21 +367,8 @@ impl App {
     /// taken as shown: its commit has long been made, and the wallpaper's blurred still copy drawn
     /// over it until then would otherwise stay, a patch that does not move with the wallpaper.
     pub fn glass_late(&mut self) {
-        // (No glass to wait for: the picture of the last time goes.)
+        // (Nothing asked yet, or the glass is there: nothing to wait for.)
         if self.glass_up || !self.glass_asked {
-            if self.glass_up || !self.glass_live() {
-                self.still_release(false);
-            } else if self.still_until_glass {
-                // (Not asked yet: once more in a while, then it goes regardless.)
-                self.glass_late_n += 1;
-                if self.glass_late_n >= 3 {
-                    self.still_release(true);
-                } else {
-                    unsafe {
-                        windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(self.msg_hwnd), crate::app::T_GLASS, 1500, None);
-                    }
-                }
-            }
             return;
         }
         self.glass_late_n += 1;
@@ -388,7 +384,6 @@ impl App {
         log::warn!("live glass: the compositor never said it shows; taken as shown");
         self.glass_asked = false;
         self.glass_up = true;
-        self.still_release(true);
         if self.multi_screen() {
             self.for_each_screen(|a| a.ensure_backdrops());
         } else {

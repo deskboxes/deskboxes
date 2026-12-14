@@ -300,7 +300,6 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 | Layouts | `%APPDATA%\Deskboxes\layouts\<sig>.json` | JSON, `"schema": N`, migrations `vN→vN+1` in core |
 | Backups | `%APPDATA%\Deskboxes\backups\YYYY-MM-DD\` | copy of layouts; first change of each day; keep 7 |
 | Snapshot | `%LOCALAPPDATA%\Deskboxes\snapshot.bin` | binary: header, items (key, names, kind, flags, icon ref, pos), icon pack per DPI/size class (premultiplied BGRA) |
-| Picture of the desktop | `%LOCALAPPDATA%\Deskboxes\still.bin` | per screen: what our windows showed, compressed (`desktop/src/still.rs`, §9) |
 | Logs | `%LOCALAPPDATA%\Deskboxes\logs\deskboxes.log` (+ `deskboxes.1.log`) | started again past 1 MB at start or 2 MB while running, startup phase timings |
 
 - **Atomic writes:** write `X.tmp`, `FlushFileBuffers`, then `ReplaceFileW` (or `MoveFileExW(REPLACE_EXISTING |
@@ -312,13 +311,8 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 
 ## 9. Startup sequence
 
-0. **The picture** (`desktop/src/still.rs`, REPORT.md §25): what the desktop showed when it last was at rest for
-   3 s (widgets as their glass only) is put on screen with GDI by a thread of its own, about 15 ms into the
-   process, while everything below goes on; the first real frame takes its place. Only when its key fits (version,
-   screens, DPI, theme, icon size, wallpaper) and Explorer's icons are hidden. A layered child of Progman whose
-   key color is see-through where nothing was drawn; what lets a little through (a shadow) is kept over the
-   wallpaper, decoded for that alone. Clicks wait for the real windows. Privacy mode throws it away. Not shown
-   over a live wallpaper.
+0. (Until 0.2.0 beta 6 a saved picture of the desktop, `still.bin`, was shown before the first frame. It was
+   removed: its glass was a still copy of the wallpaper, wrong over a live one. REPORT.md §36.)
 1. `main`: parse arguments, set per-monitor DPI v2; settings, layout, snapshot, a pending update, the wallpaper (¼),
    the graphics device and the log file are each read or made on a thread of their own (`ahead.rs`, `logger.rs`).
 2. Create D3D/D2D/DComp devices, find Progman, create the surfaces, upload snapshot icons, draw, commit
