@@ -733,24 +733,37 @@ impl App {
         let to = Rect::new(w.rect.x, w.rect.y, dw, dh);
         let (_, gt) = if moving { (at, 1.0) } else { self.widget_glide(w, to) };
         let at = if gt < 1.0 { to } else { at };
-        // (And privacy mode coming or going, when it changes what this one shows.)
-        let gt = if self.settings.privacy.hides_kind(&w.kind) && w.kind != "weather" {
-            gt * self.privacy_widget_alpha()
+        // Privacy mode coming or going, when it changes what this one shows: what it shows and
+        // what it shows instead crossfade, drawn both (the weather widget fades its place alone).
+        let both = self.privacy_animating() && self.settings.privacy.hides_kind(&w.kind) && w.kind != "weather";
+        let ways: Vec<(Option<bool>, f32)> = if both {
+            let (shown, hidden) = crate::app::privacy_weights(self.privacy_phase());
+            vec![(Some(false), shown), (Some(true), hidden)]
         } else {
-            gt
+            vec![(None, 1.0)]
         };
-        if gt < 1.0 {
-            r::push_layer(dc, rf(self.widget_rect(w)), gt)?;
-        }
         let local = Rect::new(0.0, 0.0, at.w, at.h);
-        let res = if look.bg == Bg::None && shadow {
-            let sig = self.content_sig(w);
-            self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))
-        } else {
-            r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))
-        };
-        if gt < 1.0 {
-            r::pop_layer(dc);
+        let mut res = Ok(());
+        for (as_on, a) in ways {
+            let a = gt * a;
+            if a <= 0.0 {
+                continue;
+            }
+            self.privacy_as.set(as_on);
+            if a < 1.0 {
+                r::push_layer(dc, rf(self.widget_rect(w)), a)?;
+            }
+            let r = if look.bg == Bg::None && shadow {
+                let sig = self.content_sig(w);
+                self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))
+            } else {
+                r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))
+            };
+            if a < 1.0 {
+                r::pop_layer(dc);
+            }
+            self.privacy_as.set(None);
+            res = res.and(r);
         }
         res
     }
@@ -828,6 +841,8 @@ impl App {
             }
             _ => format!("{}", n.day()),
         };
+        // (Hidden by privacy mode or not: both are drawn while it fades.)
+        let t = format!("{t}|{}", self.widget_hidden(w));
         let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         let stocks_anim = w.kind == "stocks"
             && !self.effects_paused(w.id)
@@ -983,7 +998,7 @@ impl App {
                 let pr = self.wid.press.as_ref().unwrap();
                 let r0 = Rect::new(p.x - pr.grab.x, p.y - pr.grab.y, pr.rect.w, pr.rect.h);
                 // (Over the sidebar: where the pointer takes it, to go in.)
-                let r = if self.side_covers(p) { r0 } else { self.snap_widget(id, r0) };
+                let r = if self.side_covers(p) { r0 } else { self.wid.snap.hold(r0, self.snap_widget(id, r0), SNAP * crate::app::SNAP_RELEASE).0 };
                 // (Snapping eases the last few DIPs in, as a box's does.)
                 self.wid.snap.follow(r0, r);
                 self.wid.press.as_mut().unwrap().rect = r;
@@ -1552,7 +1567,7 @@ impl App {
             }
         }
         if !side {
-            v.push(json!({ "id": c("lock"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WLockPosition), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
+            v.push(json!({ "id": c("lock"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
         }
         v.push(json!({ "separator": true }));
         v.push(json!({ "id": c("remove"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WRemoveWidget), "glyph": "\u{E74D}" }));

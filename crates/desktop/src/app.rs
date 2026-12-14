@@ -169,8 +169,10 @@ impl PrivacyFade {
     }
 }
 
-/// Opacity of the original and its mask. Overlap them so the desktop never blinks empty.
-fn privacy_weights(phase: f32) -> (f32, f32) {
+/// Opacity of the original and its mask, crossfading: the mask comes in as the original goes (the
+/// desktop never blinks empty), the original gone early (real names barely readable in a fade).
+/// Widgets crossfade with these too (`paint_widget`).
+pub(crate) fn privacy_weights(phase: f32) -> (f32, f32) {
     let t = (phase / PRIVATE_AT).min(1.0);
     (1.0 - t * t * (3.0 - 2.0 * t), ease_out(phase))
 }
@@ -535,6 +537,11 @@ pub struct App {
     pub device: crate::device::DeviceState,
     /// Checks of `over_icons` left to do.
     pub over_icons_checks: u32,
+    /// Windows' icon cache is being made again (`rebuild_icon_cache`).
+    pub icons_rebuilding: bool,
+    /// Privacy mode as a widget's contents are drawn while it fades (`privacy_on`): both ways at
+    /// once, crossfading.
+    pub privacy_as: std::cell::Cell<Option<bool>>,
     pub surf: Option<Surface>,
     pub scale: f32,
     /// Monitor rect in screen px and the surface's screen origin in px.
@@ -767,8 +774,8 @@ pub struct App {
     pub appearing: FastMap<ItemKey, Instant>,
     /// A moved box gliding into a snap: box, offset it is drawn at (from its rect) when the glide
     /// started, start; and the snap correction of the last move.
-    pub snap_glide: Option<(u32, Pt, Instant)>,
-    pub snap_delta: Pt,
+    /// The box being moved, and its easing into snaps.
+    pub box_snap: (u32, SnapEase),
     /// A box being resized gliding to its new (snapped) size: box, the rect it was drawn at
     /// when the size changed, since.
     pub size_glide: Option<(u32, Rect, Instant)>,
@@ -1027,31 +1034,62 @@ pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     Rect::new(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
 }
 
-/// A dragged thing (a widget, the search field) easing into a snap as a box does, instead of
-/// jumping the last few DIPs: the snap's correction of the last move, and the offset it was
-/// drawn at (from where it now is) when the glide started.
+/// A dragged thing (a box, a widget, the search field) easing into a snap instead of jumping the
+/// last few DIPs: the snap's correction of the last move, where snapping put it last, and the
+/// offset it was drawn at (from where it now is) when the glide started.
 #[derive(Default)]
 pub struct SnapEase {
     delta: Pt,
+    last: Option<Rect>,
     glide: Option<(Pt, Instant)>,
 }
+
+/// How much further than it was caught a snapped edge lets go: snapped at 8 DIPs, let go past 16.
+/// (Dragged back and forth at the catching distance it caught and let go at once, by turns.)
+pub const SNAP_RELEASE: f32 = 2.0;
 
 impl SnapEase {
     /// A new drag: no correction yet.
     pub fn reset(&mut self) {
         self.delta = Pt { x: 0.0, y: 0.0 };
+        self.last = None;
         self.glide = None;
     }
 
-    /// The pointer took it to `raw` and snapping to `snapped`: a new correction glides in.
+    /// Snapping's result `snapped` for the pointer's `raw`, kept on the line it was on (each axis)
+    /// until the pointer takes it more than `release` DIPs from it; and which axes were kept.
+    pub fn hold(&self, raw: Rect, snapped: Rect, release: f32) -> (Rect, [bool; 2]) {
+        let mut r = snapped;
+        let mut kept = [false, false];
+        if let Some(l) = self.last {
+            if self.delta.x.abs() > 0.01 && (snapped.x - raw.x).abs() < 0.01 && (l.x - raw.x).abs() <= release {
+                r.x = l.x;
+                kept[0] = true;
+            }
+            if self.delta.y.abs() > 0.01 && (snapped.y - raw.y).abs() < 0.01 && (l.y - raw.y).abs() <= release {
+                r.y = l.y;
+                kept[1] = true;
+            }
+        }
+        (r, kept)
+    }
+
+    /// The pointer took it to `raw` and snapping to `snapped`: a new correction glides in. Not
+    /// while it stays where snapping put it (each axis): it would follow the pointer a DIP or two,
+    /// then glide back, at every move.
     pub fn follow(&mut self, raw: Rect, snapped: Rect) {
         let delta = Pt { x: snapped.x - raw.x, y: snapped.y - raw.y };
-        if (delta.x - self.delta.x).abs() > 0.5 || (delta.y - self.delta.y).abs() > 0.5 {
+        let moved = |now: f32, was: Option<f32>| was.is_none_or(|w| (now - w).abs() > 0.5);
+        let gx = (delta.x - self.delta.x).abs() > 0.5 && moved(snapped.x, self.last.map(|l| l.x));
+        let gy = (delta.y - self.delta.y).abs() > 0.5 && moved(snapped.y, self.last.map(|l| l.y));
+        if gx || gy {
             let now = self.offset();
-            self.glide = Some((Pt { x: now.x + self.delta.x - delta.x, y: now.y + self.delta.y - delta.y }, Instant::now()));
+            let step = |g: bool, was: f32, is: f32| if g { was - is } else { 0.0 };
+            self.glide = Some((Pt { x: now.x + step(gx, self.delta.x, delta.x), y: now.y + step(gy, self.delta.y, delta.y) }, Instant::now()));
             crate::anim::set(true);
         }
         self.delta = delta;
+        self.last = Some(snapped);
     }
 
     /// Where it is drawn relative to where it is (gliding to 0).
@@ -1644,6 +1682,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         t0,
         device: Default::default(),
         over_icons_checks: 0,
+        icons_rebuilding: false,
+        privacy_as: std::cell::Cell::new(None),
         msg_hwnd,
         hwnd,
         desktop_mode,
@@ -1774,9 +1814,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         btn_tip: None,
         vanishing: vec![],
         appearing: Default::default(),
-        snap_glide: None,
+        box_snap: (0, SnapEase::default()),
         size_glide: None,
-        snap_delta: Pt { x: 0.0, y: 0.0 },
         hover_hdr: None,
         hdr_rooms: HashMap::new(),
         pending_tab: None,
@@ -2934,18 +2973,15 @@ impl App {
 
     /// Where a snapping box is drawn relative to its rect (gliding to 0).
     pub fn snap_offset(&self, id: u32) -> Pt {
-        match self.snap_glide {
-            Some((g, from, t0)) if g == id => {
-                let t = (t0.elapsed().as_secs_f32() / SNAP_GLIDE_S).min(1.0);
-                let k = 1.0 - ease_out(t);
-                Pt { x: from.x * k, y: from.y * k }
-            }
-            _ => Pt { x: 0.0, y: 0.0 },
+        if self.box_snap.0 == id {
+            self.box_snap.1.offset()
+        } else {
+            Pt { x: 0.0, y: 0.0 }
         }
     }
 
     pub fn snap_animating(&self) -> bool {
-        self.snap_glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SNAP_GLIDE_S).unwrap_or(false)
+        self.box_snap.1.animating()
             || self.size_glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SIZE_GLIDE_S).unwrap_or(false)
     }
 
@@ -4016,7 +4052,7 @@ impl App {
         }
     }
 
-    fn privacy_phase(&self) -> f32 {
+    pub(crate) fn privacy_phase(&self) -> f32 {
         // Never save a partially revealed frame for the next startup.
         match &self.privacy_anim {
             Some(fade) => fade.phase,
@@ -4025,7 +4061,7 @@ impl App {
     }
 
     pub fn privacy_on(&self) -> bool {
-        self.privacy_phase() >= PRIVATE_AT
+        self.privacy_as.get().unwrap_or_else(|| self.privacy_phase() >= PRIVATE_AT)
     }
 
     pub fn privacy_opacity(&self, touched: bool) -> (f32, f32) {
@@ -4052,11 +4088,6 @@ impl App {
         self.settings.privacy.on && self.settings.privacy.names
     }
 
-    /// A widget switches its whole contents at the point where real data is gone.
-    pub fn privacy_widget_alpha(&self) -> f32 {
-        let p = self.privacy_phase();
-        if p < PRIVATE_AT { privacy_weights(p).0 } else { ease_out((p - PRIVATE_AT) / (1.0 - PRIVATE_AT)) }
-    }
 
     /// Something Setup's "Try it" lists was done: checked off there (if it is open).
     pub fn note_tried(&mut self, what: &'static str) {
@@ -5698,6 +5729,7 @@ impl App {
                 self.save_settings_soon();
                 self.send_settings(false, None);
             }
+            ("app", "rebuildIcons") => self.rebuild_icon_cache(),
             ("app", "lockAll") => {
                 self.settings.lock_all = val.as_bool().unwrap_or(false);
                 if self.settings.lock_all {
@@ -7241,6 +7273,38 @@ impl App {
         self.invalidate();
     }
 
+    /// Settings › General › Advanced: Windows' icon cache made again (Explorer restarts), then
+    /// every icon here. On a thread of its own: it takes a few seconds.
+    fn rebuild_icon_cache(&mut self) {
+        if self.icons_rebuilding {
+            return;
+        }
+        self.icons_rebuilding = true;
+        log::info!("icon cache: making it again (Explorer restarts)");
+        std::thread::spawn(|| {
+            let r = deskboxes_shell::iconcache::rebuild().map(|d| format!("{d:?}"));
+            events::post(Ev::IconCacheRebuilt(r));
+        });
+    }
+
+    fn icon_cache_rebuilt(&mut self, r: Result<String, String>) {
+        self.icons_rebuilding = false;
+        match &r {
+            Ok(d) => log::info!("icon cache made again: {d}"),
+            Err(e) => log::warn!("icon cache not made again: {e}"),
+        }
+        // (Ours too, whatever happened to Windows': from what Windows hands out now.)
+        deskboxes_shell::iconcache::file_icon_init();
+        self.seeded = false;
+        self.views.forget_icons();
+        let _ = self.worker.send(Req::RebuildIcons);
+        self.invalidate();
+        if r.is_err() {
+            let l = self.lang;
+            self.info_dialog(t(l, S::IconCacheFailedTitle), t(l, S::IconCacheFailedBody));
+        }
+    }
+
     /// Delete the selected files (Delete, the menu's Delete): into the Recycle Bin, or for good
     /// with Windows' own confirmation.
     pub fn delete_selection(&mut self, recycle: bool) {
@@ -8005,8 +8069,8 @@ impl App {
                         Hit::Header { id, .. } if self.locks_of(id).position => Drag::None,
                         Hit::Header { id, .. } => {
                             let orig = self.box_by_id(id).map(|b| b.rect).unwrap_or_default();
-                            self.snap_delta = Pt { x: 0.0, y: 0.0 };
-                            self.snap_glide = None;
+                            self.box_snap.0 = id;
+                            self.box_snap.1.reset();
                             self.move_t0 = Instant::now();
                             crate::anim::set(true);
                             Drag::MoveBox { id, start, orig, cur: p }
@@ -8102,17 +8166,12 @@ impl App {
                         others.push(Rect::new(g.origin.x, g.origin.y + rw as f32 * g.cell_h, 0.0, 0.0));
                     }
                     r = layout::snap(r, &others, &self.room(), 10.0);
+                    r = self.box_snap.1.hold(raw, r, 10.0 * SNAP_RELEASE).0.clamp_into(&self.room());
                 }
                 // Snapping (or letting go) moves the box a few DIPs at once: glide them instead,
                 // from where it is drawn now.
-                let delta = Pt { x: r.x - raw.x, y: r.y - raw.y };
-                if (delta.x - self.snap_delta.x).abs() > 0.5 || (delta.y - self.snap_delta.y).abs() > 0.5 {
-                    let now_off = self.snap_offset(id);
-                    let from = Pt { x: now_off.x + self.snap_delta.x - delta.x, y: now_off.y + self.snap_delta.y - delta.y };
-                    self.snap_glide = Some((id, from, Instant::now()));
-                    crate::anim::set(true);
-                }
-                self.snap_delta = delta;
+                self.box_snap.0 = id;
+                self.box_snap.1.follow(raw, r);
                 if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
                     b.rect = r;
                 }
@@ -9627,6 +9686,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             let _ = PostMessageW(Some(app.msg_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                         Ev::Pictures { items, icons } => app.apply_pictures(items, icons),
+                        Ev::IconCacheRebuilt(r) => app.icon_cache_rebuilt(r),
                         Ev::PicturesPending(on) => {
                             app.pictures_pending = on;
                             app.pictures_asked = 0;
@@ -10526,6 +10586,31 @@ mod snap_ease_tests {
         std::thread::sleep(std::time::Duration::from_secs_f32(SNAP_GLIDE_S + 0.02));
         assert!(!s.animating());
         assert_eq!(s.offset(), Pt { x: 0.0, y: 0.0 });
+    }
+
+    #[test]
+    fn held_at_a_snap_it_does_not_follow_the_pointer_and_glide_back() {
+        let mut s = SnapEase::default();
+        s.follow(Rect::new(100.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
+        std::thread::sleep(std::time::Duration::from_secs_f32(SNAP_GLIDE_S + 0.02));
+        // The pointer moves a DIP or two; snapping keeps it on the same line: no glide.
+        s.follow(Rect::new(102.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
+        assert!(!s.animating());
+        assert_eq!(s.offset(), Pt { x: 0.0, y: 0.0 });
+    }
+
+    #[test]
+    fn a_snapped_edge_lets_go_only_when_taken_clearly_away() {
+        let mut s = SnapEase::default();
+        s.follow(Rect::new(100.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
+        // Just past the catching distance (snapping lets go): kept on the line.
+        let raw = Rect::new(97.0, 50.0, 80.0, 30.0);
+        let (r, kept) = s.hold(raw, raw, 16.0);
+        assert_eq!((r.x, kept), (106.0, [true, false]));
+        // Far enough: let go.
+        let raw = Rect::new(88.0, 50.0, 80.0, 30.0);
+        let (r, kept) = s.hold(raw, raw, 16.0);
+        assert_eq!((r.x, kept), (88.0, [false, false]));
     }
 }
 
