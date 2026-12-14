@@ -52,8 +52,6 @@ Switches of the app for tests: `--check-frames` draws every frame whole as well 
 `CHECK frame N differs` where the parts drawn again give other pixels (falling rain and drifting
 clouds can differ by 1–6 values, at most 24 of 255, where a part's edge cuts their outline);
 `--watched` keeps widgets moving on a desktop nobody sees (a hidden one counts as unseen).
-`--still` lets a `--window` run show and keep the picture a start begins with (`still.bin` in its
-profile); with `--check-frames` the second run logs `CHECK still ... N px differ`, which has to be 0.
 `--see-through` makes a `--window` run leave the wallpaper out, as the desktop does (what is
 behind the window shows). `DESKBOXES_DRAW_WALLPAPER=1` makes the desktop draw it again.
 `DESKBOXES_LIVE_GLASS=1` with `--see-through` takes that wallpaper for a live one: the glass is the
@@ -84,7 +82,7 @@ One-command fixture session (window mode, your own desktop untouched):
 Run on the real desktop unless noted. Start with
 `target\release\deskboxes-watchdog.exe --launch` (the Start menu's way: the watchdog starts the
 core). Sign-in starts `deskboxes.exe --with-watchdog`, which starts the watchdog: after a sign-in,
-`watchdog.log` says `attached`, and `deskboxes.log` `PHASE still shown`, `PHASE first_paint` and what
+`watchdog.log` says `attached`, and `deskboxes.log` `PHASE first_paint` and what
 was waited for (`Explorer`). To test autostart itself, run `deskboxes --install-autostart` once, and undo it
 afterwards with `deskboxes --uninstall`.
 

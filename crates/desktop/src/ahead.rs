@@ -3,11 +3,10 @@
 //! until its virus scanner is up): one after another that adds up, side by side it does not.
 
 use crate::app::{self, LAYOUT_NAME};
-use crate::{still, update, Args, Paths};
+use crate::{update, Args, Paths};
 use deskboxes_core::snapshot::Snapshot;
 use deskboxes_core::{persist, MonitorLayout, Settings};
 use std::thread::{spawn, JoinHandle};
-use std::time::Instant;
 
 pub struct Ahead {
     pub device: deskboxes_render::PendingDevice,
@@ -20,12 +19,10 @@ pub struct Ahead {
 }
 
 impl Ahead {
-    pub fn begin(args: &Args, paths: &Paths, t0: Instant) -> Ahead {
-        // (The picture's window first: the DLLs a first window needs are few, the graphics
-        // driver's are many, and Windows loads one program's one after another.)
-        if still::wanted(args) {
-            still::begin(still::Begin { file: still::file(paths), desktop: !args.window, fixture: still::fixture_of(args), t0, check: args.check_frames });
-        }
+    pub fn begin(args: &Args, paths: &Paths) -> Ahead {
+        // (The picture of the desktop that earlier versions showed at start: not made any more.)
+        let p = paths.snapshot.with_file_name("still.bin");
+        spawn(move || std::fs::remove_file(p));
         let p = paths.settings.clone();
         let settings = spawn(move || (p.exists(), persist::load_settings(&p)));
         let p = paths.update.clone();

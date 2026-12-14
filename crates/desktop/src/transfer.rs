@@ -325,7 +325,6 @@ impl App {
             return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
         }
         let before = std::mem::replace(&mut self.settings, settings);
-        self.still_forget();
         self.settings_dirty = false;
         if let Err(err) = self.write_settings() {
             // (Back to what was: the layout file too, so the two belong together.)
