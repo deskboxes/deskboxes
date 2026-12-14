@@ -1,7 +1,7 @@
 """Package the app icon for Windows, the installer and Settings.
 
-The icon is drawn in res/deskboxes-large.svg (64 px and up: a page and the pointer too) and
-res/deskboxes-small.svg (48 px and down). Render each to a transparent 1024 px PNG,
+The icon is drawn in res/deskboxes-large.svg (32 px and up: a page and the pointer too) and
+res/deskboxes-small.svg (24 px and down). Render each to a transparent 1024 px PNG,
 res/deskboxes-master.png and res/deskboxes-master-small.png, for example with headless Chrome:
 
   chrome --headless=new --default-background-color=00000000 --window-size=1024,1024
@@ -14,7 +14,10 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "res")
-SMALL_UP_TO = 48
+# The simple drawing (folder and picture) up to 24 px, where the page and the pointer of the detailed
+# one smear into a few pixels; the detailed one from 32 px (taskbar at higher scales, Alt+Tab,
+# Start, desktop shortcuts), where they read. Compared by eye at 16-64 px.
+SMALL_UP_TO = 24
 
 
 # Room left around the drawing, each side, as a part of the icon's width. Windows' own app icons
