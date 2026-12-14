@@ -155,12 +155,16 @@ impl App {
         let pick = if own.is_empty() { self.settings.icons.tint.as_str() } else { own };
         match pick {
             "" | "off" => None,
-            "box" => match b.and_then(App::box_color) {
-                Some(c) => Some(rgba(c.r, c.g, c.b, 1.0)),
-                None => {
-                    let (r, g, bb) = accent();
-                    Some(rgba(r, g, bb, 1.0))
-                }
+            // (An icon on the desktop has no box: it keeps its own colors. It took the accent.)
+            "box" => match b {
+                None => None,
+                Some(b) => match App::box_color(b) {
+                    Some(c) => Some(rgba(c.r, c.g, c.b, 1.0)),
+                    None => {
+                        let (r, g, bb) = accent();
+                        Some(rgba(r, g, bb, 1.0))
+                    }
+                },
             },
             h => hex(h),
         }
