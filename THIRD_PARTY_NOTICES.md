@@ -13,10 +13,10 @@ No GPL/LGPL or other copyleft component is used.
 The weather widget's Moon image is adapted from a waxing gibbous frame by
 NASA Scientific Visualization Studio. [Moon Phase and Libration, 2026](https://svs.gsfc.nasa.gov/5587/)
 
-The weather widget's forecast symbols are Microsoft's Fluent Emoji as Windows 11 draws them
-(sun, moon, clouds, rain, snow, storm), and two made to match them (moon behind a cloud, fog).
-[Fluent Emoji](https://github.com/microsoft/fluentui-emoji), MIT License,
-Copyright (c) Microsoft Corporation. The MIT License's text is under Lucent below.
+The weather widget's forecast symbols are Meteocons (the "fill" style of
+[@meteocons/svg-static](https://github.com/basmilius/meteocons)), drawn as PNG pictures
+(`tools/art/meteocons.py`). MIT License, Copyright (c) 2020-present Bas Milius. The MIT
+License's text is under Lucent below.
 
 ## Rust crates (core `deskboxes.exe`, `deskboxes-watchdog.exe`, `deskboxes-setup.exe`, tools)
 

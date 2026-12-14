@@ -402,8 +402,8 @@ impl App {
         Ok(())
     }
 
-    /// Compact forecast symbol, centered on (cx, cy), about `s` across: Windows 11's weather
-    /// emoji (res/weather/icons, tools/art/weather_icons.py), the same on light and dark.
+    /// Compact forecast symbol, centered on (cx, cy), about `s` across: Meteocons
+    /// (res/weather/icons, tools/art/meteocons.py), the same on light and dark.
     #[allow(clippy::too_many_arguments)]
     fn weather_icon(&self, dc: &Dc, code: u32, day: bool, cx: f32, cy: f32, s: f32, _look: &Look) -> r::R<()> {
         let kind = icon_of(code, day);
