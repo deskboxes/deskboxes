@@ -740,6 +740,8 @@ namespace dbx
             x += Card(L"&#xE943;", Str(L"telemetrySent"), Str(L"telemetrySentDesc"), Btn(L"TelemetrySent", Str(L"telemetrySentButton")));
             x += Card(L"&#xE72E;", Str(L"telemetryPolicy"), L"",
                       L"<HyperlinkButton AutomationProperties.Name=\"" + Str(L"telemetryPolicy") + L"\" Content=\"PRIVACY.md\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
+            x += Section(Str(L"advancedHead"));
+            x += Card(L"&#xE72C;", Str(L"iconCache"), Str(L"iconCacheDesc"), Btn(L"IconCache", Str(L"iconCacheButton")));
             // (Last, SETTINGS-DESIGN.md: it closes Deskboxes, asked first.)
             x += L"<Border Height=\"20\"/>";
             x += Card(L"&#xE7E8;", Str(L"disable"), Str(L"disableDesc"), Btn(L"Disable", Str(L"disableButton")));
@@ -2332,16 +2334,6 @@ namespace dbx
             return x;
         }
 
-        // Locks, Hide all and Privacy mode: one page (three small pages were one switch or two
-        // each), its tag "privacy"; "locks" and "hide" lead here (CanonPage).
-        std::wstring PageProtect()
-        {
-            std::wstring x = Section(Str(L"pageLocks")) + Caption(Str(L"heroLocks")) + PageLocks();
-            x += Section(Str(L"pageHide")) + Caption(Str(L"heroHide")) + PageHide();
-            x += Section(Str(L"pagePrivacy")) + Caption(Str(L"heroPrivacy")) + PagePrivacy();
-            return x;
-        }
-
         std::wstring ExeDir()
         {
             static const std::wstring dir = []
@@ -3141,13 +3133,15 @@ namespace dbx
             { L"rules", L"pageRules", L"&#xE8CB;", PageRules, L"rules", true, L"rulesIntro", L"rules" },
             { L"az", L"pageAz", L"&#xE8D2;", PageAz, L"desktop", true, L"heroAz", L"az" },
             { L"folder", L"pageFolder", L"&#xE8B7;", PageFolder, L"desktop", true, L"heroFolder", L"folder" },
+            { L"locks", L"pageLocks", L"&#xE72E;", PageLocks, L"desktop", true, L"heroLocks", L"locks" },
             { L"widgets", L"pageWidgets", L"&#xECA5;", PageWidgets, L"widgets", false, L"heroWidgets", L"widgets" },
             { L"sidebar", L"pageSidebar", L"&#xE8A0;", PageSidebar, L"widgets", false, L"heroSidebar", nullptr, L"widgets" },
             { L"pages", L"pagePages", L"&#xE7C4;", PagePages, L"desktop", true, L"heroPages", L"pages" },
             { L"above", L"pageAbove", L"&#xE8A0;", PageAbove, L"desktop", true, L"heroAbove", L"above" },
+            { L"hide", L"pageHide", L"&#xE91B;", PageHide, L"desktop", true, L"heroHide", L"hide" },
             { L"saved", L"pageSaved", L"&#xE81C;", PageSaved, L"saved", true, L"heroSaved", L"saved" },
             { L"search", L"pageSearch", L"&#xE721;", PageSearch, L"desktop", true, L"heroSearch", L"search" },
-            { L"privacy", L"pageProtect", L"&#xED1A;", PageProtect, L"desktop", true, L"heroProtect", L"privacy" },
+            { L"privacy", L"pagePrivacy", L"&#xED1A;", PagePrivacy, L"desktop", true, L"heroPrivacy", L"privacy" },
             { L"look", L"pageStyles", L"&#xE737;", PageLook, L"look", false, nullptr, nullptr },
             { L"icons", L"pageIcons", L"&#xE8B9;", PageIcons, L"look", false, L"iconsDesc", L"icons" },
             { L"blend", L"blend", L"&#xE81E;", PageBlend, L"look", true, L"heroBlend", L"blend" },
@@ -3210,10 +3204,10 @@ namespace dbx
         const wchar_t* kHeroFeatures[] = { L"boxes", L"tabs", L"rollup", L"rules", L"widgets", L"search", L"pages", L"above", L"look", L"az",
                                            L"folder", L"hide", L"privacy", L"saved", L"locks", L"colors", L"icons", L"select", L"menus", L"touches" };
 
-        // A page's tag as it is now: Locks and Hide all are on the Locks and privacy page.
+        // A page's tag as it is now (every page has its own again).
         std::wstring CanonPage(const std::wstring& tag)
         {
-            return tag == L"locks" || tag == L"hide" ? L"privacy" : tag;
+            return tag;
         }
 
         const Page* PageByTag(const std::wstring& tag)
@@ -7025,6 +7019,7 @@ namespace dbx
                 OnToggle(root, L"Autostart", L"app", L"autostart");
                 if (auto b = Find<muxc::Button>(root, L"RunSetup")) b.Click([](auto&&, auto&&) { OpenFace(L"welcome"); });
                 OnToggle(root, L"ExplorerMenus", L"app", L"explorerMenus");
+                OnConfirm(root, L"IconCache", L"askIconCache", L"askIconCacheBody", L"okRebuild", nullptr, [] { Send(L"app", 0, L"rebuildIcons", JsonValue::CreateBooleanValue(true), false); });
                 OnToggle(root, L"UpdateAuto", L"update", L"auto");
                 WireBeta(root);
                 OnClick(root, L"UpdateNow", L"update", 0, L"now");

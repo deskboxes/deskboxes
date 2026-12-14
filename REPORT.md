@@ -1369,3 +1369,15 @@ Committed locally on branch `ui-rework` (from `marketing-and-telemetry`, last co
   and Firefox at 16-32 px on dark and light backgrounds.
   The detailed drawing (page and pointer) was used only from 64 px, a size Windows hardly
   shows; its page and pointer read from 32 px, so it is used from there, the simple one up to 24.
+- **Snapping:** a box, widget or the search bar held at a snap no longer follows small moves of
+  the pointer and glides back; it lets go once taken twice the catch distance away (`SnapEase::hold`).
+- **Search bar menu:** Move removed (the bar is moved by dragging it).
+- **One lock wording:** boxes, widgets and the search bar say "Lock in place" (all three stop moving
+  and resizing). Locks, Hide all and Privacy mode are their own Settings pages again (merged in
+  round 38, which put Locks under privacy, where it does not belong).
+- **Icon cache:** Settings › General › Advanced › Icon cache › Rebuild (asked first). Explorer is
+  closed through the Restart Manager, `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db` and
+  `IconCache.db` deleted, Explorer started again (by us if the taskbar is not back in 8 s), then
+  `SHCNE_ASSOCCHANGED` and `FileIconInit`; Deskboxes reads every icon again as at a size change.
+- **Privacy mode on widgets:** a widget whose contents it hides crossfades into the hidden look
+  (both drawn) instead of fading out to nothing and the hidden look fading in.

@@ -496,8 +496,7 @@ impl App {
     pub fn pill_menu(&mut self, p: Pt) {
         let l = self.lang;
         self.pages.menu_own = Some(vec![
-            json!({ "id": "dbx.search.move", "text": t(l, S::SearchMovePill), "glyph": "\u{E7C2}", "enabled": !self.pill_locked() }),
-            json!({ "id": "dbx.search.lock", "text": t(l, S::SearchLockPosition), "glyph": "\u{E72E}", "checkable": true, "checked": self.settings.search.locked, "enabled": !self.settings.lock_all }),
+            json!({ "id": "dbx.search.lock", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": self.settings.search.locked, "enabled": !self.settings.lock_all }),
             json!({ "separator": true }),
             json!({ "id": "dbx.search.settings", "text": t(l, S::SearchSettings), "glyph": "\u{E713}" }),
         ]);
@@ -506,17 +505,6 @@ impl App {
 
     pub fn pill_command(&mut self, cmd: &str) {
         match cmd {
-            "dbx.search.move" if !self.pill_locked() && self.pill_shown() && matches!(self.drag, Drag::None) => {
-                self.end_rename(true);
-                let start = self.cursor_dip();
-                self.drag = Drag::Pill { start, orig: self.pill_rect(), end: 0, preview: None };
-                unsafe {
-                    let _ = SetForegroundWindow(GetAncestor(self.hwnd, GA_ROOT));
-                    let _ = SetFocus(Some(self.hwnd));
-                    SetCapture(self.hwnd);
-                    SetCursor(LoadCursorW(None, IDC_SIZEALL).ok());
-                }
-            }
             "dbx.search.lock" if !self.settings.lock_all => {
                 self.settings.search.locked = !self.settings.search.locked;
                 self.cancel_pill_drag();
@@ -546,7 +534,7 @@ impl App {
         let k = self.work;
         // Hold Alt to bypass snapping.
         let snap = self.settings.search.look("snap") != "off" && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0;
-        self.search.guides.clear();
+        let was_guides = std::mem::take(&mut self.search.guides);
         if preview.is_none() {
             self.search.snap.reset();
         }
@@ -556,7 +544,15 @@ impl App {
             raw_at = Some(at);
             let r = if snap {
                 let others: Vec<Rect> = self.layout.boxes.iter().map(|b| b.rect).collect();
-                let (r, g) = layout::snap_guided(at, &others, &k, 16.0, 8.0);
+                let (r, mut g) = layout::snap_guided(at, &others, &k, 16.0, 8.0);
+                // (Kept on the line it was on until taken clearly away: its guide with it.)
+                let (r, kept) = self.search.snap.hold(at, r, 8.0 * crate::app::SNAP_RELEASE);
+                for (axis, keep) in kept.iter().enumerate() {
+                    if *keep {
+                        g.retain(|x| matches!(x, layout::Guide::V(_)) != (axis == 0));
+                        g.extend(was_guides.iter().filter(|x| matches!(x, layout::Guide::V(_)) == (axis == 0)));
+                    }
+                }
                 self.search.guides = g;
                 r
             } else {

@@ -6,6 +6,7 @@
 pub mod autostart;
 pub mod fileops;
 pub mod hide;
+pub mod iconcache;
 pub mod icons;
 pub mod items;
 pub mod launch;

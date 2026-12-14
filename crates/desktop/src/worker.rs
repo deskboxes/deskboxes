@@ -31,6 +31,8 @@ pub enum Req {
     DropWith { item: Option<String>, folder: Option<String>, paths: Vec<String>, link: bool },
     /// View > icon size: Explorer's desktop view gets it, then every icon is extracted again.
     IconSize { dip: u32, px: u32, explorer: bool },
+    /// Every icon made again from Windows, at the same size (its icon cache was made again).
+    RebuildIcons,
     /// Explorer's tooltip text for an item.
     InfoTip { key: deskboxes_core::ItemKey, path: String },
     /// The folders folder boxes show now: listed with the desktop from the next scan on.
@@ -946,13 +948,22 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     let r = view::set_clipboard(&paths, cut);
                     log::info!("clipboard {} item(s) cut={cut}: {r:?}", paths.len());
                 }
-                Req::IconSize { dip, px, explorer } => {
-                    if explorer {
-                        let r = view::set_desktop_icon_size(dip);
-                        log::info!("desktop icon size {dip}: {r:?}");
-                    } else {
-                        log::info!("icon size {dip} (not the real desktop: Explorer's left as it is)");
-                    }
+                req @ (Req::IconSize { .. } | Req::RebuildIcons) => {
+                    let px = match req {
+                        Req::IconSize { dip, px, explorer } => {
+                            if explorer {
+                                let r = view::set_desktop_icon_size(dip);
+                                log::info!("desktop icon size {dip}: {r:?}");
+                            } else {
+                                log::info!("icon size {dip} (not the real desktop: Explorer's left as it is)");
+                            }
+                            px
+                        }
+                        _ => {
+                            log::info!("icons: every one made again");
+                            ic.px
+                        }
+                    };
                     ic = IconCache {
                         px,
                         thumb_exts: HashMap::new(),
