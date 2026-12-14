@@ -743,7 +743,18 @@ namespace dbx
             x += Card(L"&#xE72E;", Str(L"telemetryPolicy"), L"",
                       L"<HyperlinkButton AutomationProperties.Name=\"" + Str(L"telemetryPolicy") + L"\" Content=\"PRIVACY.md\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
             x += Section(Str(L"advancedHead"));
-            x += Card(L"&#xE72C;", Str(L"iconCache"), Str(L"iconCacheDesc"), Btn(L"IconCache", Str(L"iconCacheButton")));
+            // (Being rebuilt: the step it is at, and a bar in place of the button.)
+            {
+                std::wstring step = app.GetNamedString(L"iconCacheStep", L"").c_str();
+                if (step.empty())
+                    x += Card(L"&#xE72C;", Str(L"iconCache"), Str(L"iconCacheDesc"), Btn(L"IconCache", Str(L"iconCacheButton")));
+                else
+                {
+                    std::wstring key = L"iconCache_" + step;
+                    x += Card(L"&#xE72C;", Str(L"iconCache"), Str(key.c_str()),
+                              L"<ProgressBar IsIndeterminate=\"True\" Width=\"160\" VerticalAlignment=\"Center\" AutomationProperties.Name=\"" + Str(key.c_str()) + L"\"/>");
+                }
+            }
             return x;
         }
 

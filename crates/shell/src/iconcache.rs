@@ -1,30 +1,43 @@
 //! Windows' icon cache made again (Settings › General › Advanced): when the icons Windows hands out
 //! are old (an app's new icon not shown), its cache files are the cause, and Explorer holds them
-//! open. Explorer is closed through the Restart Manager (as installers do: it is told to close, not
-//! killed), the files are deleted, and Explorer is started again; every program is then told that
-//! icons changed. Folder windows close; the taskbar is gone for a few seconds.
+//! open. Explorer is asked to exit (its own Exit Explorer, as Ctrl+Shift+right-click on the taskbar
+//! offers), anything of it still running after 3 s is ended, the files are deleted, and Explorer is
+//! started again; every program is then told that icons changed. Folder windows close; the taskbar
+//! is gone for a few seconds. (The Restart Manager was tried first: it waited ~25 s for Explorer's
+//! process to end after its windows were long gone.)
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use windows::core::{w, BOOL, PCSTR, PWSTR};
+use windows::core::{w, BOOL, PCSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::RestartManager::*;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, PostMessageW, WM_CLOSE, WM_USER};
 
 /// What was done, for the log.
 #[derive(Debug, Default)]
 pub struct Rebuilt {
     pub explorers: usize,
+    /// Explorer processes still running 3 s after being asked to exit, ended.
+    pub ended: usize,
     pub deleted: usize,
     /// Cache files Windows would not let go of (made again anyway when Explorer asks for them).
     pub kept: Vec<String>,
-    /// Started by us: the Restart Manager did not bring the taskbar back.
+    /// Started by us (not by Windows).
     pub started_by_us: bool,
+    /// Time of each step, ms: exit, delete, taskbar back.
+    pub ms: [u32; 3],
+}
+
+/// The step being done, for Settings to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Closing,
+    Deleting,
+    Starting,
 }
 
 /// The cache files: `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db` and the old
@@ -45,8 +58,8 @@ fn cache_files() -> Vec<PathBuf> {
     v
 }
 
-/// This session's Explorer processes, as the Restart Manager names a process (id and start time).
-fn explorers() -> Vec<RM_UNIQUE_PROCESS> {
+/// This session's Explorer processes (ids).
+fn explorers() -> Vec<u32> {
     let mut v = vec![];
     unsafe {
         let mut mine = 0u32;
@@ -58,13 +71,7 @@ fn explorers() -> Vec<RM_UNIQUE_PROCESS> {
             let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
             let mut sess = 0u32;
             if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("explorer.exe") && ProcessIdToSessionId(e.th32ProcessID, &mut sess).is_ok() && sess == mine {
-                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
-                    let (mut c, mut x, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-                    if GetProcessTimes(h, &mut c, &mut x, &mut k, &mut u).is_ok() {
-                        v.push(RM_UNIQUE_PROCESS { dwProcessId: e.th32ProcessID, ProcessStartTime: c });
-                    }
-                    let _ = CloseHandle(h);
-                }
+                v.push(e.th32ProcessID);
             }
             ok = Process32NextW(snap, &mut e).is_ok();
         }
@@ -73,64 +80,85 @@ fn explorers() -> Vec<RM_UNIQUE_PROCESS> {
     v
 }
 
-fn taskbar_up() -> bool {
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| !h.is_invalid()) }
+fn taskbar() -> Option<HWND> {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok().filter(|h| !h.is_invalid()) }
+}
+
+fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let t = Instant::now();
+    while !done() {
+        if t.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 /// Close Explorer, delete Windows' icon cache, start Explorer again; then every program (this one
-/// too) is told icons changed. Blocks for a few seconds: not on a window's thread.
-pub fn rebuild() -> Result<Rebuilt, String> {
+/// too) is told icons changed. `step` hears each step as it starts. Blocks for a few seconds: not
+/// on a window's thread.
+pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
     let mut out = Rebuilt::default();
-    let procs = explorers();
-    out.explorers = procs.len();
     unsafe {
-        let mut session = 0u32;
-        let mut key = [0u16; (CCH_RM_SESSION_KEY + 1) as usize];
-        let r = RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr()));
-        if r != ERROR_SUCCESS {
-            return Err(format!("RmStartSession: {}", r.0));
-        }
-        let res = (|| {
-            if !procs.is_empty() {
-                let r = RmRegisterResources(session, None, Some(&procs), None);
-                if r != ERROR_SUCCESS {
-                    return Err(format!("RmRegisterResources: {}", r.0));
-                }
-                let r = RmShutdown(session, RmForceShutdown.0 as u32, None);
-                if r != ERROR_SUCCESS {
-                    return Err(format!("RmShutdown: {}", r.0));
-                }
-            }
-            // (The files are let go of a moment after the process is gone.)
-            let t = Instant::now();
-            loop {
-                let files = cache_files();
-                let left: Vec<PathBuf> = files.iter().filter(|p| std::fs::remove_file(p).is_err()).cloned().collect();
-                out.deleted += files.len() - left.len();
-                if left.is_empty() || t.elapsed() > Duration::from_secs(3) {
-                    out.kept = left.iter().map(|p| p.display().to_string()).collect();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            Ok(())
-        })();
-        // Explorer back in any case, whatever failed above.
-        let _ = RmRestart(session, None, None);
-        let _ = RmEndSession(session);
+        // 1. Explorer asked to exit, ended if it has not after 3 s.
+        step(Step::Closing);
         let t = Instant::now();
-        while !taskbar_up() && t.elapsed() < Duration::from_secs(8) {
-            std::thread::sleep(Duration::from_millis(100));
+        let procs: Vec<HANDLE> = explorers().into_iter().filter_map(|id| OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, id).ok()).collect();
+        out.explorers = procs.len();
+        // (WM_USER + 436: the taskbar's Exit Explorer.)
+        if let Some(tray) = taskbar() {
+            let _ = PostMessageW(Some(tray), WM_USER + 436, WPARAM(0), LPARAM(0));
         }
-        if !taskbar_up() {
-            // (Restarted by nobody: `taskkill` leaves it gone here too, REPORT §26.)
+        // (Folder windows of their own process: asked to close too.)
+        let mut folder = FindWindowExW(None, None, w!("CabinetWClass"), None).ok();
+        while let Some(h) = folder.filter(|h| !h.is_invalid()) {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            folder = FindWindowExW(None, Some(h), w!("CabinetWClass"), None).ok();
+        }
+        let gone = |h: &HANDLE| WaitForSingleObject(*h, 0) == WAIT_OBJECT_0;
+        wait_until(Duration::from_secs(3), || procs.iter().all(gone));
+        for h in &procs {
+            if !gone(h) {
+                let _ = TerminateProcess(*h, 1);
+                out.ended += 1;
+            }
+        }
+        wait_until(Duration::from_secs(2), || procs.iter().all(gone));
+        for h in procs {
+            let _ = CloseHandle(h);
+        }
+        out.ms[0] = t.elapsed().as_millis() as u32;
+
+        // 2. The files deleted (let go of a moment after the process is gone).
+        step(Step::Deleting);
+        let t = Instant::now();
+        let mut left = vec![];
+        wait_until(Duration::from_secs(2), || {
+            let files = cache_files();
+            left = files.iter().filter(|p| std::fs::remove_file(p).is_err()).cloned().collect();
+            out.deleted += files.len() - left.len();
+            left.is_empty()
+        });
+        out.kept = left.iter().map(|p| p.display().to_string()).collect();
+        out.ms[1] = t.elapsed().as_millis() as u32;
+
+        // 3. Explorer started again, unless Windows did (a second one started while a shell runs
+        // would only open a folder window).
+        step(Step::Starting);
+        let t = Instant::now();
+        if !wait_until(Duration::from_millis(300), || taskbar().is_some() || !explorers().is_empty()) {
             let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
             out.started_by_us = std::process::Command::new(PathBuf::from(windir).join("explorer.exe")).spawn().is_ok();
         }
-        res?;
+        let back = wait_until(Duration::from_secs(15), || taskbar().is_some());
+        out.ms[2] = t.elapsed().as_millis() as u32;
         // Every program's own copy of the icons dropped (Explorer's new cache is made as it goes).
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         file_icon_init();
+        if !back {
+            return Err(format!("the taskbar did not come back in 15 s: {out:?}"));
+        }
     }
     Ok(out)
 }
