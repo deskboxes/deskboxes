@@ -1367,3 +1367,5 @@ Committed locally on branch `ui-rework` (from `marketing-and-telemetry`, last co
   icons fill all of it. `tools/make-icon.py` cuts the masters to the drawing and fills the square
   but for a 1.5% margin: 16 x 14 px at 16 px, 32 x 26 at 32. Compared by eye with Explorer, Notepad
   and Firefox at 16-32 px on dark and light backgrounds.
+  The detailed drawing (page and pointer) was used only from 64 px, a size Windows hardly
+  shows; its page and pointer read from 32 px, so it is used from there, the simple one up to 24.
