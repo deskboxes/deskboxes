@@ -1045,7 +1045,7 @@ impl App {
             "edge.left" => self.side_change(|s| s.left = true),
             "edge.right" => self.side_change(|s| s.left = false),
             "settings" => {
-                self.settings_page = Some("widgets".into());
+                self.settings_page = Some("sidebar".into());
                 self.send_settings(true, None);
             }
             s if s.starts_with("screen.") => {
