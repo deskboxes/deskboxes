@@ -736,11 +736,12 @@ impl App {
         // Privacy mode coming or going, when it changes what this one shows: what it shows and
         // what it shows instead crossfade, drawn both (the weather widget fades its place alone).
         let both = self.privacy_animating() && self.settings.privacy.hides_kind(&w.kind) && w.kind != "weather";
-        let ways: Vec<(Option<bool>, f32)> = if both {
+        // (Two draws only for those 225 ms, and only for such widgets; else one, as always.)
+        let ways: [(Option<bool>, f32); 2] = if both {
             let (shown, hidden) = crate::app::privacy_weights(self.privacy_phase());
-            vec![(Some(false), shown), (Some(true), hidden)]
+            [(Some(false), shown), (Some(true), hidden)]
         } else {
-            vec![(None, 1.0)]
+            [(None, 1.0), (None, 0.0)]
         };
         let local = Rect::new(0.0, 0.0, at.w, at.h);
         let mut res = Ok(());
