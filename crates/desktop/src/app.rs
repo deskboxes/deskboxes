@@ -140,7 +140,7 @@ pub fn undo_names(what: &str) -> Option<(S, S, S)> {
 /// The layout file's name: one for every screen setup.
 pub const LAYOUT_NAME: &str = "desktop";
 /// Hover highlights fading in, s.
-pub const HOVER_FADE_S: f32 = 0.12;
+pub const HOVER_FADE_S: f32 = deskboxes_core::select::FADE_IN_S;
 /// The search button opening into a field (and closing), s.
 pub const SEARCH_EXPAND_S: f32 = 0.14;
 /// A box gliding to where it was scrolled, s.

@@ -113,12 +113,11 @@ impl App {
 
     /// Start the fades of icons pointed at, selected, or no longer (before a frame, with the
     /// screen in use current).
-    pub fn update_highlights(&mut self) {
+    pub fn update_highlights(&mut self, now: Instant) {
         if !self.settings.select.animates() {
             self.highlights.map.clear();
             return;
         }
-        let now = Instant::now();
         self.highlights.frame_now = now;
         let (hover, sel) = (self.hover.as_ref(), &self.sel);
         let cur = self.cur;

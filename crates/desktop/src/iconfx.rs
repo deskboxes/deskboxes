@@ -9,21 +9,22 @@
 
 use crate::app::{accent, App};
 use crate::appearance::mix;
+use deskboxes_core::select::Ramp;
 use deskboxes_core::*;
 use deskboxes_render::{rgba, Color};
 use std::collections::HashMap;
 use std::time::Instant;
 
-const REVEAL_S: f32 = 0.30;
+/// Desktop focus changes independently of pointer highlights.
+const FOCUS_FADE_S: f32 = 0.30;
 
-/// Keep a phase for each item until it fades out. Crossing a third box or
-/// doubling back never resets an unfinished transition.
+/// Boxes use the same ramp as icon highlights. Loose icons read the
+/// highlight directly, including when it reverses partway through.
 #[derive(Default)]
 pub struct BlendMotion {
     hovered: Option<u32>,
     focused: bool,
-    boxes: Vec<(u32, f32)>,
-    icons: Vec<(ItemKey, f32)>,
+    boxes: Vec<(u32, Ramp)>,
     focus: f32,
     last_frame: Option<Instant>,
 }
@@ -37,23 +38,34 @@ fn advance(phase: &mut f32, on: bool, step: f32) -> bool {
     *phase != if on { 1.0 } else { 0.0 }
 }
 
-fn hover_step<K: Eq + Clone>(levels: &mut Vec<(K, f32)>, on: Option<&K>, step: f32) -> bool {
-    if let Some(k) = on {
-        if !levels.iter().any(|(id, _)| id == k) {
-            levels.push((k.clone(), 0.0));
+impl BlendMotion {
+    fn step_boxes(&mut self, now: Instant, animate: bool) -> bool {
+        if let Some(id) = self.hovered {
+            if !self.boxes.iter().any(|(k, _)| *k == id) {
+                self.boxes.push((id, Ramp::at(0.0, now)));
+            }
         }
+        let mut moving = false;
+        self.boxes.retain_mut(|(id, ramp)| {
+            let over = Some(*id) == self.hovered;
+            let target = if over { 1.0 } else { 0.0 };
+            if animate {
+                ramp.go(target, now);
+            } else {
+                *ramp = Ramp::at(target, now);
+            }
+            let running = ramp.running(now);
+            moving |= running;
+            over || running
+        });
+        moving
     }
-    let mut moving = false;
-    levels.retain_mut(|(id, phase)| {
-        let over = Some(&*id) == on;
-        moving |= advance(phase, over, step);
-        over || *phase > 0.0
-    });
-    moving
-}
 
-fn hover_value<K: Eq>(levels: &[(K, f32)], key: &K) -> f32 {
-    levels.iter().find(|(k, _)| k == key).map_or(0.0, |(_, phase)| smooth(*phase))
+    fn pointer_on(&self, id: u32) -> f32 {
+        self.boxes.iter().find(|(k, _)| *k == id).map_or(0.0, |(_, ramp)| {
+            self.last_frame.map_or_else(|| ramp.target(), |now| ramp.value(now))
+        })
+    }
 }
 
 /// The slider defines the resting appearance. Hover only changes the mix
@@ -164,22 +176,22 @@ fn luma(c: Color) -> f32 {
 
 /// Keep the lettering light as the wallpaper changes. Contrast comes from
 /// the shadow and the surface, even while the icon's original color returns.
-pub fn blend_text(c: Color, strength: f32) -> Color {
-    mix(WHITE, c, 0.21 * (1.0 - original(strength)))
+pub fn blend_text(c: Color, fade: Blend) -> Color {
+    mix(WHITE, c, 0.21 * (1.0 - fade.color()))
 }
 
 /// Names sit closer to the icon shades than the title. Sample behind the
 /// letters themselves and keep a little more opacity over bright wallpaper.
-pub fn blend_name(wall: Color, strength: f32) -> Color {
-    let tint = 0.32 * (1.0 - original(strength));
-    let opacity = 1.0 - (0.50 - 0.12 * luma(wall)) * strength;
+pub fn blend_name(wall: Color, fade: Blend) -> Color {
+    let tint = 0.32 * (1.0 - fade.color());
+    let opacity = 1.0 - (0.50 - 0.12 * luma(wall)) * fade.amount();
     Color { a: opacity, ..mix(WHITE, wall, tint) }
 }
 
 /// Fade toward a deep shade of the same wallpaper sample as the lettering.
-pub fn blend_shadow(wall: Color, strength: f32) -> Color {
-    let tint = 0.32 * (1.0 - original(strength));
-    Color { a: 1.0 - 0.24 * strength, ..shade(wall, tint) }
+pub fn blend_shadow(wall: Color, fade: Blend) -> Color {
+    let tint = 0.32 * (1.0 - fade.color());
+    Color { a: 1.0 - 0.24 * fade.amount(), ..shade(wall, tint) }
 }
 
 /// Recolored icons (tinted, blended into the wallpaper's color), by icon id, color and kind:
@@ -305,19 +317,17 @@ impl App {
         let animate = crate::pages::windows_animates();
         let m = &mut self.blend_motion;
         let step = if animate {
-            m.last_frame.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32() / REVEAL_S)
+            m.last_frame.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32() / FOCUS_FADE_S)
         } else {
             1.0
         };
-        let icon = self.hover.as_ref().filter(|k| s.desktop && s.blend && s.full_on_hover && self.layout.loose.contains_key(*k));
-        let mut moving = hover_step(&mut m.icons, icon, step);
-        moving |= hover_step(&mut m.boxes, m.hovered.as_ref(), step);
+        let mut moving = m.step_boxes(now, animate);
         moving |= advance(&mut m.focus, m.focused, if s.full_when_active { step } else { 1.0 });
         m.last_frame = moving.then_some(now);
     }
 
     pub fn pointer_on(&self, id: u32) -> f32 {
-        hover_value(&self.blend_motion.boxes, &id)
+        self.blend_motion.pointer_on(id)
     }
 
     pub fn set_desk_active(&mut self, on: bool) {
@@ -376,7 +386,7 @@ impl App {
             if shows {
                 self.invalidate();
             } else if self.blend_motion.last_frame.is_none() {
-                hover_step(&mut self.blend_motion.boxes, on.as_ref(), 1.0);
+                self.blend_motion.step_boxes(Instant::now(), false);
             }
         }
     }
@@ -399,7 +409,7 @@ impl App {
         } else if self.sel.is_selected(k) {
             Blend::default()
         } else {
-            self.blend_at(hover_value(&self.blend_motion.icons, k))
+            self.blend_at(self.highlight_of(k).0)
         };
         if tint.is_none() && blend.amount() <= 0.0 {
             return IconFx::NONE;
@@ -466,31 +476,39 @@ mod tests {
     }
 
     #[test]
-    fn rapid_hover_reverses_without_resetting_other_boxes() {
-        let mut boxes = Vec::new();
-        assert!(hover_step(&mut boxes, Some(&1), 0.5));
-        assert_eq!(hover_value(&boxes, &1), 0.5);
-        hover_step(&mut boxes, Some(&2), 0.125);
-        hover_step(&mut boxes, Some(&3), 0.0625);
-        assert!(hover_value(&boxes, &1) > 0.0 && hover_value(&boxes, &2) > 0.0);
-        hover_step(&mut boxes, Some(&1), 0.1875);
-        assert_eq!(hover_value(&boxes, &1), 0.5);
-        assert!(!hover_step(&mut boxes, None, 0.5));
-        assert!(boxes.is_empty());
+    fn box_color_tracks_highlight_on_enter_leave_and_reversal() {
+        let start = Instant::now();
+        let mut motion = BlendMotion::default();
+        let mut highlight = Ramp::at(0.0, start);
+        for (ms, hovered) in [
+            (0, Some(1)), (40, Some(1)), (120, Some(2)), (160, Some(3)),
+            (195, Some(1)), (240, Some(1)), (320, None), (400, None), (520, None), (536, None),
+        ] {
+            let now = start + std::time::Duration::from_millis(ms);
+            motion.hovered = hovered;
+            motion.last_frame = motion.step_boxes(now, true).then_some(now);
+            highlight.go(if hovered == Some(1) { 1.0 } else { 0.0 }, now);
+            assert!((motion.pointer_on(1) - highlight.value(now)).abs() < 1e-6);
+            if ms == 520 {
+                assert_eq!(motion.pointer_on(1), 0.0);
+            }
+            if ms == 195 {
+                assert!(motion.pointer_on(2) > 0.0 && motion.pointer_on(3) > 0.0);
+            }
+        }
+        assert!(motion.boxes.is_empty() && motion.last_frame.is_none());
     }
 
     #[test]
-    fn loose_icons_crossfade_independently_and_can_settle_immediately() {
-        let a = ItemKey::path("a");
-        let b = ItemKey::path("b");
-        let mut icons = Vec::new();
-        assert!(!hover_step(&mut icons, Some(&a), 1.0));
-        assert!(hover_step(&mut icons, Some(&b), 0.5));
-        assert_eq!(hover_value(&icons, &a), 0.5);
-        assert_eq!(hover_value(&icons, &b), 0.5);
-        assert!(!hover_step(&mut icons, Some(&b), 1.0));
-        assert_eq!(hover_value(&icons, &a), 0.0);
-        assert_eq!(hover_value(&icons, &b), 1.0);
+    fn disabled_animation_settles_a_hover_immediately() {
+        let now = Instant::now();
+        let mut motion = BlendMotion { hovered: Some(1), ..Default::default() };
+        assert!(motion.step_boxes(now, true));
+        assert!(!motion.step_boxes(now, false));
+        assert_eq!(motion.pointer_on(1), 1.0);
+        motion.hovered = None;
+        assert!(!motion.step_boxes(now, false));
+        assert_eq!(motion.pointer_on(1), 0.0);
     }
 
     #[test]
@@ -514,36 +532,53 @@ mod tests {
         }
     }
 
+    fn resting(strength: f32) -> Blend {
+        Blend { strength, weight: 1.0 }
+    }
+
+    #[test]
+    fn names_and_shadows_follow_the_same_hover_curve() {
+        let wall = rgba(43, 61, 110, 1.0);
+        let fade = Blend { strength: 0.8, weight: 0.25 };
+        for color in [blend_text, blend_name, blend_shadow] {
+            let from = color(wall, resting(0.8));
+            let to = color(wall, Blend::default());
+            let actual = color(wall, fade);
+            assert!((actual.r - (from.r * 0.25 + to.r * 0.75)).abs() < 1e-6);
+            assert!((actual.a - (from.a * 0.25 + to.a * 0.75)).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn names_pick_up_wallpaper_hue_and_fade_without_losing_their_highlights() {
         let pink = rgba(209, 42, 124, 1.0);
         let blue = rgba(36, 90, 215, 1.0);
-        let a = blend_name(pink, 0.8);
-        let b = blend_name(blue, 0.8);
+        let a = blend_name(pink, resting(0.8));
+        let b = blend_name(blue, resting(0.8));
         assert!(a.r > a.b && b.b > b.r);
         assert!(a.r.min(a.g).min(a.b) > 0.68 && (0.6..0.7).contains(&a.a));
-        assert!(blend_name(WHITE, 1.0).a > blend_name(blue, 1.0).a);
-        assert_eq!(blend_name(pink, 0.0), WHITE);
+        assert!(blend_name(WHITE, resting(1.0)).a > blend_name(blue, resting(1.0)).a);
+        assert_eq!(blend_name(pink, resting(0.0)), WHITE);
     }
 
     #[test]
     fn shadow_takes_the_same_hue_but_stays_darker() {
         let wall = rgba(211, 61, 108, 1.0);
-        let shadow = blend_shadow(wall, 0.8);
+        let shadow = blend_shadow(wall, resting(0.8));
         assert!(shadow.r > shadow.b && shadow.b > shadow.g);
         assert!(luma(shadow) < luma(wall) && shadow.a < 1.0);
-        assert_eq!(blend_shadow(wall, 0.0), rgba(0, 0, 0, 1.0));
+        assert_eq!(blend_shadow(wall, resting(0.0)), rgba(0, 0, 0, 1.0));
     }
 
     #[test]
     fn lettering_stays_light_on_bright_and_dark_wallpaper_through_reveal() {
         for c in [WHITE, rgba(0, 0, 0, 1.0), rgba(252, 206, 47, 1.0), rgba(41, 58, 143, 1.0)] {
             for t in [0.0, 0.1, 0.5, 0.8, 1.0] {
-                let text = blend_text(c, t);
+                let text = blend_text(c, resting(t));
                 assert!(text.r.min(text.g).min(text.b) >= 0.78);
                 assert_eq!(text.a, 1.0);
             }
-            assert_eq!(blend_text(c, 0.0), WHITE);
+            assert_eq!(blend_text(c, resting(0.0)), WHITE);
         }
     }
 }
