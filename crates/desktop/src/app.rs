@@ -7374,8 +7374,11 @@ impl App {
                 self.widget_changed();
             }
             SettingsUndo::Saved(path, bytes) => {
-                if let Err(e) = std::fs::write(&path, bytes) {
+                if let Err(e) = persist::write_atomic(&path, &bytes) {
                     log::warn!("undo saved layout delete: {e}");
+                    self.settings_undo = Some(SettingsUndo::Saved(path, bytes));
+                    let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SaveFailed).replace("{error}", &e.to_string());
+                    self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
                 }
                 self.saved_changed();
             }
@@ -8520,12 +8523,6 @@ impl App {
         // Where the user drops icons is exact: no glide from where they were before the drag
         // (see `settle_dropped` for the last bit from the drag image into place).
         self.no_glide.extend(keys.iter().cloned());
-        let let_go: Vec<(ItemKey, Pt)> = {
-            let cells = self.drag_cells();
-            keys.iter()
-                .filter_map(|k| cells.iter().find(|(x, _, _)| x == k).map(|(_, r, _)| (k.clone(), Pt { x: r.x + cur.x - start.x, y: r.y + cur.y - start.y })))
-                .collect()
-        };
         if let Some(key) = self.drop_onto_item(cur, &keys) {
             {
                 // Onto a folder or program: Windows' own drop (moves or opens with).
@@ -8552,7 +8549,8 @@ impl App {
         // Onto a folder box: the files move into its folder (its own ones: they go where they
         // were dropped, in the order you make). Out of one, anywhere else: nothing (its files
         // are not desktop icons).
-        if let Some(id) = self.drop_box(cur).filter(|id| self.is_folder_box(*id)) {
+        let target = self.drop_box(cur);
+        if let Some(id) = target.filter(|id| self.is_folder_box(*id)) {
             if !self.reorder_folder_box(&keys, id, cur) {
                 self.drop_into_folder_box(&keys, id, key_down(VK_CONTROL));
             }
@@ -8562,24 +8560,46 @@ impl App {
             log::info!("drop refused: items of a folder box");
             return;
         }
-        if !self.icons_movable(&keys, self.drop_box(cur)) {
+        if !self.icons_movable(&keys, target) {
             log::info!("drop refused: locked");
             return;
         }
-        match self.drop_box(cur) {
-            Some(id) if self.box_room_order(cur, &keys).is_some() => {
+        // Use the same geometry for the destination and the settling animation.
+        // Capture it once, after rejecting drops that won't move any icons.
+        let cells = self.drag_cells();
+        let mut positions = HashMap::new();
+        if keys.len() > 1 {
+            positions.reserve(cells.len());
+            for (k, r, _) in &cells {
+                positions.entry(k).or_insert(*r);
+            }
+        }
+        let position = |key: &ItemKey| {
+            if positions.is_empty() {
+                cells.iter().find(|(k, _, _)| k == key).map(|(_, r, _)| *r)
+            } else {
+                positions.get(key).copied()
+            }
+        };
+        let let_go: Vec<_> = keys.iter()
+            .filter_map(|k| position(k).map(|r| (k.clone(), Pt { x: r.x + cur.x - start.x, y: r.y + cur.y - start.y })))
+            .collect();
+        let room = target.and_then(|_| self.box_room_order(cur, &keys));
+        let insert = if target.is_none() { self.grid_insert_at(cur, &keys) } else { None };
+        match (target, room, insert) {
+            (Some(id), Some((_, order)), _) => {
                 // Where the others made room: before the first icon after them in that order, as
                 // an index into the tab's full list (icons not on disk keep their places).
-                let (_, order) = self.box_room_order(cur, &keys).unwrap();
-                let ks: Vec<ItemKey> = order.iter().filter(|k| keys.contains(k)).cloned().collect();
-                let at = order.iter().position(|k| keys.contains(k)).unwrap_or(order.len());
-                let next = order[at..].iter().find(|k| !keys.contains(k)).cloned();
+                let selected: HashSet<_> = keys.iter().collect();
+                let ks: Vec<ItemKey> = order.iter().filter(|k| selected.contains(*k)).cloned().collect();
+                let at = order.iter().position(|k| selected.contains(k)).unwrap_or(order.len());
+                let next = order[at..].iter().find(|k| !selected.contains(*k)).cloned();
                 let index = self.box_by_id(id).and_then(|b| b.active()).map(|t| next.and_then(|n| t.items.iter().position(|k| *k == n)).unwrap_or(t.items.len()));
                 self.change_layout(|l, _| {
                     layout::move_to_box(l, &ks, id, index);
                 });
             }
-            Some(id) => {
+            (Some(id), None, _) => {
                 // The slot under the pointer, as an index into the tab's full list (items not on
                 // disk right now keep their places).
                 let index = self.box_by_id(id).and_then(|b| {
@@ -8610,26 +8630,27 @@ impl App {
                     }
                 });
             }
-            None if self.grid_insert_at(cur, &keys).is_some() => {
+            (None, _, Some((at, dir))) => {
                 // Onto another icon or the gap between two: in between them, in the order shown
                 // (where they made room while dragged).
-                let (at, dir) = self.grid_insert_at(cur, &keys).unwrap();
-                let order = self.order();
-                let mut ks = keys.clone();
-                ks.sort_by_key(|k| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
+                let mut ks = keys;
+                if ks.len() > 1 {
+                    let order = self.order();
+                    let rank: HashMap<_, _> = order.iter().enumerate().map(|(i, k)| (k, i)).collect();
+                    ks.sort_by_key(|k| rank.get(k).copied().unwrap_or(usize::MAX));
+                }
                 log::info!("insert {} icon(s) at {at:?}, the others moving {dir:?}", ks.len());
                 self.change_layout(|l, g| layout::insert_along(l, &ks, at, dir, g));
             }
-            None => {
+            (None, _, None) => {
                 // Loose grid: every item moves by the drag offset, so the group keeps its shape
                 // (Explorer). Items not on screen (scrolled out in a box) go next to the cursor.
                 let (dx, dy) = (cur.x - start.x, cur.y - start.y);
-                let cells = self.drag_cells();
                 let moves: Vec<(ItemKey, Cell)> = keys
                     .iter()
                     .map(|k| {
-                        let want = match cells.iter().find(|(x, _, _)| x == k) {
-                            Some((_, r, _)) => self.grid_cell_unclamped(Pt {
+                        let want = match position(k) {
+                            Some(r) => self.grid_cell_unclamped(Pt {
                                 x: r.x + r.w / 2.0 + dx,
                                 y: r.y + r.h / 2.0 + dy,
                             }),

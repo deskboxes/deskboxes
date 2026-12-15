@@ -35,6 +35,27 @@ pub fn local_stamp() -> u64 {
     ((t.wYear as u64 * 100 + t.wMonth as u64) * 100 + t.wDay as u64) * 1_000_000 + (t.wHour as u64 * 100 + t.wMinute as u64) * 100 + t.wSecond as u64
 }
 
+/// Manual saves and automatic pre-import saves share a directory. Keep the
+/// existing numeric id format, even when two saves land in the same second.
+fn unused_stamp(dir: &std::path::Path, mut stamp: u64, undo: Option<&PathBuf>) -> std::io::Result<u64> {
+    loop {
+        let path = persist::layout_path(dir, &stamp.to_string());
+        if undo != Some(&path) && !path.try_exists()? {
+            return Ok(stamp);
+        }
+        let day = stamp / 1_000_000;
+        let time = stamp % 1_000_000;
+        let seconds = (time / 10_000) * 3600 + (time / 100 % 100) * 60 + time % 100 + 1;
+        if seconds == 86_400 {
+            let days = cal::days((day / 10_000) as i32, (day / 100 % 100) as u32, (day % 100) as u32);
+            let (y, m, d) = cal::date(days + 1);
+            stamp = (y as u64 * 10_000 + m as u64 * 100 + d as u64) * 1_000_000;
+        } else {
+            stamp = day * 1_000_000 + seconds / 3600 * 10_000 + seconds / 60 % 60 * 100 + seconds % 60;
+        }
+    }
+}
+
 /// Until 0.1.3 the layout file was named after the main screen's size ("primary-2560x1440-96");
 /// now one file ("desktop") holds every screen's pages. The first start after that copies the
 /// saved layouts across (the old ones stay where they were, for an older version).
@@ -72,15 +93,21 @@ impl App {
 
     /// Saved layouts of this screen setup, newest first (each read, for its box count).
     pub fn saved_layouts(&self) -> Vec<SavedLayout> {
-        let names = read_names(&self.saved_dir());
-        let mut v: Vec<SavedLayout> = std::fs::read_dir(self.saved_dir())
+        let dir = self.saved_dir();
+        let names = read_names(&dir);
+        let mut v: Vec<SavedLayout> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| {
-                let id: u64 = e.path().file_stem()?.to_str()?.parse().ok()?;
-                let (boxes, rects) = self.box_count(&self.saved_dir(), &id.to_string())?;
-                let name = names.get(&id.to_string()).cloned().unwrap_or_default();
+                let file = e.file_name();
+                let stem = file.to_str()?.strip_suffix(".json")?;
+                let id: u64 = stem.parse().ok()?;
+                if !(10_000_000_000_000..=99_999_999_999_999).contains(&id) || stem.len() != 14 {
+                    return None;
+                }
+                let (boxes, rects) = self.box_count(&dir, stem)?;
+                let name = names.get(stem).cloned().unwrap_or_default();
                 Some(SavedLayout { id, when: shown(id), boxes, name, rects })
             })
             .collect();
@@ -95,8 +122,7 @@ impl App {
             .flatten()
             .flatten()
             .filter_map(|e| {
-                let day = e.file_name().to_str()?.to_string();
-                let id: u64 = day.replace('-', "").parse().ok()?;
+                let id = persist::backup_day(e.file_name().to_str()?)?;
                 let p = e.path();
                 let (boxes, rects) = self.box_count(&p, &self.topology).or_else(|| self.box_count(&p, &self.legacy_topology))?;
                 Some(SavedLayout { id, when: shown(id), boxes, name: String::new(), rects })
@@ -141,8 +167,12 @@ impl App {
 
     /// The layout as it is now, kept under Saved layouts (written and read back).
     pub fn try_save_layout_now(&mut self) -> std::io::Result<()> {
-        let id = local_stamp();
         let dir = self.saved_dir();
+        let reserved = match &self.settings_undo {
+            Some(crate::app::SettingsUndo::Saved(path, _)) => Some(path),
+            _ => None,
+        };
+        let id = unused_stamp(&dir, local_stamp(), reserved)?;
         let r = std::fs::create_dir_all(&dir).and_then(|_| persist::save_layout(&dir, &id.to_string(), &self.layout)).and_then(|_| {
             persist::load_layout(&dir, &id.to_string()).map(|_| ()).ok_or_else(|| std::io::Error::other("it could not be read back"))
         });
@@ -195,13 +225,16 @@ impl App {
 
     pub fn delete_saved_layout(&mut self, id: u64) {
         let p = persist::layout_path(&self.saved_dir(), &id.to_string());
-        if let Ok(bytes) = std::fs::read(&p) {
-            self.settings_undo = Some(crate::app::SettingsUndo::Saved(p.clone(), bytes));
-        }
-        if let Err(e) = std::fs::remove_file(&p).or_else(|e| if p.exists() { Err(e) } else { Ok(()) }) {
-            log::warn!("delete saved layout {id}: {e}");
-            let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::ExportFailed).replace("{error}", &e.to_string());
-            self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
+        // The confirmation bar offers Undo immediately. Never remove the
+        // layout if we can't keep a copy, or undo an unrelated earlier action.
+        self.settings_undo = None;
+        match std::fs::read(&p).and_then(|bytes| std::fs::remove_file(&p).map(|_| bytes)) {
+            Ok(bytes) => self.settings_undo = Some(crate::app::SettingsUndo::Saved(p, bytes)),
+            Err(e) => {
+                log::warn!("delete saved layout {id}: {e}");
+                let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::DeleteLayoutFailed).replace("{error}", &e.to_string());
+                self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
+            }
         }
         self.saved_changed();
     }
@@ -211,5 +244,24 @@ impl App {
         if self.host.is_some() {
             self.send_settings(false, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_saves_preserve_the_previous_layout_and_roll_over_midnight() {
+        let dir = std::env::temp_dir().join(format!("dbx-same-second-{}-{}", std::process::id(), local_stamp()));
+        std::fs::create_dir(&dir).unwrap();
+        for stamp in [20261231235959_u64, 20270101000000] {
+            std::fs::write(persist::layout_path(&dir, &stamp.to_string()), b"original").unwrap();
+        }
+        assert_eq!(unused_stamp(&dir, 20261231235959, None).unwrap(), 20270101000001);
+        assert_eq!(unused_stamp(&dir, 20261231235958, None).unwrap(), 20261231235958);
+        let reserved = persist::layout_path(&dir, "20261231235958");
+        assert_eq!(unused_stamp(&dir, 20261231235958, Some(&reserved)).unwrap(), 20270101000001);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
