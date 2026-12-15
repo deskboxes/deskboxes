@@ -132,7 +132,7 @@ pub struct Search {
     pub matches: Vec<ItemKey>,
     pub set: HashSet<ItemKey>,
     pub cur: usize,
-    /// The searched box's icons (all tabs), cached per box and generation.
+    /// The searched box's icons, cached per box and generation.
     pub scope_items: std::cell::RefCell<Option<(u32, u64, u64, HashSet<ItemKey>)>>,
     /// The type filter chosen (a chip), and the categories the query's matches fall in, with
     /// how many (before the filter).
@@ -860,6 +860,12 @@ impl App {
             if self.search.scope.is_some_and(|s| s != b.id) {
                 continue;
             }
+            if self.search.scope.is_some() {
+                if let Some(tab) = b.active() {
+                    seen.extend(tab.items.iter().filter(|k| self.items.contains_key(*k)).cloned());
+                }
+                continue;
+            }
             let mut tabs: Vec<usize> = (0..b.tabs.len()).collect();
             tabs.sort_by_key(|i| *i != b.active_tab);
             for ti in tabs {
@@ -991,7 +997,7 @@ impl App {
                     let (ig, lg) = (self.items_gen, self.layout_gen);
                     let mut c = self.search.scope_items.borrow_mut();
                     if !matches!(&*c, Some((cid, cig, clg, _)) if *cid == id && *cig == ig && *clg == lg) {
-                        *c = Some((id, ig, lg, b.tabs.iter().flat_map(|t| t.items.iter().cloned()).collect()));
+                        *c = Some((id, ig, lg, b.active().into_iter().flat_map(|t| t.items.iter().cloned()).collect()));
                     }
                     c.as_ref().map(|(_, _, _, set)| set.contains(k)).unwrap_or(false)
                 }
@@ -1563,8 +1569,8 @@ impl App {
             .layout
             .boxes
             .iter()
-            .filter(|b| !b.is_folder() && !self.locks(b).icons)
-            .flat_map(|b| b.tabs.iter().flat_map(|t| t.items.iter()))
+            .filter(|b| !b.is_folder() && !self.settings.lock_all)
+            .flat_map(|b| b.tabs.iter().enumerate().filter(move |(i, _)| !b.settings_for(*i).locks.icons).flat_map(|(_, t)| t.items.iter()))
             .collect();
         let loose_ok = !self.settings.lock_all;
         self.search
@@ -1576,8 +1582,10 @@ impl App {
     }
 
     /// The boxes the matches can be moved to.
-    fn move_targets(&self) -> Vec<u32> {
-        self.layout.boxes.iter().filter(|b| !b.is_folder() && !self.locks(b).icons).map(|b| b.id).collect()
+    fn move_targets(&self) -> Vec<(u32, usize)> {
+        self.layout.boxes.iter().filter(|b| !b.is_folder() && !self.settings.lock_all)
+            .flat_map(|b| (0..b.tabs.len()).filter(move |i| !b.settings_for(*i).locks.icons).map(move |i| (b.id, i)))
+            .collect()
     }
 
     fn text_w(&self, s: &str) -> f32 {
@@ -1847,17 +1855,19 @@ impl App {
         self.begin_rename(crate::app::RenameTarget::Box { id, tab: 0 });
     }
 
-    /// "Move to a box…": this page's matches into box `id`.
-    fn move_matches_to(&mut self, id: u32) {
-        let keys: Vec<ItemKey> = self.movable_matches().into_iter().filter(|k| !self.box_by_id(id).is_some_and(|b| b.tabs.iter().any(|t| t.items.contains(k)))).collect();
-        if keys.is_empty() || !self.icons_movable(&keys, Some(id)) {
+    /// Move to the chosen box, even when a sibling is currently visible.
+    fn move_matches_to(&mut self, (id, index): (u32, usize)) {
+        let Some(b) = self.box_by_id(id) else { return };
+        let Some(target) = b.tabs.get(index) else { return };
+        let keys: Vec<ItemKey> = self.movable_matches().into_iter().filter(|k| !target.items.contains(k)).collect();
+        if keys.is_empty() || b.settings_for(index).locks.icons || !self.icons_movable(&keys, None) {
             self.search.picking = false;
             return;
         }
-        log::info!("search: {} match(es) moved to box {id}", keys.len());
         self.change_layout(|l, _| {
-            layout::move_to_box(l, &keys, id, None);
+            layout::move_to_tab(l, &keys, id, index, None);
         });
+        self.set_active_tab(id, index);
         self.close_search();
         self.sel.set = keys.into_iter().collect();
     }
@@ -1867,7 +1877,7 @@ impl App {
         let desk = t(self.lang, S::SearchOnDesktop);
         let in_boxes = |boxes: &[BoxModel]| {
             boxes.iter().find_map(|b| {
-                b.tabs.iter().find(|t| t.items.contains(k)).map(|tab| if b.tabs.len() > 1 && !tab.title.is_empty() { format!("{} › {}", b.title(), tab.title) } else { b.title().to_string() })
+                b.tabs.iter().find(|t| t.items.contains(k)).map(|tab| tab.title.clone())
             })
         };
         if let Some(s) = in_boxes(&self.layout.boxes) {
@@ -2041,15 +2051,15 @@ impl App {
                 }
                 let tx = row.x + 44.0;
                 if self.search.picking {
-                    let Some(b) = targets.get(i).and_then(|id| self.box_by_id(*id)) else { continue };
+                    let Some(tab) = targets.get(i).and_then(|(id, ix)| self.box_by_id(*id)?.tabs.get(*ix)) else { continue };
                     if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E8A9}", 24.0, 24.0, 1, true) {
                         r::draw_text(dc, &g, row.x + 12.0, row.y + (ROW_H - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.8, ..fg })?;
                     }
-                    let n: usize = b.tabs.iter().map(|t| t.items.len()).sum();
+                    let n = tab.items.len();
                     let cl = self.gpu.label(&self.tip_tf, &n.to_string(), 80.0, 20.0, 1, false)?;
                     let cw = r::text_width(&cl);
                     r::draw_text(dc, &cl, row.right() - 12.0 - cw, row.y + (ROW_H - r::text_height(&cl)) / 2.0, secondary)?;
-                    let nl = self.gpu.label(&self.search_tf, b.title(), (row.right() - 24.0 - cw - tx).max(20.0), 20.0, 1, false)?;
+                    let nl = self.gpu.label(&self.search_tf, &tab.title, (row.right() - 24.0 - cw - tx).max(20.0), 20.0, 1, false)?;
                     r::draw_text(dc, &nl, tx, row.y + (ROW_H - r::text_height(&nl)) / 2.0, fg)?;
                     continue;
                 }

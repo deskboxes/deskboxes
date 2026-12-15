@@ -183,9 +183,17 @@ pub struct Tab {
     pub title: String,
     /// Items in display order.
     pub items: Vec<ItemKey>,
+    /// The box this tab represents. Old layouts and standalone boxes use the
+    /// enclosing box's defaults until the first independent edit or move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BoxSettings>,
     /// Tab color (its pill / underline); `None` = neutral.
     #[serde(default)]
     pub color: Option<Rgba>,
+    /// Old layouts used the tab accent as a fallback box color. Preserve that
+    /// appearance until the user edits either color, then keep them independent.
+    #[serde(default)]
+    pub accent_only: bool,
     /// The box's background while this tab is open; `None` = the box's own color.
     #[serde(default)]
     pub box_color: Option<Rgba>,
@@ -198,13 +206,25 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub fn background_override(&self) -> Option<Rgba> {
+        self.box_color.or_else(|| if self.accent_only { None } else { self.color })
+    }
+
+    pub fn set_accent(&mut self, accent: Option<Rgba>) {
+        self.box_color = self.background_override();
+        self.accent_only = true;
+        self.color = accent;
+    }
+
     pub fn new(id: u32, title: &str) -> Tab {
         Tab {
             id,
             title: title.to_string(),
+            settings: None,
             items: vec![],
             color: None,
             box_color: None,
+            accent_only: true,
             folder: String::new(),
             folder_at: String::new(),
         }
@@ -258,10 +278,27 @@ pub struct BoxModel {
     pub id: u32,
     /// Position and size in DIPs relative to the monitor's top-left.
     pub rect: Rect,
-    pub style: BoxStyle,
+    /// Standalone settings, stored at the original JSON keys for compatibility.
+    #[serde(flatten)]
+    pub(crate) base: BoxSettings,
     /// One tab = a plain box (its title is the box title); two or more = a tab header.
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
+    /// A folder box: shows this folder's contents (its files stay where they are); "" = a
+    /// normal box.
+    #[serde(default)]
+    pub folder: String,
+    /// The subfolder it is showing now ("" = `folder` itself). Before folder boxes had tabs;
+    /// each tab keeps its own now (`Tab::folder_at`).
+    #[serde(default)]
+    pub folder_at: String,
+}
+
+/// Presentation and behavior travel with a box. Only placement and tab order
+/// belong to the group. A tab's folder, title and contents already travel with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BoxSettings {
+    pub style: BoxStyle,
     #[serde(default)]
     pub rolled_up: bool,
     /// This box stays open even when automatic edge roll-up is enabled.
@@ -283,14 +320,6 @@ pub struct BoxModel {
     /// Stays on the desktop when everything is hidden with a double-click.
     #[serde(default)]
     pub stay_visible: bool,
-    /// A folder box: shows this folder's contents (its files stay where they are); "" = a
-    /// normal box.
-    #[serde(default)]
-    pub folder: String,
-    /// The subfolder it is showing now ("" = `folder` itself). Before folder boxes had tabs;
-    /// each tab keeps its own now (`Tab::folder_at`).
-    #[serde(default)]
-    pub folder_at: String,
     /// How it shows its icons: "" = icons, "list", "details", "tiles" or "covers" (`View`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub view: String,
@@ -321,6 +350,80 @@ impl BoxLocks {
     pub const ALL: BoxLocks = BoxLocks { position: true, size: true, icons: true, tabs: true };
     pub fn any(&self) -> bool {
         self.position || self.size || self.icons || self.tabs
+    }
+}
+
+// Existing box operations work on the visible box, including when a tab switch
+// comes from search, keyboard navigation or undo. No settings are swapped on focus.
+impl std::ops::Deref for BoxModel {
+    type Target = BoxSettings;
+    fn deref(&self) -> &BoxSettings {
+        self.settings_for(self.active_tab)
+    }
+}
+
+impl std::ops::DerefMut for BoxModel {
+    fn deref_mut(&mut self) -> &mut BoxSettings {
+        self.settings_for_mut(self.active_tab)
+    }
+}
+
+impl BoxModel {
+    pub fn settings_for(&self, index: usize) -> &BoxSettings {
+        self.tabs.get(index).and_then(|t| t.settings.as_ref()).unwrap_or(&self.base)
+    }
+
+    pub fn settings_for_mut(&mut self, index: usize) -> &mut BoxSettings {
+        let grouped = self.tabs.len() > 1;
+        if let Some(tab) = self.tabs.get_mut(index) {
+            if grouped || tab.settings.is_some() {
+                return tab.settings.get_or_insert_with(|| self.base.clone());
+            }
+        }
+        &mut self.base
+    }
+
+    pub fn background(&self, index: usize) -> Option<Rgba> {
+        self.tabs.get(index).and_then(Tab::background_override).or(self.settings_for(index).style.color)
+    }
+
+    /// Resolve a legacy tab color when editing a box's look. Only the box
+    /// color control owns the background from this point on.
+    pub fn set_background(&mut self, index: usize, color: Option<Rgba>) {
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        tab.box_color = None;
+        tab.accent_only = true;
+        self.settings_for_mut(index).style.color = color;
+    }
+
+    pub fn apply_style_to_all(&mut self, style: &BoxStyle) {
+        for s in self.all_settings_mut() {
+            s.style = style.clone();
+        }
+        for t in &mut self.tabs {
+            t.box_color = None;
+            t.accent_only = true;
+        }
+    }
+
+    /// Explicit bulk operations also reach inactive boxes and old groups.
+    pub fn all_settings_mut(&mut self) -> impl Iterator<Item = &mut BoxSettings> {
+        std::iter::once(&mut self.base).chain(self.tabs.iter_mut().filter_map(|t| t.settings.as_mut()))
+    }
+
+    /// When a tab loses the group that supplied its defaults, carry them with it.
+    pub(crate) fn take_tab(&mut self, index: usize) -> Tab {
+        let mut tab = self.tabs.remove(index);
+        tab.settings.get_or_insert_with(|| self.base.clone());
+        if self.active_tab > index || self.active_tab >= self.tabs.len() {
+            self.active_tab = self.active_tab.saturating_sub(1);
+        }
+        if self.tabs.len() == 1 {
+            if let Some(settings) = self.tabs[0].settings.take() {
+                self.base = settings;
+            }
+        }
+        tab
     }
 }
 

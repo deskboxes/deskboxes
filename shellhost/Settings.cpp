@@ -1027,17 +1027,21 @@ namespace dbx
             {
                 if (b.ValueType() != JsonValueType::Object) continue;
                 auto o = b.GetObject();
-                long long id = (long long)o.GetNamedNumber(L"id");
-                uint32_t tabs = std::max<uint32_t>(1, o.GetNamedArray(L"tabs", JsonArray()).Size());
-                std::wstring desc = o.GetNamedBoolean(L"folder", false) ? Esc(o.GetNamedString(L"folderPath", L"").c_str()) : (tabs == 1 ? Str(L"bsTabsOne") : Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs)));
-                auto detail = [&](const wchar_t* key) {
-                    if (!desc.empty()) desc += L"  \x00B7  ";
-                    desc += Str(key);
-                };
-                if (o.GetNamedBoolean(L"customStyle", false)) detail(L"customBackground");
-                if (o.GetNamedBoolean(L"tabBackground", false)) detail(L"tabBackground");
-                x += Card(o.GetNamedBoolean(L"folder", false) ? L"&#xE8B7;" : L"&#xE8A9;", Esc(o.GetNamedString(L"title", L"").c_str()), desc,
-                          Btn(L"BoxOpen" + std::to_wstring(id), Str(L"bsOpenBtn")));
+                auto tabs = o.GetNamedArray(L"tabs", JsonArray());
+                for (auto const& entry : tabs)
+                {
+                    auto member = entry.GetObject();
+                    long long tabId = (long long)member.GetNamedNumber(L"id");
+                    std::wstring desc = Esc(member.GetNamedString(L"folderPath", L"").c_str());
+                    auto detail = [&](std::wstring const& label) {
+                        if (!desc.empty()) desc += L"  \x00B7  ";
+                        desc += label;
+                    };
+                    if (tabs.Size() > 1) detail(Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs.Size())));
+                    if (member.GetNamedBoolean(L"customStyle", false)) detail(Str(L"customLook"));
+                    x += Card(o.GetNamedBoolean(L"folder", false) ? L"&#xE8B7;" : L"&#xE8A9;", Esc(member.GetNamedString(L"title", L"").c_str()), desc,
+                              Btn(L"BoxOpen" + std::to_wstring(tabId), Str(L"bsOpenBtn")));
+                }
             }
             return x;
         }
@@ -2606,7 +2610,7 @@ namespace dbx
             { L"rollup", L"rollup", L"pageRollup", L"tileRollup", nullptr, nullptr },
             { L"rules", L"rules", L"pageRules", L"tileRules", nullptr, nullptr },
             { L"az", L"az", L"pageAz", L"tileAz", nullptr, nullptr },
-            { L"blend", L"blend", L"blend", L"tileBlend", L"icons", L"blend" },
+            { L"blend", L"blend", L"pageBlend", L"tileBlend", L"icons", L"blend" },
             { L"folder", L"folder", L"pageFolder", L"tileFolder", nullptr, nullptr },
             { L"above", L"above", L"pageAbove", L"tileAbove", nullptr, nullptr },
             { L"hide", L"hide", L"pageHide", L"tileHide", L"hide", L"doubleClick" },
@@ -3111,13 +3115,10 @@ namespace dbx
             std::wstring x;
 
             x += Section(Str(L"bsGeneral"));
-            x += Card(L"&#xE8AC;", Str(multi ? L"bsTabName" : L"boxTitle"), L"", TextField(p + L"Title", Esc(o.GetNamedString(L"title", L"").c_str())));
+            x += Card(L"&#xE8AC;", Str(L"boxTitle"), L"", TextField(p + L"Title", Esc(o.GetNamedString(L"title", L"").c_str())));
             x += Card(L"&#xE8F1;", Str(L"bsTabs"), tabs.Size() <= 1 ? Str(L"bsTabsOne") : Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs.Size())), Btn(L"BsAddTab", Str(L"bsAddTab"), !tabsLocked));
-            if (multi && tabs.GetAt(active).ValueType() == JsonValueType::Object)
+            if (multi)
             {
-                auto t = tabs.GetObjectAt(active);
-                x += Card(L"&#xE790;", Str(L"bsTabColor"), Str(L"bsTabColorDesc"), PaletteCombo(L"BsTabColor", t.GetNamedString(L"color", L"").c_str()));
-                x += Card(L"&#xE771;", Str(L"bsTabBox"), Str(L"bsTabBoxDesc"), PaletteCombo(L"BsTabBox", t.GetNamedString(L"boxColor", L"").c_str()));
                 x += Card(L"&#xE8A7;", Str(L"bsTabMore"), Str(L"bsTabMoreDesc"),
                           Buttons(Btn(L"BsSplit", Str(L"bsSplit"), !tabsLocked) + Btn(L"BsRemoveTab", Str(L"bsRemoveTab"), !tabsLocked)));
             }
@@ -3134,11 +3135,16 @@ namespace dbx
                     if (pid != cur) items += Opt(std::to_wstring((long long)pid), Esc(pg.GetNamedString(L"name", L"").c_str()), false);
                 }
                 items += Opt(L"new", Str(L"bsPageNew"), false);
-                x += Card(L"&#xE7C4;", Str(L"bsMovePage"), Str(L"bsMovePageDesc"), ComboOf(L"BsPage", items));
+                x += Card(L"&#xE7C4;", Str(L"bsMovePage"), Str(multi ? L"bsMoveGroupDesc" : L"bsMovePageDesc"), ComboOf(L"BsPage", items));
             }
 
             x += Section(Str(L"bsAppearance"));
             x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()), g.data.GetNamedObject(L"default", JsonObject()));
+            if (multi)
+            {
+                auto t = tabs.GetObjectAt(active);
+                x += Card(L"&#xE790;", Str(L"bsTabColor"), Str(L"bsTabColorDesc"), PaletteCombo(L"BsTabColor", t.GetNamedString(L"color", L"").c_str()));
+            }
             x += Card(L"&#xE790;", Str(L"tint"), Str(L"bsTintDesc"), TintBox(L"Tint" + n, o.GetNamedString(L"tint", L"").c_str(), true));
             x += Card(L"&#xE81E;", Str(L"blend"), Str(L"bsBlendDesc"),
                       Combo(L"Blend" + n, o.GetNamedString(L"blend", L"").c_str(), { { L"", Str(L"blendAll") }, { L"on", Str(L"blendOn") }, { L"off", Str(L"blendOff") } }));
@@ -3185,7 +3191,7 @@ namespace dbx
                         x += RuleCard(rules.GetObjectAt(i), i, rules.Size());
                         mine++;
                     }
-                if (!mine) x += Note(Str(multi ? L"bsNoRulesTab" : L"bsNoRules"));
+                if (!mine) x += Note(Str(L"bsNoRules"));
                 x += AddButton(L"BsAddRule", Str(L"addRule"), tabId > 0);
             }
             if (folder)
@@ -3291,7 +3297,7 @@ namespace dbx
             { L"privacy", L"pagePrivacy", L"&#xED1A;", PagePrivacy, L"desktop", true, L"heroPrivacy", L"privacy" },
             { L"look", L"pageStyles", L"&#xE737;", PageLook, L"look", false, L"heroLook", nullptr },
             { L"icons", L"pageIcons", L"&#xE8B9;", PageIcons, L"look", false, L"iconsDesc", nullptr },
-            { L"blend", L"blend", L"&#xE81E;", PageBlend, L"look", true, L"heroBlend", nullptr },
+            { L"blend", L"pageBlend", L"&#xE81E;", PageBlend, L"look", true, L"heroBlend", nullptr },
             { L"select", L"pageSelect", L"&#xE8B3;", PageSelect, L"look", false, L"heroSelect", nullptr },
             { L"menus", L"pageMenus", L"&#xE700;", PageMenus, L"look", false, L"heroMenus", nullptr },
             { L"window", L"pageWindow", L"&#xE737;", PageWindow, L"look", false, L"heroWindow", nullptr },
@@ -3569,6 +3575,20 @@ namespace dbx
             o.SetNamedValue(L"value", value);
             if (g_liveSend) o.SetNamedValue(L"live", JsonValue::CreateBooleanValue(true));
             std::wstring k = std::wstring(scope) + L"|" + Num(id) + L"|" + key;
+            // Bind queued edits to the box shown when the control changed.
+            if (id && (std::wstring(scope) == L"box" || std::wstring(scope) == L"cmd"))
+            {
+                double tab = 0;
+                if (std::wstring(key) == L"dbx.boxsettings" && value.ValueType() == JsonValueType::Number)
+                    tab = value.GetNumber();
+                else if (g.page == L"boxsettings" && id == g.faceBox)
+                    if (auto box = FaceBoxData()) tab = box.GetNamedNumber(L"tabId", 0);
+                if (tab)
+                {
+                    o.SetNamedValue(L"tabId", JsonValue::CreateNumberValue(tab));
+                    k += L"|" + Num(tab);
+                }
+            }
             if (coalesce)
             {
                 double now = NowMs();
@@ -6396,7 +6416,6 @@ namespace dbx
             btn(L"BsFolderChange", L"dbx.fbchange");
             btn(L"BsFolderOpen", L"dbx.folderexplore");
             OnCombo(root, L"BsTabColor", [id](std::wstring v) { if (v != L"cur") SendCmd(L"dbx.tabcolor:" + v, id); });
-            OnCombo(root, L"BsTabBox", [id](std::wstring v) { if (v != L"cur") SendCmd(L"dbx.tabbox:" + v, id); });
             OnCombo(root, L"BsPage", [id](std::wstring v) { if (!v.empty()) SendCmd(L"dbx.pagebox:" + v, id); });
             OnCombo(root, L"BsView", [id](std::wstring v)
                 {
@@ -6876,8 +6895,14 @@ namespace dbx
                 for (auto const& bx : g.data.GetNamedArray(L"boxes", JsonArray()))
                 {
                     long long id = (long long)bx.GetObject().GetNamedNumber(L"id");
-                    if (auto b = Find<muxc::Button>(root, L"BoxOpen" + std::to_wstring(id)))
-                        b.Click(Here([id](auto&&, auto&&) { OpenFace(L"boxsettings", id); }));
+                    for (auto const& item : bx.GetObject().GetNamedArray(L"tabs", JsonArray()))
+                    {
+                        long long tabId = (long long)item.GetObject().GetNamedNumber(L"id");
+                        if (auto b = Find<muxc::Button>(root, L"BoxOpen" + std::to_wstring(tabId)))
+                            b.Click(Here([id, tabId](auto&&, auto&&) {
+                                Send(L"cmd", (double)id, L"dbx.boxsettings", JsonValue::CreateNumberValue((double)tabId), false);
+                            }));
+                    }
                 }
             }
             else if (p == L"window")

@@ -653,7 +653,7 @@ mod tests {
         reconcile(&mut l, &keys, &g);
         let first = l.page;
         let docs = create_box(&mut l, Rect::new(600.0, 0.0, 150.0, 300.0), "Docs", BoxStyle::default());
-        crate::layout::add_tab(&mut l, docs, "PDF");
+        crate::layout::add_tab(&mut l, docs, "PDF", crate::model::BoxStyle::default());
         let fb = crate::layout::create_folder_box(&mut l, Rect::new(900.0, 0.0, 150.0, 300.0), "F", BoxStyle::default(), r"C:\F");
         let (docs_t, pdf_t) = (l.boxes[0].tabs[0].id, l.boxes[0].tabs[1].id);
         let fb_t = l.boxes.iter().find(|b| b.id == fb).unwrap().tabs[0].id;
