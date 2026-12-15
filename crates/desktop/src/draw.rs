@@ -380,7 +380,7 @@ impl App {
         self.step_privacy(t);
         self.step_search_change();
         self.step_blend(t);
-        self.update_highlights();
+        self.update_highlights(t);
         let full = crate::anim::take_full();
         let damage = std::mem::take(&mut self.wid.damage);
         // The other screens only when something that shows there changed, or while they animate
@@ -1282,8 +1282,8 @@ impl App {
         // The soft shadow keeps light letters distinct across wallpaper highlights.
         let (text_c, shadow_c) = if fx.blend.amount() > 0.0 {
             let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
-            let name = crate::iconfx::blend_name(c, fx.blend.amount());
-            let shade = crate::iconfx::blend_shadow(c, fx.blend.amount());
+            let name = crate::iconfx::blend_name(c, fx.blend);
+            let shade = crate::iconfx::blend_shadow(c, fx.blend);
             (name, Color { a: name.a * shade.a * opacity, ..shade })
         } else {
             (th.text, rgba(0, 0, 0, opacity))
@@ -1581,7 +1581,7 @@ impl App {
         let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
         let lettering = |fg: Color, bg: Color, floor| {
             if light_titles {
-                Color { a: fg.a, ..crate::iconfx::blend_text(bg, blend) }
+                Color { a: fg.a, ..crate::iconfx::blend_text(bg, fade) }
             } else {
                 readable(fg, bg, floor)
             }
@@ -1738,7 +1738,7 @@ impl App {
                     continue;
                 }
                 c.a *= visible;
-                let shade = crate::iconfx::blend_shadow(tab_bg, blend);
+                let shade = crate::iconfx::blend_shadow(tab_bg, fade);
                 if shadow {
                     r::draw_text(dc, &l, x, y + 1.0, Color { a: 0.45 * c.a * shade.a, ..shade })?;
                 }
