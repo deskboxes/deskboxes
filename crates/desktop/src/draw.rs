@@ -65,8 +65,9 @@ impl App {
     }
 
     /// The tint and luminosity layers, also used to predict the surface under text.
-    fn box_layers(&self, b: &BoxModel, fade: f32) -> (Color, Color) {
+    fn box_layers(&self, b: &BoxModel, blend: f32) -> (Color, Color) {
         let tint = self.box_tint(b);
+        let fade = crate::iconfx::original(blend);
         let op = b.style.opacity.clamp(0.0, 1.0) * fade;
         let light = tint.r * 0.2126 + tint.g * 0.7152 + tint.b * 0.0722 > 0.6;
         let under = if b.style.material == Material::Plain {
@@ -78,12 +79,16 @@ impl App {
             (0.10 + 0.2 * op) * fade
         };
         let tone = if light { rgba(255, 255, 255, under) } else { rgba(0, 0, 0, under) };
-        (tone, Color { a: op, ..tint })
+        // Merge a faint charcoal veil into the tone, including for solid-color boxes.
+        let veil = 0.12 * blend;
+        let alpha = veil + tone.a * (1.0 - veil);
+        let k = tone.a * (1.0 - veil) / alpha.max(f32::EPSILON);
+        (Color { r: tone.r * k, g: tone.g * k, b: tone.b * k, a: alpha }, Color { a: op, ..tint })
     }
 
     /// The box's surface for previews, without its wallpaper.
     pub fn box_look(&self, b: &BoxModel) -> Color {
-        let (tone, tint) = self.box_layers(b, 1.0);
+        let (tone, tint) = self.box_layers(b, 0.0);
         let a = tint.a + tone.a * (1.0 - tint.a);
         Color { a, ..mix(tone, tint, tint.a / a.max(f32::EPSILON)) }
     }
@@ -100,7 +105,7 @@ impl App {
     }
 
     pub fn box_is_light(&self, b: &BoxModel) -> bool {
-        let (tone, tint) = self.box_layers(b, 1.0 - 0.85 * self.box_blend(b));
+        let (tone, tint) = self.box_layers(b, self.box_blend(b));
         ink(self.box_surface(b, tone, tint)).r == 0.0
     }
 
@@ -1214,16 +1219,16 @@ impl App {
             let radius = crate::covers::RADIUS;
             match self.cover_of(it) {
                 Some(c) => {
-                    // Blending in: the cover fades into its copy in the wallpaper's colors.
-                    let own = 1.0 - fx.blend;
+                    let glass = (fx.blend > 0.0).then(|| {
+                        let wc = self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 });
+                        self.cover_blended(it, wc)
+                    }).flatten();
+                    let own = if glass.is_some() { crate::iconfx::original(fx.blend) } else { 1.0 };
                     if own > 0.002 {
                         r::draw_bitmap_round(dc, c, rf(icon), radius, a * own)?;
                     }
-                    if fx.blend > 0.0 {
-                        let wc = self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 });
-                        if let Some(g) = self.cover_blended(it, wc) {
-                            r::draw_bitmap_round(dc, &g, rf(icon), radius, a * fx.blend * crate::iconfx::GHOST_A)?;
-                        }
+                    if let Some(g) = glass {
+                        r::draw_bitmap_round(dc, &g, rf(icon), radius, a * crate::iconfx::detail(fx.blend))?;
                     }
                     covered = true;
                 }
@@ -1236,8 +1241,7 @@ impl App {
             r::stroke_round(dc, rf(scaled_about_center(self.cover_parts(k, cell, full).0, lift).inflate(-0.5)), radius, Color { a: edge.a * a, ..edge }, 1.0)?;
         }
         // Blending in: the wallpaper's color behind the icon.
-        let wall_c = (fx.blend > 0.0).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
-        let wall_icon = wall_c.filter(|_| !covered);
+        let wall_icon = (!covered && fx.blend > 0.0).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
         if let Some((bid, b)) = self.icon_bitmap(it, m).filter(|_| !covered) {
             let mut r0 = fit_icon(b, icon);
             if grow < 1.0 {
@@ -1246,7 +1250,15 @@ impl App {
                 r0 = Rect::new(cx - r0.w * s / 2.0, cy - r0.h * s / 2.0, r0.w * s, r0.h * s);
             }
             let dst = rf(r0);
-            let own = 1.0 - fx.blend;
+            let glass = wall_icon.and_then(|c| self.fx_bitmap(bid, b, c, 1));
+            let own = if glass.is_some() { crate::iconfx::original(fx.blend) } else { 1.0 };
+            // Only loose icons need an individual cutout. Never paint the wallpaper
+            // over a box whose background the user chose to keep.
+            if fx.backing == crate::iconfx::Backing::Desktop && own < 1.0 {
+                if let Some(paint) = self.blend_backdrop(a * (1.0 - own)) {
+                    dc.masked(b, dst, paint)?;
+                }
+            }
             if own > 0.002 {
                 match fx.tint.and_then(|(c, s)| self.fx_bitmap(bid, b, c, 0).map(|t| (t, s))) {
                     Some((t, s)) => {
@@ -1259,18 +1271,18 @@ impl App {
                     None => r::draw_bitmap(dc, b, dst, a * own),
                 }
             }
-            if let Some(c) = wall_icon {
-                if let Some(g) = self.fx_bitmap(bid, b, c, 1) {
-                    r::draw_bitmap(dc, &g, dst, a * fx.blend * crate::iconfx::GHOST_A);
-                }
+            if let Some(g) = glass {
+                r::draw_bitmap(dc, &g, dst, a * crate::iconfx::detail(fx.blend));
             }
         }
         // A blended name: the wallpaper's color, fainter, its shadow mostly gone.
-        let (text_c, shadow_a) = match wall_c {
-            Some(c) => (crate::iconfx::blend_text(th.text, c, fx.blend), 1.0 - 0.85 * fx.blend),
-            None => (th.text, 1.0),
+        let (text_c, shadow_a) = if fx.blend > 0.0 {
+            let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
+            (crate::iconfx::blend_text(th.text, c, fx), 1.0 - 0.85 * fx.blend)
+        } else {
+            (th.text, 1.0)
         };
-        let opacity = opacity * (1.0 - 0.3 * fx.blend);
+        let opacity = opacity * (1.0 - 0.52 * fx.blend);
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {
             return Ok(());
@@ -1298,7 +1310,7 @@ impl App {
                 }
                 // (ClearType needs to know what is behind: Explorer's wallpaper we do not.)
                 let c = Color { a: text_c.a * opacity, ..text_c };
-                if self.over_wallpaper {
+                if self.over_wallpaper || fx.blend > 0.0 {
                     r::draw_text(dc, l, label.x, label.y, c)?;
                 } else {
                     r::draw_text_cleartype(dc, l, label.x, label.y, c)?;
@@ -1365,6 +1377,14 @@ impl App {
             paint_private_bar(dc, rr, th.text, a)?;
         }
         Ok(())
+    }
+
+    fn blend_backdrop(&self, alpha: f32) -> Option<r::Paint> {
+        if self.glass_live() {
+            return None;
+        }
+        let b = self.backdrops.get(&crate::iconfx::BLEND_BLUR)?;
+        Some(r::backdrop_paint(b, self.backdrop_down as f32 / self.scale, self.mon_offset(), alpha))
     }
 
     /// The glass under something at `rr`: what is behind it, blurred by `blur` DIPs (under 1: as it
@@ -1450,8 +1470,9 @@ impl App {
             body.w += ext;
         }
         let st = &b.style;
-        let bk = 1.0 - 0.85 * self.box_blend(b);
-        let (tone, mut tint) = self.box_layers(b, bk);
+        let blend = self.box_blend(b);
+        let bk = crate::iconfx::original(blend);
+        let (tone, mut tint) = self.box_layers(b, blend);
         let auto_tint = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
         let shown_c = App::box_color(b);
         // Another tab just opened with its own color: the background crossfades.
@@ -1473,17 +1494,23 @@ impl App {
                 r::fill_round(dc, rf(body.inflate(g).offset(0.0, 3.0 + i as f32)), radius() + g, rgba(0, 0, 0, 0.045 * k))?;
             }
         }
-        match st.material {
-            Material::Mica => {
-                // The wallpaper under the box, blurred (or sharp with no blur) ...
+        // A soft copy aligned to the monitor replaces the normal material as the
+        // box blends away. Keep live wallpapers on the compositor's glass path.
+        if self.glass_live() && blend > 0.0 {
+            let from = if st.material == Material::Mica { st.blur as f32 } else { 0.0 };
+            let blur = from * bk + crate::iconfx::BLEND_BLUR as f32 * (1.0 - bk);
+            self.frost(dc, body, radius(), blur.round() as i32)?;
+        } else {
+            let glass = (blend > 0.0).then(|| self.blend_backdrop(1.0 - bk)).flatten();
+            if st.material == Material::Mica && (bk > 0.01 || glass.is_none()) {
                 self.frost(dc, body, radius(), st.blur as i32)?;
-                // ... a luminosity layer as Mica has, which evens out bright and dark spots of the
-                // wallpaper so text stays readable, then the tint.
-                r::fill_round(dc, rf(body), radius(), tone)?;
-                r::fill_round(dc, rf(body), radius(), tint)?;
             }
-            Material::Plain => r::fill_round(dc, rf(body), radius(), tint)?,
+            if let Some(paint) = glass {
+                dc.fill(r::Shape::Round(rf(body), radius()), paint)?;
+            }
         }
+        r::fill_round(dc, rf(body), radius(), tone)?;
+        r::fill_round(dc, rf(body), radius(), tint)?;
         // The title bar: a darker band (or an opaque one) across the top, clipped to the box.
         let look = &self.settings.look;
         // Titles only when pointed at: the whole title bar fades in and out (always shown on a
@@ -1493,7 +1520,7 @@ impl App {
         } else {
             1.0
         };
-        let hdr_a = shown_title * (1.0 - 0.7 * self.box_blend(b));
+        let hdr_a = shown_title * (1.0 - 0.75 * blend);
         let header_layer = hdr_a < 0.999;
         let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_h() - body.y + 1.0));
         let band = match look.title_bar {
@@ -1503,7 +1530,7 @@ impl App {
         };
         let mut header = surface;
         if let Some(c) = band {
-            header = mix(surface, c, c.a);
+            header = mix(surface, c, c.a * hdr_a);
             if header_layer {
                 r::push_layer(dc, header_bounds, hdr_a)?;
             }
@@ -1511,8 +1538,8 @@ impl App {
             r::push_clip(dc, rf(top));
             r::fill_round(dc, rf(body), radius(), c)?;
             if look.title_bar == TitleBarStyle::Solid {
-                header = mix(header, tint, 0.55);
-                r::fill_round(dc, rf(body), radius(), Color { a: 0.55, ..tint })?;
+                header = mix(header, tint, 0.55 * bk * hdr_a);
+                r::fill_round(dc, rf(body), radius(), Color { a: 0.55 * bk, ..tint })?;
             }
             r::pop_clip(dc);
             if header_layer {
@@ -1546,6 +1573,8 @@ impl App {
         }
         let th = self.box_theme(b);
         let preferred = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
+        let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
+        let preferred = softened(preferred);
         let title_c = readable(preferred, header, 4.5);
         // Header: one centered title, or tabs sized to their titles in the chosen style (with
         // their colors), and + (add a tab) while the pointer is on the title.
@@ -1565,6 +1594,7 @@ impl App {
         // A search field over the title hides it.
         let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
         let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(accent);
+        let tab_accent = softened(rgba(ar, ag, ab, 1.0));
         let hover_fill = if light { rgba(0, 0, 0, 0.06) } else { rgba(255, 255, 255, 0.07) };
         // A tab just opened: its highlight slides over from the previous one, its icons fade in.
         let ta = self.tab_anim.filter(|(id, _, _)| *id == b.id).map(|(_, from, t0)| (from, ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S)));
@@ -1586,7 +1616,7 @@ impl App {
                 continue;
             }
             let active = i == b.active_tab || n == 1;
-            let tc = tab.color.filter(|_| n > 1).map(|c| rgba(c.r, c.g, c.b, 1.0));
+            let tc = tab.color.filter(|_| n > 1).map(|c| softened(rgba(c.r, c.g, c.b, 1.0)));
             let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);
             let hovered = n > 1 && !on_search && hov.map(|h| h.1 == Some(i)).unwrap_or(false);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
@@ -1595,7 +1625,7 @@ impl App {
             if n > 1 {
                 match style {
                     "underline" => {
-                        let line = if active { Some(tc.unwrap_or(rgba(ar, ag, ab, 1.0))) } else { tc.map(|c| Color { a: 0.65, ..c }) };
+                        let line = if active { Some(tc.unwrap_or(tab_accent)) } else { tc.map(|c| Color { a: 0.65, ..c }) };
                         if let Some(c) = line {
                             let lr = if active { slide(tr) } else { tr };
                             if active {
@@ -1618,12 +1648,12 @@ impl App {
                             (false, false) => rgba(0, 0, 0, 0.30),
                         };
                         let f = if active {
-                            Some(tc.map(|c| Color { a: 0.85, ..c }).unwrap_or_else(|| {
-                                if st.tab_accent.is_some() { rgba(ar, ag, ab, 0.24) } else { neutral }
+                            Some(tc.map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).unwrap_or_else(|| {
+                                if st.tab_accent.is_some() { Color { a: 0.24, ..tab_accent } } else { neutral }
                             }))
                         } else if let Some(c) = tc {
                             // A colored tab shows the pointer by deepening its color.
-                            Some(Color { a: 0.30, ..c })
+                            Some(Color { a: 0.30 * bk, ..c })
                         } else {
                             None
                         };

@@ -2036,12 +2036,20 @@ namespace dbx
                    L"\" HorizontalAlignment=\"Center\"><FontIcon Glyph=\"" + kSelIcons[i].first + L"\" FontSize=\"" + Num(size * 0.55) + L"\" Foreground=\"#E6101820\"/></Border>";
         }
 
-        std::wstring IconSample()
+        std::wstring IconSample(bool blend = false)
         {
-            std::wstring x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" MinHeight="148" Padding="12" AutomationProperties.AccessibilityView="Raw"><Viewbox StretchDirection="DownOnly"><StackPanel Orientation="Horizontal" Spacing="36">)";
+            std::wstring x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" MinHeight="148" Padding="12" AutomationProperties.AccessibilityView="Raw">)";
+            if (blend)
+                x += LR"(<Grid.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                    <GradientStop Color="#205E93" Offset="0"/><GradientStop Color="#593884" Offset="0.5"/><GradientStop Color="#BA4769" Offset="1"/>
+                    </LinearGradientBrush></Grid.Background>)";
+            x += LR"(<Viewbox StretchDirection="DownOnly"><Grid>)";
+            if (blend)
+                x += LR"(<Border x:Name="EffectBox" Background="Black" CornerRadius="10"/>)";
+            x += LR"(<StackPanel Orientation="Horizontal" Spacing="36" Margin=")" + std::wstring(blend ? L"26,22" : L"0") + L"\">";
             for (int i = 0; i < 5; ++i)
                 x += SelIcon(i, 48, L"EffectIcon" + std::to_wstring(i));
-            return x + L"</StackPanel></Viewbox></Grid>";
+            return x + L"</StackPanel></Grid></Viewbox></Grid>";
         }
 
         std::wstring PageIcons()
@@ -2130,7 +2138,7 @@ namespace dbx
             auto ic = g.data.GetNamedObject(L"icons", JsonObject());
             Appearance layout;
             auto& x = layout.rows;
-            x = IconSample() + Section(Str(L"lookStyle"));
+            x = IconSample(true) + Section(Str(L"lookStyle"));
             x += Card(L"&#xE81E;", Str(L"blend"), Str(L"blendDesc"), Toggle(L"IconBlend", ic.GetNamedBoolean(L"blend", false)));
             x += Card(L"&#xE706;", Str(L"blendStrength"), L"",
                       Percent(L"IconBlendS", ic.GetNamedNumber(L"blendStrength", 0.8), Def(L"icons", L"blendStrength", 0.8), 10));
@@ -4044,6 +4052,10 @@ namespace dbx
             if (tint.empty() && ic.GetNamedString(L"tint", L"") == L"box") tint = L"#" + AccentRgb();
             double strength = IsHex(tint) ? ic.GetNamedNumber(L"tintStrength", 1) : 0;
             double fade = g.page == L"blend" && ic.GetNamedBoolean(L"blend", false) ? ic.GetNamedNumber(L"blendStrength", 0.8) : 0;
+            // The same early loss of color and slower fade as the desktop.
+            const double own = (1 - fade) * (1 - fade) * (1 - fade);
+            if (auto box = Find<muxc::Border>(root, L"EffectBox"))
+                box.Opacity(ic.GetNamedBoolean(L"blendBoxes", true) ? 0.62 * own + 0.12 * fade : 0.62);
             for (int i = 0; i < 5; ++i)
             {
                 auto b = Find<muxc::Border>(root, L"EffectIcon" + std::to_wstring(i));
@@ -4054,10 +4066,26 @@ namespace dbx
                 c.R = mix(c.R, target.R);
                 c.G = mix(c.G, target.G);
                 c.B = mix(c.B, target.B);
+                auto fg = ArgbColor((c.R * 0.2126 + c.G * 0.7152 + c.B * 0.0722) > 140 ? L"#101820" : L"#FFFFFF");
+                if (fade > 0)
+                {
+                    // Local shades of the sample gradient, from blue through violet to rose.
+                    constexpr const wchar_t* wall[] = { L"#315384", L"#464691", L"#593884", L"#813F79", L"#A54470" };
+                    auto base = ArgbColor(wall[i]);
+                    auto frost = [own](uint8_t channel, uint8_t back, double lift) {
+                        return (uint8_t)std::lround(channel * own + (back + (255 - back) * lift) * (1 - own));
+                    };
+                    auto shade = [&](auto& color, double lift) {
+                        color.R = frost(color.R, base.R, lift);
+                        color.G = frost(color.G, base.G, lift);
+                        color.B = frost(color.B, base.B, lift);
+                    };
+                    shade(c, 0.56);
+                    shade(fg, 0.04);
+                }
                 b.Background(mux::Media::SolidColorBrush(c));
-                b.Opacity(1 - 0.78 * fade);
-                auto fg = (c.R * 0.2126 + c.G * 0.7152 + c.B * 0.0722) > 140 ? L"#101820" : L"#FFFFFF";
-                b.Child().as<muxc::FontIcon>().Foreground(mux::Media::SolidColorBrush(ArgbColor(fg)));
+                b.Opacity(own + (1 - own) * (0.90 - 0.46 * fade * fade));
+                b.Child().as<muxc::FontIcon>().Foreground(mux::Media::SolidColorBrush(fg));
             }
         }
 
@@ -7165,6 +7193,14 @@ namespace dbx
                 OnToggle(root, L"IconBlendBoxes", L"icons", L"blendBoxes");
                 OnToggle(root, L"IconFullHover", L"icons", L"fullHover");
                 OnToggle(root, L"IconFullActive", L"icons", L"fullActive");
+                for (auto name : { L"IconBlend", L"IconBlendBoxes" })
+                    if (auto toggle = Find<muxc::ToggleSwitch>(root, name))
+                        toggle.Toggled(Here([weak = winrt::make_weak(root)](auto&& sender, auto&&) {
+                            if (g.page != L"blend" || g.wiring) return;
+                            auto t = sender.template as<muxc::ToggleSwitch>();
+                            g.data.GetNamedObject(L"icons").SetNamedValue(t.Name() == L"IconBlend" ? L"blend" : L"blendBoxes", JsonValue::CreateBooleanValue(t.IsOn()));
+                            if (auto sample = weak.get()) PaintAppearanceSample(sample);
+                        }));
                 SampleSlider(root, L"IconBlendS", L"blendStrength", SampleUnit::Percent);
             }
             else if (p == L"search")

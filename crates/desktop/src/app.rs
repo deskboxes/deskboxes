@@ -2247,10 +2247,20 @@ impl App {
         // and a start showed one from days before. A few small copies: about 1 MB each.)
         // Only this screen's pages (every page on this monitor: the one beside slides in with its glass).
         let cur_scr = deskboxes_core::screens::current(&self.layout);
-        let mut blurs: Vec<i32> = deskboxes_core::pages::all_boxes(&self.layout)
-            .filter(|(p, _)| !self.multi_screen() || deskboxes_core::screens::screen_of(&self.layout, *p) == cur_scr)
-            .map(|(_, b)| b.style.blur as i32)
-            .collect();
+        let mut blurs = Vec::new();
+        let mut blend = self.settings.icons.blend;
+        for (page, b) in deskboxes_core::pages::all_boxes(&self.layout) {
+            if self.multi_screen() && deskboxes_core::screens::screen_of(&self.layout, page) != cur_scr {
+                continue;
+            }
+            blurs.push(b.style.blur as i32);
+            // Include inactive boxes so switching tabs never needs a new blur.
+            blend = blend || b.blend == "on" || (0..b.tabs.len()).any(|i| b.settings_for(i).blend == "on");
+        }
+        // A single, monitor-aligned blur shared by blended boxes and loose icon masks.
+        if blend {
+            blurs.push(crate::iconfx::BLEND_BLUR);
+        }
         blurs.push(self.settings.default_style.blur as i32);
         if !self.layout.widgets.is_empty() || self.layout.sidebar.on || self.layout.parked.values().any(|p| !p.widgets.is_empty()) {
             blurs.push(self.settings.widget_style().blur as i32);
@@ -5806,6 +5816,13 @@ impl App {
                     "fullHover" => ic.full_on_hover = val.as_bool().unwrap_or(true),
                     "fullActive" => ic.full_when_active = val.as_bool().unwrap_or(true),
                     _ => {}
+                }
+                if k == "blend" {
+                    if self.multi_screen() {
+                        self.for_each_screen(|a| a.ensure_backdrops());
+                    } else {
+                        self.ensure_backdrops();
+                    }
                 }
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();

@@ -907,8 +907,12 @@ impl Surface {
 /// Fill a rounded rect with a region of `bmp` that maps the bitmap (scaled by `scale`) to (0,0) of
 /// the surface: the Mica backdrop of a box.
 pub fn fill_with_backdrop(dc: &Dc, bmp: &Bitmap, scale: f32, offset: (f32, f32), r: RectF, radius: f32) -> R<()> {
+    dc.fill(Shape::Round(r, radius), backdrop_paint(bmp, scale, offset, 1.0))
+}
+
+pub fn backdrop_paint(bmp: &Bitmap, scale: f32, offset: (f32, f32), alpha: f32) -> Paint {
     let m = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: offset.0, M32: offset.1 };
-    dc.fill(Shape::Round(r, radius), Paint::Bitmap { b: bmp.clone(), m, alpha: 1.0, cubic: false })
+    Paint::Bitmap { b: bmp.clone(), m, alpha, cubic: false }
 }
 
 pub fn fill_round(dc: &Dc, r: RectF, radius: f32, c: Color) -> R<()> {

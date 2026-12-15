@@ -242,16 +242,19 @@ Run B.1–B.9 there, plus:
 60. Privacy mode on: box and tab titles are dashes; an A–Z box's letter row is dots.
 61. Settings › Look › Icons › Icon tint: icons in boxes take the color (the box's own, or a
     preset); Tint strength changes how much.
-62. Blend into wallpaper on: icons become frosted glass (blurred wallpaper through their shape) and names fade; pointing at a
-    box brings its icons back; with "Desktop icons too", desktop icons blend as well and come
-    back one by one under the pointer.
-63. Each box: "Color as all boxes" / None / a color, and "Blending as all boxes" / Blend in /
-    Don't blend in, overriding the settings for all boxes.
+62. Appearance › Default wallpaper blending. Use a wallpaper with both detail and gradients.
+    Turn on Blend into wallpaper and Desktop icons too. Check that icons pick up the colors
+    under them, retain their shading, and soften the wallpaper inside their silhouettes.
+    With Full color when pointed at enabled, hovering one loose icon restores just that icon.
+63. Turn off Boxes blend in too. Boxes using the default should keep their original surfaces.
+    Right-click a title or tab and choose Box settings › Blend into wallpaper › Blend in.
+    Even a solid yellow box with zero blur should now show a softened wallpaper and faint
+    title and outline. Switch tabs and check that other boxes still follow their own settings.
 
 ### B.15 Round 7 additions (2026-11-20)
 
 64. Box settings › Icon tint › a color: that box's icons take it; As all boxes follows Settings.
-    Box settings › Blend into wallpaper › Off: that box stays solid while others blend.
+    Box settings › Blend into wallpaper › Don't blend in keeps that box in full color.
 65. Blend on, pointer away: the box background, border and title fade with the icons; pointing
     at the box brings it all back. Clicking the desktop (keyboard focus) brings every box back.
 66. Look › Titles only on pointing: no title until the pointer is on the box. Scroll bars only
