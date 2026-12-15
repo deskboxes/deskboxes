@@ -2763,9 +2763,9 @@ namespace dbx
             // The picture with the name over it.
             std::wstring x = L"<Grid Margin=\"0,0,0,8\"><Viewbox>" + Pic(L"home", L"Width=\"1440\" Height=\"405\"") + L"</Viewbox>" +
                              L"<Border CornerRadius=\"8\"><Border.Background><LinearGradientBrush StartPoint=\"0,0.5\" EndPoint=\"1,0.5\">"
-                             L"<GradientStop Color=\"#F0141414\" Offset=\"0\"/><GradientStop Color=\"#C8141414\" Offset=\"0.42\"/><GradientStop Color=\"#00141414\" Offset=\"0.8\"/></LinearGradientBrush></Border.Background></Border>"
+                             L"<GradientStop Color=\"#F51A1120\" Offset=\"0\"/><GradientStop Color=\"#D41A1120\" Offset=\"0.398\"/><GradientStop Color=\"#001A1120\" Offset=\"0.545\"/></LinearGradientBrush></Border.Background></Border>"
                              L"<Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>"
-                             L"<StackPanel VerticalAlignment=\"Center\" HorizontalAlignment=\"Left\" MaxWidth=\"380\" Margin=\"24,12,8,12\" Spacing=\"2\">"
+                             L"<StackPanel VerticalAlignment=\"Center\" HorizontalAlignment=\"Left\" MaxWidth=\"256\" Margin=\"24,12,8,12\" Spacing=\"2\">"
                              L"<TextBlock Text=\"Deskboxes\" Style=\"{StaticResource TitleLargeTextBlockStyle}\" Foreground=\"White\"/>"
                              L"<TextBlock Text=\"" + Str(L"homeTag") + L"\" Foreground=\"#E6FFFFFF\" TextWrapping=\"Wrap\"/>"
                              L"<TextBlock Text=\"" + Esc(std::wstring(app.GetNamedString(L"version", L"").c_str())) + L"\" Foreground=\"#B3FFFFFF\" Style=\"{StaticResource CaptionTextBlockStyle}\" Margin=\"0,4,0,0\"/>"
@@ -2875,14 +2875,14 @@ namespace dbx
             x += L"</VariableSizedWrapGrid>";
             // Shortcuts: small cards, two to a row, what it does over its keys (side by side, a long
             // "how" squeezed the name into three lines).
-            auto row = [](const std::wstring& what, const std::wstring& keys)
+            auto row = [](const std::wstring& what, const std::wstring& keys, bool prose = false)
             {
                 return L"<StackPanel Spacing=\"6\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + what + L"\" TextWrapping=\"Wrap\"/>"
-                       L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\">" + keys + L"</StackPanel></StackPanel>";
+                       + (prose ? keys : L"<StackPanel Orientation=\"Horizontal\" Spacing=\"4\">" + keys + L"</StackPanel>") + L"</StackPanel>";
             };
             auto words = [](const wchar_t* key)
             {
-                return L"<TextBlock Text=\"" + Str(key) + L"\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" VerticalAlignment=\"Center\"/>";
+                return L"<TextBlock TextWrapping=\"Wrap\" Text=\"" + Str(key) + L"\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" VerticalAlignment=\"Center\"/>";
             };
             auto rollup = g.data.GetNamedObject(L"rollup", JsonObject());
             bool hide = g.data.GetNamedObject(L"hide", JsonObject()).GetNamedBoolean(L"doubleClick", false);
@@ -2891,8 +2891,8 @@ namespace dbx
             std::vector<std::wstring> rows = { row(Str(L"scSearch"), words(L"scTypeHow") + words(L"scOr") + Key(L"Ctrl") + Key(L"F")),
                                                row(Str(L"scUndo"), Key(L"Ctrl") + Key(L"Z")), row(Str(L"scRedo"), Key(L"Ctrl") + Key(L"Y")),
                                                row(Str(L"scRename"), Key(L"F2")) };
-            if (rollup.GetNamedBoolean(L"doubleClick", true)) rows.push_back(row(Str(L"scRoll"), words(L"scRollHow")));
-            if (hide) rows.push_back(row(Str(L"scHide"), words(L"scHideHow")));
+            if (rollup.GetNamedBoolean(L"doubleClick", true)) rows.push_back(row(Str(L"scRoll"), words(L"scRollHow"), true));
+            if (hide) rows.push_back(row(Str(L"scHide"), words(L"scHideHow"), true));
             {
                 std::wstring hk = g.data.GetNamedObject(L"above", JsonObject()).GetNamedString(L"hotkey", L"win+shift+d").c_str();
                 if (!hk.empty())
@@ -2913,11 +2913,11 @@ namespace dbx
             }
             if (g.data.GetNamedObject(L"pages", JsonObject()).GetNamedBoolean(L"enabled", true) && g.data.GetNamedObject(L"pages", JsonObject()).GetNamedBoolean(L"altKeys", true))
                 rows.push_back(row(Str(L"scPages"), Key(L"Alt") + Key(L"&#x2190;") + Key(L"&#x2192;")));
-            rows.push_back(row(Str(L"scBoxMenu"), words(L"scBoxMenuHow")));
+            rows.push_back(row(Str(L"scBoxMenu"), words(L"scBoxMenuHow"), true));
             std::vector<std::wstring> cards;
             for (auto const& c : rows) cards.push_back(L"<Border Style=\"{StaticResource DbxTilePanelStyle}\" Padding=\"16,12\">" + c + L"</Border>");
             x += L"<StackPanel x:Name=\"HomeMore\">" + Section(Str(L"shortcutsHead")) +
-                 TileGrid(cards, 2, 220) + L"</StackPanel>";
+                 TileGrid(cards, 2, 310) + L"</StackPanel>";
             return x;
         }
 

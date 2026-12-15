@@ -666,7 +666,7 @@ impl App {
         }
     }
 
-    fn pill_clear_rect(&self) -> Rect {
+    pub(crate) fn pill_clear_rect(&self) -> Rect {
         let p = self.pill_rect();
         let h = (p.h - 10.0).max(20.0);
         Rect::new(p.right() - 6.0 - h.max(26.0), p.y + (p.h - h) / 2.0, h.max(26.0), h)

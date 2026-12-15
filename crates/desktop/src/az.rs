@@ -224,7 +224,7 @@ impl App {
 
     /// The bar's letters, the first icon having each, and the room each takes: evenly spaced,
     /// set like the title (in the middle, or level with the icons on the left).
-    fn az_letters(&self, b: &BoxModel) -> Vec<(char, usize, Rect)> {
+    pub(crate) fn az_letters(&self, b: &BoxModel) -> Vec<(char, usize, Rect)> {
         let Some(bar) = self.az_bar(b) else { return vec![] };
         let letters = self.az_firsts(b);
         if letters.is_empty() {
