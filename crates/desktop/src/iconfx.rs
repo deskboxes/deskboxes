@@ -7,15 +7,92 @@
 //!   a box brings its icons back (fading), and pointing at a desktop icon brings that icon back.
 //! Recolored icons are made once per icon and color (`App::fx_bitmap`), not per frame.
 
-use crate::app::{accent, ease_out, App};
+use crate::app::{accent, App};
 use crate::appearance::mix;
 use deskboxes_core::*;
 use deskboxes_render::{rgba, Color};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Icons coming back (or blending in again) when the pointer enters (or leaves) a box, s.
-const REVEAL_S: f32 = 0.22;
+const REVEAL_S: f32 = 0.30;
+
+/// Keep a phase for each item until it fades out. Crossing a third box or
+/// doubling back never resets an unfinished transition.
+#[derive(Default)]
+pub struct BlendMotion {
+    hovered: Option<u32>,
+    focused: bool,
+    boxes: Vec<(u32, f32)>,
+    icons: Vec<(ItemKey, f32)>,
+    focus: f32,
+    last_frame: Option<Instant>,
+}
+
+fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn advance(phase: &mut f32, on: bool, step: f32) -> bool {
+    *phase = (*phase + if on { step } else { -step }).clamp(0.0, 1.0);
+    *phase != if on { 1.0 } else { 0.0 }
+}
+
+fn hover_step<K: Eq + Clone>(levels: &mut Vec<(K, f32)>, on: Option<&K>, step: f32) -> bool {
+    if let Some(k) = on {
+        if !levels.iter().any(|(id, _)| id == k) {
+            levels.push((k.clone(), 0.0));
+        }
+    }
+    let mut moving = false;
+    levels.retain_mut(|(id, phase)| {
+        let over = Some(&*id) == on;
+        moving |= advance(phase, over, step);
+        over || *phase > 0.0
+    });
+    moving
+}
+
+fn hover_value<K: Eq>(levels: &[(K, f32)], key: &K) -> f32 {
+    levels.iter().find(|(k, _)| k == key).map_or(0.0, |(_, phase)| smooth(*phase))
+}
+
+/// The slider defines the resting appearance. Hover only changes the mix
+/// between that fixed appearance and full color.
+#[derive(Clone, Copy, Default)]
+pub struct Blend {
+    strength: f32,
+    weight: f32,
+}
+
+impl Blend {
+    pub fn amount(self) -> f32 {
+        self.strength * self.weight
+    }
+
+    pub fn color(self) -> f32 {
+        1.0 - (1.0 - original(self.strength)) * self.weight
+    }
+
+    pub fn strength(self) -> f32 {
+        self.strength
+    }
+
+    /// The two looks can hide different amounts of the layer beneath.
+    /// Crossfade those remaining contributions, so a nearly opaque box
+    /// doesn't flash sharp wallpaper halfway through the transition.
+    pub fn layer(self, normal: f32, blended: f32) -> (f32, Self) {
+        let opacity = normal + (blended - normal) * self.weight;
+        let a = (1.0 - self.weight) * (1.0 - normal);
+        let b = self.weight * (1.0 - blended);
+        let weight = if a + b > 0.0 { b / (a + b) } else { 0.0 };
+        (opacity, Self { weight, ..self })
+    }
+
+    pub fn icon_layers(self) -> (f32, f32) {
+        let (top, below) = self.layer(0.0, detail(self.strength));
+        (below.color(), top)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Backing {
@@ -34,13 +111,12 @@ fn box_backing(choice: &str, include_boxes: bool) -> Backing {
 #[derive(Clone, Copy)]
 pub struct IconFx {
     pub tint: Option<(Color, f32)>,
-    /// Blending into the wallpaper, 0..1.
-    pub blend: f32,
+    pub blend: Blend,
     pub backing: Backing,
 }
 
 impl IconFx {
-    pub const NONE: IconFx = IconFx { tint: None, blend: 0.0, backing: Backing::OriginalBox };
+    pub const NONE: IconFx = IconFx { tint: None, blend: Blend { strength: 0.0, weight: 0.0 }, backing: Backing::OriginalBox };
 }
 
 /// Gaussian standard deviation in DIPs, shared by the glass and the icon masks.
@@ -173,12 +249,6 @@ impl FxCache {
     }
 }
 
-/// A start time whose fade is already over.
-fn settled() -> Instant {
-    let now = Instant::now();
-    now.checked_sub(std::time::Duration::from_secs_f32(REVEAL_S * 2.0)).unwrap_or(now)
-}
-
 /// Pack a color to 5 bits per channel (cache key) and back.
 pub fn quantize(c: Color) -> (u32, Color) {
     let q = |v: f32| ((v.clamp(0.0, 1.0) * 255.0) as u32) >> 3;
@@ -228,49 +298,47 @@ impl App {
         }
     }
 
-    /// How far the pointer is on box `id` (0..1, fading in and out).
+    /// Advance once before any screen draws so every part of a box uses
+    /// exactly the same mix. Idle time must never count toward a new fade.
+    pub fn step_blend(&mut self, now: Instant) {
+        let s = &self.settings.icons;
+        let animate = crate::pages::windows_animates();
+        let m = &mut self.blend_motion;
+        let step = if animate {
+            m.last_frame.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32() / REVEAL_S)
+        } else {
+            1.0
+        };
+        let icon = self.hover.as_ref().filter(|k| s.desktop && s.blend && s.full_on_hover && self.layout.loose.contains_key(*k));
+        let mut moving = hover_step(&mut m.icons, icon, step);
+        moving |= hover_step(&mut m.boxes, m.hovered.as_ref(), step);
+        moving |= advance(&mut m.focus, m.focused, if s.full_when_active { step } else { 1.0 });
+        m.last_frame = moving.then_some(now);
+    }
+
     pub fn pointer_on(&self, id: u32) -> f32 {
-        let (cur, prev, t0) = self.blend_hover;
-        let t = ease_out(t0.elapsed().as_secs_f32() / REVEAL_S);
-        if cur == Some(id) {
-            t
-        } else if prev == Some(id) {
-            1.0 - t
-        } else {
-            0.0
-        }
+        hover_value(&self.blend_motion.boxes, &id)
     }
 
-    /// How far the desktop is "in use" (0..1, fading).
-    fn desk_in_use(&self) -> f32 {
-        let (on, t0) = self.desk_active;
-        let t = ease_out(t0.elapsed().as_secs_f32() / REVEAL_S);
-        if on {
-            t
-        } else {
-            1.0 - t
-        }
-    }
-
-    /// The desktop got or lost the keyboard focus.
     pub fn set_desk_active(&mut self, on: bool) {
-        if self.desk_active.0 != on {
-            // (Nothing blends that would show it: settled at once, no frames.)
-            let shows = self.settings.icons.full_when_active && (self.blends(None) || self.layout.boxes.iter().any(|b| self.blends(Some(b))));
-            self.desk_active = (on, if shows { Instant::now() } else { settled() });
-            if shows {
-                crate::anim::set(true);
+        if self.blend_motion.focused != on {
+            self.blend_motion.focused = on;
+            if self.settings.icons.full_when_active && (self.blends(None) || self.layout.boxes.iter().any(|b| self.blends(Some(b)))) {
                 self.invalidate();
+            } else {
+                self.blend_motion.focus = if on { 1.0 } else { 0.0 };
             }
         }
     }
 
-    /// How far a box's icons are back from blending (0 = blended, 1 = back), fading.
-    fn revealed(&self, id: u32) -> f32 {
+    fn blend_at(&self, hover: f32) -> Blend {
         let s = &self.settings.icons;
-        let hover = if s.full_on_hover { self.pointer_on(id) } else { 0.0 };
-        let desk = if s.full_when_active { self.desk_in_use() } else { 0.0 };
-        hover.max(desk)
+        let desk = if s.full_when_active { smooth(self.blend_motion.focus) } else { 0.0 };
+        let pointer = if s.full_on_hover { hover } else { 0.0 };
+        Blend {
+            strength: s.blend_strength.clamp(0.0, 1.0),
+            weight: (1.0 - pointer) * (1.0 - desk) * (1.0 - self.search_unblend()),
+        }
     }
 
     // Unlike the animated strength, this stays stable through hover and focus.
@@ -283,12 +351,12 @@ impl App {
     }
 
     /// How far a box's own background and title blend in (0 = not at all).
-    pub fn box_blend(&self, b: &BoxModel) -> f32 {
-        let s = &self.settings.icons;
-        if !self.blends_surface(b) {
-            return 0.0;
+    pub fn box_blend(&self, b: &BoxModel) -> Blend {
+        if self.blends_surface(b) {
+            self.blend_at(self.pointer_on(b.id))
+        } else {
+            Blend::default()
         }
-        s.blend_strength.clamp(0.0, 1.0) * (1.0 - self.revealed(b.id)) * (1.0 - self.search_unblend())
     }
 
     /// The pointer moved: the box it is on brings its icons back.
@@ -297,23 +365,24 @@ impl App {
         let on = self.box_at(p, crate::app::EDGE / 2.0, None).map(|(b, _)| b.id);
         // The box whose menu is up stays as if pointed at until the menu closes.
         let on = self.menu_open_box().or(on);
-        if on != self.blend_hover.0 {
+        if on != self.blend_motion.hovered {
             // Frames only when the box left or entered shows it (its icons or itself blend and
             // come back on hover); else the new state holds at once.
             let s = &self.settings.icons;
             let look = &self.settings.look;
             let shows = look.titles_on_hover || look.scroll_on_hover
-                || (s.full_on_hover && [on, self.blend_hover.0].into_iter().flatten().any(|id| self.box_by_id(id).is_some_and(|b| self.blends(Some(b)))));
-            self.blend_hover = (on, self.blend_hover.0, if shows { Instant::now() } else { settled() });
+                || (s.full_on_hover && [on, self.blend_motion.hovered].into_iter().flatten().any(|id| self.box_by_id(id).is_some_and(|b| self.blends(Some(b)))));
+            self.blend_motion.hovered = on;
             if shows {
-                crate::anim::set(true);
                 self.invalidate();
+            } else if self.blend_motion.last_frame.is_none() {
+                hover_step(&mut self.blend_motion.boxes, on.as_ref(), 1.0);
             }
         }
     }
 
     pub fn blend_animating(&self) -> bool {
-        self.blend_hover.2.elapsed().as_secs_f32() < REVEAL_S || self.desk_active.1.elapsed().as_secs_f32() < REVEAL_S
+        self.blend_motion.last_frame.is_some()
     }
 
     /// How the icon in `cell` is drawn: in box `b` (None: on the desktop).
@@ -323,20 +392,16 @@ impl App {
             return IconFx::NONE;
         }
         let tint = self.tint_of(b);
-        let blend = if self.blends(b) {
-            let back = match b {
-                Some(b) => self.revealed(b.id),
-                None => {
-                    let on = if (s.full_on_hover && self.hover.as_ref() == Some(k)) || self.sel.is_selected(k) { 1.0 } else { 0.0 };
-                    let desk = if s.full_when_active { self.desk_in_use() } else { 0.0 };
-                    f32::max(on, desk)
-                }
-            };
-            s.blend_strength.clamp(0.0, 1.0) * (1.0 - back) * (1.0 - self.search_unblend())
+        let blend = if !self.blends(b) {
+            Blend::default()
+        } else if let Some(b) = b {
+            self.blend_at(self.pointer_on(b.id))
+        } else if self.sel.is_selected(k) {
+            Blend::default()
         } else {
-            0.0
+            self.blend_at(hover_value(&self.blend_motion.icons, k))
         };
-        if tint.is_none() && blend <= 0.0 {
+        if tint.is_none() && blend.amount() <= 0.0 {
             return IconFx::NONE;
         }
         IconFx {
@@ -385,6 +450,48 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossfade_preserves_both_endpoints_without_a_midpoint_dip() {
+        for strength in [0.0, 0.1, 0.5, 0.8, 1.0] {
+            for weight in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let fade = Blend { strength, weight };
+                let (bottom, top) = fade.icon_layers();
+                let expected = 1.0 - weight + weight * original(strength) * (1.0 - detail(strength));
+                assert!((bottom * (1.0 - top) - expected).abs() < 1e-6);
+                assert_eq!(top, weight * detail(strength));
+                assert!((fade.color() - (1.0 - weight + weight * original(strength))).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn rapid_hover_reverses_without_resetting_other_boxes() {
+        let mut boxes = Vec::new();
+        assert!(hover_step(&mut boxes, Some(&1), 0.5));
+        assert_eq!(hover_value(&boxes, &1), 0.5);
+        hover_step(&mut boxes, Some(&2), 0.125);
+        hover_step(&mut boxes, Some(&3), 0.0625);
+        assert!(hover_value(&boxes, &1) > 0.0 && hover_value(&boxes, &2) > 0.0);
+        hover_step(&mut boxes, Some(&1), 0.1875);
+        assert_eq!(hover_value(&boxes, &1), 0.5);
+        assert!(!hover_step(&mut boxes, None, 0.5));
+        assert!(boxes.is_empty());
+    }
+
+    #[test]
+    fn loose_icons_crossfade_independently_and_can_settle_immediately() {
+        let a = ItemKey::path("a");
+        let b = ItemKey::path("b");
+        let mut icons = Vec::new();
+        assert!(!hover_step(&mut icons, Some(&a), 1.0));
+        assert!(hover_step(&mut icons, Some(&b), 0.5));
+        assert_eq!(hover_value(&icons, &a), 0.5);
+        assert_eq!(hover_value(&icons, &b), 0.5);
+        assert!(!hover_step(&mut icons, Some(&b), 1.0));
+        assert_eq!(hover_value(&icons, &a), 0.0);
+        assert_eq!(hover_value(&icons, &b), 1.0);
+    }
 
     #[test]
     fn individual_box_blending_overrides_icons_only() {
