@@ -26,7 +26,8 @@ The best existing examples: **Box looks** (preview, style, then details) and **S
   for the same number, and never use a drop-down of Small/Medium/Large for a number.
 - Named sizes that change the layout (a widget's Small, Medium and Large) are choices: a drop-down.
 - A check box is only for an option inside a form that has its own button ("Every year" in a new event).
-- Changes apply at once. No Save or Apply, except where an action copies a style to other things.
+- Settings apply immediately. Setup is a form with one explicit Apply action. Keep its draft in
+  the window until the user applies it. Closing the window discards the draft.
 
 ## Numbers
 
@@ -48,8 +49,9 @@ The best existing examples: **Box looks** (preview, style, then details) and **S
 - Lists, text and search boxes are 260 wide (`kCtlW`). A slider with its value ends on the same right
   edge. Buttons are at least 120 wide. Icon buttons are 32 × 32.
 - Text and status panels use `DbxPanelStyle`, not `Card`. Never copy a card's `Border` by hand.
-- An item with several settings (a box, a widget) is an expander: `Group(…, rows)`. Give it cards; it
-  makes them flat rows with a line above each. No card lies inside another.
+- Open the same editor for a box or widget from its desktop menu and from Settings.
+- For a group of related controls, `Group(…, rows)` turns cards into flat rows with separators.
+  Keep cards separate.
 - The same setting for each box: `EachBox(heading, control)`.
 
 ## Page layout
@@ -57,9 +59,8 @@ The best existing examples: **Box looks** (preview, style, then details) and **S
 Top to bottom: the title (Title, fixed), the page's introduction (`hero` in `kPages`, with a picture
 where there is one), the page's main cards, then sections.
 
-- `Section(title)` starts a group: Body strong, 24 above, 6 below. `WHead` is the heading inside an
-  expander. A note under a heading is `Note` (in an expander, `WNote`); under a picture or list,
-  `Caption`.
+- `Section(title)` starts a group with a strong heading, 24 above and 6 below. Use `Note` for a
+  note under a heading, `WNote` in an expander and `Caption` under a picture or list.
 - Cards are 4 apart. The page is at most 1000 wide with a 36 margin. Only the page scrolls.
 - No separators between cards; the lines in an expander come with its rows.
 - A page has at most one accent button: its main action.
@@ -69,17 +70,17 @@ where there is one), the page's main cards, then sections.
 
 ## Appearance
 
-Put shared visual choices in **Appearance**. Keep actions, content, shortcuts and placement
-with the feature. Use a `LookLink` on the feature page to reach the visual choices. Give each
-setting one destination in Settings search. The link itself stays out of the results.
+Use **Appearance** for shared desktop visuals. For a feature with its own visual options,
+use an **Appearance** section on that feature's page. A `LookLink` takes users to shared options.
+Each setting has one destination in Settings search.
 
 | Feature | Behavior and content | Appearance |
 | --- | --- | --- |
 | Boxes and tabs | Desktop › Boxes or Tabs | Box looks sets defaults. Box settings › Appearance for this box holds local overrides. |
 | Icons | General controls the Ctrl+wheel shortcut | Icons, Blend into wallpaper and Selection |
-| Search | Desktop › Search controls activation, results and placement | Search bar controls the field's size, appearance at rest, colors and shape. |
-| Widgets | Widgets controls content, placement and removal | Widget appearance holds shared options and an expander for each widget. |
-| Sidebar | Widget sidebar controls opening and placement | Sidebar appearance controls background, shape and spacing. |
+| Search | Desktop › Search controls activation, results and placement | Appearance on that page includes the preview, colors, size and shape. |
+| Widgets | Widgets lists instances and shared defaults. Widget settings edits one instance. | Widget settings › Appearance includes the widget's size, text and background. |
+| Sidebar | Widgets › Widget sidebar controls opening and placement | Appearance on that page controls the background, outline and spacing. |
 | Visual feedback | Desktop pages, Privacy mode, A–Z index and Boxes above windows control their features | Motion and effects |
 | Menus and Settings | General selects the menu provider | Menus and Settings window |
 
@@ -91,8 +92,9 @@ swatch order across pages with `PaletteDots`. Keep the sample responsive to slid
 Use `Appearance::Customize` to start each group of detailed controls. It adds the **Customize**
 heading once and indexes the cards in the group. Register the group names in `RememberGroups`
 to preserve their state across refreshes. Use `Finish()` before adding any reset or bulk action.
-For widgets, keep the same widget ID and group name on both pages so a shortcut opens the right
-widget and the controls can load on demand.
+Index each widget's editor under Widgets. Use its ID when opening the editor from a search result.
+Number repeated names consistently in the list, results and editor title. Bind navigation and
+control handlers with `Here` so they operate on the window that created the control.
 
 ## Styles (`App.xaml`)
 
@@ -105,7 +107,7 @@ widget and the controls can load on demand.
 | `DbxPresetButtonStyle`, `DbxPresetPreviewStyle` | Preset tiles, built with `PresetTile` |
 | `DbxPreviewStyle`, `DbxPreviewBrush` | Preview surfaces and the shared blue-slate backdrop |
 | `DbxIconButtonStyle` | Icon-only buttons |
-| `DbxSectionTextStyle`, `DbxSubheadTextStyle` | Headings |
+| `DbxSectionTextStyle` | Headings |
 | `DbxCaptionTextStyle`, `DbxNoteTextStyle` | Descriptions and notes |
 
 Use theme brushes only. Fixed colors are for pictures of the desktop (the previews), which look the
@@ -168,7 +170,7 @@ Sending: a value repeated for the same setting goes at most every 90 ms, the las
 any other change sends the waiting ones first (`Send`). A slider can be dragged as fast as it likes;
 the core does the work about 11 times a second.
 
-Closed groups (a box's or a widget's) have no cards in the markup, only an empty `…Lazy` panel:
+Closed lazy groups have no cards in the markup, only an empty `…Lazy` panel:
 `FillGroup` makes them from the page's markup when the group opens, and again when it opens after
 being closed (what they show may have changed). Their names are found through `FindLazy`. A group
 open when the page is made has its cards in the markup as before.
