@@ -66,30 +66,32 @@ impl App {
     }
 
     /// The tint and luminosity layers, also used to predict the surface under text.
-    fn box_layers(&self, b: &BoxModel, blend: f32) -> (Color, Color) {
+    fn box_layers(&self, b: &BoxModel, blend: crate::iconfx::Blend) -> (Color, Color, f32) {
         let tint = self.box_tint(b);
-        let fade = crate::iconfx::original(blend);
-        let op = b.style.opacity.clamp(0.0, 1.0) * fade;
+        let op = b.style.opacity.clamp(0.0, 1.0);
         let light = tint.r * 0.2126 + tint.g * 0.7152 + tint.b * 0.0722 > 0.6;
-        let under = if b.style.material == Material::Plain {
-            0.0
-        } else if b.style.title_color.is_some() {
-            // A palette supplies both the tint and its preferred lettering.
-            glass_alpha(op) * fade
-        } else {
-            (0.10 + 0.2 * op) * fade
+        let under = |fade: f32| {
+            if b.style.material == Material::Plain {
+                0.0
+            } else if b.style.title_color.is_some() {
+                glass_alpha(op * fade) * fade
+            } else {
+                (0.10 + 0.2 * op * fade) * fade
+            }
         };
-        let tone = if light { rgba(255, 255, 255, under) } else { rgba(0, 0, 0, under) };
-        // Merge a faint charcoal veil into the tone, including for solid-color boxes.
-        let veil = 0.16 * blend;
-        let alpha = veil + tone.a * (1.0 - veil);
-        let k = tone.a * (1.0 - veil) / alpha.max(f32::EPSILON);
-        (Color { r: tone.r * k, g: tone.g * k, b: tone.b * k, a: alpha }, Color { a: op, ..tint })
+        // Work from the top down to account for the opacity above each layer.
+        let rest = crate::iconfx::original(blend.strength());
+        let (tint_a, below) = blend.layer(op, op * rest);
+        let (veil, below) = below.layer(0.0, 0.16 * blend.strength());
+        let (tone, behind) = below.layer(under(1.0), under(rest));
+        let alpha = veil + tone * (1.0 - veil);
+        let k = if light { tone * (1.0 - veil) / alpha.max(f32::EPSILON) } else { 0.0 };
+        (Color { r: k, g: k, b: k, a: alpha }, Color { a: tint_a, ..tint }, 1.0 - behind.color())
     }
 
     /// The box's surface for previews, without its wallpaper.
     pub fn box_look(&self, b: &BoxModel) -> Color {
-        let (tone, tint) = self.box_layers(b, 0.0);
+        let (tone, tint, _) = self.box_layers(b, Default::default());
         let a = tint.a + tone.a * (1.0 - tint.a);
         Color { a, ..mix(tone, tint, tint.a / a.max(f32::EPSILON)) }
     }
@@ -106,7 +108,7 @@ impl App {
     }
 
     pub fn box_is_light(&self, b: &BoxModel) -> bool {
-        let (tone, tint) = self.box_layers(b, self.box_blend(b));
+        let (tone, tint, _) = self.box_layers(b, self.box_blend(b));
         ink(self.box_surface(b, tone, tint)).r == 0.0
     }
 
@@ -377,6 +379,7 @@ impl App {
         let t = Instant::now();
         self.step_privacy(t);
         self.step_search_change();
+        self.step_blend(t);
         self.update_highlights();
         let full = crate::anim::take_full();
         let damage = std::mem::take(&mut self.wid.damage);
@@ -1220,16 +1223,16 @@ impl App {
             let radius = crate::covers::RADIUS;
             match self.cover_of(it) {
                 Some(c) => {
-                    let glass = (fx.blend > 0.0).then(|| {
+                    let glass = (fx.blend.amount() > 0.0).then(|| {
                         let wc = self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 });
                         self.cover_blended(it, wc)
                     }).flatten();
-                    let own = if glass.is_some() { crate::iconfx::original(fx.blend) } else { 1.0 };
+                    let (own, detail) = if glass.is_some() { fx.blend.icon_layers() } else { (1.0, 0.0) };
                     if own > 0.002 {
                         r::draw_bitmap_round(dc, c, rf(icon), radius, a * own)?;
                     }
                     if let Some(g) = glass {
-                        r::draw_bitmap_round(dc, &g, rf(icon), radius, a * crate::iconfx::detail(fx.blend))?;
+                        r::draw_bitmap_round(dc, &g, rf(icon), radius, a * detail)?;
                     }
                     covered = true;
                 }
@@ -1242,7 +1245,7 @@ impl App {
             r::stroke_round(dc, rf(scaled_about_center(self.cover_parts(k, cell, full).0, lift).inflate(-0.5)), radius, Color { a: edge.a * a, ..edge }, 1.0)?;
         }
         // Blending in: the wallpaper's color behind the icon.
-        let wall_icon = (!covered && fx.blend > 0.0).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
+        let wall_icon = (!covered && fx.blend.amount() > 0.0).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
         if let Some((bid, b)) = self.icon_bitmap(it, m).filter(|_| !covered) {
             let mut r0 = fit_icon(b, icon);
             if grow < 1.0 {
@@ -1252,11 +1255,11 @@ impl App {
             }
             let dst = rf(r0);
             let glass = wall_icon.and_then(|c| self.fx_bitmap(bid, b, c, 1));
-            let own = if glass.is_some() { crate::iconfx::original(fx.blend) } else { 1.0 };
+            let (own, detail) = if glass.is_some() { fx.blend.icon_layers() } else { (1.0, 0.0) };
             // Only loose icons need an individual cutout. Never paint the wallpaper
             // over a box whose background the user chose to keep.
             if fx.backing == crate::iconfx::Backing::Desktop && own < 1.0 {
-                if let Some(paint) = self.blend_backdrop(a * (1.0 - own)) {
+                if let Some(paint) = self.blend_backdrop(a * (1.0 - fx.blend.color())) {
                     dc.masked(b, dst, None, paint)?;
                 }
             }
@@ -1273,14 +1276,14 @@ impl App {
                 }
             }
             if let Some(g) = glass {
-                r::draw_bitmap(dc, &g, dst, a * crate::iconfx::detail(fx.blend));
+                r::draw_bitmap(dc, &g, dst, a * detail);
             }
         }
         // The soft shadow keeps light letters distinct across wallpaper highlights.
-        let (text_c, shadow_c) = if fx.blend > 0.0 {
+        let (text_c, shadow_c) = if fx.blend.amount() > 0.0 {
             let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
-            let name = crate::iconfx::blend_name(c, fx.blend);
-            let shade = crate::iconfx::blend_shadow(c, fx.blend);
+            let name = crate::iconfx::blend_name(c, fx.blend.amount());
+            let shade = crate::iconfx::blend_shadow(c, fx.blend.amount());
             (name, Color { a: name.a * shade.a * opacity, ..shade })
         } else {
             (th.text, rgba(0, 0, 0, opacity))
@@ -1310,7 +1313,7 @@ impl App {
                 r::draw_shadow_color(dc, b, label.x, label.y, self.scale, shadow_c)?;
                 // (ClearType needs to know what is behind: Explorer's wallpaper we do not.)
                 let c = Color { a: text_c.a * opacity, ..text_c };
-                if self.over_wallpaper || fx.blend > 0.0 {
+                if self.over_wallpaper || fx.blend.amount() > 0.0 {
                     r::draw_text(dc, l, label.x, label.y, c)?;
                 } else {
                     r::draw_text_cleartype(dc, l, label.x, label.y, c)?;
@@ -1470,9 +1473,10 @@ impl App {
             body.w += ext;
         }
         let st = &b.style;
-        let blend = self.box_blend(b);
-        let bk = crate::iconfx::original(blend);
-        let (tone, mut tint) = self.box_layers(b, blend);
+        let fade = self.box_blend(b);
+        let blend = fade.amount();
+        let bk = fade.color();
+        let (tone, mut tint, frost) = self.box_layers(b, fade);
         let auto_tint = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
         let shown_c = App::box_color(b);
         // Another tab just opened with its own color: the background crossfades.
@@ -1501,8 +1505,8 @@ impl App {
             let blur = from * bk + crate::iconfx::BLEND_BLUR as f32 * (1.0 - bk);
             self.frost(dc, body, radius(), blur.round() as i32)?;
         } else {
-            let glass = (blend > 0.0).then(|| self.blend_backdrop(1.0 - bk)).flatten();
-            if st.material == Material::Mica && (bk > 0.01 || glass.is_none()) {
+            let glass = (frost > 0.0).then(|| self.blend_backdrop(frost)).flatten();
+            if st.material == Material::Mica && (frost < 0.99 || glass.is_none()) {
                 self.frost(dc, body, radius(), st.blur as i32)?;
             }
             if let Some(paint) = glass {

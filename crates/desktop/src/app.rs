@@ -930,10 +930,7 @@ pub struct App {
     pub tab_color_from: Option<(u32, Option<Rgba>, Instant)>,
     /// The letter an A–Z box is at (the last one jumped or scrolled to): box, letter.
     pub az_at: Option<(u32, char)>,
-    /// Blending icons: the box the pointer is on, the one it left, since.
-    pub blend_hover: (Option<u32>, Option<u32>, Instant),
-    /// The desktop has the keyboard focus (in use), since.
-    pub desk_active: (bool, Instant),
+    pub blend_motion: crate::iconfx::BlendMotion,
     /// Everything hidden with a double-click on the desktop (Settings › Hide all), since.
     pub tucked: (bool, Instant),
     /// Sampled once for all screens in a frame.
@@ -1902,8 +1899,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         color_pick_pending: None,
         tab_color_from: None,
         az_at: None,
-        blend_hover: (None, None, Instant::now()),
-        desk_active: (false, Instant::now()),
+        blend_motion: Default::default(),
         tucked: (false, Instant::now() - std::time::Duration::from_secs(5)),
         privacy_anim: None,
         above: None,

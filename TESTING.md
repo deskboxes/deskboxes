@@ -257,8 +257,11 @@ Run B.1–B.9 there, plus:
 
 64. Box settings › Icon tint › a color: that box's icons take it; As all boxes follows Settings.
     Box settings › Blend into wallpaper › Don't blend in keeps that box in full color.
-65. Blend on, pointer away: the box background, border and title fade with the icons; pointing
-    at the box brings it all back. Clicking the desktop (keyboard focus) brings every box back.
+65. With Full color when pointed at on, move between boxes and loose icons. Check that the
+    colors crossfade in both directions, including after a quick reversal. Titles, shadows
+    and names should follow the icons without flashing. With Windows animations off, check
+    that the change is immediate. With Full color while you use the desktop on, clicking
+    the desktop should restore every box.
 66. Look › Titles only on pointing: no title until the pointer is on the box. Scroll bars only
     on pointing: the scroll bar likewise.
 67. Copy box style on one box, Paste box style on another: same color, transparency, blur, tint
