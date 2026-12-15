@@ -2585,8 +2585,12 @@ namespace dbx
             std::wstring x = L"<Border " + (anim ? L"x:Name=\"Still_" + key + L"\" IsHitTestVisible=\"False\" Margin=\"1\"" : size) + L" CornerRadius=\"" + corner + L"\"" +
                    (anim ? L"" : L" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\"") + L">"
                    L"<Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" + img(L"Default", name) + img(L"Dark", name) + img(L"Light", name + L"_l") +
-                   L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>"
-                   L"<Border.Background><ImageBrush ImageSource=\"{ThemeResource Pic}\" Stretch=\"Uniform\" AlignmentY=\"Center\"/></Border.Background></Border>";
+                   L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>";
+            // Let the Home image decode at its arranged size. A Viewbox scales
+            // the already rasterized heading and icon labels a second time.
+            if (name == L"home")
+                return x + L"<Image Source=\"{ThemeResource Pic}\" Stretch=\"Uniform\" AutomationProperties.AccessibilityView=\"Raw\"/></Border>";
+            x += L"<Border.Background><ImageBrush ImageSource=\"{ThemeResource Pic}\" Stretch=\"Uniform\" AlignmentY=\"Center\"/></Border.Background></Border>";
             if (!anim) return x;
             // The clip's frames (Clip_KEY, its name in the tag) in a brush like the picture's,
             // under it: transparent until a frame of it shows (see WireClip).
@@ -2761,7 +2765,7 @@ namespace dbx
         {
             auto app = g.data.GetNamedObject(L"app", JsonObject());
             // The picture with the name over it.
-            std::wstring x = L"<Grid Margin=\"0,0,0,8\"><Viewbox>" + Pic(L"home", L"Width=\"1440\" Height=\"405\"") + L"</Viewbox>" +
+            std::wstring x = L"<Grid Margin=\"0,0,0,8\">" + Pic(L"home", L"") +
                              L"<Border CornerRadius=\"8\"><Border.Background><LinearGradientBrush StartPoint=\"0,0.5\" EndPoint=\"1,0.5\">"
                              L"<GradientStop Color=\"#F51A1120\" Offset=\"0\"/><GradientStop Color=\"#D41A1120\" Offset=\"0.398\"/><GradientStop Color=\"#001A1120\" Offset=\"0.545\"/></LinearGradientBrush></Border.Background></Border>"
                              L"<Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>"
