@@ -249,7 +249,9 @@ Run B.1–B.9 there, plus:
 63. Turn off Boxes blend in too. Boxes using the default should keep their original surfaces.
     Right-click a title or tab and choose Box settings › Blend into wallpaper › Blend in.
     Even a solid yellow box with zero blur should now show a softened wallpaper and faint
-    title and outline. Switch tabs and check that other boxes still follow their own settings.
+    title and outline. Check that the names, title and tab labels remain light and readable
+    across bright and dark areas, including while the pointer restores the yellow fill.
+    Switch tabs and check that other boxes still follow their own settings.
 
 ### B.15 Round 7 additions (2026-11-20)
 
