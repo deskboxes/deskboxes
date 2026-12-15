@@ -35,22 +35,33 @@ pub fn surface(over: impl Fn(Color) -> Color, wallpaper: impl FnOnce() -> Color)
     }
 }
 
+fn fits(c: Color, bg: Color, floor: f32) -> bool {
+    let l = luminance(bg) + 0.05;
+    let v = luminance(mix(bg, c, c.a)) + 0.05;
+    v.max(l) >= floor * v.min(l)
+}
+
+/// Keep the resting ink throughout a hover. When the highlight would wash out
+/// the label, shade the fill in the other direction instead.
+pub fn tab_hover(text: Color, bg: Color, veil: Color, floor: f32) -> Color {
+    if fits(text, mix(bg, veil, veil.a), floor) {
+        return veil;
+    }
+    let tone = if luminance(text) > luminance(bg) { 0 } else { 255 };
+    rgba(tone, tone, tone, veil.a)
+}
+
 /// Preserve a readable foreground. Otherwise strengthen it toward black or white,
 /// including its opacity, until it clears the requested contrast on the actual fill.
 pub fn readable(fg: Color, bg: Color, floor: f32) -> Color {
-    let l = luminance(bg) + 0.05;
-    let fits = |c: Color| {
-        let v = luminance(mix(bg, c, c.a)) + 0.05;
-        v.max(l) >= floor * v.min(l)
-    };
-    if fits(fg) {
+    if fits(fg, bg, floor) {
         return fg;
     }
     let end = ink(bg);
     for i in 1..8 {
         let t = i as f32 / 8.0;
         let c = Color { a: fg.a + (1.0 - fg.a) * t, ..mix(fg, end, t) };
-        if fits(c) {
+        if fits(c, bg, floor) {
             return c;
         }
     }
@@ -66,6 +77,26 @@ mod tests {
         assert_eq!(glass_alpha(0.0), 0.0);
         assert_eq!(glass_alpha(1.0), 1.0);
         assert!(glass_alpha(0.92) > 0.99);
+    }
+
+    #[test]
+    fn tab_hover_preserves_contrast_through_the_fade() {
+        let white = rgba(255, 255, 255, 1.0);
+        let gold = rgba(136, 108, 27, 1.0);
+        let highlight = Color { a: 0.18, ..white };
+        assert!(fits(white, gold, 4.5));
+        assert!(!fits(white, mix(gold, highlight, highlight.a), 4.5));
+        for bg in [gold, rgba(255, 213, 30, 1.0), rgba(32, 32, 32, 1.0)] {
+            for (fg, floor) in [(white, 4.5), (Color { a: 0.68, ..white }, 4.0)] {
+                let text = readable(fg, bg, floor);
+                for tint in [highlight, rgba(0, 0, 0, 0.06), rgba(255, 210, 0, 0.22)] {
+                    let veil = tab_hover(text, bg, tint, floor);
+                    for i in 0..=20 {
+                        assert!(fits(text, mix(bg, veil, veil.a * i as f32 / 20.0), floor));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

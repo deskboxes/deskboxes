@@ -494,7 +494,6 @@ impl App {
         if i0 == i1 {
             return;
         }
-        self.note_tried("pages");
         let dir = if i1 > i0 { 1.0 } else { -1.0 };
         // (Mid-slide: on from where the page shown is drawn now.)
         let cur = match (&self.pages.gesture, self.page_frame()) {

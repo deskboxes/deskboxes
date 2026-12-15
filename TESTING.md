@@ -387,13 +387,21 @@ Test hooks (debug or release host, environment of the app that starts the host):
 on a value refresh, what reading the page the old way would have set besides (`the markup's reading
 missed`: should never appear). `DBX_SETTINGS_SHOTS=<folder>` walks every page once Settings opens
 and saves each as `<page>.bmp` and the whole page as `<page>_all.bmp` (works on a hidden desktop);
-`DBX_SETTINGS_SHOTS_PAGES=<tags>` (comma-separated) limits it to those pages, and on `welcome` it also
-saves the tour's steps as `welcome_<step>.bmp`.
+`DBX_SETTINGS_SHOTS_PAGES=<tags>` (comma-separated) limits it to those pages.
 Add `DBX_SETTINGS_SHOTS_EXPAND=1` to open the groups indexed by Settings search on those pages.
-For an Appearance review use `look,icons,blend,select,searchlook,widgetlook,sidelook,menus,window,touches`.
-Check the normal and expanded states in a temporary profile with a clock and a note. Search for
-“clock size” and “note size” with both widgets open. Each result should land inside its own group.
-Check that Desktop › Search opens Search bar, that Ctrl+Space toggles one focused sample icon
+For an Appearance review use `look,icons,blend,select,search,widgets,widgetsettings,sidebar,menus,window,touches`.
+Use `welcome` for the first-run setup form and `widgetsettings` for the first widget in the fixture.
+
+In a temporary profile, open Setup from General. Apply stays disabled until you choose a layout.
+Pick one empty box, Paper and a clock, then close the window. Reopen Setup and verify that
+the choices were discarded. Repeat and apply. Expect one new box and one clock. Reopen Setup
+and choose to keep the current layout. Existing items and custom styles should stay intact.
+
+Open Box settings from Desktop › Boxes. With both windows open, choose Box looks in Settings.
+The box editor should keep its title and controls. On Widgets, check that the list and the
+desktop menu open the same widget editor. Search for “clock size” and “note size”. Each result
+should open its widget and highlight Size. Check the names and destinations with two clocks.
+Check that Desktop › Search has an Appearance section with a live preview, that Ctrl+Space toggles one focused sample icon
 in Selection, and that choosing a menu color preset leaves the box and search options untouched
 unless the search bar explicitly follows menu colors.
 `DBX_SETTINGS_DRAG=<slider names>` drags each named slider (`W95Radius`, `Box26Opacity`) once it is

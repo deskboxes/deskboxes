@@ -861,8 +861,6 @@ pub struct App {
     /// Setup after the first scan (a fresh install): it asks before anything is sorted (and the
     /// default boxes come at once only with `--first-run-template`, for tests).
     pub template_pending: bool,
-    /// What Setup's first step did this time: "organize", "empty" or "keep".
-    pub setup_start: Option<String>,
     /// Said once the host is there (`next_notice`).
     pub notices: Vec<Notice>,
     /// What Settings' Undo bar would put back.
@@ -871,8 +869,6 @@ pub struct App {
     pub folder_title_hover: Option<u32>,
     /// The undo bar at the bottom of the screen: the named change it offers to undo, since.
     pub undo_bar: Option<(&'static str, Instant)>,
-    /// What Setup's "Try it" has seen done since Deskboxes started.
-    pub tried: std::collections::BTreeSet<&'static str>,
     /// Every frame's draw time (ms), for the stats and the diagnostics overlay.
     pub draw_times: Vec<f32>,
     pub frame_marks: std::collections::VecDeque<Instant>,
@@ -1870,12 +1866,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         frame_ok: false,
         moved: Motion::default(),
         template_pending,
-        setup_start: None,
         undo_bar: None,
         folder_title_hover: None,
         settings_undo: None,
         notices,
-        tried: Default::default(),
         draw_times: Vec::new(),
         frame_marks: std::collections::VecDeque::new(),
         diag: false,
@@ -3339,7 +3333,6 @@ impl App {
         if self.box_by_id(id).is_none() {
             return;
         }
-        self.note_tried("roll");
         let Some(b) = self.box_by_id(id) else { return };
         let (open, itself, rolled) = (self.want_open(b), self.rolls_up(b), b.rolled_up);
         if !itself && self.auto_edge(b) {
@@ -4103,13 +4096,6 @@ impl App {
     }
 
 
-    /// Something Setup's "Try it" lists was done: checked off there (if it is open).
-    pub fn note_tried(&mut self, what: &'static str) {
-        if self.tried.insert(what) && self.settings_open_request.is_some() {
-            self.send_settings(false, None);
-        }
-    }
-
     pub fn privacy_animating(&self) -> bool {
         self.privacy_anim.is_some()
     }
@@ -4785,7 +4771,7 @@ impl App {
         if first && self.template_pending {
             self.template_pending = false;
             self.save_settings_soon();
-            // Nothing is sorted before Setup's first step asks (organize, one empty box, or keep).
+            // Nothing is sorted before Setup is applied (organize, one empty box, or keep).
             if self.args.first_run_template {
                 log::info!("first run: the default boxes");
                 // New icons are on the main screen (with the pointer on another one, the
@@ -5404,7 +5390,7 @@ impl App {
             "strings": strings,
             "colors": colors,
             "styleClip": self.style_clip.is_some(),
-            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "setupStart": self.setup_start.as_deref().unwrap_or(""), "tried": self.tried.iter().collect::<Vec<_>>(), "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed(), "iconCacheStep": self.icons_rebuilding },
+            "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed(), "iconCacheStep": self.icons_rebuilding },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
@@ -5707,20 +5693,15 @@ impl App {
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();
             }
-            ("app", "welcomed") => {
-                self.settings.welcomed = val.as_bool().unwrap_or(true);
-                self.save_settings_soon();
-                self.settings_sent = self.settings_sig();
-            }
-            // Setup finished, or its offer on Home answered.
-            // Setup's first step: once each time Deskboxes runs (Ctrl+Z undoes it).
-            ("setup", "start") => {
-                let how = val.as_str().unwrap_or("keep");
-                if self.setup_start.is_some() || !matches!(how, "organize" | "empty" | "keep") {
-                    return;
+            ("setup", "apply") => {
+                // Commit the form once. Apply the default first so any new boxes inherit it.
+                let Some(how @ ("organize" | "empty" | "keep")) = val["layout"].as_str() else { return };
+                if let Some(p) = LOOK_PRESETS.iter().find(|p| Some(p.id) == val["preset"].as_str()) {
+                    let old = self.settings.default_style.clone();
+                    self.settings.apply_box_preset(p);
+                    set_look_metrics(&self.settings);
+                    self.box_defaults_changed(old);
                 }
-                log::info!("setup: start {how}");
-                self.setup_start = Some(how.to_string());
                 match how {
                     "organize" => {
                         self.enter_screen(0);
@@ -5735,13 +5716,20 @@ impl App {
                     }
                     _ => {}
                 }
+                if let Some(widgets) = val["widgets"].as_array() {
+                    for kind in ["clock", "calendar", "notes", "todo"] {
+                        if widgets.iter().any(|v| v.as_str() == Some(kind)) {
+                            self.add_widget(kind, None);
+                        }
+                    }
+                }
+                self.settings.welcomed = true;
+                self.settings.setup_offered = true;
+                self.save_settings_soon();
                 self.send_settings(false, None);
             }
             ("app", "setupOffered") => {
                 self.settings.setup_offered = true;
-                if val.as_str() == Some("done") {
-                    self.settings.welcomed = true;
-                }
                 self.save_settings_soon();
                 self.send_settings(false, None);
             }
@@ -6762,7 +6750,7 @@ impl App {
             // The page Settings shows (nothing changed).
             "setting" if v["scope"] == "win" => {
                 self.settings_shown = v["value"].as_str().map(String::from);
-                if !matches!(v["value"].as_str(), Some("widgets" | "widgetlook" | "sidelook")) {
+                if !matches!(v["value"].as_str(), Some("widgets" | "widgetsettings" | "sidebar")) {
                     self.side_unhold();
                 }
             }
@@ -7161,7 +7149,6 @@ impl App {
                     }
                 }
                 if box_id.is_some() {
-                    self.note_tried("boxsettings");
                     self.settings_page = Some("boxsettings".into());
                     self.send_settings(true, box_id);
                 }
@@ -8483,9 +8470,6 @@ impl App {
             Drag::Items { keys, start, cur } => self.drop_items(keys, start, cur),
             Drag::Tab { id, tab, cur, .. } => self.drop_tab(id, tab, cur),
             Drag::MoveBox { id, cur, orig, .. } => {
-                if self.box_by_id(id).is_some_and(|b| b.rect != orig) {
-                    self.note_tried("move");
-                }
                 self.reveal(id);
                 // Released over another box's header: combine into tabs.
                 let target = if self.settings.tabs.combine && !self.locks_of(id).tabs { self.header_target(id, cur) } else { None };
@@ -8550,9 +8534,6 @@ impl App {
     }
 
     pub fn drop_items(&mut self, keys: Vec<ItemKey>, start: Pt, cur: Pt) {
-        if self.box_at(cur, 0.0, None).is_some() {
-            self.note_tried("drop");
-        }
         // Where the user drops icons is exact: no glide from where they were before the drag
         // (see `settle_dropped` for the last bit from the drag image into place).
         self.no_glide.extend(keys.iter().cloned());

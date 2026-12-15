@@ -4,7 +4,7 @@
 //! (a clock's second, a raindrop), just their parts of the list are made again (`App::widget_parts`).
 
 use crate::app::{ease_out, header_h, radius, App, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
-use crate::appearance::{glass_alpha, ink, mix, readable};
+use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
@@ -1590,16 +1590,11 @@ impl App {
             let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);
             let hovered = n > 1 && !on_search && hov.map(|h| h.1 == Some(i)).unwrap_or(false);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
-            let hover_c = Color { a: hover_fill.a * hf, ..hover_fill };
             let dragged = matches!(self.drag, Drag::Tab { id, tab: dt, .. } if id == b.id && dt == i);
             let mut tab_bg = track_bg;
             if n > 1 {
                 match style {
                     "underline" => {
-                        if hovered {
-                            tab_bg = mix(tab_bg, hover_c, hover_c.a);
-                            r::fill_round(dc, rf(tr), btn_rad, hover_c)?;
-                        }
                         let line = if active { Some(tc.unwrap_or(rgba(ar, ag, ab, 1.0))) } else { tc.map(|c| Color { a: 0.65, ..c }) };
                         if let Some(c) = line {
                             let lr = if active { slide(tr) } else { tr };
@@ -1628,9 +1623,7 @@ impl App {
                             }))
                         } else if let Some(c) = tc {
                             // A colored tab shows the pointer by deepening its color.
-                            Some(Color { a: 0.30 + 0.22 * hf, ..c })
-                        } else if hovered {
-                            Some(hover_c)
+                            Some(Color { a: 0.30, ..c })
                         } else {
                             None
                         };
@@ -1639,17 +1632,28 @@ impl App {
                             r::fill_round(dc, rf(if active { slide(tr) } else { tr }), rad, c)?;
                             tab_bg = mix(tab_bg, c, c.a);
                         }
-                        // The open tab under the pointer: a light veil over its fill.
-                        if active && hovered {
-                            let veil = if light { rgba(255, 255, 255, 0.18 * hf) } else { rgba(255, 255, 255, 0.10 * hf) };
-                            tab_bg = mix(tab_bg, veil, veil.a);
-                            r::fill_round(dc, rf(tr), rad, veil)?;
-                        }
                     }
                 }
             }
-            let mut c = if active { preferred } else { Color { a: preferred.a * 0.68, ..preferred } };
-            c = readable(c, tab_bg, if active { 4.5 } else { 4.0 });
+            let floor = if active { 4.5 } else { 4.0 };
+            let fg = if active { preferred } else { Color { a: preferred.a * 0.68, ..preferred } };
+            let mut c = readable(fg, tab_bg, floor);
+            if hovered {
+                let (rad, tint) = if style == "underline" {
+                    (btn_rad, hover_fill)
+                } else {
+                    let rad = crate::app::title_radius(if style == "segments" { 3.0 } else { 2.0 }, tr.h);
+                    let tint = if active {
+                        rgba(255, 255, 255, if light { 0.18 } else { 0.10 })
+                    } else {
+                        // Raise a colored tab's resting 30% fill to 52% at full hover.
+                        tc.map(|color| Color { a: 0.22 / 0.70, ..color }).unwrap_or(hover_fill)
+                    };
+                    (rad, tint)
+                };
+                let veil = tab_hover(c, tab_bg, tint, floor);
+                r::fill_round(dc, rf(tr), rad, Color { a: veil.a * hf, ..veil })?;
+            }
             if tr.w < self.settings.look.title_size + 2.0 {
                 // Very crowded tabs still have a distinct, clickable mark.
                 let d = (tr.w * 0.5).min(if active { 6.0 } else { 3.0 });
