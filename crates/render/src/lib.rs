@@ -951,12 +951,22 @@ pub struct Shadow {
 
 /// A label's shadow under the label at (`x`, `y`) DIPs (its picture has `LABEL_MARGIN` around it).
 pub fn draw_shadow(dc: &Dc, s: &Shadow, x: f32, y: f32, scale: f32, opacity: f32) {
-    if !scale.is_finite() || scale <= 0.0 {
-        return;
+    let _ = draw_shadow_color(dc, s, x, y, scale, rgba(0, 0, 0, opacity));
+}
+
+/// Reuse the cached softness of this label's part of the atlas for any shadow color.
+pub fn draw_shadow_color(dc: &Dc, s: &Shadow, x: f32, y: f32, scale: f32, color: Color) -> R<()> {
+    if !scale.is_finite() || scale <= 0.0 || color.a <= 0.0 {
+        return Ok(());
     }
     let m = LABEL_MARGIN;
     let dst = rect(x - m, y - m, (s.src.right - s.src.left) / scale, (s.src.bottom - s.src.top) / scale);
-    dc.bitmap(&s.bmp, dst, Some(s.src), opacity);
+    if color.r == 0.0 && color.g == 0.0 && color.b == 0.0 {
+        dc.bitmap(&s.bmp, dst, Some(s.src), color.a);
+        Ok(())
+    } else {
+        dc.masked(&s.bmp, dst, Some(s.src), Paint::Solid(color))
+    }
 }
 
 pub fn draw_text(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
@@ -971,17 +981,25 @@ pub fn draw_text_cleartype(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) ->
 
 /// Label with Explorer-like legibility on the bare wallpaper: a soft dark shadow, then the text.
 pub fn draw_text_shadowed(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
-    draw_text(dc, l, x + 1.0, y + 1.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.75 })?;
-    draw_text(dc, l, x, y + 0.5, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 })?;
+    draw_text_with_shadow(dc, l, x, y, c, rgba(0, 0, 0, 1.0))
+}
+
+pub fn draw_text_with_shadow(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color, shadow: Color) -> R<()> {
+    draw_text(dc, l, x + 1.0, y + 1.0, Color { a: 0.75 * shadow.a, ..shadow })?;
+    draw_text(dc, l, x, y + 0.5, Color { a: 0.35 * shadow.a, ..shadow })?;
     draw_text(dc, l, x, y, c)
 }
 
 /// Text with a soft shadow, drawn live (a few letters: many faint copies around it, as a blur).
 pub fn draw_text_soft(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+    draw_text_soft_color(dc, l, x, y, c, rgba(0, 0, 0, 1.0))
+}
+
+pub fn draw_text_soft_color(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color, shadow: Color) -> R<()> {
     for (rad, a) in [(2.6f32, 0.028f32), (1.7, 0.05), (0.8, 0.08)] {
         for k in 0..8 {
             let t = k as f32 * std::f32::consts::FRAC_PI_4;
-            draw_text(dc, l, x + rad * t.cos(), y + 0.8 + rad * t.sin(), Color { r: 0.0, g: 0.0, b: 0.0, a: a * c.a })?;
+            draw_text(dc, l, x + rad * t.cos(), y + 0.8 + rad * t.sin(), Color { a: a * c.a * shadow.a, ..shadow })?;
         }
     }
     draw_text(dc, l, x, y, c)

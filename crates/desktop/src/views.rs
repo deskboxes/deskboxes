@@ -503,7 +503,7 @@ fn rf(x: Rect) -> deskboxes_render::RectF {
 }
 
 impl App {
-    fn text_at(&self, dc: &deskboxes_render::Dc, text: &str, x: f32, y: f32, w: f32, lines: u32, right: bool, c: deskboxes_render::Color, shadow: bool) -> deskboxes_render::R<()> {
+    fn text_at(&self, dc: &deskboxes_render::Dc, text: &str, x: f32, y: f32, w: f32, lines: u32, right: bool, c: deskboxes_render::Color, shadow: Option<deskboxes_render::Color>) -> deskboxes_render::R<()> {
         if text.is_empty() || w < 8.0 {
             return Ok(());
         }
@@ -522,8 +522,8 @@ impl App {
             }
         };
         let x = if right { x + (w - deskboxes_render::text_width(&l)).max(0.0) } else { x };
-        if shadow {
-            deskboxes_render::draw_text_shadowed(dc, &l, x, y, c)
+        if let Some(shade) = shadow {
+            deskboxes_render::draw_text_with_shadow(dc, &l, x, y, c, shade)
         } else {
             deskboxes_render::draw_text(dc, &l, x, y, c)
         }
@@ -531,7 +531,7 @@ impl App {
 
     /// Details: date, type and size in their columns; Tiles: type and size under the name.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint_item_texts(&self, dc: &deskboxes_render::Dc, k: &ItemKey, cell: Rect, label: Rect, m: &Metrics, c: deskboxes_render::Color, shadow: bool) -> deskboxes_render::R<()> {
+    pub fn paint_item_texts(&self, dc: &deskboxes_render::Dc, k: &ItemKey, cell: Rect, label: Rect, m: &Metrics, c: deskboxes_render::Color, shadow: Option<deskboxes_render::Color>) -> deskboxes_render::R<()> {
         if self.hides_names() {
             return Ok(());
         }
@@ -560,15 +560,15 @@ impl App {
         let ty = y + (DETAILS_HEAD - self.line_h) / 2.0 - 1.0;
         let cols = details_cols(m.cell_w);
         let l = self.lang;
-        self.text_at(dc, t(l, S::ColName), x0 + 28.0, ty, cols.name_w, 1, false, c, false)?;
+        self.text_at(dc, t(l, S::ColName), x0 + 28.0, ty, cols.name_w, 1, false, c, None)?;
         if let Some(x) = cols.date {
-            self.text_at(dc, t(l, S::ColModified), x0 + x, ty, COL_DATE - 10.0, 1, false, c, false)?;
+            self.text_at(dc, t(l, S::ColModified), x0 + x, ty, COL_DATE - 10.0, 1, false, c, None)?;
         }
         if let Some(x) = cols.kind {
-            self.text_at(dc, t(l, S::ColType), x0 + x, ty, COL_TYPE - 10.0, 1, false, c, false)?;
+            self.text_at(dc, t(l, S::ColType), x0 + x, ty, COL_TYPE - 10.0, 1, false, c, None)?;
         }
         if let Some(x) = cols.size {
-            self.text_at(dc, t(l, S::ColSize), x0 + x, ty, COL_SIZE - 10.0, 1, true, c, false)?;
+            self.text_at(dc, t(l, S::ColSize), x0 + x, ty, COL_SIZE - 10.0, 1, true, c, None)?;
         }
         let sep = deskboxes_render::Color { a: text.a * 0.14 * a, ..text };
         deskboxes_render::fill_rect(dc, rf(Rect::new(b.rect.x + 8.0, y + DETAILS_HEAD - 1.0, b.rect.w - 16.0, 1.0)), sep)

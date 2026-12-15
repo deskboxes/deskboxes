@@ -408,7 +408,7 @@ pub struct Layer {
 enum What {
     Fill(Shape, Paint),
     Stroke(Shape, Paint, f32, Option<ID2D1StrokeStyle>),
-    Masked { mask: Bitmap, dst: RectF, paint: Paint },
+    Masked { mask: Bitmap, dst: RectF, src: Option<RectF>, paint: Paint },
     Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32 },
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>> },
     /// Recorded drawing over soft dark shadows of itself.
@@ -644,8 +644,8 @@ impl Dc {
         self.draw(What::Stroke(s, p, width, style.cloned()))
     }
 
-    pub fn masked(&self, mask: &Bitmap, dst: RectF, paint: Paint) -> R<()> {
-        self.draw(What::Masked { mask: mask.clone(), dst, paint })
+    pub fn masked(&self, mask: &Bitmap, dst: RectF, src: Option<RectF>, paint: Paint) -> R<()> {
+        self.draw(What::Masked { mask: mask.clone(), dst, src, paint })
     }
 
     pub fn bitmap(&self, b: &Bitmap, dst: RectF, src: Option<RectF>, alpha: f32) {
@@ -708,7 +708,13 @@ impl What {
         match self {
             What::Fill(s, p) => p.hash(s.hash(h.u(1))),
             What::Stroke(s, p, w, st) => p.hash(s.hash(h.u(2))).f(*w).u(st.as_ref().map_or(0, |s| s.as_raw() as u64)),
-            What::Masked { mask, dst, paint } => paint.hash(h.u(11).u(mask.as_raw() as u64).rect(*dst)),
+            What::Masked { mask, dst, src, paint } => {
+                let h = paint.hash(h.u(11).u(mask.as_raw() as u64).rect(*dst));
+                match src {
+                    Some(s) => h.rect(*s),
+                    None => h,
+                }
+            }
             What::Bitmap { b, dst, src, alpha } => {
                 let h = h.u(3).u(b.as_raw() as u64).rect(*dst).f(*alpha);
                 match src {
@@ -784,12 +790,12 @@ impl What {
                         Shape::Path(g) => dc.DrawGeometry(&g.g, &b, *w, style),
                     }
                 }
-                What::Masked { mask, dst, paint } => {
+                What::Masked { mask, dst, src, paint } => {
                     let brush = paint.brush(dc)?;
                     // FillOpacityMask requires aliased geometry. The bitmap itself supplies edge coverage.
                     let aa = dc.GetAntialiasMode();
                     dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-                    dc.FillOpacityMask(mask, &brush, Some(dst), None);
+                    dc.FillOpacityMask(mask, &brush, Some(dst), src.as_ref().map(|r| r as *const _));
                     dc.SetAntialiasMode(aa);
                 }
                 What::Bitmap { b, dst, src, alpha } => {

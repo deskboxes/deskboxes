@@ -92,6 +92,20 @@ pub fn blend_text(c: Color, strength: f32) -> Color {
     mix(WHITE, c, 0.21 * (1.0 - original(strength)))
 }
 
+/// Names sit closer to the icon shades than the title. Sample behind the
+/// letters themselves and keep a little more opacity over bright wallpaper.
+pub fn blend_name(wall: Color, strength: f32) -> Color {
+    let tint = 0.32 * (1.0 - original(strength));
+    let opacity = 1.0 - (0.50 - 0.12 * luma(wall)) * strength;
+    Color { a: opacity, ..mix(WHITE, wall, tint) }
+}
+
+/// Fade toward a deep shade of the same wallpaper sample as the lettering.
+pub fn blend_shadow(wall: Color, strength: f32) -> Color {
+    let tint = 0.32 * (1.0 - original(strength));
+    Color { a: 1.0 - 0.24 * strength, ..shade(wall, tint) }
+}
+
 /// Recolored icons (tinted, blended into the wallpaper's color), by icon id, color and kind:
 /// held to a byte budget, the ones used longest ago going first (a few at a time, so icons in
 /// view are kept), and those of icons that are gone let go.
@@ -391,6 +405,27 @@ mod tests {
             assert!(ramp.windows(2).all(|pair| luma(pair[1]) > luma(pair[0])));
             assert!((luma(ramp[4]) - luma(c)).abs() > 0.2);
         }
+    }
+
+    #[test]
+    fn names_pick_up_wallpaper_hue_and_fade_without_losing_their_highlights() {
+        let pink = rgba(209, 42, 124, 1.0);
+        let blue = rgba(36, 90, 215, 1.0);
+        let a = blend_name(pink, 0.8);
+        let b = blend_name(blue, 0.8);
+        assert!(a.r > a.b && b.b > b.r);
+        assert!(a.r.min(a.g).min(a.b) > 0.68 && (0.6..0.7).contains(&a.a));
+        assert!(blend_name(WHITE, 1.0).a > blend_name(blue, 1.0).a);
+        assert_eq!(blend_name(pink, 0.0), WHITE);
+    }
+
+    #[test]
+    fn shadow_takes_the_same_hue_but_stays_darker() {
+        let wall = rgba(211, 61, 108, 1.0);
+        let shadow = blend_shadow(wall, 0.8);
+        assert!(shadow.r > shadow.b && shadow.b > shadow.g);
+        assert!(luma(shadow) < luma(wall) && shadow.a < 1.0);
+        assert_eq!(blend_shadow(wall, 0.0), rgba(0, 0, 0, 1.0));
     }
 
     #[test]
