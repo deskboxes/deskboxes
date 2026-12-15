@@ -9,11 +9,11 @@ python tools/art/previews.py
 
 The debug build reads an explicit fixture in a temporary profile on a private Windows desktop. It records display lists with the app’s actual box, icon, search, widget and wallpaper painters. No screenshots, personal files or Explorer changes are needed. The clock and calendar show the time of the build. Only English sample data appears in the illustrations.
 
-The script adds the pointer, keycaps and transitions. The saved layout thumbnail, example app window and incoming spreadsheet are illustrative. Page and tile videos use identical timings at 30 fps. Posters come from each encoded first frame. Use `--reuse` to re-encode from existing PNGs in `tools/art/out` after editing just the motion. Rebuild the shell host to copy the results.
+The script adds the pointer, keycaps and transitions. The saved layout card, split views, file routes, keycaps and example Photos window are illustrations. Pointer targets come from the desktop’s hit rectangles in targets.json and targets_l.json. Keep the initial frames legible with motion disabled. The two sides of each feature toggle and its corresponding tile intentionally share a scene. Page and tile videos use identical timings at 30 fps. Posters come from each encoded first frame. Use `--reuse` to re-encode from existing PNGs in `tools/art/out` after editing just the motion. Rebuild the shell host to copy the results.
 
 ## Photography
 
-Nature photographs from [Unsplash](https://unsplash.com/license), framed once at 16∶9 and adjusted for exposure.
+Nature photographs from [Unsplash](https://unsplash.com/license), framed at 16∶9 (32∶9 for Home) and adjusted for exposure. WALLS in previews.py pairs the dark and light photographs by feature.
 
 * ridge — [Dmytro Koplyk](https://unsplash.com/photos/layered-blue-mountains-under-a-cloudy-sky-ODcUS4Nqhjg)
 * peaks — [Marek Piwnicki](https://unsplash.com/photos/a-mountain-range-covered-in-snow-at-sunset-ycHhgGJuvhE)
@@ -25,3 +25,37 @@ Nature photographs from [Unsplash](https://unsplash.com/license), framed once at
 * spring — [Arinal Izzah](https://unsplash.com/photos/blooming-cherry-trees-in-a-scenic-park-with-mountains-7yJsSalH-zw)
 * alpine — [Jade Gray](https://unsplash.com/photos/snow-capped-mountains-at-sunset-with-a-sunlit-peak-Mz_I12pSad8)
 * meadow — [carlo marzetti](https://unsplash.com/photos/a-grassy-field-with-trees-and-hills-in-the-background-j5zuMYe4oeE)
+* orchard — [De An Sun](https://unsplash.com/photos/pink-cherry-blossoms-on-dark-background-Nckk1H_yrOY)
+* petals — [AJ](https://unsplash.com/photos/pink-flowers-McsNra2VRQQ)
+* milkyway — [Ryan Hutton](https://unsplash.com/photos/worms-eye-view-of-trees-during-night-time-Jztmx9yqjBw)
+* silk — [Guillaume Galtier](https://unsplash.com/photos/white-clouds-3YrppYQPoCI)
+* cascade — [Robert Lukeman](https://unsplash.com/photos/waterfalls-at-daytime-zNN6ubHmruI)
+* terraces — [Jade Gray](https://unsplash.com/photos/a-green-valley-with-hills-TQNsFUXLjh0)
+* sand — [Mike Iukhtenko](https://unsplash.com/photos/sand-dune-zuueig1w8WI)
+* pines — [Kyle Glenn](https://unsplash.com/photos/green-leafed-pine-trees-SrASYZZpyjw)
+* mist — [Philipp](https://unsplash.com/photos/a-foggy-forest-filled-with-lots-of-trees-upR8raSXvwg)
+* afterglow — [Ernest Brillo](https://unsplash.com/photos/clouds-illuminated-with-sunlight-at-sunset-Qi8CvonsYnM)
+* lagoon — [Johny Goerend](https://unsplash.com/photos/green-pine-trees-near-lake-and-mountain-under-blue-sky-during-daytime-d1RdmSz2K4U)
+* maples — [Konstantin Dyadyun](https://unsplash.com/photos/brown-trees-on-brown-field-during-daytime-50hhiZf9vI0)
+* sunbeam — [Johannes Plenio](https://unsplash.com/photos/forest-heat-by-sunbeam-RwHv7LgeC7s)
+* horizon — [Philipp](https://unsplash.com/photos/a-view-of-a-mountain-range-at-sunset-Lmp2tMIY0bE)
+* gypsum — [Royce Fonseca](https://unsplash.com/photos/white-sand-dunes-with-a-distant-mountain-range-48bRZya67Po)
+* aurora — [Federico Di Dio photography](https://unsplash.com/photos/green-aurora-lights-during-night-time-JWHSIG1kM2c)
+* lupines — [Look Up Look Down Photography](https://unsplash.com/photos/turquoise-lake-with-purple-and-white-lupins-in-foreground-JUx3hPMNXLg)
+* swell — [William Veitch](https://unsplash.com/photos/a-powerful-ocean-wave-breaking-with-white-spray-bFXSxCJhzY0)
+* tide — [Matt Paul Catalano](https://unsplash.com/photos/white-and-blue-ocean-waves-0QEG_xOoY7Y)
+* stars — [Chan Hoi](https://unsplash.com/photos/milky-way-over-dark-mountain-silhouettes-uj-w-v7OFT4)
+* lavender — [Antony BEC](https://unsplash.com/photos/lavender-fields-in-valensole-france-nD9tEn63suc)
+* night — [enrico bet](https://unsplash.com/photos/landscape-photography-of-mountain-range-at-night-TSw0ua31yeQ)
+* sea — [Matt Hardy](https://unsplash.com/photos/body-of-water-under-sky-6ArTTluciuA)
+* violet — [Héctor J. Rivas](https://unsplash.com/photos/a-beautiful-lavender-field-at-sunset-with-distant-mountains-vRLz5so6Zok)
+* forest — [Jeffrey  Workman](https://unsplash.com/photos/long-exposure-photo-of-lake-with-waterfall-at-daytime-YvkH8R1zoQM)
+* green — [Dawid Zawiła](https://unsplash.com/photos/panorama-photography-of-green-hills-L3sh5N6Lqzo)
+* midnight — [Jackson Hendry](https://unsplash.com/photos/silhouette-of-trees-near-body-of-water-under-sky-with-stars-eodA_8CTOFo)
+* grass — [Spencer DeMera](https://unsplash.com/photos/lush-green-rolling-hills-under-a-cloudy-blue-sky-qZ4XVhpXGKQ)
+* brook — [Mike Lewis HeadSmart Media](https://unsplash.com/photos/waterfall-at-daytime-waAAaeC9hns)
+* sahara — [Wolfgang Hasselmann](https://unsplash.com/photos/rolling-sand-dunes-in-desert-landscape-pVr6wvUneMk)
+* flower — [Kiriakos Verros](https://unsplash.com/photos/delicate-pink-cherry-blossoms-on-a-branch-YljyOLIE_N0)
+* pool — [Char Beck](https://unsplash.com/photos/lake-and-mountain-landscape-photographyh-tfuqe_2T7_s)
+* reflection — [Pascal Debrunner](https://unsplash.com/photos/lake-reflecting-trees-and-mountains-at-sunset-_JS8-6Nm_6o)
+* harvest — [Irina Iriser](https://unsplash.com/photos/landscape-photo-of-grass-field-during-dusk-2KE91Ne4rwM)

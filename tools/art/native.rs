@@ -50,6 +50,7 @@ impl App {
         }
         self.items_gen += 1;
         let mut last = "";
+        let mut targets = Vec::new();
         for (i, f) in data["frames"].as_array().unwrap().iter().enumerate() {
             let path = f["wall"].as_str().unwrap();
             if path != last {
@@ -75,10 +76,31 @@ impl App {
             self.settings.icons.blend = f["blend"] == true;
             self.settings.icons.blend_boxes = f["icons_only"] != true;
             self.settings.privacy.on = f["privacy"] == true;
+            self.hover_hdr = f["tab_hover"]
+                .as_u64()
+                .map(|n| (201, Some(n as usize), false));
+            self.folder_back_hover = (f["back_hover"] == true).then_some(201);
+            self.hover = f["item_hover"].as_str().map(|name| ItemKey(name.into()));
+            self.az_at = None;
+            self.az_ind = None;
             self.open_t.clear();
             self.scroll.clear();
-            if let Some(y) = f["scroll"].as_f64() {
-                self.scroll.insert(201, y as f32);
+            if let Some(to) = f["jump"].as_str() {
+                // Both the click coordinates and the scroll distance come
+                // from the live index, including its dividers and end clamp.
+                let b = &self.layout.boxes[0];
+                let sections = self.az_sections(b).ok_or("missing A-Z sections")?;
+                let y = |letter: &str| -> Result<f32, &'static str> {
+                    let s = sections
+                        .iter()
+                        .find(|s| Some(s.letter) == letter.chars().next())
+                        .ok_or("letter absent")?;
+                    Ok(s.y.min(self.max_scroll(b)))
+                };
+                let from = y(f["from"].as_str().ok_or("no starting letter")?)?;
+                let t = f["progress"].as_f64().unwrap_or(1.0) as f32;
+                self.scroll.insert(201, from + (y(to)? - from) * t);
+                self.az_at = Some((201, to.chars().next().unwrap()));
             }
             self.settings.icons.blend_strength = f["strength"].as_f64().unwrap_or(0.8) as f32;
             if let Some(t) = f["open"].as_f64() {
@@ -87,21 +109,55 @@ impl App {
             self.ensure_backdrops();
             let query = f["query"].as_str().unwrap_or("");
             self.settings.search.field = f["query"].is_string();
-            self.search.open = !query.is_empty();
+            self.search.open = !query.is_empty() || f["focus"] == true;
+            self.search.hover_x = f["clear_hover"] == true;
+            self.search.hover = self.search.hover_x || f["field_hover"] == true;
+            self.search.hover_t = Instant::now() - Duration::from_secs(2);
             self.search.focused = self.search.open;
             self.search.ed = TextEdit::new(query);
             self.search.open_t = Instant::now() - Duration::from_secs(2);
             self.update_search();
             self.search.panel_t = self.search.open_t;
-            self.search.dim_t = self.search.open.then_some(self.search.open_t);
+            self.search.dim_t = (!query.is_empty()).then_some(self.search.open_t);
             for (k, cell, bx) in self.cells_in_view() {
                 self.prep_label(&k, cell, bx);
             }
+            // The animations target the same rectangles used for input.
+            // Report DIPs, with the pointer hotspot at the origin of its path.
+            let mut marks = std::collections::BTreeMap::new();
+            if self.settings.search.field {
+                marks.insert("field".to_string(), self.pill_rect());
+                if !query.is_empty() {
+                    marks.insert("clear".to_string(), self.pill_clear_rect());
+                }
+            }
+            for b in &self.layout.boxes {
+                marks.insert(format!("box{}", b.id), self.shown_rect(b));
+                marks.insert(format!("title{}", b.id), self.title_area(b));
+                for (n, tab) in self.header_layout(b).tabs.into_iter().enumerate() {
+                    marks.insert(format!("tab{}-{n}", b.id), tab);
+                }
+                for (c, _, rect) in self.az_letters(b) {
+                    marks.insert(format!("letter{c}"), rect);
+                }
+                if let Some(rect) = self.folder_back_rect(b) {
+                    marks.insert("back".to_string(), rect);
+                }
+            }
+            for (k, cell, bx) in self.cells_in_view() {
+                let (icon, _) = self.item_parts(&k, cell, false, &self.metrics_of(bx));
+                marks.insert(format!("icon{}", k.0), icon);
+            }
+            for widget in &self.layout.widgets {
+                marks.insert(widget.kind.clone(), self.widget_rect(widget));
+            }
+            targets.push(marks);
             self.make_shadows();
             let list = r::List::new(&self.gpu.rdc, 640., 360., |dc| self.paint(dc))?;
             let pixels = list.pixels(&self.gpu, 2., 1280, 720)?;
             std::fs::write(dir.join(format!("{i}.bgra")), pixels)?;
         }
+        std::fs::write(dir.join("targets.json"), serde_json::to_vec(&targets)?)?;
         Ok(())
     }
 }

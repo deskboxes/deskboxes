@@ -18,14 +18,41 @@ OUT = ART / "out"
 DEST = ROOT / "res/settings"
 FPS = 30
 SIZE = (1280, 720)
+FRAMES = 180
+WALLS = {
+    "home": ("orchard", "petals"),
+    "boxes": ("alpine", "spring"),
+    "tabs": ("milkyway", "silk"),
+    "rollup": ("reflection", "cascade"),
+    "rules": ("terraces", "sand"),
+    "az": ("pines", "mist"),
+    "blend": ("afterglow", "lagoon"),
+    "folder": ("maples", "sunbeam"),
+    "above": ("harvest", "gypsum"),
+    "hide": ("aurora", "lupines"),
+    "saved": ("ridge", "peaks"),
+    "pages": ("swell", "tide"),
+    "search": ("stars", "lavender"),
+    "locks": ("horizon", "dawn"),
+    "privacy": ("night", "sea"),
+    "widgets": ("violet", "meadow"),
+    "icons": ("forest", "green"),
+    "look": ("midnight", "grass"),
+    "colors": ("brook", "sahara"),
+    "photos": ("flower", "pool"),
+}
 APPS = "Chrome Spotify Discord Code Terminal Notepad Photos Deskboxes"
 DOCS = "Report Budget Pitch Meeting Plan Contract"
-CREATE = "Blender Camera VLC Obsidian Firefox Steam"
+CREATE = "Blender Photos VLC Obsidian Firefox Steam"
 FOLDERS = "Art Music Projects Travel Games Archive"
-AZ = "Archive Art Blender Budget Calculator Camera Chrome Code Discord Excel Firefox Games Meeting Music Notepad Obsidian Photos Pitch Plan Projects Report Spotify Steam Terminal Travel Word Xbox"
+AZ = "Archive Art Blender Budget Calculator Chrome Code Contract Deskboxes Discord Firefox Games Meeting Music Notepad Obsidian Photos Pitch Plan Projects Report Spotify Steam Terminal Travel Word Xbox"
 
 
-def icons():
+def wallpaper(name, light):
+    return ART / "nature" / (WALLS[name][int(light)] + ".jpg")
+
+
+def icons(frames):
     sources = {"Deskboxes": ROOT / "res/deskboxes-256.png"}
     for path in sorted((ART / "icons").glob("*.png")):
         name = path.stem.split(".")[0].removeprefix("folder_")
@@ -33,24 +60,16 @@ def icons():
             continue
         name = {"Google Chrome": "Chrome", "VS Code": "Code"}.get(name, name)
         sources[name] = path
-    names = set(
-        (
-            APPS
-            + " "
-            + DOCS
-            + " "
-            + CREATE
-            + " "
-            + FOLDERS
-            + " "
-            + AZ
-            + " Website Scans Notes Receipt Taxes Data"
-        ).split()
-    )
+    names = set()
+    for scene in frames.values():
+        for group in scene["boxes"]:
+            for tab in group["tabs"]:
+                names.update(tab["items"])
+    assert "Camera" not in names, "Omit the legacy Camera icon"
     return {name: str(sources[name]) for name in sorted(names)}
 
 
-def box(title, names, x=150, y=64, w=340, h=232, id=201, color=None, **opts):
+def box(title, names, x=150, y=64, w=340, h=242, id=201, color=None, **opts):
     style = {"blur": 40}
     if color:
         style.update(color=dict(zip("rgba", (*color, 255))), opacity=0.56)
@@ -70,159 +89,251 @@ def ease(x):
 
 
 def scenes(light):
+    photos = list(itertools.chain.from_iterable(WALLS.values()))
+    assert len(photos) == len(set(photos)), (
+        "Choose a distinct wallpaper for each theme and feature"
+    )
     result = {}
 
-    def add(name, pair, *boxes, widgets=(), **kwargs):
-        wall = ART / "nature" / (pair.split()[int(light)] + ".jpg")
-        result[name] = dict(wall=str(wall), boxes=boxes, widgets=widgets, **kwargs)
+    def add(name, feature, *boxes, widgets=(), **kwargs):
+        assert name not in result
+        result[name] = dict(
+            wall=str(wallpaper(feature, light)), boxes=boxes, widgets=widgets, **kwargs
+        )
 
-    pink = "sakura bloom"
-    blue = "ridge peaks"
-    field = "dusk meadow"
-    lake = "lake dawn"
-    snow = "alpine spring"
-    apps = box("Apps", APPS)
-    left = box("Apps", "Chrome Spotify Discord Terminal Code Notepad", 45, 64, 264)
-    right = box("Projects", DOCS, 331, 64, 264, id=202)
-    design = box("Studio", CREATE, 331, 64, 264, id=202, color=(116, 83, 166))
-    folders = box("Folders", FOLDERS, 45, 64, 264)
-    add("boxes", blue, left, right)
-    add("icons", snow, apps)
-    add("look", lake, folders, design)
-    add("home", blue, left, right)
-    add("colors", pink, apps)
-    add("violet", pink, box("Apps", APPS, color=(118, 76, 177)))
-    add("teal", pink, box("Apps", APPS, color=(21, 135, 138)))
+    rose = (255, 225, 230) if light else (71, 34, 57)
+    blue = (205, 229, 255) if light else (29, 61, 101)
+    lilac = (229, 216, 255) if light else (74, 47, 105)
+    essentials = "Chrome Spotify Discord Terminal Code Deskboxes"
+    add(
+        "home",
+        "home",
+        box("Apps", essentials, 70, 44, 264),
+        box(
+            "Studio",
+            "Blender Photos Obsidian Notepad",
+            352,
+            85,
+            188,
+            id=202,
+            color=rose,
+        ),
+    )
+    left = box("Apps", essentials, 44, 64, 264)
+    right = box("Projects", DOCS, 332, 64, 264, id=202)
+    add("boxes", "boxes", left, right)
+    add("icons", "icons", box("Favorites", APPS))
+    add(
+        "look",
+        "look",
+        box("Folders", FOLDERS, 44, 64, 264),
+        box("Studio", CREATE, 332, 64, 264, id=202, color=lilac),
+    )
+    for key, color in [
+        ("colors", None),
+        ("violet", lilac),
+        ("teal", (184, 242, 235) if light else (15, 99, 102)),
+    ]:
+        add(
+            key,
+            "colors",
+            box(
+                "Tools",
+                "Calculator Settings Notepad Terminal Code Deskboxes",
+                188,
+                64,
+                264,
+                color=color,
+            ),
+        )
     for i, tab in enumerate(["tabs", "tabs2", "tabs3"]):
-        group = box("Apps", APPS)
-        group["tabs"] += [
-            {"id": 212, "title": "Projects", "items": DOCS.split()},
-            {"id": 213, "title": "Folders", "items": FOLDERS.split()},
-        ]
+        group = box("Apps", APPS, 120, 59, 400)
+        for j, (title, items, color) in enumerate(
+            [
+                ("Work", DOCS + " Resume Data", blue),
+                ("Library", FOLDERS + " Website Scans", lilac),
+            ]
+        ):
+            group["tabs"].append(
+                {
+                    "id": 212 + j,
+                    "title": title,
+                    "items": items.split(),
+                    "settings": {"style": box("", "", color=color)["style"]},
+                }
+            )
         group["active_tab"] = i
-        for tab_model, rgb in zip(group["tabs"][1:], [(49, 119, 166), (141, 85, 134)]):
-            tab_model["settings"] = {"style": box("", "", color=rgb)["style"]}
-        add(tab, lake, group)
-    add("az", blue, box("Library", AZ, 140, 24, 360, 312, az=True))
-    for j, (start, end) in enumerate([(0, 240), (240, 1200), (1200, 0)]):
-        for i in range(1, 8):
+        add(tab, "tabs", group)
+        add(tab + "Hover", "tabs", group, tab_hover=(i + 1) % 3)
+    library = box("Library", AZ, 140, 22, 360, 316, az=True)
+    add("az", "az", library)
+    for j, (start, end) in enumerate([("A", "C"), ("C", "P"), ("P", "A")]):
+        for i in range(10):
             add(
                 f"jump{j}_{i}",
-                blue,
-                box("Library", AZ, 140, 24, 360, 312, az=True),
-                scroll=start + (end - start) * ease(i / 7),
+                "az",
+                library,
+                jump=end,
+                progress=ease(i / 9),
+                **{"from": start},
             )
-    for name in ["blend", "blended", "icons_only"]:
-        add(
-            name,
-            blue,
-            left,
-            right,
-            blend=name != "blend",
-            icons_only=name == "icons_only",
-        )
-    for level in [40, 100]:
-        for name in ["blended", "icons_only"]:
+    for level in [80, 40, 100]:
+        for variant in ["blended", "icons_only"]:
             add(
-                name + str(level),
-                blue,
+                variant + ("" if level == 80 else str(level)),
+                "blend",
                 left,
                 right,
                 blend=True,
-                icons_only=name == "icons_only",
+                icons_only=variant == "icons_only",
                 strength=level / 100,
             )
+    add("blend", "blend", left, right)
     for name in ["privacy", "masked"]:
-        add(name, lake, left, right, privacy=name == "masked")
-    add("rollup", field, apps)
-    for i in range(1, 10):
-        add(f"roll{i}", field, dict(apps, rolled_up=True), open=1 - i / 9)
-    add("pages", pink, left, right)
-    add("pages2", pink, folders, design)
-    add("blank", pink)
-    add("hide", lake, left, right)
-    add("empty", lake)
-    add("above", blue, left, right)
-    add("back", blue)
-    add("plain", field)
-    add("saved", field, left, right)
+        add(
+            name,
+            "privacy",
+            box(
+                "Documents",
+                "Resume Budget Contract Receipt Taxes Journal",
+                188,
+                64,
+                264,
+            ),
+            privacy=name == "masked",
+        )
+    media = box("Media", "Photos Spotify Steam VLC Xbox Discord", 50, 51, 264)
+    closed = box("Tools", "Code Terminal Notepad", 352, 51, 238, id=202, rolled_up=True)
+    add("rollup", "rollup", media, closed)
+    for i in range(1, 11):
+        add(
+            f"roll{i}",
+            "rollup",
+            dict(media, rolled_up=True),
+            closed,
+            open=1 - ease(i / 10),
+        )
+    add(
+        "pages",
+        "pages",
+        box("Work", DOCS, 88, 52, 264),
+        box("Tools", "Code Terminal Notepad Deskboxes", 370, 52, 182, id=202),
+    )
+    add(
+        "pages2",
+        "pages",
+        box("Play", "Xbox Steam Discord Spotify", 150, 25, 340, 144, color=lilac),
+        box("Watch", "Photos VLC Firefox Telegram", 150, 179, 340, 144, id=202),
+    )
+    add("blank", "pages")
+    add(
+        "hide",
+        "hide",
+        box("Apps", essentials, 28, 58, 264),
+        box("Files", FOLDERS, 350, 58, 264, id=202),
+    )
+    add("empty", "hide")
+    add(
+        "above",
+        "above",
+        box("Create", CREATE, 62, 54, 264),
+        box("Recent", "Music Projects Report Plan", 392, 54, 186, id=202),
+    )
+    add("back", "above")
+    add(
+        "saved",
+        "saved",
+        box("Apps", "Chrome Spotify Discord", 318, 38, 264, 142),
+        box("Work", "Report Budget Pitch", 318, 187, 264, 142, id=202, color=blue),
+    )
     add(
         "restored",
-        field,
-        box("Projects", DOCS, 45, 38, 264, id=202),
-        box("Apps", "Chrome Spotify Discord Terminal Code Notepad", 331, 90, 264),
+        "saved",
+        box("Apps", "Chrome Spotify Discord", 318, 14, 126, 332),
+        box("Work", "Report Budget Pitch", 458, 14, 126, 332, id=202, color=blue),
     )
-    add("rules", blue, box("Finances", "Budget Taxes Data", 300, 65, 264))
-    add("sorted", blue, box("Finances", "Budget Taxes Data Receipt", 300, 65, 264))
-    add(
-        "folder",
-        snow,
-        box(
-            "Projects",
-            "Website Scans Art Archive Budget Plan Pitch Report",
-            folder="C:\\Projects",
-        ),
+    add("emptyLayout", "saved")
+    for i in range(3):
+        add(
+            ["rules", "one", "sorted"][i],
+            "rules",
+            box(
+                "Spreadsheets",
+                ("Receipt " if i else "") + "Budget Data",
+                303,
+                33,
+                268,
+                144,
+            ),
+            box(
+                "Documents",
+                ("Resume " if i == 2 else "") + "Report Contract",
+                303,
+                191,
+                268,
+                144,
+                id=202,
+                color=blue,
+            ),
+        )
+    projects = box(
+        "Projects",
+        "Website Scans Art Archive Budget Plan Pitch Report",
+        folder=r"C:\Projects",
     )
-    add(
-        "inside",
-        snow,
-        box(
-            "Website",
-            "Code Terminal Chrome Notes",
-            folder="C:\\Projects",
-            folder_at="C:\\Projects\\Website",
-        ),
+    website = box(
+        "Website",
+        "Code Terminal Chrome Firefox Plan Budget Pitch Report",
+        folder=r"C:\Projects",
+        folder_at=r"C:\Projects\Website",
     )
-    add("locks", field, apps)
-    for i in range(1, 13):
-        t = ease(i / 12)
-        add(f"resize{i}", field, box("Apps", APPS, w=340 + 48 * t, h=232 + 32 * t))
+    add("folder", "folder", projects)
+    add("folderHover", "folder", projects, item_hover="Website")
+    add("inside", "folder", website)
+    add("insideHover", "folder", website, back_hover=True)
+    for i in range(21):
+        t = ease(i / 20)
+        add(
+            "locks" if not i else f"resize{i}",
+            "locks",
+            box("Apps", APPS, 126, 43, 340 + 65 * t, 242 + 31 * t),
+        )
     add(
         "locked",
-        field,
+        "locks",
         dict(
-            result["resize12"]["boxes"][0],
+            result["resize20"]["boxes"][0],
             locks={"position": True, "size": True, "icons": True, "tabs": True},
         ),
     )
-    for q in ["", "p", "ph", "pho", "phot", "photo"]:
-        add(
-            "search" + q,
-            blue,
-            box(
-                "Apps",
-                "Photos Code Discord Chrome Spotify Notepad Terminal Deskboxes",
-                150,
-                18,
-            ),
-            query=q,
-        )
-    for i in range(17):
-        x = 334 + 74 * ease(i / 16)
-        widgets = [
-            {
-                "id": 301,
-                "kind": "clock",
-                "rect": {"x": x, "y": 38, "w": 210, "h": 120},
-                "size": "s",
-                "opts": {"bg": "glass"},
-                "locked": False,
-            },
-            {
-                "id": 302,
-                "kind": "calendar",
-                "rect": {"x": 334, "y": 174, "w": 210, "h": 148},
-                "size": "s",
-                "opts": {},
-                "locked": False,
-            },
-        ]
-        add(
-            f"clock{i}" if i else "widgets",
-            pink,
-            box("Studio", CREATE, 52, 64, 264),
-            widgets=widgets,
-        )
+    apps = box("Favorites", "Photos Steam Blender Discord Code", 107, 10, 426, 142)
+    for query in ["", "p", "ph", "pho", "phot", "photo"]:
+        add("search" + query, "search", apps, query=query)
+    add("fieldHover", "search", apps, query="", field_hover=True)
+    add("focus", "search", apps, query="", focus=True)
+    add("clearHover", "search", apps, query="photo", clear_hover=True)
+    for i in range(25):
+        t = ease(i / 24)
+        widgets = []
+        for j, (kind, x, y) in enumerate(
+            [("clock", 101 + 35 * t, 74 + 62 * t), ("calendar", 335, 98)]
+        ):
+            widgets.append(
+                {
+                    "id": 301 + j,
+                    "kind": kind,
+                    "rect": {"x": x, "y": y, "w": 164, "h": 164},
+                    "size": "s",
+                    "opts": {"bg": "glass"},
+                    "locked": False,
+                }
+            )
+        add(f"clock{i}" if i else "widgets", "widgets", widgets=widgets)
+    for scene in result.values():
+        if scene["widgets"]:
+            assert not scene["boxes"], (
+                "Widget illustrations should only include widgets"
+            )
     return result
 
 
@@ -231,6 +342,11 @@ def render(light):
     suffix = "_l" if light else ""
     with tempfile.TemporaryDirectory(prefix="deskboxes-art-") as tmp:
         profile = Path(tmp)
+        # Render the boxes over the exact right half of the full-bleed banner.
+        hero = Image.open(wallpaper("home", light))
+        half = hero.crop((960, 0, 1920, 540)).resize(SIZE, Image.Resampling.LANCZOS)
+        half.save(profile / "banner.png")
+        frames["home"]["wall"] = str(profile / "banner.png")
         files = profile / "files"
         files.mkdir()
         (profile / "settings.json").write_text(
@@ -238,6 +354,7 @@ def render(light):
                 {
                     "language": "en",
                     "window": {"theme": "light" if light else "dark"},
+                    "look": {"title_size": 17},
                     "update": {"auto": False},
                     "setup_offered": True,
                 }
@@ -245,7 +362,11 @@ def render(light):
         )
         (profile / "frames.json").write_text(
             json.dumps(
-                {"light": light, "icons": icons(), "frames": list(frames.values())}
+                {
+                    "light": light,
+                    "icons": icons(frames),
+                    "frames": list(frames.values()),
+                }
             )
         )
         args = [
@@ -330,6 +451,10 @@ def render(light):
                     "RGBA", SIZE, f.read_bytes(), "raw", "BGRA"
                 ).convert("RGB")
                 im.save(OUT / (key + suffix + ".png"), compress_level=1)
+            targets = json.loads((profile / "targets.json").read_bytes())
+            (OUT / ("targets" + suffix + ".json")).write_text(
+                json.dumps(dict(zip(frames, targets, strict=True)))
+            )
         finally:
             user.CloseDesktop(wt.HANDLE(desk))
 
@@ -350,22 +475,22 @@ def mix(a, b, t):
     return a if t <= 0 else b if t >= 1 else Image.blend(a, b, t)
 
 
-def cursor(im, xy, pressed=(), resize=False):
+def cursor(im, xy, pressed=(), resize=False, held=False):
     # The tip and click cue share a single origin. Supersample only the pointer.
     S = 8
     tile = Image.new("RGBA", (64 * S, 64 * S))
     draw = ImageDraw.Draw(tile)
-    k = 1
+    k = 0.74 if held else 0.86
     for age in pressed:
-        if 0 <= age < 9:
-            t = age / 9
-            r = (4 + 12 * ease(t)) * S
+        if 0 <= age < 6:
+            t = age / 6
+            r = (4 + 7 * ease(t)) * S
             draw.ellipse(
-                (32 * S - r, 32 * S - r, 32 * S + r, 32 * S + r),
+                ((32 * S - r, 32 * S - r), (32 * S + r, 32 * S + r)),
                 outline=(255, 255, 255, round(210 * (1 - t))),
                 width=S,
             )
-            k = 1 - 0.14 * (1 - abs(2 * t - 1))
+            k *= 1 - 0.19 * (1 - abs(2 * t - 1))
     shape = (
         [
             (-12, -12),
@@ -399,61 +524,256 @@ def cursor(im, xy, pressed=(), resize=False):
     return out
 
 
-def follow(im, f, points, clicks=(), resize=False):
-    return cursor(im, path(f, points), [f - c for c in clicks], resize)
+def follow(im, f, rest, stops):
+    """Stop, press and release at the same hotspot, even for double clicks."""
+    points = [(0, *rest)]
+    clicks = []
+    for arrival, point, presses, departure in stops:
+        assert points[-1][0] < arrival <= presses[0] and presses[-1] + 6 <= departure
+        points.extend([(arrival, *point), (departure, *point)])
+        clicks.extend(presses)
+    points.append((FRAMES - 4, *rest))
+    visibility = max(at(f, a - 14, 6) - at(f, b + 3, 7) for a, _, _, b in stops)
+    return mix(im, cursor(im, path(f, points), [f - c for c in clicks]), visibility)
+
+
+def show_pointer(im, f, xy, pressed, resize=False):
+    visible = at(f, 12, 8) - at(f, 163, 9)
+    return mix(im, cursor(im, xy, (), resize, pressed), visible)
 
 
 def rounded(im, x, y, w, h, r, fill):
     ImageDraw.Draw(im).rounded_rectangle((x, y, x + w, y + h), radius=r, fill=fill)
 
 
+def panel(im, rect, light, radius=26):
+    x, y, w, h = rect
+    mask = Image.new("L", im.size)
+    rounded(mask, x, y + 9, w, h, radius, 83)
+    im.paste(
+        (0, 0, 0, 140) if im.mode == "RGBA" else "black",
+        (0, 0, *im.size),
+        mask.filter(ImageFilter.GaussianBlur(17)),
+    )
+    rounded(im, x, y, w, h, radius, "#ffffff" if light else "#53505d")
+    rounded(
+        im, x + 2, y + 2, w - 4, h - 4, radius - 2, "#f7f7fc" if light else "#22212b"
+    )
+
+
 def window(back, light):
     im = back.copy()
-    fg, bg, muted = (
-        ("#ffffff", "#f1f1f4", "#d4d7da")
-        if light
-        else ("#222329", "#292b31", "#45464e")
+    panel(im, (113, 47, 1054, 620), light, 18)
+    image = Image.open(wallpaper("photos", light)).resize(
+        (944, 531), Image.Resampling.LANCZOS
     )
-    rounded(im, 184, 80, 912, 560, 20, bg)
-    rounded(im, 188, 166, 904, 470, 16, fg)
-    d = ImageDraw.Draw(im)
-    icon = (
-        Image.open(ART / "icons/Notepad.png")
+    im.paste(image, (168, 117))
+    mark = (
+        Image.open(ART / "icons/Photos.png")
         .convert("RGBA")
-        .resize((46, 46), Image.Resampling.LANCZOS)
+        .resize((38, 38), Image.Resampling.LANCZOS)
     )
-    im.paste(icon, (216, 100), icon)
-    ink = "#25262a" if light else "white"
-    for r, w in enumerate([478, 690, 604, 644, 416]):
-        rounded(im, 238, 238 + r * 54, w, 13, 6, muted)
-    d.line((890, 123, 910, 123), fill=ink, width=2)
-    d.rectangle((966, 114, 984, 132), outline=ink, width=2)
-    for k in (-1, 1):
-        d.line((1041, 123 + 9 * k, 1059, 123 - 9 * k), fill=ink, width=2)
+    im.paste(mark, (142, 62), mark)
+    draw = ImageDraw.Draw(im)
+    fg = "#282635" if light else "white"
+    draw.text(
+        (200, 81),
+        "Photos",
+        font=ImageFont.truetype("seguisb.ttf", 26),
+        fill=fg,
+        anchor="lm",
+    )
+    for x, glyph in zip([960, 1040, 1120], "\ue921\ue922\ue8bb"):
+        draw.text(
+            (x, 81),
+            glyph,
+            font=ImageFont.truetype("SegoeIcons.ttf", 21),
+            fill=fg,
+            anchor="mm",
+        )
     return im
 
 
-def keys(im, labels, t, light):
+# A magnified illustration of the Settings layout map and restore action.
+RESTORE = (100, 435, 408, 92)
+
+
+def layout_card(im, recall, layouts, light, selected):
+    result = im.copy()
+    panel(result, (65, 153, 478, 414), light)
+    fg = "#201e2a" if light else "#faf9ff"
+    accent = "#6542a2" if light else "#c9afff"
+    draw = ImageDraw.Draw(result)
+    draw.text(
+        (126, 216),
+        "\ue81c",
+        font=ImageFont.truetype("SegoeIcons.ttf", 39),
+        fill=accent,
+        anchor="mm",
+    )
+    draw.text(
+        (170, 214),
+        "Studio" if recall == "restored" else "Work",
+        font=ImageFont.truetype("seguisb.ttf", 46),
+        fill=fg,
+        anchor="lm",
+    )
+    rounded(result, 100, 263, 408, 141, 14, "#e6e3ee" if light else "#363541")
+    for i, (x, y, w, h) in enumerate(layouts[recall]):
+        color = accent if i == 0 else ("#365995" if light else "#9ec4ff")
+        rounded(result, x, y, w, h, 7, color)
+        ink = "#ffffff" if light else "#3d3155"
+        rounded(result, x + w // 2 - 17, y + 6, 34, 4, 2, ink)
+        for j in range(3):
+            px = x + w * (j + 1) / 4 if recall == "saved" else x + w / 2
+            py = (
+                y + h * 0.64 if recall == "saved" else y + 13 + (h - 12) * (j + 0.5) / 3
+            )
+            rounded(result, round(px) - 8, round(py) - 8, 16, 16, 4, ink)
+    x, y, w, h = RESTORE
+    rounded(
+        result,
+        x,
+        y,
+        w,
+        h,
+        14,
+        ["#eceaf2", "#ded8ea", "#d2c8e5"][selected]
+        if light
+        else ["#3c3a49", "#53505e", "#62596f"][selected],
+    )
+    draw.text(
+        (x + w / 2, y + h / 2 - 2),
+        "Go back to this",
+        font=ImageFont.truetype("seguisb.ttf", 40),
+        fill=fg,
+        anchor="mm",
+    )
+    return result
+
+
+def file_rule(name, extension, origin, light):
+    """Show file type and destination together on the still, then route the file."""
+    tile = Image.new("RGBA", (570, 220))
+    panel(tile, (32, 30, 355, 150), light, 32)
+    icon = Image.open(ART / "icons" / (name + extension + ".png")).convert("RGBA")
+    tile.alpha_composite(icon.resize((118, 118), Image.Resampling.LANCZOS), (57, 46))
+    draw = ImageDraw.Draw(tile)
+    draw.text(
+        (188, 102),
+        extension,
+        anchor="lm",
+        font=ImageFont.truetype("seguisb.ttf", 54),
+        fill="#292839" if light else "#f5f4fb",
+    )
+    ink = "#332840" if light else "white"
+    draw.line((430, 105, 535, 105), fill=ink, width=10)
+    draw.line([(503, 71), (538, 105), (503, 139)], fill=ink, width=10, joint="curve")
+    return (
+        tile,
+        (origin[0] - 116, origin[1] - 105),
+        icon.resize((96, 96), Image.Resampling.LANCZOS),
+    )
+
+
+def route_file(before, after, origin, dest, icon, f):
+    """Make room for the incoming item before it reaches the first slot."""
+    if f <= 0:
+        return before
+    if f >= 30:
+        return after
+    out = before.copy()
+    # Slide the two complete native cells to the right as a unit. Extend
+    # their empty leading gutter until the inserted cell fades in.
+    cx, cy = map(round, dest)
+    dx = round(160 * at(f, 12, 10))
+    if dx:
+        left, top, bottom = cx - 80, cy - 53, cy + 112
+        row = before.crop((left, top, left + 320, bottom))
+        out.paste(row, (left + dx, top))
+        gutter = before.crop((left, top, left + 6, bottom))
+        out.paste(gutter.resize((dx, bottom - top)), (left, top))
+    x, y = (round(a + (b - a) * at(f, 0, 26)) - 48 for a, b in zip(origin, dest))
+    clean = out.copy()
+    out.paste(icon, (x, y), icon)
+    return mix(mix(clean, out, at(f, 0, 6)), after, at(f, 24, 6))
+
+
+def paste_boxes(dest, src, rects, offset=0):
+    for rect in rects:
+        x, y, w, h = [round(rect[k] * 2) for k in "xywh"]
+        mask = Image.new("L", (w, h))
+        rounded(mask, 0, 0, w - 1, h - 1, 16, 255)
+        dest.paste(src.crop((x, y, x + w, y + h)), (x + offset, y), mask)
+
+
+def keys(im, labels, t, light, top=615):
     if t <= 0:
         return im
     result = im.copy()
-    x = 640 - sum((len(s) * 18 + 52) for s in labels) // 2 + 5
+    x = 640 - sum((len(s) * 23 + 52) for s in labels) // 2 + 5
     for s in labels:
-        w = len(s) * 18 + 42
-        rounded(result, x, 615, w, 68, 14, "#f8f8fc" if light else "#21212a")
+        w = len(s) * 23 + 42
+        rounded(result, x, top, w, 76, 14, "#f8f8fc" if light else "#21212a")
         ImageDraw.Draw(result).text(
-            (x + w / 2, 648),
+            (x + w / 2, top + 37),
             s,
             anchor="mm",
-            font=ImageFont.truetype("seguisb.ttf", 30),
+            font=ImageFont.truetype("seguisb.ttf", 37),
             fill="#12111f" if light else "white",
         )
         x += w + 10
     return mix(im, result, t)
 
 
+def cue(im, light, x, y, symbol, text=""):
+    """Matching instructional keycaps. These sit outside the controls."""
+    result = im.copy()
+    font = ImageFont.truetype("seguisb.ttf", 43)
+    w = 112 + (round(font.getlength(text)) + 14 if text else 0)
+    x = round(x - w / 2)
+    panel(result, (x, y - 50, w, 100), light, 32)
+    draw = ImageDraw.Draw(result)
+    draw.text(
+        (x + 56, y),
+        symbol,
+        font=ImageFont.truetype("SegoeIcons.ttf", 52),
+        anchor="mm",
+        fill="#614290" if light else "#d7c3ff",
+    )
+    if text:
+        draw.text(
+            (x + 102, y - 2),
+            text,
+            font=font,
+            anchor="lm",
+            fill="#231e2b" if light else "#faf7ff",
+        )
+    return result
+
+
+def page_pair(wall, first, second, light):
+    """Two complete desktop pages, legible even when motion is disabled."""
+    im = wall.filter(ImageFilter.GaussianBlur(24)).point(lambda c: c * 0.63)
+    for x, scene in [(46, first), (702, second)]:
+        panel(im, (x - 7, 162, 546, 314), light, 22)
+        mask = Image.new("L", (532, 300))
+        rounded(mask, 0, 0, 531, 299, 14, 255)
+        im.paste(scene.resize((532, 300), Image.Resampling.LANCZOS), (x, 169), mask)
+    draw = ImageDraw.Draw(im)
+    draw.text(
+        (640, 318),
+        "↔",
+        fill="white",
+        font=ImageFont.truetype("seguisb.ttf", 90),
+        anchor="mm",
+    )
+    return keys(im, ["Alt", "← / →"], 1, light, top=531)
+
+
 def animation(name, light):
     suffix = "_l" if light else ""
+    geo = json.loads((OUT / ("targets" + suffix + ".json")).read_bytes())
     cache = {}
 
     def pic(key):
@@ -461,262 +781,251 @@ def animation(name, light):
             cache[key] = Image.open(OUT / (key + suffix + ".png")).convert("RGB")
         return cache[key]
 
+    def point(frame, target, fx=0.5, fy=0.5):
+        r = geo[frame][target]
+        return r["x"] + r["w"] * fx, r["y"] + r["h"] * fy
+
+    def rects(frame):
+        return [geo[frame][f"box{i}"] for i in [201, 202]]
+
     base = pic(name)
-    first = base
-    if name == "above":
+    if name == "hide":
+        # A split view shows exactly what disappears.
+        half = base.copy()
+        half.paste(pic("empty").crop((640, 0, 1280, 720)), (640, 0))
+        ImageDraw.Draw(half).line((640, 0, 640, 720), fill="#f6f2fc", width=4)
+        overview = cue(half, light, 640, 360, "\ue962", "2×")
+    elif name == "locks":
+        secured = cue(pic("locked"), light, 1010, 597, "\ue72e")
+    elif name == "privacy":
+        hidden = cue(pic("masked"), light, 914, 597, "\ued1a")
+    elif name == "folder":
+        inside = cue(pic("inside"), light, 640, 657, "\ue8b7", "Projects  ›  Website")
+    elif name == "above":
         app = window(pic("back"), light)
         front = app.point(lambda a: a * 0.72)
-        for x in (45, 331):
-            box = (2 * x, 128, 2 * x + 528, 592)
-            mask = Image.new("L", (528, 464))
-            rounded(mask, 0, 0, 527, 463, 16, 255)
-            front.paste(base.crop(box), box, mask)
-    if name == "rules":
-        badge = (
-            Image.open(ART / "icons/Receipt.xlsx.png")
-            .convert("RGBA")
-            .resize((96, 96), Image.Resampling.LANCZOS)
-        )
-    if name == "saved":
-        # A visual mnemonic for a saved arrangement. No fabricated menus.
-        stamp = base.copy()
-        rounded(stamp, 545, 605, 190, 108, 14, "#fdfdff" if light else "#1b1924")
-        stamp.paste(
-            pic("restored").resize((160, 90), Image.Resampling.LANCZOS), (560, 614)
-        )
-    # Start on an informative frame for people who turn animation off.
-    phase = {
-        "privacy": 48,
-        "search": 75,
-        "saved": 20,
-        "above": 44,
-        "az": 48,
-        "rollup": 55,
-        "locks": 86,
-    }.get(name, 0)
-    for frame in range(150):
-        f = (frame + phase) % 150
-        im = base
-        if name == "az":
-            for j, click in enumerate([26, 69, 111]):
-                if f > click:
-                    im = pic(f"jump{j}_{min(7, f - click)}")
-            im = follow(
-                im,
-                f,
-                [
-                    (0, 495, 218),
-                    (23, 217, 68),
-                    (37, 217, 68),
-                    (66, 369, 68),
-                    (81, 369, 68),
-                    (108, 179, 68),
-                    (122, 179, 68),
-                    (150, 495, 218),
-                ],
-                (26, 69, 111),
+        paste_boxes(front, base, rects("above"))
+    elif name == "pages":
+        overview = page_pair(pic("blank"), base, pic("pages2"), light)
+    elif name == "rules":
+        routes = []
+        for item, ext in [("Receipt", ".xlsx"), ("Resume", ".docx")]:
+            x, y = point("sorted", "icon" + item)
+            origin = (161, round(2 * y))
+            routes.append(
+                (*file_rule(item, ext, origin, light), origin, (2 * x, 2 * y))
             )
-        elif name == "tabs":
-            for tab, click in zip(["tabs2", "tabs3", "tabs"], [25, 69, 112]):
-                im = mix(im, pic(tab), at(f, click, 5))
+    elif name == "saved":
+        layouts = {}
+        for layout in ("saved", "restored"):
+            layouts[layout] = [
+                (
+                    round(128 + (r["x"] - 300) * 1.13),
+                    round(275 + r["y"] * 0.32),
+                    round(r["w"] * 1.13),
+                    round(r["h"] * 0.32),
+                )
+                for r in rects(layout)
+            ]
+        x, y, w, h = RESTORE
+        button = ((x + w * 0.83) / 2, (y + h * 0.62) / 2)
+    # Choose a stationary, informative frame for every still and loop seam.
+    phase = {
+        "privacy": 69,
+        "search": 82,
+        "above": 68,
+        "az": 62,
+        "locks": 108,
+        "folder": 78,
+        "colors": 51,
+    }.get(name, 0)
+    for frame in range(FRAMES):
+        f = (frame + phase) % FRAMES
+        im = base
+        if name == "search":
+            field = point("search", "field", 0.66)
+            clear = point("clearHover", "clear")
+            assert clear == point("searchphoto", "clear")
+            rest = (543, 228)
+            im = mix(im, pic("fieldHover"), at(f, 15, 4))
+            im = mix(im, pic("focus"), at(f, 25, 5))
+            for j, q in enumerate(["p", "ph", "pho", "phot", "photo"]):
+                im = mix(im, pic("search" + q), at(f, 38 + 7 * j, 3 if j < 2 else 1))
+            im = mix(im, pic("clearHover"), at(f, 106, 4))
+            im = mix(im, pic("focus"), at(f, 119, 5))
+            im = mix(im, base, at(f, 156, 6))
             im = follow(
                 im,
                 f,
+                rest,
                 [
-                    (0, 553, 225),
-                    (22, 294, 81),
-                    (39, 294, 81),
-                    (65, 384, 81),
-                    (80, 384, 81),
-                    (109, 197, 81),
-                    (124, 197, 81),
-                    (150, 553, 225),
+                    (19, field, [22], 31),
+                    (108, clear, [115], 127),
+                    (149, rest, [153], 162),
                 ],
-                (25, 69, 112),
+            )
+        elif name == "az":
+            stops = []
+            for j, (click, letter) in enumerate([(30, "C"), (84, "P"), (138, "A")]):
+                start = click - 6
+                if f >= click:
+                    im = pic(f"jump{j}_{max(0, min(9, f - click - 3))}")
+                stops.append(
+                    (start, point("az", "letter" + letter), [click], click + 18)
+                )
+            im = follow(im, f, (475, 23), stops)
+        elif name == "tabs":
+            stops = []
+            for tab, next_tab, click, n in [
+                ("tabs", "tabs2", 32, 1),
+                ("tabs2", "tabs3", 86, 2),
+                ("tabs3", "tabs", 140, 0),
+            ]:
+                im = mix(im, pic(tab + "Hover"), at(f, click - 8, 4))
+                im = mix(im, pic(next_tab), at(f, click + 3, 5))
+                stops.append(
+                    (click - 6, point(tab, "tab201-" + str(n)), [click], click + 15)
+                )
+            im = follow(im, f, (521, 126), stops)
+        elif name == "folder":
+            im = mix(im, pic("folderHover"), at(f, 23, 4))
+            im = mix(im, pic("inside"), at(f, 41, 6))
+            im = mix(im, inside, at(f, 48, 8) - at(f, 95, 8))
+            im = mix(im, pic("insideHover"), at(f, 110, 4))
+            im = mix(im, base, at(f, 125, 6))
+            im = follow(
+                im,
+                f,
+                (99, 185),
+                [
+                    (26, point("folder", "iconWebsite"), [31, 38], 49),
+                    (114, point("inside", "back"), [122], 133),
+                ],
             )
         elif name == "rollup":
-            step = min(9, max(0, f - 31), max(0, 98 - f))
+            step = max(0, min(10, f - 41, 124 - f))
             if step:
                 im = pic(f"roll{step}")
+            title = point("rollup", "title201", 0.31)
             im = follow(
                 im,
                 f,
-                [
-                    (0, 538, 178),
-                    (21, 329, 80),
-                    (36, 329, 80),
-                    (53, 516, 152),
-                    (69, 516, 152),
-                    (89, 324, 79),
-                    (111, 324, 79),
-                    (150, 538, 178),
-                ],
-                (25, 31),
-            )
-        elif name == "locks":
-            step = max(0, min(12, f - 24))
-            if step:
-                im = pic(f"resize{step}")
-            im = mix(im, pic("locked"), at(f, 63, 7))
-            im = mix(im, base, at(f, 125, 17))
-            im = follow(
-                im,
-                f,
-                [
-                    (0, 540, 228),
-                    (21, 488, 294),
-                    (24, 488, 294),
-                    (36, 536, 326),
-                    (42, 536, 326),
-                    (62, 513, 81),
-                    (75, 513, 81),
-                    (93, 324, 79),
-                    (97, 324, 79),
-                    (115, 394, 117),
-                    (150, 540, 228),
-                ],
-                (24, 97),
-                20 <= f < 43,
-            )
-        elif name == "widgets":
-            step = max(0, min(16, f - 30, 111 - f))
-            if step:
-                im = pic(f"clock{step}")
-            im = follow(
-                im,
-                f,
-                [
-                    (0, 295, 312),
-                    (24, 406, 59),
-                    (30, 406, 59),
-                    (46, 480, 59),
-                    (95, 480, 59),
-                    (111, 406, 59),
-                    (119, 406, 59),
-                    (150, 295, 312),
-                ],
-                (30, 95),
-            )
-        elif name == "folder":
-            im = mix(base, pic("inside"), at(f, 35, 7) - at(f, 106, 7))
-            im = follow(
-                im,
-                f,
-                [
-                    (0, 510, 216),
-                    (23, 200, 139),
-                    (45, 200, 139),
-                    (75, 235, 112),
-                    (101, 170, 80),
-                    (118, 170, 80),
-                    (150, 510, 216),
-                ],
-                (28, 35, 106),
+                (382, 177),
+                [(25, title, [31, 38], 51), (106, title, [132, 139], 150)],
             )
         elif name == "hide":
-            im = mix(base, pic("empty"), at(f, 32, 9) - at(f, 101, 9))
+            im = mix(base, pic("empty"), at(f, 42, 12) - at(f, 124, 12))
+            im = mix(overview, im, at(f, 3, 12) - at(f, 151, 13))
+            spot = (320, 190)
             im = follow(
                 im,
                 f,
-                [
-                    (0, 320, 172),
-                    (21, 435, 326),
-                    (42, 435, 326),
-                    (88, 203, 320),
-                    (111, 203, 320),
-                    (150, 320, 172),
-                ],
-                (26, 32, 95, 101),
+                (318, 301),
+                [(25, spot, [32, 39], 52), (108, spot, [114, 121], 134)],
             )
-        elif name == "privacy":
-            im = mix(base, pic("masked"), at(f, 24, 11) - at(f, 107, 11))
-        elif name == "search":
-            for j, q in enumerate(["p", "ph", "pho", "phot", "photo"]):
-                im = mix(im, pic("search" + q), at(f, 29 + 8 * j, 3))
-            im = mix(im, base, at(f, 116, 7))
-            im = follow(
-                im,
+        elif name == "locks":
+            step = max(0, min(20, f - 34, 161 - f))
+            key = f"resize{step}" if step else "locks"
+            im = mix(pic(key), secured, at(f, 80, 7) - at(f, 122, 7))
+            corner = point(key, "box201", 0.994, 0.992)
+            xy = path(
                 f,
                 [
-                    (0, 488, 269),
-                    (21, 268, 324),
-                    (33, 268, 324),
-                    (61, 500, 304),
-                    (96, 500, 304),
-                    (112, 447, 324),
-                    (125, 447, 324),
-                    (150, 488, 269),
+                    (0, 564, 230),
+                    (26, *corner),
+                    (62, *corner),
+                    (95, 404, 58),
+                    (114, 404, 58),
+                    (138, *corner),
+                    (163, *corner),
+                    (179, 564, 230),
                 ],
-                (23, 116),
             )
-        elif name in ("blend", "blended"):
-            other = pic("blended" if name == "blend" else "blend")
-            im = mix(base, other, at(f, 23, 17) - at(f, 103, 17))
-        elif name == "colors":
-            im = mix(base, pic("violet"), at(f, 25, 11))
-            im = mix(im, pic("teal"), at(f, 66, 11))
-            im = mix(im, base, at(f, 110, 11))
-        elif name == "above":
-            im = mix(app, front, at(f, 29, 9) - at(f, 105, 9))
-            im = keys(im, ["Win", "Shift", "D"], at(f, 14, 7) - at(f, 56, 7), light)
-            im = keys(im, ["Esc"], at(f, 94, 7) - at(f, 120, 7), light)
-        elif name == "pages":
-            x = round(1280 * (at(f, 29, 18) - at(f, 104, 18)))
-            im = pic("blank").copy()
-            for src, offset in [(base, -x), (pic("pages2"), 1280 - x)]:
-                for left in (90, 662):
-                    mask = Image.new("L", (528, 464))
-                    rounded(mask, 0, 0, 527, 463, 16, 255)
-                    im.paste(
-                        src.crop((left, 128, left + 528, 592)),
-                        (left + offset, 128),
-                        mask,
-                    )
-            for j, arrow in enumerate(["→", "←"]):
-                im = keys(
-                    im,
-                    ["Alt", arrow],
-                    at(f, 15 + j * 75, 7) - at(f, 54 + j * 75, 7),
-                    light,
-                )
-        elif name == "saved":
-            im = mix(base, stamp, at(f, 10, 8))
-            im = mix(im, pic("restored"), at(f, 51, 13))
-            im = mix(im, base, at(f, 117, 16))
-            im = follow(
+            im = mix(
+                show_pointer(im, f, xy, False, 26 <= f <= 62 or 138 <= f <= 163),
                 im,
+                at(f, 65, 10) - at(f, 124, 10),
+            )
+        elif name == "widgets":
+            step = max(0, min(24, f - 34, 145 - f))
+            key = f"clock{step}" if step else "widgets"
+            pos = point(key, "clock", 0.5, 0.12)
+            xy = path(
                 f,
                 [
-                    (0, 316, 160),
-                    (43, 334, 328),
-                    (58, 334, 328),
-                    (85, 456, 274),
-                    (150, 316, 160),
+                    (0, 65, 161),
+                    (27, *pos),
+                    (68, *pos),
+                    (87, 82, 152),
+                    (100, 82, 152),
+                    (114, *pos),
+                    (153, *pos),
+                    (177, 65, 161),
                 ],
-                (51,),
+            )
+            im = mix(
+                show_pointer(pic(key), f, xy, 31 <= f < 59 or 118 <= f < 146),
+                pic(key),
+                at(f, 70, 10) - at(f, 96, 10),
             )
         elif name == "rules":
-            im = mix(base, pic("sorted"), at(f, 62, 7))
-            if f < 69:
-                t = at(f, 37, 29)
-                x, y = round(295 + 405 * t), round(366 + 77 * t - 272 * t * (1 - t))
-                layer = im.copy()
-                layer.paste(badge, (x - 48, y - 48), badge)
-                dr = ImageDraw.Draw(layer)
-                dr.text(
-                    (x, y + 54),
-                    "Receipt",
-                    anchor="mt",
-                    font=ImageFont.truetype("segoeui.ttf", 24),
-                    fill="white",
-                    stroke_width=2,
-                    stroke_fill="#34353d",
+            # The cue stays with the extension. The file travels to the
+            # first slot while the native row makes room for it.
+            for j, (tile, offset, icon, origin, dest) in enumerate(routes):
+                start = 31 + 49 * j
+                im = route_file(
+                    im, pic(["one", "sorted"][j]), origin, dest, icon, f - start
                 )
-                im = mix(im, layer, 1 - at(f, 62, 7))
-            if f >= 69:
-                im = mix(im, first, at(f, 118, 15))
-            elif f == 0:
-                first = im
+                if f < start + 7:
+                    out = im.copy()
+                    out.paste(tile, offset, tile)
+                    im = mix(out, im, at(f, start, 7))
+            if f >= 144:
+                out = base.copy()
+                for tile, offset, *_ in routes:
+                    out.paste(tile, offset, tile)
+                im = mix(im, out, at(f, 144, 14))
+        elif name == "privacy":
+            im = mix(base, hidden, at(f, 31, 11) - at(f, 120, 11))
+        elif name in ("blend", "blended"):
+            other = pic("blended" if name == "blend" else "blend")
+            im = mix(base, other, at(f, 34, 21) - at(f, 117, 21))
+        elif name == "colors":
+            for key, start in [("violet", 24), ("teal", 79), ("colors", 134)]:
+                im = mix(im, pic(key), at(f, start, 14))
+        elif name == "above":
+            im = mix(app, front, at(f, 34, 10) - at(f, 126, 10))
+            im = keys(im, ["Win", "Shift", "D"], at(f, 18, 8) - at(f, 82, 8), light)
+            im = keys(im, ["Esc"], at(f, 111, 8) - at(f, 149, 8), light)
+        elif name == "pages":
+            x = round(1280 * (at(f, 52, 21) - at(f, 121, 21)))
+            im = pic("blank").copy()
+            paste_boxes(im, base, rects("pages"), -x)
+            paste_boxes(im, pic("pages2"), rects("pages2"), 1280 - x)
+            for start, arrow in [(40, "→"), (109, "←")]:
+                im = keys(
+                    im, ["Alt", arrow], at(f, start, 6) - at(f, start + 32, 6), light
+                )
+            im = mix(overview, im, at(f, 20, 11) - at(f, 148, 12))
+        elif name == "saved":
+            if f < 80:
+                before, after, click = "saved", "restored", 37
+            else:
+                before, after, click = "restored", "saved", 124
+            im = mix(pic(before), pic("emptyLayout"), at(f, click + 4, 6))
+            im = mix(im, pic(after), at(f, click + 10, 7))
+            state = 2 if click <= f < click + 4 else int(click - 12 <= f < click + 14)
+            im = layout_card(im, after, layouts, light, state)
+            im = mix(
+                im,
+                layout_card(pic(after), before, layouts, light, 0),
+                at(f, click + 32, 10),
+            )
+            im = follow(
+                im, f, (286, 293), [(27, button, [37], 53), (114, button, [124], 140)]
+            )
+        else:
+            raise ValueError(name)
         yield im
 
 
@@ -813,25 +1122,11 @@ def pictures(light):
         "icons_only100",
     ]:
         still(Image.open(OUT / (key + suffix + ".png")), key + suffix)
+    hero = Image.open(wallpaper("home", light)).convert("RGB")
     scene = Image.open(OUT / ("home" + suffix + ".png")).resize(
-        (720, 405), Image.Resampling.LANCZOS
+        (960, 540), Image.Resampling.LANCZOS
     )
-    # The left side extends under the title. Keep all four edges of the desktop.
-    hero = Image.new("RGB", (1440, 405))
-    hero.paste(scene, (720, 0))
-    edge = (
-        scene.crop((0, 0, 10, 405))
-        .transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        .resize((720, 405))
-    )
-    hero.paste(edge, (0, 0))
-    soft = hero.filter(ImageFilter.GaussianBlur(22))
-    mask = Image.new("L", hero.size)
-    for x in range(760):
-        ImageDraw.Draw(mask).line(
-            (x, 0, x, 405), fill=round(255 * ease((760 - x) / 72))
-        )
-    hero.paste(soft, mask=mask)
+    hero.paste(scene, (960, 0))
     still(hero, "home" + suffix)
 
 
