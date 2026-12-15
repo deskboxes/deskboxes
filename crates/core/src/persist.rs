@@ -191,6 +191,21 @@ pub fn today() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Only canonical YYYY-MM-DD folders belong to daily backup retention.
+pub fn backup_day(name: &str) -> Option<u64> {
+    let b = name.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !b.iter().enumerate().all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit()) {
+        return None;
+    }
+    let y: i32 = name[..4].parse().ok()?;
+    let m: u32 = name[5..7].parse().ok()?;
+    let d: u32 = name[8..].parse().ok()?;
+    if y == 0 || !(1..=12).contains(&m) || !(1..=crate::cal::days_in_month(y, m)).contains(&d) {
+        return None;
+    }
+    Some(y as u64 * 10_000 + m as u64 * 100 + d as u64)
+}
+
 /// First change of each day: copy the current layout files to backups/YYYY-MM-DD/ and keep the
 /// newest 7 days. The copies are made in a folder of their own and only become the day's backup
 /// when every one went through (a failed attempt is tried again at the next save); older days
@@ -201,9 +216,10 @@ pub fn backup_layouts_daily(layouts: &Path, backups: &Path) -> std::io::Result<b
         return Ok(false);
     }
     std::fs::create_dir_all(backups)?;
-    let part = backups.join(format!("{}.part", today()));
+    let part = day.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part)?;
+    let mut any = false;
     let copied = (|| -> std::io::Result<()> {
         match std::fs::read_dir(layouts) {
             Ok(rd) => {
@@ -211,6 +227,7 @@ pub fn backup_layouts_daily(layouts: &Path, backups: &Path) -> std::io::Result<b
                     let e = e?;
                     if e.path().extension().map(|x| x == "json").unwrap_or(false) {
                         std::fs::copy(e.path(), part.join(e.file_name()))?;
+                        any = true;
                     }
                 }
                 Ok(())
@@ -219,6 +236,12 @@ pub fn backup_layouts_daily(layouts: &Path, backups: &Path) -> std::io::Result<b
             Err(e) => Err(e),
         }
     })();
+    // A first run has no layout yet. Leave today's slot available for the
+    // next save and don't retire a usable backup in exchange for an empty one.
+    if copied.is_ok() && !any {
+        std::fs::remove_dir(&part)?;
+        return Ok(false);
+    }
     if let Err(e) = copied.and_then(|_| std::fs::rename(&part, &day)) {
         let _ = std::fs::remove_dir_all(&part);
         return Err(e);
@@ -227,12 +250,13 @@ pub fn backup_layouts_daily(layouts: &Path, backups: &Path) -> std::io::Result<b
     let mut days: Vec<PathBuf> = vec![];
     for e in std::fs::read_dir(backups)?.flatten() {
         let p = e.path();
-        if !p.is_dir() {
+        if !e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        if p.extension().map(|x| x == "part").unwrap_or(false) {
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+        if name.strip_suffix(".part").and_then(backup_day).is_some() {
             let _ = std::fs::remove_dir_all(&p);
-        } else {
+        } else if backup_day(name).is_some() {
             days.push(p);
         }
     }
@@ -246,6 +270,35 @@ pub fn backup_layouts_daily(layouts: &Path, backups: &Path) -> std::io::Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backup_retention_only_counts_completed_days() {
+        assert_eq!(backup_day("2024-02-29"), Some(20240229));
+        for other in ["2025-02-29", "2024-13-01", "2024-04-31", "20240101", "2024-01-01.part", "ππ-01-01"] {
+            assert_eq!(backup_day(other), None);
+        }
+        let root = std::env::temp_dir().join(format!("dbx-retention-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let layouts = root.join("layouts");
+        let backups = root.join("backups");
+        for day in 1..=7 {
+            std::fs::create_dir_all(backups.join(format!("2000-01-{day:02}"))).unwrap();
+        }
+        for other in ["000-archive", "personal.part", "2000-02-31", "2000-02-02.part"] {
+            std::fs::create_dir(backups.join(other)).unwrap();
+        }
+        assert!(!backup_layouts_daily(&layouts, &backups).unwrap());
+        assert!(backups.join("2000-01-01").exists());
+        save_layout(&layouts, "desktop", &MonitorLayout::default()).unwrap();
+        assert!(backup_layouts_daily(&layouts, &backups).unwrap());
+        assert!(load_layout(&backups.join(today()), "desktop").is_some());
+        assert!(!backup_layouts_daily(&layouts, &backups).unwrap());
+        for keep in ["000-archive", "personal.part", "2000-02-31", "2000-01-02"] {
+            assert!(backups.join(keep).exists());
+        }
+        assert!(!backups.join("2000-01-01").exists());
+        assert!(!backups.join("2000-02-02.part").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn layout_bytes_match_the_layout_file() {
         let mut m = MonitorLayout::default();

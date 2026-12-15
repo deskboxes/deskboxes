@@ -630,10 +630,9 @@ impl App {
 
     /// Explorer's drag image: the dragged icons and labels, half transparent, moved by (dx, dy)
     /// so they keep their offsets from the pointer.
-    fn paint_ghost(&self, dc: &Dc, keys: &[ItemKey], dx: f32, dy: f32, alpha: f32) -> r::R<()> {
+    fn paint_ghost(&self, dc: &Dc, cells: &[(ItemKey, Rect, Option<u32>)], selected: &std::collections::HashSet<&ItemKey>, dx: f32, dy: f32, alpha: f32) -> r::R<()> {
         let ghost_text = Color { a: (1.25 * alpha).min(1.0), ..self.desktop_theme().text };
-        let set: std::collections::HashSet<&ItemKey> = keys.iter().collect();
-        for (k, cell, bx) in self.drag_cells().iter().filter(|(k, _, _)| set.contains(k)).take(64) {
+        for (k, cell, bx) in cells.iter().filter(|(k, _, _)| selected.contains(k)).take(64) {
             let m = self.metrics_of(*bx);
             let (icon, label) = self.item_parts(k, *cell, false, &m);
             if self.hides_names() {
@@ -686,7 +685,8 @@ impl App {
         let m = r::LABEL_MARGIN + 2.0;
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         let set: std::collections::HashSet<&ItemKey> = keys.iter().collect();
-        for (_, cell, _) in self.drag_cells().iter().filter(|(k, _, _)| set.contains(k)).take(64) {
+        let cells = self.drag_cells();
+        for (_, cell, _) in cells.iter().filter(|(k, _, _)| set.contains(k)).take(64) {
             x0 = x0.min(cell.x - m);
             y0 = y0.min(cell.y - m);
             x1 = x1.max(cell.right() + m);
@@ -709,7 +709,7 @@ impl App {
         let px = self
             .gpu
             .render_pixels(w, h, s, (x0, y0), |dc| {
-                self.paint_ghost(dc, keys, 0.0, 0.0, 0.85)?;
+                self.paint_ghost(dc, &cells, &set, 0.0, 0.0, 0.85)?;
                 if let Some(c) = count {
                     self.paint_drag_count(dc, keys.len(), c)?;
                 }
@@ -911,10 +911,6 @@ impl App {
     /// what is being dragged.
     fn paint_content(&self, dc: &Dc, current: bool) -> r::R<()> {
         let above = self.is_above();
-        let dragging: Vec<ItemKey> = match &self.drag {
-            Drag::Items { keys, .. } => keys.clone(),
-            _ => vec![],
-        };
         let dt = self.desktop_theme();
         // Hidden with a double-click (Settings › Hide all): fading away or back.
         let all = rf(Rect::new(-self.pages.paint_dx, 0.0, self.size_dip.0, self.size_dip.1));
@@ -993,7 +989,8 @@ impl App {
         match &self.drag {
             Drag::Items { keys, start, cur } => {
                 let cells = self.drag_cells();
-                self.paint_ghost(dc, &dragging, cur.x - start.x, cur.y - start.y, 0.6)?;
+                let selected = keys.iter().collect();
+                self.paint_ghost(dc, &cells, &selected, cur.x - start.x, cur.y - start.y, 0.6)?;
                 // How many are being dragged.
                 if self.settings.extras.drag_count && keys.len() > 1 {
                     self.paint_drag_count(dc, keys.len(), Pt { x: cur.x + 12.0, y: cur.y + 14.0 })?;

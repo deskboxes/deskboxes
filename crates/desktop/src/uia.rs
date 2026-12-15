@@ -68,6 +68,15 @@ impl Tree {
         }
     }
 
+    // Groups are in paint order. An icon behind another box cannot be hit
+    // through that box, including through its title or an empty row.
+    fn at(&self, x: f64, y: f64) -> Option<&Node> {
+        let inside = |r: &[f64; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+        let group = self.nodes.iter().rev().find(|n| n.group && inside(&n.rect));
+        let parent = group.map(|n| n.key.as_str());
+        self.nodes.iter().rev().find(|n| !n.group && n.parent.as_deref() == parent && inside(&n.rect)).or(group)
+    }
+
     fn node(&self, key: &str) -> Option<&Node> {
         self.index.get(key).map(|&i| &self.nodes[i])
     }
@@ -86,6 +95,14 @@ thread_local! {
     static MADE_FROM: std::cell::RefCell<HashMap<isize, u64>> = std::cell::RefCell::new(HashMap::new());
 }
 
+// A scrolled item remains in reading order. Report only the part that
+// can be pointed at, and an empty rectangle when the whole item is clipped.
+fn clipped(r: Rect, clip: Rect) -> Rect {
+    let (x, y) = (r.x.max(clip.x), r.y.max(clip.y));
+    let (w, h) = (r.right().min(clip.right()) - x, r.bottom().min(clip.bottom()) - y);
+    if w > 0.0 && h > 0.0 { Rect::new(x, y, w, h) } else { Rect::default() }
+}
+
 /// Keep the copy of what the screen in use shows; tell a screen reader where the focus went.
 pub fn update(app: &App) {
     if !unsafe { UiaClientsAreListening() }.as_bool() {
@@ -97,7 +114,23 @@ pub fn update(app: &App) {
     }
     let s = app.scale as f64;
     let h = app.hwnd.0 as isize;
-    let cells = app.visible_cells();
+    let show = app.settings.show_icons;
+    let boxes: Vec<_> = app.boxes_in_z_order()
+        .filter(|b| show && !app.is_tucked(Some(b)) && app.search_box_gone(b) <= 0.5)
+        .map(|b| (b, app.shown_rect(b)))
+        .collect();
+    let clips: HashMap<_, _> = boxes.iter().map(|(b, rect)| (b.id, clipped(App::content_rect(b), *rect))).collect();
+    let loose = !app.is_above() && !app.is_tucked(None);
+    let mut cells = if show { app.visible_cells() } else { Vec::new() };
+    cells.retain_mut(|(k, r, bx)| {
+        if let Some(id) = bx {
+            let Some(clip) = clips.get(id) else { return false };
+            *r = clipped(*r, *clip);
+            true
+        } else {
+            loose && app.search_alpha(k) > 0.0
+        }
+    });
     // What the tree is made from (where the window is, its scale, the boxes' places and titles,
     // the icons in view and where, their names' generation, the focus): every frame of a fade or
     // a hover is the same, and nothing is made or compared then.
@@ -105,8 +138,8 @@ pub fn update(app: &App) {
         use std::hash::{Hash, Hasher};
         let mut x = deskboxes_core::fast::Fast::default();
         (o.x, o.y, app.scale.to_bits(), app.items_gen).hash(&mut x);
-        for b in &app.layout.boxes {
-            (b.id, b.rect.x.to_bits(), b.rect.y.to_bits(), b.rect.w.to_bits(), b.rect.h.to_bits(), b.title()).hash(&mut x);
+        for (b, r) in &boxes {
+            (b.id, r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits(), b.title()).hash(&mut x);
         }
         for (k, r, bx) in &cells {
             (k, r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits(), bx).hash(&mut x);
@@ -118,8 +151,8 @@ pub fn update(app: &App) {
         return;
     }
     let px = |r: Rect| [o.x as f64 + r.x as f64 * s, o.y as f64 + r.y as f64 * s, r.w as f64 * s, r.h as f64 * s];
-    let mut nodes: Vec<Node> = Vec::with_capacity(app.layout.boxes.len() + cells.len());
-    nodes.extend(app.layout.boxes.iter().map(|b| Node { key: format!("b{}", b.id), parent: None, name: b.title().to_string(), group: true, rect: px(b.rect) }));
+    let mut nodes: Vec<Node> = Vec::with_capacity(boxes.len() + cells.len());
+    nodes.extend(boxes.into_iter().map(|(b, r)| Node { key: format!("b{}", b.id), parent: None, name: b.title().to_string(), group: true, rect: px(r) }));
     for (k, r, bx) in cells {
         let Some(it) = app.items.get(&k) else { continue };
         nodes.push(Node { key: k.0.to_string(), parent: bx.map(|id| format!("b{id}")), name: it.display_name.clone(), group: false, rect: px(r) });
@@ -208,6 +241,7 @@ impl IRawElementProviderSimple_Impl for Elem_Impl {
             UIA_NamePropertyId => VARIANT::from(BSTR::from(n.name.as_str())),
             UIA_ControlTypePropertyId => VARIANT::from(if n.group { UIA_GroupControlTypeId.0 } else { UIA_ListItemControlTypeId.0 }),
             UIA_AutomationIdPropertyId => VARIANT::from(BSTR::from(n.key.as_str())),
+            UIA_IsOffscreenPropertyId => VARIANT::from(n.rect[2] <= 0.0 || n.rect[3] <= 0.0),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(!n.group),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(focused),
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId | UIA_IsEnabledPropertyId => VARIANT::from(true),
@@ -308,9 +342,7 @@ impl IRawElementProviderFragment_Impl for Elem_Impl {
 
 impl IRawElementProviderFragmentRoot_Impl for Elem_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> windows::core::Result<IRawElementProviderFragment> {
-        let inside = |r: &[f64; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
-        // Top-most element in paint order; an icon before the box it is in.
-        let hit = with_tree(self.hwnd, |t| t.nodes.iter().rev().filter(|n| inside(&n.rect)).min_by_key(|n| n.group).map(|n| n.key.clone())).flatten();
+        let hit = with_tree(self.hwnd, |t| t.at(x, y).map(|n| n.key.clone())).flatten();
         Ok(self.make(hit))
     }
 
@@ -318,6 +350,33 @@ impl IRawElementProviderFragmentRoot_Impl for Elem_Impl {
         match with_tree(self.hwnd, |t| t.focus.clone()).flatten() {
             Some(f) => Ok(self.make(Some(f))),
             None => none(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_items_cannot_cover_the_header_or_the_next_box() {
+        let viewport = Rect::new(0.0, 30.0, 100.0, 80.0);
+        assert_eq!(clipped(Rect::new(0.0, -20.0, 80.0, 70.0), viewport), Rect::new(0.0, 30.0, 80.0, 20.0));
+        assert_eq!(clipped(Rect::new(0.0, 120.0, 80.0, 70.0), viewport), Rect::default());
+    }
+
+    #[test]
+    fn pointer_finds_only_children_of_the_front_box() {
+        let node = |key: &str, parent: Option<&str>, group, x| Node {
+            key: key.into(), parent: parent.map(str::to_string), name: key.into(), group, rect: [x, 0.0, 100.0, 100.0],
+        };
+        let tree = Tree::new(String::new(), vec![
+            node("back", None, true, 0.0), node("front", None, true, 40.0),
+            node("top", Some("front"), false, 70.0), node("bottom", Some("back"), false, 0.0),
+            node("loose", None, false, 100.0),
+        ]);
+        for (x, name) in [(25.0, "bottom"), (50.0, "front"), (80.0, "top"), (150.0, "loose")] {
+            assert_eq!(tree.at(x, 10.0).unwrap().key, name);
         }
     }
 }
