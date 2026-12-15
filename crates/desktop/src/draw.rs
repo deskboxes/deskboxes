@@ -51,7 +51,8 @@ impl App {
         // (Selected, its outline, pointed at.)
         if self.box_is_light(b) {
             let grays = [rgba(0, 0, 0, 0.09), rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.05)];
-            Theme { text: rgba(0, 0, 0, 0.9), mark: self.mark_for(grays, Some(b)) }
+            let text = if self.blends_labels(b) { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.9) };
+            Theme { text, mark: self.mark_for(grays, Some(b)) }
         } else {
             let grays = [rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.08)];
             Theme { text: rgba(255, 255, 255, 1.0), mark: self.mark_for(grays, Some(b)) }
@@ -80,7 +81,7 @@ impl App {
         };
         let tone = if light { rgba(255, 255, 255, under) } else { rgba(0, 0, 0, under) };
         // Merge a faint charcoal veil into the tone, including for solid-color boxes.
-        let veil = 0.12 * blend;
+        let veil = 0.16 * blend;
         let alpha = veil + tone.a * (1.0 - veil);
         let k = tone.a * (1.0 - veil) / alpha.max(f32::EPSILON);
         (Color { r: tone.r * k, g: tone.g * k, b: tone.b * k, a: alpha }, Color { a: op, ..tint })
@@ -233,7 +234,7 @@ impl App {
             let (a, b) = c.get();
             c.set((a + t_layout.elapsed().as_secs_f64() * 1000.0, b));
         });
-        let light_box = in_box.and_then(|id| self.box_by_id(id)).map(|b| self.box_is_light(b)).unwrap_or(false);
+        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.blends_labels(b) && self.box_is_light(b));
         if light_box || !shadows {
             return;
         }
@@ -1275,14 +1276,14 @@ impl App {
                 r::draw_bitmap(dc, &g, dst, a * crate::iconfx::detail(fx.blend));
             }
         }
-        // A blended name: the wallpaper's color, fainter, its shadow mostly gone.
+        // The soft shadow keeps light letters distinct across wallpaper highlights.
         let (text_c, shadow_a) = if fx.blend > 0.0 {
             let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
-            (crate::iconfx::blend_text(th.text, c, fx), 1.0 - 0.85 * fx.blend)
+            (crate::iconfx::blend_text(c, fx.blend), 1.0 - 0.38 * fx.blend)
         } else {
             (th.text, 1.0)
         };
-        let opacity = opacity * (1.0 - 0.52 * fx.blend);
+        let opacity = opacity * (1.0 - 0.36 * fx.blend);
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {
             return Ok(());
@@ -1520,11 +1521,12 @@ impl App {
         } else {
             1.0
         };
-        let hdr_a = shown_title * (1.0 - 0.75 * blend);
+        let light_titles = self.blends_surface(b);
+        let hdr_a = shown_title * (1.0 - 0.42 * blend);
         let header_layer = hdr_a < 0.999;
         let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_h() - body.y + 1.0));
         let band = match look.title_bar {
-            TitleBarStyle::Band => Some(rgba(0, 0, 0, if light { look.band * 0.45 } else { look.band })),
+            TitleBarStyle::Band => Some(rgba(0, 0, 0, if light && !light_titles { look.band * 0.45 } else { look.band * (1.0 - 0.48 * blend) })),
             TitleBarStyle::Solid => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
             TitleBarStyle::Clear => None,
         };
@@ -1574,8 +1576,14 @@ impl App {
         let th = self.box_theme(b);
         let preferred = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
         let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
-        let preferred = softened(preferred);
-        let title_c = readable(preferred, header, 4.5);
+        let lettering = |fg: Color, bg: Color, floor| {
+            if light_titles {
+                Color { a: fg.a, ..crate::iconfx::blend_text(bg, blend) }
+            } else {
+                readable(fg, bg, floor)
+            }
+        };
+        let title_c = lettering(preferred, header, 4.5);
         // Header: one centered title, or tabs sized to their titles in the chosen style (with
         // their colors), and + (add a tab) while the pointer is on the title.
         let hl = self.header_layout(b);
@@ -1584,7 +1592,7 @@ impl App {
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
         // The title's buttons fade in as its tabs make room for them.
         let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b));
-        let glyph_color = |opacity| readable(Color { a: title_c.a * opacity, ..title_c }, header, 4.5);
+        let glyph_color = |opacity| lettering(Color { a: title_c.a * opacity, ..title_c }, header, 4.5);
         let button = |opacity| {
             let c = glyph_color(opacity);
             Color { a: c.a * bt, ..c }
@@ -1666,8 +1674,8 @@ impl App {
                 }
             }
             let floor = if active { 4.5 } else { 4.0 };
-            let fg = if active { preferred } else { Color { a: preferred.a * 0.68, ..preferred } };
-            let mut c = readable(fg, tab_bg, floor);
+            let fg = if active { preferred } else { Color { a: preferred.a * if light_titles { 0.84 } else { 0.68 }, ..preferred } };
+            let mut c = lettering(fg, tab_bg, floor);
             if hovered {
                 let (rad, tint) = if style == "underline" {
                     (btn_rad, hover_fill)
@@ -1710,7 +1718,7 @@ impl App {
             let pad = if compact { 1.0 } else if tr.w < 40.0 { 3.0 } else { 8.0 };
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), self.title_line_h, 1, center) {
                 let h = r::text_height(&l);
-                let shadow = c.r + c.g + c.b > 1.5 && !(active && tc.is_some() && style != "underline");
+                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && !(active && tc.is_some() && style != "underline"));
                 if dragged {
                     c.a *= 0.45;
                 }
@@ -1730,7 +1738,11 @@ impl App {
                 if shadow {
                     r::draw_text(dc, &l, x, y + 1.0, rgba(0, 0, 0, 0.45 * c.a))?;
                 }
-                r::draw_text(dc, &l, x, y, c)?;
+                if light_titles && light {
+                    r::draw_text_soft(dc, &l, x, y, c)?;
+                } else {
+                    r::draw_text(dc, &l, x, y, c)?;
+                }
             }
         }
         if editing.is_some() {
@@ -1841,7 +1853,8 @@ impl App {
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
         let a = ta.map(|(_, t)| t).unwrap_or(1.0) * fade;
-        r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, light, a))?;
+        let shadow = !light || self.blends_labels(b);
+        r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a))?;
         r::pop_clip(dc);
         let narrow = rect.w < b.rect.w - 0.5;
         if m.view == deskboxes_core::model::View::Details {
@@ -1878,12 +1891,12 @@ impl App {
 
     /// A box's icons (and A–Z dividers) in `vis`, `dy` below where the box is laid out.
     #[allow(clippy::too_many_arguments)]
-    fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, light: bool, a: f32) -> r::R<()> {
+    fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, shadow: bool, a: f32) -> r::R<()> {
         let m = *m;
-        self.paint_az_dividers(dc, b, vis, dy, th.text, !light, a)?;
+        self.paint_az_dividers(dc, b, vis, dy, th.text, shadow, a)?;
         for (k, cell, alpha) in self.search_departing(b) {
             let fx = self.icon_fx(Some(b), k);
-            self.paint_item(dc, k, cell.offset(0.0, dy), th, !light, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+            self.paint_item(dc, k, cell.offset(0.0, dy), th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
         }
         // The selected icon's whole name over the icons below it: drawn last.
         let mut last = None;
@@ -1900,14 +1913,14 @@ impl App {
                 last = Some((k.clone(), cell, alpha));
             } else {
                 let fx = self.icon_fx(Some(b), &k);
-                self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+                self.paint_item(dc, &k, cell, th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
             }
         }
         if let Some((k, cell, alpha)) = last {
             let fx = self.icon_fx(Some(b), &k);
-            self.paint_item(dc, &k, cell, th, !light, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+            self.paint_item(dc, &k, cell, th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
         }
-        self.paint_vanishing(dc, Some(b.id), th, !light)
+        self.paint_vanishing(dc, Some(b.id), th, shadow)
     }
 }
 

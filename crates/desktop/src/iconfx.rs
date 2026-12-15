@@ -86,15 +86,10 @@ fn luma(c: Color) -> f32 {
     0.299 * c.r + 0.587 * c.g + 0.114 * c.b
 }
 
-pub fn blend_text(text: Color, c: Color, fx: IconFx) -> Color {
-    // When only icons blend, the box still determines the contrast.
-    let light_ink = match fx.backing {
-        Backing::OriginalBox => luma(text) > 0.5,
-        Backing::BlendedBox => luma(c) < 0.62,
-        Backing::Desktop => luma(c) < 0.55,
-    };
-    let target = if light_ink { mix(c, WHITE, 0.67) } else { shade(c, 0.27) };
-    Color { a: text.a, ..mix(text, target, 1.0 - original(fx.blend)) }
+/// Keep the lettering light as the wallpaper changes. Contrast comes from
+/// the shadow and the surface, even while the icon's original color returns.
+pub fn blend_text(c: Color, strength: f32) -> Color {
+    mix(WHITE, c, 0.21 * (1.0 - original(strength)))
 }
 
 /// Recolored icons (tinted, blended into the wallpaper's color), by icon id, color and kind:
@@ -264,10 +259,19 @@ impl App {
         hover.max(desk)
     }
 
+    // Unlike the animated strength, this stays stable through hover and focus.
+    pub fn blends_labels(&self, b: &BoxModel) -> bool {
+        self.settings.icons.blend_strength > 0.0 && self.blends(Some(b))
+    }
+
+    pub fn blends_surface(&self, b: &BoxModel) -> bool {
+        self.blends_labels(b) && box_backing(&b.blend, self.settings.icons.blend_boxes) == Backing::BlendedBox
+    }
+
     /// How far a box's own background and title blend in (0 = not at all).
     pub fn box_blend(&self, b: &BoxModel) -> f32 {
         let s = &self.settings.icons;
-        if box_backing(&b.blend, s.blend_boxes) == Backing::OriginalBox || !self.blends(Some(b)) {
+        if !self.blends_surface(b) {
             return 0.0;
         }
         s.blend_strength.clamp(0.0, 1.0) * (1.0 - self.revealed(b.id)) * (1.0 - self.search_unblend())
@@ -390,12 +394,14 @@ mod tests {
     }
 
     #[test]
-    fn names_follow_local_wallpaper_only_when_visible() {
-        let black = rgba(0, 0, 0, 1.0);
-        let fx = IconFx { blend: 0.8, backing: Backing::BlendedBox, ..IconFx::NONE };
-        assert!(luma(blend_text(black, black, fx)) > 0.6);
-        assert!(luma(blend_text(WHITE, WHITE, fx)) < 0.3);
-        let kept = IconFx { backing: Backing::OriginalBox, ..fx };
-        assert!(luma(blend_text(WHITE, WHITE, kept)) > 0.9);
+    fn lettering_stays_light_on_bright_and_dark_wallpaper_through_reveal() {
+        for c in [WHITE, rgba(0, 0, 0, 1.0), rgba(252, 206, 47, 1.0), rgba(41, 58, 143, 1.0)] {
+            for t in [0.0, 0.1, 0.5, 0.8, 1.0] {
+                let text = blend_text(c, t);
+                assert!(text.r.min(text.g).min(text.b) >= 0.78);
+                assert_eq!(text.a, 1.0);
+            }
+            assert_eq!(blend_text(c, 0.0), WHITE);
+        }
     }
 }
