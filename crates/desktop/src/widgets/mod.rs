@@ -32,6 +32,7 @@ mod weather;
 pub use data::Got;
 pub use sidebar::T_SIDEBAR;
 
+use crate::appearance::{ink, readable};
 use crate::app::{accent, ease_out, widget_default_radius, App, Drag, Hit};
 use deskboxes_core::pages as pg;
 use deskboxes_core::*;
@@ -71,6 +72,8 @@ pub enum Bg {
 pub struct Look {
     pub bg: Bg,
     pub tint: Color,
+    /// Inherited cards sit on the panel, not on a fresh copy of the wallpaper.
+    pub panel: Option<Color>,
     pub opacity: f32,
     pub blur: f32,
     /// Dark text (on light glass).
@@ -90,18 +93,30 @@ pub struct Look {
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
-pub(super) fn scheme_text(lk: &mut Look, c: &menulook::WindowColors) {
-    let (white, black) = (rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0));
+pub(super) fn scheme_text(lk: &mut Look, c: &menulook::WindowColors, bg: Color) {
+    lk.light = !c.dark;
     if let Some(t) = gfx::hex(&c.text) {
-        lk.light = !c.dark;
-        lk.fg = t;
-        lk.fg2 = gfx::hex(&c.subtext).unwrap_or(gfx::alpha(t, 0.74));
-        lk.fg3 = gfx::hex(&c.disabled).unwrap_or(gfx::alpha(t, 0.5));
+        lk.fg = readable(t, bg, 5.0);
+        lk.fg2 = readable(gfx::hex(&c.subtext).unwrap_or(gfx::alpha(t, 0.74)), bg, 4.5);
+        lk.fg3 = readable(gfx::hex(&c.disabled).unwrap_or(gfx::alpha(t, 0.5)), bg, 4.0);
         lk.line = gfx::alpha(t, 0.14);
     }
     if let Some(a) = gfx::hex(&c.accent) {
-        lk.accent = a;
-        lk.on_accent = if gfx::lum(a) > 0.6 { black } else { white };
+        lk.accent = readable(a, bg, 3.5);
+        lk.on_accent = ink(lk.accent);
+    }
+    // Calendar and price changes must follow the card, even when Windows is in the other mode.
+    let (up, down) = status_colors(lk.light);
+    lk.up = readable(up, bg, 4.5);
+    lk.down = readable(down, bg, 4.5);
+    lk.red = lk.down;
+}
+
+fn status_colors(light: bool) -> (Color, Color) {
+    if light {
+        (rgba(0x0F, 0x7B, 0x0F, 1.0), rgba(0xC4, 0x2B, 0x1C, 1.0))
+    } else {
+        (rgba(0x6C, 0xCB, 0x5F, 1.0), rgba(0xFF, 0x99, 0xA4, 1.0))
     }
 }
 
@@ -463,15 +478,22 @@ impl App {
         let sky = w.kind == "weather" && bg != Bg::None && weather::colors(w);
         let album = w.kind == "media" && bg != Bg::None && media::art_backdrop(w);
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
-        let light = !sky && bg != Bg::None && opacity >= 0.35 && if own { gfx::lum(tint) > 0.6 } else { self.light };
+        let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
+        let light = if floating {
+            self.side_look().light
+        } else {
+            !sky && bg != Bg::None && opacity >= 0.35 && if own { gfx::lum(tint) > 0.6 } else { self.light }
+        };
         let (ar, ag, ab) = accent();
         let acc = rgba(ar, ag, ab, 1.0);
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
+        let (up, down) = status_colors(light);
         let mut lk = if light {
             Look {
                 bg,
                 tint,
+                panel: None,
                 opacity,
                 blur,
                 light,
@@ -481,15 +503,16 @@ impl App {
                 line: rgba(0, 0, 0, 0.09),
                 accent: mix(acc, black, 0.12),
                 on_accent: if gfx::lum(acc) > 0.6 { black } else { white },
-                up: rgba(0x0F, 0x7B, 0x0F, 1.0),
-                down: rgba(0xC4, 0x2B, 0x1C, 1.0),
-                red: rgba(0xC4, 0x2B, 0x1C, 1.0),
+                up,
+                down,
+                red: down,
             }
         } else {
             let a = mix(acc, white, if bg == Bg::None { 0.5 } else { 0.38 });
             Look {
                 bg,
                 tint,
+                panel: None,
                 opacity,
                 blur,
                 light,
@@ -499,11 +522,26 @@ impl App {
                 line: rgba(255, 255, 255, 0.14),
                 accent: a,
                 on_accent: if gfx::lum(a) > 0.6 { black } else { white },
-                up: rgba(0x6C, 0xCB, 0x5F, 1.0),
-                down: rgba(0xFF, 0x99, 0xA4, 1.0),
-                red: rgba(0xFF, 0x99, 0xA4, 1.0),
+                up,
+                down,
+                red: down,
             }
         };
+        // Shared or individually tinted glass can land on either a light or a dark
+        // wallpaper. Keep quiet labels and calendar/stock colors legible there too.
+        if bg != Bg::None && !sky && !album && paper.is_none() {
+            let tone = if light { white } else { black };
+            let surface = crate::appearance::surface(
+                |wall| mix(mix(wall, tone, 0.1 + 0.2 * opacity), tint, opacity),
+                || self.wall_color_at(Pt { x: w.rect.x + w.rect.w * 0.5, y: w.rect.y + w.rect.h * 0.5 }),
+            );
+            lk.fg = readable(lk.fg, surface, 4.5);
+            lk.fg2 = readable(lk.fg2, surface, 4.0);
+            lk.fg3 = readable(lk.fg3, surface, 3.5);
+            lk.up = readable(lk.up, surface, 4.0);
+            lk.down = readable(lk.down, surface, 4.0);
+            lk.red = lk.down;
+        }
         // Its own text and accent colors, when chosen.
         if let Some(c) = gfx::hex(w.opt("text")) {
             (lk.fg, lk.fg2, lk.fg3, lk.line) = (c, gfx::alpha(c, 0.74), gfx::alpha(c, 0.5), gfx::alpha(c, 0.14));
@@ -519,17 +557,27 @@ impl App {
         // chosen, still win).
         if w.kind != "sidebar" && paper.is_none() && !sky && !album && self.in_sidebar(w.id) && self.side_scheme_widgets() {
             if let Some(c) = self.side_scheme() {
-                if bg != Bg::None && !w.opts.contains_key("color") {
-                    lk.tint = gfx::hex(&c.hover).unwrap_or(lk.tint);
+                let own_glass = bg == Bg::Glass && gfx::hex(w.opt("color")).is_some();
+                if bg != Bg::None && !own_glass {
+                    // A menu hover fill is a highlight, not a card. Start from the sidebar
+                    // surface, with a small lift like the cards in Settings.
+                    if let Some(base) = gfx::hex(&c.bg) {
+                        lk.tint = gfx::hex(&c.card).unwrap_or_else(|| mix(base, white, if c.dark { 0.05 } else { 0.7 }));
+                        lk.panel = Some(base);
+                        lk.light = !c.dark;
+                    }
                 }
-                if w.opt("text").is_empty() && !weather {
-                    scheme_text(&mut lk, &c);
+                if !own_glass && w.opt("text").is_empty() {
+                    let panel = self.side_surface(gfx::hex(&c.bg).unwrap_or(lk.tint), !c.dark);
+                    let base = lk.panel.map_or(panel, |base| mix(panel, base, opacity));
+                    let surface = if bg == Bg::None { panel } else { mix(base, lk.tint, opacity) };
+                    scheme_text(&mut lk, &c, surface);
                 }
             }
         }
         if let Some(c) = gfx::hex(w.opt("accent")) {
             lk.accent = c;
-            lk.on_accent = if gfx::lum(c) > 0.6 { black } else { white };
+            lk.on_accent = ink(c);
         }
         lk
     }
@@ -537,7 +585,11 @@ impl App {
     /// Every page's widgets' own blurs (for `ensure_backdrops`).
     pub fn widget_blurs(&self) -> Vec<i32> {
         let all = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()));
-        all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0).clamp(0.0, 200.0).round() as i32).collect()
+        let sidebar = &self.layout.sidebar;
+        let blur = sidebar.look.get("blur").and_then(|b| b.parse::<f32>().ok())
+            .filter(|_| sidebar.on && matches!(sidebar.look.get("bg").map(String::as_str), Some("glass" | "scheme")));
+        all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0))
+            .chain(blur).map(|v| v.clamp(0.0, 200.0).round() as i32).collect()
     }
 
     /// Whether this screen's widget `id` waits with its movement (looked at each second while
@@ -754,8 +806,11 @@ impl App {
             if a < 1.0 {
                 r::push_layer(dc, rf(self.widget_rect(w)), a)?;
             }
-            let r = if look.bg == Bg::None && shadow {
-                let sig = self.content_sig(w);
+            let r = if look.bg == Bg::None && shadow && !look.light {
+                let mut sig = self.content_sig(w);
+                if self.in_sidebar(w.id) {
+                    sig.push_str(&format!("{:?}", look));
+                }
                 self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))
             } else {
                 r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))

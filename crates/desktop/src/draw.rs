@@ -4,6 +4,7 @@
 //! (a clock's second, a raindrop), just their parts of the list are made again (`App::widget_parts`).
 
 use crate::app::{ease_out, header_h, radius, App, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
+use crate::appearance::{glass_alpha, ink, mix, readable};
 use deskboxes_core::pages;
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
@@ -57,34 +58,73 @@ impl App {
         }
     }
 
-    /// Whether a box reads as light (dark text): a light tint color, or the light Windows theme
-    /// for the automatic tint.
-    pub fn box_is_light(&self, b: &BoxModel) -> bool {
-        match App::box_color(b) {
-            Some(c) => {
-                let lum = (0.2126 * c.r as f32 + 0.7152 * c.g as f32 + 0.0722 * c.b as f32) / 255.0;
-                lum > 0.6 && b.style.opacity >= 0.35
-            }
-            None => self.light && b.style.opacity >= 0.35,
-        }
+    fn box_tint(&self, b: &BoxModel) -> Color {
+        App::box_color(b).map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or_else(|| {
+            if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) }
+        })
     }
 
-    /// A box's background over the wallpaper in one color (its tint and the layer under it), for
-    /// pictures of it.
+    /// The tint and luminosity layers, also used to predict the surface under text.
+    fn box_layers(&self, b: &BoxModel, fade: f32) -> (Color, Color) {
+        let tint = self.box_tint(b);
+        let op = b.style.opacity.clamp(0.0, 1.0) * fade;
+        let light = tint.r * 0.2126 + tint.g * 0.7152 + tint.b * 0.0722 > 0.6;
+        let under = if b.style.material == Material::Plain {
+            0.0
+        } else if b.style.title_color.is_some() {
+            // A palette supplies both the tint and its preferred lettering.
+            glass_alpha(op) * fade
+        } else {
+            (0.10 + 0.2 * op) * fade
+        };
+        let tone = if light { rgba(255, 255, 255, under) } else { rgba(0, 0, 0, under) };
+        (tone, Color { a: op, ..tint })
+    }
+
+    /// The box's surface for previews, without its wallpaper.
     pub fn box_look(&self, b: &BoxModel) -> Color {
-        let op = b.style.opacity.clamp(0.0, 1.0);
-        let tint = App::box_color(b).map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) });
-        let under = if b.style.material == Material::Mica { 0.10 + 0.2 * op } else { 0.0 };
-        let lum = if self.box_is_light(b) { 1.0 } else { 0.0 };
-        let a = op + under * (1.0 - op);
-        let mix = |t: f32| if a > 0.0 { (t * op + lum * under * (1.0 - op)) / a } else { t };
-        Color { r: mix(tint.r), g: mix(tint.g), b: mix(tint.b), a }
+        let (tone, tint) = self.box_layers(b, 1.0);
+        let a = tint.a + tone.a * (1.0 - tint.a);
+        Color { a, ..mix(tone, tint, tint.a / a.max(f32::EPSILON)) }
+    }
+
+    fn box_surface(&self, b: &BoxModel, tone: Color, tint: Color) -> Color {
+        // The title band and active tab can shift the final fill across the
+        // light/dark boundary even when the box itself is unambiguously dark.
+        let wall = if tint.a == 1.0 || tone.a == 1.0 {
+            tone
+        } else {
+            self.wall_color_at(Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 })
+        };
+        mix(mix(wall, tone, tone.a), tint, tint.a)
+    }
+
+    pub fn box_is_light(&self, b: &BoxModel) -> bool {
+        let (tone, tint) = self.box_layers(b, 1.0 - 0.85 * self.box_blend(b));
+        ink(self.box_surface(b, tone, tint)).r == 0.0
     }
 
     /// Explorer's desktop colors (white text with a shadow, translucent white selection).
     fn desktop_theme(&self) -> Theme {
         let grays = [0x40, 0x60, 0x20].map(|a| rgba(255, 255, 255, a as f32 / 255.0));
         Theme { text: rgba(255, 255, 255, 1.0), mark: self.mark_for(grays, None) }
+    }
+
+    /// Gray hover and selection marks are independent (e.g. Lift has a gray hover
+    /// and an accent selection). Keep their strengths and any chosen colors.
+    fn wall_mark(&self, theme: &Theme, hit: Rect) -> Theme {
+        let wall = self.wall_color_at(Pt { x: hit.x + hit.w * 0.5, y: hit.y + hit.h * 0.5 });
+        let c = ink(wall);
+        let mut mark = theme.mark;
+        if mark.gray {
+            mark.sel = Color { a: mark.sel.a, ..c };
+            mark.sel_line = Color { a: mark.sel_line.a, ..c };
+        }
+        if self.settings.select.hover_pick().is_empty() {
+            mark.hover = Color { a: mark.hover.a, ..c };
+            mark.hover_line = Color { a: mark.hover_line.a, ..c };
+        }
+        Theme { text: theme.text, mark }
     }
 
     /// Prepare label layouts (needs `&mut`) for everything that will be drawn.
@@ -707,7 +747,7 @@ impl App {
         if let Some(t) = onto {
             if let Some((_, cell, bx)) = cells.iter().find(|(k, _, _)| *k == t) {
                 let hr = self.hit_rect(&t, *cell, &self.metrics_of(*bx));
-                let th = bx.and_then(|id| self.box_by_id(id)).map_or_else(|| self.desktop_theme(), |b| self.box_theme(b));
+                let th = bx.and_then(|id| self.box_by_id(id)).map_or_else(|| self.wall_mark(&self.desktop_theme(), hr), |b| self.box_theme(b));
                 self.paint_drop_mark(dc, hr, &th)?;
             }
         } else if let Some(b) = self.drop_box(cur).and_then(|id| self.box_by_id(id)) {
@@ -1147,7 +1187,10 @@ impl App {
         let (lw, full, row) = self.label_spec(k, cell, m);
         let (icon, label) = self.item_parts(k, cell, full, m);
         let marked = self.highlight_of(k);
-        self.paint_mark(dc, k, self.hit_rect(k, cell, m), th, (marked.0 * opacity, marked.1 * opacity))?;
+        let hit = self.hit_rect(k, cell, m);
+        let desktop = (on_wall && (marked.0 > 0.0 || marked.1 > 0.0 || self.sel.focus.as_ref() == Some(k)))
+            .then(|| self.wall_mark(th, hit));
+        self.paint_mark(dc, k, hit, desktop.as_ref().unwrap_or(th), (marked.0 * opacity, marked.1 * opacity))?;
         // (Privacy mode coming or going: the icon and its name fading over to the other.)
         let (visible, masked) = self.privacy_opacity(self.settings.privacy.names);
         // Pointed at: the icon a little bigger (Settings › Look › Selection).
@@ -1407,21 +1450,20 @@ impl App {
             body.w += ext;
         }
         let st = &b.style;
-        let light = self.box_is_light(b);
+        let bk = 1.0 - 0.85 * self.box_blend(b);
+        let (tone, mut tint) = self.box_layers(b, bk);
         let auto_tint = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
         let shown_c = App::box_color(b);
-        let mut tint = shown_c.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
         // Another tab just opened with its own color: the background crossfades.
         if let Some((_, from, t0)) = self.tab_color_from.filter(|(id, _, _)| *id == b.id) {
             let t = ease_out(t0.elapsed().as_secs_f32() / crate::app::TAB_COLOR_S);
             if t < 1.0 {
                 let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
-                tint = Color { r: f.r + (tint.r - f.r) * t, g: f.g + (tint.g - f.g) * t, b: f.b + (tint.b - f.b) * t, a: 1.0 };
+                tint = Color { r: f.r + (tint.r - f.r) * t, g: f.g + (tint.g - f.g) * t, b: f.b + (tint.b - f.b) * t, a: tint.a };
             }
         }
-        // Blending into the wallpaper (and the pointer not on it): the box fades too.
-        let bk = 1.0 - 0.85 * self.box_blend(b);
-        let op = st.opacity.clamp(0.0, 1.0) * bk;
+        let surface = self.box_surface(b, tone, tint);
+        let light = ink(surface).r == 0.0;
         // Being moved: a soft shadow, as if lifted off the desktop (under the wallpaper copy a
         // box is filled with, so it shows only around it).
         if self.settings.extras.lift_box && st.material == Material::Mica && matches!(self.drag, Drag::MoveBox { id, .. } if id == b.id) {
@@ -1437,11 +1479,10 @@ impl App {
                 self.frost(dc, body, radius(), st.blur as i32)?;
                 // ... a luminosity layer as Mica has, which evens out bright and dark spots of the
                 // wallpaper so text stays readable, then the tint.
-                let lum = if light { rgba(255, 255, 255, (0.10 + 0.2 * op) * bk) } else { rgba(0, 0, 0, (0.10 + 0.2 * op) * bk) };
-                r::fill_round(dc, rf(body), radius(), lum)?;
-                r::fill_round(dc, rf(body), radius(), Color { a: op, ..tint })?;
+                r::fill_round(dc, rf(body), radius(), tone)?;
+                r::fill_round(dc, rf(body), radius(), tint)?;
             }
-            Material::Plain => r::fill_round(dc, rf(body), radius(), Color { a: op, ..tint })?,
+            Material::Plain => r::fill_round(dc, rf(body), radius(), tint)?,
         }
         // The title bar: a darker band (or an opaque one) across the top, clipped to the box.
         let look = &self.settings.look;
@@ -1460,7 +1501,9 @@ impl App {
             TitleBarStyle::Solid => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
             TitleBarStyle::Clear => None,
         };
+        let mut header = surface;
         if let Some(c) = band {
+            header = mix(surface, c, c.a);
             if header_layer {
                 r::push_layer(dc, header_bounds, hdr_a)?;
             }
@@ -1468,6 +1511,7 @@ impl App {
             r::push_clip(dc, rf(top));
             r::fill_round(dc, rf(body), radius(), c)?;
             if look.title_bar == TitleBarStyle::Solid {
+                header = mix(header, tint, 0.55);
                 r::fill_round(dc, rf(body), radius(), Color { a: 0.55, ..tint })?;
             }
             r::pop_clip(dc);
@@ -1501,7 +1545,8 @@ impl App {
             r::push_layer(dc, header_bounds, hdr_a)?;
         }
         let th = self.box_theme(b);
-        let title_c = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
+        let preferred = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
+        let title_c = readable(preferred, header, 4.5);
         // Header: one centered title, or tabs sized to their titles in the chosen style (with
         // their colors), and + (add a tab) while the pointer is on the title.
         let hl = self.header_layout(b);
@@ -1510,7 +1555,11 @@ impl App {
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
         // The title's buttons fade in as its tabs make room for them.
         let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b));
-        let btn_c = Color { a: title_c.a * bt, ..title_c };
+        let glyph_color = |opacity| readable(Color { a: title_c.a * opacity, ..title_c }, header, 4.5);
+        let button = |opacity| {
+            let c = glyph_color(opacity);
+            Color { a: c.a * bt, ..c }
+        };
         let btn_rad = crate::app::title_radius(3.0, hl.add.h);
         let style = self.settings.tabs.style.as_str();
         // A search field over the title hides it.
@@ -1523,9 +1572,11 @@ impl App {
             Some((f, t)) => Rect::new(f.x + (to.x - f.x) * t, to.y, f.w + (to.w - f.w) * t, to.h),
             None => to,
         };
+        let mut track_bg = header;
         if n > 1 && style == "segments" && !searched_here {
             if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
                 let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
+                track_bg = mix(header, track, track.a);
                 r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(1.0, f.h + 4.0), track)?;
             }
         }
@@ -1541,23 +1592,24 @@ impl App {
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
             let hover_c = Color { a: hover_fill.a * hf, ..hover_fill };
             let dragged = matches!(self.drag, Drag::Tab { id, tab: dt, .. } if id == b.id && dt == i);
-            // The fill under an active colored tab (the text goes black or white on it).
-            let mut filled: Option<Color> = None;
+            let mut tab_bg = track_bg;
             if n > 1 {
                 match style {
                     "underline" => {
                         if hovered {
+                            tab_bg = mix(tab_bg, hover_c, hover_c.a);
                             r::fill_round(dc, rf(tr), btn_rad, hover_c)?;
                         }
                         let line = if active { Some(tc.unwrap_or(rgba(ar, ag, ab, 1.0))) } else { tc.map(|c| Color { a: 0.65, ..c }) };
                         if let Some(c) = line {
                             let lr = if active { slide(tr) } else { tr };
                             if active {
+                                tab_bg = mix(tab_bg, c, 0.14);
                                 r::fill_round(dc, rf(lr), btn_rad, Color { a: 0.14, ..c })?;
                             }
                             // Clip the same rounded shape for both states. Only the color intensity changes.
                             r::push_clip(dc, rf(Rect::new(lr.x, lr.bottom() - 2.0, lr.w, 2.0)));
-                            let result = r::fill_round(dc, rf(lr), btn_rad, c);
+                            let result = r::fill_round(dc, rf(lr), btn_rad, readable(c, tab_bg, 3.0));
                             r::pop_clip(dc);
                             result?;
                         }
@@ -1585,17 +1637,26 @@ impl App {
                         let rad = crate::app::title_radius(if segs { 3.0 } else { 2.0 }, tr.h);
                         if let Some(c) = f {
                             r::fill_round(dc, rf(if active { slide(tr) } else { tr }), rad, c)?;
-                            if active && tc.is_some() {
-                                filled = Some(c);
-                            }
+                            tab_bg = mix(tab_bg, c, c.a);
                         }
                         // The open tab under the pointer: a light veil over its fill.
                         if active && hovered {
                             let veil = if light { rgba(255, 255, 255, 0.18 * hf) } else { rgba(255, 255, 255, 0.10 * hf) };
+                            tab_bg = mix(tab_bg, veil, veil.a);
                             r::fill_round(dc, rf(tr), rad, veil)?;
                         }
                     }
                 }
+            }
+            let mut c = if active { preferred } else { Color { a: preferred.a * 0.68, ..preferred } };
+            c = readable(c, tab_bg, if active { 4.5 } else { 4.0 });
+            if tr.w < self.settings.look.title_size + 2.0 {
+                // Very crowded tabs still have a distinct, clickable mark.
+                let d = (tr.w * 0.5).min(if active { 6.0 } else { 3.0 });
+                if d >= 1.0 {
+                    r::fill_round(dc, rf(Rect::new(tr.x + (tr.w - d) / 2.0, tr.y + (tr.h - d) / 2.0, d, d)), d / 2.0, c)?;
+                }
+                continue;
             }
             if !active && n > 1 && self.tab_has_matches(tab) {
                 let (ar, ag, ab) = accent();
@@ -1604,33 +1665,35 @@ impl App {
             let tf = if active { &self.title_tf_bold } else { &self.title_tf };
             let center = n > 1 || self.settings.look.align != "left";
             // A folder box's tab in a subfolder says which.
-            let title = self.tab_label(b, i);
-            // (Whole widths: each one's layout is kept, and tabs change width as they make room.)
-            if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 16.0).max(4.0).round(), self.title_line_h, 1, center) {
+            let mut title = self.tab_label(b, i);
+            // Below the width of a letter and an ellipsis, keep the initial.
+            let compact = tr.w < self.settings.look.title_size * 2.0 + 6.0;
+            if compact {
+                if let Some((end, _)) = title.char_indices().nth(1) {
+                    title.truncate(end);
+                }
+            }
+            let pad = if compact { 1.0 } else if tr.w < 40.0 { 3.0 } else { 8.0 };
+            if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), self.title_line_h, 1, center) {
                 let h = r::text_height(&l);
-                let base = match filled {
-                    Some(c) if c.r * 0.299 + c.g * 0.587 + c.b * 0.114 > 0.6 => rgba(0, 0, 0, 0.9),
-                    Some(_) => rgba(255, 255, 255, 1.0),
-                    None => title_c,
-                };
-                let mut c = if active { base } else { Color { a: base.a * 0.62, ..base } };
+                let shadow = c.r + c.g + c.b > 1.5 && !(active && tc.is_some() && style != "underline");
                 if dragged {
                     c.a *= 0.45;
                 }
                 let (visible, masked) = self.privacy_opacity(self.settings.privacy.titles);
                 let text_h = if n > 1 && style == "underline" { tr.h - 2.0 } else { tr.h };
-                let (x, y) = (tr.x + 8.0, tr.y + (text_h - h) / 2.0);
+                let (x, y) = (tr.x + pad, tr.y + (text_h - h) / 2.0);
                 if masked > 0.0 {
                     // Privacy mode: the title as a dash per word, where its words would be.
-                    let tw = r::text_width(&l).min((tr.w - 16.0).max(4.0));
-                    let x0 = if center { x + ((tr.w - 16.0).max(4.0) - tw) / 2.0 } else { x };
-                    self.paint_dashes(dc, &title, x0, tr.y + text_h / 2.0, tw, Color { a: c.a * masked, ..c }, !light && filled.is_none())?;
+                    let tw = r::text_width(&l).min(tr.w - 2.0 * pad);
+                    let x0 = if center { x + (tr.w - 2.0 * pad - tw) / 2.0 } else { x };
+                    self.paint_dashes(dc, &title, x0, tr.y + text_h / 2.0, tw, Color { a: c.a * masked, ..c }, shadow)?;
                 }
                 if visible <= 0.0 {
                     continue;
                 }
                 c.a *= visible;
-                if !light && filled.is_none() {
+                if shadow {
                     r::draw_text(dc, &l, x, y + 1.0, rgba(0, 0, 0, 0.45 * c.a))?;
                 }
                 r::draw_text(dc, &l, x, y, c)?;
@@ -1650,14 +1713,14 @@ impl App {
             }
             let (glyph, a) = if back { ("\u{E72B}", if hv { 1.0 } else { 0.85 }) } else { ("\u{E8B7}", 0.6) };
             if let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, g.w, g.h, 1, true) {
-                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: title_c.a * a, ..title_c })?;
+                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, glyph_color(a))?;
             }
         }
         let lk = self.locks(b);
         // A locked box shows a lock in its title while the pointer is on it.
         if let Some(a) = self.title_lock_rect(b).filter(|_| bt > 0.01 && editing.is_none()) {
             if let Ok(l) = self.gpu.label(&self.glyph_tf, "\u{E72E}", a.w, a.h, 1, true) {
-                r::draw_text(dc, &l, a.x, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * 0.6, ..btn_c })?;
+                r::draw_text(dc, &l, a.x, a.y + (a.h - r::text_height(&l)) / 2.0, button(0.6))?;
             }
         }
         // Roll-up and menu buttons (Settings › Styles › Title-bar buttons), while the pointer is on
@@ -1678,14 +1741,15 @@ impl App {
                     _ => "\u{E712}",
                 };
                 if let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, g.w, g.h, 1, true) {
-                    r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * if hv { 0.95 } else { 0.6 }, ..btn_c })?;
+                    r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, button(if hv { 0.95 } else { 0.6 }))?;
                 }
             }
         }
         // The magnifier: search this box. On hover it opens into a small field saying "Search".
         if bt > 0.01 && editing.is_none() && !searched_here {
             let a = self.header_search_rect(b);
-            let e = self.search_expand(b.id);
+            let e = if a.w > 24.0 { self.search_expand(b.id) } else { 0.0 };
+            let search_ink = if light { rgba(0, 0, 0, bt) } else { rgba(255, 255, 255, bt) };
             let hv = self.btn_hover(b.id, 1);
             if e > 0.01 {
                 let ea = e * bt;
@@ -1697,12 +1761,12 @@ impl App {
             }
             let g = Rect::new(a.x, a.y, 24.0f32.min(a.w), a.h);
             if let Ok(l) = self.gpu.label(&self.glyph_tf, "\u{E721}", g.w, g.h, 1, true) {
-                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * (0.6 + 0.35 * hv.max(e)), ..btn_c })?;
+                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, if e > 0.5 { search_ink } else { button(0.6 + 0.35 * hv) })?;
             }
             if e > 0.05 {
                 if let Ok(l) = self.gpu.label(&self.title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0).round(), self.title_line_h, 1, false) {
                     r::push_clip(dc, rf(a));
-                    r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: btn_c.a * 0.55 * e, ..btn_c })?;
+                    r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: 0.72 * e * bt, ..search_ink })?;
                     r::pop_clip(dc);
                 }
             }
@@ -1716,13 +1780,11 @@ impl App {
             if hv > 0.0 {
                 r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
             }
-            let c = Color {
-                a: btn_c.a * (0.6 + 0.35 * hv),
-                ..btn_c
-            };
+            let c = button(0.7 + 0.3 * hv);
             let (cx, cy) = ((a.x + a.w / 2.0).round(), (a.y + a.h / 2.0).round());
-            r::fill_rect(dc, rf(Rect::new(cx - 5.0, cy - 0.5, 10.0, 1.0)), c)?;
-            r::fill_rect(dc, rf(Rect::new(cx - 0.5, cy - 5.0, 1.0, 10.0)), c)?;
+            // A one-pixel stroke centered on an integer lands half on each row.
+            r::fill_rect(dc, rf(Rect::new(cx - 5.0, cy - 1.0, 10.0, 2.0)), c)?;
+            r::fill_rect(dc, rf(Rect::new(cx - 1.0, cy - 5.0, 2.0, 10.0)), c)?;
         }
         if header_layer {
             r::pop_layer(dc);
