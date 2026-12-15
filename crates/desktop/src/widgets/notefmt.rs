@@ -1,8 +1,8 @@
 //! A note's text as kept: plain text with a few marks, so an old note (or one written in
 //! Settings) is still a note. A line can start with "# " (a heading), "## " (a smaller one),
 //! "- " (a bullet), "[ ] " or "[x] " (a check box); "**" around bold words, "*" around italic,
-//! "~~" around struck-through; "\" before a mark makes it text. Nobody types these: the note's
-//! text box shows them as formatting (see `edit.rs`) and writes them back.
+//! "~~" around struck-through, `<c:blue>...</c>` for ink. A backslash escapes a mark.
+//! The editor shows these as formatting and writes them back on save.
 
 use std::ops::Range;
 
@@ -17,6 +17,28 @@ pub enum Kind {
     Check(bool),
 }
 
+/// Named inks follow the paper when the theme changes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ink {
+    Red,
+    Amber,
+    Green,
+    Blue,
+}
+
+impl Ink {
+    pub const ALL: [Self; 4] = [Self::Red, Self::Amber, Self::Green, Self::Blue];
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Red => "<c:red>",
+            Self::Amber => "<c:amber>",
+            Self::Green => "<c:green>",
+            Self::Blue => "<c:blue>",
+        }
+    }
+}
+
 /// Words in one style.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Run {
@@ -24,6 +46,7 @@ pub struct Run {
     pub b: bool,
     pub i: bool,
     pub s: bool,
+    pub ink: Option<Ink>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -39,7 +62,7 @@ impl Line {
 }
 
 /// The marks a line can start with.
-fn marker(l: &str) -> Option<(Kind, usize)> {
+pub(super) fn marker(l: &str) -> Option<(Kind, usize)> {
     for (m, k) in [("## ", Kind::H2), ("# ", Kind::H1), ("- ", Kind::Bullet)] {
         if l.starts_with(m) {
             return Some((k, m.len()));
@@ -62,8 +85,8 @@ fn marker(l: &str) -> Option<(Kind, usize)> {
 fn inline(s: &str) -> Vec<Run> {
     let mut out: Vec<Run> = vec![];
     let mut cur = Run::default();
-    let mut cs = s.chars().peekable();
-    let flip = |cur: &mut Run, out: &mut Vec<Run>, f: fn(&mut Run)| {
+    let mut cs = s.chars();
+    let flip = |cur: &mut Run, out: &mut Vec<Run>, f: &dyn Fn(&mut Run)| {
         let mut next = Run { text: String::new(), ..cur.clone() };
         f(&mut next);
         if !cur.text.is_empty() {
@@ -72,16 +95,29 @@ fn inline(s: &str) -> Vec<Run> {
         *cur = next;
     };
     while let Some(c) = cs.next() {
+        let rest = cs.as_str();
         match c {
-            '\\' if cs.peek().is_some() => cur.text.push(cs.next().unwrap_or('\\')),
-            '*' if cs.peek() == Some(&'*') => {
-                cs.next();
-                flip(&mut cur, &mut out, |r| r.b = !r.b);
+            '<' if cur.ink.is_some() && rest.starts_with("/c>") => {
+                cs = rest[3..].chars();
+                flip(&mut cur, &mut out, &|r| r.ink = None);
             }
-            '*' => flip(&mut cur, &mut out, |r| r.i = !r.i),
-            '~' if cs.peek() == Some(&'~') => {
+            '<' if cur.ink.is_none() && rest.starts_with("c:") => {
+                if let Some(ink) = Ink::ALL.into_iter().find(|i| rest.starts_with(&i.tag()[1..]) && rest.contains("</c>")) {
+                    cs = rest[ink.tag().len() - 1..].chars();
+                    flip(&mut cur, &mut out, &|r| r.ink = Some(ink));
+                } else {
+                    cur.text.push(c);
+                }
+            }
+            '\\' if !rest.is_empty() => cur.text.push(cs.next().unwrap_or('\\')),
+            '*' if rest.starts_with('*') => {
                 cs.next();
-                flip(&mut cur, &mut out, |r| r.s = !r.s);
+                flip(&mut cur, &mut out, &|r| r.b = !r.b);
+            }
+            '*' => flip(&mut cur, &mut out, &|r| r.i = !r.i),
+            '~' if rest.starts_with('~') => {
+                cs.next();
+                flip(&mut cur, &mut out, &|r| r.s = !r.s);
             }
             _ => cur.text.push(c),
         }
@@ -120,8 +156,22 @@ pub fn markup(v: &[Line]) -> String {
         }
         // (Text that would read as a mark: escaped, after its style's marks.)
         let mut esc = l.kind == Kind::Plain && text.starts_with(['#', '-', '[']) && marker(&text).is_some();
+        let mut ink = None;
         let (mut b, mut i, mut s) = (false, false, false);
         for r in l.runs.iter().filter(|r| !r.text.is_empty()) {
+            if r.ink != ink {
+                if ink.is_some() {
+                    if s { out.push_str("~~"); }
+                    if i { out.push('*'); }
+                    if b { out.push_str("**"); }
+                    (b, i, s) = (false, false, false);
+                    out.push_str("</c>");
+                }
+                ink = r.ink;
+                if let Some(color) = ink {
+                    out.push_str(color.tag());
+                }
+            }
             if r.b != b {
                 out.push_str("**");
                 b = r.b;
@@ -134,8 +184,9 @@ pub fn markup(v: &[Line]) -> String {
                 out.push_str("~~");
                 s = r.s;
             }
-            for c in r.text.chars() {
-                if std::mem::take(&mut esc) || matches!(c, '\\' | '*' | '~') {
+            for (at, c) in r.text.char_indices() {
+                let tag = c == '<' && (r.text[at..].starts_with("<c:") || r.text[at..].starts_with("</c>"));
+                if std::mem::take(&mut esc) || tag || matches!(c, '\\' | '*' | '~') {
                     out.push('\\');
                 }
                 out.push(c);
@@ -149,6 +200,9 @@ pub fn markup(v: &[Line]) -> String {
         }
         if b {
             out.push_str("**");
+        }
+        if ink.is_some() {
+            out.push_str("</c>");
         }
     }
     // (A check box with nothing after it keeps no trailing space.)
@@ -175,6 +229,7 @@ pub struct Parsed {
     pub italic: Vec<Range<u32>>,
     pub strike: Vec<Range<u32>>,
     pub checks: Vec<Check>,
+    pub inks: Vec<(Ink, Range<u32>)>,
 }
 
 /// A check box's room in the shown text (an em space and an en space).
@@ -206,6 +261,9 @@ pub fn parse(src: &str) -> Parsed {
             let a = end;
             p.shown.push_str(&r.text);
             end += u16len(&r.text);
+            if let Some(ink) = r.ink {
+                p.inks.push((ink, a..end));
+            }
             for (on, v) in [(r.b, &mut p.bold), (r.i, &mut p.italic), (r.s, &mut p.strike)] {
                 if on {
                     v.push(a..end);
@@ -254,12 +312,33 @@ mod tests {
     use super::*;
 
     fn run(t: &str, b: bool, i: bool, s: bool) -> Run {
-        Run { text: t.into(), b, i, s }
+        Run { text: t.into(), b, i, s, ink: None }
     }
 
     fn at(p: &Parsed, r: &Range<u32>) -> String {
         let u: Vec<u16> = p.shown.encode_utf16().collect();
         String::from_utf16_lossy(&u[r.start as usize..r.end as usize])
+    }
+
+    #[test]
+    fn inks_survive_formatting_and_copy_as_plain_words() {
+        let src = "[ ] one <c:blue>🦋**two**</c> <c:red>three</c>";
+        let v = lines(src);
+        assert_eq!(lines(&markup(&v)), v);
+        let p = parse(src);
+        assert_eq!(p.inks, [(Ink::Blue, 6..8), (Ink::Blue, 8..11), (Ink::Red, 12..17)]);
+        assert_eq!(plain(src), "☐ one 🦋two three");
+        assert_eq!(lines("<c:red>unfinished")[0].text(), "<c:red>unfinished");
+        let raw = vec![Line { kind: Kind::Plain, runs: vec![run("<c:red>literal</c>", false, false, false)] }];
+        assert_eq!(lines(&markup(&raw)), raw);
+    }
+
+    #[test]
+    fn changing_ink_keeps_bold_across_boundaries() {
+        let v = lines("**<c:blue>one</c>two<c:red>three</c>**");
+        assert_eq!(lines(&markup(&v)), v);
+        let src = "[ ] <c:green>**done**</c> now";
+        assert_eq!(toggle_line(src, 0), "[x] <c:green>**done**</c> now");
     }
 
     #[test]

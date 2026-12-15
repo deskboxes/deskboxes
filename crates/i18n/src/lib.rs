@@ -1995,8 +1995,8 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wSrcGetKey", s("Get a free key", "Zdobądź darmowy klucz")),
         ("wSrcGetKeyDesc", s("Sign up with an email address, then copy the key from your dashboard", "Zarejestruj się adresem e-mail, potem skopiuj klucz z panelu")),
         ("wNoteHint", s(
-            "Click the note on the desktop to write in it: the buttons over the text make it bold, italic or struck through, a heading, a bulleted list or a checklist. Done, Esc or a click elsewhere saves it.",
-            "Kliknij notatkę na pulpicie, aby w niej pisać: przyciski nad tekstem pogrubiają, pochylają lub przekreślają, robią nagłówek, listę punktowaną lub listę kontrolną. Gotowe, Esc lub kliknięcie obok zapisuje."
+            "Click a note to edit it. Select text to format it or change its color. Start a line with #, - or [ ] and a space for a heading, bullet or checkbox. Click ✓ or click outside to save.",
+            "Kliknij notatkę, aby ją edytować. Zaznacz tekst, aby zmienić jego styl lub kolor. Na początku wiersza wpisz #, - lub [ ] i spację, aby dodać nagłówek, punkt lub pole wyboru. Kliknij ✓ lub poza notatką, aby zapisać zmiany."
         )),
         ("wNoteTitle", s("Title", "Tytuł")),
         ("wNoteTitleDesc", s("Or click the title on the note. Empty: “Note”", "Albo kliknij tytuł na notatce. Puste: „Notatka”")),

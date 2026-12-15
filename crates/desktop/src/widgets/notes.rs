@@ -9,7 +9,7 @@
 //! "1\t…" done, "0\t…" not.
 
 use super::edit::EditWhat;
-use super::notefmt::{parse, toggle_line, Parsed};
+use super::notefmt::{parse, toggle_line, Ink, Parsed};
 use super::gfx::{alpha, mix, polyline, seg, Face};
 use super::{ease_out_back, on, size_of, Look, Part};
 use deskboxes_core::Pt;
@@ -18,6 +18,21 @@ use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Recolored, TextLayout};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::*;
+
+/// Use the same ink in the editor and on the desktop.
+pub(super) fn ink_color(ink: Ink, light: bool) -> Color {
+    let (r, g, b) = match (ink, light) {
+        (Ink::Red, true) => (164, 32, 54),
+        (Ink::Amber, true) => (131, 71, 0),
+        (Ink::Green, true) => (0, 100, 64),
+        (Ink::Blue, true) => (15, 77, 171),
+        (Ink::Red, false) => (255, 142, 151),
+        (Ink::Amber, false) => (255, 199, 100),
+        (Ink::Green, false) => (112, 220, 168),
+        (Ink::Blue, false) => (125, 188, 255),
+    };
+    rgba(r, g, b, 1.0)
+}
 
 const PAD: f32 = 16.0;
 /// The to-do list's heading, and each row.
@@ -370,10 +385,20 @@ impl App {
             if lined {
                 rules(top, nl.size, nl.pitch, view.bottom())?;
             }
+            let mut groups = Vec::new();
+            for ink in Ink::ALL {
+                let ranges: Vec<_> = nl.p.inks.iter().filter(|(i, _)| *i == ink).map(|(_, r)| (r.start, r.end - r.start)).collect();
+                if !ranges.is_empty() {
+                    groups.push((ink_color(ink, paper.is_some() || look.light), ranges));
+                }
+            }
             // Ticked items: their words faded.
             let done: Vec<(u32, u32)> = nl.p.checks.iter().filter(|c| c.done && c.text.end > c.text.start).map(|c| (c.text.start, c.text.end - c.text.start)).collect();
-            let dim = (!done.is_empty()).then(|| std::rc::Rc::new(Recolored { color: look.fg3, ranges: done }));
-            dc.text(&nl.l, PAD, top, look.fg, false, dim)?;
+            if !done.is_empty() {
+                groups.push((look.fg3, done));
+            }
+            let colors = (!groups.is_empty()).then(|| std::rc::Rc::new(Recolored { groups }));
+            dc.text(&nl.l, PAD, top, look.fg, false, colors)?;
             let pop = self.wid.todo_pop.get(&w.id).copied();
             let pop_t = if self.moves(w) { self.anim_t(w.id, "check") } else { 1.0 };
             for (line, cx, cy, side, done) in Self::note_boxes(&nl, top) {
@@ -470,7 +495,7 @@ impl App {
         let at = self.widget_rect(&w);
         let look = self.look(&w);
         let text = w.opt("note").to_string();
-        self.widget_edit_open(&w, EditWhat::Note, at, (PAD - 3.0, 6.0), &text, note_size(&w), &look);
+        self.widget_edit_open(&w, EditWhat::Note, at, (PAD, 9.0), &text, note_size(&w), &look);
     }
 
     /// What was typed into widget `id`'s text box, kept.
