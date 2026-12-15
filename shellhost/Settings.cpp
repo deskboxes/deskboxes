@@ -2036,17 +2036,10 @@ namespace dbx
                    L"\" HorizontalAlignment=\"Center\"><FontIcon Glyph=\"" + kSelIcons[i].first + L"\" FontSize=\"" + Num(size * 0.55) + L"\" Foreground=\"#E6101820\"/></Border>";
         }
 
-        std::wstring IconSample(bool blend = false)
+        std::wstring IconSample()
         {
-            std::wstring x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" MinHeight="148" Padding="12" AutomationProperties.AccessibilityView="Raw">)";
-            if (blend)
-                x += LR"(<Grid.Background><LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
-                    <GradientStop Color="#205E93" Offset="0"/><GradientStop Color="#593884" Offset="0.5"/><GradientStop Color="#BA4769" Offset="1"/>
-                    </LinearGradientBrush></Grid.Background>)";
-            x += LR"(<Viewbox StretchDirection="DownOnly"><Grid>)";
-            if (blend)
-                x += LR"(<Border x:Name="EffectBox" Background="Black" CornerRadius="10"/>)";
-            x += LR"(<StackPanel Orientation="Horizontal" Spacing="36" Margin=")" + std::wstring(blend ? L"26,22" : L"0") + L"\">";
+            std::wstring x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" MinHeight="148" Padding="12" AutomationProperties.AccessibilityView="Raw">
+                <Viewbox StretchDirection="DownOnly"><Grid><StackPanel Orientation="Horizontal" Spacing="36">)";
             for (int i = 0; i < 5; ++i)
                 x += SelIcon(i, 48, L"EffectIcon" + std::to_wstring(i));
             return x + L"</StackPanel></Grid></Viewbox></Grid>";
@@ -2133,12 +2126,13 @@ namespace dbx
 
         // Blend into wallpaper: its own page (it was on Icons, under the tint, and the Home tile
         // named after it opened Icons, round 11).
+        std::wstring BlendSample();
         std::wstring PageBlend()
         {
             auto ic = g.data.GetNamedObject(L"icons", JsonObject());
             Appearance layout;
             auto& x = layout.rows;
-            x = IconSample(true) + Section(Str(L"lookStyle"));
+            x = BlendSample() + Section(Str(L"lookStyle"));
             x += Card(L"&#xE81E;", Str(L"blend"), Str(L"blendDesc"), Toggle(L"IconBlend", ic.GetNamedBoolean(L"blend", false)));
             x += Card(L"&#xE706;", Str(L"blendStrength"), L"",
                       Percent(L"IconBlendS", ic.GetNamedNumber(L"blendStrength", 0.8), Def(L"icons", L"blendStrength", 0.8), 10));
@@ -2579,10 +2573,10 @@ namespace dbx
         std::wstring Pic(const std::wstring& name, const std::wstring& size, const wchar_t* corner = L"8", const wchar_t* clip = nullptr, const std::wstring& key = L"")
         {
             bool anim = HasClip(clip);
-            // With a clip, the picture is its first frame and is loaded at its own size (440 wide
+            // With a clip, the picture is its first frame and is loaded at its own size (448 wide
             // on a tile, 1280 on a page), as the clip's frames are, so both are scaled the same
             // way (see ClipDevice); without, Windows loads it at the size it shows at.
-            std::wstring decode = !anim ? L"" : name.rfind(L"t_", 0) == 0 ? L" DecodePixelWidth=\"440\"" : L" DecodePixelWidth=\"1280\"";
+            std::wstring decode = !anim ? L"" : name.rfind(L"t_", 0) == 0 ? L" DecodePixelWidth=\"448\"" : L" DecodePixelWidth=\"1280\"";
             auto img = [&](const wchar_t* theme, const std::wstring& file)
             { return std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\"><BitmapImage x:Key=\"Pic\" UriSource=\"ms-appx:///settings/" + file + L".jpg\"" + decode + L"/></ResourceDictionary>"; };
             // The picture; with a clip, it lies over the video (named Still_KEY) covering exactly
@@ -2592,15 +2586,30 @@ namespace dbx
                    (anim ? L"" : L" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\"") + L">"
                    L"<Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" + img(L"Default", name) + img(L"Dark", name) + img(L"Light", name + L"_l") +
                    L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>"
-                   L"<Border.Background><ImageBrush ImageSource=\"{ThemeResource Pic}\" Stretch=\"UniformToFill\" AlignmentY=\"Center\"/></Border.Background></Border>";
+                   L"<Border.Background><ImageBrush ImageSource=\"{ThemeResource Pic}\" Stretch=\"Uniform\" AlignmentY=\"Center\"/></Border.Background></Border>";
             if (!anim) return x;
             // The clip's frames (Clip_KEY, its name in the tag) in a brush like the picture's,
             // under it: transparent until a frame of it shows (see WireClip).
             return L"<Grid x:Name=\"ClipG_" + key + L"\" " + size + L">" +
                    L"<Border Margin=\"1\" CornerRadius=\"" + corner + L"\" Background=\"{ThemeResource CardBackgroundFillColorSecondaryBrush}\"/>"
                    L"<Border x:Name=\"Clip_" + key + L"\" Tag=\"" + clip + L"\" Margin=\"1\" CornerRadius=\"" + corner + L"\" IsHitTestVisible=\"False\" Opacity=\"0\">"
-                   L"<Border.Background><ImageBrush Stretch=\"UniformToFill\" AlignmentY=\"Center\"/></Border.Background></Border>" + x +
+                   L"<Border.Background><ImageBrush Stretch=\"Uniform\" AlignmentY=\"Center\"/></Border.Background></Border>" + x +
                    L"<Border IsHitTestVisible=\"False\" CornerRadius=\"" + corner + L"\" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\"/></Grid>";
+        }
+
+        // Match the desktop at the default strength. Interpolate between rendered
+        // samples, keeping the wallpaper and icon positions fixed throughout.
+        std::wstring BlendSample()
+        {
+            std::wstring x = LR"(<Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" AutomationProperties.AccessibilityView="Raw"><Grid Width="928" Height="522">)";
+            x += Pic(L"blend", L"");
+            for (auto prefix : { L"blended", L"icons_only" })
+                for (auto suffix : { L"40", L"", L"100" })
+                {
+                    std::wstring key = std::wstring(prefix) + suffix;
+                    x += Pic(key, L"x:Name=\"Sample_" + key + L"\" Opacity=\"0\"");
+                }
+            return x + L"</Grid></Viewbox>";
         }
 
         // A key as a keycap.
@@ -2626,6 +2635,7 @@ namespace dbx
             { L"pages", L"pages", L"pagePages", L"tilePages", L"pages", L"enabled" },
             { L"search", L"search", L"pageSearch", L"tileSearch", L"search", L"field" },
             { L"locks", L"locks", L"pageLocks", L"tileLocks", L"app", L"lockAll" },
+            { L"widgets", L"widgets", L"pageWidgets", L"tileWidgets", nullptr, nullptr },
             { L"privacy", L"privacy", L"pagePrivacy", L"tilePrivacy", L"app", L"privacy" },
         };
 
@@ -2751,14 +2761,15 @@ namespace dbx
         {
             auto app = g.data.GetNamedObject(L"app", JsonObject());
             // The picture with the name over it.
-            std::wstring x = L"<Grid Height=\"230\" Margin=\"0,0,0,8\">" + Pic(L"home", L"", L"8") +
+            std::wstring x = L"<Grid Margin=\"0,0,0,8\"><Viewbox>" + Pic(L"home", L"Width=\"1440\" Height=\"405\"") + L"</Viewbox>" +
                              L"<Border CornerRadius=\"8\"><Border.Background><LinearGradientBrush StartPoint=\"0,0.5\" EndPoint=\"1,0.5\">"
                              L"<GradientStop Color=\"#F0141414\" Offset=\"0\"/><GradientStop Color=\"#C8141414\" Offset=\"0.42\"/><GradientStop Color=\"#00141414\" Offset=\"0.8\"/></LinearGradientBrush></Border.Background></Border>"
-                             L"<StackPanel VerticalAlignment=\"Center\" HorizontalAlignment=\"Left\" MaxWidth=\"380\" Margin=\"28,0,24,0\" Spacing=\"2\">"
+                             L"<Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>"
+                             L"<StackPanel VerticalAlignment=\"Center\" HorizontalAlignment=\"Left\" MaxWidth=\"380\" Margin=\"24,12,8,12\" Spacing=\"2\">"
                              L"<TextBlock Text=\"Deskboxes\" Style=\"{StaticResource TitleLargeTextBlockStyle}\" Foreground=\"White\"/>"
                              L"<TextBlock Text=\"" + Str(L"homeTag") + L"\" Foreground=\"#E6FFFFFF\" TextWrapping=\"Wrap\"/>"
                              L"<TextBlock Text=\"" + Esc(std::wstring(app.GetNamedString(L"version", L"").c_str())) + L"\" Foreground=\"#B3FFFFFF\" Style=\"{StaticResource CaptionTextBlockStyle}\" Margin=\"0,4,0,0\"/>"
-                             L"</StackPanel></Grid>";
+                             L"</StackPanel></Grid></Grid>";
             // Setup, offered once to someone who had Deskboxes before it came (round 35).
             // (One accent button on the page: setup's, else the update's, else Sort now.)
             bool setupOffer = !app.GetNamedBoolean(L"setupOffered", true), updateReady = false;
@@ -2819,7 +2830,7 @@ namespace dbx
             x += Section(Str(L"navFeatures"));
             // The tiles fill the row (Wire sets ItemWidth from the width; at least 230 each), so
             // their right edge lines up with the banner's. The -8 takes back the last one's gap.
-            x += L"<VariableSizedWrapGrid x:Name=\"Tiles\" Orientation=\"Horizontal\" ItemWidth=\"230\" ItemHeight=\"206\" Margin=\"0,0,-8,0\">";
+            x += L"<VariableSizedWrapGrid x:Name=\"Tiles\" Orientation=\"Horizontal\" ItemWidth=\"230\" ItemHeight=\"228\" Margin=\"0,0,-8,0\">";
             // How many of a feature there are, beside its name (none: nothing shown).
             auto count = [&](const std::wstring& tag) -> size_t
             {
@@ -2840,13 +2851,16 @@ namespace dbx
                 // came out softer than the picture); the big one where a tile has none.
                 std::wstring clip = std::wstring(L"t_") + t.pic;
                 if (!HasClip(clip.c_str())) clip = t.pic;
+                std::wstring picture = Pic(std::wstring(L"t_") + t.pic, L"", L"7,7,0,0", clip.c_str(), L"t_" + tag);
+                if (tag == L"blend")
+                    picture += Pic(L"t_blended", L"", L"7,7,0,0", L"t_blended", L"t_blended");
                 x += L"<Grid x:Name=\"TileG_" + tag + L"\" Margin=\"0,0,8,8\">"
                      L"<Button x:Name=\"Tile_" + tag + L"\" AutomationProperties.Name=\"" + title + L"\" AutomationProperties.HelpText=\"" + desc +
                      L"\" Style=\"{StaticResource DbxTileButtonStyle}\" Padding=\"0\"/>"
-                     L"<Grid Margin=\"1\"><Grid.RowDefinitions><RowDefinition Height=\"123\"/><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
-                     L"<Grid IsHitTestVisible=\"False\">" + Pic(std::wstring(L"t_") + t.pic, L"", L"7,7,0,0", clip.c_str(), L"t_" + tag) + L"</Grid>"
+                     L"<Grid Margin=\"1\"><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
+                     L"<Viewbox IsHitTestVisible=\"False\"><Grid Width=\"448\" Height=\"252\">" + picture + L"</Grid></Viewbox>"
                      L"<Grid Grid.Row=\"1\" Margin=\"14,10,10,0\" ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
-                     L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" VerticalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" IsHitTestVisible=\"False\"/>";
+                     L"<TextBlock Text=\"" + title + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" VerticalAlignment=\"Center\" TextWrapping=\"Wrap\" MaxLines=\"2\" TextTrimming=\"CharacterEllipsis\" IsHitTestVisible=\"False\"/>";
                 if (size_t n = count(tag))
                     x += L"<Border Grid.Column=\"1\" Background=\"{ThemeResource SubtleFillColorSecondaryBrush}\" CornerRadius=\"9\" Padding=\"7,1\" MinWidth=\"20\" VerticalAlignment=\"Center\" IsHitTestVisible=\"False\">"
                          L"<TextBlock x:Name=\"Badge_" + tag + L"\" Text=\"" + std::to_wstring(n) + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" HorizontalAlignment=\"Center\"/></Border>";
@@ -4051,11 +4065,23 @@ namespace dbx
             if (tint == L"box") tint = g.data.GetNamedObject(L"default", JsonObject()).GetNamedString(L"color", L"").c_str();
             if (tint.empty() && ic.GetNamedString(L"tint", L"") == L"box") tint = L"#" + AccentRgb();
             double strength = IsHex(tint) ? ic.GetNamedNumber(L"tintStrength", 1) : 0;
-            double fade = g.page == L"blend" && ic.GetNamedBoolean(L"blend", false) ? ic.GetNamedNumber(L"blendStrength", 0.8) : 0;
-            // The same early loss of color and slower fade as the desktop.
-            const double own = (1 - fade) * (1 - fade) * (1 - fade);
-            if (auto box = Find<muxc::Border>(root, L"EffectBox"))
-                box.Opacity(ic.GetNamedBoolean(L"blendBoxes", true) ? 0.62 * own + 0.12 * fade : 0.62);
+            if (g.page == L"blend")
+            {
+                double level = ic.GetNamedBoolean(L"blend", false) ? ic.GetNamedNumber(L"blendStrength", 0.8) : 0;
+                bool boxes = ic.GetNamedBoolean(L"blendBoxes", true);
+                for (auto prefix : { L"blended", L"icons_only" })
+                {
+                    const double v = (boxes == (std::wstring_view(prefix) == L"blended")) ? level : 0;
+                    auto layer = [&](const wchar_t* suffix, double opacity) {
+                        if (auto sample = Find<muxc::Border>(root, L"Sample_" + std::wstring(prefix) + suffix))
+                            sample.Opacity(std::clamp(opacity, 0.0, 1.0));
+                    };
+                    layer(L"40", v / 0.4);
+                    layer(L"", (v - 0.4) / 0.4);
+                    layer(L"100", (v - 0.8) / 0.2);
+                }
+                return;
+            }
             for (int i = 0; i < 5; ++i)
             {
                 auto b = Find<muxc::Border>(root, L"EffectIcon" + std::to_wstring(i));
@@ -4067,24 +4093,7 @@ namespace dbx
                 c.G = mix(c.G, target.G);
                 c.B = mix(c.B, target.B);
                 auto fg = ArgbColor((c.R * 0.2126 + c.G * 0.7152 + c.B * 0.0722) > 140 ? L"#101820" : L"#FFFFFF");
-                if (fade > 0)
-                {
-                    // Local shades of the sample gradient, from blue through violet to rose.
-                    constexpr const wchar_t* wall[] = { L"#315384", L"#464691", L"#593884", L"#813F79", L"#A54470" };
-                    auto base = ArgbColor(wall[i]);
-                    auto frost = [own](uint8_t channel, uint8_t back, double lift) {
-                        return (uint8_t)std::lround(channel * own + (back + (255 - back) * lift) * (1 - own));
-                    };
-                    auto shade = [&](auto& color, double lift) {
-                        color.R = frost(color.R, base.R, lift);
-                        color.G = frost(color.G, base.G, lift);
-                        color.B = frost(color.B, base.B, lift);
-                    };
-                    shade(c, 0.56);
-                    shade(fg, 0.04);
-                }
                 b.Background(mux::Media::SolidColorBrush(c));
-                b.Opacity(own + (1 - own) * (0.90 - 0.46 * fade * fade));
                 b.Child().as<muxc::FontIcon>().Foreground(mux::Media::SolidColorBrush(fg));
             }
         }
@@ -5251,7 +5260,7 @@ namespace dbx
         // only decodes (a frame server), each frame is copied out at the clip's own size and
         // shown as an image in the same kind of brush as the picture, which is loaded at its
         // own size too (DecodePixelWidth in Pic): both are scaled the same way, and the picture,
-        // which is the clip's first frame (tools/art/export.py), and that frame look the same.
+        // which is the clip's first frame (tools/art/previews.py), and that frame look the same.
 
         // (From windows.graphics.directx.direct3d11.interop.h, whose ABI namespace Windows clashes
         // with winrt's in this project's other files.)
@@ -5363,6 +5372,7 @@ namespace dbx
 
         struct ClipState
         {
+            bool enabled = true;
             bool want = false;
             bool loading = false;                              // its player is being made
             bool revealed = false;                             // first frame of this play was shown
@@ -5633,7 +5643,7 @@ namespace dbx
         void StartClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
         {
             // (Its page can come in once more as the window closes.)
-            if (!g.window) return;
+            if (!g.window || !st->enabled) return;
             if (!winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
             {
                 static bool told = false;
@@ -5669,6 +5679,26 @@ namespace dbx
             auto st = std::make_shared<ClipState>();
             st->still = still;
             st->player = el;
+            // The two wallpaper clips start at opposite ends. Show the still
+            // matching the switch, including when animations are disabled.
+            if (clip == L"t_blend" || clip == L"t_blended")
+            {
+                auto toggle = Find<muxc::ToggleSwitch>(root, L"HomeT_blend");
+                auto frame = Find<mux::FrameworkElement>(root, L"ClipG_" + clip);
+                if (toggle && frame)
+                {
+                    auto sync = [st, frame = winrt::make_weak(frame), on = clip == L"t_blended"](bool enabled) {
+                        if (auto grid = frame.get())
+                        {
+                            st->enabled = enabled == on;
+                            if (!st->enabled) st->Stop();
+                            grid.Visibility(enabled == on ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+                        }
+                    };
+                    sync(toggle.IsOn());
+                    toggle.Toggled(Here([sync](auto&& sender, auto&&) { sync(sender.template as<muxc::ToggleSwitch>().IsOn()); }));
+                }
+            }
             auto stop = [st] { st->Stop(); };
             // Home can show many tiles. Open each video on first hover so opening Settings
             // and scrolling its first screen don't have to wait for all the media players.
@@ -6821,6 +6851,8 @@ namespace dbx
                 for (auto const& t : kTiles)
                     WireClip(root, Find<mux::FrameworkElement>(root, L"TileG_" + std::wstring(t.page)), Find<mux::FrameworkElement>(root, L"Clip_t_" + std::wstring(t.page)), false,
                              Find<muxc::Button>(root, L"Tile_" + std::wstring(t.page)));
+                WireClip(root, Find<mux::FrameworkElement>(root, L"TileG_blend"), Find<mux::FrameworkElement>(root, L"Clip_t_blended"), false,
+                         Find<muxc::Button>(root, L"Tile_blend"));
                 WireHome(root);
                 if (auto tiles = Find<muxc::VariableSizedWrapGrid>(root, L"Tiles"))
                     tiles.SizeChanged(Here([](winrt::Windows::Foundation::IInspectable const& s, mux::SizeChangedEventArgs const& e)
@@ -6830,6 +6862,11 @@ namespace dbx
                             int n = std::max(1, (int)(width / 230));
                             double item = std::floor(width / n);
                             if (std::abs(w.ItemWidth() - item) > 0.5) w.ItemWidth(item);
+                            // The tile has an 8 DIP gap and 1 DIP stroke on each side.
+                            // Reserve two lines each for the title and description.
+                            double scale = winrt::Windows::UI::ViewManagement::UISettings().TextScaleFactor();
+                            double height = std::ceil((item - 10) * 9 / 16 + 32 + 72 * scale);
+                            if (std::abs(w.ItemHeight() - height) > 0.5) w.ItemHeight(height);
                         }));
                 // Home: tiles open their page; switches; quick actions.
                 for (auto const& t : kTiles)

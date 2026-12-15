@@ -10,6 +10,9 @@ description = "Deskboxes core: the desktop surface, items, boxes, input, drag an
 name = "deskboxes"
 path = "src/main.rs"
 
+[features]
+settings-art = []
+
 [dependencies]
 deskboxes-core = { workspace = true }
 deskboxes-shell = { workspace = true }
