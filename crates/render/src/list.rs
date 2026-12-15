@@ -394,8 +394,7 @@ fn gradient_brush(dc: &ID2D1DeviceContext, g: &Gradient, linear: bool) -> R<ID2D
 
 /// Parts of a text drawn in another color (UTF-16 start and length).
 pub struct Recolored {
-    pub color: Color,
-    pub ranges: Vec<(u32, u32)>,
+    pub groups: Vec<(Color, Vec<(u32, u32)>)>,
 }
 
 /// What a layer does to what is drawn in it.
@@ -714,7 +713,9 @@ impl What {
             What::Text { l, x, y, paint, clear_type, recolored } => {
                 let h = paint.hash(h.u(4).u(l.as_raw() as u64).f(*x).f(*y)).u(*clear_type as u64);
                 match recolored {
-                    Some(r) => r.ranges.iter().fold(h.color(r.color), |h, (a, n)| h.u(*a as u64).u(*n as u64)),
+                    Some(r) => r.groups.iter().fold(h, |h, (color, ranges)| {
+                        ranges.iter().fold(h.color(*color), |h, (a, n)| h.u(*a as u64).u(*n as u64))
+                    }),
                     None => h,
                 }
             }
@@ -819,11 +820,13 @@ impl What {
                     let mut tinted = false;
                     let res: R<()> = (|| {
                         if let Some(r) = recolored {
-                            let other: windows::core::IUnknown = brush(dc, r.color)?.cast()?;
-                            for (start, n) in &r.ranges {
-                                let _ = l.SetDrawingEffect(&other, DWRITE_TEXT_RANGE { startPosition: *start, length: *n });
-                            }
                             tinted = true;
+                            for (color, ranges) in &r.groups {
+                                let other: windows::core::IUnknown = brush(dc, *color)?.cast()?;
+                                for (start, n) in ranges {
+                                    let _ = l.SetDrawingEffect(&other, DWRITE_TEXT_RANGE { startPosition: *start, length: *n });
+                                }
+                            }
                         }
                         let b = paint.brush(dc)?;
                         dc.DrawTextLayout(Vector2 { X: *x, Y: *y }, l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
@@ -831,7 +834,7 @@ impl What {
                     })();
                     if tinted {
                         if let Some(r) = recolored {
-                            for (start, n) in &r.ranges {
+                            for (start, n) in r.groups.iter().flat_map(|(_, ranges)| ranges) {
                                 let _ = l.SetDrawingEffect(None::<&windows::core::IUnknown>, DWRITE_TEXT_RANGE { startPosition: *start, length: *n });
                             }
                         }

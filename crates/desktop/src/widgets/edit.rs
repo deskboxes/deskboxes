@@ -2,24 +2,27 @@
 //! so the caret, selecting with the mouse, Ctrl+Z and the clipboard all work. It tells the
 //! widget's window when it is done (`WM_APP_WEDIT_END`).
 //!
-//! A note gets Windows' rich text box under a row of buttons (bold, italic, strikethrough, a
-//! heading, a bulleted list, a checklist, Done): what they do shows as it is typed, and the
-//! note is kept as a few marks (`notefmt`) when it closes; it keeps what was typed when it loses
+//! A note gets a compact formatting row over Windows' rich text box. It shows formatting
+//! as it is typed and keeps it as a few marks (notefmt) when it closes, including when it loses
 //! the focus or Esc is pressed. A to-do row or a note's title gets a one-line box: kept on
 //! Enter (and a new task opens after a new one), dropped on Esc.
 
-use super::notefmt::{Kind, Line, Run};
+use super::notefmt::{Ink, Kind, Line, Run};
 use super::{Look, Widget};
 use crate::app::App;
 use crate::events::WM_APP_WEDIT_END;
 use deskboxes_core::Rect;
+use deskboxes_render as render;
+use windows::Win32::Graphics::Direct2D::{self as d2, Common as com};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows_numerics::Vector2;
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use windows::core::{w, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::RichEdit::*;
-use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETMARGINS, EM_SETSEL, NMHDR};
+use windows::Win32::UI::Controls::{EM_CHARFROMPOS, EM_LINEFROMCHAR, EM_LINEINDEX, EM_POSFROMCHAR, EM_REPLACESEL, EM_SETMARGINS, EM_SETSEL, NMHDR};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -52,6 +55,7 @@ struct Colors {
     accent: u32,
     on_accent: u32,
     head: u32,
+    light: bool,
     line: i32,
 }
 
@@ -63,19 +67,32 @@ enum Btn {
     Heading,
     Bullets,
     Checks,
+    Color,
+    Swatch(Option<Ink>),
+    More,
+    Back,
     Done,
 }
 
-/// A note's button row: how tall, its buttons, the one pointed at, its fonts, and the note's
-/// text size as the rich text box keeps it (twips).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Main,
+    More,
+    Colors,
+}
+
 struct Bar {
+    width: i32,
     head: i32,
+    scale: f32,
+    page: Page,
     btns: Vec<(RECT, Btn)>,
     hover: Option<usize>,
     tracking: bool,
-    glyphs: HFONT,
-    letter: HFONT,
-    base: i32,
+    base: i32, // RichEdit text size in twips
+    factory: d2::ID2D1Factory1,
+    target: Option<d2::ID2D1DCRenderTarget>,
+    icons: Vec<(Btn, render::TextLayout, render::RectF)>,
 }
 
 thread_local! {
@@ -145,7 +162,7 @@ impl App {
             None => super::gfx::mix(base, deskboxes_render::Color { a: 1.0, ..look.tint }, (look.opacity * 0.55).min(0.55)),
         };
         let fg = deskboxes_render::Color { a: 1.0, ..look.fg };
-        let fgref = colorref(if look.bg == super::Bg::None { deskboxes_render::rgba(255, 255, 255, 1.0) } else { fg });
+        let fgref = colorref(if look.bg == super::Bg::None && (!multi || !look.light) { deskboxes_render::rgba(255, 255, 255, 1.0) } else { fg });
         let head = match paper {
             Some(p) => colorref(super::gfx::mix(p, deskboxes_render::rgba(0, 0, 0, 1.0), 0.05)),
             None => mixref(colorref(tinted), fgref, 0.05),
@@ -156,6 +173,7 @@ impl App {
             accent: colorref(look.accent),
             on_accent: colorref(look.on_accent),
             head,
+            light: paper.is_some() || look.light,
             line: (2.0 * s).round().max(1.0) as i32,
         };
         let fam = if w.opt("font").is_empty() { "Segoe UI Variable Text".to_string() } else { w.opt("font").to_string() };
@@ -183,9 +201,14 @@ impl App {
             // One line: in the row's middle. Many: under the buttons, to the bottom less the
             // accent line.
             let (ey, eh) = if multi { (head_px + py, (fh - head_px - py - colors.line - (6.0 * s) as i32).max(line_px)) } else { (((fh - line_px) / 2).max(0), line_px) };
-            let ew = (fw - 2 * px + if multi { (8.0 * s) as i32 } else { 0 }).max(8);
+            let ew = (fw - 2 * px).max(8);
             let edit = if multi {
-                let es = ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL;
+                let align = match w.opt("align") {
+                    "center" => ES_CENTER,
+                    "right" => ES_RIGHT,
+                    _ => ES_LEFT,
+                };
+                let es = align | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL;
                 CreateWindowExW(WINDOW_EX_STYLE(0), w!("RICHEDIT50W"), w!(""), WS_CHILD | WS_VISIBLE | WS_VSCROLL | WINDOW_STYLE(es as u32 | ES_NOOLEDRAGDROP), px, ey, ew, eh, Some(frame), None, None, None)
             } else {
                 let wt: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -197,24 +220,25 @@ impl App {
                 return;
             };
             SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(0)));
+            // The frame already supplies the padding. RichEdit's own left margin can select
+            // an entire line and show a reverse arrow like a word processor.
+            SendMessageW(edit, EM_SETMARGINS, Some(WPARAM(3)), Some(LPARAM(0)));
             if multi {
+                SendMessageW(edit, EM_SETOPTIONS, Some(WPARAM(ECOOP_AND as usize)), Some(LPARAM(!ECO_SELECTIONBAR as isize)));
                 SendMessageW(edit, EM_SETBKGNDCOLOR, Some(WPARAM(0)), Some(LPARAM(colors.bg as isize)));
-                let mut cf = CHARFORMAT2W::default();
-                cf.Base.cbSize = std::mem::size_of::<CHARFORMAT2W>() as u32;
+                let mut cf = cf2();
                 cf.Base.dwMask = CFM_COLOR;
                 cf.Base.crTextColor = COLORREF(colors.fg);
                 SendMessageW(edit, EM_SETCHARFORMAT, Some(WPARAM(SCF_DEFAULT as usize)), Some(LPARAM(&cf as *const _ as isize)));
                 let base = default_height(edit);
-                rich_load(edit, &super::notefmt::lines(text), base);
-                SendMessageW(edit, EM_SETCHARFORMAT, Some(WPARAM(SCF_ALL as usize)), Some(LPARAM(&cf as *const _ as isize)));
+                rich_load(edit, &super::notefmt::lines(text), base, &colors);
                 SendMessageW(edit, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(20_000)), Some(LPARAM(0)));
                 let n = rich_text(edit).len() as i32;
                 set_sel(edit, n, n);
                 SendMessageW(edit, 0x00CD /* EM_EMPTYUNDOBUFFER */, None, None);
                 SendMessageW(edit, EM_SETEVENTMASK, None, Some(LPARAM(ENM_SELCHANGE as isize)));
-                BAR.with(|b| *b.borrow_mut() = Some(bar(fw, head_px, s, base)));
+                BAR.with(|b| *b.borrow_mut() = Some(Bar::new(&self.gpu, fw, head_px, s, base)));
             } else {
-                SendMessageW(edit, EM_SETMARGINS, Some(WPARAM(3)), Some(LPARAM(0)));
                 SendMessageW(edit, 0x00C5 /* EM_LIMITTEXT */, Some(WPARAM(300)), Some(LPARAM(0)));
                 // Its text all picked.
                 let n = text.encode_utf16().count() as isize;
@@ -247,7 +271,8 @@ impl App {
         unsafe {
             if e.what == EditWhat::Note {
                 let base = BAR.with(|b| b.borrow().as_ref().map(|b| b.base)).unwrap_or_else(|| default_height(e.edit));
-                return super::notefmt::markup(&rich_read(e.edit, base));
+                let colors = COLORS.with(|v| v.borrow().as_ref().expect("open note editor").0);
+                return super::notefmt::markup(&rich_read(e.edit, base, &colors));
             }
             let n = GetWindowTextLengthW(e.edit);
             let mut buf = vec![0u16; n as usize + 1];
@@ -264,10 +289,7 @@ impl App {
         unsafe {
             let _ = DestroyWindow(e.frame);
             COLORS.with(|c| *c.borrow_mut() = None);
-            if let Some(b) = BAR.with(|b| b.borrow_mut().take()) {
-                let _ = DeleteObject(b.glyphs.into());
-                let _ = DeleteObject(b.letter.into());
-            }
+            BAR.with(|b| *b.borrow_mut() = None);
             let _ = DeleteObject(e.font.into());
             let _ = DeleteObject(e.brush.into());
         }
@@ -380,6 +402,26 @@ unsafe fn set_fmt(e: HWND, mask: CFM_MASK, effects: u32, height: Option<i32>) {
     SendMessageW(e, EM_SETCHARFORMAT, Some(WPARAM(SCF_SELECTION as usize)), Some(LPARAM(&cf as *const _ as isize)));
 }
 
+impl Colors {
+    fn ink(&self, ink: Option<Ink>) -> u32 {
+        let Some(ink) = ink else { return self.fg };
+        let color = colorref(super::notes::ink_color(ink, self.light));
+        // Keep a custom widget foreground distinguishable from an explicit ink in RichEdit.
+        if color == self.fg { color ^ 1 } else { color }
+    }
+
+    fn ink_of(&self, cf: &CHARFORMAT2W) -> Option<Ink> {
+        Ink::ALL.into_iter().find(|i| self.ink(Some(*i)) == cf.Base.crTextColor.0)
+    }
+}
+
+unsafe fn set_ink(e: HWND, color: u32) {
+    let mut cf = cf2();
+    cf.Base.dwMask = CFM_COLOR;
+    cf.Base.crTextColor = COLORREF(color);
+    SendMessageW(e, EM_SETCHARFORMAT, Some(WPARAM(SCF_SELECTION as usize)), Some(LPARAM(&cf as *const _ as isize)));
+}
+
 unsafe fn para_fmt(e: HWND) -> PARAFORMAT2 {
     let mut pf = pf2();
     SendMessageW(e, EM_GETPARAFORMAT, None, Some(LPARAM(&mut pf as *mut _ as isize)));
@@ -427,7 +469,7 @@ fn level_of(height: i32, base: i32) -> u8 {
 type Spans<'a> = Vec<(i32, i32, &'a Run)>;
 
 /// A note's lines into the box, formatted.
-unsafe fn rich_load(e: HWND, v: &[Line], base: i32) {
+unsafe fn rich_load(e: HWND, v: &[Line], base: i32, colors: &Colors) {
     let mut text: Vec<u16> = vec![];
     // (Each line: where it starts and ends, and its styled words.)
     let mut at: Vec<(i32, i32, Spans)> = vec![];
@@ -452,6 +494,10 @@ unsafe fn rich_load(e: HWND, v: &[Line], base: i32) {
     for (l, (start, end, runs)) in v.iter().zip(&at) {
         for (a, b, r) in runs {
             let fx = (if r.b { CFE_BOLD.0 } else { 0 }) | (if r.i { CFE_ITALIC.0 } else { 0 }) | (if r.s { CFE_STRIKEOUT.0 } else { 0 });
+            if r.ink.is_some() {
+                set_sel(e, *a, *b);
+                set_ink(e, colors.ink(r.ink));
+            }
             if fx != 0 {
                 set_sel(e, *a, *b);
                 set_fmt(e, CFM_MASK(CFM_BOLD.0 | CFM_ITALIC.0 | CFM_STRIKEOUT.0), fx, None);
@@ -472,7 +518,7 @@ unsafe fn rich_load(e: HWND, v: &[Line], base: i32) {
 }
 
 /// The box's text as a note's lines.
-unsafe fn rich_read(e: HWND, base: i32) -> Vec<Line> {
+unsafe fn rich_read(e: HWND, base: i32, colors: &Colors) -> Vec<Line> {
     let keep = sel(e);
     SendMessageW(e, EM_SETEVENTMASK, None, Some(LPARAM(0)));
     let t = rich_text(e);
@@ -485,11 +531,11 @@ unsafe fn rich_read(e: HWND, base: i32) -> Vec<Line> {
         // by letter.
         let style = |cf: &CHARFORMAT2W| {
             let fx = cf.Base.dwEffects.0;
-            (fx & CFE_BOLD.0 != 0, fx & CFE_ITALIC.0 != 0, fx & CFE_STRIKEOUT.0 != 0, cf.Base.yHeight)
+            (fx & CFE_BOLD.0 != 0, fx & CFE_ITALIC.0 != 0, fx & CFE_STRIKEOUT.0 != 0, cf.Base.yHeight, colors.ink_of(cf))
         };
         set_sel(e, ps, pe);
         let whole = sel_fmt(e);
-        let same = CFM_BOLD.0 | CFM_ITALIC.0 | CFM_STRIKEOUT.0 | CFM_SIZE.0;
+        let same = CFM_BOLD.0 | CFM_ITALIC.0 | CFM_STRIKEOUT.0 | CFM_SIZE.0 | CFM_COLOR.0;
         let mut styles = vec![];
         if pe > ps && whole.Base.dwMask.0 & same == same {
             styles = vec![style(&whole); (pe - ps) as usize];
@@ -509,15 +555,17 @@ unsafe fn rich_read(e: HWND, base: i32) -> Vec<Line> {
             },
         };
         let head = matches!(kind, Kind::H1 | Kind::H2);
-        let mut runs: Vec<(Vec<u16>, bool, bool, bool)> = vec![];
-        for (c, (b, i, s, _)) in units.iter().zip(&styles).skip(skip) {
-            let b = *b && !head;
-            match runs.last_mut() {
-                Some(r) if (r.1, r.2, r.3) == (b, *i, *s) => r.0.push(*c),
-                _ => runs.push((vec![*c], b, *i, *s)),
+        let mut runs = Vec::new();
+        let mut start = skip;
+        while start < units.len() {
+            let (b, i, s, _, ink) = styles[start];
+            let mut end = start + 1;
+            while end < units.len() && styles[end] == styles[start] {
+                end += 1;
             }
+            runs.push(Run { text: String::from_utf16_lossy(&units[start..end]), b: b && !head, i, s, ink });
+            start = end;
         }
-        let runs = runs.into_iter().map(|(u, b, i, s)| Run { text: String::from_utf16_lossy(&u), b, i, s }).collect();
         out.push(Line { kind, runs });
     }
     // (No empty lines left at the end.)
@@ -543,7 +591,7 @@ unsafe fn active(e: HWND, b: Btn, base: i32) -> bool {
             let (a, b) = sel(e);
             paras(&t, a, b).first().is_some_and(|(s, _)| matches!(t.get(*s as usize), Some(&c) if c == BOX || c == TICKED))
         }
-        Btn::Done => false,
+        _ => false,
     }
 }
 
@@ -614,102 +662,154 @@ unsafe fn act(e: HWND, b: Btn, base: i32) {
             let na = (a + if all { -2 } else { 2 }).max(0).min(nz);
             set_sel(e, na, nz);
         }
-        Btn::Done => {}
+        _ => {}
     }
 }
 
-/// The button row: bold, italic, strikethrough | heading | bullets, checklist … Done.
-unsafe fn bar(fw: i32, head: i32, s: f32, base: i32) -> Bar {
-    let px = |v: f32| (v * s).round() as i32;
-    let bh = px(28.0).min((head - px(4.0)).max(1));
-    let top = (head - bh) / 2;
-    let (margin, bw, gap, sep, dw, font_sz) = if fw >= px(266.0) {
-        (px(10.0), px(30.0), px(2.0), px(9.0), px(34.0), 15.0)
-    } else {
-        // Fit all 7 buttons cleanly inside a narrow Small Note (164 DIP) with no overlap.
-        let margin = px(4.0).max(2);
-        let gap = px(1.0).max(1);
-        let sep = px(3.0).max(2);
-        let avail = (fw - 2 * margin - 5 * gap - 3 * sep).max(7 * 14);
-        let bw = (avail / 7).clamp(14, px(30.0));
-        let dw = (avail - 6 * bw).clamp(bw, px(34.0));
-        (margin, bw, gap, sep, dw, 13.0)
+/// Keep the main tools easy to hit on a small note by moving secondary commands under More.
+fn buttons(width: i32, head: i32, scale: f32, page: Page) -> Vec<(RECT, Btn)> {
+    use Btn::*;
+    let px = |n: f32| (n * scale).round() as i32;
+    let narrow = width < px(228.0);
+    let list: &[Btn] = match page {
+        Page::Main if narrow => &[Bold, Color, More, Done],
+        Page::Main => &[Bold, Italic, Color, Checks, More, Done],
+        Page::More if narrow => &[Back, Italic, Strike, Heading, Bullets, Checks],
+        Page::More => &[Back, Strike, Heading, Bullets],
+        Page::Colors => &[Back, Swatch(None), Swatch(Some(Ink::Red)), Swatch(Some(Ink::Amber)), Swatch(Some(Ink::Green)), Swatch(Some(Ink::Blue))],
     };
-    let mut x = margin;
-    let mut btns = vec![];
-    for (i, b) in [Btn::Bold, Btn::Italic, Btn::Strike, Btn::Heading, Btn::Bullets, Btn::Checks].into_iter().enumerate() {
-        if i == 3 || i == 4 {
-            x += sep;
-        }
-        btns.push((RECT { left: x, top, right: x + bw, bottom: top + bh }, b));
-        x += bw + gap;
-    }
-    let done_left = (fw - margin - dw).max(x);
-    btns.push((RECT { left: done_left, top, right: (done_left + dw).min(fw - 1), bottom: top + bh }, Btn::Done));
-    let glyphs = CreateFontW(-px(font_sz), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe Fluent Icons"));
-    let letter = CreateFontW(-px(font_sz), 0, 0, 0, 700, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text"));
-    Bar { head, btns, hover: None, tracking: false, glyphs, letter, base }
+    let n = list.len() as i32;
+    let margin = px(if narrow { 6.0 } else { 10.0 });
+    let gap = px(if narrow { 1.0 } else { 3.0 });
+    let bw = px(32.0).min((width - 2 * margin - (n - 1) * gap) / n);
+    let bh = px(30.0);
+    let top = (head - bh) / 2;
+    list.iter().enumerate().map(|(i, btn)| {
+        let left = if *btn == Done { width - margin - bw } else { margin + (bw + gap) * i as i32 };
+        (RECT { left, top, right: left + bw, bottom: top + bh }, *btn)
+    }).collect()
 }
 
-unsafe fn round_fill(dc: HDC, r: &RECT, rad: i32, c: u32) {
-    let b = CreateSolidBrush(COLORREF(c));
-    let p = CreatePen(PS_SOLID, 1, COLORREF(c));
-    let (ob, op) = (SelectObject(dc, b.into()), SelectObject(dc, p.into()));
-    let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    let _ = DeleteObject(b.into());
-    let _ = DeleteObject(p.into());
-}
-
-unsafe fn paint_bar(dc: HDC, frame: HWND, width: i32, c: &Colors) {
-    let edit = GetWindow(frame, GW_CHILD).unwrap_or_default();
-    BAR.with(|bb| {
-        let bb = bb.borrow();
-        let Some(b) = bb.as_ref() else { return };
-        let band = CreateSolidBrush(COLORREF(c.head));
-        FillRect(dc, &RECT { left: 0, top: 0, right: width, bottom: b.head }, band);
-        let _ = DeleteObject(band.into());
-        let hair = CreateSolidBrush(COLORREF(mixref(c.head, c.fg, 0.12)));
-        FillRect(dc, &RECT { left: 0, top: b.head - 1, right: width, bottom: b.head }, hair);
-        SetBkMode(dc, TRANSPARENT);
-        let rad = (b.btns[0].0.bottom - b.btns[0].0.top) / 3;
-        for (i, (r, btn)) in b.btns.iter().enumerate() {
-            // (A thin line between the groups.)
-            if matches!(btn, Btn::Heading | Btn::Bullets) {
-                let x = r.left - (r.left - b.btns[i - 1].0.right) / 2 - 1;
-                FillRect(dc, &RECT { left: x, top: r.top + 6, right: x + 1, bottom: r.bottom - 6 }, hair);
+impl Bar {
+    fn new(gpu: &render::Gpu, width: i32, head: i32, scale: f32, base: i32) -> Self {
+        let mut icons = vec![];
+        for (btn, glyph) in [
+            (Btn::Bold, "\u{E8DD}"), (Btn::Italic, "\u{E8DB}"), (Btn::Color, "A"),
+            (Btn::Strike, "\u{EDE0}"), (Btn::Heading, "H"), (Btn::Bullets, "\u{E8FD}"),
+            (Btn::Checks, "\u{E9D5}"), (Btn::More, "\u{E712}"), (Btn::Back, "\u{E72B}"), (Btn::Done, "\u{E73E}"),
+        ] {
+            let letter = matches!(btn, Btn::Color | Btn::Heading);
+            let font = if letter { gpu.text_format_weight("Segoe UI Variable Text", 15.0 * scale, 650) }
+                else { gpu.text_format("Segoe Fluent Icons", 15.0 * scale, false) };
+            if let Ok(layout) = font.and_then(|tf| gpu.label_uncached(&tf, glyph, head as f32, head as f32, 1, false)) {
+                if let Some(ink) = render::ink_rect(&layout) {
+                    icons.push((btn, layout, ink));
+                }
             }
-            let on = !edit.is_invalid() && active(edit, *btn, b.base);
-            let lit = b.hover == Some(i);
+        }
+        Self {
+            width, head, scale, base, icons, page: Page::Main, btns: buttons(width, head, scale, Page::Main),
+            hover: None, tracking: false, factory: gpu.factory.clone(), target: None,
+        }
+    }
+
+    fn show(&mut self, page: Page) {
+        self.page = page;
+        self.btns = buttons(self.width, self.head, self.scale, page);
+        self.hover = None;
+    }
+
+    unsafe fn paint(&mut self, dc: HDC, edit: HWND, c: &Colors) -> render::R<()> {
+        if self.target.is_none() {
+            self.target = Some(self.factory.CreateDCRenderTarget(&d2::D2D1_RENDER_TARGET_PROPERTIES {
+                pixelFormat: com::D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: com::D2D1_ALPHA_MODE_IGNORE },
+                dpiX: 96.0, dpiY: 96.0, ..Default::default()
+            })?);
+        }
+        let rt = self.target.as_ref().unwrap();
+        rt.BindDC(dc, &RECT { left: 0, top: 0, right: self.width, bottom: self.head })?;
+        let rgb = |v: u32| render::rgba(v as u8, (v >> 8) as u8, (v >> 16) as u8, 1.0);
+        let brush = rt.CreateSolidColorBrush(&rgb(c.fg), None)?;
+        let fill = |rect, radius, color| {
+            brush.SetColor(&rgb(color));
+            rt.FillRoundedRectangle(&d2::D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
+        };
+        let s = self.scale;
+        let cf = sel_fmt(edit);
+        let ink = c.ink_of(&cf);
+        rt.BeginDraw();
+        rt.SetTextAntialiasMode(d2::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        rt.Clear(Some(&rgb(c.head)));
+        fill(render::rect(0.0, (self.head - 1) as f32, self.width as f32, 1.0), 0.0, mixref(c.head, c.fg, 0.12));
+        for (i, (r, btn)) in self.btns.iter().enumerate() {
+            let (x, y) = ((r.left + r.right) as f32 * 0.5, (r.top + r.bottom) as f32 * 0.5);
+            let rect = render::rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
+            let lit = self.hover == Some(i);
+            let on = match btn {
+                Btn::Swatch(color) => cf.Base.dwMask.0 & CFM_COLOR.0 != 0 && *color == ink,
+                Btn::Bold | Btn::Italic | Btn::Strike | Btn::Heading | Btn::Bullets | Btn::Checks => active(edit, *btn, self.base),
+                _ => false,
+            };
             let fg = if *btn == Btn::Done {
-                round_fill(dc, r, rad * 2, if lit { mixref(c.accent, c.fg, 0.15) } else { c.accent });
+                fill(rect, 8.0 * s, if lit { mixref(c.accent, c.fg, 0.15) } else { c.accent });
                 c.on_accent
             } else {
                 if on {
-                    round_fill(dc, r, rad * 2, mixref(c.head, c.accent, if lit { 0.38 } else { 0.28 }));
+                    fill(rect, 8.0 * s, mixref(c.head, c.accent, if lit { 0.38 } else { 0.26 }));
                 } else if lit {
-                    round_fill(dc, r, rad * 2, mixref(c.head, c.fg, 0.1));
+                    fill(rect, 8.0 * s, mixref(c.head, c.fg, 0.1));
                 }
                 c.fg
             };
-            SetTextColor(dc, COLORREF(fg));
-            let (font, text): (HFONT, &str) = match btn {
-                Btn::Bold => (b.glyphs, "\u{E8DD}"),
-                Btn::Italic => (b.glyphs, "\u{E8DB}"),
-                Btn::Strike => (b.glyphs, "\u{EDE0}"),
-                Btn::Heading => (b.letter, "H"),
-                Btn::Bullets => (b.glyphs, "\u{E8FD}"),
-                Btn::Checks => (b.glyphs, "\u{E9D5}"),
-                Btn::Done => (b.glyphs, "\u{E73E}"),
-            };
-            let old = SelectObject(dc, font.into());
-            let mut t: Vec<u16> = text.encode_utf16().collect();
-            let mut rr = *r;
-            DrawTextW(dc, &mut t, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-            SelectObject(dc, old);
+            if let Btn::Swatch(color) = btn {
+                let radius = 7.0 * s;
+                fill(render::rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, c.ink(*color));
+                if on {
+                    let dot = 2.5 * s;
+                    fill(render::rect(x - dot, y - dot, 2.0 * dot, 2.0 * dot), dot, c.head);
+                }
+                continue;
+            }
+            if *btn == Btn::Color {
+                if ink.is_some() {
+                    fill(render::rect(x - 7.0 * s, y + 5.0 * s, 14.0 * s, 3.0 * s), 1.5 * s, c.ink(ink));
+                } else {
+                    for (n, sample) in Ink::ALL.into_iter().enumerate() {
+                        fill(render::rect(x + (n as f32 * 4.0 - 8.0) * s, y + 5.0 * s, 4.0 * s, 3.0 * s), s, c.ink(Some(sample)));
+                    }
+                }
+            }
+            if let Some((_, layout, bounds)) = self.icons.iter().find(|(k, ..)| k == btn) {
+                // Align the visible ink, including asymmetric bearings in Segoe Fluent Icons.
+                let origin = Vector2 {
+                    X: x - (bounds.left + bounds.right) * 0.5,
+                    Y: y - (bounds.top + bounds.bottom) * 0.5 - if *btn == Btn::Color { 2.0 * s } else { 0.0 },
+                };
+                brush.SetColor(&rgb(fg));
+                rt.DrawTextLayout(origin, layout, &brush, d2::D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+            }
         }
-        let _ = DeleteObject(hair.into());
+        rt.EndDraw(None, None)
+    }
+}
+
+unsafe fn paint_bar(dc: HDC, frame: HWND, c: &Colors) {
+    let Ok(edit) = GetWindow(frame, GW_CHILD) else { return };
+    BAR.with(|bb| {
+        let mut bar = bb.borrow_mut();
+        let Some(bar) = bar.as_mut() else { return };
+        if let Err(err) = bar.paint(dc, edit, c) {
+            bar.target = None;
+            log::warn!("Drawing note toolbar: {err}");
+        }
+    });
+}
+
+fn show_page(page: Page) {
+    BAR.with(|bb| {
+        if let Some(bar) = bb.borrow_mut().as_mut() {
+            bar.show(page);
+        }
     });
 }
 
@@ -745,11 +845,14 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 if let Some((c, brush)) = c {
                     let mut r = RECT::default();
                     let _ = GetClientRect(h, &mut r);
-                    FillRect(dc, &r, brush);
+                    // The toolbar blits its own opaque background. Avoid a flash between
+                    // the background erase and the finished toolbar on every selection change.
+                    let top = BAR.with(|b| b.borrow().as_ref().map_or(0, |bar| bar.head));
+                    FillRect(dc, &RECT { top, ..r }, brush);
                     let line = CreateSolidBrush(COLORREF(c.accent));
                     FillRect(dc, &RECT { top: r.bottom - c.line, ..r }, line);
                     let _ = DeleteObject(line.into());
-                    paint_bar(dc, h, r.right, &c);
+                    paint_bar(dc, h, &c);
                 }
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
@@ -773,8 +876,8 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 let mut p = POINT::default();
                 let _ = GetCursorPos(&mut p);
                 let _ = ScreenToClient(h, &mut p);
-                if in_bar(p.y) {
-                    SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+                if BAR.with(|b| b.borrow().is_some()) {
+                    SetCursor(LoadCursorW(None, if in_bar(p.y) { IDC_ARROW } else { IDC_IBEAM }).ok());
                     return LRESULT(1);
                 }
             }
@@ -817,10 +920,32 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         return LRESULT(0);
                     }
                     let base = BAR.with(|bb| bb.borrow().as_ref().map(|bb| bb.base)).unwrap_or(200);
-                    act(e, b, base);
+                    match b {
+                        Btn::Color => show_page(Page::Colors),
+                        Btn::More => show_page(Page::More),
+                        Btn::Back => show_page(Page::Main),
+                        Btn::Swatch(ink) => {
+                            if let Some((colors, _)) = c {
+                                set_ink(e, colors.ink(ink));
+                            }
+                            show_page(Page::Main);
+                        }
+                        _ => act(e, b, base),
+                    }
                     bar_redraw(h);
                 }
                 if let Some(e) = edit {
+                    if !in_bar(my) && BAR.with(|b| b.borrow().is_some()) {
+                        // A click in the frame padding belongs to the nearest text position.
+                        let mut pt = POINT { x: mx, y: my };
+                        let mut rect = RECT::default();
+                        let _ = ClientToScreen(h, &mut pt);
+                        let _ = ScreenToClient(e, &mut pt);
+                        let _ = GetClientRect(e, &mut rect);
+                        let x = pt.x.clamp(-1, (rect.right - 1).max(0));
+                        let y = pt.y.clamp(0, (rect.bottom - 1).max(0));
+                        return SendMessageW(e, m, Some(w), Some(LPARAM(((y << 16) | (x & 0xFFFF)) as isize)));
+                    }
                     let _ = SetFocus(Some(e));
                 }
                 return LRESULT(0);
@@ -829,6 +954,43 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         }
         DefWindowProcW(h, m, w, l)
     }
+}
+
+/// Expand a short Markdown prefix only when typed on its own line. Pasting or
+/// editing an existing sentence never rewrites it.
+unsafe fn note_prefix(e: HWND, base: i32) -> bool {
+    let (a, z) = sel(e);
+    if a != z || a <= 0 {
+        return false;
+    }
+    let text = rich_text(e);
+    let at = a as usize;
+    if at > text.len() || text.get(at).is_some_and(|c| *c != CR) {
+        return false;
+    }
+    let start = text[..at].iter().rposition(|c| *c == CR).map_or(0, |i| i + 1);
+    if !(1..=3).contains(&(at - start)) {
+        return false;
+    }
+    let mut prefix = String::from_utf16_lossy(&text[start..at]);
+    prefix.push(' ');
+    let Some((kind, n)) = super::notefmt::marker(&prefix) else { return false };
+    if n != prefix.len() || active(e, Btn::Bullets, base) || active(e, Btn::Heading, base) {
+        return false;
+    }
+    match kind {
+        Kind::H1 | Kind::H2 => {
+            replace(e, start as i32, a, "");
+            set_fmt(e, CFM_BOLD, CFE_BOLD.0, Some(head_height(base, if kind == Kind::H1 { 1 } else { 2 })));
+        }
+        Kind::Bullet => {
+            replace(e, start as i32, a, "");
+            set_bullets(e, true, base);
+        }
+        Kind::Check(done) => replace(e, start as i32, a, if done { "\u{2611} " } else { "\u{2610} " }),
+        Kind::Plain => return false,
+    }
+    true
 }
 
 extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -846,7 +1008,18 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             CallWindowProcW(f, h, m, w, l)
         };
         match m {
+            WM_SETCURSOR if multi && (l.0 & 0xFFFF) as u32 == HTCLIENT => {
+                SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
+                return LRESULT(1);
+            }
             WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => {
+                if multi && BAR.with(|b| b.borrow().as_ref().is_some_and(|b| b.page != Page::Main)) {
+                    show_page(Page::Main);
+                    if let Ok(frame) = GetParent(h) {
+                        bar_redraw(frame);
+                    }
+                    return LRESULT(0);
+                }
                 end(0);
                 return LRESULT(0);
             }
@@ -870,9 +1043,22 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_KEYDOWN if multi && ctrl && w.0 == b'U' as usize => return LRESULT(0),
+            WM_CHAR if multi && w.0 == 32 && !ctrl => {
+                let base = BAR.with(|b| b.borrow().as_ref().map(|b| b.base));
+                if base.is_some_and(|base| note_prefix(h, base)) {
+                    return LRESULT(0);
+                }
+            }
             // Enter in a checklist: the next line has a check box too (none on an empty one:
             // the list ends there).
-            WM_CHAR if multi && w.0 == 13 && !ctrl => {
+            // RichEdit inserts the break on keydown, before WM_CHAR.
+            WM_KEYDOWN if multi && w.0 == VK_RETURN.0 as usize && !ctrl && !shift => {
+                let base = BAR.with(|b| b.borrow().as_ref().map(|b| b.base));
+                if let Some(base) = base.filter(|base| active(h, Btn::Heading, *base)) {
+                    let result = def(m, w, l);
+                    set_fmt(h, CFM_BOLD, 0, Some(base));
+                    return result;
+                }
                 let t = rich_text(h);
                 let (a, z) = sel(h);
                 if let Some(&(ps, pe)) = paras(&t, a, z).first() {
@@ -896,7 +1082,18 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             // A click on a check box in a note ticks it.
             WM_LBUTTONDOWN if multi => {
                 let pt = POINTL { x: (l.0 & 0xFFFF) as i16 as i32, y: ((l.0 >> 16) & 0xFFFF) as i16 as i32 };
-                let ci = SendMessageW(h, 0x00D7 /* EM_CHARFROMPOS */, None, Some(LPARAM(&pt as *const _ as isize))).0 as i32;
+                let ci = SendMessageW(h, EM_CHARFROMPOS, None, Some(LPARAM(&pt as *const _ as isize))).0 as i32;
+                // Even with ECO_SELECTIONBAR off, RichEdit treats the whitespace before
+                // centered or indented text as a line selector. Start a normal click/drag
+                // at the first caret instead. Do not tick a box from outside its glyph.
+                let line = SendMessageW(h, EM_LINEFROMCHAR, Some(WPARAM(ci as usize)), None);
+                if ci >= 0 && SendMessageW(h, EM_LINEINDEX, Some(WPARAM(line.0 as usize)), None).0 == ci as isize {
+                    let mut pos = POINTL::default();
+                    SendMessageW(h, EM_POSFROMCHAR, Some(WPARAM(&mut pos as *mut _ as usize)), Some(LPARAM(ci as isize)));
+                    if pt.x < pos.x {
+                        return def(m, w, LPARAM((l.0 & !0xFFFF) | pos.x as isize));
+                    }
+                }
                 let t = rich_text(h);
                 for k in [ci, ci - 1] {
                     let Some(&c) = (k >= 0).then(|| t.get(k as usize)).flatten() else { continue };
@@ -927,6 +1124,29 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_tools_fit_and_remain_reachable() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            for width in [164, 228, 344, 524] {
+                let w = (width as f32 * s).round() as i32;
+                let mut all = vec![];
+                for page in [Page::Main, Page::More, Page::Colors] {
+                    let mut right = 0;
+                    for (rect, btn) in buttons(w, (40.0 * s) as i32, s, page) {
+                        assert!(rect.left >= right && rect.right <= w);
+                        assert!(rect.right - rect.left >= (23.0 * s) as i32);
+                        right = rect.right;
+                        all.push(btn);
+                    }
+                }
+                for b in [Btn::Bold, Btn::Italic, Btn::Strike, Btn::Heading, Btn::Bullets, Btn::Checks, Btn::Color, Btn::More, Btn::Done, Btn::Back, Btn::Swatch(None)] {
+                    assert!(all.contains(&b));
+                }
+                assert!(Ink::ALL.into_iter().all(|i| all.contains(&Btn::Swatch(Some(i)))));
+            }
+        }
+    }
 
     #[test]
     fn paragraphs() {
