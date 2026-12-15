@@ -1020,6 +1020,7 @@ namespace dbx
         {
             std::wstring x = LookLink(L"GoBoxLooks", L"pageStyles", L"boxLookLink");
             auto boxes = g.data.GetNamedArray(L"boxes", JsonArray());
+            x += Section(Str(L"boxesHere"));
             if (boxes.Size() == 0) x += Note(Str(L"noBoxes"));
             // A box's own settings are in its Box settings window (the same as its menu opens).
             for (auto const& b : boxes)
@@ -1029,6 +1030,12 @@ namespace dbx
                 long long id = (long long)o.GetNamedNumber(L"id");
                 uint32_t tabs = std::max<uint32_t>(1, o.GetNamedArray(L"tabs", JsonArray()).Size());
                 std::wstring desc = o.GetNamedBoolean(L"folder", false) ? Esc(o.GetNamedString(L"folderPath", L"").c_str()) : (tabs == 1 ? Str(L"bsTabsOne") : Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs)));
+                auto detail = [&](const wchar_t* key) {
+                    if (!desc.empty()) desc += L"  \x00B7  ";
+                    desc += Str(key);
+                };
+                if (o.GetNamedBoolean(L"customStyle", false)) detail(L"customBackground");
+                if (o.GetNamedBoolean(L"tabBackground", false)) detail(L"tabBackground");
                 x += Card(o.GetNamedBoolean(L"folder", false) ? L"&#xE8B7;" : L"&#xE8A9;", Esc(o.GetNamedString(L"title", L"").c_str()), desc,
                           Btn(L"BoxOpen" + std::to_wstring(id), Str(L"bsOpenBtn")));
             }
@@ -1429,6 +1436,8 @@ namespace dbx
                     also(Esc(t));
                 }
                 else if (kind == L"todo") also(Fill(Str(L"wLeft"), L"{n}", std::to_wstring((long long)o.GetNamedNumber(L"left", 0))));
+                if (flag(L"customBackground", false)) also(Str(L"customBackground"));
+                else if (!background && kind != L"photos") also(Str(L"noBackground"));
                 if (o.GetNamedBoolean(L"inSidebar", false)) also(Str(L"wInSideShort"));
                 else if (locked) also(Str(L"wLocked"));
 
@@ -1666,7 +1675,7 @@ namespace dbx
         }
 
         // Widgets: add one, each one's options, and the calendar's holidays and events.
-        // Settings › Widgets › Data sources: where the weather and the prices come from, and the key
+        // Settings › Desktop › Widgets › Data sources: where the weather and the prices come from, and the key
         // of a stock source that needs one (a sign-up link next to it).
         std::wstring SourceCards(JsonObject const& s)
         {
@@ -1695,7 +1704,7 @@ namespace dbx
             return x;
         }
 
-        // Widgets › Sidebar.
+        // Desktop › Widget sidebar.
         std::wstring PageSidebar()
         {
             auto x = WSidebar(g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"sidebar", JsonObject()));
@@ -1707,7 +1716,7 @@ namespace dbx
             auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
             auto list = wd.GetNamedArray(L"list", JsonArray());
             std::wstring x = Card(L"&#xECA5;", Str(L"wGallery"), Str(L"wGalleryDesc"), Btn(L"OpenGallery", Str(L"wGalleryBtn"), true, true));
-            // The sidebar has a page of its own (under Widgets in the navigation).
+            // Also reachable from Desktop, next to Widgets.
             {
                 auto sb = wd.GetNamedObject(L"sidebar", JsonObject());
                 std::wstring desc = sb.GetNamedBoolean(L"on", false) ? Fill(Str(L"wSideLinkOn"), L"{n}", std::to_wstring((long long)sb.GetNamedNumber(L"count", 0))) : Str(L"wSideLinkOff");
@@ -3257,24 +3266,23 @@ namespace dbx
         }
 
         std::wstring PageWelcome();
-        // `parent`: a page under another in the navigation (Widgets › Sidebar).
-        struct Page { const wchar_t* tag; const wchar_t* title; const wchar_t* glyph; std::wstring (*build)(); const wchar_t* group; bool feature; const wchar_t* hero; const wchar_t* pic; const wchar_t* parent = nullptr; };
+        struct Page { const wchar_t* tag; const wchar_t* title; const wchar_t* glyph; std::wstring (*build)(); const wchar_t* group; bool feature; const wchar_t* hero; const wchar_t* pic; };
         const Page kPages[] = {
             { L"home", L"pageHome", L"&#xE80F;", PageHome, nullptr, false, nullptr, nullptr },
             { L"general", L"pageGeneral", L"&#xE713;", PageGeneral, nullptr, false, nullptr, nullptr },
-            { L"widgetsettings", L"faceWidget", L"&#xECA5;", PageWidgetFace, nullptr, false, nullptr, nullptr },
+            { L"widgetsettings", L"faceWidget", L"&#xE713;", PageWidgetFace, nullptr, false, nullptr, nullptr },
             { L"boxsettings", L"faceBox", L"&#xE713;", PageBoxFace, nullptr, false, nullptr, nullptr },
             { L"gallery", L"faceGallery", L"&#xECA5;", PageGallery, nullptr, false, nullptr, nullptr },
             { L"updates", L"updates", L"&#xE895;", PageUpdates, nullptr, false, nullptr, nullptr },
             { L"boxes", L"pageBoxes", L"&#xE8A9;", PageBoxes, L"desktop", false, L"boxesDesc", L"boxes" },
+            { L"widgets", L"pageWidgets", L"&#xECA5;", PageWidgets, L"desktop", false, L"heroWidgets", L"widgets" },
+            { L"sidebar", L"pageSidebar", L"&#xE8A0;", PageSidebar, L"desktop", false, L"heroSidebar", nullptr },
             { L"tabs", L"pageTabs", L"&#xE8F1;", PageTabs, L"desktop", true, L"heroTabs", L"tabs" },
             { L"rollup", L"pageRollup", L"&#xE70E;", PageRollup, L"desktop", true, L"heroRollup", L"rollup" },
             { L"rules", L"pageRules", L"&#xE8CB;", PageRules, L"rules", true, L"rulesIntro", L"rules" },
             { L"az", L"pageAz", L"&#xE8D2;", PageAz, L"desktop", true, L"heroAz", L"az" },
             { L"folder", L"pageFolder", L"&#xE8B7;", PageFolder, L"desktop", true, L"heroFolder", L"folder" },
             { L"locks", L"pageLocks", L"&#xE72E;", PageLocks, L"desktop", true, L"heroLocks", L"locks" },
-            { L"widgets", L"pageWidgets", L"&#xECA5;", PageWidgets, L"widgets", false, L"heroWidgets", L"widgets" },
-            { L"sidebar", L"pageSidebar", L"&#xE8A0;", PageSidebar, L"widgets", false, L"heroSidebar", nullptr, L"widgets" },
             { L"pages", L"pagePages", L"&#xE7C4;", PagePages, L"desktop", true, L"heroPages", L"pages" },
             { L"above", L"pageAbove", L"&#xE8A0;", PageAbove, L"desktop", true, L"heroAbove", L"above" },
             { L"hide", L"pageHide", L"&#xE91B;", PageHide, L"desktop", true, L"heroHide", L"hide" },
@@ -3306,9 +3314,11 @@ namespace dbx
         std::wstring Hero(const Page* p)
         {
             // (No picture: a feature's page still has its icon beside what it does, as under one.)
-            bool hasWidgets = std::wstring_view(p->tag) == L"widgets" &&
-                              g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedArray(L"list", JsonArray()).Size();
-            if ((!p->pic || hasWidgets) && p->group)
+            // Keep the example for an empty list. Once there are items, put their settings in view.
+            auto tag = std::wstring_view(p->tag);
+            bool hasItems = (tag == L"boxes" && g.data.GetNamedArray(L"boxes", JsonArray()).Size()) ||
+                            (tag == L"widgets" && g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedArray(L"list", JsonArray()).Size());
+            if ((!p->pic || hasItems) && p->group)
                 return L"<Grid ColumnSpacing=\"16\" Margin=\"0,0,0,20\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
                        SettingsIcon(p->tag, 32, L"Top") +
                        L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Style=\"{StaticResource BodyTextBlockStyle}\"/></Grid>";
@@ -3478,22 +3488,12 @@ namespace dbx
             {
                 return L"<ImageIcon><ImageIcon.Source>" + SettingsIconSource(name, 20) + L"</ImageIcon.Source></ImageIcon>";
             };
-            std::function<std::wstring(const Page&)> item = [&item, cur, icon](const Page& p)
+            auto item = [cur, icon](const Page& p)
             {
-                // Pages under it (open while one of them shows, or it).
-                std::wstring kids;
-                bool open = false;
-                for (auto const& c : kPages)
-                    if (c.parent && std::wstring_view(c.parent) == p.tag) { kids += item(c); open |= &c == cur || &p == cur; }
                 return L"<NavigationViewItem Tag=\"" + std::wstring(p.tag) + L"\" Content=\"" + Str(p.title) + L"\"" + Sel(&p == cur) +
-                       (open ? L" IsExpanded=\"True\"" : L"") +
                        L"><NavigationViewItem.Icon>" + (p.group ? icon(p.tag) : L"<FontIcon Glyph=\"" + std::wstring(p.glyph) + L"\"/>") +
-                       L"</NavigationViewItem.Icon>" + (kids.empty() ? L"" : L"<NavigationViewItem.MenuItems>" + kids + L"</NavigationViewItem.MenuItems>") + L"</NavigationViewItem>";
+                       L"</NavigationViewItem.Icon></NavigationViewItem>";
             };
-            // Home; a line; Desktop (desktop pages there too), Appearance, Widgets, Sorting rules,
-            // Saved layouts, General (round 35: seven
-            // places instead of three groups of 27 pages); at the bottom of the pane, as in
-            // Windows' own apps, Updates, Report a bug and About (a line above them).
             auto group = [&](const wchar_t* id)
             {
                 for (auto const& gr : kGroups)
@@ -3504,7 +3504,7 @@ namespace dbx
                          std::wstring(open ? L" IsExpanded=\"True\"" : L"") +
                          L"><NavigationViewItem.Icon>" + icon(gr.icon) + L"</NavigationViewItem.Icon><NavigationViewItem.MenuItems>";
                     for (auto const& c : kPages)
-                        if (c.group && !c.parent && std::wstring_view(c.group) == gr.id) x += item(c);
+                        if (c.group && std::wstring_view(c.group) == gr.id) x += item(c);
                     x += L"</NavigationViewItem.MenuItems></NavigationViewItem>";
                 }
             };
@@ -3513,7 +3513,6 @@ namespace dbx
             x += L"<NavigationViewItemSeparator/>";
             group(L"desktop");
             group(L"look");
-            top(L"widgets");
             top(L"rules");
             top(L"saved");
             top(L"general");

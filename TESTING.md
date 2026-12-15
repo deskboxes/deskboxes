@@ -369,7 +369,7 @@ raised in `Cargo.toml` (`tools\release.ps1 -Version X` without `-Publish` writes
 ### B.21 Data sources for the weather and stocks widgets (2026-12-02)
 
 93. A new profile with a stocks widget: it says "Choose where prices come from" and nothing is asked
-    (no `prices from` in the log). Clicking it opens Settings › Widgets at Data sources.
+    (no `prices from` in the log). Clicking it opens Settings › Desktop › Widgets at Data sources.
 94. Stock prices › Twelve Data: the widget asks for a key; paste a free key: prices with the day's
     line, and the change matches the official close before (Yahoo's or the exchange's), not the
     last 5-minute price. A wrong key: "The key was not accepted", and nothing more is asked until
@@ -398,7 +398,7 @@ the choices were discarded. Repeat and apply. Expect one new box and one clock. 
 and choose to keep the current layout. Existing items and custom styles should stay intact.
 
 Open Box settings from Desktop › Boxes. With both windows open, choose Box looks in Settings.
-The box editor should keep its title and controls. On Widgets, check that the list and the
+The box editor should keep its title and controls. On Desktop › Widgets, check that the list and the
 desktop menu open the same widget editor. Search for “clock size” and “note size”. Each result
 should open its widget and highlight Size. Check the names and destinations with two clocks.
 Check that Desktop › Search has an Appearance section with a live preview, that Ctrl+Space toggles one focused sample icon
@@ -410,8 +410,12 @@ on the page, 60 steps 10 ms apart.
 98. Drag a box's opacity slider quickly from end to end: the box follows smoothly; with timing on,
     `sent box|<id>|opacity` lines are about 90 ms apart and the last one is the slider's value.
     Release: Settings shows the same value, and the page is not made again.
-99. Widgets: every widget's group is closed. Open one: its cards are there and work; close it, change
-    the widget on the desktop (its size from its menu), open it again: the new size shows.
+99. Expand Desktop. Boxes, Widgets and Widget sidebar should appear together. Check the right-click
+    instructions in Boxes and Widgets against the actual menu commands. Customize one box and one
+    widget background, leave another of each on defaults and check the labels in both lists.
+    Change the shared background with Match box appearance on. The custom backgrounds should
+    stay unchanged. A box whose current tab sets its color should say so in Boxes. Open Widget
+    sidebar from Widgets and check that the matching navigation entry is selected.
 100. Home with a box dragged on the desktop: only the map changes (the log: `Home's map made again`),
      the page does not jump or flicker, and the wallpaper under the map does not fade in again.
 101. Open Settings right after Deskboxes starts on a desktop with many icons: Home's icon count goes

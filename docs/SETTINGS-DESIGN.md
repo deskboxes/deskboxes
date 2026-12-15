@@ -79,10 +79,16 @@ Each setting has one destination in Settings search.
 | Boxes and tabs | Desktop › Boxes or Tabs | Box looks sets defaults. Box settings › Appearance for this box holds local overrides. |
 | Icons | General controls the Ctrl+wheel shortcut | Icons, Blend into wallpaper and Selection |
 | Search | Desktop › Search controls activation, results and placement | Appearance on that page includes the preview, colors, size and shape. |
-| Widgets | Widgets lists instances and shared defaults. Widget settings edits one instance. | Widget settings › Appearance includes the widget's size, text and background. |
-| Sidebar | Widgets › Widget sidebar controls opening and placement | Appearance on that page controls the background, outline and spacing. |
+| Widgets | Desktop › Widgets lists individual widgets and shared defaults. Widget settings edits one instance. | Widget settings › Appearance includes the widget's size, text and background. |
+| Sidebar | Desktop › Widget sidebar controls opening and placement | Appearance on that page controls the background, outline and spacing. |
 | Visual feedback | Desktop pages, Privacy mode, A–Z index and Boxes above windows control their features | Motion and effects |
 | Menus and Settings | General selects the menu provider | Menus and Settings window |
+
+Keep Boxes, Widgets and Widget sidebar together under Desktop. In the introductions for Boxes
+and Widgets, name the right-click command that opens each item's editor. Explain inheritance
+where people change the defaults. Use the same rule as the desktop to identify custom styles
+in the list, including when an active tab supplies the visible color. Use `App::SETTINGS_GLYPH`
+for context menu commands that open a settings editor.
 
 Start with a short introduction in `kPages`. Where a visual example helps, follow it with a
 compact sample on `DbxPreviewStyle`. Give the primary choices a **Style** heading. Use tiles

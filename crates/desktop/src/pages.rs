@@ -1198,7 +1198,7 @@ impl App {
         v.push(json!({ "id": "dbx.pagerename", "text": t(l, S::RenamePageMenu).replace("{name}", &name), "glyph": "\u{E8AC}" }));
         v.push(json!({ "id": "dbx.pagedelete", "text": t(l, S::DeletePageMenu).replace("{name}", &name), "glyph": "\u{E74D}", "enabled": pg::count(&self.layout) > 1 }));
         v.push(json!({ "separator": true }));
-        v.push(json!({ "id": "dbx.pagesettings", "text": t(l, S::PagesSettings), "glyph": "\u{E713}" }));
+        v.push(json!({ "id": "dbx.pagesettings", "text": t(l, S::PagesSettings), "glyph": Self::SETTINGS_GLYPH }));
         v
     }
 

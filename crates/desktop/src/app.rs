@@ -2062,6 +2062,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
 }
 
 impl App {
+    /// All context menu commands that open a settings editor use the same gear.
+    pub(crate) const SETTINGS_GLYPH: &'static str = "\u{E713}";
+
     /// This monitor's entry in Explorer's list (`wallpaper::monitors`).
     fn monitor_of<'a>(&self, mons: &'a [wallpaper::MonitorWallpaper]) -> Option<&'a wallpaper::MonitorWallpaper> {
         mons.iter().find(|m| m.rect.left == self.mon.left && m.rect.top == self.mon.top).or(mons.first())
@@ -5032,7 +5035,7 @@ impl App {
                     if self.settings.privacy.in_menu {
                         sub.push(json!({ "id": "dbx.privacy", "text": t(self.lang, S::PrivacyMode), "glyph": "\u{ED1A}", "checkable": true, "checked": self.settings.privacy.on }));
                     }
-                    sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": "\u{E713}" }));
+                    sub.push(json!({ "id": "dbx.settings", "text": t(self.lang, S::Settings), "glyph": Self::SETTINGS_GLYPH }));
                     sub.push(json!({ "separator": true }));
                     sub.push(json!({ "id": "dbx.turnoff", "text": t(self.lang, S::Disable), "glyph": "\u{E7E8}" }));
                     extra.push(json!({ "id": "dbx.menu", "text": t(self.lang, S::BoxesSubmenu), "placement": "beforeNew", "children": sub, "icon": format!("{},0", std::env::current_exe().unwrap_or_default().display()) }));
@@ -5298,6 +5301,9 @@ impl App {
             .iter()
             .map(|b| {
                 json!({ "id": b.id, "title": b.title(), "style": style(&b.style), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
+                        "tabBackground": b.tabs.get(b.active_tab).is_some_and(|t| t.box_color.or(t.color).is_some()),
+                        // Match the exact inheritance check in layout::replace_default_style.
+                        "customStyle": b.style != self.settings.default_style,
                         // (At an edge where boxes roll up by themselves: whether this one is kept open.)
                         "atEdge": self.auto_edge(b), "keepOpen": b.edge_roll_disabled,
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
@@ -6265,7 +6271,7 @@ impl App {
         }
         push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": b.locks.position && b.locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
         push(json!({ "id": "dbx.removebox", "text": t(l, S::RemoveBoxShort), "glyph": "\u{E74D}", "placement": "top" }));
-        push(json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": "\u{E713}", "placement": "top" }));
+        push(json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": Self::SETTINGS_GLYPH, "placement": "top" }));
         push(json!({ "separator": true, "placement": "top" }));
         top
     }

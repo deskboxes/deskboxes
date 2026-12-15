@@ -513,7 +513,7 @@ impl App {
         self.pages.menu_own = Some(vec![
             json!({ "id": "dbx.search.lock", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": self.settings.search.locked, "enabled": !self.settings.lock_all }),
             json!({ "separator": true }),
-            json!({ "id": "dbx.search.settings", "text": t(l, S::SearchSettings), "glyph": "\u{E713}" }),
+            json!({ "id": "dbx.search.settings", "text": t(l, S::SearchSettings), "glyph": Self::SETTINGS_GLYPH }),
         ]);
         self.show_menu(Hit::Empty, p, false, None);
     }
