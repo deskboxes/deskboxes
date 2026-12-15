@@ -527,12 +527,12 @@ pub fn move_to_tab(l: &mut MonitorLayout, keys: &[ItemKey], box_id: u32, tab: us
 /// pages shared unless at least one of their boxes needs updating.
 pub fn replace_default_style(l: &mut MonitorLayout, old: &BoxStyle, new: &BoxStyle) {
     let update = |boxes: &mut [BoxModel]| {
-        for b in boxes.iter_mut().filter(|b| &b.style == old) {
-            b.style = new.clone();
+        for settings in boxes.iter_mut().flat_map(BoxModel::all_settings_mut).filter(|s| &s.style == old) {
+            settings.style = new.clone();
         }
     };
     update(&mut l.boxes);
-    for page in l.parked.values_mut().filter(|p| p.boxes.iter().any(|b| &b.style == old)) {
+    for page in l.parked.values_mut().filter(|p| p.boxes.iter().any(|b| &b.base.style == old || b.tabs.iter().any(|t| t.settings.as_ref().is_some_and(|s| &s.style == old)))) {
         update(&mut std::sync::Arc::make_mut(page).boxes);
     }
 }
@@ -543,21 +543,11 @@ pub fn create_box(l: &mut MonitorLayout, rect: Rect, title: &str, style: BoxStyl
     l.boxes.push(BoxModel {
         id,
         rect,
-        style,
+        base: BoxSettings { style, ..Default::default() },
         tabs: vec![Tab::new(tab, title)],
-
         active_tab: 0,
-        rolled_up: false,
-        edge_roll_disabled: false,
-        locks: Default::default(),
-        az: false,
-        tint: String::new(),
-        blend: String::new(),
-        stay_visible: false,
         folder: String::new(),
         folder_at: String::new(),
-        view: String::new(),
-        icon_size: 0,
     });
     id
 }
@@ -608,8 +598,11 @@ pub fn combine(l: &mut MonitorLayout, src: u32, dst: u32) -> bool {
     let s = l.boxes.remove(si);
     let d = l.boxes.iter_mut().find(|b| b.id == dst).unwrap();
     let first_new = d.tabs.len();
-    d.tabs.extend(s.tabs);
-    d.active_tab = first_new;
+    d.tabs.extend(s.tabs.into_iter().map(|mut tab| {
+        tab.settings.get_or_insert_with(|| s.base.clone());
+        tab
+    }));
+    d.active_tab = first_new + s.active_tab;
     true
 }
 
@@ -621,13 +614,15 @@ pub fn same_kind(l: &MonitorLayout, a: u32, b: u32) -> bool {
 
 /// A new empty tab at the end of a box, made active. Returns its index. In a folder box it shows
 /// the open tab's folder, as a new tab does in File Explorer.
-pub fn add_tab(l: &mut MonitorLayout, box_id: u32, title: &str) -> Option<usize> {
+pub fn add_tab(l: &mut MonitorLayout, box_id: u32, title: &str, style: BoxStyle) -> Option<usize> {
     l.boxes.iter().position(|b| b.id == box_id)?;
     let id = alloc_id(l);
     let b = l.boxes.iter_mut().find(|b| b.id == box_id)?;
     let folder = b.is_folder().then(|| b.folder_root().to_string());
     b.own_folders();
-    b.tabs.push(Tab::new(id, title));
+    let mut tab = Tab::new(id, title);
+    tab.settings = Some(BoxSettings { style, ..Default::default() });
+    b.tabs.push(tab);
     b.active_tab = b.tabs.len() - 1;
     if let Some(f) = folder {
         let ti = b.active_tab;
@@ -637,14 +632,16 @@ pub fn add_tab(l: &mut MonitorLayout, box_id: u32, title: &str) -> Option<usize>
 }
 
 /// A folder box: a new tab showing `folder` (a folder in it), made active, after the open tab.
-pub fn open_in_new_tab(l: &mut MonitorLayout, box_id: u32, folder: &str) -> Option<usize> {
+pub fn open_in_new_tab(l: &mut MonitorLayout, box_id: u32, folder: &str, style: BoxStyle) -> Option<usize> {
     l.boxes.iter().position(|b| b.id == box_id && b.is_folder())?;
     let id = alloc_id(l);
     let b = l.boxes.iter_mut().find(|b| b.id == box_id)?;
     b.own_folders();
     let (root, title) = (b.folder_root().to_string(), b.title().to_string());
     let at = (b.active_tab + 1).min(b.tabs.len());
-    b.tabs.insert(at, Tab::new(id, &title));
+    let mut tab = Tab::new(id, &title);
+    tab.settings = Some(BoxSettings { style, ..Default::default() });
+    b.tabs.insert(at, tab);
     b.active_tab = at;
     b.set_tab_folder(at, &root, folder);
     Some(at)
@@ -661,11 +658,8 @@ pub fn remove_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, g: &Grid) -
         return false;
     }
     l.boxes[bi].own_folders();
-    let t = l.boxes[bi].tabs.remove(tab_ix);
     let b = &mut l.boxes[bi];
-    if b.active_tab > tab_ix || b.active_tab >= b.tabs.len() {
-        b.active_tab = b.active_tab.saturating_sub(1);
-    }
+    let t = b.take_tab(tab_ix);
     // A folder box's items are in its folders, not on the desktop.
     if b.is_folder() {
         return true;
@@ -708,14 +702,9 @@ pub fn move_tab_to_box(l: &mut MonitorLayout, src: u32, tab_ix: usize, dst: u32)
     if let Some(d) = l.boxes.iter_mut().find(|b| b.id == dst) {
         d.own_folders();
     }
-    let t = l.boxes[si].tabs.remove(tab_ix);
+    let t = l.boxes[si].take_tab(tab_ix);
     if l.boxes[si].tabs.is_empty() {
         l.boxes.remove(si);
-    } else {
-        let b = &mut l.boxes[si];
-        if b.active_tab > tab_ix || b.active_tab >= b.tabs.len() {
-            b.active_tab = b.active_tab.saturating_sub(1);
-        }
     }
     let d = l.boxes.iter_mut().find(|b| b.id == dst).unwrap();
     d.tabs.push(t);
@@ -730,33 +719,19 @@ pub fn split_tab(l: &mut MonitorLayout, box_id: u32, tab_ix: usize, rect: Rect) 
         return None;
     }
     l.boxes[bi].own_folders();
-    let tab = l.boxes[bi].tabs.remove(tab_ix);
     let b = &mut l.boxes[bi];
-    if b.active_tab > tab_ix || b.active_tab >= b.tabs.len() {
-        b.active_tab = b.active_tab.saturating_sub(1);
-    }
-    let style = b.style.clone();
-    // The new box is the same kind (a folder box's tab stays a folder box) and shows its icons
-    // the same way.
-    let (folder, view, icon_size) = (if b.is_folder() { tab.folder.clone() } else { String::new() }, b.view.clone(), b.icon_size);
+    let mut tab = b.take_tab(tab_ix);
+    let base = tab.settings.take().expect("detached box carries its settings");
+    let folder = if b.is_folder() { tab.folder.clone() } else { String::new() };
     let id = alloc_id(l);
     l.boxes.push(BoxModel {
         id,
         rect,
-        style,
+        base,
         tabs: vec![tab],
         active_tab: 0,
-        rolled_up: false,
-        edge_roll_disabled: false,
-        locks: Default::default(),
-        az: false,
-        tint: String::new(),
-        blend: String::new(),
-        stay_visible: false,
         folder,
         folder_at: String::new(),
-        view,
-        icon_size,
     });
     Some(id)
 }
@@ -1114,7 +1089,7 @@ mod tests {
         reconcile(&mut l, &k, &g);
         let a = create_box(&mut l, Rect::new(450.0, 300.0, 150.0, 200.0), "A", BoxStyle::default());
         let b = create_box(&mut l, Rect::new(600.0, 300.0, 150.0, 200.0), "B", BoxStyle::default());
-        assert_eq!(add_tab(&mut l, a, "A2"), Some(1));
+        assert_eq!(add_tab(&mut l, a, "A2", BoxStyle::default()), Some(1));
         move_to_tab(&mut l, &k[..2], a, 1, None);
         move_to_tab(&mut l, &k[2..], a, 0, None);
         let ba = |l: &MonitorLayout| l.boxes.iter().find(|x| x.id == a).cloned().unwrap();
@@ -1293,6 +1268,109 @@ mod tests {
         assert!(delete_box(&mut l, c, &g));
         assert_eq!(placed_keys(&l).len(), 3);
         assert!(l.loose.contains_key(&k[1]));
+    }
+
+    #[test]
+    fn grouped_boxes_keep_their_own_settings_through_switch_save_and_detach() {
+        let mut l = MonitorLayout::default();
+        let r = Rect::new(0.0, 0.0, 260.0, 200.0);
+        let projects = create_box(&mut l, r, "Projects", BoxStyle::default());
+        let coding = create_box(&mut l, r, "Coding Apps", BoxStyle::default());
+        l.boxes[0].style.color = Some(Rgba { r: 255, g: 210, b: 0, a: 255 });
+        l.boxes[0].tint = "off".into();
+        l.boxes[0].icon_size = 96;
+        let original = l.boxes[0].settings_for(0).clone();
+        l.boxes[1].style.blur = 13.0;
+        l.boxes[1].view = "list".into();
+        assert!(combine(&mut l, coding, projects));
+        let b = &mut l.boxes[0];
+        assert_eq!(b.title(), "Coding Apps");
+        assert_eq!(b.style.blur, 13.0);
+        b.tint = "#0066FF".into();
+        b.blend = "on".into();
+        b.az = true;
+        b.locks.icons = true;
+        b.stay_visible = true;
+        b.style.opacity = 0.2;
+        let blue = b.settings_for(1).clone();
+        b.active_tab = 0;
+        assert_eq!(b.title(), "Projects");
+        assert_eq!(b.settings_for(0), &original);
+        assert_eq!(b.tint, "off");
+        b.style.blur = 29.0;
+        let l_json = serde_json::to_string(&l).unwrap();
+        let mut l: MonitorLayout = serde_json::from_str(&l_json).unwrap();
+        assert!(move_tab(&mut l, projects, 1, 0));
+        assert_eq!(l.boxes[0].tint, "#0066FF");
+        assert_eq!(l.boxes[0].settings_for(0), &blue);
+        let other = create_box(&mut l, r, "Other", BoxStyle::default());
+        assert!(move_tab_to_box(&mut l, projects, 0, other));
+        assert_eq!(l.boxes[0].style.blur, 29.0);
+        assert_eq!(l.boxes[0].tint, "off");
+        assert_eq!(l.boxes[1].settings_for(1), &blue);
+        split_tab(&mut l, other, 1, r).unwrap();
+        assert_eq!(l.boxes[1].settings_for(0), &BoxSettings::default());
+        assert_eq!(l.boxes[2].settings_for(0), &blue);
+        assert_eq!(l.boxes[2].view(), View::List);
+        assert_eq!(serde_json::to_value(&l.boxes[2]).unwrap()["tint"], "#0066FF");
+    }
+
+    #[test]
+    fn new_boxes_use_defaults_and_tab_accents_never_replace_box_colors() {
+        let mut l = MonitorLayout::default();
+        let style = BoxStyle { blur: 23.0, ..Default::default() };
+        let id = create_box(&mut l, Rect::default(), "Projects", style.clone());
+        let yellow = Some(Rgba { r: 255, g: 211, b: 14, a: 255 });
+        let blue = Some(Rgba { r: 0, g: 102, b: 255, a: 255 });
+        let b = &mut l.boxes[0];
+        b.tint = "#0066FF".into();
+        b.style.blur = 7.0;
+        b.tabs[0].color = yellow;
+        b.tabs[0].accent_only = false; // Saved before separate accents.
+        assert_eq!(b.background(0), yellow);
+        b.tabs[0].set_accent(blue);
+        assert_eq!(b.background(0), yellow);
+        add_tab(&mut l, id, "New box", style.clone()).unwrap();
+        let b = &mut l.boxes[0];
+        assert_eq!(b.tint, "");
+        assert_eq!(b.style, style);
+        b.tabs[1].set_accent(yellow);
+        assert_eq!(b.background(1), None);
+        b.set_background(1, blue);
+        assert_eq!(b.background(0), yellow);
+        assert_eq!(b.background(1), blue);
+        b.apply_style_to_all(&style);
+        assert_eq!(b.background(0), None);
+        assert_eq!(b.background(1), None);
+        assert_eq!(b.tabs[0].color, blue);
+        assert_eq!(b.settings_for(0).tint, "#0066FF");
+    }
+
+    #[test]
+    fn legacy_groups_inherit_once_and_bulk_changes_include_inactive_boxes() {
+        let mut l = MonitorLayout::default();
+        let id = create_box(&mut l, Rect::new(0.0, 0.0, 260.0, 200.0), "A", BoxStyle::default());
+        let b = &mut l.boxes[0];
+        b.tint = "box".into();
+        b.tabs.push(Tab::new(99, "B"));
+        let old = serde_json::to_value(&b).unwrap();
+        assert!(old["tabs"][0].get("settings").is_none());
+        *b = serde_json::from_value(old).unwrap();
+        b.tint = "off".into();
+        b.style.blur = 15.0;
+        b.active_tab = 1;
+        assert_eq!(b.tint, "box");
+        b.blend = "on".into();
+        b.active_tab = 0;
+        assert_eq!(b.blend, "");
+        let next = BoxStyle { blur: 45.0, ..Default::default() };
+        replace_default_style(&mut l, &BoxStyle::default(), &next);
+        assert_eq!(l.boxes[0].style.blur, 15.0);
+        assert_eq!(l.boxes[0].settings_for(1).style.blur, 45.0);
+        assert!(remove_tab(&mut l, id, 0, &grid()));
+        assert_eq!(l.boxes[0].tint, "box");
+        assert_eq!(l.boxes[0].blend, "on");
+        assert_eq!(l.boxes[0].style, next);
     }
 
     #[test]

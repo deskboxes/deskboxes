@@ -344,7 +344,13 @@ impl App {
                     continue;
                 }
                 let ids: Vec<u32> = a.layout.boxes.iter().map(|b| b.id).collect();
-                n += ids.len();
+                for b in &mut a.layout.boxes {
+                    n += b.tabs.len();
+                    for settings in b.all_settings_mut() {
+                        settings.view = view.to_string();
+                        settings.icon_size = size;
+                    }
+                }
                 a.apply_box_view(&ids, view, size);
             }
             deskboxes_core::pages::switch_to(&mut a.layout, shown);

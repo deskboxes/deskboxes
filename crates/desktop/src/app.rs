@@ -922,10 +922,9 @@ pub struct App {
     pub glyph_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     /// The search pill / box search field.
     pub search: crate::search::Search,
-    /// The custom color window is open for: box, tab (None: the box), the color it started from.
-    pub color_pick: Option<(u32, Option<(usize, bool)>, Option<Rgba>)>,
-    /// A color picker asked for before the shell host was up.
-    color_pick_pending: Option<(Instant, u32, Option<(usize, bool)>)>,
+    /// The accent picker follows a stable box identifier across tab switches.
+    color_pick: Option<(u32, Option<Rgba>)>,
+    color_pick_pending: Option<(Instant, u32)>,
     /// A tab just opened in a box whose tabs have their own colors: box, the color it had
     /// (None = automatic), since (the background crossfades).
     pub tab_color_from: Option<(u32, Option<Rgba>, Instant)>,
@@ -3385,58 +3384,38 @@ impl App {
     /// Whether icons `keys` may be dropped into box `to` (None: onto the desktop): neither where
     /// they come from nor where they go is locked.
     pub(crate) fn icons_movable(&self, keys: &[ItemKey], to: Option<u32>) -> bool {
-        let locked_box = |id: u32| self.locks_of(id).icons;
-        if let Some(t) = to {
-            if locked_box(t) {
-                return false;
-            }
-        } else if self.settings.lock_all {
+        if self.settings.lock_all || to.is_some_and(|id| self.locks_of(id).icons) {
             return false;
         }
-        let movable = |b: Option<&BoxModel>| match b {
-            Some(b) => !self.locks(b).icons,
-            None => !self.settings.lock_all,
-        };
+        // Search results can include icons from inactive boxes. Check the owner
+        // of each icon, even when a sibling happens to be visible.
+        let locked = self.layout.boxes.iter().flat_map(|b| {
+            b.tabs.iter().enumerate().filter(move |(i, _)| b.settings_for(*i).locks.icons).flat_map(|(_, t)| t.items.iter())
+        });
         if keys.len() <= 16 {
-            return keys.iter().all(|k| movable(self.layout.boxes.iter().find(|b| b.tabs.iter().any(|t| t.items.contains(k)))));
+            return !locked.into_iter().any(|k| keys.contains(k));
         }
-        // A large selection (a menu for hundreds of icons): each key's box looked up once, not
-        // searched for through every tab (the first box that has it, as above).
-        let mut owner: HashMap<&ItemKey, &BoxModel> = HashMap::new();
-        for b in &self.layout.boxes {
-            for t in &b.tabs {
-                for k in &t.items {
-                    owner.entry(k).or_insert(b);
-                }
-            }
-        }
-        keys.iter().all(|k| movable(owner.get(k).copied()))
+        let selected: HashSet<_> = keys.iter().collect();
+        !locked.into_iter().any(|k| selected.contains(k))
     }
 
-    /// The custom color window for a box (tab None), one of its tabs (false), or the box's
-    /// background behind one of its tabs (true).
-    fn open_color_picker(&mut self, id: u32, tab: Option<(usize, bool)>) {
+    /// The custom tab accent picker. The regular box color uses the inline
+    /// control shared with the rest of Settings.
+    fn open_color_picker(&mut self, tab_id: u32) {
         let Some(h) = self.host.clone() else {
-            self.color_pick_pending = Some((Instant::now(), id, tab));
+            self.color_pick_pending = Some((Instant::now(), tab_id));
             if self.host_child.is_none() && !self.args.no_host {
                 self.start_host();
             }
             return;
         };
-        let Some(b) = self.box_by_id(id) else { return };
-        let cur = match tab {
-            Some((t, false)) => b.tabs.get(t).and_then(|t| t.color),
-            Some((t, true)) => b.tabs.get(t).and_then(|t| t.box_color.or(b.style.color)),
-            None => b.style.color,
-        };
+        let Some((b, index)) = self.layout.boxes.iter().find_map(|b| b.tabs.iter().position(|t| t.id == tab_id).map(|i| (b, i))) else { return };
+        let id = b.id;
+        let cur = b.tabs[index].color;
         let hex = |c: Rgba| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b);
         let (ar, ag, ab) = accent();
-        let title = match tab {
-            Some((t, false)) => format!("{} – {}", t_(self.lang, S::TabColor), b.tabs.get(t).map(|x| x.title.as_str()).unwrap_or("")),
-            Some((t, true)) => format!("{} – {}", t_(self.lang, S::BoxColor), b.tabs.get(t).map(|x| x.title.as_str()).unwrap_or("")),
-            None => format!("{} – {}", t_(self.lang, S::BoxColor), b.title()),
-        };
-        self.color_pick = Some((id, tab, cur));
+        let title = format!("{} – {}", t_(self.lang, S::TabColor), b.tabs[index].title);
+        self.color_pick = Some((tab_id, cur));
         if let Some(c) = &self.host_child {
             unsafe {
                 let _ = AllowSetForegroundWindow(c.id());
@@ -3445,9 +3424,9 @@ impl App {
         let body = json!({
             "title": title,
             "current": cur.map(hex).unwrap_or_default(),
-            "auto": if matches!(tab, Some((_, false))) { format!("#{ar:02X}{ag:02X}{ab:02X}") } else if self.light { "#F3F3F3".to_string() } else { "#202020".to_string() },
+            "auto": format!("#{ar:02X}{ag:02X}{ab:02X}"),
             "box": id,
-            "key": match tab { Some((t, false)) => format!("tab:{t}"), Some((t, true)) => format!("tabbox:{t}"), None => "box".into() },
+            "key": format!("tab:{index}"),
             "ok": t_(self.lang, S::Ok),
             "cancel": t_(self.lang, S::Cancel),
         });
@@ -3459,7 +3438,7 @@ impl App {
     /// A color from the picker: shown live while it changes; the final one is recorded once
     /// (undo), Cancel puts the starting color back.
     fn on_picked_color(&mut self, v: &Value) {
-        let Some((id, tab, orig)) = self.color_pick else { return };
+        let Some((tab_id, orig)) = self.color_pick else { return };
         let hx = v["value"].as_str().unwrap_or("").trim_start_matches('#').to_string();
         let color = u32::from_str_radix(&hx, 16).ok().filter(|_| hx.len() == 6).map(|x| Rgba {
             r: (x >> 16) as u8,
@@ -3468,20 +3447,8 @@ impl App {
             a: 255,
         });
         let set = |l: &mut MonitorLayout, c: Option<Rgba>| {
-            if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                match tab {
-                    Some((t, false)) => {
-                        if let Some(t) = b.tabs.get_mut(t) {
-                            t.color = c;
-                        }
-                    }
-                    Some((t, true)) => {
-                        if let Some(t) = b.tabs.get_mut(t) {
-                            t.box_color = c;
-                        }
-                    }
-                    None => b.style.color = c,
-                }
+            if let Some(tab) = l.boxes.iter_mut().flat_map(|b| &mut b.tabs).find(|t| t.id == tab_id) {
+                tab.set_accent(c);
             }
         };
         let fin = v["final"].as_bool().unwrap_or(false);
@@ -3494,15 +3461,7 @@ impl App {
         }
         self.color_pick = None;
         if !v["cancel"].as_bool().unwrap_or(false) && color != orig {
-            self.change_layout(|l, _| {
-                set(l, color);
-                if tab.is_none() {
-                    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        b.style.title_color = None;
-                        b.style.tab_accent = None;
-                    }
-                }
-            });
+            self.change_layout(|l, _| set(l, color));
         } else {
             self.invalidate();
         }
@@ -3721,10 +3680,9 @@ impl App {
         }
     }
 
-    /// A box's color as shown now: its open tab's box color, else that tab's own color (a
-    /// colored tab colors the box behind it), else the box's (None = automatic).
+    /// The visible box's own background, including legacy tab colors.
     pub fn box_color(b: &BoxModel) -> Option<Rgba> {
-        b.tabs.get(b.active_tab).and_then(|t| t.box_color.or(t.color)).or(b.style.color)
+        b.background(b.active_tab)
     }
 
     pub fn cursor_dip(&self) -> Pt {
@@ -3987,8 +3945,8 @@ impl App {
         let from = self.box_by_id(id).and_then(|b| self.header_layout(b).tabs.get(b.active_tab).copied());
         if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
             if b.active_tab != t && t < b.tabs.len() {
-                let before = b.tabs.get(b.active_tab).and_then(|x| x.box_color).or(b.style.color);
-                let after = b.tabs.get(t).and_then(|x| x.box_color).or(b.style.color);
+                let before = b.background(b.active_tab);
+                let after = b.background(t);
                 if before != after {
                     self.tab_color_from = Some((id, before, Instant::now()));
                 }
@@ -4188,7 +4146,8 @@ impl App {
             None => t(self.lang, S::NewTabTitle).to_string(),
         };
         let mut ix = None;
-        self.change_layout(|l, _| ix = layout::add_tab(l, id, &title));
+        let style = self.settings.default_style.clone();
+        self.change_layout(|l, _| ix = layout::add_tab(l, id, &title, style));
         if let Some(tab) = ix {
             self.scroll.remove(&id);
             self.tab_grow = Some((id, tab, Instant::now()));
@@ -5216,7 +5175,7 @@ impl App {
             .layout
             .boxes
             .iter()
-            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color)).collect::<Vec<_>>(), (&b.locks, crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
+            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color, &t.settings, t.accent_only)).collect::<Vec<_>>(), (&b.locks, crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
         let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, &self.settings.privacy, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
@@ -5300,15 +5259,20 @@ impl App {
             .boxes
             .iter()
             .map(|b| {
-                json!({ "id": b.id, "title": b.title(), "style": style(&b.style), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
-                        "tabBackground": b.tabs.get(b.active_tab).is_some_and(|t| t.box_color.or(t.color).is_some()),
-                        // Match the exact inheritance check in layout::replace_default_style.
-                        "customStyle": b.style != self.settings.default_style,
+                let visible = BoxStyle { color: Self::box_color(b), ..b.style.clone() };
+                let members: Vec<Value> = b.tabs.iter().enumerate().map(|(i, tab)| {
+                    let settings = b.settings_for(i);
+                    let custom = settings.style != self.settings.default_style || tab.background_override().is_some()
+                        || !settings.tint.is_empty() || !settings.blend.is_empty() || tab.color.is_some();
+                    json!({ "id": tab.id, "title": tab.title, "folderPath": b.tab_now(i), "customStyle": custom,
+                        "color": tab.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })
+                }).collect();
+                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
                         // (At an edge where boxes roll up by themselves: whether this one is kept open.)
                         "atEdge": self.auto_edge(b), "keepOpen": b.edge_roll_disabled,
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
                         "fill": hex(self.box_look(b)), "light": self.box_is_light(b), "active": b.active_tab,
-                        "tabs": b.tabs.iter().map(|t| json!({ "title": t.title, "color": t.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "boxColor": t.box_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })).collect::<Vec<_>>(),
+                        "tabs": members,
                         // (Box settings: what its menus showed.)
                         "locks": { "position": b.locks.position, "size": b.locks.size, "icons": b.locks.icons, "tabs": b.locks.tabs },
                         "view": crate::views::preset_of(b), "folderPath": b.folder_now(), "inSub": b.is_folder() && b.tab_in_sub(b.active_tab),
@@ -5346,11 +5310,7 @@ impl App {
             .flat_map(|(p, b)| {
                 let page = (p != cur_page).then(|| page_names.get(&p).cloned()).flatten();
                 b.tabs.iter().map(move |t| {
-                    let mut name = if b.tabs.len() > 1 {
-                        format!("{}   ({})", t.title, b.tabs.iter().map(|x| x.title.as_str()).collect::<Vec<_>>().join(" · "))
-                    } else {
-                        t.title.clone()
-                    };
+                    let mut name = t.title.clone();
                     if let Some(pn) = &page {
                         name = format!("{name}   — {pn}");
                     }
@@ -5585,13 +5545,30 @@ impl App {
         if scope == "sources" {
             return self.apply_sources_setting(key, val);
         }
+        // A queued slider/color event can arrive after switching tabs. Bind it
+        // to the box shown when the setting was sent, never to its neighbor.
+        let target = v["tabId"].as_f64().map(|n| n as u32);
+        let mut tab_index = 0;
+        if matches!(scope, "box" | "cmd") && id != 0 {
+            let Some(b) = self.box_by_id(id) else { return };
+            tab_index = match target {
+                Some(tab) => {
+                    let Some(i) = b.tabs.iter().position(|t| t.id == tab) else { return };
+                    if i != b.active_tab && scope == "cmd" && key != "dbx.boxsettings" {
+                        return;
+                    }
+                    i
+                }
+                None => b.active_tab,
+            };
+        }
         // A command from a window face (Box settings, the gallery, setup): what the same entry of
         // a menu did, for the box given (as if its title was right-clicked).
         if scope == "cmd" {
             log::info!("command from the window: {key} box={id}");
             let ctx = self.box_by_id(id).map(|b| MenuCtx {
                 at: Pt { x: b.rect.x + 24.0, y: b.rect.y + 12.0 },
-                hit: Hit::Header { id, tab: Some(b.active_tab), add: false },
+                hit: Hit::Header { id, tab: Some(tab_index), add: false },
                 new_rect: None,
             });
             if id != 0 && ctx.is_none() {
@@ -5892,10 +5869,11 @@ impl App {
                 let tint = key == "tint";
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                        let settings = b.settings_for_mut(tab_index);
                         if tint {
-                            b.tint = v;
+                            settings.tint = v;
                         } else {
-                            b.blend = v;
+                            settings.blend = v;
                         }
                     }
                 });
@@ -5996,9 +5974,10 @@ impl App {
                 let on = val.as_bool().unwrap_or(false);
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        b.edge_roll_disabled = on;
+                        let settings = b.settings_for_mut(tab_index);
+                        settings.edge_roll_disabled = on;
                         if on {
-                            b.rolled_up = false;
+                            settings.rolled_up = false;
                         }
                     }
                 });
@@ -6007,7 +5986,7 @@ impl App {
                 let on = val.as_bool().unwrap_or(false);
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        b.stay_visible = on;
+                        b.settings_for_mut(tab_index).stay_visible = on;
                     }
                 });
             }
@@ -6016,7 +5995,7 @@ impl App {
                 self.scroll.remove(&id);
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        b.az = on;
+                        b.settings_for_mut(tab_index).az = on;
                     }
                 });
             }
@@ -6114,7 +6093,7 @@ impl App {
                 // Every page's boxes (one undo step).
                 self.change_layout(|l, _| {
                     for b in l.boxes.iter_mut().chain(l.parked.values_mut().flat_map(|c| std::sync::Arc::make_mut(c).boxes.iter_mut())) {
-                        b.style = st.clone();
+                        b.apply_style_to_all(&st);
                     }
                 });
                 self.send_settings(false, None);
@@ -6126,9 +6105,9 @@ impl App {
             }
             ("box", "title") => {
                 let text = val.as_str().unwrap_or("").trim().to_string();
-                if let (false, Some(tab)) = (text.is_empty(), self.box_by_id(id).map(|b| b.active_tab)) {
+                if !text.is_empty() {
                     self.change_layout(|l, _| {
-                        layout::rename_tab(l, id, tab, &text);
+                        layout::rename_tab(l, id, tab_index, &text);
                     });
                 }
             }
@@ -6208,7 +6187,12 @@ impl App {
             }),
             ("box", _) => {
                 if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
-                    set_style(&mut b.style);
+                    let st = &mut b.settings_for_mut(tab_index).style;
+                    set_style(st);
+                    if key == "color" {
+                        let color = st.color;
+                        b.set_background(tab_index, color);
+                    }
                 }
                 // The window already shows this value (it sent it): no refresh mid-drag.
                 self.settings_sent = self.settings_sig();
@@ -6258,9 +6242,10 @@ impl App {
             push(json!({ "id": "dbx.folderup", "text": t(l, S::FolderUp), "glyph": "\u{E72B}", "placement": "top" }));
         }
         let tab_click = at_tab.is_some() && b.tabs.len() > 1;
-        push(json!({ "id": "dbx.renamebox", "text": t(l, if tab_click { S::RenameTab } else { S::RenameBox }), "glyph": "\u{E8AC}", "placement": "top" }));
+        push(json!({ "id": "dbx.renamebox", "text": t(l, S::RenameBox), "glyph": "\u{E8AC}", "placement": "top" }));
         if !locks.tabs {
             if tab_click {
+                push(json!({ "id": "dbx.detachtab", "text": t(l, S::SplitTab), "glyph": "\u{E8A7}", "placement": "top" }));
                 push(json!({ "id": "dbx.removetab", "text": t(l, S::RemoveTab), "glyph": "\u{E711}", "placement": "top" }));
             } else {
                 push(json!({ "id": "dbx.addtab", "text": t(l, S::AddTab), "glyph": "\u{E710}", "placement": "top" }));
@@ -6270,7 +6255,7 @@ impl App {
             push(json!({ "id": "dbx.folderexplore", "text": t(l, S::FolderOpenExplorer), "glyph": "\u{EC50}", "placement": "top" }));
         }
         push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": b.locks.position && b.locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
-        push(json!({ "id": "dbx.removebox", "text": t(l, S::RemoveBoxShort), "glyph": "\u{E74D}", "placement": "top" }));
+        push(json!({ "id": "dbx.removebox", "text": t(l, if b.tabs.len() > 1 { S::RemoveBoxGroup } else { S::RemoveBoxShort }), "glyph": "\u{E74D}", "placement": "top" }));
         push(json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": Self::SETTINGS_GLYPH, "placement": "top" }));
         push(json!({ "separator": true, "placement": "top" }));
         top
@@ -6916,13 +6901,14 @@ impl App {
             }
             "dbx.copystyle" => {
                 if let Some(b) = box_id.and_then(|id| self.box_by_id(id)) {
-                    self.style_clip = Some((b.style.clone(), b.tint.clone(), b.blend.clone()));
+                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), b.blend.clone()));
                 }
             }
             "dbx.pastestyle" => {
                 if let (Some(id), Some((st, tint, blend))) = (box_id, self.style_clip.clone()) {
                     self.change_layout(|l, _| {
                         if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                            b.set_background(b.active_tab, st.color);
                             b.style = st;
                             b.tint = tint;
                             b.blend = blend;
@@ -7014,7 +7000,8 @@ impl App {
                 let target = self.sel.focus.clone().or_else(|| self.sel.set.iter().next().cloned()).and_then(|k| self.folder_to_open(&k));
                 if let Some((id, path)) = target {
                     let mut ix = None;
-                    self.change_layout(|l, _| ix = layout::open_in_new_tab(l, id, &path));
+                    let style = self.settings.default_style.clone();
+                    self.change_layout(|l, _| ix = layout::open_in_new_tab(l, id, &path, style));
                     if let Some(tab) = ix {
                         self.tab_grow = Some((id, tab, Instant::now()));
                         crate::anim::set(true);
@@ -7040,31 +7027,11 @@ impl App {
                     }
                 }
             }
-            c @ ("dbx.tabcolor:custom" | "dbx.color:custom" | "dbx.tabbox:custom") => {
-                if let Some(id) = box_id {
-                    let t = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
-                    let tab = match c {
-                        "dbx.tabcolor:custom" => Some((t, false)),
-                        "dbx.tabbox:custom" => Some((t, true)),
-                        _ => None,
-                    };
-                    self.open_color_picker(id, tab);
-                }
-            }
-            c if c.starts_with("dbx.tabbox:") => {
-                // The box's background behind this tab ("auto": the box's own color).
-                if let Some(id) = box_id {
-                    let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
-                    let color = c["dbx.tabbox:".len()..]
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| BOX_COLORS.get(i))
-                        .map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
-                    self.change_layout(|l, _| {
-                        if let Some(t) = l.boxes.iter_mut().find(|b| b.id == id).and_then(|b| b.tabs.get_mut(tab)) {
-                            t.box_color = color;
-                        }
-                    });
+            "dbx.tabcolor:custom" => {
+                if let Some(b) = box_id.and_then(|id| self.box_by_id(id)) {
+                    if let Some(t) = b.tabs.get(tab_of(&ctx).unwrap_or(b.active_tab)) {
+                        self.open_color_picker(t.id);
+                    }
                 }
             }
             c if c.starts_with("dbx.tabcolor:") => {
@@ -7077,7 +7044,7 @@ impl App {
                         .map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
                     self.change_layout(|l, _| {
                         if let Some(t) = l.boxes.iter_mut().find(|b| b.id == id).and_then(|b| b.tabs.get_mut(tab)) {
-                            t.color = color;
+                            t.set_accent(color);
                         }
                     });
                 }
@@ -7179,13 +7146,10 @@ impl App {
                         let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) else { return };
                         match k.as_str() {
                             "color" => {
-                                // The whole box (every tab) takes it.
                                 b.style.title_color = None;
                                 b.style.tab_accent = None;
-                                b.style.color = v.parse::<usize>().ok().and_then(|i| BOX_COLORS.get(i)).map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
-                                for t in b.tabs.iter_mut() {
-                                    t.box_color = None;
-                                }
+                                let color = v.parse::<usize>().ok().and_then(|i| BOX_COLORS.get(i)).map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
+                                b.set_background(b.active_tab, color);
                             }
                             "opacity" => b.style.opacity = 1.0 - v.parse::<f32>().unwrap_or(40.0).clamp(0.0, 100.0) / 100.0,
                             _ => b.style.blur = v.parse::<f32>().unwrap_or(60.0).max(0.0),
@@ -9693,9 +9657,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                     app.settings_asked = None;
                                 }
                             }
-                            if let Some((t0, id, tab)) = app.color_pick_pending.take() {
+                            if let Some((t0, tab_id)) = app.color_pick_pending.take() {
                                 if t0.elapsed().as_secs() < 15 {
-                                    app.open_color_picker(id, tab);
+                                    app.open_color_picker(tab_id);
                                 }
                             }
                             if let Some((t0, ask, body)) = app.pages.dialog_pending.take() {

@@ -1522,7 +1522,7 @@ impl App {
         let counts = |boxes: &[BoxModel], loose: &std::collections::BTreeMap<ItemKey, Cell>| {
             let icons = loose.keys().filter(|k| self.items.contains_key(*k)).count()
                 + boxes.iter().filter(|b| !b.is_folder()).flat_map(|b| b.tabs.iter()).map(|t| t.items.iter().filter(|k| self.items.contains_key(*k)).count()).sum::<usize>();
-            (boxes.len(), icons)
+            (boxes.iter().map(|b| b.tabs.len()).sum::<usize>(), icons)
         };
         let list: Vec<serde_json::Value> = pg::ids(&self.layout)
             .into_iter()
