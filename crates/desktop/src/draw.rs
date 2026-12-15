@@ -1257,7 +1257,7 @@ impl App {
             // over a box whose background the user chose to keep.
             if fx.backing == crate::iconfx::Backing::Desktop && own < 1.0 {
                 if let Some(paint) = self.blend_backdrop(a * (1.0 - own)) {
-                    dc.masked(b, dst, paint)?;
+                    dc.masked(b, dst, None, paint)?;
                 }
             }
             if own > 0.002 {
@@ -1277,13 +1277,14 @@ impl App {
             }
         }
         // The soft shadow keeps light letters distinct across wallpaper highlights.
-        let (text_c, shadow_a) = if fx.blend > 0.0 {
+        let (text_c, shadow_c) = if fx.blend > 0.0 {
             let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
-            (crate::iconfx::blend_text(c, fx.blend), 1.0 - 0.38 * fx.blend)
+            let name = crate::iconfx::blend_name(c, fx.blend);
+            let shade = crate::iconfx::blend_shadow(c, fx.blend);
+            (name, Color { a: name.a * shade.a * opacity, ..shade })
         } else {
-            (th.text, 1.0)
+            (th.text, rgba(0, 0, 0, opacity))
         };
-        let opacity = opacity * (1.0 - 0.36 * fx.blend);
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {
             return Ok(());
@@ -1291,7 +1292,7 @@ impl App {
         // Details and Tiles: the item's other texts, dimmer.
         if matches!(m.view, deskboxes_core::model::View::Details | deskboxes_core::model::View::Tiles) {
             let dim = Color { a: text_c.a * opacity * 0.72, ..text_c };
-            self.paint_item_texts(dc, k, cell, label, m, dim, shadow)?;
+            self.paint_item_texts(dc, k, cell, label, m, dim, shadow.then_some(shadow_c))?;
         }
         let lk = App::lkey(k, lw, full, row);
         if let Some(l) = self.labels.get(&lk).filter(|_| self.search.dim_t.is_some()) {
@@ -1306,9 +1307,7 @@ impl App {
         match (shadow, self.label_bmps.get(&lk), self.labels.get(&lk)) {
             (true, Some(b), Some(l)) => {
                 // The shadow (cached), then the text.
-                if shadow_a > 0.01 {
-                    r::draw_shadow(dc, b, label.x, label.y, self.scale, opacity * shadow_a);
-                }
+                r::draw_shadow_color(dc, b, label.x, label.y, self.scale, shadow_c)?;
                 // (ClearType needs to know what is behind: Explorer's wallpaper we do not.)
                 let c = Color { a: text_c.a * opacity, ..text_c };
                 if self.over_wallpaper || fx.blend > 0.0 {
@@ -1317,7 +1316,7 @@ impl App {
                     r::draw_text_cleartype(dc, l, label.x, label.y, c)?;
                 }
             }
-            (true, None, Some(l)) => r::draw_text_shadowed(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c })?,
+            (true, None, Some(l)) => r::draw_text_with_shadow(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c }, shadow_c)?,
             (false, _, Some(l)) => r::draw_text(dc, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c })?,
             _ => {}
         }
@@ -1735,11 +1734,12 @@ impl App {
                     continue;
                 }
                 c.a *= visible;
+                let shade = crate::iconfx::blend_shadow(tab_bg, blend);
                 if shadow {
-                    r::draw_text(dc, &l, x, y + 1.0, rgba(0, 0, 0, 0.45 * c.a))?;
+                    r::draw_text(dc, &l, x, y + 1.0, Color { a: 0.45 * c.a * shade.a, ..shade })?;
                 }
                 if light_titles && light {
-                    r::draw_text_soft(dc, &l, x, y, c)?;
+                    r::draw_text_soft_color(dc, &l, x, y, c, shade)?;
                 } else {
                     r::draw_text(dc, &l, x, y, c)?;
                 }
