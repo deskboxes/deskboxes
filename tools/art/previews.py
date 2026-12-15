@@ -19,6 +19,7 @@ DEST = ROOT / "res/settings"
 FPS = 30
 SIZE = (1280, 720)
 FRAMES = 180
+DRAG_FRAMES = 28
 WALLS = {
     "home": ("orchard", "petals"),
     "boxes": ("alpine", "spring"),
@@ -101,24 +102,9 @@ def scenes(light):
             wall=str(wallpaper(feature, light)), boxes=boxes, widgets=widgets, **kwargs
         )
 
-    rose = (255, 225, 230) if light else (71, 34, 57)
     blue = (205, 229, 255) if light else (29, 61, 101)
     lilac = (229, 216, 255) if light else (74, 47, 105)
     essentials = "Chrome Spotify Discord Terminal Code Deskboxes"
-    add(
-        "home",
-        "home",
-        box("Apps", essentials, 70, 44, 264),
-        box(
-            "Studio",
-            "Blender Photos Obsidian Notepad",
-            352,
-            85,
-            188,
-            id=202,
-            color=rose,
-        ),
-    )
     left = box("Apps", essentials, 44, 64, 264)
     right = box("Projects", DOCS, 332, 64, 264, id=202)
     add("boxes", "boxes", left, right)
@@ -291,18 +277,19 @@ def scenes(light):
     add("folderHover", "folder", projects, item_hover="Website")
     add("inside", "folder", website)
     add("insideHover", "folder", website, back_hover=True)
-    for i in range(21):
-        t = ease(i / 20)
+    # Reuse the same grip and trajectory for both attempts.
+    for i in range(DRAG_FRAMES + 1):
+        x = 43 + 290 * ease(i / DRAG_FRAMES)
         add(
-            "locks" if not i else f"resize{i}",
+            "locks" if i == 0 else f"move{i}",
             "locks",
-            box("Apps", APPS, 126, 43, 340 + 65 * t, 242 + 31 * t),
+            box("Apps", essentials, x, 44, 264),
         )
     add(
         "locked",
         "locks",
         dict(
-            result["resize20"]["boxes"][0],
+            result["locks"]["boxes"][0],
             locks={"position": True, "size": True, "icons": True, "tabs": True},
         ),
     )
@@ -342,11 +329,6 @@ def render(light):
     suffix = "_l" if light else ""
     with tempfile.TemporaryDirectory(prefix="deskboxes-art-") as tmp:
         profile = Path(tmp)
-        # Render the boxes over the exact right half of the full-bleed banner.
-        hero = Image.open(wallpaper("home", light))
-        half = hero.crop((960, 0, 1920, 540)).resize(SIZE, Image.Resampling.LANCZOS)
-        half.save(profile / "banner.png")
-        frames["home"]["wall"] = str(profile / "banner.png")
         files = profile / "files"
         files.mkdir()
         (profile / "settings.json").write_text(
@@ -475,12 +457,21 @@ def mix(a, b, t):
     return a if t <= 0 else b if t >= 1 else Image.blend(a, b, t)
 
 
-def cursor(im, xy, pressed=(), resize=False, held=False):
+def cursor(im, xy, pressed=(), held=False, drag=False):
     # The tip and click cue share a single origin. Supersample only the pointer.
     S = 8
     tile = Image.new("RGBA", (64 * S, 64 * S))
     draw = ImageDraw.Draw(tile)
     k = 0.74 if held else 0.86
+    if drag:
+        k *= 1.22
+        if held:
+            draw.ellipse(
+                (18 * S, 18 * S, 46 * S, 46 * S),
+                fill=(124, 78, 194, 164),
+                outline=(255, 255, 255, 195),
+                width=S,
+            )
     for age in pressed:
         if 0 <= age < 6:
             t = age / 6
@@ -491,22 +482,7 @@ def cursor(im, xy, pressed=(), resize=False, held=False):
                 width=S,
             )
             k *= 1 - 0.19 * (1 - abs(2 * t - 1))
-    shape = (
-        [
-            (-12, -12),
-            (0, -11),
-            (-4, -7),
-            (7, 4),
-            (11, 0),
-            (12, 12),
-            (0, 11),
-            (4, 7),
-            (-7, -4),
-            (-11, 0),
-        ]
-        if resize
-        else [(0, 0), (0, 22), (6, 16), (10, 25), (14, 23), (10, 14), (18, 14)]
-    )
+    shape = [(0, 0), (0, 22), (6, 16), (10, 25), (14, 23), (10, 14), (18, 14)]
     pts = [((32 + x * k) * S, (32 + y * k) * S) for x, y in shape]
     draw.polygon(pts, fill="white")
     draw.line(pts + [pts[0]], fill="#191924", width=S + 2, joint="curve")
@@ -537,9 +513,9 @@ def follow(im, f, rest, stops):
     return mix(im, cursor(im, path(f, points), [f - c for c in clicks]), visibility)
 
 
-def show_pointer(im, f, xy, pressed, resize=False):
+def show_pointer(im, f, xy, pressed):
     visible = at(f, 12, 8) - at(f, 163, 9)
-    return mix(im, cursor(im, xy, (), resize, pressed), visible)
+    return mix(im, cursor(im, xy, held=pressed), visible)
 
 
 def rounded(im, x, y, w, h, r, fill):
@@ -771,6 +747,44 @@ def page_pair(wall, first, second, light):
     return keys(im, ["Alt", "← / →"], 1, light, top=531)
 
 
+def drag_target(im, rect):
+    """Outline the same empty destination for each drag."""
+    x, y, w, h = [round(rect[k] * 2) for k in "xywh"]
+    target = im.copy()
+    draw = ImageDraw.Draw(target, "RGBA")
+    draw.rounded_rectangle((x, y, x + w, y + h), radius=18, fill=(32, 26, 44, 55))
+    for a, b, dx, dy in [
+        (x, y, w, 0),
+        (x, y + h, w, 0),
+        (x, y, 0, h),
+        (x + w, y, 0, h),
+    ]:
+        length = dx or dy
+        for i in range(12, length - 22, 34):
+            start = (a + i if dx else a, b + i if dy else b)
+            end = (start[0] + (17 if dx else 0), start[1] + (17 if dy else 0))
+            draw.line((start, end), fill=(255, 255, 255, 190), width=4)
+    return target
+
+
+def lock_badge(light, locked):
+    badge = Image.new("RGBA", (152, 152))
+    draw = ImageDraw.Draw(badge)
+    if locked:
+        fg, bg = ("#fffaff", "#6531ad") if light else ("#25183f", "#d4b8ff")
+    else:
+        fg, bg = ("#38333c", "#f7f5ff") if light else ("white", "#211e29")
+    draw.ellipse((6, 6, 146, 146), fill=bg, outline="#9386a8", width=3)
+    draw.text(
+        (76, 76),
+        "\ue72e" if locked else "\ue785",
+        font=ImageFont.truetype("SegoeIcons.ttf", 78),
+        fill=fg,
+        anchor="mm",
+    )
+    return badge
+
+
 def animation(name, light):
     suffix = "_l" if light else ""
     geo = json.loads((OUT / ("targets" + suffix + ".json")).read_bytes())
@@ -796,7 +810,21 @@ def animation(name, light):
         ImageDraw.Draw(half).line((640, 0, 640, 720), fill="#f6f2fc", width=4)
         overview = cue(half, light, 640, 360, "\ue962", "2×")
     elif name == "locks":
-        secured = cue(pic("locked"), light, 1010, 597, "\ue72e")
+        goal = geo[f"move{DRAG_FRAMES}"]["box201"]
+        locked = drag_target(pic("locked"), goal)
+        unlocked = drag_target(base, goal)
+        closed_badge = lock_badge(light, True)
+        open_badge = lock_badge(light, False)
+
+        def marked(scene, key, badge):
+            bx, by = point(key, "box201", 0.5, 1)
+            result = scene.copy()
+            result.paste(badge, (round(2 * bx) - 76, round(2 * by) - 48), badge)
+            return result
+
+        locked = marked(locked, "locks", closed_badge)
+        unlocked = marked(unlocked, "locks", open_badge)
+        start = point("locks", "title201", 0.36)
     elif name == "privacy":
         hidden = cue(pic("masked"), light, 914, 597, "\ued1a")
     elif name == "folder":
@@ -835,7 +863,6 @@ def animation(name, light):
         "search": 82,
         "above": 68,
         "az": 62,
-        "locks": 108,
         "folder": 78,
         "colors": 51,
     }.get(name, 0)
@@ -924,27 +951,35 @@ def animation(name, light):
                 [(25, spot, [32, 39], 52), (108, spot, [114, 121], 134)],
             )
         elif name == "locks":
-            step = max(0, min(20, f - 34, 161 - f))
-            key = f"resize{step}" if step else "locks"
-            im = mix(pic(key), secured, at(f, 80, 7) - at(f, 122, 7))
-            corner = point(key, "box201", 0.994, 0.992)
+            # Two identical title drags. A locked box stays at the origin.
+            # When unlocked the pointer stays attached to the moving header.
+            attempt = f if f < 84 else f - 84
+            step = max(0, min(DRAG_FRAMES, attempt - 30))
+            moving = f"move{step}" if step else "locks"
+            grip = point(moving, "title201", 0.36)
+            if f < 84 or step == 0:
+                im = mix(locked, unlocked, at(f, 76, 12))
+            else:
+                travel = pic(moving)
+                if step < 5:
+                    travel = mix(drag_target(travel, goal), travel, at(step, 0, 5))
+                im = mix(marked(travel, moving, open_badge), locked, at(f, 162, 12))
             xy = path(
-                f,
+                attempt,
                 [
-                    (0, 564, 230),
-                    (26, *corner),
-                    (62, *corner),
-                    (95, 404, 58),
-                    (114, 404, 58),
-                    (138, *corner),
-                    (163, *corner),
-                    (179, 564, 230),
+                    (0, start[0] - 56, start[1] + 51),
+                    (21, *start),
+                    (28, *start),
+                    (30, *grip),
+                    (66, *grip),
+                    (82, grip[0] + 42, grip[1] + 46),
                 ],
             )
+            visibility = at(attempt, 7, 9) - at(attempt, 67, 9)
             im = mix(
-                show_pointer(im, f, xy, False, 26 <= f <= 62 or 138 <= f <= 163),
                 im,
-                at(f, 65, 10) - at(f, 124, 10),
+                cursor(im, xy, [attempt - 24], held=24 <= attempt < 63, drag=True),
+                visibility,
             )
         elif name == "widgets":
             step = max(0, min(24, f - 34, 145 - f))
@@ -1108,6 +1143,52 @@ def movie(name, light):
         path.replace(DEST / path.name)
 
 
+def banner(light):
+    """Compose the Home illustration at its own scale, including the labels.
+
+    The right half is only 250–330 pixels wide in Settings. Desktop-size
+    controls and shadowed labels disappear when scaled down that far.
+    """
+    hero = Image.open(wallpaper("home", light)).convert("RGB")
+    blur = hero.filter(ImageFilter.GaussianBlur(34))
+    fg = "#241c2a" if light else "#fffaff"
+    heading = ImageFont.truetype("seguisb.ttf", 44)
+    label = ImageFont.truetype("seguisb.ttf", 36)
+    groups = [
+        ("Apps", 1055, 72, "#f9f7fe" if light else "#211e2b", ["Chrome", "Spotify"]),
+        ("Studio", 1480, 148, "#fff3f6" if light else "#351e32", ["Code", "Photos"]),
+    ]
+    sources = {"Chrome": "Google Chrome", "Code": "VS Code"}
+    for title, x, y, color, items in groups:
+        w, h = 386, 313
+        shape = Image.new("L", hero.size)
+        rounded(shape, x, y, w, h, 26, 255)
+        shadow = shape.filter(ImageFilter.GaussianBlur(18)).point(lambda a: a * 0.38)
+        hero.paste("black", (0, 14, hero.width, hero.height + 14), shadow)
+        glass = Image.blend(blur, Image.new("RGB", hero.size, color), 0.88)
+        hero.paste(glass, mask=shape)
+        draw = ImageDraw.Draw(hero, "RGBA")
+        draw.rounded_rectangle(
+            (x, y, x + w, y + h), 26, outline=(255, 255, 255, 70), width=2
+        )
+        draw.line(
+            (x + 1, y + 78, x + w - 1, y + 78),
+            fill=(0, 0, 0, 36) if light else (255, 255, 255, 45),
+            width=2,
+        )
+        draw.text((x + w / 2, y + 36), title, anchor="mm", font=heading, fill=fg)
+        for i, name in enumerate(items):
+            cx = x + 104 + i * 178
+            top = y + 99
+            icon = Image.open(
+                ART / "icons" / (sources.get(name, name) + ".png")
+            ).convert("RGBA")
+            icon = icon.resize((127, 127), Image.Resampling.LANCZOS)
+            hero.paste(icon, (cx - 63, top), icon)
+            draw.text((cx, top + 157), name, anchor="mm", font=label, fill=fg)
+    return hero
+
+
 def pictures(light):
     suffix = "_l" if light else ""
     for key in [
@@ -1122,12 +1203,7 @@ def pictures(light):
         "icons_only100",
     ]:
         still(Image.open(OUT / (key + suffix + ".png")), key + suffix)
-    hero = Image.open(wallpaper("home", light)).convert("RGB")
-    scene = Image.open(OUT / ("home" + suffix + ".png")).resize(
-        (960, 540), Image.Resampling.LANCZOS
-    )
-    hero.paste(scene, (960, 0))
-    still(hero, "home" + suffix)
+    still(banner(light), "home" + suffix)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ python tools/art/previews.py
 
 The debug build reads an explicit fixture in a temporary profile on a private Windows desktop. It records display lists with the app’s actual box, icon, search, widget and wallpaper painters. No screenshots, personal files or Explorer changes are needed. The clock and calendar show the time of the build. Only English sample data appears in the illustrations.
 
+Home uses two drawn boxes with two icons each so the labels stay legible in the narrow banner. Locks shows the same drag twice, first locked and then unlocked. Its dashed outline marks the intended destination.
+
 The script adds the pointer, keycaps and transitions. The saved layout card, split views, file routes, keycaps and example Photos window are illustrations. Pointer targets come from the desktop’s hit rectangles in targets.json and targets_l.json. Keep the initial frames legible with motion disabled. The two sides of each feature toggle and its corresponding tile intentionally share a scene. Page and tile videos use identical timings at 30 fps. Posters come from each encoded first frame. Use `--reuse` to re-encode from existing PNGs in `tools/art/out` after editing just the motion. Rebuild the shell host to copy the results.
 
 ## Photography
