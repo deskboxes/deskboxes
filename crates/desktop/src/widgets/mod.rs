@@ -1546,7 +1546,7 @@ impl App {
         let Some(w) = self.widget_by_id(id).cloned() else { return };
         let l = self.lang;
         let c = |cmd: &str| format!("dbx.w.{cmd}:{id}");
-        let mut v = vec![json!({ "id": c("customize"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WCustomizeWidget), "glyph": "\u{E771}" })];
+        let mut v = vec![json!({ "id": c("customize"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WCustomizeWidget), "glyph": Self::SETTINGS_GLYPH })];
         let size = size_of(&w);
         let side = self.in_sidebar(id);
         // (In the sidebar: the sizes that fit in it.)
@@ -2220,6 +2220,7 @@ impl App {
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
                 json!({
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
+                    "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
                     "inSidebar": self.in_sidebar(w.id),
                     "opts": w.opts,
                     "aiClaude": on(w, "aiClaude", false),

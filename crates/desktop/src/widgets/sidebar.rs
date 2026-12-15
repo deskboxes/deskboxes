@@ -1038,7 +1038,7 @@ impl App {
             v.push(json!({ "id": "dbx.side.screenmenu", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WScreen), "glyph": "\u{E7F4}", "children": ch }));
         }
         v.push(json!({ "separator": true }));
-        v.push(json!({ "id": "dbx.side.settings", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WWidgetSettings), "glyph": "\u{E713}" }));
+        v.push(json!({ "id": "dbx.side.settings", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WWidgetSettings), "glyph": Self::SETTINGS_GLYPH }));
         v.push(json!({ "id": "dbx.side.off", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WTurnOffTheSidebar), "glyph": "\u{E711}" }));
         self.pages.menu_own = Some(v);
         self.show_menu(Hit::Empty, at, false, None);
