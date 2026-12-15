@@ -94,6 +94,18 @@
         <GradientStop Color="#3D4D65" Offset="0.55" />
         <GradientStop Color="#536F76" Offset="1" />
       </LinearGradientBrush>
+      <!-- The sample draws the user's own hover and selection treatments.
+           Keep native Button invocation, keyboard focus and automation. -->
+      <Style x:Key="DbxSampleButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <ContentPresenter Content="{TemplateBinding Content}" />
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
       <Style x:Key="DbxPreviewStyle" TargetType="Grid">
         <Setter Property="Background" Value="{StaticResource DbxPreviewBrush}" />
         <Setter Property="CornerRadius" Value="8" />

@@ -981,7 +981,7 @@ pub struct App {
     pub az_bar_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub az_bar_on_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub search_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    /// The search field's words when it is small or large (Settings › Search › Size).
+    /// The search field's words when it is small or large (Appearance › Search bar › Size).
     pub search_tf_small: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub search_tf_large: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     /// The pointer leaving our window is being tracked (WM_MOUSELEAVE).
@@ -5167,7 +5167,7 @@ impl App {
         }
     }
 
-    /// Settings › Search: what it does, where it is, how wide, and its look.
+    /// Desktop › Search and Appearance › Search bar share these settings and preview colors.
     fn search_json(&self) -> serde_json::Value {
         let s = &self.settings.search;
         let lk = self.pill_look(self.light);
@@ -5189,6 +5189,8 @@ impl App {
             "width": self.pill_rest_w().round(), "widthMax": self.pill_max_w_now().round(), "widthDef": self.pill_usual_w(),
             "look": {
                 "scheme": s.look("scheme"), "schemeAccent": accent, "accents": accents,
+                "background": hexc(lk.bg), "foreground": hexc(lk.fg), "height": self.pill_h(),
+                "outlineAlpha": lk.outline.map_or(0.0, |(c, _)| c.a),
                 "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
                 "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
                 "rest": num("rest", 0.62, 0.2, 1.0), "round": num("round", 1.0, 0.0, 1.0),
@@ -6760,7 +6762,7 @@ impl App {
             // The page Settings shows (nothing changed).
             "setting" if v["scope"] == "win" => {
                 self.settings_shown = v["value"].as_str().map(String::from);
-                if v["value"] != "widgets" {
+                if !matches!(v["value"].as_str(), Some("widgets" | "widgetlook" | "sidelook")) {
                     self.side_unhold();
                 }
             }

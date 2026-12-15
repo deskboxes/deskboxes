@@ -389,6 +389,13 @@ missed`: should never appear). `DBX_SETTINGS_SHOTS=<folder>` walks every page on
 and saves each as `<page>.bmp` and the whole page as `<page>_all.bmp` (works on a hidden desktop);
 `DBX_SETTINGS_SHOTS_PAGES=<tags>` (comma-separated) limits it to those pages, and on `welcome` it also
 saves the tour's steps as `welcome_<step>.bmp`.
+Add `DBX_SETTINGS_SHOTS_EXPAND=1` to open the groups indexed by Settings search on those pages.
+For an Appearance review use `look,icons,blend,select,searchlook,widgetlook,sidelook,menus,window,touches`.
+Check the normal and expanded states in a temporary profile with a clock and a note. Search for
+“clock size” and “note size” with both widgets open. Each result should land inside its own group.
+Check that Desktop › Search opens Search bar, that Ctrl+Space toggles one focused sample icon
+in Selection, and that choosing a menu color preset leaves the box and search options untouched
+unless the search bar explicitly follows menu colors.
 `DBX_SETTINGS_DRAG=<slider names>` drags each named slider (`W95Radius`, `Box26Opacity`) once it is
 on the page, 60 steps 10 ms apart.
 
