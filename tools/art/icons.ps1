@@ -1,5 +1,5 @@
 # Save the real shell icons (and picture thumbnails) of the scene items as 256 px PNGs with alpha
-# in tools\art\icons, for art.html. The items come from assets.ps1 (shortcuts to popular
+# in tools\art\icons, for previews.py. The items come from assets.ps1 (shortcuts to popular
 # installed apps, Office documents, pictures, folders), so the pictures show what a desktop really has.
 param([string]$Items = "$env:TEMP\dbx-shots-master", [int]$Size = 256)
 $ErrorActionPreference = 'Stop'

@@ -10,6 +10,11 @@ use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::time::Instant;
 
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+mod native {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/art/native.rs"));
+}
+
 /// The same rounded line replaces an icon name or a weather location.
 pub(crate) fn private_bar(x: f32, mid: f32, chars: usize, max_w: f32) -> Rect {
     let w = (chars as f32 * 5.6).round().max(14.0).min(max_w.max(0.0));

@@ -9891,6 +9891,14 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         let _ = app.worker.send(if all || dirs.is_empty() { Req::Scan } else { Req::ScanDirs(dirs.into_iter().collect()) });
                     }
                     T_EXIT => {
+                        #[cfg(all(debug_assertions, feature = "settings-art"))]
+                        if app.args.window && app.args.desktop_dir.is_some() {
+                            if let Some(dir) = app.args.profile.clone().filter(|d| d.join("frames.json").is_file()) {
+                                if let Err(e) = app.render_art(&dir) {
+                                    log::error!("Settings artwork: {e}");
+                                }
+                            }
+                        }
                         let _ = PostMessageW(Some(app.msg_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     }
                     _ => {}
