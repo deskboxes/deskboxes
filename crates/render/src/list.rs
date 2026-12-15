@@ -408,6 +408,7 @@ pub struct Layer {
 enum What {
     Fill(Shape, Paint),
     Stroke(Shape, Paint, f32, Option<ID2D1StrokeStyle>),
+    Masked { mask: Bitmap, dst: RectF, paint: Paint },
     Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32 },
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>> },
     /// Recorded drawing over soft dark shadows of itself.
@@ -643,6 +644,10 @@ impl Dc {
         self.draw(What::Stroke(s, p, width, style.cloned()))
     }
 
+    pub fn masked(&self, mask: &Bitmap, dst: RectF, paint: Paint) -> R<()> {
+        self.draw(What::Masked { mask: mask.clone(), dst, paint })
+    }
+
     pub fn bitmap(&self, b: &Bitmap, dst: RectF, src: Option<RectF>, alpha: f32) {
         if alpha > 0.0 {
             let _ = self.draw(What::Bitmap { b: b.clone(), dst, src, alpha });
@@ -703,6 +708,7 @@ impl What {
         match self {
             What::Fill(s, p) => p.hash(s.hash(h.u(1))),
             What::Stroke(s, p, w, st) => p.hash(s.hash(h.u(2))).f(*w).u(st.as_ref().map_or(0, |s| s.as_raw() as u64)),
+            What::Masked { mask, dst, paint } => paint.hash(h.u(11).u(mask.as_raw() as u64).rect(*dst)),
             What::Bitmap { b, dst, src, alpha } => {
                 let h = h.u(3).u(b.as_raw() as u64).rect(*dst).f(*alpha);
                 match src {
@@ -740,7 +746,7 @@ impl What {
         match self {
             What::Fill(s, _) => s.bounds(),
             What::Stroke(s, _, w, _) => grown(&s.bounds(), w * 0.5),
-            What::Bitmap { dst, .. } => *dst,
+            What::Bitmap { dst, .. } | What::Masked { dst, .. } => *dst,
             What::Glass { r, .. } => *r,
             What::Text { l, x, y, .. } => {
                 let i = ink(l);
@@ -777,6 +783,14 @@ impl What {
                         Shape::Line(a, c, d, e) => dc.DrawLine(Vector2 { X: *a, Y: *c }, Vector2 { X: *d, Y: *e }, &b, *w, style),
                         Shape::Path(g) => dc.DrawGeometry(&g.g, &b, *w, style),
                     }
+                }
+                What::Masked { mask, dst, paint } => {
+                    let brush = paint.brush(dc)?;
+                    // FillOpacityMask requires aliased geometry. The bitmap itself supplies edge coverage.
+                    let aa = dc.GetAntialiasMode();
+                    dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                    dc.FillOpacityMask(mask, &brush, Some(dst), None);
+                    dc.SetAntialiasMode(aa);
                 }
                 What::Bitmap { b, dst, src, alpha } => {
                     let mut m = Matrix3x2::identity();
@@ -1077,7 +1091,7 @@ impl List {
                     i += 1;
                     continue;
                 }
-                What::Fill(..) | What::Stroke(..) | What::Bitmap { .. } | What::Glass { .. } => {
+                What::Fill(..) | What::Stroke(..) | What::Bitmap { .. } | What::Masked { .. } | What::Glass { .. } => {
                     let over = grown(&op.bounds, 1.0);
                     waiting.iter().all(|t| !overlap(&over, &t.bounds))
                 }

@@ -8,6 +8,7 @@
 //! Recolored icons are made once per icon and color (`App::fx_bitmap`), not per frame.
 
 use crate::app::{accent, ease_out, App};
+use crate::appearance::mix;
 use deskboxes_core::*;
 use deskboxes_render::{rgba, Color};
 use std::collections::HashMap;
@@ -16,23 +17,43 @@ use std::time::Instant;
 /// Icons coming back (or blending in again) when the pointer enters (or leaves) a box, s.
 const REVEAL_S: f32 = 0.22;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Backing {
+    Desktop,
+    BlendedBox,
+    OriginalBox,
+}
+
+// Enabling a specific box always blends the entire box. The global
+// icons-only option applies to boxes that inherit the setting.
+fn box_backing(choice: &str, include_boxes: bool) -> Backing {
+    if choice == "on" || (choice != "off" && include_boxes) { Backing::BlendedBox } else { Backing::OriginalBox }
+}
+
 /// How one icon is drawn: tinted (color, strength), and how far it blends into the wallpaper.
 #[derive(Clone, Copy)]
 pub struct IconFx {
     pub tint: Option<(Color, f32)>,
     /// Blending into the wallpaper, 0..1.
     pub blend: f32,
+    pub backing: Backing,
 }
 
 impl IconFx {
-    pub const NONE: IconFx = IconFx { tint: None, blend: 0.0 };
+    pub const NONE: IconFx = IconFx { tint: None, blend: 0.0, backing: Backing::OriginalBox };
 }
 
-/// How see-through a fully blended icon is.
-pub const GHOST_A: f32 = 0.78;
+/// Gaussian standard deviation in DIPs, shared by the glass and the icon masks.
+pub const BLEND_BLUR: i32 = 16;
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 }
+/// Shed the original hues early. The upper end of the slider softens the
+/// remaining monochrome detail without making an icon disappear.
+pub fn original(t: f32) -> f32 {
+    (1.0 - t).powi(3)
+}
+
+pub fn detail(t: f32) -> f32 {
+    (1.0 - original(t)) * (0.90 - 0.46 * t * t)
 }
 
 fn shade(a: Color, k: f32) -> Color {
@@ -46,18 +67,34 @@ pub fn tint_ramp(t: Color) -> [Color; 5] {
     [shade(t, 0.16), shade(t, 0.55), mix(t, WHITE, 0.0), mix(t, WHITE, 0.42), mix(t, WHITE, 0.8)]
 }
 
-/// Lightness → the wallpaper color behind, darker and lighter (blending in).
+/// Map the icon's luminance to local wallpaper shades. Lift dark details
+/// out of shadows. On bright backgrounds deepen the low end instead.
 pub fn blend_ramp(c: Color) -> [Color; 5] {
-    [shade(c, 0.62), shade(c, 0.84), mix(c, WHITE, 0.10), mix(c, WHITE, 0.28), mix(c, WHITE, 0.52)]
+    let light = ((luma(c) - 0.38) / 0.44).clamp(0.0, 1.0);
+    let dark = [0.07, 0.19, 0.31, 0.46, 0.62];
+    let bright = [shade(c, 0.22), shade(c, 0.52), shade(c, 0.87), mix(c, WHITE, 0.44), mix(c, WHITE, 0.92)];
+    // Even a plain white document needs a silhouette on near-white wallpaper.
+    let glare = ((luma(c) - 0.84) / 0.16).clamp(0.0, 1.0);
+    let paper = [0.09, 0.22, 0.38, 0.53, 0.68];
+    std::array::from_fn(|i| {
+        let tone = mix(mix(c, WHITE, dark[i]), bright[i], light);
+        mix(tone, shade(c, paper[i]), glare)
+    })
 }
 
-/// The name of a blended icon: the wallpaper color behind, lightened (or darkened on a light
-/// box), mixed in by `t`.
-pub fn blend_text(text: Color, c: Color, t: f32) -> Color {
-    let lum = 0.299 * text.r + 0.587 * text.g + 0.114 * text.b;
-    let target = if lum > 0.5 { mix(c, WHITE, 0.55) } else { shade(c, 0.45) };
-    let m = mix(text, target, t);
-    Color { a: text.a, ..m }
+fn luma(c: Color) -> f32 {
+    0.299 * c.r + 0.587 * c.g + 0.114 * c.b
+}
+
+pub fn blend_text(text: Color, c: Color, fx: IconFx) -> Color {
+    // When only icons blend, the box still determines the contrast.
+    let light_ink = match fx.backing {
+        Backing::OriginalBox => luma(text) > 0.5,
+        Backing::BlendedBox => luma(c) < 0.62,
+        Backing::Desktop => luma(c) < 0.55,
+    };
+    let target = if light_ink { mix(c, WHITE, 0.67) } else { shade(c, 0.27) };
+    Color { a: text.a, ..mix(text, target, 1.0 - original(fx.blend)) }
 }
 
 /// Recolored icons (tinted, blended into the wallpaper's color), by icon id, color and kind:
@@ -230,7 +267,7 @@ impl App {
     /// How far a box's own background and title blend in (0 = not at all).
     pub fn box_blend(&self, b: &BoxModel) -> f32 {
         let s = &self.settings.icons;
-        if !s.blend_boxes || !self.blends(Some(b)) {
+        if box_backing(&b.blend, s.blend_boxes) == Backing::OriginalBox || !self.blends(Some(b)) {
             return 0.0;
         }
         s.blend_strength.clamp(0.0, 1.0) * (1.0 - self.revealed(b.id)) * (1.0 - self.search_unblend())
@@ -287,6 +324,10 @@ impl App {
         IconFx {
             tint: tint.map(|t| (t, s.tint_strength.clamp(0.0, 1.0))),
             blend,
+            backing: match b {
+                None => Backing::Desktop,
+                Some(b) => box_backing(&b.blend, s.blend_boxes),
+            },
         }
     }
 
@@ -320,5 +361,41 @@ impl App {
         let l = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
         let sat = |v: f32| (l + (v - l) * 1.4).clamp(0.0, 1.0);
         Color { r: sat(c.r), g: sat(c.g), b: sat(c.b), a: 1.0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn individual_box_blending_overrides_icons_only() {
+        assert!(box_backing("on", false) == Backing::BlendedBox);
+        assert!(box_backing("off", true) == Backing::OriginalBox);
+        assert!(box_backing("", false) == Backing::OriginalBox);
+        assert!(box_backing("", true) == Backing::BlendedBox);
+    }
+
+    #[test]
+    fn reveal_restores_color_and_full_blend_retains_detail() {
+        assert_eq!((original(0.0), detail(0.0)), (1.0, 0.0));
+        assert!(original(0.8) < 0.01);
+        assert_eq!(original(1.0), 0.0);
+        assert!(detail(0.8) > detail(1.0) && detail(1.0) > 0.4);
+        for c in [WHITE, rgba(0, 0, 0, 1.0), rgba(160, 20, 108, 1.0)] {
+            let ramp = blend_ramp(c);
+            assert!(ramp.windows(2).all(|pair| luma(pair[1]) > luma(pair[0])));
+            assert!((luma(ramp[4]) - luma(c)).abs() > 0.2);
+        }
+    }
+
+    #[test]
+    fn names_follow_local_wallpaper_only_when_visible() {
+        let black = rgba(0, 0, 0, 1.0);
+        let fx = IconFx { blend: 0.8, backing: Backing::BlendedBox, ..IconFx::NONE };
+        assert!(luma(blend_text(black, black, fx)) > 0.6);
+        assert!(luma(blend_text(WHITE, WHITE, fx)) < 0.3);
+        let kept = IconFx { backing: Backing::OriginalBox, ..fx };
+        assert!(luma(blend_text(WHITE, WHITE, kept)) > 0.9);
     }
 }
