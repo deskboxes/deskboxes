@@ -2828,7 +2828,7 @@ namespace dbx
             }
             // Features.
             x += Section(Str(L"navFeatures"));
-            // The tiles fill the row (Wire sets ItemWidth from the width; at least 230 each), so
+            // The tiles fill the row (Wire sets ItemWidth from the width; at least 220 each), so
             // their right edge lines up with the banner's. The -8 takes back the last one's gap.
             x += L"<VariableSizedWrapGrid x:Name=\"Tiles\" Orientation=\"Horizontal\" ItemWidth=\"230\" ItemHeight=\"228\" Margin=\"0,0,-8,0\">";
             // How many of a feature there are, beside its name (none: nothing shown).
@@ -3509,7 +3509,7 @@ namespace dbx
 <StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
 <Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + Str(L"title") + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>)" + beta + LR"(</StackPanel>
 <AutoSuggestBox x:Name="Find" Grid.Column="1" MaxWidth="520" HorizontalAlignment="Stretch" VerticalAlignment="Center" PlaceholderText=")" + Str(L"findPlaceholder") + LR"(" QueryIcon="Find" AutomationProperties.Name=")" + Str(L"findPlaceholder") + LR"("/></Grid>
-<NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="1007" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="True" OpenPaneLength="250" IsTitleBarAutoPaddingEnabled="False">
+<NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="1007" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="True" OpenPaneLength="288" IsTitleBarAutoPaddingEnabled="False">
 <NavigationView.MenuItems>)";
             // A group's or a grouped page's colorful icon; a page outside the groups has a glyph.
             auto icon = [](const std::wstring& name)
@@ -5581,7 +5581,7 @@ namespace dbx
         {
             namespace wmp = winrt::Windows::Media::Playback;
             std::wstring file = ExeDir() + L"\\settings\\" + clip + (e.ActualTheme() == mux::ElementTheme::Light ? L"_l" : L"") + L".mp4";
-            if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+            if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) { st->Stop(); return; }
             auto brush = e.try_as<muxc::Border>() ? e.as<muxc::Border>().Background().try_as<mux::Media::ImageBrush>() : nullptr;
             if (!brush) return;
             st->fr->queue = e.DispatcherQueue();
@@ -5632,18 +5632,22 @@ namespace dbx
                         st->opened = opened;
                         st->frame = frame;
                         st->failed = failed;
+                        // Leaving while the player was being created bypasses
+                        // PlayClip and therefore the one-player eviction list.
                         if (mp && st->want && g.window) PlayClip(clip, st);
+                        else st->Release();
                     });
                 if (!queued) CloseClip(mp);
             };
             st->loading = OnClipThread(make);
+            if (!st->loading) st->Release();
         }
 
         // Start (or restart from the beginning) a feature's clip on its element; see WireClip.
         void StartClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
         {
             // (Its page can come in once more as the window closes.)
-            if (!g.window || !st->enabled) return;
+            if (!g.window || !st->enabled || st->want) return;
             if (!winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
             {
                 static bool told = false;
@@ -5706,6 +5710,19 @@ namespace dbx
                 el.Loaded(Here([weak, clip, st](auto&&, auto&&)
                     {
                         if (auto e = weak.get()) StartClip(e, clip, st);
+                    }));
+            // Stop decoding a feature whose illustration was scrolled out of view.
+            // Observe the illustration itself, in its local (pre-Viewbox) coordinates.
+            if (autoplay)
+                el.EffectiveViewportChanged(Here([weak, clip, st](auto&&, mux::EffectiveViewportChangedEventArgs const& args)
+                    {
+                        auto e = weak.get();
+                        if (!e || !e.IsLoaded()) return;
+                        auto v = args.EffectiveViewport();
+                        bool inView = v.Width > 0 && v.Height > 0 && v.X < e.ActualWidth() && v.Y < e.ActualHeight() &&
+                                      v.X + v.Width > 0 && v.Y + v.Height > 0;
+                        if (!inView && st->want) st->Stop();
+                        else if (inView && !st->want) StartClip(e, clip, st);
                     }));
             // The page went (another one was picked, or the window closed): the player goes too.
             el.Unloaded([st](auto&&, auto&&) { st->Release(); });
@@ -6859,7 +6876,7 @@ namespace dbx
                         {
                             auto w = s.as<muxc::VariableSizedWrapGrid>();
                             double width = e.NewSize().Width;
-                            int n = std::max(1, (int)(width / 230));
+                            int n = std::max(1, (int)(width / 220));
                             double item = std::floor(width / n);
                             if (std::abs(w.ItemWidth() - item) > 0.5) w.ItemWidth(item);
                             // The tile has an 8 DIP gap and 1 DIP stroke on each side.
