@@ -807,7 +807,24 @@ impl App {
 
     // ---------------------------------------------------------------- drawing
 
-    fn side_look(&self) -> Look {
+    fn scheme_opacity(&self) -> f32 {
+        let opacity = self.layout.sidebar.look.get("opacity").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.9);
+        crate::appearance::glass_alpha(opacity.clamp(0.0, 1.0))
+    }
+
+    pub(super) fn side_surface(&self, tint: r::Color, light: bool) -> r::Color {
+        let op = self.scheme_opacity();
+        let tone = if light { r::rgba(255, 255, 255, 1.0) } else { r::rgba(0, 0, 0, 1.0) };
+        crate::appearance::surface(
+            |wall| gfx::mix(gfx::mix(wall, tone, 0.1 + 0.2 * op), tint, op),
+            || {
+                let rc = self.side_panel().unwrap_or(self.work);
+                self.wall_color_at(Pt { x: rc.x + rc.w * 0.5, y: rc.y + rc.h * 0.5 })
+            },
+        )
+    }
+
+    pub(super) fn side_look(&self) -> Look {
         let opts = &self.layout.sidebar.look;
         let own = opts.get("bg").is_some_and(|b| b == "glass" || b == "scheme");
         let mut lk = self.look(&Widget { kind: "sidebar".into(), opts: opts.clone(), ..Default::default() });
@@ -816,10 +833,13 @@ impl App {
         }
         if let Some(c) = self.side_scheme() {
             lk.tint = gfx::hex(&c.bg).unwrap_or(lk.tint);
-            if !opts.contains_key("opacity") {
-                lk.opacity = 0.9;
+            // "scheme" is not a shared widget background. Read its own sliders.
+            lk.opacity = self.scheme_opacity();
+            if let Some(blur) = opts.get("blur").and_then(|v| v.parse::<f32>().ok()) {
+                lk.blur = blur.clamp(0.0, 200.0);
             }
-            super::scheme_text(&mut lk, &c);
+            let surface = self.side_surface(lk.tint, !c.dark);
+            super::scheme_text(&mut lk, &c, surface);
         }
         lk
     }
@@ -841,7 +861,8 @@ impl App {
                 l
             }
         };
-        look.window_roles(!self.light)
+        let window = lk.get("scheme").is_none_or(|s| s == "window");
+        look.window_roles(if window { self.settings.window.dark(!self.light) } else { !self.light })
     }
 
     /// Whether the widgets in it take its scheme's colors too.

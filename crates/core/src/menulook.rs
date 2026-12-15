@@ -403,6 +403,26 @@ impl MenuLook {
                 o.insert(role.into(), json!(c));
             }
         }
+        // A palette's decorative accent may be too faint for a check mark, especially
+        // on the hover fill. Keep the chosen accent and hand-picked roles unchanged.
+        if let Some(bg) = o.get("bg").and_then(Value::as_str).map(str::to_owned) {
+            let ink = if contrast("#000000", &bg) > contrast("#FFFFFF", &bg) { "#000000" } else { "#FFFFFF" };
+            for (role, floor) in [("text", 4.5), ("subtext", 3.0), ("check", 3.0), ("hoverText", 4.5)] {
+                if self.colors.contains_key(role) {
+                    continue;
+                }
+                let Some(mut c) = o.get(role).and_then(Value::as_str).map(str::to_owned) else { continue };
+                for surface in ["bg", "hover", "pressed"] {
+                    if (role == "text" && surface != "bg") || (role == "hoverText" && surface == "bg") {
+                        continue;
+                    }
+                    if let Some(fill) = o.get(surface).and_then(Value::as_str) {
+                        c = apart_from(&c, fill, ink, floor);
+                    }
+                }
+                o.insert(role.into(), json!(c));
+            }
+        }
         // A palette of its own: the menu takes its light or dark theme (icons, scroll bars).
         if self.palette != "windows" {
             o.insert("dark".into(), json!(self.palette_for(dark).dark));
@@ -754,6 +774,27 @@ mod tests {
         let w = l.wire(false).unwrap();
         assert_eq!(w["border"], json!("#FF0000"));
         assert_eq!(w["borderW"], json!(2.0));
+    }
+
+    #[test]
+    fn menu_glyphs_and_text_read_on_each_preset() {
+        for &id in COLOR_PRESETS.iter().skip(1) {
+            let mut l = MenuLook::default();
+            l.set_palette(id);
+            for dark in [false, true] {
+                for &accent in l.palette_for(dark).accents.iter().chain([&""]) {
+                    l.accent = accent.into();
+                    let wire = l.wire(dark).unwrap();
+                    for fill in ["bg", "hover", "pressed"] {
+                        let text = if fill == "bg" { "text" } else { "hoverText" };
+                        for (role, min) in [(text, 4.5), ("check", 3.0), ("subtext", 3.0)] {
+                            let ratio = contrast(wire[role].as_str().unwrap(), wire[fill].as_str().unwrap());
+                            assert!(ratio >= min, "{id} {accent} {role} on {fill}: {ratio}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

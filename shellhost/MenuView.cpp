@@ -350,6 +350,7 @@ namespace dbx
     struct Look
     {
         bool any = false;
+        mux::Media::Brush background{ nullptr };
         std::map<std::wstring, mux::Media::SolidColorBrush> brush; // by role: bg, text, subtext, icon, hover, ...
         int dark = -1;          // the palette's theme (-1: Windows')
         double radius = -1, itemRadius = -1, border = -1, itemHeight = -1, padding = -1, fontSize = -1, opacity = -1;
@@ -443,17 +444,34 @@ namespace dbx
         return out;
     }
 
-    // Keep the system's backdrop and cover it with the requested tint.
+    // Windowed popups can get different system acrylic tones. Give the command row,
+    // overflow list and all the submenus the same palette brush, including its fallback.
     static mux::Media::Brush LookBackground()
     {
         auto& L = g_look;
+        if (L.background) return L.background;
         if (L.blur && L.opacity < 0 && !L.brush.contains(L"bg")) return nullptr;
         auto color = DarkTheme() ? winrt::Windows::UI::Color{ 255, 43, 43, 43 }
                                  : winrt::Windows::UI::Color{ 255, 249, 249, 249 };
         if (auto it = L.brush.find(L"bg"); it != L.brush.end()) color = it->second.Color();
-        if (L.blur && L.opacity >= 0)
-            color.A = (uint8_t)std::lround(std::clamp(L.opacity, 0.0, 1.0) * 255.0);
-        return mux::Media::SolidColorBrush(color);
+        if (L.blur && L.opacity >= 0 && L.opacity < 1)
+        {
+            if (L.brush.contains(L"bg"))
+            {
+                Guarded(L"menu look: palette acrylic", [&]
+                {
+                    mux::Media::AcrylicBrush brush;
+                    brush.FallbackColor(color);
+                    brush.TintColor(color);
+                    brush.TintLuminosityOpacity(winrt::Windows::Foundation::IReference<double>(1.0));
+                    brush.TintOpacity(L.opacity);
+                    L.background = brush;
+                });
+            }
+            else color.A = (uint8_t)std::lround(L.opacity * 255.0);
+        }
+        if (!L.background) L.background = mux::Media::SolidColorBrush(color);
+        return L.background;
     }
 
     static void PutBrush(mux::ResourceDictionary const& r, std::initializer_list<const wchar_t*> keys, mux::Media::Brush const& b)
@@ -1393,6 +1411,9 @@ namespace dbx
                 muxc::MenuFlyoutSubItem sub; sub.Text(e->text);
                 if (!e->id.empty()) mux::Automation::AutomationProperties::SetAutomationId(sub, e->id);
                 LookItem(sub);
+                // WinUI creates the next presenter internally for a MenuFlyoutSubItem.
+                PutBrush(sub.Resources(), { L"MenuFlyoutPresenterBackground" }, LookBackground());
+                PutBrush(sub.Resources(), { L"MenuFlyoutPresenterBorderBrush" }, g_look.Of(L"border"));
                 if (WantIcon(*e, false))
                     if (auto ic = IconFor(*e, v->iconPx)) sub.Icon(ic);
                 if (auto k = KeyOf(e); !k.empty()) sub.AccessKey(k);
@@ -1598,6 +1619,11 @@ namespace dbx
         anchor.VerticalAlignment(mux::VerticalAlignment::Top);
         root.Children().Append(anchor);
         if (g_look.dark >= 0) root.RequestedTheme(g_look.dark ? mux::ElementTheme::Dark : mux::ElementTheme::Light);
+        if (g_look.any)
+        {
+            PutBrush(root.Resources(), { L"MenuFlyoutPresenterBackground" }, LookBackground());
+            PutBrush(root.Resources(), { L"MenuFlyoutPresenterBorderBrush" }, g_look.Of(L"border"));
+        }
         v->window.Content(root);
         auto aw = v->window.AppWindow();
         aw.SetPresenter(winrt::Microsoft::UI::Windowing::OverlappedPresenter::CreateForContextMenu());

@@ -416,6 +416,30 @@ pub struct HeaderLayout {
     pub add: Rect,
 }
 
+fn fit_tab_widths(widths: &mut [f32], available: f32) {
+    let count = widths.len() as f32;
+    let total: f32 = widths.iter().sum();
+    let min = 28.0_f32.min(available / count);
+    for w in widths {
+        if available >= total {
+            *w += (available - total) / count;
+        } else {
+            *w = min + (*w - min) * (available - count * min) / (total - count * min);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tabs_share_only_the_space_left_of_the_buttons() {
+    for room in 1..=600 {
+        let mut widths = [180.0, 48.0, 48.0, 90.0];
+        fit_tab_widths(&mut widths, room as f32);
+        assert!(widths.iter().all(|w| *w > 0.0));
+        assert!((widths.iter().sum::<f32>() - room as f32).abs() < 0.001);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MenuCtx {
     pub at: Pt,
@@ -3799,19 +3823,22 @@ impl App {
         let r = self.shown_rect(b);
         let add = self.header_add_rect(b);
         let n = b.tabs.len();
+        let area = self.title_area(b);
+        let lead = if b.is_folder() { 28.0 } else { 0.0 };
+        let k = self.hdr_room(b.id).max(self.hdr_kept(b));
+        let btns = if k > 0.0 { (area.right() - self.header_buttons_x(b) + TITLE_GAP).max(0.0) * k } else { 0.0 };
+        let room = (area.w - lead - btns).max(0.0);
         if n <= 1 {
-            let left = self.settings.look.align == "left";
-            return HeaderLayout {
-                tabs: vec![if left && b.is_folder() {
-                    // Room for the folder glyph (or back arrow) on the left.
-                    Rect::new(r.x + 32.0, r.y, (r.w - 66.0).max(20.0), header_h())
-                } else if left {
-                    Rect::new(r.x + 4.0, r.y, (r.w - 38.0).max(20.0), header_h())
-                } else {
-                    Rect::new(r.x + 34.0, r.y, (r.w - 68.0).max(20.0), header_h())
-                }],
-                add,
-            };
+            // Keep a short title centered on the box. Slide a longer one just far
+            // enough to clear the controls, then trim it to the remaining space.
+            let mut title = Rect::new(area.x + lead, r.y, room, header_h());
+            if n == 1 && self.settings.look.align != "left" {
+                let w = self.gpu.label(&self.title_tf_bold, &self.tab_label(b, 0), 10_000.0, self.title_line_h, 1, true)
+                    .map(|l| deskboxes_render::text_width(&l).ceil() + 18.0).unwrap_or(room).min(room);
+                title.x = (r.x + (r.w - w) / 2.0).clamp(title.x, title.x + (room - w));
+                title.w = w;
+            }
+            return HeaderLayout { tabs: vec![title], add };
         }
         let mut ws: Vec<f32> = (0..b.tabs.len())
             .map(|i| {
@@ -3823,27 +3850,11 @@ impl App {
                 (w.min(180.0) + 24.0).max(48.0)
             })
             .collect();
-        // Room at the left for a folder box's folder glyph or back arrow, and at the right for
-        // the buttons while they show (the pointer on the title, or kept by the setting).
-        let lead = if b.is_folder() { 28.0 } else { 0.0 };
-        let k = self.hdr_room(b.id).max(self.hdr_kept(b));
-        let area = self.title_area(b);
-        let btns = if k > 0.0 { (area.right() - self.header_buttons_x(b) + TITLE_GAP).max(0.0) * k } else { 0.0 };
-        let avail = (area.w - btns - lead - TAB_GAP * (n - 1) as f32).max(28.0 * n as f32);
-        // The tabs fill the title (easier to hit): the room left over is shared out evenly;
-        // short of room, they shrink alike.
-        let sum: f32 = ws.iter().sum();
-        if sum < avail {
-            let extra = (avail - sum) / n as f32;
-            for w in &mut ws {
-                *w += extra;
-            }
-        } else if sum > 0.0 {
-            let k = avail / sum;
-            for w in &mut ws {
-                *w = (*w * k).max(28.0);
-            }
-        }
+        // Never let minimum widths push the last tabs under the buttons. Reserve
+        // equal hit targets first, then divide the spare width by title length.
+        let gap = TAB_GAP.min(room / (6.0 * n as f32));
+        let avail = room - gap * (n - 1) as f32;
+        fit_tab_widths(&mut ws, avail);
         // A tab just added grows in from nothing; the others make room as it does.
         if let Some((gid, gi, t0)) = self.tab_grow {
             if gid == b.id && gi < n {
@@ -3865,7 +3876,7 @@ impl App {
             .iter()
             .map(|w| {
                 let t = Rect::new(x, area.y, *w, area.h);
-                x += w + TAB_GAP;
+                x += w + gap;
                 t
             })
             .collect();
@@ -5194,7 +5205,7 @@ impl App {
     /// (none: Windows').
     fn window_json(&self) -> serde_json::Value {
         let w = &self.settings.window;
-        let dark = w.theme == "dark" || (w.theme != "light" && !reg::apps_use_light_theme());
+        let dark = w.dark(!reg::apps_use_light_theme());
         let look = w.palette_look(&self.settings.menu);
         json!({
             "theme": w.theme, "backdrop": w.backdrop, "accent": w.accent,
@@ -7425,7 +7436,17 @@ impl App {
     /// The undo bar's place: the bottom middle of the screen in use (`text_w`: its text's width).
     pub fn undo_bar_rect(&self, text_w: f32) -> Rect {
         let w = (text_w + 120.0).round();
-        Rect::new((self.work.x + (self.work.w - w) / 2.0).round(), (self.work.bottom() - 64.0).round(), w, 40.0)
+        let mut bar = Rect::new((self.work.x + (self.work.w - w) / 2.0).round(), (self.work.bottom() - 64.0).round(), w, 40.0);
+        if self.pill_shown() {
+            let pill = self.pill_rect();
+            let panel = self.panel_layout();
+            for avoid in [Some(pill), panel.map(|p| p.frame)].into_iter().flatten() {
+                if bar.inflate(8.0).intersects(&avoid) {
+                    bar.y = avoid.y - bar.h - 12.0;
+                }
+            }
+        }
+        bar.clamp_into(&self.work)
     }
 
     fn undo(&mut self) {

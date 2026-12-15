@@ -8031,6 +8031,38 @@ namespace dbx
             return { 255, m(a.R, b.R), m(a.G, b.G), m(a.B, b.B) };
         }
 
+        double RelativeLuminance(winrt::Windows::UI::Color c)
+        {
+            auto linear = [](uint8_t v)
+            {
+                double s = v / 255.0;
+                return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * linear(c.R) + 0.7152 * linear(c.G) + 0.0722 * linear(c.B);
+        }
+
+        // WinUI's translucent gray brushes assume pure black or white ink. On a
+        // lower-contrast palette keep the hue, strengthening only faint lettering.
+        winrt::Windows::UI::Color ReadableText(winrt::Windows::UI::Color fg, winrt::Windows::UI::Color bg, double minimum)
+        {
+            double l = RelativeLuminance(bg) + 0.05;
+            auto fits = [&](auto c)
+            {
+                double v = RelativeLuminance(c) + 0.05;
+                return std::max(l, v) >= minimum * std::min(l, v);
+            };
+            auto visible = MixColor(bg, fg, fg.A / 255.0);
+            if (fits(visible)) return fg;
+            uint8_t v = l > 0.229 ? 0 : 255;
+            winrt::Windows::UI::Color end{ 255, v, v, v };
+            for (int i = 1; i < 8; ++i)
+            {
+                auto c = MixColor(visible, end, i / 8.0);
+                if (fits(c)) return c;
+            }
+            return end;
+        }
+
         // The window's outline (Settings › General › Appearance): Windows draws its 1 px edge in the
         // color; a wider one is the page's own border inside it, with the window's corners (none
         // while maximized).
@@ -8172,6 +8204,17 @@ namespace dbx
                     set(L"hover", { { L"SubtleFillColorSecondaryBrush", 0 }, { L"ControlFillColorSecondaryBrush", 0 }, { L"SubtleFillColorTertiaryBrush", 0.4 } });
                     set(L"separator", { { L"CardStrokeColorDefaultBrush", 0 }, { L"CardStrokeColorDefaultSolidBrush", 0 }, { L"DividerStrokeColorDefaultBrush", 0 }, { L"SurfaceStrokeColorDefaultBrush", 0 } });
                     set(L"card", { { L"CardBackgroundFillColorDefaultBrush", 0 }, { L"CardBackgroundFillColorSecondaryBrush", 0.25 } });
+                    // Use the canonical brush's opacity for all its aliases. An explicit
+                    // subtext color is already in own and wins over the automatic one.
+                    if (!ownColor.HasKey(L"text"))
+                        for (auto const& k : kNeutralKeys)
+                        {
+                            if (wcscmp(k.key, k.base) != 0) continue;
+                            double minimum = wcscmp(k.base, L"TextFillColorPrimaryBrush") == 0 ? 4.5
+                                           : wcscmp(k.base, L"TextFillColorSecondaryBrush") == 0 ? 4.0
+                                           : wcscmp(k.base, L"TextFillColorTertiaryBrush") == 0 ? 3.0 : 0.0;
+                            if (minimum) own.emplace(k.base, ReadableText(tone(dark ? k.dark : k.light), bg, minimum));
+                        }
                     for (auto const& k : kNeutralKeys)
                         if (unsigned v = dark ? k.dark : k.light)
                         {
@@ -8190,14 +8233,15 @@ namespace dbx
                 // As Windows makes its accent's shades: lighter on dark, darker on light.
                 C fill = dark ? MixColor(c, white, 0.45) : MixColor(c, black, 0.12);
                 auto alpha = [](C x, uint8_t a) { x.A = a; return x; };
-                double lum = (0.2126 * fill.R + 0.7152 * fill.G + 0.0722 * fill.B) / 255.0;
+                C bg = pal ? ArgbColor(pal.GetNamedString(L"bg", L"").c_str())
+                           : dark ? C{ 255, 32, 32, 32 } : C{ 255, 243, 243, 243 };
                 std::map<std::wstring, C> base{
                     { L"AccentFillColorDefaultBrush", fill }, { L"AccentFillColorSecondaryBrush", alpha(fill, 0xE6) }, { L"AccentFillColorTertiaryBrush", alpha(fill, 0xCC) },
                     { L"AccentAAFillColorDefaultBrush", fill }, { L"AccentFillColorSelectedTextBackgroundBrush", c },
-                    { L"AccentTextFillColorPrimaryBrush", dark ? MixColor(c, white, 0.7) : MixColor(c, black, 0.35) },
-                    { L"AccentTextFillColorSecondaryBrush", dark ? MixColor(c, white, 0.7) : MixColor(c, black, 0.5) },
-                    { L"AccentTextFillColorTertiaryBrush", dark ? MixColor(c, white, 0.45) : MixColor(c, black, 0.12) },
-                    { L"TextOnAccentFillColorPrimaryBrush", lum > 0.55 ? black : white } };
+                    { L"AccentTextFillColorPrimaryBrush", ReadableText(dark ? MixColor(c, white, 0.7) : MixColor(c, black, 0.35), bg, 4.5) },
+                    { L"AccentTextFillColorSecondaryBrush", ReadableText(dark ? MixColor(c, white, 0.7) : MixColor(c, black, 0.5), bg, 4.5) },
+                    { L"AccentTextFillColorTertiaryBrush", ReadableText(dark ? MixColor(c, white, 0.45) : MixColor(c, black, 0.12), bg, 3.0) },
+                    { L"TextOnAccentFillColorPrimaryBrush", RelativeLuminance(fill) > 0.179 ? black : white } };
                 for (auto const& k : kAccentKeys)
                     if (auto it = base.find(k.base); it != base.end()) want.emplace_back(k.key, it->second);
             });

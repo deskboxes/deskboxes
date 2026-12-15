@@ -32,6 +32,7 @@
 
 mod anim;
 mod app;
+mod appearance;
 mod az;
 mod covers;
 mod device;

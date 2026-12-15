@@ -774,6 +774,11 @@ pub struct WindowLook {
 pub const WINDOW_ROLES: &[&str] = &["bg", "text", "subtext", "hover", "separator", "card", "check"];
 
 impl WindowLook {
+    /// Resolve automatic palettes the same way in Settings and every surface linked to it.
+    pub fn dark(&self, system_dark: bool) -> bool {
+        self.theme == "dark" || (self.theme != "light" && system_dark)
+    }
+
     /// A change from Settings. False: nothing known by that key.
     pub fn apply(&mut self, key: &str, val: &serde_json::Value) -> bool {
         let v = val.as_str().unwrap_or("");

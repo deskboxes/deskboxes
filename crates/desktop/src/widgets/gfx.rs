@@ -376,6 +376,9 @@ impl App {
     }
 
     pub(super) fn glass_backdrop(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
+        if let Some(panel) = look.panel {
+            return r::fill_round(dc, rf(rc), rad, Color { a: look.opacity, ..panel });
+        }
         self.frost(dc, rc, rad, look.blur.round() as i32)?;
         let op = look.opacity.clamp(0.0, 1.0);
         let lumc = if look.light { rgba(255, 255, 255, 0.10 + 0.2 * op) } else { rgba(0, 0, 0, 0.10 + 0.2 * op) };

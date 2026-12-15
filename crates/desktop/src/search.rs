@@ -17,6 +17,7 @@ mod motion;
 
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::textedit::TextEdit;
+use crate::appearance::{glass_alpha, ink, mix, readable};
 use deskboxes_core::find::{Folded, Query, Scratch};
 use deskboxes_core::*;
 use deskboxes_i18n::{t, S};
@@ -221,6 +222,7 @@ impl Default for Search {
 #[derive(Clone, Copy)]
 pub(crate) struct PillLook {
     pub light: bool,
+    pub scheme: bool,
     pub bg: Color,
     pub fg: Color,
     pub accent: Color,
@@ -243,6 +245,7 @@ impl PillLook {
         let (ar, ag, ab) = crate::app::accent();
         PillLook {
             light,
+            scheme: false,
             bg: if light { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { rgba(0x2B, 0x2B, 0x2B, 1.0) },
             fg: if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) },
             accent: rgba(ar, ag, ab, 1.0),
@@ -255,6 +258,18 @@ impl PillLook {
             shadow: true,
             outline: None,
         }
+    }
+
+    /// Account for the wallpaper at low opacity, including a nearly transparent
+    /// field over wallpaper of the opposite tone.
+    fn on_glass(mut self, app: &App, rect: Rect, opacity: f32) -> Self {
+        let surface = crate::appearance::surface(
+            |wall| mix(wall, self.bg, opacity),
+            || app.wall_color_at(Pt { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }),
+        );
+        self.bg = surface;
+        self.fg = readable(self.fg, surface, 4.5);
+        self
     }
 
     /// Its text color at alpha `a`.
@@ -665,7 +680,12 @@ impl App {
         if e <= 0.001 {
             return base;
         }
-        let full = (self.search_btn_text_w() + 34.0).min((b.rect.w * 0.6).max(base.w));
+        let full = self.search_btn_text_w().ceil() + 34.0;
+        let lead = if b.is_folder() { 28.0 } else { 0.0 };
+        let keep = (b.tabs.len() as f32 * 32.0).max(48.0);
+        if base.right() - full < self.title_area(b).x + lead + keep {
+            return base;
+        }
         let w = base.w + (full - base.w) * e;
         Rect::new(base.right() - w, base.y, w, base.h)
     }
@@ -689,7 +709,7 @@ impl App {
 
     /// The pill is on the desktop: always, or (Settings › Search › field off) only while the
     /// desktop is being searched.
-    fn pill_shown(&self) -> bool {
+    pub(crate) fn pill_shown(&self) -> bool {
         self.settings.show_icons && !self.tucked.0 && (self.settings.search.field || (self.search.scope.is_none() && (self.search.open || self.search.focused)))
     }
 
@@ -1276,7 +1296,7 @@ impl App {
                 l
             }
         };
-        look.window_roles(!self.light)
+        look.window_roles(if s.look("scheme") == "window" { self.settings.window.dark(!self.light) } else { !self.light })
     }
 
     /// How the field and its list look now (`light`: the desktop's theme where it is Windows').
@@ -1288,6 +1308,7 @@ impl App {
                 let bg = hex(&c.bg).unwrap_or(rgba(0x2B, 0x2B, 0x2B, 1.0));
                 PillLook {
                     light: !c.dark,
+                    scheme: true,
                     bg,
                     fg: hex(&c.text).unwrap_or(rgba(255, 255, 255, 1.0)),
                     accent: hex(&c.accent).unwrap_or(rgba(ar, ag, ab, 1.0)),
@@ -1299,6 +1320,11 @@ impl App {
             }
             None => PillLook::windows(light),
         };
+        if lk.scheme {
+            lk.fg = readable(lk.fg, lk.bg, 5.5);
+            lk.accent = readable(lk.accent, lk.bg, 3.2);
+        }
+        lk.on_accent = ink(lk.accent);
         lk.opacity = s.look_num("opacity", lk.opacity, 0.3, 1.0);
         lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
         lk.round = s.look_num("round", 1.0, 0.0, 1.0);
@@ -1358,7 +1384,6 @@ impl App {
         let ft = ease_out(s.hover_t.elapsed().as_secs_f32() / PILL_FADE_S);
         let a = if awake { lk.rest + (1.0 - lk.rest) * ft } else { 1.0 + (lk.rest - 1.0) * ft };
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
-        let fg = lk.text(a);
         let rad = p.h / 2.0 * lk.round.max(0.12);
         // While it is dragged: the lines it snapped to.
         if matches!(self.drag, crate::app::Drag::Pill { .. }) {
@@ -1383,19 +1408,27 @@ impl App {
             r::pop_clip(dc);
             f
         };
-        let bg_a = lk.opacity * a * if frosted { 0.82 } else { 1.0 };
+        // Idle fades the lettering and outline. Fading the scheme itself a second
+        // time turned light fields gray on dark wallpapers and vice versa.
+        let bg_a = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * (0.65 + 0.35 * a) * if frosted { 0.95 } else { 1.0 } };
         r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?;
         if let Some((c, w)) = lk.outline {
             r::stroke_round(dc, rf(p.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
         }
+        let lk = lk.on_glass(self, p, bg_a);
+        let fg = lk.text(a);
         if global && s.focused {
             r::push_clip(dc, rf(Rect::new(p.x, p.bottom() - 2.0, p.w, 2.0)));
-            r::fill_round(dc, rf(p.inflate(-1.0)), (rad - 1.0).max(0.0), lk.accent)?;
+            r::fill_round(dc, rf(p), rad, lk.accent)?;
             r::pop_clip(dc);
         }
         let collapsed = p.w <= p.h + 0.5;
         // The magnifier: in the middle of a round one, else in the middle of its own square.
-        self.glyph_centered(dc, "\u{E721}", Pt { x: if collapsed { p.x + p.w / 2.0 } else { p.x + p.h / 2.0 + 2.0 }, y: p.y + p.h / 2.0 }, lk.text(0.8 * a))?;
+        let idle_text = |alpha| {
+            let c = lk.text(alpha * a);
+            readable(c, lk.bg, (1.0 + 4.5 * a).max(3.5))
+        };
+        self.glyph_centered(dc, "\u{E721}", Pt { x: if collapsed { p.x + p.w / 2.0 } else { p.x + p.h / 2.0 + 2.0 }, y: p.y + p.h / 2.0 }, idle_text(0.8))?;
         if collapsed {
             return Ok(());
         }
@@ -1416,9 +1449,9 @@ impl App {
             }
             r::draw_text(dc, &cl, p.right() - clear_w - cw - 4.0, p.y + (p.h - r::text_height(&cl)) / 2.0, lk.text(0.6 * a))?;
         } else {
-            let ph = self.gpu.label(self.pill_tf(), t(self.lang, S::SearchDesktop), p.w.round(), 20.0, 1, false)?;
+            let ph = self.gpu.label(self.pill_tf(), t(self.lang, S::SearchDesktop), (p.right() - clear_w - tx).max(1.0).floor(), 20.0, 1, false)?;
             let y = p.y + (p.h - r::text_height(&ph)) / 2.0;
-            r::draw_text(dc, &ph, tx, y, lk.text(0.62 * a))?;
+            r::draw_text(dc, &ph, tx, y, idle_text(0.72))?;
             if global && s.focused && s.caret_on {
                 r::fill_rect(dc, rf(Rect::new((tx * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), fg)?;
             }
@@ -1430,7 +1463,7 @@ impl App {
                 if hx > tx + r::text_width(&ph) + 12.0 {
                     let key = Rect::new(hx - 6.0, p.y + (p.h - 20.0) / 2.0, hw + 12.0, 20.0);
                     r::stroke_round(dc, rf(key.inflate(-0.5)), 5.0, lk.text(0.22 * a), 1.0)?;
-                    r::draw_text(dc, &hl, hx, p.y + (p.h - r::text_height(&hl)) / 2.0, lk.text(0.55 * a))?;
+                    r::draw_text(dc, &hl, hx, p.y + (p.h - r::text_height(&hl)) / 2.0, idle_text(0.55))?;
                 }
             }
         }
@@ -1452,9 +1485,11 @@ impl App {
             return Ok(());
         }
         let lk = self.pill_look(light);
-        let fg = lk.fg;
         let rad = crate::app::title_radius(3.0, f.h);
-        r::fill_round(dc, rf(f), rad, Color { a: lk.opacity, ..lk.bg })?;
+        let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity };
+        r::fill_round(dc, rf(f), rad, Color { a: opacity, ..lk.bg })?;
+        let lk = lk.on_glass(self, f, opacity);
+        let fg = lk.fg;
         if let Some((c, w)) = lk.outline {
             r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
         }
@@ -1568,7 +1603,7 @@ impl App {
         let s = &self.settings.search;
         let top = self.search_on_top();
         let pill = self.pill_rect();
-        let w = self.pill_wide_w();
+        let w = self.pill_wide_w().max(300.0).min(self.pill_max_w());
         let x = (pill.x + pill.w / 2.0 - w / 2.0).clamp(self.work.x + 8.0, (self.work.right() - 8.0 - w).max(self.work.x + 8.0)).round();
         let (ix, iw) = (x + PANEL_PAD, w - 2.0 * PANEL_PAD);
         let picking = self.search.picking;
@@ -1913,10 +1948,6 @@ impl App {
         let o = |x: Rect| x.offset(0.0, dy);
         // (In the field's look: Settings › Search › Look.)
         let lk = self.pill_look(self.light);
-        let fg = lk.text(a);
-        let accent = |al: f32| Color { a: al * a, ..lk.accent };
-        let soft = |al: f32| lk.soft(al * a);
-        let on_accent = Color { a, ..lk.on_accent };
         let f = o(pl.frame);
         // (Its corners follow the field's: square field, square panel.)
         let pr = PANEL_R * lk.round.max(0.34);
@@ -1931,10 +1962,16 @@ impl App {
             r::pop_clip(dc);
             fr
         };
-        r::fill_round(dc, rf(f), pr, Color { a: lk.opacity * a * if frosted { 0.86 } else { 1.0 }, ..lk.bg })?;
+        let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * if frosted { 0.86 } else { 1.0 } };
+        r::fill_round(dc, rf(f), pr, Color { a: opacity * a, ..lk.bg })?;
         if let Some((c, w)) = lk.outline {
             r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (pr - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
         }
+        let lk = lk.on_glass(self, f, opacity);
+        let fg = lk.text(a);
+        let accent = |al: f32| Color { a: al * a, ..lk.accent };
+        let soft = |al: f32| lk.soft(al * a);
+        let on_accent = Color { a, ..lk.on_accent };
         let hov = self.search.hover_ctl;
         let (ix, iw) = (f.x + PANEL_PAD, f.w - 2.0 * PANEL_PAD);
         let head_y = f.y + PANEL_PAD;
@@ -1946,7 +1983,8 @@ impl App {
         } else {
             t(self.lang, S::SearchFound).replace("{n}", &pl.count.to_string())
         };
-        let hl = self.gpu.label(&self.tip_tf_bold, &head, iw * 0.6, 20.0, 1, false)?;
+        let head_w = pl.toggle.map_or(iw, |r| r.x - ix - 8.0);
+        let hl = self.gpu.label(&self.tip_tf_bold, &head, head_w.max(1.0), 20.0, 1, false)?;
         r::draw_text(dc, &hl, ix + 6.0, head_y + (HEAD_H - r::text_height(&hl)) / 2.0, Color { a: fg.a * 0.85, ..fg })?;
         // "Hide the others": a label and a switch.
         if let Some(tr) = pl.toggle.map(o) {
@@ -1991,7 +2029,12 @@ impl App {
             }
             for i in first..pl.count.min(first + pl.rows + 1) {
                 let row = Rect::new(lr.x, lr.y + i as f32 * ROW_H - scroll, lr.w, ROW_H);
-                if (!self.search.picking && i == self.search.cur) || (self.search.picking && i == self.search.pick_cur) {
+                let selected = if self.search.picking { i == self.search.pick_cur } else { i == self.search.cur };
+                let row_bg = mix(lk.bg, lk.accent, if selected { 0.22 } else { 0.0 });
+                let fg = if lk.scheme { Color { a, ..readable(lk.fg, row_bg, 4.5) } } else { fg };
+                let secondary = readable(Color { a: 0.6, ..fg }, row_bg, 3.5);
+                let secondary = Color { a: secondary.a * a, ..secondary };
+                if selected {
                     r::fill_round(dc, rf(row.inflate(-1.0)), 6.0, accent(0.22))?;
                     r::fill_round(dc, rf(Rect::new(row.x + 1.0, row.y + 12.0, 3.0, ROW_H - 24.0)), 1.5, accent(1.0))?;
                 } else if hov == Some(PanelCtl::Row(i)) {
@@ -2006,7 +2049,7 @@ impl App {
                     let n: usize = b.tabs.iter().map(|t| t.items.len()).sum();
                     let cl = self.gpu.label(&self.tip_tf, &n.to_string(), 80.0, 20.0, 1, false)?;
                     let cw = r::text_width(&cl);
-                    r::draw_text(dc, &cl, row.right() - 12.0 - cw, row.y + (ROW_H - r::text_height(&cl)) / 2.0, Color { a: fg.a * 0.55, ..fg })?;
+                    r::draw_text(dc, &cl, row.right() - 12.0 - cw, row.y + (ROW_H - r::text_height(&cl)) / 2.0, secondary)?;
                     let nl = self.gpu.label(&self.search_tf, b.title(), (row.right() - 24.0 - cw - tx).max(20.0), 20.0, 1, false)?;
                     r::draw_text(dc, &nl, tx, row.y + (ROW_H - r::text_height(&nl)) / 2.0, fg)?;
                     continue;
@@ -2024,7 +2067,7 @@ impl App {
                 let pw = if place.is_empty() { 0.0 } else { self.text_w(&place).min(lr.w * 0.42) };
                 if pw > 0.0 {
                     let pll = self.gpu.label(&self.tip_tf, &place, pw + 1.0, 20.0, 1, false)?;
-                    r::draw_text(dc, &pll, row.right() - 12.0 - r::text_width(&pll), row.y + (ROW_H - r::text_height(&pll)) / 2.0, Color { a: fg.a * 0.55, ..fg })?;
+                    r::draw_text(dc, &pll, row.right() - 12.0 - r::text_width(&pll), row.y + (ROW_H - r::text_height(&pll)) / 2.0, secondary)?;
                 }
                 let nl = self.gpu.label(&self.search_tf, &it.display_name, (row.right() - 24.0 - pw - tx).max(20.0), 20.0, 1, false)?;
                 let ty = row.y + (ROW_H - r::text_height(&nl)) / 2.0;
