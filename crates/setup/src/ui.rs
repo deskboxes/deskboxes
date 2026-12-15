@@ -317,8 +317,8 @@ impl App {
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
             let _ = DwmExtendFrameIntoClientArea(self.hwnd, &m);
-            let backdrop = DWMSBT_MAINWINDOW;
-            self.mica = DwmSetWindowAttribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4).is_ok();
+            let backdrop = if self.theme.contrast { DWMSBT_NONE } else { DWMSBT_MAINWINDOW };
+            self.mica = DwmSetWindowAttribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4).is_ok() && !self.theme.contrast;
         }
     }
 
@@ -360,14 +360,14 @@ impl App {
         // Progress: the bar glides to the reported value.
         if self.page == Page::Work {
             let gap = self.frac - self.frac_shown;
-            if gap > 0.0005 {
+            if self.animations && gap > 0.0005 {
                 self.frac_shown += (gap * (dt * 6.0).min(1.0)).max(dt * 0.25).min(gap);
                 busy = true;
             } else {
                 self.frac_shown = self.frac;
             }
             if let Some(p) = self.pending {
-                if self.frac_shown >= self.frac - 0.001 && self.work_t0.elapsed().as_secs_f32() > 0.7 {
+                if !self.animations || (self.frac_shown >= self.frac - 0.001 && self.work_t0.elapsed().as_secs_f32() > 0.7) {
                     self.pending = None;
                     self.set_page(p);
                 } else {
@@ -449,15 +449,20 @@ impl App {
         if beta() {
             let x = 44.0 + self.gfx.measure(title, Font::Caption, W, one_line).0.min(title_w).ceil() + gap;
             let r = Rect::new(x, (TITLE_H - 18.0) / 2.0, tag_w, 18.0);
-            self.gfx.fill(r, 4.0, C::rgba(0xFF, 0xA5, 0x00, 1.0));
-            self.gfx.text(BETA_TAG, Font::Tag, r, C::black(1.0), TextOpts { center: true, ..one_line });
+            self.gfx.fill(r, 4.0, if th.contrast { th.accent } else { C::rgba(0xFF, 0xA5, 0x00, 1.0) });
+            self.gfx.text(BETA_TAG, Font::Tag, r, if th.contrast { th.on_accent } else { C::black(1.0) }, TextOpts { center: true, ..one_line });
         }
         for (i, id) in [Id::Min, Id::Close].into_iter().enumerate() {
             let r = Rect::new(W - CAPTION_W * (2 - i) as f32, 0.0, CAPTION_W, TITLE_H);
             let h = self.hover[&id];
             let down = self.pressed == Some(id) && self.hot == Some(id);
             let mut glyph_c = fg;
-            if id == Id::Close {
+            if th.contrast {
+                if (down || h > 0.5) && !(id == Id::Close && self.page == Page::Work) {
+                    self.gfx.fill(r, 0.0, th.accent);
+                    glyph_c = th.on_accent;
+                }
+            } else if id == Id::Close {
                 let red = C::rgba(0xC4, 0x2B, 0x1C, if down { 0.9 } else { 1.0 });
                 if h > 0.0 {
                     self.gfx.fill(r, 0.0, red.mul_a(h));
@@ -492,7 +497,7 @@ impl App {
             Hero::App => self.gfx.app_icon(tile),
             Hero::Tile(g, c0, c1) => {
                 self.gfx.fill_gradient(tile, 16.0, c0, c1);
-                self.gfx.glyph(g, 32, tile.x + 36.0, tile.y + 36.0, C::white(1.0));
+                self.gfx.glyph(g, 32, tile.x + 36.0, tile.y + 36.0, if self.theme.contrast { self.theme.on_accent } else { C::white(1.0) });
             }
         }
         let x = MARGIN + 72.0 + 20.0;
@@ -609,7 +614,20 @@ impl App {
         let h = self.hover[&id];
         let down = enabled && self.pressed == Some(id) && self.hot == Some(id);
         let text_c;
-        if accent {
+        if th.contrast {
+            // Reverse the two system color pairs on hover or press.
+            let highlighted = if down || h > 0.5 { !accent } else { accent };
+            let (fill, text) = if !enabled {
+                (th.base, th.text_disabled)
+            } else if highlighted {
+                (th.accent, th.on_accent)
+            } else {
+                (th.control, th.control_stroke)
+            };
+            self.gfx.fill(r, 4.0, fill);
+            self.gfx.stroke(r, 4.0, if enabled { th.text1 } else { th.text_disabled }, if down { 2.0 } else { 1.0 });
+            text_c = text;
+        } else if accent {
             if !enabled {
                 self.gfx.fill(r, 4.0, th.accent_disabled);
                 text_c = th.on_accent_disabled;
@@ -1252,7 +1270,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with_app(|a| a.reports());
                 return LRESULT(0);
             }
-            WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => {
+            WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                 with_app(|a| {
                     a.theme = Theme::current();
                     a.animations = client_animations_on();

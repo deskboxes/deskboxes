@@ -35,6 +35,7 @@ impl C {
 
 #[derive(Clone, Debug)]
 pub struct Theme {
+    pub contrast: bool,
     pub dark: bool,
     /// Solid background when Mica is not available (Mica's own fallback color).
     pub base: C,
@@ -91,7 +92,73 @@ fn accents() -> (C, C, C, C) {
 }
 
 impl Theme {
+    // Keep the user's foreground/background pairs intact, including on
+    // custom light contrast themes where highlighted text may be black.
+    fn contrast(window: C, text: C, button: C, label: C, highlight: C, selected: C, disabled: C) -> Theme {
+        Theme {
+            contrast: true,
+            dark: window.r * 0.213 + window.g * 0.715 + window.b * 0.072 < 0.5,
+            base: window,
+            text1: text,
+            text2: text,
+            text3: text,
+            text_disabled: disabled,
+            control: button,
+            control_hover: highlight,
+            control_pressed: highlight,
+            control_disabled: window,
+            control_stroke: label,
+            control_stroke_edge: label,
+            card: window,
+            card_stroke: text,
+            layer_alt: window,
+            subtle_hover: highlight,
+            subtle_pressed: highlight,
+            strong: text,
+            alt2: window,
+            alt3: window,
+            alt4: window,
+            accent: highlight,
+            accent_hover: highlight,
+            accent_pressed: highlight,
+            accent_disabled: window,
+            accent_light1: highlight,
+            accent_dark1: highlight,
+            on_accent: selected,
+            on_accent_pressed: selected,
+            on_accent_disabled: disabled,
+            on_accent_stroke_top: text,
+            on_accent_stroke_bottom: text,
+            focus_outer: text,
+            focus_inner: window,
+            critical: highlight,
+            critical_dark: highlight,
+        }
+    }
+
+    fn system_contrast() -> Option<Theme> {
+        use windows::Win32::Graphics::Gdi::*;
+        use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+        use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+        let mut hc = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+        unsafe {
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+        }
+        if !hc.dwFlags.contains(HCF_HIGHCONTRASTON) {
+            return None;
+        }
+        let color = |index| {
+            let [r, g, b, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+            C::rgba(r, g, b, 1.0)
+        };
+        Some(Self::contrast(color(COLOR_WINDOW), color(COLOR_WINDOWTEXT), color(COLOR_BTNFACE), color(COLOR_BTNTEXT),
+                            color(COLOR_HIGHLIGHT), color(COLOR_HIGHLIGHTTEXT), color(COLOR_GRAYTEXT)))
+    }
+
     pub fn current() -> Theme {
+        if let Some(theme) = Self::system_contrast() {
+            return theme;
+        }
         // DBX_SETUP_THEME=light|dark: tests (screenshots of both themes without changing Windows).
         let dark = match std::env::var("DBX_SETUP_THEME").as_deref() {
             Ok("light") => false,
@@ -101,6 +168,7 @@ impl Theme {
         let (light2, light1, dark1, _accent) = accents();
         if dark {
             Theme {
+                contrast: false,
                 dark,
                 base: C::rgba(0x20, 0x20, 0x20, 1.0),
                 text1: C::white(1.0),
@@ -140,6 +208,7 @@ impl Theme {
             }
         } else {
             Theme {
+                contrast: false,
                 dark,
                 base: C::rgba(0xF3, 0xF3, 0xF3, 1.0),
                 text1: C::black(0.8956),
@@ -177,6 +246,25 @@ impl Theme {
                 critical: C::rgba(0xC4, 0x2B, 0x1C, 1.0),
                 critical_dark: C::rgba(0x9E, 0x1C, 0x10, 1.0),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_preserves_system_color_pairs_on_light_and_dark_backgrounds() {
+        let highlight = C::rgba(255, 215, 0, 1.0);
+        let selected = C::black(1.0);
+        for (window, text) in [(C::white(1.0), C::black(1.0)), (C::black(1.0), C::white(1.0))] {
+            let th = Theme::contrast(window, text, window, text, highlight, selected, text);
+            assert!(th.contrast);
+            assert_eq!(th.dark, window == C::black(1.0));
+            assert_eq!((th.card, th.text2), (window, text));
+            assert_eq!((th.accent, th.on_accent), (highlight, selected));
+            assert_eq!((th.focus_outer, th.focus_inner), (text, window));
         }
     }
 }
