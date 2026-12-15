@@ -4,7 +4,7 @@ How Settings' pages are made, so a new setting looks and works like the ones aro
 follow Windows 11 Settings and the WinUI 3 guidance (linked at the end). The code is
 `shellhost/Settings.cpp` (markup and wiring) and `shellhost/App.xaml` (shared styles).
 
-The best existing examples: **Title bar and tabs** (presets, then fine-tuning) and **Saved layouts**
+The best existing examples: **Box looks** (preview, style, then details) and **Saved layouts**
 (an action, a list, a section per topic).
 
 ## Which control
@@ -64,8 +64,35 @@ where there is one), the page's main cards, then sections.
 - No separators between cards; the lines in an expander come with its rows.
 - A page has at most one accent button: its main action.
 - Put an action that removes something last.
-- A page may have its own layout (Home's tiles, Selection's sample) if it uses these styles, spacing
+- A page may have its own layout (Home's tiles, the gallery) if it uses these styles, spacing
   and corners: 4 for cards and controls, 8 for pictures and tiles.
+
+## Appearance
+
+Put shared visual choices in **Appearance**. Keep actions, content, shortcuts and placement
+with the feature. Use a `LookLink` on the feature page to reach the visual choices. Give each
+setting one destination in Settings search. The link itself stays out of the results.
+
+| Feature | Behavior and content | Appearance |
+| --- | --- | --- |
+| Boxes and tabs | Desktop › Boxes or Tabs | Box looks sets defaults. Box settings › Appearance for this box holds local overrides. |
+| Icons | General controls the Ctrl+wheel shortcut | Icons, Blend into wallpaper and Selection |
+| Search | Desktop › Search controls activation, results and placement | Search bar controls the field's size, appearance at rest, colors and shape. |
+| Widgets | Widgets controls content, placement and removal | Widget appearance holds shared options and an expander for each widget. |
+| Sidebar | Widget sidebar controls opening and placement | Sidebar appearance controls background, shape and spacing. |
+| Visual feedback | Desktop pages, Privacy mode, A–Z index and Boxes above windows control their features | Motion and effects |
+| Menus and Settings | General selects the menu provider | Menus and Settings window |
+
+Start with a short introduction in `kPages`. Where a visual example helps, follow it with a
+compact sample on `DbxPreviewStyle`. Give the primary choices a **Style** heading. Use tiles
+for a short list of distinct designs and a labeled palette dropdown for colors. Apply the same
+swatch order across pages with `PaletteDots`. Keep the sample responsive to slider changes.
+
+Use `Appearance::Customize` to start each group of detailed controls. It adds the **Customize**
+heading once and indexes the cards in the group. Register the group names in `RememberGroups`
+to preserve their state across refreshes. Use `Finish()` before adding any reset or bulk action.
+For widgets, keep the same widget ID and group name on both pages so a shortcut opens the right
+widget and the controls can load on demand.
 
 ## Styles (`App.xaml`)
 
@@ -164,6 +191,15 @@ Keep pages cheap: no element per item that is not shown, no picker or flyout bef
 5. Check it in light and dark, in Polish, at 640 wide, with the keyboard, and by dragging.
 
 ## Sources
+
+The cross-platform design guidance used here covers [familiarity and simplicity](https://developer.apple.com/design/human-interface-guidelines/design-principles),
+[layout](https://developer.apple.com/design/human-interface-guidelines/layout),
+[settings](https://developer.apple.com/design/human-interface-guidelines/settings),
+[accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility),
+[color](https://developer.apple.com/design/human-interface-guidelines/color),
+[typography](https://developer.apple.com/design/human-interface-guidelines/typography) and
+[widgets](https://developer.apple.com/design/human-interface-guidelines/widgets).
+Use Windows conventions for controls, input and window behavior.
 
 - [Guidelines for app settings](https://learn.microsoft.com/windows/apps/design/app-settings/guidelines-for-app-settings)
 - [Slider](https://learn.microsoft.com/windows/apps/develop/ui/controls/slider), [toggle switch](https://learn.microsoft.com/windows/apps/develop/ui/controls/toggles), [combo box](https://learn.microsoft.com/windows/apps/develop/ui/controls/combo-box), [dialogs](https://learn.microsoft.com/windows/apps/develop/ui/controls/dialogs-and-flyouts/dialogs)
