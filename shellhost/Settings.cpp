@@ -792,6 +792,9 @@ namespace dbx
                       Combo(L"Language", lang, { { L"", Str(L"langAuto") }, { L"en", L"English" }, { L"pl", L"Polski" } }));
             auto ex = g.data.GetNamedObject(L"extras", JsonObject());
             x += Card(L"&#xE71E;", Str(L"ctrlWheel"), Str(L"ctrlWheelDesc"), Toggle(L"ExWheel", ex.GetNamedBoolean(L"ctrlWheel", true)));
+            x += Card(L"&#xE962;", Str(L"rightClick"), Str(L"rightClickDesc"),
+                      Combo(L"RightClick", ex.GetNamedString(L"rightClick", L"auto").c_str(),
+                            { { L"auto", Str(L"rightClickAuto") }, { L"press", Str(L"rightClickPress") }, { L"release", Str(L"rightClickRelease") } }));
             // Explorer's classic menus: with Nilesoft Shell installed, that is Shell's menu.
             {
                 bool ns = app.GetNamedBoolean(L"nilesoftInstalled", false);
@@ -6927,6 +6930,7 @@ namespace dbx
                 OnToggle(root, L"ExWheel", L"extras", L"ctrlWheel");
                 OnToggle(root, L"Autostart", L"app", L"autostart");
                 if (auto b = Find<muxc::Button>(root, L"RunSetup")) b.Click(Here([](auto&&, auto&&) { OpenFace(L"welcome"); }));
+                OnCombo(root, L"RightClick", [](std::wstring v) { Send(L"extras", 0, L"rightClick", JsonValue::CreateStringValue(v)); });
                 OnToggle(root, L"ExplorerMenus", L"app", L"explorerMenus");
                 OnConfirm(root, L"IconCache", L"askIconCache", L"askIconCacheBody", L"okRebuild", nullptr, [] { Send(L"app", 0, L"rebuildIcons", JsonValue::CreateBooleanValue(true), false); });
                 OnToggle(root, L"UpdateAuto", L"update", L"auto");

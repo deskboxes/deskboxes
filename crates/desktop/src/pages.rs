@@ -829,14 +829,8 @@ impl App {
         false
     }
 
-    /// The right button pressed: on the page's name (the Pages menu), or the left one already
-    /// held on the desktop (both buttons drag the pages). True: taken.
+    /// Both buttons held on the desktop start a page drag.
     pub fn page_rbutton_down(&mut self, p: Pt) -> bool {
-        if self.page_pill_rect().is_some_and(|r| r.contains(p)) {
-            self.pages.swallow_up |= 2;
-            self.show_pages_menu(p);
-            return true;
-        }
         if !self.pages_on() || !self.settings.pages.both_drag {
             return false;
         }
