@@ -900,40 +900,6 @@ namespace dbx
     // closed the open one, and the menu it asks for takes its place, as Explorer's does.
     static double g_quickUntil = 0;
 
-    // WinUI runs a second fade inside the command bar. Its template can still
-    // be missing at Opened, so prepare this instance after setting its resources.
-    static void SkipOpening(muxc::Primitives::CommandBarFlyoutCommandBar const& bar)
-    {
-        Guarded(L"menu view: opening at once", [&]
-        {
-            if (!mux::Media::VisualTreeHelper::GetChildrenCount(bar)) return;
-            auto layout = mux::Media::VisualTreeHelper::GetChild(bar, 0).try_as<mux::FrameworkElement>();
-            if (!layout) return;
-            // Keep the final expanded states, but do not animate into them.
-            for (auto const& group : mux::VisualStateManager::GetVisualStateGroups(layout))
-            {
-                auto transitions = group.Transitions();
-                for (auto i = transitions.Size(); i > 0; --i)
-                {
-                    auto to = transitions.GetAt(i - 1).To();
-                    if (to == L"CompactOpenUp" || to == L"CompactOpenDown" || std::wstring_view(to).starts_with(L"Expanded"))
-                        transitions.RemoveAt(i - 1);
-                }
-            }
-            for (auto name : { L"OpeningOpacityStoryboard", L"OpeningStoryboard" })
-            {
-                auto sb = layout.Resources().TryLookup(winrt::box_value(winrt::hstring(name)));
-                auto s = sb.try_as<mux::Media::Animation::Storyboard>();
-                if (!s) continue;
-                if (s.GetCurrentState() == mux::Media::Animation::ClockState::Active)
-                    s.SkipToFill();
-                else
-                    for (auto const& animation : s.Children())
-                        animation.Duration(mux::DurationHelper::FromTimeSpan(std::chrono::milliseconds(0)));
-            }
-        });
-    }
-
     // A menu that never opened (its flyout failed to show, or ShowAt threw): without this its
     // `done` never came, the host thought a menu was still open and parked every later "show"
     // until the process was replaced (menus dead after turning Deskboxes off and on; 2026-11-23).
@@ -1546,7 +1512,6 @@ namespace dbx
             if (!v.bar && primary.Size()) v.bar = BarAbove(primary.GetAt(0).as<mux::DependencyObject>());
             if (!v.bar) return false;
             LookBar(v.bar, false);
-            if (v.quick || g_look.instantOpen) SkipOpening(v.bar);
         }
         return FinishMenuLayout(v.bar, primary.Size() != 0, v.flyout.SecondaryCommands().Size() != 0, v.up, v.listMaxHeight);
     }
@@ -1686,6 +1651,8 @@ namespace dbx
             g_quickUntil = 0;
             v->quick = true;
         }
+        // Leave the command bar's template alone. WinUI can still be using its
+        // transitions after Loaded and crash when the opening animation completes.
         // WinUI couples opening and closing. Only a replacement menu needs both
         // animations off and the early completion path in CloseView.
         const bool skipOpen = v->quick || g_look.instantOpen;
@@ -1860,11 +1827,6 @@ namespace dbx
                             SizeMenuBar(bar, !v->m->row.empty(), v->listMaxHeight);
                             LookBar(bar, true);
                             v->bar = bar;
-                            if (v->quick || g_look.instantOpen)
-                                bar.Loaded([](auto&& sender, auto&&)
-                                {
-                                    SkipOpening(sender.template as<muxc::Primitives::CommandBarFlyoutCommandBar>());
-                                });
                             break;
                         }
                 });
