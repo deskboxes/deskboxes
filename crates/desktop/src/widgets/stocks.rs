@@ -141,7 +141,7 @@ impl App {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
         if let Some((t, t2)) = self.stocks_wants(w) {
-            self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 20.0, look)?;
+            self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 20.0 - self.widget_hot(w.id, Part::Setup) * 2.0, look)?;
             self.text(dc, t, Face::Text, 13.5, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
             self.text(dc, t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
@@ -204,12 +204,12 @@ impl App {
                 // (Fewer than three others: the chart takes their room.)
                 let top = rows_top(qs.len(), rc.h);
                 self.spark(dc, q, Rect::new(p, 104.0, rc.w - 2.0 * p, top - 118.0), color(q), true, look, k, mv)?;
-                let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
                 for (n, (i, q)) in qs.iter().enumerate().filter(|(i, _)| *i != sel).take(3).enumerate() {
                     let y = top + n as f32 * ROW_L;
                     r::fill_rect(dc, r::rect(p, y, rc.w - 2.0 * p, 1.0), look.line)?;
-                    if hov == Some(Part::Row(i)) {
-                        r::fill_round(dc, r::rect(p - 6.0, y + 3.0, rc.w - 2.0 * p + 12.0, ROW_L - 6.0), 6.0, alpha(look.fg, 0.06))?;
+                    let hot = self.widget_hot(w.id, Part::Row(i));
+                    if hot > 0.0 {
+                        r::fill_round(dc, r::rect(p - 6.0, y + 3.0, rc.w - 2.0 * p + 12.0, ROW_L - 6.0), 6.0, alpha(look.fg, 0.06 * hot))?;
                     }
                     let row = Rect::new(p, y, rc.w - 2.0 * p, ROW_L);
                     self.row_in(dc, row, row_in(n + 1), || self.quote_row(dc, q, row, look, k, mv))?;

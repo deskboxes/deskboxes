@@ -498,11 +498,8 @@ impl App {
         let e = if open { out } else { 1.0 - out };
         let now = Instant::now();
         self.wid.side.t0 = Some(now.checked_sub(Duration::from_secs_f32(ease_out_inv(e) * SLIDE_S)).unwrap_or(now));
-        if !open {
-            if let Some((h, _)) = self.wid.hover.filter(|(h, _)| self.in_sidebar(*h)) {
-                self.wid.hover = None;
-                self.wid.unhover = Some((h, Instant::now()));
-            }
+        if !open && self.wid.hover.current.is_some_and(|(id, _)| self.in_sidebar(id)) {
+            self.set_widget_hover(None);
         }
         log::info!("sidebar {}", if open { "rolled out" } else { "rolled back" });
         crate::anim::set(true);

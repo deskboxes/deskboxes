@@ -651,6 +651,11 @@ fn draw_icon(dc: &Dc, factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory
     }
 }
 
+// Only the drawn track changes. The hit rectangle and seek mapping stay fixed.
+fn hovered_track(bar: Rect, hot: f32) -> Rect {
+    Rect::new(bar.x, bar.y - hot, bar.w, bar.h + 2.0 * hot)
+}
+
 fn timeline_pos(n: &Playing, bar: Rect, x: f32) -> i64 {
     let fraction = ((x - bar.x) / bar.w).clamp(0.0, 1.0);
     (n.end as f64 * f64::from(fraction)).round() as i64
@@ -793,7 +798,6 @@ impl App {
             return Ok(());
         };
         let ly = lay(w, rc, n);
-        let hover = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         if let Some(a) = ly.art {
             let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
             let t = self.media_transition(w, ART_CHANGE);
@@ -830,14 +834,20 @@ impl App {
                 || self.wid.media.pending_seek.map_or_else(|| n.position(unix_ms()), |seek| seek.position(n, Instant::now())),
                 |x| timeline_pos(n, bar, x),
             );
-            let active = scrub_x.is_some() || (n.can_seek && hover == Some(Part::Timeline));
-            let filled = bar.w * (pos as f32 / n.end as f32);
-            r::fill_round(dc, rf(bar), 2.0, alpha(look.fg, if active { 0.27 } else { 0.18 }))?;
+            let hot = if n.can_seek { self.widget_hot(w.id, Part::Timeline) } else { 0.0 };
+            let track = hovered_track(bar, hot);
+            let radius = track.h * 0.5;
+            let filled = bar.w * (pos as f32 / n.end as f32).clamp(0.0, 1.0);
+            r::fill_round(dc, rf(track), radius, alpha(look.fg, 0.18 + 0.09 * hot))?;
             if filled > 0.0 {
-                r::fill_round(dc, r::rect(bar.x, bar.y, filled, bar.h), 2.0f32.min(filled / 2.0), look.accent)?;
+                r::fill_round(dc, r::rect(track.x, track.y, filled, track.h), radius.min(filled / 2.0), look.accent)?;
             }
-            if active {
-                dc.fill(r::Shape::Circle(bar.x + filled.clamp(3.0, bar.w - 3.0), bar.y + 2.0, 3.5), look.accent)?;
+            if hot > 0.0 {
+                let x = bar.x + filled.clamp(3.0, bar.w - 3.0);
+                let mid = track.y + radius;
+                let knob = 2.0 + 2.5 * hot;
+                dc.fill(r::Shape::Circle(x, mid, knob + 1.0), alpha(look.on_accent, 0.72 * hot))?;
+                dc.fill(r::Shape::Circle(x, mid, knob), alpha(look.accent, hot))?;
             }
             if ly.times {
                 let y = if small { bar.bottom() + 1.5 } else { bar.bottom() + 13.0 };
@@ -847,7 +857,7 @@ impl App {
                 self.text(dc, &clock(n.end), Face::Small, size, 400, ly.x + ly.text_w, y, 1.0, width, look.fg2)?;
             }
         }
-        self.paint_media_buttons(dc, w, &ly, n, hover, look)
+        self.paint_media_buttons(dc, w, &ly, n, look)
     }
 
     fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
@@ -860,7 +870,7 @@ impl App {
         Ok(())
     }
 
-    fn paint_media_buttons(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, hover: Option<Part>, look: &Look) -> r::R<()> {
+    fn paint_media_buttons(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, look: &Look) -> r::R<()> {
         let (cx, cy, radius, gap) = ly.ctl;
         let style = w.opt("buttonstyle");
         let pill = !matches!(style, "tiles" | "bare");
@@ -874,23 +884,25 @@ impl App {
         for (part, x) in ly.buttons(w) {
             let play = part == Part::Play;
             let available = enabled(n, part);
-            let hovered = available && hover == Some(part);
+            let hot = if available { self.widget_hot(w.id, part) } else { 0.0 };
             let primary = play && available && style != "bare";
-            let rr = if play { radius } else { radius * 0.83 };
+            let rr = if play { radius + 0.7 * hot } else { radius * (0.83 + 0.06 * hot) };
             let corner = if style == "tiles" { rr * 0.45 } else { rr };
             let hw = if pill && play { (rr + 5.0).min(gap * 0.48) } else { rr };
-            let fill = if hovered { gfx::mix(look.accent, look.fg, 0.18) } else { look.accent };
-            if primary || style == "tiles" || hovered {
-                let bg = if primary { fill } else { alpha(look.fg, if hovered { 0.20 } else { 0.08 }) };
+            let fill = gfx::mix(look.accent, look.fg, 0.18 * hot);
+            if primary || style == "tiles" || hot > 0.0 {
+                let bg = if primary { fill } else { alpha(look.fg, if style == "tiles" { 0.08 + 0.12 * hot } else { 0.20 * hot }) };
                 r::fill_round(dc, r::rect(x - hw, cy - rr, 2.0 * hw, 2.0 * rr), corner, bg)?;
             }
             let color = match (available, play, primary) {
-                (true, _, true) => style::on_fill(fill),
+                (true, _, true) => style::on_fill(look.accent),
                 (true, true, false) => fill,
                 (true, false, false) => look.fg,
                 _ => alpha(look.fg, 0.33),
             };
-            draw_icon(dc, &self.gpu.factory, part, n.playing, (x, cy), rr * if play { 0.61 } else { 0.62 }, self.scale, color)?;
+            // Keep the pixel-aligned pause bars steady as the button grows.
+            let icon = radius * if play { 0.61 } else { 0.83 * 0.62 };
+            draw_icon(dc, &self.gpu.factory, part, n.playing, (x, cy), icon, self.scale, color)?;
         }
         Ok(())
     }
@@ -968,6 +980,20 @@ mod tests {
         assert_eq!(timeline_pos(&n, bar, 10.0), 0);
         assert_eq!(timeline_pos(&n, bar, 80.0), 50_000);
         assert_eq!(timeline_pos(&n, bar, 150.0), n.end);
+    }
+
+    #[test]
+    fn hovering_keeps_the_seek_position_and_center_still() {
+        let n = Playing { end: 100_000, ..Default::default() };
+        let bar = Rect::new(40.0, 100.0, 80.0, 4.0);
+        for hot in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let track = hovered_track(bar, hot);
+            assert_eq!(track.y + track.h / 2.0, 102.0);
+            assert_eq!(track.h, 4.0 + 2.0 * hot);
+            for x in [40.0, 60.0, 120.0] {
+                assert_eq!(timeline_pos(&n, track, x), timeline_pos(&n, bar, x));
+            }
+        }
     }
 
     #[test]

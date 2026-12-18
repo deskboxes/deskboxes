@@ -8,6 +8,9 @@
 //! wheel scrolls a long list. Tasks are kept in the widget's "items" option, one a line:
 //! "1\t…" done, "0\t…" not.
 
+use std::rc::Rc;
+use std::time::Instant;
+use super::motion::Tween;
 use super::edit::EditWhat;
 use super::notefmt::{parse, toggle_line, Ink, Parsed};
 use super::gfx::{alpha, mix, polyline, seg, Face};
@@ -37,19 +40,162 @@ pub(super) fn ink_color(ink: Ink, light: bool) -> Color {
 const PAD: f32 = 16.0;
 /// The to-do list's heading, and each row.
 const HEAD: f32 = 44.0;
-const POP_S: f32 = 0.32;
+const CHANGE_S: f32 = 0.24;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Count {
+    left: usize,
+    total: usize,
+}
+
+impl Count {
+    fn read(items: &str) -> Self {
+        let mut count = Self { left: 0, total: 0 };
+        for (done, _) in task_lines(items) {
+            count.total += 1;
+            count.left += usize::from(!done);
+        }
+        count
+    }
+
+    fn progress(self) -> f32 {
+        (self.total - self.left) as f32 / self.total.max(1) as f32
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Meter {
+    before: Count,
+    after: Count,
+    fill: Tween,
+    badge_start: f32,
+}
+
+impl Meter {
+    fn badge_phase(self, now: Instant) -> f32 {
+        (self.badge_start + self.fill.phase(now)).min(1.0)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Feedback {
+    meter: Option<Meter>,
+    checks: std::collections::HashMap<usize, Tween>,
+    edited: Option<EditWhat>,
+}
+
+impl Feedback {
+    fn update(&mut self, before: Count, after: Count, now: Instant) {
+        if before == after {
+            return;
+        }
+        if before.total != after.total {
+            self.checks.clear();
+            self.edited = None;
+        }
+        let previous = self.meter.filter(|m| m.after == before);
+        let start = previous.map_or(before.progress(), |m| m.fill.at(now));
+        // A quick undo swaps the digits and reverses the existing slide in place.
+        let badge_start = previous.filter(|m| m.before == after).map_or(0.0, |m| 1.0 - m.badge_phase(now));
+        self.meter = Some(Meter { before, after, fill: Tween::new(start, after.progress(), now, CHANGE_S), badge_start });
+    }
+
+    fn check(&mut self, index: usize, done: bool, now: Instant) {
+        self.checks.retain(|_, t| t.phase(now) < 1.0);
+        let target = if done { 1.0 } else { 0.0 };
+        self.checks.entry(index).and_modify(|v| v.retarget(target, now, CHANGE_S))
+            .or_insert_with(|| Tween::new(1.0 - target, target, now, CHANGE_S));
+    }
+}
+
+enum CheckShape {
+    Task,
+    Note(f32),
+}
+
+impl App {
+    pub(super) fn tasks_changing(&mut self, id: u32, items: &str) {
+        let Some(w) = self.widget_by_id(id).filter(|w| w.kind == "todo" && self.moves(w)) else { return };
+        let before = Count::read(w.opt("items"));
+        let after = Count::read(items);
+        if before != after {
+            self.wid.feedback.entry(id).or_default().update(before, after, Instant::now());
+            self.anim_start(id, "meter", CHANGE_S);
+        }
+    }
+
+    fn animate_check(&mut self, id: u32, index: usize, done: bool) {
+        if self.widget_by_id(id).is_some_and(|w| self.moves(w)) {
+            self.wid.feedback.entry(id).or_default().check(index, done, Instant::now());
+            self.anim_start(id, "check", CHANGE_S);
+        }
+    }
+
+    fn finish_edit(&mut self, id: u32, what: EditWhat) {
+        if self.widget_by_id(id).is_some_and(|w| self.moves(w)) {
+            let feedback = self.wid.feedback.entry(id).or_default();
+            if what == EditWhat::Note {
+                feedback.checks.clear();
+            }
+            feedback.edited = Some(what);
+            self.anim_start(id, "edit", CHANGE_S);
+        }
+    }
+
+    fn edit_glow(&self, id: u32, what: EditWhat) -> f32 {
+        if self.wid.feedback.get(&id).and_then(|f| f.edited) == Some(what) {
+            1.0 - crate::app::ease_out(self.anim_t(id, "edit"))
+        } else {
+            0.0
+        }
+    }
+
+    fn check_amount(&self, id: u32, index: usize, done: bool) -> f32 {
+        let target = if done { 1.0 } else { 0.0 };
+        self.wid.feedback.get(&id).and_then(|f| f.checks.get(&index))
+            .filter(|t| t.to == target).map_or(target, |t| t.at(Instant::now()))
+    }
+
+    // The outline remains visible as the fill contracts. Both shapes use the
+    // same stroke and tick, with a round checkbox for tasks and a square for notes.
+    fn paint_check(&self, dc: &Dc, center: (f32, f32), shape: CheckShape, amount: f32, hot: f32, look: &Look) -> r::R<()> {
+        let (cx, cy) = center;
+        let (side, corner) = match shape {
+            CheckShape::Task => (18.0, 9.0),
+            CheckShape::Note(side) => (side, 4.0),
+        };
+        let half = side * 0.5;
+        if amount < 1.0 {
+            let ring = alpha(mix(look.fg2, look.fg, hot), 1.0 - amount);
+            r::stroke_round(dc, r::rect(cx - half + 0.7, cy - half + 0.7, side - 1.4, side - 1.4), corner - 0.7, ring, 1.4)?;
+        }
+        if amount > 0.0 {
+            let k = 0.5 + 0.5 * ease_out_back(amount);
+            let h = half * k;
+            let fill = mix(look.accent, look.fg, 0.10 * hot);
+            r::fill_round(dc, r::rect(cx - h, cy - h, 2.0 * h, 2.0 * h), corner * k, alpha(fill, amount))?;
+            let s = side / 17.0 * k;
+            let tick = [(cx - 4.0 * s, cy + 0.2 * s), (cx - 1.2 * s, cy + 3.0 * s), (cx + 4.2 * s, cy - 3.0 * s)];
+            let g = polyline(&self.gpu.factory, &tick, false)?;
+            super::gfx::stroke_c(dc, &g, alpha(look.on_accent, amount * amount), 1.6, &self.shapes()?.round)?;
+        }
+        Ok(())
+    }
+}
 /// Room at a task's end for the cross that deletes it.
 const DEL_W: f32 = 24.0;
 
+// Hover and check animations redraw the rows frequently. Filtering, counting and
+// painting can all borrow the stored task names. Only edits need owned strings.
+fn task_lines(items: &str) -> impl Iterator<Item = (bool, &str)> {
+    items.split('\n').filter(|l| !l.trim().is_empty()).map(|l| match l.split_once('\t') {
+        Some((d, t)) => (d == "1", t),
+        None => (false, l),
+    })
+}
+
 pub fn items(w: &Widget) -> Vec<(bool, String)> {
-    w.opt("items")
-        .split('\n')
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| match l.split_once('\t') {
-            Some((d, t)) => (d == "1", t.to_string()),
-            None => (false, l.to_string()),
-        })
-        .collect()
+    task_lines(w.opt("items")).map(|(done, text)| (done, text.to_owned())).collect()
 }
 
 pub fn store(v: &[(bool, String)]) -> String {
@@ -71,9 +217,18 @@ pub(super) struct TaskDrag {
     pub from: usize,
     pub text: String,
     pub slot: usize,
+    gap: Tween,
     pub y: f32,
     /// Where in its row it was held.
     grab: f32,
+}
+
+// Only the surrounding rows ease into place. Drop logic uses the actual slot,
+// and the lifted row always stays under the pointer.
+fn gap_offset(position: usize, slot: usize, gap: f32) -> f32 {
+    let after = if position > slot { 1.0 } else { 0.0 };
+    let other = position as f32 - after;
+    (other + 1.0 - gap).clamp(0.0, 1.0) - after
 }
 
 /// The list with the task at `from` put at `slot` among the `shown` others (the tasks shown,
@@ -118,14 +273,43 @@ pub fn paper(w: &Widget) -> Option<Color> {
 }
 
 /// A note laid out: the text shown, what its marks made, its height, its text size.
-#[derive(Clone)]
 pub struct NoteLay {
+    boxes: Vec<NoteBox>,
     pub l: TextLayout,
     pub p: Parsed,
     pub h: f32,
     pub size: f32,
     /// Lined paper: each line's height (0: as the text's).
     pub pitch: f32,
+}
+
+// Positions relative to the top of the text, shared by hit testing and paint.
+struct NoteBox {
+    line: usize,
+    done: bool,
+    x: f32,
+    y: f32,
+    strikes: Vec<DWRITE_HIT_TEST_METRICS>,
+}
+
+impl NoteBox {
+    fn strike(&self, dc: &Dc, top: f32, amount: f32, ink: Color, view: Rect) -> r::R<()> {
+        // Reveal in reading order, including wrapped lines and RTL runs.
+        let mut left = self.strikes.iter().map(|h| h.width).sum::<f32>() * amount;
+        for h in &self.strikes {
+            if left <= 0.0 {
+                break;
+            }
+            let width = left.min(h.width);
+            left -= width;
+            let y = top + h.top + h.height * 0.5;
+            if width > 0.0 && y >= view.y && y <= view.bottom() {
+                let x = PAD + h.left + if h.bidiLevel & 1 == 1 { h.width - width } else { 0.0 };
+                r::fill_rect(dc, r::rect(x, y - 0.6, width, 1.2), alpha(ink, amount))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn line_metrics(l: &TextLayout) -> Vec<DWRITE_LINE_METRICS> {
@@ -185,7 +369,7 @@ impl App {
     // ---------------------------------------------------------------- the note
 
     /// A note laid out `width` wide (kept until its text or look changes).
-    fn note_lay(&self, w: &Widget, width: f32) -> Option<NoteLay> {
+    fn note_lay(&self, w: &Widget, width: f32) -> Option<Rc<NoteLay>> {
         let text = w.opt("note");
         let size = note_size(w);
         let weight = note_weight(w);
@@ -225,20 +409,21 @@ impl App {
             for r in &p.italic {
                 let _ = l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range(r));
             }
-            for r in p.strike.iter().chain(p.checks.iter().filter(|c| c.done).map(|c| &c.text)).filter(|r| r.end > r.start) {
+            for r in p.strike.iter().filter(|r| r.end > r.start) {
                 let _ = l.SetStrikethrough(true, range(r));
             }
             l
         };
         let h = r::text_height(&l);
-        let nl = NoteLay { l, p, h, size, pitch: if lined { pitch } else { 0.0 } };
+        let boxes = Self::note_boxes(&l, &p, size);
+        let nl = Rc::new(NoteLay { l, p, h, size, boxes, pitch: if lined { pitch } else { 0.0 } });
         self.wid.note_lays.borrow_mut().insert(w.id, (key, nl.clone()));
         Some(nl)
     }
 
     /// Where a note's text goes in `rc`: its layout, the part of the widget it shows through
     /// (under the header), the text's top (scrolled), and how far it scrolls.
-    fn note_view(&self, w: &Widget, rc: Rect) -> Option<(NoteLay, Rect, f32, f32)> {
+    fn note_view(&self, w: &Widget, rc: Rect) -> Option<(Rc<NoteLay>, Rect, f32, f32)> {
         if w.opt("note").trim().is_empty() {
             return None;
         }
@@ -249,29 +434,39 @@ impl App {
         Some((nl, view, view.y + 8.0 - off, max))
     }
 
-    /// A note's check boxes laid out: (its line, centre x, centre y, side, ticked).
-    fn note_boxes(nl: &NoteLay, top: f32) -> Vec<(usize, f32, f32, f32, bool)> {
-        let lines = line_metrics(&nl.l);
-        nl.p.checks
-            .iter()
-            .filter_map(|c| {
-                let (mut x, mut y, mut m) = (0.0f32, 0.0f32, DWRITE_HIT_TEST_METRICS::default());
-                unsafe { nl.l.HitTestTextPosition(c.at, false, &mut x, &mut y, &mut m) }.ok()?;
-                // The line it is on: its baseline.
-                let (mut ly, mut pos) = (0.0f32, 0u32);
-                let mut base = y + m.height * 0.78;
-                for lm in &lines {
-                    if c.at < pos + lm.length {
-                        base = ly + lm.baseline;
-                        break;
+    /// Measure each checkbox and its lines once per text layout, in a single pass.
+    fn note_boxes(layout: &TextLayout, parsed: &Parsed, size: f32) -> Vec<NoteBox> {
+        if parsed.checks.is_empty() {
+            return vec![];
+        }
+        let lines = line_metrics(layout);
+        let mut lines = lines.iter().peekable();
+        let (mut ly, mut pos) = (0.0f32, 0u32);
+        parsed.checks.iter().filter_map(|c| {
+            let (mut x, mut y, mut m) = (0.0f32, 0.0f32, DWRITE_HIT_TEST_METRICS::default());
+            unsafe { layout.HitTestTextPosition(c.at, false, &mut x, &mut y, &mut m) }.ok()?;
+            while let Some(lm) = lines.next_if(|lm| c.at >= pos + lm.length) {
+                pos += lm.length;
+                ly += lm.height;
+            }
+            let base = lines.peek().map_or(y + m.height * 0.78, |lm| ly + lm.baseline);
+            let mut strikes = Vec::new();
+            if !c.text.is_empty() {
+                let mut count = 0;
+                let hit = |out: &mut [_], n: &mut u32| unsafe {
+                    layout.HitTestTextRange(c.text.start, c.text.end - c.text.start, 0.0, 0.0, Some(out), n)
+                };
+                strikes.resize(1, Default::default());
+                if hit(&mut strikes, &mut count).is_err() {
+                    strikes.resize(count as usize, Default::default());
+                    if count <= 1 || hit(&mut strikes, &mut count).is_err() {
+                        count = 0;
                     }
-                    pos += lm.length;
-                    ly += lm.height;
                 }
-                let side = (nl.size * 0.98).round();
-                Some((c.line, PAD + x + nl.size * 0.5, top + base - nl.size * 0.34, side, c.done))
-            })
-            .collect()
+                strikes.truncate(count as usize);
+            }
+            Some(NoteBox { line: c.line, done: c.done, x: PAD + x + size * 0.5, y: base - size * 0.34, strikes })
+        }).collect()
     }
 
     /// "Edited 5 min ago", when the note shows when it was last written in.
@@ -327,31 +522,37 @@ impl App {
             seg(dc, x + 0.5, rc.h - 0.5, rc.w - 0.5, y + 0.5, rgba(0, 0, 0, 0.12), 1.0, &sh.round)?;
         }
         let editing = self.editing(w.id);
-        let hovered = self.wid.hover.is_some_and(|(h, _)| h == w.id);
-        let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
+        let hovered = self.hover_alpha(w.id);
+        let saved = self.edit_glow(w.id, EditWhat::Note);
+        if saved > 0.0 {
+            r::fill_rect(dc, r::rect(0.0, HEAD_H, rc.w, 1.0), alpha(look.accent, saved))?;
+        }
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
+        let icon = paper.map_or(look.accent, |p| mix(p, black, 0.5));
+        self.glyph(dc, "\u{E70B}", 14.0, PAD + 6.0, HEAD_H / 2.0, icon)?;
         if editing != Some(EditWhat::Title) {
-            let icon = match paper {
-                Some(p) => mix(p, black, 0.5),
-                None => look.accent,
-            };
-            self.glyph(dc, "\u{E70B}", 14.0, PAD + 6.0, HEAD_H / 2.0, icon)?;
-            if hov == Some(Part::Title) {
-                r::fill_round(dc, super::gfx::rf(Rect::new(PAD + 16.0, 7.0, (self.text_width(self.note_title(w), Face::Text, 13.5, 600) + 14.0).min(rc.w - 2.0 * PAD - 80.0), HEAD_H - 14.0)), 5.0, alpha(look.fg, 0.07))?;
+            let hot = self.widget_hot(w.id, Part::Title);
+            let renamed = self.edit_glow(w.id, EditWhat::Title);
+            if hot + renamed > 0.0 {
+                r::fill_round(dc, super::gfx::rf(Rect::new(PAD + 16.0, 7.0, (self.text_width(self.note_title(w), Face::Text, 13.5, 600) + 14.0).min(rc.w - 2.0 * PAD - 80.0), HEAD_H - 14.0)), 5.0, mix(alpha(look.fg, 0.07 * hot), alpha(look.accent, 0.22), renamed))?;
             }
             self.text(dc, self.note_title(w), Face::Text, 13.5, 600, PAD + 23.0, HEAD_H / 2.0 + 4.8, 0.0, rc.w - 2.0 * PAD - 96.0, look.fg)?;
         }
-        if hovered {
+        if hovered > 0.0 {
             for (b, k, g) in Self::note_tools(rc) {
-                let lit = hov == Some(Part::Tool(k));
-                if lit {
-                    r::fill_round(dc, super::gfx::rf(b), 6.0, alpha(look.fg, 0.08))?;
+                let hot = self.widget_hot(w.id, Part::Tool(k));
+                if hot > 0.0 {
+                    r::fill_round(dc, super::gfx::rf(b), 6.0, alpha(look.fg, 0.08 * hot))?;
                 }
-                self.glyph(dc, g, 14.0, b.x + b.w / 2.0, b.y + b.h / 2.0, if lit { look.fg } else { look.fg2 })?;
+                let ink = alpha(mix(look.fg2, look.fg, hot), hovered);
+                self.glyph(dc, g, 14.0, b.x + b.w / 2.0, b.y + b.h / 2.0 + 2.0 * (1.0 - hovered), ink)?;
             }
-        } else if let Some(t) = self.note_stamp(w) {
-            self.text(dc, &t, Face::Small, 11.0, 400, rc.w - PAD, HEAD_H / 2.0 + 4.0, 1.0, rc.w / 2.0 - PAD, look.fg3)?;
+        }
+        if hovered < 1.0 {
+            if let Some(t) = self.note_stamp(w) {
+                self.text(dc, &t, Face::Small, 11.0, 400, rc.w - PAD, HEAD_H / 2.0 + 4.0, 1.0, rc.w / 2.0 - PAD, alpha(look.fg3, 1.0 - hovered))?;
+            }
         }
         if editing == Some(EditWhat::Note) {
             return Ok(());
@@ -375,7 +576,7 @@ impl App {
             let t = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WClickToWriteANote);
             let cy = HEAD_H + (rc.h - HEAD_H) / 2.0;
             if !lined {
-                self.widget_mark(dc, "\u{E70F}", rc.w / 2.0, cy - 15.0, look)?;
+                self.widget_mark(dc, "\u{E70F}", rc.w / 2.0, cy - 15.0 - 2.0 * self.widget_hot(w.id, Part::Setup), look)?;
             }
             self.text(dc, t, Face::Text, 12.5, 500, rc.w / 2.0, cy + if lined { 4.0 } else { 29.0 }, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
@@ -393,27 +594,30 @@ impl App {
                 }
             }
             // Ticked items: their words faded.
-            let done: Vec<(u32, u32)> = nl.p.checks.iter().filter(|c| c.done && c.text.end > c.text.start).map(|c| (c.text.start, c.text.end - c.text.start)).collect();
+            let mut done = Vec::new();
+            for c in nl.p.checks.iter().filter(|c| c.text.end > c.text.start) {
+                let amount = self.check_amount(w.id, c.line, c.done);
+                let range = (c.text.start, c.text.end - c.text.start);
+                if amount >= 1.0 {
+                    done.push(range);
+                } else if amount > 0.0 {
+                    groups.push((mix(look.fg, look.fg3, amount), vec![range]));
+                }
+            }
             if !done.is_empty() {
                 groups.push((look.fg3, done));
             }
             let colors = (!groups.is_empty()).then(|| std::rc::Rc::new(Recolored { groups }));
             dc.text(&nl.l, PAD, top, look.fg, false, colors)?;
-            let pop = self.wid.todo_pop.get(&w.id).copied();
-            let pop_t = if self.moves(w) { self.anim_t(w.id, "check") } else { 1.0 };
-            for (line, cx, cy, side, done) in Self::note_boxes(&nl, top) {
-                let half = side / 2.0;
-                if done {
-                    let k = if pop == Some(line) { ease_out_back(pop_t) } else { 1.0 };
-                    let hk = half * k.max(0.0);
-                    r::fill_round(dc, r::rect(cx - hk, cy - hk, 2.0 * hk, 2.0 * hk), 4.0 * k.max(0.0), look.accent)?;
-                    let s = side / 17.0;
-                    let tick = [(cx - 4.0 * s, cy + 0.2 * s), (cx - 1.2 * s, cy + 3.0 * s), (cx + 4.2 * s, cy - 3.0 * s)];
-                    let g = polyline(&self.gpu.factory, &tick, false)?;
-                    super::gfx::stroke_c(dc, &g, alpha(look.on_accent, k.clamp(0.0, 1.0)), 1.6, &sh.round)?;
-                } else {
-                    let ring = if hov == Some(Part::Check(line)) { look.fg } else { look.fg2 };
-                    r::stroke_round(dc, r::rect(cx - half + 0.7, cy - half + 0.7, side - 1.4, side - 1.4), 3.5, ring, 1.4)?;
+            let side = (nl.size * 0.98).round();
+            for b in &nl.boxes {
+                let amount = self.check_amount(w.id, b.line, b.done);
+                if amount > 0.0 {
+                    b.strike(dc, top, amount, look.fg3, view)?;
+                }
+                let cy = top + b.y;
+                if cy + side >= view.y && cy - side <= view.bottom() {
+                    self.paint_check(dc, (b.x, cy), CheckShape::Note(side), amount, self.widget_hot(w.id, Part::Check(b.line)), look)?;
                 }
             }
             Ok(())
@@ -427,10 +631,11 @@ impl App {
         let tw = (self.text_width(self.note_title(w), Face::Text, 13.5, 600) + 14.0).min(rc.w - 2.0 * PAD - 80.0);
         v.push((Rect::new(PAD + 16.0, 4.0, tw, HEAD_H - 8.0), Part::Title));
         if let Some((nl, view, top, _)) = self.note_view(w, rc) {
-            for (line, cx, cy, side, _) in Self::note_boxes(&nl, top) {
-                let b = Rect::new(cx - side / 2.0 - 5.0, cy - side / 2.0 - 5.0, side + 10.0, side + 10.0);
+            let side = (nl.size * 0.98).round() + 10.0;
+            for check in &nl.boxes {
+                let b = Rect::new(check.x - side / 2.0, top + check.y - side / 2.0, side, side);
                 if b.y >= view.y - 2.0 && b.bottom() <= view.bottom() + 2.0 {
-                    v.push((b, Part::Check(line)));
+                    v.push((b, Part::Check(check.line)));
                 }
             }
         }
@@ -444,10 +649,7 @@ impl App {
                 let new = toggle_line(w.opt("note"), line);
                 let ticked = parse(&new).checks.iter().any(|c| c.line == line && c.done);
                 self.widget_set_opt(w.id, "note", &new);
-                if ticked {
-                    self.wid.todo_pop.insert(w.id, line);
-                    self.anim_start(w.id, "check", POP_S);
-                }
+                self.animate_check(w.id, line, ticked);
             }
             Part::Title => self.note_title_edit(w.id),
             Part::Tool(1) => self.note_copy(w.id),
@@ -459,7 +661,7 @@ impl App {
         let Some(w) = self.widget_by_id(id).cloned() else { return };
         let at = self.widget_rect(&w);
         let look = self.look(&w);
-        let field = Rect::new(at.x + PAD + 14.0, at.y + 6.0, at.w - 2.0 * PAD - 14.0 - 64.0, HEAD_H - 12.0);
+        let field = Rect::new(at.x + PAD + 17.0, at.y + 6.0, at.w - 2.0 * PAD - 17.0 - 64.0, HEAD_H - 12.0);
         let title = w.opt("title").to_string();
         self.widget_edit_open(&w, EditWhat::Title, field, (6.0, 0.0), &title, 13.5, &look);
     }
@@ -505,12 +707,16 @@ impl App {
                 let t = text.trim_end().replace("\r\n", "\n");
                 if self.widget_by_id(id).is_some_and(|w| w.opt("note") != t) {
                     self.widget_set_opt(id, "edited", &unix_now().to_string());
+                    self.widget_set_opt(id, "note", &t);
+                    self.finish_edit(id, what);
                 }
-                self.widget_set_opt(id, "note", &t);
             }
             EditWhat::Title => {
                 let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                self.widget_set_opt(id, "title", &t);
+                if self.widget_by_id(id).is_some_and(|w| w.opt("title") != t) {
+                    self.widget_set_opt(id, "title", &t);
+                    self.finish_edit(id, what);
+                }
             }
             EditWhat::Task(i) => {
                 let Some(w) = self.widget_by_id(id) else { return };
@@ -528,7 +734,15 @@ impl App {
                     None if !t.is_empty() => v.push((false, t)),
                     _ => return,
                 }
-                self.widget_set_opt(id, "items", &store(&v));
+                let updated = store(&v);
+                if updated == w.opt("items") {
+                    return;
+                }
+                self.widget_set_opt(id, "items", &updated);
+                if !text.trim().is_empty() {
+                    let row = i.unwrap_or_else(|| v.len() - 1);
+                    self.finish_edit(id, EditWhat::Task(Some(row)));
+                }
                 if i.is_none() {
                     // (The new one in view.)
                     let shown = self.todo_shown(id);
@@ -545,7 +759,7 @@ impl App {
     fn todo_shown(&self, id: u32) -> Vec<usize> {
         let Some(w) = self.widget_by_id(id) else { return vec![] };
         let hide = on(w, "hidedone", false);
-        items(w).iter().enumerate().filter(|(_, (d, _))| !(hide && *d)).map(|(i, _)| i).collect()
+        task_lines(w.opt("items")).enumerate().filter(|(_, (d, _))| !(hide && *d)).map(|(i, _)| i).collect()
     }
 
     /// How many rows fit (the "Add a task" row among them).
@@ -578,7 +792,12 @@ impl App {
         let fit = self.todo_fit(w.id);
         let all: Vec<Option<usize>> = shown.into_iter().map(Some).chain(std::iter::once(None)).collect();
         let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min(all.len().saturating_sub(fit));
-        all.into_iter().skip(off).take(fit).enumerate().map(|(k, i)| (HEAD + k as f32 * row_h(w), i)).collect()
+        let drag = self.todo_dragged(w.id).map(|d| (d.slot, d.gap.at(Instant::now())));
+        all.into_iter().skip(off).take(fit).enumerate().map(|(k, i)| {
+            let shift = drag.filter(|(slot, _)| i.is_some() && *slot != off + k)
+                .map_or(0.0, |(slot, gap)| gap_offset(off + k, slot, gap));
+            (HEAD + (k as f32 + shift) * row_h(w), i)
+        }).collect()
     }
 
     pub(super) fn todo_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -599,11 +818,20 @@ impl App {
 
     pub(super) fn paint_todo(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
-        let all = items(w);
+        let all: Vec<_> = task_lines(w.opt("items")).collect();
         let left = all.iter().filter(|(d, _)| !d).count();
         let title = if w.opt("title").is_empty() { deskboxes_i18n::t(l, deskboxes_i18n::S::WToDo) } else { w.opt("title") };
-        let count = left > 0 && on(w, "count", true);
-        let width = rc.w - 2.0 * PAD - if count { 40.0 } else { 0.0 };
+        let count = Count { left, total: all.len() };
+        let now = Instant::now();
+        let meter = self.wid.feedback.get(&w.id).and_then(|f| f.meter)
+            .filter(|m| m.after == count && m.fill.phase(now) < 1.0 && self.moves(w));
+        let (old, phase, progress) = meter.map_or((count, 1.0, count.progress()), |m| (m.before, m.badge_phase(now), m.fill.at(now)));
+        let t = super::ease_in_out(phase);
+        let visible = |n: usize| if n == 0 { 0.0 } else { 1.0 };
+        let opacity = |from, to| visible(from) * (1.0 - t) + visible(to) * t;
+        let badge = if on(w, "count", true) { opacity(old.left, left) } else { 0.0 };
+        // Keep the heading still while the badge enters or leaves.
+        let width = rc.w - 2.0 * PAD - if on(w, "count", true) { 40.0 } else { 0.0 };
         let icon = if width >= 160.0 {
             self.glyph(dc, "\u{E8FD}", 16.0, PAD + 8.0, 24.0, look.accent)?;
             24.0
@@ -611,24 +839,37 @@ impl App {
             0.0
         };
         self.text(dc, title, Face::Text, 15.0, 600, PAD + icon, 29.0, 0.0, width - icon, look.fg)?;
-        if count {
-            let n = left.to_string();
-            let tw = self.text_width(&n, Face::Text, 11.5, 600);
-            let pw = (tw + 14.0).max(22.0);
-            let pill = Rect::new(rc.w - PAD - pw, 15.0, pw, 20.0);
-            r::fill_round(dc, super::gfx::rf(pill), 10.0, look.accent)?;
-            self.text(dc, &n, Face::Text, 11.5, 600, pill.x + pw / 2.0, 29.0, 0.5, pw, look.on_accent)?;
+        if badge > 0.0 {
+            let label = left.to_string();
+            let last = if left != old.left { old.left.to_string() } else { String::new() };
+            let width = |s: &str| (self.text_width(s, Face::Text, 11.5, 600) + 14.0).max(22.0);
+            let pw = width(&label);
+            let pw = if left != old.left { pw * t + width(&last) * (1.0 - t) } else { pw };
+            let cx = rc.w - PAD - pw * 0.5;
+            let pulse = if left != old.left { 4.0 * t * (1.0 - t) } else { 0.0 };
+            let h = 10.0 + pulse - 2.0 * (1.0 - badge);
+            r::fill_round(dc, r::rect(cx - pw * 0.5, 25.0 - h, pw, h * 2.0), h, alpha(look.accent, badge))?;
+            let direction = if left < old.left { 1.0 } else { -1.0 };
+            let digit = |text, y, a| self.text(dc, text, Face::Text, 11.5, 600, cx, y, 0.5, 80.0, alpha(look.on_accent, a));
+            if old.left != left && old.left > 0 {
+                digit(&last, 29.0 - direction * t * 5.0, 1.0 - t)?;
+            }
+            if left > 0 {
+                if old.left == left {
+                    digit(&label, 29.0, 1.0)?;
+                } else {
+                    digit(&label, 29.0 + direction * (1.0 - t) * 5.0, t)?;
+                }
+            }
         }
-        if !all.is_empty() {
-            let done = (all.len() - left) as f32 / all.len() as f32;
-            super::widget_bar(dc, Rect::new(PAD, 40.0, rc.w - 2.0 * PAD, 3.0), done, look.accent, look)?;
+        let track = opacity(old.total, all.len());
+        if track > 0.0 {
+            let h = 3.0 * track;
+            super::widget_bar(dc, Rect::new(PAD, 41.5 - h * 0.5, rc.w - 2.0 * PAD, h), progress, look.accent, look)?;
         }
         let rh = row_h(w);
         let fs = if size_of(w) == "s" { 13.0 } else { 13.5 };
-        let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         let editing = self.editing(w.id);
-        let pop = self.wid.todo_pop.get(&w.id).copied();
-        let pop_t = if self.moves(w) { self.anim_t(w.id, "check") } else { 1.0 };
         let sh = self.shapes()?;
         let rows = self.todo_rows(w);
         // A dragged task: its place is left open, and it is drawn last, where the pointer has it.
@@ -643,11 +884,8 @@ impl App {
         for (y, i, held) in &draw {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(PAD - 6.0, y + 2.0, rc.w - 2.0 * PAD + 12.0, rh - 4.0);
-            let lit = !*held && dragged.is_none() && match (i, hov) {
-                (Some(i), Some(Part::Row(j) | Part::Check(j) | Part::Del(j))) => *i == j,
-                (None, Some(Part::Setup)) => true,
-                _ => false,
-            };
+            let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };
+            let saved = self.edit_glow(w.id, EditWhat::Task(*i));
             if *held {
                 // Lifted: a card of the list's own glass, a little lighter, with a hairline.
                 r::fill_round(dc, super::gfx::rf(row), 6.0, {
@@ -655,56 +893,48 @@ impl App {
                     mix(base, if look.light { rgba(255, 255, 255, 0.96) } else { Color { a: 0.96, ..look.fg } }, if look.light { 0.7 } else { 0.14 })
                 })?;
                 r::stroke_round(dc, super::gfx::rf(row.inflate(-0.5)), 6.0, alpha(look.fg, 0.16), 1.0)?;
-            } else if lit {
-                r::fill_round(dc, super::gfx::rf(row), 6.0, alpha(look.fg, 0.07))?;
+            } else if hot + saved > 0.0 {
+                let bg = mix(alpha(look.fg, 0.07 * hot), alpha(look.accent, 0.18), saved);
+                r::fill_round(dc, super::gfx::rf(row), 6.0, bg)?;
             }
             let cx = PAD + 9.0;
             match i {
                 None => {
+                    self.glyph(dc, "\u{E710}", 12.0, cx, mid, look.accent)?;
                     if editing == Some(EditWhat::Task(None)) {
                         continue;
                     }
-                    self.glyph(dc, "\u{E710}", 12.0, cx, mid, look.accent)?;
                     self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WAddATask), Face::Text, fs, 400, PAD + 26.0, mid + fs * 0.36, 0.0, rc.w - 2.0 * PAD - 26.0, look.accent)?;
                 }
                 Some(i) => {
-                    let (done, t) = &all[*i];
-                    // The check box: a ring, or filled with a tick (springing in once ticked).
-                    let k = if pop == Some(*i) { ease_out_back(pop_t) } else { 1.0 };
-                    if *done {
-                        let rad = 9.0 * k.max(0.0);
-                        r::fill_round(dc, r::rect(cx - rad, mid - rad, 2.0 * rad, 2.0 * rad), rad, look.accent)?;
-                        let tick = [(cx - 4.0, mid + 0.2), (cx - 1.2, mid + 3.0), (cx + 4.2, mid - 3.0)];
-                        let g = polyline(&self.gpu.factory, &tick, false)?;
-                        super::gfx::stroke_c(dc, &g, alpha(look.on_accent, k.clamp(0.0, 1.0)), 1.6, &sh.round)?;
-                    } else {
-                        let ring = if lit && matches!(hov, Some(Part::Check(_))) { look.fg } else { look.fg2 };
-                        r::stroke_round(dc, r::rect(cx - 8.5, mid - 8.5, 17.0, 17.0), 8.5, ring, 1.4)?;
-                    }
+                    let (done, t) = all[*i];
+                    let amount = self.check_amount(w.id, *i, done);
+                    self.paint_check(dc, (cx, mid), CheckShape::Task, amount, self.widget_hot(w.id, Part::Check(*i)), look)?;
                     if editing == Some(EditWhat::Task(Some(*i))) {
                         continue;
                     }
-                    let c = if *done { look.fg3 } else { look.fg };
+                    let c = mix(look.fg, look.fg3, amount);
                     let x = PAD + 26.0;
-                    let room = rc.w - x - PAD - if lit { DEL_W } else { 0.0 };
+                    // Reserve the delete button so long labels don't rewrap on hover.
+                    let room = rc.w - x - PAD - DEL_W;
                     let tw = self.text(dc, t, Face::Text, fs, 400, x, mid + fs * 0.36, 0.0, room, c)?;
-                    if *done {
-                        seg(dc, x, mid - 0.5, x + tw * if pop == Some(*i) { pop_t.min(1.0) } else { 1.0 }, mid - 0.5, look.fg3, 1.2, &sh.round)?;
+                    if amount > 0.0 {
+                        seg(dc, x, mid - 0.5, x + tw.min(room) * amount, mid - 0.5, alpha(look.fg3, amount), 1.2, &sh.round)?;
                     }
-                    // Pointed at: a cross at its end deletes it.
-                    if lit {
-                        let on_it = matches!(hov, Some(Part::Del(_)));
+                    if hot > 0.0 {
+                        let cross = self.widget_hot(w.id, Part::Del(*i));
                         let b = Rect::new(rc.w - PAD - DEL_W + 5.0, mid - 11.0, 22.0, 22.0);
-                        if on_it {
-                            r::fill_round(dc, super::gfx::rf(b), 5.0, alpha(look.fg, 0.1))?;
+                        if cross > 0.0 {
+                            r::fill_round(dc, super::gfx::rf(b), 5.0, alpha(look.fg, 0.1 * cross))?;
                         }
-                        self.glyph(dc, "\u{E711}", 10.0, b.x + b.w / 2.0, mid, if on_it { look.fg } else { look.fg2 })?;
+                        let ink = alpha(mix(look.fg2, look.fg, cross), hot);
+                        self.glyph(dc, "\u{E711}", 10.0, b.x + b.w / 2.0 + (1.0 - hot) * 3.0, mid, ink)?;
                     }
                 }
             }
         }
         // More above or below: a thin line at that edge.
-        let shown = self.todo_shown(w.id).len() + 1;
+        let shown = if on(w, "hidedone", false) { left } else { all.len() } + 1;
         if shown > rows.len() {
             let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min(shown - rows.len());
             if off > 0 {
@@ -746,8 +976,8 @@ impl App {
             self.widget_edit_close(true);
         }
         let Some(v) = self.widget_by_id(id).and_then(|w| without(items(w), i, &text)) else { return };
-        self.wid.todo_pop.remove(&id);
         let s = store(&v);
+        self.tasks_changing(id, &s);
         self.change_layout(|l, _| {
             if let Some(w) = l.widget_mut(id) {
                 if s.is_empty() {
@@ -768,10 +998,7 @@ impl App {
         t.0 = !t.0;
         let done = t.0;
         self.widget_set_opt(id, "items", &store(&v));
-        if done {
-            self.wid.todo_pop.insert(id, i);
-            self.anim_start(id, "check", POP_S);
-        }
+        self.animate_check(id, i, done);
     }
 
     /// Type a new task (at the list's end, scrolled into view).
@@ -789,9 +1016,9 @@ impl App {
         let look = self.look(&w);
         let text = i.and_then(|i| items(&w).get(i).map(|t| t.1.clone())).unwrap_or_default();
         let fs = if size_of(&w) == "s" { 13.0 } else { 13.5 };
-        // The whole row, as wide as its highlight.
-        let field = Rect::new(at.x + PAD - 6.0, at.y + y + 2.0, at.w - 2.0 * PAD + 12.0, row_h(&w) - 4.0);
-        self.widget_edit_open(&w, EditWhat::Task(i), field, (10.0, 0.0), &text, fs, &look);
+        // Keep the text baseline and leading edge in place, leaving the check visible.
+        let field = Rect::new(at.x + PAD + 20.0, at.y + y + 2.0, at.w - 2.0 * PAD - 14.0, row_h(&w) - 4.0);
+        self.widget_edit_open(&w, EditWhat::Task(i), field, (6.0, 0.0), &text, fs, &look);
     }
 
     /// The pointer moved while a task is held: past a few pixels it is dragged, its row following
@@ -801,7 +1028,7 @@ impl App {
         let Some(w) = self.widget_by_id(id).filter(|w| w.kind == "todo").cloned() else { return false };
         let at = self.widget_rect(&w);
         let rh = row_h(&w);
-        let task = match (held, part) {
+        let mut task = match (held, part) {
             (Some(t), _) => t,
             (None, Some(Part::Row(i) | Part::Check(i))) => {
                 if (p.x - start.x).abs().max((p.y - start.y).abs()) <= 4.0 {
@@ -814,8 +1041,9 @@ impl App {
                 if self.editing(w.id).is_some() {
                     self.widget_edit_close(true);
                 }
-                self.wid.hover_part = None;
-                TaskDrag { from: i, text, slot, y: top, grab: start.y - at.y - top }
+                self.set_widget_hover(Some((id, None)));
+                let gap = Tween::new(slot as f32, slot as f32, Instant::now(), 0.0);
+                TaskDrag { from: i, text, slot, gap, y: top, grab: start.y - at.y - top }
             }
             _ => return false,
         };
@@ -824,12 +1052,16 @@ impl App {
         let others = shown.len().saturating_sub(1);
         let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min((shown.len() + 1).saturating_sub(self.todo_fit(w.id)));
         let slot = (((y - HEAD) / rh).round().max(0.0) as usize + off).min(others);
-        let changed = slot != task.slot;
+        if slot != task.slot {
+            let duration = if self.moves(&w) { super::HOVER_S } else { 0.0 };
+            task.gap.retarget(slot as f32, Instant::now(), duration);
+            if duration > 0.0 {
+                self.anim_start(id, "gap", duration);
+            }
+            log::debug!("widget {}: task to {slot}", w.id);
+        }
         if let Some(pr) = self.wid.press.as_mut() {
             pr.task = Some(TaskDrag { slot, y, ..task });
-        }
-        if changed {
-            log::debug!("widget {}: task to {slot}", w.id);
         }
         self.widget_redraw();
         true
@@ -854,7 +1086,7 @@ impl App {
         if self.editing(id).is_some() {
             self.widget_edit_close(true);
         }
-        self.wid.todo_pop.remove(&id);
+        self.wid.feedback.remove(&id);
         let s = store(&v);
         self.change_layout(|l, _| {
             if let Some(w) = l.widget_mut(id) {
@@ -916,8 +1148,59 @@ impl App {
 mod tests {
     use super::*;
 
+    #[test]
+    fn checking_and_unchecking_interrupted_tasks_is_continuous() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mid = start + Duration::from_millis(60);
+        let end = mid + Duration::from_millis(250);
+        let partial = Count::read("0\tfirst\n1\tsecond\n");
+        let done = Count::read("1\tfirst\n1\tsecond");
+        assert_eq!(partial, Count { left: 1, total: 2 });
+        assert_eq!(done.progress(), 1.0);
+        let mut f = Feedback::default();
+        f.update(partial, done, start);
+        f.check(0, true, start);
+        let bar = f.meter.unwrap().fill.at(mid);
+        let badge = super::super::ease_in_out(f.meter.unwrap().badge_phase(mid));
+        let tick = f.checks[&0].at(mid);
+        assert!(bar > 0.5 && bar < 1.0);
+        assert!(tick > 0.0 && tick < 1.0);
+        f.update(done, partial, mid);
+        f.check(0, false, mid);
+        assert_eq!(super::super::ease_in_out(f.meter.unwrap().badge_phase(mid)), 1.0 - badge);
+        assert_eq!(f.meter.unwrap().fill.at(mid), bar);
+        assert_eq!(f.checks[&0].at(mid), tick);
+        assert_eq!(f.meter.unwrap().fill.at(end), 0.5);
+        assert_eq!(f.checks[&0].at(end), 0.0);
+    }
+
+    #[test]
+    fn changing_the_task_list_clears_old_row_motion() {
+        let now = Instant::now();
+        let mut f = Feedback::default();
+        f.check(0, false, now);
+        f.check(1, true, now);
+        assert_eq!(f.checks.len(), 2);
+        let empty = Count::read(" \n");
+        assert_eq!(empty.progress(), 0.0);
+        f.update(Count::read("first\n1\tsecond"), empty, now);
+        assert!(f.checks.is_empty());
+        assert_eq!(f.meter.unwrap().fill.to, 0.0);
+    }
+
     fn list(v: &[&str]) -> Vec<(bool, String)> {
         v.iter().map(|t| (false, t.to_string())).collect()
+    }
+
+    #[test]
+    fn only_rows_crossed_by_the_dragged_task_slide() {
+        // Moving the gap down from slot 1 to 2, then reversing halfway.
+        assert_eq!(gap_offset(0, 2, 1.0), 0.0);
+        assert_eq!(gap_offset(1, 2, 1.0), 1.0);
+        assert_eq!(gap_offset(3, 2, 1.0), 0.0);
+        assert_eq!(1.0 + gap_offset(1, 2, 1.5), 2.0 + gap_offset(2, 1, 1.5));
+        assert_eq!(gap_offset(2, 1, 1.0), 0.0);
     }
 
     #[test]

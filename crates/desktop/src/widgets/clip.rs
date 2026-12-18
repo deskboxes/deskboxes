@@ -439,13 +439,12 @@ impl App {
         }
         let capacity = visible_rows(rc.h, self.wid.clip.snapshot.message.is_some());
         let (offset, max) = self.clip_offset(w, capacity);
-        let hover = self.wid.hover.filter(|(id, _)| *id == w.id).and(self.wid.hover_part);
         for (i, row) in snapshot.rows.iter().skip(offset).take(capacity).enumerate() {
             let at = row_rect(rc, i);
-            let over = matches!(hover, Some(Part::Clip(id, _)) if id == row.id);
-            if over || row.pinned {
-                let fill = if over { look.line } else { super::gfx::alpha(look.accent, 0.1) };
-                r::fill_round(dc, super::rf(at), 6.0, fill)?;
+            let over = self.widget_hot(w.id, Part::Clip(row.id, false));
+            if over > 0.0 || row.pinned {
+                let base = if row.pinned { super::gfx::alpha(look.accent, 0.1) } else { super::gfx::alpha(look.line, 0.0) };
+                r::fill_round(dc, super::rf(at), 6.0, super::gfx::mix(base, look.line, over))?;
             }
             let pad = if rc.w >= 200.0 {
                 self.glyph(dc, "\u{E8A5}", 13.0, at.x + 14.0, at.y + 13.0, if row.pinned { look.accent } else { look.fg2 })?;
@@ -454,10 +453,10 @@ impl App {
                 5.0
             };
             self.text(dc, &row.preview, Face::Text, 12.5, 400, at.x + pad, at.y + 17.0, 0.0, at.w - pad - 28.0, look.fg)?;
-            let ink = if hover == Some(Part::Clip(row.id, true)) { look.fg } else if row.pinned { look.accent } else { look.fg3 };
+            let ink = super::gfx::mix(if row.pinned { look.accent } else { look.fg3 }, look.fg, self.widget_hot(w.id, Part::Clip(row.id, true)));
             self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, at.y + 13.0, ink)?;
         }
-        self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), hover == Some(Part::Tool(0)), look)?;
+        self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), self.widget_hot(w.id, Part::Tool(0)), look)?;
         if let Some(message) = snapshot.message {
             self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 63.0, rc.w - 24.0, 28.0), look)?;
         }
