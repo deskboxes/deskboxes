@@ -802,10 +802,11 @@ impl App {
             if a <= 0.0 {
                 continue;
             }
-            self.privacy_as.set(as_on);
             if a < 1.0 {
                 r::push_layer(dc, rf(self.widget_rect(w)), a)?;
             }
+            // Only override privacy for the paint itself, after fallible layer setup.
+            let previous = self.privacy_as.replace(as_on);
             let r = if look.bg == Bg::None && shadow && !look.light {
                 let mut sig = self.content_sig(w);
                 if self.in_sidebar(w.id) {
@@ -818,7 +819,7 @@ impl App {
             if a < 1.0 {
                 r::pop_layer(dc);
             }
-            self.privacy_as.set(None);
+            self.privacy_as.set(previous);
             res = res.and(r);
         }
         res

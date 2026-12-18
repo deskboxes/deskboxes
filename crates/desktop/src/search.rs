@@ -1570,7 +1570,7 @@ impl App {
             .boxes
             .iter()
             .filter(|b| !b.is_folder() && !self.settings.lock_all)
-            .flat_map(|b| b.tabs.iter().enumerate().filter(move |(i, _)| !b.settings_for(*i).locks.icons).flat_map(|(_, t)| t.items.iter()))
+            .flat_map(|b| b.tabs.iter().enumerate().filter(move |(i, _)| !b.settings_for(*i).icons_locked()).flat_map(|(_, t)| t.items.iter()))
             .collect();
         let loose_ok = !self.settings.lock_all;
         self.search
@@ -1584,7 +1584,7 @@ impl App {
     /// The boxes the matches can be moved to.
     fn move_targets(&self) -> Vec<(u32, usize)> {
         self.layout.boxes.iter().filter(|b| !b.is_folder() && !self.settings.lock_all)
-            .flat_map(|b| (0..b.tabs.len()).filter(move |i| !b.settings_for(*i).locks.icons).map(move |i| (b.id, i)))
+            .flat_map(|b| (0..b.tabs.len()).filter(move |i| !b.settings_for(*i).icons_locked()).map(move |i| (b.id, i)))
             .collect()
     }
 
@@ -1860,7 +1860,7 @@ impl App {
         let Some(b) = self.box_by_id(id) else { return };
         let Some(target) = b.tabs.get(index) else { return };
         let keys: Vec<ItemKey> = self.movable_matches().into_iter().filter(|k| !target.items.contains(k)).collect();
-        if keys.is_empty() || b.settings_for(index).locks.icons || !self.icons_movable(&keys, None) {
+        if keys.is_empty() || b.settings_for(index).icons_locked() || !self.icons_movable(&keys, None) {
             self.search.picking = false;
             return;
         }

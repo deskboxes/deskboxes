@@ -3286,7 +3286,7 @@ impl App {
     /// The lock in a locked box's title: where + would be when its tabs are locked, else left of
     /// the roll-up and menu buttons (or +).
     pub fn title_lock_rect(&self, b: &BoxModel) -> Option<Rect> {
-        if !(self.settings.lock_all || b.locks.any()) {
+        if !(self.settings.lock_all || b.locks().any()) {
             return None;
         }
         let a = self.header_add_rect(b);
@@ -3342,7 +3342,7 @@ impl App {
             return;
         }
         let Some(b) = self.box_by_id(id) else { return };
-        let (open, itself, rolled) = (self.want_open(b), self.rolls_up(b), b.rolled_up);
+        let (open, itself, rolled) = (self.want_open(b), self.rolls_up(b), b.rolled_up());
         if !itself && self.auto_edge(b) {
             self.toggle_box_roll_mode(id);
             self.invalidate();
@@ -3355,7 +3355,7 @@ impl App {
         if want != rolled {
             self.change_layout(|l, _| {
                 if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                    b.rolled_up = want;
+                    b.set_rolled_up(want);
                 }
             });
         }
@@ -3379,7 +3379,7 @@ impl App {
         if self.settings.lock_all {
             deskboxes_core::model::BoxLocks::ALL
         } else {
-            b.locks
+            b.locks()
         }
     }
 
@@ -3396,7 +3396,7 @@ impl App {
         // Search results can include icons from inactive boxes. Check the owner
         // of each icon, even when a sibling happens to be visible.
         let locked = self.layout.boxes.iter().flat_map(|b| {
-            b.tabs.iter().enumerate().filter(move |(i, _)| b.settings_for(*i).locks.icons).flat_map(|(_, t)| t.items.iter())
+            b.tabs.iter().enumerate().filter(move |(i, _)| b.settings_for(*i).icons_locked()).flat_map(|(_, t)| t.items.iter())
         });
         if keys.len() <= 16 {
             return !locked.into_iter().any(|k| keys.contains(k));
@@ -4146,6 +4146,9 @@ impl App {
     /// A new tab in a box, its title being edited. A folder box's new tab shows the open tab's
     /// folder and is named after it, as in File Explorer.
     fn add_tab(&mut self, id: u32) {
+        if self.locks_of(id).tabs {
+            return;
+        }
         let folder = self.box_by_id(id).filter(|b| b.is_folder()).map(|b| b.folder_root().to_string());
         let title = match &folder {
             Some(f) => f.trim_end_matches('\\').rsplit('\\').next().unwrap_or("").to_string(),
@@ -5181,7 +5184,7 @@ impl App {
             .layout
             .boxes
             .iter()
-            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, b.stay_visible, &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color, &t.settings, t.accent_only)).collect::<Vec<_>>(), (&b.locks, crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
+            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, (b.stays_visible(), b.keep_open()), &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color, &t.settings, t.accent_only)).collect::<Vec<_>>(), (b.locks(), crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
         let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, &self.settings.privacy, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
@@ -5273,14 +5276,14 @@ impl App {
                     json!({ "id": tab.id, "title": tab.title, "folderPath": b.tab_now(i), "customStyle": custom,
                         "color": tab.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })
                 }).collect();
-                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stay_visible,
+                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stays_visible(),
                         // (At an edge where boxes roll up by themselves: whether this one is kept open.)
-                        "atEdge": self.auto_edge(b), "keepOpen": b.edge_roll_disabled,
+                        "atEdge": self.auto_edge(b), "keepOpen": b.keep_open(),
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
                         "fill": hex(self.box_look(b)), "light": self.box_is_light(b), "active": b.active_tab,
                         "tabs": members,
                         // (Box settings: what its menus showed.)
-                        "locks": { "position": b.locks.position, "size": b.locks.size, "icons": b.locks.icons, "tabs": b.locks.tabs },
+                        "locks": b.locks(),
                         "view": crate::views::preset_of(b), "folderPath": b.folder_now(), "inSub": b.is_folder() && b.tab_in_sub(b.active_tab),
                         "cats": self.box_cats(b), "tabId": b.tabs.get(b.active_tab).map(|t| t.id).unwrap_or(0), "newHere": b.tabs.get(b.active_tab).map(|t| self.layout.new_items_to == Some(t.id)).unwrap_or(false) })
             })
@@ -5987,11 +5990,7 @@ impl App {
                 let on = val.as_bool().unwrap_or(false);
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        let settings = b.settings_for_mut(tab_index);
-                        settings.edge_roll_disabled = on;
-                        if on {
-                            settings.rolled_up = false;
-                        }
+                        b.set_keep_open(tab_index, on);
                     }
                 });
             }
@@ -5999,7 +5998,7 @@ impl App {
                 let on = val.as_bool().unwrap_or(false);
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        b.settings_for_mut(tab_index).stay_visible = on;
+                        b.set_stay_visible(tab_index, on);
                     }
                 });
             }
@@ -6232,7 +6231,7 @@ impl App {
         }
         if let [one] = items {
             // A folder in a folder box: open it in a new tab of that box (as Explorer's).
-            let in_fb = self.items.values().find(|i| i.parsing_name == *one).and_then(|i| self.folder_to_open(&i.key)).is_some();
+            let in_fb = self.items.values().find(|i| i.parsing_name == *one).and_then(|i| self.folder_to_open(&i.key)).is_some_and(|(id, _)| !self.locks_of(id).tabs);
             if in_fb && self.can_show_folder(one) {
                 v.push(json!({ "id": "dbx.opennewtab", "text": t(self.lang, S::OpenNewTab), "glyph": "\u{E8A7}", "placement": "top" }));
             }
@@ -6267,7 +6266,7 @@ impl App {
         if b.is_folder() {
             push(json!({ "id": "dbx.folderexplore", "text": t(l, S::FolderOpenExplorer), "glyph": "\u{EC50}", "placement": "top" }));
         }
-        push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": b.locks.position && b.locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
+        push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": locks.position && locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
         push(json!({ "id": "dbx.removebox", "text": t(l, if b.tabs.len() > 1 { S::RemoveBoxGroup } else { S::RemoveBoxShort }), "glyph": "\u{E74D}", "placement": "top" }));
         push(json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": Self::SETTINGS_GLYPH, "placement": "top" }));
         push(json!({ "separator": true, "placement": "top" }));
@@ -6903,7 +6902,7 @@ impl App {
                 }
             }
             "dbx.detachtab" => {
-                if let Some(id) = box_id {
+                if let Some(id) = box_id.filter(|id| !self.locks_of(*id).tabs) {
                     let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
                     if let Some(r) = self.box_by_id(id).map(|b| b.rect.offset(32.0, 32.0)) {
                         self.change_layout(|l, _| {
@@ -6957,7 +6956,7 @@ impl App {
                 if let Some(id) = box_id {
                     self.change_layout(|l, _| {
                         if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                            b.stay_visible = !b.stay_visible;
+                            b.set_stay_visible(b.active_tab, !b.stays_visible());
                         }
                     });
                 }
@@ -6991,27 +6990,27 @@ impl App {
                     let what = c.trim_start_matches("dbx.lock:").to_string();
                     self.change_layout(|l, _| {
                         if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                            // In place: where it is and its size, together.
-                            if what == "place" {
-                                let on = !(b.locks.position && b.locks.size);
-                                b.locks.position = on;
-                                b.locks.size = on;
-                                return;
+                            let mut locks = b.locks();
+                            match what.as_str() {
+                                "place" => {
+                                    let on = !(locks.position && locks.size);
+                                    locks.position = on;
+                                    locks.size = on;
+                                }
+                                "position" => locks.position = !locks.position,
+                                "size" => locks.size = !locks.size,
+                                "icons" => locks.icons = !locks.icons,
+                                "tabs" => locks.tabs = !locks.tabs,
+                                _ => return,
                             }
-                            let f = match what.as_str() {
-                                "position" => &mut b.locks.position,
-                                "size" => &mut b.locks.size,
-                                "icons" => &mut b.locks.icons,
-                                _ => &mut b.locks.tabs,
-                            };
-                            *f = !*f;
+                            b.set_locks(locks);
                         }
                     });
                 }
             }
             "dbx.opennewtab" => {
                 let target = self.sel.focus.clone().or_else(|| self.sel.set.iter().next().cloned()).and_then(|k| self.folder_to_open(&k));
-                if let Some((id, path)) = target {
+                if let Some((id, path)) = target.filter(|(id, _)| !self.locks_of(*id).tabs) {
                     let mut ix = None;
                     let style = self.settings.default_style.clone();
                     self.change_layout(|l, _| ix = layout::open_in_new_tab(l, id, &path, style));
@@ -7028,7 +7027,7 @@ impl App {
                 }
             }
             "dbx.removetab" => {
-                if let Some(id) = box_id {
+                if let Some(id) = box_id.filter(|id| !self.locks_of(*id).tabs) {
                     let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
                     let before = self.box_by_id(id).map(|b| b.tabs.len());
                     self.change_layout(|l, g| {

@@ -1316,6 +1316,56 @@ mod tests {
     }
 
     #[test]
+    fn frame_follows_all_members_but_icon_locks_and_detached_boxes_stay_independent() {
+        let mut l = MonitorLayout::default();
+        let id = create_box(&mut l, Rect::default(), "A", BoxStyle::default());
+        let b = &mut l.boxes[0];
+        b.set_locks(BoxLocks { position: true, size: true, icons: true, tabs: false });
+        b.set_stay_visible(0, true);
+        b.toggle_roll_up(false);
+        add_tab(&mut l, id, "B", BoxStyle::default()).unwrap();
+        let b = &mut l.boxes[0];
+        assert!(!b.locks().icons);
+        assert!(b.stays_visible() && b.rolls_up(false));
+        b.set_locks(BoxLocks { tabs: true, ..b.locks() });
+        b.active_tab = 0;
+        let mut l: MonitorLayout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        let b = &mut l.boxes[0];
+        assert_eq!(b.locks(), BoxLocks::ALL);
+        b.set_locks(BoxLocks { tabs: false, ..b.locks() });
+        b.active_tab = 1;
+        assert!(!b.locks().tabs);
+        assert!(b.locks().position && b.locks().size);
+        split_tab(&mut l, id, 1, Rect::default()).unwrap();
+        assert!(l.boxes[0].locks().icons && l.boxes[0].stays_visible());
+        assert_eq!(l.boxes[1].locks(), BoxLocks::default());
+        assert!(!l.boxes[1].stays_visible() && !l.boxes[1].rolls_up(false));
+    }
+
+    #[test]
+    fn a_sibling_can_clear_shared_settings_even_when_the_old_base_is_locked() {
+        let mut l = MonitorLayout::default();
+        let id = create_box(&mut l, Rect::default(), "A", BoxStyle::default());
+        let other = create_box(&mut l, Rect::default(), "B", BoxStyle::default());
+        assert!(combine(&mut l, other, id));
+        let b = &mut l.boxes[0];
+        b.set_locks(BoxLocks::ALL);
+        b.set_stay_visible(1, true);
+        b.set_keep_open(1, true);
+        b.active_tab = 0;
+        assert!(b.keep_open() && !b.rolls_up(true));
+        b.toggle_roll_up(true);
+        b.set_locks(BoxLocks::default());
+        b.set_stay_visible(0, false);
+        b.active_tab = 1;
+        assert!(b.rolls_up(true) && !b.stays_visible());
+        assert_eq!(b.locks(), BoxLocks { icons: true, ..Default::default() });
+        b.base.locks = BoxLocks::ALL;
+        b.tabs[0].settings = Some(BoxSettings::default());
+        assert!(!b.locks().tabs);
+    }
+
+    #[test]
     fn new_boxes_use_defaults_and_tab_accents_never_replace_box_colors() {
         let mut l = MonitorLayout::default();
         let style = BoxStyle { blur: 23.0, ..Default::default() };
