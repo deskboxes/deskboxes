@@ -103,7 +103,38 @@ struct EditorPaint {
     colors: Colors,
     brush: HBRUSH,
     monitor: isize,
-    start: Option<Instant>,
+    focus: Focus,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Focus {
+    #[default]
+    Pending,
+    Opening(Instant),
+    Done,
+}
+
+impl Focus {
+    fn moving(self) -> bool {
+        !matches!(self, Self::Done)
+    }
+
+    /// Advance only when painting the strip, so its final frame cannot be
+    /// consumed by a toolbar-only update. Return the inset at each end.
+    fn inset(&mut self, now: Instant, motion: bool, width: i32) -> i32 {
+        let start = match *self {
+            Self::Pending => now,
+            Self::Opening(start) => start,
+            Self::Done => return 0,
+        };
+        let phase = now.saturating_duration_since(start).as_secs_f32() / OPEN_S;
+        if !motion || phase >= 1.0 {
+            *self = Self::Done;
+            return 0;
+        }
+        *self = Self::Opening(start);
+        (width as f32 * 0.5 * (1.0 - focus_extent(phase))).round() as i32
+    }
 }
 
 struct ButtonMotion {
@@ -179,10 +210,13 @@ fn register() {
 pub(crate) fn widget_edit_frame() {
     let Some(state) = EDITOR.with(|v| *v.borrow()) else { return };
     unsafe {
-        let mut r = RECT::default();
-        let _ = GetClientRect(state.frame, &mut r);
-        r.top = r.bottom - state.colors.line;
-        let _ = InvalidateRect(Some(state.frame), Some(&r), false);
+        // Toolbar hover never owns the bottom edge of the editor.
+        if state.focus.moving() {
+            let mut r = RECT::default();
+            let _ = GetClientRect(state.frame, &mut r);
+            r.top = r.bottom - state.colors.line;
+            let _ = InvalidateRect(Some(state.frame), Some(&r), false);
+        }
         if BAR.with(|bar| bar.borrow().is_some()) {
             bar_redraw(state.frame, false);
         }
@@ -310,11 +344,13 @@ impl App {
             }
             OLD_PROC.with(|o| o.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize)));
             let monitor = crate::anim::monitor_of(frame);
-            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, start: None }));
+            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, focus: Focus::Pending }));
             let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUND;
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
             self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, since: Instant::now(), font, brush });
             let _ = ShowWindow(frame, SW_SHOWNOACTIVATE);
+            // Present the native text and frame together, before the next desktop frame.
+            let _ = RedrawWindow(Some(frame), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE);
             let _ = SetForegroundWindow(frame);
             let _ = SetFocus(Some(edit));
         }
@@ -956,25 +992,33 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(h, &mut ps);
-                if let Some(EditorPaint { colors: c, brush, monitor, .. }) = state {
+                if let Some(EditorPaint { colors: c, brush, monitor, mut focus, .. }) = state {
                     let mut r = RECT::default();
                     let _ = GetClientRect(h, &mut r);
-                    // The toolbar blits its own opaque background. Avoid a flash between
-                    // the background erase and the finished toolbar on every selection change.
-                    let top = BAR.with(|b| b.borrow().as_ref().map_or(0, |bar| bar.head));
-                    FillRect(dc, &RECT { top, ..r }, brush);
+                    // The toolbar, field background and focus strip own disjoint pixels.
+                    // Never clear the strip ahead of a Direct2D toolbar blit.
+                    let head = BAR.with(|b| b.borrow().as_ref().map_or(0, |bar| bar.head));
+                    let strip = RECT { top: r.bottom - c.line, ..r };
+                    if ps.rcPaint.bottom > head && ps.rcPaint.top < strip.top {
+                        FillRect(dc, &RECT { top: head, bottom: strip.top, ..r }, brush);
+                    }
+                    if ps.rcPaint.bottom > strip.top {
+                        let inset = focus.inset(Instant::now(), c.motion, r.right);
+                        EDITOR.with(|v| {
+                            if let Some(editor) = v.borrow_mut().as_mut() {
+                                editor.focus = focus;
+                            }
+                        });
+                        if inset > 0 {
+                            FillRect(dc, &RECT { right: inset, ..strip }, brush);
+                            FillRect(dc, &RECT { left: r.right - inset, ..strip }, brush);
+                        }
+                        let line = CreateSolidBrush(COLORREF(c.accent));
+                        FillRect(dc, &RECT { left: inset, right: r.right - inset, ..strip }, line);
+                        let _ = DeleteObject(line.into());
+                    }
                     let moving = paint_bar(dc, h, &c);
-                    let phase = if c.motion {
-                        EDITOR.with(|v| v.borrow_mut().as_mut().map_or(1.0, |s| {
-                            (s.start.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / OPEN_S).min(1.0)
-                        }))
-                    } else { 1.0 };
-                    let focus = focus_extent(phase);
-                    let inset = ((r.right as f32 * 0.5) * (1.0 - focus)).round() as i32;
-                    let line = CreateSolidBrush(COLORREF(c.accent));
-                    FillRect(dc, &RECT { left: inset, top: r.bottom - c.line, right: r.right - inset, ..r }, line);
-                    let _ = DeleteObject(line.into());
-                    crate::anim::editor_frames(if moving || phase < 1.0 { monitor } else { 0 });
+                    crate::anim::editor_frames(if moving || focus.moving() { monitor } else { 0 });
                 }
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
@@ -1276,6 +1320,26 @@ mod tests {
                 assert_eq!(previous, (0.0, 1.0));
             }
             assert!(tool_entry(0.25, count - 1, count).0 < tool_entry(0.25, 0, count).0);
+        }
+    }
+
+    #[test]
+    fn focus_stays_complete_across_toolbar_repaints() {
+        use std::time::Duration;
+        let start = Instant::now();
+        for width in [164, 299, 344, 524] {
+            let mut focus = Focus::Pending;
+            assert!(focus.inset(start, true, width) > 0);
+            let mid = focus.inset(start + Duration::from_millis(120), true, width);
+            assert!(mid > 0 && mid < width / 2);
+            assert!(focus.moving());
+            for ms in [260, 310, 460, 700] {
+                assert_eq!(focus.inset(start + Duration::from_millis(ms), true, width), 0);
+                assert!(!focus.moving());
+            }
+            let mut reduced = Focus::Pending;
+            assert_eq!(reduced.inset(start, false, width), 0);
+            assert!(!reduced.moving());
         }
     }
 
