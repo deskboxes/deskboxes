@@ -75,7 +75,6 @@ pub struct SideState {
     cold: Option<Instant>,
     point_since: Option<Instant>,
     away_since: Option<Instant>,
-    rpress: bool,
     /// Kept out while Settings customizes one of its widgets: since when, and whether Settings
     /// has been in front since.
     hold: Option<(Instant, bool)>,
@@ -534,7 +533,7 @@ impl App {
     /// Something going on in it keeps it out: a widget pressed (not carried: carried away, it
     /// rolls back), a text box, a menu.
     fn side_busy(&self) -> bool {
-        self.wid.press.as_ref().is_some_and(|p| p.moving.is_none()) || self.wid.edit.is_some() || self.menu_up() || self.wid.side.rpress || self.wid.side.hold.is_some() || matches!(self.drag, Drag::Bar { bar: Bar::Side, .. })
+        self.wid.press.as_ref().is_some_and(|p| p.moving.is_none()) || self.wid.edit.is_some() || self.menu_up() || self.side_menu_pending() || self.wid.side.hold.is_some() || matches!(self.drag, Drag::Bar { bar: Bar::Side, .. })
     }
 
     fn side_arm(&self, ms: u64) {
@@ -720,21 +719,9 @@ impl App {
         false
     }
 
-    pub fn side_rdown(&mut self, p: Pt) -> bool {
+    pub(crate) fn side_menu_at(&self, p: Pt) -> bool {
         let on_handle = !self.wid.side.open && self.side_handle_zone().is_some_and(|z| z.contains(p));
-        if on_handle || (self.side_covers(p) && self.widget_at(p).is_none()) {
-            self.wid.side.rpress = true;
-            return true;
-        }
-        false
-    }
-
-    pub fn side_rup(&mut self, p: Pt) -> bool {
-        if !std::mem::take(&mut self.wid.side.rpress) {
-            return false;
-        }
-        self.side_menu(p);
-        true
+        on_handle || (self.side_covers(p) && self.widget_at(p).is_none())
     }
 
     /// The wheel over it scrolls it, wherever the pointer is in it: only a long note or to-do list

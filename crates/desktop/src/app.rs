@@ -309,6 +309,15 @@ impl Motion {
     }
 }
 
+/// One target per right-button press. A menu opened immediately leaves nothing for button-up.
+enum RightMenu {
+    Search,
+    Sidebar,
+    Pages,
+    Widget(u32),
+    Surface(Hit),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Item {
@@ -819,6 +828,7 @@ pub struct App {
     /// A widget being carried out of the gallery (gallery.rs).
     pub gallery_drag: Option<crate::gallery::GalleryDrag>,
     pub pending_drop: Option<(Instant, Pt, Option<u32>)>,
+    right_menu: Option<RightMenu>,
     /// The drag Windows runs for our icons now was started with the right button.
     pub right_drag: bool,
     /// Our icons right-dragged and let go on the surface: (keys, start, where), for the drop menu
@@ -1841,6 +1851,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         settings_page: None,
         gallery_drag: None,
         pending_drop: None,
+        right_menu: None,
         right_drag: false,
         right_drop: None,
         setup_answer,
@@ -5393,7 +5404,7 @@ impl App {
                 "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "name": s.name, "rects": s.rects })).collect::<Vec<_>>(),
                 "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "rects": s.rects })).collect::<Vec<_>>(),
             },
-            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "liftBox": self.settings.extras.lift_box, "ctrlWheel": self.settings.extras.ctrl_wheel_size },
+            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "liftBox": self.settings.extras.lift_box, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
             "look": {
                 "titleBar": self.settings.look.title_bar,
                 "band": self.settings.look.band,
@@ -5742,6 +5753,10 @@ impl App {
                     "smoothScroll" => ex.smooth_scroll = on,
                     "dragCount" => ex.drag_count = on,
                     "liftBox" => ex.lift_box = on,
+                    "rightClick" => {
+                        let Ok(mode) = serde_json::from_value(val.clone()) else { return };
+                        ex.right_click = mode;
+                    }
                     "ctrlWheel" => ex.ctrl_wheel_size = on,
                     _ => {}
                 }
@@ -8792,76 +8807,105 @@ impl App {
         }
     }
 
-    fn on_rbutton_down(&mut self, p: Pt) {
-        self.hide_tip();
-        // A press: a let-go of the right button still to be swallowed was lost (the pages menu
-        // opened on the press took it): else this click would open no menu.
-        self.pages.swallow_up &= !2;
-        self.search.rpress = false;
-        if matches!(self.drag, Drag::Pill { .. }) {
-            self.pages.swallow_up |= 2;
-            return;
+    pub(crate) fn side_menu_pending(&self) -> bool {
+        matches!(self.right_menu, Some(RightMenu::Sidebar))
+    }
+
+    fn open_right_menu(&mut self, menu: RightMenu, p: Pt) {
+        match menu {
+            RightMenu::Search => self.pill_menu(p),
+            RightMenu::Sidebar => self.side_menu(p),
+            RightMenu::Pages => self.show_pages_menu(p),
+            RightMenu::Widget(id) => self.widget_menu(id, p),
+            RightMenu::Surface(hit) => self.surface_menu(hit, p, None),
         }
-        if self.above_click_outside(p) {
-            return;
-        }
-        self.search.rpress = self.on_field(p);
-        if self.search.rpress {
-            return;
-        }
-        if self.side_rdown(p) {
-            return;
-        }
-        if self.page_rbutton_down(p) {
-            return;
-        }
-        if self.on_pill(p) || self.box_search_field().is_some_and(|(id, f)| f.contains(p) && self.drop_box(p) == Some(id)) {
-            return;
-        }
-        if self.widget_rdown(p) {
-            return;
-        }
-        self.end_rename(true);
-        let hit = self.hit_test(p);
-        if let Hit::Item { key, .. } = &hit {
-            if !self.sel.is_selected(key) {
-                self.sel.select_only(key);
-            } else {
-                self.sel.focus = Some(key.clone());
-            }
-            self.prefetch(&hit);
-            // Moved before it is let go: a right-drag (Explorer's: Windows' drag, then a menu).
-            unsafe {
-                SetCapture(self.hwnd);
-            }
-            self.drag = Drag::RightPending { start: p };
-        } else if let Hit::Empty | Hit::BoxBody { .. } = hit {
-            // A band from the desktop selects loose icons; from inside a box, that box's (as the
-            // left button's does).
-            let scope = if let Hit::BoxBody { id } = hit { Some(id) } else { None };
-            self.sel.clear();
-            unsafe {
-                SetCapture(self.hwnd);
-            }
-            self.drag = Drag::RightRubber { start: p, cur: p, scope };
+    }
+
+    fn surface_menu(&mut self, hit: Hit, p: Pt, rect: Option<Rect>) {
+        if let Hit::Item { in_box, .. } = &hit {
+            self.item_box = *in_box;
         }
         self.invalidate();
+        self.show_menu(hit, p, false, rect);
+    }
+
+    fn on_rbutton_down(&mut self, p: Pt) {
+        self.hide_tip();
+        // Another window may have received the previous release.
+        self.pages.swallow_up &= !2;
+        self.right_menu = None;
+        if matches!(self.drag, Drag::Pill { .. }) || self.above_click_outside(p) {
+            return;
+        }
+        let mode = self.settings.extras.right_click;
+        let mut drag = None;
+        let menu = if self.on_field(p) {
+            RightMenu::Search
+        } else if self.side_menu_at(p) {
+            RightMenu::Sidebar
+        } else if self.page_pill_rect().is_some_and(|r| r.contains(p)) {
+            RightMenu::Pages
+        } else if self.page_rbutton_down(p) {
+            return;
+        } else if self.on_pill(p) || self.box_search_field().is_some_and(|(id, f)| f.contains(p) && self.drop_box(p) == Some(id)) {
+            RightMenu::Surface(self.hit_test(p))
+        } else if let Some(id) = self.widget_menu_at(p) {
+            RightMenu::Widget(id)
+        } else {
+            self.end_rename(true);
+            let hit = self.hit_test(p);
+            drag = match &hit {
+                Hit::Item { key, .. } => {
+                    if !self.sel.is_selected(key) {
+                        self.sel.select_only(key);
+                    } else {
+                        self.sel.focus = Some(key.clone());
+                    }
+                    // Auto checks the whole selection, including results in other boxes.
+                    let movable = match mode {
+                        RightClick::Auto if self.sel.set.len() == 1 => self.icons_movable(std::slice::from_ref(key), None),
+                        RightClick::Auto => self.icons_movable(&self.selected_in_order(), None),
+                        _ => true,
+                    };
+                    movable.then_some(Drag::RightPending { start: p })
+                }
+                Hit::Empty | Hit::BoxBody { .. } => {
+                    // Even when icons are locked, dragging a band can select them.
+                    self.sel.clear();
+                    let scope = if let Hit::BoxBody { id } = &hit { Some(*id) } else { None };
+                    Some(Drag::RightRubber { start: p, cur: p, scope })
+                }
+                Hit::Header { .. } | Hit::Edge { .. } => None,
+            };
+            RightMenu::Surface(hit)
+        };
+        if mode.opens_on_press(drag.is_some()) {
+            self.open_right_menu(menu, p);
+        } else if let Some(drag) = drag {
+            if let RightMenu::Surface(hit @ Hit::Item { .. }) = &menu {
+                self.prefetch(hit);
+            }
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.drag = drag;
+            self.invalidate();
+        } else {
+            self.right_menu = Some(menu);
+        }
     }
 
     fn on_rbutton_up(&mut self, p: Pt) {
-        let pill_pressed = std::mem::take(&mut self.search.rpress);
+        let pending = self.right_menu.take();
         if self.page_button_up(true) {
-            log::info!("right button let go: taken by a page gesture, no menu");
             return;
         }
-        if pill_pressed {
-            self.pill_menu(p);
+        if let Some(menu) = pending {
+            self.open_right_menu(menu, p);
             return;
         }
-        if self.side_rup(p) {
-            return;
-        }
-        if self.widget_rup(p) {
+        // Opening on press never armed a drag. Its release may arrive here or in the menu.
+        if !matches!(self.drag, Drag::RightPending { .. } | Drag::RightRubber { .. }) {
             return;
         }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
@@ -8869,9 +8913,6 @@ impl App {
             let _ = ReleaseCapture();
         }
         let mut hit = self.hit_test(p);
-        if let Hit::Item { in_box, .. } = &hit {
-            self.item_box = *in_box;
-        }
         let new_rect = match drag {
             Drag::RightRubber { start, cur, scope } => {
                 // Icons the band selected: their menu (Explorer's). None: the menu of where it
@@ -8890,8 +8931,7 @@ impl App {
             }
             _ => None,
         };
-        self.invalidate();
-        self.show_menu(hit, p, false, new_rect);
+        self.surface_menu(hit, p, new_rect);
     }
 
     fn on_wheel(&mut self, p: Pt, delta: i16, ctrl: bool) {

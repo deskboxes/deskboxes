@@ -142,6 +142,14 @@ Note what you see, and for timings whether it *felt* instant. The diagnostics ov
     On a 2560×1440 display at 100%, try
     `.\tools\menu-view-check.ps1 -Only desktop_background,txt -X 1864 -Y 900 -CheckPlacement`
     and repeat near the bottom right. The check allows for the native popup shadow.
+    In Settings › General › Right-click menus, check each mode in a temporary profile.
+    With Automatic (default), hold the right button on a box title, widget, search field
+    or locked icon. The menu should open while held and stay open once on release.
+    Over a movable icon or empty space, expect the menu on release. Drag an icon for
+    the drop menu and drag a rectangle to select icons, including inside a box.
+    On press opens all these menus immediately and disables right-button dragging.
+    On release waits everywhere. Check that left-button dragging works in every mode
+    and that the choice persists after restarting.
 24. Third-party entries on this PC: NanaZip, "Open in Terminal", the "App extensions" submenu
     and "Customize menu" (26H2).
 25. "Show more options" / Shift+right-click: the classic menu with all shell extensions.

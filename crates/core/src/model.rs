@@ -1728,7 +1728,28 @@ impl PrivacySettings {
     }
 }
 
-/// Small touches, each can be turned off (Settings › Look › Little touches).
+/// When the desktop should open a context menu for a right click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightClick {
+    Press,
+    Release,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl RightClick {
+    pub fn opens_on_press(self, can_drag: bool) -> bool {
+        match self {
+            Self::Auto => !can_drag,
+            Self::Press => true,
+            Self::Release => false,
+        }
+    }
+}
+
+/// General mouse controls and appearance preferences.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExtrasSettings {
@@ -1740,11 +1761,40 @@ pub struct ExtrasSettings {
     pub lift_box: bool,
     /// Ctrl + mouse wheel makes the icons bigger or smaller (as on Explorer's desktop).
     pub ctrl_wheel_size: bool,
+    pub right_click: RightClick,
 }
 
 impl Default for ExtrasSettings {
     fn default() -> Self {
-        ExtrasSettings { smooth_scroll: true, drag_count: true, lift_box: true, ctrl_wheel_size: true }
+        ExtrasSettings { smooth_scroll: true, drag_count: true, lift_box: true, ctrl_wheel_size: true, right_click: RightClick::Auto }
+    }
+}
+
+#[cfg(test)]
+mod right_click_tests {
+    use super::*;
+
+    #[test]
+    fn old_profiles_preserve_dragging_and_open_fixed_targets_on_press() {
+        for json in ["{}", r#"{"extras":{"ctrl_wheel_size":false}}"#] {
+            let mode = serde_json::from_str::<Settings>(json).unwrap().extras.right_click;
+            assert_eq!(mode, RightClick::Auto);
+            assert!(mode.opens_on_press(false));
+            assert!(!mode.opens_on_press(true));
+        }
+    }
+
+    #[test]
+    fn explicit_choices_apply_to_every_target_and_round_trip() {
+        for (mode, press) in [(RightClick::Press, true), (RightClick::Release, false)] {
+            let extras = ExtrasSettings { right_click: mode, ..Default::default() };
+            let saved = serde_json::to_value(extras).unwrap();
+            assert_eq!(saved["right_click"], if press { "press" } else { "release" });
+            let restored = serde_json::from_value::<ExtrasSettings>(saved).unwrap();
+            for can_drag in [true, false] {
+                assert_eq!(restored.right_click.opens_on_press(can_drag), press);
+            }
+        }
     }
 }
 

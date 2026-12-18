@@ -122,8 +122,6 @@ pub struct Search {
     pub open_t: Instant,
     /// Keep a width chosen while open until the next search opens.
     pub open_width: Option<f32>,
-    /// A right press started on the field.
-    pub rpress: bool,
     /// Since when non-matches are fading (a query was typed).
     pub dim_t: Option<Instant>,
     pub caret_on: bool,
@@ -189,7 +187,6 @@ impl Default for Search {
             open: false,
             open_t: past,
             open_width: None,
-            rpress: false,
             dim_t: None,
             caret_on: true,
             hi: None,

@@ -231,7 +231,6 @@ pub struct WidState {
     shadows: RefCell<HashMap<(usize, u32), (String, ID2D1CommandList)>>,
     shapes: RefCell<Option<gfx::Shapes>>,
     press: Option<Press>,
-    rpress: Option<u32>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
     /// The dragged widget easing into a snap.
@@ -1250,20 +1249,9 @@ impl App {
         }
     }
 
-    /// A press of the right button on a widget: its menu when let go.
-    pub fn widget_rdown(&mut self, p: Pt) -> bool {
-        if !self.over_widget_layer(p) {
-            return false;
-        }
-        let Some(id) = self.widget_at(p) else { return false };
-        self.wid.rpress = Some(id);
-        true
-    }
-
-    pub fn widget_rup(&mut self, p: Pt) -> bool {
-        let Some(id) = self.wid.rpress.take() else { return false };
-        self.widget_menu(id, p);
-        true
+    /// A box above the widget takes precedence, a loose icon below it does not.
+    pub(crate) fn widget_menu_at(&self, p: Pt) -> Option<u32> {
+        self.widget_at(p).filter(|_| self.over_widget_layer(p))
     }
 
     /// Whole notches the wheel has turned over widget `id` (down: positive).
@@ -1428,9 +1416,6 @@ impl App {
         self.wid.feedback.remove(&id);
         if self.wid.press.as_ref().is_some_and(|p| p.id == id) {
             self.wid.press = None;
-        }
-        if self.wid.rpress == Some(id) {
-            self.wid.rpress = None;
         }
         if self.wid.glide.as_ref().is_some_and(|(wid, _, _)| *wid == id) {
             self.wid.glide = None;
