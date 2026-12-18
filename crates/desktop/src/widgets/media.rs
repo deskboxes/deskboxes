@@ -79,8 +79,57 @@ impl PendingSeek {
 
 impl Playing {
     fn position(&self, wall_ms: i64) -> i64 {
-        let elapsed = if self.playing { wall_ms.saturating_sub(self.at) } else { 0 };
+        let elapsed = if self.playing { wall_ms.saturating_sub(self.at).max(0) } else { 0 };
         self.pos.saturating_add(elapsed).clamp(0, self.end.max(0))
+    }
+}
+
+/// Windows can keep returning the same (position, timestamp) across a skip or
+/// a pause. Keep that raw sample separate from our running clock, so cover
+/// updates and periodic reads cannot undo a restart or add back paused time.
+#[derive(Default)]
+struct Timeline {
+    sample: Option<(i64, i64)>,
+    carried_position: bool,
+    track_changed: bool,
+    pos: i64,
+    at: i64,
+    playing: bool,
+}
+
+impl Timeline {
+    fn sync(&mut self, n: &mut Playing, now: i64) {
+        let sample = (n.pos, n.at);
+        let same_position = self.sample.is_some_and(|(pos, _)| pos == n.pos);
+        if !same_position {
+            self.carried_position = false;
+        }
+        let new_song = std::mem::take(&mut self.track_changed);
+        if new_song && same_position && (n.pos != 0 || self.sample == Some(sample)) {
+            // Some players publish the last seek offset again under the new
+            // title, even with fresh timestamps on both pause and play. Ignore
+            // that exact offset until the player reports a different position.
+            self.carried_position = n.pos != 0;
+            self.pos = 0;
+            self.at = now;
+        } else if !self.carried_position && self.sample != Some(sample) {
+            // A changed position with the old stamp is a seek without its time.
+            self.pos = n.pos;
+            self.at = if n.at <= 0 || n.at > now || self.sample.is_some_and(|(_, at)| at == n.at) {
+                now
+            } else {
+                n.at
+            };
+        } else if n.playing != self.playing {
+            if self.playing {
+                self.pos = self.pos.saturating_add(now.saturating_sub(self.at).max(0));
+            }
+            self.at = now;
+        }
+        self.sample = Some(sample);
+        self.playing = n.playing;
+        n.pos = self.pos;
+        n.at = self.at;
     }
 }
 
@@ -207,6 +256,7 @@ struct Watcher {
     sid: String,
     props_at: i64,
     last: Option<Playing>,
+    timeline: Timeline,
     text: (String, String),
     art_key: String,
     /// The cover shown, by its bytes (0: none; None: not known).
@@ -315,7 +365,7 @@ fn hold(np: &mut Playing, asked: &mut Option<(bool, Instant)>, now: i64, t: Inst
         return true;
     }
     if np.playing {
-        np.pos += now - np.at;
+        np.pos = np.position(now);
     }
     np.playing = want;
     np.at = now;
@@ -346,7 +396,15 @@ impl Watcher {
             Cmd::Look { .. } | Cmd::ReloadArt | Cmd::Stop => return,
         };
         match r {
-            Ok(true) => {}
+            Ok(true) => {
+                // A deliberate seek can legitimately return to the discarded offset.
+                if let Cmd::Seek(ticks) = c {
+                    let start = self.last.as_ref().map_or(0, |n| n.start);
+                    if self.timeline.sample.is_some_and(|(pos, _)| pos.saturating_add(start) == ticks / 10_000) {
+                        self.timeline.carried_position = false;
+                    }
+                }
+            }
             // (Not done: clear `last` so `look()` reposts the real state to undo the optimistic click.)
             Ok(false) | Err(_) => {
                 if let Err(e) = r {
@@ -409,6 +467,7 @@ impl Watcher {
         let Some(s) = cur else {
             self.unhook_session();
             self.sid.clear();
+            self.timeline = Timeline::default();
             self.asked = None;
             self.art_again.clear();
             let first = !std::mem::replace(&mut self.looked, true);
@@ -428,6 +487,9 @@ impl Watcher {
                 s.PlaybackInfoChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| g())).ok(),
                 s.TimelinePropertiesChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| h())).ok(),
             ];
+            if sid != self.sid {
+                self.timeline = Timeline::default();
+            }
             self.sid = sid.clone();
             self.session = Some(s.clone());
             self.asked = None;
@@ -448,6 +510,7 @@ impl Watcher {
                 let key = format!("{sid}|{title}|{artist}|{}", p.AlbumTitle().map(|h| h.to_string()).unwrap_or_default());
                 let new_song = key != self.art_key;
                 if new_song {
+                    self.timeline.track_changed = true;
                     self.art_key = key;
                     self.art_again = COVER_AGAIN.iter().map(|d| t + *d).collect();
                 }
@@ -486,17 +549,16 @@ impl Watcher {
                 np.can_seek = c.IsPlaybackPositionEnabled().unwrap_or(false);
             }
         }
+        let now = unix_ms();
         if let Ok(t) = s.GetTimelineProperties() {
             let ms = |d: windows::Foundation::TimeSpan| d.Duration / 10_000;
             let start = t.StartTime().map(ms).unwrap_or(0);
             np.start = start;
-            np.end = t.EndTime().map(ms).unwrap_or(0) - start;
-            np.pos = t.Position().map(ms).unwrap_or(0) - start;
+            np.end = t.EndTime().map(ms).unwrap_or(0).saturating_sub(start);
+            np.pos = t.Position().map(ms).unwrap_or(0).saturating_sub(start);
             // (100 ns since 1601 → ms since 1970.)
-            np.at = t.LastUpdatedTime().map(|d| (d.UniversalTime - 116_444_736_000_000_000) / 10_000).unwrap_or(now);
-            if np.at <= 0 || np.at > now + 5_000 {
-                np.at = now;
-            }
+            np.at = t.LastUpdatedTime().map(|d| d.UniversalTime.saturating_sub(116_444_736_000_000_000) / 10_000).unwrap_or(0);
+            self.timeline.sync(&mut np, now);
         }
         let expired = hold(&mut np, &mut self.asked, now, t);
         if expired || Some(&np) != self.last.as_ref() || art.is_some() {
@@ -911,6 +973,92 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(pos: i64, at: i64) -> Playing {
+        Playing { playing: true, pos, at, end: 202_333, ..Default::default() }
+    }
+
+    #[test]
+    fn skipping_after_seeking_discards_the_old_offset_even_with_fresh_timestamps() {
+        let mut clock = Timeline::default();
+        let mut old = sample(154_421, 1_000);
+        old.end = 244_200;
+        clock.sync(&mut old, 1_100);
+        assert_eq!(old.position(1_100), 154_521);
+
+        clock.track_changed = true;
+        let mut next = sample(154_421, 2_000);
+        next.end = 258_506;
+        next.playing = false;
+        clock.sync(&mut next, 2_100);
+        assert_eq!(next.position(2_100), 0);
+        for at in [2_300, 3_000, 4_000] {
+            let mut update = sample(154_421, at);
+            update.end = 258_507;
+            update.playing = at >= 3_000;
+            clock.sync(&mut update, at);
+            assert_eq!(update.position(at), (at - 3_000).max(0));
+        }
+
+        // A real seek in the new song must still win, including a seek back
+        // to the same offset after a different position has been reported.
+        let mut seek = sample(35_000, 5_000);
+        clock.sync(&mut seek, 5_100);
+        assert_eq!(seek.position(5_100), 35_100);
+        let mut again = sample(154_421, 6_000);
+        clock.sync(&mut again, 6_100);
+        assert_eq!(again.position(6_100), 154_521);
+    }
+
+    #[test]
+    fn skipping_does_not_carry_elapsed_time_across_songs() {
+        let mut clock = Timeline::default();
+        let mut first = sample(0, 1_000);
+        clock.track_changed = true;
+        clock.sync(&mut first, 95_000);
+        assert_eq!(first.position(98_000), 97_000); // joining a track in progress
+        let mut next = sample(0, 1_000);
+        clock.track_changed = true;
+        clock.sync(&mut next, 98_000);
+        for now in [99_000, 101_000, 108_000, 128_000] {
+            let mut reread = sample(0, 1_000);
+            clock.sync(&mut reread, now);
+            assert_eq!(reread, next);
+        }
+        assert_eq!(next.position(133_000), 35_000);
+        let mut replay = sample(0, 133_000);
+        clock.sync(&mut replay, 133_100);
+        assert_eq!(replay.position(134_000), 1_000);
+    }
+
+    #[test]
+    fn stale_timeline_freezes_on_pause_and_excludes_paused_time() {
+        let mut clock = Timeline::default();
+        clock.track_changed = true;
+        clock.sync(&mut sample(0, 1_000), 10_000);
+        let mut paused = sample(0, 1_000);
+        paused.playing = false;
+        clock.sync(&mut paused, 21_000);
+        assert_eq!(paused.position(115_000), 20_000);
+        let mut resumed = sample(0, 1_000);
+        clock.sync(&mut resumed, 118_000);
+        assert_eq!(resumed.position(133_000), 35_000);
+    }
+
+    #[test]
+    fn position_changes_with_a_reused_or_missing_timestamp_apply_once() {
+        for stamp in [0, 1_000] {
+            let mut clock = Timeline::default();
+            clock.track_changed = true;
+            clock.sync(&mut sample(0, stamp), 1_000);
+            let mut seek = sample(35_000, stamp);
+            clock.sync(&mut seek, 98_000);
+            assert_eq!(seek.position(98_000), 35_000);
+            let mut reread = sample(35_000, stamp);
+            clock.sync(&mut reread, 108_000);
+            assert_eq!(reread.position(108_000), 45_000);
+        }
+    }
 
     #[test]
     fn a_pause_asked_for_shows_until_the_app_has_done_it() {
