@@ -496,12 +496,34 @@ fn codex(body: &Value, now: u64) -> Option<Usage> {
     })
 }
 
+// Assign slots from the configured services, never from the responses that happened
+// to arrive first. Both columns (or compact rows) keep their baselines while loading.
+fn service_slot(body: Rect, compact: bool, count: usize, i: usize) -> Rect {
+    if compact && count == 2 {
+        let height = ((body.h - 10.0) / 2.0).min(48.0);
+        let y = body.y + (body.h - 2.0 * height - 10.0) * 0.5;
+        Rect::new(12.0, y + i as f32 * (height + 10.0), body.w - 24.0, height)
+    } else {
+        let width = body.w / count as f32;
+        Rect::new(i as f32 * width + 12.0, body.y, width - 24.0, body.h)
+    }
+}
+
+// One row needs 20 DIPs for the label and meter, or 34 with a reset time.
+// Distribute spare space around the rows, including when a history sample has no times.
+fn meter_rows(at: Rect, count: usize, captions: bool) -> (f32, f32) {
+    let n = count.max(1) as f32;
+    let height = if captions { 34.0 } else { 20.0 };
+    let step = (at.h / n).min(height + 30.0);
+    (at.y + (at.h - step * (n - 1.0) - height) * 0.5, step)
+}
+
 fn offer_button(rc: Rect, count: usize, i: usize) -> Rect {
     if rc.w < 200.0 {
         Rect::new(12.0, rc.h - 6.0 - (count - i) as f32 * 25.0, rc.w - 24.0, 22.0)
     } else {
         let col = rc.w / count as f32;
-        Rect::new(i as f32 * col + 12.0, rc.h.min(204.0) - 36.0, col - 24.0, 26.0)
+        Rect::new(i as f32 * col + 12.0, rc.h - 38.0, col - 24.0, 26.0)
     }
 }
 
@@ -535,7 +557,7 @@ impl App {
     }
 
     pub(super) fn paint_ai(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let mut services = Self::ai_enabled(w);
+        let services = Self::ai_enabled(w);
         let right = rc.w - if services.is_empty() { 12.0 } else { 34.0 };
         self.widget_heading(dc, "wAi", "\u{E945}", right, look)?;
         let compact = size_of(w) == "s";
@@ -551,44 +573,15 @@ impl App {
             self.widget_refresh(dc, w.id, rc.w - 20.0, 21.0, gfx::alpha(look.fg, show))?;
         }
 
-        if compact && services.len() > 1 {
-            if services.iter().any(|&s| matches!(self.ai_result(s), Some(Ok(_)))) {
-                services.retain(|&s| matches!(self.ai_result(s), Some(Ok(_))));
-            } else {
-                services.truncate(1);
-            }
-        }
-
         let split = services.len() > 1;
+        let body = Rect::new(0.0, body.y + 3.0, rc.w, body.h - 13.0);
         if split && !compact {
-            r::fill_rect(dc, r::rect(rc.w / 2.0, body.y + 3.0, 1.0, rc.h - body.y - 17.0), look.line)?;
+            r::fill_rect(dc, r::rect(rc.w / 2.0, body.y, 1.0, body.h), look.line)?;
         }
         let now_ms = now_epoch_ms();
-        // Keep the two compact rows together. The heading already has bottom padding,
-        // so lift the stack slightly to balance the visible top and bottom margins.
-        let stacked: Vec<f32> = if split && compact {
-            services
-                .iter()
-                .map(|&s| match self.ai_result(s) {
-                    Some(Ok(_)) => 38.0,
-                    _ => 52.0,
-                })
-                .collect()
-        } else {
-            vec![]
-        };
-        const GAP: f32 = 14.0;
-        let total: f32 = stacked.iter().sum::<f32>() + GAP * stacked.len().saturating_sub(1) as f32;
-        let mut stack_y = body.y + ((body.h - total) / 2.0 - 5.0).clamp(0.0, 24.0);
+        let count = services.len();
         for (i, service) in services.into_iter().enumerate() {
-            let at = if split && compact {
-                let r = Rect::new(12.0, stack_y, rc.w - 24.0, stacked[i]);
-                stack_y += stacked[i] + GAP;
-                r
-            } else {
-                let col = if split { rc.w / 2.0 } else { rc.w };
-                Rect::new(i as f32 * col + 12.0, body.y, col - 24.0, body.h)
-            };
+            let at = service_slot(body, compact, count, i);
             let result = self.ai_result(service);
             let Some(Ok(usage)) = result else {
                 let key = match result {
@@ -599,48 +592,59 @@ impl App {
                     Some(Err(Failed::History)) => "wClaudeHistoryUnavailable",
                     _ => "wLoading",
                 };
-                self.ai_empty(dc, key, at, look, &[service])?;
+                self.ai_header(dc, service, "", None, at, look)?;
+                let status = Rect::new(at.x, at.y + 18.0, at.w, at.h - 18.0);
+                if compact && split {
+                    self.widget_copy_lines(dc, key, status, look)?;
+                } else {
+                    let y = status.y + ((status.h - 24.0) * 0.5).max(0.0);
+                    self.widget_copy_lines(dc, key, Rect::new(status.x, y, status.w, status.bottom() - y), look)?;
+                }
                 continue;
             };
 
-            let age = usage.sampled_at_ms.map(|t| self.ai_sample_age(t, now_ms));
             if split && compact {
-                self.ai_compact(dc, service, usage, age.as_deref(), now_ms, at, look)?;
+                self.ai_compact(dc, service, usage, now_ms, at, look)?;
                 continue;
             }
+            let age = usage.sampled_at_ms.map(|t| self.ai_sample_age(t, now_ms));
             self.ai_header(dc, service, &usage.plan, age.as_deref(), at, look)?;
-            let (top, step) = match size_of(w) {
-                "s" => (16.0, 33.0),
-                "l" => (28.0, 53.0),
-                _ => (25.0, 44.0),
-            };
             let mut limits = usage.limits.as_slice();
-            let mut y = at.y + top;
+            let mut top = at.y + if compact { 21.0 } else { 16.0 };
             if size_of(w) == "l" {
                 if let Some((first, rest)) = limits.split_first() {
                     let center = at.x + at.w / 2.0;
                     let percent = usage.percent(first, now_ms);
                     let value = percent.unwrap_or(0.0);
                     let color = service.bar_color(value, look);
-                    let cy = y + 39.0;
-                    self.widget_ring(dc, center, cy, 36.0, value as f32 / 100.0, color, look)?;
+                    // Center the main reading between the heading and any additional limits.
+                    let reserved = 52.0 * rest.len() as f32;
+                    let radius = if rest.len() < 2 { 46.0 } else { 36.0 };
+                    let cy = top + (at.bottom() - top - reserved - 30.0) * 0.5;
+                    self.widget_ring(dc, center, cy, radius, value as f32 / 100.0, color, look)?;
                     let label = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |v| format!("{v:.0}%"));
                     self.text(dc, &label, Face::Display, 20.0, 600, center, cy + 7.0, 0.5, 65.0, look.fg)?;
-                    self.text(dc, &self.ai_window_label(first), Face::Text, 13.0, 600, center, cy + 59.0, 0.5, at.w, look.fg)?;
+                    self.text(dc, &self.ai_window_label(first), Face::Text, 13.0, 600, center, cy + radius + 24.0, 0.5, at.w, look.fg)?;
                     if let Some(t) = first.reset {
                         let caption = self.ai_reset_caption(t, now_ms / 1_000);
-                        self.text(dc, &caption, Face::Text, 11.5, 400, center, cy + 76.0, 0.5, at.w, look.fg2)?;
+                        self.text(dc, &caption, Face::Text, 11.5, 400, center, cy + radius + 41.0, 0.5, at.w, look.fg2)?;
                     }
-                    y = cy + 94.0;
+                    top = (cy + radius + 52.0).min(at.bottom() - reserved);
                     limits = rest;
                 }
             }
-            // (A row without a reset line is that much shorter: no hole where it would be.)
-            for limit in limits {
-                let row = Rect::new(at.x, y, at.w, step);
-                let reset = limit.reset.map(|t| self.ai_reset_caption(t, now_ms / 1_000));
+            let area = Rect::new(at.x, top, at.w, at.bottom() - top);
+            // Reserve matching baselines across columns even if one app has no reset times.
+            let captions = (split || limits.iter().any(|l| l.reset.is_some())) && area.h >= 36.0 * limits.len() as f32;
+            let (first, step) = meter_rows(area, limits.len(), captions);
+            for (index, limit) in limits.iter().enumerate() {
+                let row = Rect::new(at.x, first + step * index as f32, at.w, step);
+                let reset = limit.reset.map(|t| if captions {
+                    self.ai_reset_caption(t, now_ms / 1_000)
+                } else {
+                    self.ai_reset_when(t, now_ms / 1_000)
+                });
                 self.ai_limit(dc, service, limit, usage.percent(limit, now_ms), reset.as_deref(), row, look)?;
-                y += if reset.is_some() { step } else { step - 14.0 };
             }
         }
         Ok(())
@@ -664,7 +668,8 @@ impl App {
         for (i, service) in offers.iter().copied().enumerate() {
             let button = offer_button(rc, offers.len(), i);
             if !compact {
-                let at = Rect::new(button.x, body.y, button.w, button.y - body.y);
+                let top = body.y + ((body.h - 160.0) * 0.35).max(0.0);
+                let at = Rect::new(button.x, top, button.w, button.y - top);
                 self.ai_header(dc, service, "", None, at, look)?;
                 self.widget_copy_lines(dc, service.consent(), Rect::new(at.x, at.y + 22.0, at.w, at.h - 28.0), look)?;
             }
@@ -790,18 +795,17 @@ impl App {
     /// The small tile's service: the mark, the name and how much is used on one line, the bar,
     /// then the windows' own numbers ("5-hour 66% · Weekly 99%"). The bar and the number are the
     /// fullest window, as the Claude app's ring: what runs out first stops you, whichever it is.
-    #[allow(clippy::too_many_arguments)]
-    fn ai_compact(&self, dc: &Dc, service: Service, usage: &Usage, _age: Option<&str>, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
+    fn ai_compact(&self, dc: &Dc, service: Service, usage: &Usage, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
         let known = |l: &Limit| usage.percent(l, now_ms);
         let fullest = usage.limits.iter().filter_map(known).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p))));
         let y = at.y + 12.0;
         let value = fullest.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
         let vw = self.text_width(&value, Face::Text, 12.5, 600).ceil() + 2.0;
-        self.ai_mark(dc, service, (at.x + 7.0, at.y + 8.0), 6.0, look.fg)?;
-        self.text(dc, self.widget_label(service.name()), Face::Text, 12.5, 600, at.x + 20.0, y, 0.0, at.w - 26.0 - vw, look.fg)?;
+        self.ai_mark(dc, service, (at.x + 8.0, at.y + 8.0), 7.0, look.fg)?;
+        self.text(dc, self.widget_label(service.name()), Face::Text, 12.5, 600, at.x + 22.0, y, 0.0, at.w - 28.0 - vw, look.fg)?;
         self.text(dc, &value, Face::Text, 12.5, 600, at.right(), y, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
         let v = fullest.unwrap_or(0.0);
-        super::widget_bar(dc, Rect::new(at.x, at.y + 19.0, at.w, 4.0), v as f32 / 100.0, service.bar_color(v, look), look)?;
+        super::widget_bar(dc, Rect::new(at.x, at.y + 20.0, at.w, 4.0), v as f32 / 100.0, service.bar_color(v, look), look)?;
         // The shortest window and the week (Opus's own week counts in the bar, not here).
         let short = usage.limits.iter().filter(|l| matches!(l.kind, WindowKind::Session | WindowKind::Hours(_))).min_by_key(|l| match l.kind {
             WindowKind::Hours(n) => n,
@@ -820,7 +824,7 @@ impl App {
         };
         let long = line(false);
         let caption = if self.text_width(&long, Face::Text, 10.5, 400) <= at.w { long } else { line(true) };
-        self.text(dc, &caption, Face::Text, 10.5, 400, at.x, at.y + 37.0, 0.0, at.w, look.fg2).map(|_| ())
+        self.text(dc, &caption, Face::Text, 10.5, 400, at.x, at.y + 38.0, 0.0, at.w, look.fg2).map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -830,12 +834,20 @@ impl App {
         let label = self.ai_window_label(limit);
         let pct = percent.map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
         let pct_width = self.text_width(&pct, Face::Text, 12.0, 600).ceil() + 2.0;
-        self.text(dc, &label, Face::Text, 11.5, 500, at.x, at.y + 11.0, 0.0, at.w - pct_width - 6.0, look.fg)?;
+        let space = at.w - pct_width - 6.0;
+        self.text(dc, &label, Face::Text, 11.5, 500, at.x, at.y + 11.0, 0.0, space, look.fg)?;
+        if let Some(time) = caption.filter(|_| at.h < 36.0) {
+            // Three windows on a small tile: fit the reset beside its label.
+            let left = self.text_width(&label, Face::Text, 11.5, 500) + 5.0;
+            if self.text_width(time, Face::Text, 10.5, 400) <= space - left {
+                self.text(dc, time, Face::Text, 10.5, 400, at.x + left, at.y + 11.0, 0.0, space - left, look.fg2)?;
+            }
+        }
         let ink = if percent.is_some() { look.fg } else { look.fg2 };
         self.text(dc, &pct, Face::Text, 12.0, 600, at.right(), at.y + 11.0, 1.0, pct_width, ink)?;
         let value = percent.unwrap_or(0.0);
         super::widget_bar(dc, Rect::new(at.x, at.y + 15.0, at.w, 5.0), value as f32 / 100.0, service.bar_color(value, look), look)?;
-        if let Some(caption) = caption {
+        if let Some(caption) = caption.filter(|_| at.h >= 36.0) {
             self.text(dc, caption, Face::Text, 10.5, 400, at.x, at.y + 31.0, 0.0, at.w, look.fg2)?;
         }
         Ok(())
@@ -846,6 +858,38 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn small_service_slots_stay_clear_of_header_and_each_other() {
+        for inset in [0.0, 5.0, 14.0] {
+            let side = 164.0 - 2.0 * inset;
+            let body = Rect::new(0.0, 42.0, side, side - 52.0);
+            let one = service_slot(body, true, 1, 0);
+            let upper = service_slot(body, true, 2, 0);
+            let lower = service_slot(body, true, 2, 1);
+            assert!(upper.y >= body.y && lower.bottom() <= body.bottom());
+            assert!(upper.y + 40.0 + 5.0 <= lower.y);
+            assert_eq!(upper.x, lower.x);
+            assert_eq!(upper.w, one.w);
+        }
+    }
+
+    #[test]
+    fn one_to_three_meters_fit_with_and_without_reset_times() {
+        for height in [63.0, 91.0, 136.0, 166.0] {
+            let area = Rect::new(12.0, 63.0, 140.0, height);
+            for count in 1..=3 {
+                for captions in [true, false] {
+                    let captions = captions && area.h >= 36.0 * count as f32;
+                    let (first, step) = meter_rows(area, count, captions);
+                    let row = if captions { 34.0 } else { 20.0 };
+                    let last = first + step * (count - 1) as f32 + row;
+                    assert!(step >= row && first >= area.y && last <= area.bottom());
+                    assert!(((first - area.y) - (area.bottom() - last)).abs() < 0.01);
+                }
+            }
+        }
+    }
 
     #[test]
     fn an_ended_or_expired_sign_in_is_told_apart_from_none() {
