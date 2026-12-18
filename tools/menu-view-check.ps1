@@ -62,6 +62,8 @@ foreach ($k in $cases.Keys) {
     $p = $null
     while (-not $p -and $sw.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 30; $p = Our-Hosts | Select-Object -First 1 }
     if (-not $p) { Write-Warning "[$k] host did not start"; continue }
+    # Keep a process handle so Get-Process can report the exit code after Escape.
+    $null = $p.Handle
     $wins = @()
     while (-not $wins -and $sw.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 40; $wins = Get-MenuWindows $p.Id }
     $appeared = $sw.ElapsedMilliseconds
@@ -72,9 +74,11 @@ foreach ($k in $cases.Keys) {
         $summary += [pscustomobject]@{ Case = $k; Row = 'NO MENU' }
         continue
     }
-    Start-Sleep -Milliseconds 500 # entrance animation
+    # Instant opening used to show a valid popup, then crash inside WinUI
+    # about 300 ms later. Check its lifetime independently of placement.
+    Start-Sleep -Milliseconds 750
     $wins = Get-MenuWindows $p.Id
-    if ($CheckPlacement -and !$wins) { throw "[$k] menu closed before measurement" }
+    if ($p.HasExited -or !$wins) { throw "[$k] menu disappeared before Escape" }
     $m = Read-Menu $wins
     $l = ($wins | ForEach-Object { $_.Current.BoundingRectangle.X } | Measure-Object -Minimum).Minimum
     $t_ = ($wins | ForEach-Object { $_.Current.BoundingRectangle.Y } | Measure-Object -Minimum).Minimum
@@ -97,6 +101,7 @@ foreach ($k in $cases.Keys) {
     [TestInput]::Focus($wins[0].Current.NativeWindowHandle) | Out-Null
     [TestInput]::Keys(0x1B, 0x801B) | Out-Null
     $exited = $p.WaitForExit(3000)
+    if ($exited -and $p.ExitCode -ne 0) { throw "[$k] menu host exited with code $($p.ExitCode)" }
     if (-not $exited) { Write-Warning "[$k] host did not exit on Escape; killed"; Stop-Hosts }
     $res = [pscustomobject]@{ case = $k; appearedMs = $appeared; rowPosition = $m.rowPosition; row = $m.row; list = $m.list; escapeClosed = $exited }
     if ($subs.Count) { $res | Add-Member submenus ([pscustomobject]$subs) }

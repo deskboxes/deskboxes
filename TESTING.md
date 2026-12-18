@@ -152,7 +152,9 @@ Note what you see, and for timings whether it *felt* instant. The diagnostics ov
     and that the choice persists after restarting.
     In Appearance › Menus, verify that Open menus instantly starts on. Open a file menu
     with a command row and a widget menu without one. Check that the first visible frame
-    is expanded. Turn the option off, close the menu and reopen it to check the animation.
+    is expanded. Release the mouse button and leave each menu open for at least a
+    second, then dismiss it with Escape. Reopen on the desktop and verify that the
+    same host is still running. Repeat with instant opening off.
     A right-click that replaces a menu already on screen still skips the transition.
 24. Third-party entries on this PC: NanaZip, "Open in Terminal", the "App extensions" submenu
     and "Customize menu" (26H2).
