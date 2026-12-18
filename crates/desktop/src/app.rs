@@ -9562,7 +9562,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_WEDIT_END => {
-                app.widget_edit_end(w.0);
+                app.widget_edit_end(w.0, l.0);
                 Some(LRESULT(0))
             }
             WM_APP_REFOCUS => {

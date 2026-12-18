@@ -521,6 +521,7 @@ impl App {
             super::gfx::fill(dc, &flap, &shade)?;
             seg(dc, x + 0.5, rc.h - 0.5, rc.w - 0.5, y + 0.5, rgba(0, 0, 0, 0.12), 1.0, &sh.round)?;
         }
+        let reveal = self.paint_editor_exit(dc, w)?;
         let editing = self.editing(w.id);
         let hovered = self.hover_alpha(w.id);
         let saved = self.edit_glow(w.id, EditWhat::Note);
@@ -530,26 +531,25 @@ impl App {
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
         let icon = paper.map_or(look.accent, |p| mix(p, black, 0.5));
-        let reveal = crate::app::ease_out(self.anim_t(w.id, "note_header"));
         let dx = 12.0 * (1.0 - reveal);
         self.glyph(dc, "\u{E70B}", 14.0, PAD + 6.0 + dx, HEAD_H / 2.0, alpha(icon, reveal))?;
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
             let renamed = self.edit_glow(w.id, EditWhat::Title);
             if hot + renamed > 0.0 {
-                r::fill_round(dc, super::gfx::rf(Rect::new(PAD + 16.0, 7.0, (self.text_width(self.note_title(w), Face::Text, 13.5, 600) + 14.0).min(rc.w - 2.0 * PAD - 80.0), HEAD_H - 14.0)), 5.0, mix(alpha(look.fg, 0.07 * hot), alpha(look.accent, 0.22), renamed))?;
+                r::fill_round(dc, super::gfx::rf(Rect::new(PAD + 16.0, 7.0, (self.text_width(self.note_title(w), Face::Text, 13.5, 600) + 14.0).min(rc.w - 2.0 * PAD - 80.0), HEAD_H - 14.0)), 5.0, mix(alpha(look.fg, 0.07 * hot * reveal), alpha(look.accent, 0.22 * reveal), renamed))?;
             }
             self.text(dc, self.note_title(w), Face::Text, 13.5, 600, PAD + 23.0 + dx, HEAD_H / 2.0 + 4.8, 0.0, rc.w - 2.0 * PAD - 96.0, alpha(look.fg, reveal))?;
         }
         if hovered > 0.0 {
             for (b, k, g) in Self::note_tools(rc) {
                 // Enter from the right along the title baseline. Keep the hit targets fixed.
-                let b = b.offset(12.0 * (1.0 - hovered), 0.0);
+                let b = b.offset(12.0 * (1.0 - hovered) + dx, 0.0);
                 let hot = self.widget_hot(w.id, Part::Tool(k)) * hovered;
                 if hot > 0.0 {
-                    r::fill_round(dc, super::gfx::rf(b), 6.0, alpha(look.fg, 0.08 * hot))?;
+                    r::fill_round(dc, super::gfx::rf(b), 6.0, alpha(look.fg, 0.08 * hot * reveal))?;
                 }
-                let ink = alpha(mix(look.fg2, look.fg, hot), hovered);
+                let ink = alpha(mix(look.fg2, look.fg, hot), hovered * reveal);
                 self.glyph(dc, g, 14.0, b.x + b.w / 2.0, b.y + b.h / 2.0, ink)?;
             }
         }
@@ -821,6 +821,7 @@ impl App {
     }
 
     pub(super) fn paint_todo(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        self.paint_editor_exit(dc, w)?;
         let l = self.lang;
         let all: Vec<_> = task_lines(w.opt("items")).collect();
         let left = all.iter().filter(|(d, _)| !d).count();

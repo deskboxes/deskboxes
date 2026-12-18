@@ -42,7 +42,7 @@ pub struct WEdit {
     pub edit: HWND,
     pub id: u32,
     pub what: EditWhat,
-    pub since: Instant,
+    field: Rect,
     font: HFONT,
     brush: HBRUSH,
 }
@@ -84,6 +84,35 @@ enum Page {
 }
 
 const OPEN_S: f32 = 0.255;
+const CLOSE_S: f32 = 0.215;
+
+// Give the toolbar and the returning title separate turns on the same baseline.
+fn exit_phases(t: f32) -> (f32, f32, f32) {
+    let remaining = 1.0 - focus_extent(t);
+    let slide = focus_extent((t * 2.0).min(1.0));
+    let title = crate::app::ease_out(t * 2.0 - 1.0);
+    (remaining, slide, title)
+}
+
+// Only the chrome survives focus loss. No window, caret, or user text is retained.
+pub(super) struct EditExit {
+    pub(super) id: u32,
+    field: Rect,
+    colors: Colors,
+    line_width: f32,
+    scale: f32,
+    tools: Vec<ToolPaint>,
+}
+
+enum ToolPaint {
+    Fill(render::RectF, f32, u32, f32),
+    Glyph(Vector2, render::TextLayout, u32, f32),
+}
+
+fn rgb(v: u32) -> render::Color {
+    render::rgba(v as u8, (v >> 8) as u8, (v >> 16) as u8, 1.0)
+}
+
 
 // One horizontal entrance, with the rightmost tool leading by up to 45 ms.
 // Only paint moves; pointer targets and the caret are available immediately.
@@ -104,6 +133,7 @@ struct EditorPaint {
     brush: HBRUSH,
     monitor: isize,
     focus: Focus,
+    painted_width: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -150,6 +180,7 @@ struct Bar {
     btns: Vec<(RECT, Btn)>,
     hover: Option<usize>,
     motion: Vec<ButtonMotion>,
+    painted: Vec<ToolPaint>,
     selection_dirty: bool,
     ink: Option<Ink>,
     reveal: Option<Instant>,
@@ -233,7 +264,9 @@ impl App {
     /// its button row).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn widget_edit_open(&mut self, w: &Widget, what: EditWhat, at: Rect, pad: (f32, f32), text: &str, size: f32, look: &Look) {
-        self.widget_edit_close(true);
+        self.finish_editor(true, true);
+        let origin = self.widget_rect(w);
+        let field = at.offset(-origin.x, -origin.y);
         register();
         let multi = what == EditWhat::Note;
         let s = self.scale;
@@ -344,10 +377,10 @@ impl App {
             }
             OLD_PROC.with(|o| o.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize)));
             let monitor = crate::anim::monitor_of(frame);
-            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, focus: Focus::Pending }));
+            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, focus: Focus::Pending, painted_width: 0 }));
             let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUND;
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
-            self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, since: Instant::now(), font, brush });
+            self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, field, font, brush });
             let _ = ShowWindow(frame, SW_SHOWNOACTIVATE);
             // Present the native text and frame together, before the next desktop frame.
             let _ = RedrawWindow(Some(frame), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE);
@@ -376,8 +409,19 @@ impl App {
     /// Close the text box: what was typed kept (`keep`) or dropped. Returns what it was for and
     /// the text.
     pub fn widget_edit_close(&mut self, keep: bool) -> Option<(u32, EditWhat, String)> {
+        self.finish_editor(keep, false)
+    }
+
+    fn finish_editor(&mut self, keep: bool, animate: bool) -> Option<(u32, EditWhat, String)> {
         let e = self.wid.edit.take()?;
         let text = Self::widget_edit_text(&e);
+        let state = EDITOR.with(|v| *v.borrow());
+        let exit = state.filter(|s| animate && s.colors.motion && self.widget_by_id(e.id).is_some_and(|w| self.moves(w)))
+            .map(|s| EditExit {
+                id: e.id, field: e.field, colors: s.colors, scale: self.scale,
+                line_width: s.painted_width as f32 / self.scale,
+                tools: BAR.with(|v| v.borrow_mut().as_mut().map(|b| std::mem::take(&mut b.painted)).unwrap_or_default()),
+            });
         unsafe {
             let _ = DestroyWindow(e.frame);
             BAR.with(|b| *b.borrow_mut() = None);
@@ -388,34 +432,73 @@ impl App {
         if keep {
             self.widget_typed(e.id, e.what, &text);
         }
+        if let Some(exit) = exit {
+            self.wid.edit_exit = Some(exit);
+            self.anim_start(e.id, "edit_exit", CLOSE_S);
+        }
         Some((e.id, e.what, text))
     }
 
     /// The text box is done: `how` 1 Enter (a task) or Done (a note), 0 Esc, 2 it lost the focus.
-    pub fn widget_edit_end(&mut self, how: usize) {
+    pub fn widget_edit_end(&mut self, how: usize, source: isize) {
         let Some(e) = self.wid.edit.as_ref() else { return };
-        // (It lost the focus just as it opened, to the click that opened it: it keeps it.)
-        if how == 2 && e.since.elapsed().as_millis() < 400 {
-            unsafe {
-                let _ = SetForegroundWindow(e.frame);
-                let _ = SetFocus(Some(e.edit));
-            }
+        // A posted focus loss can outlive the field that sent it, especially
+        // when clicking straight into a different task. Never take focus back.
+        if e.edit.0 as isize != source || (how == 2 && unsafe { GetFocus() } == e.edit) {
             return;
         }
         let what = e.what;
         let keep = how != 0 || what == EditWhat::Note;
         let id = e.id;
-        let typed = self.widget_edit_close(keep);
+        let typed = self.finish_editor(keep, true);
         // Enter on a new task: another new one, as in a to-do list.
         if how == 1 && what == EditWhat::Task(None) && typed.map(|t| !t.2.trim().is_empty()).unwrap_or(false) {
             self.todo_add(id);
         } else if how != 2 {
-            if what == EditWhat::Note && self.widget_by_id(id).is_some_and(|w| self.moves(w)) {
-                self.anim_start(id, "note_header", crate::app::HDR_ROOM_S);
-            }
             // Done or Escape can uncover the controls under a stationary mouse.
             self.update_widget_hover_at(self.cursor_dip());
         }
+    }
+
+    /// Draw under the saved content and return the opacity of the note header.
+    pub(super) fn paint_editor_exit(&self, dc: &render::Dc, w: &Widget) -> render::R<f32> {
+        use super::gfx::{alpha, rf};
+        let Some(e) = self.wid.edit_exit.as_ref().filter(|e| e.id == w.id) else { return Ok(1.0) };
+        let t = self.anim_t(w.id, "edit_exit");
+        if t >= 1.0 {
+            return Ok(1.0);
+        }
+        let field = e.field;
+        let (remaining, slide, title) = exit_phases(t);
+        render::fill_round(dc, rf(field), 8.0, alpha(rgb(e.colors.bg), remaining))?;
+        let width = e.line_width.min(field.w - 10.0) * remaining;
+        let h = e.colors.line as f32 / e.scale;
+        if width > 0.0 {
+            let line = render::rect(field.x + (field.w - width) * 0.5, field.bottom() - h, width, h);
+            render::fill_round(dc, line, h * 0.5, alpha(rgb(e.colors.accent), 1.0 - t * t))?;
+        }
+        if e.tools.is_empty() {
+            return Ok(1.0);
+        }
+        if slide >= 1.0 {
+            return Ok(title);
+        }
+        let fade = 1.0 - slide;
+        super::gfx::round_clipped(dc, &self.gpu.factory, field, 8.0, || {
+            render::fill_rect(dc, render::rect(field.x, field.y, field.w, super::notes::HEAD_H), alpha(rgb(e.colors.head), fade))?;
+            render::translated(dc, field.x + 16.0 * slide, field.y, || {
+                render::scaled(dc, 0.0, 0.0, 1.0 / e.scale, || {
+                    for op in &e.tools {
+                        match op {
+                            ToolPaint::Fill(rect, radius, color, a) => render::fill_round(dc, *rect, *radius, alpha(rgb(*color), a * fade))?,
+                            ToolPaint::Glyph(p, layout, color, a) => render::draw_text(dc, layout, p.X, p.Y, alpha(rgb(*color), a * fade))?,
+                        }
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+        Ok(title)
     }
 
     /// Whether widget `id`'s `what` is being typed into now (it is not drawn under the box).
@@ -809,7 +892,7 @@ impl Bar {
         }
         Self {
             width, head, scale, base, icons, page: Page::Main, btns: buttons(width, head, scale, Page::Main),
-            motion: Vec::new(), selection_dirty: true, ink: None,
+            motion: Vec::new(), painted: Vec::new(), selection_dirty: true, ink: None,
             reveal: None,
             hover: None, tracking: false, factory: gpu.factory.clone(), target: None,
         }
@@ -862,24 +945,22 @@ impl Bar {
         }
         let rt = self.target.as_ref().unwrap();
         rt.BindDC(dc, &RECT { left: 0, top: 0, right: self.width, bottom: self.head })?;
-        let rgb = |v: u32| render::rgba(v as u8, (v >> 8) as u8, (v >> 16) as u8, 1.0);
         let brush = rt.CreateSolidColorBrush(&rgb(c.fg), None)?;
-        let fill = |rect, radius, color| {
-            brush.SetColor(&rgb(color));
-            rt.FillRoundedRectangle(&d2::D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
-        };
+        let painted = &mut self.painted;
+        painted.clear();
         let s = self.scale;
         let ink = self.ink;
         rt.BeginDraw();
         rt.SetTextAntialiasMode(d2::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         rt.Clear(Some(&rgb(c.head)));
-        fill(render::rect(0.0, (self.head - 1) as f32, self.width as f32, 1.0), 0.0, mixref(c.head, c.fg, 0.12));
+        brush.SetColor(&rgb(mixref(c.head, c.fg, 0.12)));
+        rt.FillRectangle(&render::rect(0.0, (self.head - 1) as f32, self.width as f32, 1.0), &brush);
         // Start after the render target and text layouts are ready.
         let phase = if c.motion { self.reveal.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / OPEN_S } else { 1.0 };
         let mut moving = phase < 1.0;
         for (i, (r, btn)) in self.btns.iter().enumerate() {
             let (offset, opacity) = tool_entry(phase, i, self.btns.len());
-            brush.SetOpacity(opacity);
+            let mut fill = |rect, radius, color| painted.push(ToolPaint::Fill(rect, radius, color, opacity));
             let dx = offset * s;
             let (x, y) = ((r.left + r.right) as f32 * 0.5 + dx, (r.top + r.bottom) as f32 * 0.5);
             let rect = render::rect(r.left as f32 + dx, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
@@ -923,8 +1004,22 @@ impl Bar {
                     X: x - (bounds.left + bounds.right) * 0.5,
                     Y: y - (bounds.top + bounds.bottom) * 0.5 - if *btn == Btn::Color { 2.0 * s } else { 0.0 },
                 };
-                brush.SetColor(&rgb(fg));
-                rt.DrawTextLayout(origin, layout, &brush, d2::D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                painted.push(ToolPaint::Glyph(origin, layout.clone(), fg, opacity));
+            }
+        }
+        // Keep the last frame for the handoff, even midway through opening or switching palettes.
+        for op in painted.iter() {
+            match op {
+                ToolPaint::Fill(rect, radius, color, a) => {
+                    brush.SetOpacity(*a);
+                    brush.SetColor(&rgb(*color));
+                    rt.FillRoundedRectangle(&d2::D2D1_ROUNDED_RECT { rect: *rect, radiusX: *radius, radiusY: *radius }, &brush);
+                }
+                ToolPaint::Glyph(origin, layout, color, a) => {
+                    brush.SetOpacity(*a);
+                    brush.SetColor(&rgb(*color));
+                    rt.DrawTextLayout(*origin, layout, &brush, d2::D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+                }
             }
         }
         rt.EndDraw(None, None)?;
@@ -1007,6 +1102,7 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         EDITOR.with(|v| {
                             if let Some(editor) = v.borrow_mut().as_mut() {
                                 editor.focus = focus;
+                                editor.painted_width = r.right - 2 * inset;
                             }
                         });
                         if inset > 0 {
@@ -1082,7 +1178,7 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 if let (Some((_, b)), Some(e)) = (bar_hit(mx, my), edit) {
                     if b == Btn::Done {
                         let owner = HWND(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
-                        let _ = PostMessageW(Some(owner), WM_APP_WEDIT_END, WPARAM(1), LPARAM(0));
+                        let _ = PostMessageW(Some(owner), WM_APP_WEDIT_END, WPARAM(1), LPARAM(e.0 as isize));
                         return LRESULT(0);
                     }
                     let base = BAR.with(|bb| bb.borrow().as_ref().map(|bb| bb.base)).unwrap_or(200);
@@ -1173,7 +1269,7 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
         let end = |how: usize| {
-            let _ = PostMessageW(Some(owner), WM_APP_WEDIT_END, WPARAM(how), LPARAM(0));
+            let _ = PostMessageW(Some(owner), WM_APP_WEDIT_END, WPARAM(how), LPARAM(h.0 as isize));
         };
         let old = OLD_PROC.with(|o| o.get());
         let def = |m: u32, w: WPARAM, l: LPARAM| {
@@ -1340,6 +1436,23 @@ mod tests {
             let mut reduced = Focus::Pending;
             assert_eq!(reduced.inset(start, false, width), 0);
             assert!(!reduced.moving());
+        }
+    }
+
+    #[test]
+    fn closing_contracts_from_the_visible_line_and_clears_tools_before_title() {
+        assert_eq!(exit_phases(0.0), (1.0, 0.0, 0.0));
+        assert_eq!(exit_phases(1.0), (0.0, 1.0, 1.0));
+        for hz in [60, 120, 144, 165, 240] {
+            let frames = CLOSE_S * hz as f32;
+            let mut last = exit_phases(0.0);
+            for i in 1..=frames.ceil() as usize {
+                let current = exit_phases((i as f32 / frames).min(1.0));
+                let (remaining, slide, title) = current;
+                assert!(remaining < last.0 && slide >= last.1 && title >= last.2);
+                assert!(slide == 1.0 || title == 0.0);
+                last = current;
+            }
         }
     }
 
