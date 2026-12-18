@@ -356,7 +356,7 @@ namespace dbx
         double radius = -1, itemRadius = -1, border = -1, itemHeight = -1, padding = -1, fontSize = -1, opacity = -1;
         std::wstring font;
         std::wstring iconAccent; // "": Windows' accent color; "windows": its blue; "#RRGGBB"
-        bool blur = true, shadow = true, icons = true;
+        bool blur = true, shadow = true, icons = true, instantOpen = true;
         mux::Media::Brush Of(const wchar_t* role) const
         {
             auto it = brush.find(role);
@@ -403,7 +403,8 @@ namespace dbx
         if (json.empty()) return l;
         winrt::Windows::Data::Json::JsonObject o{ nullptr };
         if (!winrt::Windows::Data::Json::JsonObject::TryParse(json, o) || !o) { Log(L"menu look: unreadable, Windows' own look"); return l; }
-        l.any = true;
+        // Motion alone must not opt into custom styling of the WinUI templates.
+        l.any = o.Size() > (o.HasKey(L"instantOpen") ? 1u : 0u);
         for (const wchar_t* role : { L"bg", L"text", L"subtext", L"icon", L"hover", L"hoverText", L"pressed", L"border", L"separator", L"check", L"disabled" })
         {
             auto v = o.TryLookup(role);
@@ -420,6 +421,7 @@ namespace dbx
         if (auto v = o.TryLookup(L"font"); v && v.ValueType() == JT::String) l.font = v.GetString().c_str();
         if (auto v = o.TryLookup(L"iconAccent"); v && v.ValueType() == JT::String) l.iconAccent = v.GetString().c_str();
         l.blur = flag(L"blur", true);
+        l.instantOpen = flag(L"instantOpen", true);
         l.shadow = flag(L"shadow", true);
         l.icons = flag(L"icons", true);
         FitContrast(l);
@@ -898,19 +900,37 @@ namespace dbx
     // closed the open one, and the menu it asks for takes its place, as Explorer's does.
     static double g_quickUntil = 0;
 
-    // The command bar's opening storyboard played to its end at once (the popup's own transition
-    // is off with AreOpenCloseAnimationsEnabled; the bar's expanding is a storyboard of its own).
-    static void SkipOpening(View& v)
+    // WinUI runs a second fade inside the command bar. Its template can still
+    // be missing at Opened, so prepare this instance after setting its resources.
+    static void SkipOpening(muxc::Primitives::CommandBarFlyoutCommandBar const& bar)
     {
         Guarded(L"menu view: opening at once", [&]
         {
-            auto root = v.window ? v.window.Content().try_as<mux::UIElement>() : nullptr;
-            if (!root || !root.XamlRoot()) return;
-            for (auto const& p : mux::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root.XamlRoot()))
-                if (auto bar = BarIn(p.Child()); bar && mux::Media::VisualTreeHelper::GetChildrenCount(bar) > 0)
-                    if (auto layout = mux::Media::VisualTreeHelper::GetChild(bar, 0).try_as<mux::FrameworkElement>())
-                        if (auto sb = layout.Resources().TryLookup(winrt::box_value(L"OpeningStoryboard")))
-                            if (auto s = sb.try_as<mux::Media::Animation::Storyboard>()) s.SkipToFill();
+            if (!mux::Media::VisualTreeHelper::GetChildrenCount(bar)) return;
+            auto layout = mux::Media::VisualTreeHelper::GetChild(bar, 0).try_as<mux::FrameworkElement>();
+            if (!layout) return;
+            // Keep the final expanded states, but do not animate into them.
+            for (auto const& group : mux::VisualStateManager::GetVisualStateGroups(layout))
+            {
+                auto transitions = group.Transitions();
+                for (auto i = transitions.Size(); i > 0; --i)
+                {
+                    auto to = transitions.GetAt(i - 1).To();
+                    if (to == L"CompactOpenUp" || to == L"CompactOpenDown" || std::wstring_view(to).starts_with(L"Expanded"))
+                        transitions.RemoveAt(i - 1);
+                }
+            }
+            for (auto name : { L"OpeningOpacityStoryboard", L"OpeningStoryboard" })
+            {
+                auto sb = layout.Resources().TryLookup(winrt::box_value(winrt::hstring(name)));
+                auto s = sb.try_as<mux::Media::Animation::Storyboard>();
+                if (!s) continue;
+                if (s.GetCurrentState() == mux::Media::Animation::ClockState::Active)
+                    s.SkipToFill();
+                else
+                    for (auto const& animation : s.Children())
+                        animation.Duration(mux::DurationHelper::FromTimeSpan(std::chrono::milliseconds(0)));
+            }
         });
     }
 
@@ -1526,6 +1546,7 @@ namespace dbx
             if (!v.bar && primary.Size()) v.bar = BarAbove(primary.GetAt(0).as<mux::DependencyObject>());
             if (!v.bar) return false;
             LookBar(v.bar, false);
+            if (v.quick || g_look.instantOpen) SkipOpening(v.bar);
         }
         return FinishMenuLayout(v.bar, primary.Size() != 0, v.flyout.SecondaryCommands().Size() != 0, v.up, v.listMaxHeight);
     }
@@ -1664,8 +1685,12 @@ namespace dbx
         {
             g_quickUntil = 0;
             v->quick = true;
-            v->flyout.AreOpenCloseAnimationsEnabled(false);
         }
+        // WinUI couples opening and closing. Only a replacement menu needs both
+        // animations off and the early completion path in CloseView.
+        const bool skipOpen = v->quick || g_look.instantOpen;
+        const bool restoreClose = skipOpen && !v->quick && v->flyout.AreOpenCloseAnimationsEnabled();
+        if (skipOpen) v->flyout.AreOpenCloseAnimationsEnabled(false);
         v->flyout.AlwaysExpanded(true);
         v->flyout.ShouldConstrainToRootBounds(false);
         {
@@ -1692,12 +1717,17 @@ namespace dbx
         // capture kept every closed menu alive with its XAML tree and shell handlers (the host
         // grew by tens of MB per menu; 2026-11-19).
         std::weak_ptr<View> wv = v;
-        v->flyout.Opened([wv, t0](auto&&, auto&&)
+        v->flyout.Opened([wv, t0, restoreClose](auto&&, auto&&)
         {
             auto v = wv.lock();
             if (!v || v->aborted) return;
             v->opened = true;
-            if (v->quick) SkipOpening(*v);
+            if (restoreClose && !v->quick)
+                v->window.DispatcherQueue().TryEnqueue([wv]
+                {
+                    if (auto v = wv.lock(); v && !v->quick && !v->closed && v->flyout)
+                        v->flyout.AreOpenCloseAnimationsEnabled(true);
+                });
             double ms = NowMs() - t0;
             Log(L"menu view opened in %.1f ms (model %.1f ms; window %.1f, commands %.1f, until loaded %.1f)", ms, v->m->msTotal, v->msWindow, v->msCommands, v->msLoaded);
             if (v->ev.opened) v->ev.opened(ms);
@@ -1830,6 +1860,11 @@ namespace dbx
                             SizeMenuBar(bar, !v->m->row.empty(), v->listMaxHeight);
                             LookBar(bar, true);
                             v->bar = bar;
+                            if (v->quick || g_look.instantOpen)
+                                bar.Loaded([](auto&& sender, auto&&)
+                                {
+                                    SkipOpening(sender.template as<muxc::Primitives::CommandBarFlyoutCommandBar>());
+                                });
                             break;
                         }
                 });

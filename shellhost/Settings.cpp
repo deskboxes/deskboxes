@@ -3022,6 +3022,7 @@ namespace dbx
             x += L"</StackPanel></Border></Grid></Viewbox></Grid>" + Caption(Str(L"menuTry"));
             if (g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"explorerMenus", false)) x += Note(Str(L"menuClassicNote"));
 
+            x += Card(L"&#xE768;", Str(L"menuInstantOpen"), Str(L"menuInstantOpenDesc"), Toggle(L"MenuInstantOpen", m.GetNamedBoolean(L"instantOpen", true)));
             x += Section(Str(L"lookStyle"));
             std::vector<std::wstring> tiles;
             for (auto const& v : m.GetNamedArray(L"designs", JsonArray())) tiles.push_back(MenuTile(v.GetObject()));
@@ -3723,6 +3724,21 @@ namespace dbx
                     sv.ChangeView(nullptr, to, nullptr, false);
                 })), true);
         }
+        // A newly opened list can inherit a wait or resize cursor until the first
+        // mouse move. Only change the cursor over this window's own popup.
+        void RestoreListCursor()
+        {
+            POINT pt{};
+            if (!g.hwnd || !GetCursorPos(&pt)) return;
+            HWND popup = WindowFromPoint(pt);
+            if (!popup || GetWindowThreadProcessId(popup, nullptr) != GetCurrentThreadId() ||
+                GetWindow(popup, GW_OWNER) != g.hwnd) return;
+            POINT client = pt;
+            RECT bounds{};
+            if (ScreenToClient(popup, &client) && GetClientRect(popup, &bounds) && PtInRect(&bounds, client))
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        }
+
         // The pages scroll as WinUI scrolls them (smoothly already); a dropdown's list did not:
         // its wheel glides (`inList`: inside an open dropdown).
         void SmoothAll(mux::DependencyObject const& o, bool inList = false)
@@ -3736,6 +3752,7 @@ namespace dbx
                     {
                         auto cb = w.get();
                         if (!cb || !cb.IsDropDownOpen() || !cb.XamlRoot()) return;
+                        RestoreListCursor();
                         // Walk up from the list, which lives outside the page's visual tree.
                         for (mux::DependencyObject o = cb.ItemsPanelRoot(); o; o = mux::Media::VisualTreeHelper::GetParent(o))
                             if (auto sv = o.try_as<muxc::ScrollViewer>())
@@ -3778,7 +3795,10 @@ namespace dbx
         void OnCombo(mux::FrameworkElement const& root, const std::wstring& name, std::function<void(std::wstring)> f)
         {
             if (auto c = Find<muxc::ComboBox>(root, name))
+            {
+                SmoothAll(c);
                 c.SelectionChanged(Here([f](auto&& sender, auto&&) { f(Tag(sender.template as<muxc::ComboBox>(), L"")); }));
+            }
         }
 
         void OnToggle(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* scope, const wchar_t* key, double id = 0)
@@ -4248,7 +4268,7 @@ namespace dbx
             auto sw = Find<muxc::Border>(root, name + L"Sw");
             if (!c || !b || !sw) return;
             // The palette can be opened before the delayed page-wide pass.
-            if (name == L"BoxPalette") SmoothAll(c);
+            SmoothAll(c);
             // (A group opened again has its cards made anew: they take the old ones' place.)
             auto was = std::find_if(g_colors.begin(), g_colors.end(), [&](ColorCtl const& x) { return x.name == name; });
             if (was != g_colors.end()) *was = { name, c, b, sw, owner, key, set };
@@ -4716,6 +4736,7 @@ namespace dbx
                         PaintMenu();
                     }));
             };
+            flag(L"MenuInstantOpen", L"instantOpen");
             flag(L"MenuIcons", L"icons");
             flag(L"MenuBlur", L"blur");
             flag(L"MenuShadow", L"shadow");
@@ -6510,6 +6531,8 @@ namespace dbx
                         if (auto o = FaceBoxData()) SendCmd(L"dbx.allview:" + std::wstring(o.GetNamedString(L"view", L"").c_str()), id);
                     }));
             if (auto c = Find<muxc::ComboBox>(root, L"BsSortBy"))
+            {
+                SmoothAll(c);
                 c.SelectionChanged(Here([id](auto&& s, auto&&)
                     {
                         auto c = s.template as<muxc::ComboBox>();
@@ -6519,6 +6542,7 @@ namespace dbx
                         // (A command, not a setting: the list goes back to "Choose".)
                         c.DispatcherQueue().TryEnqueue(Here([w = winrt::make_weak(c)] { if (auto c = w.get()) c.SelectedIndex(-1); }));
                     }));
+            }
             for (auto what : { L"position", L"size", L"icons", L"tabs" })
                 OnSwitch(root, std::wstring(L"BsLock_") + what, [id, what = std::wstring(what)](bool on)
                     {
