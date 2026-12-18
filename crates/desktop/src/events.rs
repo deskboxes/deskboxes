@@ -16,7 +16,7 @@ pub const WM_APP_REFOCUS: u32 = WM_APP + 3;
 pub const WM_APP_RENAME_END: u32 = WM_APP + 6;
 /// Open the folder picker asked for (folder boxes), outside the App's borrow.
 pub const WM_APP_PICKFOLDER: u32 = WM_APP + 7;
-/// A widget's text box (a note, a task) is done: wParam 1 Enter, 0 Esc, 2 it lost the focus.
+/// A widget's text box (a note, a task) is done: wParam 1 Enter, 0 Esc, 2 it lost the focus. lParam is the child HWND.
 pub const WM_APP_WEDIT_END: u32 = WM_APP + 12;
 /// Settings › Export (wParam 0) or Import (1): the file dialog, outside the App's borrow.
 pub const WM_APP_TRANSFER: u32 = WM_APP + 9;

@@ -292,6 +292,7 @@ pub struct WidState {
     pub shown: RefCell<HashMap<u32, (String, String, Instant)>>,
     /// The text box open over a note or a task.
     pub edit: Option<edit::WEdit>,
+    edit_exit: Option<edit::EditExit>,
     /// A to-do list's first visible row and transient note/task feedback.
     todo_scroll: HashMap<u32, usize>,
     feedback: HashMap<u32, notes::Feedback>,
@@ -621,7 +622,7 @@ impl App {
 
     /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
     pub(super) fn anim_start(&self, id: u32, what: &'static str, dur: f32) {
-        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "meter" | "check" | "gap" | "edit" | "note_header" | "refresh")
+        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "meter" | "check" | "gap" | "edit" | "edit_exit" | "refresh")
             .then(|| crate::anim::monitor_of(self.hwnd));
         self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur, monitor });
         crate::anim::request_frame();
@@ -1885,6 +1886,9 @@ impl App {
         secs |= media::watch(media);
         let service_due = self.widget_services(services, now);
         self.wid.anims.borrow_mut().retain(|_, a| a.running(now));
+        if self.wid.edit_exit.as_ref().is_some_and(|e| self.anim_t(e.id, "edit_exit") >= 1.0) {
+            self.wid.edit_exit = None;
+        }
         self.media_release_previous();
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         if !any && service_due.is_none() {
