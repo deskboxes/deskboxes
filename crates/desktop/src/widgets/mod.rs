@@ -18,6 +18,7 @@ mod edit;
 mod gfx;
 mod github;
 pub mod media;
+mod motion;
 mod notefmt;
 mod notes;
 mod photos;
@@ -222,10 +223,7 @@ pub struct WidState {
     glide: Option<(u32, Rect, Instant)>,
     /// The dragged widget easing into a snap.
     snap: crate::app::SnapEase,
-    /// The widget pointed at (since), the one left (since), and the part pointed at.
-    hover: Option<(u32, Instant)>,
-    unhover: Option<(u32, Instant)>,
-    hover_part: Option<Part>,
+    hover: motion::Hover,
     /// Widgets to draw again by themselves (`widget_timer`), and the second (of the local time)
     /// the time was looked at last.
     pub damage: std::collections::BTreeSet<u32>,
@@ -281,14 +279,14 @@ pub struct WidState {
     pub shown: RefCell<HashMap<u32, (String, String, Instant)>>,
     /// The text box open over a note or a task.
     pub edit: Option<edit::WEdit>,
-    /// A to-do list's first row shown, and the task just ticked (it springs in).
+    /// A to-do list's first visible row and transient note/task feedback.
     todo_scroll: HashMap<u32, usize>,
-    todo_pop: HashMap<u32, usize>,
+    feedback: HashMap<u32, notes::Feedback>,
     /// The task whose cross was pressed or menu opened: its widget, place and text.
     todo_aim: Option<(u32, usize, String)>,
     /// A note scrolled down (by how far), and each note laid out.
     note_scroll: HashMap<u32, f32>,
-    note_lays: RefCell<HashMap<u32, (String, notes::NoteLay)>>,
+    note_lays: RefCell<HashMap<u32, (String, std::rc::Rc<notes::NoteLay>)>>,
     pub sys: system::Sys,
     pub media: media::MediaState,
     ai: ai::State,
@@ -642,23 +640,12 @@ impl App {
         self.wid.anims.borrow().iter().any(|((i, _), (t0, d))| *i == id && t0.elapsed().as_secs_f32() < *d)
     }
 
-    fn hover_alpha(&self, id: u32) -> f32 {
-        match (self.wid.hover, self.wid.unhover) {
-            (Some((h, t0)), _) if h == id => ease_out(t0.elapsed().as_secs_f32() / HOVER_S),
-            (_, Some((h, t0))) if h == id => 1.0 - ease_out(t0.elapsed().as_secs_f32() / HOVER_S),
-            _ => 0.0,
-        }
-    }
-
     /// This screen's widgets that move now, each only itself.
     pub fn widgets_moving(&self) -> Vec<u32> {
-        let fading = |h: Option<(u32, Instant)>, id: u32| h.is_some_and(|(i, t0)| i == id && t0.elapsed().as_secs_f32() < HOVER_S);
         let flashing = self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         self.shown_widgets()
             .filter(|w| {
                 self.wid.weather_frames.contains(&(self.cur, w.id))
-                    || fading(self.wid.hover, w.id)
-                    || fading(self.wid.unhover, w.id)
                     || self.anim_running(w.id)
                     || (flashing && w.kind == "stocks")
                     || (w.kind == "clock" && ((self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w))))
@@ -736,7 +723,7 @@ impl App {
     fn paint_widget_now(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
         let at = self.widget_rect(w);
         let look = self.look(w);
-        let hov = if self.paint_inactive { 0.0 } else { self.hover_alpha(w.id) };
+        let hov = self.hover_alpha(w.id);
         self.set_font(w.opt("font"));
         let shadow = on(w, "shadow", true);
         if w.kind == "photos" && !self.widget_hidden(w) {
@@ -893,14 +880,14 @@ impl App {
             "todo" => format!("{}|{:?}|{:?}", n.day(), self.wid.todo_scroll.get(&w.id), self.editing(w.id)),
             "notes" => {
                 let at = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
-                let hovered = self.wid.hover.is_some_and(|(h, _)| h == w.id);
+                let hovered = self.wid.hover.current.is_some_and(|(h, _)| h == w.id);
                 format!("{}|{at}|{:?}|{:?}|{hovered}", n.day(), self.editing(w.id), self.wid.note_scroll.get(&w.id))
             }
             _ => format!("{}", n.day()),
         };
         // (Hidden by privacy mode or not: both are drawn while it fades.)
         let t = format!("{t}|{}", self.widget_hidden(w));
-        let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
+        let part = self.wid.hover.current.filter(|(h, _)| *h == w.id).and_then(|(_, part)| part);
         let stocks_anim = w.kind == "stocks"
             && !self.effects_paused(w.id)
             && ((self.stocks_live(w) && self.moves(w)) || self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S));
@@ -1006,6 +993,7 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
             windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
         }
+        self.set_widget_hover(Some((w.id, part)));
         self.todo_aim(&w, part);
         if dbl && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline | Part::Slider(_))) {
             self.widget_double(&w, part);
@@ -1048,7 +1036,7 @@ impl App {
             let far = (p.x - pr.start.x).abs().max((p.y - pr.start.y).abs()) > 4.0;
             if pr.moving.is_none() && far && !locked {
                 self.wid.press.as_mut().unwrap().moving = Some(Instant::now());
-                self.wid.hover_part = None;
+                self.set_widget_hover(Some((id, None)));
                 self.wid.snap.reset();
             }
             if self.wid.press.as_ref().unwrap().moving.is_some() {
@@ -1067,40 +1055,27 @@ impl App {
             }
             return true;
         }
-        let over = if matches!(self.drag, Drag::None) && self.menu.is_none() && self.over_widget_layer(p) { self.widget_at(p) } else { None };
-        let part = over.and_then(|id| self.widget_by_id(id).cloned()).and_then(|w| {
-            let at = self.widget_rect(&w);
-            self.part_at(&w, at, p)
-        });
-        let cur = self.wid.hover.map(|(h, _)| h);
-        if over != cur {
-            if let Some((h, _)) = self.wid.hover {
-                self.wid.unhover = Some((h, Instant::now()));
-            }
-            self.wid.hover = over.map(|id| (id, Instant::now()));
-            self.wid.hover_part = part;
-            self.invalidate_local();
-        } else if part != self.wid.hover_part {
-            self.wid.hover_part = part;
-            self.invalidate_local();
-        }
+        self.update_widget_hover_at(p);
         false
+    }
+
+    fn update_widget_hover_at(&mut self, p: Pt) {
+        let over = if matches!(self.drag, Drag::None) && self.menu.is_none() && self.over_widget_layer(p) { self.widget_at(p) } else { None };
+        let next = over.and_then(|id| self.widget_by_id(id)).map(|w| (w.id, self.part_at(w, self.widget_rect(w), p)));
+        self.set_widget_hover(next);
     }
 
     /// The pointer left the window.
     pub fn widget_leave(&mut self) {
         if self.wid.press.is_none() {
-            if let Some((h, _)) = self.wid.hover.take() {
-                self.wid.unhover = Some((h, Instant::now()));
-                self.wid.hover_part = None;
-                self.invalidate_local();
-            }
+            self.set_widget_hover(None);
         }
     }
 
     /// The mouse went to another window while a widget was held: the widget stays as it was.
     pub fn widget_press_lost(&mut self) {
         let Some(pr) = self.wid.press.take() else { return };
+        self.set_widget_hover(None);
         self.preview_loose = None;
         self.wid.side.slot = None;
         self.wid.side.preview = None;
@@ -1176,6 +1151,11 @@ impl App {
         let at = self.widget_rect(&w);
         if let Some(part) = pr.part.filter(|pt| self.part_at(&w, at, p) == Some(*pt)) {
             self.widget_click(&w, part);
+        }
+        if self.wid.edit.is_none() {
+            self.update_widget_hover_at(p);
+        } else {
+            self.set_widget_hover(None);
         }
         self.invalidate_local();
         true
@@ -1287,8 +1267,6 @@ impl App {
                 let by = self.wheel_steps(w.id, delta);
                 if by != 0 {
                     self.calendar_month(w.id, by);
-                    // (Other days are under the pointer.)
-                    self.widget_move(p);
                 }
             }
             "controls" if self.controls_can_scroll(&w, delta) => {
@@ -1307,10 +1285,20 @@ impl App {
             }
             "todo" => {
                 let by = self.wheel_steps(w.id, delta);
-                return self.todo_scroll(w.id, by, delta < 0);
+                if !self.todo_scroll(w.id, by, delta < 0) {
+                    return false;
+                }
             }
-            "notes" => return self.note_scroll(w.id, -(delta as f32) / 120.0),
+            "notes" => {
+                if !self.note_scroll(w.id, -(delta as f32) / 120.0) {
+                    return false;
+                }
+            }
             _ => return false,
+        }
+        // Scrolling can put another row or day under a stationary pointer.
+        if self.wid.press.is_none() {
+            self.update_widget_hover_at(p);
         }
         true
     }
@@ -1413,7 +1401,7 @@ impl App {
         self.wid.note_scroll.remove(&id);
         self.wid.note_lays.borrow_mut().remove(&id);
         self.wid.todo_scroll.remove(&id);
-        self.wid.todo_pop.remove(&id);
+        self.wid.feedback.remove(&id);
         if self.wid.press.as_ref().is_some_and(|p| p.id == id) {
             self.wid.press = None;
         }
@@ -1423,14 +1411,11 @@ impl App {
         if self.wid.glide.as_ref().is_some_and(|(wid, _, _)| *wid == id) {
             self.wid.glide = None;
         }
-        if self.wid.unhover.as_ref().is_some_and(|(wid, _)| *wid == id) {
-            self.wid.unhover = None;
-        }
+        self.wid.hover.forget(id);
+        self.wid.anims.get_mut().retain(|(i, _), _| *i != id);
         if self.wid.todo_aim.as_ref().is_some_and(|(wid, _, _)| *wid == id) {
             self.wid.todo_aim = None;
         }
-        self.wid.hover = None;
-        self.wid.hover_part = None;
         self.widget_changed();
     }
 
@@ -1464,6 +1449,9 @@ impl App {
         }
         let has = |n: &str| opts.iter().any(|(k, _)| *k == n);
         let (shape, glass) = (has("face"), has("blur") || has("bg"));
+        if let Some((_, value)) = opts.iter().find(|(k, _)| *k == "items") {
+            self.tasks_changing(id, value);
+        }
         let wa = self.room();
         let set = move |l: &mut MonitorLayout| {
             if let Some(w) = l.widget_mut(id) {
@@ -1985,7 +1973,7 @@ impl App {
         s.cal_pick.retain(|id, _| ids.contains(id));
         s.cal_anim.retain(|id, _| ids.contains(id));
         s.todo_scroll.retain(|id, _| ids.contains(id));
-        s.todo_pop.retain(|id, _| ids.contains(id));
+        s.feedback.retain(|id, _| ids.contains(id));
         s.note_scroll.retain(|id, _| ids.contains(id));
         s.unseen.retain(|(k, id)| *k < screens && ids.contains(id));
         s.stepped.retain(|(k, id), _| *k < screens && ids.contains(id));
@@ -2548,17 +2536,27 @@ impl App {
         self.text(dc, title, gfx::Face::Text, size, 600, x, 21.0 + size * 0.35, 0.0, right - x, look.fg).map(|_| ())
     }
 
-    fn widget_hot(&self, id: u32, part: Part) -> bool {
-        self.wid.hover.is_some_and(|(h, _)| h == id) && self.wid.hover_part == Some(part)
+    /// One turn acknowledges a manual refresh, independent of network latency.
+    fn widget_refresh(&self, dc: &Dc, id: u32, x: f32, y: f32, ink: Color) -> r::R<()> {
+        let t = self.anim_t(id, "refresh");
+        let draw = || self.glyph(dc, "\u{E72C}", 14.0, x, y, ink);
+        if t >= 1.0 {
+            return draw();
+        }
+        let (s, c) = (std::f32::consts::TAU * ease_in_out(t)).sin_cos();
+        dc.moved(&windows_numerics::Matrix3x2 {
+            M11: c, M12: s, M21: -s, M22: c,
+            M31: x - c * x + s * y, M32: y - s * x - c * y,
+        }, draw)
     }
 
-    fn widget_button_face(&self, dc: &Dc, at: Rect, hot: bool, look: &Look) -> r::R<()> {
-        let fill = gfx::alpha(look.accent, if hot { 0.25 } else { 0.12 });
+    fn widget_button_face(&self, dc: &Dc, at: Rect, hot: f32, look: &Look) -> r::R<()> {
+        let fill = gfx::alpha(look.accent, 0.12 + 0.13 * hot);
         r::fill_round(dc, rf(at), 6.0, fill)?;
-        r::stroke_round(dc, rf(at.inflate(-0.5)), 5.5, if hot { gfx::alpha(look.accent, 0.6) } else { look.line }, 1.0)
+        r::stroke_round(dc, rf(at.inflate(-0.5)), 5.5, mix(look.line, gfx::alpha(look.accent, 0.6), hot), 1.0)
     }
 
-    fn widget_button(&self, dc: &Dc, text: &str, at: Rect, hot: bool, look: &Look) -> r::R<()> {
+    fn widget_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
         self.widget_button_face(dc, at, hot, look)?;
         self.text(dc, text, gfx::Face::Text, 11.5, 600, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.0, 0.5, at.w - 6.0, look.fg).map(|_| ())
     }

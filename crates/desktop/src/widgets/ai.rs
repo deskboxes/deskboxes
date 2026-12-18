@@ -524,6 +524,9 @@ impl App {
 
     pub(super) fn ai_click(&mut self, w: &Widget, part: Part) {
         if part == Part::Tool(2) {
+            if self.moves(w) {
+                self.anim_start(w.id, "refresh", 0.4);
+            }
             self.wid.ai.refresh(w);
             self.widget_tick();
         } else if let Some(service) = self.ai_offers().into_iter().find(|s| part == Part::Tool(*s as u8)) {
@@ -532,12 +535,20 @@ impl App {
     }
 
     pub(super) fn paint_ai(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        self.widget_heading(dc, "wAi", "\u{E945}", rc.w - 12.0, look)?;
+        let mut services = Self::ai_enabled(w);
+        let right = rc.w - if services.is_empty() { 12.0 } else { 34.0 };
+        self.widget_heading(dc, "wAi", "\u{E945}", right, look)?;
         let compact = size_of(w) == "s";
         let body = Rect::new(0.0, 39.0, rc.w, rc.h - 39.0);
-        let mut services = Self::ai_enabled(w);
         if services.is_empty() {
             return self.paint_ai_offers(dc, w, rc, body, compact, look);
+        }
+
+        // The entire tile refreshes on click. Hint at that action on hover.
+        let hot = self.widget_hot(w.id, Part::Tool(2));
+        let show = hot.max(1.0 - super::ease_in_out(self.anim_t(w.id, "refresh")));
+        if show > 0.0 {
+            self.widget_refresh(dc, w.id, rc.w - 20.0, 21.0, gfx::alpha(look.fg, show))?;
         }
 
         if compact && services.len() > 1 {

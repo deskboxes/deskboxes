@@ -238,7 +238,8 @@ impl App {
         };
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
-            self.glyph(dc, "\u{E707}", 26.0, rc.w / 2.0, rc.h / 2.0 - 14.0, look.fg2)?;
+            let hot = self.widget_hot(w.id, Part::Setup);
+            self.glyph(dc, "\u{E707}", 26.0, rc.w / 2.0, rc.h / 2.0 - 14.0 - hot * 2.0, super::gfx::mix(look.fg2, look.accent, hot))?;
             text.draw(deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), Face::Text, 14.0, 600, rc.w / 2.0, rc.h / 2.0 + 22.0, 0.5, rc.w - 24.0, look.fg)?;
             return Ok(());
         }

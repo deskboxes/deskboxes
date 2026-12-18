@@ -115,7 +115,7 @@ impl App {
             self.glass(dc, at, rad, look)?;
             let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
             let empty = st.is_some_and(|s| s.listed && s.files.is_empty());
-            self.widget_mark(dc, "\u{EB9F}", cx, if empty { cy - 23.0 } else { cy }, look)?;
+            self.widget_mark(dc, "\u{EB9F}", cx, cy - if empty { 23.0 } else { 0.0 } - 2.0 * self.widget_hot(w.id, Part::Setup), look)?;
             if empty {
                 let folder = st.map(|s| s.key.split('|').next().unwrap_or("").to_string()).unwrap_or_default();
                 let name = std::path::Path::new(&folder).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(folder);
@@ -266,10 +266,9 @@ impl App {
         }
         // Pointed at: the arrows to the pictures before and after.
         if hov > 0.01 && st.files.len() > 1 {
-            let part = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
             let my = at.y + at.h / 2.0;
             for (pt, g, cx) in [(Part::Prev, "\u{E76B}", at.x + 28.0), (Part::Next, "\u{E76C}", at.right() - 28.0)] {
-                let a = if part == Some(pt) { 0.6 } else { 0.38 };
+                let a = 0.38 + 0.22 * self.widget_hot(w.id, pt);
                 r::fill_round(dc, r::rect(cx - 16.0, my - 16.0, 32.0, 32.0), 16.0, rgba(0, 0, 0, a * hov))?;
                 self.glyph(dc, g, 12.0, cx, my, rgba(255, 255, 255, 0.95 * hov))?;
             }

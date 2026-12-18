@@ -327,6 +327,9 @@ impl App {
         match part {
             Part::Setup => self.widget_customize(w.id),
             Part::Tool(0) => {
+                if self.moves(w) {
+                    self.anim_start(w.id, "refresh", 0.4);
+                }
                 self.wid.github.next = None;
                 self.widget_tick();
             }
@@ -350,10 +353,12 @@ impl App {
         let refresh = refresh_rect(rc);
         self.widget_heading(dc, "wGithub", "\u{E943}", refresh.x - 4.0, look)?;
         if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
-            return self.widget_empty(dc, "\u{E192}", "wGithubSetup", rc, look);
+            let hot = self.widget_hot(w.id, Part::Setup);
+            let area = Rect::new(0.0, 40.0, rc.w, rc.h - 40.0);
+            return self.widget_empty_in(dc, "wGithubSetup", area, look, |cx, cy| self.widget_mark(dc, "\u{E192}", cx, cy - 2.0 * hot, look));
         }
         self.widget_button_face(dc, refresh, self.widget_hot(w.id, Part::Tool(0)), look)?;
-        self.glyph(dc, "\u{E72C}", 14.0, refresh.x + 13.0, refresh.y + 13.0, look.fg)?;
+        self.widget_refresh(dc, w.id, refresh.x + 13.0, refresh.y + 13.0, look.fg)?;
         let Some(Snapshot::Data { inbox, calendar }) = &self.wid.github.snapshot else {
             return self.widget_copy_lines(dc, "wLoading", Rect::new(12.0, 42.0, rc.w - 24.0, 50.0), look);
         };
@@ -365,8 +370,9 @@ impl App {
         if let Some(inbox) = inbox {
             for (i, n) in inbox.latest.iter().take(notification_rows(rc)).enumerate() {
                 let at = notification_rect(rc, i);
-                if self.widget_hot(w.id, Part::Notify(n.id)) {
-                    r::fill_round(dc, super::rf(at), 5.0, look.line)?;
+                let hot = self.widget_hot(w.id, Part::Notify(n.id));
+                if hot > 0.0 {
+                    r::fill_round(dc, super::rf(at), 5.0, super::gfx::alpha(look.line, hot))?;
                 }
                 let pad = if rc.w < 200.0 { 3.0 } else { 14.0 };
                 if pad > 3.0 {

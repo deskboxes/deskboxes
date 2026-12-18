@@ -398,7 +398,6 @@ impl App {
     fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, val: i64) -> r::R<()> {
         let n = data::now_in("");
         let ((vy, vm), _) = self.cal_view(w.id);
-        let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         for (i, cell) in self.pick_cells(rc).into_iter().enumerate() {
             let base = if mode == 1 { val as i32 } else { val as i32 * 10 };
             let (text, now, shown, ours) = if mode == 1 {
@@ -412,13 +411,14 @@ impl App {
             let pick = if mode == 1 { i as i32 + 1 } else { base - 1 + i as i32 };
             let rad = 8.0;
             let mut tc = if ours { look.fg } else { look.fg3 };
+            let hot = self.widget_hot(w.id, Part::Pick(pick));
             if now {
                 r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, look.accent)?;
                 tc = look.on_accent;
             } else if shown {
                 r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, alpha(look.fg, 0.13))?;
-            } else if hov == Some(Part::Pick(pick)) {
-                r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, alpha(look.fg, 0.06))?;
+            } else if hot > 0.0 {
+                r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, alpha(look.fg, 0.06 * hot))?;
             }
             self.text(dc, &text, Face::Text, 15.0, if now { 700 } else { 500 }, cell.x + cell.w / 2.0, cell.y + cell.h / 2.0 + 5.5, 0.5, cell.w, tc)?;
         }
@@ -512,15 +512,15 @@ impl App {
     /// place as the months come in around it; in, the other way round.
     fn cal_month(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let s = self.cal_shown(w.id);
-        let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         let moves = self.moves(w);
         let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.spring.to == s.val as f64);
         let pos = anim.map(|a| a.spring.now().0).unwrap_or(s.val as f64);
         let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32() / ZOOM_S)).filter(|z| z.2 < 1.0);
         // The title (opens the year's months), and the arrows to the months before and after.
-        if hov == Some(Part::Title) {
+        let hot = self.widget_hot(w.id, Part::Title);
+        if hot > 0.0 {
             let tw = self.line(&Self::cal_title_of(s.mode, s.val as i64), Face::Text, 17.0, 600, rc.w - 150.0).map(|l| l.w).unwrap_or(120.0);
-            r::fill_round(dc, r::rect(rc.x + PAD - 4.0, rc.y + 13.0, tw + 16.0, 30.0), 6.0, alpha(look.fg, 0.08))?;
+            r::fill_round(dc, r::rect(rc.x + PAD - 4.0, rc.y + 13.0, tw + 16.0, 30.0), 6.0, alpha(look.fg, 0.08 * hot))?;
         }
         match zoom {
             Some((m, p, t)) => {
@@ -533,10 +533,11 @@ impl App {
             None => self.cal_title_at(dc, rc, look, s.mode, pos, 1.0, 0.0)?,
         }
         for (part, up, x) in [(Part::Prev, true, rc.right() - PREV_X), (Part::Next, false, rc.right() - NEXT_X)] {
-            if hov == Some(part) {
-                r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08))?;
+            let hot = self.widget_hot(w.id, part);
+            if hot > 0.0 {
+                r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08 * hot))?;
             }
-            self.chevron(dc, x, rc.y + 28.0, up, look.fg2)?;
+            self.chevron(dc, x, rc.y + 28.0, up, mix(look.fg2, look.fg, hot))?;
         }
         // Back to today: comes and goes.
         let te = if moves { ease_out(self.anim_t(w.id, "cal_today")) } else { 1.0 };
@@ -547,8 +548,9 @@ impl App {
             self.coming_in(dc, at, te, 0.0, 0.0, || {
                 let k = 0.7 + 0.3 * te;
                 super::gfx::scaled(dc, x, rc.y + 28.0, k, k, || {
-                    if hov == Some(Part::Today) && s.off {
-                        r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08))?;
+                    let hot = self.widget_hot(w.id, Part::Today);
+                    if hot > 0.0 && s.off {
+                        r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08 * hot))?;
                     }
                     self.glyph(dc, "\u{E8D1}", 14.0, x, rc.y + 28.0, look.fg2)
                 })
@@ -665,7 +667,6 @@ impl App {
             Some((old, t0)) => (old, (t0.elapsed().as_secs_f32() / PICK_S).min(1.0)),
             None => (None, 1.0),
         };
-        let hov = self.wid.hover.filter(|(h, _)| *h == w.id).and(self.wid.hover_part);
         let weeks = on(w, "weeks", false);
         let rad = (cw.min(rh) / 2.0 - 2.5).max(8.0);
         let moving = f > 0.0005;
@@ -691,6 +692,7 @@ impl App {
                     let full = if red_days && off { look.red } else { look.fg };
                     let mut tc = mix(alpha(look.fg3, 0.75), full, ours);
                     let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
+                    let hot = self.widget_hot(w.id, Part::Day(z));
                     if is_today {
                         disc(rad, look.accent)?;
                         tc = look.on_accent;
@@ -698,8 +700,8 @@ impl App {
                         // (Just picked: it springs open.)
                         let grow = if pick < 1.0 { 0.55 + 0.45 * super::ease_out_back(pick) } else { 1.0 };
                         disc(rad * grow, alpha(look.fg, 0.13 * ease_out(pick * 1.8)))?;
-                    } else if hov == Some(Part::Day(z)) {
-                        disc(rad, alpha(look.fg, 0.06))?;
+                    } else if hot > 0.0 {
+                        disc(rad, alpha(look.fg, 0.06 * hot))?;
                     }
                     if was_sel == Some(z) && sel != Some(z) && !is_today && pick < 1.0 {
                         disc(rad * (1.0 - 0.15 * pick), alpha(look.fg, 0.13 * (1.0 - ease_out(pick))))?;

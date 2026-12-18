@@ -772,7 +772,7 @@ impl App {
             let pos = f32::from(pct) / 100.0;
             super::widget_bar(dc, at, pos, look.accent, look)?;
             let x = at.x + at.w * pos;
-            let radius = if self.widget_hot(w.id, Part::Slider(slider)) { 8.0 } else { 6.5 };
+            let radius = 6.5 + 1.5 * self.widget_hot(w.id, Part::Slider(slider));
             dc.fill(r::Shape::Circle(x, cy, radius + 1.0), look.line)?;
             dc.fill(r::Shape::Circle(x, cy, radius), r::rgba(255, 255, 255, 1.0))?;
             dc.fill(r::Shape::Circle(x, cy, radius - 2.5), look.accent)?;
