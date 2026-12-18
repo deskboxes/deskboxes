@@ -150,6 +150,10 @@ Note what you see, and for timings whether it *felt* instant. The diagnostics ov
     On press opens all these menus immediately and disables right-button dragging.
     On release waits everywhere. Check that left-button dragging works in every mode
     and that the choice persists after restarting.
+    In Appearance › Menus, verify that Open menus instantly starts on. Open a file menu
+    with a command row and a widget menu without one. Check that the first visible frame
+    is expanded. Turn the option off, close the menu and reopen it to check the animation.
+    A right-click that replaces a menu already on screen still skips the transition.
 24. Third-party entries on this PC: NanaZip, "Open in Terminal", the "App extensions" submenu
     and "Customize menu" (26H2).
 25. "Show more options" / Shift+right-click: the classic menu with all shell extensions.
@@ -413,6 +417,20 @@ and saves each as `<page>.bmp` and the whole page as `<page>_all.bmp` (works on 
 Add `DBX_SETTINGS_SHOTS_EXPAND=1` to open the groups indexed by Settings search on those pages.
 For an Appearance review use `look,icons,blend,select,search,widgets,widgetsettings,sidebar,menus,window,touches`.
 Use `welcome` for the first-run setup form and `widgetsettings` for the first widget in the fixture.
+
+In General, click the arrow and the text in the Language and Right-click menus lists.
+Hold the pointer still while the popup opens. Expect the arrow over the list, including
+when opening a list immediately after changing pages.
+
+In Now playing, seek well into a song in the player, then skip to another song.
+Check that the bar starts near zero and keeps moving as the cover loads. Pause,
+wait and resume. Check that the bar excludes the paused time. Seek in both the
+player and the widget, then replay the song and check the bar again.
+
+For AI usage, compare small, medium and large tiles with one and two apps enabled.
+Check a usage sample without reset times and a service still loading. As each reading
+arrives, the other app should keep its position. Check a sign-in error in one slot
+while the other has data. The labels and bars should fit even with round corners.
 
 In a temporary profile, open Setup from General. Apply stays disabled until you choose a layout.
 Pick one empty box, Paper and a clock, then close the window. Reopen Setup and verify that
