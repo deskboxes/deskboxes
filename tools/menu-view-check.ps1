@@ -16,7 +16,8 @@ param(
     [int]$X = 900, [int]$Y = 300,
     [switch]$Keyboard,
     [string[]]$Expand,          # AutomationIds of submenus to open and record
-    [switch]$Quiet
+    [switch]$Quiet,
+    [switch]$CheckPlacement  # Fail if the click misses all four corners of the open menu.
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing
@@ -49,6 +50,7 @@ $otherHosts = @(Get-Process deskboxes-shellhost -ErrorAction SilentlyContinue | 
 function Our-Hosts { Get-Process deskboxes-shellhost -ErrorAction SilentlyContinue | Where-Object { $otherHosts -notcontains $_.Id } }
 function Stop-Hosts { Our-Hosts | Stop-Process -Force -ErrorAction SilentlyContinue }
 
+$misplaced = @()
 $summary = @()
 try {
 foreach ($k in $cases.Keys) {
@@ -63,15 +65,33 @@ foreach ($k in $cases.Keys) {
     $wins = @()
     while (-not $wins -and $sw.ElapsedMilliseconds -lt 8000) { Start-Sleep -Milliseconds 40; $wins = Get-MenuWindows $p.Id }
     $appeared = $sw.ElapsedMilliseconds
-    if (-not $wins) { Write-Warning "[$k] no menu window appeared"; Stop-Hosts; $summary += [pscustomobject]@{ Case = $k; Row = 'NO MENU' }; continue }
+    if (-not $wins) {
+        if ($CheckPlacement) { throw "[$k] no menu window appeared" }
+        Write-Warning "[$k] no menu window appeared"
+        Stop-Hosts
+        $summary += [pscustomobject]@{ Case = $k; Row = 'NO MENU' }
+        continue
+    }
     Start-Sleep -Milliseconds 500 # entrance animation
     $wins = Get-MenuWindows $p.Id
+    if ($CheckPlacement -and !$wins) { throw "[$k] menu closed before measurement" }
     $m = Read-Menu $wins
-    $subs = if ($Expand) { Expand-Submenus $p.Id $m $Expand (Join-Path $OutDir $k) } else { [ordered]@{} }
     $l = ($wins | ForEach-Object { $_.Current.BoundingRectangle.X } | Measure-Object -Minimum).Minimum
     $t_ = ($wins | ForEach-Object { $_.Current.BoundingRectangle.Y } | Measure-Object -Minimum).Minimum
     $rr = ($wins | ForEach-Object { $_.Current.BoundingRectangle.Right } | Measure-Object -Maximum).Maximum
     $bb = ($wins | ForEach-Object { $_.Current.BoundingRectangle.Bottom } | Measure-Object -Maximum).Maximum
+    if ($CheckPlacement) {
+        # The primary row and list have separate windows. Test their union
+        # before submenus open, allowing for the native shadow (up to 18 DIPs).
+        $dpi = [TestInput]::GetDpiForWindow([IntPtr]$wins[0].Current.NativeWindowHandle)
+        $limit = [Math]::Ceiling(20 * $dpi / 96)
+        $dx = [Math]::Min([Math]::Abs($X - $l), [Math]::Abs($X - $rr))
+        $dy = [Math]::Min([Math]::Abs($Y - $t_), [Math]::Abs($Y - $bb))
+        if ($dx -gt $limit -or $dy -gt $limit) {
+            $misplaced += "[$k] click ($X,$Y), menu ($l,$t_)-($rr,$bb)"
+        }
+    }
+    $subs = if ($Expand) { Expand-Submenus $p.Id $m $Expand (Join-Path $OutDir $k) } else { [ordered]@{} }
     Save-Capture ([System.Windows.Rect]::new($l, $t_, $rr - $l, $bb - $t_)) (Join-Path $OutDir "$k.png")
     # Close with Escape (keyboard focus is in our flyout); the host exits when the menu closes.
     [TestInput]::Focus($wins[0].Current.NativeWindowHandle) | Out-Null
@@ -114,5 +134,7 @@ foreach ($k in $cases.Keys) {
     Stop-Hosts
     Remove-Item $fx -Recurse -Force -ErrorAction SilentlyContinue
 }
+if ($CheckPlacement -and !$summary.Count) { throw "No menu cases matched" }
+if ($misplaced.Count) { throw ($misplaced -join [Environment]::NewLine) }
 $summary | Format-Table -AutoSize | Out-String | Write-Host
 Write-Host "RowPos = ours/Windows. AppearedMs includes process start + XAML init (not the menu latency target; see the host log)."

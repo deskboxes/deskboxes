@@ -575,7 +575,6 @@ namespace dbx
         if (inRow) return;
         if (L.itemHeight > 0 || L.fontSize > 0)
         {
-            b.Height(L.itemHeight > 0 ? L.itemHeight : 32.0);
             b.Loaded([](auto&& s, auto&&) { Guarded(L"menu look: an entry", [&] { FitLabels(s.template as<mux::FrameworkElement>()); }); });
         }
     }
@@ -1452,6 +1451,13 @@ namespace dbx
         }
     }
 
+    // WinUI first measures a toolbar button, then restyles it as a shorter list
+    // item. Give both passes the same height or the first can shift the whole popup.
+    static double ListItemHeight()
+    {
+        return g_look.itemHeight > 0 ? g_look.itemHeight : 32.0;
+    }
+
     static muxc::AppBarButton MakeButton(MenuEntry* e, bool inRow)
     {
         auto v = g_view;
@@ -1461,6 +1467,7 @@ namespace dbx
         const std::wstring* item = v->m->req.background || v->m->req.items.empty() ? nullptr : &v->m->req.items.front();
         if (WantIcon(*e, inRow))
             if (auto ic = IconFor(*e, v->iconPx, item)) b.Icon(ic);
+        if (!inRow) b.Height(ListItemHeight());
         LookButton(b, inRow);
         if (!e->accel.empty()) b.KeyboardAcceleratorTextOverride(e->accel);
         if (auto k = KeyOf(e); !k.empty()) b.AccessKey(k);
@@ -1547,10 +1554,10 @@ namespace dbx
         v->layoutCheck.Start();
     }
 
-    // Prefer the side of the pointer that fits. When neither side has room, shift the anchor
-    // so the menu can use the monitor's work area while the original point stays in the request.
-    static muxc::Primitives::FlyoutPlacementMode MenuPlacement(View& v, POINT& anchor)
+    // Keep the click fixed. A list too tall for either side scrolls on the larger side.
+    static muxc::Primitives::FlyoutPlacementMode MenuPlacement(View& v)
     {
+        const POINT anchor = v.m->req.pt;
         using P = muxc::Primitives::FlyoutPlacementMode;
         auto& menu = *v.m;
         auto mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
@@ -1558,7 +1565,6 @@ namespace dbx
         if (!GetMonitorInfoW(mon, &mi))
         {
             SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
-            mi.rcMonitor = mi.rcWork;
         }
         UINT dpi = 96, dpiY = 96;
         if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpi, &dpiY))) dpi = 96;
@@ -1566,28 +1572,44 @@ namespace dbx
         const long margin = MulDiv(8, dpi, 96);
         long top = mi.rcWork.top + margin, bottom = mi.rcWork.bottom - margin;
         const double row = menu.row.empty() ? 0.0 : 60.0;
-        v.listMaxHeight = (std::max)(1.0, (bottom - top) / scale - row);
 
         double list = 6.0 + 2.0 * (std::max)(0.0, g_look.padding) + 2.0 * (g_look.border < 0 ? 1.0 : g_look.border);
-        const double item = g_look.itemHeight > 0 ? g_look.itemHeight : 32.0;
+        const double item = ListItemHeight();
         for (auto const& e : menu.list) list += e.separator ? 9.0 : item;
-        long height = (long)std::ceil((row + (std::min)(list, v.listMaxHeight)) * scale);
+        long height = (long)std::ceil((row + list) * scale);
         long above = anchor.y - top, below = bottom - anchor.y;
         v.up = below < height && (above >= height || above > below);
-        if (v.up)
-        {
-            anchor.y = std::clamp(anchor.y, (std::min)(top + height, bottom), bottom);
-            // The native flyout reserves a hidden primary row below an upward-opening list.
-            if (menu.row.empty()) anchor.y = (std::min)(anchor.y + MulDiv(52, dpi, 96), mi.rcMonitor.bottom - 1);
-        }
-        else
-            anchor.y = std::clamp(anchor.y, top, (std::max)(top, bottom - height));
+        v.listMaxHeight = (std::max)(1.0, (v.up ? above : below) / scale - row);
 
         v.iconPx = MulDiv(16, dpi, 96);
-        double width = (std::max)(260.0, 65.0 * menu.row.size());
-        bool right = (mi.rcWork.right - anchor.x) >= width * scale;
+        // Allow for long labels up to the flyout template's maximum width.
+        const long left = anchor.x - mi.rcWork.left, space = mi.rcWork.right - anchor.x;
+        bool right = space >= 440.0 * scale + margin || space >= left;
         if (v.up) return right ? P::TopEdgeAlignedLeft : P::TopEdgeAlignedRight;
         return right ? P::BottomEdgeAlignedLeft : P::BottomEdgeAlignedRight;
+    }
+
+    // Loading is the first point where the template's overflow style is available.
+    // Override its 480 DIP cap before measurement. Changing it only after Opened
+    // lets WinUI pick the wrong side, then slide the menu as it grows.
+    static void SizeMenuBar(muxc::Primitives::CommandBarFlyoutCommandBar const& bar, bool hasRow, double limit)
+    {
+        // An empty primary bar still reserves a toolbar's height above the pointer.
+        // Match the 1 DIP anchor instead, including at the bottom of the work area.
+        if (!hasRow) bar.Height(1.0);
+        bar.Loading([limit](mux::FrameworkElement const& obj, auto&&)
+        {
+            Guarded(L"menu: list height", [&]
+            {
+                auto host = obj.as<muxc::Primitives::CommandBarFlyoutCommandBar>();
+                auto base = host.CommandBarOverflowPresenterStyle();
+                if (!base) return; // FinishMenuLayout can still set the presenter's limit.
+                mux::Style st{ winrt::xaml_typename<muxc::CommandBarOverflowPresenter>() };
+                st.BasedOn(base);
+                st.Setters().Append(mux::Setter(mux::FrameworkElement::MaxHeightProperty(), winrt::box_value(limit)));
+                host.CommandBarOverflowPresenterStyle(st);
+            });
+        });
     }
 
     static muxc::AppBarSeparator LookSeparator()
@@ -1631,8 +1653,8 @@ namespace dbx
         v->hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(aw.Id());
         SetWindowLongPtrW(v->hwnd, GWL_EXSTYLE, GetWindowLongPtrW(v->hwnd, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TOOLWINDOW);
         SetLayeredWindowAttributes(v->hwnd, 0, 0, LWA_ALPHA);
-        POINT pt = menu->req.pt;
-        auto place = MenuPlacement(*v, pt);
+        const POINT pt = menu->req.pt;
+        auto place = MenuPlacement(*v);
         aw.MoveAndResize({ pt.x, pt.y, 1, 1 });
         v->msWindow = NowMs() - t0;
 
@@ -1794,21 +1816,23 @@ namespace dbx
             v->msLoaded = NowMs() - v->t0;
             mux::Controls::Primitives::FlyoutShowOptions o;
             o.Placement(place);
+            o.Position(winrt::Windows::Foundation::Point{ 0, 0 });
             o.ShowMode(mux::Controls::Primitives::FlyoutShowMode::Standard);
             try
             {
                 v->flyout.ShowAt(anchor, o);
                 // Its command bar, before its template is applied: the keys it looks up can be set.
-                if (g_look.any)
-                    Guarded(L"menu look: the menu's frame", [&]
-                    {
-                        for (auto const& p : mux::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(anchor.XamlRoot()))
-                            if (auto bar = BarIn(p.Child()))
-                            {
-                                LookBar(bar, true);
-                                v->bar = bar;
-                            }
-                    });
+                Guarded(L"menu look: the menu's frame", [&]
+                {
+                    for (auto const& p : mux::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(anchor.XamlRoot()))
+                        if (auto bar = BarIn(p.Child()))
+                        {
+                            SizeMenuBar(bar, !v->m->row.empty(), v->listMaxHeight);
+                            LookBar(bar, true);
+                            v->bar = bar;
+                            break;
+                        }
+                });
             }
             catch (winrt::hresult_error const& e)
             {

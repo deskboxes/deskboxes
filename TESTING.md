@@ -137,6 +137,11 @@ Note what you see, and for timings whether it *felt* instant. The diagnostics ov
 23. Right-click a file, a folder, a shortcut, a picture, an `.exe`, several mixed items, and the
     desktop background. Compare each with Explorer's menu for the same item in a folder window:
     same entries, order, icons, accelerators and submenus.
+    Check the corner at the transition between opening down and up, including a long menu
+    that must scroll. The pointer should stay at a corner even on a repeated opening.
+    On a 2560×1440 display at 100%, try
+    `.\tools\menu-view-check.ps1 -Only desktop_background,txt -X 1864 -Y 900 -CheckPlacement`
+    and repeat near the bottom right. The check allows for the native popup shadow.
 24. Third-party entries on this PC: NanaZip, "Open in Terminal", the "App extensions" submenu
     and "Customize menu" (26H2).
 25. "Show more options" / Shift+right-click: the classic menu with all shell extensions.
