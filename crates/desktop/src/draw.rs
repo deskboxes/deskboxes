@@ -403,7 +403,7 @@ impl App {
         let widgets_only = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
         let weather = self.weather_animating();
         let pace = if widgets_only {
-            crate::anim::Pace::widgets(weather, self.calendar_monitor())
+            crate::anim::Pace::widgets(weather, self.widget_animation_monitor())
         } else {
             crate::anim::Pace::Interactive
         };

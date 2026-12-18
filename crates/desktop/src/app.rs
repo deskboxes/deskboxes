@@ -148,7 +148,7 @@ pub const SCROLL_S: f32 = 0.16;
 /// A moved box's shadow fading in, s.
 pub const LIFT_S: f32 = 0.14;
 /// A title's tabs making room for its buttons (and taking it back), s.
-const HDR_ROOM_S: f32 = 0.16;
+pub(crate) const HDR_ROOM_S: f32 = 0.16;
 /// A new tab growing in, s.
 const TAB_GROW_S: f32 = 0.18;
 /// Tooltip fade-in, s.
@@ -9351,6 +9351,13 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 
 /// `None` = App busy (re-entered) or unhandled → DefWindowProc.
 unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESULT>> {
+    // A native editor frame can arrive inside a modal loop, while App is borrowed.
+    if m == WM_APP_DRAW && w.0 == 1 {
+        if crate::anim::take_editor_frame() {
+            crate::widgets::widget_edit_frame();
+        }
+        return Some(Some(LRESULT(0)));
+    }
     // The folder picker for a folder box: modal, so outside the App's borrow (our windows keep
     // drawing and answering meanwhile).
     if m == crate::events::WM_APP_PICKFOLDER && w.0 == 2 {

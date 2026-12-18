@@ -90,10 +90,14 @@ impl App {
         let now = Instant::now();
         let leaving = old.filter(|(id, _)| next.is_none_or(|(n, _)| n != *id));
         for (id, _) in leaving.into_iter().chain(next) {
-            let moves = self.widget_by_id(id).is_some_and(|w| self.moves(w));
-            self.wid.hover.change(id, next, now, if moves { HOVER_S } else { 0.0 });
-            if moves {
-                self.anim_start(id, "hover", HOVER_S);
+            let duration = match self.widget_by_id(id).filter(|w| self.moves(w)) {
+                Some(w) if w.kind == "notes" => crate::app::HDR_ROOM_S,
+                Some(_) => HOVER_S,
+                None => 0.0,
+            };
+            self.wid.hover.change(id, next, now, duration);
+            if duration > 0.0 {
+                self.anim_start(id, "hover", duration);
             }
         }
         self.invalidate_local();

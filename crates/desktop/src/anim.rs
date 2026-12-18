@@ -26,8 +26,12 @@ static WEATHER_MONITOR: AtomicIsize = AtomicIsize::new(0);
 static WEATHER_HZ: AtomicU32 = AtomicU32::new(0);
 /// Interactive/non-widget animations are running (never throttle to a slower weather monitor).
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
-/// A calendar transition follows the display where the user started it.
-static CALENDAR_MONITOR: AtomicIsize = AtomicIsize::new(0);
+/// Interactive widget transitions follow the display where the user started them.
+static WIDGET_MONITOR: AtomicIsize = AtomicIsize::new(0);
+/// The native editor is a separate window. Wake it on vblank without also
+/// requesting a desktop redraw, and keep at most one editor frame queued.
+static EDITOR_MONITOR: AtomicIsize = AtomicIsize::new(0);
+static EDITOR_PENDING: AtomicBool = AtomicBool::new(false);
 /// Only widgets moving each by itself run: 60 to 100 frames a second will do.
 static EASY: AtomicBool = AtomicBool::new(false);
 /// Frames asked for so far (queued or not): tells whether handling an input asked for one.
@@ -99,6 +103,24 @@ impl Paced {
     }
 }
 
+pub fn editor_frames(monitor: isize) {
+    let old = EDITOR_MONITOR.swap(monitor, Ordering::AcqRel);
+    if monitor != 0 && old == 0 {
+        if let Some(t) = THREAD.get() {
+            t.unpark();
+        }
+    }
+}
+
+pub fn take_editor_frame() -> bool {
+    EDITOR_PENDING.store(false, Ordering::Release);
+    EDITOR_MONITOR.load(Ordering::Acquire) != 0
+}
+
+fn clock_needed() -> bool {
+    ON.load(Ordering::Acquire) || EDITOR_MONITOR.load(Ordering::Acquire) != 0
+}
+
 pub fn start(target: HWND) {
     TARGET.store(target.0 as isize, Ordering::Relaxed);
     let t = std::thread::Builder::new()
@@ -110,14 +132,17 @@ pub fn start(target: HWND) {
             let mut paced = Paced::default();
             let mut looked = last;
             loop {
-                while !ON.load(Ordering::Acquire) || crate::seen::display_off() {
+                while !clock_needed() || crate::seen::display_off() {
                     std::thread::park();
                 }
                 let wanted = {
-                    let calendar = CALENDAR_MONITOR.load(Ordering::Relaxed);
+                    let widget = WIDGET_MONITOR.load(Ordering::Relaxed);
                     let wm = WEATHER_MONITOR.load(Ordering::Relaxed);
-                    if calendar != 0 {
-                        calendar
+                    let editor = EDITOR_MONITOR.load(Ordering::Acquire);
+                    if editor != 0 {
+                        editor
+                    } else if widget != 0 {
+                        widget
                     } else if wm == 0 || (INTERACTIVE.load(Ordering::Relaxed) && WEATHER_HZ.load(Ordering::Relaxed) < primary_hz()) {
                         0
                     } else {
@@ -126,7 +151,7 @@ pub fn start(target: HWND) {
                 };
                 if monitor != wanted {
                     // The primary display may also be named by its handle. Reuse its DXGI
-                    // output when a calendar starts or stops on that same display.
+                    // output when a widget starts or stops on that same display.
                     if output_monitor(monitor) != output_monitor(wanted) {
                         out = output(wanted);
                     }
@@ -144,6 +169,12 @@ pub fn start(target: HWND) {
                 if (!ok || unpaced) && looked.elapsed().as_secs() >= 2 {
                     looked = std::time::Instant::now();
                     out = output(monitor);
+                }
+                if EDITOR_MONITOR.load(Ordering::Acquire) != 0 && !EDITOR_PENDING.swap(true, Ordering::AcqRel) {
+                    let h = HWND(TARGET.load(Ordering::Relaxed) as _);
+                    if unsafe { PostMessageW(Some(h), WM_APP_DRAW, WPARAM(1), LPARAM(0)) }.is_err() {
+                        EDITOR_PENDING.store(false, Ordering::Release);
+                    }
                 }
                 // (Easy: every other one at 120 or 144 Hz, every third at 240.)
                 if ON.load(Ordering::Acquire) && !(EASY.load(Ordering::Relaxed) && last.elapsed() < EASY_FRAME) {
@@ -170,7 +201,7 @@ const EASY_FRAME: std::time::Duration = std::time::Duration::from_micros(9_500);
 
 /// Notify the frame clock when the display turns off or on again.
 pub fn on_display_power(off: bool) {
-    if !off && ON.load(Ordering::Acquire) {
+    if !off && clock_needed() {
         if let Some(t) = THREAD.get() {
             t.unpark();
         }
@@ -187,13 +218,13 @@ pub enum Pace {
     Interactive,
     Background,
     Weather,
-    Calendar(isize),
+    Widget(isize),
 }
 
 impl Pace {
-    pub fn widgets(weather: bool, calendar: Option<isize>) -> Self {
-        match calendar {
-            Some(monitor) => Self::Calendar(monitor),
+    pub fn widgets(weather: bool, widget: Option<isize>) -> Self {
+        match widget {
+            Some(monitor) => Self::Widget(monitor),
             None if weather => Self::Weather,
             None => Self::Background,
         }
@@ -208,7 +239,7 @@ impl Pace {
 pub fn run(on: bool, pace: Pace) {
     EASY.store(pace.throttled(), Ordering::Relaxed);
     INTERACTIVE.store(pace == Pace::Interactive, Ordering::Relaxed);
-    CALENDAR_MONITOR.store(if let Pace::Calendar(monitor) = pace { monitor } else { 0 }, Ordering::Relaxed);
+    WIDGET_MONITOR.store(if let Pace::Widget(monitor) = pace { monitor } else { 0 }, Ordering::Relaxed);
     let on = on && !STOPPED.load(Ordering::Acquire);
     let was = ON.swap(on, Ordering::AcqRel);
     if on && !was {
@@ -221,6 +252,7 @@ pub fn run(on: bool, pace: Pace) {
 /// No more frames, for good (the app is closing).
 pub fn stop() {
     STOPPED.store(true, Ordering::Release);
+    editor_frames(0);
     ON.store(false, Ordering::Release);
 }
 
@@ -291,10 +323,10 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn calendar_follows_its_display_even_with_weather() {
+    fn interactive_widget_follows_its_display_even_with_weather() {
         for weather in [false, true] {
             let pace = Pace::widgets(weather, Some(2));
-            assert_eq!(pace, Pace::Calendar(2));
+            assert_eq!(pace, Pace::Widget(2));
             assert!(!pace.throttled());
         }
         assert!(Pace::widgets(false, None).throttled());
