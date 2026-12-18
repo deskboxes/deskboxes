@@ -530,28 +530,32 @@ impl App {
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
         let icon = paper.map_or(look.accent, |p| mix(p, black, 0.5));
-        self.glyph(dc, "\u{E70B}", 14.0, PAD + 6.0, HEAD_H / 2.0, icon)?;
+        let reveal = crate::app::ease_out(self.anim_t(w.id, "note_header"));
+        let dx = 12.0 * (1.0 - reveal);
+        self.glyph(dc, "\u{E70B}", 14.0, PAD + 6.0 + dx, HEAD_H / 2.0, alpha(icon, reveal))?;
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
             let renamed = self.edit_glow(w.id, EditWhat::Title);
             if hot + renamed > 0.0 {
                 r::fill_round(dc, super::gfx::rf(Rect::new(PAD + 16.0, 7.0, (self.text_width(self.note_title(w), Face::Text, 13.5, 600) + 14.0).min(rc.w - 2.0 * PAD - 80.0), HEAD_H - 14.0)), 5.0, mix(alpha(look.fg, 0.07 * hot), alpha(look.accent, 0.22), renamed))?;
             }
-            self.text(dc, self.note_title(w), Face::Text, 13.5, 600, PAD + 23.0, HEAD_H / 2.0 + 4.8, 0.0, rc.w - 2.0 * PAD - 96.0, look.fg)?;
+            self.text(dc, self.note_title(w), Face::Text, 13.5, 600, PAD + 23.0 + dx, HEAD_H / 2.0 + 4.8, 0.0, rc.w - 2.0 * PAD - 96.0, alpha(look.fg, reveal))?;
         }
         if hovered > 0.0 {
             for (b, k, g) in Self::note_tools(rc) {
-                let hot = self.widget_hot(w.id, Part::Tool(k));
+                // Enter from the right along the title baseline. Keep the hit targets fixed.
+                let b = b.offset(12.0 * (1.0 - hovered), 0.0);
+                let hot = self.widget_hot(w.id, Part::Tool(k)) * hovered;
                 if hot > 0.0 {
                     r::fill_round(dc, super::gfx::rf(b), 6.0, alpha(look.fg, 0.08 * hot))?;
                 }
                 let ink = alpha(mix(look.fg2, look.fg, hot), hovered);
-                self.glyph(dc, g, 14.0, b.x + b.w / 2.0, b.y + b.h / 2.0 + 2.0 * (1.0 - hovered), ink)?;
+                self.glyph(dc, g, 14.0, b.x + b.w / 2.0, b.y + b.h / 2.0, ink)?;
             }
         }
         if hovered < 1.0 {
             if let Some(t) = self.note_stamp(w) {
-                self.text(dc, &t, Face::Small, 11.0, 400, rc.w - PAD, HEAD_H / 2.0 + 4.0, 1.0, rc.w / 2.0 - PAD, alpha(look.fg3, 1.0 - hovered))?;
+                self.text(dc, &t, Face::Small, 11.0, 400, rc.w - PAD, HEAD_H / 2.0 + 4.0, 1.0, rc.w / 2.0 - PAD, alpha(look.fg3, reveal * (1.0 - hovered)))?;
             }
         }
         if editing == Some(EditWhat::Note) {

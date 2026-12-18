@@ -89,7 +89,6 @@ struct Shown {
 
 /// A calendar moving from what it showed to what it shows.
 pub struct CalAnim {
-    monitor: isize,
     mode: u8,
     /// The month, year or decade it scrolls to (and where it is on the way).
     spring: Spring,
@@ -262,16 +261,6 @@ impl App {
         Shown { mode, val, sel, off: self.cal_off_today(id) }
     }
 
-    /// Follow the most recently operated calendar, even if the pointer has crossed screens.
-    pub fn calendar_monitor(&self) -> Option<isize> {
-        self.wid.anims.borrow()
-            .iter()
-            .filter(|((_, name), (start, dur))| *name == "cal" && start.elapsed().as_secs_f32() < *dur)
-            .filter_map(|((id, _), (start, _))| self.wid.cal_anim.get(id).map(|a| (*start, a.monitor)))
-            .max_by_key(|&(start, _)| start)
-            .map(|(_, monitor)| monitor)
-    }
-
     /// The calendar shows something else than `was`: it goes there.
     fn calendar_moved(&mut self, id: u32, was: Shown) {
         let now = self.cal_shown(id);
@@ -280,9 +269,7 @@ impl App {
             self.wid.cal_anim.remove(&id);
         } else if now != was {
             let t = Instant::now();
-            let monitor = crate::anim::monitor_of(self.hwnd);
             let mut a = self.wid.cal_anim.remove(&id).filter(|a| a.mode == was.mode && a.spring.to == was.val as f64).unwrap_or(CalAnim {
-                monitor,
                 mode: was.mode,
                 spring: Spring::rest(was.val as f64),
                 zoom: None,
@@ -297,7 +284,7 @@ impl App {
                 a.sel = Some((was.sel, t));
             }
             let duration = a.remaining(t).max(if now.off != was.off { PICK_S } else { 0.0 });
-            self.wid.cal_anim.insert(id, CalAnim { monitor, ..a });
+            self.wid.cal_anim.insert(id, a);
             self.anim_start(id, "cal", duration + 0.02);
             if now.off != was.off {
                 self.anim_start(id, "cal_today", PICK_S);
@@ -774,7 +761,7 @@ mod tests {
     fn calendar_frames_last_until_the_last_transition_finishes() {
         let spring = Spring::rest(1.0);
         let t = spring.t0;
-        let mut a = CalAnim { monitor: 1, mode: 0, spring, zoom: None, sel: Some((None, t)) };
+        let mut a = CalAnim { mode: 0, spring, zoom: None, sel: Some((None, t)) };
         assert_eq!(a.remaining(t), PICK_S);
         a.zoom = Some((1, 0.0, t));
         assert_eq!(a.remaining(t), ZOOM_S);

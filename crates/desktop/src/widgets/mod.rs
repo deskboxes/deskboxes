@@ -30,6 +30,7 @@ mod stocks;
 mod system;
 mod weather;
 
+pub(crate) use edit::widget_edit_frame;
 pub use data::Got;
 pub use sidebar::T_SIDEBAR;
 
@@ -209,8 +210,20 @@ pub struct Photos {
     pub prev_k: f32,
 }
 
-/// Short animations running: (widget, what) → (started, seconds).
-type Anims = HashMap<(u32, &'static str), (Instant, f32)>;
+/// Only interactions request every refresh of the initiating monitor.
+struct WidgetAnim {
+    start: Instant,
+    seconds: f32,
+    monitor: Option<isize>,
+}
+
+impl WidgetAnim {
+    fn running(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start).as_secs_f32() < self.seconds
+    }
+}
+
+type Anims = HashMap<(u32, &'static str), WidgetAnim>;
 
 #[derive(Default)]
 pub struct WidState {
@@ -608,13 +621,22 @@ impl App {
 
     /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
     pub(super) fn anim_start(&self, id: u32, what: &'static str, dur: f32) {
-        self.wid.anims.borrow_mut().insert((id, what), (Instant::now(), dur));
+        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "meter" | "check" | "gap" | "edit" | "note_header" | "refresh")
+            .then(|| crate::anim::monitor_of(self.hwnd));
+        self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur, monitor });
         crate::anim::request_frame();
+    }
+
+    /// If multiple displays are moving, follow the last interaction.
+    pub(crate) fn widget_animation_monitor(&self) -> Option<isize> {
+        let now = Instant::now();
+        self.wid.anims.borrow().values().filter(|a| a.monitor.is_some() && a.running(now))
+            .max_by_key(|a| a.start).and_then(|a| a.monitor)
     }
 
     /// How far along (0…1) animation `what` of widget `id` is: 1 when it isn't running.
     pub(super) fn anim_t(&self, id: u32, what: &'static str) -> f32 {
-        self.wid.anims.borrow().get(&(id, what)).map(|(t0, d)| (t0.elapsed().as_secs_f32() / d).min(1.0)).unwrap_or(1.0)
+        self.wid.anims.borrow().get(&(id, what)).map(|a| (a.start.elapsed().as_secs_f32() / a.seconds).min(1.0)).unwrap_or(1.0)
     }
 
     /// What `f` draws, coming in (`e` 0…1): fading in from (`dx`, `dy`) away, kept to `at`.
@@ -637,7 +659,8 @@ impl App {
     }
 
     fn anim_running(&self, id: u32) -> bool {
-        self.wid.anims.borrow().iter().any(|((i, _), (t0, d))| *i == id && t0.elapsed().as_secs_f32() < *d)
+        let now = Instant::now();
+        self.wid.anims.borrow().iter().any(|((i, _), a)| *i == id && a.running(now))
     }
 
     /// This screen's widgets that move now, each only itself.
@@ -1861,7 +1884,7 @@ impl App {
         secs |= self.weather_animating() || !self.wid.unseen.is_empty();
         secs |= media::watch(media);
         let service_due = self.widget_services(services, now);
-        self.wid.anims.borrow_mut().retain(|_, (t0, d)| t0.elapsed().as_secs_f32() < *d);
+        self.wid.anims.borrow_mut().retain(|_, a| a.running(now));
         self.media_release_previous();
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         if !any && service_due.is_none() {

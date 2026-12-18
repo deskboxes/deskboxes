@@ -83,7 +83,28 @@ enum Page {
     Colors,
 }
 
-const EDIT_FRAME: usize = 1;
+const OPEN_S: f32 = 0.255;
+
+// One horizontal entrance, with the rightmost tool leading by up to 45 ms.
+// Only paint moves; pointer targets and the caret are available immediately.
+fn tool_entry(phase: f32, index: usize, count: usize) -> (f32, f32) {
+    let delay = 0.18 * (count - 1 - index) as f32 / count.saturating_sub(1).max(1) as f32;
+    let t = ((phase - delay) / 0.82).clamp(0.0, 1.0);
+    (18.0 * (1.0 - crate::app::ease_out(t)), (t * 1.6).min(1.0))
+}
+
+fn focus_extent(phase: f32) -> f32 {
+    phase * phase * (3.0 - 2.0 * phase)
+}
+
+#[derive(Clone, Copy)]
+struct EditorPaint {
+    frame: HWND,
+    colors: Colors,
+    brush: HBRUSH,
+    monitor: isize,
+    start: Option<Instant>,
+}
 
 struct ButtonMotion {
     hot: Tween,
@@ -100,7 +121,7 @@ struct Bar {
     motion: Vec<ButtonMotion>,
     selection_dirty: bool,
     ink: Option<Ink>,
-    reveal: Tween,
+    reveal: Option<Instant>,
     tracking: bool,
     base: i32, // RichEdit text size in twips
     factory: d2::ID2D1Factory1,
@@ -110,7 +131,7 @@ struct Bar {
 
 thread_local! {
     static OLD_PROC: Cell<isize> = const { Cell::new(0) };
-    static COLORS: RefCell<Option<(Colors, HBRUSH, Tween)>> = const { RefCell::new(None) };
+    static EDITOR: RefCell<Option<EditorPaint>> = const { RefCell::new(None) };
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
 }
 
@@ -151,6 +172,25 @@ fn register() {
         RegisterClassExW(&wc);
         let _ = windows::Win32::System::LibraryLoader::LoadLibraryW(w!("Msftedit.dll"));
     });
+}
+
+/// Paint only the native editor chrome on a display tick. The child edit
+/// control owns its text, caret and selection; leave all three alone.
+pub(crate) fn widget_edit_frame() {
+    let Some(state) = EDITOR.with(|v| *v.borrow()) else { return };
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetClientRect(state.frame, &mut r);
+        r.top = r.bottom - state.colors.line;
+        let _ = InvalidateRect(Some(state.frame), Some(&r), false);
+        if BAR.with(|bar| bar.borrow().is_some()) {
+            bar_redraw(state.frame, false);
+        }
+        // A hidden editor can have no paintable region. Never spin on it.
+        if !IsWindowVisible(state.frame).as_bool() || !UpdateWindow(state.frame).as_bool() {
+            crate::anim::editor_frames(0);
+        }
+    }
 }
 
 impl App {
@@ -269,9 +309,8 @@ impl App {
                 let _ = windows::Win32::UI::Controls::SetWindowTheme(edit, w!("DarkMode_Explorer"), PCWSTR::null());
             }
             OLD_PROC.with(|o| o.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize)));
-            // Loading rich text can take longer than the focus transition itself.
-            let focus = Tween::new(0.0, 1.0, Instant::now(), if motion { 0.19 } else { 0.0 });
-            COLORS.with(|c| *c.borrow_mut() = Some((colors, brush, focus)));
+            let monitor = crate::anim::monitor_of(frame);
+            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, start: None }));
             let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUND;
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
             self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, since: Instant::now(), font, brush });
@@ -288,7 +327,7 @@ impl App {
         unsafe {
             if e.what == EditWhat::Note {
                 let base = BAR.with(|b| b.borrow().as_ref().map(|b| b.base)).unwrap_or_else(|| default_height(e.edit));
-                let colors = COLORS.with(|v| v.borrow().as_ref().expect("open note editor").0);
+                let colors = EDITOR.with(|v| v.borrow().as_ref().expect("open note editor").colors);
                 return super::notefmt::markup(&rich_read(e.edit, base, &colors));
             }
             let n = GetWindowTextLengthW(e.edit);
@@ -305,7 +344,6 @@ impl App {
         let text = Self::widget_edit_text(&e);
         unsafe {
             let _ = DestroyWindow(e.frame);
-            COLORS.with(|c| *c.borrow_mut() = None);
             BAR.with(|b| *b.borrow_mut() = None);
             let _ = DeleteObject(e.font.into());
             let _ = DeleteObject(e.brush.into());
@@ -335,6 +373,12 @@ impl App {
         // Enter on a new task: another new one, as in a to-do list.
         if how == 1 && what == EditWhat::Task(None) && typed.map(|t| !t.2.trim().is_empty()).unwrap_or(false) {
             self.todo_add(id);
+        } else if how != 2 {
+            if what == EditWhat::Note && self.widget_by_id(id).is_some_and(|w| self.moves(w)) {
+                self.anim_start(id, "note_header", crate::app::HDR_ROOM_S);
+            }
+            // Done or Escape can uncover the controls under a stationary mouse.
+            self.update_widget_hover_at(self.cursor_dip());
         }
     }
 
@@ -730,7 +774,7 @@ impl Bar {
         Self {
             width, head, scale, base, icons, page: Page::Main, btns: buttons(width, head, scale, Page::Main),
             motion: Vec::new(), selection_dirty: true, ink: None,
-            reveal: Tween::new(0.0, 1.0, Instant::now(), super::HOVER_S),
+            reveal: None,
             hover: None, tracking: false, factory: gpu.factory.clone(), target: None,
         }
     }
@@ -741,7 +785,7 @@ impl Bar {
         self.hover = None;
         self.motion.clear();
         self.selection_dirty = true;
-        self.reveal = Tween::new(0.0, 1.0, Instant::now(), super::HOVER_S);
+        self.reveal = None;
     }
 
     // Reading the checklist state can scan the whole note. Do this on a
@@ -774,8 +818,6 @@ impl Bar {
     unsafe fn paint(&mut self, dc: HDC, edit: HWND, c: &Colors) -> render::R<bool> {
         let now = Instant::now();
         self.sync_buttons(edit, c, now);
-        let reveal = if c.motion { self.reveal.at(now) } else { 1.0 };
-        let mut moving = reveal < 1.0;
         if self.target.is_none() {
             self.target = Some(self.factory.CreateDCRenderTarget(&d2::D2D1_RENDER_TARGET_PROPERTIES {
                 pixelFormat: com::D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: com::D2D1_ALPHA_MODE_IGNORE },
@@ -796,9 +838,15 @@ impl Bar {
         rt.SetTextAntialiasMode(d2::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         rt.Clear(Some(&rgb(c.head)));
         fill(render::rect(0.0, (self.head - 1) as f32, self.width as f32, 1.0), 0.0, mixref(c.head, c.fg, 0.12));
+        // Start after the render target and text layouts are ready.
+        let phase = if c.motion { self.reveal.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / OPEN_S } else { 1.0 };
+        let mut moving = phase < 1.0;
         for (i, (r, btn)) in self.btns.iter().enumerate() {
-            let (x, y) = ((r.left + r.right) as f32 * 0.5, (r.top + r.bottom) as f32 * 0.5);
-            let rect = render::rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
+            let (offset, opacity) = tool_entry(phase, i, self.btns.len());
+            brush.SetOpacity(opacity);
+            let dx = offset * s;
+            let (x, y) = ((r.left + r.right) as f32 * 0.5 + dx, (r.top + r.bottom) as f32 * 0.5);
+            let rect = render::rect(r.left as f32 + dx, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32);
             let motion = &mut self.motion[i];
             motion.hot.retarget(if self.hover == Some(i) { 1.0 } else { 0.0 }, now, if c.motion { super::HOVER_S } else { 0.0 });
             let hot = motion.hot.at(now);
@@ -813,10 +861,10 @@ impl Bar {
                     let active = mixref(c.head, c.accent, 0.26 + 0.12 * hot);
                     fill(rect, 8.0 * s, mixref(hover, active, selected));
                 }
-                mixref(c.head, c.fg, reveal)
+                c.fg
             };
             if let Btn::Swatch(color) = btn {
-                let radius = (6.0 + reveal + 0.8 * hot) * s;
+                let radius = (6.0 + opacity + 0.8 * hot) * s;
                 fill(render::rect(x - radius, y - radius, 2.0 * radius, 2.0 * radius), radius, c.ink(*color));
                 if selected > 0.0 {
                     let dot = 2.5 * s * selected;
@@ -897,47 +945,42 @@ unsafe fn bar_redraw(frame: HWND, selection_dirty: bool) {
 
 extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        let c = COLORS.with(|v| *v.borrow());
+        let state = EDITOR.with(|v| *v.borrow());
         let (mx, my) = ((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
         match m {
             WM_ERASEBKGND => return LRESULT(1),
-            WM_TIMER if w.0 == EDIT_FRAME => {
-                // One-shot: only a paint with unfinished motion schedules another tick.
-                let _ = KillTimer(Some(h), EDIT_FRAME);
-                if let Some((c, _, _)) = c {
-                    let mut r = RECT::default();
-                    let _ = GetClientRect(h, &mut r);
-                    r.top = r.bottom - c.line;
-                    let _ = InvalidateRect(Some(h), Some(&r), false);
-                    bar_redraw(h, false);
-                }
-                return LRESULT(0);
+            WM_NCDESTROY => {
+                crate::anim::editor_frames(0);
+                EDITOR.with(|state| *state.borrow_mut() = None);
             }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(h, &mut ps);
-                if let Some((c, brush, focus)) = c {
+                if let Some(EditorPaint { colors: c, brush, monitor, .. }) = state {
                     let mut r = RECT::default();
                     let _ = GetClientRect(h, &mut r);
                     // The toolbar blits its own opaque background. Avoid a flash between
                     // the background erase and the finished toolbar on every selection change.
                     let top = BAR.with(|b| b.borrow().as_ref().map_or(0, |bar| bar.head));
                     FillRect(dc, &RECT { top, ..r }, brush);
-                    let focus = focus.at(Instant::now());
+                    let moving = paint_bar(dc, h, &c);
+                    let phase = if c.motion {
+                        EDITOR.with(|v| v.borrow_mut().as_mut().map_or(1.0, |s| {
+                            (s.start.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / OPEN_S).min(1.0)
+                        }))
+                    } else { 1.0 };
+                    let focus = focus_extent(phase);
                     let inset = ((r.right as f32 * 0.5) * (1.0 - focus)).round() as i32;
                     let line = CreateSolidBrush(COLORREF(c.accent));
                     FillRect(dc, &RECT { left: inset, top: r.bottom - c.line, right: r.right - inset, ..r }, line);
                     let _ = DeleteObject(line.into());
-                    let moving = paint_bar(dc, h, &c);
-                    if moving || focus < 1.0 {
-                        SetTimer(Some(h), EDIT_FRAME, 16, None);
-                    }
+                    crate::anim::editor_frames(if moving || phase < 1.0 { monitor } else { 0 });
                 }
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
             }
             WM_CTLCOLOREDIT => {
-                if let Some((c, brush, _)) = c {
+                if let Some(EditorPaint { colors: c, brush, .. }) = state {
                     let hdc = HDC(w.0 as _);
                     SetTextColor(hdc, COLORREF(c.fg));
                     SetBkColor(hdc, COLORREF(c.bg));
@@ -1004,7 +1047,7 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         Btn::More => show_page(Page::More),
                         Btn::Back => show_page(Page::Main),
                         Btn::Swatch(ink) => {
-                            if let Some((colors, _, _)) = c {
+                            if let Some(EditorPaint { colors, .. }) = state {
                                 set_ink(e, colors.ink(ink));
                             }
                             show_page(Page::Main);
@@ -1218,6 +1261,39 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_arrive_from_the_right_with_their_fills_and_settle_together() {
+        for count in [4, 6] {
+            for i in 0..count {
+                let mut previous = tool_entry(0.0, i, count);
+                assert_eq!(previous, (18.0, 0.0));
+                for frame in 1..=60 {
+                    let entry = tool_entry(frame as f32 / 60.0, i, count);
+                    assert!(entry.0 <= previous.0 && entry.1 >= previous.1);
+                    previous = entry;
+                }
+                assert_eq!(previous, (0.0, 1.0));
+            }
+            assert!(tool_entry(0.25, count - 1, count).0 < tool_entry(0.25, 0, count).0);
+        }
+    }
+
+    #[test]
+    fn focus_uses_elapsed_time_at_each_display_rate() {
+        for hz in [60, 120, 144, 165, 240] {
+            let frames = (OPEN_S * hz as f32).ceil() as usize;
+            let mut last = 0.0;
+            for i in 1..=frames {
+                let phase = (i as f32 / hz as f32 / OPEN_S).min(1.0);
+                let current = focus_extent(phase);
+                assert!(current > last && current <= 1.0);
+                last = current;
+            }
+            assert_eq!(last, 1.0);
+        }
+        assert_eq!(focus_extent(0.5), 0.5);
+    }
 
     #[test]
     fn note_tools_fit_and_remain_reachable() {
