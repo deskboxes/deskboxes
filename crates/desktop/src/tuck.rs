@@ -13,12 +13,12 @@ const TUCK_S: f32 = 0.25;
 impl App {
     /// Whether this box (None: the desktop icons) is hidden now, so the pointer goes through it.
     pub fn is_tucked(&self, b: Option<&BoxModel>) -> bool {
-        self.tucked.0 && !b.map(|b| b.stay_visible).unwrap_or(false)
+        self.tucked.0 && !b.is_some_and(|b| b.stays_visible())
     }
 
     /// How visible a box (None: the desktop icons) is, 0..1, fading.
     pub fn tuck_alpha(&self, b: Option<&BoxModel>) -> f32 {
-        if b.map(|b| b.stay_visible).unwrap_or(false) {
+        if b.is_some_and(|b| b.stays_visible()) {
             return 1.0;
         }
         let (on, t0) = self.tucked;

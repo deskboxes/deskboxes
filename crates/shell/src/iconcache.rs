@@ -6,6 +6,7 @@
 //! is gone for a few seconds. (The Restart Manager was tried first: it waited ~25 s for Explorer's
 //! process to end after its windows were long gone.)
 
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, PCSTR};
@@ -15,7 +16,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, PostMessageW, WM_CLOSE, WM_USER};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE, WM_USER};
 
 /// What was done, for the log.
 #[derive(Debug, Default)]
@@ -24,7 +25,7 @@ pub struct Rebuilt {
     /// Explorer processes still running 3 s after being asked to exit, ended.
     pub ended: usize,
     pub deleted: usize,
-    /// Cache files Windows would not let go of (made again anyway when Explorer asks for them).
+    /// Original cache files we could not remove before the shell returned.
     pub kept: Vec<String>,
     /// Started by us (not by Windows).
     pub started_by_us: bool,
@@ -42,20 +43,57 @@ pub enum Step {
 
 /// The cache files: `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db` and the old
 /// `%LOCALAPPDATA%\IconCache.db`.
-fn cache_files() -> Vec<PathBuf> {
-    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return vec![] };
-    let mut v: Vec<PathBuf> = std::fs::read_dir(local.join(r"Microsoft\Windows\Explorer"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("iconcache_") && n.to_ascii_lowercase().ends_with(".db")))
-        .collect();
-    let old = local.join("IconCache.db");
-    if old.exists() {
-        v.push(old);
+fn cache_files() -> io::Result<Vec<PathBuf>> {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or_else(|| io::Error::other("missing LOCALAPPDATA"))?;
+    let mut files = vec![];
+    match std::fs::read_dir(local.join(r"Microsoft\Windows\Explorer")) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("iconcache_") && name.ends_with(".db") {
+                    files.push(entry.path());
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    v
+    let old = local.join("IconCache.db");
+    if old.try_exists()? {
+        files.push(old);
+    }
+    Ok(files)
+}
+
+// Retry only the original files that were still locked. Once a path is removed,
+// it can already refer to the new shell's cache on the next pass.
+fn delete_pending(files: &mut Vec<PathBuf>, mut shell_back: impl FnMut() -> bool, mut remove: impl FnMut(&PathBuf) -> io::Result<()>) -> usize {
+    let mut deleted = 0;
+    files.retain(|p| {
+        if shell_back() {
+            return true;
+        }
+        match remove(p) {
+            Ok(()) => {
+                deleted += 1;
+                false
+            }
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
+    });
+    deleted
+}
+
+// Windows normally restarts a terminated shell itself. An unrelated folder
+// process is never proof that the taskbar has come back.
+fn restore_taskbar(forced: bool, mut wait: impl FnMut(Duration) -> bool, start: impl FnOnce() -> bool) -> (bool, bool) {
+    let grace = if forced { Duration::from_secs(8) } else { Duration::from_millis(300) };
+    if wait(grace) {
+        return (true, false);
+    }
+    let started = start();
+    (wait(Duration::from_secs(15)), started)
 }
 
 /// This session's Explorer processes (ids).
@@ -99,15 +137,20 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 /// too) is told icons changed. `step` hears each step as it starts. Blocks for a few seconds: not
 /// on a window's thread.
 pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
+    // Fail before closing anything if we cannot even enumerate the cache.
+    let mut left = cache_files().map_err(|e| format!("cannot list icon cache: {e}"))?;
     let mut out = Rebuilt::default();
     unsafe {
         // 1. Explorer asked to exit, ended if it has not after 3 s.
         step(Step::Closing);
         let t = Instant::now();
-        let procs: Vec<HANDLE> = explorers().into_iter().filter_map(|id| OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, id).ok()).collect();
+        let procs: Vec<_> = explorers().into_iter().filter_map(|id| OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, id).ok().map(|h| (id, h))).collect();
+        let mut shell_id = 0;
+        let mut forced = false;
         out.explorers = procs.len();
         // (WM_USER + 436: the taskbar's Exit Explorer.)
         if let Some(tray) = taskbar() {
+            GetWindowThreadProcessId(tray, Some(&mut shell_id));
             let _ = PostMessageW(Some(tray), WM_USER + 436, WPARAM(0), LPARAM(0));
         }
         // (Folder windows of their own process: asked to close too.)
@@ -116,16 +159,16 @@ pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
             let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
             folder = FindWindowExW(None, Some(h), w!("CabinetWClass"), None).ok();
         }
-        let gone = |h: &HANDLE| WaitForSingleObject(*h, 0) == WAIT_OBJECT_0;
+        let gone = |(_, h): &(u32, HANDLE)| WaitForSingleObject(*h, 0) == WAIT_OBJECT_0;
         wait_until(Duration::from_secs(3), || procs.iter().all(gone));
-        for h in &procs {
-            if !gone(h) {
-                let _ = TerminateProcess(*h, 1);
+        for process @ &(id, h) in &procs {
+            if !gone(process) && TerminateProcess(h, 1).is_ok() {
+                forced |= id == shell_id || shell_id == 0;
                 out.ended += 1;
             }
         }
         wait_until(Duration::from_secs(2), || procs.iter().all(gone));
-        for h in procs {
+        for (_, h) in procs {
             let _ = CloseHandle(h);
         }
         out.ms[0] = t.elapsed().as_millis() as u32;
@@ -133,12 +176,9 @@ pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
         // 2. The files deleted (let go of a moment after the process is gone).
         step(Step::Deleting);
         let t = Instant::now();
-        let mut left = vec![];
         wait_until(Duration::from_secs(2), || {
-            let files = cache_files();
-            left = files.iter().filter(|p| std::fs::remove_file(p).is_err()).cloned().collect();
-            out.deleted += files.len() - left.len();
-            left.is_empty()
+            out.deleted += delete_pending(&mut left, || taskbar().is_some(), |p| std::fs::remove_file(p));
+            left.is_empty() || taskbar().is_some()
         });
         out.kept = left.iter().map(|p| p.display().to_string()).collect();
         out.ms[1] = t.elapsed().as_millis() as u32;
@@ -147,11 +187,15 @@ pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
         // would only open a folder window).
         step(Step::Starting);
         let t = Instant::now();
-        if !wait_until(Duration::from_millis(300), || taskbar().is_some() || !explorers().is_empty()) {
-            let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-            out.started_by_us = std::process::Command::new(PathBuf::from(windir).join("explorer.exe")).spawn().is_ok();
-        }
-        let back = wait_until(Duration::from_secs(15), || taskbar().is_some());
+        let (back, started) = restore_taskbar(
+            forced,
+            |limit| wait_until(limit, || taskbar().is_some()),
+            || {
+                let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+                std::process::Command::new(PathBuf::from(windir).join("explorer.exe")).spawn().is_ok()
+            },
+        );
+        out.started_by_us = started;
         out.ms[2] = t.elapsed().as_millis() as u32;
         // Every program's own copy of the icons dropped (Explorer's new cache is made as it goes).
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
@@ -159,6 +203,10 @@ pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
         if !back {
             return Err(format!("the taskbar did not come back in 15 s: {out:?}"));
         }
+    }
+    // Even a partial deletion must go through shell recovery before returning.
+    if !out.kept.is_empty() {
+        return Err(format!("icon cache rebuild incomplete: {out:?}"));
     }
     Ok(out)
 }
@@ -171,5 +219,54 @@ pub fn file_icon_init() {
             let f: unsafe extern "system" fn(BOOL) -> BOOL = std::mem::transmute(f);
             let _ = f(TRUE);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_shell_restart_does_not_open_a_folder_window() {
+        let (back, started) = restore_taskbar(true, |limit| limit >= Duration::from_secs(3), || panic!("duplicate Explorer"));
+        assert!(back && !started);
+    }
+
+    #[test]
+    fn missing_shell_gets_one_fallback_and_a_readiness_check() {
+        for forced in [false, true] {
+            let mut waits = 0;
+            let (back, started) = restore_taskbar(
+                forced,
+                |_| {
+                    waits += 1;
+                    waits == 2
+                },
+                || true,
+            );
+            assert!(back && started);
+            assert_eq!(waits, 2);
+        }
+        assert_eq!(restore_taskbar(true, |_| false, || true), (false, true));
+    }
+
+    #[test]
+    fn only_locked_originals_are_retried_and_only_until_the_taskbar_returns() {
+        let mut files = vec![PathBuf::from("first"), PathBuf::from("missing"), PathBuf::from("busy")];
+        let count = delete_pending(
+            &mut files,
+            || false,
+            |p| match p.to_str().unwrap() {
+                "first" => Ok(()),
+                "missing" => Err(io::ErrorKind::NotFound.into()),
+                _ => Err(io::ErrorKind::PermissionDenied.into()),
+            },
+        );
+        assert_eq!(count, 1);
+        assert_eq!(files, [PathBuf::from("busy")]);
+        assert_eq!(delete_pending(&mut files, || true, |_| panic!("shell already running")), 0);
+        assert_eq!(files.len(), 1);
+        assert_eq!(delete_pending(&mut files, || false, |_| Ok(())), 1);
+        assert!(files.is_empty());
     }
 }

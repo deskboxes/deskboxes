@@ -294,19 +294,19 @@ pub struct BoxModel {
     pub folder_at: String,
 }
 
-/// Presentation and behavior travel with a box. Only placement and tab order
-/// belong to the group. A tab's folder, title and contents already travel with it.
+/// Presentation and behavior travel with a box. While grouped, the frame
+/// respects every member's locks, visibility and roll-up preferences.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BoxSettings {
     pub style: BoxStyle,
     #[serde(default)]
-    pub rolled_up: bool,
+    pub(crate) rolled_up: bool,
     /// This box stays open even when automatic edge roll-up is enabled.
     #[serde(default)]
-    pub edge_roll_disabled: bool,
+    pub(crate) edge_roll_disabled: bool,
     /// What the user cannot change by hand.
     #[serde(default)]
-    pub locks: BoxLocks,
+    pub(crate) locks: BoxLocks,
     /// Icons shown by name, with an A–Z index when they do not all fit.
     #[serde(default)]
     pub az: bool,
@@ -319,7 +319,7 @@ pub struct BoxSettings {
     pub blend: String,
     /// Stays on the desktop when everything is hidden with a double-click.
     #[serde(default)]
-    pub stay_visible: bool,
+    pub(crate) stay_visible: bool,
     /// How it shows its icons: "" = icons, "list", "details", "tiles" or "covers" (`View`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub view: String,
@@ -344,6 +344,12 @@ pub struct BoxLocks {
     pub icons: bool,
     /// Tabs cannot be added, dragged, torn off or combined.
     pub tabs: bool,
+}
+
+impl BoxSettings {
+    pub fn icons_locked(&self) -> bool {
+        self.locks.icons
+    }
 }
 
 impl BoxLocks {
@@ -428,15 +434,86 @@ impl BoxModel {
 }
 
 impl BoxModel {
+    // A group can contain a mix of inherited and independent settings. Once
+    // every member has its own, the old base no longer gets a vote.
+    fn members(&self) -> impl Iterator<Item = &BoxSettings> {
+        (0..self.tabs.len().max(1)).map(|i| self.settings_for(i))
+    }
+
+    // Enabling a restriction attaches it to its owner so it travels on detach.
+    // Turning it off from any tab must clear it for the whole frame.
+    fn set_shared(&mut self, index: usize, field: fn(&mut BoxSettings) -> &mut bool, on: bool) {
+        if on {
+            *field(self.settings_for_mut(index)) = true;
+        } else {
+            for member in self.all_settings_mut() {
+                *field(member) = false;
+            }
+        }
+    }
+
+    pub fn locks(&self) -> BoxLocks {
+        let mut locks = self.locks;
+        for member in self.members() {
+            locks.position |= member.locks.position;
+            locks.size |= member.locks.size;
+            locks.tabs |= member.locks.tabs;
+        }
+        locks
+    }
+
+    pub fn set_locks(&mut self, locks: BoxLocks) {
+        let before = self.locks();
+        if before.position != locks.position {
+            self.set_shared(self.active_tab, |s| &mut s.locks.position, locks.position);
+        }
+        if before.size != locks.size {
+            self.set_shared(self.active_tab, |s| &mut s.locks.size, locks.size);
+        }
+        if before.tabs != locks.tabs {
+            self.set_shared(self.active_tab, |s| &mut s.locks.tabs, locks.tabs);
+        }
+        if before.icons != locks.icons {
+            self.locks.icons = locks.icons;
+        }
+    }
+
+    pub fn stays_visible(&self) -> bool {
+        self.members().any(|s| s.stay_visible)
+    }
+
+    pub fn set_stay_visible(&mut self, index: usize, on: bool) {
+        self.set_shared(index, |s| &mut s.stay_visible, on);
+    }
+
+    pub fn rolled_up(&self) -> bool {
+        self.members().any(|s| s.rolled_up)
+    }
+
+    pub fn set_rolled_up(&mut self, on: bool) {
+        self.set_shared(self.active_tab, |s| &mut s.rolled_up, on);
+    }
+
+    pub fn keep_open(&self) -> bool {
+        self.members().any(|s| s.edge_roll_disabled)
+    }
+
+    pub fn set_keep_open(&mut self, index: usize, on: bool) {
+        if on {
+            self.set_rolled_up(false);
+        }
+        self.set_shared(index, |s| &mut s.edge_roll_disabled, on);
+    }
+
     pub fn rolls_up(&self, auto_edge: bool) -> bool {
-        self.rolled_up || (auto_edge && !self.edge_roll_disabled)
+        self.rolled_up() || (auto_edge && !self.keep_open())
     }
 
     /// Re-enabling at an edge restores automatic behavior, so undocking still works.
     pub fn toggle_roll_up(&mut self, auto_edge: bool) {
         let enable = !self.rolls_up(auto_edge);
-        self.rolled_up = enable && !auto_edge;
-        self.edge_roll_disabled = !enable && auto_edge;
+        self.set_rolled_up(enable && !auto_edge);
+        self.set_keep_open(self.active_tab, !enable && auto_edge);
     }
 
     pub fn is_folder(&self) -> bool {
