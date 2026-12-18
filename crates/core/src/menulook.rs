@@ -41,6 +41,8 @@ pub struct MenuLook {
     pub opacity: f32,
     /// The desktop blurred behind the menu (Windows' acrylic); off: a solid background.
     pub blur: bool,
+    /// Skip the opening animation on Deskboxes menus.
+    pub instant_open: bool,
     /// A shadow around the list.
     pub shadow: bool,
     /// Icons beside the entries.
@@ -277,6 +279,7 @@ impl Default for MenuLook {
             font_size: 0.0,
             opacity: 0.0,
             blur: true,
+            instant_open: true,
             shadow: true,
             icons: true,
             icon_accent: String::new(),
@@ -448,6 +451,9 @@ impl MenuLook {
         if !self.blur {
             o.insert("blur".into(), json!(false));
         }
+        if !self.instant_open {
+            o.insert("instantOpen".into(), json!(false));
+        }
         if !self.shadow {
             o.insert("shadow".into(), json!(false));
         }
@@ -539,7 +545,7 @@ impl MenuLook {
             "colors": self.colors,
             "radius": n(self.radius), "itemRadius": n(self.item_radius), "borderW": n(self.border), "itemHeight": n(self.item_height),
             "padding": n(self.padding), "font": self.font, "fontSize": n(self.font_size), "opacity": n(self.opacity),
-            "blur": self.blur, "shadow": self.shadow, "icons": self.icons, "iconAccent": self.icon_accent,
+            "blur": self.blur, "shadow": self.shadow, "instantOpen": self.instant_open, "icons": self.icons, "iconAccent": self.icon_accent,
             "design": self.design().unwrap_or(""),
             "colorPreset": if self.colors.is_empty() { self.palette.as_str() } else { "" },
             "resolved": roles(self),
@@ -578,6 +584,7 @@ impl MenuLook {
             "opacity" => self.opacity = num(w.opacity, 0.2, 1.0),
             "font" => self.font = val.as_str().unwrap_or("").into(),
             "blur" => self.blur = val.as_bool().unwrap_or(true),
+            "instantOpen" => self.instant_open = val.as_bool().unwrap_or(true),
             "shadow" => self.shadow = val.as_bool().unwrap_or(true),
             "icons" => self.icons = val.as_bool().unwrap_or(true),
             "iconAccent" => {
@@ -673,6 +680,21 @@ mod tests {
         assert!(l.resolve(true).iter().all(|(_, c)| c.is_empty()));
         assert_eq!(l.settings_json(true)["palettes"][0]["dark"], json!(true));
         assert_eq!(l.settings_json(false)["palettes"][0]["dark"], json!(false));
+    }
+
+    #[test]
+    fn instant_open_defaults_on_and_survives_style_changes() {
+        let mut menu: MenuLook = serde_json::from_str("{}").unwrap();
+        assert_eq!(menu.settings_json(false)["instantOpen"], true);
+        assert!(menu.apply("instantOpen", &json!(false)));
+        assert_eq!(menu.wire(true), Some(json!({"instantOpen": false})));
+        menu.set_design(&DESIGNS[1]);
+        let mut saved: MenuLook = serde_json::from_value(serde_json::to_value(menu).unwrap()).unwrap();
+        assert_eq!(saved.wire(false).unwrap()["instantOpen"], false);
+        assert_eq!(saved.settings_json(true)["instantOpen"], false);
+        saved.apply("reset", &Value::Null);
+        assert!(saved.instant_open);
+        assert_eq!(saved.wire(true), None);
     }
 
     #[test]

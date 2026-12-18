@@ -1723,6 +1723,8 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("menuOpacityDesc", s("How much the background color covers the blur", "Określa, jak mocno kolor tła przesłania rozmycie")),
         ("menuBlur", s("Blur behind the menu", "Rozmycie za menu")),
         ("menuBlurDesc", s("Off: a solid background", "Wyłączone: jednolite tło")),
+        ("menuInstantOpen", s("Open menus instantly", "Otwieraj menu od razu")),
+        ("menuInstantOpenDesc", s("Skip the opening animation in Deskboxes context menus.", "Pomiń animację otwierania menu kontekstowych Deskboxes.")),
         ("menuShadow", s("Shadow", "Cień")),
         ("menuReset", s("Windows' own look", "Wygląd systemu Windows")),
         ("menuResetDesc", s("Colors, design, font and icons as Windows draws its menu", "Kolory, wygląd, czcionka i ikony jak w menu systemu Windows")),
