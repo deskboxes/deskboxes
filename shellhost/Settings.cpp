@@ -3547,15 +3547,16 @@ namespace dbx
                         if (!c.group || std::wstring_view(c.group) != gr.id) continue;
                         x += item(c);
                     }
-                    // Put shortcuts after all regular pages. Keep the arrow inside the same hit target.
+                    // Put the shortcut last. Draw its arrow in the indentation before the native
+                    // icon, leaving both the icon and the label aligned with the other pages.
                     if (std::wstring_view(gr.id) == L"look")
                         x += L"<NavigationViewItem Tag=\"searchlook\" SelectsOnInvoked=\"False\" AutomationProperties.Name=\"" + Str(L"pageSearch") +
                              L"\" ToolTipService.ToolTip=\"" + Str(L"searchLookLink") + L"\" AutomationProperties.HelpText=\"" + Str(L"searchLookLink") +
                              L"\"><NavigationViewItem.Icon>" + icon(L"search") + L"</NavigationViewItem.Icon>"
-                             L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\" IsHitTestVisible=\"False\"><TextBlock Text=\"" + Str(L"pageSearch") +
-                             L"\"/><Path Width=\"12\" Height=\"12\" VerticalAlignment=\"Center\" Data=\"M2,10 L10,2 M3,2 H10 V9\" "
-                             L"Stroke=\"{ThemeResource TextFillColorSecondaryBrush}\" StrokeThickness=\"1.5\" StrokeLineJoin=\"Round\" "
-                             L"StrokeStartLineCap=\"Round\" StrokeEndLineCap=\"Round\"/></StackPanel></NavigationViewItem>";
+                             L"<Grid IsHitTestVisible=\"False\"><Path Width=\"12\" Height=\"12\" Margin=\"-50,0,0,0\" HorizontalAlignment=\"Left\" "
+                             L"VerticalAlignment=\"Center\" Data=\"M2,10 L10,2 M3,2 H10 V9\" Stroke=\"{ThemeResource TextFillColorSecondaryBrush}\" "
+                             L"StrokeThickness=\"1.5\" StrokeLineJoin=\"Round\" StrokeStartLineCap=\"Round\" StrokeEndLineCap=\"Round\"/>"
+                             L"<TextBlock Text=\"" + Str(L"pageSearch") + L"\"/></Grid></NavigationViewItem>";
                     x += L"</NavigationViewItem.MenuItems></NavigationViewItem>";
                 }
             };
