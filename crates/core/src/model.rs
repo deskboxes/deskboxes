@@ -452,6 +452,34 @@ impl BoxModel {
         }
     }
 
+    /// Older groups can contain a mix of choices. Honor explicit blending
+    /// first, then an opt-out, then the desktop setting. Neither tab order
+    /// nor selection changes the result. Joining alone preserves each box's
+    /// own preference for when it leaves the group again.
+    pub fn blending(&self) -> &'static str {
+        let mut choice = "";
+        for member in self.members() {
+            match member.blend.as_str() {
+                "on" => return "on",
+                "off" => choice = "off",
+                _ => {}
+            }
+        }
+        choice
+    }
+
+    /// An explicit edit belongs to every box in the group, including after
+    /// detaching. Reset also clears inherited overrides on older layouts.
+    pub fn set_blending(&mut self, choice: &str) {
+        let choice = match choice {
+            "on" | "off" => choice,
+            _ => "",
+        };
+        for s in self.all_settings_mut() {
+            choice.clone_into(&mut s.blend);
+        }
+    }
+
     pub fn locks(&self) -> BoxLocks {
         let mut locks = self.locks;
         for member in self.members() {
@@ -882,7 +910,7 @@ pub struct Settings {
     pub az: AzSettings,
     /// The desktop search field.
     pub search: SearchSettings,
-    /// Icon tint and blending into the wallpaper (all boxes; each box can differ).
+    /// Icon tint and wallpaper blending defaults. Groups share a blending choice.
     pub icons: IconSettings,
     /// How icons pointed at and selected are marked.
     pub select: crate::select::SelectSettings,

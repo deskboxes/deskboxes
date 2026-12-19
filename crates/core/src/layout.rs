@@ -1316,6 +1316,50 @@ mod tests {
     }
 
     #[test]
+    fn blending_is_shared_across_tabs_without_copying_their_colors() {
+        let mut l = MonitorLayout::default();
+        let r = Rect::default();
+        let group = create_box(&mut l, r, "Projects", BoxStyle::default());
+        let other = create_box(&mut l, r, "Coding", BoxStyle::default());
+        l.boxes[0].set_blending("off");
+        l.boxes[1].set_blending("on");
+        l.boxes[1].tint = "#0066FF".into();
+        assert!(combine(&mut l, other, group));
+        assert_eq!(l.boxes[0].blending(), "on");
+        assert!(move_tab(&mut l, group, 0, 1));
+        assert_eq!(l.boxes[0].blending(), "on");
+        let mut l: MonitorLayout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        split_tab(&mut l, group, 0, r).unwrap();
+        assert_eq!(l.boxes[0].blending(), "off");
+        assert_eq!(l.boxes[1].blending(), "on");
+        assert_eq!(l.boxes[1].tint, "#0066FF");
+        assert!(l.boxes[0].tint.is_empty());
+    }
+
+    #[test]
+    fn shared_blending_edits_and_resets_reach_every_box() {
+        let mut l = MonitorLayout::default();
+        let id = create_box(&mut l, Rect::default(), "A", BoxStyle::default());
+        l.boxes[0].set_blending("off");
+        add_tab(&mut l, id, "B", BoxStyle::default()).unwrap();
+        assert_eq!(l.boxes[0].blending(), "off");
+        l.boxes[0].set_blending("on");
+        add_tab(&mut l, id, "C", BoxStyle::default()).unwrap();
+        assert_eq!(l.boxes[0].blending(), "on");
+        for choice in ["off", "", "on"] {
+            let b = &mut l.boxes[0];
+            b.set_blending(choice);
+            for i in 0..b.tabs.len() {
+                b.active_tab = i;
+                assert_eq!(b.blending(), choice);
+                assert_eq!(b.settings_for(i).blend, choice);
+            }
+        }
+        split_tab(&mut l, id, 1, Rect::default()).unwrap();
+        assert!(l.boxes.iter().all(|b| b.blending() == "on"));
+    }
+
+    #[test]
     fn frame_follows_all_members_but_icon_locks_and_detached_boxes_stay_independent() {
         let mut l = MonitorLayout::default();
         let id = create_box(&mut l, Rect::default(), "A", BoxStyle::default());

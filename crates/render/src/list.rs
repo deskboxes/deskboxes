@@ -414,7 +414,7 @@ enum What {
     /// Recorded drawing over soft dark shadows of itself.
     Shadowed(ID2D1CommandList),
     /// What is behind the window shows here, blurred by this much (DIPs; none: as it is).
-    Glass { r: RectF, rad: f32, blur: f32 },
+    Glass { r: RectF, rad: f32, blur: f32, mask: Option<(Bitmap, f32)> },
     Clip(RectF),
     Layer(Box<Layer>),
     EndClip,
@@ -673,7 +673,13 @@ impl Dc {
     /// What is behind the window shows in `r` (rounded by `rad`), not what was drawn there so far:
     /// as it is, or blurred by `blur` DIPs where that can be had (`LiveGlass`).
     pub fn glass(&self, r: RectF, rad: f32, blur: f32) -> R<()> {
-        self.draw(What::Glass { r, rad, blur })
+        self.draw(What::Glass { r, rad, blur, mask: None })
+    }
+
+    /// Blur the moving wallpaper through an icon's alpha channel. The desktop
+    /// surface here is already transparent, so never cut a rectangular hole.
+    pub fn icon_glass(&self, icon: &Bitmap, r: RectF, blur: f32, opacity: f32) -> R<()> {
+        self.draw(What::Glass { r, rad: 0.0, blur, mask: Some((icon.clone(), unit(opacity))) })
     }
 
     pub fn push_clip(&self, r: RectF) {
@@ -733,6 +739,7 @@ impl What {
             }
             What::Shadowed(cl) => h.u(5).u(cl.as_raw() as u64),
             // (The blur is not drawn here: the same hole.)
+            What::Glass { mask: Some(_), r, .. } => h.u(12).rect(*r),
             What::Glass { r, rad, .. } => h.u(10).rect(*r).f(*rad),
             What::Clip(r) => h.u(6).rect(*r),
             What::Layer(l) => {
@@ -878,6 +885,7 @@ impl What {
                     dc.DrawImage(&near, Some(&Vector2 { X: 0.0, Y: 1.0 }), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                     dc.DrawImage(cl, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                 }
+                What::Glass { mask: Some(_), .. } => {}
                 What::Glass { r, rad, .. } => {
                     let b = brush(dc, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })?;
                     dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -962,8 +970,9 @@ pub struct List {
 }
 
 /// A place where what is behind the window shows blurred (DIPs of its surface).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Glass {
+    pub mask: Option<Bitmap>,
     pub r: RectF,
     /// Only in here.
     pub clip: RectF,
@@ -1152,8 +1161,11 @@ impl List {
                 What::EndClip | What::EndLayer => {
                     around.pop();
                 }
-                What::Glass { r, rad, blur } if *blur > 0.0 => {
-                    let g = Glass { r: through(&op.xf, r), clip, rad: rad * op.xf.M11.abs(), blur: *blur, opacity: alpha };
+                What::Glass { r, rad, blur, mask } if *blur > 0.0 => {
+                    let opacity = alpha * mask.as_ref().map_or(1.0, |(_, a)| *a);
+                    let g = Glass { r: through(&op.xf, r), clip, rad: rad * op.xf.M11.abs(), blur: *blur, opacity, mask: mask.as_ref().map(|(b, _)| b.clone()) };
+                    // A fully revealed icon still owns its slot. Dropping it
+                    // would shift and rebind all later icons on every hover.
                     if !empty(&meet(&g.r, &clip)) && alpha > 0.0 {
                         out.push(g);
                     }
@@ -1787,6 +1799,30 @@ mod tests {
                 assert_eq!(some[i..i + 4], all[i..i + 4], "{x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn icon_glass_keeps_its_mask_and_does_not_clear_the_desktop() {
+        let gpu = warp();
+        let mask = gpu.offscreen(8, 8, |_| Ok(())).unwrap();
+        let list = List::new(&gpu.rdc, 80.0, 60.0, |dc| {
+            dc.fill(Shape::Rect(rect(0.0, 0.0, 80.0, 60.0)), c(200, 0, 0, 1.0))?;
+            dc.push_layer(Layer { bounds: rect(0.0, 0.0, 60.0, 60.0), opacity: 0.5, mask: None, fade: None })?;
+            dc.moved(&Matrix3x2::translation(5.0, 6.0), || {
+                dc.icon_glass(&mask, rect(10.0, 8.0, 32.0, 32.0), 5.0, 0.6)
+            })?;
+            dc.icon_glass(&mask, rect(1.0, 2.0, 8.0, 8.0), 5.0, 0.0)?;
+            dc.pop_layer();
+            Ok(())
+        }).unwrap();
+        let panes = list.glasses();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[1].opacity, 0.0);
+        assert_eq!(panes[0].r, rect(15.0, 14.0, 32.0, 32.0));
+        assert_eq!(panes[0].opacity, 0.3);
+        let px = list.pixels(&gpu, 1.0, 80, 60).unwrap();
+        assert!(px.chunks_exact(4).all(|p| p == [0, 0, 200, 255]));
+        assert_eq!(panes[0].mask.as_ref(), Some(&mask));
     }
 
     #[test]
