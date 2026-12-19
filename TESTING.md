@@ -261,16 +261,21 @@ Run B.1–B.9 there, plus:
 60. Privacy mode on: box and tab titles are dashes; an A–Z box's letter row is dots.
 61. Settings › Look › Icons › Icon tint: icons in boxes take the color (the box's own, or a
     preset); Tint strength changes how much.
-62. Appearance › Default wallpaper blending. Use a wallpaper with both detail and gradients.
+62. Appearance › Blend into wallpaper. Use a wallpaper with both detail and gradients.
     Turn on Blend into wallpaper and Desktop icons too. Check that icons pick up the colors
     under them, retain their shading, and soften the wallpaper inside their silhouettes.
-    With Full color when pointed at enabled, hovering one loose icon restores just that icon.
+    Repeat on a moving wallpaper. Check transparent corners and gaps inside the icons
+    for sharp edges around the blur. With Full color when pointed at enabled, hovering
+    one loose icon restores just that icon. Move away and check that its blur fades back.
 63. Turn off Boxes blend in too. Boxes using the default should keep their original surfaces.
     Right-click a title or tab and choose Box settings › Blend into wallpaper › Blend in.
     Even a solid yellow box with zero blur should now show a softened wallpaper and faint
     title and outline. Check that the names, title and tab labels remain light and readable
     across bright and dark areas, including while the pointer restores the yellow fill.
-    Switch tabs and check that other boxes still follow their own settings.
+    In a tab group choose **Shared by all boxes in this group** › Blend into wallpaper.
+    Switch and reorder tabs. The whole group should blend, with independent colors and
+    icon tints. Change the choice from another tab, close Settings and restart. Try
+    pasting a look, resetting to Use desktop setting and detaching a box after an edit.
 
 ### B.15 Round 7 additions (2026-11-20)
 
@@ -419,6 +424,10 @@ and saves each as `<page>.bmp` and the whole page as `<page>_all.bmp` (works on 
 Add `DBX_SETTINGS_SHOTS_EXPAND=1` to open the groups indexed by Settings search on those pages.
 For an Appearance review use `look,icons,blend,select,search,widgets,widgetsettings,sidebar,menus,window,touches`.
 Use `welcome` for the first-run setup form and `widgetsettings` for the first widget in the fixture.
+
+Select Appearance › Search and check that Desktop › Search is selected with the
+Appearance preview and palette in view. Scroll back to the top and use the shortcut
+again. Change the palette, leave the page and check it in Desktop › Search.
 
 In General, click the arrow and the text in the Language and Right-click menus lists.
 Hold the pointer still while the popup opens. Expect the arrow over the list, including

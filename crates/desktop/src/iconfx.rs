@@ -131,8 +131,10 @@ impl IconFx {
     pub const NONE: IconFx = IconFx { tint: None, blend: Blend { strength: 0.0, weight: 0.0 }, backing: Backing::OriginalBox };
 }
 
-/// Gaussian standard deviation in DIPs, shared by the glass and the icon masks.
+/// Gaussian standard deviation in DIPs. A static desktop reuses the box
+/// backdrop. Individual live icons only need to soften nearby details.
 pub const BLEND_BLUR: i32 = 16;
+pub const LIVE_ICON_BLUR: f32 = 5.0;
 
 /// Shed the original hues early. The upper end of the slider softens the
 /// remaining monochrome detail without making an icon disappear.
@@ -303,7 +305,7 @@ impl App {
         if self.is_above() {
             return false;
         }
-        match b.map(|b| b.blend.as_str()).unwrap_or("") {
+        match b.map(BoxModel::blending).unwrap_or("") {
             "on" => true,
             "off" => false,
             _ => self.settings.icons.blend,
@@ -357,7 +359,7 @@ impl App {
     }
 
     pub fn blends_surface(&self, b: &BoxModel) -> bool {
-        self.blends_labels(b) && box_backing(&b.blend, self.settings.icons.blend_boxes) == Backing::BlendedBox
+        self.blends_labels(b) && box_backing(b.blending(), self.settings.icons.blend_boxes) == Backing::BlendedBox
     }
 
     /// How far a box's own background and title blend in (0 = not at all).
@@ -395,32 +397,31 @@ impl App {
         self.blend_motion.last_frame.is_some()
     }
 
-    /// How the icon in `cell` is drawn: in box `b` (None: on the desktop).
-    pub fn icon_fx(&self, b: Option<&BoxModel>, k: &ItemKey) -> IconFx {
+    /// A box reveals all its icons together. Resolve its blending choice
+    /// once for the visible grid, including search results.
+    pub fn box_icon_fx(&self, b: &BoxModel) -> IconFx {
         let s = &self.settings.icons;
-        if b.is_none() && !s.desktop {
-            return IconFx::NONE;
-        }
-        let tint = self.tint_of(b);
-        let blend = if !self.blends(b) {
-            Blend::default()
-        } else if let Some(b) = b {
-            self.blend_at(self.pointer_on(b.id))
-        } else if self.sel.is_selected(k) {
-            Blend::default()
-        } else {
-            self.blend_at(self.highlight_of(k).0)
-        };
-        if tint.is_none() && blend.amount() <= 0.0 {
-            return IconFx::NONE;
-        }
         IconFx {
-            tint: tint.map(|t| (t, s.tint_strength.clamp(0.0, 1.0))),
+            tint: self.tint_of(Some(b)).map(|t| (t, s.tint_strength.clamp(0.0, 1.0))),
+            blend: if self.blends(Some(b)) { self.blend_at(self.pointer_on(b.id)) } else { Blend::default() },
+            backing: box_backing(b.blending(), s.blend_boxes),
+        }
+    }
+
+    pub fn desktop_icon_fx(&self, k: &ItemKey) -> IconFx {
+        let s = &self.settings.icons;
+        if !s.desktop {
+            return IconFx::NONE;
+        }
+        let blend = if self.blends(None) && !self.sel.is_selected(k) {
+            self.blend_at(self.highlight_of(k).0)
+        } else {
+            Blend::default()
+        };
+        IconFx {
+            tint: self.tint_of(None).map(|t| (t, s.tint_strength.clamp(0.0, 1.0))),
             blend,
-            backing: match b {
-                None => Backing::Desktop,
-                Some(b) => box_backing(&b.blend, s.blend_boxes),
-            },
+            backing: Backing::Desktop,
         }
     }
 

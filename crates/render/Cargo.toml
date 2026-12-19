@@ -15,6 +15,7 @@ windows-future = "0.3"
 windows = { workspace = true, features = [
     "Foundation",
     "Foundation_Numerics",
+    "Graphics_DirectX",
     "Graphics_Effects",
     "System",
     "UI",

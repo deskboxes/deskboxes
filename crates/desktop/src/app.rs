@@ -2261,8 +2261,7 @@ impl App {
                 continue;
             }
             blurs.push(b.style.blur as i32);
-            // Include inactive boxes so switching tabs never needs a new blur.
-            blend = blend || b.blend == "on" || (0..b.tabs.len()).any(|i| b.settings_for(i).blend == "on");
+            blend |= b.blending() == "on";
         }
         // A single, monitor-aligned blur shared by blended boxes and loose icon masks.
         if blend {
@@ -5195,7 +5194,7 @@ impl App {
             .layout
             .boxes
             .iter()
-            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, &b.blend, (b.stays_visible(), b.keep_open()), &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color, &t.settings, t.accent_only)).collect::<Vec<_>>(), (b.locks(), crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
+            .map(|b| (b.id, b.title(), &b.style, b.az, &b.tint, b.blending(), (b.stays_visible(), b.keep_open()), &b.folder, b.active_tab, b.tabs.iter().map(|t| (t.id, &t.title, &t.color, &t.box_color, &t.settings, t.accent_only)).collect::<Vec<_>>(), (b.locks(), crate::views::preset_of(b), b.folder_now(), self.box_cats(b))))
             .collect();
         let sorting = (&self.layout.rules, self.layout.keep_sorted, self.layout.new_items_to);
         let look = (&self.settings.look.title_bar, &self.settings.look.align, self.settings.lock_all, &self.settings.privacy, &self.settings.extras, &self.settings.az, &self.settings.search, &self.settings.icons, (&self.settings.select, &self.settings.band, &self.settings.menu), &self.settings.hide, &self.settings.saved, &self.settings.above, self.above_hotkey_ok, &self.settings.update, (&self.settings.telemetry, crate::update::status()));
@@ -5280,14 +5279,15 @@ impl App {
             .iter()
             .map(|b| {
                 let visible = BoxStyle { color: Self::box_color(b), ..b.style.clone() };
+                let blend = b.blending();
                 let members: Vec<Value> = b.tabs.iter().enumerate().map(|(i, tab)| {
                     let settings = b.settings_for(i);
                     let custom = settings.style != self.settings.default_style || tab.background_override().is_some()
-                        || !settings.tint.is_empty() || !settings.blend.is_empty() || tab.color.is_some();
+                        || !settings.tint.is_empty() || !blend.is_empty() || tab.color.is_some();
                     json!({ "id": tab.id, "title": tab.title, "folderPath": b.tab_now(i), "customStyle": custom,
                         "color": tab.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })
                 }).collect();
-                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "az": b.az, "tint": b.tint, "blend": b.blend, "stayVisible": b.stays_visible(),
+                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "az": b.az, "tint": b.tint, "blend": blend, "stayVisible": b.stays_visible(),
                         // (At an edge where boxes roll up by themselves: whether this one is kept open.)
                         "atEdge": self.auto_edge(b), "keepOpen": b.keep_open(),
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
@@ -5900,11 +5900,10 @@ impl App {
                 let tint = key == "tint";
                 self.change_layout(|l, _| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
-                        let settings = b.settings_for_mut(tab_index);
                         if tint {
-                            settings.tint = v;
+                            b.settings_for_mut(tab_index).tint = v;
                         } else {
-                            settings.blend = v;
+                            b.set_blending(&v);
                         }
                     }
                 });
@@ -6928,7 +6927,7 @@ impl App {
             }
             "dbx.copystyle" => {
                 if let Some(b) = box_id.and_then(|id| self.box_by_id(id)) {
-                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), b.blend.clone()));
+                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), b.blending().to_owned()));
                 }
             }
             "dbx.pastestyle" => {
@@ -6938,7 +6937,7 @@ impl App {
                             b.set_background(b.active_tab, st.color);
                             b.style = st;
                             b.tint = tint;
-                            b.blend = blend;
+                            b.set_blending(&blend);
                         }
                     });
                 }
@@ -6952,7 +6951,7 @@ impl App {
                         if k == "tint" {
                             b.tint = v;
                         } else {
-                            b.blend = v;
+                            b.set_blending(&v);
                         }
                     });
                 }

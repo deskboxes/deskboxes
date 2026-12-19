@@ -734,7 +734,7 @@ impl App {
         let desk = self.metrics(None);
         for (k, c) in self.loose_view().iter() {
             if self.items.contains_key(k) {
-                let fx = self.icon_fx(None, k);
+                let fx = self.desktop_icon_fx(k);
                 self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, true, self.search_loose_alpha(k), fx, &desk)?;
             }
         }
@@ -930,12 +930,12 @@ impl App {
                         last = Some((k.clone(), cell));
                         continue;
                     }
-                    let fx = self.icon_fx(None, k);
+                    let fx = self.desktop_icon_fx(k);
                     self.paint_item(dc, k, cell, &dt, true, true, self.search_loose_alpha(k), fx, &desk)?;
                 }
             }
             if let Some((k, cell)) = last {
-                let fx = self.icon_fx(None, &k);
+                let fx = self.desktop_icon_fx(&k);
                 self.paint_item(dc, &k, cell, &dt, true, true, self.search_loose_alpha(&k), fx, &desk)?;
             }
             self.paint_vanishing(dc, None, &dt, true)?;
@@ -1258,11 +1258,17 @@ impl App {
             let dst = rf(r0);
             let glass = wall_icon.and_then(|c| self.fx_bitmap(bid, b, c, 1));
             let (own, detail) = if glass.is_some() { fx.blend.icon_layers() } else { (1.0, 0.0) };
-            // Only loose icons need an individual cutout. Never paint the wallpaper
-            // over a box whose background the user chose to keep.
-            if fx.backing == crate::iconfx::Backing::Desktop && own < 1.0 {
-                if let Some(paint) = self.blend_backdrop(a * (1.0 - fx.blend.color())) {
-                    dc.masked(b, dst, None, paint)?;
+            // The blurred box already covers its icons. A live mask sits
+            // beneath the surface, so it also works under a translucent box
+            // whose own color and opacity the user has chosen to keep.
+            if fx.blend.strength() > 0.0 && fx.backing != crate::iconfx::Backing::BlendedBox {
+                let frost = a * (1.0 - fx.blend.color());
+                if self.glass_live() {
+                    dc.icon_glass(b, dst, crate::iconfx::LIVE_ICON_BLUR, frost)?;
+                } else if own < 1.0 && fx.backing == crate::iconfx::Backing::Desktop {
+                    if let Some(paint) = self.blend_backdrop(frost) {
+                        dc.masked(b, dst, None, paint)?;
+                    }
                 }
             }
             if own > 0.002 {
@@ -1900,8 +1906,8 @@ impl App {
     fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, shadow: bool, a: f32) -> r::R<()> {
         let m = *m;
         self.paint_az_dividers(dc, b, vis, dy, th.text, shadow, a)?;
+        let fx = self.box_icon_fx(b);
         for (k, cell, alpha) in self.search_departing(b) {
-            let fx = self.icon_fx(Some(b), k);
             self.paint_item(dc, k, cell.offset(0.0, dy), th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
         }
         // The selected icon's whole name over the icons below it: drawn last.
@@ -1918,12 +1924,10 @@ impl App {
             if self.is_full_label(&k) && !m.row() {
                 last = Some((k.clone(), cell, alpha));
             } else {
-                let fx = self.icon_fx(Some(b), &k);
                 self.paint_item(dc, &k, cell, th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
             }
         }
         if let Some((k, cell, alpha)) = last {
-            let fx = self.icon_fx(Some(b), &k);
             self.paint_item(dc, &k, cell, th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
         }
         self.paint_vanishing(dc, Some(b.id), th, shadow)

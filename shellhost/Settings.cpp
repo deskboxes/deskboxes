@@ -2145,7 +2145,7 @@ namespace dbx
             layout.Customize(L"BlendRestoreGrp", L"&#xE7C9;", L"lookRestore");
             x += Card(L"&#xE7C9;", Str(L"fullHover"), Str(L"fullHoverDesc"), Toggle(L"IconFullHover", ic.GetNamedBoolean(L"fullHover", true)));
             x += Card(L"&#xE7F8;", Str(L"fullActive"), Str(L"fullActiveDesc"), Toggle(L"IconFullActive", ic.GetNamedBoolean(L"fullActive", true)));
-            return layout.Finish() + Caption(Str(L"perBoxNote"));
+            return layout.Finish() + Caption(Str(L"blendScopeNote"));
         }
 
         // About: what Deskboxes is, how it works and why it is quick (round 11).
@@ -2412,7 +2412,7 @@ namespace dbx
             x += Card(L"&#xE80A;", Str(L"searchSnap"), Str(L"searchSnapDesc"), Toggle(L"SearchSnap", lk.GetNamedBoolean(L"snap", true)));
             if (se.GetNamedBoolean(L"moved", false))
                 x += Card(L"&#xE777;", Str(L"searchReset"), Str(L"searchResetDesc"), Btn(L"SearchReset", Str(L"searchResetBtn")));
-            return x + Section(Str(L"pageLook")) + SearchAppearance();
+            return x + L"<StackPanel x:Name=\"SearchAppearanceHead\">" + Section(Str(L"pageLook")) + L"</StackPanel>" + SearchAppearance();
         }
 
         std::wstring SearchAppearance()
@@ -3140,12 +3140,15 @@ namespace dbx
             bool folder = o.GetNamedBoolean(L"folder", false);
             auto tabs = o.GetNamedArray(L"tabs", JsonArray());
             auto locks = o.GetNamedObject(L"locks", JsonObject());
-            bool multi = tabs.Size() > 1, tabsLocked = locks.GetNamedBoolean(L"tabs", false) || g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"lockAll", false);
+            bool all = g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"lockAll", false);
+            bool multi = tabs.Size() > 1, tabsLocked = locks.GetNamedBoolean(L"tabs", false) || all;
+            auto iconLock = Card(L"&#xE8B3;", Str(L"bsLockIcons"), Str(L"bsLockIconsDesc"), Toggle(L"BsLock_icons", all || locks.GetNamedBoolean(L"icons", false), !all));
             uint32_t active = std::min<uint32_t>((uint32_t)o.GetNamedNumber(L"active", 0), tabs.Size() ? tabs.Size() - 1 : 0);
             std::wstring x;
 
             x += Section(Str(L"bsGeneral"));
             x += Card(L"&#xE8AC;", Str(L"boxTitle"), L"", TextField(p + L"Title", Esc(o.GetNamedString(L"title", L"").c_str())));
+            if (multi) x += iconLock;
             x += Card(L"&#xE8F1;", Str(L"bsTabs"), tabs.Size() <= 1 ? Str(L"bsTabsOne") : Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs.Size())), Btn(L"BsAddTab", Str(L"bsAddTab"), !tabsLocked));
             if (multi)
             {
@@ -3176,18 +3179,18 @@ namespace dbx
                 x += Card(L"&#xE790;", Str(L"bsTabColor"), Str(L"bsTabColorDesc"), PaletteCombo(L"BsTabColor", t.GetNamedString(L"color", L"").c_str()));
             }
             x += Card(L"&#xE790;", Str(L"tint"), Str(L"bsTintDesc"), TintBox(L"Tint" + n, o.GetNamedString(L"tint", L"").c_str(), true));
-            x += Card(L"&#xE81E;", Str(L"blend"), Str(L"bsBlendDesc"),
+            auto blending = Card(L"&#xE81E;", Str(L"blend"), Str(multi ? L"bsBlendGroup" : L"bsBlendDesc"),
                       Combo(L"Blend" + n, o.GetNamedString(L"blend", L"").c_str(), { { L"", Str(L"blendAll") }, { L"on", Str(L"blendOn") }, { L"off", Str(L"blendOff") } }));
+            if (!multi) x += blending;
             x += Card(L"&#xE8C8;", Str(L"bsCopyLook"), Str(L"bsCopyLookDesc"),
                       Buttons(Btn(L"BsCopy", Str(L"bsCopy")) + Btn(L"BsPaste", Str(L"bsPaste"), g.data.GetNamedBoolean(L"styleClip", false))));
 
-            x += Section(Str(L"bsBehavior"));
-            // (Lock everything on: every lock is on, and only that switch turns them off.)
-            bool all = g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"lockAll", false);
+            x += Section(Str(multi ? L"bsShared" : L"bsBehavior"));
+            if (multi) x += blending;
             if (all) x += Note(Str(L"bsLockAllOn"));
             x += Card(L"&#xE72E;", Str(L"bsLockPos"), Str(L"bsLockPosDesc"), Toggle(L"BsLock_position", all || locks.GetNamedBoolean(L"position", false), !all));
             x += Card(L"&#xE740;", Str(L"bsLockSize"), Str(L"bsLockSizeDesc"), Toggle(L"BsLock_size", all || locks.GetNamedBoolean(L"size", false), !all));
-            x += Card(L"&#xE8B3;", Str(L"bsLockIcons"), Str(L"bsLockIconsDesc"), Toggle(L"BsLock_icons", all || locks.GetNamedBoolean(L"icons", false), !all));
+            if (!multi) x += iconLock;
             x += Card(L"&#xE8F1;", Str(L"bsLockTabs"), Str(L"bsLockTabsDesc"), Toggle(L"BsLock_tabs", tabsLocked, !all));
             if (g.data.GetNamedObject(L"hide", JsonObject()).GetNamedBoolean(L"doubleClick", false))
                 x += Card(L"&#xE7B3;", Str(L"bsStay"), Str(L"bsStayDesc"), Toggle(L"Stay" + n, o.GetNamedBoolean(L"stayVisible", false)));
@@ -3540,7 +3543,15 @@ namespace dbx
                          std::wstring(open ? L" IsExpanded=\"True\"" : L"") +
                          L"><NavigationViewItem.Icon>" + icon(gr.icon) + L"</NavigationViewItem.Icon><NavigationViewItem.MenuItems>";
                     for (auto const& c : kPages)
-                        if (c.group && std::wstring_view(c.group) == gr.id) x += item(c);
+                    {
+                        if (!c.group || std::wstring_view(c.group) != gr.id) continue;
+                        x += item(c);
+                        // A shortcut to the existing page. Keep one entry in Settings search.
+                        if (std::wstring_view(c.tag) == L"select")
+                            x += L"<NavigationViewItem Tag=\"searchlook\" SelectsOnInvoked=\"False\" Content=\"" + Str(L"pageSearch") +
+                                 L"\" ToolTipService.ToolTip=\"" + Str(L"searchLookLink") + L"\" AutomationProperties.HelpText=\"" + Str(L"searchLookLink") +
+                                 L"\"><NavigationViewItem.Icon>" + icon(L"search") + L"</NavigationViewItem.Icon></NavigationViewItem>";
+                    }
                     x += L"</NavigationViewItem.MenuItems></NavigationViewItem>";
                 }
             };
@@ -4860,6 +4871,7 @@ namespace dbx
             }
         }
 
+        void BringToTop(mux::UIElement const& e);
         void SwitchPage();
         void OpenFace(const std::wstring& tag, long long box = 0, std::wstring find = {});
         void WireRuleCards(mux::FrameworkElement const& root);
@@ -6857,6 +6869,26 @@ namespace dbx
                         theirs.RegisterPropertyChangedCallback(mux::UIElement::VisibilityProperty(), fit);
                         fit(theirs, nullptr);
                     });
+                }));
+                nav.ItemInvoked(Here([](auto&& sender, muxc::NavigationViewItemInvokedEventArgs const& e)
+                {
+                    auto item = e.InvokedItemContainer().try_as<muxc::NavigationViewItem>();
+                    if (g.wiring || !item || winrt::unbox_value_or<winrt::hstring>(item.Tag(), L"") != L"searchlook") return;
+                    auto nav = sender.template as<muxc::NavigationView>();
+                    nav.DispatcherQueue().TryEnqueue(Here([weak = winrt::make_weak(nav)]
+                    {
+                        auto n = weak.get();
+                        if (!n || !n.IsLoaded()) return;
+                        if (g.page == L"search" && g.builtPage == g.page)
+                        {
+                            if (auto page = n.Content().try_as<mux::FrameworkElement>())
+                                if (auto head = Find<mux::FrameworkElement>(page, L"SearchAppearanceHead"))
+                                    BringToTop(head);
+                            return;
+                        }
+                        g.focusExp = L"SearchAppearanceHead";
+                        GoTo(L"searchlook");
+                    }));
                 }));
                 nav.SelectionChanged(Here([](auto&& sender, muxc::NavigationViewSelectionChangedEventArgs const& e)
                 {
@@ -9090,6 +9122,7 @@ namespace dbx
                 std::wstring to = data.GetNamedString(L"page").c_str();
                 if (to == L"setup") to = L"welcome";
                 if (to == L"welcome") g.setup = {};
+                if (to == L"searchlook") g.focusExp = L"SearchAppearanceHead";
                 to = CanonPage(to);
                 boxFace = to == L"boxsettings";
                 if (!fresh && !IsFace(to)) NoteVisit(to);
