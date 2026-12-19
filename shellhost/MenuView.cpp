@@ -294,6 +294,7 @@ namespace dbx
             result = svg;
         }
         else Log(L"icon asset unreadable: %s", path.c_str());
+        if (cache.size() >= 128) cache.clear();
         cache.insert_or_assign(key, result);
         return result;
     }
@@ -1774,7 +1775,12 @@ namespace dbx
                 v->pending = nullptr;
                 v->over = nullptr;
                 v->overAct = nullptr;
-                if (g_view == v) g_view.reset();
+                if (g_view == v)
+                {
+                    g_view.reset();
+                    g_subStyle = nullptr;
+                    g_look = {};
+                }
                 // "Show more options": from a plain window message, as the menu is tracked in a
                 // message loop of its own; this menu counts as open until that one closes.
                 if (v->classic)
@@ -1789,11 +1795,9 @@ namespace dbx
                             invoked = pick.invoked;
                         });
                         if (ev.done) ev.done(invoked);
-                        TrimMemorySoon();
                     });
                     return;
                 }
-                TrimMemorySoon();
             });
             if (done && !v->classic) done(id);
         };
@@ -1808,7 +1812,7 @@ namespace dbx
         root.Loaded([wv, shown, anchor, place](auto&&, auto&&) mutable
         {
             auto v = wv.lock();
-            if (shown || !v || v->aborted) return;
+            if (shown || !v || v->aborted || (v->ev.cancelled && v->ev.cancelled())) return;
             shown = true;
             v->msLoaded = NowMs() - v->t0;
             mux::Controls::Primitives::FlyoutShowOptions o;
@@ -1837,6 +1841,11 @@ namespace dbx
                 AbortView(v, L"ShowAt failed");
             }
         });
+        if (v->ev.cancelled && v->ev.cancelled())
+        {
+            AbortView(v, L"request cancelled");
+            return;
+        }
         v->window.Activate();
         SetForegroundWindow(v->hwnd);
         WatchDismiss(true);

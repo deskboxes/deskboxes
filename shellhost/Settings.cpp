@@ -8665,7 +8665,18 @@ namespace dbx
                     g.window = nullptr; g.hwnd = nullptr; g.builtPage.clear(); g_sel = nullptr; g_menuPreview.reset(); g_sliders.clear(); g_colors.clear(); g_presets.clear(); g_nums.clear();
                     g.index.clear(); g.hits.clear(); g.shownXaml.clear(); g.lastSig.clear(); g.stringsSig.clear(); g.strs.clear(); g.strsOk = false; g.placeList.clear(); g.data = nullptr;
                     g.back.clear(); g.forward.clear();
-                    if (!g_states[0].window && !g_states[1].window) TrimMemorySoon();
+                    // Drop the per-window theme resources and large page buffers. Let Windows
+                    // manage residency of the code shared with the next context menu.
+                    g_lookBrushes.clear();
+                    g_lookKeys.clear();
+                    g_lookRoot = {};
+                    g.lookRoot = {};
+                    std::wstring().swap(g_mapNext);
+                    std::wstring().swap(g_nextXaml);
+                    std::wstring().swap(g.mapXaml);
+                    std::wstring().swap(g.shownXaml);
+                    std::wstring().swap(g.lastSig);
+                    std::wstring().swap(g.stringsSig);
                 }));
         }
     }
@@ -8828,7 +8839,6 @@ namespace dbx
             g_pickAt = -1e9;
             gp.window = nullptr;
             ScheduleRecycleAfterWindow();
-            TrimMemorySoon();
         }));
         gp.window.Activate();
         SetForegroundWindow(hwnd);
@@ -9006,7 +9016,6 @@ namespace dbx
             DialogSend(false, L"");
             gd.window = nullptr;
             ScheduleRecycleAfterWindow();
-            TrimMemorySoon();
         }));
         gd.window.Activate();
         SetForegroundWindow(hwnd);

@@ -3,7 +3,6 @@
 #include <cstdarg>
 #include <dbghelp.h>
 #include <share.h>
-#include <psapi.h>
 
 namespace dbx
 {
@@ -310,27 +309,4 @@ namespace dbx
         WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
         return s;
     }
-
-    void TrimMemorySoon()
-    {
-        static winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
-        if (!timer)
-        {
-            auto q = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
-            if (!q) return;
-            timer = q.CreateTimer();
-            timer.IsRepeating(false);
-            timer.Interval(std::chrono::seconds(4));
-            timer.Tick([](auto&&, auto&&)
-            {
-                PROCESS_MEMORY_COUNTERS pmc{ sizeof(pmc) };
-                GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
-                SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
-                Log(L"memory trimmed (working set was %u MB)", (unsigned)(pmc.WorkingSetSize >> 20));
-            });
-        }
-        timer.Stop();
-        timer.Start();
-    }
 }
-

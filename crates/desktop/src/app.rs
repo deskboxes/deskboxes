@@ -6423,7 +6423,7 @@ impl App {
             Some(v) => json!({ "kind": "own", "items": [], "folder": "", "extra": v }),
             None => self.menu_request(&hit, at, new_rect),
         };
-        // The host uses up (or drops) its prefetch on every show.
+        // After a show, let the host decide whether its previous prefetch is still usable.
         self.host_prefetch = None;
         let (x, y) = self.to_screen(at);
         if let Some(o) = req.as_object_mut() {
@@ -6628,6 +6628,23 @@ impl App {
         self.settings.explorer_menus && self.args.desktop_dir.is_none()
     }
 
+    /// The click can precede both the host connection and the flyout's outside-click hook.
+    /// Keep the watchdog armed until closed, but never replay a cancelled request.
+    fn cancel_menu(&mut self) {
+        self.menu_replay = None;
+        let Some((id, _)) = &self.menu else { return };
+        if self.menu_last_ask.as_ref().is_some_and(|(last, _)| last == id) {
+            self.menu_last_ask = None;
+            if let Some(h) = &self.host {
+                if let Err(e) = h.send("cancelMenu", json!({ "target": id })) {
+                    log::warn!("cancel menu {id}: {e}");
+                } else {
+                    log::info!("menu {id} dismissal requested");
+                }
+            }
+        }
+    }
+
     /// The host answered about menu `id` (shown or closed): it is not stuck.
     fn menu_answered(&mut self, id: f64) {
         if self.menu_wait.as_ref().map(|(w, _)| *w as f64 == id).unwrap_or(false) {
@@ -6651,17 +6668,18 @@ impl App {
             _ => MENU_BUILD_MS,
         };
         log::warn!("menu {id} {} the shell host, nothing more within {ms} ms: it is stuck; starting a new one", self.menu_stage);
-        self.replace_host(id, ask);
+        let cancelled = self.menu_last_ask.is_none();
+        self.replace_host(id, (!cancelled).then_some(ask));
     }
 
     /// The shell host is broken (a menu it never showed, or showed on no screen): end it; a new one
     /// starts and shows menu `id` again, once.
-    fn replace_host(&mut self, id: u32, ask: MenuAsk) {
+    fn replace_host(&mut self, id: u32, ask: Option<MenuAsk>) {
         // Shown again by the new host once; a menu that hangs that one too is let go (else one
         // click could use up every host restart).
         if std::mem::take(&mut self.menu_wait_replay) {
             log::warn!("menu {id} was already a replay: not asked for again");
-        } else {
+        } else if let Some(ask) = ask {
             self.menu_replay = Some((Instant::now(), ask));
         }
         self.menu = None;
@@ -6703,12 +6721,12 @@ impl App {
             "closed" if v["error"].as_str() == Some("nothing shown") => {
                 let id = v["id"].as_f64().unwrap_or(-1.0);
                 self.menu_answered(id);
-                match self.menu_last_ask.take() {
-                    Some((last, ask)) if last as f64 == id => {
-                        log::warn!("menu {last} opened on no screen: the shell host is broken; starting a new one");
-                        self.replace_host(last, ask);
-                    }
-                    _ => log::warn!("menu {id} opened on no screen"),
+                if let Some((last, ask)) = self.menu_last_ask.take_if(|(last, _)| *last as f64 == id) {
+                    log::warn!("menu {last} opened on no screen: the shell host is broken; starting a new one");
+                    self.replace_host(last, Some(ask));
+                } else if self.menu.as_ref().is_some_and(|(current, _)| *current as f64 == id) {
+                    self.menu = None;
+                    self.menu_closed();
                 }
             }
             "shown" => {
@@ -6747,6 +6765,7 @@ impl App {
                     let _ = self.worker.send(Req::Scan);
                 }
                 self.menu = None;
+                self.menu_last_ask = None;
                 self.menu_closed();
                 // Showing a menu uses up the host's prefetch: build the selection's menu again, so
                 // the next Menu key / Shift+F10 on the same selection does not build at show.
@@ -9202,6 +9221,9 @@ impl App {
             GetWindowThreadProcessId(fg, Some(&mut pid));
         }
         let ours = pid == std::process::id() || self.host_child.as_ref().map(|c| c.id() == pid).unwrap_or(false);
+        if !ours && (self.menu_wait.is_some() || self.menu_replay.is_some()) && unsafe { GetForegroundWindow() } == fg {
+            self.cancel_menu();
+        }
         // The taskbar, Start, search, the tray, task switching: not "another app".
         let shell = matches!(
             class.as_str(),
@@ -9479,11 +9501,20 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
         }
         match m {
             WM_NCHITTEST if is_surface => Some(LRESULT(HTCLIENT as isize)),
-            // The host's outside-click hook dismisses the menu on mouse-down. If Windows also
-            // activates our parent for that click, Explorer can raise its desktop over the
-            // taskbar before the flyout finishes closing.
-            WM_MOUSEACTIVATE if is_surface && app.menu.is_some() && !app.pill_moving() && (l.0 as u32 >> 16) == WM_LBUTTONDOWN => {
+            // Keep Explorer from raising the desktop over the taskbar. Forward the press
+            // even if the host is still building the menu and has no mouse hook yet.
+            WM_MOUSEACTIVATE if is_surface && (app.menu.is_some() || app.menu_replay.is_some()) && !app.pill_moving() && (l.0 as u32 >> 16) == WM_LBUTTONDOWN => {
+                app.cancel_menu();
                 Some(LRESULT(MA_NOACTIVATEANDEAT as isize))
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if is_surface && (app.menu.is_some() || app.menu_replay.is_some()) && !app.pill_moving() => {
+                app.cancel_menu();
+                app.pages.swallow_up |= 1;
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN if is_surface && w.0 == VK_ESCAPE.0 as usize && (app.menu_wait.is_some() || app.menu_replay.is_some()) => {
+                app.cancel_menu();
+                Some(LRESULT(0))
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if is_surface => {
                 let (x, y) = lparam_pt(l);
@@ -9808,6 +9839,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                                 }
                                 app.menu = None;
                                 app.menu_wait = None;
+                                app.menu_last_ask = None;
                                 let _ = KillTimer(Some(app.msg_hwnd), T_MENU_WAIT);
                                 // (Ended if it still runs: `wait_timeout_ms` kills it.)
                                 let status = app.host_child.take().and_then(|mut c| if c.wait_timeout_ms(200) { c.try_wait().ok().flatten() } else { None });
