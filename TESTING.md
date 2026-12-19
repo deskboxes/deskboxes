@@ -48,6 +48,11 @@ These scripts follow three rules:
 | `tools\menu-probe.ps1` | **diagnostic**: Windows' own menus read through UI Automation (Explorer window on a fixture, plus the real desktop with `-Desktop`) | — |
 | `tools\menu-dump.ps1`, `tools\menu-view-check.ps1` | our menus (model dump; WinUI view) diffed against the probe | 23 of 24 identical |
 
+Run `tools\menu-focus-check.ps1` after a Release build to check repeated right-clicks.
+It watches for even a brief foreground switch to the fixture between menus. On the real
+desktop that switch can raise Explorer's desktop above the taskbar. The default is
+`-Mode auto`. Use `-Mode press` and `-Mode release` to check the other opening modes.
+
 Switches of the app for tests: `--check-frames` draws every frame whole as well and logs
 `CHECK frame N differs` where the parts drawn again give other pixels (falling rain and drifting
 clouds can differ by 1–6 values, at most 24 of 255, where a part's edge cuts their outline);

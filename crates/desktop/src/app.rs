@@ -9476,7 +9476,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     let (x, y) = lparam_pt(l);
                     app.screen_at(x, y).filter(|_| app.screen_of_hwnd(h).is_some())
                 }
-                WM_MOUSEACTIVATE | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SETFOCUS => app.screen_of_hwnd(h),
+                WM_MOUSEACTIVATE | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SETFOCUS => app.screen_of_hwnd(h),
                 _ => None,
             };
             if let Some(k) = target {
@@ -9501,6 +9501,12 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
         }
         match m {
             WM_NCHITTEST if is_surface => Some(LRESULT(HTCLIENT as isize)),
+            // A right press closes the old menu, but the next one may wait for release.
+            // Deliver the button without activating our parent (Explorer would raise the
+            // entire desktop over the taskbar). The host activates the menu itself.
+            WM_MOUSEACTIVATE if is_surface && !app.is_above() && matches!(l.0 as u32 >> 16, WM_RBUTTONDOWN | WM_RBUTTONDBLCLK) => {
+                Some(LRESULT(MA_NOACTIVATE as isize))
+            }
             // Keep Explorer from raising the desktop over the taskbar. Forward the press
             // even if the host is still building the menu and has no mouse hook yet.
             WM_MOUSEACTIVATE if is_surface && (app.menu.is_some() || app.menu_replay.is_some()) && !app.pill_moving() && (l.0 as u32 >> 16) == WM_LBUTTONDOWN => {
@@ -9531,7 +9537,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 app.on_lbutton_up(app.client_dip(x, y));
                 Some(LRESULT(0))
             }
-            WM_RBUTTONDOWN if is_surface => {
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK if is_surface => {
                 let (x, y) = lparam_pt(l);
                 app.on_rbutton_down(app.client_dip(x, y));
                 Some(LRESULT(0))
