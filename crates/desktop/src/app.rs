@@ -7302,12 +7302,13 @@ impl App {
         if !self.icons_rebuilding.is_empty() {
             return;
         }
-        self.icon_cache_step("closing");
+        self.icon_cache_step("thumbnails");
         log::info!("icon cache: making it again (Explorer restarts)");
         std::thread::spawn(|| {
             use deskboxes_shell::iconcache::{rebuild, Step};
             let r = rebuild(|s| {
                 events::post(Ev::IconCacheStep(match s {
+                    Step::Thumbnails => "thumbnails",
                     Step::Closing => "closing",
                     Step::Deleting => "deleting",
                     Step::Starting => "starting",

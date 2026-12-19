@@ -1,4 +1,5 @@
-//! Windows' icon cache made again (Settings › General › Advanced): when the icons Windows hands out
+//! Windows' thumbnail and icon caches made again (Settings › General › Advanced). Folder previews
+//! live in the thumbnail cache, even when they look like plain folder icons. When the icons Windows hands out
 //! are old (an app's new icon not shown), its cache files are the cause, and Explorer holds them
 //! open. Explorer is asked to exit (its own Exit Explorer, as Ctrl+Shift+right-click on the taskbar
 //! offers), anything of it still running after 3 s is ended, the files are deleted, and Explorer is
@@ -15,6 +16,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::LegacyWindowsEnvironmentFeatures::{IEmptyVolumeCache, IEmptyVolumeCacheCallBack, IEmptyVolumeCacheCallBack_Impl};
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE, WM_USER};
 
@@ -36,9 +38,55 @@ pub struct Rebuilt {
 /// The step being done, for Settings to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    Thumbnails,
     Closing,
     Deleting,
     Starting,
+}
+
+// Windows Disk Cleanup's Thumbnails handler releases the shared cache even while
+// Explorer has it open. It reports progress through a required callback.
+#[windows::core::implement(IEmptyVolumeCacheCallBack)]
+struct ThumbnailProgress;
+
+#[allow(non_snake_case)]
+impl IEmptyVolumeCacheCallBack_Impl for ThumbnailProgress_Impl {
+    fn ScanProgress(&self, _: u64, _: u32, _: &windows::core::PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn PurgeProgress(&self, _: u64, _: u64, _: u32, _: &windows::core::PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Only the current user's cached thumbnails. Never run other Disk Cleanup handlers.
+fn clear_thumbnails() -> windows::core::Result<u64> {
+    use windows::core::{GUID, PWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Registry::*;
+
+    const THUMBNAILS: GUID = GUID::from_u128(0x889900c3_59f3_4c2f_ae21_a409ea01e605);
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()).ok_or(E_INVALIDARG)?;
+    let root = local.ancestors().last().ok_or(E_INVALIDARG)?;
+    let volume = crate::wide(&root.to_string_lossy());
+    let _com = crate::com_sta_guard();
+    unsafe {
+        let handler: IEmptyVolumeCache = CoCreateInstance(&THUMBNAILS, None, CLSCTX_INPROC_SERVER)?;
+        let mut key = HKEY::default();
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\Thumbnail Cache"), None, KEY_READ, &mut key).ok()?;
+        let (mut name, mut description) = (PWSTR::null(), PWSTR::null());
+        let init = handler.Initialize(key, crate::pcw(&volume), &mut name, &mut description, &mut Default::default());
+        let _ = RegCloseKey(key);
+        CoTaskMemFree(Some(name.0.cast()));
+        CoTaskMemFree(Some(description.0.cast()));
+        init?;
+        let progress: IEmptyVolumeCacheCallBack = ThumbnailProgress.into();
+        let mut bytes = 0;
+        let result = handler.GetSpaceUsed(&mut bytes, &progress).and_then(|_| handler.Purge(u64::MAX, &progress));
+        let _ = handler.Deactivate();
+        result.map(|_| bytes)
+    }
 }
 
 /// The cache files: `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db` and the old
@@ -139,6 +187,14 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
     // Fail before closing anything if we cannot even enumerate the cache.
     let mut left = cache_files().map_err(|e| format!("cannot list icon cache: {e}"))?;
+    // Run before closing Explorer so cleanup cannot prolong the missing taskbar.
+    // Still rebuild ordinary icons if Windows cannot clear the previews.
+    step(Step::Thumbnails);
+    let thumbnails = clear_thumbnails();
+    match &thumbnails {
+        Ok(bytes) => log::info!("thumbnail cache cleared ({bytes} bytes reported by Windows)"),
+        Err(e) => log::warn!("thumbnail cleanup failed: {e}"),
+    }
     let mut out = Rebuilt::default();
     unsafe {
         // 1. Explorer asked to exit, ended if it has not after 3 s.
@@ -208,6 +264,7 @@ pub fn rebuild(step: impl Fn(Step)) -> Result<Rebuilt, String> {
     if !out.kept.is_empty() {
         return Err(format!("icon cache rebuild incomplete: {out:?}"));
     }
+    thumbnails.map_err(|e| format!("thumbnail cache rebuild incomplete: {e}"))?;
     Ok(out)
 }
 
@@ -225,6 +282,13 @@ pub fn file_icon_init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "clears this Windows user's thumbnail cache"]
+    fn clear_windows_thumbnails() {
+        let bytes = clear_thumbnails().expect("Windows thumbnail cleanup");
+        println!("Cleared thumbnail cache ({bytes} bytes reported by Windows)");
+    }
 
     #[test]
     fn delayed_shell_restart_does_not_open_a_folder_window() {
