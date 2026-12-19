@@ -1564,7 +1564,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         Ok(x) => x,
         Err(e) => {
             log::error!("cannot create the surface window: {e}");
-            hide::restore();
+            if desktop_mode && !args.no_hide {
+                hide::restore();
+            }
             return 3;
         }
     };
@@ -1589,7 +1591,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
                 }
                 Err(e) => {
                     log::error!("no graphics device: {e}; native icons stay visible");
-                    hide::restore();
+                    if desktop_mode && !args.no_hide {
+                        hide::restore();
+                    }
                     return 3;
                 }
             }
