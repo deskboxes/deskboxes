@@ -1780,6 +1780,12 @@ impl App {
             let desktop = !a.is_above() && a.tuck_alpha(None) > 0.002;
             let side_out = a.side_out() > 0.0;
             let drawn: std::collections::HashSet<u32> = a.shown_widgets().filter(|w| a.settings.show_icons && if a.in_sidebar(w.id) { side_out } else { desktop }).map(|w| w.id).collect();
+            // Keep time and services current while covered, but do not repaint hidden
+            // seconds, system meters or playback progress. Visibility changes dirty them below.
+            let running = a.media_running();
+            let each: Vec<u32> = a.shown_widgets().filter(|w| drawn.contains(&w.id)).filter(|w| {
+                (w.kind == "clock" && on(w, "seconds", analog(w))) || w.kind == "system" || (running && w.kind == "media" && on(w, "progress", true))
+            }).map(|w| w.id).collect();
             // Timer-driven pictures. Weather follows the display clock instead.
             let pace = |w: &Widget| match w.kind.as_str() {
                 "stocks" if a.moves(w) && a.stocks_live(w) => Some(50),
@@ -1792,10 +1798,9 @@ impl App {
             if all || second {
                 let weather: Vec<_> = a.shown_widgets().filter(|w| a.weather_lives(w) && a.weather_rushes(w)).map(|w| w.id).collect();
                 secs |= !weather.is_empty();
-                let springing = |w: &Widget| w.kind == "clock" && on(w, "seconds", analog(w)) && a.moves(w);
                 let look: Vec<(u32, Rect)> = a
                     .shown_widgets()
-                    .filter(|w| drawn.contains(&w.id) && (weather.contains(&w.id) || springing(w) || moving.iter().any(|(id, _)| *id == w.id)))
+                    .filter(|w| drawn.contains(&w.id) && (weather.contains(&w.id) || each.contains(&w.id) || moving.iter().any(|(id, _)| *id == w.id)))
                     .map(|w| (w.id, a.widget_rect(w)))
                     .collect();
                 let unseen = a.unseen_of(&look);
@@ -1841,13 +1846,10 @@ impl App {
                 };
                 step = Some(step.unwrap_or(u64::MAX).min(left));
             }
-            // Each second: a clock's seconds, how busy the PC is, a song's time.
-            let running = a.media_running();
-            let each: Vec<u32> = a.shown_widgets().filter(|w| drawn.contains(&w.id)).filter(|w| (w.kind == "clock" && on(w, "seconds", analog(w))) || w.kind == "system" || (running && w.kind == "media" && on(w, "progress", true))).map(|w| w.id).collect();
             // (How busy the PC is is noted whether it is drawn or not.)
             secs |= !each.is_empty() || a.shown_widgets().any(|w| w.kind == "system");
             if second {
-                a.wid.damage.extend(each);
+                a.wid.damage.extend(each.into_iter().filter(|id| !a.wid.unseen.contains(&(cur, *id))));
             }
             if minute {
                 let all: Vec<u32> = a.shown_widgets().map(|w| w.id).collect();

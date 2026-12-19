@@ -6,6 +6,7 @@ namespace dbx
 {
     struct MenuViewEvents
     {
+        std::function<bool()> cancelled;                      // revoked during shell or XAML work
         std::function<void(double msVisible)> opened;          // flyout visible (ms since ShowMenuView)
         std::function<void(const std::wstring& cmd)> command;   // Deskboxes-handled entry chosen (rename, view.*, ...)
         std::function<void(const std::wstring& invoked)> done;  // closed; invoked entry id or empty when dismissed

@@ -32,8 +32,4 @@ namespace dbx
     void WriteDump(EXCEPTION_POINTERS* ep);
     std::wstring Utf8ToWide(const std::string& s);
     std::string WideToUtf8(const std::wstring& s);
-    // Give the memory touched by a menu or window back to Windows once it has been closed for a
-    // few seconds (the next menu takes back what it needs; it opened in ~20 ms after a trim).
-    // Call on the UI thread.
-    void TrimMemorySoon();
 }

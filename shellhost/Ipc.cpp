@@ -44,6 +44,10 @@ namespace dbx
         double g_nextShowAt = 0;            // when it came
         std::atomic<uint64_t> g_prefetchSeq{ 0 };   // prefetches read from the pipe so far
         std::atomic<int> g_showsWaiting{ 0 };       // shows read, not handled yet
+        // The reader can revoke a request while the UI thread is in a shell extension.
+        // Only the latest show can still open. An old cancellation cannot revoke a newer one.
+        std::atomic<double> g_latestShow{ -1 };
+        uint64_t g_registrationVersion = 0; // UI thread only, including the scan completion
         void Prewarm();
         // The first menu is built ahead once the core has its "ready" (0) and the package scan
         // is done (1), a moment later (what the core asks for first, as Settings, goes first).
@@ -233,7 +237,7 @@ namespace dbx
             std::wstring k = r.background ? L"bg|" + r.folder : L"items";
             // A folder box gets Paste from the shell itself. Rebuild that menu after a
             // copy or cut. Desktop Paste is assembled afresh even on a cache hit.
-            if (r.background && !r.desktop) k += L"|clip:" + std::to_wstring(GetClipboardSequenceNumber());
+            if (!r.desktop) k += L"|clip:" + std::to_wstring(GetClipboardSequenceNumber());
             for (auto& i : r.items) k += L"|" + i;
             if (r.shift) k += L"|shift";
             return k;
@@ -278,6 +282,64 @@ namespace dbx
 
         void HandleSafely(JsonObject const& o);
 
+        // Optional startup work (folder and picture handlers). Space the calls out so
+        // a real request need never wait behind a batch of cold shell extensions.
+        void WarmLater(JsonObject const& o)
+        {
+            static std::vector<JsonObject> pending;
+            static winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
+            if (!timer)
+            {
+                timer = g_ui.CreateTimer();
+                timer.Interval(std::chrono::milliseconds(1500));
+                timer.IsRepeating(true);
+                timer.Tick([](auto&& t, auto&&)
+                {
+                    if (pending.empty() || g_ending || g_menuOpen || g_showsWaiting.load() || g_nextShow || HostWindowsOpen())
+                    {
+                        pending.clear();
+                        t.Stop();
+                        return;
+                    }
+                    auto next = pending.front();
+                    pending.erase(pending.begin());
+                    if (pending.empty()) t.Stop();
+                    Guarded(L"warming shell handlers", [&]
+                    {
+                        auto r = Request(next);
+                        auto m = BuildShellMenu(r);
+                        Log(L"warm %zu item(s): classic %.1f, packaged %.1f, total %.1f ms", r.items.size(), m->msClassic, m->msPackaged, m->msTotal);
+                    });
+                });
+            }
+            if (pending.size() < 2) pending.push_back(o);
+            timer.Start();
+        }
+
+        // A dismissed single-file menu can survive an intervening background click.
+        // Expire the one cached selection even if the user never opens another menu.
+        void KeepPrefetch(std::shared_ptr<BuiltMenu> m, std::wstring const& key)
+        {
+            static winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer expiry{ nullptr };
+            if (!expiry)
+            {
+                expiry = g_ui.CreateTimer();
+                expiry.IsRepeating(false);
+                expiry.Interval(std::chrono::seconds(30));
+                expiry.Tick([](auto&&, auto&&) { g_prefetched.reset(); g_prefetchKey.clear(); });
+            }
+            g_prefetched = std::move(m);
+            g_prefetchKey = key;
+            expiry.Stop();
+            expiry.Start();
+        }
+
+        bool PrefetchMatches(std::wstring const& key)
+        {
+            return g_prefetched && g_prefetched->shellOk && g_prefetchKey == key &&
+                NowMs() - g_prefetched->builtAt < 30000 && CommandsAlive(*g_prefetched);
+        }
+
         void Handle(JsonObject const& o)
         {
             auto t = Str(o, L"t");
@@ -300,7 +362,7 @@ namespace dbx
                 // Held already (a dismissed menu is kept, and the core asks for the selection's
                 // again after every menu): not built twice, 40-300 ms of shell handlers each.
                 // Only a recent one: the files may have changed since (a file made a folder).
-                if (g_prefetched && g_prefetched->shellOk && g_prefetchKey == key && NowMs() - g_prefetched->builtAt < 30000 && CommandsAlive(*g_prefetched))
+                if (PrefetchMatches(key))
                 {
                     Log(L"prefetch %zu item(s): held already (built %.0f ms before)", r.items.size(), NowMs() - g_prefetched->builtAt);
                     return;
@@ -309,21 +371,27 @@ namespace dbx
                 // leave the old selection's menu under the new selection's key.
                 g_prefetched.reset(); g_prefetchKey.clear();
                 std::shared_ptr<BuiltMenu> m = BuildShellMenu(r);
-                g_prefetched = m; g_prefetchKey = key;
+                KeepPrefetch(m, key);
                 Log(L"prefetch %zu item(s): resolve %.1f, classic %.1f, packaged %.1f, total %.1f ms",
                     r.items.size(), m->msResolve, m->msClassic, m->msPackaged, m->msTotal);
             }
             else if (t == L"warm")
             {
-                // A folder's or a picture's menu built at the host's start and dropped: its
-                // handlers' DLLs stay loaded and their class factories cached (GetCommand), so the
-                // first right-click on one only pays a warm build. The prefetch is left as it is.
-                MenuRequest r = Request(o);
-                auto m = BuildShellMenu(r);
-                Log(L"warm %zu item(s): classic %.1f, packaged %.1f, total %.1f ms", r.items.size(), m->msClassic, m->msPackaged, m->msTotal);
+                WarmLater(o);
+            }
+            else if (t == L"cancelMenu")
+            {
+                if (g_menuOpen && g_menuId == Number(o, L"target")) HideMenuView();
             }
             else if (t == L"show")
             {
+                auto cancelled = [id] { return g_latestShow.load() != id; };
+                if (cancelled())
+                {
+                    SendClosed(id, L"");
+                    MenuOver(false);
+                    return;
+                }
                 // A right-click elsewhere while a menu is open: that menu closes and the new one
                 // opens where the click was, as Explorer's do.
                 if (g_menuOpen)
@@ -340,11 +408,11 @@ namespace dbx
                 Send(Msg(L"building", id));
                 MenuRequest r = Request(o);
                 std::shared_ptr<BuiltMenu> m;
-                // The shell's part built ahead for the same items (a prefetch) or the desktop
-                // background (BuildBgAhead) is used once; Deskboxes' entries are added now.
+                // Reuse only the shell part. Assemble the desktop's own entries afresh.
                 const std::wstring key = Key(r);
                 const bool desktopBg = r.background && r.desktop && !r.ownOnly;
-                if (!r.ownOnly && g_prefetched && g_prefetched->shellOk && g_prefetchKey == key && CommandsAlive(*g_prefetched))
+                const auto registrations = g_registrationVersion;
+                if (!r.ownOnly && PrefetchMatches(key))
                 {
                     m = g_prefetched;
                     Log(L"show %zu item(s): prefetched %.0f ms before", r.items.size(), NowMs() - m->builtAt);
@@ -363,7 +431,17 @@ namespace dbx
                             r.items.size(), !g_prefetched ? L"no prefetch" : g_prefetchKey != key ? L"prefetch key differed" : L"prefetch not usable",
                             m->msResolve, m->msClassic, m->msPackaged, m->msTotal);
                 }
-                g_prefetched.reset(); g_prefetchKey.clear();
+                if (!desktopBg || (g_prefetched && g_prefetched->req.items.size() != 1))
+                {
+                    g_prefetched.reset();
+                    g_prefetchKey.clear();
+                }
+                if (cancelled())
+                {
+                    SendClosed(id, L"");
+                    MenuOver(desktopBg);
+                    return;
+                }
                 AssembleMenu(*m, r);
                 if (desktopBg) g_lastBgReq = r;
                 if (m->row.empty() && m->list.empty())
@@ -376,9 +454,11 @@ namespace dbx
                 g_menuOpen = true;
                 g_menuId = id;
                 MenuViewEvents ev;
-                ev.opened = [id, t0](double) {
+                ev.cancelled = cancelled;
+                ev.opened = [id, t0, received = Number(o, L"_received")](double) {
                     auto s = Msg(L"shown", id);
-                    s.SetNamedValue(L"ms", JsonValue::CreateNumberValue(NowMs() - t0));
+                    s.SetNamedValue(L"ms", JsonValue::CreateNumberValue(NowMs() - received));
+                    Log(L"show %.0f: %.1f ms from pipe to opened (%.1f ms queued)", id, NowMs() - received, t0 - received);
                     Send(s);
                 };
                 ev.command = [id, m](const std::wstring& cmd) {
@@ -397,16 +477,17 @@ namespace dbx
                 // show it again, and this one makes way (RecycleWhenIdle).
                 auto nothing = std::make_shared<bool>(false);
                 ev.nothingShown = [nothing] { *nothing = true; RecycleWhenIdle(L"a menu showed nothing"); };
-                ev.done = [id, nothing, desktopBg, m, key, own = r.ownOnly](const std::wstring& invoked) {
+                ev.done = [id, nothing, desktopBg, m, key, registrations, own = r.ownOnly](const std::wstring& invoked) {
                     g_menuOpen = false;
                     // Dismissed (nothing run, nothing changed): its shell part is kept for the
                     // next right-click on the same place, which often comes within a second or
                     // two, before a new one could be built ahead (130-150 ms at show otherwise).
+                    if (!invoked.empty()) { g_prefetched.reset(); g_prefetchKey.clear(); }
                     bool kept = false;
-                    if (invoked.empty() && !*nothing && !own && m->shellOk)
+                    if (invoked.empty() && !*nothing && !own && m->shellOk && registrations == g_registrationVersion)
                     {
                         if (desktopBg && !g_readyBg) { g_readyBg = m; g_readyBgKey = key; kept = true; }
-                        else if (!desktopBg && !g_prefetched) { g_prefetched = m; g_prefetchKey = key; kept = true; }
+                        else if (!desktopBg && !g_prefetched) { KeepPrefetch(m, key); kept = true; }
                     }
                     MenuOver(desktopBg && !kept);
                     SendClosed(id, invoked, *nothing ? L"nothing shown" : nullptr);
@@ -519,7 +600,7 @@ namespace dbx
 
         bool RecycleBusy()
         {
-            if (g_menuOpen || HostWindowsOpen()) return true;
+            if (g_menuOpen || g_nextShow || g_showsWaiting.load() || HostWindowsOpen()) return true;
             bool visible = false;
             EnumWindows([](HWND hwnd, LPARAM flag) -> BOOL
             {
@@ -622,15 +703,23 @@ namespace dbx
                         continue;
                     }
                     auto type = Str(o, L"t");
-                    // A prefetch is built on the UI thread: one that a newer prefetch or a "show"
-                    // came after while it waited is of no use (a show drops it anyway), and is
-                    // not built, so the menu asked for is not kept waiting behind it.
+                    // Skip stale prefetches on the UI thread when a real request is waiting.
                     bool isPrefetch = type == L"prefetch";
                     bool isShow = type == L"show";
                     // Warming (see "warm") is of no use once a menu is asked for: not built then.
                     bool isWarm = type == L"warm";
                     uint64_t seq = isPrefetch ? ++g_prefetchSeq : 0;
-                    if (isShow) ++g_showsWaiting;
+                    if (type == L"cancelMenu")
+                    {
+                        double target = Number(o, L"target");
+                        g_latestShow.compare_exchange_strong(target, -1);
+                    }
+                    if (isShow)
+                    {
+                        ++g_showsWaiting;
+                        g_latestShow.store(Number(o, L"id"));
+                        o.SetNamedValue(L"_received", JsonValue::CreateNumberValue(at));
+                    }
                     // A show is acknowledged at once, from here: the core knows this host is
                     // alive and reading, and gives a slow PC the time to build the menu (it
                     // took one that was only slow for a stuck one before).
@@ -733,7 +822,13 @@ namespace dbx
         StartPackagedScan(
             [] { g_said[1] = true; PrewarmSoon(); },
             // Extensions installed or removed since the cache: menus built with the old list go.
-            [] { g_prefetched.reset(); g_prefetchKey.clear(); if (g_readyBg) { g_readyBg.reset(); BgAheadSoon(100); } });
+            []
+            {
+                ++g_registrationVersion;
+                g_prefetched.reset();
+                g_prefetchKey.clear();
+                if (g_readyBg) { g_readyBg.reset(); BgAheadSoon(100); }
+            });
         std::thread(ReaderThread).detach();
         WatchPower();
         return true;

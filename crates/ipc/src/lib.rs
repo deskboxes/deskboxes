@@ -239,11 +239,11 @@ impl HostClient {
             return Err(ERROR_BROKEN_PIPE.to_hresult().into());
         }
         // A menu prefetch not written yet is of no use any more: a newer one replaces it, and a
-        // menu shown goes first (the host drops its prefetch on every show anyway).
-        if t == "prefetch" || t == "show" {
+        // show or dismissal takes precedence over both prefetch and speculative startup work.
+        if matches!(t, "prefetch" | "show" | "cancelMenu") {
             let OutQ { frames, bytes, .. } = &mut *q;
             frames.retain(|(ft, f, _)| {
-                let keep = ft != "prefetch";
+                let keep = ft != "prefetch" && !(ft == "warm" && t != "prefetch");
                 if !keep {
                     *bytes -= f.len();
                 }
@@ -296,23 +296,32 @@ mod tests {
         c.send("prefetch", json!({ "n": 3 })).unwrap();
         c.send("settings", json!({ "n": 4, "pad": big })).unwrap();
         c.send("prefetch", json!({ "n": 5 })).unwrap();
-        c.send("show", json!({ "n": 6 })).unwrap();
-        c.send("quit", json!({ "n": 7 })).unwrap();
+        let menu = c.send("show", json!({ "n": 6 })).unwrap();
+        c.send("warm", json!({ "n": 7 })).unwrap();
+        c.send("prefetch", json!({ "n": 8 })).unwrap();
+        c.send("cancelMenu", json!({ "n": 9, "target": menu })).unwrap();
+        c.send("show", json!({ "n": 10 })).unwrap();
+        c.send("quit", json!({ "n": 11 })).unwrap();
         assert!(t.elapsed() < Duration::from_millis(500), "sending waited {:?}", t.elapsed());
         std::thread::sleep(Duration::from_millis(300));
         let ev = Handle(unsafe { CreateEventW(None, true, false, None) }.unwrap());
         let mut got = vec![];
-        while got.last() != Some(&7) {
+        while got.last() != Some(&11) {
             let mut len = [0u8; 4];
             unsafe { io_all(server.0, ev.0, &mut len, false) }.unwrap();
             let mut b = vec![0u8; u32::from_le_bytes(len) as usize];
             unsafe { io_all(server.0, ev.0, &mut b, false) }.unwrap();
             let v: Value = serde_json::from_slice(&b).unwrap();
+            if v["n"] == 9 {
+                assert_eq!(v["t"], "cancelMenu");
+                assert_eq!(v["target"], menu);
+                assert_ne!(v["id"], menu);
+            }
             got.push(v["n"].as_i64().unwrap());
         }
         // (The prefetch being written when the next came may still arrive; the rest in order.)
         assert!(got.starts_with(&[1]));
-        assert!(got.ends_with(&[4, 6, 7]), "{got:?}");
+        assert!(got.ends_with(&[4, 6, 9, 10, 11]), "{got:?}");
         assert!(!got.contains(&5), "{got:?}");
         assert!(got.windows(2).all(|w| w[0] < w[1]), "{got:?}");
     }

@@ -36,6 +36,8 @@ $results = [ordered]@{}
 try {
     $pipe.Connect(10000)
     $hostProc = Our-Hosts | Select-Object -First 1
+    [TestInput]::Allowed.Clear()
+    [void][TestInput]::Allowed.Add($hostProc.Id)
     $script:nextId = 1
     function Send-Msg([hashtable]$m) {
         $m.v = 1; if (-not $m.id) { $m.id = $script:nextId++ }
@@ -90,6 +92,20 @@ try {
     $rows += Show-And-Dismiss $bg.Clone() 'desktop background'
     # The host builds the next desktop menu ahead a moment after one closes.
     for ($i = 0; $i -lt $Repeat; $i++) { Start-Sleep -Milliseconds 900; $rows += Show-And-Dismiss $bg.Clone() 'desktop background (again)' }
+
+    # Cancel immediately after requesting the menu. No key or pointer input should be required, and
+    # a duplicate cancellation for that id must leave the following menu alone.
+    $cancelled = Send-Msg (@{ t = 'show'; x = $X; y = $Y } + $hundred)
+    [void](Send-Msg @{ t = 'cancelMenu'; target = $cancelled })
+    $closed = Expect 'closed'
+    if ($closed.id -ne $cancelled -or $closed.invoked -or $closed.error) { throw 'early menu cancellation failed' }
+    $replacement = Send-Msg @{ t = 'show'; x = $X; y = $Y; kind = 'background'; desktop = $true }
+    [void](Send-Msg @{ t = 'cancelMenu'; target = $cancelled })
+    if ((Expect 'shown').id -ne $replacement) { throw 'wrong menu shown after cancellation' }
+    [void](Send-Msg @{ t = 'cancelMenu'; target = $replacement })
+    $closed = Expect 'closed'
+    if ($closed.id -ne $replacement -or $closed.invoked -or $closed.error) { throw 'replacement dismissal failed' }
+    Write-Host 'early cancellation, stale cancellation and replacement dismissal passed'
 
     $pipe.Dispose()
     $exited = $hostProc.WaitForExit(5000)
