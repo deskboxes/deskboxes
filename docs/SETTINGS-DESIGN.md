@@ -78,7 +78,7 @@ Each setting has one destination in Settings search.
 | --- | --- | --- |
 | Boxes and tabs | Desktop › Boxes or Tabs | Default box looks sets defaults. Box settings › Appearance for this box holds local overrides. |
 | Icons | General controls the Ctrl+wheel shortcut | Default icon tint, Blend into wallpaper and Selection |
-| Search | Desktop › Search controls activation, results and placement | Appearance › Search jumps to the Appearance section on Desktop › Search. Keep the preview and controls there. |
+| Search | Desktop › Search controls activation, results and placement | Place the Search shortcut last under Appearance, with an up-right arrow. It jumps to the Appearance section on Desktop › Search. Keep the preview and controls there. |
 | Widgets | Desktop › Widgets lists individual widgets and shared defaults. Widget settings edits one instance. | Widget settings › Appearance includes the widget's size, text and background. |
 | Sidebar | Desktop › Widget sidebar controls opening and placement | Appearance on that page controls the background, outline and spacing. |
 | Visual feedback | Desktop pages, Privacy mode, A–Z index and Boxes above windows control their features | Motion and effects |
