@@ -3547,16 +3547,17 @@ namespace dbx
                         if (!c.group || std::wstring_view(c.group) != gr.id) continue;
                         x += item(c);
                     }
-                    // Put the shortcut last. Draw its arrow in the indentation before the native
-                    // icon, leaving both the icon and the label aligned with the other pages.
+                    // Put the shortcut last. Align its noninteractive link glyph with the group chevrons.
                     if (std::wstring_view(gr.id) == L"look")
-                        x += L"<NavigationViewItem Tag=\"searchlook\" SelectsOnInvoked=\"False\" AutomationProperties.Name=\"" + Str(L"pageSearch") +
+                    {
+                        x += L"<NavigationViewItem Tag=\"searchlook\" SelectsOnInvoked=\"False\" HorizontalContentAlignment=\"Stretch\" AutomationProperties.Name=\"" + Str(L"pageSearch") +
                              L"\" ToolTipService.ToolTip=\"" + Str(L"searchLookLink") + L"\" AutomationProperties.HelpText=\"" + Str(L"searchLookLink") +
                              L"\"><NavigationViewItem.Icon>" + icon(L"search") + L"</NavigationViewItem.Icon>"
-                             L"<Grid IsHitTestVisible=\"False\"><Path Width=\"12\" Height=\"12\" Margin=\"-50,0,0,0\" HorizontalAlignment=\"Left\" "
-                             L"VerticalAlignment=\"Center\" Data=\"M2,10 L10,2 M3,2 H10 V9\" Stroke=\"{ThemeResource TextFillColorSecondaryBrush}\" "
-                             L"StrokeThickness=\"1.5\" StrokeLineJoin=\"Round\" StrokeStartLineCap=\"Round\" StrokeEndLineCap=\"Round\"/>"
-                             L"<TextBlock Text=\"" + Str(L"pageSearch") + L"\"/></Grid></NavigationViewItem>";
+                             L"<Grid IsHitTestVisible=\"False\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                             L"<TextBlock Text=\"" + Str(L"pageSearch") + L"\" TextTrimming=\"CharacterEllipsis\"/>"
+                             L"<FontIcon Grid.Column=\"1\" Margin=\"0,0,-8,0\" Glyph=\"&#xE8A7;\" FontSize=\"12\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\"/>"
+                             L"</Grid></NavigationViewItem>";
+                    }
                     x += L"</NavigationViewItem.MenuItems></NavigationViewItem>";
                 }
             };
