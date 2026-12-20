@@ -981,6 +981,108 @@ pub struct Glass {
     pub opacity: f32,
 }
 
+// A backdrop effect runs on every wallpaper frame, even when Deskboxes
+// itself is idle. Share one effect across nearby, disjoint icon silhouettes.
+// Keep the source bitmaps alive so their identities remain valid cache keys.
+pub(super) struct IconBatch {
+    icons: Vec<Glass>,
+    scale: f32,
+    mask: Bitmap,
+}
+
+impl IconBatch {
+    fn matches(&self, icons: &[Glass], scale: f32) -> bool {
+        // Uniform fades and scrolling don't change the mask itself.
+        let dx = icons[0].r.left - self.icons[0].r.left;
+        let dy = icons[0].r.top - self.icons[0].r.top;
+        self.scale == scale && self.icons.len() == icons.len() && self.icons.iter().zip(icons).all(|(a, b)| {
+            a.mask == b.mask && a.r.left + dx == b.r.left && a.r.right + dx == b.r.right
+                && a.r.top + dy == b.r.top && a.r.bottom + dy == b.r.bottom
+        })
+    }
+
+    fn draw(gpu: &Gpu, icons: &[Glass], scale: f32, bounds: RectF) -> R<Self> {
+        let w = ((bounds.right - bounds.left) * scale).ceil() as u32;
+        let h = ((bounds.bottom - bounds.top) * scale).ceil() as u32;
+        let mask = gpu.offscreen(w, h, |dc| {
+            for icon in icons {
+                let r = icon.r;
+                let dest = rect((r.left - bounds.left) * scale, (r.top - bounds.top) * scale,
+                                (r.right - r.left) * scale, (r.bottom - r.top) * scale);
+                // Match CompositionSurfaceBrush's bilinear sampling.
+                unsafe { dc.d2d().DrawBitmap(icon.mask.as_ref().unwrap(), Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None) };
+            }
+            Ok(())
+        })?;
+        Ok(Self { icons: icons.to_vec(), scale, mask })
+    }
+}
+
+/// Keep clips, opacity and stacking order on the compositor. Never make a
+/// screen-sized texture for scattered icons, or blur across overlapping masks.
+fn batch_icons(gpu: &Gpu, panes: &mut Vec<Glass>, scale: f32, cache: &mut Vec<IconBatch>) {
+    let mut read = 0;
+    let mut write = 0;
+    let mut used = 0;
+    let mut budget = 2 * 1024 * 1024; // pixels, across this surface
+    while read < panes.len() {
+        let first = &panes[read];
+        let mut bounds = first.r;
+        let mut end = read + 1;
+        let mut pixels = 0;
+        if first.mask.is_some() {
+            for next in panes[end..].iter().take(31) {
+                if next.mask.is_none() || next.clip != first.clip || next.blur != first.blur || next.opacity != first.opacity {
+                    break;
+                }
+                let r = join(&bounds, &next.r);
+                let w = ((r.right - r.left) * scale).ceil();
+                let h = ((r.bottom - r.top) * scale).ceil();
+                if w > 1024.0 || h > 1024.0 || w * h > budget.min(384 * 1024) as f32
+                    || panes[read..end].iter().any(|g| overlap(&g.r, &next.r))
+                {
+                    break;
+                }
+                bounds = r;
+                pixels = (w * h) as usize;
+                end += 1;
+            }
+        }
+        if end > read + 1 {
+            let icons = &panes[read..end];
+            if !cache.get(used).is_some_and(|b| b.matches(icons, scale)) {
+                match IconBatch::draw(gpu, icons, scale, bounds) {
+                    Ok(batch) if used == cache.len() => cache.push(batch),
+                    Ok(batch) => cache[used] = batch,
+                    Err(_) => {
+                        // Keep the individual masks if the shared surface cannot be allocated.
+                        for i in read..end {
+                            panes.swap(write, i);
+                            write += 1;
+                        }
+                        read = end;
+                        continue;
+                    }
+                }
+            }
+            // The final texel can be partially transparent at fractional DPI.
+            // Keep the mask at native size instead of stretching it to fit.
+            let size = unsafe { cache[used].mask.GetPixelSize() };
+            bounds.right = bounds.left + size.width as f32 / scale;
+            bounds.bottom = bounds.top + size.height as f32 / scale;
+            panes[read].mask = Some(cache[used].mask.clone());
+            panes[read].r = bounds;
+            used += 1;
+            budget -= pixels;
+        }
+        panes.swap(write, read);
+        write += 1;
+        read = end;
+    }
+    cache.truncate(used);
+    panes.truncate(write);
+}
+
 /// The texts waiting at once, at most (each is looked at for every entry after it).
 const WAITING: usize = 200;
 
@@ -1636,7 +1738,7 @@ impl Surface {
         if !scale.is_finite() || *scale <= 0.0 {
             return Ok(());
         }
-        let want = list.glasses();
+        let mut want = list.glasses();
         if live.is_none() {
             if want.is_empty() {
                 return Ok(());
@@ -1646,6 +1748,7 @@ impl Surface {
         // (Its window, in DIPs: no pane reaches past it.)
         let within = RectF { left: 0.0, top: 0.0, right: self.w as f32 / *scale, bottom: self.h as f32 / *scale };
         if let Some(g) = live.as_ref() {
+            batch_icons(gpu, &mut want, *scale, &mut g.icon_batches.borrow_mut());
             if let Err(e) = g.set(&want, *scale, within) {
                 *live = None;
                 return Err(e);
@@ -1823,6 +1926,39 @@ mod tests {
         let px = list.pixels(&gpu, 1.0, 80, 60).unwrap();
         assert!(px.chunks_exact(4).all(|p| p == [0, 0, 200, 255]));
         assert_eq!(panes[0].mask.as_ref(), Some(&mask));
+    }
+
+    #[test]
+    fn shared_blur_keeps_icon_alpha_and_clear_gaps() {
+        let gpu = warp();
+        let mask = gpu.offscreen(8, 8, |dc| dc.fill(Shape::Rect(rect(2.0, 0.0, 4.0, 8.0)), c(120, 0, 0, 0.5))).unwrap();
+        let pane = |x| Glass { mask: Some(mask.clone()), r: rect(x, 0.0, 8.0, 8.0), clip: rect(1.0, 0.0, 40.0, 10.0), rad: 0.0, blur: 5.0, opacity: 0.8 };
+        let mut cache = vec![];
+        let mut icons = vec![pane(0.0), pane(12.0), pane(24.0)];
+        batch_icons(&gpu, &mut icons, 1.0, &mut cache);
+        assert_eq!(icons.len(), 1);
+        let shared = icons[0].mask.as_ref().unwrap();
+        let (w, h, px) = gpu.pixels_of(shared).unwrap();
+        assert_eq!((w, h), (32, 8));
+        for (i, p) in px.chunks_exact(4).enumerate() {
+            assert_eq!(p[3], if (2..6).contains(&(i % 32 % 12)) { 128 } else { 0 });
+        }
+        let mut moved = vec![pane(1.0), pane(13.0), pane(25.0)];
+        moved.iter_mut().for_each(|g| g.opacity = 0.4);
+        batch_icons(&gpu, &mut moved, 1.0, &mut cache);
+        assert_eq!(moved[0].mask.as_ref(), Some(shared));
+        assert_eq!(moved[0].opacity, 0.4);
+        assert_eq!(moved[0].clip, pane(0.0).clip);
+        let mut scaled = vec![pane(0.0), pane(12.0)];
+        batch_icons(&gpu, &mut scaled, 1.25, &mut cache);
+        assert_eq!(gpu.pixels_of(scaled[0].mask.as_ref().unwrap()).unwrap().0, 25);
+        for other in [pane(4.0), pane(1200.0), Glass { opacity: 0.0, ..pane(12.0) },
+            Glass { clip: rect(4.0, 0.0, 16.0, 8.0), ..pane(12.0) }, Glass { mask: None, ..pane(12.0) }] {
+            let mut split = vec![pane(0.0), other];
+            batch_icons(&gpu, &mut split, 1.0, &mut cache);
+            assert_eq!(split.len(), 2);
+            assert!(cache.is_empty());
+        }
     }
 
     #[test]

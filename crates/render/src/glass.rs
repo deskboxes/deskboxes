@@ -151,6 +151,7 @@ pub struct LiveGlass {
     /// A surface for each distinct visible icon. Only the alpha is used.
     graphics: Option<CompositionGraphicsDevice>,
     masks: RefCell<std::collections::HashMap<usize, (Bitmap, CompositionSurfaceBrush)>>,
+    pub(crate) icon_batches: RefCell<Vec<list::IconBatch>>,
     /// A blur for each strength in use (px).
     brushes: RefCell<Vec<(f32, CompositionEffectBrush)>>,
     /// (The scale and the window, in DIPs, they were placed for.)
@@ -168,7 +169,7 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, graphics, masks: Default::default(), _target: target, root, brushes: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
     fn brush(&self, sigma: f32) -> R<CompositionEffectBrush> {
