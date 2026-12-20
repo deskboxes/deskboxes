@@ -4589,7 +4589,9 @@ namespace dbx
             auto surface = [&](const wchar_t* role, const std::wstring& hex)
             {
                 auto c = ArgbColor(hex);
-                if (paletteBackground && (std::wstring_view(role) == L"hover" || std::wstring_view(role) == L"pressed"))
+                if (std::wstring_view(role) == L"separator")
+                    c = dbx::MenuDivider(c, colors.GetNamedString(role, L"").empty() ? ArgbColor(text) : c, blur, opacity);
+                else if (paletteBackground && (std::wstring_view(role) == L"hover" || std::wstring_view(role) == L"pressed"))
                     c = dbx::MenuHighlight(ArgbColor(bg), c, blur, opacity);
                 else c.A = dbx::MenuAlpha(blur, opacity, role);
                 return mux::Media::SolidColorBrush(c);

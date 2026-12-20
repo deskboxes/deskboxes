@@ -431,6 +431,9 @@ impl MenuLook {
     /// Only send overrides. Leave the default WinUI templates intact.
     pub fn wire(&self, dark: bool) -> Option<Value> {
         let mut o = self.menu_colors(dark);
+        if self.colors.contains_key("separator") {
+            o.insert("customSeparator".into(), json!(true));
+        }
         // A palette of its own: the menu takes its light or dark theme (icons, scroll bars).
         if self.palette != "windows" {
             o.insert("dark".into(), json!(self.palette_for(dark).dark));
@@ -922,6 +925,12 @@ mod tests {
         l.colors.insert("hover".into(), "#1A1825".into());
         let r: BTreeMap<&str, String> = l.resolve(true).into_iter().collect();
         assert_eq!(r["hover"], "#1A1825");
+        l.apply("separator", &json!("#AA6553"));
+        let wire = l.wire(true).unwrap();
+        assert_eq!(wire["customSeparator"], true);
+        assert_eq!(wire["separator"], "#AA6553");
+        l.apply("separator", &json!(""));
+        assert!(l.wire(true).unwrap().get("customSeparator").is_none());
         // Windows' own look: nothing to move.
         assert!(MenuLook::default().resolve(true).iter().all(|(_, c)| c.is_empty()));
     }

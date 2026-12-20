@@ -10,10 +10,21 @@ namespace dbx
     inline uint8_t MenuAlpha(bool blur, double opacity, std::wstring_view role = L"bg")
     {
         const double tint = !blur || opacity < 0 ? 1.0 : std::clamp(opacity, 0.0, 1.0);
-        // Aim for half the palette contrast on a solid menu. Fade faster than
-        // the tint on glass, where the line also contrasts with the wallpaper.
-        const double alpha = role == L"separator" ? tint * std::sqrt(tint) / 2 : tint;
+        const double alpha = role == L"separator" ? tint / 2 : tint;
         return static_cast<uint8_t>(std::lround(alpha * 255.0));
+    }
+
+    // As the tint fades, move toward the midpoint between the palette line
+    // and its text. This lifts dark lines and softens light ones without
+    // sampling the wallpaper. A solid menu keeps the palette's exact hue.
+    template<typename Color>
+    inline Color MenuDivider(Color line, Color text, bool blur, double opacity)
+    {
+        line.A = MenuAlpha(blur, opacity, L"separator");
+        if (!blur || opacity < 0 || opacity >= 1) return line;
+        const double mix = (1 - opacity) / 2;
+        auto channel = [mix](double a, double b) { return static_cast<uint8_t>(std::lround(std::lerp(a, b, mix))); };
+        return { line.A, channel(line.R, text.R), channel(line.G, text.G), channel(line.B, text.B) };
     }
 
     // On glass, paint the change from the palette background to the highlight.

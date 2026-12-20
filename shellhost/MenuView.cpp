@@ -378,14 +378,17 @@ namespace dbx
     }
 
     // Keep interactive highlights legible while softening dividers over live glass.
-    static void FitContrast(Look& l)
+    static void FitContrast(Look& l, bool customSeparator)
     {
         const auto bg = l.brush.find(L"bg");
+        const auto text = l.brush.find(L"text");
         for (auto role : { L"hover", L"pressed", L"separator" })
             if (auto it = l.brush.find(role); it != l.brush.end())
             {
                 auto c = it->second.Color();
-                if (std::wstring_view(role) != L"separator" && bg != l.brush.end())
+                if (std::wstring_view(role) == L"separator")
+                    c = MenuDivider(c, customSeparator || text == l.brush.end() ? c : text->second.Color(), l.blur, l.opacity);
+                else if (bg != l.brush.end())
                     c = MenuHighlight(bg->second.Color(), c, l.blur, l.opacity);
                 else c.A = MenuAlpha(l.blur, l.opacity, role);
                 it->second = mux::Media::SolidColorBrush(c);
@@ -426,7 +429,7 @@ namespace dbx
         l.instantOpen = flag(L"instantOpen", true);
         l.shadow = flag(L"shadow", true);
         l.icons = flag(L"icons", true);
-        FitContrast(l);
+        FitContrast(l, flag(L"customSeparator", false));
         return l;
     }
 
