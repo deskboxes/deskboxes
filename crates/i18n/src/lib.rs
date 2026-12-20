@@ -2022,7 +2022,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wPaperBlue", s("Blue", "Niebieski")),
         ("wPaperGreen", s("Green", "Zielony")),
         ("wStamp", s("Show when it was edited", "Pokazuj, kiedy edytowano")),
-        ("wStampDesc", s("“Edited 5 min ago” at the bottom", "„Edytowano 5 min temu” na dole")),
+        ("wStampDesc", s("Shows when you last edited the note in its header", "Pokazuje czas ostatniej edycji w nagłówku notatki")),
         ("wFSize", s("Text size", "Rozmiar tekstu")),
         ("wHideDone", s("Hide completed tasks", "Ukrywaj ukończone zadania")),
         ("wHideDoneDesc", s("They stay on the list until you clear them", "Zostają na liście, dopóki ich nie usuniesz")),

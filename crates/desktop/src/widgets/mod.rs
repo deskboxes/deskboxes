@@ -2220,11 +2220,17 @@ impl App {
                         json!({ "color": hex_of(st), "opacity": st.opacity, "blur": st.blur })
                     }
                 };
+                let (left, has_done) = notes::task_summary(w);
+                // A scheme can replace a sidebar widget's glass with a solid panel,
+                // or use dark lettering that has no floating text shadow.
+                let sidebar = self.in_sidebar(w.id).then(|| self.look(w));
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
                 json!({
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
-                    "inSidebar": self.in_sidebar(w.id),
+                    "inSidebar": sidebar.is_some(),
+                    "canBlur": sidebar.as_ref().is_none_or(|look| look.panel.is_none()),
+                    "canShadow": sidebar.as_ref().is_none_or(|look| look.bg != Bg::None || !look.light || w.kind == "photos"),
                     "opts": w.opts,
                     "aiClaude": on(w, "aiClaude", false),
                     "aiCodex": on(w, "aiCodex", false),
@@ -2267,7 +2273,7 @@ impl App {
                     "buttonscaleDef": media::BUTTON_SCALE,
                     "fsize": notes::note_size(w),
                     "fsizeDef": notes::note_base_size(w),
-                    "left": notes::items(w).iter().filter(|(d, _)| !d).count(),
+                    "left": left, "hasDone": has_done,
                     "units": weather::units(w),
                     "folder": folder,
                     "symbols": stocks::symbols(w, &self.settings.sources).join(", "),

@@ -198,6 +198,11 @@ pub fn items(w: &Widget) -> Vec<(bool, String)> {
     task_lines(w.opt("items")).map(|(done, text)| (done, text.to_owned())).collect()
 }
 
+pub(super) fn task_summary(w: &Widget) -> (usize, bool) {
+    let count = Count::read(w.opt("items"));
+    (count.left, count.total > count.left)
+}
+
 pub fn store(v: &[(bool, String)]) -> String {
     v.iter().map(|(d, t)| format!("{}\t{}", if *d { 1 } else { 0 }, t.replace(['\t', '\n', '\r'], " ").trim())).collect::<Vec<_>>().join("\n")
 }

@@ -476,11 +476,11 @@ namespace dbx
 
         // The three style cards (color, transparency, blur) for the default style or one box;
         // `def` is the style the sliders' reset goes to.
-        std::wstring StyleCards(const std::wstring& prefix, JsonObject const& st, JsonObject const& def, bool showColor = true)
+        std::wstring StyleCards(const std::wstring& prefix, JsonObject const& st, JsonObject const& def, bool showColor = true, bool showBlur = true, bool blurEnabled = true)
         {
             return (showColor ? Card(L"&#xE790;", Str(L"color"), L"", ColorBox(prefix + L"Color", st.GetNamedString(L"color", L"").c_str())) : std::wstring{}) +
                    Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(prefix + L"Opacity", 1.0 - st.GetNamedNumber(L"opacity", 0.6), 1.0 - def.GetNamedNumber(L"opacity", 0.6))) +
-                   Card(L"&#xE8B9;", Str(L"blur"), L"", NumSlider(prefix + L"Blur", st.GetNamedNumber(L"blur", 60), 0, 80, 5, L"px", def.GetNamedNumber(L"blur", 60)));
+                   (showBlur ? Card(L"&#xE8B9;", Str(L"blur"), L"", NumSlider(prefix + L"Blur", st.GetNamedNumber(L"blur", 60), 0, 80, 5, L"px", def.GetNamedNumber(L"blur", 60), blurEnabled)) : std::wstring{});
         }
 
         // A font: the default, then a few of Windows' own, each shown in itself.
@@ -498,6 +498,24 @@ namespace dbx
             return L"<Border Padding=\"18,0,16,8\"><TextBlock Text=\"" + text + L"\" Style=\"{StaticResource DbxNoteTextStyle}\"/></Border>";
         }
 
+        std::wstring FlatRows(std::wstring body, bool firstLine)
+        {
+            const std::wstring card = L"<Border Style=\"{StaticResource DbxCardStyle}\"", row = L"<Border Style=\"{StaticResource DbxRowStyle}\"";
+            for (size_t i = 0; (i = body.find(card, i)) != std::wstring::npos; i += row.size()) body.replace(i, card.size(), row);
+            if (!firstLine && body.rfind(row, 0) == 0) body.insert(row.size(), L" BorderThickness=\"0\"");
+            return body;
+        }
+
+        // The switch or selector is also the group's heading. No second click to reveal its settings.
+        std::wstring WithOptions(std::wstring header, std::wstring options)
+        {
+            if (options.empty()) return header;
+            auto row = FlatRows(std::move(header), false);
+            row.insert(row.find(L'>'), L" MinHeight=\"66\"");
+            return L"<Border Style=\"{StaticResource DbxCardStyle}\" Padding=\"0\"><StackPanel>" + row +
+                   FlatRows(std::move(options), true) + L"</StackPanel></Border>";
+        }
+
         // An expandable group: its header is as tall as a card, and the cards in `body` become
         // flat rows with a line between them.
         std::wstring Group(const std::wstring& name, const std::wstring& glyph, const std::wstring& title, bool open, std::wstring body, const std::wstring& sub = L"", const std::wstring& subName = L"", bool lazy = true)
@@ -509,10 +527,7 @@ namespace dbx
                 x += L"<TextBlock x:Name=\"" + subName + L"\" Text=\"" + sub + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" TextTrimming=\"CharacterEllipsis\" TextWrapping=\"NoWrap\"/>";
             // A closed group's cards are made when it opens (FillGroup).
             if (!open && lazy) return x + L"</StackPanel></Grid></Expander.Header><StackPanel x:Name=\"" + name + L"Lazy\"/></Expander>";
-            const std::wstring card = L"<Border Style=\"{StaticResource DbxCardStyle}\"", row = L"<Border Style=\"{StaticResource DbxRowStyle}\"", noLine = L" BorderThickness=\"0\"";
-            for (size_t i = 0; (i = body.find(card, i)) != std::wstring::npos; i += row.size()) body.replace(i, card.size(), row);
-            if (body.rfind(row, 0) == 0) body.insert(row.size(), noLine);
-            return x + L"</StackPanel></Grid></Expander.Header><StackPanel>" + body + L"</StackPanel></Expander>";
+            return x + L"</StackPanel></Grid></Expander.Header><StackPanel>" + FlatRows(std::move(body), false) + L"</StackPanel></Expander>";
         }
 
         // Shared by Appearance pages. Keep the primary choices visible, then put
@@ -1335,7 +1350,8 @@ namespace dbx
                 auto accents = lk.GetNamedArray(L"accents", JsonArray());
                 if (accents.Size() > 0)
                     x += Card(L"&#xE790;", Str(L"menuAccent"), L"", ComboOf(L"SideSchemeAccent", AccentItems(accents, lk.GetNamedString(L"schemeAccent", L"").c_str())));
-                x += Card(L"&#xECA5;", Str(L"wSideSchemeWidgets"), Str(L"wSideSchemeWidgetsDesc"), Toggle(L"SideSchemeWidgets", lk.GetNamedBoolean(L"schemeWidgets", true)));
+                if (lk.GetNamedBoolean(L"schemeOk", true))
+                    x += Card(L"&#xECA5;", Str(L"wSideSchemeWidgets"), Str(L"wSideSchemeWidgetsDesc"), Toggle(L"SideSchemeWidgets", lk.GetNamedBoolean(L"schemeWidgets", true)));
             }
             if (own) x += Card(L"&#xE790;", Str(L"color"), L"", ColorBox(L"SideColor", lk.GetNamedString(L"color", L"").c_str()));
             if (own || scheme)
@@ -1420,7 +1436,7 @@ namespace dbx
             auto flag = [&](const wchar_t* key, bool def) { return o.GetNamedBoolean(key, def); };
             std::wstring size = o.GetNamedString(L"size", L"m").c_str();
             bool background = o.GetNamedBoolean(L"background", true);
-            bool analog = o.GetNamedString(L"face", L"") == L"analog";
+            bool analog = kind == L"clock" && o.GetNamedString(L"face", L"") == L"analog";
             bool locked = o.GetNamedBoolean(L"locked", false);
             std::wstring place = Esc(opt(L"place"));
             std::wstring folder = o.GetNamedString(L"folder", L"").c_str();
@@ -1452,6 +1468,26 @@ namespace dbx
                 auto row = Card(k.glyph, name, sum, Btn(p + L"Edit", Str(L"faceWidget")));
                 if (!g.indexing) return row;
             }
+            const bool photos = kind == L"photos";
+            const bool sticky = kind == L"notes" && opt(L"notestyle") == L"sticky";
+            const bool media = kind == L"media";
+            const bool playback = media && opt(L"controls") != L"none";
+            const bool progress = media && flag(L"progress", true);
+            const bool month = kind == L"calendar" && size == L"l";
+            const bool disk = kind == L"system" && size != L"s";
+            auto panelStyle = o.GetNamedObject(L"style", JsonObject());
+            const double opacity = panelStyle.GetNamedNumber(L"opacity", 0.6);
+            const bool accentGlass = background && opacity > 0 && g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedBoolean(L"accentGlass", false);
+            // Media falls back to glass when the cover's strength is zero.
+            const double strength = o.GetNamedNumber(L"artstrength", 80);
+            const bool mediaAccent = progress || playback || (media && accentGlass && (opt(L"artbackdrop") == L"glass" || strength == 0));
+            auto corners = [&]() {
+                if (analog) return std::wstring{};
+                auto r = opt(L"radius");
+                double def = photos && opt(L"frame") == L"print" ? 3.0 :
+                    g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedNumber(L"radius", 8);
+                return Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(p + L"Radius", r.empty() ? def : _wtof(r.c_str()), 0, 32, 1, L"px", def));
+            };
             std::wstring x;
             {
                 if (kind == L"clock")
@@ -1462,9 +1498,9 @@ namespace dbx
                     x += Card(L"&#xE916;", Str(analog ? L"wSecondsHand" : L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", analog)));
                     x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
                 }
-                else if (kind == L"calendar")
+                else if (month)
                 {
-                    x += Card(L"&#xE8FD;", Str(L"wWeeks"), Str(L"wWeeksDesc"), Toggle(p + L"Weeks", flag(L"weeks", false)));
+                    x += Card(L"&#xE8FD;", Str(L"wWeeks"), L"", Toggle(p + L"Weeks", flag(L"weeks", false)));
                 }
                 else if (kind == L"weather")
                 {
@@ -1500,26 +1536,42 @@ namespace dbx
                     x += Card(L"&#xE8AC;", Str(L"wTodoTitle"), Str(L"wTodoTitleDesc"), TextField(p + L"TodoTitle", Esc(opt(L"title")), Str(L"wTodoTitleHint")));
                     x += Card(L"&#xE8EF;", Str(L"wCount"), L"", Toggle(p + L"Count", flag(L"count", true)));
                     x += Card(L"&#xE73A;", Str(L"wHideDone"), Str(L"wHideDoneDesc"), Toggle(p + L"HideDone", flag(L"hidedone", false)));
-                    x += Card(L"&#xE894;", Str(L"wClearDone"), Str(L"wClearDoneDesc"), Btn(p + L"ClearDone", Str(L"wClearDoneButton")));
+                    x += Card(L"&#xE894;", Str(L"wClearDone"), Str(L"wClearDoneDesc"), Btn(p + L"ClearDone", Str(L"wClearDoneButton"), flag(L"hasDone", false)));
                 }
                 else if (kind == L"system")
                 {
-                    x += Card(L"&#xEDA2;", Str(L"wShowDisk"), Str(L"wShowDiskDesc"), Toggle(p + L"Disk", flag(L"disk", true)));
+                    if (disk) x += Card(L"&#xEDA2;", Str(L"wShowDisk"), Str(L"wShowDiskDesc"), Toggle(p + L"Disk", flag(L"disk", true)));
                     x += Card(L"&#xE968;", Str(L"wShowNet"), L"", Toggle(p + L"Net", flag(L"net", true)));
                 }
                 else if (kind == L"media")
                 {
                     x += Note(Str(L"wMediaHint"));
                     const bool cover = flag(L"art", true);
-                    const bool progress = flag(L"progress", true);
-                    const std::wstring controls = opt(L"controls");
-                    x += Card(L"&#xEB9F;", Str(L"wShowArt"), L"", Toggle(p + L"Art", cover));
-                    x += Card(L"&#xE916;", Str(L"wShowProgress"), Str(L"wShowProgressDesc"), Toggle(p + L"Progress", progress));
-                    x += Card(L"&#xE823;", Str(L"wMediaTimes"), L"", Toggle(p + L"Timestamps", flag(L"timestamps", size != L"s"), progress));
+                    auto art = Card(L"&#xEB9F;", Str(L"wShowArt"), L"", Toggle(p + L"Art", cover));
+                    std::wstring artwork;
+                    if (cover)
+                    {
+                        artwork += Card(L"&#xE9A6;", Str(L"wMediaArtFit"), L"", Combo(p + L"ArtFit", opt(L"artfit"),
+                                        { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
+                        artwork += Card(L"&#xE71A;", Str(L"wArtRadius"), Str(L"wArtRadiusDesc"),
+                                        NumSlider(p + L"ArtRadius", o.GetNamedNumber(L"artradius", 6), 0, 40, 1, L"px", o.GetNamedNumber(L"artradiusDef", 6)));
+                    }
+                    x += WithOptions(std::move(art), std::move(artwork));
+                    auto bar = Card(L"&#xE916;", Str(L"wShowProgress"), Str(L"wShowProgressDesc"), Toggle(p + L"Progress", progress));
+                    x += WithOptions(std::move(bar), progress ? Card(L"&#xE823;", Str(L"wMediaTimes"), L"", Toggle(p + L"Timestamps", flag(L"timestamps", size != L"s"))) : L"");
                     x += Card(L"&#xE71D;", Str(L"wShowApp"), L"", Toggle(p + L"AppName", flag(L"appname", true)));
                     x += Card(L"&#xE8D4;", Str(L"wMediaArtist"), L"", Toggle(p + L"Artist", flag(L"artist", true)));
-                    x += Card(L"&#xE768;", Str(L"wMediaControls"), L"", Combo(p + L"Controls", controls,
+                    auto controls = Card(L"&#xE768;", Str(L"wMediaControls"), L"", Combo(p + L"Controls", opt(L"controls"),
                                { { L"", Str(L"wMediaControlsFull") }, { L"play", Str(L"wMediaControlsPlay") }, { L"none", Str(L"wMediaControlsNone") } }));
+                    std::wstring buttons;
+                    if (playback)
+                    {
+                        buttons += Card(L"&#xE768;", Str(L"wMediaButtonStyle"), L"", Combo(p + L"ButtonStyle", opt(L"buttonstyle"),
+                                        { { L"", Str(L"wMediaPill") }, { L"tiles", Str(L"wMediaTiles") }, { L"bare", Str(L"wMediaBare") } }));
+                        buttons += Card(L"&#xE740;", Str(L"wMediaButtonSize"), L"", NumSlider(p + L"ButtonScale",
+                                        o.GetNamedNumber(L"buttonscale", 100), 80, 120, 5, L"%", o.GetNamedNumber(L"buttonscaleDef", 100)));
+                    }
+                    x += WithOptions(std::move(controls), std::move(buttons));
                 }
 
                 else if (kind == L"ai")
@@ -1579,21 +1631,27 @@ namespace dbx
                         x += Card(L"&#xE8E3;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
                 }
             }
-            else if (kind == L"calendar")
+            else if (month)
             {
                 x += Card(L"&#xE790;", Str(L"wRed"), L"", Toggle(p + L"Red", flag(L"redDays", true)));
             }
-            else if (kind == L"photos")
+            else if (photos)
             {
-                x += Card(L"&#xE8AB;", Str(L"wTransition"), L"", Combo(p + L"Transition", opt(L"transition"), { { L"", Str(L"wTrFade") }, { L"slide", Str(L"wTrSlide") }, { L"zoom", Str(L"wTrZoom") }, { L"flip", Str(L"wTrFlip") }, { L"kenburns", Str(L"wTrKen") }, { L"none", Str(L"wTrNone") } }));
-                x += Card(L"&#xEB9F;", Str(L"wFrame"), L"", Combo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
+                auto frame = Card(L"&#xEB9F;", Str(L"wFrame"), L"", Combo(p + L"Frame", opt(L"frame"), { { L"", Str(L"wFrameNone") }, { L"print", Str(L"wFramePrint") }, { L"glass", Str(L"wFrameGlass") } }));
+                x += WithOptions(std::move(frame), corners());
                 x += Card(L"&#xE9A6;", Str(L"wFit"), L"", Combo(p + L"Fit", opt(L"fit"), { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }));
                 x += Card(L"&#xE8EC;", Str(L"wCaption"), L"", Toggle(p + L"Caption", flag(L"caption", false)));
             }
             else if (kind == L"notes")
             {
-                x += Card(L"&#xE70B;", Str(L"wNoteStyle"), Str(L"wNoteStyleDesc"), Combo(p + L"NoteStyle", opt(L"notestyle"), { { L"", Str(L"wNotePlain") }, { L"sticky", Str(L"wNoteSticky") }, { L"lined", Str(L"wNoteLined") } }));
-                x += Card(L"&#xE790;", Str(L"wPaper"), Str(L"wPaperDesc"), Combo(p + L"Paper", opt(L"paper"), { { L"", Str(L"wPaperYellow") }, { L"orange", Str(L"wPaperOrange") }, { L"pink", Str(L"wPaperPink") }, { L"purple", Str(L"wPaperPurple") }, { L"blue", Str(L"wPaperBlue") }, { L"green", Str(L"wPaperGreen") } }));
+                auto style = Card(L"&#xE70B;", Str(L"wNoteStyle"), sticky ? Str(L"wNoteStyleDesc") : L"", Combo(p + L"NoteStyle", opt(L"notestyle"), { { L"", Str(L"wNotePlain") }, { L"sticky", Str(L"wNoteSticky") }, { L"lined", Str(L"wNoteLined") } }));
+                std::wstring paper;
+                if (sticky)
+                {
+                    paper = Card(L"&#xE790;", Str(L"wPaper"), L"", Combo(p + L"Paper", opt(L"paper"), { { L"", Str(L"wPaperYellow") }, { L"orange", Str(L"wPaperOrange") }, { L"pink", Str(L"wPaperPink") }, { L"purple", Str(L"wPaperPurple") }, { L"blue", Str(L"wPaperBlue") }, { L"green", Str(L"wPaperGreen") } }));
+                    paper += corners();
+                }
+                x += WithOptions(std::move(style), std::move(paper));
                 x += Card(L"&#xE8E9;", Str(L"wFSize"), L"", NumSlider(p + L"FSize", o.GetNamedNumber(L"fsize", 14), 10, 28, 1, L"px", o.GetNamedNumber(L"fsizeDef", 14)));
                 x += Card(L"&#xE8DD;", Str(L"wWeight"), L"", Combo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"", Str(L"wWeightRegular") }, { L"semibold", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
                 x += Card(L"&#xE8E4;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"", Str(L"wAlignLeft") }, { L"center", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
@@ -1602,72 +1660,73 @@ namespace dbx
             {
                 x += Card(L"&#xE950;", Str(L"wCpuColor"), Str(L"wAutoAccent"), PaletteBox(p + L"CpuColor", opt(L"cpucolor")));
                 x += Card(L"&#xE964;", Str(L"wMemColor"), L"", PaletteBox(p + L"MemColor", opt(L"memcolor")));
-                x += Card(L"&#xEDA2;", Str(L"wDiskColor"), L"", PaletteBox(p + L"DiskColor", opt(L"diskcolor")));
-                x += Card(L"&#xE968;", Str(L"wNetColor"), Str(L"wNetColorDesc"), PaletteBox(p + L"NetColor", opt(L"netcolor")));
-            }
-            else if (kind == L"media")
-            {
-                const bool cover = flag(L"art", true);
-                const std::wstring controls = opt(L"controls");
-                x += Card(L"&#xE768;", Str(L"wMediaButtonStyle"), L"", Combo(p + L"ButtonStyle", opt(L"buttonstyle"),
-                              { { L"", Str(L"wMediaPill") }, { L"tiles", Str(L"wMediaTiles") }, { L"bare", Str(L"wMediaBare") } }, controls != L"none"));
-                x += Card(L"&#xE740;", Str(L"wMediaButtonSize"), L"", NumSlider(p + L"ButtonScale",
-                              o.GetNamedNumber(L"buttonscale", 100), 80, 120, 5, L"%", o.GetNamedNumber(L"buttonscaleDef", 100), controls != L"none"));
-                x += Card(L"&#xE9A6;", Str(L"wMediaArtFit"), L"", Combo(p + L"ArtFit", opt(L"artfit"),
-                              { { L"", Str(L"wFitFill") }, { L"fit", Str(L"wFitFit") } }, cover));
-                x += Card(L"&#xE71A;", Str(L"wArtRadius"), Str(L"wArtRadiusDesc"),
-                             NumSlider(p + L"ArtRadius", o.GetNamedNumber(L"artradius", 6), 0, 40, 1, L"px", o.GetNamedNumber(L"artradiusDef", 6), cover));
-                const bool autoAccent = opt(L"accent").empty();
-                x += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"),
-                             Toggle(p + L"ArtAccent", autoAccent && flag(L"artaccent", true), autoAccent));
+                if (disk && flag(L"disk", true))
+                    x += Card(L"&#xEDA2;", Str(L"wDiskColor"), L"", PaletteBox(p + L"DiskColor", opt(L"diskcolor")));
+                if (size == L"l" && flag(L"net", true))
+                    x += Card(L"&#xE968;", Str(L"wNetColor"), Str(L"wNetColorDesc"), PaletteBox(p + L"NetColor", opt(L"netcolor")));
             }
             // Its text: font, color, accent (what has one: the calendar's today, a hand's seconds).
             if (kind != L"photos")
             {
-                x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
+                if (!analog || flag(L"numbers", false) || flag(L"date", true) || !opt(L"tz").empty())
+                    x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
                 if (kind == L"weather")
                     x += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
                               Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid",
                                     { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
-                if (kind == L"calendar" || analog || kind == L"todo" || kind == L"media")
+                const bool dialAccent = analog && (flag(L"seconds", true) || opt(L"marks") != L"none" || accentGlass);
+                if (kind == L"calendar" || dialAccent || kind == L"todo" || mediaAccent)
                     x += Card(L"&#xE790;", Str(L"wAccent"), L"", PaletteBox(p + L"Accent", opt(L"accent")));
+                if (mediaAccent && opt(L"accent").empty())
+                    x += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"), Toggle(p + L"ArtAccent", flag(L"artaccent", true)));
             }
-            if (!analog)
+            if (!photos && !sticky)
             {
-                std::wstring r = opt(L"radius");
-                double boxes = g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedNumber(L"radius", 8);
-                x += Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(p + L"Radius", r.empty() ? boxes : _wtof(r.c_str()), 0, 32, 1, L"px", boxes));
-            }
-            x += Card(L"&#xE81E;", Str(L"wShadow"), L"", Toggle(p + L"Shadow", flag(L"shadow", true)));
-            if (kind != L"photos")
-            {
-                x += Card(L"&#xE771;", Str(L"wBg"), L"", Toggle(p + L"Bg", background));
+                auto header = Card(L"&#xE771;", Str(L"wBg"), L"", Toggle(p + L"Bg", background));
+                std::wstring surface;
                 if (background)
                 {
+                    surface += corners();
                     if (kind == L"weather")
                     {
-                        x += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
-                        x += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
+                        surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
+                        surface += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
                     }
                     bool showColor = kind != L"weather" || !flag(L"sky", true);
-                    if (kind == L"media")
+                    if (media)
                     {
                         const std::wstring mode = opt(L"artbackdrop");
                         showColor = mode == L"glass";
-                        x += Card(L"&#xEB9F;", Str(L"wMediaBackdrop"), L"", Combo(p + L"ArtBackdrop", mode,
+                        surface += Card(L"&#xEB9F;", Str(L"wMediaBackdrop"), L"", Combo(p + L"ArtBackdrop", mode,
                                    { { L"", Str(L"wMediaBackdropBlur") }, { L"colors", Str(L"wMediaBackdropColors") }, { L"glass", Str(L"wMediaBackdropGlass") } }));
-                        x += Card(L"&#xE8B9;", Str(L"wMediaArtBlur"), L"", NumSlider(p + L"ArtBlur", o.GetNamedNumber(L"artblur", 25),
-                                   0, 60, 5, L"px", o.GetNamedNumber(L"artblurDef", 25), mode.empty()));
-                        x += Card(L"&#xE790;", Str(L"wMediaArtStrength"), L"", NumSlider(p + L"ArtStrength", o.GetNamedNumber(L"artstrength", 80),
-                                   0, 100, 5, L"%", o.GetNamedNumber(L"artstrengthDef", 80), mode != L"glass"));
+                        if (!showColor)
+                            surface += Card(L"&#xE790;", Str(L"wMediaArtStrength"), L"", NumSlider(p + L"ArtStrength", strength,
+                                            0, 100, 5, L"%", o.GetNamedNumber(L"artstrengthDef", 80), opacity > 0));
+                        if (mode.empty())
+                            surface += Card(L"&#xE8B9;", Str(L"wMediaArtBlur"), L"", NumSlider(p + L"ArtBlur", o.GetNamedNumber(L"artblur", 25),
+                                            0, 60, 5, L"px", o.GetNamedNumber(L"artblurDef", 25), strength > 0 && opacity > 0));
                     }
-                    x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()), g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
-                                    showColor);
+                    surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
+                                          showColor, flag(L"canBlur", true), opacity < 1);
                 }
+                x += WithOptions(std::move(header), std::move(surface));
             }
+            // Without a panel the shadow belongs to the content itself.
+            if (flag(L"canShadow", true))
+                x += Card(L"&#xE81E;", Str(L"wShadow"), L"", Toggle(p + L"Shadow", flag(L"shadow", true)));
             x += Section(Str(L"bsBehavior"));
-            x += Card(L"&#xE768;", Str(L"wAnim"), Str(L"wAnimDesc"), Toggle(p + L"Anim", flag(L"anim", true)));
+            auto animation = Card(L"&#xE768;", Str(L"wAnim"), Str(L"wAnimDesc"), Toggle(p + L"Anim", flag(L"anim", true)));
+            std::wstring transition;
+            if (photos)
+            {
+                auto effect = opt(L"transition");
+                auto choices = flag(L"anim", true)
+                    ? Combo(p + L"Transition", effect, { { L"", Str(L"wTrFade") }, { L"slide", Str(L"wTrSlide") }, { L"zoom", Str(L"wTrZoom") }, { L"flip", Str(L"wTrFlip") }, { L"kenburns", Str(L"wTrKen") }, { L"none", Str(L"wTrNone") } })
+                    : Combo(p + L"Transition", effect == L"none" ? effect : L"", { { L"", Str(L"wTrFade") }, { L"none", Str(L"wTrNone") } });
+                transition = Card(L"&#xE8AB;", Str(L"wTransition"), L"", choices);
+            }
+            x += WithOptions(std::move(animation), std::move(transition));
 
             bool side = o.GetNamedBoolean(L"inSidebar", false);
             x += Card(L"&#xE8A0;", Str(L"wInSide"), Str(L"wInSideDesc"), Toggle(p + L"Side", side));
