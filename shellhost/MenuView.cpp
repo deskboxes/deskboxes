@@ -377,10 +377,7 @@ namespace dbx
         return { (uint8_t)std::lround(std::clamp(alpha, 0.0, 1.0) * 255.0), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
     }
 
-    // The highlight and the dividers on a see-through menu: thinned with the glass, but only down
-    // to a floor. (They used to take the menu's opacity itself, the dividers all of it, and were
-    // gone over a busy wallpaper. Their colors are already apart enough from the background:
-    // MenuLook::resolve in the core.)
+    // Keep interactive highlights legible while softening dividers over live glass.
     static void FitContrast(Look& l)
     {
         if (!l.blur || l.opacity < 0 || l.opacity >= 1) return;
