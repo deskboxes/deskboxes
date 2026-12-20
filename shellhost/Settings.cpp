@@ -4582,10 +4582,16 @@ namespace dbx
             auto hoverText = rgb(L"hoverText", text.c_str());
             auto icon = rgb(L"icon", text.c_str());
             auto hover = rgb(L"hover", dark ? L"#3A3A3A" : L"#E4E4E4");
+            auto bg = rgb(L"bg", L"");
+            const bool paletteBackground = !bg.empty();
+            if (!paletteBackground) bg = dark ? L"#2B2B2B" : L"#F9F9F9";
+            const auto opacity = m.GetNamedNumber(L"opacity", 0.9);
             auto surface = [&](const wchar_t* role, const std::wstring& hex)
             {
                 auto c = ArgbColor(hex);
-                c.A = dbx::MenuAlpha(blur, m.GetNamedNumber(L"opacity", 0.9), role);
+                if (paletteBackground && (std::wstring_view(role) == L"hover" || std::wstring_view(role) == L"pressed"))
+                    c = dbx::MenuHighlight(ArgbColor(bg), c, blur, opacity);
+                else c.A = dbx::MenuAlpha(blur, opacity, role);
                 return mux::Media::SolidColorBrush(c);
             };
             auto pressed = surface(L"pressed", rgb(L"pressed", hover.c_str()));
@@ -4598,7 +4604,6 @@ namespace dbx
             auto symbol = brush(icon);
             double rounding = m.GetNamedNumber(L"radius", 8);
             auto radius = mux::CornerRadiusHelper::FromUniformRadius(rounding);
-            auto bg = rgb(L"bg", dark ? L"#2B2B2B" : L"#F9F9F9");
             view.frame.Background(surface(L"bg", bg));
             view.frame.CornerRadius(radius);
             view.frame.BorderBrush(brush(rgb(L"border", dark ? L"#555555" : L"#CECECE")));
