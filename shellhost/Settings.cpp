@@ -4568,12 +4568,13 @@ namespace dbx
             if (!g_menuPreview) return;
             auto& view = *g_menuPreview;
             auto m = MenuData();
-            auto colors = m.GetNamedObject(L"colors", JsonObject()), preset = m.GetNamedObject(L"resolved", JsonObject());
+            auto colors = m.GetNamedObject(L"colors", JsonObject()), resolved = m.GetNamedObject(L"resolved", JsonObject());
             bool dark = m.GetNamedBoolean(L"dark", true), blur = m.GetNamedBoolean(L"blur", true);
             auto rgb = [&](const wchar_t* role, const wchar_t* fallback) -> std::wstring
             {
                 auto c = colors.GetNamedString(role, L"");
-                if (c.empty()) c = preset.GetNamedString(role, L"");
+                // Reset writes an empty override before the model sends fresh colors.
+                if (c.empty()) c = (colors.HasKey(role) ? MenuPaletteRoles(m) : resolved).GetNamedString(role, L"");
                 return IsHex(c.c_str()) ? c.c_str() : fallback;
             };
             auto brush = [](std::wstring const& c) { return mux::Media::SolidColorBrush(ArgbColor(c)); };
