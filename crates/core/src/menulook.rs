@@ -397,9 +397,8 @@ impl MenuLook {
         }
     }
 
-    /// What the menu host needs, or None when the menu is Windows' own in every way. Only what
-    /// differs from Windows' menu is in it: the host leaves everything else as WinUI draws it.
-    pub fn wire(&self, dark: bool) -> Option<Value> {
+    /// Apply the same foreground contrast adjustments to the preview and live popups.
+    fn menu_colors(&self, dark: bool) -> Map<String, Value> {
         let mut o = Map::new();
         for (role, c) in self.resolve(dark) {
             if !c.is_empty() {
@@ -426,6 +425,12 @@ impl MenuLook {
                 o.insert(role.into(), json!(c));
             }
         }
+        o
+    }
+
+    /// Only send overrides. Leave the default WinUI templates intact.
+    pub fn wire(&self, dark: bool) -> Option<Value> {
+        let mut o = self.menu_colors(dark);
         // A palette of its own: the menu takes its light or dark theme (icons, scroll bars).
         if self.palette != "windows" {
             o.insert("dark".into(), json!(self.palette_for(dark).dark));
@@ -548,7 +553,7 @@ impl MenuLook {
             "blur": self.blur, "shadow": self.shadow, "instantOpen": self.instant_open, "icons": self.icons, "iconAccent": self.icon_accent,
             "design": self.design().unwrap_or(""),
             "colorPreset": if self.colors.is_empty() { self.palette.as_str() } else { "" },
-            "resolved": roles(self),
+            "resolved": self.menu_colors(dark),
             "dark": if self.palette == "windows" { dark } else { p.dark },
             "named": named,
             "accents": accents,
@@ -670,6 +675,42 @@ fn color_of(p: &Palette, pick: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_preset_matrix() {
+        for dark in [false, true] {
+            for id in COLOR_PRESETS {
+                let mut look = MenuLook::default();
+                look.set_palette(id);
+                let preview = look.settings_json(dark);
+                let tile = preview["palettes"].as_array().unwrap().iter().find(|p| p["id"] == *id).unwrap();
+                assert_eq!(tile["roles"]["bg"].as_str().unwrap_or_default(), preview["resolved"]["bg"].as_str().unwrap_or_default());
+                for d in DESIGNS {
+                    look.set_design(d);
+                    for flags in 0..16 {
+                        look.blur = flags & 1 != 0;
+                        look.shadow = flags & 2 != 0;
+                        look.icons = flags & 4 != 0;
+                        look.instant_open = flags & 8 != 0;
+                        for percent in (20..=100).step_by(5) {
+                            look.opacity = percent as f32 / 100.0;
+                            let wire = look.wire(dark).unwrap_or_default();
+                            let alpha = if wire["blur"] == false { 1.0 } else { wire["opacity"].as_f64().unwrap_or(0.9) };
+                            assert_eq!(alpha, if look.blur { percent as f64 / 100.0 } else { 1.0 });
+                            assert_eq!(wire["dark"].as_bool().unwrap_or(dark), preview["dark"]);
+                            assert_eq!(wire["shadow"].as_bool().unwrap_or(true), look.shadow);
+                            assert_eq!(wire["icons"].as_bool().unwrap_or(true), look.icons);
+                            assert_eq!(wire["instantOpen"].as_bool().unwrap_or(true), look.instant_open);
+                            assert_eq!(wire["radius"].as_f64().unwrap_or(8.0), d.radius as f64);
+                            for role in ROLES {
+                                assert_eq!(wire[*role], preview["resolved"][*role], "{id} {role}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn default_is_windows_own_menu() {

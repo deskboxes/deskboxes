@@ -5,6 +5,7 @@
 
 #include "pch.h"
 #include "Settings.h"
+#include "MenuOpacity.h"
 #include "Ipc.h"
 #include "Log.h"
 #include <algorithm>
@@ -4545,7 +4546,7 @@ namespace dbx
             void PaintHighlight(Row const& row) const
             {
                 bool over = &row == active;
-                row.hover.Opacity(over ? 1 : 0);
+                row.hover.Opacity(over && !pressing ? 1 : 0);
                 row.pressed.Opacity(over && pressing ? 1 : 0);
                 row.text.Foreground(over ? hoverText : text);
             }
@@ -4567,7 +4568,7 @@ namespace dbx
             if (!g_menuPreview) return;
             auto& view = *g_menuPreview;
             auto m = MenuData();
-            auto colors = m.GetNamedObject(L"colors", JsonObject()), preset = MenuPaletteRoles(m);
+            auto colors = m.GetNamedObject(L"colors", JsonObject()), preset = m.GetNamedObject(L"resolved", JsonObject());
             bool dark = m.GetNamedBoolean(L"dark", true), blur = m.GetNamedBoolean(L"blur", true);
             auto rgb = [&](const wchar_t* role, const wchar_t* fallback) -> std::wstring
             {
@@ -4580,8 +4581,14 @@ namespace dbx
             auto hoverText = rgb(L"hoverText", text.c_str());
             auto icon = rgb(L"icon", text.c_str());
             auto hover = rgb(L"hover", dark ? L"#3A3A3A" : L"#E4E4E4");
-            auto pressed = brush(rgb(L"pressed", hover.c_str()));
-            auto highlight = brush(hover);
+            auto surface = [&](const wchar_t* role, const std::wstring& hex)
+            {
+                auto c = ArgbColor(hex);
+                c.A = dbx::MenuAlpha(blur, m.GetNamedNumber(L"opacity", 0.9), role);
+                return mux::Media::SolidColorBrush(c);
+            };
+            auto pressed = surface(L"pressed", rgb(L"pressed", hover.c_str()));
+            auto highlight = surface(L"hover", hover);
             auto dim = brush(rgb(L"disabled", dark ? L"#858585" : L"#999999"));
             auto hint = brush(rgb(L"subtext", dark ? L"#C7C7C7" : L"#535353"));
             auto check = brush(rgb(L"check", text.c_str()));
@@ -4591,7 +4598,7 @@ namespace dbx
             double rounding = m.GetNamedNumber(L"radius", 8);
             auto radius = mux::CornerRadiusHelper::FromUniformRadius(rounding);
             auto bg = rgb(L"bg", dark ? L"#2B2B2B" : L"#F9F9F9");
-            view.frame.Background(brush(Argb(blur ? m.GetNamedNumber(L"opacity", 0.9) : 1.0, bg.c_str() + 1)));
+            view.frame.Background(surface(L"bg", bg));
             view.frame.CornerRadius(radius);
             view.frame.BorderBrush(brush(rgb(L"border", dark ? L"#555555" : L"#CECECE")));
             view.frame.BorderThickness(mux::ThicknessHelper::FromUniformLength(m.GetNamedNumber(L"borderW", 1)));
@@ -4600,7 +4607,7 @@ namespace dbx
             double inset = std::max(6.0, rounding);
             view.shadow.Margin(mux::ThicknessHelper::FromLengths(inset, 0, inset, -8));
             view.shadow.Visibility(m.GetNamedBoolean(L"shadow", true) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-            view.rule.Background(brush(rgb(L"separator", dark ? L"#505050" : L"#D8D8D8")));
+            view.rule.Background(surface(L"separator", rgb(L"separator", dark ? L"#505050" : L"#D8D8D8")));
 
             auto rowRadius = mux::CornerRadiusHelper::FromUniformRadius(m.GetNamedNumber(L"itemRadius", 4));
             auto font = m.GetNamedString(L"font", L"");

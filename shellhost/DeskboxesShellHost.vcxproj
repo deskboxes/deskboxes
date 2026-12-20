@@ -89,6 +89,7 @@
     <ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon></ClInclude>
     <ClInclude Include="Log.h" />
     <ClInclude Include="MenuModel.h" />
+    <ClInclude Include="MenuOpacity.h" />
     <ClInclude Include="MenuView.h" />
     <ClInclude Include="Ipc.h" />
     <ClInclude Include="Settings.h" />

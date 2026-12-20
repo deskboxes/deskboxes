@@ -8,6 +8,8 @@
 #include <dwmapi.h>
 #include "MenuView.h"
 #include "Log.h"
+#include "MenuOpacity.h"
+#include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Media.Animation.h>
@@ -352,6 +354,7 @@ namespace dbx
     {
         bool any = false;
         mux::Media::Brush background{ nullptr };
+        mux::Media::SystemBackdrop backdrop{ nullptr };
         std::map<std::wstring, mux::Media::SolidColorBrush> brush; // by role: bg, text, subtext, icon, hover, ...
         int dark = -1;          // the palette's theme (-1: Windows')
         double radius = -1, itemRadius = -1, border = -1, itemHeight = -1, padding = -1, fontSize = -1, opacity = -1;
@@ -381,12 +384,11 @@ namespace dbx
     static void FitContrast(Look& l)
     {
         if (!l.blur || l.opacity < 0 || l.opacity >= 1) return;
-        struct Need { const wchar_t* role; double alphaFloor; };
-        for (auto n : { Need{ L"hover", 0.65 }, Need{ L"pressed", 0.65 }, Need{ L"separator", 0.8 } })
-            if (auto it = l.brush.find(n.role); it != l.brush.end())
+        for (auto role : { L"hover", L"pressed", L"separator" })
+            if (auto it = l.brush.find(role); it != l.brush.end())
             {
                 auto c = it->second.Color();
-                c.A = (uint8_t)std::lround(c.A * std::clamp((std::max)(n.alphaFloor, l.opacity), 0.0, 1.0));
+                c.A = MenuAlpha(l.blur, l.opacity, role);
                 it->second = mux::Media::SolidColorBrush(c);
             }
     }
@@ -447,8 +449,39 @@ namespace dbx
         return out;
     }
 
-    // Windowed popups can get different system acrylic tones. Give the command row,
-    // overflow list and all the submenus the same palette brush, including its fallback.
+    // The popup already has a system backdrop. Keep its blur, but remove both
+    // built-in gray layers. The XAML fill supplies the palette tint exactly once.
+    struct MenuBackdrop : mux::Media::SystemBackdropT<MenuBackdrop>
+    {
+        using Target = winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop;
+        using Acrylic = winrt::Microsoft::UI::Composition::SystemBackdrops::DesktopAcrylicController;
+        Acrylic controller;
+
+        mux::Media::SolidColorBrush fill;
+
+        explicit MenuBackdrop(mux::Media::SolidColorBrush const& brush) : fill(brush)
+        {
+            winrt::Microsoft::UI::Composition::SystemBackdrops::SystemBackdropConfiguration config;
+            config.IsInputActive(true);
+            controller.SetSystemBackdropConfiguration(config);
+            controller.FallbackColor(fill.Color());
+            controller.TintOpacity(0.0f);
+            controller.LuminosityOpacity(0.0f);
+        }
+
+        void OnTargetConnected(Target const& target, mux::XamlRoot const&)
+        {
+            bool connected = false;
+            Guarded(L"menu backdrop connection", [&] { connected = controller.AddSystemBackdropTarget(target); });
+            if (!connected) Guarded(L"menu backdrop fallback", [&] { fill.Color(controller.FallbackColor()); });
+        }
+
+        void OnTargetDisconnected(Target const& target)
+        {
+            Guarded(L"menu backdrop removal", [&] { controller.RemoveSystemBackdropTarget(target); });
+        }
+    };
+
     static mux::Media::Brush LookBackground()
     {
         auto& L = g_look;
@@ -457,23 +490,18 @@ namespace dbx
         auto color = DarkTheme() ? winrt::Windows::UI::Color{ 255, 43, 43, 43 }
                                  : winrt::Windows::UI::Color{ 255, 249, 249, 249 };
         if (auto it = L.brush.find(L"bg"); it != L.brush.end()) color = it->second.Color();
+        mux::Media::SolidColorBrush fill(color);
         if (L.blur && L.opacity >= 0 && L.opacity < 1)
         {
-            if (L.brush.contains(L"bg"))
+            Guarded(L"menu look: desktop blur", [&]
             {
-                Guarded(L"menu look: palette acrylic", [&]
-                {
-                    mux::Media::AcrylicBrush brush;
-                    brush.FallbackColor(color);
-                    brush.TintColor(color);
-                    brush.TintLuminosityOpacity(winrt::Windows::Foundation::IReference<double>(1.0));
-                    brush.TintOpacity(L.opacity);
-                    L.background = brush;
-                });
-            }
-            else color.A = (uint8_t)std::lround(L.opacity * 255.0);
+                if (!MenuBackdrop::Acrylic::IsSupported()) return;
+                L.backdrop = winrt::make<MenuBackdrop>(fill).as<mux::Media::SystemBackdrop>();
+                color.A = MenuAlpha(L.blur, L.opacity);
+                fill.Color(color);
+            });
         }
-        if (!L.background) L.background = mux::Media::SolidColorBrush(color);
+        L.background = fill;
         return L.background;
     }
 
@@ -503,7 +531,7 @@ namespace dbx
     }
 
     // The keys of a submenu's entries (MenuFlyoutItem, MenuFlyoutSubItem, ToggleMenuFlyoutItem).
-    static void PutItemBrushes(mux::ResourceDictionary const& r)
+    static void PutItemBrushes(mux::ResourceDictionary const& r, bool radio)
     {
         auto& L = g_look;
         auto text = L.Of(L"text"), hoverText = L.Of(L"hoverText", L"text"), hover = L.Of(L"hover"), pressed = L.Of(L"pressed", L"hover");
@@ -514,8 +542,11 @@ namespace dbx
         PutBrush(r, { L"MenuFlyoutItemBackgroundPointerOver", L"MenuFlyoutSubItemBackgroundPointerOver", L"MenuFlyoutSubItemBackgroundSubMenuOpened", L"ToggleMenuFlyoutItemBackgroundPointerOver" }, hover);
         PutBrush(r, { L"MenuFlyoutItemBackgroundPressed", L"MenuFlyoutSubItemBackgroundPressed", L"ToggleMenuFlyoutItemBackgroundPressed" }, pressed);
         PutBrush(r, { L"MenuFlyoutItemKeyboardAcceleratorTextForeground", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed",
-                      L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForeground", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPressed",
-                      L"MenuFlyoutSubItemChevron", L"MenuFlyoutSubItemChevronPointerOver", L"MenuFlyoutSubItemChevronPressed", L"MenuFlyoutSubItemChevronSubMenuOpened" }, sub);
+                      L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForeground", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" }, sub);
+        // Radio items draw their check with the chevron resource. Inserting a
+        // second value for this key makes WinUI reject the rest of the styling.
+        PutBrush(r, { L"MenuFlyoutSubItemChevron", L"MenuFlyoutSubItemChevronPointerOver", L"MenuFlyoutSubItemChevronPressed",
+                      L"MenuFlyoutSubItemChevronSubMenuOpened" }, radio && check ? check : sub);
         PutBrush(r, { L"MenuFlyoutItemForegroundDisabled", L"MenuFlyoutSubItemForegroundDisabled", L"ToggleMenuFlyoutItemForegroundDisabled", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled",
                       L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled", L"MenuFlyoutSubItemChevronDisabled", L"ToggleMenuFlyoutItemCheckGlyphForegroundDisabled" }, dis);
         PutBrush(r, { L"ToggleMenuFlyoutItemCheckGlyphForeground", L"ToggleMenuFlyoutItemCheckGlyphForegroundPointerOver", L"ToggleMenuFlyoutItemCheckGlyphForegroundPressed" }, check);
@@ -582,6 +613,12 @@ namespace dbx
         }
     }
 
+    // Keep the command bar's two measure passes and submenu rows in sync.
+    static double ListItemHeight()
+    {
+        return g_look.itemHeight > 0 ? g_look.itemHeight : 32.0;
+    }
+
     // An entry of a submenu.
     static void LookItemNow(muxc::MenuFlyoutItemBase const& it);
     // A submenu entry's highlight fades in and out as the menu's own entries' do (their
@@ -603,6 +640,7 @@ namespace dbx
             });
         });
     }
+    static mux::Style SubmenuStyle();
     static void LookItem(muxc::MenuFlyoutItemBase const& it)
     {
         Guarded(L"menu: a submenu entry", [&] { EaseHover(it); });
@@ -611,29 +649,41 @@ namespace dbx
     static void LookItemNow(muxc::MenuFlyoutItemBase const& it)
     {
         auto& L = g_look;
+        // Nested MenuFlyoutSubItems create their presenter internally. Apply
+        // the same frame once it exists, including the outline and corner radius.
+        it.Loaded([](auto&& item, auto&&)
+        {
+            Guarded(L"submenu presenter", [&]
+            {
+                for (mux::DependencyObject p = mux::Media::VisualTreeHelper::GetParent(item.template as<mux::DependencyObject>()); p; p = mux::Media::VisualTreeHelper::GetParent(p))
+                    if (auto frame = p.try_as<muxc::MenuFlyoutPresenter>())
+                    {
+                        if (auto style = SubmenuStyle(); style && frame.Style() != style) frame.Style(style);
+                        if (!g_look.shadow && frame.Shadow()) frame.Shadow(nullptr);
+                        break;
+                    }
+            });
+        });
         if (auto sep = it.try_as<muxc::MenuFlyoutSeparator>())
         {
             if (auto b = L.Of(L"separator")) sep.Background(b);
             return;
         }
-        PutItemBrushes(it.Resources());
+        PutItemBrushes(it.Resources(), !!it.try_as<muxc::RadioMenuFlyoutItem>());
         if (auto highlight = L.Of(L"hover", L"pressed").try_as<mux::Media::SolidColorBrush>())
         {
             auto clear = highlight.Color();
             clear.A = 0;
             it.Background(mux::Media::SolidColorBrush(clear));
         }
-        // WinUI draws a radio entry's check glyph with its submenu-chevron resource.
-        if (it.try_as<muxc::RadioMenuFlyoutItem>()) PutBrush(it.Resources(), { L"MenuFlyoutSubItemChevron" }, L.Of(L"check"));
         if (auto t = L.Of(L"text")) it.Foreground(t);
         if (L.itemRadius >= 0) it.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(L.itemRadius));
         if (!L.font.empty()) it.FontFamily(mux::Media::FontFamily(L.font));
         if (L.fontSize > 0) it.FontSize(L.fontSize);
-        if (L.itemHeight > 0)
-        {
-            it.Height(L.itemHeight);
-            it.Padding(mux::ThicknessHelper::FromLengths(11, 0, 11, 0));
-        }
+        // WinUI's touch padding otherwise makes the submenu taller even
+        // when the user has left the main list at the default 32 DIPs.
+        it.Height(ListItemHeight());
+        it.Padding(mux::ThicknessHelper::FromLengths(11, 0, 11, 0));
     }
 
     // A submenu's frame (made once per menu: every submenu takes the same).
@@ -651,6 +701,7 @@ namespace dbx
         mux::Style st{ winrt::xaml_typename<muxc::MenuFlyoutPresenter>() };
         auto add = [&](mux::DependencyProperty const& p, winrt::Windows::Foundation::IInspectable const& v) { st.Setters().Append(mux::Setter(p, v)); };
         if (auto bg = LookBackground()) add(muxc::Control::BackgroundProperty(), bg);
+        if (L.backdrop) add(muxc::MenuFlyoutPresenter::SystemBackdropProperty(), L.backdrop);
         if (auto b = L.Of(L"border")) add(muxc::Control::BorderBrushProperty(), b);
         if (L.border >= 0) add(muxc::Control::BorderThicknessProperty(), winrt::box_value(mux::ThicknessHelper::FromUniformLength(L.border)));
         if (L.radius >= 0) add(muxc::Control::CornerRadiusProperty(), winrt::box_value(mux::CornerRadiusHelper::FromUniformRadius(L.radius)));
@@ -683,6 +734,7 @@ namespace dbx
         }
         if (L.dark >= 0) bar.RequestedTheme(L.dark ? mux::ElementTheme::Dark : mux::ElementTheme::Light);
         if (auto bg = LookBackground()) bar.Background(bg);
+        if (L.backdrop) bar.SystemBackdrop(L.backdrop);
         if (auto b = L.Of(L"border")) bar.BorderBrush(b);
         if (L.border >= 0) bar.BorderThickness(mux::ThicknessHelper::FromUniformLength(L.border));
         if (L.radius >= 0) bar.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(L.radius));
@@ -1436,13 +1488,6 @@ namespace dbx
             TrackPointer(it, act);
             f.Items().Append(it);
         }
-    }
-
-    // WinUI first measures a toolbar button, then restyles it as a shorter list
-    // item. Give both passes the same height or the first can shift the whole popup.
-    static double ListItemHeight()
-    {
-        return g_look.itemHeight > 0 ? g_look.itemHeight : 32.0;
     }
 
     static muxc::AppBarButton MakeButton(MenuEntry* e, bool inRow)
