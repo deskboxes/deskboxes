@@ -15,6 +15,78 @@ mod native {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/art/native.rs"));
 }
 
+type LabelKey = (ItemKey, bool, i32);
+
+/// A single label keeps its entire texture alive. Track recency per texture,
+/// not per label. Both pages of a slide are prepared before we evict anything.
+#[derive(Default)]
+pub(crate) struct ShadowCache {
+    entries: deskboxes_core::fast::FastMap<LabelKey, (r::Shadow, std::rc::Rc<Atlas>)>,
+    pages: Vec<std::rc::Rc<Atlas>>,
+    frame: u64,
+    bytes: usize,
+}
+
+struct Atlas {
+    used: std::cell::Cell<u64>,
+    bytes: usize,
+}
+
+impl ShadowCache {
+    // Two full 2048-square BGRA pages per output. A larger visible set always wins.
+    const BUDGET: usize = 32 << 20;
+
+    pub fn clear(&mut self) { *self = Self::default(); }
+    pub fn remove(&mut self, key: &LabelKey) { self.entries.remove(key); }
+    pub fn forget(&mut self, keys: &std::collections::HashSet<ItemKey>) {
+        self.entries.retain(|k, _| !keys.contains(&k.0));
+    }
+
+    pub fn get(&self, key: &LabelKey) -> Option<&r::Shadow> {
+        let (shadow, page) = self.entries.get(key)?;
+        page.used.set(self.frame);
+        Some(shadow)
+    }
+
+    fn extend(&mut self, batch: impl Iterator<Item = (LabelKey, r::Shadow)>) {
+        // shadowed_labels returns consecutive regions of each newly allocated atlas.
+        let mut last = None;
+        for (key, s) in batch {
+            if last.as_ref() != Some(&s.bmp) {
+                let sz = unsafe { s.bmp.GetPixelSize() };
+                let bytes = sz.width as usize * sz.height as usize * 4;
+                self.bytes += bytes;
+                self.pages.push(std::rc::Rc::new(Atlas { used: self.frame.into(), bytes }));
+                last = Some(s.bmp.clone());
+            }
+            self.entries.insert(key, (s, self.pages.last().unwrap().clone()));
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.bytes <= Self::BUDGET { return; }
+        // Width changes and removals may already have released entire pages.
+        self.pages.retain(|page| {
+            if std::rc::Rc::strong_count(page) > 1 { return true; }
+            self.bytes -= page.bytes;
+            false
+        });
+        if self.bytes <= Self::BUDGET { return; }
+        self.pages.sort_unstable_by_key(|page| page.used.get());
+        let mut drop_count = 0;
+        for page in &self.pages {
+            if self.bytes <= Self::BUDGET || page.used.get() == self.frame { break; }
+            self.bytes -= page.bytes;
+            page.used.set(0);
+            drop_count += 1;
+        }
+        if drop_count > 0 {
+            self.pages.drain(..drop_count);
+            self.entries.retain(|_, (_, page)| page.used.get() != 0);
+        }
+    }
+}
+
 /// The same rounded line replaces an icon name or a weather location.
 pub(crate) fn private_bar(x: f32, mid: f32, chars: usize, max_w: f32) -> Rect {
     let w = (chars as f32 * 5.6).round().max(14.0).min(max_w.max(0.0));
@@ -142,6 +214,7 @@ impl App {
 
     /// Prepare label layouts (needs `&mut`) for everything that will be drawn.
     pub fn prepare(&mut self) {
+        self.label_bmps.frame += 1;
         self.scrolls_settle();
         self.side_before_frame();
         self.update_glides();
@@ -248,7 +321,7 @@ impl App {
         // The shadow pictures are made together (`make_shadows`, before the frame is drawn).
         for f in [full, false].into_iter().take(if full { 2 } else { 1 }) {
             let key = App::lkey(k, w, f, row);
-            if !self.label_bmps.contains_key(&key) && !self.shadow_queued.contains(&key) {
+            if self.label_bmps.get(&key).is_none() && !self.shadow_queued.contains(&key) {
                 if let Some(l) = self.labels.get(&key) {
                     let h = r::text_height(l);
                     self.shadow_queue.push((key.clone(), l.clone(), w, h));
@@ -269,9 +342,7 @@ impl App {
         let items: Vec<(r::TextLayout, f32, f32)> = q.iter().map(|(_, l, w, h)| (l.clone(), *w, *h)).collect();
         match self.gpu.shadowed_labels(&items, self.scale) {
             Ok(v) => {
-                for ((key, ..), s) in q.into_iter().zip(v) {
-                    self.label_bmps.insert(key, s);
-                }
+                self.label_bmps.extend(q.into_iter().map(|(key, ..)| key).zip(v));
             }
             // (Drawn with a live shadow meanwhile: `draw_text_shadowed`.)
             Err(e) => log::warn!("label shadows: {e}"),
@@ -340,7 +411,7 @@ impl App {
             if self.labels.contains_key(&App::lkey(&k, w, false, row)) || !self.items.contains_key(&k) {
                 continue;
             }
-            let shadows = self.label_bmps.len() < SHADOW_BUDGET;
+            let shadows = self.label_bmps.entries.len() < SHADOW_BUDGET && self.label_bmps.bytes < ShadowCache::BUDGET;
             self.prep_label_with(&k, cell, in_box, shadows);
         }
         self.make_shadows();
@@ -386,6 +457,7 @@ impl App {
         self.step_search_change();
         self.step_blend(t);
         self.update_highlights(t);
+        let cover_tick = self.views.covers.fx.get_mut().tick();
         let full = crate::anim::take_full();
         let damage = std::mem::take(&mut self.wid.damage);
         // The other screens only when something that shows there changed, or while they animate
@@ -400,6 +472,8 @@ impl App {
             false
         };
         let mine = self.draw_screen_only(full, &damage);
+        self.views.covers.fx.get_mut().trim_covers(cover_tick);
+        self.release_faded_photos(t);
         let widgets_only = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
         let weather = self.weather_animating();
         let pace = if widgets_only {
@@ -497,6 +571,7 @@ impl App {
             t_prep = t.elapsed().as_secs_f64() * 1000.0;
             self.pages_before_frame();
             self.prepare_beside();
+            self.label_bmps.trim();
             t_beside = t.elapsed().as_secs_f64() * 1000.0;
             *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
             let (rdc, (w, h)) = (self.gpu.rdc.clone(), self.size_dip);

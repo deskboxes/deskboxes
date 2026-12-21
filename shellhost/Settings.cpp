@@ -5550,11 +5550,13 @@ namespace dbx
                             clear.Interval(std::chrono::milliseconds(400));
                             clear.IsRepeating(false);
                             if (clearTick) clear.Tick(clearTick);
-                            clearTick = clear.Tick(Here([wb = winrt::make_weak(brush), old = frames](auto const& t, auto&&)
+                            clearTick = clear.Tick(Here([wb = winrt::make_weak(brush), old = frames](auto const& t, auto&&) mutable
                                 {
+                                    // The stopped timer retains its handler. Let the captured frame
+                                    // go after the fade, even if the tile has already started again.
+                                    auto outgoing = std::move(old);
                                     t.Stop();
-                                    // (Not if a new play gave it frames of its own since.)
-                                    if (auto b = wb.get(); b && b.ImageSource() == old) b.ImageSource(nullptr);
+                                    if (auto b = wb.get(); b && b.ImageSource() == outgoing) b.ImageSource(nullptr);
                                 }));
                             clear.Start();
                         }

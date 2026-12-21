@@ -169,7 +169,7 @@ pub struct ScreenRt {
     pub wall_grid: std::cell::RefCell<Option<crate::app::WallGrid>>,
     pub wall_unread: bool,
     pub wall_live: bool,
-    pub label_bmps: deskboxes_core::fast::FastMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
+    pub label_bmps: crate::draw::ShadowCache,
     pub frame_ok: bool,
     pub moved: crate::app::Motion,
     // Stepping rolls on one screen removes stale boxes from its map.

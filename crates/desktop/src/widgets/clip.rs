@@ -30,14 +30,14 @@ struct Item {
     pinned: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Row {
     id: u64,
     preview: String,
     pinned: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Snapshot {
     rows: Vec<Row>,
     message: Option<&'static str>,
@@ -99,10 +99,10 @@ impl State {
         }
     }
 
-    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) {
-        if gen == self.gen {
-            self.snapshot = snapshot;
-        }
+    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) -> bool {
+        if gen != self.gen || self.snapshot == snapshot { return false; }
+        self.snapshot = snapshot;
+        true
     }
 }
 

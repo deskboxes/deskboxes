@@ -76,7 +76,7 @@ fn elapsed(from: Sample, to: Sample) -> [(i64, u64); 2] {
     [(from.day, active(from.tick, split)), (to.day, active(split, to.tick))]
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct AppTotal {
     name: String,
     millis: u64,
@@ -85,7 +85,7 @@ struct AppTotal {
 type Apps = BTreeMap<String, AppTotal>;
 type History = BTreeMap<String, Apps>;
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct Snapshot {
     today: u64,
     top: Vec<AppTotal>,
@@ -138,10 +138,10 @@ impl State {
         log::warn!("screen time: its last write did not finish in {} ms", limit.as_millis());
     }
 
-    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) {
-        if gen == self.gen {
-            self.snapshot = Some(snapshot);
-        }
+    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) -> bool {
+        if gen != self.gen || self.snapshot.as_ref() == Some(&snapshot) { return false; }
+        self.snapshot = Some(snapshot);
+        true
     }
 }
 

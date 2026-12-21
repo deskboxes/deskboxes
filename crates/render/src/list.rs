@@ -1025,14 +1025,24 @@ fn batch_icons(gpu: &Gpu, panes: &mut Vec<Glass>, scale: f32, cache: &mut Vec<Ic
     let mut write = 0;
     let mut used = 0;
     let mut budget = 2 * 1024 * 1024; // pixels, across this surface
+    // Anchor batches to geometry. A local fade splits only its own group.
+    // Keep the original grouping for subpixel masks: a different origin could
+    // change bilinear sampling along their edges.
+    let aligned = panes.iter().filter(|g| g.mask.is_some()).all(|g| {
+        [g.r.left, g.r.top, g.r.right, g.r.bottom].into_iter().all(|x| (x * scale).fract() == 0.0)
+    });
+    let mut group_end = 0;
     while read < panes.len() {
         let first = &panes[read];
         let mut bounds = first.r;
         let mut end = read + 1;
         let mut pixels = 0;
         if first.mask.is_some() {
-            for next in panes[end..].iter().take(31) {
-                if next.mask.is_none() || next.clip != first.clip || next.blur != first.blur || next.opacity != first.opacity {
+            let limit = if group_end > read { group_end } else { (read + 32).min(panes.len()) };
+            for next in &panes[end..limit] {
+                if next.mask.is_none() || next.clip != first.clip || next.blur != first.blur
+                    || ((!aligned || group_end > read) && next.opacity != first.opacity)
+                {
                     break;
                 }
                 let r = join(&bounds, &next.r);
@@ -1048,12 +1058,26 @@ fn batch_icons(gpu: &Gpu, panes: &mut Vec<Glass>, scale: f32, cache: &mut Vec<Ic
                 end += 1;
             }
         }
+        if aligned && end > read + 1 {
+            if group_end <= read { group_end = end; }
+            if let Some(i) = panes[read + 1..end].iter().position(|g| g.opacity != first.opacity) {
+                end = read + 1 + i;
+                bounds = panes[read + 1..end].iter().fold(first.r, |r, g| join(&r, &g.r));
+                pixels = (((bounds.right - bounds.left) * scale).ceil() * ((bounds.bottom - bounds.top) * scale).ceil()) as usize;
+            }
+        }
         if end > read + 1 {
             let icons = &panes[read..end];
-            if !cache.get(used).is_some_and(|b| b.matches(icons, scale)) {
+            // Splitting the middle of a group can shift subsequent cache slots.
+            if let Some(offset) = cache[used..].iter().position(|b| b.matches(icons, scale)) {
+                cache.swap(used, used + offset);
+            } else {
                 match IconBatch::draw(gpu, icons, scale, bounds) {
-                    Ok(batch) if used == cache.len() => cache.push(batch),
-                    Ok(batch) => cache[used] = batch,
+                    Ok(batch) => {
+                        let last = cache.len();
+                        cache.push(batch);
+                        cache.swap(used, last);
+                    }
                     Err(_) => {
                         // Keep the individual masks if the shared surface cannot be allocated.
                         for i in read..end {
@@ -1958,6 +1982,27 @@ mod tests {
             batch_icons(&gpu, &mut split, 1.0, &mut cache);
             assert_eq!(split.len(), 2);
             assert!(cache.is_empty());
+        }
+    }
+
+    #[test]
+    fn local_icon_fades_reuse_other_groups() {
+        let gpu = warp();
+        let original: Vec<_> = (0..126).map(|i| Glass {
+            mask: Some(gpu.offscreen(8, 8, |_| Ok(())).unwrap()),
+            r: rect((i % 14) as f32 * 36.0, (i / 14) as f32 * 36.0, 32.0, 32.0),
+            clip: rect(0.0, 0.0, 600.0, 600.0), rad: 0.0, blur: 5.0, opacity: 0.8,
+        }).collect();
+        let mut cache = vec![];
+        batch_icons(&gpu, &mut original.clone(), 1.0, &mut cache);
+        assert_eq!(cache.len(), 4);
+        let tail: Vec<_> = cache[1..].iter().map(|b| b.mask.clone()).collect();
+        for index in [0, 16, 31] {
+            let mut panes = original.clone();
+            panes[index].opacity = 0.35;
+            batch_icons(&gpu, &mut panes, 1.0, &mut cache);
+            assert!(tail.iter().all(|m| cache.iter().any(|b| &b.mask == m)));
+            assert_eq!(panes.iter().filter(|g| g.opacity == 0.35).count(), 1);
         }
     }
 

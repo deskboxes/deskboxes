@@ -458,8 +458,14 @@ impl Gpu {
     /// Gaussian-blurred with `sigma` (in full-size px). `position` = DWPOS_*; `wall` None = solid.
     /// `wall` may be a scaled-down decode: `orig` is the image's original pixel size (layout).
     pub fn blurred_wallpaper(&self, wall: Option<(&Bitmap, (u32, u32))>, bg: Color, position: i32, mw: u32, mh: u32, down: u32, sigma: f32) -> R<Bitmap> {
+        let base = self.wallpaper_base(wall, bg, position, mw, mh, down)?;
+        self.blurred_bitmap(&base, sigma / down as f32)
+    }
+
+    /// All blur radii for the same monitor share this exact downsample within a batch.
+    pub fn wallpaper_base(&self, wall: Option<(&Bitmap, (u32, u32))>, bg: Color, position: i32, mw: u32, mh: u32, down: u32) -> R<Bitmap> {
         let (w, h) = (mw.div_ceil(down), mh.div_ceil(down));
-        let base = self.offscreen(w, h, |dc| unsafe {
+        self.offscreen(w, h, |dc| unsafe {
             dc.d2d().Clear(Some(&bg));
             if let Some((b, (ow, oh))) = wall {
                 let dst = wallpaper_rect(position, ow as f32, oh as f32, mw as f32, mh as f32);
@@ -473,8 +479,7 @@ impl Gpu {
                 dc.d2d().DrawBitmap(b, Some(&dst), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
             }
             Ok(())
-        })?;
-        self.blurred_bitmap(&base, sigma / down as f32)
+        })
     }
 
     /// Render a Gaussian-blurred copy at the bitmap's pixel size, extending the edge pixels.

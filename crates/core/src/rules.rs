@@ -48,12 +48,6 @@ fn names(it: &Item) -> [String; 2] {
     [it.display_name.to_lowercase(), file]
 }
 
-/// An internet shortcut (.url, .website): a web link, or a link into an app (steam:// ...).
-fn url_file(it: &Item) -> bool {
-    it.kind == ItemKind::UrlFile || matches!(ext_of(it).as_str(), "url" | "website")
-}
-
-/// Where a shortcut leads, lowercase ("" for other icons and unread links).
 /// The Steam game a link starts (`steam://rungameid/1091500`, `steam://run/...`,
 /// `steam.exe -applaunch 1091500`): its app id, for its cover.
 pub fn steam_app_id(link: &str) -> Option<u32> {
@@ -67,6 +61,7 @@ pub fn steam_app_id(link: &str) -> Option<u32> {
     digits.parse::<u32>().ok().filter(|id| *id > 0)
 }
 
+/// Where a shortcut leads, lowercase ("" for other icons and unread links).
 fn link_of(it: &Item) -> String {
     if it.kind == ItemKind::Folder || it.kind == ItemKind::Virtual {
         return String::new();
@@ -183,20 +178,29 @@ fn gaming(link: &str) -> Option<Gaming> {
 }
 
 pub fn in_category(it: &Item, cat: &str) -> bool {
-    match cat {
-        "folders" => it.kind == ItemKind::Folder,
-        "weblinks" => url_file(it) && web_link(&link_of(it)),
-        "games" => gaming(&link_of(it)) == Some(Gaming::Game),
-        "launchers" => gaming(&link_of(it)) == Some(Gaming::Launcher),
-        "system" => it.kind == ItemKind::Virtual,
-        // (Internet shortcuts into apps, like steam://, are shortcuts too, not websites.)
-        "programs" => it.kind == ItemKind::Shortcut || CATEGORIES[1].1.contains(&ext_of(it).as_str()) || (url_file(it) && !web_link(&link_of(it))),
-        _ => {
-            if it.kind == ItemKind::Folder || it.kind == ItemKind::Virtual {
-                return false;
-            }
-            let e = ext_of(it);
-            CATEGORIES.iter().find(|(id, _)| *id == cat).map(|(_, exts)| exts.contains(&e.as_str())).unwrap_or(false)
+    category_matcher(it)(cat)
+}
+
+/// For a group of filters, normalize the extension and inspect the shortcut just once.
+/// A single sorting rule still pays only for the fields it uses.
+pub fn category_matcher(it: &Item) -> impl Fn(&str) -> bool + '_ {
+    let ext = std::cell::OnceCell::new();
+    let link = std::cell::OnceCell::new();
+    let game = std::cell::OnceCell::new();
+    move |cat| {
+        let extension = || ext.get_or_init(|| ext_of(it)).as_str();
+        let target = || link.get_or_init(|| link_of(it)).as_str();
+        let url = || it.kind == ItemKind::UrlFile || matches!(extension(), "url" | "website");
+        match cat {
+            "folders" => it.kind == ItemKind::Folder,
+            "weblinks" => url() && web_link(target()),
+            "games" => *game.get_or_init(|| gaming(target())) == Some(Gaming::Game),
+            "launchers" => *game.get_or_init(|| gaming(target())) == Some(Gaming::Launcher),
+            "system" => it.kind == ItemKind::Virtual,
+            // Internet shortcuts into apps (steam:// etc.) count as programs.
+            "programs" => it.kind == ItemKind::Shortcut || CATEGORIES[1].1.contains(&extension()) || (url() && !web_link(target())),
+            _ if it.kind == ItemKind::Folder || it.kind == ItemKind::Virtual => false,
+            _ => CATEGORIES.iter().find(|(id, _)| *id == cat).is_some_and(|(_, exts)| exts.contains(&extension())),
         }
     }
 }

@@ -96,6 +96,8 @@ pub struct ViewState {
     layouts: RefCell<HashMap<(String, i32, u32), TextLayout>>,
     /// Ctrl+wheel over a box: the turn not used yet (a notch is 120; touchpads send less).
     pub wheel: i32,
+    // Temporary, only between the first and last thumbnail batches of a scan.
+    pub picture_keys: Option<HashMap<String, Vec<ItemKey>>>,
     /// Game covers (the Covers view).
     pub covers: crate::covers::Covers,
 }
@@ -310,16 +312,29 @@ impl App {
             }
             self.icon_imgs.insert(id, std::sync::Arc::new(img));
         }
-        let now: HashMap<&str, u32> = items.iter().map(|(p, id)| (p.as_str(), *id)).collect();
-        let mut n = 0;
-        for it in self.items.values_mut() {
-            if let Some(&id) = now.get(it.parsing_name.as_str()) {
-                it.icon = id;
-                n += 1;
+        // A path may be listed by more than one view. Use the final keys assigned
+        // by the scan (including disambiguated hard links), not the file ID alone.
+        let keys = self.views.picture_keys.get_or_insert_with(|| {
+            let mut index = HashMap::with_capacity(self.items.len());
+            for it in self.items.values() {
+                index.entry(it.parsing_name.clone()).or_insert_with(Vec::new).push(it.key.clone());
+            }
+            index
+        });
+        let mut changed = false;
+        for (path, id) in items {
+            let Some(matches) = keys.get(&path) else { continue };
+            for key in matches {
+                if let Some(it) = self.items.get_mut(key) {
+                    changed |= it.icon != id;
+                    it.icon = id;
+                }
             }
         }
-        if n > 0 {
-            self.items_gen += 1;
+        if changed {
+            // Refresh rolled-up sized icons without discarding sorted rows, search
+            // membership, label preparation and the accessibility tree.
+            self.ahead_for.0 = self.items_gen.wrapping_sub(1);
             self.snapshot_dirty = true;
             self.invalidate();
         }

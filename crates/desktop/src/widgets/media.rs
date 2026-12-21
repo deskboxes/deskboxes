@@ -812,16 +812,15 @@ impl App {
             self.for_each_screen(|app| {
                 for w in app.shown_widgets().filter(|w| w.kind == "media" && app.moves(w)) {
                     if track_motion {
-                        app.anim_start(w.id, TRACK_CHANGE, 0.30);
+                        app.reply_animation(w.id, TRACK_CHANGE, 0.30);
                     }
                     if art_motion {
-                        app.anim_start(w.id, ART_CHANGE, 0.48);
+                        app.reply_animation(w.id, ART_CHANGE, 0.48);
                     }
                 }
             });
         }
-        self.wid.gen += 1;
-        self.widget_tick();
+        self.widget_due_all(true);
     }
 
     pub(super) fn media_forget_device(&mut self) {

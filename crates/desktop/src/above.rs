@@ -482,10 +482,14 @@ impl App {
         blurs.sort();
         blurs.dedup();
         let mut fresh = std::collections::HashMap::new();
-        for b in blurs.into_iter().filter(|b| *b >= 1) {
+        if blurs.iter().any(|b| *b >= 1) {
             let black = deskboxes_render::rgba(0, 0, 0, 1.0);
-            if let Ok(bm) = self.gpu.blurred_wallpaper(Some((&behind, (mw, mh))), black, 2, mw, mh, self.backdrop_down, b as f32 * self.scale) {
-                fresh.insert(b, bm);
+            if let Ok(base) = self.gpu.wallpaper_base(Some((&behind, (mw, mh))), black, 2, mw, mh, self.backdrop_down) {
+                for b in blurs.into_iter().filter(|b| *b >= 1) {
+                    if let Ok(bm) = self.gpu.blurred_bitmap(&base, b as f32 * self.scale / self.backdrop_down as f32) {
+                        fresh.insert(b, bm);
+                    }
+                }
             }
         }
         self.saved_backdrops = Some(std::mem::replace(&mut self.backdrops, fresh));

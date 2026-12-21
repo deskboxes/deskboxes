@@ -24,7 +24,7 @@ pub struct Covers {
     got: HashMap<u32, Option<Bitmap>>,
     pending: HashSet<u32>,
     /// Covers blended into the wallpaper: by app id and (quantized) wallpaper color.
-    pub fx: std::cell::RefCell<HashMap<(u32, u32), Bitmap>>,
+    pub fx: std::cell::RefCell<crate::iconfx::FxCache>,
 }
 
 /// Where Steam is (its own registry value), if it is installed.
@@ -86,6 +86,15 @@ fn load(ids: Vec<u32>, px: u32) -> bool {
 }
 
 impl Covers {
+    /// Keep library art only while there is still a shortcut to the game.
+    pub fn retain_items<'a>(&mut self, items: impl Iterator<Item = &'a Item>) {
+        if self.got.is_empty() && self.pending.is_empty() { return; }
+        let ids: HashSet<_> = items.filter(|it| !it.link.is_empty()).filter_map(|it| rules::steam_app_id(&it.link)).collect();
+        self.got.retain(|id, _| ids.contains(id));
+        self.pending.retain(|id| ids.contains(id));
+        self.fx.get_mut().retain_icons(|id| ids.contains(&id));
+    }
+
     /// The graphics device is gone: the covers are read again (those that are there).
     pub fn forget(&mut self) {
         self.got.retain(|_, c| c.is_none());
@@ -106,15 +115,11 @@ impl App {
         let id = rules::steam_app_id(&it.link)?;
         let src = self.views.covers.got.get(&id)?.as_ref()?;
         let (q, cq) = crate::iconfx::quantize(c);
-        if let Some(b) = self.views.covers.fx.borrow().get(&(id, q)) {
-            return Some(b.clone());
+        if let Some(b) = self.views.covers.fx.borrow_mut().get(&(id, q, 0)) {
+            return Some(b);
         }
         let b = self.gpu.recolor(src, crate::iconfx::blend_ramp(cq)).map_err(|e| log::warn!("recolor cover: {e}")).ok()?;
-        let mut fx = self.views.covers.fx.borrow_mut();
-        if fx.len() >= 64 {
-            fx.clear();
-        }
-        fx.insert((id, q), b.clone());
+        self.views.covers.fx.borrow_mut().insert_cover(id, q, b.clone());
         Some(b)
     }
 
@@ -137,7 +142,7 @@ impl App {
     /// Covers read (see `request_covers`).
     pub fn apply_covers(&mut self, covers: Vec<(u32, Option<IconImage>)>) {
         for (id, img) in covers {
-            self.views.covers.pending.remove(&id);
+            if !self.views.covers.pending.remove(&id) { continue; }
             let b = img.and_then(|i| self.gpu.bitmap(&i).map_err(|e| log::warn!("cover upload: {e}")).ok());
             self.views.covers.got.insert(id, b);
         }

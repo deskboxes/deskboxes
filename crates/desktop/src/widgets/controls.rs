@@ -118,9 +118,9 @@ impl State {
         }
     }
 
-    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) {
+    pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) -> bool {
         if self.gen != gen {
-            return;
+            return false;
         }
         let (slider, seq) = match snapshot {
             Snapshot::Audio { value, seq, failed } => {
@@ -141,6 +141,7 @@ impl State {
         if pending.is_some_and(|(id, _)| id <= seq) {
             *pending = None;
         }
+        true
     }
 
     fn set(&mut self, slider: Slider, value: u8) -> bool {

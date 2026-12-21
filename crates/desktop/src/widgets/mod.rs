@@ -262,7 +262,7 @@ pub struct WidState {
     weather_wet_panes: RefCell<[[Option<r::Bitmap>; 3]; 2]>,
     weather_rain_layers: RefCell<[[[Option<r::Bitmap>; 3]; 4]; 2]>,
     weather_letters: RefCell<weather::GlassLetters>,
-    /// Bumped by anything that changes what a widget shows besides the time.
+    /// Broad edits and settings changes. Data replies retire only the affected shadows.
     pub gen: u64,
     fetch_gen: u64,
     pub weather: HashMap<String, Fetched<data::Weather>>,
@@ -311,6 +311,79 @@ pub struct WidState {
     pub side: sidebar::SideState,
     /// The wheel's part of a notch left over (a touchpad turns it bit by bit), on which widget.
     wheel: (u32, i32),
+}
+
+/// A data reply changes either a shared service, one location or one photo frame.
+enum WidgetUpdate {
+    Kind(&'static str),
+    Forecast(String),
+    Photo(u32),
+}
+
+/// Include every stored widget so hidden drawings can be retired. Only the
+/// pages currently displayed on a monitor need an immediate repaint.
+fn visit_widget_pages(layout: &MonitorLayout, multi: bool, mut visit: impl FnMut(&Widget, bool)) {
+    use deskboxes_core::screens::{screen_of, shown_on};
+    for w in &layout.widgets { visit(w, true); }
+    for w in &layout.sidebar.widgets { visit(w, layout.sidebar.on); }
+    for (&page, parked) in &layout.parked {
+        if parked.widgets.is_empty() { continue; }
+        let visible = multi && shown_on(layout, screen_of(layout, page)) == Some(page);
+        for w in &parked.widgets { visit(w, visible); }
+    }
+}
+
+fn minute_dependent(w: &Widget) -> bool {
+    match w.kind.as_str() {
+        "clock" | "calendar" | "weather" | "stocks" | "ai" => true,
+        "notes" => on(w, "stamp", false),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+
+    #[test]
+    fn parked_widgets_only_repaint_on_their_visible_monitor() {
+        let widget = |id| Widget { id, kind: "screentime".into(), ..Default::default() };
+        let mut l = MonitorLayout { page: 1, widgets: vec![widget(1)], ..Default::default() };
+        for (id, screen) in [(1, "left"), (2, "left"), (3, "right"), (4, "right")] {
+            l.pages.push(PageMeta { id, screen: screen.into(), ..Default::default() });
+            if id != 1 {
+                l.parked.insert(id, PageContent { widgets: vec![widget(id)], ..Default::default() }.into());
+            }
+        }
+        l.shown.insert("right".into(), 4);
+        l.sidebar.widgets.push(widget(5));
+        let mut seen = Vec::new();
+        visit_widget_pages(&l, true, |w, visible| seen.push((w.id, visible)));
+        seen.sort();
+        assert_eq!(seen, [(1, true), (2, false), (3, false), (4, true), (5, false)]);
+    }
+
+    #[test]
+    fn only_timed_widgets_follow_the_minute() {
+        let mut w = Widget { kind: "clock".into(), ..Default::default() };
+        assert!(minute_dependent(&w));
+        for kind in ["screentime", "photos", "clipboard", "notes"] {
+            w.kind = kind.into();
+            assert!(!minute_dependent(&w));
+        }
+        w.opts.insert("stamp".into(), "1".into());
+        assert!(minute_dependent(&w));
+    }
+
+    #[test]
+    fn stale_and_repeated_service_replies_need_no_frame() {
+        let mut state = screentime::State::default();
+        assert!(!state.got(1, Default::default()));
+        assert!(state.got(0, Default::default()));
+        assert!(!state.got(0, Default::default()));
+        let mut clip = clip::State::default();
+        assert!(!clip.got(0, Default::default()));
+    }
 }
 
 /// How long a price flashes after it changes.
@@ -593,14 +666,22 @@ impl App {
         lk
     }
 
-    /// Every page's widgets' own blurs (for `ensure_backdrops`).
+    /// Include neighboring pages during slides, but only on the monitor that can show them.
     pub fn widget_blurs(&self) -> Vec<i32> {
-        let all = self.layout.widgets.iter().chain(self.layout.sidebar.widgets.iter()).chain(self.layout.parked.values().flat_map(|p| p.widgets.iter()));
+        let screen = deskboxes_core::screens::current(&self.layout);
+        let parked = self.layout.parked.iter()
+            .filter(|(id, _)| !self.multi_screen() || deskboxes_core::screens::screen_of(&self.layout, **id) == screen)
+            .flat_map(|(_, p)| p.widgets.iter());
         let sidebar = &self.layout.sidebar;
+        let here = sidebar.on && (!self.multi_screen() || self.side_screen() == self.cur);
+        let side = sidebar.widgets.iter().filter(|_| here);
+        let mut all = self.layout.widgets.iter().chain(side).chain(parked).peekable();
+        if !here && all.peek().is_none() { return Vec::new(); }
         let blur = sidebar.look.get("blur").and_then(|b| b.parse::<f32>().ok())
-            .filter(|_| sidebar.on && matches!(sidebar.look.get("bg").map(String::as_str), Some("glass" | "scheme")));
+            .filter(|_| here && matches!(sidebar.look.get("bg").map(String::as_str), Some("glass" | "scheme")));
         all.filter(|w| bg_of(w) == Bg::Glass).map(|w| w.opt("blur").parse::<f32>().unwrap_or(60.0))
-            .chain(blur).map(|v| v.clamp(0.0, 200.0).round() as i32).collect()
+            .chain(blur).map(|v| v.clamp(0.0, 200.0).round() as i32)
+            .chain([self.settings.widget_style().blur as i32]).collect()
     }
 
     /// Whether this screen's widget `id` waits with its movement (looked at each second while
@@ -625,6 +706,11 @@ impl App {
             .then(|| crate::anim::monitor_of(self.hwnd));
         self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur, monitor });
         crate::anim::request_frame();
+    }
+
+    /// The reply handler requests a partial frame after all affected widgets are known.
+    fn reply_animation(&self, id: u32, what: &'static str, seconds: f32) {
+        self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds, monitor: None });
     }
 
     /// If multiple displays are moving, follow the last interaction.
@@ -1760,7 +1846,11 @@ impl App {
         self.wid.drawn_at = at;
         let now = Instant::now();
         let seek_due = self.media_seek_deadline(now);
+        // Service demand includes off-page widgets and is identical for every screen.
         let mut services = WidgetServices::default();
+        for w in self.layout.widgets.iter().chain(&self.layout.sidebar.widgets).chain(self.layout.parked.values().flat_map(|p| &p.widgets)) {
+            services.add(w);
+        }
         let (mut any, mut secs, mut media) = (false, false, false);
         // How soon the moving pictures go on, on any screen that shows some.
         let mut step: Option<u64> = None;
@@ -1771,9 +1861,6 @@ impl App {
             if all || second || a.photos_next().is_some_and(|t| now >= t) {
                 a.widget_due();
                 a.forget_gone_widgets();
-            }
-            for w in a.layout.widgets.iter().chain(&a.layout.sidebar.widgets).chain(a.layout.parked.values().flat_map(|p| &p.widgets)) {
-                services.add(w);
             }
             any |= a.shown_widgets().next().is_some();
             media |= a.shown_widgets().any(|w| w.kind == "media");
@@ -1852,8 +1939,8 @@ impl App {
                 a.wid.damage.extend(each.into_iter().filter(|id| !a.wid.unseen.contains(&(cur, *id))));
             }
             if minute {
-                let all: Vec<u32> = a.shown_widgets().map(|w| w.id).collect();
-                a.wid.damage.extend(all);
+                let timed: Vec<_> = a.shown_widgets().filter(|w| minute_dependent(w)).map(|w| w.id).collect();
+                a.wid.damage.extend(timed);
             }
             photo_due = [photo_due, a.photos_next()].into_iter().flatten().min();
         };
@@ -1877,6 +1964,7 @@ impl App {
             self.wid.edit_exit = None;
         }
         self.media_release_previous();
+        self.release_faded_photos(now);
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         if !any && service_due.is_none() {
             self.wid.damage.clear();
@@ -1975,10 +2063,7 @@ impl App {
             *s.weather_letters.get_mut() = Default::default();
         }
         s.photos.retain(|(k, id), _| *k < screens && ids.contains(id));
-        // (A picture faded over is not shown again.)
-        for p in s.photos.values_mut().filter(|p| p.shown_at.is_some_and(|t| t.elapsed().as_secs_f32() > photos::FADE_S)) {
-            p.prev = None;
-        }
+
         s.shadows.get_mut().retain(|(k, id), _| *k < screens && ids.contains(id));
         s.weather_exposure.get_mut().retain(|id, _| ids.contains(id));
         s.note_lays.get_mut().retain(|id, _| ids.contains(id));
@@ -1991,6 +2076,15 @@ impl App {
         s.note_scroll.retain(|id, _| ids.contains(id));
         s.unseen.retain(|(k, id)| *k < screens && ids.contains(id));
         s.stepped.retain(|(k, id), _| *k < screens && ids.contains(id));
+    }
+
+    /// Called after drawing and on timer ticks (including while the desktop is covered).
+    pub(crate) fn release_faded_photos(&mut self, now: Instant) {
+        for p in self.wid.photos.values_mut() {
+            if p.prev.is_some() && p.shown_at.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() >= photos::FADE_S) {
+                p.prev = None;
+            }
+        }
     }
 
     /// This screen's widgets: their sizes kept right, their data asked for when due.
@@ -2008,9 +2102,10 @@ impl App {
         if fix {
             layout::settle(&mut self.layout, &self.grid);
             self.save_soon();
+            self.invalidate();
         }
         self.system_due();
-        let widgets: Vec<Widget> = self.shown_widgets().cloned().collect();
+        let widgets: Vec<Widget> = self.shown_widgets().filter(|w| matches!(w.kind.as_str(), "weather" | "stocks" | "photos")).cloned().collect();
         if widgets.iter().any(|w| matches!(w.kind.as_str(), "weather" | "stocks")) {
             data::watch_network();
         }
@@ -2080,7 +2175,7 @@ impl App {
     }
 
     pub fn widget_got(&mut self, g: Got) {
-        match g {
+        let changed = match g {
             Got::Online => {
                 // (Only what failed: what was fetched keeps its own pace.)
                 let mut any = false;
@@ -2129,13 +2224,13 @@ impl App {
                             .map(|w| w.id)
                             .collect();
                         for id in ids {
-                            self.anim_start(id, "forecast", weather::IN_S);
+                            self.reply_animation(id, "forecast", weather::IN_S);
                         }
-                        self.others_dirty = true;
                         self.widget_due_all(true);
                     }
                     Err(x) => e.err = Some(x),
                 }
+                WidgetUpdate::Forecast(key)
             }
             Got::Quotes { key, gen, partial, res } => {
                 let Some(e) = self.wid.quotes.get_mut(&key).filter(|e| e.gen == gen) else { return };
@@ -2164,18 +2259,28 @@ impl App {
                                 .map(|w| w.id)
                                 .collect();
                             for id in ids {
-                                self.anim_start(id, "chart", stocks::DRAW_S);
+                                self.reply_animation(id, "chart", stocks::DRAW_S);
                             }
                         }
-                        self.others_dirty = true;
                         self.widget_due_all(true);
                     }
                     Err(x) => e.err = Some(x),
                 }
+                // Quote flashes are shared by symbol across different watch lists.
+                WidgetUpdate::Kind("stocks")
             }
-            Got::PhotoList { id, gen, files } => self.photos_listed(id, gen, files),
-            Got::Photo { id, gen, path, px, fill, img } => self.photo_decoded(id, gen, path, px, fill, img),
-            Got::Media { now, art } => self.media_got(now, art),
+            Got::PhotoList { id, gen, files } => {
+                self.photos_listed(id, gen, files);
+                WidgetUpdate::Photo(id)
+            }
+            Got::Photo { id, gen, path, px, fill, img } => {
+                self.photo_decoded(id, gen, path, px, fill, img);
+                WidgetUpdate::Photo(id)
+            }
+            Got::Media { now, art } => {
+                self.media_got(now, art);
+                WidgetUpdate::Kind("media")
+            }
             Got::Ai(result) => {
                 let found = self.wid.ai.found();
                 self.wid.ai.got(result);
@@ -2184,18 +2289,49 @@ impl App {
                     return;
                 }
                 self.widget_due_all(false);
+                WidgetUpdate::Kind("ai")
             }
-            Got::Controls(gen, snapshot) => self.wid.controls.got(gen, snapshot),
-            Got::Clipboard(gen, snapshot) => self.wid.clip.got(gen, snapshot),
-            Got::Screentime(gen, snapshot) => self.wid.screentime.got(gen, snapshot),
+            Got::Controls(gen, snapshot) => {
+                if !self.wid.controls.got(gen, snapshot) { return; }
+                WidgetUpdate::Kind("controls")
+            }
+            Got::Clipboard(gen, snapshot) => {
+                if !self.wid.clip.got(gen, snapshot) { return; }
+                WidgetUpdate::Kind("clipboard")
+            }
+            Got::Screentime(gen, snapshot) => {
+                if !self.wid.screentime.got(gen, snapshot) { return; }
+                WidgetUpdate::Kind("screentime")
+            }
             Got::Github(gen, snapshot) => {
                 self.wid.github.got(gen, snapshot);
                 self.widget_due_all(false);
+                WidgetUpdate::Kind("github")
             }
             Got::GithubToken(gen, token) => return self.github_token_got(gen, token),
-        }
-        self.wid.gen += 1;
-        self.invalidate();
+        };
+        self.damage_reply(changed);
+    }
+
+    fn damage_reply(&mut self, changed: WidgetUpdate) {
+        // Invalidate cached drawings on parked pages too, without waking a hidden page.
+        // Widget IDs are unique across screens. A slide or drag already requests a full frame.
+        let mut damage = std::collections::BTreeSet::new();
+        let mut shadows = self.wid.shadows.borrow_mut();
+        visit_widget_pages(&self.layout, self.multi_screen(), |w, shown| {
+            let affected = match &changed {
+                WidgetUpdate::Kind(kind) => w.kind == *kind,
+                WidgetUpdate::Photo(id) => w.id == *id,
+                WidgetUpdate::Forecast(key) => w.kind == "weather" && self.weather_key(w).is_some_and(|k| k.0 == *key),
+            };
+            if affected {
+                for screen in 0..self.screens.len().max(1) { shadows.remove(&(screen, w.id)); }
+                if shown { damage.insert(w.id); }
+            }
+        });
+        self.wid.damage.extend(damage);
+        // Rescheduling a service can also have advanced an unrelated clock or animation.
+        if !self.wid.damage.is_empty() { crate::anim::request_widgets(); }
     }
 
     // ---------------------------------------------------------------- Settings

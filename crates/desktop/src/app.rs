@@ -591,7 +591,7 @@ pub struct App {
     pub icon_dip: f32,
     pub icon_px: u32,
     pub items: FastMap<ItemKey, Item>,
-    /// Bumped whenever `items` changes (cached orders and layouts check it).
+    /// Inventory and metadata changes, excluding thumbnail arrivals.
     pub items_gen: u64,
     /// Bumped whenever layout boxes/loose items change (`layout_changed`).
     pub layout_gen: u64,
@@ -661,7 +661,7 @@ pub struct App {
     /// Our icons being dragged through OLE (out of our window and maybe back): keys and start.
     pub own_drag: Option<(Vec<ItemKey>, Pt)>,
     /// Desktop labels pre-rendered with their shadow (same keys as `labels`).
-    pub label_bmps: FastMap<(ItemKey, bool, i32), deskboxes_render::Shadow>,
+    pub label_bmps: crate::draw::ShadowCache,
     /// Labels whose shadow is to be made (`make_shadows`), and their keys.
     pub shadow_queue: Vec<((ItemKey, bool, i32), deskboxes_render::TextLayout, f32, f32)>,
     pub shadow_queued: FastSet<(ItemKey, bool, i32)>,
@@ -2272,24 +2272,21 @@ impl App {
             blurs.push(crate::iconfx::BLEND_BLUR);
         }
         blurs.push(self.settings.default_style.blur as i32);
-        if !self.layout.widgets.is_empty() || self.layout.sidebar.on || self.layout.parked.values().any(|p| !p.widgets.is_empty()) {
-            blurs.push(self.settings.widget_style().blur as i32);
-        }
         blurs.extend(self.widget_blurs());
         blurs.retain(|b| *b >= 1);
         blurs.sort();
         blurs.dedup();
         self.backdrops.retain(|k, _| blurs.contains(k));
         let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
+        blurs.retain(|b| !self.backdrops.contains_key(b));
+        if blurs.is_empty() { return; }
+        let base = match self.gpu.wallpaper_base(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, self.backdrop_down) {
+            Ok(b) => b,
+            Err(e) => { log::warn!("wallpaper base: {e}"); return; }
+        };
         let mut made = false;
         for b in blurs {
-            if self.backdrops.contains_key(&b) {
-                continue;
-            }
-            match self
-                .gpu
-                .blurred_wallpaper(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, self.backdrop_down, b as f32 * self.scale)
-            {
+            match self.gpu.blurred_bitmap(&base, b as f32 * self.scale / self.backdrop_down as f32) {
                 Ok(bm) => {
                     self.backdrops.insert(b, bm);
                     made = true;
@@ -2297,6 +2294,7 @@ impl App {
                 Err(e) => log::warn!("backdrop blur {b}: {e}"),
             }
         }
+        drop(base);
         if made {
             self.gpu.trim();
         }
@@ -2915,9 +2913,9 @@ impl App {
             return;
         }
         self.labels.retain(|k, _| !keys.contains(&k.0));
-        self.label_bmps.retain(|k, _| !keys.contains(&k.0));
+        self.label_bmps.forget(keys);
         for s in &mut self.screens {
-            s.label_bmps.retain(|k, _| !keys.contains(&k.0));
+            s.label_bmps.forget(keys);
         }
         self.label_widths.retain(|k, _| !keys.contains(k));
     }
@@ -4661,6 +4659,9 @@ impl App {
         }
         stale.extend(self.items.keys().filter(|k| !new_items.contains_key(*k)).cloned());
         self.items = new_items;
+        self.views.picture_keys = None;
+        self.search.categories.clear();
+        self.views.covers.retain_items(self.items.values());
         self.capture_appearing(&old, first);
         self.items_gen += 1;
         self.shown_cache.borrow_mut().clear();
@@ -9815,6 +9816,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::IconCacheStep(s) => app.icon_cache_step(s),
                         Ev::PicturesPending(on) => {
                             app.pictures_pending = on;
+                            if !on { app.views.picture_keys = None; }
                             app.pictures_asked = 0;
                             if on {
                                 app.invalidate();

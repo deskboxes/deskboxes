@@ -397,7 +397,7 @@ impl App {
                 st.next_at = Some(now + Duration::from_secs(wait));
             }
         }
-        self.widget_tick();
+        self.widget_due_all(true);
     }
 
     /// The picture `by` after (before) the one shown.

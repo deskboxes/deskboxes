@@ -78,6 +78,47 @@ const CHIPS: [(&str, S); 9] = [
     ("weblinks", S::ChipWeb),
 ];
 
+/// Keep the same category rules as sorting, including Games taking precedence over Apps.
+fn chip_mask(it: &Item) -> u16 {
+    let mut mask = 0;
+    let matches = rules::category_matcher(it);
+    for (i, (cat, _)) in CHIPS.iter().enumerate() {
+        if matches(cat) && (*cat != "programs" || !matches("games")) {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+fn count_chips(
+    items: &deskboxes_core::fast::FastMap<ItemKey, Item>,
+    cache: &mut deskboxes_core::fast::FastMap<ItemKey, u16>,
+    found: &mut Vec<(ItemKey, u32)>,
+    filter: Option<&str>,
+) -> [usize; CHIPS.len()] {
+    let mut counts = [0; CHIPS.len()];
+    if cache.is_empty() { cache.reserve(found.len()); }
+    let selected = CHIPS.iter().position(|(cat, _)| Some(*cat) == filter);
+    found.retain(|(k, _)| {
+        let mask = match cache.get(k) {
+            Some(m) => *m,
+            None => {
+                let Some(it) = items.get(k) else { return false };
+                let m = chip_mask(it);
+                cache.insert(k.clone(), m);
+                m
+            }
+        };
+        let mut bits = mask;
+        while bits != 0 {
+            counts[bits.trailing_zeros() as usize] += 1;
+            bits &= bits - 1;
+        }
+        selected.is_none_or(|i| mask & (1 << i) != 0)
+    });
+    counts
+}
+
 /// Something in the panel the pointer can be on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelCtl {
@@ -162,6 +203,8 @@ pub struct Search {
     /// Names folded for matching, kept between keystrokes: per icon, the display name and file
     /// name they were made from, the display name's and the file name's (None: it folds the same).
     pub folded: std::collections::HashMap<ItemKey, FoldedName>,
+    // A scan replaces item metadata. A thumbnail alone cannot change categories.
+    pub(crate) categories: deskboxes_core::fast::FastMap<ItemKey, u16>,
 }
 
 /// An icon's names, folded for matching.
@@ -210,6 +253,7 @@ impl Default for Search {
             highlights: Default::default(),
             guides: vec![],
             folded: Default::default(),
+            categories: Default::default(),
         }
     }
 }
@@ -892,15 +936,11 @@ impl App {
         let mut found: Vec<(ItemKey, u32)> = seen.into_iter().filter_map(|k| score(&k).map(|s| (k, s))).collect();
         self.search.folded = folded;
         // The type filters that would find something, with how many. Games are not Apps too.
-        let is = |k: &ItemKey, cat: &str| self.items.get(k).is_some_and(|it| rules::in_category(it, cat) && (cat != "programs" || !rules::in_category(it, "games")));
-        for (cat, _) in CHIPS {
-            let n = found.iter().filter(|(k, _)| is(k, cat)).count();
+        let counts = count_chips(&self.items, &mut self.search.categories, &mut found, filter);
+        for ((cat, _), n) in CHIPS.into_iter().zip(counts) {
             if n > 0 || filter == Some(cat) {
                 self.search.chips.push((cat, n));
             }
-        }
-        if let Some(cat) = filter {
-            found.retain(|(k, _)| is(k, cat));
         }
         // Best first; equals keep their reading order.
         found.sort_by(|a, b| b.1.cmp(&a.1));

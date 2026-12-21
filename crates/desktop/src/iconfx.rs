@@ -237,6 +237,10 @@ impl FxCache {
                 self.bytes -= size;
             }
         }
+        self.store(k, b, n);
+    }
+
+    fn store(&mut self, k: (u32, u32, u8), b: deskboxes_render::Bitmap, n: usize) {
         self.tick += 1;
         if let Some((_, old, _)) = self.map.insert(k, (b, n, self.tick)) {
             self.bytes -= old;
@@ -247,6 +251,27 @@ impl FxCache {
     pub fn clear(&mut self) {
         self.map.clear();
         self.bytes = 0;
+    }
+
+    // Covers are trimmed after recording all screens, so even a working set
+    // larger than the budget never evicts itself halfway through a frame.
+    pub fn insert_cover(&mut self, id: u32, color: u32, b: deskboxes_render::Bitmap) {
+        let sz = unsafe { b.GetPixelSize() };
+        self.store((id, color, 0), b, sz.width as usize * sz.height as usize * 4);
+    }
+
+    pub fn tick(&self) -> u64 { self.tick }
+
+    pub fn trim_covers(&mut self, before: u64) {
+        const BUDGET: usize = 24 << 20;
+        if self.bytes <= BUDGET || before == self.tick { return; }
+        let mut cold: Vec<_> = self.map.iter().filter(|(_, (_, _, t))| *t <= before).map(|(k, (_, n, t))| (*t, *k, *n)).collect();
+        cold.sort_unstable();
+        for (_, k, n) in cold {
+            if self.bytes <= BUDGET * 3 / 4 { break; }
+            self.map.remove(&k);
+            self.bytes -= n;
+        }
     }
 
     /// Let go of the recolored copies of icons no longer in use.
