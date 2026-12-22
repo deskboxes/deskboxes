@@ -28,6 +28,8 @@ namespace dbx
     // The places found for a widget's place search on Settings' Widgets page: `data` =
     // { box (the widget), query, list: [{ name, area }] }. Shown as the search box's suggestions.
     void ShowPlaces(winrt::Windows::Data::Json::JsonObject const& data);
+    // What was just removed or reset in Settings can be put back: its Undo bar.
+    void UndoReady();
     // Settings, a color picker or a dialog is open (the host is not recycled meanwhile).
     bool HostWindowsOpen();
 }

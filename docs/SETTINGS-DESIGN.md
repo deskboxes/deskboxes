@@ -32,7 +32,7 @@ The best existing examples: **Default box looks** (preview, style, then details)
 ## Numbers
 
 - `NumSlider` shows, left to right: the reset button, the value with its unit, the slider.
-- Units: `%` without a space; `px` after a no-break space. Opacity, strength and darkness are percents.
+- Units: `%` without a space; `px` after a no-break space. Transparency, strength and darkness are percents. A background is set by its transparency (0% is solid), never by its opacity.
 - Steps: 1 for `px` and fine percents, 0.5 for line widths, 5 for transparency and blur.
 - The reset button shows only while the value is not the default and the slider is enabled. Defaults
   come from the core (`defaults` in `send_settings`), never from numbers typed in the page. A value
@@ -67,6 +67,8 @@ where there is one), the page's main cards, then sections.
 - Put an action that removes something last.
 - A page may have its own layout (Home's tiles, the gallery) if it uses these styles, spacing
   and corners: 4 for cards and controls, 8 for pictures and tiles.
+- Home's feature tiles are at most three to a row (two below 840, one below 480), so a larger window
+  makes the pictures larger. Their height fits the longest text at that width.
 
 ## Appearance
 
@@ -154,6 +156,8 @@ A wide page is never touched. Text wraps; it is not cut off, except names that c
   check that it fits.
 - Use a dialog only for what cannot be undone or needs an answer. The button repeats the verb
   ("Delete page"), the safe choice is Cancel, at the right. What Ctrl+Z undoes has no dialog.
+- The same thing has the same name on every page: Transparency, Background blur, Corner rounding,
+  Outline, Outline width, Color palette.
 - A state that needs attention is an `InfoBar` under the card it is about.
 
 ## Accessibility

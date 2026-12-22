@@ -828,7 +828,7 @@ namespace dbx
             x += Card(L"&#xE9D9;", Str(L"telemetry"), Str(telBeta ? L"telemetryBetaDesc" : L"telemetryDesc"), Toggle(L"Telemetry", tel.GetNamedBoolean(L"on", false), !telBeta));
             x += Card(L"&#xE943;", Str(L"telemetrySent"), Str(L"telemetrySentDesc"), Btn(L"TelemetrySent", Str(L"telemetrySentButton")));
             x += Card(L"&#xE72E;", Str(L"telemetryPolicy"), L"",
-                      L"<HyperlinkButton AutomationProperties.Name=\"" + Str(L"telemetryPolicy") + L"\" Content=\"PRIVACY.md\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
+                      L"<HyperlinkButton AutomationProperties.Name=\"" + Str(L"telemetryPolicy") + L"\" Content=\"" + Str(L"telemetryPolicyOpen") + L"\" NavigateUri=\"https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md\"/>");
             x += Section(Str(L"advancedHead"));
             // (Being rebuilt: the step it is at, and a bar in place of the button.)
             {
@@ -2115,7 +2115,7 @@ namespace dbx
             auto& x = layout.rows;
             x = IconSample() + Section(Str(L"lookStyle"));
             x += Card(L"&#xE790;", Str(L"tint"), Str(L"tintDesc"), TintBox(L"IconTint", ic.GetNamedString(L"tint", L"").c_str(), false));
-            x += Card(L"&#xE706;", Str(L"tintStrength"), L"",
+            x += Card(L"&#xE706;", Str(L"tintStrength"), Str(L"tintStrengthDesc"),
                       Percent(L"IconTintS", ic.GetNamedNumber(L"tintStrength", 1.0), Def(L"icons", L"tintStrength", 1.0), 10));
             layout.Customize(L"IconScopeGrp", L"&#xE7F4;", L"lookIconScope");
             x += Card(L"&#xE7F4;", Str(L"iconsDesktop"), Str(L"iconsDesktopDesc"), Toggle(L"IconDesk", ic.GetNamedBoolean(L"desktop", false)));
@@ -2197,7 +2197,7 @@ namespace dbx
             auto& x = layout.rows;
             x = BlendSample() + Section(Str(L"lookStyle"));
             x += Card(L"&#xE81E;", Str(L"blend"), Str(L"blendDesc"), Toggle(L"IconBlend", ic.GetNamedBoolean(L"blend", false)));
-            x += Card(L"&#xE706;", Str(L"blendStrength"), L"",
+            x += Card(L"&#xE706;", Str(L"blendStrength"), Str(L"blendStrengthDesc"),
                       Percent(L"IconBlendS", ic.GetNamedNumber(L"blendStrength", 0.8), Def(L"icons", L"blendStrength", 0.8), 10));
             layout.Customize(L"BlendScopeGrp", L"&#xE7F4;", L"lookIconScope");
             x += Card(L"&#xE7F4;", Str(L"iconsDesktop"), Str(L"iconsDesktopDesc"), Toggle(L"IconDesk", ic.GetNamedBoolean(L"desktop", false)));
@@ -2668,7 +2668,7 @@ namespace dbx
         // samples, keeping the wallpaper and icon positions fixed throughout.
         std::wstring BlendSample()
         {
-            std::wstring x = LR"(<Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" AutomationProperties.AccessibilityView="Raw"><Grid Width="928" Height="522">)";
+            std::wstring x = LR"(<Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" AutomationProperties.AccessibilityView="Raw"><Grid Width="1000" Height="562.5">)";
             x += Pic(L"blend", L"");
             for (auto prefix : { L"blended", L"icons_only" })
                 for (auto suffix : { L"40", L"", L"100" })
@@ -2895,7 +2895,7 @@ namespace dbx
             }
             // Features.
             x += Section(Str(L"navFeatures"));
-            // The tiles fill the row (Wire sets ItemWidth from the width; at least 220 each), so
+            // The tiles fill the row (Wire sets ItemWidth from the width; about 240 to 480 each), so
             // their right edge lines up with the banner's. The -8 takes back the last one's gap.
             x += L"<VariableSizedWrapGrid x:Name=\"Tiles\" Orientation=\"Horizontal\" ItemWidth=\"230\" ItemHeight=\"228\" Margin=\"0,0,-8,0\">";
             // How many of a feature there are, beside its name (none: nothing shown).
@@ -3120,7 +3120,8 @@ namespace dbx
                 std::wstring name = std::wstring(L"Menu_") + n.key;
                 bool opacity = wcscmp(n.key, L"opacity") == 0;
                 return Card(n.glyph, Str(n.title), opacity ? Str(L"menuOpacityDesc") : L"",
-                            opacity ? Percent(name, v, d, n.lo, n.hi, n.step, m.GetNamedBoolean(L"blur", true))
+                            // (Kept as an opacity, shown as transparency, as for boxes.)
+                            opacity ? Percent(name, 1.0 - v, 1.0 - d, 100 - n.hi, 100 - n.lo, n.step, m.GetNamedBoolean(L"blur", true))
                                     : NumSlider(name, v, n.lo, n.hi, n.step, L"px", d));
             };
             layout.Customize(L"MenuShapeGrp", L"&#xE71A;", L"menuSecShape");
@@ -3425,8 +3426,8 @@ namespace dbx
                 return L"<TextBlock Text=\"" + Str(p->hero) + L"\" Style=\"{StaticResource DbxNoteTextStyle}\" Margin=\"1,0,0,16\"/>";
             // The picture as wide as the page (its clip playing; see WireClip), scaled down with
             // the window, and what the feature does under it.
-            return L"<StackPanel Spacing=\"12\" Margin=\"0,0,0,20\"><Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\" MaxWidth=\"928\">" +
-                   Pic(p->pic, L"Width=\"928\" Height=\"522\"", L"8", p->pic, L"hero") +
+            return L"<StackPanel Spacing=\"12\" Margin=\"0,0,0,20\"><Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\" MaxWidth=\"1000\">" +
+                   Pic(p->pic, L"Width=\"1000\" Height=\"562.5\"", L"8", p->pic, L"hero") +
                    L"</Viewbox><Grid ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>" +
                    SettingsIcon(p->tag, 32, L"Top") +
                    L"<TextBlock Grid.Column=\"1\" Text=\"" + Str(p->hero) + L"\" TextWrapping=\"Wrap\" Style=\"{StaticResource BodyTextBlockStyle}\"/></Grid></StackPanel>";
@@ -4006,14 +4007,20 @@ namespace dbx
             t.Start();
         }
 
+        // What the Undo bar says once the core has removed or reset it (UndoReady), and in which
+        // window it was asked for.
+        const wchar_t* g_undoKey = nullptr;
+        State* g_undoIn = nullptr;
+
         // A button that removes or resets something: asked first, then done, then (`undone`)
-        // offered back on the Undo bar.
+        // offered back on the Undo bar, if the core did it.
         void OnConfirm(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* ask, const wchar_t* body, const wchar_t* ok, const wchar_t* undone, std::function<void()> act)
         {
             auto b = Find<muxc::Button>(root, name);
             if (!b) return;
             b.Click(Here([ask, body, ok, undone, act](auto&&, auto&&)
                 {
+                    State* in = g_cur;
                     JsonObject d;
                     auto put = [&](const wchar_t* k, const wchar_t* key) { d.SetNamedValue(k, JsonValue::CreateStringValue(key ? Unesc(Str(key)) : L"")); };
                     d.SetNamedValue(L"kind", JsonValue::CreateStringValue(L"confirm"));
@@ -4021,12 +4028,13 @@ namespace dbx
                     put(L"body", body);
                     put(L"ok", ok);
                     put(L"cancel", L"dlgCancel");
-                    ShowDialog(d, [undone, act](JsonObject r)
+                    ShowDialog(d, [undone, act, in](JsonObject r)
                         {
                             if (!r.GetNamedBoolean(L"ok", false)) return;
                             FlushWaiting();
+                            g_undoKey = undone;
+                            g_undoIn = in;
                             act();
-                            if (undone) ShowUndoBar(undone);
                         });
                 }));
         }
@@ -4807,10 +4815,10 @@ namespace dbx
 
             for (auto const& n : kMenuNumbers)
             {
-                double scale = wcscmp(n.key, L"opacity") == 0 ? 100.0 : 1.0;
-                OnSlider(root, std::wstring(L"Menu_") + n.key, [key = n.key, scale](double v)
+                bool opacity = wcscmp(n.key, L"opacity") == 0;
+                OnSlider(root, std::wstring(L"Menu_") + n.key, [key = n.key, opacity](double v)
                 {
-                    auto value = JsonValue::CreateNumberValue(v / scale);
+                    auto value = JsonValue::CreateNumberValue(opacity ? 1.0 - v / 100.0 : v);
                     MenuData().SetNamedValue(key, value);
                     Send(L"menu", 0, key, value);
                     PaintMenu();
@@ -7021,13 +7029,29 @@ namespace dbx
                         {
                             auto w = s.as<muxc::VariableSizedWrapGrid>();
                             double width = e.NewSize().Width;
-                            int n = std::max(1, (int)(width / 220));
+                            // (Three to a row at most: a larger window makes them larger, not more.)
+                            int n = width >= 840 ? 3 : width >= 480 ? 2 : 1;
                             double item = std::floor(width / n);
                             if (std::abs(w.ItemWidth() - item) > 0.5) w.ItemWidth(item);
                             // The tile has an 8 DIP gap and 1 DIP stroke on each side.
-                            // Reserve two lines each for the title and description.
-                            double scale = winrt::Windows::UI::ViewManagement::UISettings().TextScaleFactor();
-                            double height = std::ceil((item - 10) * 9 / 16 + 32 + 72 * scale);
+                            // Under the picture, room for the longest text at this width.
+                            auto tall = [](std::wstring const& text, double size, double line, bool strong, double across)
+                            {
+                                muxc::TextBlock b;
+                                b.Text(winrt::hstring(Unesc(text)));
+                                b.FontSize(size);
+                                b.LineHeight(line);
+                                if (strong) b.FontWeight(winrt::Microsoft::UI::Text::FontWeights::SemiBold());
+                                b.TextWrapping(mux::TextWrapping::Wrap);
+                                b.MaxLines(2);
+                                b.Measure({ (float)std::max(40.0, across), std::numeric_limits<float>::infinity() });
+                                return (double)b.DesiredSize().Height;
+                            };
+                            double text = 0;
+                            for (auto const& t : kTiles)
+                                // (Beside the title: its margins, and a switch or a count and an arrow.)
+                                text = std::max(text, tall(Str(t.title), 14, 20, true, item - 10 - 24 - (t.scope ? 48 : 60)) + tall(Str(t.desc), 12, 16, false, item - 10 - 28));
+                            double height = std::ceil((item - 10) * 9 / 16 + 10 + 10 + 2 + 12 + text);
                             if (std::abs(w.ItemHeight() - height) > 0.5) w.ItemHeight(height);
                         }));
                 // Home: tiles open their page; switches; quick actions.
@@ -9311,6 +9335,13 @@ namespace dbx
             if (fresh) DragTest();
         }
         Log(L"settings %s (%u boxes) in %.0f ms", fresh ? L"opened" : L"refreshed", g.data.GetNamedArray(L"boxes", JsonArray()).Size(), NowMs() - t0);
+    }
+
+    void UndoReady()
+    {
+        if (!g_undoKey || !g_undoIn) return;
+        UseState u(g_undoIn);
+        ShowUndoBar(std::exchange(g_undoKey, nullptr));
     }
 
     void ShowPlaces(JsonObject const& data)

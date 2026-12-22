@@ -534,6 +534,8 @@ namespace dbx
             }
             else if (t == L"places")
                 ShowPlaces(o);
+            else if (t == L"undoReady")
+                UndoReady();
             else if (t == L"quit")
             {
                 Log(L"quit requested");
@@ -681,7 +683,9 @@ namespace dbx
                 OVERLAPPED ov{}; ov.hEvent = readEv;
                 DWORD n = 0;
                 BOOL c = ConnectNamedPipe(g_pipe, &ov);
-                connected = c || GetLastError() == ERROR_PIPE_CONNECTED || (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult(g_pipe, &ov, &n, TRUE));
+                connected = c || GetLastError() == ERROR_PIPE_CONNECTED || (GetLastError() == ERROR_IO_PENDING && GetOverlappedResultEx(g_pipe, &ov, &n, 60000, FALSE));
+                // (No core within a minute, twice what it tries for: it ended while this started.)
+                if (!connected && CancelIoEx(g_pipe, &ov)) GetOverlappedResult(g_pipe, &ov, &n, TRUE);
             }
             if (!connected) Log(L"pipe connect failed (%lu)", GetLastError());
             else
