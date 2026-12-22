@@ -50,8 +50,24 @@ impl App {
         }
         self.items_gen += 1;
         let mut last = "";
+        let mut zoomed = 1.0;
         let mut targets = Vec::new();
         for (i, f) in data["frames"].as_array().unwrap().iter().enumerate() {
+            // A scene with room to spare is drawn larger ("zoom"): its rectangles are on a canvas
+            // that much smaller than 640 x 360.
+            let zoom = f["zoom"].as_f64().unwrap_or(1.0) as f32;
+            let (cw, ch) = (640. / zoom, 360. / zoom);
+            self.scale = 2.0 * zoom;
+            self.size_dip = (cw, ch);
+            self.work = Rect::new(0., 0., cw, ch);
+            if zoom != zoomed {
+                self.backdrops.clear();
+                *self.wall_grid.get_mut() = None;
+                // (The labels' shadows are pictures at the scale they were made for.)
+                self.labels.clear();
+                self.clear_label_bmps_all();
+                zoomed = zoom;
+            }
             let path = f["wall"].as_str().unwrap();
             if path != last {
                 let (bmp, sz) = self.gpu.load_image_scaled(path, 1.)?;
@@ -72,7 +88,7 @@ impl App {
             self.grid.cell_w = 80.;
             self.grid.cell_h = 94.;
             self.icon_dip = 48.;
-            self.icon_px = 96;
+            self.icon_px = (96. * zoom).round() as _;
             self.settings.icons.blend = f["blend"] == true;
             self.settings.icons.blend_boxes = f["icons_only"] != true;
             self.settings.privacy.on = f["privacy"] == true;
@@ -151,10 +167,13 @@ impl App {
             for widget in &self.layout.widgets {
                 marks.insert(widget.kind.clone(), self.widget_rect(widget));
             }
+            for r in marks.values_mut() {
+                *r = Rect::new(r.x * zoom, r.y * zoom, r.w * zoom, r.h * zoom);
+            }
             targets.push(marks);
             self.make_shadows();
-            let list = r::List::new(&self.gpu.rdc, 640., 360., |dc| self.paint(dc))?;
-            let pixels = list.pixels(&self.gpu, 2., 1280, 720)?;
+            let list = r::List::new(&self.gpu.rdc, cw, ch, |dc| self.paint(dc))?;
+            let pixels = list.pixels(&self.gpu, self.scale, 1280, 720)?;
             std::fs::write(dir.join(format!("{i}.bgra")), pixels)?;
         }
         std::fs::write(dir.join("targets.json"), serde_json::to_vec(&targets)?)?;

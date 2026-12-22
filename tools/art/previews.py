@@ -133,7 +133,8 @@ def scenes(light):
             ),
         )
     for i, tab in enumerate(["tabs", "tabs2", "tabs3"]):
-        group = box("Apps", APPS, 120, 59, 400)
+        # Four columns of 80 and the box's own margins: no room beside the icons.
+        group = box("Apps", APPS, 90, 26, 332, 235)
         for j, (title, items, color) in enumerate(
             [
                 ("Work", DOCS + " Resume Data", blue),
@@ -149,8 +150,8 @@ def scenes(light):
                 }
             )
         group["active_tab"] = i
-        add(tab, "tabs", group)
-        add(tab + "Hover", "tabs", group, tab_hover=(i + 1) % 3)
+        add(tab, "tabs", group, zoom=1.25)
+        add(tab + "Hover", "tabs", group, zoom=1.25, tab_hover=(i + 1) % 3)
     library = box("Library", AZ, 140, 22, 360, 316, az=True)
     add("az", "az", library)
     for j, (start, end) in enumerate([("A", "C"), ("C", "P"), ("P", "A")]):
@@ -352,7 +353,7 @@ def render(light):
             )
         )
         args = [
-            str(ROOT / "target/debug/deskboxes.exe"),
+            str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug/deskboxes.exe"),
             "--window",
             "--desktop-dir",
             str(files),
@@ -913,7 +914,7 @@ def animation(name, light):
                 stops.append(
                     (click - 6, point(tab, "tab201-" + str(n)), [click], click + 15)
                 )
-            im = follow(im, f, (521, 126), stops)
+            im = follow(im, f, (548, 140), stops)
         elif name == "folder":
             im = mix(im, pic("folderHover"), at(f, 23, 4))
             im = mix(im, pic("inside"), at(f, 41, 6))
