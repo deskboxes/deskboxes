@@ -78,6 +78,23 @@ pub fn reconcile(l: &mut MonitorLayout, present: &[ItemKey], g: &Grid) -> bool {
     reconcile_with_grids(l, present, |_| *g)
 }
 
+/// `present` and every icon placed on any page: what a listing that lacks a folder is reconciled
+/// with, so that the folder's icons are not taken for deleted.
+pub fn with_placed(l: &MonitorLayout, present: &[ItemKey]) -> Vec<ItemKey> {
+    let mut seen: HashSet<ItemKey> = present.iter().cloned().collect();
+    let mut all = present.to_vec();
+    // (A folder box's items are not desktop items.)
+    let mut boxes: Vec<&crate::model::BoxModel> = l.boxes.iter().collect();
+    let mut loose: Vec<&ItemKey> = l.loose.keys().collect();
+    for c in l.parked.values() {
+        boxes.extend(&c.boxes);
+        loose.extend(c.loose.keys());
+    }
+    let boxed = boxes.into_iter().filter(|b| !b.is_folder()).flat_map(|b| b.tabs.iter().flat_map(|t| t.items.iter()));
+    all.extend(loose.into_iter().chain(boxed).filter(|k| seen.insert((*k).clone())).cloned());
+    all
+}
+
 /// Reconcile with the grid of each page's monitor. The active page receives new items.
 pub fn reconcile_with_grids(l: &mut MonitorLayout, present: &[ItemKey], grid: impl Fn(u32) -> Grid) -> bool {
     let g = &grid(l.page);
@@ -1202,6 +1219,26 @@ mod tests {
         assert_eq!(l.loose[&k[3]], Cell { col: 0, row: 4 });
         assert_eq!(l.loose[&k[4]], Cell { col: 3, row: 0 });
         assert_eq!(l.loose.len(), 6);
+    }
+
+    #[test]
+    fn a_folder_missing_from_a_listing_keeps_its_icons_places() {
+        let (g, k) = (grid(), keys(6));
+        let mut l = MonitorLayout::default();
+        reconcile(&mut l, &k[..5], &g);
+        let b = create_box(&mut l, Rect::new(450.0, 100.0, 150.0, 200.0), "A", BoxStyle::default());
+        move_to_box(&mut l, &k[..2], b, None);
+        let was = l.clone();
+        // Listed: one of the loose icons, and a new one. The rest are in a folder that is away.
+        let listed = [k[2].clone(), k[5].clone()];
+        let all = with_placed(&l, &listed);
+        assert!(reconcile(&mut l, &all, &g));
+        assert_eq!(l.boxes, was.boxes);
+        assert!(was.loose.iter().all(|(k, c)| l.loose.get(k) == Some(c)));
+        assert!(l.loose.contains_key(&k[5]));
+        // A listing taken for whole does let go of them.
+        assert!(reconcile(&mut l, &listed, &g));
+        assert!(l.boxes[0].tabs[0].items.is_empty());
     }
 
     #[test]

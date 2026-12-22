@@ -1122,6 +1122,9 @@ impl App {
     /// from the disk leave every page.
     pub fn reconcile_pages(&mut self, present: &[ItemKey]) -> bool {
         use deskboxes_core::{layout, screens as scr};
+        // (A desktop folder is away: what is placed and not listed is not deleted.)
+        let all = (!self.desktop_whole).then(|| layout::with_placed(&self.layout, present));
+        let present = all.as_deref().unwrap_or(present);
         let main = if self.multi_screen() { &self.screens[0].mon.id } else { scr::current(&self.layout) };
         let page = if self.pages_on() && self.settings.pages.new_files == "first" {
             scr::pages_of(&self.layout, main).first().copied()
@@ -1136,6 +1139,15 @@ impl App {
         pg::with_page(&mut self.layout, page, |l| {
             layout::reconcile_with_grids(l, present, |p| grids.get(&p).copied().unwrap_or(fallback))
         }).unwrap_or(false)
+    }
+
+    /// The grid of the screen that page `page` is on.
+    pub fn grid_of_page(&self, page: u32) -> Grid {
+        let screen = self.layout.pages.iter().find(|p| p.id == page).and_then(|p| self.screens.iter().position(|s| s.mon.id == p.screen));
+        match screen {
+            Some(i) if i != self.cur => self.screens[i].grid,
+            _ => self.grid,
+        }
     }
 
     /// Cells of the icons dragged, on the page shown or the one they came from.

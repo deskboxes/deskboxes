@@ -1301,13 +1301,17 @@ pub fn run(init: Init) -> i32 {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        // One setup window at a time.
-        let _mutex = windows::Win32::System::Threading::CreateMutexW(None, true, w!(r"Local\DeskboxesSetup"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        // One setup at a time: its window to the front, or an update installing now finishes first.
+        let mut alone = ops::only_setup(0);
+        if alone.is_none() {
             if let Ok(h) = FindWindowW(w!("DeskboxesSetup"), None) {
                 let _ = ShowWindow(h, SW_RESTORE);
                 let _ = SetForegroundWindow(h);
+                return 0;
             }
+            alone = ops::only_setup(60_000);
+        }
+        if alone.is_none() {
             return 0;
         }
         let hinst = GetModuleHandleW(None).unwrap_or_default();

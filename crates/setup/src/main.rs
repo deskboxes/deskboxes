@@ -148,7 +148,16 @@ fn main() {
                 ops::log(&format!("step {s:?}"));
             }
         };
-        let code = if uninstall {
+        // One at a time: another setup, or an update installing now, finishes first (an update
+        // does not wait long: Deskboxes is closed meanwhile).
+        let alone = ops::only_setup(if args.update { 20_000 } else { 120_000 });
+        let code = if alone.is_none() {
+            ops::log("another setup is running: not started");
+            if args.update && args.launch {
+                ops::start_again(&args.dir.clone().or_else(|| installed.as_ref().map(|i| i.dir.clone())).unwrap_or_else(ops::default_dir));
+            }
+            1
+        } else if uninstall {
             let dir = args.dir.clone().or_else(|| installed.as_ref().map(|i| i.dir.clone()));
             match dir {
                 None => {

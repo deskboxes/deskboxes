@@ -652,6 +652,13 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
         };
         cache.insert(it.parsing_name.clone(), (e, it.clone()));
     }
+    // Each folder's entries as last listed (`dir_key`; the snapshot's to begin with), the
+    // folders among them that could not be listed since, and the filters they were listed with.
+    let mut listed: HashMap<String, Vec<Entry>> = HashMap::new();
+    for (e, _) in cache.values() {
+        listed.entry(dir_key(crate::folderbox::parent_of(&e.path))).or_default().push(e.clone());
+    }
+    let mut unlisted: std::collections::HashSet<String> = Default::default();
     let mut ic = IconCache {
         px: cfg.icon_px,
         thumb_exts: HashMap::new(),
@@ -670,12 +677,17 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
     let mut picture_job: u64 = 0;
     // The queues of pictures still being made (emptied ones are let go).
     let mut picture_queues: Vec<PictureQueue> = Vec::new();
-    // Each folder's entries as last listed (`dir_key`), and the filters they were listed with.
-    let mut listed: HashMap<String, Vec<Entry>> = HashMap::new();
     let mut listed_with: Option<(bool, bool)> = None;
     // The virtual items (Recycle Bin, This PC…) as last posted.
     let mut last_virtual: Option<Vec<Item>> = None;
     let mut first = true;
+    // Explorer's own icon positions are still to be handed over (with the first whole listing).
+    let mut importing = cfg.import_positions;
+    // Whether the last inventory posted was whole, and when desktop folders that could not be
+    // listed are tried again (after how many tries).
+    let mut last_complete = true;
+    let mut away_at: Option<Instant> = None;
+    let mut away_tries = 0u32;
     let mut batch: Vec<Req> = Vec::new();
     // Folders whose picture Windows handed back flattened (`icons::take_flat`): how often each
     // was asked for again, and when the next rescan asks.
@@ -698,7 +710,12 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                 log::info!("asking again for {} folder picture(s)", flat_tries.len());
                 post(Ev::Rescan);
             }
-            let wait = retry_at.map_or(INFINITE, |t| t.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 1) as u32);
+            if away_at.is_some_and(|t| Instant::now() >= t) {
+                away_at = None;
+                batch.push(Req::ScanDirs(vec![]));
+                continue;
+            }
+            let wait = [retry_at, away_at].into_iter().flatten().min().map_or(INFINITE, |t| t.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 1) as u32);
             let h = [HANDLE(ev as _)];
             if unsafe { MsgWaitForMultipleObjectsEx(Some(&h), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } == WAIT_FAILED {
                 log::error!("worker wait failed");
@@ -730,35 +747,54 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     // ones last listed (unchanged entries then reuse their items, as always).
                     let scoped = !full_scan && !first && listed_with == Some((f.show_hidden, f.show_super_hidden));
                     let mut entries = Vec::new();
-                    let mut failed = Vec::new();
                     let mut next_listed = HashMap::with_capacity(dirs.len());
                     let mut listed_now = 0usize;
+                    // Whether every desktop folder's icons are known (listed now or before).
+                    let mut complete = true;
+                    let mut away = false;
                     for d in &dirs {
                         let key = dir_key(&d.path.display().to_string());
-                        let kept = if scoped && !dirty.contains(&key) { listed.remove(&key) } else { None };
-                        let (es, fl) = match kept {
-                            Some(es) => (es, Vec::new()),
-                            None => {
+                        let before = listed.remove(&key);
+                        let current = scoped && !dirty.contains(&key) && !unlisted.contains(&key);
+                        let es = match before {
+                            Some(es) if current => es,
+                            before => {
                                 listed_now += 1;
-                                items::scan(std::slice::from_ref(d), f)
+                                let (es, failed) = items::scan(std::slice::from_ref(d), f);
+                                if failed.is_empty() {
+                                    unlisted.remove(&key);
+                                    es
+                                } else {
+                                    // One that could not be listed keeps what was known of it (its
+                                    // icons are not taken for deleted and lose their boxes) and is
+                                    // listed again next time.
+                                    unlisted.insert(key.clone());
+                                    // (The one that can be on a drive not there yet; not the public
+                                    // one, which some PCs do not have or do not let us read.)
+                                    let desktop = matches!(d.source, deskboxes_core::Source::User | deskboxes_core::Source::Fixture);
+                                    away |= desktop;
+                                    let Some(es) = before else {
+                                        complete &= !desktop;
+                                        log::warn!("{}: could not be listed, and nothing is known from before", d.path.display());
+                                        continue;
+                                    };
+                                    log::warn!("{}: keeping the {} item(s) known from before", d.path.display(), es.len());
+                                    es
+                                }
                             }
                         };
                         entries.extend(es.iter().cloned());
-                        // (One that could not be listed is listed again next time.)
-                        if fl.is_empty() {
-                            next_listed.insert(key, es);
-                        }
-                        failed.extend(fl);
+                        next_listed.insert(key, es);
                     }
                     listed = next_listed;
                     listed_with = Some((f.show_hidden, f.show_super_hidden));
-                    // A folder that could not be listed keeps what was known of it (its icons
-                    // are not taken for deleted and lose their boxes).
-                    for dir in &failed {
-                        let parent = dir.to_string_lossy().trim_end_matches('\\').to_lowercase();
-                        let kept: Vec<Entry> = cache.values().map(|(e, _)| e).filter(|e| crate::folderbox::parent_of(&e.path).trim_end_matches('\\').to_lowercase() == parent).cloned().collect();
-                        log::warn!("{}: keeping the {} item(s) known from before", dir.display(), kept.len());
-                        entries.extend(kept);
+                    // A desktop folder away (a drive not there yet) is looked for again: after 2 s,
+                    // 4 s, ... a minute.
+                    if away {
+                        away_at = Some(Instant::now() + std::time::Duration::from_secs((2u64 << away_tries.min(5)).min(60)));
+                        away_tries += 1;
+                    } else {
+                        (away_at, away_tries) = (None, 0);
                     }
                     let t_scan = t0.elapsed().as_secs_f64() * 1000.0;
                     let mut fresh = Vec::new();
@@ -808,6 +844,8 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                             waiting.insert(path.clone(), (picture_job, sys.1));
                             ic.plain(path, sys, &mut fresh)
                         } else {
+                            // (A picture still being made for how it was before is not its own now.)
+                            waiting.remove(path);
                             ic.get_with(path, entries[i].attrs, sys, &mut fresh)
                         };
                         slots[i] = Some(it);
@@ -851,13 +889,15 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     // Nothing new, nothing gone, nothing changed (the Recycle Bin's icon included):
                     // the UI is not handed the same inventory again (a watcher's echo of a write
                     // that changed nothing listed, an attribute flicker).
-                    let same = !first && resolved == 0 && removed == 0 && fresh.is_empty() && last_virtual.as_ref() == Some(&virt);
+                    let same = !first && resolved == 0 && removed == 0 && fresh.is_empty() && complete == last_complete && last_virtual.as_ref() == Some(&virt);
                     last_virtual = Some(virt);
+                    last_complete = complete;
                     if same {
                         log::info!("PHASE scan items={} unchanged listed={listed_now}/{} total_ms={:.1}", out.len(), dirs.len(), t0.elapsed().as_secs_f64() * 1000.0);
                         continue;
                     }
-                    let native = view::native_view(first && cfg.import_positions);
+                    let native = view::native_view(importing && complete);
+                    importing &= !complete;
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     log::info!("PHASE scan items={} resolved={resolved} new_icons={} listed={listed_now}/{} fast_path_ms={t_scan:.1} total_ms={ms:.1}", out.len(), fresh.len(), dirs.len());
                     let keep: Vec<u32> = ic.by_sys.values().chain(sized.values().flat_map(|c| c.by_sys.values())).copied().collect();
@@ -867,6 +907,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         native,
                         ms,
                         first,
+                        complete,
                         resolved,
                         keep,
                     });
@@ -940,6 +981,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     post(Ev::Rescan);
                 }
                 Req::Paste { folder, link, pt } => {
+                    post(Ev::DropFiles(view::clipboard_files()));
                     let r = view::paste(folder.as_deref(), cfg.owner, link, pt);
                     log::info!("paste link={link}: {r:?}");
                     post(Ev::Rescan);
@@ -983,7 +1025,6 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         }
                     }
                     post(Ev::PicturesPending(false));
-                    listed.clear();
                     // The next scan replaces every icon (as a first scan does).
                     first = true;
                     batch.push(Req::Scan);

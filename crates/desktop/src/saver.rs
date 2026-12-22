@@ -122,18 +122,19 @@ fn write_layout(j: LayoutJob) {
     }
 }
 
-/// Wait until everything handed over is written (at most `limit`).
-pub fn flush(limit: Duration) {
+/// Wait until everything handed over is written (at most `limit`). Whether it was.
+pub fn flush(limit: Duration) -> bool {
     let until = Instant::now() + limit;
     let mut q = lock();
     while q.started && (q.busy || q.layout.is_some() || q.snapshot.is_some()) {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             log::warn!("saver: still writing after {} ms", limit.as_millis());
-            return;
+            return false;
         }
         q = CV.wait_timeout(q, left).unwrap_or_else(|p| p.into_inner()).0;
     }
+    true
 }
 
 /// A layout file was written by someone else (an import): the next save writes it, same or not.

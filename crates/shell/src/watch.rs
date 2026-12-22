@@ -23,17 +23,16 @@ enum Command {
     Retry(usize, PathBuf, OnChange, u32),
 }
 
-/// Tries for a watch that keeps ending (2, 4, 8, ... s apart) before it is given up.
+/// Tries for a watch that keeps ending 2, 4, 8, ... s apart; after them, one every five minutes
+/// (a network drive that comes back in the afternoon).
 const RETRIES: u32 = 6;
 
 /// Open `dir` again after a pause, unless the watch is removed meanwhile (`retrying`).
 fn retry_later(id: usize, dir: PathBuf, on_change: OnChange, attempt: u32) {
-    if attempt >= RETRIES {
-        log::warn!("watch {}: given up after {attempt} tries", dir.display());
-        return;
+    let wait = std::time::Duration::from_secs(if attempt < RETRIES { 2u64 << attempt } else { 300 });
+    if attempt <= RETRIES {
+        log::info!("watch {}: trying again in {} s{}", dir.display(), wait.as_secs(), if attempt == RETRIES { ", and so on" } else { "" });
     }
-    let wait = std::time::Duration::from_secs(2u64 << attempt.min(5));
-    log::info!("watch {}: trying again in {} s", dir.display(), wait.as_secs());
     let r = std::thread::Builder::new().name("fs-watch-retry".into()).spawn(move || {
         std::thread::sleep(wait);
         if let Some(d) = DISPATCH.as_ref() {
@@ -126,11 +125,15 @@ impl Dispatcher {
                                         end(&mut active, &mut retrying, id, attempt);
                                     } else {
                                         log::info!("watch {}: watching again", dir.display());
+                                        // (What changed meanwhile went unseen.)
+                                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (watch.on_change)()));
                                     }
                                 }
                                 // (The folder not there for now: later.)
                                 Err((e, on_change)) => {
-                                    log::warn!("watch {}: {e}", dir.display());
+                                    if attempt <= RETRIES {
+                                        log::warn!("watch {}: {e}", dir.display());
+                                    }
                                     retrying.insert(id);
                                     retry_later(id, dir, on_change, attempt);
                                 }
@@ -141,10 +144,15 @@ impl Dispatcher {
                                 let watch = active.entry(id).or_insert_with(|| Box::new(watch));
                                 if let Err(e) = watch.read(port, id) {
                                     log::warn!("watch {}: {e}", dir.display());
-                                    active.remove(&id);
+                                    end(&mut active, &mut retrying, id, 0);
                                 }
                             }
-                            Err((e, _)) => log::warn!("watch {}: {e}", dir.display()),
+                            // (Not there yet: a drive that connects after sign-in.)
+                            Err((e, on_change)) => {
+                                log::warn!("watch {}: {e}", dir.display());
+                                retrying.insert(id);
+                                retry_later(id, dir, on_change, 0);
+                            }
                         },
                         Command::Remove(id) => {
                             retrying.remove(&id);
@@ -292,6 +300,20 @@ pub fn watch(dirs: Vec<PathBuf>, on_change: impl Fn(&Path) + Send + Sync + Clone
 mod tests {
     use super::*;
     use std::time::{Duration, Instant, SystemTime};
+
+    #[test]
+    fn a_folder_that_comes_later_is_watched() {
+        let dir = std::env::temp_dir().join(format!("dbx-watch-late-{}", std::process::id()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watch = watch_one(dir.clone(), move || { let _ = tx.send(()); });
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        std::fs::create_dir(&dir).unwrap();
+        // (Tried again after 2 s, and told of at once: something may be in it.)
+        let seen = rx.recv_timeout(Duration::from_secs(10)).is_ok();
+        drop(watch);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(seen);
+    }
 
     #[test]
     fn dispatches_several_folders_and_cancels_one_independently() {

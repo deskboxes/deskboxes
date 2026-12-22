@@ -2501,10 +2501,12 @@ impl App {
             }
             "folder" => self.widget_pick_folder(id),
             "clearDone" => {
-                if let Some(w) = self.widget_by_id(id) {
-                    self.settings_undo = Some(crate::app::SettingsUndo::Todo(id, w.opt("items").to_string()));
+                let items = |a: &Self| a.widget_by_id(id).map(|w| w.opt("items").to_string());
+                let before = items(self);
+                self.todo_clear_done(id);
+                if let Some(b) = before.filter(|b| items(self).as_ref() != Some(b)) {
+                    self.offer_settings_undo(crate::app::SettingsUndo::Todo(id, b));
                 }
-                self.todo_clear_done(id)
             }
             "opt.aiClaude" | "opt.aiCodex" if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") => {
                 let service = if key == "opt.aiClaude" { ai::Service::Claude } else { ai::Service::Codex };
@@ -2562,7 +2564,7 @@ impl App {
                 let i = val.as_u64().unwrap_or(u64::MAX) as usize;
                 if i < c.events.len() {
                     let e = c.events.remove(i);
-                    self.settings_undo = Some(crate::app::SettingsUndo::Event(i, e));
+                    self.offer_settings_undo(crate::app::SettingsUndo::Event(i, e));
                 }
             }
             _ => return,

@@ -134,10 +134,14 @@ pub fn update(app: &App) {
     // What the tree is made from (where the window is, its scale, the boxes' places and titles,
     // the icons in view and where, their names' generation, the focus): every frame of a fade or
     // a hover is the same, and nothing is made or compared then.
+    // Privacy mode hides them here too: a screen reader would say them out loud.
+    let privacy = &app.settings.privacy;
+    let hidden = (privacy.on && privacy.names, privacy.on && privacy.titles);
+    let private = || deskboxes_i18n::t(app.lang, deskboxes_i18n::S::PrivacyMode).to_string();
     let from = {
         use std::hash::{Hash, Hasher};
         let mut x = deskboxes_core::fast::Fast::default();
-        (o.x, o.y, app.scale.to_bits(), app.items_gen).hash(&mut x);
+        (o.x, o.y, app.scale.to_bits(), app.items_gen, hidden).hash(&mut x);
         for (b, r) in &boxes {
             (b.id, r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits(), b.title()).hash(&mut x);
         }
@@ -152,10 +156,10 @@ pub fn update(app: &App) {
     }
     let px = |r: Rect| [o.x as f64 + r.x as f64 * s, o.y as f64 + r.y as f64 * s, r.w as f64 * s, r.h as f64 * s];
     let mut nodes: Vec<Node> = Vec::with_capacity(boxes.len() + cells.len());
-    nodes.extend(boxes.into_iter().map(|(b, r)| Node { key: format!("b{}", b.id), parent: None, name: b.title().to_string(), group: true, rect: px(r) }));
+    nodes.extend(boxes.into_iter().map(|(b, r)| Node { key: format!("b{}", b.id), parent: None, name: if hidden.1 { private() } else { b.title().to_string() }, group: true, rect: px(r) }));
     for (k, r, bx) in cells {
         let Some(it) = app.items.get(&k) else { continue };
-        nodes.push(Node { key: k.0.to_string(), parent: bx.map(|id| format!("b{id}")), name: it.display_name.clone(), group: false, rect: px(r) });
+        nodes.push(Node { key: k.0.to_string(), parent: bx.map(|id| format!("b{id}")), name: if hidden.0 { private() } else { it.display_name.clone() }, group: false, rect: px(r) });
     }
     let mut tree = Tree::new("Deskboxes".into(), nodes);
     let focus = app.sel.focus.as_ref().map(|k| k.0.to_string()).filter(|f| tree.index.contains_key(f));
@@ -332,7 +336,16 @@ impl IRawElementProviderFragment_Impl for Elem_Impl {
     }
 
     fn SetFocus(&self) -> windows::core::Result<()> {
-        Ok(())
+        // (The window itself: UI Automation has focused it already. A box takes no focus.)
+        match (&self.key, self.with_node(|_, n| n.group)) {
+            (None, _) => Ok(()),
+            (Some(k), Some(false)) => {
+                crate::events::post(crate::events::Ev::FocusIcon(self.hwnd, k.clone()));
+                Ok(())
+            }
+            (_, Some(true)) => Err(windows::core::Error::from(windows::core::HRESULT(UIA_E_INVALIDOPERATION as i32))),
+            (_, None) => Err(windows::core::Error::from(windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32))),
+        }
     }
 
     fn FragmentRoot(&self) -> windows::core::Result<IRawElementProviderFragmentRoot> {

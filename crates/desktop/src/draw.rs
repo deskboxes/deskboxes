@@ -502,6 +502,11 @@ impl App {
     fn note_long_animation(&self, on: bool, mine: bool) {
         thread_local! {
             static SINCE: std::cell::Cell<Option<(Instant, bool)>> = const { std::cell::Cell::new(None) };
+            static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+        }
+        // (No frames for a while, the display off: not on end.)
+        if LAST.with(|l| l.replace(Some(Instant::now()))).is_some_and(|t| t.elapsed().as_secs() >= 2) {
+            SINCE.with(|s| s.set(None));
         }
         SINCE.with(|s| match (on, s.get()) {
             (false, _) => s.set(None),

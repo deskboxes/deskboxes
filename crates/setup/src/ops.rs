@@ -490,7 +490,12 @@ fn remove_old_staging(dir: &Path) {
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if let Some(pid) = name.strip_prefix(STAGING) {
-            if !pid.is_empty() && pid.bytes().all(|c| c.is_ascii_digit()) && e.path().is_dir() {
+            // (Another setup still unpacking there: its own.)
+            let busy = pid.parse().ok().filter(|p| *p != std::process::id()).and_then(image_path).is_some_and(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                name.contains("setup") || name == UNINSTALLER
+            });
+            if !busy && !pid.is_empty() && pid.bytes().all(|c| c.is_ascii_digit()) && e.path().is_dir() {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -724,12 +729,41 @@ pub fn install(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report)) -> Resu
     // An update that starts Deskboxes again keeps Explorer's icons hidden throughout; they come
     // back if it fails or Deskboxes is not started.
     let keep = o.update && o.launch;
+    let was_running = app_running();
     let r = install_steps(p, o, report, keep);
     if keep && !matches!(r, Ok(true)) {
         let s = hide::restore();
         log(&format!("update not finished ({r:?}): Explorer's icons back {s:?}"));
     }
+    // It was running, or would be again: the version that is still there goes on.
+    if r.is_err() && (keep || (was_running && !o.update)) {
+        start_again(&o.dir);
+    }
     r
+}
+
+/// Start the installed Deskboxes after a setup that did not go through (from `dir`, or where it
+/// is installed), unless it runs.
+pub fn start_again(dir: &Path) {
+    let dirs = [Some(dir.to_path_buf()), installed().map(|i| i.dir)];
+    let Some(dir) = dirs.into_iter().flatten().find(|d| d.join(WATCHDOG).is_file() && d.join(CORE).is_file()) else { return };
+    if !app_running() {
+        log(&format!("starting the installed Deskboxes again: {:?}", launch(&dir.join(WATCHDOG), "--launch --enable", &dir)));
+    }
+}
+
+/// One setup at a time: held until this process ends. None: another one is still at it after
+/// `wait_ms`.
+pub fn only_setup(wait_ms: u32) -> Option<HANDLE> {
+    unsafe {
+        let h = windows::Win32::System::Threading::CreateMutexW(None, false, w!(r"Local\DeskboxesSetup")).ok()?;
+        // (Abandoned: the one that had it ended.)
+        if matches!(WaitForSingleObject(h, wait_ms), WAIT_OBJECT_0 | WAIT_ABANDONED) {
+            return Some(h);
+        }
+        let _ = CloseHandle(h);
+        None
+    }
 }
 
 fn install_steps(p: &Payload, o: &InstallOptions, report: &dyn Fn(Report), keep: bool) -> Result<bool, Failure> {

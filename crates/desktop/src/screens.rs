@@ -675,9 +675,10 @@ impl App {
 
     /// Make every screen anew for monitors `ms` (the main one first): the windows and surfaces,
     /// their grids and wallpapers; the layout fitted to them.
-    pub fn rebuild_screens(&mut self, ms: Vec<Monitor>) {
+    /// Whether any could be made; one that could not is tried again (`T_SCREENS`, a few times).
+    pub fn rebuild_screens(&mut self, ms: Vec<Monitor>) -> bool {
         if ms.is_empty() {
-            return;
+            return false;
         }
         self.cancel_drag();
         self.end_rename(true);
@@ -694,7 +695,8 @@ impl App {
         }
         if fresh.is_empty() {
             log::error!("display change: no screen could be made; keeping the old ones");
-            return;
+            self.screens_again();
+            return false;
         }
         // Put the active screen back in its slot so all its resources go with the old windows.
         self.swap_rt(0);
@@ -716,7 +718,15 @@ impl App {
         self.cur = 0;
         // Slot 0's values into the App's own fields.
         self.swap_rt(0);
-        self.screens_sig = signature(&ms);
+        if self.screens.len() == ms.len() {
+            self.screens_tries = 0;
+            self.screens_sig = signature(&ms);
+        } else {
+            let made: Vec<Monitor> = self.screens.iter().map(|s| s.mon.clone()).collect();
+            log::warn!("display change: {} of {} screens could be made", made.len(), ms.len());
+            // (Given up: taken for all there is, until the displays change again.)
+            self.screens_sig = signature(if self.screens_again() { &made } else { &ms });
+        }
         self.arrange_screens();
         let n = self.screens.len();
         for k in (0..n).rev() {
@@ -737,6 +747,21 @@ impl App {
             deskboxes_shell::hide::set_hidden(true);
         }
         log::info!("screens made anew: {n}");
+        true
+    }
+
+    /// Look at the screens again in a few seconds, at most five times in a row. Whether it will.
+    fn screens_again(&mut self) -> bool {
+        self.screens_tries += 1;
+        let again = self.screens_tries <= 5;
+        if again {
+            unsafe {
+                SetTimer(Some(self.msg_hwnd), T_SCREENS, 2000 * self.screens_tries, None);
+            }
+        } else {
+            self.screens_tries = 0;
+        }
+        again
     }
 
     /// A screen's scale may differ from the last one's: labels drawn as pictures are made again.

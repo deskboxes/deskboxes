@@ -42,6 +42,9 @@ pub struct Export {
     /// Saved layouts by id.
     #[serde(default)]
     pub saved: BTreeMap<String, Value>,
+    /// The names given to them, by id.
+    #[serde(default)]
+    pub saved_names: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -181,6 +184,9 @@ impl App {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "json") {
                 let id = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                if !crate::saved::is_id(&id) {
+                    continue;
+                }
                 if let Some(mut m) = persist::load_layout(&self.saved_dir(), &id) {
                     if !personal {
                         clear_personal(&mut m);
@@ -206,6 +212,7 @@ impl App {
                 ..self.settings.clone()
             }).map_err(|e| e.to_string())?,
             layout: serde_json::to_value(&layout).map_err(|e| e.to_string())?,
+            saved_names: crate::saved::read_names(&self.saved_dir()).into_iter().filter(|(id, _)| saved.contains_key(id)).collect(),
             saved,
         };
         let bytes = serde_json::to_vec_pretty(&e).map_err(|e| e.to_string())?;
@@ -301,9 +308,18 @@ impl App {
         settings.sources.finnhub_key = self.settings.sources.finnhub_key.clone();
         settings.github_token = self.settings.github_token.clone();
         let dir = self.saved_dir();
+        let mut names = BTreeMap::new();
         for (id, v) in e.saved {
+            // (Only what Deskboxes itself saves under: the id becomes a file's name.)
+            if !crate::saved::is_id(&id) {
+                log::warn!("import: a saved layout with an unknown id left out");
+                continue;
+            }
             if persist::layout_path(&dir, &id).exists() {
                 continue;
+            }
+            if let Some(n) = e.saved_names.get(&id) {
+                names.insert(id.clone(), n.clone());
             }
             match serde_json::from_value::<MonitorLayout>(remap.value(v)) {
                 Ok(mut m) => {
@@ -316,10 +332,15 @@ impl App {
                 Err(err) => log::warn!("import saved layout {id}: {err}"),
             }
         }
+        crate::saved::add_names(&dir, names);
         // The layout first (after any save still being written, which it must not be written
         // under): if it can't be written, nothing is replaced and Deskboxes keeps running.
-        crate::saver::flush(std::time::Duration::from_secs(15));
-        if let Err(err) = persist::save_layout(&self.paths.layouts, &self.topology, &layout) {
+        let written = if crate::saver::flush(std::time::Duration::from_secs(15)) {
+            persist::save_layout(&self.paths.layouts, &self.topology, &layout)
+        } else {
+            Err(std::io::ErrorKind::TimedOut.into())
+        };
+        if let Err(err) = written {
             log::warn!("import layout: {err}");
             let body = t(self.lang, S::ImportNotWritten).replace("{error}", &err.to_string());
             return self.info_dialog(t(self.lang, S::ImportPickTitle), &body);
@@ -354,6 +375,10 @@ fn clear_personal(layout: &mut MonitorLayout) {
         for w in widgets.iter_mut() {
             w.opts.remove("note");
             w.opts.remove("items");
+            // (Their titles are written by the person too; another widget's is a label.)
+            if matches!(w.kind.as_str(), "notes" | "todo") {
+                w.opts.remove("title");
+            }
         }
     };
     clear(&mut layout.widgets);
@@ -449,6 +474,21 @@ mod tests {
         assert_eq!(m.get("f:1:d").map(String::as_str), Some("f:2:d"));
         assert_eq!(m.get("f:1:e").map(String::as_str), Some("f:2:e"));
         assert!(!m.contains_key("f:1:c"));
+    }
+
+    #[test]
+    fn an_export_without_personal_data_has_none() {
+        let widget = |kind: &str| {
+            let mut w = deskboxes_core::Widget { kind: kind.into(), ..Default::default() };
+            for k in ["note", "items", "title"] {
+                w.opts.insert(k.into(), "private".into());
+            }
+            w
+        };
+        let mut l = MonitorLayout { widgets: vec![widget("notes"), widget("todo"), widget("clock")], ..Default::default() };
+        clear_personal(&mut l);
+        assert!(l.widgets[0].opts.is_empty() && l.widgets[1].opts.is_empty());
+        assert_eq!(l.widgets[2].opt("title"), "private");
     }
 
     #[test]

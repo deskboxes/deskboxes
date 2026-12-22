@@ -89,8 +89,12 @@ pub fn scan(dirs: &[DirSpec], f: Filters) -> (Vec<Entry>, Vec<PathBuf>) {
         let h = unsafe { FindFirstFileExW(pcw(&pat), FindExInfoBasic, &mut fd as *mut _ as _, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) };
         let h = match h {
             Ok(h) => h,
-            // Not there (any more): truly nothing in it.
-            Err(e) if e.code() == ERROR_PATH_NOT_FOUND.to_hresult() || e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => continue,
+            // Nothing in it (a drive's root).
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => continue,
+            // A folder box's folder that is gone, a PC without a public desktop: nothing in it. (The
+            // user's desktop is only away for now, redirected to a drive that is not there yet: its
+            // icons are not deleted.)
+            Err(e) if e.code() == ERROR_PATH_NOT_FOUND.to_hresult() && !matches!(d.source, Source::User | Source::Fixture) => continue,
             Err(e) => {
                 log::warn!("cannot list {}: {e}", d.path.display());
                 failed.push(d.path.clone());
@@ -385,6 +389,18 @@ fn class_name(clsid: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_folder_away_is_not_an_empty_one() {
+        let gone = std::env::temp_dir().join(format!("dbx-not-there-{}", std::process::id()));
+        let f = Filters { show_hidden: false, show_super_hidden: false };
+        for source in [Source::User, Source::Fixture] {
+            assert_eq!(scan(&[DirSpec { path: gone.clone(), source }], f), (vec![], vec![gone.clone()]));
+        }
+        for source in [Source::Public, Source::Folder] {
+            assert_eq!(scan(&[DirSpec { path: gone.clone(), source }], f), (vec![], vec![]));
+        }
+    }
 
     #[test]
     fn virtual_items_have_names() {

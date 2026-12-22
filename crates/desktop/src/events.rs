@@ -91,6 +91,9 @@ pub enum Ev {
         native: Option<NativeView>,
         ms: f64,
         first: bool,
+        /// Every desktop folder's icons are in it. If not (a folder redirected to a drive that is
+        /// not there yet), icons missing from it are not taken for deleted.
+        complete: bool,
         resolved: usize,
         /// Icon ids the worker may hand out again without their image (shared icons it keeps
         /// by system icon index, at every size): never let go of.
@@ -125,6 +128,12 @@ pub enum Ev {
         op: Option<deskboxes_core::layout::FileOp>,
         undo: bool,
     },
+    /// The files a paste is about to make copies of (`App::await_drop`).
+    DropFiles(Vec<String>),
+    /// A screen reader puts the focus on an icon of this window (its key).
+    FocusIcon(isize, String),
+    /// The shell host was started, or could not be.
+    HostStarted(std::io::Result<std::process::Child>),
     /// Icons made at another size for boxes (see `views`): (desktop icon id, its id at `px`).
     IconsAt {
         px: u32,

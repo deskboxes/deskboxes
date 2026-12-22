@@ -649,6 +649,8 @@ pub struct App {
     pub others_other: bool,
     /// The screens as last found (a display change that keeps them changes nothing).
     pub screens_sig: String,
+    /// How often in a row not every screen could be made (`App::rebuild_screens`).
+    pub screens_tries: u32,
     /// Fixture screens (`--screens`), as test windows.
     pub fixture_screens: String,
     pub sel: Selection,
@@ -754,7 +756,7 @@ pub struct App {
     /// Edit this icon's name once the layout is redrawn (it was just created).
     pub pending_rename: Option<ItemKey>,
     /// "New" chosen in a menu: when, where (point, box), and the icons there were before.
-    pub pending_new: Option<(Instant, Pt, Option<u32>, BTreeSet<ItemKey>)>,
+    pub pending_new: Option<(Instant, Pt, Option<u32>, BTreeSet<ItemKey>, u32)>,
     pub box_edit: Option<BoxEdit>,
     /// What the settings window last got (boxes, styles, default style, language): resent when
     /// the layout changes it, so an open window stays current.
@@ -837,6 +839,8 @@ pub struct App {
     pub known_before_drop: BTreeSet<ItemKey>,
     pub stats: Stats,
     pub scanned_once: bool,
+    /// The last scan listed every desktop folder (`Ev::Scanned`).
+    pub desktop_whole: bool,
     pub quitting: bool,
     /// Leave Explorer's icons hidden on the way out: Deskboxes comes straight back (the session
     /// ends with the autostart intact, or an update installs and starts it again).
@@ -851,6 +855,8 @@ pub struct App {
     /// The snapshot being written (waited for on the way out).
     /// The page a drop or paste waiting for its files was made on.
     pub pending_drop_page: Option<u32>,
+    /// The names of its files, those known (`drop_stem`).
+    pub pending_drop_names: Vec<String>,
     /// The menu being shown is a replay of one a stuck shell host never showed (and the one
     /// waited for is: `menu_wait_replay`).
     pub replaying_menu: bool,
@@ -860,6 +866,8 @@ pub struct App {
     /// Shell hosts started (for unique pipe names), and when one may be started again after
     /// several failed in a row (`start_host`).
     pub host_count: u32,
+    /// One is being started (`Ev::HostStarted` ends it).
+    pub host_starting: bool,
     pub host_backoff: Option<Instant>,
     /// The box of the icon last clicked (None: a loose one): which folder box a folder in it
     /// opens in, when the same folder shows in two.
@@ -1484,6 +1492,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     // A downloaded update installs now, before anything is shown; the installer starts
     // Deskboxes again (unless it is turned off). With Update automatically off it waits for
     // Settings › Updates › Restart now.
+    crate::update::set_channel(settings.update.beta);
     if update.join().unwrap_or(true) && settings.update.auto && crate::update::install_pending(&paths.update, settings.enabled && args.desktop_dir.is_none() && !args.window) {
         // (The installer looks after Explorer's icons.)
         autostart::note_came_up();
@@ -1760,6 +1769,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         others_anim: false,
         others_other: false,
         screens_sig: crate::screens::signature(&monitors),
+        screens_tries: 0,
         fixture_screens,
         sel: Selection::default(),
         hover: None,
@@ -1862,16 +1872,19 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         known_before_drop: BTreeSet::new(),
         stats: Stats::default(),
         scanned_once: false,
+        desktop_whole: true,
         quitting: false,
         keep_hidden: false,
         hide_tries: 0,
         hide_after_scan: false,
         snapshot_dirty: false,
         pending_drop_page: None,
+        pending_drop_names: vec![],
         replaying_menu: false,
         menu_wait_replay: false,
         menu_stage: "sent to",
         host_count: 0,
+        host_starting: false,
         host_backoff: None,
         item_box: None,
         frame_ok: false,
@@ -4097,7 +4110,7 @@ impl App {
             self.close_search();
             self.widget_edit_close(true);
         }
-        let _ = self.write_settings();
+        self.save_settings_now();
         self.hide_tip();
         // (Settings and Home show its switch.)
         self.send_settings(false, None);
@@ -4464,7 +4477,8 @@ impl App {
     /// last written (a layout change alone does not touch it). Encoded and written off the UI
     /// thread.
     pub fn save_snapshot(&mut self) {
-        if !self.scanned_once || !self.snapshot_dirty {
+        // (Without a desktop folder's icons, the one there is stays: the next start shows them.)
+        if !self.scanned_once || !self.snapshot_dirty || !self.desktop_whole {
             return;
         }
         self.snapshot_dirty = false;
@@ -4618,8 +4632,12 @@ impl App {
         }
     }
 
-    fn apply_scan(&mut self, items: Vec<Item>, icons: Vec<(u32, IconImage)>, native: Option<deskboxes_shell::view::NativeView>, ms: f64, first: bool) {
+    fn apply_scan(&mut self, items: Vec<Item>, icons: Vec<(u32, IconImage)>, native: Option<deskboxes_shell::view::NativeView>, ms: f64, first: bool, whole: bool) {
         let t = Instant::now();
+        let was_whole = std::mem::replace(&mut self.desktop_whole, whole);
+        if !whole {
+            log::warn!("a desktop folder could not be listed: its icons keep their places");
+        }
         self.sync_roll();
         // What the icon snapshot holds changed (new icons, items that are not the same): a scan
         // that found everything as it was writes nothing.
@@ -4684,7 +4702,9 @@ impl App {
             } else {
                 log::warn!("Explorer view spacing unavailable; grid cell stays {:?}", self.cell_px);
             }
-            if !nv.positions.is_empty() && self.layout.loose.is_empty() && self.layout.boxes.is_empty() {
+            // (The first listing lacked a folder: what it placed is placed anew.)
+            if !nv.positions.is_empty() && (!was_whole || self.layout.loose.is_empty()) && self.layout.boxes.is_empty() {
+                self.layout.loose.clear();
                 self.import_native_positions(&nv.positions);
             }
         } else if first {
@@ -4697,14 +4717,20 @@ impl App {
             v.into_iter().map(|i| i.key.clone()).collect()
         };
         let mut dropped: Vec<ItemKey> = vec![];
+        if !was_whole {
+            // A desktop folder is back: its icons have their places, and are not new.
+            let placed: HashSet<ItemKey> = layout::with_placed(&self.layout, &[]).into_iter().collect();
+            dropped.extend(present.iter().filter(|k| !old.contains(*k) && placed.contains(*k)).cloned());
+        }
         if let Some((when, at, bx)) = self.pending_drop {
             if when.elapsed().as_secs() < 10 {
                 let fresh: Vec<ItemKey> = present.iter().filter(|k| !old.contains(*k) && !self.known_before_drop.contains(*k)).cloned().collect();
-                dropped = fresh.clone();
+                let fresh = self.of_the_drop(fresh);
+                dropped.extend(fresh.iter().cloned());
                 if !fresh.is_empty() {
                     // On the page it was dropped on, even if another is shown by now.
-                    let g = self.grid;
                     let page = self.pending_drop_page.take().filter(|p| deskboxes_core::pages::index_of(&self.layout, *p).is_some()).unwrap_or(self.layout.page);
+                    let g = self.grid_of_page(page);
                     deskboxes_core::pages::with_page(&mut self.layout, page, |l| match bx {
                         Some(id) => {
                             layout::move_to_box(l, &fresh, id, None);
@@ -4718,19 +4744,24 @@ impl App {
             }
         }
         let mut created: Option<ItemKey> = None;
-        if let Some((when, at, bx, before)) = self.pending_new.clone() {
+        if let Some((when, at, bx, before, page)) = self.pending_new.clone() {
             if when.elapsed().as_secs() < 10 {
-                let fresh: Vec<ItemKey> = present.iter().filter(|k| !before.contains(*k) && !old.contains(*k)).cloned().collect();
-                if let Some(k) = fresh.first() {
-                    match bx.filter(|id| self.box_by_id(*id).map(|b| !b.is_folder()).unwrap_or(false)) {
+                // One file was made: the newest, if others came meanwhile (a download done just then).
+                let fresh = present.iter().filter(|k| !before.contains(*k) && !old.contains(*k) && !dropped.contains(k));
+                if let Some(k) = fresh.max_by_key(|k| self.items.get(*k).map_or(0, |i| i.modified)).cloned() {
+                    // On the page the menu was opened on, even if another is shown by now.
+                    let page = Some(page).filter(|p| deskboxes_core::pages::index_of(&self.layout, *p).is_some()).unwrap_or(self.layout.page);
+                    let g = self.grid_of_page(page);
+                    let one = std::slice::from_ref(&k);
+                    deskboxes_core::pages::with_page(&mut self.layout, page, |l| match bx.filter(|id| l.boxes.iter().any(|b| b.id == *id && !b.is_folder())) {
                         Some(id) => {
-                            layout::move_to_box(&mut self.layout, &fresh, id, None);
+                            layout::move_to_box(l, one, id, None);
                         }
-                        None => layout::move_to_grid(&mut self.layout, &fresh, self.grid.cell_at(at), &self.grid),
-                    }
-                    dropped.extend(fresh.iter().cloned());
-                    self.no_glide.extend(fresh.iter().cloned());
-                    created = Some(k.clone());
+                        None => layout::move_to_grid(l, one, g.cell_at(at), &g),
+                    });
+                    dropped.push(k.clone());
+                    self.no_glide.insert(k.clone());
+                    created = Some(k);
                     self.pending_new = None;
                 }
             } else {
@@ -4754,7 +4785,8 @@ impl App {
             _ => changed,
         };
         self.fill_folder_boxes();
-        if first && self.template_pending {
+        // (Only once every icon is known.)
+        if whole && self.template_pending {
             self.template_pending = false;
             self.save_settings_soon();
             // Nothing is sorted before Setup is applied (organize, one empty box, or keep).
@@ -4827,6 +4859,41 @@ impl App {
         self.invalidate();
     }
 
+    /// Of icons `fresh` that came while a drop or paste was awaited, its own: those with a dropped
+    /// file's name (Windows may add " - Copy" or " (2)"). All, if none has one or no name is known.
+    fn of_the_drop(&mut self, fresh: Vec<ItemKey>) -> Vec<ItemKey> {
+        if fresh.is_empty() || self.pending_drop_names.is_empty() {
+            return fresh;
+        }
+        let names = &self.pending_drop_names;
+        let ours: Vec<ItemKey> = fresh
+            .iter()
+            .filter(|k| self.items.get(*k).is_some_and(|i| dropped_name(&i.parsing_name, names)))
+            .cloned()
+            .collect();
+        if ours.is_empty() { fresh } else { ours }
+    }
+
+    /// A drop or a paste at `at` (into box `bx`) is on its way: its files (`paths`, those known)
+    /// are placed there when they come.
+    pub fn await_drop(&mut self, at: Pt, bx: Option<u32>, paths: &[String]) {
+        self.pending_drop = Some((Instant::now(), at, bx));
+        self.pending_drop_page = Some(self.layout.page);
+        self.known_before_drop = self.items.keys().cloned().collect();
+        self.pending_drop_names = drop_names(paths);
+    }
+
+    /// A screen reader puts the focus on the icon `key` of window `h`.
+    fn focus_icon(&mut self, h: HWND, key: &str) {
+        let Some(k) = self.items.keys().find(|k| *k.0 == *key).cloned() else { return };
+        if let Some(i) = self.screen_of_hwnd(h).filter(|i| *i != self.cur) {
+            self.use_screen(i);
+        }
+        self.sel.set = std::iter::once(k.clone()).collect();
+        self.sel.focus = Some(k);
+        self.invalidate();
+    }
+
     /// First run on the real desktop: keep the user's arrangement (Explorer's own positions).
     fn import_native_positions(&mut self, pos: &[(String, i32, i32)]) {
         let by_path: HashMap<String, ItemKey> = self.items.values().map(|i| (i.parsing_name.to_lowercase(), i.key.clone())).collect();
@@ -4875,7 +4942,7 @@ impl App {
             log::error!("shell host not found next to {}; context menus unavailable", exe_dir().display());
             return;
         };
-        if self.host.is_some() || self.quitting {
+        if self.host.is_some() || self.quitting || self.host_starting {
             return;
         }
         // A new host holds no prefetch.
@@ -4905,10 +4972,8 @@ impl App {
         self.host_starts.push(Instant::now());
         // One host at a time: one that never connected (a slow start) is ended, not left to
         // hold on (its pipe name is its own too).
-        if let Some(mut c) = self.host_child.take() {
-            let _ = c.kill();
-            let _ = c.wait_timeout_ms(500);
-        }
+        let old = self.host_child.take();
+        self.host_starting = true;
         self.host_count += 1;
         let session = {
             let mut s = 0u32;
@@ -4918,20 +4983,26 @@ impl App {
             s
         };
         let name = format!("deskboxes-host-{session}-{}-{}", std::process::id(), self.host_count);
-        match deskboxes_ipc::spawn_host(&exe, &name) {
-            Ok(c) => {
-                log::info!("shell host started pid={} {}", c.id(), exe.display());
-                self.host_child = Some(c);
-            }
-            Err(e) => {
-                log::error!("cannot start the shell host {}: {e}", exe.display());
-                return;
-            }
-        }
         let lang = self.lang.code();
         let light = self.light;
         let n = self.host_count;
+        // (On a thread of its own: at sign-in a virus scanner can hold a program's start for
+        // seconds, and the desktop did not answer meanwhile.)
         std::thread::spawn(move || {
+            if let Some(mut c) = old {
+                let _ = c.kill();
+                let _ = c.wait_timeout_ms(500);
+            }
+            let started = deskboxes_ipc::spawn_host(&exe, &name);
+            match &started {
+                Ok(c) => log::info!("shell host started pid={} {}", c.id(), exe.display()),
+                Err(e) => log::error!("cannot start the shell host {}: {e}", exe.display()),
+            }
+            let ok = started.is_ok();
+            events::post(Ev::HostStarted(started));
+            if !ok {
+                return;
+            }
             match deskboxes_ipc::HostClient::connect(&name, std::time::Duration::from_secs(30), move |m| match m {
                 Some(v) => events::post(Ev::HostMsg(v)),
                 None => events::post(Ev::HostGone(n)),
@@ -5493,7 +5564,18 @@ impl App {
     /// per step, and writing each one made dragging it slow on slower PCs.
     pub fn flush_settings(&mut self) {
         if std::mem::take(&mut self.settings_dirty) {
-            let _ = self.write_settings();
+            self.save_settings_now();
+        }
+    }
+
+    /// Write settings.json now, or in a few seconds if it can't be (held by another program).
+    pub fn save_settings_now(&mut self) {
+        if let Err(e) = self.write_settings() {
+            log::warn!("settings not saved: {e}; trying again in 5 s");
+            self.settings_dirty = true;
+            unsafe {
+                SetTimer(Some(self.msg_hwnd), T_SAVE_SETTINGS, 5000, None);
+            }
         }
     }
 
@@ -5887,10 +5969,11 @@ impl App {
                 }
             }
             ("menu", k) => {
-                if k == "reset" {
-                    self.settings_undo = Some(SettingsUndo::Menu(Box::new(self.settings.menu.clone())));
-                }
+                let before = (k == "reset").then(|| self.settings.menu.clone());
                 if self.settings.menu.apply(k, &val) {
+                    if let Some(m) = before {
+                        self.offer_settings_undo(SettingsUndo::Menu(Box::new(m)));
+                    }
                     self.save_settings_soon();
                     self.settings_sent = self.settings_sig();
                     // (A slider's steps are not echoed: the page shows them already. A preset or a
@@ -6042,7 +6125,7 @@ impl App {
             ("look", "preset" | "reset") => {
                 let old = self.settings.default_style.clone();
                 if key == "reset" {
-                    self.settings_undo = Some(SettingsUndo::Looks(Box::new(self.settings.clone())));
+                    self.offer_settings_undo(SettingsUndo::Looks(Box::new(self.settings.clone())));
                     self.settings.look = LookSettings::default();
                     self.settings.default_style = BoxStyle::default();
                     self.settings.tabs.style = TabSettings::default().style;
@@ -6165,12 +6248,12 @@ impl App {
                 });
             }
             ("rules", "delete") => {
-                self.settings_undo = Some(SettingsUndo::Rule);
                 let before = self.layout.rules.len();
                 self.change_layout(|l, _| l.rules.retain(|r| r.id != id));
                 if self.layout.rules.len() < before {
                     self.hist.label_last("rule");
                     self.offer_undo("rule");
+                    self.offer_settings_undo(SettingsUndo::Rule);
                 }
             }
             ("rules", "up") | ("rules", "down") => {
@@ -6573,7 +6656,7 @@ impl App {
                 log::info!("explorer menu: {verb:?} invoked");
                 if is_new_verb(&verb) {
                     // As from the host's menu: the new file goes where the menu was, named at once.
-                    self.pending_new = Some((Instant::now(), ctx.at, menu_box(&ctx.hit), self.items.keys().cloned().collect()));
+                    self.pending_new = Some((Instant::now(), ctx.at, menu_box(&ctx.hit), self.items.keys().cloned().collect(), self.layout.page));
                 }
                 let _ = self.worker.send(Req::Scan);
             }
@@ -6763,7 +6846,7 @@ impl App {
                     // Windows' "New" made a file or folder: it goes where the menu was opened (or
                     // into that box) and its name is edited at once, as on Explorer's desktop.
                     if let Some((_, c)) = &self.menu {
-                        self.pending_new = Some((Instant::now(), c.at, menu_box(&c.hit), self.items.keys().cloned().collect()));
+                        self.pending_new = Some((Instant::now(), c.at, menu_box(&c.hit), self.items.keys().cloned().collect(), self.layout.page));
                     }
                 }
                 if !matches!(v["invoked"].as_str(), None | Some("" | "copy" | "cut")) {
@@ -6844,9 +6927,7 @@ impl App {
             "delete" => self.delete_selection(!key_down(VK_SHIFT)),
             "paste" | "pastelink" => {
                 let (x, y) = self.to_screen(at);
-                self.pending_drop = Some((Instant::now(), at, box_id));
-                self.pending_drop_page = Some(self.layout.page);
-                self.known_before_drop = self.items.keys().cloned().collect();
+                self.await_drop(at, box_id, &[]);
                 let _ = self.worker.send(Req::Paste {
                     folder: self.args.desktop_dir.as_ref().map(|d| d.display().to_string()),
                     link: cmd == "pastelink",
@@ -7019,7 +7100,7 @@ impl App {
                     self.cancel_pill_drag();
                 }
                 log::info!("lock everything: {}", self.settings.lock_all);
-                let _ = self.write_settings();
+                self.save_settings_now();
                 self.send_settings(false, None);
                 self.invalidate();
             }
@@ -7121,7 +7202,7 @@ impl App {
             "iconsize.smallicon" => self.set_icon_size(16),
             "showdesktop" => {
                 self.settings.show_icons = !self.settings.show_icons;
-                let _ = self.write_settings();
+                self.save_settings_now();
                 self.sel.clear();
                 // (The widgets' moving pictures stop or go on with them.)
                 self.widget_tick();
@@ -7388,6 +7469,14 @@ impl App {
         }
     }
 
+    /// Something was removed or reset in Settings: its Undo bar can put it back.
+    pub fn offer_settings_undo(&mut self, u: SettingsUndo) {
+        self.settings_undo = Some(u);
+        if let Some(h) = &self.host {
+            let _ = h.send("undoReady", json!({}));
+        }
+    }
+
     /// Settings' Undo: the last thing removed or reset there comes back.
     fn settings_undo_now(&mut self) {
         let Some(u) = self.settings_undo.take() else { return };
@@ -7414,7 +7503,7 @@ impl App {
             SettingsUndo::Saved(path, bytes) => {
                 if let Err(e) = persist::write_atomic(&path, &bytes) {
                     log::warn!("undo saved layout delete: {e}");
-                    self.settings_undo = Some(SettingsUndo::Saved(path, bytes));
+                    self.offer_settings_undo(SettingsUndo::Saved(path, bytes));
                     let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SaveFailed).replace("{error}", &e.to_string());
                     self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
                 }
@@ -8787,9 +8876,7 @@ impl App {
         }
         // On the desktop (or into a box): the new icons go where they were let go.
         let bx = self.drop_box(at);
-        self.pending_drop = Some((Instant::now(), at, bx));
-        self.pending_drop_page = Some(self.layout.page);
-        self.known_before_drop = self.items.keys().cloned().collect();
+        self.await_drop(at, bx, &paths);
         let folder = self.args.desktop_dir.as_ref().map(|d| d.display().to_string());
         let _ = self.worker.send(Req::DropWith { item: None, folder, paths, link });
     }
@@ -9158,8 +9245,8 @@ impl App {
         if self.multi_screen() || !self.screens.is_empty() {
             let ms = self.find_monitors();
             if !ms.is_empty() {
-                self.rebuild_screens(ms);
-                if !self.frame_ok {
+                // (None made: the old windows went with Explorer.)
+                if !self.rebuild_screens(ms) || !self.frame_ok {
                     log::error!("no frame after the Explorer restart: restoring icons, exiting for a restart");
                     hide::restore();
                     unsafe { PostQuitMessage(4) };
@@ -9193,8 +9280,9 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    log::error!("cannot recreate the surface after an Explorer restart: {e}; restoring icons");
+                    log::error!("cannot recreate the surface after an Explorer restart: {e}; restoring icons, exiting for a restart");
                     hide::restore();
+                    PostQuitMessage(4);
                 }
             }
         }
@@ -9375,6 +9463,42 @@ impl App {
         log::info!("stats {}", serde_json::to_string(&self.stats).unwrap_or_default());
         if let Some(p) = &self.args.stats_out {
             let _ = std::fs::write(p, serde_json::to_string_pretty(&self.stats).unwrap_or_default());
+        }
+    }
+}
+
+/// A file's name as a drop's files are known by (`App::await_drop`): lowercase, no extension.
+fn drop_stem(path: &str) -> String {
+    let name = path.trim_end_matches('\\').rsplit('\\').next().unwrap_or("").to_lowercase();
+    match name.rfind('.') {
+        Some(i) if i > 0 => name[..i].to_string(),
+        _ => name,
+    }
+}
+
+fn drop_names(paths: &[String]) -> Vec<String> {
+    paths.iter().map(|p| drop_stem(p)).filter(|n| !n.is_empty()).collect()
+}
+
+/// Is the file at `path` one of the files `names` just dropped, or Windows' copy of or shortcut to one?
+fn dropped_name(path: &str, names: &[String]) -> bool {
+    let stem = drop_stem(path);
+    names.iter().any(|n| stem.strip_prefix(n.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '.'])))
+}
+
+#[cfg(test)]
+mod drop_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_takes_only_its_own_files() {
+        let names = vec![drop_stem(r"C:\Users\x\Report.docx"), drop_stem(r"D:\Photos\")];
+        assert_eq!(names, ["report", "photos"]);
+        for ours in [r"C:\d\Report.docx", r"C:\d\Report - Copy.docx", r"C:\d\Report (2).docx", r"C:\d\Report.docx - Shortcut.lnk", r"C:\d\Photos"] {
+            assert!(dropped_name(ours, &names), "{ours}");
+        }
+        for other in [r"C:\d\setup.exe", r"C:\d\Reporter.txt", r"C:\d\My report.docx"] {
+            assert!(!dropped_name(other, &names), "{other}");
         }
     }
 }
@@ -9734,11 +9858,12 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             native,
                             ms,
                             first,
+                            complete,
                             resolved,
                             keep,
                         } => {
                             app.stats.scan_resolved = resolved;
-                            app.apply_scan(items, icons, native, ms, first);
+                            app.apply_scan(items, icons, native, ms, first, complete);
                             app.evict_icons(&keep);
                             if first && app.icons_rebuilding == "reading" {
                                 app.icon_cache_step("");
@@ -9751,6 +9876,16 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::Rescan => {
                             app.fs_dirty.0 = true;
                             SetTimer(Some(app.msg_hwnd), T_FS, 75, None);
+                        }
+                        Ev::HostStarted(r) => {
+                            app.host_starting = false;
+                            match r {
+                                Ok(c) => app.host_child = Some(c),
+                                // (Tried again, at most five times a minute: `start_host`.)
+                                Err(_) => {
+                                    SetTimer(Some(app.msg_hwnd), T_HOST_RETRY, 2000, None);
+                                }
+                            }
                         }
                         Ev::HostReady(n, _) if n != app.host_count => log::info!("shell host {n} connected after it was replaced: let go"),
                         Ev::HostReady(_, c) => {
@@ -9791,6 +9926,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             }
                         }
                         Ev::HostMsg(v) => app.on_host_msg(v),
+                        Ev::DropFiles(paths) if app.pending_drop.is_some() => app.pending_drop_names = drop_names(&paths),
+                        Ev::DropFiles(_) => {}
+                        Ev::FocusIcon(h, key) => app.focus_icon(HWND(h as _), &key),
                         Ev::InfoTip { key, text } => app.on_info_tip(key, text),
                         Ev::FileDone { op } => app.on_file_done(op),
                         Ev::FileStepDone { op, undo } => app.on_file_step_done(op, undo),

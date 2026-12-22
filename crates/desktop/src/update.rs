@@ -243,6 +243,11 @@ pub fn wanted(v: &str) -> bool {
     wanted_over(v, current(), dev_build())
 }
 
+/// `wanted`, and of the kind asked for: a beta only while betas are on.
+fn taken(v: &str) -> bool {
+    wanted(v) && (BETA.load(Ordering::SeqCst) || !v.contains('-'))
+}
+
 fn wanted_over(v: &str, cur: &str, dev: bool) -> bool {
     newer(v, cur) || (dev && !newer(cur, v))
 }
@@ -350,7 +355,7 @@ fn save_state(dir: &Path, s: &State) -> std::io::Result<()> {
 }
 
 fn pending_on_disk<'a>(dir: &Path, st: &'a State) -> Option<&'a Pending> {
-    st.pending.as_ref().filter(|p| wanted(&p.version) && dir.join(&p.file).is_file())
+    st.pending.as_ref().filter(|p| taken(&p.version) && dir.join(&p.file).is_file())
 }
 
 fn ready_pending<'a>(dir: &Path, st: &'a State) -> Option<&'a Pending> {
@@ -430,11 +435,17 @@ pub(crate) fn notify_config() {
     cv.notify_all();
 }
 
-/// Betas on or off: looked for at once when turned on.
+/// Betas on or off. Looked for at once when turned on; turned off, a regular version is, and a
+/// beta already downloaded is not installed any more (`taken`; the check deletes it).
 pub fn set_beta(on: bool) {
-    if BETA.swap(on, Ordering::SeqCst) != on && on {
+    if BETA.swap(on, Ordering::SeqCst) != on {
         check_now();
     }
+}
+
+/// Whether betas are on, for `install_pending` before the checks start.
+pub fn set_channel(beta: bool) {
+    BETA.store(beta, Ordering::SeqCst);
 }
 
 pub fn set_auto(on: bool) {
@@ -636,6 +647,13 @@ fn check_inner(dir: &Path) -> Result<(), String> {
             st.notes = Some(n);
         }
         let mut old = None;
+        // (Betas turned off while it was downloaded: the next check, already asked for, looks again.)
+        if !taken(&f.version) {
+            if let Some((part, _)) = &downloaded {
+                let _ = std::fs::remove_file(part);
+            }
+            return Ok(());
+        }
         if let Some((part, n)) = downloaded {
             std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
             let pending = Pending { version: f.version.clone(), file, sha256: want };
@@ -690,11 +708,12 @@ fn clear_pending(dir: &Path, st: &mut State) {
     st.attempts = 0;
 }
 
-/// A downloaded update waits to be installed (`install_pending`).
+/// A downloaded update may wait to be installed. (Asked before the settings are read, so whether
+/// betas are on is left to `install_pending`.)
 pub fn has_pending(dir: &Path) -> bool {
     let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let st = load_state(dir);
-    ready_pending(dir, &st).is_some()
+    st.attempts < 2 && st.pending.is_some_and(|p| wanted(&p.version) && dir.join(&p.file).is_file())
 }
 
 /// A verified, newer installer is waiting: start it (`--quiet --update`, and `--launch` when
@@ -703,8 +722,8 @@ pub fn install_pending(dir: &Path, relaunch: bool) -> bool {
     let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut st = load_state(dir);
     let Some(p) = st.pending.clone() else { return false };
-    if !wanted(&p.version) {
-        log::info!("update {} is installed: removing the downloaded installer", p.version);
+    if !taken(&p.version) {
+        log::info!("update {}: {}; removing the downloaded installer", p.version, if wanted(&p.version) { "betas are off" } else { "installed" });
         clear_pending(dir, &mut st);
         if let Err(e) = save_state(dir, &st) {
             log::warn!("update state: {e}");
@@ -772,7 +791,7 @@ pub fn install_pending_soon(dir: PathBuf, relaunch: bool) {
     let job = move || {
         let had = {
             let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            load_state(&dir).pending.is_some_and(|p| wanted(&p.version)) && installed_copy()
+            load_state(&dir).pending.is_some_and(|p| taken(&p.version)) && installed_copy()
         };
         let started = install_pending(&dir, relaunch);
         if !started {
@@ -1070,6 +1089,24 @@ mod tests {
         std::fs::remove_file(dir.join(file)).unwrap();
         std::fs::remove_file(dir.join("state.json")).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_downloaded_beta_is_dropped_when_betas_are_off() {
+        // (Betas are off in tests: nothing turns them on.)
+        let dir = std::env::temp_dir().join(format!("dbx-update-beta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pend = |v: &str| {
+            std::fs::write(dir.join("setup.exe"), b"x").unwrap();
+            save_state(&dir, &State { pending: Some(Pending { version: v.into(), file: "setup.exe".into(), sha256: String::new() }), ..Default::default() }).unwrap();
+        };
+        pend("9999.0.0-beta.1");
+        assert!(pending_on_disk(&dir, &load_state(&dir)).is_none());
+        assert!(!install_pending(&dir, false));
+        assert!(load_state(&dir).pending.is_none() && !dir.join("setup.exe").exists());
+        pend("9999.0.0");
+        assert!(pending_on_disk(&dir, &load_state(&dir)).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

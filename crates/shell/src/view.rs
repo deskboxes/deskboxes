@@ -102,6 +102,32 @@ pub fn paste(folder: Option<&str>, hwnd: isize, link: bool, pt: (i32, i32)) -> w
     }
 }
 
+/// The files `obj` holds (CF_HDROP), if it holds files.
+pub fn files_of(obj: &IDataObject) -> Vec<String> {
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    const CF_HDROP: u16 = 15;
+    unsafe {
+        let fmt = FORMATETC { cfFormat: CF_HDROP, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let Ok(mut m) = obj.GetData(&fmt) else { return vec![] };
+        let mut v = vec![];
+        if m.tymed == TYMED_HGLOBAL.0 as u32 {
+            let h = HDROP(m.u.hGlobal.0);
+            for i in 0..DragQueryFileW(h, u32::MAX, None) {
+                let mut b = vec![0u16; DragQueryFileW(h, i, None) as usize + 1];
+                let n = DragQueryFileW(h, i, Some(&mut b)) as usize;
+                v.push(String::from_utf16_lossy(&b[..n]));
+            }
+        }
+        ReleaseStgMedium(&mut m);
+        v
+    }
+}
+
+/// The files on the clipboard. Needs an OLE-initialized STA thread.
+pub fn clipboard_files() -> Vec<String> {
+    unsafe { OleGetClipboard() }.map(|o| files_of(&o)).unwrap_or_default()
+}
+
 fn preferred_effect(obj: &IDataObject) -> Option<DROPEFFECT> {
     use windows::Win32::System::Memory::*;
     unsafe {

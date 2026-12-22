@@ -26,7 +26,30 @@ fn names_path(dir: &std::path::Path) -> PathBuf {
     dir.join("names.json")
 }
 
-fn read_names(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+/// Is `id` one a layout is saved under (YYYYMMDDHHMMSS)?
+pub fn is_id(id: &str) -> bool {
+    id.len() == 14 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn write_names(dir: &std::path::Path, names: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
+    persist::write_atomic(&names_path(dir), &serde_json::to_vec_pretty(names).map_err(std::io::Error::other)?)
+}
+
+/// Names that came with imported layouts (the ones here stay as they are).
+pub fn add_names(dir: &std::path::Path, new: std::collections::BTreeMap<String, String>) {
+    if new.is_empty() {
+        return;
+    }
+    let mut names = read_names(dir);
+    for (id, n) in new {
+        names.entry(id).or_insert_with(|| n.chars().filter(|c| !c.is_control()).take(60).collect());
+    }
+    if let Err(e) = write_names(dir, &names) {
+        log::warn!("names of imported layouts: {e}");
+    }
+}
+
+pub fn read_names(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
     std::fs::read(names_path(dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
@@ -214,8 +237,7 @@ impl App {
         } else {
             names.insert(id.to_string(), name);
         }
-        let r = serde_json::to_vec_pretty(&names).map_err(std::io::Error::other).and_then(|b| std::fs::write(names_path(&dir), b));
-        if let Err(e) = r {
+        if let Err(e) = write_names(&dir, &names) {
             log::warn!("rename saved layout {id}: {e}");
             let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SaveFailed).replace("{error}", &e.to_string());
             self.info_dialog(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::SavedTitle), &body);
@@ -229,7 +251,7 @@ impl App {
         // layout if we can't keep a copy, or undo an unrelated earlier action.
         self.settings_undo = None;
         match std::fs::read(&p).and_then(|bytes| std::fs::remove_file(&p).map(|_| bytes)) {
-            Ok(bytes) => self.settings_undo = Some(crate::app::SettingsUndo::Saved(p, bytes)),
+            Ok(bytes) => self.offer_settings_undo(crate::app::SettingsUndo::Saved(p, bytes)),
             Err(e) => {
                 log::warn!("delete saved layout {id}: {e}");
                 let body = deskboxes_i18n::t(self.lang, deskboxes_i18n::S::DeleteLayoutFailed).replace("{error}", &e.to_string());

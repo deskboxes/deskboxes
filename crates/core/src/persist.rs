@@ -40,6 +40,10 @@ pub fn keep_unreadable(path: &Path) -> Option<PathBuf> {
     Some(to)
 }
 
+/// Settings were there but could not be read at all (held by another program): kept aside before
+/// the first save writes the defaults used instead over them.
+static SETTINGS_UNREAD: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
 pub fn load_settings(path: &Path) -> Settings {
     // A file another program holds for a moment (a scanner, a backup) is read again before the
     // defaults are taken: they would be saved over the user's settings.
@@ -58,7 +62,12 @@ pub fn load_settings(path: &Path) -> Settings {
             keep_unreadable(path);
             Settings::default()
         }),
-        Err(_) => Settings::default(),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                *SETTINGS_UNREAD.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_path_buf());
+            }
+            Settings::default()
+        }
     };
     if s.icons.fx_v < 2 {
         s.icons.tint_strength = 1.0;
@@ -70,6 +79,14 @@ pub fn load_settings(path: &Path) -> Settings {
 
 pub fn save_settings(path: &Path, s: &Settings) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(s).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut unread = SETTINGS_UNREAD.lock().unwrap_or_else(|p| p.into_inner());
+    if unread.as_deref() == Some(path) {
+        // (Still held: not written over; the save is tried again.)
+        if path.exists() && keep_unreadable(path).is_none() {
+            return Err(std::io::Error::other("the settings file could not be read or copied aside"));
+        }
+        *unread = None;
+    }
     write_atomic(path, &bytes)
 }
 
