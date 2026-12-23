@@ -134,6 +134,42 @@ struct EditorPaint {
     monitor: isize,
     focus: Focus,
     painted_width: i32,
+    /// A note's text, scrolled by the wheel (px), a notch's way and the time it takes.
+    scroll: crate::glide::Glide,
+    /// It was on its way in the last frame (one more puts it right there).
+    scrolling: bool,
+    notch: f32,
+    scroll_s: f32,
+}
+
+/// The wheel over a note being written: its text glides, as the note itself does. (Left to it,
+/// the text box jumps by lines.)
+unsafe fn wheel(edit: HWND, notches: f32) {
+    let mut at = POINT::default();
+    SendMessageW(edit, EM_GETSCROLLPOS, None, Some(LPARAM(&mut at as *mut _ as isize)));
+    let mut i = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE, ..Default::default() };
+    let most = if GetScrollInfo(edit, SB_VERT, &mut i).is_ok() { (i.nMax - i.nPage as i32).max(0) } else { 0 };
+    let Some(state) = EDITOR.with(|v| {
+        let mut v = v.borrow_mut();
+        let e = v.as_mut()?;
+        if !e.scroll.moving() {
+            e.scroll = crate::glide::Glide::at(at.y as f32);
+        }
+        let to = (e.scroll.to() + notches * e.notch).clamp(0.0, most as f32);
+        e.scroll.go(to, e.scroll_s);
+        Some(*e)
+    }) else { return };
+    if state.scroll.moving() {
+        crate::anim::editor_frames(state.monitor);
+    } else {
+        scroll_text(edit, state.scroll.to());
+    }
+}
+
+unsafe fn scroll_text(edit: HWND, y: f32) {
+    let to = POINT { x: 0, y: y.round() as i32 };
+    SendMessageW(edit, EM_SETSCROLLPOS, None, Some(LPARAM(&to as *const _ as isize)));
+    crate::glide::drawn("editor", to.y as f32);
 }
 
 #[derive(Clone, Copy, Default)]
@@ -241,6 +277,17 @@ fn register() {
 pub(crate) fn widget_edit_frame() {
     let Some(state) = EDITOR.with(|v| *v.borrow()) else { return };
     unsafe {
+        let scrolls = state.scroll.moving();
+        if scrolls || state.scrolling {
+            if let Ok(edit) = GetWindow(state.frame, GW_CHILD) {
+                scroll_text(edit, state.scroll.shown());
+            }
+            EDITOR.with(|v| {
+                if let Some(e) = v.borrow_mut().as_mut() {
+                    e.scrolling = scrolls;
+                }
+            });
+        }
         // Toolbar hover never owns the bottom edge of the editor.
         if state.focus.moving() {
             let mut r = RECT::default();
@@ -377,7 +424,7 @@ impl App {
             }
             OLD_PROC.with(|o| o.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize)));
             let monitor = crate::anim::monitor_of(frame);
-            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, focus: Focus::Pending, painted_width: 0 }));
+            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, focus: Focus::Pending, painted_width: 0, scroll: Default::default(), scrolling: false, notch: 48.0 * s, scroll_s: self.scroll_s() }));
             let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUND;
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
             self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, field, font, brush });
@@ -1095,7 +1142,7 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(h, &mut ps);
-                if let Some(EditorPaint { colors: c, brush, monitor, mut focus, .. }) = state {
+                if let Some(EditorPaint { colors: c, brush, monitor, mut focus, scroll, scrolling, .. }) = state {
                     let mut r = RECT::default();
                     let _ = GetClientRect(h, &mut r);
                     // The toolbar, field background and focus strip own disjoint pixels.
@@ -1122,10 +1169,16 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                         let _ = DeleteObject(line.into());
                     }
                     let moving = paint_bar(dc, h, &c);
-                    crate::anim::editor_frames(if moving || focus.moving() { monitor } else { 0 });
+                    crate::anim::editor_frames(if moving || focus.moving() || scrolling || scroll.moving() { monitor } else { 0 });
                 }
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
+            }
+            // (Over its buttons or edges.)
+            WM_MOUSEWHEEL => {
+                if let Ok(e) = GetWindow(h, GW_CHILD) {
+                    return SendMessageW(e, m, Some(w), Some(l));
+                }
             }
             WM_CTLCOLOREDIT => {
                 if let Some(EditorPaint { colors: c, brush, .. }) = state {
@@ -1284,7 +1337,21 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let f: WNDPROC = std::mem::transmute(old);
             CallWindowProcW(f, h, m, w, l)
         };
+        // (Written in, or its bar dragged: the text box scrolls by itself, from where it is.)
+        if multi && matches!(m, WM_KEYDOWN | WM_CHAR | WM_LBUTTONDOWN | WM_VSCROLL | WM_PASTE) {
+            EDITOR.with(|v| {
+                if let Some(e) = v.borrow_mut().as_mut() {
+                    (e.scroll, e.scrolling) = (Default::default(), false);
+                }
+            });
+        }
         match m {
+            WM_MOUSEWHEEL if multi && !ctrl => {
+                wheel(h, ((w.0 >> 16) as i16) as f32 / -120.0);
+                return LRESULT(0);
+            }
+            // (Ctrl and the wheel: a note has one size.)
+            WM_MOUSEWHEEL if multi => return LRESULT(0),
             WM_SETCURSOR if multi && (l.0 & 0xFFFF) as u32 == HTCLIENT => {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
                 return LRESULT(1);
