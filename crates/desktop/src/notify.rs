@@ -91,7 +91,8 @@ mod tests {
         t.SetGroup(h!("todo")).unwrap();
         t.SetSuppressPopup(true).unwrap();
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&id).unwrap();
-        println!("allowed: {:?} (0 = yes)", notifier.Setting().unwrap());
+        // (Not known to Windows until the first one was shown.)
+        println!("allowed before: {:?} (0 = yes)", notifier.Setting());
         notifier.Show(&t).unwrap();
         let history = ToastNotificationManager::History().unwrap();
         let there = || history.GetHistoryWithId(&id).unwrap().into_iter().any(|t| t.Tag().is_ok_and(|x| x == "dbx-test"));
@@ -100,6 +101,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let got = there();
+        println!("allowed after: {:?}", notifier.Setting());
         history.RemoveGroupedTagWithId(h!("dbx-test"), h!("todo"), &id).unwrap();
         assert!(got, "Windows did not take it");
         println!("in the notification center, and taken out again");
