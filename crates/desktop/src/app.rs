@@ -4436,6 +4436,10 @@ impl App {
 
     pub fn layout_changed(&mut self) {
         self.layout_gen = self.layout_gen.wrapping_add(1);
+        // (A box gone while its title was typed: the keys go to the desktop again.)
+        if self.box_edit.as_ref().is_some_and(|e| self.box_by_id(e.id).is_none_or(|b| e.tab >= b.tabs.len())) {
+            self.end_rename(false);
+        }
         // The page shown on another screen now (undo, a saved layout): that screen in use first so
         // `sync_roll` sees the right work rect.
         self.screen_sync();
@@ -7793,6 +7797,8 @@ impl App {
         }
         if let RenameTarget::Box { id, tab } = target {
             // Box titles are edited in place, in the header, drawn by us (themed with the box).
+            // (What is typed is the title's, not the search's any more.)
+            self.blur_search();
             let Some(b) = self.box_by_id(id) else { return };
             let title = b.tabs.get(tab).map(|t| t.title.clone()).unwrap_or_default();
             self.box_edit = Some(BoxEdit {
@@ -9876,6 +9882,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             WM_KILLFOCUS if is_surface && app.search.focused => {
                 app.blur_search();
+                if app.box_edit.is_some() {
+                    app.end_rename(true);
+                }
                 Some(LRESULT(0))
             }
             // Keys that reach the surface while an icon's name is edited (Windows kept the
