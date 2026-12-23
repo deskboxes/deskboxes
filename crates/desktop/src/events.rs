@@ -12,7 +12,8 @@ pub const WM_APP_EVENTS: u32 = WM_APP + 1;
 pub const WM_APP_DRAW: u32 = WM_APP + 2;
 /// Give the focus back to a name field that just opened (see WM_KILLFOCUS).
 pub const WM_APP_REFOCUS: u32 = WM_APP + 3;
-/// The icon name field is done: wParam 1 commit (Enter), 0 cancel (Esc), 2 it lost the focus.
+/// The icon name field (lParam: its text box) is done: wParam 1 commit (Enter), 0 cancel (Esc), 2 it
+/// lost the focus, 3 the next icon's name (Tab), 4 the one before.
 pub const WM_APP_RENAME_END: u32 = WM_APP + 6;
 /// Open the folder picker asked for (folder boxes), outside the App's borrow.
 pub const WM_APP_PICKFOLDER: u32 = WM_APP + 7;

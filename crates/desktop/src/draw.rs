@@ -472,6 +472,9 @@ impl App {
             false
         };
         let mine = self.draw_screen_only(full, &damage);
+        if full {
+            self.rename_follow();
+        }
         self.views.covers.fx.get_mut().trim_covers(cover_tick);
         self.release_faded_photos(t);
         let widgets_only = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();

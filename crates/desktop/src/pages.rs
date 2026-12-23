@@ -1188,6 +1188,8 @@ pub enum Ask {
     TurnOff,
     /// A name was taken: rename the file at `path` to `free` instead? (`App::ask_free_name`)
     FreeName { path: String, free: String },
+    /// The file at `path` would be of another type with its new `name`: rename it all the same?
+    NewType { path: String, name: String },
 }
 
 impl App {
@@ -1512,7 +1514,8 @@ impl App {
             Ask::Nilesoft => self.set_nilesoft(ok),
             Ask::Telemetry => self.set_telemetry(ok),
             Ask::TurnOff if ok => self.turn_off(),
-            Ask::FreeName { path, free } => self.free_name_answer(ok, path, free),
+            Ask::FreeName { path, free } => self.rename_answer(ok, path, free),
+            Ask::NewType { path, name } => self.rename_answer(ok, path, name),
             _ => {}
         }
         // (Waiting for this one to close.)

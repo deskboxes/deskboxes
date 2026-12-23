@@ -1080,6 +1080,14 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         let (mx, my) = ((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
         match m {
             WM_ERASEBKGND => return LRESULT(1),
+            // Alt+F4: kept, as when it loses the focus.
+            WM_CLOSE => {
+                let owner = HWND(GetWindowLongPtrW(h, GWLP_USERDATA) as _);
+                if let Ok(e) = GetWindow(h, GW_CHILD) {
+                    let _ = PostMessageW(Some(owner), WM_APP_WEDIT_END, WPARAM(1), LPARAM(e.0 as isize));
+                }
+                return LRESULT(0);
+            }
             WM_NCDESTROY => {
                 crate::anim::editor_frames(0);
                 EDITOR.with(|state| *state.borrow_mut() = None);

@@ -95,6 +95,26 @@ impl Item {
             _ => typed.to_string(),
         }
     }
+
+    /// The file name for what was typed as its new name, as Windows would have it: no line breaks,
+    /// tabs or spaces around it, no dots at its end. None: nothing left of it, or its own name.
+    pub fn renamed_to(&self, typed: &str) -> Option<String> {
+        let t: String = typed.chars().filter(|c| !c.is_control()).collect();
+        let t = t.trim();
+        let t = if self.hidden_ext().is_none() { t.trim_end_matches(['.', ' ']) } else { t };
+        if t.trim_matches(['.', ' ']).is_empty() || t == self.display_name {
+            return None;
+        }
+        Some(self.name_for_rename(t))
+    }
+
+    /// Whether the file `name` would be of another type than this one: another extension, or none.
+    /// (Its app does not open it then.)
+    pub fn another_type(&self, name: &str) -> bool {
+        let ext = |n: &str| n.rfind('.').filter(|i| *i > 0).map(|i| n[i + 1..].to_lowercase()).unwrap_or_default();
+        let was = ext(self.parsing_name.rsplit(['\\', '/']).next().unwrap_or(""));
+        !self.is_folder() && !self.parsing_name.starts_with("::") && !was.is_empty() && ext(name) != was
+    }
 }
 
 #[cfg(test)]
@@ -129,6 +149,37 @@ mod rename_tests {
         let hidden = item(r"C:\D\my.notes.txt", "my.notes");
         assert_eq!(hidden.name_for_rename("other"), "other.txt");
         assert_eq!(item(r"C:\D\README", "README").hidden_ext(), None);
+    }
+
+    #[test]
+    fn what_is_typed_becomes_a_name_windows_takes() {
+        let shown = item(r"C:\D\a.txt", "a.txt");
+        for (typed, name) in [("b.txt", "b.txt"), ("  b.txt \t", "b.txt"), ("a\tb\r\n.txt", "ab.txt"), ("b. .", "b"), (".env", ".env"), ("A.txt", "A.txt"), ("\u{105}.txt", "\u{105}.txt")] {
+            assert_eq!(shown.renamed_to(typed).as_deref(), Some(name), "{typed:?}");
+        }
+        for nothing in ["", "   ", "\t", ".", "..", "...", ". .", "a.txt", " a.txt. "] {
+            assert_eq!(shown.renamed_to(nothing), None, "{nothing:?}");
+        }
+        let lnk = item(r"C:\D\Game.lnk", "Game");
+        assert_eq!(lnk.renamed_to("v1.").as_deref(), Some("v1..lnk"));
+        assert_eq!(lnk.renamed_to(" Game "), None);
+        assert_eq!(lnk.renamed_to("..."), None);
+    }
+
+    #[test]
+    fn a_lost_or_changed_extension_is_another_type() {
+        let pdf = item(r"C:\my.docs\a.b.pdf", "a.b.pdf");
+        for other in ["\u{105}", "a", "a.b", "a.pd", "a.pdf.txt", ".pdf"] {
+            assert!(pdf.another_type(other), "{other}");
+        }
+        for same in ["x.pdf", "a.PDF", "a.b.c.pdf"] {
+            assert!(!pdf.another_type(same), "{same}");
+        }
+        assert!(!item(r"C:\my.docs\README", "README").another_type("a.txt"));
+        assert!(!item(r"C:\d\.gitignore", ".gitignore").another_type("x"));
+        let lnk = item(r"C:\D\Game.lnk", "Game");
+        assert!(!lnk.another_type(&lnk.renamed_to("Play 2.0").unwrap()));
+        assert!(!Item { kind: ItemKind::Folder, ..item(r"C:\d\v1.0", "v1.0") }.another_type("v2"));
     }
 }
 

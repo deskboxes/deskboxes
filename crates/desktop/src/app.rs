@@ -502,7 +502,13 @@ pub struct ItemRename {
     pub since: Instant,
     font: HFONT,
     brush: HBRUSH,
+    /// The screen's window it is on, and its place there (`rename_spot`).
+    owner: HWND,
+    spot: RenameSpot,
 }
+
+/// A name field's left, top and width (screen pixels), and whether its icon is in a row view.
+type RenameSpot = ((i32, i32, i32), bool);
 
 
 #[derive(Clone, Debug)]
@@ -3792,7 +3798,7 @@ impl App {
                     || self.drop_at.map(|q| b.rect.inflate(12.0).contains(q)).unwrap_or(false);
                 // (Pointed at up to its resize edge, as `hit_test` and `blend_pointer` have it: one
                 // whose icons have blended in again rolls up too.)
-                (over_us && !on_side && b.rect.inflate(EDGE / 2.0).contains(p)) || busy || menu_box == Some(*id) || self.box_edit.as_ref().map(|e| e.id == *id).unwrap_or(false)
+                (over_us && !on_side && b.rect.inflate(EDGE / 2.0).contains(p)) || busy || menu_box == Some(*id) || self.rename.as_ref().is_some_and(|r| b.contains(&r.key).is_some()) || self.box_edit.as_ref().map(|e| e.id == *id).unwrap_or(false)
             })
             .collect();
         if keep.len() != self.revealed.len() {
@@ -7695,6 +7701,71 @@ impl App {
 
     // ---------------------------------------------------------------- rename
 
+    /// Where the name field of icon `k` goes. A Fluent text box (rounded, an accent line under it,
+    /// Windows' padding: RENAME_PAD), a little wider than the icon's cell, its text where the name
+    /// is (so nothing jumps), kept on the screen (a row view: over the name, to the row's end).
+    fn rename_spot(&self, k: &ItemKey) -> Option<RenameSpot> {
+        let (_, cell, bx) = self.visible_cells().into_iter().find(|(x, _, _)| x == k)?;
+        let m = self.metrics_of(bx);
+        let (_, label) = self.item_parts(k, cell, true, &m);
+        // (Scrolled out of its box.)
+        if let Some(c) = bx.and_then(|id| self.box_by_id(id)).map(App::content_rect) {
+            if label.y < c.y - 2.0 || label.y > c.bottom() - 8.0 {
+                return None;
+            }
+        }
+        let (pl, pt) = (RENAME_PAD.0, RENAME_PAD.1);
+        let fw = if m.row() { (cell.right() - label.x + pl + 2.0).max(96.0) } else { cell.w + 2.0 * pl + 6.0 };
+        let fx = (if m.row() { label.x - pl - 1.0 } else { cell.x - pl - 3.0 }).clamp(0.0, (self.size_dip.0 - fw).max(0.0));
+        let (x, y) = self.to_screen(Pt { x: fx, y: label.y - pt - 1.0 });
+        Some(((x, y, (fw * self.scale).round() as i32), m.row()))
+    }
+
+    /// Icon `k` scrolled into view in its box.
+    fn scroll_to_item(&mut self, k: &ItemKey) {
+        let Some((_, cell, Some(id))) = self.visible_cells().into_iter().find(|(x, _, _)| x == k) else { return };
+        let Some((c, max)) = self.box_by_id(id).map(|b| (App::content_rect(b), self.max_scroll(b))) else { return };
+        let by = if cell.y < c.y { cell.y - c.y } else { (cell.bottom() - c.bottom()).max(0.0).min(cell.y - c.y) };
+        if by != 0.0 {
+            let to = (self.shown_scroll(id) + by).clamp(0.0, max);
+            self.scroll.insert(id, to);
+            self.scroll_from.remove(&id);
+        }
+    }
+
+    /// The name field stays with its icon: other files may come, go or be sorted meanwhile.
+    pub fn rename_follow(&mut self) {
+        let Some(r) = self.rename.as_ref().filter(|r| r.owner == self.hwnd) else { return };
+        match self.rename_spot(&r.key) {
+            Some(s) if s.0 == r.spot.0 => {}
+            Some(s) => {
+                unsafe {
+                    let _ = SetWindowPos(r.frame, None, s.0.0, s.0.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                if let Some(r) = self.rename.as_mut() {
+                    r.spot = s;
+                }
+            }
+            // Gone (deleted meanwhile): nothing to name. Out of sight: named as typed.
+            None => {
+                let there = self.items.contains_key(&r.key);
+                self.end_rename(there);
+            }
+        }
+    }
+
+    /// The icon after (before) the one being named, in the same box or on the desktop: Tab names
+    /// it next, as in Explorer.
+    fn rename_beside(&self, back: bool) -> Option<ItemKey> {
+        let k = &self.rename.as_ref()?.key;
+        let cells = self.visible_cells();
+        let bx = cells.iter().find(|c| c.0 == *k)?.2;
+        let v: Vec<&ItemKey> = cells.iter().filter(|c| c.2 == bx).map(|c| &c.0).filter(|k| self.items.get(*k).is_some_and(|i| i.kind != ItemKind::Virtual)).collect();
+        let i = v.iter().position(|x| *x == k)?;
+        let j = if back { i.checked_sub(1)? } else { i + 1 };
+        v.get(j).map(|k| (*k).clone())
+    }
+
     pub fn begin_rename(&mut self, target: RenameTarget) {
         self.end_rename(false);
         // (The name would be shown: not in privacy mode.)
@@ -7724,10 +7795,10 @@ impl App {
             return;
         }
         let RenameTarget::Item(k) = target else { return };
+        self.scroll_to_item(&k);
+        let Some(spot) = self.rename_spot(&k) else { return };
         let Some(it) = self.items.get(&k) else { return };
-        let Some((_, cell, bx)) = self.visible_cells().into_iter().find(|(x, _, _)| *x == k) else { return };
-        let m = self.metrics_of(bx);
-        let (_, label) = self.item_parts(&k, cell, true, &m);
+        let ((x, y, w), row) = spot;
         let text = it.display_name.clone();
         // Explorer selects the name without the extension (all of it when the extension is
         // hidden: the dot in "v1.2" is then part of the name).
@@ -7735,20 +7806,14 @@ impl App {
             Some(dot) if dot > 0 && !it.is_folder() && it.hidden_ext().is_none() => text[..dot].encode_utf16().count(),
             _ => text.encode_utf16().count(),
         };
-        // A Fluent text box (rounded, an accent line under it, Windows' padding: RENAME_PAD), a
-        // little wider than the icon's cell, its text where the name was (so nothing jumps), kept
-        // on the screen (a row view: over the name, to the row's end).
         let (pl, pt) = (RENAME_PAD.0, RENAME_PAD.1);
-        let fw = if m.row() { (cell.right() - label.x + pl + 2.0).max(96.0) } else { cell.w + 2.0 * pl + 6.0 };
-        let fx = (if m.row() { label.x - pl - 1.0 } else { cell.x - pl - 3.0 }).clamp(0.0, (self.size_dip.0 - fw).max(0.0));
-        let (x, y) = self.to_screen(Pt { x: fx, y: label.y - pt - 1.0 });
-        let w = (fw * self.scale).round() as i32;
         let dark = !self.light;
         // As long as Windows lets a name be: 255 characters, and the whole path within MAX_PATH.
         let limit = {
             let p = std::path::Path::new(&it.parsing_name);
             let parent = if it.parsing_name.starts_with("::") { None } else { p.parent().map(|d| d.to_string_lossy().encode_utf16().count()) };
-            let room = parent.map(|n| 259usize.saturating_sub(n + 1)).unwrap_or(255).min(255);
+            let hidden = it.hidden_ext().map_or(0, |e| e.encode_utf16().count());
+            let room = parent.map(|n| 259usize.saturating_sub(n + 1)).unwrap_or(255).min(255).saturating_sub(hidden);
             room.max(text.encode_utf16().count()).max(1)
         };
         unsafe {
@@ -7759,7 +7824,7 @@ impl App {
                 Err(_) => return,
             };
             // Multi-line without horizontal scrolling: long names wrap, centred, as on Explorer's desktop.
-            let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((if m.row() { ES_LEFT } else { ES_CENTER } | ES_MULTILINE | ES_AUTOVSCROLL) as u32);
+            let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((if row { ES_LEFT } else { ES_CENTER } | ES_MULTILINE | ES_AUTOVSCROLL) as u32);
             let (ix, iy) = ((pl * s).round() as i32, (pt * s).round() as i32);
             let Ok(edit) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), PCWSTR(wt.as_ptr()), style, ix, iy, (w - 2 * ix).max(8), 20, Some(frame), None, None, None) else {
                 let _ = DestroyWindow(frame);
@@ -7806,7 +7871,7 @@ impl App {
             let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUNDSMALL;
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR, &look.stroke as *const _ as _, 4);
-            self.rename = Some(ItemRename { frame, edit, key: k, since: Instant::now(), font, brush });
+            self.rename = Some(ItemRename { frame, edit, key: k, since: Instant::now(), font, brush, owner: self.hwnd, spot });
             fit_rename(edit, line_px);
             let _ = ShowWindow(frame, SW_SHOWNOACTIVATE);
             take_foreground(frame, edit);
@@ -7936,11 +8001,16 @@ impl App {
                 let _ = DeleteObject(r.brush.into());
                 String::from_utf16_lossy(&buf[..got as usize])
             };
-            // A pasted line break is no part of a name.
-            let text: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect::<String>().trim().to_string();
             let k = r.key;
-            if let Some(it) = self.items.get(&k).filter(|it| commit && !text.is_empty() && it.display_name != text && it.kind != ItemKind::Virtual) {
-                let _ = self.worker.send(Req::Rename { path: it.parsing_name.clone(), new_name: it.name_for_rename(&text) });
+            let new = self.items.get(&k).filter(|it| commit && it.kind != ItemKind::Virtual);
+            let new = new.and_then(|it| it.renamed_to(&text).map(|n| (it.parsing_name.clone(), it.another_type(&n), n)));
+            if let Some((path, other, new_name)) = new {
+                // (Nothing to ask with: Windows' own rename.)
+                if other && self.host.is_some() {
+                    self.ask_new_type(path, new_name);
+                } else {
+                    let _ = self.worker.send(Req::Rename { path, new_name });
+                }
             } else if self.sort_after_rename.as_ref() == Some(&k) {
                 // Not renamed (Esc, or the name kept): the rules can sort it now.
                 self.sort_after_rename = None;
@@ -7972,10 +8042,20 @@ impl App {
         self.open_dialog(crate::pages::Ask::FreeName { path, free }, body);
     }
 
-    /// The answer: renamed so, or its name kept.
-    pub fn free_name_answer(&mut self, ok: bool, path: String, free: String) {
+    /// Without its extension, or with another, Windows no longer knows what opens the file: asked
+    /// first, as Explorer does (one letter typed over the whole name was enough).
+    fn ask_new_type(&mut self, path: String, name: String) {
+        let l = self.lang;
+        let was = path.rsplit('\\').next().unwrap_or("").to_string();
+        let body = t(l, S::NewTypeBody).replace("{from}", &was).replace("{to}", &name);
+        let body = json!({ "kind": "confirm", "title": t(l, S::NewTypeTitle), "body": body, "ok": t(l, S::NewTypeOk), "cancel": t(l, S::Cancel) });
+        self.open_dialog(crate::pages::Ask::NewType { path, name }, body);
+    }
+
+    /// The answer to either: renamed so, or its name kept.
+    pub fn rename_answer(&mut self, ok: bool, path: String, new_name: String) {
         if ok {
-            let _ = self.worker.send(Req::Rename { path, new_name: free });
+            let _ = self.worker.send(Req::Rename { path, new_name });
         } else if let Some(k) = self.sort_after_rename.take() {
             self.sort_created(&k);
         }
@@ -9796,11 +9876,23 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_APP_RENAME_END => {
                 // The name field lost the focus just after it opened (after "New", Windows' own
                 // handler may take the focus for a moment): it keeps the focus instead of closing.
-                let fresh = app.rename.as_ref().map(|r| r.since.elapsed().as_millis() < 500).unwrap_or(false);
-                if w.0 == 2 && fresh {
-                    let _ = PostMessageW(Some(h), WM_APP_REFOCUS, WPARAM(0), LPARAM(0));
-                } else if app.rename.is_some() {
-                    app.end_rename(w.0 != 0);
+                // (From the field open now: one that closed lost the focus as it went.)
+                let open = app.rename.as_ref().filter(|r| r.edit.0 as isize == l.0).map(|r| r.since.elapsed().as_millis() < 500);
+                match (w.0, open) {
+                    (_, None) => {}
+                    (2, Some(true)) => {
+                        let _ = PostMessageW(Some(h), WM_APP_REFOCUS, WPARAM(0), LPARAM(0));
+                    }
+                    (3 | 4, _) => {
+                        let next = app.rename_beside(w.0 == 4);
+                        app.end_rename(true);
+                        // (A question about this name comes first.)
+                        if let Some(k) = next.filter(|_| app.pages.dialog.is_none()) {
+                            app.sel.select_only(&k);
+                            app.begin_rename(RenameTarget::Item(k));
+                        }
+                    }
+                    (how, _) => app.end_rename(how != 0),
                 }
                 Some(LRESULT(0))
             }
@@ -10640,6 +10732,14 @@ extern "system" fn rename_frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                     return LRESULT(brush.0 as isize);
                 }
             }
+            // Alt+F4: named as typed. (Closed by Windows, the field was gone and still taken for
+            // open: the desktop's keys went nowhere.)
+            WM_CLOSE => {
+                if let Ok(e) = GetWindow(h, GW_CHILD) {
+                    SendMessageW(e, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), Some(LPARAM(0)));
+                }
+                return LRESULT(0);
+            }
             // A click on the padding: the caret stays in the text.
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_LBUTTONDOWN => {
@@ -10718,13 +10818,21 @@ extern "system" fn rename_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         let owner = HWND(RENAME_OWNER.with(|o| o.get()) as _);
         let ctrl = ctrl_down();
+        let end = |how: usize| {
+            let _ = PostMessageW(Some(owner), WM_APP_RENAME_END, WPARAM(how), LPARAM(h.0 as isize));
+        };
         match m {
             WM_KEYDOWN if w.0 == VK_RETURN.0 as usize => {
-                let _ = PostMessageW(Some(owner), WM_APP_RENAME_END, WPARAM(1), LPARAM(0));
+                end(1);
                 return LRESULT(0);
             }
             WM_KEYDOWN if w.0 == VK_ESCAPE.0 as usize => {
-                let _ = PostMessageW(Some(owner), WM_APP_RENAME_END, WPARAM(0), LPARAM(0));
+                end(0);
+                return LRESULT(0);
+            }
+            // The next icon's name (Shift: the one before).
+            WM_KEYDOWN if w.0 == VK_TAB.0 as usize => {
+                end(if key_down(VK_SHIFT) { 4 } else { 3 });
                 return LRESULT(0);
             }
             WM_KEYDOWN if ctrl && w.0 == b'A' as usize => {
@@ -10748,7 +10856,9 @@ extern "system" fn rename_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 fit_rename(h, rename_line_px(h));
                 return LRESULT(0);
             }
-            WM_CHAR if w.0 == 13 || w.0 == 10 || w.0 == 27 || w.0 == 0x7F || w.0 == 1 => return LRESULT(0),
+            // Control characters are no part of a name (Tab, Ctrl+I); these are keys of the text box:
+            // Ctrl+C, Backspace, Ctrl+V, X and Z.
+            WM_CHAR if (w.0 < 32 && !matches!(w.0, 3 | 8 | 22 | 24 | 26)) || w.0 == 0x7F => return LRESULT(0),
             // Characters no file name can have: refused with Explorer's tip.
             WM_CHAR if char::from_u32(w.0 as u32).map(|c| "\\/:*?\"<>|".contains(c)).unwrap_or(false) => {
                 rename_tip(h);
@@ -10775,7 +10885,7 @@ extern "system" fn rename_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return LRESULT(0);
                 }
                 SendMessageW(h, EM_HIDEBALLOONTIP, None, None);
-                let _ = PostMessageW(Some(owner), WM_APP_RENAME_END, WPARAM(2), LPARAM(0));
+                end(2);
             }
             _ => {}
         }
