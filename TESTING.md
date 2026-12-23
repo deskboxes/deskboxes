@@ -101,6 +101,28 @@ no icon is under one. It reaches no file, no clipboard and no other program.
 python tools\checks\combos.py act 200000 6
 ```
 
+Fuzzing (`tools\fuzz.ps1`): what Deskboxes reads from outside, changed at random millions of times — layout,
+settings, export and snapshot files, web answers, what is typed, file names, the installer's payload. Checked:
+no crash, no endless loop, no absurd use of memory, and what each target promises (what is saved is read back
+the same, every icon has one place, an address checked is the one connected to). Nothing is shown and nothing
+needs installing. What it finds is made small and kept in `target\fuzz\<target>`; `-File` runs one such input
+again. The targets are tests named `fuzz_*`, next to what they test; `cargo test` runs each briefly.
+
+```powershell
+.\tools\fuzz.ps1 -Seconds 60
+```
+
+Damaged files in the app itself: it is started twice, on a desktop nobody sees, on each file that once stopped
+it and on layouts the fuzzer made.
+
+```powershell
+cargo build -p deskboxes
+```
+
+```powershell
+python tools\checks\damaged.py 60 4
+```
+
 ---
 
 ## B. Manual checklist
