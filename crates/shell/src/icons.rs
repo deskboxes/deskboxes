@@ -211,6 +211,113 @@ pub fn thumbnail(parsing: &str, px: u32) -> Option<IconImage> {
     }
 }
 
+#[cfg(test)]
+mod type_tests {
+    use super::*;
+    use std::process::Command;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+
+    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_APP {
+            types_told(w.0, l.0);
+            TOLD.store(true, std::sync::atomic::Ordering::SeqCst);
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    /// Registers a file type for the user for a moment and tells all programs (Explorer's icons
+    /// blink): `cargo test -p deskboxes-shell -- --ignored another_apps_icon`.
+    #[test]
+    #[ignore]
+    fn another_apps_icon_is_told_and_seen_on_a_file_that_was_there() {
+        const TYPE: &str = r"HKCU\Software\Classes\.dbxtest";
+        const CLASS: &str = r"HKCU\Software\Classes\dbxtest.file";
+        let reg = |a: &[&str]| assert!(Command::new("reg").args(a).output().unwrap().status.success());
+        let icon = |i: &str| reg(&["add", &format!(r"{CLASS}\DefaultIcon"), "/ve", "/d", i, "/f"]);
+        crate::com_sta();
+        let file = std::env::temp_dir().join(format!("dbx-{}.dbxtest", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let path = file.display().to_string();
+        reg(&["add", TYPE, "/ve", "/d", "dbxtest.file", "/f"]);
+        icon(r"C:\Windows\System32\imageres.dll,-102");
+        let was = (type_look(".dbxtest"), sys_index(&path).0, item_icon(&path, 48).unwrap().bgra);
+        let id = unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            SetWindowLongPtrW(h, GWLP_WNDPROC, proc as *const () as isize);
+            watch_types(h.0 as isize, WM_APP)
+        };
+        icon(r"C:\Windows\System32\shell32.dll,-16");
+        // (Another program tells, as an installer does.)
+        let tell = "Add-Type -Name S -Namespace W -MemberDefinition '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int e, int f, System.IntPtr a, System.IntPtr b);'; [W.S]::SHChangeNotify(0x08000000, 0x1000, 0, 0)";
+        let mut other = Command::new("powershell").args(["-NoProfile", "-Command", tell]).spawn().unwrap();
+        let t = std::time::Instant::now();
+        while !TOLD.load(std::sync::atomic::Ordering::SeqCst) && t.elapsed().as_secs() < 20 {
+            let mut m = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let now = (type_look(".dbxtest"), sys_index(&path).0, item_icon(&path, 48).unwrap().bgra);
+        unwatch_types(id);
+        let _ = other.wait();
+        reg(&["delete", TYPE, "/f"]);
+        reg(&["delete", CLASS, "/f"]);
+        let _ = std::fs::remove_file(&file);
+        assert!(id != 0 && TOLD.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(was.0 != now.0 && was.1 != now.1 && was.2 != now.2);
+    }
+}
+
+/// What Windows makes the icon of a type's files (".pdf") from: the icon registered for it, or the
+/// program that opens it, and whether they show pictures. Another answer: another app has the type
+/// now, and the icons made before are old.
+pub fn type_look(ext: &str) -> String {
+    let e = wide(ext);
+    let ask = |what: ASSOCSTR| {
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let r = unsafe { AssocQueryStringW(ASSOCF_NONE, what, pcw(&e), None, Some(windows::core::PWSTR(b.as_mut_ptr())), &mut n) };
+        if r.is_ok() { String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() }
+    };
+    let icon = ask(ASSOCSTR_DEFAULTICON);
+    let app = if icon.is_empty() { ask(ASSOCSTR_EXECUTABLE) } else { String::new() };
+    format!("{icon}|{app}|{}{}", ask(ASSOCSTR_APPICONREFERENCE), if has_thumbnail_handler(ext) { PICTURED } else { "" })
+}
+
+/// The end of a `type_look` whose files show pictures.
+pub const PICTURED: &str = "|pictured";
+
+/// Tell `hwnd` (message `msg`) when file types change: an app was installed or removed, or another
+/// one was chosen to open a type. 0: Explorer is not there (yet); asked again when it starts.
+pub fn watch_types(hwnd: isize, msg: u32) -> u32 {
+    let all = SHChangeNotifyEntry { pidl: std::ptr::null_mut(), fRecursive: true.into() };
+    unsafe { SHChangeNotifyRegister(windows::Win32::Foundation::HWND(hwnd as _), SHCNRF_ShellLevel | SHCNRF_NewDelivery, SHCNE_ASSOCCHANGED.0 as i32, msg, 1, &all) }
+}
+
+/// That message's parameters: what they hold is let go of.
+pub fn types_told(w: usize, l: isize) {
+    unsafe {
+        let lock = SHChangeNotification_Lock(windows::Win32::Foundation::HANDLE(w as _), l as u32, None, None);
+        if !lock.is_invalid() {
+            let _ = SHChangeNotification_Unlock(lock);
+        }
+    }
+}
+
+pub fn unwatch_types(id: u32) {
+    if id != 0 {
+        unsafe {
+            let _ = SHChangeNotifyDeregister(id);
+        }
+    }
+}
+
 /// Whether files with this extension (".png") have a thumbnail handler registered.
 pub fn has_thumbnail_handler(ext: &str) -> bool {
     unsafe {

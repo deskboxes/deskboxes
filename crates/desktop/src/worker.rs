@@ -33,6 +33,9 @@ pub enum Req {
     IconSize { dip: u32, px: u32, explorer: bool },
     /// Every icon made again from Windows, at the same size (its icon cache was made again).
     RebuildIcons,
+    /// File types changed (`icons::watch_types`): the icons of files of a type that has another
+    /// one now are made again.
+    TypesChanged,
     /// Explorer's tooltip text for an item.
     InfoTip { key: deskboxes_core::ItemKey, path: String },
     /// The folders folder boxes show now: listed with the desktop from the next scan on.
@@ -190,6 +193,80 @@ pub struct Config {
     pub seed: Vec<Item>,
     /// First icon id the worker may assign (above the snapshot's ids).
     pub first_icon_id: u32,
+    /// Where the types' looks are kept (`Types`).
+    pub types: std::path::PathBuf,
+}
+
+/// What each file type's icon was made from (`icons::type_look`), kept with the snapshot: a file
+/// that did not change keeps its icon, so an app installed since is only noticed by this.
+struct Types {
+    file: std::path::PathBuf,
+    looks: std::collections::BTreeMap<String, String>,
+}
+
+impl Types {
+    fn read(file: std::path::PathBuf) -> Types {
+        let looks = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Types { file, looks }
+    }
+
+    /// The type of an entry whose icon is its type's (not a folder's or its own).
+    fn of(e: &Entry) -> Option<String> {
+        if e.attrs & 0x10 != 0 || per_instance_icon(&e.path) {
+            return None;
+        }
+        std::path::Path::new(&e.path).extension().and_then(|x| x.to_str()).map(|x| format!(".{}", x.to_lowercase()))
+    }
+
+    /// Those of `exts` that look otherwise now, whose icons are to be made again. One never noted
+    /// is taken for such too (its icons may be from before), but for pictures: all would be read.
+    fn outdated(&mut self, exts: impl IntoIterator<Item = String>, look: impl Fn(&str) -> String) -> std::collections::HashSet<String> {
+        let mut old = std::collections::HashSet::new();
+        let mut noted = false;
+        for ext in exts {
+            let now = look(&ext);
+            match self.looks.get(&ext) {
+                Some(was) if *was == now => continue,
+                None if now.ends_with(icons::PICTURED) => {}
+                _ => {
+                    old.insert(ext.clone());
+                }
+            }
+            self.looks.insert(ext, now);
+            noted = true;
+        }
+        if noted {
+            self.save();
+        }
+        old
+    }
+
+    /// Icons of these types were just made: noted, if they are not yet. Whether one was noted with
+    /// another look (then the older files' icons are old).
+    fn made(&mut self, exts: impl IntoIterator<Item = String>, look: impl Fn(&str) -> String) -> bool {
+        let (mut noted, mut other) = (false, false);
+        for ext in exts {
+            let now = look(&ext);
+            match self.looks.get(&ext) {
+                Some(was) => other |= *was != now,
+                None => {
+                    self.looks.insert(ext, now);
+                    noted = true;
+                }
+            }
+        }
+        if noted {
+            self.save();
+        }
+        other
+    }
+
+    fn save(&self) {
+        let r = serde_json::to_vec(&self.looks).map_err(std::io::Error::other).and_then(|b| deskboxes_core::persist::write_atomic(&self.file, &b));
+        if let Err(e) = r {
+            log::warn!("file types' looks: {e}");
+        }
+    }
 }
 
 /// Sending side: the channel plus an auto-reset event that wakes the worker (no polling: the
@@ -659,6 +736,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
         listed.entry(dir_key(crate::folderbox::parent_of(&e.path))).or_default().push(e.clone());
     }
     let mut unlisted: std::collections::HashSet<String> = Default::default();
+    let mut types = Types::read(cfg.types.clone());
     let mut ic = IconCache {
         px: cfg.icon_px,
         thumb_exts: HashMap::new(),
@@ -815,6 +893,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         }
                     }
                     let resolved = todo.len();
+                    let made: std::collections::HashSet<String> = todo.iter().filter_map(|&i| Types::of(&entries[i])).collect();
                     let todo_entries: Vec<&Entry> = todo.iter().map(|&i| &entries[i]).collect();
                     let t_res = Instant::now();
                     // Many pictures to make (a cold start, a folder of photos): the items are
@@ -911,6 +990,11 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                         resolved,
                         keep,
                     });
+                    // The snapshot's icons may be older than an app installed since. (After the
+                    // inventory is out: it does not wait for this.)
+                    if (first && !cfg.seed.is_empty()) | types.made(made, icons::type_look) {
+                        batch.push(Req::TypesChanged);
+                    }
                     first = false;
                 }
                 Req::Pictures { n, made } => {
@@ -1037,6 +1121,21 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     first = true;
                     batch.push(Req::Scan);
                 }
+                Req::TypesChanged => {
+                    let t0 = Instant::now();
+                    let exts: std::collections::HashSet<String> = cache.values().filter_map(|(e, _)| Types::of(e)).collect();
+                    let n = exts.len();
+                    let old = types.outdated(exts, icons::type_look);
+                    log::info!("file types: {n} looked at in {:.1} ms, another icon for {old:?}", t0.elapsed().as_secs_f64() * 1000.0);
+                    if !old.is_empty() {
+                        for c in sized.values_mut().chain([&mut ic]) {
+                            c.thumb_exts.retain(|x, _| !old.contains(x));
+                        }
+                        // Listed again as if they were new.
+                        cache.retain(|_, (e, _)| Types::of(e).is_none_or(|x| !old.contains(&x)));
+                        batch.push(Req::Scan);
+                    }
+                }
                 Req::KeepSizedIcons(resident) => {
                     sized.retain(|_, cache| {
                         cache.by_sys.retain(|_, id| resident.contains(id));
@@ -1137,6 +1236,48 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                 let at = Instant::now() + std::time::Duration::from_secs(s);
                 retry_at = Some(retry_at.map_or(at, |t| t.min(at)));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_types_that_look_otherwise_are_made_again() {
+        let file = std::env::temp_dir().join(format!("dbx-types-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let all = || [".pdf", ".txt", ".png"].map(String::from);
+        let edge = |x: &str| match x {
+            ".pdf" => "msedge.exe,13||".to_string(),
+            ".png" => format!("photos||{}", icons::PICTURED),
+            _ => "imageres.dll,-102||".to_string(),
+        };
+        let viewer = |x: &str| if x == ".pdf" { "viewer.exe,1||".to_string() } else { edge(x) };
+        let mut t = Types::read(file.clone());
+        // Never noted (the first start that notes them): made again, but for pictures.
+        assert_eq!(t.outdated(all(), edge), [".pdf", ".txt"].map(String::from).into());
+        assert!(t.outdated(all(), edge).is_empty());
+        // Kept between starts: an app installed meanwhile.
+        let mut t = Types::read(file.clone());
+        assert_eq!(t.outdated(all(), viewer), [".pdf".to_string()].into());
+        assert!(t.outdated(all(), viewer).is_empty());
+        // A new file shows that its type has changed; a type seen first is only noted.
+        assert!(!t.made([".pdf".to_string(), ".md".to_string()], viewer));
+        assert!(t.made([".pdf".to_string()], edge));
+        assert!(t.outdated([".md".to_string()], viewer).is_empty());
+        // Pictures no more (or now): made again.
+        assert_eq!(t.outdated([".png".to_string()], |_| "photos||".into()), [".png".to_string()].into());
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn an_icon_of_its_own_is_not_its_types() {
+        let e = |p: &str, attrs| Entry { path: p.into(), name: String::new(), attrs, size: 0, modified: 0, source: deskboxes_core::Source::User };
+        assert_eq!(Types::of(&e(r"C:\d\A.PDF", 0)).as_deref(), Some(".pdf"));
+        for (p, attrs) in [(r"C:\d\a.lnk", 0), (r"C:\d\a.exe", 0), (r"C:\d\folder.pdf", 0x10), (r"C:\d\README", 0)] {
+            assert_eq!(Types::of(&e(p, attrs)), None, "{p}");
         }
     }
 }

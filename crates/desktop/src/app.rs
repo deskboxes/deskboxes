@@ -96,6 +96,8 @@ pub const BACKDROP_DOWN: u32 = 4;
 const T_SETTINGS_SYNC: usize = 64;
 /// Started at sign-in at above-normal priority; drop back to normal once up.
 const T_PRIORITY: usize = 66;
+/// File types changed a moment ago (`WM_APP_TYPES`).
+const T_TYPES: usize = 68;
 /// The undo bar goes after a while.
 const T_UNDOBAR: usize = 67;
 /// How long the undo bar stays (ms).
@@ -575,6 +577,8 @@ pub struct App {
     /// Windows' icon cache is being made again (`rebuild_icon_cache`): the step, for Settings
     /// ("" when not; "reading" until the icons are read again).
     pub icons_rebuilding: &'static str,
+    /// Being told when file types change (`icons::watch_types`).
+    pub types_watch: u32,
     /// Privacy mode as a widget's contents are drawn while it fades (`privacy_on`): both ways at
     /// once, crossfading.
     pub privacy_as: std::cell::Cell<Option<bool>>,
@@ -1720,6 +1724,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         no_ui: args.no_ui_ops,
         seed,
         first_icon_id,
+        types: paths.snapshot.with_file_name("icon-types.json"),
     });
     let light = reg::apps_use_light_theme();
     let mut app = App {
@@ -1731,6 +1736,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         device: Default::default(),
         over_icons_checks: 0,
         icons_rebuilding: "",
+        types_watch: 0,
         privacy_as: std::cell::Cell::new(None),
         msg_hwnd,
         hwnd,
@@ -2053,6 +2059,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         SetTimer(Some(app.msg_hwnd), T_PRIORITY, 30_000, None);
     }
     let _ = windows::Win32::System::Ole::RegisterDragDrop(hwnd, &crate::droptarget::DropTarget::create(hwnd));
+    app.types_watch = deskboxes_shell::icons::watch_types(app.msg_hwnd.0 as isize, crate::events::WM_APP_TYPES);
     app.watch_device();
     app.register_above_hotkey();
     app.above_poll();
@@ -9391,6 +9398,7 @@ impl App {
         self.set_above(false);
         self.live_stop();
         crate::seen::unwatch_display();
+        deskboxes_shell::icons::unwatch_types(std::mem::take(&mut self.types_watch));
         self.quitting = true;
         if self.desktop_mode && self.args.desktop_dir.is_none() {
             // (Explorer then makes no more menus of ours; registered again at the next start.)
@@ -9568,6 +9576,13 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
         }
         return Some(Some(LRESULT(0)));
     }
+    // (Windows calls the window for this, at any time: the App may be borrowed. An installer tells
+    // several times on end: looked at once it is quiet.)
+    if m == crate::events::WM_APP_TYPES {
+        deskboxes_shell::icons::types_told(w.0, l.0);
+        SetTimer(Some(h), T_TYPES, 1500, None);
+        return Some(Some(LRESULT(0)));
+    }
     // The folder picker for a folder box: modal, so outside the App's borrow (our windows keep
     // drawing and answering meanwhile).
     if m == crate::events::WM_APP_PICKFOLDER && w.0 == 2 {
@@ -9645,6 +9660,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             app.set_desk_active(m == WM_SETFOCUS);
         }
         if m == app.taskbar_created && m != 0 {
+            // (Explorer is who tells: the one asked before is gone, or was not there yet.)
+            deskboxes_shell::icons::unwatch_types(app.types_watch);
+            app.types_watch = deskboxes_shell::icons::watch_types(app.msg_hwnd.0 as isize, crate::events::WM_APP_TYPES);
             app.on_explorer_restart();
             return Some(LRESULT(0));
         }
@@ -10154,6 +10172,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     crate::screens::T_SCREENS => app.screens_due(),
                     crate::device::T_DEVICE => app.device_retry(),
+                    T_TYPES => {
+                        let _ = KillTimer(Some(h), T_TYPES);
+                        let _ = app.worker.send(Req::TypesChanged);
+                    }
                     T_FS => {
                         // Only the folders that changed, unless something asked for everything.
                         let (all, dirs) = std::mem::take(&mut app.fs_dirty);
