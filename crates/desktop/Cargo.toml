@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 settings-art = []
+settings-check = []
 
 [dependencies]
 deskboxes-core = { workspace = true }

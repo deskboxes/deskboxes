@@ -164,7 +164,11 @@ fn create_device(or_software: bool) -> R<(ID3D11Device, bool)> {
     unsafe {
         let mut dev: Option<ID3D11Device> = None;
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        let hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
+        let mut hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
+        // (Long checks: not on the user's GPU.)
+        if cfg!(debug_assertions) && std::env::var_os("DESKBOXES_WARP").is_some() {
+            hw = Err(windows::Win32::Foundation::E_FAIL.into());
+        }
         let software = hw.is_err();
         if software {
             if !or_software {
@@ -269,6 +273,12 @@ impl Gpu {
 
     pub fn commit(&self) -> R<()> {
         unsafe { self.dcomp.Commit() }
+    }
+
+    /// Commit, and wait until the compositor has it (a frame at most).
+    pub fn commit_and_wait(&self) -> R<()> {
+        self.commit()?;
+        unsafe { self.dcomp.WaitForCommitCompletion() }
     }
 
     fn props(target: bool) -> D2D1_BITMAP_PROPERTIES1 {
@@ -822,7 +832,8 @@ impl Surface {
 
     /// Show the surface in another window (`Some`, whose top-left is `offset` px from the
     /// surface's) instead of its own, or back in its own (`None`). Meanwhile its own window shows
-    /// `still` (drawn once, in DIPs at `scale`), so it is not left empty (black).
+    /// `still` (drawn once, in DIPs at `scale`), so it is not left empty (black). All of this shows
+    /// with the next commit, together with the frame drawn for it: not the last one, elsewhere.
     pub fn retarget(&mut self, gpu: &Gpu, hwnd: Option<HWND>, offset: (i32, i32), still: Option<(f32, &dyn Fn(&Dc) -> R<()>)>) -> R<()> {
         unsafe {
             match hwnd {
@@ -861,7 +872,7 @@ impl Surface {
                     self._target.SetRoot(&self.visual)?;
                 }
             }
-            gpu.commit()
+            Ok(())
         }
     }
 

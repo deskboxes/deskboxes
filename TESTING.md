@@ -80,6 +80,27 @@ One-command fixture session (window mode, your own desktop untouched):
 .\target\debug\fixture-gen.exe remove $env:TEMP\dbx-try
 ```
 
+Settings that can get in each other's way (`tools/checks/combos.rs`): about 30,000 made-up desktops a
+minute, each with its own settings, screen, boxes, icons, widgets and search. Checked: where titles, tabs,
+icons, names, the search and the sidebar are, what a click on an icon is on, that all of it can be drawn, and
+that a box's texts can be read. Nothing is shown and the graphics card is not used.
+
+```powershell
+cargo build -p deskboxes --features settings-check
+```
+
+```powershell
+python tools\checks\combos.py 200000 6
+```
+
+`act` does 30 things at random to each desktop instead, as with a mouse and a keyboard (drags, menu entries,
+settings, pages, tabs, widgets, undo): after each one every icon is in one place, boxes are on the screen and
+no icon is under one. It reaches no file, no clipboard and no other program.
+
+```powershell
+python tools\checks\combos.py act 200000 6
+```
+
 ---
 
 ## B. Manual checklist

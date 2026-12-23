@@ -102,6 +102,8 @@ impl App {
                     break;
                 }
             }
+            // (A small screen filled up: over the others, not off its left edge.)
+            r = r.clamp_into(&work);
             col_w = col_w.max(w);
             y = r.bottom() + GAP;
             rects.push(r);

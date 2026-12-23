@@ -157,6 +157,36 @@ fn undo_files(op: &FileOp, undo: bool, owner: isize, no_ui: bool) -> Option<File
     r
 }
 
+/// Paste `files` into `dir`: how many went, and that as a step to undo. Cut ones that are there
+/// already stay as they are.
+fn paste_files(files: &[String], cut: bool, dir: &str, owner: isize, no_ui: bool) -> Option<(usize, FileOp)> {
+    let r = if cut {
+        let from: Vec<String> = files.iter().filter(|f| !fileops::is_in(f, dir)).cloned().collect();
+        if from.is_empty() {
+            return None;
+        }
+        fileops::transfer_logged(&from, dir, false, owner, no_ui)
+    } else {
+        fileops::copy_here_logged(files, dir, owner, no_ui)
+    };
+    let v = moves(&r.map_err(|e| log::warn!("paste: {e}")).ok()?);
+    (!v.is_empty()).then(|| (v.len(), if cut { FileOp::Moved(v) } else { FileOp::Copied(v) }))
+}
+
+/// After an undo or redo that did nothing: whether it never will (none of its files is there any
+/// more). One that only failed (a file in use, a prompt cancelled) can be tried again.
+fn step_gone(op: &FileOp, undo: bool) -> bool {
+    let there = |m: &FileMove, at: &str| std::path::Path::new(at).symlink_metadata().is_ok() && (m.id.is_none() || id_of(at) == m.id);
+    match (op, undo) {
+        (FileOp::Moved(v) | FileOp::Copied(v), true) => !v.iter().any(|m| there(m, &m.to)),
+        // (No bin file known: it was looked for just now.)
+        (FileOp::Recycled(v), true) => !v.iter().any(|m| !m.to.is_empty() && there(m, &m.to)),
+        (FileOp::Copied(v), false) => !v.iter().any(|m| std::path::Path::new(&m.from).exists()),
+        (FileOp::Moved(v) | FileOp::Recycled(v), false) => !v.iter().any(|m| there(m, &m.from)),
+        (FileOp::Renamed(m), _) => !there(m, if undo { &m.to } else { &m.from }),
+    }
+}
+
 /// Into the Recycle Bin (`(path, its identity)`): what went, with its bin file and identity.
 fn recycle(files: &[(String, Option<FileId>)], owner: isize, no_ui: bool) -> Option<FileOp> {
     if files.is_empty() {
@@ -284,6 +314,12 @@ impl WorkerTx {
         }
         Ok(())
     }
+}
+
+/// A worker that does nothing it is told (for the settings check).
+#[cfg(all(debug_assertions, feature = "settings-check"))]
+pub fn nowhere() -> WorkerTx {
+    WorkerTx { tx: channel().0, ev: 0 }
 }
 
 pub fn start(cfg: Config) -> WorkerTx {
@@ -1069,13 +1105,32 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     // Always answered (None: nothing went through), so the history moves on or
                     // offers the same step again.
                     let done = undo_files(&op, undo, cfg.owner, cfg.no_ui);
-                    post(Ev::FileStepDone { op: done, undo });
+                    let gone = done.is_none() && step_gone(&op, undo);
+                    post(Ev::FileStepDone { op: done, undo, gone });
                     post(Ev::Rescan);
                 }
                 Req::Paste { folder, link, pt } => {
-                    post(Ev::DropFiles(view::clipboard_files()));
-                    let r = view::paste(folder.as_deref(), cfg.owner, link, pt);
-                    log::info!("paste link={link}: {r:?}");
+                    let (files, cut) = view::clipboard_files();
+                    post(Ev::DropFiles(files.clone()));
+                    let dir = folder.clone().or_else(|| cfg.dirs.first().map(|d| d.path.display().to_string()));
+                    // Files: done here, so that it can be undone. (Windows' own paste left no trace:
+                    // Undo took back whatever came before it.) Anything else, as Explorer does.
+                    match dir.filter(|_| !link && !files.is_empty()) {
+                        Some(dir) => {
+                            let op = paste_files(&files, cut, &dir, cfg.owner, cfg.no_ui);
+                            log::info!("paste {} file(s) cut={cut}: {} went", files.len(), op.as_ref().map_or(0, |o| o.0));
+                            if let Some((n, op)) = op {
+                                if cut && n == files.len() {
+                                    view::clear_clipboard();
+                                }
+                                post(Ev::FileDone { op });
+                            }
+                        }
+                        None => {
+                            let r = view::paste(folder.as_deref(), cfg.owner, link, pt);
+                            log::info!("paste link={link}: {r:?}");
+                        }
+                    }
                     post(Ev::Rescan);
                 }
                 Req::Clipboard { paths, cut } => {
@@ -1270,6 +1325,29 @@ mod tests {
         // Pictures no more (or now): made again.
         assert_eq!(t.outdated([".png".to_string()], |_| "photos||".into()), [".png".to_string()].into());
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_paste_can_be_undone_until_its_files_are_gone() {
+        deskboxes_shell::com_sta();
+        let d = std::env::temp_dir().join(format!("dbx-paste-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("from")).unwrap();
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        let p = |n: &str| d.join(n).display().to_string();
+        std::fs::write(d.join("from/a.txt"), "a").unwrap();
+        // Copied, then into its own folder (another name), then cut.
+        let (n, copied) = paste_files(&[p("from\\a.txt")], false, &p("to"), 0, true).unwrap();
+        assert!(n == 1 && d.join("to/a.txt").is_file() && d.join("from/a.txt").is_file());
+        let (_, FileOp::Copied(own)) = paste_files(&[p("from\\a.txt")], false, &p("from"), 0, true).unwrap() else { panic!() };
+        assert!(own[0].to != p("from\\a.txt") && std::path::Path::new(&own[0].to).is_file());
+        assert!(paste_files(&[p("from\\a.txt")], true, &p("from"), 0, true).is_none());
+        std::fs::remove_file(d.join("to/a.txt")).unwrap();
+        assert!(step_gone(&copied, true) && !step_gone(&copied, false));
+        let (_, moved) = paste_files(&[p("from\\a.txt")], true, &p("to"), 0, true).unwrap();
+        assert!(d.join("to/a.txt").is_file() && !d.join("from/a.txt").exists() && !step_gone(&moved, true));
+        assert!(undo_files(&moved, true, 0, true).is_some() && d.join("from/a.txt").is_file());
+        assert!(step_gone(&moved, true));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

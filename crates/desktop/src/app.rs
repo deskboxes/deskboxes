@@ -6959,9 +6959,13 @@ impl App {
             "delete" => self.delete_selection(!key_down(VK_SHIFT)),
             "paste" | "pastelink" => {
                 let (x, y) = self.to_screen(at);
-                self.await_drop(at, box_id, &[]);
+                // (Into a folder box: into its folder, so no new icon of the desktop's is waited for.)
+                let folder = box_id.filter(|id| self.is_folder_box(*id)).and_then(|id| self.folder_box_path(id));
+                if folder.is_none() {
+                    self.await_drop(at, box_id, &[]);
+                }
                 let _ = self.worker.send(Req::Paste {
-                    folder: self.args.desktop_dir.as_ref().map(|d| d.display().to_string()),
+                    folder: folder.or_else(|| self.args.desktop_dir.as_ref().map(|d| d.display().to_string())),
                     link: cmd == "pastelink",
                     pt: (x, y),
                 });
@@ -7055,7 +7059,17 @@ impl App {
             "dbx.detachtab" => {
                 if let Some(id) = box_id.filter(|id| !self.locks_of(*id).tabs) {
                     let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
-                    if let Some(r) = self.box_by_id(id).map(|b| b.rect.offset(32.0, 32.0)) {
+                    if let Some(at) = self.box_by_id(id).map(|b| b.rect) {
+                        // (Beside where it was, to the side there is room on: on the screen.)
+                        let bounds = self.room().clamp_into(&Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1));
+                        let r = [(-32.0, -32.0), (32.0, -32.0), (-32.0, 32.0), (32.0, 32.0)]
+                            .map(|(x, y)| at.offset(x, y).clamp_into(&bounds))
+                            .into_iter()
+                            .max_by(|a, b| {
+                                let far = |r: &Rect| (r.x - at.x).abs() + (r.y - at.y).abs();
+                                far(a).total_cmp(&far(b))
+                            })
+                            .unwrap_or(at);
                         self.change_layout(|l, _| {
                             layout::split_tab(l, id, tab, r);
                         });
@@ -7616,6 +7630,7 @@ impl App {
         if self.scanned_once {
             let present = self.present_keys();
             self.reconcile_pages(&present);
+            layout::evict_from_boxes(&mut self.layout, &self.grid);
         }
         if deskboxes_core::pages::count(&self.layout) > 1 && !self.settings.pages.enabled {
             log::info!("undo brought back {} pages: pages on again", deskboxes_core::pages::count(&self.layout));
@@ -7669,7 +7684,7 @@ impl App {
 
     /// An undo or redo of a file operation finished: the history keeps what really went through
     /// (new names, bin files), or offers the same step again if nothing did.
-    pub fn on_file_step_done(&mut self, op: Option<FileOp>, undo: bool) {
+    pub fn on_file_step_done(&mut self, op: Option<FileOp>, undo: bool, gone: bool) {
         if op.is_none() {
             log::warn!("{} of a file operation: nothing went through", if undo { "undo" } else { "redo" });
             if undo {
@@ -7679,7 +7694,11 @@ impl App {
             let l = self.lang;
             self.info_dialog(t(l, if undo { S::UndoFilesFailedTitle } else { S::RedoFilesFailedTitle }), t(l, S::UndoFilesFailedBody));
         }
-        self.hist.files_done(undo, op);
+        if gone {
+            self.hist.files_gone();
+        } else {
+            self.hist.files_done(undo, op);
+        }
     }
 
     /// Icons an undo brought back (from a folder, the Recycle Bin): put at their old place.
@@ -8480,10 +8499,14 @@ impl App {
                 if b {
                     n.h = (orig.h + dy).max(minh);
                 }
-                // Whole icon columns and rows (Shift: free size).
+                // (No further than the screen's edge.)
+                let k = self.room();
+                let (space_w, space_h) = (if l { n.right() - k.x } else { k.right() - n.x }, if t { n.bottom() - k.y } else { k.bottom() - n.y });
+                // Whole icon columns and rows (Shift: free size), as many as there is room for.
                 if !key_down(VK_SHIFT) {
-                    let cols = ((n.w - 2.0 * PAD) / cell_w).round().max(1.0);
-                    let rows = ((n.h - head - 8.0) / cell_h).round().max(1.0);
+                    let whole = |len: f32, space: f32| if len.round() > space { space.floor().max(1.0) } else { len.round().max(1.0) };
+                    let cols = whole((n.w - 2.0 * PAD) / cell_w, (space_w - 2.0 * PAD) / cell_w + 0.01);
+                    let rows = whole((n.h - head - 8.0) / cell_h, (space_h - head - 8.0) / cell_h + 0.01);
                     let w = if snap_w { cols * cell_w + 2.0 * PAD } else { n.w };
                     let h = head + rows * cell_h + 8.0;
                     if l {
@@ -8495,6 +8518,7 @@ impl App {
                     n.w = w;
                     n.h = h;
                 }
+                n = n.clamp_into(&k);
                 // A new size: the box glides there from where it is drawn (each column or row
                 // it snaps to eases in instead of jumping).
                 if let Some(bx) = self.box_by_id(id) {
@@ -9338,7 +9362,10 @@ impl App {
                         x: self.work.x + 10.0,
                         y: self.work.y + 10.0,
                     });
-                    self.on_command("paste", Some(MenuCtx { at, hit: Hit::Empty, new_rect: None }));
+                    // Where one is working: the box with the focus, or the desktop.
+                    let bx = self.sel.focus.as_ref().and_then(|k| self.layout.boxes.iter().find(|b| b.contains(k).is_some())).map(|b| b.id);
+                    let hit = bx.map_or(Hit::Empty, |id| Hit::BoxBody { id });
+                    self.on_command("paste", Some(MenuCtx { at, hit, new_rect: None }));
                 }
                 _ => return false,
             },
@@ -10083,7 +10110,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::InfoTip { key, text } => app.on_info_tip(key, text),
                         Ev::NameTaken { path, taken, free } => app.ask_free_name(path, &taken, free),
                         Ev::FileDone { op } => app.on_file_done(op),
-                        Ev::FileStepDone { op, undo } => app.on_file_step_done(op, undo),
+                        Ev::FileStepDone { op, undo, gone } => app.on_file_step_done(op, undo, gone),
                         Ev::IconsAt { px, map, icons } => app.apply_sized_icons(px, map, icons),
                         Ev::Covers(v) => app.apply_covers(v),
                         Ev::Widget(g) => app.widget_got(g),
@@ -10297,6 +10324,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         let _ = app.worker.send(if all || dirs.is_empty() { Req::Scan } else { Req::ScanDirs(dirs.into_iter().collect()) });
                     }
                     T_EXIT => {
+                        #[cfg(all(debug_assertions, feature = "settings-check"))]
+                        if let Some(dir) = app.args.profile.clone().filter(|d| app.args.window && d.join("combos.json").is_file()) {
+                            app.check_combos(&dir);
+                        }
                         #[cfg(all(debug_assertions, feature = "settings-art"))]
                         if app.args.window && app.args.desktop_dir.is_some() {
                             if let Some(dir) = app.args.profile.clone().filter(|d| d.join("frames.json").is_file()) {
@@ -10950,6 +10981,11 @@ fn take_foreground(frame: HWND, edit: HWND) {
 fn rename_line_px(h: HWND) -> i32 {
     let v = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as i32;
     if v > 0 { v } else { 16 }
+}
+
+#[cfg(all(debug_assertions, feature = "settings-check"))]
+mod combos {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/checks/combos.rs"));
 }
 
 /// Typing with right Alt held, as Windows sends it (Ctrl+Alt), into a hidden text box.

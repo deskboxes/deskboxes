@@ -1741,7 +1741,7 @@ impl App {
         let Some((what, id)) = rest.rsplit_once(':') else { return };
         let Ok(id) = id.parse::<u32>() else { return };
         let Some(w) = self.widget_by_id(id).cloned() else { return };
-        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock") && !what.starts_with("size.") {
+        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock") && !what.starts_with("size.") && !what.starts_with("topage.") {
             return;
         }
         match what {
@@ -1978,6 +1978,10 @@ impl App {
         self.media_release_previous();
         self.release_faded_photos(now);
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+        // (The desktop behind the boxes above windows: its clocks go on by the minute.)
+        if minute && self.is_above() {
+            self.redraw_still();
+        }
         if !any && service_due.is_none() {
             self.wid.damage.clear();
             // (Left running, it would come at the last widget's pace for good.)

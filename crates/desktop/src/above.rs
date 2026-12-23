@@ -314,15 +314,30 @@ impl App {
     }
 
     /// The desktop window behind the boxes-above window, drawn again (its icons as they are now).
-    fn redraw_still(&mut self) {
+    pub fn redraw_still(&mut self) {
         if let Some(surf) = self.surf.take() {
-            let scale = self.scale;
-            let still = |dc: &deskboxes_render::Dc| self.paint_still(dc);
-            if let Err(e) = surf.redraw_still(&self.gpu, scale, &still) {
+            let r = self.as_desktop(|a| surf.redraw_still(&a.gpu, a.scale, &|dc| a.paint_still(dc)));
+            if let Err(e) = r {
                 log::warn!("boxes above windows: desktop behind: {e}");
             }
             self.surf = Some(surf);
         }
+    }
+
+    /// `f` with the blurred wallpaper the desktop has behind its glass (the boxes above have the
+    /// windows'), and drawn: the live glass is not there meanwhile.
+    fn as_desktop<T>(&mut self, f: impl FnOnce(&App) -> T) -> T {
+        let swap = |a: &mut App| {
+            if let Some(b) = a.saved_backdrops.as_mut() {
+                std::mem::swap(b, &mut a.backdrops);
+            }
+        };
+        swap(self);
+        let up = std::mem::replace(&mut self.glass_up, false);
+        let r = f(self);
+        self.glass_up = up;
+        swap(self);
+        r
     }
 
     pub fn toggle_above(&mut self) {
@@ -374,14 +389,16 @@ impl App {
                 self.restore_backdrops();
                 return;
             };
-            // The desktop keeps showing the wallpaper and its icons meanwhile.
+            // What only the desktop shows is put away first.
+            self.end_rename(true);
+            self.set_tucked(false);
+            self.side_shut();
+            // The desktop keeps showing the wallpaper, its icons and widgets meanwhile.
             let surf = self.surf.take();
             let r = match surf.as_ref() {
                 Some(_) => {
                     let mut s = surf.unwrap();
-                    let scale = self.scale;
-                    let still = |dc: &deskboxes_render::Dc| self.paint_still(dc);
-                    let r = s.retarget(&self.gpu, Some(hw), off, Some((scale, &still)));
+                    let r = self.as_desktop(|a| s.retarget(&a.gpu, Some(hw), off, Some((a.scale, &|dc| a.paint_still(dc)))));
                     self.surf = Some(s);
                     r
                 }
@@ -396,22 +413,23 @@ impl App {
                 return;
             }
             self.above_off = off;
-            log::info!("boxes above windows: up in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            self.above = Some((hw, self.hwnd, Instant::now()));
+            self.above_had_front = false;
+            self.above_drag = None;
+            self.above_undim = None;
+            self.above_rgn.clear();
+            self.hwnd = hw;
+            self.hover = None;
+            // Its first frame is there before the window is: shown first, it had the desktop's last
+            // one, icons and widgets, for a moment.
+            self.draw_now();
             unsafe {
                 let _ = windows::Win32::System::Ole::RegisterDragDrop(hw, &crate::droptarget::DropTarget::create(hw));
                 let _ = ShowWindow(hw, SW_SHOW);
                 let _ = SetForegroundWindow(hw);
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hw));
             }
-            self.end_rename(true);
-            self.set_tucked(false);
-            self.above = Some((hw, self.hwnd, Instant::now()));
-            self.side_shut();
-            self.above_had_front = false;
-            self.above_drag = None;
-            self.above_undim = None;
-            self.above_rgn.clear();
-            self.hwnd = hw;
+            log::info!("boxes above windows: up in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
             self.above_poll();
             log::info!("boxes above windows: on");
         } else {
@@ -434,6 +452,11 @@ impl App {
             }
             self.above_off = (0, 0);
             self.restore_backdrops();
+            self.hover = None;
+            // (Over a live wallpaper the glass is made again: its still copy until that shows.)
+            (self.glass_up, self.glass_asked) = (false, false);
+            // The desktop as it is, then the window goes.
+            self.draw_now();
             unsafe {
                 let _ = windows::Win32::System::Ole::RevokeDragDrop(hw);
                 crate::uia::forget(hw);
@@ -442,10 +465,17 @@ impl App {
             self.above_poll();
             log::info!("boxes above windows: off");
         }
-        self.hover = None;
         crate::anim::set(true);
         // (The page's widgets' moving pictures stop meanwhile, and go on after.)
         self.widget_tick();
+    }
+
+    /// A frame now, and on screen when this returns.
+    fn draw_now(&mut self) {
+        self.draw();
+        if let Err(e) = self.gpu.commit_and_wait() {
+            log::warn!("boxes above windows: {e}");
+        }
     }
 
     /// The boxes' backdrops while they are above the windows: what is behind them now (the

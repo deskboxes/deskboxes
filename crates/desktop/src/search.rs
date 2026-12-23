@@ -215,6 +215,15 @@ pub struct FoldedName {
     file: Option<Folded>,
 }
 
+#[cfg(all(debug_assertions, feature = "settings-check"))]
+impl Search {
+    /// What it moves is where it goes (for the settings check).
+    pub fn settle(&mut self) {
+        self.motion = None;
+        self.snap.reset();
+    }
+}
+
 impl Default for Search {
     fn default() -> Self {
         let past = Instant::now() - Duration::from_secs(5);
@@ -1661,7 +1670,10 @@ impl App {
         let room = if top { self.work.bottom() - 8.0 - (pill.bottom() + PANEL_GAP) } else { pill.y - PANEL_GAP - (self.work.y + 8.0) };
         let rows = if s.results { count.max(1).min(MAX_ROWS).min(((room - fixed) / ROW_H).floor().max(1.0) as usize) } else { 0 };
         let h = fixed + rows as f32 * ROW_H;
-        let frame = Rect::new(x, if top { pill.bottom() + PANEL_GAP } else { pill.y - PANEL_GAP - h }, w, h);
+        // (On a small screen there can be no room for one row on that side: kept on the screen.)
+        let y = if top { pill.bottom() + PANEL_GAP } else { pill.y - PANEL_GAP - h };
+        let y = y.min(self.work.bottom() - 4.0 - h).max(self.work.y + 4.0);
+        let frame = Rect::new(x, y, w, h);
         let mut y = frame.y + PANEL_PAD;
         let toggle = (s.hide_toggle && !picking).then(|| {
             let tw = self.text_w(t(self.lang, S::SearchHideOthers)) + 12.0 + 36.0 + 12.0;

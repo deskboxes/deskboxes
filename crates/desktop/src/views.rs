@@ -413,7 +413,7 @@ impl App {
 
     /// Boxes `ids` on the page shown get `view` at `size` (wide enough for one column of it).
     fn apply_box_view(&mut self, ids: &[u32], view: &str, size: u32) {
-        let bounds = self.work;
+        let bounds = self.room();
         for id in ids {
             let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == *id) else { continue };
             b.view = view.to_string();
@@ -437,6 +437,9 @@ impl App {
             }
             self.scroll_from.remove(id);
         }
+        // (A box made wider: the icons it covers now move out from under it.)
+        self.sync_roll();
+        layout::evict_from_boxes(&mut self.layout, &self.grid);
     }
 
     /// Ctrl + mouse wheel over a box: the next view in Explorer's order (details, list, then

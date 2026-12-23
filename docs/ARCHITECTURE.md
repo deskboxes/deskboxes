@@ -392,7 +392,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   (its first 96 KB) or through the shell's thumbnail; a file only in the cloud is not read. Nothing stays after it
   closes.
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
-  `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
+  `AddClipboardFormatListener` tracks cut state to ghost those icons. Ctrl+V copies or moves the files itself
+  (undoable, into the box or folder box in use); the menu's Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items
   with name, selection and invoke patterns. Phase 1 is basic; Phase 2 completes it.
 
