@@ -447,7 +447,8 @@ raised in `Cargo.toml` (`tools\release.ps1 -Version X` without `-Publish` writes
     blurs what moves. Stop it: `live wallpaper: none`, the still glass is back.
 89. Start Deskboxes with the live wallpaper running already, and the other way round; switch the
     live wallpaper's monitor, pause it, and play a full-screen game (it pauses itself).
-90. Restart Explorer with a live wallpaper running: our windows go back above it.
+90. Restart Explorer with a live wallpaper running: our windows go back above it, and the blur behind
+    boxes moves with the wallpaper again ("live glass on screen" in the log after "TaskbarCreated").
     With Explorer's icons hidden before the live wallpaper starts (a sign-in), the log says
     `its icons shown and hidden again`, and the live wallpaper shows, not the still one.
 91. Windows 11 before 24H2 (icon view in a `WorkerW`): the same as 88–90.
