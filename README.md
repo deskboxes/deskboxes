@@ -93,7 +93,7 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 ### Everything Deskboxes does
 
 - **Widgets.** Fourteen kinds on the wallpaper, and a sidebar for them: see [Widgets](#widgets).
-- **Boxes.** Move, resize and snap boxes to screen edges and to each other. Each box has its own color, transparency, background blur, icon size and view (icons, list, details, tiles, or covers for games, with Steam's own cover art).
+- **Boxes.** Move, resize and snap boxes to screen edges and to each other. Each box has its own material (Mica, Acrylic or your own mix), color, transparency, background blur, icon size and view (icons, list, details, tiles, or covers for games, with Steam's own cover art).
 - **Tabs.** Several groups of icons in one box. Drag a box onto another to combine them, or a tab out to make it a box.
 - **Roll-up.** A box docked at a screen edge can fold down to its title and open when you point at it.
 - **Sorting rules.** File type (documents, images, games, game launchers, installers and more), name, extension, shortcut target, age and size. "Sort now" tidies everything at once. On a new install, setup asks first: sort the desktop into boxes, start with one empty box, or leave it as it is.
@@ -103,6 +103,7 @@ Drag a widget by its edges to resize it; right-click it for its options. Each ha
 - **Several monitors.** Boxes and pages on every screen; drag between them. An unplugged screen's boxes wait on the main screen and go back when it returns.
 - **Boxes above windows.** A shortcut or a hot corner brings the boxes over your apps; drag from them into an app.
 - **Search.** Type anywhere on the desktop to find an icon, filter the results by type, hide the rest or make a box of them.
+- **Preview with Space.** Select an icon and press Space to see its picture, text, PDF or thumbnail in a window; the arrow keys go through the icons around it. Nothing is downloaded from the cloud for it.
 - **Hide all.** Double-click an empty spot to show only the wallpaper.
 - **Icon looks.** Tint icons, or let them blend into the wallpaper until you point at them.
 - **Selection styles.** Choose how icons look when you point at them and select them: five styles, or your own colors, corners, outline and animation.

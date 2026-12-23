@@ -368,7 +368,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   due on threads (`data.rs`): the city search on Open-Meteo, the weather and prices from the sources chosen in
   Settings › Widgets › Data sources (`sources.rs`, `Settings::sources`, scope "sources"), WIC for the pictures;
   other time zones through ICU (`icu.dll`).
-  - Weather: Open-Meteo (the default), MET Norway (`locationforecast/2.0/complete`, its symbols made WMO codes, its
+  - Weather: MSN (the default: `api.msn.com/weather/overview`, not a public service; when it fails Open-Meteo is
+    asked in its place), Open-Meteo, MET Norway (`locationforecast/2.0/complete`, its symbols made WMO codes, its
     UTC steps the place's hours and days) or an Open-Meteo server at the user's address (HTTPS, or HTTP on this PC).
   - Prices: none until one is chosen; Twelve Data (5-minute series, and once a day per symbol its `quote` for the
     official close before and the name; at most 8 requests a minute, `slot`), Finnhub (`quote`, no series on its
@@ -377,6 +378,19 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   - All through `update::web_get_with`: only the source's host, no cookies, no redirects, a user agent naming the
     app and its repository (MET Norway requires one). A weather or price key includes the source, so another
     source's data is never shown as this one's; a change of source empties both caches.
+  - To-do lists (`core/src/tasks.rs`, `notes.rs`): a task a line, with its due time and repetition after the text
+    (older versions show those as text). `todo_reminders` finds what is due on every page and shows a Windows
+    notification (`notify.rs`, known to Windows by `HKCU\Software\Classes\AppUserModelId\Deskboxes.Deskboxes`).
+  - Clipboard history (`clip.rs`): text, files and pictures (as PNG, 48 MB in all), in memory, owned by the listener
+    thread. Quick paste (`quickpaste.rs`) shows the same rows in a popup; the thread puts one on the clipboard and
+    sends Ctrl+V to the window that was in front.
+  - Lyrics (`media/lyrics.rs`): LRCLIB, off until turned on, once per song; the line due next sets the timer.
+- **Mica and Acrylic** (`model::MICA`, `ACRYLIC`) are an opacity and a blur of the glass every box and widget has,
+  not a second way of drawing it.
+- **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
+  composition surface drawn when something changes). A thread reads the file with WIC, `Windows.Data.Pdf`, as text
+  (its first 96 KB) or through the shell's thumbnail; a file only in the cloud is not read. Nothing stays after it
+  closes.
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
   `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items

@@ -299,8 +299,8 @@ pub struct WidState {
     feedback: HashMap<u32, notes::Feedback>,
     /// The task whose cross was pressed or menu opened: its widget, place and text.
     todo_aim: Option<(u32, usize, String)>,
-    /// The next reminder's minute (by the user's clock), as of `gen`.
-    remind_next: Option<(u64, i64)>,
+    /// The next reminder's minute (by the user's clock), as of `gen` and the minute looked at.
+    remind_next: Option<(u64, i64, i64)>,
     /// A note scrolled down (by how far), and each note laid out.
     note_scroll: HashMap<u32, f32>,
     note_lays: RefCell<HashMap<u32, (String, std::rc::Rc<notes::NoteLay>)>>,

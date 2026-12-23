@@ -1139,7 +1139,8 @@ impl App {
     /// every list, on any page. Returns when the next one is.
     pub(super) fn todo_reminders(&mut self) -> Option<Instant> {
         let now = wall_minute();
-        if self.wid.remind_next.is_some_and(|(seen, next)| seen == self.wid.gen && now < next) {
+        // (Looked through once a minute, and whenever something changed: this runs every second.)
+        if self.wid.remind_next.is_some_and(|(seen, at, _)| (seen, at) == (self.wid.gen, now)) {
             return self.remind_deadline(now);
         }
         let hidden = self.settings.privacy.on && self.settings.privacy.hides_kind("todo");
@@ -1158,7 +1159,7 @@ impl App {
                 next = page.widgets.iter().filter(|w| w.kind == "todo").flat_map(items).filter_map(|t| t.reminds()).fold(next, i64::min);
             }
         }
-        self.wid.remind_next = Some((self.wid.gen, next));
+        self.wid.remind_next = Some((self.wid.gen, now, next));
         if !due.is_empty() {
             log::info!("to-do: {} reminders", due.len());
             // (A long time off: the first few by name, and how many more.)
@@ -1174,13 +1175,13 @@ impl App {
             }
             self.save_soon();
             self.widget_redraw();
-            self.wid.remind_next = Some((self.wid.gen, next));
+            self.wid.remind_next = Some((self.wid.gen, now, next));
         }
         self.remind_deadline(now)
     }
 
     fn remind_deadline(&self, now: i64) -> Option<Instant> {
-        let next = self.wid.remind_next.map(|n| n.1).filter(|n| *n != i64::MAX)?;
+        let next = self.wid.remind_next.map(|n| n.2).filter(|n| *n != i64::MAX)?;
         let s = u64::from(super::data::now_in("").s.min(59));
         // (Looked at again within the hour: the clock can be set, and the PC can sleep.)
         let ahead = (((next - now).clamp(0, 60) * 60) as u64).saturating_sub(s);

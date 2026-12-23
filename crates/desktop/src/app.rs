@@ -9938,6 +9938,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     app.invalidate();
                     return Some(LRESULT(0));
                 }
+                // (Space held down: the preview it opened stays.)
+                if w.0 == VK_SPACE.0 as usize && l.0 & (1 << 30) != 0 && app.peek.is_some() {
+                    return Some(LRESULT(0));
+                }
                 if w.0 == VK_ESCAPE.0 as usize && app.side_escape() {
                     return Some(LRESULT(0));
                 }

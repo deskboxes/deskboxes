@@ -478,3 +478,23 @@ on the page, 60 steps 10 ms apart.
      from 0 to the right number by itself once the icons are read.
 102. Drag the color picker's ring (Boxes › a box › Color › custom): the box follows; Settings is not
      refreshed until the ring is let go.
+
+### B.23 Reminders, clipboard, quick paste, the Space preview, lyrics (2026-12-23)
+
+`cargo test -p deskboxes -- --ignored copied_things` puts text, a picture and files through a real clipboard of
+its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, for pictures of the widget.
+
+103. Type "Call mom <two minutes from now>" in a to-do list. The time shows at the row's end; a Windows
+     notification comes at that minute, named Deskboxes, with Snooze and Dismiss. Again with the list on another
+     desktop page. Again with Deskboxes closed over that minute: it comes at the next start, once.
+104. A task with "every day 8:00": checked, it stays, with tomorrow's date, lit up for a moment.
+105. Copy text, a file in Explorer and a screenshot: three rows. A click on each, then Ctrl+V in Word, Explorer and
+     Paint. A password copied from a password manager does not show.
+106. Widget settings › Quick paste shortcut › Alt + V. In Notepad, Alt+V, a few letters, Enter: pasted there. Esc
+     and a click outside close it. With an app that has the shortcut, Settings says so.
+107. Space on a picture, a PDF (wheel: its pages), a text, a video, a folder, a shortcut and the Recycle Bin; left
+     and right go on; Space, Esc and Enter. A file only in OneDrive's cloud shows its icon and is not downloaded.
+     Maximize, snap from the maximize button's flyout, pin, and drag to a screen with another scale.
+108. A Now playing widget (large, then medium) with Lyrics on: the line changes with the song, also after seeking
+     and on the next song. Off: nothing is asked of lrclib.net.
+109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme.
