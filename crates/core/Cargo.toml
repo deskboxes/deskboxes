@@ -9,3 +9,6 @@ description = "Deskboxes data model, layout operations, snapshot format. No Win3
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+deskboxes-fuzz = { workspace = true }

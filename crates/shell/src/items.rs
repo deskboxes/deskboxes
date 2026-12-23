@@ -271,10 +271,14 @@ fn url_target(path: &str) -> Option<String> {
     use std::io::Read;
     let mut b = Vec::new();
     std::fs::File::open(path).ok()?.take(64 * 1024).read_to_end(&mut b).ok()?;
+    url_of(&b)
+}
+
+fn url_of(b: &[u8]) -> Option<String> {
     let text = if let Some(u) = b.strip_prefix(&[0xFF, 0xFE]) {
         String::from_utf16_lossy(&u.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
     } else {
-        String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&b)).into_owned()
+        String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)).into_owned()
     };
     url_in(&text)
 }
@@ -407,6 +411,16 @@ mod tests {
         crate::com_sta();
         assert!(class_name("{645FF040-5081-101B-9F08-00AA002F954E}").is_some());
         assert!(!virtual_name("::{00000000-0000-0000-0000-000000000000}", "{645FF040-5081-101B-9F08-00AA002F954E}").is_empty());
+    }
+
+    #[test]
+    fn fuzz_url_file() {
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("[InternetShortcut]\r\nURL=https://a.b/ż\r\n".encode_utf16().flat_map(|c| c.to_le_bytes())).collect();
+        deskboxes_fuzz::Fuzz::bytes("url_file").seed("[InternetShortcut]\r\nURL=steam://rungameid/730\r\n").seed(wide).words(&["[InternetShortcut]", "URL=", "\n"]).run(|b| {
+            if let Some(u) = url_of(b) {
+                assert!(!u.contains('\n') && u.trim() == u);
+            }
+        });
     }
 }
 

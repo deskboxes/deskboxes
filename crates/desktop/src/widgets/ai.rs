@@ -144,8 +144,10 @@ fn logo_image(service: Service) -> Option<deskboxes_core::snapshot::IconImage> {
 /// files), the first whose name starts with `name` (`"` and its start). The index is searched,
 /// not read as JSON: it is megabytes, the file one entry.
 fn asar_file(asar: &Path, name: &[u8], max: u64) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(asar).ok()?;
+    file_in(std::fs::File::open(asar).ok()?, name, max)
+}
+
+fn file_in(mut f: impl std::io::Read + std::io::Seek, name: &[u8], max: u64) -> Option<Vec<u8>> {
     let mut head = [0u8; 16];
     f.read_exact(&mut head).ok()?;
     let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]) as u64;
@@ -158,8 +160,9 @@ fn asar_file(asar: &Path, name: &[u8], max: u64) -> Option<Vec<u8>> {
     let at = index.windows(name.len()).position(|w| w == name)?;
     // The entry after the name: {"size":N,"offset":"M",...} (in either order).
     let rest = &index[at..(at + 400).min(index.len())];
-    let rest = std::str::from_utf8(rest).ok()?;
-    let entry = &rest[rest.find('{')?..rest.find('}')?];
+    // (Cut off in the middle of a letter, maybe.)
+    let rest = String::from_utf8_lossy(rest);
+    let entry = rest.split_once('{')?.1.split_once('}')?.0;
     let num = |key: &str| -> Option<u64> {
         let s = &entry[entry.find(key)? + key.len()..];
         let s = s.trim_start_matches([':', '"', ' ']);
@@ -169,7 +172,7 @@ fn asar_file(asar: &Path, name: &[u8], max: u64) -> Option<Vec<u8>> {
     if size == 0 || size > max {
         return None;
     }
-    f.seek(SeekFrom::Start(8 + index_size + offset)).ok()?;
+    f.seek(std::io::SeekFrom::Start(offset.checked_add(8 + index_size)?)).ok()?;
     let mut out = vec![0u8; size as usize];
     f.read_exact(&mut out).ok()?;
     Some(out)
@@ -995,5 +998,56 @@ mod tests {
         assert_eq!(usage.limits[1], Limit { kind: WindowKind::Week, percent: 90.0, reset: Some(2000) });
         assert!(codex(&json!({"error": "unauthorized"}), 1000).is_none());
         assert_eq!(jwt_expiry("header.eyJleHAiOjEwMDB9.signature"), Some(1000));
+    }
+
+    #[test]
+    fn fuzz_usage_answers() {
+        let seeds = [
+            r#"{"five_hour":{"utilization":66.0,"resets_at":"2026-12-01T15:55:00.123+00:00"},"seven_day":{"utilization":9,"resets_at":"2026-12-04T10:00:00Z"},"seven_day_opus":null}"#,
+            r#"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000,"reset_at":1790000000},"secondary_window":{"used_percent":3.5,"limit_window_seconds":604800,"reset_after_seconds":3600}}}"#,
+            r#"{"version":2,"samples":[{"t":1790000000000,"u":{"fh":10,"sd":55.5}},{"t":1,"u":{"fh":1}}]}"#,
+        ];
+        let now = 1_790_000_000;
+        seeds.into_iter().fold(deskboxes_fuzz::Fuzz::json("usage_answers"), |f, s| f.seed(s)).words(&["2026-02-29T00:00:00Z", "9999-12-31T23:59:59-23:59", "T", "+", "five_hour", "primary_window"]).run(|b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            for u in [claude(&v), codex(&v, now), claude_history(b)].into_iter().flatten() {
+                for l in &u.limits {
+                    u.percent(l, now * 1000);
+                    // (As `ai_reset_when` writes it.)
+                    if let Some(t) = l.reset {
+                        let local = super::super::data::local_epoch(t).unwrap_or(t);
+                        let (y, m, d) = cal::date((local / 86_400) as i64);
+                        super::super::data::day_name(cal::weekday(y, m, d), false);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn fuzz_sign_in_token() {
+        deskboxes_fuzz::Fuzz::bytes("sign_in_token").seed("aa.eyJleHAiOjE3OTAwMDAwMDB9.bb").run(|b| {
+            let s = String::from_utf8_lossy(b);
+            jwt_expiry(&s);
+            iso_epoch(&s);
+            if let Some(t) = auth_value(&s) {
+                assert!(!t.contains(['\r', '\n', ' ']), "a header of its own");
+            }
+        });
+    }
+
+    #[test]
+    fn fuzz_app_bundle() {
+        let json = br#"{"files":{"a.js":{"size":3,"offset":"0"},"codex-app-ga-logo.x.png":{"size":4,"offset":"5"}}}"#;
+        let mut asar = vec![];
+        for v in [4u32, json.len() as u32 + 8, json.len() as u32 + 4, json.len() as u32] {
+            asar.extend(v.to_le_bytes());
+        }
+        asar.extend(json);
+        asar.extend(b"ab...PNG!");
+        assert_eq!(file_in(std::io::Cursor::new(&asar), b"\"codex-app-ga-logo.", 1 << 20).as_deref(), Some(&b"PNG!"[..]));
+        deskboxes_fuzz::Fuzz::bytes("app_bundle").seed(asar).words(&["\"codex-app-ga-logo.", "\"size\"", "\"offset\"", "{", "}"]).run(|b| {
+            file_in(std::io::Cursor::new(b), b"\"codex-app-ga-logo.", 1 << 20);
+        });
     }
 }

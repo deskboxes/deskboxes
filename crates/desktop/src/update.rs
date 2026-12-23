@@ -1202,4 +1202,59 @@ mod tests {
         assert_eq!(error_kind("latest.json: expected value"), "file");
         assert_eq!(error_kind("something odd"), "other");
     }
+
+    #[test]
+    fn fuzz_release_list() {
+        let seed = r#"[{"tag_name":"v0.2.0-beta.8","body":"Notes","published_at":"2026-12-20T10:00:00Z","draft":false,"assets":[{"name":"latest.json","browser_download_url":"https://github.com/x"}]},{"tag_name":"v0.1.10","assets":[{"name":"latest.json","browser_download_url":"u"}]},{"tag_name":"v0.2.0","body":null,"assets":[]}]"#;
+        deskboxes_fuzz::Fuzz::json("release_list").seed(seed).words(&["v0.2.0-beta.10", "0.2.0-rc.1", "0.2", "1.0.0+build", "latest.json", "-beta.", "v", "0.2.0-beta.99999999999999999999"]).run(|b| {
+            let Ok(list) = serde_json::from_slice::<Vec<Release>>(b) else { return };
+            for r in &list {
+                let n = notes_of(r);
+                assert!(n.date.chars().count() <= 10);
+            }
+            let v: Vec<&str> = list.iter().map(|r| r.tag_name.as_str()).take(6).collect();
+            for a in &v {
+                assert!(!newer(a, a), "{a:?} is newer than itself");
+                for b in &v {
+                    assert!(!(newer(a, b) && newer(b, a)), "{a:?} and {b:?} are each newer");
+                    for c in &v {
+                        assert!(!(newer(a, b) && newer(b, c)) || newer(a, c), "{a:?} > {b:?} > {c:?}");
+                    }
+                }
+            }
+            if let Some(best) = newest_release(&list) {
+                assert!(list.iter().filter(|r| !r.draft && r.assets.iter().any(|a| a.name == "latest.json")).all(|r| !newer(&r.tag_name, &best.tag_name)), "not the newest");
+            }
+        });
+    }
+
+    #[test]
+    fn fuzz_update_feed() {
+        let seed = r#"{"version":"0.2.0-beta.9","url":"https://github.com/deskboxes/deskboxes/releases/download/v0.2.0-beta.9/DeskboxesSetup.exe","sha256":"00","size":1,"signature":"AAAA"}"#;
+        deskboxes_fuzz::Fuzz::json("update_feed").seed(seed).words(&["==", "+/", "..\\", "0.2.0"]).run(|b| {
+            if let Ok(f) = serde_json::from_slice::<Feed>(b) {
+                if let Some(sig) = base64(&f.signature) {
+                    assert!(!verify_p256(UPDATE_KEY, f.signed_text().as_bytes(), &sig), "taken without the key");
+                }
+                wanted(&f.version);
+                shown(&f.version);
+            }
+            let _ = serde_json::from_slice::<State>(b);
+        });
+    }
+
+    /// The digest does not depend on the pieces the data comes in, and is Windows' own.
+    #[test]
+    fn fuzz_sha256() {
+        use windows::Win32::Security::Cryptography::*;
+        deskboxes_fuzz::Fuzz::bytes("sha256").seed([5u8; 130]).max_len(400).run(|b| {
+            let mut h = sha256::Sha256::new();
+            for piece in b.chunks(1 + b.first().copied().unwrap_or(0) as usize) {
+                h.update(piece);
+            }
+            let mut theirs = [0u8; 32];
+            assert!(unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut theirs) }.is_ok());
+            assert_eq!(h.finish()[..], theirs[..]);
+        });
+    }
 }

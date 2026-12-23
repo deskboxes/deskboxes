@@ -1,0 +1,13 @@
+[package]
+name = "deskboxes-fuzz"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+description = "A small coverage-guided fuzzer for Deskboxes' parsers, run from their tests (tools/fuzz.ps1)."
+
+[dependencies]
+serde_json = { workspace = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzz_coverage)"] }

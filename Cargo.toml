@@ -15,6 +15,7 @@ members = [
     "crates/watchdog",
     "crates/setup",
     "crates/menuext",
+    "crates/fuzz",
 ]
 
 [workspace.package]
@@ -34,6 +35,7 @@ deskboxes-ipc = { path = "crates/ipc" }
 deskboxes-i18n = { path = "crates/i18n" }
 deskboxes-shell = { path = "crates/shell" }
 deskboxes-render = { path = "crates/render" }
+deskboxes-fuzz = { path = "crates/fuzz" }
 
 [profile.release]
 opt-level = 3
@@ -41,6 +43,11 @@ lto = "thin"
 codegen-units = 4
 debug = "line-tables-only"
 panic = "unwind"
+
+# Fuzzing (tools/fuzz.ps1): fast, with the checks of a debug build.
+[profile.fuzz]
+inherits = "dev"
+opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 2

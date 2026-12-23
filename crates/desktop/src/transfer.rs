@@ -129,8 +129,11 @@ pub fn match_keys(old: &BTreeMap<String, ExportItem>, here: &[(String, String, b
 }
 
 pub fn read(path: &Path) -> Result<Export, String> {
-    let b = std::fs::read(path).map_err(|e| e.to_string())?;
-    let e: Export = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
+    parse(&std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+fn parse(b: &[u8]) -> Result<Export, String> {
+    let e: Export = serde_json::from_slice(b).map_err(|e| e.to_string())?;
     if e.format != FORMAT || e.version != 1 {
         return Err(format!("format {} {}", e.format, e.version));
     }
@@ -513,5 +516,28 @@ mod tests {
         assert_eq!(out["other"], serde_json::json!(r"C:\Users\Oldest\x"));
         assert_eq!(out["key"], serde_json::json!(r"p:c:\users\new\desktop\x.txt"));
         assert_eq!(out["shown"]["DISPLAY-NEW"], serde_json::json!(2));
+    }
+
+    /// An export file, from anyone: what importing it writes can be read again.
+    #[test]
+    fn fuzz_export_file() {
+        let layout = serde_json::json!({ "boxes": [{ "id": 2, "rect": { "x": 1, "y": 2, "w": 300, "h": 200 }, "style": {}, "active_tab": 0, "folder": "C:\\Users\\old\\Docs", "tabs": [{ "id": 3, "title": "T", "items": ["f:1", "p:c:\\users\\old\\desktop\\b.txt"] }] }], "loose": { "f:2": { "col": 0, "row": 1 } }, "widgets": [{ "id": 4, "kind": "ai", "opts": { "aiClaude": "1" } }] });
+        let file = serde_json::json!({ "format": FORMAT, "version": 1, "app": "0.2.0", "exported": "2026-11-24 15:30", "profile": r"C:\Users\old", "main_screen": "A", "items": { "f:1": { "name": "a.txt", "public": false }, "f:2": { "name": "b.txt", "public": true } }, "settings": Settings::default(), "layout": layout, "saved": { "20261124153000": layout }, "saved_names": { "20261124153000": "Mine" } });
+        let here = [("f:9".to_string(), "a.txt".to_string(), false), ("f:8".to_string(), "b.txt".to_string(), false)];
+        deskboxes_fuzz::Fuzz::json("export_file").seed(file.to_string()).words(&["f:1", "f:9", r"C:\Users\old", "p:", "A", "..\\x"]).run(|b| {
+            let Ok(e) = parse(b) else { return };
+            let remap = Remap { keys: match_keys(&e.items, &here), screen: Some((e.main_screen.clone(), "B".into())), profile: Some((e.profile.clone(), r"C:\Users\nowa".into())).filter(|(o, _)| !o.is_empty()) };
+            let mut taken: Vec<&String> = remap.keys.values().collect();
+            taken.sort_unstable();
+            assert!(taken.windows(2).all(|w| w[0] != w[1]), "two icons became one");
+            let Ok(mut l) = serde_json::from_value::<MonitorLayout>(remap.value(e.layout)) else { return };
+            clear_imported_ai_consent(&mut l);
+            clear_personal(&mut l);
+            assert!(persist::read_layout(&persist::layout_bytes("desktop", &l)).is_ok(), "the imported layout cannot be read");
+            for id in e.saved.keys().filter(|id| crate::saved::is_id(id)) {
+                assert!(!id.contains(['\\', '/', '.', ':']));
+                crate::saved::shown(id.parse().unwrap());
+            }
+        });
     }
 }

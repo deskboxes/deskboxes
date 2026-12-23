@@ -491,4 +491,18 @@ mod tests {
         assert_eq!(total(Sample { active: false, ..to }), 0);
         assert_eq!(total(Sample { tick: 200_000, ..to }), 0);
     }
+
+    #[test]
+    fn fuzz_history_file() {
+        let today = 20_800;
+        let seed = format!(r#"{{"{}":{{"c:\\a.exe":{{"name":"A","millis":5000}}}},"{}":{{"b":{{"name":"B","millis":1}}}}}}"#, date(today), date(today - 3));
+        deskboxes_fuzz::Fuzz::json("history_file").seed(seed).words(&["millis", "name"]).run(|b| {
+            let Ok(mut h) = serde_json::from_slice::<History>(b) else { return };
+            prune(&mut h, today);
+            assert!(h.len() <= 7, "{} days kept", h.len());
+            let s = snapshot(&h, today, None);
+            assert!(s.top.len() <= 8);
+            duration(s.today);
+        });
+    }
 }

@@ -254,6 +254,11 @@ fn names() -> &'static Names {
     N.get_or_init(Default::default)
 }
 
+/// A number small enough to be drawn (1e39 is none as an `f32`).
+fn small(v: f64) -> Option<f32> {
+    Some(v as f32).filter(|v| v.is_finite())
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -310,13 +315,13 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
         return Err(v["reason"].as_str().unwrap_or("error").to_string());
     }
     let c = &v["current"];
-    let f32of = |x: &Value| x.as_f64().filter(|v| v.is_finite()).unwrap_or(0.0) as f32;
+    let f32of = |x: &Value| x.as_f64().and_then(small).unwrap_or(0.0);
     let arr = |o: &Value, k: &str| o[k].as_array().cloned().unwrap_or_default();
     let h = &v["hourly"];
     let (ht, htemp, hcode, hday) = (arr(h, "time"), arr(h, "temperature_2m"), arr(h, "weather_code"), arr(h, "is_day"));
     let hours = (0..ht.len().min(24))
         .map(|i| Hour {
-            h: ht[i].as_str().and_then(|s| s.get(11..13)).and_then(|s| s.parse().ok()).unwrap_or(0),
+            h: ht[i].as_str().and_then(|s| s.get(11..13)).and_then(|s| s.parse().ok()).filter(|h| *h < 24).unwrap_or(0),
             temp: htemp.get(i).map(f32of).unwrap_or(0.0),
             code: hcode.get(i).and_then(|x| x.as_u64()).unwrap_or(0) as u32,
             day: hday.get(i).and_then(|x| x.as_u64()).unwrap_or(1) == 1,
@@ -387,6 +392,8 @@ fn met_day(sym: &str, local_h: i64) -> bool {
 pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, String> {
     let ts = v["properties"]["timeseries"].as_array().ok_or("no forecast")?;
     let deg = |c: f64| (if f { c * 9.0 / 5.0 + 32.0 } else { c }) as f32;
+    // (In °F it is a bigger number.)
+    let sane = |c: &f64| small(c * 2.0).is_some();
     let sym = |d: &Value| -> Option<String> {
         ["next_1_hours", "next_6_hours", "next_12_hours"].iter().find_map(|k| d[k]["summary"]["symbol_code"].as_str().map(str::to_string))
     };
@@ -404,13 +411,13 @@ pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, St
             let utc = parse_time(t["time"].as_str()?)?;
             let d = &t["data"];
             let six = &d["next_6_hours"]["details"];
-            let rain = ["next_1_hours", "next_6_hours", "next_12_hours"].iter().filter_map(|k| d[k]["details"]["probability_of_precipitation"].as_f64()).reduce(f64::max);
+            let rain = ["next_1_hours", "next_6_hours", "next_12_hours"].iter().filter_map(|k| d[k]["details"]["probability_of_precipitation"].as_f64().filter(sane)).reduce(f64::max);
             Some(Step {
                 local: utc + off(utc),
-                temp: d["instant"]["details"]["air_temperature"].as_f64()?,
+                temp: d["instant"]["details"]["air_temperature"].as_f64().filter(sane)?,
                 sym: sym(d),
                 hourly: !d["next_1_hours"].is_null(),
-                six: six["air_temperature_max"].as_f64().zip(six["air_temperature_min"].as_f64()),
+                six: six["air_temperature_max"].as_f64().filter(sane).zip(six["air_temperature_min"].as_f64().filter(sane)),
                 rain,
             })
         })
@@ -596,7 +603,7 @@ pub fn twelve_series(v: &Value, sym: &str, now: i64, off: &dyn Fn(&str, i64) -> 
     let date = |x: &Value| x["datetime"].as_str().and_then(|s| s.get(..10)).unwrap_or("").to_string();
     let today = date(&vals[0]);
     let price = close(&vals[0]).ok_or_else(|| format!("{sym}: no price"))?;
-    let mut series: Vec<f32> = vals.iter().take_while(|x| date(x) == today).filter_map(close).map(|x| x as f32).collect();
+    let mut series: Vec<f32> = vals.iter().take_while(|x| date(x) == today).filter_map(close).filter_map(small).collect();
     series.reverse();
     let prev = vals.iter().find(|x| date(x) != today).and_then(close).or_else(|| vals.iter().take_while(|x| date(x) == today).last().and_then(|x| x["open"].as_str()?.parse::<f64>().ok().filter(|n| n.is_finite()))).unwrap_or(price);
     let m = &v["meta"];
@@ -692,19 +699,23 @@ pub fn finnhub_quote(v: &Value, sym: &str, now: i64) -> Result<Quote, String> {
         return Err(format!("{sym}: not found"));
     }
     let t = v["t"].as_i64().unwrap_or(0).saturating_mul(1000);
-    Ok(Quote { symbol: sym.to_string(), name: String::new(), price: c, prev: if pc > 0.0 { pc } else { c }, currency: String::new(), series: vec![], live: now - t < 15 * 60_000 })
+    Ok(Quote { symbol: sym.to_string(), name: String::new(), price: c, prev: if pc > 0.0 { pc } else { c }, currency: String::new(), series: vec![], live: now.saturating_sub(t) < 15 * 60_000 })
 }
 
 /// Yahoo Finance's chart data (delayed a little, no key).
 fn yahoo(s: &str) -> Result<Quote, String> {
     const QUOTES: &str = "query1.finance.yahoo.com";
     let v = get(&format!("https://{QUOTES}/v8/finance/chart/{}?range=1d&interval=5m", enc(s)), QUOTES, "")?;
+    yahoo_parse(&v, s)
+}
+
+fn yahoo_parse(v: &Value, s: &str) -> Result<Quote, String> {
     let r = &v["chart"]["result"][0];
     let m = &r["meta"];
     let price = m["regularMarketPrice"].as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{s}: not found"))?;
     let series: Vec<f32> = r["indicators"]["quote"][0]["close"]
         .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_f64().filter(|v| v.is_finite())).map(|x| x as f32).collect())
+        .map(|a| a.iter().filter_map(|x| x.as_f64().and_then(small)).collect())
         .unwrap_or_default();
     let name = m["shortName"].as_str().or(m["longName"].as_str()).unwrap_or(s).to_string();
     let reg = &m["currentTradingPeriod"]["regular"];
@@ -869,5 +880,57 @@ mod tests {
         assert_eq!((r.unwrap_err().as_str(), asked), ("HTTP 401", 1));
         let r = each(&["A".into(), "B".into()], |s| if s == "A" { Err("A: not found".into()) } else { Ok(Quote { symbol: s.into(), ..Default::default() }) });
         assert_eq!(r.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fuzz_weather_answers() {
+        let om = r#"{"current":{"temperature_2m":3.4,"weather_code":61,"is_day":0},"hourly":{"time":["2026-12-01T15:00","2026-12-01T16:00"],"temperature_2m":[3,null],"weather_code":[61,3],"is_day":[1,0]},"daily":{"time":["2026-12-01","2026-12-02"],"weather_code":[61,3],"temperature_2m_max":[5,6],"temperature_2m_min":[-1,0],"precipitation_probability_max":[80,null]}}"#;
+        let met = r#"{"properties":{"timeseries":[{"time":"2026-12-01T23:00:00Z","data":{"instant":{"details":{"air_temperature":-3.1}},"next_1_hours":{"summary":{"symbol_code":"lightrainshowers_night"},"details":{"probability_of_precipitation":30}},"next_6_hours":{"summary":{"symbol_code":"snow"},"details":{"air_temperature_max":2,"air_temperature_min":-5}}}},{"time":"2026-12-02T12:00:00Z","data":{"instant":{"details":{"air_temperature":1}},"next_12_hours":{"summary":{"symbol_code":"fair_day"}}}}]}}"#;
+        deskboxes_fuzz::Fuzz::json("weather_answers").seed(om).seed(met).seed(r#"{"error":true,"reason":"x"}"#).words(&["9999-12-31T23:59:59Z", "0000-01-01T00:00", "heavysleet_day", "time", "data"]).run(|b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            for w in [open_meteo_parse(&v), metno(&v, &|_| 3_600_000, true), metno(&v, &|_| -43_200_000, false)].into_iter().flatten() {
+                assert!(w.hours.len() <= 24 && w.days.len() <= 7);
+                assert!(w.hours.iter().all(|h| h.h < 24), "an hour past the day's end");
+                assert!(w.temp.is_finite() && w.hours.iter().all(|h| h.temp.is_finite()) && w.days.iter().all(|d| d.max.is_finite() && d.min.is_finite() && d.rain.is_finite()), "no temperature");
+                }
+        });
+    }
+
+    #[test]
+    fn fuzz_price_answers() {
+        let td = r#"{"status":"ok","meta":{"symbol":"AAPL","currency":"USD","exchange_timezone":"America/New_York"},"values":[{"datetime":"2026-12-01 15:55:00","open":"1","close":"231.5"},{"datetime":"2026-12-01 15:50:00","open":"2","close":"230"},{"datetime":"2026-11-30 15:55:00","close":"229"}]}"#;
+        let day = r#"{"datetime":"2026-12-01","previous_close":"229.1","close":"231.5","is_market_open":false,"name":"Apple","currency":"USD"}"#;
+        let yh = r#"{"chart":{"result":[{"meta":{"symbol":"^GSPC","shortName":"S&P 500","currency":"USD","regularMarketPrice":6000.5,"chartPreviousClose":5990,"currentTradingPeriod":{"regular":{"start":1,"end":2}}},"indicators":{"quote":[{"close":[1,null,3]}]}}]}}"#;
+        deskboxes_fuzz::Fuzz::json("price_answers").seed(td).seed(day).seed(yh).seed(r#"{"c":261.7,"pc":259.4,"t":1582641000}"#).words(&["NaN", "inf", "1e400", "Asia/Tokyo", "nowhere"]).run(|b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            let now = 1_790_000_000_000;
+            let quotes = [twelve_series(&v, "X", now, &|_, _| -18_000_000).map(|q| q.0), finnhub_quote(&v, "X", now), yahoo_parse(&v, "X")];
+            for q in quotes.into_iter().flatten() {
+                assert!(q.price.is_finite() && q.prev.is_finite() && q.series.iter().all(|p| p.is_finite()), "{q:?}");
+                super::super::stocks::shown(&q);
+            }
+            let _ = td_day(&v, "2026-12-01").map(|d| assert!(d.prev.is_finite()));
+        });
+    }
+
+    /// A server's address as typed: the host checked is the one Windows would connect to.
+    #[test]
+    fn fuzz_server_address() {
+        use windows::Win32::Networking::WinHttp::{WinHttpCrackUrl, URL_COMPONENTS};
+        let seeds = ["https://meteo.example.com/v1/forecast", "http://localhost:8080", "https://[::1]:8443/x", "https://user@evil.com"];
+        seeds.into_iter().fold(deskboxes_fuzz::Fuzz::bytes("server_address"), |f, s| f.seed(s)).words(&["https://", "http://", "localhost", "/v1", "/v1/forecast", "@", ":443", "\\", "[", "]", "%2f", "?", "#"]).max_len(200).run(|b| {
+            let s = String::from_utf8_lossy(b);
+            clean_key(&open_key(&s));
+            let Ok(base) = custom_base(&s) else { return };
+                let host = host_of(&base).expect("a host");
+            assert!(base.starts_with("https://") || ["localhost", "127.0.0.1", "::1"].iter().any(|h| host.eq_ignore_ascii_case(h)));
+            let url: Vec<u16> = format!("{base}/v1/forecast?latitude=1").encode_utf16().collect();
+            let mut name = [0u16; 512];
+            let mut c = URL_COMPONENTS { dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32, lpszHostName: windows::core::PWSTR(name.as_mut_ptr()), dwHostNameLength: 512, ..Default::default() };
+            if unsafe { WinHttpCrackUrl(&url, 0, &mut c) }.is_ok() {
+                let there = String::from_utf16_lossy(&name[..c.dwHostNameLength as usize]);
+                assert_eq!(there.trim_matches(['[', ']']).to_lowercase(), host.trim_matches(['[', ']']).to_lowercase(), "Windows connects elsewhere");
+            }
+        });
     }
 }

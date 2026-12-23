@@ -65,8 +65,8 @@ pub struct Payload {
     data_at: u64,
 }
 
-fn footer_of(f: &mut std::fs::File) -> std::io::Result<Option<(u64, u64)>> {
-    let len = f.metadata()?.len();
+fn footer_of(f: &mut (impl Read + Seek)) -> std::io::Result<Option<(u64, u64)>> {
+    let len = f.seek(SeekFrom::End(0))?;
     if len < FOOTER as u64 {
         return Ok(None);
     }
@@ -84,42 +84,47 @@ fn footer_of(f: &mut std::fs::File) -> std::io::Result<Option<(u64, u64)>> {
     Ok(Some((off, plen)))
 }
 
+/// A payload's header, checked, and where its first chunk is.
+fn header_of(f: &mut (impl Read + Seek)) -> std::io::Result<Option<(Header, u64)>> {
+    let Some((off, plen)) = footer_of(f)? else { return Ok(None) };
+    let damaged = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid setup payload header");
+    if plen < 4 {
+        return Err(damaged());
+    }
+    f.seek(SeekFrom::Start(off))?;
+    let mut n = [0u8; 4];
+    f.read_exact(&mut n)?;
+    let n = u32::from_le_bytes(n) as usize;
+    if n as u64 > plen - 4 || n > CHUNK {
+        return Err(damaged());
+    }
+    let mut h = vec![0u8; n];
+    f.read_exact(&mut h)?;
+    let header: Header = serde_json::from_slice(&h).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let mut paths = std::collections::HashSet::new();
+    if !header.files.iter().all(|f| valid_relative_path(&f.path) && usize::try_from(f.size).is_ok() && paths.insert(f.path.replace('/', "\\").to_lowercase())) {
+        return Err(damaged());
+    }
+    let mut compressed = 0u64;
+    let mut raw = 0u64;
+    for chunk in &header.chunks {
+        if chunk.ulen == 0 || chunk.ulen > CHUNK as u64 || chunk.clen == 0 || chunk.clen > 2 * CHUNK as u64 {
+            return Err(damaged());
+        }
+        compressed = compressed.checked_add(chunk.clen).ok_or_else(damaged)?;
+        raw = raw.checked_add(chunk.ulen).ok_or_else(damaged)?;
+    }
+    let total = header.files.iter().try_fold(0u64, |sum, f| sum.checked_add(f.size));
+    if compressed != plen - 4 - n as u64 || total != Some(raw) {
+        return Err(damaged());
+    }
+    Ok(Some((header, off + 4 + n as u64)))
+}
+
 impl Payload {
     pub fn open(exe: &Path) -> std::io::Result<Option<Payload>> {
         let mut f = std::fs::File::open(exe)?;
-        let Some((off, plen)) = footer_of(&mut f)? else { return Ok(None) };
-        let damaged = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid setup payload header");
-        if plen < 4 {
-            return Err(damaged());
-        }
-        f.seek(SeekFrom::Start(off))?;
-        let mut n = [0u8; 4];
-        f.read_exact(&mut n)?;
-        let n = u32::from_le_bytes(n) as usize;
-        if n as u64 > plen - 4 || n > CHUNK {
-            return Err(damaged());
-        }
-        let mut h = vec![0u8; n];
-        f.read_exact(&mut h)?;
-        let header: Header = serde_json::from_slice(&h).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let mut paths = std::collections::HashSet::new();
-        if !header.files.iter().all(|f| valid_relative_path(&f.path) && usize::try_from(f.size).is_ok() && paths.insert(f.path.replace('/', "\\").to_lowercase())) {
-            return Err(damaged());
-        }
-        let mut compressed = 0u64;
-        let mut raw = 0u64;
-        for chunk in &header.chunks {
-            if chunk.ulen == 0 || chunk.ulen > CHUNK as u64 || chunk.clen == 0 || chunk.clen > 2 * CHUNK as u64 {
-                return Err(damaged());
-            }
-            compressed = compressed.checked_add(chunk.clen).ok_or_else(damaged)?;
-            raw = raw.checked_add(chunk.ulen).ok_or_else(damaged)?;
-        }
-        let total = header.files.iter().try_fold(0u64, |sum, f| sum.checked_add(f.size));
-        if compressed != plen - 4 - n as u64 || total != Some(raw) {
-            return Err(damaged());
-        }
-        Ok(Some(Payload { exe: exe.to_path_buf(), header, data_at: off + 4 + n as u64 }))
+        Ok(header_of(&mut f)?.map(|(header, data_at)| Payload { exe: exe.to_path_buf(), header, data_at }))
     }
 
     /// Write every file under `dir`. `progress(bytes written so far)` is called after each file.
@@ -477,5 +482,55 @@ mod tests {
             assert_eq!(&std::fs::read(dst.join(p)).unwrap(), b, "{p}");
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An installer of two files, its header given: "program" and the payload after it.
+    fn setup_exe(header: &[u8], chunk: &[u8]) -> Vec<u8> {
+        let mut b = b"program".to_vec();
+        b.extend((header.len() as u32).to_le_bytes());
+        b.extend(header);
+        b.extend(chunk);
+        let len = b.len() as u64 - 7;
+        b.extend(MAGIC);
+        b.extend([FORMAT, 0].into_iter().flat_map(u32::to_le_bytes));
+        b.extend([7, len].into_iter().flat_map(u64::to_le_bytes));
+        b
+    }
+
+    fn two_files() -> (Vec<u8>, Vec<u8>) {
+        let chunk = Compressor::new().unwrap().compress(b"hello").unwrap();
+        let header = Header { app_version: "1".into(), files: vec![FileEntry { path: r"en-us\a.mui".into(), size: 3 }, FileEntry { path: "b.txt".into(), size: 2 }], chunks: vec![Chunk { clen: chunk.len() as u64, ulen: 5, crc: crc32(b"hello") }] };
+        (serde_json::to_vec(&header).unwrap(), chunk)
+    }
+
+    /// It is refused, or every file it has goes under the folder.
+    fn look(exe: &[u8]) -> bool {
+        let Ok(Some((h, at))) = header_of(&mut std::io::Cursor::new(exe)) else { return false };
+        assert!(at <= exe.len() as u64);
+        let dir = Path::new(r"C:\Program Files\Deskboxes");
+        for f in &h.files {
+            let p = std::path::absolute(dir.join(&f.path)).unwrap();
+            // (NUL and the like: no file at all.)
+            let device = p.to_string_lossy().starts_with(r"\\.\");
+            assert!(device || p.starts_with(dir) && p != dir, "{} goes to {}", f.path, p.display());
+        }
+        true
+    }
+
+    #[test]
+    fn fuzz_setup_header() {
+        let (header, chunk) = two_files();
+        assert!(look(&setup_exe(&header, &chunk)));
+        deskboxes_fuzz::Fuzz::json("setup_header").seed(header).words(&["..", "..\\x", "C:\\x", "\\\\s\\x", "a/../b", "NUL", "con.txt", "x ", "x.", "a::$DATA"]).run(|b| {
+            look(&setup_exe(b, &chunk));
+        });
+    }
+
+    #[test]
+    fn fuzz_setup_exe() {
+        let (header, chunk) = two_files();
+        deskboxes_fuzz::Fuzz::bytes("setup_exe").seed(setup_exe(&header, &chunk)).words(&["DBXSETUP"]).run(|b| {
+            look(b);
+        });
     }
 }

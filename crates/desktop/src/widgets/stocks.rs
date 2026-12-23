@@ -38,6 +38,12 @@ fn price(x: f64) -> String {
     out
 }
 
+/// A quote as its widget writes it.
+#[cfg(test)]
+pub fn shown(q: &data::Quote) -> [String; 3] {
+    [price(q.price), pct(q), title(q).into()]
+}
+
 fn pct(q: &data::Quote) -> String {
     let p = q.pct();
     let s = format!("{:.2}%", p.abs()).replace('.', &data::number_signs().1);
