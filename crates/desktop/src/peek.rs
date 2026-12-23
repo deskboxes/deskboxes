@@ -160,6 +160,11 @@ impl App {
         let (w, h) = p.win.size();
         let s = p.win.scale();
         p.for_px = ((w * s) as u32, ((h - TITLE_H) * s) as u32);
+        if !p.shown {
+            // (The window takes the first one's shape: as big as that can get.)
+            let (w, h) = most(&p.win);
+            p.for_px = (w as u32, h as u32);
+        }
         let (gen, path, px, pl) = (p.gen, p.path.clone(), p.for_px, self.lang == deskboxes_i18n::Lang::Pl);
         if !p.shown {
             unsafe {
@@ -500,19 +505,35 @@ fn fit_in(room: Rect, w: f32, h: f32, most: f32) -> Rect {
     Rect::new(room.x + (room.w - w) / 2.0, room.y + (room.h - h) / 2.0, w, h)
 }
 
-/// The window the shape of a `w` x `h` picture, within 70 % of the screen, around its own middle.
-fn shape(win: &PaneWin, w: u32, h: u32) {
+fn rect_of(win: &PaneWin) -> RECT {
     let mut at = RECT::default();
     unsafe {
         let _ = GetWindowRect(win.hwnd, &mut at);
     }
+    at
+}
+
+/// The most room a preview takes by itself, px: 70 % of the screen, less the title bar.
+fn most(win: &PaneWin) -> (f32, f32) {
+    let at = rect_of(win);
+    let work = work_at((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+    ((work.right - work.left) as f32 * 0.7, (work.bottom - work.top) as f32 * 0.7 - TITLE_H * win.scale())
+}
+
+/// The window the shape of a `w` x `h` picture, around its own middle.
+fn shape(win: &PaneWin, w: u32, h: u32) {
+    let at = rect_of(win);
     let (mx, my) = ((at.left + at.right) / 2, (at.top + at.bottom) / 2);
     let work = work_at(mx, my);
     let s = win.scale();
     let title = TITLE_H * s;
-    let (ww, wh) = ((work.right - work.left) as f32 * 0.7, (work.bottom - work.top) as f32 * 0.7 - title);
+    let (ww, wh) = most(win);
+    // (Its unseen edges for resizing are around what it shows.)
+    let (cw, ch) = win.size();
+    let edge = (at.right - at.left - (cw * s).round() as i32, at.bottom - at.top - (ch * s).round() as i32);
     let k = (ww / w.max(1) as f32).min(wh / h.max(1) as f32).min(1.0);
     let (w, h) = ((w as f32 * k).max(560.0 * s).min(ww) as i32, (h as f32 * k).max(300.0 * s).min(wh) as i32 + title as i32);
+    let (w, h) = (w + edge.0, h + edge.1);
     let to = fitted(work, mx - w / 2, my - h / 2, w, h);
     unsafe {
         let _ = SetWindowPos(win.hwnd, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);
