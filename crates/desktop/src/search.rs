@@ -482,7 +482,8 @@ impl App {
             return r.offset(o.x, o.y);
         }
         let idle = self.pill_idle_w();
-        let wide = self.search.open_width.unwrap_or_else(|| self.pill_wide_w());
+        // (On a smaller screen now: no wider than it.)
+        let wide = self.search.open_width.unwrap_or_else(|| self.pill_wide_w()).min(self.pill_max_w().max(PILL_IDLE_W));
         let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
         let (a, b) = if self.search.open { (idle, wide) } else { (wide, idle) };
         self.pill_rect_at(self.pill_center(), a + (b - a) * t).offset(o.x, o.y)
