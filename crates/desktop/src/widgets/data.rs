@@ -21,6 +21,8 @@ pub enum Got {
     Photo { id: u32, gen: u64, path: PathBuf, px: (u32, u32), fill: bool, img: Option<IconImage> },
     /// What plays now (None: nothing), and its cover when that changed (Some(None): none).
     Media { now: Option<super::media::Playing>, art: Option<Option<IconImage>> },
+    /// A song's words (None: none found).
+    Lyrics(String, Option<super::media::lyrics::Lines>),
     /// The internet came back: what failed is asked again.
     Online,
     Ai(super::ai::Response),
@@ -123,7 +125,7 @@ pub fn now_in(tz: &str) -> Now {
 }
 
 /// Local wall time at a UTC Unix timestamp, in seconds since the Unix epoch.
-pub(super) fn local_epoch(unix: u64) -> Option<u64> {
+pub(crate) fn local_epoch(unix: u64) -> Option<u64> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
     let ticks = unix.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
@@ -536,6 +538,41 @@ pub fn decode_photo(id: u32, gen: u64, path: PathBuf, px: (u32, u32), fill: bool
     }
 }
 
+/// Whether files ending in `ext` (small letters, no dot) are pictures.
+pub fn is_picture(ext: &str) -> bool {
+    PICTURE_EXT.contains(&ext)
+}
+
+/// Picture `path` turned upright, fitting in `px`, and its own size in pixels.
+pub fn decode_fit(path: &Path, px: (u32, u32)) -> windows::core::Result<(IconImage, (u32, u32))> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let p = HSTRING::from(path.as_os_str());
+        let dec = wic.CreateDecoderFromFilename(PCWSTR(p.as_ptr()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let (mut w, mut h) = (0u32, 0u32);
+        dec.GetFrame(0)?.GetSize(&mut w, &mut h)?;
+        let img = decode_with(&wic, &dec, px, false, 4096)?;
+        // (Turned: its width is its height.)
+        let turned = (img.w > img.h) != (w > h) && w != h;
+        Ok((img, if turned { (h, w) } else { (w, h) }))
+    }
+}
+
+/// A picture in memory, all of it.
+pub fn decode_whole(bytes: &[u8]) -> windows::core::Result<IconImage> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let st = wic.CreateStream()?;
+        st.InitializeFromMemory(bytes)?;
+        let dec = wic.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        decode_with(&wic, &dec, (4096, 4096), false, 4096)
+    }
+}
+
 fn decode(path: &Path, px: (u32, u32), fill: bool) -> windows::core::Result<IconImage> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
@@ -543,7 +580,7 @@ fn decode(path: &Path, px: (u32, u32), fill: bool) -> windows::core::Result<Icon
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let p = HSTRING::from(path.as_os_str());
         let dec = wic.CreateDecoderFromFilename(PCWSTR(p.as_ptr()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        decode_with(&wic, &dec, px, fill)
+        decode_with(&wic, &dec, px, fill, 2048)
     }
 }
 
@@ -590,11 +627,11 @@ pub fn decode_bytes(bytes: &[u8], px: (u32, u32)) -> windows::core::Result<IconI
         let st = wic.CreateStream()?;
         st.InitializeFromMemory(bytes)?;
         let dec = wic.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        decode_with(&wic, &dec, px, true)
+        decode_with(&wic, &dec, px, true, 2048)
     }
 }
 
-fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder, px: (u32, u32), fill: bool) -> windows::core::Result<IconImage> {
+fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec: &windows::Win32::Graphics::Imaging::IWICBitmapDecoder, px: (u32, u32), fill: bool, most: u32) -> windows::core::Result<IconImage> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
     unsafe {
@@ -618,11 +655,11 @@ fn decode_with(wic: &windows::Win32::Graphics::Imaging::IWICImagingFactory, dec:
         }
         let turned = matches!(orient, 5..=8);
         let (uw, uh) = if turned { (h, w) } else { (w, h) };
-        let max_edge = 2048.0 / w.max(h) as f32;
+        let max_edge = most as f32 / w.max(h) as f32;
         let k = if fill { (px.0 as f32 / uw as f32).max(px.1 as f32 / uh as f32) } else { (px.0 as f32 / uw as f32).min(px.1 as f32 / uh as f32) }
             .min(1.0)
             .min(max_edge);
-        let (sw, sh) = (((w as f32 * k).round() as u32).clamp(1, 2048), ((h as f32 * k).round() as u32).clamp(1, 2048));
+        let (sw, sh) = (((w as f32 * k).round() as u32).clamp(1, most), ((h as f32 * k).round() as u32).clamp(1, most));
         let sc = wic.CreateBitmapScaler()?;
         sc.Initialize(&frame, sw, sh, WICBitmapInterpolationModeHighQualityCubic)?;
         let tr = match orient {

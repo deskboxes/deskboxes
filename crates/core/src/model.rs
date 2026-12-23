@@ -994,6 +994,8 @@ pub struct Settings {
     /// The desktop's and its icons' menus are Explorer's classic ones (so Nilesoft Shell, if
     /// installed, draws them).
     pub explorer_menus: bool,
+    /// The shortcut that opens what was copied lately ("" none): "alt+v", "ctrl+alt+v", …
+    pub quick_paste: String,
     /// Asked about `explorer_menus` already (setup, the one-time Nilesoft dialog, or Settings).
     pub explorer_menus_asked: bool,
     /// The daily usage ping (docs/PRIVACY.md): off unless the user turns it on.
@@ -1359,6 +1361,7 @@ impl Default for Settings {
             welcomed: false,
             setup_offered: false,
             explorer_menus: false,
+            quick_paste: String::new(),
             explorer_menus_asked: false,
             telemetry: TelemetrySettings::default(),
             window: WindowLook::default(),
@@ -1870,12 +1873,14 @@ pub struct ExtrasSettings {
     pub lift_box: bool,
     /// Ctrl + mouse wheel makes the icons bigger or smaller (as on Explorer's desktop).
     pub ctrl_wheel_size: bool,
+    /// Space shows a preview of the selected icon.
+    pub peek: bool,
     pub right_click: RightClick,
 }
 
 impl Default for ExtrasSettings {
     fn default() -> Self {
-        ExtrasSettings { smooth_scroll: true, drag_count: true, lift_box: true, ctrl_wheel_size: true, right_click: RightClick::Auto }
+        ExtrasSettings { smooth_scroll: true, drag_count: true, lift_box: true, ctrl_wheel_size: true, peek: true, right_click: RightClick::Auto }
     }
 }
 

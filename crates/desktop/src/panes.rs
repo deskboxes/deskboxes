@@ -1,0 +1,246 @@
+//! Windows of our own besides the desktop: quick paste (a popup) and the Space preview (a window
+//! with Windows' own caption buttons, frame and snapping, and our title bar). Made when asked for
+//! and gone when closed: neither takes memory or a timer meanwhile. Behind both is Windows' own
+//! material (Acrylic, Mica) where Windows has it, else a plain background.
+
+use crate::app::{with, App};
+use deskboxes_render::{self as r, rgba, Color, Dc, Gpu};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Popup,
+    Window,
+}
+
+/// Our title bar's height, DIPs.
+pub const TITLE_H: f32 = 40.0;
+
+pub struct PaneWin {
+    pub hwnd: HWND,
+    pane: r::Pane,
+    back: Color,
+}
+
+impl PaneWin {
+    /// A window at `at` (px), not shown yet.
+    pub fn open(gpu: &Gpu, kind: Kind, title: &str, at: RECT, light: bool) -> r::R<PaneWin> {
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            let class = w!("DeskboxesPane");
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                RegisterClassExW(&WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(proc),
+                    hInstance: hinst.into(),
+                    lpszClassName: class,
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    ..Default::default()
+                });
+            });
+            let (style, ex) = match kind {
+                Kind::Popup => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST),
+                Kind::Window => (WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW),
+            };
+            let hwnd = CreateWindowExW(
+                ex | WS_EX_NOREDIRECTIONBITMAP,
+                class,
+                &HSTRING::from(title),
+                style,
+                at.left,
+                at.top,
+                at.right - at.left,
+                at.bottom - at.top,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )?;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, if kind == Kind::Window { 1 } else { 0 });
+            let set = |what: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(hwnd, what, &v as *const i32 as _, 4).is_ok();
+            set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(!light));
+            set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+            let material = if kind == Kind::Popup { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_MAINWINDOW };
+            let glass = !gpu.software && set(DWMWA_SYSTEMBACKDROP_TYPE, material.0) && DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }).is_ok();
+            if kind == Kind::Window {
+                // (The frame is asked for again, now that `proc` knows it is a window: no caption.)
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            let plain = if light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
+            let back = if glass { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } } else { plain };
+            let pane = r::Pane::new(gpu, hwnd).inspect_err(|_| {
+                let _ = DestroyWindow(hwnd);
+            })?;
+            Ok(PaneWin { hwnd, pane, back })
+        }
+    }
+
+    pub fn scale(&self) -> f32 {
+        unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0
+    }
+
+    fn px(&self) -> (u32, u32) {
+        let mut c = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut c);
+        }
+        ((c.right - c.left).max(1) as u32, (c.bottom - c.top).max(1) as u32)
+    }
+
+    /// Its inside, in DIPs.
+    pub fn size(&self) -> (f32, f32) {
+        let ((w, h), s) = (self.px(), self.scale());
+        (w as f32 / s, h as f32 / s)
+    }
+
+    pub fn draw(&mut self, gpu: &Gpu, f: impl FnOnce(&Dc) -> r::R<()>) -> r::R<()> {
+        let (px, s, back) = (self.px(), self.scale(), self.back);
+        self.pane.draw(gpu, px, s, back, f)
+    }
+
+    /// Shown, in front, with the keyboard.
+    pub fn show(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
+        }
+    }
+
+    /// Where Windows' own caption buttons begin, DIPs from the left.
+    pub fn buttons_x(&self) -> f32 {
+        let mut b = RECT::default();
+        let ok = unsafe { DwmGetWindowAttribute(self.hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &mut b as *mut RECT as _, std::mem::size_of::<RECT>() as u32) }.is_ok();
+        let (w, _) = self.size();
+        if ok && b.right > b.left { b.left as f32 / self.scale() } else { w - 140.0 }
+    }
+}
+
+impl Drop for PaneWin {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// The work area of the monitor point (`x`, `y`) is on, px.
+pub fn work_at(x: i32, y: i32) -> RECT {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut mi);
+        mi.rcWork
+    }
+}
+
+/// A `w` x `h` window near `x`, `y`, all of it in `work`.
+pub fn fitted(work: RECT, x: i32, y: i32, w: i32, h: i32) -> RECT {
+    let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
+    let (x, y) = (x.clamp(work.left, work.right - w), y.clamp(work.top, work.bottom - h));
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if GetWindowLongPtrW(h, GWLP_USERDATA) == 1 {
+            if let Some(r) = frame(h, m, w, l) {
+                return r;
+            }
+        }
+        if let Some(r) = with(|app| app.pane_message(h, m, w, l)).flatten() {
+            return r;
+        }
+        DefWindowProcW(h, m, w, l)
+    }
+}
+
+/// A window whose client area goes up under Windows' caption buttons.
+unsafe fn frame(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    match m {
+        WM_NCCALCSIZE if w.0 != 0 => {
+            let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+            let top = p.rgrc[0].top;
+            let r = DefWindowProcW(h, m, w, l);
+            let dpi = GetDpiForWindow(h);
+            // (Maximized, a window reaches past the screen by its frame.)
+            p.rgrc[0].top = if IsZoomed(h).as_bool() { top + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) } else { top };
+            Some(r)
+        }
+        WM_NCHITTEST => {
+            let mut r = LRESULT(0);
+            if DwmDefWindowProc(h, m, w, l, &mut r).as_bool() {
+                return Some(r);
+            }
+            let r = DefWindowProcW(h, m, w, l);
+            if r.0 != HTCLIENT as isize {
+                return Some(r);
+            }
+            let mut p = POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: ((l.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut p);
+            let s = GetDpiForWindow(h).max(96) as f32 / 96.0;
+            if !IsZoomed(h).as_bool() && p.y < (4.0 * s) as i32 {
+                return Some(LRESULT(HTTOP as isize));
+            }
+            let (x, y) = (p.x as f32 / s, p.y as f32 / s);
+            let ours = with(|app| app.pane_button_at(h, x, y)).unwrap_or(false);
+            Some(LRESULT(if y < TITLE_H && !ours { HTCAPTION } else { HTCLIENT } as isize))
+        }
+        // (The caption buttons light up by this.)
+        WM_NCMOUSELEAVE => {
+            let mut r = LRESULT(0);
+            DwmDefWindowProc(h, m, w, l, &mut r).as_bool().then_some(r)
+        }
+        _ => None,
+    }
+}
+
+impl App {
+    fn pane_message(&mut self, h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+        if self.quick.as_ref().is_some_and(|q| q.win.hwnd == h) {
+            return self.quick_message(m, w, l);
+        }
+        if self.peek.as_ref().is_some_and(|p| p.win.hwnd == h) {
+            return self.peek_message(m, w, l);
+        }
+        None
+    }
+
+    fn pane_button_at(&self, h: HWND, x: f32, y: f32) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.win.hwnd == h) && self.peek_button_at(x, y).is_some()
+    }
+
+    /// The graphics device is gone: these windows were drawn with it.
+    pub fn panes_forget_device(&mut self) {
+        self.quick = None;
+        self.peek = None;
+    }
+}
+
+/// A mouse message's point, DIPs.
+pub fn point(l: LPARAM, scale: f32) -> (f32, f32) {
+    ((l.0 & 0xFFFF) as i16 as f32 / scale, ((l.0 >> 16) & 0xFFFF) as i16 as f32 / scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_stay_on_the_screen() {
+        let work = RECT { left: 100, top: 0, right: 1100, bottom: 800 };
+        let at = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        assert_eq!(at(fitted(work, 300, 200, 400, 300)), (300, 200, 700, 500));
+        assert_eq!(at(fitted(work, 1050, 790, 400, 300)), (700, 500, 1100, 800));
+        assert_eq!(at(fitted(work, 0, -50, 400, 300)), (100, 0, 500, 300));
+        assert_eq!(at(fitted(work, 0, 0, 5000, 5000)), (100, 0, 1100, 800));
+    }
+}

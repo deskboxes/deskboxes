@@ -152,7 +152,7 @@ impl App {
     }
 
     /// The font the next text is laid out in (a widget's own; "" for Windows').
-    pub(super) fn set_font(&self, font: &str) {
+    pub(crate) fn set_font(&self, font: &str) {
         let mut c = self.wid.text.borrow_mut();
         if c.font != font {
             c.font = font.to_string();
@@ -162,7 +162,7 @@ impl App {
     /// Draw `s` with its baseline at `y`: its left edge at `x` (`align` 0), its middle (0.5) or
     /// its right edge (1). Returns its width.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn text(&self, dc: &Dc, s: &str, face: Face, size: f32, weight: i32, x: f32, y: f32, align: f32, max_w: f32, c: Color) -> R<f32> {
+    pub(crate) fn text(&self, dc: &Dc, s: &str, face: Face, size: f32, weight: i32, x: f32, y: f32, align: f32, max_w: f32, c: Color) -> R<f32> {
         if s.is_empty() || c.a <= 0.0 {
             return Ok(0.0);
         }
@@ -171,13 +171,13 @@ impl App {
         Ok(l.w)
     }
 
-    pub(super) fn text_width(&self, s: &str, face: Face, size: f32, weight: i32) -> f32 {
+    pub(crate) fn text_width(&self, s: &str, face: Face, size: f32, weight: i32) -> f32 {
         self.line(s, face, size, weight, 10_000.0).map(|l| l.w).unwrap_or(0.0)
     }
 
     /// A glyph of the icon font, its ink centred on (`cx`, `cy`) (an icon's drawing is not
     /// always in the middle of its em square: a chevron leans to its point).
-    pub(super) fn glyph(&self, dc: &Dc, g: &str, size: f32, cx: f32, cy: f32, c: Color) -> R<()> {
+    pub(crate) fn glyph(&self, dc: &Dc, g: &str, size: f32, cx: f32, cy: f32, c: Color) -> R<()> {
         let Some(l) = self.line(g, Face::Icons, size, 400, size * 4.0) else { return Ok(()) };
         let (x0, y0, x1, y1) = l.ink;
         r::draw_text(dc, &l.l, cx - (x0 + x1) / 2.0, cy - (y0 + y1) / 2.0, c)

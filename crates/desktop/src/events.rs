@@ -102,6 +102,8 @@ pub enum Ev {
         /// by system icon index, at every size): never let go of.
         keep: Vec<u32>,
     },
+    /// The Space preview's file was read (by the number it was asked with).
+    Peek(u64, crate::peek::Loaded),
     /// Something changed on disk (watcher) or after one of our operations.
     Rescan,
     /// Windows' icon cache was made again (`App::rebuild_icon_cache`): what was done, or why not.

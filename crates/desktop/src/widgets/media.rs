@@ -13,6 +13,7 @@
 //! never what the app still said just before.
 
 use super::data::Got;
+pub mod lyrics;
 mod style;
 pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
 
@@ -52,6 +53,7 @@ pub struct MediaState {
     previous_track: Option<Playing>,
     art: Option<style::Artwork>,
     previous_art: Option<style::Artwork>,
+    pub lyrics: lyrics::Lyrics,
 }
 
 /// The drag has ended, but Windows may still report the position from before it.
@@ -859,7 +861,11 @@ impl App {
             return Ok(());
         };
         let ly = lay(w, rc, n);
-        if let Some(a) = ly.art {
+        // (The large one has room for the words where the cover is, over the cover's colors.)
+        let words = ly.art.filter(|_| size_of(w) == "l" && self.has_lyrics(w));
+        if let Some(a) = words {
+            self.paint_lyrics(dc, w, a, look)?;
+        } else if let Some(a) = ly.art {
             let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
             let t = self.media_transition(w, ART_CHANGE);
             let fit = w.opt("artfit") == "fit";
@@ -926,7 +932,10 @@ impl App {
         let size = match size_of(w) { "s" => 14.5, "m" => 17.0, _ => 21.0 };
         self.text(dc, title, Face::Display, size, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
         if let Some(y) = ly.artist_y {
-            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
+            // (With no room for more, the line sung now is where the artist is between lines.)
+            let line = self.lyric_now(w).filter(|_| size_of(w) != "l" || ly.art.is_none());
+            let (text, ink) = line.map_or((n.artist.as_str(), look.fg2), |l| (l, look.accent));
+            self.text(dc, text, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(ink, opacity))?;
         }
         Ok(())
     }

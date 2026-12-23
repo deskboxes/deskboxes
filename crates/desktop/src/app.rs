@@ -980,6 +980,12 @@ pub struct App {
     pub pages: crate::pages::PageState,
     /// Windows gave us the shortcut.
     pub above_hotkey_ok: bool,
+    /// The quick paste window, and whether Windows gave us its shortcut.
+    pub quick: Option<crate::quickpaste::QuickPaste>,
+    pub quick_hotkey_ok: bool,
+    /// The Space preview, and the last number a file was read for it with.
+    pub peek: Option<crate::peek::Peek>,
+    pub peek_gen: u64,
     /// The pointer has been resting in the hot corner since.
     pub corner_since: Option<Instant>,
     /// The folders folder boxes show, as last sent to the worker.
@@ -1956,6 +1962,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hit_desk: false,
         pages: Default::default(),
         above_hotkey_ok: true,
+        quick: None,
+        quick_hotkey_ok: true,
+        peek: None,
+        peek_gen: 0,
         corner_since: None,
         folders_sent: vec![],
         wid: Default::default(),
@@ -2068,6 +2078,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     app.types_watch = deskboxes_shell::icons::watch_types(app.msg_hwnd.0 as isize, crate::events::WM_APP_TYPES);
     app.watch_device();
     app.register_above_hotkey();
+    app.register_quick_hotkey();
     app.above_poll();
     // (Beta versions turned on in a version before this one, with their warning: the ping too.)
     app.telemetry_for_beta();
@@ -5038,7 +5049,7 @@ impl App {
         self.args.desktop_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default()
     }
 
-    fn copy_items(&self, paths: Vec<String>, cut: bool) {
+    pub(crate) fn copy_items(&self, paths: Vec<String>, cut: bool) {
         if !paths.is_empty() {
             let _ = self.worker.send(Req::Clipboard { paths, cut });
         }
@@ -5495,7 +5506,7 @@ impl App {
                 "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "name": s.name, "rects": s.rects })).collect::<Vec<_>>(),
                 "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "rects": s.rects })).collect::<Vec<_>>(),
             },
-            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "liftBox": self.settings.extras.lift_box, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
+            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "liftBox": self.settings.extras.lift_box, "peek": self.settings.extras.peek, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
             "look": {
                 "titleBar": self.settings.look.title_bar,
                 "band": self.settings.look.band,
@@ -5865,6 +5876,7 @@ impl App {
                         ex.right_click = mode;
                     }
                     "ctrlWheel" => ex.ctrl_wheel_size = on,
+                    "peek" => ex.peek = on,
                     _ => {}
                 }
                 self.save_settings_soon();
@@ -9281,6 +9293,7 @@ impl App {
                     self.sel.toggle(&f);
                 }
             }
+            VK_SPACE => return self.peek_toggle(),
             VK_RETURN => {
                 let one = (self.sel.set.len() == 1).then(|| self.sel.set.iter().next().cloned()).flatten();
                 match one.and_then(|k| self.folder_to_open(&k)) {
@@ -10070,6 +10083,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::IconsAt { px, map, icons } => app.apply_sized_icons(px, map, icons),
                         Ev::Covers(v) => app.apply_covers(v),
                         Ev::Widget(g) => app.widget_got(g),
+                        Ev::Peek(gen, got) => app.peek_got(gen, got),
                         Ev::Installing { started: false, failed: false, .. } => app.send_settings(false, None),
                         Ev::Installing { started: false, .. } => {
                             // (The downloaded file was gone, changed, or wouldn't start: said, so
@@ -10378,6 +10392,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_CLOSE if !app.desktop_mode && app.screen_of_hwnd(h).is_some_and(|k| k != 0 || app.cur != 0) && Some(h) != app.screens.first().map(|s| s.hwnd).filter(|_| app.cur != 0) && h != app.main_hwnd() => {
                 // (Fixture screens: closing one is unplugging it.)
                 app.fixture_screen_closed(h);
+                Some(LRESULT(0))
+            }
+            WM_HOTKEY if w.0 as i32 == crate::quickpaste::HK_QUICK => {
+                app.quick_paste_toggle();
                 Some(LRESULT(0))
             }
             WM_HOTKEY if w.0 as i32 == crate::above::HK_ABOVE => {

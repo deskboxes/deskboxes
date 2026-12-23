@@ -845,6 +845,7 @@ namespace dbx
             x += Card(L"&#xF2B7;", Str(L"language"), Str(L"languageDesc"),
                       Combo(L"Language", lang, { { L"", Str(L"langAuto") }, { L"en", L"English" }, { L"pl", L"Polski" } }));
             auto ex = g.data.GetNamedObject(L"extras", JsonObject());
+            x += Card(L"&#xE8FF;", Str(L"peek"), Str(L"peekDesc"), Toggle(L"ExPeek", ex.GetNamedBoolean(L"peek", true)));
             x += Card(L"&#xE71E;", Str(L"ctrlWheel"), Str(L"ctrlWheelDesc"), Toggle(L"ExWheel", ex.GetNamedBoolean(L"ctrlWheel", true)));
             x += Card(L"&#xE962;", Str(L"rightClick"), Str(L"rightClickDesc"),
                       Combo(L"RightClick", ex.GetNamedString(L"rightClick", L"auto").c_str(),
@@ -1601,6 +1602,8 @@ namespace dbx
                     x += WithOptions(std::move(bar), progress ? Card(L"&#xE823;", Str(L"wMediaTimes"), L"", Toggle(p + L"Timestamps", flag(L"timestamps", size != L"s"))) : L"");
                     x += Card(L"&#xE71D;", Str(L"wShowApp"), L"", Toggle(p + L"AppName", flag(L"appname", true)));
                     x += Card(L"&#xE8D4;", Str(L"wMediaArtist"), L"", Toggle(p + L"Artist", flag(L"artist", true)));
+                    if (size != L"s")
+                        x += Card(L"&#xE8D6;", Str(L"wLyrics"), Str(L"wLyricsDesc"), Toggle(p + L"Lyrics", flag(L"lyrics", false)));
                     auto controls = Card(L"&#xE768;", Str(L"wMediaControls"), L"", Combo(p + L"Controls", opt(L"controls"),
                                { { L"", Str(L"wMediaControlsFull") }, { L"play", Str(L"wMediaControlsPlay") }, { L"none", Str(L"wMediaControlsNone") } }));
                     std::wstring buttons;
@@ -1630,6 +1633,11 @@ namespace dbx
                 }
                 else if (kind == L"clipboard")
                 {
+                    auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
+                    x += Card(L"&#xE765;", Str(L"wQuick"), Str(L"wQuickDesc"), Combo(p + L"Quick", std::wstring(wd.GetNamedString(L"quickPaste", L"")),
+                              { { L"", Str(L"aboveNone") }, { L"alt+v", L"Alt + V" }, { L"ctrl+alt+v", L"Ctrl + Alt + V" }, { L"ctrl+shift+v", L"Ctrl + Shift + V" } }));
+                    if (!wd.GetNamedBoolean(L"quickPasteOk", true))
+                        x += L"<InfoBar IsOpen=\"True\" IsClosable=\"False\" Severity=\"Warning\" Message=\"" + Str(L"wQuickTaken") + L"\"/>";
                     x += Card(L"&#xE74D;", Str(L"wClearClipboard"), Str(L"wClearClipboardDesc"), Btn(p + L"ClearClipboard", Str(L"wClearClipboard")));
                 }
                 else if (kind == L"screentime")
@@ -6169,9 +6177,10 @@ namespace dbx
                                       P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" },
                                       P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" }, P{ L"HideDone", L"opt.hidedone" },
                                       P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
-                                      P{ L"Artist", L"opt.artist" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
+                                      P{ L"Artist", L"opt.artist" }, P{ L"Lyrics", L"opt.lyrics" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
                 OnToggle(root, p + name, L"widget", key, id);
             OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);
+            OnCombo(root, p + L"Quick", [](std::wstring v) { Send(L"widget", 0, L"quickPaste", JsonValue::CreateStringValue(v)); });
             OnToggle(root, p + L"AiCodex", L"widget", L"opt.aiCodex", id);
             OnConfirm(root, p + L"ClearClipboard", L"askClearClip", L"askClearClipBody", L"okClear", nullptr, [id] { Send(L"widget", id, L"clearClipboard", JsonValue::CreateBooleanValue(true), false); });
             OnClick(root, p + L"GithubRemove", L"widget", id, L"clearGithubToken");
@@ -7135,6 +7144,7 @@ namespace dbx
             {
                 // General / Updates / Locks / Privacy / About
                 OnToggle(root, L"ExWheel", L"extras", L"ctrlWheel");
+                OnToggle(root, L"ExPeek", L"extras", L"peek");
                 OnToggle(root, L"Autostart", L"app", L"autostart");
                 if (auto b = Find<muxc::Button>(root, L"RunSetup")) b.Click(Here([](auto&&, auto&&) { OpenFace(L"welcome"); }));
                 OnCombo(root, L"RightClick", [](std::wstring v) { Send(L"extras", 0, L"rightClick", JsonValue::CreateStringValue(v)); });

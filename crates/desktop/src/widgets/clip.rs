@@ -1,4 +1,6 @@
-//! A text-only clipboard history owned by the listener thread.
+//! The clipboard's history: text, pictures and files copied lately, owned by the listener thread
+//! and kept in memory only. The widget and the quick paste window (`quickpaste.rs`) show the same.
+//! Pictures are kept as PNG, so a screenshot takes a megabyte or two, not thirty.
 
 use super::{
     data::{post_widget, Got},
@@ -6,6 +8,7 @@ use super::{
     Look, Part,
 };
 use crate::app::App;
+use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Dc};
 use std::collections::{HashMap, VecDeque};
@@ -20,32 +23,99 @@ use windows::Win32::System::{DataExchange::*, Memory::*};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CF_TEXT: u32 = 13; // CF_UNICODETEXT
+const CF_FILES: u32 = 15; // CF_HDROP
+const CF_BITMAP_BITS: u32 = 8; // CF_DIB
 const MAX_BYTES: usize = 256 * 1024;
-const MAX_ENTRIES: usize = 20;
+/// A picture as another app offers it (a 5K screenshot's bits are 59 MB).
+const MAX_PICTURE: usize = 128 << 20;
+/// All the kept pictures together, as PNG.
+const MAX_PICTURES: usize = 48 << 20;
+const MAX_FILES: usize = 1000;
+const MAX_ENTRIES: usize = 50;
 const MAX_PINS: usize = 5;
+/// A row's small picture.
+const THUMB: u32 = 96;
+
+#[derive(PartialEq)]
+enum Content {
+    Text(String),
+    /// A PNG file, and its size in pixels.
+    Picture(Vec<u8>, (u32, u32)),
+    Files(Vec<String>),
+}
 
 struct Item {
     id: u64,
-    text: String,
+    content: Content,
+    thumb: Option<Arc<IconImage>>,
     pinned: bool,
 }
 
-#[derive(Clone, PartialEq)]
-struct Row {
-    id: u64,
-    preview: String,
-    pinned: bool,
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Kind {
+    Text,
+    /// Its size in pixels.
+    Picture(u32, u32),
+    /// How many more there are than the one named.
+    Files(usize),
+}
+
+/// One of the history, as shown.
+#[derive(Clone)]
+pub(crate) struct Row {
+    pub id: u64,
+    pub kind: Kind,
+    /// The text's start, or the (first) file's name; "" for a picture.
+    pub preview: String,
+    /// What a search looks through (small letters).
+    find: Arc<str>,
+    pub thumb: Option<Arc<IconImage>>,
+    pub pinned: bool,
+}
+
+impl PartialEq for Row {
+    // (What an id stands for never changes.)
+    fn eq(&self, o: &Row) -> bool {
+        self.id == o.id && self.pinned == o.pinned
+    }
+}
+
+impl Row {
+    /// Whether every word of `words` (small letters) is in it.
+    pub fn matches(&self, words: &str) -> bool {
+        words.split_whitespace().all(|w| self.find.contains(w))
+    }
+
+    pub fn glyph(&self) -> &'static str {
+        match self.kind {
+            Kind::Text => "\u{E8A5}",
+            Kind::Picture(..) => "\u{E8B9}",
+            Kind::Files(_) => "\u{E8B7}",
+        }
+    }
+
+    /// What its row says, a picture's size and more files named by `picture` and `more`.
+    pub fn label(&self, picture: &str, more: &str) -> String {
+        match self.kind {
+            Kind::Text | Kind::Files(0) => self.preview.clone(),
+            Kind::Picture(w, h) => format!("{picture} {w} × {h}"),
+            Kind::Files(n) => format!("{} {}", self.preview, more.replace("{n}", &n.to_string())),
+        }
+    }
 }
 
 #[derive(Default, PartialEq)]
 pub(crate) struct Snapshot {
-    rows: Vec<Row>,
-    message: Option<&'static str>,
+    pub rows: Vec<Row>,
+    pub message: Option<&'static str>,
 }
 
 enum Command {
     Restore(u64),
+    /// Restore it, then Ctrl+V in this window once that is in front.
+    Paste(u64, isize),
     Pin(u64),
+    Remove(u64),
     Clear,
 }
 
@@ -76,6 +146,8 @@ pub(super) struct State {
     worker: Option<(mpsc::Sender<Command>, Arc<Privacy>)>,
     snapshot: Snapshot,
     scroll: HashMap<u32, usize>,
+    /// The rows' small pictures on the graphics device.
+    thumbs: std::cell::RefCell<HashMap<u64, r::Bitmap>>,
 }
 
 impl State {
@@ -96,13 +168,20 @@ impl State {
             self.gen += 1;
             self.snapshot = Snapshot::default();
             self.scroll.clear();
+            self.thumbs.get_mut().clear();
         }
     }
 
     pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) -> bool {
         if gen != self.gen || self.snapshot == snapshot { return false; }
         self.snapshot = snapshot;
+        let rows = &self.snapshot.rows;
+        self.thumbs.get_mut().retain(|id, _| rows.iter().any(|r| r.id == *id));
         true
+    }
+
+    pub(super) fn forget_device(&mut self) {
+        self.thumbs.get_mut().clear();
     }
 }
 
@@ -110,6 +189,8 @@ struct Formats {
     exclude: u32,
     history: u32,
     cloud: u32,
+    png: u32,
+    effect: u32,
 }
 
 impl Formats {
@@ -119,9 +200,11 @@ impl Formats {
                 exclude: RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
                 history: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
                 cloud: RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
+                png: RegisterClipboardFormatW(w!("PNG")),
+                effect: RegisterClipboardFormatW(w!("Preferred DropEffect")),
             }
         };
-        (formats.exclude != 0 && formats.history != 0 && formats.cloud != 0).then_some(formats)
+        (formats.exclude != 0 && formats.history != 0 && formats.cloud != 0 && formats.png != 0 && formats.effect != 0).then_some(formats)
     }
 }
 
@@ -176,7 +259,148 @@ fn flag(format: u32) -> Flag {
         .map_or(Flag::Unreadable, Flag::Value)
 }
 
-fn capture(hwnd: HWND, formats: &Formats, privacy: &Privacy, seq: u32, epoch: u64) -> Result<Option<String>, ()> {
+/// What was read off the clipboard, before the slower work on a picture.
+enum Raw {
+    Is(Content),
+    Png(Vec<u8>),
+    Bits(Vec<u8>),
+}
+
+fn dropped_files() -> Option<Vec<String>> {
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+    unsafe {
+        let drop = HDROP(GetClipboardData(CF_FILES).ok()?.0);
+        let n = DragQueryFileW(drop, u32::MAX, None).min(MAX_FILES as u32);
+        let files: Vec<String> = (0..n)
+            .filter_map(|i| {
+                let mut path = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+                let len = DragQueryFileW(drop, i, Some(&mut path)) as usize;
+                (len > 0).then(|| String::from_utf16_lossy(&path[..len]))
+            })
+            .collect();
+        (!files.is_empty()).then_some(files)
+    }
+}
+
+/// Clipboard bits (a BITMAPINFO and its pixels) as a .bmp file, which WIC reads.
+fn bmp_of(dib: &[u8]) -> Option<Vec<u8>> {
+    let u32_at = |i: usize| dib.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (header, bpp, compression, colors) = (u32_at(0)?, u32_at(12)? >> 16, u32_at(16)?, u32_at(32)?);
+    if header < 40 {
+        return None;
+    }
+    // (Masks follow the oldest header; the later ones hold them.)
+    let masks = if header == 40 && compression == 3 { 12 } else { 0 };
+    let palette = if colors > 0 { colors.min(256) * 4 } else if bpp <= 8 { 4 << bpp } else { 0 };
+    let pixels = 14u32.checked_add(header)?.checked_add(masks + palette)?;
+    let size = u32::try_from(dib.len()).ok()?.checked_add(14)?;
+    if pixels >= size {
+        return None;
+    }
+    let mut file = Vec::with_capacity(size as usize);
+    file.extend(b"BM");
+    file.extend(size.to_le_bytes());
+    file.extend([0; 4]);
+    file.extend(pixels.to_le_bytes());
+    file.extend(dib);
+    Some(file)
+}
+
+fn wic() -> windows::core::Result<windows::Win32::Graphics::Imaging::IWICImagingFactory> {
+    use windows::Win32::System::Com::*;
+    unsafe { CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
+/// Picture file `bytes`' first frame, and its size.
+fn frame_of(bytes: &[u8]) -> windows::core::Result<(windows::Win32::Graphics::Imaging::IWICBitmapFrameDecode, (u32, u32))> {
+    use windows::Win32::Graphics::Imaging::*;
+    unsafe {
+        let factory = wic()?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let frame = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        Ok((frame, (w, h)))
+    }
+}
+
+/// Picture file `bytes` as a PNG file, and its size.
+fn png_of(bytes: &[u8]) -> windows::core::Result<(Vec<u8>, (u32, u32))> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::{StructuredStorage::*, *};
+    unsafe {
+        let (frame, size) = frame_of(bytes)?;
+        let out: IStream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+        let encoder = wic()?.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&out, WICBitmapEncoderNoCache)?;
+        let mut to = None;
+        encoder.CreateNewFrame(&mut to, std::ptr::null_mut())?;
+        let to = to.ok_or_else(windows::core::Error::empty)?;
+        to.Initialize(None)?;
+        to.WriteSource(&frame, std::ptr::null())?;
+        to.Commit()?;
+        encoder.Commit()?;
+        let memory = GetHGlobalFromStream(&out)?;
+        let mut stat = STATSTG::default();
+        out.Stat(&mut stat, STATFLAG_NONAME)?;
+        let ptr = GlobalLock(memory).cast::<u8>();
+        if ptr.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        let png = std::slice::from_raw_parts(ptr, stat.cbSize as usize).to_vec();
+        let _ = GlobalUnlock(memory);
+        Ok((png, size))
+    }
+}
+
+/// PNG file `png` as clipboard bits, for the apps that take only those.
+fn bits_of(png: &[u8]) -> windows::core::Result<Vec<u8>> {
+    use windows::Win32::Graphics::Imaging::*;
+    unsafe {
+        let (frame, (w, h)) = frame_of(png)?;
+        let bgra = wic()?.CreateFormatConverter()?;
+        bgra.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let row = w as usize * 4;
+        let mut pixels = vec![0u8; row * h as usize];
+        bgra.CopyPixels(std::ptr::null(), row as u32, &mut pixels)?;
+        let mut dib = Vec::with_capacity(40 + pixels.len());
+        for v in [40, w, h, 1 | 32 << 16, 0, pixels.len() as u32, 0, 0, 0, 0] {
+            dib.extend(v.to_le_bytes());
+        }
+        // (Bottom row first.)
+        dib.extend(pixels.chunks_exact(row).rev().flatten());
+        Ok(dib)
+    }
+}
+
+/// Files as the clipboard holds them: a DROPFILES, their paths, an empty one.
+fn drop_of(files: &[String]) -> Vec<u8> {
+    let mut b: Vec<u8> = [20u32, 0, 0, 0, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+    b.extend(files.iter().flat_map(|f| f.encode_utf16().chain([0])).chain([0]).flat_map(u16::to_le_bytes));
+    b
+}
+
+fn capture(hwnd: HWND, formats: &Formats, privacy: &Privacy, seq: u32, epoch: u64) -> Result<Option<Content>, ()> {
+    let raw = capture_raw(hwnd, formats, privacy, seq, epoch)?;
+    // (The clipboard is free again for the others while a picture is packed.)
+    let packed = match raw {
+        None => return Ok(None),
+        Some(Raw::Is(c)) => return Ok(Some(c)),
+        Some(Raw::Png(b)) => frame_of(&b).map(|(_, size)| size).map(|size| (b, size)),
+        Some(Raw::Bits(b)) => bmp_of(&b).ok_or_else(windows::core::Error::empty).and_then(|f| png_of(&f)),
+    };
+    match packed {
+        Ok((png, size)) if privacy.epoch.load(Ordering::Acquire) == epoch && png.len() <= MAX_PICTURES => Ok(Some(Content::Picture(png, size))),
+        Ok(_) => Ok(None),
+        Err(e) => {
+            log::warn!("clipboard: a picture could not be read: {e}");
+            Ok(None)
+        }
+    }
+}
+
+fn capture_raw(hwnd: HWND, formats: &Formats, privacy: &Privacy, seq: u32, epoch: u64) -> Result<Option<Raw>, ()> {
     if !privacy.capturable(seq, epoch) {
         return Ok(None);
     }
@@ -186,12 +410,27 @@ fn capture(hwnd: HWND, formats: &Formats, privacy: &Privacy, seq: u32, epoch: u6
     {
         return Ok(None);
     }
-    let text = read_global(CF_TEXT, MAX_BYTES, |bytes| {
-        let units: Vec<_> = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).take_while(|&n| n != 0).collect();
-        String::from_utf16_lossy(&units)
-    });
+    // Files first (File Explorer offers their names as text too), then text (Word offers a
+    // picture of it too), then a picture.
+    let has = |format: u32| unsafe { IsClipboardFormatAvailable(format) }.is_ok();
+    let raw = if has(CF_FILES) {
+        dropped_files().map(|f| Raw::Is(Content::Files(f)))
+    } else if has(CF_TEXT) {
+        read_global(CF_TEXT, MAX_BYTES, |bytes| {
+            let units: Vec<_> = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).take_while(|&n| n != 0).collect();
+            String::from_utf16_lossy(&units)
+        })
+        .filter(|t| !t.is_empty())
+        .map(|t| Raw::Is(Content::Text(t)))
+    } else if has(formats.png) {
+        read_global(formats.png, MAX_PICTURES, |b| Raw::Png(b.to_vec()))
+    } else if has(CF_BITMAP_BITS) {
+        read_global(CF_BITMAP_BITS, MAX_PICTURE, |b| Raw::Bits(b.to_vec()))
+    } else {
+        None
+    };
     let after = unsafe { GetClipboardSequenceNumber() };
-    Ok(text.filter(|t| !t.is_empty() && privacy.capturable(after, epoch)))
+    Ok(raw.filter(|_| privacy.capturable(after, epoch)))
 }
 
 struct Global(HGLOBAL);
@@ -226,13 +465,23 @@ impl Global {
     }
 }
 
-fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, text: &str) -> Option<()> {
+fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, content: &Content) -> Option<()> {
     let epoch = privacy.epoch.load(Ordering::Acquire);
     if epoch & 1 != 0 {
         return None;
     }
-    let bytes: Vec<_> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-    let data = Global::from_bytes(&bytes)?;
+    let data: Vec<(u32, Global)> = match content {
+        Content::Text(t) => {
+            let bytes: Vec<_> = t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            vec![(CF_TEXT, Global::from_bytes(&bytes)?)]
+        }
+        // (1: DROPEFFECT_COPY, whether they were cut or copied then.)
+        Content::Files(f) => vec![(CF_FILES, Global::from_bytes(&drop_of(f))?), (formats.effect, Global::from_bytes(&1u32.to_le_bytes())?)],
+        Content::Picture(png, _) => {
+            let bits = bits_of(png).inspect_err(|e| log::warn!("clipboard: a kept picture could not be read: {e}")).ok()?;
+            vec![(formats.png, Global::from_bytes(png)?), (CF_BITMAP_BITS, Global::from_bytes(&bits)?)]
+        }
+    };
     let markers = [
         (formats.exclude, Global::from_bytes(&[0; 4])?),
         (formats.history, Global::from_bytes(&[0; 4])?),
@@ -246,31 +495,73 @@ fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, text: &str) -> Opti
     for (format, marker) in markers {
         marker.offer(format)?;
     }
-    data.offer(CF_TEXT)
+    data.into_iter().try_for_each(|(format, d)| d.offer(format))
+}
+
+/// Ctrl+V in window `to`, once it is in front (it was before the quick paste window came up).
+fn paste_into(to: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let until = std::time::Instant::now() + Duration::from_millis(600);
+    while unsafe { GetForegroundWindow() } != to {
+        if std::time::Instant::now() > until {
+            return log::info!("quick paste: the window did not come back in front; left on the clipboard");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    // (A modifier still held from the shortcut would make it another one.)
+    let held = [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().filter(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0).map(|k| key(k, true));
+    let keys: Vec<INPUT> = held.chain([key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]).collect();
+    unsafe { SendInput(&keys, std::mem::size_of::<INPUT>() as i32) };
+}
+
+fn row_of(item: &Item) -> Row {
+    let one_line = |t: &str, n: usize| t.chars().take(n).map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let name = |p: &str| p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(p).to_string();
+    let (kind, preview, find) = match &item.content {
+        Content::Text(t) => (Kind::Text, one_line(t.trim_start(), 180), t.chars().take(4000).collect::<String>()),
+        Content::Picture(_, (w, h)) => (Kind::Picture(*w, *h), String::new(), format!("{w}x{h} image picture obraz zdjęcie")),
+        Content::Files(f) => (Kind::Files(f.len() - 1), name(&f[0]), f.iter().take(50).map(|p| name(p)).collect::<Vec<_>>().join(" ")),
+    };
+    Row { id: item.id, kind, preview, find: find.to_lowercase().into(), thumb: item.thumb.clone(), pinned: item.pinned }
+}
+
+/// Room for a new one: the oldest that are not pinned go, by number and by the pictures' size.
+fn trim(entries: &mut VecDeque<Item>) {
+    let weight = |i: &Item| if let Content::Picture(b, _) = &i.content { b.len() } else { 0 };
+    while entries.len() > MAX_ENTRIES {
+        let Some(i) = entries.iter().rposition(|i| !i.pinned) else { break };
+        entries.remove(i);
+    }
+    while entries.iter().map(weight).sum::<usize>() > MAX_PICTURES {
+        // (Never the one just copied.)
+        let Some(i) = entries.iter().rposition(|i| !i.pinned && weight(i) > 0).filter(|i| *i > 0) else { break };
+        entries.remove(i);
+    }
 }
 
 fn publish(gen: u64, entries: &VecDeque<Item>, message: Option<&'static str>) {
-    let rows = entries
-        .iter()
-        .map(|item| Row {
-            id: item.id,
-            preview: item.text.chars().take(180).map(|c| if c.is_control() { ' ' } else { c }).collect(),
-            pinned: item.pinned,
-        })
-        .collect();
+    let rows = entries.iter().map(row_of).collect();
     post_widget(Got::Clipboard(gen, Snapshot { rows, message }));
 }
 
 fn command(entries: &mut VecDeque<Item>, action: Command, hwnd: HWND, formats: &Formats, privacy: &Privacy) -> Option<&'static str> {
     match action {
         Command::Clear => entries.clear(),
-        Command::Restore(id) if privacy.epoch.load(Ordering::Acquire) & 1 == 0 => {
+        Command::Remove(id) => entries.retain(|item| item.id != id),
+        Command::Restore(id) | Command::Paste(id, _) if privacy.epoch.load(Ordering::Acquire) & 1 == 0 => {
             if let Some(i) = entries.iter().position(|item| item.id == id) {
-                if restore(hwnd, formats, privacy, &entries[i].text).is_none() {
+                if restore(hwnd, formats, privacy, &entries[i].content).is_none() {
                     return Some("wClipCopyFailed");
                 }
                 let item = entries.remove(i).unwrap();
                 entries.push_front(item);
+                if let Command::Paste(_, to) = action {
+                    paste_into(HWND(to as *mut _));
+                }
             }
         }
         Command::Pin(id) if privacy.epoch.load(Ordering::Acquire) & 1 == 0 => {
@@ -288,6 +579,7 @@ fn command(entries: &mut VecDeque<Item>, action: Command, hwnd: HWND, formats: &
 }
 
 fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
+    let _com = deskboxes_shell::com_mta();
     let Some(formats) = Formats::register() else {
         return publish(gen, &VecDeque::new(), Some("wClipUnavailable"));
     };
@@ -329,17 +621,17 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
         }
         if let Some((seq, epoch, attempts)) = pending.take() {
             match capture(hwnd, &formats, privacy, seq, epoch) {
-                Ok(Some(text)) => {
-                    let item = entries.iter().position(|i| i.text == text).and_then(|i| entries.remove(i)).unwrap_or_else(|| {
+                Ok(Some(content)) => {
+                    let item = entries.iter().position(|i| i.content == content).and_then(|i| entries.remove(i)).unwrap_or_else(|| {
                         id += 1;
-                        Item { id, text, pinned: false }
+                        let thumb = match &content {
+                            Content::Picture(png, _) => super::data::decode_bytes(png, (THUMB, THUMB)).ok().map(Arc::new),
+                            _ => None,
+                        };
+                        Item { id, content, thumb, pinned: false }
                     });
                     entries.push_front(item);
-                    if entries.len() > MAX_ENTRIES {
-                        if let Some(i) = entries.iter().rposition(|i| !i.pinned) {
-                            entries.remove(i);
-                        }
-                    }
+                    trim(&mut entries);
                     publish(gen, &entries, None);
                 }
                 Err(()) if attempts > 0 => pending = Some((seq, epoch, attempts - 1)),
@@ -360,6 +652,11 @@ fn visible_rows(h: f32, message: bool) -> usize {
 
 fn row_rect(rc: Rect, i: usize) -> Rect {
     Rect::new(12.0, 40.0 + i as f32 * 28.0, rc.w - 24.0, 26.0)
+}
+
+/// The button that opens the history with a search field.
+fn find_rect(rc: Rect) -> Rect {
+    Rect::new(rc.w - 36.0, 9.0, 26.0, 24.0)
 }
 
 fn clear_rect(rc: Rect) -> Rect {
@@ -405,12 +702,71 @@ impl App {
         }
         if !parts.is_empty() {
             parts.push((clear_rect(rc), Part::Tool(0)));
+            parts.push((find_rect(rc), Part::Tool(1)));
         }
         parts
     }
 
+    /// The history as it is now (nothing in privacy mode).
+    pub(crate) fn clip_rows(&self) -> &[Row] {
+        if self.clip_hidden() { &[] } else { &self.wid.clip.snapshot.rows }
+    }
+
+    /// Paste one of the history into window `to`.
+    pub(crate) fn clip_paste(&self, id: u64, to: isize) {
+        self.clip_send(Command::Paste(id, to));
+    }
+
+    pub(crate) fn clip_copy(&self, id: u64) {
+        self.clip_send(Command::Restore(id));
+    }
+
+    pub(crate) fn clip_remove(&self, id: u64) {
+        self.clip_send(Command::Remove(id));
+    }
+
+    pub(crate) fn clip_pin(&self, id: u64) {
+        self.clip_send(Command::Pin(id));
+    }
+
+    fn clip_send(&self, c: Command) {
+        if let Some((worker, _)) = self.wid.clip.worker.as_ref().filter(|_| !self.clip_hidden()) {
+            let _ = worker.send(c);
+        }
+    }
+
+    pub(crate) fn clip_label(&self, row: &Row) -> String {
+        row.label(self.widget_label("wClipPicture"), self.widget_label("wClipMore"))
+    }
+
+    /// A picture's small one (covering a square), for the graphics device.
+    pub(crate) fn clip_thumb(&self, row: &Row) -> Option<r::Bitmap> {
+        let img = row.thumb.as_ref()?;
+        if let Some(b) = self.wid.clip.thumbs.borrow().get(&row.id) {
+            return Some(b.clone());
+        }
+        let b = self.gpu.bitmap(img).ok()?;
+        self.wid.clip.thumbs.borrow_mut().insert(row.id, b.clone());
+        Some(b)
+    }
+
+    /// A row's mark: its small picture (cut square), or what kind it is.
+    pub(crate) fn clip_mark(&self, dc: &Dc, row: &Row, at: Rect, ink: r::Color) -> r::R<()> {
+        let Some(b) = self.clip_thumb(row) else {
+            return self.glyph(dc, row.glyph(), at.w * 0.62, at.x + at.w / 2.0, at.y + at.h / 2.0, ink);
+        };
+        let s = unsafe { b.GetSize() };
+        let k = (at.w / s.width.max(1.0)).max(at.h / s.height.max(1.0));
+        let (w, h) = (s.width * k, s.height * k);
+        super::gfx::round_clipped(dc, &self.gpu.factory, at, 4.0, || {
+            r::draw_bitmap(dc, &b, r::rect(at.x + (at.w - w) / 2.0, at.y + (at.h - h) / 2.0, w, h), 1.0);
+            Ok(())
+        })
+    }
+
     pub(super) fn clip_click(&mut self, part: Part) {
         let action = match part {
+            Part::Tool(1) => return self.quick_paste_open(None),
             Part::Tool(0) => {
                 self.wid.clip.scroll.clear();
                 Command::Clear
@@ -429,7 +785,13 @@ impl App {
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let heading = if rc.w < 200.0 { "wClipboardShort" } else { "wClipboard" };
-        self.widget_heading(dc, heading, "\u{E77F}", rc.w - 12.0, look)?;
+        let find = !self.clip_hidden() && !self.wid.clip.snapshot.rows.is_empty();
+        self.widget_heading(dc, heading, "\u{E77F}", rc.w - if find { 42.0 } else { 12.0 }, look)?;
+        if find {
+            let (at, hot) = (find_rect(rc), self.widget_hot(w.id, Part::Tool(1)));
+            r::fill_round(dc, super::rf(at), 5.0, super::gfx::alpha(look.fg, 0.1 * hot))?;
+            self.glyph(dc, "\u{E721}", 13.0, at.x + at.w / 2.0, at.y + at.h / 2.0, super::gfx::mix(look.fg2, look.fg, hot))?;
+        }
         if self.clip_hidden() {
             return self.widget_empty(dc, "\u{ED1A}", "wClipPaused", rc, look);
         }
@@ -447,12 +809,12 @@ impl App {
                 r::fill_round(dc, super::rf(at), 6.0, super::gfx::mix(base, look.line, over))?;
             }
             let pad = if rc.w >= 200.0 {
-                self.glyph(dc, "\u{E8A5}", 13.0, at.x + 14.0, at.y + 13.0, if row.pinned { look.accent } else { look.fg2 })?;
+                self.clip_mark(dc, row, Rect::new(at.x + 3.0, at.y + 2.0, 22.0, 22.0), if row.pinned { look.accent } else { look.fg2 })?;
                 29.0
             } else {
                 5.0
             };
-            self.text(dc, &row.preview, Face::Text, 12.5, 400, at.x + pad, at.y + 17.0, 0.0, at.w - pad - 28.0, look.fg)?;
+            self.text(dc, &self.clip_label(row), Face::Text, 12.5, 400, at.x + pad, at.y + 17.0, 0.0, at.w - pad - 28.0, look.fg)?;
             let ink = super::gfx::mix(if row.pinned { look.accent } else { look.fg3 }, look.fg, self.widget_hot(w.id, Part::Clip(row.id, true)));
             self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, at.y + 13.0, ink)?;
         }
@@ -483,6 +845,79 @@ mod tests {
                 assert!(rows > 0 && row_rect(rc, rows - 1).bottom() <= end);
             }
         }
+    }
+
+    fn item(id: u64, content: Content, pinned: bool) -> Item {
+        Item { id, content, thumb: None, pinned }
+    }
+
+    /// A 3 x 2 picture as an app puts it on the clipboard: 24 bits, bottom row first.
+    fn dib() -> Vec<u8> {
+        let mut d: Vec<u8> = [40u32, 3, 2, 1 | 24 << 16, 0, 0, 0, 0, 0, 0].into_iter().flat_map(u32::to_le_bytes).collect();
+        for px in [[1, 2, 3], [4, 5, 6], [7, 8, 9]] { d.extend(px); }
+        d.extend([0; 3]);
+        for px in [[10, 20, 30], [40, 50, 60], [70, 80, 90]] { d.extend(px); }
+        d.extend([0; 3]);
+        d
+    }
+
+    #[test]
+    fn a_picture_comes_back_as_it_was() {
+        let _com = deskboxes_shell::com_mta();
+        let (png, size) = png_of(&bmp_of(&dib()).unwrap()).unwrap();
+        assert_eq!((size, &png[1..4]), ((3, 2), &b"PNG"[..]));
+        let bits = bits_of(&png).unwrap();
+        assert_eq!(bits.len(), 40 + 3 * 2 * 4);
+        // The bottom row first, as it was, opaque.
+        assert_eq!(bits[40..52], [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
+        assert_eq!(bits[52..56], [10, 20, 30, 255]);
+        let thumb = super::super::data::decode_bytes(&png, (THUMB, THUMB)).unwrap();
+        assert_eq!((thumb.w, thumb.h), (3, 2));
+    }
+
+    #[test]
+    fn damaged_pictures_are_refused() {
+        let _com = deskboxes_shell::com_mta();
+        assert!(bmp_of(&[]).is_none());
+        assert!(bmp_of(&dib()[..40]).is_none());
+        let mut huge = dib();
+        huge[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(bmp_of(&huge).is_none());
+        assert!(png_of(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn files_are_offered_as_explorer_reads_them() {
+        let b = drop_of(&["C:\\a.txt".into(), "D:\\ż".into()]);
+        assert_eq!(b[..4], 20u32.to_le_bytes());
+        assert_eq!(b[16..20], 1u32.to_le_bytes());
+        let text: Vec<u16> = b[20..].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        assert_eq!(String::from_utf16(&text).unwrap(), "C:\\a.txt\0D:\\ż\0\0");
+    }
+
+    #[test]
+    fn rows_say_what_they_are_and_are_found() {
+        let files = row_of(&item(1, Content::Files(vec!["C:\\Docs\\Report.docx".into(), "C:\\Docs\\b.txt".into(), "D:\\Zdjęcia\\".into()]), false));
+        assert_eq!(files.label("Image", "and {n} more"), "Report.docx and 2 more");
+        assert!(files.matches("report") && files.matches("zdjęcia b.txt") && !files.matches("docs"));
+        let picture = row_of(&item(2, Content::Picture(vec![], (1920, 1080)), false));
+        assert_eq!(picture.label("Image", ""), "Image 1920 × 1080");
+        assert!(picture.matches("1920") && picture.matches("image"));
+        let text = row_of(&item(3, Content::Text("  Hello\nWorld".into()), false));
+        assert_eq!(text.label("", ""), "Hello World");
+        assert!(text.matches("world hel") && text.matches("") && !text.matches("bye"));
+    }
+
+    #[test]
+    fn old_items_make_room_but_never_pinned_ones_or_the_newest() {
+        let mut v: VecDeque<Item> = (0..MAX_ENTRIES as u64 + 2).map(|i| item(i, Content::Text(i.to_string()), i > MAX_ENTRIES as u64)).collect();
+        trim(&mut v);
+        assert_eq!(v.len(), MAX_ENTRIES);
+        assert!(v.iter().any(|i| i.id == MAX_ENTRIES as u64 + 1));
+        let big = |id, pinned| item(id, Content::Picture(vec![0; MAX_PICTURES / 2 + 1], (1, 1)), pinned);
+        let mut v: VecDeque<Item> = [big(1, false), item(2, Content::Text("t".into()), false), big(3, true), big(4, false)].into();
+        trim(&mut v);
+        assert_eq!(v.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]

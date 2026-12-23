@@ -10,12 +10,12 @@
 
 mod ai;
 mod calendar;
-mod clip;
+pub(crate) mod clip;
 mod controls;
 mod clock;
 pub mod data;
 mod edit;
-mod gfx;
+pub(crate) mod gfx;
 mod github;
 pub mod media;
 mod motion;
@@ -31,6 +31,7 @@ mod system;
 mod weather;
 
 pub(crate) use edit::widget_edit_frame;
+pub(crate) use weather::clock_text;
 pub use data::Got;
 pub use sidebar::T_SIDEBAR;
 
@@ -387,6 +388,11 @@ mod damage_tests {
         let mut clip = clip::State::default();
         assert!(!clip.got(0, Default::default()));
     }
+}
+
+/// Text `key` of the widgets' (and quick paste's, the preview's).
+pub(crate) fn label(l: Lang, key: &str) -> &'static str {
+    deskboxes_i18n::widget_text(l, key)
 }
 
 /// How long a price flashes after it changes.
@@ -1964,7 +1970,7 @@ impl App {
         }
         secs |= self.weather_animating() || !self.wid.unseen.is_empty();
         secs |= media::watch(media);
-        let service_due = [self.widget_services(services, now), self.todo_reminders()].into_iter().flatten().min();
+        let service_due = [self.widget_services(services, now), self.todo_reminders(), self.lyrics_tick(now)].into_iter().flatten().min();
         self.wid.anims.borrow_mut().retain(|_, a| a.running(now));
         if self.wid.edit_exit.as_ref().is_some_and(|e| self.anim_t(e.id, "edit_exit") >= 1.0) {
             self.wid.edit_exit = None;
@@ -2039,6 +2045,8 @@ impl App {
             p.next_at = None;
         }
         self.media_forget_device();
+        self.wid.clip.forget_device();
+        self.panes_forget_device();
     }
 
     /// What is kept for widgets that are gone (removed, or on a screen that is) goes too.
@@ -2287,6 +2295,10 @@ impl App {
                 self.media_got(now, art);
                 WidgetUpdate::Kind("media")
             }
+            Got::Lyrics(key, lines) => {
+                self.lyrics_got(key, lines);
+                WidgetUpdate::Kind("media")
+            }
             Got::Ai(result) => {
                 let found = self.wid.ai.found();
                 self.wid.ai.got(result);
@@ -2303,6 +2315,7 @@ impl App {
             }
             Got::Clipboard(gen, snapshot) => {
                 if !self.wid.clip.got(gen, snapshot) { return; }
+                self.quick_changed();
                 WidgetUpdate::Kind("clipboard")
             }
             Got::Screentime(gen, snapshot) => {
@@ -2343,7 +2356,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found())).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found())).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -2408,6 +2421,7 @@ impl App {
                     "artradiusDef": media::cover_radius_auto(w),
                     "artist": on(w, "artist", true),
                     "timestamps": media::show_times(w),
+                    "lyrics": on(w, "lyrics", false),
                     "artaccent": on(w, "artaccent", true),
                     "artblur": media::num_blur(w),
                     "artblurDef": media::BLUR,
@@ -2439,6 +2453,8 @@ impl App {
             "focusSources": std::mem::take(&mut self.wid.focus_sources),
             "calendar": { "holidays": self.settings.calendar.holidays, "region": data::country(), "events": events },
             "sources": self.sources_json(),
+            "quickPaste": self.settings.quick_paste,
+            "quickPasteOk": self.quick_hotkey_ok,
         })
     }
 
@@ -2488,6 +2504,13 @@ impl App {
                 self.settings.widget_accent_glass = s == "1";
                 self.save_settings_soon();
                 self.widget_redraw();
+                self.send_settings(false, None);
+            }
+            "quickPaste" => {
+                self.settings.quick_paste = s;
+                self.register_quick_hotkey();
+                self.save_settings_soon();
+                self.widget_tick();
                 self.send_settings(false, None);
             }
             "add" => self.add_widget(&s, None),
@@ -2693,7 +2716,7 @@ impl WidgetServices {
 impl App {
     fn widget_services(&mut self, present: WidgetServices, now: Instant) -> Option<Instant> {
         self.wid.controls.watch(present.controls);
-        self.wid.clip.watch(present.clipboard, self.clip_paused());
+        self.wid.clip.watch(present.clipboard || !self.settings.quick_paste.is_empty(), self.clip_paused());
         self.wid.screentime.watch(present.screentime, &self.paths.snapshot);
         let ai = self.wid.ai.due(present.ai, present.ai_enabled, now);
         let github = self.wid.github.due(present.github, &self.settings.github_token, now);

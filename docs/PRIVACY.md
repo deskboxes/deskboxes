@@ -83,6 +83,7 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 | Update check, downloading an update | GitHub | Once a day; turn it off in Settings › Updates |
 | Weather widget | [MSN](https://www.msn.com/weather) (Microsoft), and [Open-Meteo](https://open-meteo.com) when MSN does not answer; or the source chosen in Settings › Widgets › Data sources: Open-Meteo, [MET Norway](https://api.met.no) or an Open-Meteo server you name | While the widget is used; it sends the position of the place you chose |
 | City search (clock and weather widgets) | Open-Meteo | When you search; it sends what you type |
+| Lyrics in the Now playing widget | [LRCLIB](https://lrclib.net) | Off until you turn on Lyrics in the widget's settings; then once per song, it sends the song's title, artist and length |
 | Stocks widget | Nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key, or Yahoo Finance | While the widget is used; it sends your symbols (and the key, to its own source) |
 
 ### The widgets' sources

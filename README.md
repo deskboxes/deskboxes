@@ -75,15 +75,15 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop �
 | --- | --- |
 | Clock | Digital or analog, with the date, seconds and any city's time |
 | Calendar | Today, what's coming up or the whole month, with your events, public holidays and week numbers |
-| Weather | Now, the next hours and the next days, with rain, snow and sunshine moving on the card |
+| Weather | Now, the next hours and the next days, or wind, humidity, UV and sun times, with rain, snow and sunshine moving on the card |
 | Photos | A slideshow from a folder |
 | Stocks | Up to 8 symbols with the day's chart |
 | Note | Formatted text typed right on the desktop, on plain, sticky-note or lined paper |
-| To-do list | Tasks to add, check off and delete |
+| To-do list | Tasks to add, check off and delete, with reminders and repeats |
 | System monitor | Processor, memory, disk and network |
-| Now playing | The song or video playing in Spotify, your browser and other apps, with controls |
+| Now playing | The song or video playing in Spotify, your browser and other apps, with controls and, if you turn them on, lyrics |
 | Quick controls | Volume, brightness and USB drives |
-| Clipboard history | Recent text you copied, kept in memory only |
+| Clipboard history | Recent text, images and files you copied, kept in memory only, with an optional shortcut to search and paste them |
 | Screen time | Active time per app over the last seven days, counted on your PC |
 | AI usage | How much of your Claude and Codex usage limits is left (off until you allow each one) |
 | GitHub | Unread notifications and your contributions, with your own token |
@@ -178,13 +178,14 @@ Deskboxes makes these network requests:
 
 - **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), which you can turn off in Settings › Updates.
 - **Usage ping:** only if you turned it on.
-- **Weather widget:** asks [Open-Meteo](https://open-meteo.com) for the weather at the place you chose, or [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
+- **Weather widget:** asks [MSN](https://www.msn.com/weather) for the weather at the place you chose, and [Open-Meteo](https://open-meteo.com) if MSN doesn't answer; or Open-Meteo, [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
+- **Lyrics:** off until you turn them on in a Now playing widget. It then sends each song's title, artist and length to [LRCLIB](https://lrclib.net).
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
 - **Stocks widget:** asks nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key (kept encrypted for your Windows account), or Yahoo Finance. It then sends your symbols.
 - **AI usage widget:** off until you allow Claude or Codex. It then reuses their own sign-ins on your PC to ask api.anthropic.com or chatgpt.com how much of your limits is left.
 - **GitHub widget:** sends the token you give it only to api.github.com, to read your notifications and contributions. The token is kept encrypted for your Windows account and left out of exports.
 
-The widgets ask only while you use them. Weather data by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), or by [MET Norway](https://api.met.no) (CC BY 4.0) when chosen; place names from [GeoNames](https://www.geonames.org).
+The widgets ask only while you use them. Weather data by MSN, by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), or by [MET Norway](https://api.met.no) (CC BY 4.0) when chosen; place names from [GeoNames](https://www.geonames.org).
 
 | What | Where |
 | --- | --- |
