@@ -536,6 +536,15 @@ namespace dbx
                 ShowPlaces(o);
             else if (t == L"undoReady")
                 UndoReady();
+            // Another app takes a file type over, or a program was installed: menus built before
+            // may miss its entries.
+            else if (t == L"typesChanged")
+            {
+                ++g_registrationVersion;
+                g_prefetched.reset();
+                g_prefetchKey.clear();
+                if (g_readyBg) { g_readyBg.reset(); BgAheadSoon(1000); }
+            }
             else if (t == L"quit")
             {
                 Log(L"quit requested");

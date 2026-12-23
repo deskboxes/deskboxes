@@ -26,6 +26,8 @@ use windows::Win32::UI::{
 
 const IDLE_MS: u64 = 120_000;
 const DAY_MS: u64 = 86_400_000;
+/// How often the times are written (and once more as it stops): each time is a flush to the disk.
+const SAVE_S: u64 = 30;
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -155,13 +157,20 @@ fn prune(history: &mut History, today: i64) {
     history.retain(|day, _| day >= &first && day <= &last);
 }
 
+/// A time as exactly as it is shown (`duration`): the widget is drawn again only when that changes.
+fn as_shown(ms: u64) -> u64 {
+    let unit = if ms < 60_000 { 1000 } else { 60_000 };
+    ms / unit * unit
+}
+
 fn snapshot(history: &History, today: i64, message: Option<&'static str>) -> Snapshot {
     let days = std::array::from_fn(|i| {
-        history.get(&date(today - 6 + i as i64)).map_or(0, |apps| apps.values().fold(0u64, |sum, a| sum.saturating_add(a.millis)))
+        as_shown(history.get(&date(today - 6 + i as i64)).map_or(0, |apps| apps.values().fold(0u64, |sum, a| sum.saturating_add(a.millis))))
     });
     let mut top: Vec<_> = history.get(&date(today)).into_iter().flat_map(|apps| apps.values().cloned()).collect();
     top.sort_by(|a, b| b.millis.cmp(&a.millis).then_with(|| a.name.cmp(&b.name)));
     top.truncate(8);
+    top.iter_mut().for_each(|a| a.millis = as_shown(a.millis));
     Snapshot { today: days[6], top, days, message }
 }
 
@@ -341,7 +350,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
             previous_window = hwnd;
             previous_pid = pid;
         }
-        if saved.elapsed() >= Duration::from_secs(5) {
+        if saved.elapsed() >= Duration::from_secs(SAVE_S) {
             if dirty {
                 dirty = !store(path, &history);
                 message = dirty.then_some("wScreenSaveFailed");
@@ -479,6 +488,20 @@ mod tests {
         prune(&mut history, today + 1);
         assert_eq!(history.len(), 7);
         assert_eq!(history.first_key_value().unwrap().0, &date(today - 5));
+    }
+
+    #[test]
+    fn drawn_again_only_when_a_time_shown_changes() {
+        let (mut state, mut frames) = (State::default(), 0);
+        for s in 0..30 * 30 {
+            // (Ten minutes in, then half an hour, told every two seconds: two programs by turns.)
+            let apps = [("a", 600_000 + s * 2_000 / 2), ("b", 540_000 + s * 2_000 / 2)].map(|(n, ms)| (n.to_string(), AppTotal { name: n.into(), millis: ms }));
+            let history = History::from([(date(50), Apps::from(apps))]);
+            let told = snapshot(&history, 50, None);
+            assert_eq!((duration(told.today), told.top[0].name.as_str()), (duration(1_140_000 + s * 2_000), "a"));
+            frames += state.got(0, told) as u32;
+        }
+        assert!(frames <= 62, "{frames} frames in half an hour");
     }
 
     #[test]
