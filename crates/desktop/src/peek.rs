@@ -254,7 +254,7 @@ impl App {
         let mut v = vec![(Btn::Pin, pin)];
         if !p.opens_with.is_empty() {
             let w = self.text_width(&self.peek_open_text(), Face::Text, 12.0, 400) + 44.0;
-            if pin.x - 8.0 - w > 140.0 {
+            if pin.x - 8.0 - w > 120.0 {
                 v.insert(0, (Btn::Open, Rect::new(pin.x - 8.0 - w, 5.0, w, 30.0)));
             }
         }
@@ -349,7 +349,7 @@ impl App {
             WM_LBUTTONDBLCLK => self.peek_open_file(),
             WM_GETMINMAXINFO => {
                 let i = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
-                i.ptMinTrackSize = POINT { x: (360.0 * scale) as i32, y: (240.0 * scale) as i32 };
+                i.ptMinTrackSize = POINT { x: (420.0 * scale) as i32, y: (240.0 * scale) as i32 };
             }
             WM_SIZE if w.0 != SIZE_MINIMIZED as usize => {
                 self.peek_draw();
@@ -512,7 +512,7 @@ fn shape(win: &PaneWin, w: u32, h: u32) {
     let title = TITLE_H * s;
     let (ww, wh) = ((work.right - work.left) as f32 * 0.7, (work.bottom - work.top) as f32 * 0.7 - title);
     let k = (ww / w.max(1) as f32).min(wh / h.max(1) as f32).min(1.0);
-    let (w, h) = ((w as f32 * k).max(480.0 * s).min(ww) as i32, (h as f32 * k).max(300.0 * s).min(wh) as i32 + title as i32);
+    let (w, h) = ((w as f32 * k).max(560.0 * s).min(ww) as i32, (h as f32 * k).max(300.0 * s).min(wh) as i32 + title as i32);
     let to = fitted(work, mx - w / 2, my - h / 2, w, h);
     unsafe {
         let _ = SetWindowPos(win.hwnd, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);

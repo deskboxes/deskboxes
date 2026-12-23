@@ -150,6 +150,24 @@ pub(super) struct State {
     thumbs: std::cell::RefCell<HashMap<u64, r::Bitmap>>,
 }
 
+/// (Tests: `DBX_CLIP_SAMPLES` shows made-up rows in place of what the user copied.)
+#[cfg(debug_assertions)]
+fn samples() -> Option<Vec<Row>> {
+    std::env::var_os("DBX_CLIP_SAMPLES")?;
+    let png = include_bytes!("../../../../res/weather/icons/storm.png").to_vec();
+    let thumb = super::data::decode_bytes(&png, (THUMB, THUMB)).ok().map(Arc::new);
+    let text = |t: &str| Content::Text(t.into());
+    let all = [
+        (text("https://github.com/deskboxes/deskboxes"), None, true),
+        (Content::Picture(png, (1920, 1080)), thumb, false),
+        (Content::Files(vec!["C:\\Docs\\Report 2026.docx".into(), "C:\\b".into(), "C:\\c".into()]), None, false),
+        (text("Zażółć gęślą jaźń, a longer text that does not fit on one line of the list at all"), None, false),
+        (text("let x = 5;\nlet y = 6;"), None, false),
+    ];
+    let more = (1..12).map(|i| (text(&format!("Copied text {i}")), None, false));
+    Some(all.into_iter().chain(more).enumerate().map(|(i, (content, thumb, pinned))| row_of(&Item { id: i as u64, content, thumb, pinned })).collect())
+}
+
 impl State {
     pub(super) fn watch(&mut self, present: bool, paused: bool) {
         if present {
@@ -160,6 +178,11 @@ impl State {
                 privacy.set(paused);
                 let shared = privacy.clone();
                 let (send, receive) = mpsc::channel();
+                #[cfg(debug_assertions)]
+                if let Some(rows) = samples() {
+                    self.snapshot.rows = rows;
+                    return (send, privacy);
+                }
                 std::thread::spawn(move || listen(gen, &shared, receive));
                 (send, privacy)
             });
@@ -918,6 +941,65 @@ mod tests {
         let mut v: VecDeque<Item> = [big(1, false), item(2, Content::Text("t".into()), false), big(3, true), big(4, false)].into();
         trim(&mut v);
         assert_eq!(v.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    /// Through a real clipboard: one of a window station of this process's own, so the user's is
+    /// not touched. Moves the whole process there, so it runs alone:
+    /// `cargo test -p deskboxes -- --ignored copied_things`.
+    #[test]
+    #[ignore]
+    fn copied_things_are_kept_and_given_back() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        let _com = deskboxes_shell::com_mta();
+        unsafe {
+            let station = CreateWindowStationW(None, 0, 0x37F, None).unwrap();
+            SetProcessWindowStation(station).unwrap();
+            let desk = CreateDesktopW(w!("clip"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1FF, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+        }
+        let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.unwrap();
+        let formats = Formats::register().unwrap();
+        let privacy = Privacy::default();
+        let copy = |offers: Vec<(u32, Vec<u8>)>| {
+            let _open = Clipboard::open(hwnd).unwrap();
+            unsafe { EmptyClipboard() }.unwrap();
+            for (f, b) in offers { Global::from_bytes(&b).unwrap().offer(f).unwrap(); }
+        };
+        let kept = || capture(hwnd, &formats, &privacy, unsafe { GetClipboardSequenceNumber() }, privacy.epoch.load(Ordering::Acquire)).unwrap();
+        let text = |t: &str| t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let has = |f: u32| unsafe { IsClipboardFormatAvailable(f) }.is_ok();
+
+        copy(vec![(CF_TEXT, text("zażółć"))]);
+        let t = kept().unwrap();
+        assert!(t == Content::Text("zażółć".into()));
+        // Bits alone, as Print Screen leaves them.
+        copy(vec![(CF_BITMAP_BITS, dib())]);
+        let p = kept().unwrap();
+        assert!(matches!(&p, Content::Picture(_, (3, 2))));
+        let files = vec!["C:\\a.txt".to_string(), "D:\\ż b".to_string()];
+        copy(vec![(CF_FILES, drop_of(&files)), (CF_TEXT, text("a.txt"))]);
+        let f = kept().unwrap();
+        assert!(f == Content::Files(files.clone()));
+        // A password manager's.
+        copy(vec![(CF_TEXT, text("secret")), (formats.exclude, vec![1])]);
+        assert!(kept().is_none());
+
+        restore(hwnd, &formats, &privacy, &p).unwrap();
+        assert!(has(formats.png) && has(CF_BITMAP_BITS) && !has(CF_TEXT));
+        // (Its own is not kept again.)
+        assert!(kept().is_none());
+        restore(hwnd, &formats, &privacy, &f).unwrap();
+        {
+            let _open = Clipboard::open(hwnd).unwrap();
+            assert_eq!(dropped_files().unwrap(), files);
+        }
+        restore(hwnd, &formats, &privacy, &t).unwrap();
+        assert!(has(CF_TEXT) && !has(CF_FILES));
+        // Nothing is read or written in privacy mode.
+        privacy.set(true);
+        copy(vec![(CF_TEXT, text("private"))]);
+        assert!(kept().is_none());
+        assert!(restore(hwnd, &formats, &privacy, &t).is_none());
     }
 
     #[test]

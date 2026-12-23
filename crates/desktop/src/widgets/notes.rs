@@ -954,13 +954,20 @@ impl App {
                     if let Some(task) = tasks.get(*i).filter(|t| !t.done) {
                         if let Some(due) = task.due {
                             // When it is due, before the cross: red once late, plain when days away.
-                            let wide = size_of(w) != "s";
-                            let label = self.due_label(due, clock_now, wide);
                             let ink = if due.late(clock_now) { look.red } else if due.day <= clock_now.div_euclid(1440) { look.accent } else { look.fg2 };
+                            // (The small list has no room for words: a clock in that color.)
+                            let wide = size_of(w) != "s";
+                            if !wide {
+                                self.glyph(dc, "\u{E823}", 10.0, x + room - 5.0, mid, ink)?;
+                                room -= 16.0;
+                            }
+                            let label = if wide { self.due_label(due, clock_now, true) } else { String::new() };
                             let lw = self.text_width(&label, Face::Small, 11.0, 500).min(room * 0.6);
                             let right = x + room;
                             self.text(dc, &label, Face::Small, 11.0, 500, right - lw, mid + 4.0, 0.0, lw + 1.0, ink)?;
-                            room -= lw + 8.0;
+                            if wide {
+                                room -= lw + 8.0;
+                            }
                             if wide && task.repeat != Repeat::Never {
                                 self.glyph(dc, "\u{E8EE}", 9.0, right - lw - 8.0, mid, ink)?;
                                 room -= 14.0;

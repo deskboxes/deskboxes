@@ -1098,7 +1098,7 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wRequestFailed", "Could not refresh", "Nie udało się odświeżyć"),
     ("wRateLimited", "Rate limited · retry in 15 min", "Limit zapytań · ponowienie za 15 min"),
     ("peekOpenWith", "Open with {app}", "Otwórz w: {app}"),
-    ("peekItems", "{n} items", "Elementy: {n}"),
+    ("peekItems", "Items: {n}", "Elementy: {n}"),
     ("peekCut", "Only the beginning is shown", "Pokazano tylko początek"),
     ("wRemind", "Remind me", "Przypomnij"),
     ("wRemindHour", "In an hour", "Za godzinę"),

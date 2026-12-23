@@ -317,17 +317,17 @@ impl App {
         let facts = if w.opt("detail") == "details" { self.weather_facts(w, &wx.more) } else { vec![] };
         for (i, (label, value)) in facts.iter().enumerate() {
             let cw = (rc.w - 2.0 * p) / 3.0;
-            let (x, y) = (p + (i % 3) as f32 * cw, 100.0 + (i / 3) as f32 * 33.0);
+            let (x, y) = (p + (i % 3) as f32 * cw, 98.0 + (i / 3) as f32 * 36.0);
             self.coming_in(dc, Rect::new(x, y - 14.0, cw, 34.0), step(0.12 + i as f32 * 0.07), 0.0, 10.0, || {
                 text.draw(label, Face::Text, 11.0, 500, x, y, 0.0, cw - 8.0, look.fg2)?;
-                text.draw(value, Face::Text, 13.0, 600, x, y + 16.0, 0.0, cw - 8.0, look.fg).map(|_| ())
+                text.draw(value, Face::Text, 13.0, 600, x, y + 15.0, 0.0, cw - 8.0, look.fg).map(|_| ())
             })?;
         }
         let daily = w.opt("detail") == "daily" && size_of(w) != "l";
         let cols = if facts.is_empty() { 6 } else { 0 };
         // (A chance of rain worth saying in one of the hours: every temperature moves up for it.)
         let wet = !daily && wx.hours.iter().take(cols).any(|h| h.rain >= RAIN_FROM);
-        let temp_y = if wet { 141.0 } else { 148.0 };
+        let (icon_y, temp_y) = if wet { (118.0, 143.0) } else { (121.0, 148.0) };
         let cw = (rc.w - 2.0 * p) / 6.0;
         let h24 = data::h24();
         for i in 0..cols {
@@ -355,7 +355,7 @@ impl App {
             };
             self.coming_in(dc, Rect::new(cx - cw / 2.0, 80.0, cw, 84.0), e, 0.0, 10.0, || {
                 text.draw(&label, Face::Text, 12.0, 500, cx, 101.0, 0.5, cw, look.fg2)?;
-                self.weather_icon(dc, code, day, cx, 121.0, 24.0, look)?;
+                self.weather_icon(dc, code, day, cx, icon_y, 24.0, look)?;
                 match &t2 {
                     Some(lo) => {
                         let a = self.text_width(&t, Face::Text, 13.0, 600);
@@ -368,7 +368,7 @@ impl App {
                     None => {
                         text.draw(&t, Face::Text, 13.0, 600, cx, temp_y, 0.5, cw, look.fg)?;
                         if let Some(h) = wx.hours.get(i).filter(|h| wet && h.rain >= RAIN_FROM) {
-                            text.draw(&format!("{}%", h.rain.round()), Face::Small, 10.5, 600, cx, 154.5, 0.5, cw, self.rain_ink(w, look))?;
+                            text.draw(&format!("{}%", h.rain.round()), Face::Small, 10.5, 600, cx, 155.5, 0.5, cw, self.rain_ink(w, look))?;
                         }
                     }
                 }
