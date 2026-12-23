@@ -106,7 +106,7 @@ pub struct Init {
 
 enum Hero {
     App,
-    /// The usage ping's: its heart beats once as the page comes up.
+    /// The usage ping's.
     Heart,
     Tile(char, C, C),
 }
@@ -485,14 +485,7 @@ impl App {
         let tile = Rect::new(MARGIN, y, 72.0, 72.0);
         match pic {
             Hero::App => self.gfx.app_icon(tile),
-            Hero::Heart => {
-                let beat = |from: f32, s: f32| {
-                    let x = (self.page_t0.elapsed().as_secs_f32() - from) / s;
-                    if self.animations && (0.0..1.0).contains(&x) { (x * std::f32::consts::PI).sin().powi(2) } else { 0.0 }
-                };
-                let k = 1.0 + 0.09 * beat(0.3, 0.28) + 0.05 * beat(0.56, 0.34);
-                self.gfx.heart(tile, k, self.theme.contrast.then_some(self.theme.accent));
-            }
+            Hero::Heart => self.gfx.heart(tile, self.theme.contrast.then_some(self.theme.accent)),
             Hero::Tile(g, c0, c1) => {
                 self.gfx.fill_gradient(tile, 16.0, c0, c1);
                 self.gfx.glyph(g, 32, tile.x + 36.0, tile.y + 36.0, if self.theme.contrast { self.theme.on_accent } else { C::white(1.0) });

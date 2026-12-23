@@ -380,10 +380,9 @@ impl Gfx {
         self.text(&s, Font::Icon(size), Rect::new(cx - box_ / 2.0, cy - box_ / 2.0, box_, box_), c, TextOpts { center: true, vcenter: true, ..Default::default() });
     }
 
-    /// A heart in `r`, `k` times its size around its middle: a soft red gradient with a shine on its
-    /// left lobe, or all in `flat`.
-    pub fn heart(&self, r: Rect, k: f32, flat: Option<C>) {
-        let (cx, cy, u) = (r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 72.0 * k);
+    /// A heart in `r`: a soft red gradient with a shine on its left lobe, or all in `flat`.
+    pub fn heart(&self, r: Rect, flat: Option<C>) {
+        let (cx, cy, u) = (r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 72.0);
         // (From the middle, for a heart 64 wide; the right half is the left one mirrored.)
         let at = |x: f32, y: f32| (cx + x * u, cy + y * u);
         let v = |x: f32, y: f32| {
