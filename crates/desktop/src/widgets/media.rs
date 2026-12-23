@@ -153,12 +153,16 @@ const DETAILS_MS: i64 = 3_000;
 impl Song {
     /// The app says this now. Whether it is another song than before.
     fn says(&mut self, title: &str, artist: &str, now: i64) -> bool {
+        // (Nothing said for a moment, or between two songs: the last one still counts.)
+        if title.is_empty() {
+            return false;
+        }
         let known = !self.title.is_empty();
         let late = title == self.title && (self.artist.is_empty() || now - self.since < DETAILS_MS);
         let same = title == self.title && artist == self.artist;
         (self.title, self.artist) = (title.into(), artist.into());
-        // (Nothing said for a moment, or for the first time: not another one either.)
-        let other = known && !same && !late && !title.is_empty();
+        // (Said for the first time: not another one either.)
+        let other = known && !same && !late;
         if other || !known {
             self.since = now;
         }
@@ -1123,6 +1127,8 @@ mod tests {
         assert_eq!(played(&[("Song", "Artist", 90_000, 1_000, 11_000), ("Next", "Artist", 90_000, 1_000, 15_000), ("Next", "Other", 90_000, 1_000, 15_500)]), [100_000, 0, 500]);
         // The same title by somebody else, later on, is another song.
         assert_eq!(played(&[("Song", "One", 90_000, 1_000, 11_000), ("Song", "Two", 90_000, 1_000, 15_000)]), [100_000, 0]);
+        // Nothing said between two songs.
+        assert_eq!(played(&[("Song", "One", 90_000, 1_000, 11_000), ("", "", 90_000, 1_000, 12_000), ("Next", "One", 90_000, 1_000, 13_000)]), [100_000, 101_000, 0]);
         // Nothing said for a moment.
         assert_eq!(played(&[("Song", "One", 90_000, 1_000, 11_000), ("", "", 90_000, 1_000, 12_000), ("Song", "One", 90_000, 1_000, 13_000)]), [100_000, 101_000, 102_000]);
     }
