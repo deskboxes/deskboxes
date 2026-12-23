@@ -114,8 +114,22 @@ fn read(lrc: &str) -> Vec<(i64, String)> {
 /// The song as the library may have it, the likeliest first: (title, artist).
 fn guesses(title: &str, artist: &str) -> Vec<(String, String)> {
     let title = plain_title(title);
-    // (YouTube's channels: "Someone - Topic", "SomeoneVEVO".)
-    let artist = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim().to_string();
+    // (YouTube's channels: "Some One - Topic", "SomeOneVEVO".)
+    let artist = artist.trim().trim_end_matches(" - Topic").trim();
+    let artist = match artist.strip_suffix("VEVO") {
+        Some(a) => {
+            let mut before = ' ';
+            a.trim().chars().fold(String::new(), |mut s, c| {
+                if c.is_uppercase() && before.is_lowercase() {
+                    s.push(' ');
+                }
+                before = c;
+                s.push(c);
+                s
+            })
+        }
+        None => artist.to_string(),
+    };
     let first = artist.split([',', ';']).next().unwrap_or("").trim().to_string();
     let mut v = vec![(title.clone(), artist.clone())];
     if let Some((a, b)) = title.split_once(" - ") {
@@ -360,6 +374,8 @@ mod tests {
         assert_eq!(g("Song", "Band"), ["Song|Band"]);
         assert_eq!(g("Song - Remastered 2011", "Band"), ["Song - Remastered 2011|Band", "Song|Band", "Remastered 2011|Song"]);
         assert_eq!(g("Band - Song (Official Video)", "BandVEVO"), ["Band - Song|Band", "Band|Band", "Song|Band"]);
+        assert_eq!(g("Song", "SomeOneVEVO"), ["Song|Some One"]);
+        assert_eq!(g("Song", "ABBAVEVO"), ["Song|ABBA"]);
         assert_eq!(g("Song", "A, B"), ["Song|A, B", "Song|A"]);
         assert_eq!(g("Song", "Band - Topic"), ["Song|Band"]);
         assert!(g("Song", "").is_empty());

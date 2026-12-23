@@ -76,6 +76,35 @@ fn toast(title: &str, text: &str, snooze: [&str; 3]) -> String {
 mod tests {
     use super::*;
 
+    /// Through Windows itself, without a popup (it goes to the notification center and is taken out
+    /// again): `cargo test -p deskboxes -- --ignored reaches_windows --nocapture`.
+    #[test]
+    #[ignore]
+    fn a_reminder_reaches_windows() {
+        let _com = deskboxes_shell::com_mta();
+        register().unwrap();
+        let id = HSTRING::from(deskboxes_shell::NOTIFY_KEY.rsplit('\\').next().unwrap());
+        let doc = XmlDocument::new().unwrap();
+        doc.LoadXml(&HSTRING::from(toast("Deskboxes test", "Home · 18:00", ["10 minutes", "1 hour", "1 day"]))).unwrap();
+        let t = ToastNotification::CreateToastNotification(&doc).unwrap();
+        t.SetTag(h!("dbx-test")).unwrap();
+        t.SetGroup(h!("todo")).unwrap();
+        t.SetSuppressPopup(true).unwrap();
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&id).unwrap();
+        println!("allowed: {:?} (0 = yes)", notifier.Setting().unwrap());
+        notifier.Show(&t).unwrap();
+        let history = ToastNotificationManager::History().unwrap();
+        let there = || history.GetHistoryWithId(&id).unwrap().into_iter().any(|t| t.Tag().is_ok_and(|x| x == "dbx-test"));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !there() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let got = there();
+        history.RemoveGroupedTagWithId(h!("dbx-test"), h!("todo"), &id).unwrap();
+        assert!(got, "Windows did not take it");
+        println!("in the notification center, and taken out again");
+    }
+
     #[test]
     fn a_task_with_any_text_is_valid_xml() {
         let _com = deskboxes_shell::com_mta();
