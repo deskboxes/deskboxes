@@ -380,6 +380,53 @@ impl Gfx {
         self.text(&s, Font::Icon(size), Rect::new(cx - box_ / 2.0, cy - box_ / 2.0, box_, box_), c, TextOpts { center: true, vcenter: true, ..Default::default() });
     }
 
+    /// A heart in `r`, `k` times its size around its middle: a soft red gradient with a shine on its
+    /// left lobe, or all in `flat`.
+    pub fn heart(&self, r: Rect, k: f32, flat: Option<C>) {
+        let (cx, cy, u) = (r.x + r.w / 2.0, r.y + r.h / 2.0, r.w / 72.0 * k);
+        // (From the middle, for a heart 64 wide; the right half is the left one mirrored.)
+        let at = |x: f32, y: f32| (cx + x * u, cy + y * u);
+        let v = |x: f32, y: f32| {
+            let (x, y) = at(x, y);
+            Vector2 { X: x, Y: y + self.dy }
+        };
+        let draw = || -> R<()> {
+            unsafe {
+                let g = self.rt().GetFactory()?.CreatePathGeometry()?;
+                let s = g.Open()?;
+                s.BeginFigure(v(0.0, -16.0), D2D1_FIGURE_BEGIN_FILLED);
+                let half = [[(-3.5, -23.5), (-10.0, -28.0), (-16.5, -28.0)], [(-25.5, -28.0), (-32.0, -21.2), (-32.0, -12.0)], [(-32.0, 0.5), (-19.5, 12.5), (-3.6, 27.8)]];
+                let bezier = |[a, b, c]: [(f32, f32); 3]| D2D1_BEZIER_SEGMENT { point1: v(a.0, a.1), point2: v(b.0, b.1), point3: v(c.0, c.1) };
+                for b in half {
+                    s.AddBezier(&bezier(b));
+                }
+                // The tip, rounded.
+                s.AddBezier(&bezier([(-1.6, 29.7), (1.6, 29.7), (3.6, 27.8)]));
+                // Back up the other side: the same curves from their ends to their starts.
+                let start = [(0.0, -16.0), half[0][2], half[1][2]];
+                for (i, [a, b, _]) in half.into_iter().enumerate().rev() {
+                    let m = |p: (f32, f32)| (-p.0, p.1);
+                    s.AddBezier(&bezier([m(b), m(a), m(start[i])]));
+                }
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                s.Close()?;
+                if let Some(c) = flat {
+                    let b = self.gradient(&[(0.0, c), (1.0, c)], at(0.0, -28.0), at(0.0, 29.0))?;
+                    self.rt().FillGeometry(&g, &b, None);
+                    return Ok(());
+                }
+                let b = self.gradient(&[(0.0, C::rgba(0xFF, 0x7E, 0x9D, 1.0)), (0.45, C::rgba(0xF6, 0x3D, 0x68, 1.0)), (1.0, C::rgba(0xC9, 0x1C, 0x4E, 1.0))], at(-16.0, -28.0), at(12.0, 30.0))?;
+                self.rt().FillGeometry(&g, &b, None);
+                let st = [(0.0, C::white(0.55)), (1.0, C::white(0.0))].map(|(p, c)| D2D1_GRADIENT_STOP { position: p, color: cf(c, self.alpha) });
+                let coll = ID2D1RenderTarget::CreateGradientStopCollection(self.rt(), &st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                let shine = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: v(-17.0, -17.0), gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 }, radiusX: 13.0 * u, radiusY: 9.0 * u };
+                self.rt().FillGeometry(&g, &self.rt().CreateRadialGradientBrush(&shine, None, &coll)?, None);
+                Ok(())
+            }
+        };
+        let _ = draw();
+    }
+
     /// The app icon in `r`, pre-scaled with WIC to the exact pixel size (sharpest at small sizes).
     pub fn app_icon(&mut self, r: Rect) {
         let px = (r.w * self.dpi / 96.0).round().max(1.0) as u32;
