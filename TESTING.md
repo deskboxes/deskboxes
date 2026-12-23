@@ -543,7 +543,8 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      and a click outside close it. With an app that has the shortcut, Settings says so.
 107. Space on a picture, a PDF (wheel: its pages), a text, a video, a folder, a shortcut and the Recycle Bin; left
      and right go on; Space, Esc and Enter. A file only in OneDrive's cloud shows its icon and is not downloaded.
-     Maximize, snap from the maximize button's flyout, pin, and drag to a screen with another scale.
+     Move it by its title, size it by every edge and corner, double-click the title, maximize, snap from the
+     maximize button's flyout, pin, and drag to a screen with another scale.
 108. A large Now playing widget with Lyrics on: the line changes with the song, also after seeking and on the next
      song; the wheel looks around, and it goes back after 6 seconds. A remix shows the original's words with no line
      lit. Small and medium have no such switch, and no option changes a widget's size. Off: nothing is asked.

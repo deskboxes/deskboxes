@@ -391,11 +391,12 @@ impl App {
                     return None;
                 }
             }
-            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            // (Only our own buttons: the title bar and the edges are Windows' to move and size by.)
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if Caption::of(w.0).is_some() => {
                 self.peek.as_mut()?.down = Caption::of(w.0);
                 self.peek_draw();
             }
-            WM_NCLBUTTONUP => {
+            WM_NCLBUTTONUP if Caption::of(w.0).is_some() => {
                 let p = self.peek.as_mut()?;
                 let c = p.down.take().filter(|c| Caption::of(w.0) == Some(*c));
                 if let Some(c) = c {
