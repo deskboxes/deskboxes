@@ -17,6 +17,7 @@ pub mod lyrics;
 #[cfg(debug_assertions)]
 mod sample;
 mod style;
+mod sung;
 pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
 
 use super::gfx::{self, alpha, rf, round_clipped, Face};
@@ -37,6 +38,8 @@ pub struct Playing {
     pub artist: String,
     track_key: String,
     pub playing: bool,
+    /// Stopped only for a moment, as in a skip: it still shows as playing.
+    pub brief: bool,
     pub can_prev: bool,
     pub can_next: bool,
     pub can_toggle: bool,
@@ -82,6 +85,11 @@ impl PendingSeek {
 }
 
 impl Playing {
+    /// Whether it plays, as shown.
+    pub fn shows_playing(&self) -> bool {
+        self.playing || self.brief
+    }
+
     fn position(&self, wall_ms: i64) -> i64 {
         let elapsed = if self.playing { wall_ms.saturating_sub(self.at).max(0) } else { 0 };
         self.pos.saturating_add(elapsed).clamp(0, self.end.max(0))
@@ -309,6 +317,8 @@ struct Watcher {
     asked: Option<(bool, Instant)>,
     /// An early timeline event can still contain the old position. Check once more before the hold ends.
     seek_check: Option<Instant>,
+    /// Until when a stop may be only a moment's (`brief`).
+    rest: Option<Instant>,
     /// It has found nothing playing once (an earlier watcher's song may have been shown).
     looked: bool,
     /// Cached display names for AUMIDs so polls don't re-query AppInfo every 10 s.
@@ -393,6 +403,25 @@ fn is_playing(status: i32, was: bool) -> bool {
     }
 }
 
+/// An app that stops the song says so at once, also when it only skips in it or waits for its next
+/// part: a stop shows after this long, after a skip (`far`) a little longer.
+fn stop_shows_after(far: bool) -> Duration {
+    Duration::from_millis(if far { 1_200 } else { 400 })
+}
+
+/// Whether a song that does not play now is only stopped for a moment. `was`: it was shown playing;
+/// `rest`: until when it may stand still.
+fn brief(rest: &mut Option<Instant>, playing: bool, was: bool, far: bool, t: Instant) -> bool {
+    if playing || !was {
+        *rest = None;
+        return false;
+    }
+    if far || rest.is_none() {
+        *rest = Some(t + stop_shows_after(far));
+    }
+    rest.is_some_and(|until| t < until)
+}
+
 /// What is shown while a play or pause asked for here (`asked`) is not done yet: as asked, where
 /// it is now (`now`: ms since 1970), until the app says so or the time is up. Returns `true` when
 /// the hold expired without the app adopting `want`.
@@ -424,7 +453,7 @@ impl Watcher {
             return;
         };
         if let Cmd::Toggle = c {
-            let was = self.asked.map(|a| a.0).or(self.last.as_ref().map(|l| l.playing)).unwrap_or(false);
+            let was = self.asked.map(|a| a.0).or(self.last.as_ref().map(Playing::shows_playing)).unwrap_or(false);
             self.asked = Some((!was, Instant::now() + HOLD));
         }
         if matches!(c, Cmd::Seek(_)) {
@@ -466,7 +495,8 @@ impl Watcher {
         let far = Instant::now() + LOOK_EVERY;
         let cover = self.art_again.first().copied().unwrap_or(far);
         let asked = self.asked.map(|a| a.1 + Duration::from_millis(5)).unwrap_or(far);
-        cover.min(asked).min(self.seek_check.unwrap_or(far))
+        let rest = self.rest.map(|t| t + Duration::from_millis(5)).unwrap_or(far);
+        cover.min(asked).min(rest).min(self.seek_check.unwrap_or(far))
     }
 
     /// `props`: the app said the title and cover may have changed.
@@ -595,6 +625,7 @@ impl Watcher {
             }
         }
         let now = unix_ms();
+        let mut far = false;
         if let Ok(t) = s.GetTimelineProperties() {
             let ms = |d: windows::Foundation::TimeSpan| d.Duration / 10_000;
             let start = t.StartTime().map(ms).unwrap_or(0);
@@ -603,9 +634,16 @@ impl Watcher {
             np.pos = t.Position().map(ms).unwrap_or(0).saturating_sub(start);
             // (100 ns since 1601 → ms since 1970.)
             np.at = t.LastUpdatedTime().map(|d| d.UniversalTime.saturating_sub(116_444_736_000_000_000) / 10_000).unwrap_or(0);
+            let was = &self.timeline;
+            let here = was.pos.saturating_add(if was.playing { now.saturating_sub(was.at).max(0) } else { 0 });
+            far = was.sample.is_some_and(|s| s != (np.pos, np.at)) && np.pos.abs_diff(here) > 1_500;
             self.timeline.sync(&mut np, now);
         }
+        let asked = self.asked.is_some();
         let expired = hold(&mut np, &mut self.asked, now, t);
+        // (A stop asked for here shows at once.)
+        let was = !asked && self.last.as_ref().is_some_and(Playing::shows_playing);
+        np.brief = brief(&mut self.rest, np.playing, was, far, t);
         if expired || Some(&np) != self.last.as_ref() || art.is_some() {
             self.last = Some(np.clone());
             super::data::post_widget(Got::Media { now: Some(np), art });
@@ -823,6 +861,10 @@ impl App {
         if let Some(bar) = ly.bar {
             parts.push((bar.inflate(5.0), Part::Timeline));
         }
+        // (A line of the words: the song goes on from there.)
+        if let Some(at) = ly.words.filter(|_| n.can_seek) {
+            parts.extend(self.lyric_parts(at));
+        }
         parts
     }
 
@@ -839,6 +881,11 @@ impl App {
         let Some(n) = self.wid.media.now.as_ref().filter(|n| n.can_seek) else { return };
         let Some(bar) = lay(w, at, n).bar else { return };
         let pos = timeline_pos(n, bar, x);
+        self.media_seek_to(pos);
+    }
+
+    fn media_seek_to(&mut self, pos: i64) {
+        let Some(n) = self.wid.media.now.as_ref().filter(|n| n.can_seek) else { return };
         let ms = n.start.saturating_add(pos);
         self.wid.media.pending_seek = Some(PendingSeek { pos, at: Instant::now() });
         send(Cmd::Seek(ms.saturating_mul(10_000)));
@@ -858,13 +905,20 @@ impl App {
     }
 
     pub(super) fn media_click(&mut self, part: Part) {
+        if let Part::Row(i) = part {
+            if let Some(pos) = self.lyric_start(i) {
+                self.media_seek_to(pos);
+            }
+            return;
+        }
         let Some(n) = self.wid.media.now.as_mut() else { return };
         match part {
             Part::Prev if n.can_prev => send(Cmd::Prev),
             Part::Next if n.can_next => send(Cmd::Next),
             Part::Play if n.can_toggle => {
                 // (Shown at once, where it is now; the app does it a moment later.)
-                let want = !n.playing;
+                let want = !n.shows_playing();
+                n.brief = false;
                 let _ = hold(n, &mut Some((want, Instant::now() + HOLD)), unix_ms(), Instant::now());
                 send(Cmd::Toggle);
             }
@@ -948,7 +1002,7 @@ impl App {
         };
         let ly = lay(w, rc, n);
         if let Some(at) = ly.words {
-            self.paint_lyrics(dc, at, look)?;
+            self.paint_lyrics(dc, w, at, look)?;
         }
         if let Some(a) = ly.art {
             let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
@@ -1056,7 +1110,7 @@ impl App {
             };
             // Keep the pixel-aligned pause bars steady as the button grows.
             let icon = radius * if play { 0.61 } else { 0.83 * 0.62 };
-            draw_icon(dc, &self.gpu.factory, part, n.playing, (x, cy), icon, self.scale, color)?;
+            draw_icon(dc, &self.gpu.factory, part, n.shows_playing(), (x, cy), icon, self.scale, color)?;
         }
         Ok(())
     }
@@ -1181,6 +1235,21 @@ mod tests {
             clock.sync(&mut reread, 108_000);
             assert_eq!(reread.position(108_000), 45_000);
         }
+    }
+
+    #[test]
+    fn a_skip_does_not_show_as_a_stop() {
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let mut rest = None;
+        // Skipped: it stands still for a fifth of a second.
+        assert!(brief(&mut rest, false, true, true, t) && brief(&mut rest, false, true, false, ms(200)));
+        assert!(!brief(&mut rest, true, true, false, ms(210)) && rest.is_none());
+        // Stopped for good: shown a moment later, and then stays so.
+        assert!(brief(&mut rest, false, true, false, t) && !brief(&mut rest, false, true, false, ms(400)));
+        assert!(!brief(&mut rest, false, false, false, ms(401)) && rest.is_none());
+        // It was not playing, or was stopped here.
+        assert!(!brief(&mut rest, false, false, true, t));
     }
 
     #[test]

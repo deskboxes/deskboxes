@@ -386,7 +386,7 @@ mod damage_tests {
     /// another shape: a round one.)
     #[test]
     fn no_option_changes_a_size() {
-        let options = ["lyrics", "art", "progress", "timestamps", "artist", "appname", "seconds", "date", "weeks", "red", "net", "disk", "count", "hidedone", "stamp", "numbers", "sky", "effects", "caption"];
+        let options = ["lyrics", "lyricswords", "art", "progress", "timestamps", "artist", "appname", "seconds", "date", "weeks", "red", "net", "disk", "count", "hidedone", "stamp", "numbers", "sky", "effects", "caption"];
         for kind in KINDS {
             for size in ["s", "m", "l"] {
                 let plain = Widget { kind: kind.into(), size: size.into(), ..Default::default() };
@@ -1768,7 +1768,7 @@ impl App {
             }
             "media" => {
                 if let Some(n) = self.wid.media.now.as_ref() {
-                    v.push(json!({ "id": c("mtoggle"), "text": if n.playing { deskboxes_i18n::t(l, deskboxes_i18n::S::WPause) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WPlay) }, "glyph": if n.playing { "\u{E769}" } else { "\u{E768}" }, "enabled": n.can_toggle }));
+                    v.push(json!({ "id": c("mtoggle"), "text": if n.shows_playing() { deskboxes_i18n::t(l, deskboxes_i18n::S::WPause) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WPlay) }, "glyph": if n.shows_playing() { "\u{E769}" } else { "\u{E768}" }, "enabled": n.can_toggle }));
                     v.push(json!({ "id": c("mnext"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WNext), "glyph": "\u{E893}", "enabled": n.can_next }));
                     v.push(json!({ "id": c("mprev"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WPrevious), "glyph": "\u{E892}", "enabled": n.can_prev }));
                 }
@@ -2490,6 +2490,7 @@ impl App {
                     "artist": on(w, "artist", true),
                     "timestamps": media::show_times(w),
                     "lyrics": on(w, "lyrics", false),
+                    "lyricswords": media::lyrics::by_word(w),
                     "artaccent": on(w, "artaccent", true),
                     "artblur": media::num_blur(w),
                     "artblurDef": media::BLUR,

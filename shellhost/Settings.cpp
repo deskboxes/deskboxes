@@ -1604,7 +1604,11 @@ namespace dbx
                     x += Card(L"&#xE8D4;", Str(L"wMediaArtist"), L"", Toggle(p + L"Artist", flag(L"artist", true)));
                     // (Only the large one has room for them.)
                     if (size == L"l")
-                        x += Card(L"&#xE8D6;", Str(L"wLyrics"), Str(L"wLyricsDesc"), Toggle(p + L"Lyrics", flag(L"lyrics", false)));
+                    {
+                        const bool lyrics = flag(L"lyrics", false);
+                        x += WithOptions(Card(L"&#xE8D6;", Str(L"wLyrics"), Str(L"wLyricsDesc"), Toggle(p + L"Lyrics", lyrics)),
+                                         lyrics ? Card(L"&#xE8D2;", Str(L"wLyricsWords"), Str(L"wLyricsWordsDesc"), Toggle(p + L"LyricsWords", flag(L"lyricswords", true))) : L"");
+                    }
                     auto controls = Card(L"&#xE768;", Str(L"wMediaControls"), L"", Combo(p + L"Controls", opt(L"controls"),
                                { { L"", Str(L"wMediaControlsFull") }, { L"play", Str(L"wMediaControlsPlay") }, { L"none", Str(L"wMediaControlsNone") } }));
                     std::wstring buttons;
@@ -6178,7 +6182,7 @@ namespace dbx
                                       P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" },
                                       P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" }, P{ L"HideDone", L"opt.hidedone" },
                                       P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
-                                      P{ L"Artist", L"opt.artist" }, P{ L"Lyrics", L"opt.lyrics" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
+                                      P{ L"Artist", L"opt.artist" }, P{ L"Lyrics", L"opt.lyrics" }, P{ L"LyricsWords", L"opt.lyricswords" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
                 OnToggle(root, p + name, L"widget", key, id);
             OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);
             OnCombo(root, p + L"Quick", [](std::wstring v) { Send(L"widget", 0, L"quickPaste", JsonValue::CreateStringValue(v)); });

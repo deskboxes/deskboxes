@@ -1,5 +1,5 @@
 //! Windows of our own besides the desktop: quick paste (a popup) and the Space preview (a window
-//! with Windows' own caption buttons, frame and snapping, and our title bar). Made when asked for
+//! with Windows' own frame and snapping, and our title bar and buttons). Made when asked for
 //! and gone when closed: neither takes memory or a timer meanwhile. Behind both is Windows' own
 //! material (Acrylic, Mica) where Windows has it, else a plain background.
 
@@ -19,8 +19,48 @@ pub enum Kind {
     Window,
 }
 
-/// Our title bar's height, DIPs.
+/// Our title bar's height, DIPs, and a caption button's width. The buttons are as tall as the bar:
+/// Windows' own would be 30 whatever it is (so the window has no `WS_SYSMENU`, which brings them).
 pub const TITLE_H: f32 = 40.0;
+const CAPTION_W: f32 = 46.0;
+
+/// Minimize, maximize and close.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Caption {
+    Min,
+    Max,
+    Close,
+}
+
+impl Caption {
+    /// Where each is in a window `w` wide, DIPs.
+    pub fn all(w: f32) -> [(Caption, deskboxes_core::Rect); 3] {
+        let at = |i: f32| deskboxes_core::Rect::new(w - i * CAPTION_W, 0.0, CAPTION_W, TITLE_H);
+        [(Caption::Min, at(3.0)), (Caption::Max, at(2.0)), (Caption::Close, at(1.0))]
+    }
+
+    /// What Windows calls it: over `HTMAXBUTTON` it shows its snap layouts.
+    pub fn hit(self) -> u32 {
+        match self {
+            Caption::Min => HTMINBUTTON,
+            Caption::Max => HTMAXBUTTON,
+            Caption::Close => HTCLOSE,
+        }
+    }
+
+    pub fn of(hit: usize) -> Option<Caption> {
+        [Caption::Min, Caption::Max, Caption::Close].into_iter().find(|c| c.hit() as usize == hit)
+    }
+
+    pub fn glyph(self, maximized: bool) -> &'static str {
+        match self {
+            Caption::Min => "\u{E921}",
+            Caption::Max if maximized => "\u{E923}",
+            Caption::Max => "\u{E922}",
+            Caption::Close => "\u{E8BB}",
+        }
+    }
+}
 
 pub struct PaneWin {
     pub hwnd: HWND,
@@ -48,7 +88,7 @@ impl PaneWin {
             });
             let (style, ex) = match kind {
                 Kind::Popup => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST),
-                Kind::Window => (WS_OVERLAPPEDWINDOW, WS_EX_APPWINDOW),
+                Kind::Window => (WS_OVERLAPPEDWINDOW & !WS_SYSMENU, WS_EX_APPWINDOW),
             };
             let hwnd = CreateWindowExW(
                 ex | WS_EX_NOREDIRECTIONBITMAP,
@@ -115,12 +155,24 @@ impl PaneWin {
         }
     }
 
-    /// Where Windows' own caption buttons begin, DIPs from the left.
+    /// Where the caption buttons begin, DIPs from the left.
     pub fn buttons_x(&self) -> f32 {
-        let mut b = RECT::default();
-        let ok = unsafe { DwmGetWindowAttribute(self.hwnd, DWMWA_CAPTION_BUTTON_BOUNDS, &mut b as *mut RECT as _, std::mem::size_of::<RECT>() as u32) }.is_ok();
-        let (w, _) = self.size();
-        if ok && b.right > b.left { b.left as f32 / self.scale() } else { w - 140.0 }
+        Caption::all(self.size().0)[0].1.x
+    }
+
+    pub fn maximized(&self) -> bool {
+        unsafe { IsZoomed(self.hwnd) }.as_bool()
+    }
+
+    /// Does what the caption button says.
+    pub fn press(&self, c: Caption) {
+        unsafe {
+            let _ = match c {
+                Caption::Min => ShowWindow(self.hwnd, SW_MINIMIZE).ok(),
+                Caption::Max => ShowWindow(self.hwnd, if self.maximized() { SW_RESTORE } else { SW_MAXIMIZE }).ok(),
+                Caption::Close => PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)),
+            };
+        }
     }
 }
 
@@ -163,7 +215,7 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-/// A window whose client area goes up under Windows' caption buttons.
+/// A window whose client area goes up to its top edge.
 unsafe fn frame(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match m {
         WM_NCCALCSIZE if w.0 != 0 => {
@@ -191,13 +243,16 @@ unsafe fn frame(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 return Some(LRESULT(HTTOP as isize));
             }
             let (x, y) = (p.x as f32 / s, p.y as f32 / s);
-            let ours = with(|app| app.pane_button_at(h, x, y)).unwrap_or(false);
-            Some(LRESULT(if y < TITLE_H && !ours { HTCAPTION } else { HTCLIENT } as isize))
+            if y >= TITLE_H {
+                return Some(LRESULT(HTCLIENT as isize));
+            }
+            Some(LRESULT(with(|app| app.pane_hit(h, x, y)).unwrap_or(HTCAPTION) as isize))
         }
-        // (The caption buttons light up by this.)
-        WM_NCMOUSELEAVE => {
-            let mut r = LRESULT(0);
-            DwmDefWindowProc(h, m, w, l, &mut r).as_bool().then_some(r)
+        // (The caption buttons are ours: Windows would wait here for the button to come up, and
+        // draw its own.)
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP if Caption::of(w.0).is_some() => {
+            with(|app| app.pane_message(h, m, w, l));
+            Some(LRESULT(0))
         }
         _ => None,
     }
@@ -214,8 +269,13 @@ impl App {
         None
     }
 
-    fn pane_button_at(&self, h: HWND, x: f32, y: f32) -> bool {
-        self.peek.as_ref().is_some_and(|p| p.win.hwnd == h) && self.peek_button_at(x, y).is_some()
+    /// What of a title bar is at (`x`, `y`), as Windows names it.
+    fn pane_hit(&self, h: HWND, x: f32, y: f32) -> u32 {
+        match self.peek_button_at(x, y).filter(|_| self.peek.as_ref().is_some_and(|p| p.win.hwnd == h)) {
+            Some(crate::peek::Btn::Caption(c)) => c.hit(),
+            Some(_) => HTCLIENT,
+            None => HTCAPTION,
+        }
     }
 
     /// The graphics device is gone: these windows were drawn with it.
@@ -255,6 +315,14 @@ pub fn point(l: LPARAM, scale: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_buttons_fill_the_title_bar_to_its_corner() {
+        let all = Caption::all(900.0);
+        assert!(all.iter().all(|(c, r)| r.y == 0.0 && r.h == TITLE_H && Caption::of(c.hit() as usize) == Some(*c)));
+        assert!(all.windows(2).all(|p| p[0].1.right() == p[1].1.x) && all[2].1.right() == 900.0);
+        assert_eq!(Caption::of(HTCAPTION as usize), None);
+    }
 
     #[test]
     fn windows_stay_on_the_screen() {

@@ -180,7 +180,7 @@ Deskboxes makes these network requests:
 - **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), which you can turn off in Settings › Updates.
 - **Usage ping:** only if you turned it on.
 - **Weather widget:** asks [MSN](https://www.msn.com/weather) for the weather at the place you chose, and [Open-Meteo](https://open-meteo.com) if MSN doesn't answer; or Open-Meteo, [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
-- **Lyrics:** off until you turn them on in a Now playing widget. It then sends each song's title, artist and length to [LRCLIB](https://lrclib.net), and the title and artist to NetEase Cloud Music when LRCLIB doesn't have the words.
+- **Lyrics:** off until you turn them on in a Now playing widget. It then sends each song's title, artist and length to [LRCLIB](https://lrclib.net) and [lrc.red](https://lrc.red), and the title and artist to NetEase Cloud Music. With "Word by word" off, the last two are asked only when LRCLIB doesn't have good ones.
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
 - **Stocks widget:** asks nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key (kept encrypted for your Windows account), or Yahoo Finance. It then sends your symbols.
 - **AI usage widget:** off until you allow Claude or Codex. It then reuses their own sign-ins on your PC to ask api.anthropic.com or chatgpt.com how much of your limits is left.

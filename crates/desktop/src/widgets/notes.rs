@@ -329,7 +329,7 @@ impl NoteBox {
     }
 }
 
-fn line_metrics(l: &TextLayout) -> Vec<DWRITE_LINE_METRICS> {
+pub(super) fn line_metrics(l: &TextLayout) -> Vec<DWRITE_LINE_METRICS> {
     unsafe {
         let mut n = 0u32;
         let _ = l.GetLineMetrics(None, &mut n);

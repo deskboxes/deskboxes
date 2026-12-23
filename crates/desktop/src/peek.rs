@@ -10,7 +10,7 @@
 use crate::app::{ctrl_down, App};
 use crate::events::Ev;
 use crate::glide::Glide;
-use crate::panes::{fitted, point, work_at, Kind, PaneWin, TITLE_H};
+use crate::panes::{Caption, fitted, point, work_at, Kind, PaneWin, TITLE_H};
 use crate::widgets::data;
 use crate::widgets::gfx::{alpha, Face};
 use deskboxes_core::snapshot::IconImage;
@@ -53,6 +53,7 @@ enum View {
 pub(crate) enum Btn {
     Open,
     Pin,
+    Caption(Caption),
 }
 
 pub struct Peek {
@@ -68,6 +69,8 @@ pub struct Peek {
     shown: bool,
     pinned: bool,
     hot: Option<Btn>,
+    /// The caption button held down.
+    down: Option<Caption>,
     /// Pictures were read for this many pixels (a bigger window reads them again).
     for_px: (u32, u32),
     wheel: i32,
@@ -133,7 +136,7 @@ impl App {
             Ok(win) => {
                 self.peek = Some(Peek {
                     win, keys, at, path: String::new(), name: String::new(), opens_with: String::new(), gen: 0, view: View::Waiting,
-                    shown: false, pinned: false, hot: None, for_px: (0, 0), wheel: 0, turned: None,
+                    shown: false, pinned: false, hot: None, down: None, for_px: (0, 0), wheel: 0, turned: None,
                 });
                 self.peek_go(at);
             }
@@ -293,6 +296,7 @@ impl App {
         let right = p.win.buttons_x() - 4.0;
         let pin = Rect::new(right - 40.0, 5.0, 36.0, 30.0);
         let mut v = vec![(Btn::Pin, pin)];
+        v.extend(Caption::all(p.win.size().0).map(|(c, r)| (Btn::Caption(c), r)));
         if !p.opens_with.is_empty() {
             let w = self.text_width(&self.peek_open_text(), Face::Text, 12.0, 400) + 44.0;
             if pin.x - 8.0 - w > 120.0 {
@@ -364,11 +368,20 @@ impl App {
                     }
                 }
             }
-            WM_MOUSEMOVE | WM_NCMOUSEMOVE | WM_MOUSELEAVE => {
-                let hot = (m == WM_MOUSEMOVE).then(|| point(l, scale)).and_then(|(x, y)| self.peek_button_at(x, y));
+            WM_MOUSEMOVE | WM_NCMOUSEMOVE | WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                let hot = match m {
+                    WM_MOUSEMOVE => { let (x, y) = point(l, scale); self.peek_button_at(x, y) }
+                    WM_NCMOUSEMOVE => Caption::of(w.0).map(Btn::Caption),
+                    _ => None,
+                };
                 let p = self.peek.as_mut()?;
+                // (Held down, and off it: let go, as Windows' own.)
+                if hot != p.down.map(Btn::Caption) {
+                    p.down = None;
+                }
                 if std::mem::replace(&mut p.hot, hot) != hot {
-                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: p.win.hwnd, dwHoverTime: 0 };
+                    let outside = if m == WM_NCMOUSEMOVE { TME_NONCLIENT } else { Default::default() };
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | outside, hwndTrack: p.win.hwnd, dwHoverTime: 0 };
                     unsafe {
                         let _ = TrackMouseEvent(&mut t);
                     }
@@ -378,10 +391,28 @@ impl App {
                     return None;
                 }
             }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+                self.peek.as_mut()?.down = Caption::of(w.0);
+                self.peek_draw();
+            }
+            WM_NCLBUTTONUP => {
+                let p = self.peek.as_mut()?;
+                let c = p.down.take().filter(|c| Caption::of(w.0) == Some(*c));
+                if let Some(c) = c {
+                    p.win.press(c);
+                }
+                self.peek_draw();
+            }
+            // (The buttons are quiet while another window is in front.)
+            WM_ACTIVATE => {
+                self.peek_draw();
+                return None;
+            }
             WM_LBUTTONUP => {
                 let (x, y) = point(l, scale);
                 match self.peek_button_at(x, y)? {
                     Btn::Open => self.peek_open_file(),
+                    Btn::Caption(_) => {}
                     Btn::Pin => {
                         let p = self.peek.as_mut()?;
                         p.pinned = !p.pinned;
@@ -454,7 +485,9 @@ impl App {
             View::Page { turn, .. } => crate::glide::drawn("page", turn.shown()),
             _ => {}
         }
-        let end = buttons.first().map_or(w, |b| b.1.x);
+        let end = buttons.iter().map(|b| b.1.x).fold(w, f32::min);
+        let (down, maximized) = (p.down, p.win.maximized());
+        let front = unsafe { GetForegroundWindow() } == p.win.hwnd;
         let icon = p.keys.get(p.at).and_then(|k| self.items.get(k)).and_then(|i| self.bitmaps.get(&i.icon)).cloned();
         let res = p.win.draw(&self.gpu, |dc| {
             let mut x = 14.0;
@@ -465,6 +498,18 @@ impl App {
             self.text(dc, name, Face::Text, 12.0, 400, x, 24.5, 0.0, end - x - 12.0, look.fg)?;
             for (b, at) in &buttons {
                 let over = hot == Some(*b);
+                if let Btn::Caption(c) = b {
+                    let held = down == Some(*c);
+                    let red = r::rgba(0xC4, 0x2B, 0x1C, if held { 0.9 } else { 1.0 });
+                    let (back, ink) = match c {
+                        Caption::Close if over => (red, r::rgba(255, 255, 255, 1.0)),
+                        _ if over => (alpha(look.fg, if held { 0.06 } else { 0.10 }), look.fg),
+                        _ => (alpha(look.fg, 0.0), if front { look.fg } else { look.fg3 }),
+                    };
+                    r::fill_rect(dc, r::rect(at.x, at.y, at.w, at.h), back)?;
+                    self.glyph(dc, c.glyph(maximized), 10.0, at.x + at.w / 2.0, at.y + at.h / 2.0, ink)?;
+                    continue;
+                }
                 let on = *b == Btn::Pin && pinned;
                 if over || on || *b == Btn::Open {
                     r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 4.0, alpha(look.fg, if over { 0.10 } else { 0.05 }))?;
@@ -475,6 +520,7 @@ impl App {
                         self.glyph(dc, "\u{E8A7}", 13.0, at.x + 16.0, mid, look.fg)?;
                         self.text(dc, &open, Face::Text, 12.0, 400, at.x + 32.0, mid + 4.5, 0.0, at.w - 36.0, look.fg)?;
                     }
+                    Btn::Caption(_) => {}
                     Btn::Pin => self.glyph(dc, if pinned { "\u{E77A}" } else { "\u{E718}" }, 14.0, at.x + at.w / 2.0, mid, if on { look.accent } else { look.fg })?,
                 }
             }

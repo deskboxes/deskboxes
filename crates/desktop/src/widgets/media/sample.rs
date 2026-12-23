@@ -1,7 +1,8 @@
 //! (Tests: `DBX_MEDIA_SAMPLE` = a folder with `song.json` (title, artist, app, pos and end in ms,
-//! playing), `cover.png`, and what the lyrics library would say to a song's name (`answer.json`) and
-//! to a search (`search.json`), plays that song instead of looking at what the PC plays, and asks
-//! nobody.)
+//! playing), `cover.png`, and what the lyrics libraries would say: LRCLIB to a song's name
+//! (`answer.json`) and to a search (`search.json`), lrc.red a file of words (`words.ttml`). It plays
+//! that song instead of looking at what the PC plays, and asks nobody. `skips` in `song.json`:
+//! [after ms, to ms] each, as the song is skipped in.)
 
 use super::super::data::{decode_bytes, post_widget, Got};
 use super::{unix_ms, Playing};
@@ -39,11 +40,20 @@ pub(super) fn play() -> bool {
             at: unix_ms(),
             end: s["end"].as_i64().unwrap_or(0),
             start: 0,
+            brief: false,
         };
         std::thread::spawn(move || {
             let _com = deskboxes_shell::com_mta();
             let art = dir().and_then(|d| std::fs::read(d.join("cover.png")).ok()).and_then(|b| decode_bytes(&b, (640, 640)).ok());
-            post_widget(Got::Media { now: Some(now), art: Some(art) });
+            post_widget(Got::Media { now: Some(now.clone()), art: Some(art) });
+            // (A skip as players tell of it: paused at the new place, then playing again.)
+            for skip in s["skips"].as_array().into_iter().flatten() {
+                std::thread::sleep(std::time::Duration::from_millis(skip[0].as_u64().unwrap_or(1_000)));
+                let to = Playing { pos: skip[1].as_i64().unwrap_or(0), at: unix_ms(), playing: false, brief: true, ..now.clone() };
+                post_widget(Got::Media { now: Some(to.clone()), art: None });
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                post_widget(Got::Media { now: Some(Playing { at: unix_ms(), playing: true, brief: false, ..to }), art: None });
+            }
         });
     });
     true
@@ -51,6 +61,17 @@ pub(super) fn play() -> bool {
 
 /// The library's answer (None: no sample; an empty one: it knows no such song).
 pub(super) fn answer(url: &str) -> Option<Value> {
-    dir()?;
+    let file = dir()?.join("words.ttml");
+    if url.contains("music.163") {
+        return Some(Value::Null);
+    }
+    if url.ends_with(".ttml") {
+        return Some(Value::String(std::fs::read_to_string(file).unwrap_or_default()));
+    }
+    if url.contains("lrc.red") {
+        let s = json("song.json").unwrap_or_default();
+        let one = serde_json::json!({ "track_name": s["title"], "artist_name": s["artist"], "duration": s["end"].as_i64().unwrap_or(0) / 1000, "timing_type": "word", "lyricsUrl": "https://lrc.red/s/sample.ttml" });
+        return Some(serde_json::json!({ "results": if file.exists() { vec![one] } else { vec![] } }));
+    }
     Some(json(if url.contains("/api/search?") { "search.json" } else { "answer.json" }).unwrap_or_default())
 }
