@@ -1060,6 +1060,11 @@ pub fn caret_x(l: &TextLayout, pos: u32) -> f32 {
     }
 }
 
+/// The box around what a text draws, from where it is drawn.
+pub fn text_ink(l: &TextLayout) -> RectF {
+    list::ink(l)
+}
+
 /// UTF-16 caret position nearest to `x` (relative to the layout's origin).
 pub fn caret_at(l: &TextLayout, x: f32) -> u32 {
     unsafe {

@@ -98,10 +98,6 @@ const T_SETTINGS_SYNC: usize = 64;
 const T_PRIORITY: usize = 66;
 /// File types changed a moment ago (`WM_APP_TYPES`).
 const T_TYPES: usize = 68;
-/// The undo bar goes after a while.
-const T_UNDOBAR: usize = 67;
-/// How long the undo bar stays (ms).
-const UNDOBAR_MS: u32 = 8000;
 /// Something that went wrong unseen, said once Deskboxes is up (one dialog at a time).
 pub enum Notice {
     /// The layout couldn't be read: started without boxes; the file kept as this.
@@ -303,11 +299,13 @@ pub struct Motion {
     pub other: bool,
     /// Widgets moving each by itself: only they are drawn.
     pub widgets: Vec<u32>,
+    /// The undo bar, by itself as well.
+    pub undo_bar: bool,
 }
 
 impl Motion {
     pub fn any(&self) -> bool {
-        self.other || !self.widgets.is_empty()
+        self.other || self.undo_bar || !self.widgets.is_empty()
     }
 }
 
@@ -896,7 +894,8 @@ pub struct App {
     /// The folder box whose title the pointer is on (its path shows as a tooltip).
     pub folder_title_hover: Option<u32>,
     /// The undo bar at the bottom of the screen: the named change it offers to undo, since.
-    pub undo_bar: Option<(&'static str, Instant)>,
+    pub undo_bar: Option<crate::undobar::UndoBar>,
+    pub undo_fonts: Option<crate::undobar::Fonts>,
     /// Every frame's draw time (ms), for the stats and the diagnostics overlay.
     pub draw_times: Vec<f32>,
     pub frame_marks: std::collections::VecDeque<Instant>,
@@ -1916,6 +1915,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         moved: Motion::default(),
         template_pending,
         undo_bar: None,
+        undo_fonts: None,
         folder_title_hover: None,
         settings_undo: None,
         notices,
@@ -3269,7 +3269,7 @@ impl App {
 
     /// What is animating (keeps the frame clock running).
     pub fn motion(&self) -> Motion {
-        Motion { other: self.animating_other(), widgets: self.widgets_moving() }
+        Motion { other: self.animating_other(), widgets: self.widgets_moving(), undo_bar: self.undo_bar_moving() }
     }
 
     /// Whether anything but widgets moving each by itself is animating.
@@ -3288,7 +3288,6 @@ impl App {
             || self.highlight_animating()
             || self.tuck_animating()
             || self.privacy_animating()
-            || self.undo_bar.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < 0.2)
             || self.above_animating()
             || self.pages_animating()
             || self.scroll_animating()
@@ -7568,42 +7567,8 @@ impl App {
         self.invalidate();
     }
 
-    /// A big change (named `what`, as `History::label_last`) was made: a bar at the bottom of the
-    /// screen offers to undo it for a few seconds.
-    pub fn offer_undo(&mut self, what: &'static str) {
-        if undo_names(what).is_none() || self.hist.next_label(true) != Some(what) {
-            return;
-        }
-        self.undo_bar = Some((what, Instant::now()));
-        unsafe {
-            SetTimer(Some(self.msg_hwnd), T_UNDOBAR, UNDOBAR_MS, None);
-        }
-        self.invalidate();
-    }
-
-    /// The undo bar, while what it offers is still the next undo.
-    pub fn undo_bar_shown(&self) -> Option<&'static str> {
-        self.undo_bar.map(|(w, _)| w).filter(|w| self.hist.next_label(true) == Some(*w))
-    }
-
-    /// The undo bar's place: the bottom middle of the screen in use (`text_w`: its text's width).
-    pub fn undo_bar_rect(&self, text_w: f32) -> Rect {
-        let w = (text_w + 120.0).round();
-        let mut bar = Rect::new((self.work.x + (self.work.w - w) / 2.0).round(), (self.work.bottom() - 64.0).round(), w, 40.0);
-        if self.pill_shown() {
-            let pill = self.pill_rect();
-            let panel = self.panel_layout();
-            for avoid in [Some(pill), panel.map(|p| p.frame)].into_iter().flatten() {
-                if bar.inflate(8.0).intersects(&avoid) {
-                    bar.y = avoid.y - bar.h - 12.0;
-                }
-            }
-        }
-        bar.clamp_into(&self.work)
-    }
-
-    fn undo(&mut self) {
-        self.undo_bar = None;
+    pub fn undo(&mut self) {
+        self.undo_bar_go();
         match self.hist.undo(&mut self.layout) {
             Some(Step::Layout) => self.layout_restored(),
             Some(Step::Files(s)) => self.run_file_step(s, true),
@@ -8121,9 +8086,7 @@ impl App {
     fn on_lbutton_down(&mut self, p: Pt, dbl: bool) {
         let first_title = self.pressed_roll_header.take();
         self.hide_tip();
-        if self.undo_bar_hit(p) {
-            self.undo();
-            self.invalidate();
+        if self.undo_bar_down(p) {
             return;
         }
         // A press: any let-go of this button still to be swallowed was lost (`page_button_up`).
@@ -8279,6 +8242,9 @@ impl App {
     }
 
     fn on_mouse_move(&mut self, p: Pt) -> After {
+        // (On the undo bar the pointer is on nothing below it. What is dragged goes under it.)
+        let free = matches!(self.drag, Drag::None) && !self.widget_held() && !self.pill_moving();
+        let p = if self.undo_bar_pointer(free.then_some(p)) { Pt { x: -1.0e6, y: -1.0e6 } } else { p };
         if self.pill_drag_move(p) {
             self.set_cursor(p, &Hit::Empty);
             return After::None;
@@ -8695,6 +8661,9 @@ impl App {
     }
 
     fn on_lbutton_up(&mut self, p: Pt) {
+        if self.undo_bar_up(p) {
+            return;
+        }
         if self.page_button_up(false) || self.pill_moving() {
             return;
         }
@@ -10022,6 +9991,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_SETCURSOR if is_surface => Some(LRESULT(1)),
             WM_MOUSELEAVE if is_surface => {
                 app.tracking_leave = false;
+                app.undo_bar_pointer(None);
                 app.no_reveal = None;
                 app.update_hdr_btn(Pt { x: -1.0e6, y: -1.0e6 }, None);
                 app.hide_tip();
@@ -10274,10 +10244,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_HDRCHECK => app.hdr_check(),
                     T_TIP => app.tip_due(),
                     T_BTNTIP => app.btn_tip_due(),
-                    T_UNDOBAR => {
-                        app.undo_bar = None;
-                        app.invalidate();
-                    }
+                    crate::undobar::T_UNDOBAR => app.undo_bar_due(),
                     T_ABOVE => {
                         app.corner_tick();
                         app.above_check_foreground();

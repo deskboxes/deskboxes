@@ -144,9 +144,13 @@ A wide page is never touched. Text wraps; it is not cut off, except names that c
 
 ## Dependent settings
 
-- One setting that depends on another is disabled and stays in its place (Band darkness).
-- A group that depends on one switch is left out while it is off (a widget's background).
-- A feature that is off keeps its settings visible.
+- A setting that another one locks stays in its place, grayed out, and says what it needs: "Set “Size”
+  to “Large” first" (Lyrics). Never leave it out, and never leave one on that does nothing.
+- `Need need(locked, why);` does it for every card made while it lives; the outermost reason counts.
+  The reasons: `NeedOn`, `NeedOff`, `NeedPick`, `NeedNot`, `NeedAbove`, `NeedBelow`, with the other
+  setting's title key (and the page it is on, when that is another one).
+- Left out are only what this PC or this thing does not have: other screens, a group's rows for a box
+  that is in none, a saved key to remove. A button that only opens a page is never locked.
 
 ## Words, tooltips and dialogs
 

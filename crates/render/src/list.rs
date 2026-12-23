@@ -437,7 +437,7 @@ struct Op {
 
 /// The box around a text's ink, from where it is drawn. Kept while it is being drawn (measured
 /// once: that walks its glyphs).
-fn ink(l: &TextLayout) -> RectF {
+pub(crate) fn ink(l: &TextLayout) -> RectF {
     let key = l.as_raw() as u64;
     INK.with(|k| {
         let mut k = k.borrow_mut();

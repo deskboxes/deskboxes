@@ -67,6 +67,7 @@ mod telemetry;
 mod template;
 mod transfer;
 mod uia;
+mod undobar;
 mod views;
 mod wallcache;
 mod widgets;

@@ -458,6 +458,7 @@ impl App {
         self.step_blend(t);
         self.update_highlights(t);
         self.widgets_before_frame();
+        self.undo_bar_step();
         let cover_tick = self.views.covers.fx.get_mut().tick();
         let full = crate::anim::take_full();
         let damage = std::mem::take(&mut self.wid.damage);
@@ -478,7 +479,7 @@ impl App {
         }
         self.views.covers.fx.get_mut().trim_covers(cover_tick);
         self.release_faded_photos(t);
-        let widgets_only = !self.moved.other && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
+        let widgets_only = !self.moved.other && !self.undo_bar_sliding() && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
         let weather = self.weather_animating();
         let pace = if widgets_only {
             crate::anim::Pace::widgets(weather, self.widget_animation_monitor())
@@ -539,6 +540,7 @@ impl App {
             self.shown_widgets()
                 .filter(|w| damage.contains(&w.id) || now.widgets.contains(&w.id) || self.moved.widgets.contains(&w.id))
                 .map(|w| w.id as u64)
+                .chain((now.undo_bar || self.moved.undo_bar).then_some(crate::undobar::PART))
                 .collect(),
         )
     }
@@ -571,7 +573,10 @@ impl App {
         let (mut t_prep, mut t_beside) = (0.0, 0.0);
         *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
         let mut res = match &parts {
-            Some(p) => surf.redo(&self.gpu, self.scale, p, |dc, id| self.paint_widget_part(dc, id as u32)),
+            Some(p) => surf.redo(&self.gpu, self.scale, p, |dc, id| match id {
+                crate::undobar::PART => self.paint_undo_bar_now(dc),
+                id => self.paint_widget_part(dc, id as u32),
+            }),
             None => Ok(None),
         };
         if let Ok(None) = res {
@@ -1174,30 +1179,6 @@ impl App {
         Ok(())
     }
 
-    /// The undo bar: what was done and Undo, at the bottom of the screen, sliding up and fading in.
-    fn paint_undo_bar(&self, dc: &Dc) -> r::R<()> {
-        let (Some(what), Some((_, t0))) = (self.undo_bar_shown(), self.undo_bar) else { return Ok(()) };
-        let Some((text_s, _, _)) = crate::app::undo_names(what) else { return Ok(()) };
-        let a = if crate::pages::windows_animates() { ease_out((t0.elapsed().as_secs_f32() / 0.2).min(1.0)) } else { 1.0 };
-        let (bg, fg) = if self.light { (rgba(0xF9, 0xF9, 0xF9, 0.96), rgba(0, 0, 0, 0.88)) } else { (rgba(0x2C, 0x2C, 0x2C, 0.96), rgba(255, 255, 255, 0.95)) };
-        let text = self.gpu.label(&self.tip_tf, deskboxes_i18n::t(self.lang, text_s), 360.0, 16.0, 0, false)?;
-        let button = self.gpu.label(&self.tip_tf_bold, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::UndoBarButton), 120.0, 16.0, 0, false)?;
-        let bar = self.undo_bar_rect(r::text_width(&text).ceil()).offset(0.0, (1.0 - a) * 12.0);
-        r::push_layer(dc, rf(bar.inflate(8.0)), a)?;
-        let res = (|| {
-            r::fill_round(dc, rf(bar), 8.0, bg)?;
-            r::stroke_round(dc, rf(bar.inflate(-0.5)), 8.0, rgba(128, 128, 128, 0.28), 1.0)?;
-            let glyph = self.gpu.label(&self.glyph_tf, "\u{E7A7}", 16.0, 16.0, 1, true)?;
-            r::draw_text(dc, &glyph, bar.x + 14.0, bar.y + 12.0, fg)?;
-            r::draw_text(dc, &text, bar.x + 40.0, bar.y + (bar.h - r::text_height(&text)) / 2.0, fg)?;
-            let acc = crate::app::accent();
-            let ac = if self.light { rgba(acc.0 / 2, acc.1 / 2, acc.2 / 2, 1.0) } else { rgba(acc.0.saturating_add(70), acc.1.saturating_add(70), acc.2.saturating_add(70), 1.0) };
-            r::draw_text(dc, &button, bar.right() - 16.0 - r::text_width(&button), bar.y + (bar.h - r::text_height(&button)) / 2.0, ac)
-        })();
-        r::pop_layer(dc);
-        res
-    }
-
     /// Our icons dragged over a folder box: "Move to <folder>" (Ctrl: "Copy to") under the
     /// pointer, as Explorer says it, since that moves the files themselves.
     fn paint_folder_drop(&self, dc: &Dc) -> r::R<()> {
@@ -1212,14 +1193,6 @@ impl App {
         let s = deskboxes_i18n::t(self.lang, if copy { deskboxes_i18n::S::DropCopyTo } else { deskboxes_i18n::S::DropMoveTo }).replace("%1", &name);
         let shown = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap_or_else(Instant::now);
         self.paint_tip_card(dc, &s, "", Pt { x: cur.x + 14.0, y: cur.y + 22.0 }, shown)
-    }
-
-    /// Whether `p` is on the undo bar.
-    pub fn undo_bar_hit(&self, p: Pt) -> bool {
-        let Some(what) = self.undo_bar_shown() else { return false };
-        let Some((text_s, _, _)) = crate::app::undo_names(what) else { return false };
-        let Ok(text) = self.gpu.label(&self.tip_tf, deskboxes_i18n::t(self.lang, text_s), 360.0, 16.0, 0, false) else { return false };
-        self.undo_bar_rect(r::text_width(&text).ceil()).contains(p)
     }
 
     /// An icon's tooltip as Windows 11 draws one: a small rounded card under the pointer with the
