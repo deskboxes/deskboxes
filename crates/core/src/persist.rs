@@ -58,10 +58,13 @@ pub fn load_settings(path: &Path) -> Settings {
         }
     }
     let mut s: Settings = match read {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
-            keep_unreadable(path);
-            Settings::default()
-        }),
+        Ok(b) => match crate::tidy::settings(&b) {
+            Some((s, true)) => s,
+            some => {
+                keep_unreadable(path);
+                some.map(|(s, _)| s).unwrap_or_default()
+            }
+        },
         Err(e) => {
             if e.kind() != std::io::ErrorKind::NotFound {
                 *SETTINGS_UNREAD.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_path_buf());
@@ -107,13 +110,20 @@ pub fn load_layout_checked(dir: &Path, topology: &str) -> Result<Option<MonitorL
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
+    read_layout(&b).map(Some)
+}
+
+/// A layout file's contents, read.
+pub fn read_layout(b: &[u8]) -> Result<MonitorLayout, String> {
     // Escaped JSON names can also spell "widget" in a layout supplied by another tool.
     let l: Layout = if b.windows(8).any(|w| w == b"\"widget\"") || b.windows(2).any(|w| w == br"\u") {
-        let mut v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
-        widgets_out_of_boxes(&mut v["monitor"]);
+        let mut v: serde_json::Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
+        if let Some(m) = v.get_mut("monitor") {
+            widgets_out_of_boxes(m);
+        }
         serde_json::from_value(v).map_err(|e| e.to_string())?
     } else {
-        serde_json::from_slice(&b).map_err(|e| e.to_string())?
+        serde_json::from_slice(b).map_err(|e| e.to_string())?
     };
     if l.schema != LAYOUT_SCHEMA {
         return Err(format!("schema {} (this version reads {LAYOUT_SCHEMA})", l.schema));
@@ -127,7 +137,8 @@ pub fn load_layout_checked(dir: &Path, topology: &str) -> Result<Option<MonitorL
             b.own_folders();
         }
     }
-    Ok(Some(m))
+    m.tidy();
+    Ok(m)
 }
 
 /// Deskboxes 0.1.9's test builds kept a widget as a box with a `widget` field: each such box

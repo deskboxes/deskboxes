@@ -206,13 +206,23 @@ pub struct BoxStyle {
     /// Tint color; `None` = the theme's Mica tint.
     pub color: Option<Rgba>,
     /// Background opacity 0..1 (tint strength over the blurred wallpaper).
+    #[serde(deserialize_with = "opacity")]
     pub opacity: f32,
     /// Blur radius in DIPs (Mica uses a large blur).
+    #[serde(deserialize_with = "blur")]
     pub blur: f32,
     /// Title text color; `None` = theme.
     pub title_color: Option<Rgba>,
     /// Color for the selected tab when the tab has no explicit color.
     pub tab_accent: Option<Rgba>,
+}
+
+fn opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    crate::tidy::number_or(d, 0.6)
+}
+
+fn blur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    crate::tidy::number_or(d, 60.0)
 }
 
 impl Default for BoxStyle {
@@ -843,7 +853,9 @@ impl Widget {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenInfo {
+    #[serde(deserialize_with = "crate::tidy::number")]
     pub w: f32,
+    #[serde(deserialize_with = "crate::tidy::number")]
     pub h: f32,
     pub work: Rect,
     pub cols: i32,

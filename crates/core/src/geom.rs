@@ -10,9 +10,13 @@ pub struct Pt {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
+    #[serde(deserialize_with = "crate::tidy::number")]
     pub x: f32,
+    #[serde(deserialize_with = "crate::tidy::number")]
     pub y: f32,
+    #[serde(deserialize_with = "crate::tidy::number")]
     pub w: f32,
+    #[serde(deserialize_with = "crate::tidy::number")]
     pub h: f32,
 }
 

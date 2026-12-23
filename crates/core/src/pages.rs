@@ -293,12 +293,12 @@ pub fn find_tab(l: &MonitorLayout, tab: u32) -> Option<(u32, u32, usize)> {
     all_boxes(l).find_map(|(p, b)| b.tabs.iter().position(|t| t.id == tab).map(|i| (p, b.id, i)))
 }
 
-/// Icons placed on the other pages.
+/// Icons placed on the other pages. (What a folder box holds is no desktop icon.)
 pub fn parked_keys(l: &MonitorLayout) -> HashSet<ItemKey> {
     let mut s = HashSet::new();
     for c in l.parked.values() {
         s.extend(c.loose.keys().cloned());
-        for b in &c.boxes {
+        for b in c.boxes.iter().filter(|b| !b.is_folder()) {
             for t in &b.tabs {
                 s.extend(t.items.iter().cloned());
             }
