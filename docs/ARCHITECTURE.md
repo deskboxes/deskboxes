@@ -378,7 +378,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     app and its repository (MET Norway requires one). A weather or price key includes the source, so another
     source's data is never shown as this one's; a change of source empties both caches.
 - **Clipboard:** cut/copy through the shell's verbs (host) or `SHCreateDataObject` with `Preferred DropEffect`.
-  `AddClipboardFormatListener` tracks cut state to ghost those icons. Paste uses the background menu's `paste` verb.
+  `AddClipboardFormatListener` tracks cut state to ghost those icons. Ctrl+V copies or moves the files itself
+  (undoable, into the box or folder box in use); the menu's Paste uses the background menu's `paste` verb.
 - **UI Automation:** each surface implements `IRawElementProviderSimple` with a fragment root. Items are list items
   with name, selection and invoke patterns. Phase 1 is basic; Phase 2 completes it.
 

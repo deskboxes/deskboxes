@@ -162,7 +162,11 @@ fn create_device(or_software: bool) -> R<(ID3D11Device, bool)> {
     unsafe {
         let mut dev: Option<ID3D11Device> = None;
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        let hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
+        let mut hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
+        // (Long checks: not on the user's GPU.)
+        if cfg!(debug_assertions) && std::env::var_os("DESKBOXES_WARP").is_some() {
+            hw = Err(windows::Win32::Foundation::E_FAIL.into());
+        }
         let software = hw.is_err();
         if software {
             if !or_software {

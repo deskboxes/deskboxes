@@ -10286,6 +10286,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         let _ = app.worker.send(if all || dirs.is_empty() { Req::Scan } else { Req::ScanDirs(dirs.into_iter().collect()) });
                     }
                     T_EXIT => {
+                        #[cfg(all(debug_assertions, feature = "settings-check"))]
+                        if let Some(dir) = app.args.profile.clone().filter(|d| app.args.window && d.join("combos.json").is_file()) {
+                            app.check_combos(&dir);
+                        }
                         #[cfg(all(debug_assertions, feature = "settings-art"))]
                         if app.args.window && app.args.desktop_dir.is_some() {
                             if let Some(dir) = app.args.profile.clone().filter(|d| d.join("frames.json").is_file()) {
@@ -10935,6 +10939,11 @@ fn take_foreground(frame: HWND, edit: HWND) {
 fn rename_line_px(h: HWND) -> i32 {
     let v = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as i32;
     if v > 0 { v } else { 16 }
+}
+
+#[cfg(all(debug_assertions, feature = "settings-check"))]
+mod combos {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/checks/combos.rs"));
 }
 
 /// Typing with right Alt held, as Windows sends it (Ctrl+Alt), into a hidden text box.
