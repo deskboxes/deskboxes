@@ -370,6 +370,8 @@ pub struct Hour {
     pub temp: f32,
     pub code: u32,
     pub day: bool,
+    /// How likely rain or snow is, %.
+    pub rain: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -381,29 +383,49 @@ pub struct Day {
     pub rain: f32,
 }
 
+/// The rest of what a source says about now (None: it does not say).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Details {
+    pub feels: Option<f32>,
+    /// %.
+    pub humidity: Option<f32>,
+    /// km/h, or mph with °F.
+    pub wind: Option<f32>,
+    /// Where the wind comes from, in degrees (0 = north).
+    pub wind_from: Option<f32>,
+    /// Today's highest.
+    pub uv: Option<f32>,
+    /// Minutes after midnight there.
+    pub sunrise: Option<u32>,
+    pub sunset: Option<u32>,
+}
+
 /// The weather at a place: now, the next hours and the next days.
 #[derive(Clone, Debug, Default)]
 pub struct Weather {
     pub temp: f32,
     pub code: u32,
     pub day: bool,
+    /// What the source calls it, in the user's language ("" = named by its code).
+    pub text: String,
+    pub more: Details,
     pub hours: Vec<Hour>,
     pub days: Vec<Day>,
 }
 
 /// The weather at (`lat`, `lon`) (`tz` its time zone) from `from`, in °F (`f`) or °C.
-pub fn fetch_weather(key: String, gen: u64, from: super::sources::WeatherFrom, lat: f64, lon: f64, f: bool, tz: String) {
+pub fn fetch_weather(key: String, gen: u64, from: super::sources::WeatherFrom, lat: f64, lon: f64, f: bool, tz: String, lang: &'static str) {
     let key_fail = key.clone();
     if std::thread::Builder::new()
         .name("weather-fetch".into())
         .spawn(move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::sources::weather(&from, lat, lon, f, &tz)))
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::sources::weather(&from, lat, lon, f, &tz, lang)))
                 .unwrap_or_else(|_| Err("weather fetch panicked".into()));
             match &res {
-                Ok(w) => log::info!("weather from {}: {} hours, {} days", from.log_name(), w.hours.len(), w.days.len()),
+                Ok((w, by)) => log::info!("weather from {by}: {} hours, {} days", w.hours.len(), w.days.len()),
                 Err(e) => log::warn!("weather: {e}"),
             }
-            post(Got::Weather { key, gen, res });
+            post(Got::Weather { key, gen, res: res.map(|(w, _)| w) });
         })
         .is_err()
     {

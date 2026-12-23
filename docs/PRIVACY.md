@@ -81,7 +81,7 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 | What | Where to | When |
 | --- | --- | --- |
 | Update check, downloading an update | GitHub | Once a day; turn it off in Settings › Updates |
-| Weather widget | [Open-Meteo](https://open-meteo.com), or the source chosen in Settings › Widgets › Data sources: [MET Norway](https://api.met.no) or an Open-Meteo server you name | While the widget is used; it sends the position of the place you chose |
+| Weather widget | [MSN](https://www.msn.com/weather) (Microsoft), and [Open-Meteo](https://open-meteo.com) when MSN does not answer; or the source chosen in Settings › Widgets › Data sources: Open-Meteo, [MET Norway](https://api.met.no) or an Open-Meteo server you name | While the widget is used; it sends the position of the place you chose |
 | City search (clock and weather widgets) | Open-Meteo | When you search; it sends what you type |
 | Stocks widget | Nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key, or Yahoo Finance | While the widget is used; it sends your symbols (and the key, to its own source) |
 
@@ -89,7 +89,7 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 
 - Each source sees your internet address and the app's name and version (`Deskboxes/<version> (+https://github.com/deskboxes/deskboxes)`), as any website does. These requests keep no cookies and do not follow redirects, so nothing goes to another server.
 - A stock data key goes in a request header and only to its own source's server. Windows DPAPI encrypts it for your Windows account in `%APPDATA%\Deskboxes\settings.json` (a key typed in an older version is encrypted at the next start). It is never written to the logs and is left out of exports. Importing a layout keeps the keys you have.
-- Twelve Data's, Finnhub's and Yahoo's own privacy policies apply to what they receive. Yahoo's stock data is not an official service.
+- Microsoft's, Twelve Data's, Finnhub's and Yahoo's own privacy policies apply to what they receive. MSN's weather and Yahoo's stock data are not official services for apps and can stop working.
 
 ## Widgets
 

@@ -1,10 +1,11 @@
 //! Where the weather and stock widgets get what they show (Settings › Widgets › Data sources):
-//! the weather from Open-Meteo (the default), MET Norway or the user's own Open-Meteo server;
+//! the weather from MSN (the default: what Windows' own taskbar shows, with Open-Meteo asked when
+//! MSN does not answer), Open-Meteo, MET Norway or the user's own Open-Meteo server;
 //! prices from Twelve Data or Finnhub (each with the user's own free key) or Yahoo Finance.
 //! Nothing is asked of a stock source until the user picks one. Requests carry no cookies and
 //! are never redirected; a key goes in a header (not the address), to that source's host only.
 
-use super::data::{enc, Day, Hour, Quote, Weather};
+use super::data::{enc, Day, Details, Hour, Quote, Weather};
 use deskboxes_core::{cal, SourceSettings};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -13,12 +14,18 @@ use std::time::{Duration, Instant};
 
 const OPEN_METEO: &str = "https://api.open-meteo.com";
 const MET: &str = "api.met.no";
+/// MSN's weather is no public service: it can stop answering (then Open-Meteo is asked), and this
+/// key can stop working.
+const MSN: &str = "api.msn.com";
+const MSN_KEY: &str = "UhJ4G66OjyLbn9mXARgajXLiLw6V75sHnfpU60aJBB";
 const TWELVE: &str = "api.twelvedata.com";
 const FINNHUB: &str = "finnhub.io";
 
 /// Where the weather comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WeatherFrom {
+    /// MSN, and Open-Meteo when that fails.
+    Msn,
     /// Open-Meteo, or a server of the user's running it (its address: "https://host[:port][/path]").
     OpenMeteo(String),
     MetNo,
@@ -29,7 +36,8 @@ impl WeatherFrom {
         match s.weather.as_str() {
             "metno" => Ok(WeatherFrom::MetNo),
             "custom" => custom_base(&s.weather_url).map(WeatherFrom::OpenMeteo),
-            _ => Ok(WeatherFrom::OpenMeteo(OPEN_METEO.into())),
+            "openmeteo" => Ok(WeatherFrom::OpenMeteo(OPEN_METEO.into())),
+            _ => Ok(WeatherFrom::Msn),
         }
     }
 
@@ -37,6 +45,7 @@ impl WeatherFrom {
     pub fn id(s: &SourceSettings) -> String {
         match s.weather.as_str() {
             "metno" => "metno".into(),
+            "openmeteo" => "openmeteo".into(),
             "custom" => format!("custom {}", s.weather_url.trim()),
             _ => String::new(),
         }
@@ -54,6 +63,7 @@ impl WeatherFrom {
     /// Safe description for logs (host only for custom servers, never path/credentials).
     pub fn log_name(&self) -> String {
         match self {
+            WeatherFrom::Msn => "MSN".into(),
             WeatherFrom::MetNo => "MET Norway".into(),
             WeatherFrom::OpenMeteo(u) if u == OPEN_METEO => "Open-Meteo".into(),
             WeatherFrom::OpenMeteo(u) => format!("Open-Meteo ({})", host_of(u).unwrap_or("custom")),
@@ -279,9 +289,26 @@ fn offset(tz: &str, utc_ms: i64) -> i64 {
 
 // ------------------------------------------------------------------ the weather
 
-/// The weather at (`lat`, `lon`) (in °F when `f`), the place's time zone `tz`.
-pub fn weather(from: &WeatherFrom, lat: f64, lon: f64, f: bool, tz: &str) -> Result<Weather, String> {
+/// The weather at (`lat`, `lon`) (in °F when `f`), the place's time zone `tz`, its words in `lang`
+/// ("en", "pl"); and who gave it.
+pub fn weather(from: &WeatherFrom, lat: f64, lon: f64, f: bool, tz: &str, lang: &str) -> Result<(Weather, String), String> {
+    if *from != WeatherFrom::Msn {
+        return ask(from, lat, lon, f, tz, lang).map(|w| (w, from.log_name()));
+    }
+    ask(from, lat, lon, f, tz, lang).map(|w| (w, from.log_name())).or_else(|e| {
+        log::warn!("weather: MSN: {e}; asking Open-Meteo");
+        let next = WeatherFrom::OpenMeteo(OPEN_METEO.into());
+        ask(&next, lat, lon, f, tz, lang).map(|w| (w, next.log_name()))
+    })
+}
+
+fn ask(from: &WeatherFrom, lat: f64, lon: f64, f: bool, tz: &str, lang: &str) -> Result<Weather, String> {
     match from {
+        WeatherFrom::Msn => {
+            let (units, locale) = (if f { "F" } else { "C" }, if lang == "pl" { "pl-pl" } else { "en-us" });
+            let v = get(&format!("https://{MSN}/weather/overview?apikey={MSN_KEY}&lat={lat:.4}&lon={lon:.4}&units={units}&locale={locale}"), MSN, "")?;
+            msn(&v)
+        }
         WeatherFrom::OpenMeteo(base) => open_meteo(base, lat, lon, f),
         WeatherFrom::MetNo => {
             // (MET Norway asks for no more than 4 decimals.)
@@ -295,11 +322,11 @@ pub fn weather(from: &WeatherFrom, lat: f64, lon: f64, f: bool, tz: &str) -> Res
 /// Open-Meteo's forecast (its own or a server of the same kind at `base`).
 fn open_meteo(base: &str, lat: f64, lon: f64, f: bool) -> Result<Weather, String> {
     let host = host_of(base).ok_or("no server address")?;
-    let units = if f { "&temperature_unit=fahrenheit" } else { "" };
+    let units = if f { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" };
     let url = format!(
-        "{base}/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day\
-         &hourly=temperature_2m,weather_code,is_day&forecast_hours=24\
-         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=7&timezone=auto{units}"
+        "{base}/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m\
+         &hourly=temperature_2m,weather_code,is_day,precipitation_probability&forecast_hours=24\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&forecast_days=7&timezone=auto{units}"
     );
     let v = get(&url, host, "")?;
     open_meteo_parse(&v)
@@ -313,13 +340,14 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
     let f32of = |x: &Value| x.as_f64().filter(|v| v.is_finite()).unwrap_or(0.0) as f32;
     let arr = |o: &Value, k: &str| o[k].as_array().cloned().unwrap_or_default();
     let h = &v["hourly"];
-    let (ht, htemp, hcode, hday) = (arr(h, "time"), arr(h, "temperature_2m"), arr(h, "weather_code"), arr(h, "is_day"));
+    let (ht, htemp, hcode, hday, hrain) = (arr(h, "time"), arr(h, "temperature_2m"), arr(h, "weather_code"), arr(h, "is_day"), arr(h, "precipitation_probability"));
     let hours = (0..ht.len().min(24))
         .map(|i| Hour {
             h: ht[i].as_str().and_then(|s| s.get(11..13)).and_then(|s| s.parse().ok()).unwrap_or(0),
             temp: htemp.get(i).map(f32of).unwrap_or(0.0),
             code: hcode.get(i).and_then(|x| x.as_u64()).unwrap_or(0) as u32,
             day: hday.get(i).and_then(|x| x.as_u64()).unwrap_or(1) == 1,
+            rain: hrain.get(i).map(f32of).unwrap_or(0.0),
         })
         .collect();
     let d = &v["daily"];
@@ -338,7 +366,124 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
     if c.is_null() {
         return Err("no current weather".into());
     }
-    Ok(Weather { temp: f32of(&c["temperature_2m"]), code: c["weather_code"].as_u64().unwrap_or(0) as u32, day: c["is_day"].as_u64().unwrap_or(1) == 1, hours, days })
+    let more = Details {
+        feels: num(&c["apparent_temperature"]),
+        humidity: num(&c["relative_humidity_2m"]),
+        wind: num(&c["wind_speed_10m"]),
+        wind_from: num(&c["wind_direction_10m"]),
+        uv: num(&d["uv_index_max"][0]),
+        sunrise: clock(&d["sunrise"][0]),
+        sunset: clock(&d["sunset"][0]),
+    };
+    Ok(Weather { temp: f32of(&c["temperature_2m"]), code: c["weather_code"].as_u64().unwrap_or(0) as u32, day: c["is_day"].as_u64().unwrap_or(1) == 1, text: String::new(), more, hours, days })
+}
+
+/// A finite number, if it is one.
+fn num(v: &Value) -> Option<f32> {
+    v.as_f64().filter(|x| x.is_finite()).map(|x| x as f32)
+}
+
+/// The wall clock of a time written there ("2026-12-23T07:43…", whatever zone follows), in
+/// minutes after midnight.
+fn clock(v: &Value) -> Option<u32> {
+    let s = v.as_str()?;
+    let (h, m) = (s.get(11..13)?.parse::<u32>().ok()?, s.get(14..16)?.parse::<u32>().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// MSN's symbol ("d4100") as a WMO weather code. After day or night: how much cloud (0…4), how
+/// hard it falls (0…4), as what (0 rain, 1 both, 2 snow), windy or not. `words`: what MSN calls it
+/// (English or Polish), for what the symbol does not tell apart.
+fn msn_code(symbol: &str, words: &str) -> u32 {
+    let w = words.to_lowercase();
+    let has = |any: &[&str]| any.iter().any(|k| w.contains(k));
+    if has(&["thunder", "t-storm", "burz"]) {
+        return if has(&["hail", "grad"]) { 96 } else { 95 };
+    }
+    if has(&["freezing drizzle"]) {
+        return 56;
+    }
+    if has(&["freezing", "ice pellets", "marzn"]) {
+        return 66;
+    }
+    if has(&["fog", "mist", "haz", "smoke", "mgł", "mgl", "zamglen", "dym"]) {
+        return 45;
+    }
+    let d = |i: usize| symbol.as_bytes().get(i).filter(|c| c.is_ascii_digit()).map_or(0, |c| c - b'0');
+    let (cloud, rate, kind) = (d(1), d(2), d(3));
+    // (Showers fall from a sky that is not closed.)
+    let showers = cloud < 4;
+    match (rate, kind) {
+        (0, _) => match cloud {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 3,
+        },
+        (4.., _) => 95,
+        (r, 2) if showers => if r >= 3 { 86 } else { 85 },
+        (1, 2) => 71,
+        (2, 2) => 73,
+        (_, 2) => 75,
+        (r, 1) => if r >= 3 { 67 } else { 66 },
+        (1, _) if showers => 80,
+        (2, _) if showers => 81,
+        (_, _) if showers => 82,
+        (1, _) => 61,
+        (2, _) => 63,
+        _ => 65,
+    }
+}
+
+/// MSN's overview as the widget's weather.
+pub fn msn(v: &Value) -> Result<Weather, String> {
+    let w = &v["value"][0]["responses"][0]["weather"][0];
+    let c = &w["current"];
+    let (temp, symbol) = (num(&c["temp"]).ok_or("no current weather")?, c["symbol"].as_str().unwrap_or(""));
+    // ("Cloudy/Wind": how windy it is has its own place.)
+    let words = |x: &Value| x["cap"].as_str().unwrap_or("").split('/').next().unwrap_or("").trim().to_string();
+    let list = w["forecast"]["days"].as_array().ok_or("no forecast")?;
+    let chance = |x: &Value| num(&x["precip"]).unwrap_or(0.0).clamp(0.0, 100.0);
+    let hours: Vec<Hour> = list
+        .iter()
+        .flat_map(|d| d["hourly"].as_array().into_iter().flatten())
+        .take(24)
+        .filter_map(|h| {
+            let s = h["symbol"].as_str().unwrap_or("");
+            Some(Hour { h: clock(&h["valid"])? / 60, temp: num(&h["temp"])?, code: msn_code(s, &words(h)), day: !s.starts_with('n'), rain: chance(h) })
+        })
+        .collect();
+    let days: Vec<Day> = list
+        .iter()
+        .take(7)
+        .filter_map(|x| {
+            let d = &x["daily"];
+            // (In the evening today's daytime part can be gone.)
+            let part = if d["day"].is_object() { &d["day"] } else { &d["night"] };
+            Some(Day {
+                date: cal::parse_date(d["valid"].as_str()?.get(..10)?)?,
+                code: msn_code(part["symbol"].as_str().or(d["symbol"].as_str()).unwrap_or(""), &words(part)),
+                max: num(&d["tempHi"])?,
+                min: num(&d["tempLo"])?,
+                rain: chance(&d["day"]).max(chance(&d["night"])),
+            })
+        })
+        .collect();
+    if hours.is_empty() || days.is_empty() {
+        return Err("no forecast".into());
+    }
+    let sun = &list[0]["almanac"];
+    let more = Details {
+        feels: num(&c["feels"]),
+        humidity: num(&c["rh"]),
+        wind: num(&c["windSpd"]),
+        wind_from: num(&c["windDir"]),
+        uv: num(&list[0]["daily"]["uv"]),
+        sunrise: clock(&sun["sunrise"]),
+        sunset: clock(&sun["sunset"]),
+    };
+    let text = words(c);
+    Ok(Weather { temp, code: msn_code(symbol, &text), day: !symbol.starts_with('n'), text, more, hours, days })
 }
 
 /// MET Norway's symbol ("lightrainshowers_day") as a WMO weather code (what the widget draws).
@@ -424,7 +569,7 @@ pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, St
         .take(24)
         .map(|s| {
             let sy = s.sym.clone().unwrap_or_default();
-            Hour { h: hour_of(s.local) as u32, temp: deg(s.temp), code: met_code(&sy), day: met_day(&sy, hour_of(s.local)) }
+            Hour { h: hour_of(s.local) as u32, temp: deg(s.temp), code: met_code(&sy), day: met_day(&sy, hour_of(s.local)), rain: s.rain.unwrap_or(0.0) as f32 }
         })
         .collect();
     // The days: their highs and lows from every step of the day (and the 6 hours after each),
@@ -457,7 +602,16 @@ pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, St
     if let Some(d) = days.last_mut() {
         d.code = worst(&codes);
     }
-    Ok(Weather { temp: deg(first.temp), code: met_code(&first_sym), day: met_day(&first_sym, hour_of(first.local)), hours, days })
+    // (It gives the wind in m/s, no "feels like", and the sun's times in another service.)
+    let at = &ts[0]["data"]["instant"]["details"];
+    let more = Details {
+        humidity: num(&at["relative_humidity"]),
+        wind: num(&at["wind_speed"]).map(|w| w * if f { 2.236_94 } else { 3.6 }),
+        wind_from: num(&at["wind_from_direction"]),
+        uv: ts.iter().take(24).filter_map(|t| num(&t["data"]["instant"]["details"]["ultraviolet_index_clear_sky"])).reduce(f32::max),
+        ..Default::default()
+    };
+    Ok(Weather { temp: deg(first.temp), code: met_code(&first_sym), day: met_day(&first_sym, hour_of(first.local)), text: String::new(), more, hours, days })
 }
 
 /// The worst weather of a day's (its daytime's when it has any).
@@ -744,7 +898,10 @@ mod tests {
         let mut s = SourceSettings::default();
         assert!(StocksFrom::of(&s) == StocksFrom::Nothing);
         assert!(!StocksFrom::of(&s).ready());
+        assert_eq!(WeatherFrom::of(&s).unwrap(), WeatherFrom::Msn);
+        s.weather = "openmeteo".into();
         assert_eq!(WeatherFrom::of(&s).unwrap(), WeatherFrom::OpenMeteo(OPEN_METEO.into()));
+        assert_ne!(WeatherFrom::id(&s), WeatherFrom::id(&SourceSettings::default()));
         s.stocks = "twelvedata".into();
         assert!(StocksFrom::of(&s).wants_key());
         s.twelvedata_key = " k ".into();
@@ -755,6 +912,41 @@ mod tests {
         assert_ne!(WeatherFrom::id(&s), WeatherFrom::id(&SourceSettings::default()));
         assert_eq!(default_symbols(&s), "SPY,QQQ,AAPL,MSFT,NVDA");
         assert_eq!(s.without_keys().twelvedata_key, "");
+    }
+
+    #[test]
+    fn msn_symbols() {
+        for (symbol, words, code) in [
+            ("d0000", "Sunny", 0), ("n1000", "Mostly clear", 1), ("d2000", "Partly sunny", 2), ("d3000", "Mostly cloudy", 3),
+            ("n4000", "Cloudy", 3), ("d3100", "Light rain showers", 80), ("d3200", "Rain showers", 81), ("n4100", "Light rain", 61),
+            ("d4200", "Rain", 63), ("d4300", "Heavy rain", 65), ("n4110", "Light rain and snow", 66), ("d3120", "Light snow showers", 85),
+            ("n4120", "Light snow", 71), ("d4240", "Thunderstorms", 95), ("d4000", "Fog", 45), ("n4000", "Mgła", 45), ("", "", 0),
+        ] {
+            assert_eq!(msn_code(symbol, words), code, "{symbol} {words}");
+        }
+    }
+
+    #[test]
+    fn msn_overview() {
+        let hour = |h: u32, day: u32| json!({ "valid": format!("2026-12-{day}T{h:02}:00:00+01:00"), "temp": h as f64, "symbol": if h < 8 { "n4000" } else { "d4100" }, "cap": "Light rain", "precip": 40.0 });
+        let day = |d: u32, part: &str| {
+            let mut x = json!({ "hourly": [hour(22, d), hour(23, d)], "daily": { "valid": format!("2026-12-{d}T00:00:00+01:00"), "tempHi": 6.0, "tempLo": 4.0, "uv": 1.0 },
+                "almanac": { "sunrise": "2026-12-23T07:43:47+01:00", "sunset": "2026-12-23T15:26:04+01:00" } });
+            x["daily"][part] = json!({ "symbol": "d4100", "cap": "Light rain", "precip": 46.0 });
+            x
+        };
+        let v = json!({ "value": [{ "responses": [{ "weather": [{
+            "current": { "temp": 5.0, "feels": 3.0, "rh": 87.0, "windSpd": 8.0, "windDir": 256, "symbol": "n4001", "cap": "Cloudy/Wind" },
+            "forecast": { "days": [day(23, "night"), day(24, "day")] }
+        }] }] }] });
+        let w = msn(&v).unwrap();
+        assert_eq!((w.temp, w.code, w.day, w.text.as_str()), (5.0, 3, false, "Cloudy"));
+        assert_eq!(w.more, Details { feels: Some(3.0), humidity: Some(87.0), wind: Some(8.0), wind_from: Some(256.0), uv: Some(1.0), sunrise: Some(463), sunset: Some(926) });
+        assert_eq!((w.hours.len(), w.hours[0].h, w.hours[0].rain), (4, 22, 40.0));
+        assert_eq!((w.days.len(), w.days[0].date, w.days[0].rain, w.days[1].code), (2, (2026, 12, 23), 46.0, 61));
+        // (An empty answer is a failure: Open-Meteo is asked instead.)
+        assert!(msn(&json!({ "value": [] })).is_err());
+        assert!(msn(&json!({ "value": [{ "responses": [{ "weather": [{ "current": { "temp": 5.0 }, "forecast": { "days": [] } }] }] }] })).is_err());
     }
 
     #[test]

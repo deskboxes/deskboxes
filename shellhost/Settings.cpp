@@ -1531,8 +1531,11 @@ namespace dbx
                     x += PlaceCard(p, place.empty() ? Str(L"wNoPlace") : place, false, !place.empty());
                     std::wstring u = o.GetNamedString(L"units", L"c").c_str();
                     x += Card(L"&#xE9CA;", Str(L"wUnits"), L"", Combo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
+                    // (The large one always has the days, under the hours or the details.)
                     if (size == L"m")
-                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") } }));
+                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") }, { L"details", Str(L"wDetailMore") } }));
+                    else if (size == L"l")
+                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", opt(L"detail") == L"details" ? L"details" : L"", { { L"", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
                 }
                 else if (kind == L"photos")
                 {
@@ -1774,8 +1777,8 @@ namespace dbx
             std::wstring head = Section(Str(L"wSrcHead"));
             head.insert(head.find(L' ') + 1, L"x:Name=\"SrcHead\" ");
             std::wstring x = head + Note(Str(L"wSrcNote"));
-            x += Card(L"&#xE706;", Str(L"wSrcWeather"), Str(wx == L"metno" ? L"wSrcMetDesc" : wx == L"custom" ? L"wSrcCustomDesc" : L"wSrcMeteoDesc"),
-                      Combo(L"SrcWeather", wx, { { L"", L"Open-Meteo" }, { L"metno", Str(L"wSrcMet") }, { L"custom", Str(L"wSrcCustom") } }));
+            x += Card(L"&#xE706;", Str(L"wSrcWeather"), Str(wx == L"metno" ? L"wSrcMetDesc" : wx == L"custom" ? L"wSrcCustomDesc" : wx == L"openmeteo" ? L"wSrcMeteoDesc" : L"wSrcMsnDesc"),
+                      Combo(L"SrcWeather", wx, { { L"", L"MSN" }, { L"openmeteo", L"Open-Meteo" }, { L"metno", Str(L"wSrcMet") }, { L"custom", Str(L"wSrcCustom") } }));
             if (wx == L"custom")
             {
                 std::wstring url = s.GetNamedString(L"weatherUrl", L"").c_str();

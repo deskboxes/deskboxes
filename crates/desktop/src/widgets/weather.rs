@@ -158,6 +158,24 @@ fn deg(t: f32) -> String {
     }
 }
 
+/// The least chance of rain (%) worth a mention.
+const RAIN_FROM: f32 = 20.0;
+
+/// Where a wind from `d` degrees comes from.
+fn compass(d: f32) -> &'static str {
+    ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((d.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
+}
+
+/// Minutes after midnight on the user's clock.
+fn clock_text(m: u32) -> String {
+    let (h, m) = (m / 60, m % 60);
+    if data::h24() {
+        format!("{h}:{m:02}")
+    } else {
+        format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, data::am_pm(h >= 12))
+    }
+}
+
 /// A temperature's color on the range bar (cold blue … hot orange), in °C.
 fn temp_color(c: f32) -> Color {
     let stops = [(-10.0, (0x6E, 0x9B, 0xFF)), (0.0, (0x5A, 0xC8, 0xFA)), (10.0, (0x4C, 0xD9, 0x9A)), (20.0, (0xFF, 0xD0, 0x4A)), (30.0, (0xFF, 0x8A, 0x4C))];
@@ -178,6 +196,10 @@ impl App {
     /// its place.
     pub(super) fn weather_key(&self, w: &Widget) -> Option<(String, f64, f64, bool)> {
         let mut source = super::sources::WeatherFrom::id(&self.settings.sources);
+        if source.is_empty() {
+            // (MSN names the weather in a language: another language is asked for again.)
+            source.push_str(self.lang.code());
+        }
         source.push('|');
         key_with(w, &source)
     }
@@ -253,7 +275,8 @@ impl App {
         let today = wx.days.first();
         let hl = today.map(|d| (deg(d.max), deg(d.min)));
         let (code, day) = Self::sky_of(w, wx);
-        let cond = condition(l, code);
+        // (As the source calls it: the taskbar's own words.)
+        let cond = if wx.text.is_empty() || !w.opt("testSky").is_empty() { condition(l, code) } else { wx.text.as_str() };
         let illustrated = on(w, "effects", true) && look.bg != Bg::None;
         // A new forecast comes in: the now first, then the hours (or days) one after another.
         let t = if self.moves(w) { self.anim_t(w.id, "forecast") } else { 1.0 };
@@ -290,10 +313,22 @@ impl App {
             }
             Ok(())
         })?;
-        // The next hours (or days).
+        // The next hours (or days, or the rest about now).
+        let facts = if w.opt("detail") == "details" { self.weather_facts(w, &wx.more) } else { vec![] };
+        for (i, (label, value)) in facts.iter().enumerate() {
+            let cw = (rc.w - 2.0 * p) / 3.0;
+            let (x, y) = (p + (i % 3) as f32 * cw, 100.0 + (i / 3) as f32 * 33.0);
+            self.coming_in(dc, Rect::new(x, y - 14.0, cw, 34.0), step(0.12 + i as f32 * 0.07), 0.0, 10.0, || {
+                text.draw(label, Face::Text, 11.0, 500, x, y, 0.0, cw - 8.0, look.fg2)?;
+                text.draw(value, Face::Text, 13.0, 600, x, y + 16.0, 0.0, cw - 8.0, look.fg).map(|_| ())
+            })?;
+        }
         let daily = w.opt("detail") == "daily" && size_of(w) != "l";
-        let cols = 6;
-        let cw = (rc.w - 2.0 * p) / cols as f32;
+        let cols = if facts.is_empty() { 6 } else { 0 };
+        // (A chance of rain worth saying in one of the hours: every temperature moves up for it.)
+        let wet = !daily && wx.hours.iter().take(cols).any(|h| h.rain >= RAIN_FROM);
+        let temp_y = if wet { 141.0 } else { 148.0 };
+        let cw = (rc.w - 2.0 * p) / 6.0;
         let h24 = data::h24();
         for i in 0..cols {
             let cx = p + (i as f32 + 0.5) * cw;
@@ -331,7 +366,10 @@ impl App {
                         text.draw(lo, Face::Text, 12.0 * k, 400, x + (a + 4.0) * k, 148.0, 0.0, cw, look.fg2)?;
                     }
                     None => {
-                        text.draw(&t, Face::Text, 13.0, 600, cx, 148.0, 0.5, cw, look.fg)?;
+                        text.draw(&t, Face::Text, 13.0, 600, cx, temp_y, 0.5, cw, look.fg)?;
+                        if let Some(h) = wx.hours.get(i).filter(|h| wet && h.rain >= RAIN_FROM) {
+                            text.draw(&format!("{}%", h.rain.round()), Face::Small, 10.5, 600, cx, 154.5, 0.5, cw, self.rain_ink(w, look))?;
+                        }
                     }
                 }
                 Ok(())
@@ -360,9 +398,8 @@ impl App {
             let name = if i == 0 { deskboxes_i18n::t(l, deskboxes_i18n::S::WToday2).to_string() } else { data::day_name(n.weekday(), false) };
             text.draw(&name, Face::Text, 13.0, 600, p, y + 21.0, 0.0, 70.0, look.fg)?;
             self.weather_icon(dc, d.code, true, p + 86.0, y + 16.0, 22.0, look)?;
-            if d.rain >= 20.0 {
-                let rc_ = if illustrated || (colors(w) && look.bg != Bg::None) { look.fg2 } else if look.light { rgba(0x00, 0x5F, 0xB8, 1.0) } else { rgba(0x7C, 0xC4, 0xFF, 1.0) };
-                text.draw(&format!("{}%", d.rain.round()), Face::Small, 11.0, 600, p + 104.0, y + 20.0, 0.0, 40.0, rc_)?;
+            if d.rain >= RAIN_FROM {
+                text.draw(&format!("{}%", d.rain.round()), Face::Small, 11.0, 600, p + 104.0, y + 20.0, 0.0, 40.0, self.rain_ink(w, look))?;
             }
             text.draw(&deg(d.min), Face::Text, 13.0, 400, bx0 - 10.0, y + 21.0, 1.0, 40.0, look.fg2)?;
             text.draw(&deg(d.max), Face::Text, 13.0, 600, rc.w - p, y + 21.0, 1.0, 40.0, look.fg)?;
@@ -382,6 +419,37 @@ impl App {
             })?;
         }
         Ok(())
+    }
+
+    /// A chance of rain: blue, but on a colored sky as the other quiet text.
+    fn rain_ink(&self, w: &Widget, look: &Look) -> Color {
+        if look.bg != Bg::None && (on(w, "effects", true) || colors(w)) {
+            look.fg2
+        } else if look.light {
+            rgba(0x00, 0x5F, 0xB8, 1.0)
+        } else {
+            rgba(0x7C, 0xC4, 0xFF, 1.0)
+        }
+    }
+
+    /// What the source says about now besides the temperature: (what, how much), six at most.
+    fn weather_facts(&self, w: &Widget, m: &data::Details) -> Vec<(&'static str, String)> {
+        let speed = if units(w) == "f" { "mph" } else { "km/h" };
+        let wind = m.wind.map(|v| match m.wind_from {
+            Some(d) if v >= 0.5 => format!("{} {speed} {}", v.round(), compass(d)),
+            _ => format!("{} {speed}", v.round()),
+        });
+        [
+            ("wFeels", m.feels.map(deg)),
+            ("wHumidity", m.humidity.map(|h| format!("{}%", h.round()))),
+            ("wWind", wind),
+            ("wUv", m.uv.map(|u| u.round().to_string())),
+            ("wSunrise", m.sunrise.map(clock_text)),
+            ("wSunset", m.sunset.map(clock_text)),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| Some((self.widget_label(k), v?)))
+        .collect()
     }
 
     fn condition_size(&self, cond: &str, preferred: f32, available: f32) -> f32 {
@@ -434,6 +502,13 @@ mod tests {
         let line = crate::draw::private_bar(16.0, 22.0, 70, 118.0);
         assert_eq!((line.x, line.y, line.w, line.h), (16.0, 19.0, 118.0, 6.0));
         assert_eq!(crate::draw::private_bar(16.0, 22.0, 1, 118.0).w, 14.0);
+    }
+
+    #[test]
+    fn winds_have_their_names() {
+        for (d, n) in [(0.0, "N"), (22.0, "N"), (23.0, "NE"), (180.0, "S"), (256.0, "W"), (338.0, "N"), (360.0, "N"), (-45.0, "NW")] {
+            assert_eq!(compass(d), n, "{d}");
+        }
     }
 
     #[test]

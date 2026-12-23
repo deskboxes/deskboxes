@@ -1169,7 +1169,8 @@ impl TelemetrySettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SourceSettings {
-    /// "" = Open-Meteo, "metno" = MET Norway, "custom" = an Open-Meteo server at `weather_url`.
+    /// "" = MSN (what Windows' taskbar shows), "openmeteo", "metno" = MET Norway, "custom" = an
+    /// Open-Meteo server at `weather_url`.
     pub weather: String,
     pub weather_url: String,
     /// "" = none chosen, "twelvedata", "finnhub" or "yahoo".

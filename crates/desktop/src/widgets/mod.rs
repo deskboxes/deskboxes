@@ -2137,7 +2137,7 @@ impl App {
                                 e.busy = true;
                                 e.asked = Some(now);
                                 e.gen = gen;
-                                data::fetch_weather(key, gen, from, lat, lon, f, w.opt("tz").to_string());
+                                data::fetch_weather(key, gen, from, lat, lon, f, w.opt("tz").to_string(), self.lang.code());
                             }
                         }
                     }
@@ -2600,7 +2600,7 @@ impl App {
         let v = val.as_str().unwrap_or("").trim().to_string();
         let s = &mut self.settings.sources;
         match key {
-            "weather" if matches!(v.as_str(), "" | "metno" | "custom") => s.weather = v,
+            "weather" if matches!(v.as_str(), "" | "openmeteo" | "metno" | "custom") => s.weather = v,
             "weatherUrl" => s.weather_url = v,
             "stocks" if matches!(v.as_str(), "" | "twelvedata" | "finnhub" | "yahoo") => s.stocks = v,
             // (The key of the stock source chosen.)
