@@ -428,15 +428,21 @@ raised in `Cargo.toml` (`tools\release.ps1 -Version X` without `-Publish` writes
 
 ### B.19 The usage ping (opt-in)
 
-84. Setup shows "Send a daily usage ping?" after its first page, the switch off; Back goes back.
+84. Setup shows "Share a daily usage ping?" after its first page: Share and Don't share, as wide and
+    as plain as each other; either installs, Enter does nothing, a double-click on Next is no answer,
+    Back goes back. (Debug builds: `DBX_SETUP_DRY=1` stops before installing and says the answer.)
     It isn't shown once it was answered. With `crates/shell/src/telemetry.rs` `URL` empty,
     nothing is sent.
-85. After an update from 0.1.9: the question once, Yes and No thanks alike and Enter not a yes.
-    No (or closing it): never again. In a fixture it needs `DBX_TELEMETRY_ASK=1` and a settings
+85. After an update from 0.1.9: the question once, Share and Don't share alike and Enter not a yes.
+    Don't share (or closing it): never again. In a fixture it needs `DBX_TELEMETRY_ASK=1` and a settings
     file without `telemetry.asked`.
 86. Settings > General > Daily usage ping: turning it off removes `telemetry.id` from
     settings.json; turning it on makes a new one. "See what's sent" shows the message.
     `DBX_TELEMETRY_URL=http://127.0.0.1:<port>/...` sends to a test server on this PC.
+87. The day's update check goes by the counter (`npx wrangler dev --local` in
+    `out/telemetry-collector`, `DBX_UPDATE_COUNTER=http://127.0.0.1:<port>/update/`): one more in
+    `update_checks` for the version. "Check now" adds none, nor does another check that day. With
+    the counter stopped the check still finds the newest version.
 
 ### B.20 Explorer's wallpaper and live wallpapers (2026-12-02)
 

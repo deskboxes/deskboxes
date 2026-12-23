@@ -674,7 +674,8 @@ buttons drawn by us). Colors are WinUI 3's theme resources and the accent from `
 
 ```text
 github.com/deskboxes/deskboxes  (public)  release vX: DeskboxesSetup.exe, latest.json
-latest.json  {"version", "url", "sha256", "size"}   read via releases/latest/download/latest.json
+latest.json  {"version", "url", "sha256", "size"}   read via releases/latest/download/latest.json,
+             the daily check by way of the Worker that counts it (update.rs, COUNTER) and sends it on
 %LOCALAPPDATA%\Deskboxes\update\state.json  {last_check, pending: {version, file, sha256}, attempts}
 %LOCALAPPDATA%\Deskboxes\update\DeskboxesSetup-X.exe  verified download
 ```

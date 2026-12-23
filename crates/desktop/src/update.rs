@@ -27,6 +27,12 @@
 //! "latest" never points at. With betas on, a check reads the list of releases from GitHub's API
 //! instead and takes the newest version there, a beta or not (its own `latest.json` and notes),
 //! so a beta copy still gets the stable release that follows. See AGENTS.md › Versions and releases.
+//!
+//! The day's automatic check goes by way of our own address (`COUNTER`), which adds one to that
+//! day's checks of this version and sends the request on to GitHub: about how many copies are in
+//! use, without an ID (docs/PRIVACY.md). It says nothing GitHub isn't told anyway. If it does not
+//! answer, GitHub is asked itself; "Check now" always asks GitHub. A changed answer could do no
+//! more than GitHub's could: what is installed is signed.
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -41,6 +47,8 @@ const NOTES: &str = "https://api.github.com/repos/deskboxes/deskboxes/releases/l
 /// The newest releases, pre-releases (betas) too: GitHub's REST API (60 requests an hour without
 /// a sign-in; a check a day reads it once).
 const RELEASES: &str = "https://api.github.com/repos/deskboxes/deskboxes/releases?per_page=20";
+/// Counts the day's check and sends it on to `FEED` ("latest.json") or `RELEASES` ("releases").
+const COUNTER: &str = "https://deskboxes-telemetry.n0tfuzzs.workers.dev/update/";
 const DAY: u64 = 24 * 3600;
 const MAX_SETUP: u64 = 200 * 1024 * 1024;
 
@@ -134,6 +142,8 @@ fn verify_p256(key: &str, data: &[u8], sig: &[u8]) -> bool {
 struct State {
     /// When the feed was last read successfully (Unix seconds).
     last_check: u64,
+    /// The last day (UTC, since 1970) whose check was counted.
+    counted: u64,
     /// A downloaded, verified installer waiting for the next start.
     pending: Option<Pending>,
     /// Install attempts of the pending version (2 at most).
@@ -312,6 +322,47 @@ fn feed_url() -> String {
     std::env::var("DBX_UPDATE_FEED").unwrap_or_else(|_| FEED.to_string())
 }
 
+/// A check a day: none on this one (UTC) yet. (By the date, not 24 hours after the last: a PC
+/// used in the evening one day and at noon the next checks on both.)
+fn due(last_check: u64, now: u64) -> bool {
+    last_check / DAY != now / DAY
+}
+
+/// `path` at our counter, or at a test one on this PC (`DBX_UPDATE_COUNTER`, http://127.0.0.1
+/// only). None with a test feed.
+fn counter(path: &str) -> Option<String> {
+    let base = match std::env::var("DBX_UPDATE_COUNTER") {
+        Ok(u) if u.starts_with("http://127.0.0.1:") => u,
+        _ if std::env::var_os("DBX_UPDATE_FEED").is_some() => return None,
+        _ => COUNTER.to_string(),
+    };
+    Some(base + path)
+}
+
+/// The JSON at `direct`, by way of the counter (`by`) if there is one to ask; whatever goes wrong
+/// on that way, `direct` itself is asked. Also returns whether the counter was reached.
+fn ask<T: serde::de::DeserializeOwned>(direct: &str, by: Option<String>, max: u64, what: &str) -> (Result<T, String>, bool) {
+    let read = |url: &str| -> Result<T, String> {
+        let mut body = Vec::new();
+        http::get(url, max, &mut |b| {
+            body.extend_from_slice(b);
+            Ok(())
+        })?;
+        serde_json::from_slice(&body).map_err(|e| format!("{what}: {e}"))
+    };
+    let mut reached = false;
+    if let Some(url) = by {
+        match read(&url) {
+            Ok(v) => return (Ok(v), true),
+            Err(e) => {
+                reached = e.starts_with("HTTP ") || e.starts_with(what);
+                log::info!("update check: GitHub is asked itself ({e})");
+            }
+        }
+    }
+    (read(direct).map_err(none_yet), reached)
+}
+
 /// Runs from the folder the installer put it in (or a test feed is set).
 pub fn installed_copy() -> bool {
     if std::env::var_os("DBX_UPDATE_FEED").is_some() {
@@ -405,9 +456,9 @@ pub fn start(dir: PathBuf, auto: bool, beta: bool) {
                     let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                     load_state(&dir).last_check
                 };
-                let due = AUTO.load(Ordering::SeqCst) && now().saturating_sub(last_check) >= DAY;
+                let due = AUTO.load(Ordering::SeqCst) && due(last_check, now());
                 if due || forced {
-                    check(&dir);
+                    check(&dir, due);
                 }
                 crate::telemetry::daily(&dir);
                 let idle = !AUTO.load(Ordering::SeqCst) && !crate::telemetry::enabled();
@@ -464,13 +515,14 @@ pub fn check_now() {
     cv.notify_all();
 }
 
-fn check(dir: &Path) {
+/// `daily`: the day's automatic one (it is counted), not one asked for with "Check now".
+fn check(dir: &Path, daily: bool) {
     set_status(|s| {
         s.state = "checking".into();
         s.error.clear();
         s.progress = 0.0;
     });
-    match check_inner(dir) {
+    match check_inner(dir, daily) {
         Ok(()) => {}
         Err(e) => {
             log::warn!("update check failed: {e}");
@@ -513,22 +565,35 @@ fn error_kind(e: &str) -> &'static str {
     }
 }
 
-/// Where to read `latest.json`, and the notes of that release when already known: the stable
-/// feed, or (betas on) the newest release's own.
-fn feed_and_notes() -> Result<(String, Option<Notes>), String> {
+/// `latest.json`, and the notes of that release when already known: the stable feed's, or (betas
+/// on) the newest release's own. The first thing read goes by the counter when `daily`, once a day.
+fn feed_and_notes(dir: &Path, daily: bool) -> Result<(Feed, Option<Notes>), String> {
+    let today = now() / DAY;
+    let count = daily && {
+        let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        load_state(dir).counted != today
+    };
+    let counted = |reached: bool| {
+        if reached {
+            let _g = STATE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = load_state(dir);
+            st.counted = today;
+            if let Err(e) = save_state(dir, &st) {
+                log::info!("update check: the counted day is not kept ({e})");
+            }
+        }
+    };
     if !BETA.load(Ordering::SeqCst) || std::env::var_os("DBX_UPDATE_FEED").is_some() {
-        return Ok((feed_url(), None));
+        let (f, reached) = ask(&feed_url(), if count { counter("latest.json") } else { None }, 64 * 1024, "latest.json");
+        counted(reached);
+        return Ok((f?, None));
     }
-    let mut body = Vec::new();
-    http::get(RELEASES, 4 << 20, &mut |b| {
-        body.extend_from_slice(b);
-        Ok(())
-    })
-    .map_err(none_yet)?;
-    let list: Vec<Release> = serde_json::from_slice(&body).map_err(|e| format!("releases: {e}"))?;
+    let (list, reached) = ask::<Vec<Release>>(RELEASES, if count { counter("releases") } else { None }, 4 << 20, "releases");
+    counted(reached);
+    let list = list?;
     let rel = newest_release(&list).ok_or("no release published yet (404)")?;
     let url = rel.assets.iter().find(|a| a.name == "latest.json").map(|a| a.browser_download_url.clone()).unwrap_or_default();
-    Ok((url, Some(notes_of(rel))))
+    Ok((ask(&url, None, 64 * 1024, "latest.json").0?, Some(notes_of(rel))))
 }
 
 /// The feed (or the release list) not there: nothing is published yet. (A download's 404 stays
@@ -541,7 +606,7 @@ fn none_yet(e: String) -> String {
     }
 }
 
-fn check_inner(dir: &Path) -> Result<(), String> {
+fn check_inner(dir: &Path, daily: bool) -> Result<(), String> {
     // Downloads cut short (the PC shut down, the app ended): each version has its own .part,
     // and none is being written now.
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -551,14 +616,7 @@ fn check_inner(dir: &Path) -> Result<(), String> {
             }
         }
     }
-    let (feed, known_notes) = feed_and_notes()?;
-    let mut body = Vec::new();
-    http::get(&feed, 64 * 1024, &mut |b| {
-        body.extend_from_slice(b);
-        Ok(())
-    })
-    .map_err(none_yet)?;
-    let f: Feed = serde_json::from_slice(&body).map_err(|e| format!("latest.json: {e}"))?;
+    let (f, known_notes) = feed_and_notes(dir, daily)?;
     let checked = now();
     log::info!("update feed: newest {} (this is {}{})", f.version, current(), if known_notes.is_some() { ", betas on" } else { "" });
     let fresh_notes = match known_notes {
@@ -890,7 +948,8 @@ mod http {
     }
 
     pub fn get(url: &str, max: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-        let github = |h: &str| h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
+        let ours = super::COUNTER.trim_start_matches("https://").split('/').next().unwrap_or_default();
+        let github = |h: &str| h.eq_ignore_ascii_case(ours) || h.eq_ignore_ascii_case("github.com") || h.eq_ignore_ascii_case("api.github.com") || h.to_ascii_lowercase().ends_with(".githubusercontent.com");
         fetch(url, &github, &format!("Deskboxes-Updater/{}", super::current()), "", None, true, max, sink)
     }
 
@@ -1107,6 +1166,60 @@ mod tests {
         pend("9999.0.0");
         assert!(pending_on_disk(&dir, &load_state(&dir)).is_some());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_check_a_day_by_the_date() {
+        let noon = 20_000 * DAY + 12 * 3600;
+        assert!(due(0, noon));
+        assert!(!due(noon, noon + 11 * 3600), "the same day");
+        assert!(due(noon + 6 * 3600, noon + DAY), "18 hours later, on the next day");
+        assert!(due(noon + DAY, noon), "the clock was set back");
+    }
+
+    /// The counter, then GitHub, played by a server here: (its answers in turn, what was asked).
+    fn played(answers: &'static [&'static str]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            answers
+                .iter()
+                .map(|a| {
+                    let (mut s, _) = l.accept().unwrap();
+                    let mut b = [0u8; 2048];
+                    let n = s.read(&mut b).unwrap();
+                    s.write_all(a.as_bytes()).unwrap();
+                    String::from_utf8_lossy(&b[..n]).into_owned()
+                })
+                .collect()
+        });
+        (at, h)
+    }
+
+    #[test]
+    fn a_check_is_sent_on_by_the_counter() {
+        let (at, h) = played(&["HTTP/1.1 302 Found\r\nLocation: /direct\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n[7]"]);
+        let (r, reached) = ask::<Vec<u32>>("http://127.0.0.1:1/never", Some(format!("{at}counter")), 100, "list");
+        assert_eq!((r, reached), (Ok(vec![7]), true));
+        let asked = h.join().unwrap();
+        assert!(asked[0].starts_with("GET /counter ") && asked[1].starts_with("GET /direct "), "{asked:?}");
+        // All it is told: this version, by the name GitHub hears too.
+        assert!(asked[0].contains(&format!("User-Agent: Deskboxes-Updater/{}\r\n", current())), "{}", asked[0]);
+        assert!(!asked[0].to_ascii_lowercase().contains("cookie"), "{}", asked[0]);
+    }
+
+    #[test]
+    fn github_is_asked_itself_when_the_counter_fails() {
+        let (at, h) = played(&["HTTP/1.1 503 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n[7]"]);
+        let (r, reached) = ask::<Vec<u32>>(&format!("{at}direct"), Some(format!("{at}counter")), 100, "list");
+        assert_eq!((r, reached), (Ok(vec![7]), true));
+        assert!(h.join().unwrap()[1].starts_with("GET /direct "));
+        // Not there at all: not counted, so the next one of the day is.
+        let (at, h) = played(&["HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n[7]"]);
+        let (r, reached) = ask::<Vec<u32>>(&format!("{at}direct"), Some("http://127.0.0.1:1/counter".into()), 100, "list");
+        assert_eq!((r, reached), (Ok(vec![7]), false));
+        assert!(h.join().unwrap()[0].starts_with("GET /direct "));
     }
 
     #[test]

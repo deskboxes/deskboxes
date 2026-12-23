@@ -1,10 +1,21 @@
 # Privacy
 
-Deskboxes works on your PC. It sends nothing about your desktop, your files or how you use it, unless you turn on the **usage ping** described here. The usage ping is **off by default**.
+Deskboxes works on your PC. It sends nothing about your desktop, your files or how you use it. The **usage ping** described here is sent only if you choose to share it (beta versions always send it). **Update checks are counted** by version, without an ID.
+
+## Counted update checks
+
+Once a day Deskboxes looks for a new version. That request goes to a Cloudflare Worker operated by Deskboxes, which adds one to that day's number of checks for your version and sends the request on to GitHub. This shows about how many copies of each version are in use.
+
+- **What it is told:** the Deskboxes version (`Deskboxes-Updater/0.2.0`), which GitHub is told as well. No ID, cookies or anything else.
+- **What is kept:** one number per UTC date and version, such as "2026-12-24, 0.2.0: 31". Nothing in it is about you, so these numbers are kept without a time limit.
+- **Your IP address:** Cloudflare receives it as part of the connection, as GitHub does. The Worker does not store it.
+- **How to turn it off:** turn off **Settings › Updates › Update automatically**. "Check now" asks GitHub directly and isn't counted.
+- **If the Worker doesn't answer,** Deskboxes asks GitHub directly.
+- **Legal basis:** the legitimate interest in knowing how many copies of each version are in use (GDPR Article 6(1)(f)). You can object by turning it off as above.
 
 ## The usage ping
 
-Deskboxes is made by one person (GitHub user [ffuzze](https://github.com/ffuzze)), who decides what is sent and why. Pings count active installations by Deskboxes version and count new installations that opted in.
+Deskboxes is made by one person (GitHub user [ffuzze](https://github.com/ffuzze)), who decides what is sent and why. Pings count active installations by Deskboxes version and count new installations that share it. Unlike the update checks, they also show whether it is the same copies that come back.
 
 ### What is sent
 
@@ -31,8 +42,8 @@ The messages go over HTTPS to a Cloudflare Worker operated by Deskboxes. The mes
 
 Only after you say yes, in one of these places:
 
-- **The installer:** a page with a switch that is off until you turn it on.
-- **After an update from an older version:** one question, with Yes and No thanks. Closing it counts as no. If you say no, you aren't asked again.
+- **The installer:** a page with two buttons alike, Share and Don't share.
+- **After an update from an older version:** one question, with Share and Don't share. Closing it counts as no. If you say no, you aren't asked again.
 - **Settings › General › Daily usage ping.**
 
 A quiet or automatic installation never turns it on. Copies that run from a build folder never send it.
@@ -80,7 +91,7 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 
 | What | Where to | When |
 | --- | --- | --- |
-| Update check, downloading an update | GitHub | Once a day; turn it off in Settings › Updates |
+| Update check, downloading an update | GitHub, the daily check by way of the Deskboxes Worker that [counts it](#counted-update-checks) | Once a day; turn it off in Settings › Updates |
 | Weather widget | [MSN](https://www.msn.com/weather) (Microsoft), and [Open-Meteo](https://open-meteo.com) when MSN does not answer; or the source chosen in Settings › Widgets › Data sources: Open-Meteo, [MET Norway](https://api.met.no) or an Open-Meteo server you name | While the widget is used; it sends the position of the place you chose |
 | City search (clock and weather widgets) | Open-Meteo | When you search; it sends what you type |
 | Lyrics in the Now playing widget | [LRCLIB](https://lrclib.net); [lrc.red](https://lrc.red) and NetEase Cloud Music (music.163.com, in China) for the time of each word, or, with "Word by word" off, only when LRCLIB does not have the song's words well timed | Off until you turn on Lyrics in the widget's settings; then once per song, it sends the song's title and artist (and to LRCLIB its length) |

@@ -49,8 +49,6 @@ const G_AUTOSTART: char = '\u{E823}';
 const G_START: char = '\u{E71D}';
 const G_MENU: char = '\u{E8FD}';
 const G_PING: char = '\u{E9D9}';
-/// How long the usage ping's page waits before setup can go on (its button counts down).
-const TELEMETRY_WAIT_S: f32 = 3.0;
 const G_PLAY: char = '\u{E768}';
 const G_DELETE: char = '\u{E74D}';
 const G_DOWNLOAD: char = '\u{E896}';
@@ -68,7 +66,8 @@ enum Id {
     Autostart,
     StartMenu,
     Nilesoft,
-    Telemetry,
+    Share,
+    DontShare,
     Privacy,
     LaunchNow,
     RemoveData,
@@ -79,7 +78,7 @@ enum Id {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Welcome,
-    /// The usage ping (docs/PRIVACY.md): asked once, off until turned on.
+    /// The usage ping (docs/PRIVACY.md): asked once, with two buttons alike.
     Telemetry,
     Work,
     Done,
@@ -143,7 +142,6 @@ struct App {
     nilesoft: Option<bool>,
     /// Ask about the usage ping (not asked or answered before).
     ask_telemetry: bool,
-    telemetry: bool,
     /// Its install ID, made when the user goes past the page with it on.
     telemetry_id: String,
     /// The install (and the ping after it), so closing the window can wait for it.
@@ -252,13 +250,10 @@ impl App {
         t(self.lang, k)
     }
 
-    /// Seconds left before the usage ping's page lets setup go on (0: it does): long enough to
-    /// read the question, shown on its button.
-    fn telemetry_wait(&self) -> u32 {
-        if self.page != Page::Telemetry {
-            return 0;
-        }
-        (TELEMETRY_WAIT_S - self.page_t0.elapsed().as_secs_f32()).max(0.0).ceil() as u32
+    /// The usage ping's page came up under the pointer a moment ago: a click now is the second
+    /// one of a double-click on Next, not an answer.
+    fn too_soon(&self) -> bool {
+        self.page == Page::Telemetry && self.page_t0.elapsed().as_millis() < unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u128
     }
 
     fn set_page(&mut self, p: Page) {
@@ -332,7 +327,7 @@ impl App {
         let mut busy = false;
 
         // Hover and switch animations.
-        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::Telemetry, Id::Privacy, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
+        let ids = [Id::Min, Id::Close, Id::Change, Id::Autostart, Id::StartMenu, Id::Nilesoft, Id::Share, Id::DontShare, Id::Privacy, Id::LaunchNow, Id::RemoveData, Id::Primary, Id::Secondary];
         for id in ids {
             let target = if self.hot == Some(id) { 1.0 } else { 0.0 };
             let v = self.hover.entry(id).or_insert(0.0);
@@ -345,7 +340,6 @@ impl App {
                 Id::Autostart => self.autostart,
                 Id::StartMenu => self.start_menu,
                 Id::Nilesoft => self.nilesoft.unwrap_or(false),
-                Id::Telemetry => self.telemetry,
                 Id::LaunchNow => self.launch_now,
                 Id::RemoveData => self.remove_data,
                 _ => continue,
@@ -406,12 +400,6 @@ impl App {
             self.schedule_frame(deadline.saturating_duration_since(Instant::now()));
         } else if self.next_frame.is_some() {
             self.stop_frames();
-        }
-        // The usage ping's countdown: painted again as each second ends.
-        if !busy && self.telemetry_wait() > 0 {
-            let left = TELEMETRY_WAIT_S - self.page_t0.elapsed().as_secs_f32();
-            let next = (left - (left.ceil() - 1.0)).max(0.01);
-            self.schedule_frame(Duration::from_secs_f32(next + 0.005));
         }
     }
 
@@ -708,11 +696,10 @@ impl App {
             Page::Telemetry => {
                 y = self.page_title(0, y, app_text(lang, S::TelemetryTitle));
                 y = self.hero(1, y, Hero::App, app_text(lang, S::TelemetryBody), None);
-                y = self.card(2, y, G_PING, app_text(lang, S::TelemetrySwitch), Some(app_text(lang, S::TelemetrySwitchDesc)), Control::Toggle(Id::Telemetry, self.telemetry));
                 // The message itself, as PRIVACY.md shows it.
                 let sample = format!("{{\"id\":\"<random ID>\",\"version\":\"{version}\"}}");
-                y = self.card(3, y, G_INFO, self.s(T::WhatsSent), Some(&sample), Control::Button(Id::Privacy, self.s(T::PrivacyPolicy).into()));
-                self.note(4, y + 8.0, app_text(lang, S::TelemetryChange));
+                y = self.card(2, y, G_PING, self.s(T::WhatsSent), Some(&sample), Control::Button(Id::Privacy, self.s(T::PrivacyPolicy).into()));
+                self.note(3, y + 8.0, app_text(lang, S::TelemetryChange));
             }
             Page::Work => {
                 let title = match self.mode {
@@ -795,14 +782,15 @@ impl App {
     fn footer_buttons(&self) -> (Option<(T, bool)>, Option<(T, bool)>) {
         match self.page {
             Page::Welcome if self.ask_telemetry => (Some((T::Cancel, true)), Some((T::Next, true))),
-            Page::Welcome | Page::Telemetry => {
+            // (Its two answers are drawn beside it: neither is the one to press.)
+            Page::Telemetry => (Some((T::Back, true)), None),
+            Page::Welcome => {
                 let primary = match &self.installed {
                     None => T::Install,
                     Some(i) if self.payload.as_ref().map(|p| p.header.app_version == i.version).unwrap_or(false) => T::Reinstall,
                     Some(_) => T::Update,
                 };
-                let back = if self.page == Page::Telemetry { T::Back } else { T::Cancel };
-                (Some((back, true)), Some((primary, self.telemetry_wait() == 0)))
+                (Some((T::Cancel, true)), Some((primary, true)))
             }
             Page::Work => (Some((T::Cancel, false)), None),
             Page::Done => (None, Some((T::Finish, true))),
@@ -825,12 +813,21 @@ impl App {
         let by = r.y + (FOOTER_H - 32.0) / 2.0 + 0.5;
         let one = TextOpts { one_line: true, ..Default::default() };
         if let Some((k, en)) = pri {
-            let wait = self.telemetry_wait();
-            let label = if wait > 0 { format!("{} ({wait})", self.s(k)) } else { self.s(k).to_string() };
-            let bw = (self.gfx.measure(&label, Font::Body, 400.0, one).0 + 22.0).max(120.0);
+            let label = self.s(k);
+            let bw = (self.gfx.measure(label, Font::Body, 400.0, one).0 + 22.0).max(120.0);
             x -= bw;
-            self.button(Id::Primary, Rect::new(x, by, bw, 32.0), &label, true, en);
+            self.button(Id::Primary, Rect::new(x, by, bw, 32.0), label, true, en);
             x -= 8.0;
+        }
+        if self.page == Page::Telemetry {
+            // One as wide and as plain as the other.
+            let answers = [(Id::Share, S::TelemetryYes), (Id::DontShare, S::TelemetryNo)].map(|(id, k)| (id, app_text(self.lang, k)));
+            let bw = answers.iter().map(|(_, l)| self.gfx.measure(l, Font::Body, 400.0, one).0 + 22.0).fold(120.0, f32::max);
+            for (id, label) in answers {
+                x -= bw;
+                self.button(id, Rect::new(x, by, bw, 32.0), label, false, true);
+                x -= 8.0;
+            }
         }
         if let Some((k, en)) = sec {
             let label = self.s(k);
@@ -877,7 +874,17 @@ impl App {
             Id::Autostart => self.autostart = !self.autostart,
             Id::StartMenu => self.start_menu = !self.start_menu,
             Id::Nilesoft => self.nilesoft = self.nilesoft.map(|on| !on),
-            Id::Telemetry => self.telemetry = !self.telemetry,
+            Id::Share | Id::DontShare if self.too_soon() => {}
+            Id::Share => {
+                if self.telemetry_id.is_empty() {
+                    self.telemetry_id = deskboxes_shell::telemetry::new_id();
+                }
+                self.start_work();
+            }
+            Id::DontShare => {
+                self.telemetry_id.clear();
+                self.start_work();
+            }
             Id::Privacy => unsafe {
                 let _ = windows::Win32::UI::Shell::ShellExecuteW(Some(self.hwnd), w!("open"), w!("https://github.com/deskboxes/deskboxes/blob/main/docs/PRIVACY.md"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
             },
@@ -892,14 +899,6 @@ impl App {
             Id::Primary => match self.page {
                 Page::Welcome if self.ask_telemetry => self.set_page(Page::Telemetry),
                 Page::Welcome => self.start_work(),
-                Page::Telemetry => {
-                    if !self.telemetry {
-                        self.telemetry_id.clear();
-                    } else if self.telemetry_id.is_empty() {
-                        self.telemetry_id = deskboxes_shell::telemetry::new_id();
-                    }
-                    self.start_work();
-                }
                 Page::Confirm => self.start_work(),
                 Page::Done => {
                     if !self.launched && self.launch_now {
@@ -923,7 +922,7 @@ impl App {
                     self.set_page(if self.mode == Mode::Install { Page::Welcome } else { Page::Confirm });
                 }
                 Page::Removed | Page::NotInstalled | Page::Unsupported => return After::Close,
-                Page::Work => {}
+                Page::Work | Page::Telemetry => {}
             },
         }
         self.invalidate();
@@ -998,6 +997,13 @@ impl App {
                     self.set_page(Page::Error);
                     return;
                 };
+                // Tests (debug builds): setup's pages up to here, and what would be installed how.
+                if cfg!(debug_assertions) && std::env::var_os("DBX_SETUP_DRY").is_some() {
+                    let ping = if !self.ask_telemetry { "not asked" } else if self.telemetry_id.is_empty() { "not shared" } else { "shared" };
+                    self.failure = Some(Failure::Other(format!("dry run, nothing installed; usage ping: {ping}")));
+                    self.set_page(Page::Error);
+                    return;
+                }
                 let o = InstallOptions { dir: self.dir.clone(), autostart: self.autostart, start_menu: self.start_menu, launch: false, update: false, ask_admin: true, shortcut_desc: self.s(T::ShortcutDesc).into(), nilesoft: self.nilesoft, telemetry: self.ask_telemetry.then(|| self.telemetry_id.clone()) };
                 self.worker = Some(std::thread::spawn(move || {
                     deskboxes_shell::com_sta();
@@ -1392,7 +1398,6 @@ pub fn run(init: Init) -> i32 {
             start_menu: installed.is_none() || ops::start_menu_link().map(|l| l.exists()).unwrap_or(true),
             nilesoft,
             ask_telemetry,
-            telemetry: false,
             telemetry_id: String::new(),
             worker: None,
             h,

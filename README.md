@@ -173,12 +173,12 @@ This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Privacy statement
 
-Nothing about your desktop or files is ever sent anywhere. An **opt-in usage ping** (a random ID and the version, once a day) is off unless you turn it on in the installer, in the question after an update or in Settings › General, where you can also see exactly what it sends and turn it off again. **Beta versions** always send the ping, with a count of crashes per part of Deskboxes; turning betas on is your yes to that, and turning them off stops it. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+Nothing about your desktop or files is ever sent anywhere. The daily **update check is counted** by version, without an ID, to know about how many copies are in use. A **usage ping** (a random ID and the version, once a day) is sent only if you share it: in the installer, in the question after an update or in Settings › General, where you can also see exactly what it sends and turn it off again. **Beta versions** always send the ping, with a count of crashes per part of Deskboxes; turning betas on is your yes to that, and turning them off stops it. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 Deskboxes makes these network requests:
 
-- **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), which you can turn off in Settings › Updates.
-- **Usage ping:** only if you turned it on.
+- **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), by way of our own address that [counts it](docs/PRIVACY.md#counted-update-checks). You can turn it off in Settings › Updates.
+- **Usage ping:** only if you share it.
 - **Weather widget:** asks [MSN](https://www.msn.com/weather) for the weather at the place you chose, and [Open-Meteo](https://open-meteo.com) if MSN doesn't answer; or Open-Meteo, [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
 - **Lyrics:** off until you turn them on in a Now playing widget. It then sends each song's title, artist and length to [LRCLIB](https://lrclib.net) and [lrc.red](https://lrc.red), and the title and artist to NetEase Cloud Music. With "Word by word" off, the last two are asked only when LRCLIB doesn't have good ones.
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
