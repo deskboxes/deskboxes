@@ -546,7 +546,8 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      Move it by its title, size it by every edge and corner, double-click the title, maximize, snap from the
      maximize button's flyout, pin, and drag to a screen with another scale.
 108. A large Now playing widget with Lyrics on: the line changes with the song, also after seeking and on the next
-     song; the wheel looks around, and it goes back after 6 seconds. A remix shows the original's words with no line
+     song; the first line is at the top and they scroll from the middle on;
+     the wheel looks around, and the round button (or 6 seconds) goes back. A remix shows the original's words with no line
      lit. Small and medium have no such switch, and no option changes a widget's size. Off: nothing is asked.
      Word by word: each word fills as it is sung, on a widget without a background too; skip far in the song: the
      words scroll all the way and the button stays on pause; click a line: the song goes on from there.

@@ -306,6 +306,8 @@ pub struct WidState {
     todo_aim: Option<(u32, usize, String)>,
     /// The next reminder's minute (by the user's clock), as of `gen` and the minute looked at.
     remind_next: Option<(u64, i64, i64)>,
+    /// The words of a song laid out, by widget.
+    lyric_sheets: RefCell<HashMap<u32, media::lyrics::KeptSheet>>,
     /// Each note laid out.
     note_lays: RefCell<HashMap<u32, (String, std::rc::Rc<notes::NoteLay>)>>,
     pub sys: system::Sys,

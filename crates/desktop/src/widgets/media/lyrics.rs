@@ -7,7 +7,7 @@
 //! it is sung is a guess.
 
 use super::super::data::{enc, post_widget, Got};
-use super::super::gfx::{alpha, faded, Face};
+use super::super::gfx::{alpha, faded, mix, Face};
 use super::super::{on, size_of, Look, Part};
 use super::super::motion::in_view;
 use super::super::notes::line_metrics;
@@ -33,6 +33,8 @@ const TURN_S: f32 = 0.5;
 const FAR_S: f32 = 0.7;
 /// A line lights up, and the one before it dims.
 const LIGHT_S: f32 = 0.35;
+/// The button back to it comes in, and goes.
+const BACK_S: f32 = 0.2;
 /// So long before a line is sung (ms) the words set out to it: it is there in time.
 const LEAD: i64 = 250;
 /// Each word lights up as it is sung.
@@ -123,21 +125,56 @@ pub struct Lyrics {
     at: (String, Option<usize>),
     word: Option<usize>,
     lit: Lit,
-    /// The line in the middle, on its way to the next.
-    view: Glide,
-    /// Since when the wheel has turned them away from the song.
-    look: Option<Instant>,
+    /// Where each widget with the words is in them.
+    places: HashMap<u32, Place>,
 }
 
-/// The words go on to line `to`, all the way there however far it is. Returns how long that takes.
-fn turn(view: &mut Glide, to: f32, moves: bool) -> f32 {
-    let seconds = match (view.shown() - to).abs() {
+/// Where a widget is in the words. (How far they are scrolled is `wid.scroll`'s, as of any list.)
+#[derive(Default)]
+struct Place {
+    /// How far they are scrolled where the song is.
+    live: f32,
+    /// Since when the wheel has turned them away from there.
+    look: Option<Instant>,
+    /// The button back to the line sung now, coming in (1: there).
+    back: Glide,
+}
+
+/// What a sheet was laid out from, and it.
+pub(in crate::widgets) type KeptSheet = ((usize, usize, u32, String), std::rc::Rc<Sheet>);
+
+/// The lines as laid out in a widget: each one's top and height, and all of them.
+pub(in crate::widgets) struct Sheet {
+    rows: Vec<(f32, f32)>,
+    all: f32,
+}
+
+impl Sheet {
+    fn new(heights: impl Iterator<Item = f32>) -> Sheet {
+        let mut top = MARGIN;
+        let rows = heights.map(|h| { let r = (top, h); top += h + GAP; r }).collect();
+        Sheet { rows, all: top - GAP + MARGIN }
+    }
+
+    /// How far they scroll in a view `h` tall.
+    fn furthest(&self, h: f32) -> f32 {
+        (self.all - h).max(0.0)
+    }
+
+    /// How far they are scrolled with line `i` sung: the first lines go down from the top, then
+    /// the one sung stays a little above the middle, and the last go on down to the bottom.
+    fn at(&self, i: usize, h: f32) -> f32 {
+        self.rows.get(i).map_or(0.0, |(top, tall)| (top + tall / 2.0 - h * 0.44).clamp(0.0, self.furthest(h)))
+    }
+}
+
+/// How long the words take to where they go, however far it is: all the way there.
+fn turn_time(way: f32, moves: bool) -> f32 {
+    match way.abs() {
         _ if !moves => 0.0,
-        far if far > 1.5 => FAR_S,
+        far if far > 90.0 => FAR_S,
         _ => TURN_S,
-    };
-    view.go(to, seconds);
-    seconds
+    }
 }
 
 /// How long the wheel's place in the words is kept.
@@ -539,7 +576,7 @@ impl App {
         let mut show = vec![];
         super::super::visit_widget_pages(&self.layout, self.multi_screen(), |w, seen| {
             if seen && wanted(w) {
-                show.push((w.id, self.moves(w), by_word(w)));
+                show.push((w.clone(), self.moves(w), by_word(w)));
             }
         });
         if show.is_empty() {
@@ -554,7 +591,6 @@ impl App {
         s.by_word = words;
         if s.song.as_ref().is_none_or(|(k, _)| *k != n.track_key) {
             s.song = Some((n.track_key.clone(), now));
-            s.look = None;
         }
         // (The network was away: again a minute later.)
         if matches!(s.kept.get(&key), Some(Words::Failed(t)) if now.duration_since(*t) >= AGAIN) {
@@ -594,7 +630,7 @@ impl App {
         let pos = self.song_pos(&n);
         let line = line_at(&lines, pos);
         // (The words set out for a line a little before it is sung.)
-        let seen = line_at(&lines, if n.playing { pos + LEAD } else { pos }).unwrap_or(0) as f32;
+        let seen = line_at(&lines, if n.playing { pos + LEAD } else { pos }).unwrap_or(0);
         // How far the line sung now is, and when it is over.
         let (word, over) = match line {
             None => (None, None),
@@ -606,40 +642,56 @@ impl App {
         };
         let moves = show.iter().any(|s| s.1);
         let s = &mut self.wid.media.lyrics;
-        let (mut changed, mut seconds) = (false, 0.0f32);
-        if s.at.0 != key {
-            // (Just here: at the line sung now, at once.)
-            (s.at, s.lit, s.view, s.look) = ((key, line), Lit::at(line), Glide::at(seen), None);
-            changed = true;
-        }
-        if s.at.1 != line {
+        s.places.retain(|id, _| show.iter().any(|w| w.0.id == *id));
+        // (Just here: at the line sung now, at once.)
+        let fresh = s.at.0 != key;
+        let turned = s.at.1 != line;
+        if fresh {
+            (s.at, s.lit) = ((key, line), Lit::at(line));
+            s.places.clear();
+        } else if turned {
             s.at.1 = line;
-            seconds = if moves { LIGHT_S } else { 0.0 };
-            s.lit.turn(line, seconds);
-            changed = true;
-        }
-        // (Looked around with the wheel long enough ago: back to where the song is.)
-        let back = s.look.map(|t| t + LOOK).filter(|t| now < *t);
-        if back.is_none() {
-            s.look = None;
-            if s.view.to() != seen {
-                seconds = seconds.max(turn(&mut s.view, seen, moves));
-                changed = true;
-            }
+            s.lit.turn(line, if moves { LIGHT_S } else { 0.0 });
         }
         let word_changed = std::mem::replace(&mut s.word, word) != word;
         let singing = n.playing && over.is_some_and(|o| pos < o);
-        for (id, moves, words) in &show {
-            if changed || word_changed && *words && !*moves {
-                self.wid.damage.insert(*id);
+        let mut back = None::<Instant>;
+        for (w, moves, words) in &show {
+            let Some(at) = self.lyric_at(w, &kept) else { continue };
+            let live = self.lyric_sheet(&kept, at.w, w).at(seen, at.h);
+            let s = &mut self.wid.media.lyrics;
+            let new = !s.places.contains_key(&w.id);
+            let place = s.places.entry(w.id).or_default();
+            place.live = live;
+            // (Looked around with the wheel long enough ago: back to where the song is.)
+            place.look = place.look.filter(|t| now < *t + LOOK);
+            back = back.into_iter().chain(place.look.map(|t| t + LOOK)).min();
+            let scroll = self.wid.scroll.entry(w.id).or_default();
+            let mut seconds = if turned && *moves { LIGHT_S } else { 0.0 };
+            let mut changed = fresh || turned || new;
+            if new {
+                *scroll = Glide::at(live);
+            } else if place.look.is_none() && scroll.to() != live {
+                let time = turn_time(scroll.shown() - live, *moves);
+                scroll.go(live, time);
+                (changed, seconds) = (true, seconds.max(time));
             }
-            if seconds > 0.0 && *moves {
-                self.reply_animation(*id, TURN, seconds);
+            let away = f32::from(u8::from(place.look.is_some() && (scroll.to() - live).abs() > 10.0));
+            if place.back.to() != away {
+                let time = if *moves { BACK_S } else { 0.0 };
+                place.back.go(away, time);
+                (changed, seconds) = (true, seconds.max(time));
+            }
+            if changed || word_changed && *words && !*moves {
+                self.wid.damage.insert(w.id);
+            }
+            if seconds > 0.0 {
+                self.reply_animation(w.id, TURN, seconds);
             }
             if singing && *moves && *words {
-                self.reply_animation(*id, SING, (over.unwrap_or(pos) - pos).clamp(0, 3_600_000) as f32 / 1000.0);
+                self.reply_animation(w.id, SING, (over.unwrap_or(pos) - pos).clamp(0, 3_600_000) as f32 / 1000.0);
             } else {
-                self.wid.anims.borrow_mut().remove(&(*id, SING));
+                self.wid.anims.borrow_mut().remove(&(w.id, SING));
             }
         }
         // The next line, and before it the way there; where nothing glides, each word too.
@@ -650,21 +702,25 @@ impl App {
         [next, back].into_iter().flatten().min()
     }
 
-    /// The wheel over the words, a line a notch: they stay there for a moment.
+    /// The wheel over the words: they stay there for a moment, or until the button brings them back.
     pub(in crate::widgets) fn lyrics_wheel(&mut self, w: &Widget, notches: f32) -> bool {
-        let Some((lines, _)) = self.words().filter(|_| wanted(w)).and_then(Words::sheet) else { return false };
-        let last = lines.len().saturating_sub(1) as f32;
-        let seconds = self.scroll_s();
-        let s = &mut self.wid.media.lyrics;
-        s.look = Some(Instant::now());
-        s.view.go((s.view.to() + notches).clamp(0.0, last), seconds);
-        // (Every widget with the words shows the same place in them.)
-        let ids: Vec<u32> = self.shown_widgets().filter(|w| wanted(w)).map(|w| w.id).collect();
-        for id in ids {
-            self.anim_start(id, "scroll", seconds);
+        let Some(words) = self.words().filter(|_| wanted(w)).cloned() else { return false };
+        let Some(at) = self.lyric_at(w, &words) else { return false };
+        let most = self.lyric_sheet(&words, at.w, w).furthest(at.h);
+        if !self.wheel_widget(w.id, notches * 48.0, most) {
+            return false;
         }
+        self.wid.media.lyrics.places.entry(w.id).or_default().look = Some(Instant::now());
         self.widget_changed();
         true
+    }
+
+    /// The button: back to the line sung now.
+    pub(super) fn lyrics_back(&mut self) {
+        for place in self.wid.media.lyrics.places.values_mut() {
+            place.look = None;
+        }
+        self.widget_changed();
     }
 
     pub(in crate::widgets) fn lyrics_got(&mut self, key: String, words: Words) {
@@ -675,7 +731,6 @@ impl App {
         if s.kept.len() >= KEPT {
             s.kept.clear();
         }
-        s.look = None;
         s.kept.insert(key, words);
         self.widget_due_all(true);
     }
@@ -705,60 +760,54 @@ impl App {
         (main, back)
     }
 
-    /// The lines in view, each with its top: the one in the middle stands a little above it, and
-    /// between two they are as much of the way from one to the next.
-    fn lyric_rows(&self, words: &Words, at: Rect) -> Vec<(usize, f32, f32)> {
-        let (Some((lines, loose)), Some(n)) = (words.sheet(), self.wid.media.now.as_ref()) else { return vec![] };
-        if lines.is_empty() {
-            return vec![];
+    /// The room widget `w` has for the words, from its corner.
+    fn lyric_at(&self, w: &Widget, words: &Words) -> Option<Rect> {
+        let (dw, dh) = super::super::inner_dims(w);
+        let at = super::lay(w, Rect::new(0.0, 0.0, dw, dh), self.wid.media.now.as_ref()?).words?;
+        Some(Self::lyric_view(words, at))
+    }
+
+    /// The lines laid out `width` wide in widget `w`'s font: kept until either changes.
+    fn lyric_sheet(&self, words: &Words, width: f32, w: &Widget) -> std::rc::Rc<Sheet> {
+        let Some((lines, _)) = words.sheet() else { return std::rc::Rc::new(Sheet::new(std::iter::empty())) };
+        // (Which words: the list itself, as long as it is kept.)
+        let sig = (Arc::as_ptr(lines) as usize, lines.len(), width.to_bits(), w.opt("font").to_string());
+        let mut sheets = self.wid.lyric_sheets.borrow_mut();
+        if let Some((_, sheet)) = sheets.get(&w.id).filter(|s| s.0 == sig) {
+            return sheet.clone();
         }
-        let height = |i: usize| {
-            let (main, back) = self.lyric_text(words, &lines[i], i, at.w);
+        self.set_font(w.opt("font"));
+        let tall = lines.iter().enumerate().map(|(i, line)| {
+            let (main, back) = self.lyric_text(words, line, i, width);
             main.map_or(20.0, |l| r::text_height(&l)) + back.map_or(0.0, |b| BEHIND + r::text_height(&b))
-        };
-        let place = |i: usize| at.y + at.h * 0.44 - height(i) / 2.0;
-        let s = &self.wid.media.lyrics;
+        });
+        let sheet = std::rc::Rc::new(Sheet::new(tall));
+        sheets.insert(w.id, (sig, sheet.clone()));
+        sheet
+    }
+
+    /// The lines in view in `at`, each with its top and height.
+    fn lyric_rows(&self, words: &Words, at: Rect, w: &Widget) -> Vec<(usize, f32, f32)> {
+        let (Some((lines, _)), Some(n)) = (words.sheet(), self.wid.media.now.as_ref()) else { return vec![] };
+        let sheet = self.lyric_sheet(words, at.w, w);
         // (Else: not looked at yet by the clock.)
-        let seen = if s.at.0 == key(n, s.by_word) { s.view.shown() } else { line_at(lines, self.song_pos(n)).unwrap_or(0) as f32 };
-        let seen = seen.clamp(0.0, (lines.len() - 1) as f32);
-        let (cur, part) = (seen as usize, seen.fract());
-        let here = place(cur);
-        let next = if part > 0.0 && cur + 1 < lines.len() { place(cur + 1) - height(cur) - GAP } else { here };
-        let mut top = here + (next - here) * part;
-        if loose {
-            // (With no line to follow, no empty room before the first or after the last.)
-            let tall = |v: &mut dyn Iterator<Item = usize>| {
-                let mut h = 0.0;
-                for i in v {
-                    h += height(i) + GAP;
-                    if h > at.h {
-                        break;
-                    }
-                }
-                h
-            };
-            top = top.max(at.bottom() - 12.0 - tall(&mut (cur..lines.len()))).min(at.y + 12.0 + tall(&mut (0..cur).rev()));
-        }
-        let mut v = vec![];
-        let mut y = top;
-        for i in cur..lines.len() {
-            if y > at.bottom() {
-                break;
-            }
-            let h = height(i);
-            v.push((i, y, h));
-            y += h + GAP;
-        }
-        let mut y = top;
-        for i in (0..cur).rev() {
-            let h = height(i);
-            y -= h + GAP;
-            if y + h < at.y {
-                break;
-            }
-            v.push((i, y, h));
-        }
-        v
+        let off = if self.wid.media.lyrics.places.contains_key(&w.id) {
+            self.scrolled(w.id, sheet.furthest(at.h))
+        } else {
+            sheet.at(line_at(lines, self.song_pos(n)).unwrap_or(0), at.h)
+        };
+        let first = sheet.rows.partition_point(|(top, h)| top + h < off);
+        let rows = sheet.rows.iter().enumerate().skip(first).take_while(|(_, (top, _))| *top <= off + at.h);
+        rows.map(|(i, (top, h))| (i, at.y + top - off, *h)).collect()
+    }
+
+    /// The button back to the line sung now, and how far it has come in; and whether that line is
+    /// further down.
+    fn lyric_back(&self, w: &Widget, at: Rect) -> Option<(Rect, f32, bool)> {
+        let place = self.wid.media.lyrics.places.get(&w.id)?;
+        let there = place.back.shown();
+        let down = self.scrolled_to(w.id, f32::MAX) < place.live;
+        (there > 0.01).then(|| (Rect::new(at.right() - 30.0, at.bottom() - 32.0, 28.0, 28.0), there, down))
     }
 
     /// The part of `at` the words have (under another version's it says so).
@@ -768,11 +817,16 @@ impl App {
     }
 
     /// Where each line is pressed.
-    pub(super) fn lyric_parts(&self, at: Rect) -> Vec<(Rect, Part)> {
-        let Some(words) = self.words().filter(|w| !matches!(w, Words::Loose(_))) else { return vec![] };
+    pub(super) fn lyric_parts(&self, w: &Widget, at: Rect, can_seek: bool) -> Vec<(Rect, Part)> {
+        let Some(words) = self.words() else { return vec![] };
         let at = Self::lyric_view(words, at);
-        let rows = self.lyric_rows(words, at).into_iter();
-        rows.filter_map(|(i, y, h)| Some((in_view(Rect::new(at.x, y - GAP / 2.0, at.w, h + GAP), at)?, Part::Row(i)))).collect()
+        let mut parts: Vec<(Rect, Part)> = self.lyric_back(w, at).into_iter().map(|b| (b.0.inflate(2.0), Part::Tool(0))).collect();
+        // (Another version's are only near where they are sung.)
+        if can_seek && !matches!(words, Words::Loose(_)) {
+            let rows = self.lyric_rows(words, at, w).into_iter();
+            parts.extend(rows.filter_map(|(i, y, h)| Some((in_view(Rect::new(at.x, y - GAP / 2.0, at.w, h + GAP), at)?, Part::Row(i)))));
+        }
+        parts
     }
 
     /// The words in `at`: the line sung now bright (word by word as it is sung, when that is
@@ -832,9 +886,16 @@ impl App {
             }
         };
         // (Faded where there is more to see.)
-        let rows = self.lyric_rows(words, at);
+        let rows = self.lyric_rows(words, at, w);
         let (above, below) = (rows.iter().any(|r| r.1 < at.y + 1.0), rows.iter().any(|r| r.1 + r.2 > at.bottom() - 1.0));
-        faded(dc, at, 22.0, above, below, || rows.iter().try_for_each(|(i, y, _)| draw(*i, *y)))
+        faded(dc, at, 22.0, above, below, || rows.iter().try_for_each(|(i, y, _)| draw(*i, *y)))?;
+        // Turned away from the song: the button back, its arrow to where that is.
+        let Some((b, there, down)) = self.lyric_back(w, at) else { return Ok(()) };
+        let hot = self.widget_hot(w.id, Part::Tool(0));
+        let size = b.w * (0.8 + 0.2 * there);
+        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        r::fill_round(dc, r::rect(cx - size / 2.0, cy - size / 2.0, size, size), size / 2.0, alpha(mix(look.accent, look.fg, 0.15 * hot), there))?;
+        self.glyph(dc, if down { "\u{E74B}" } else { "\u{E74A}" }, 14.0, cx, cy, alpha(look.on_accent, there))
     }
 }
 
@@ -869,8 +930,9 @@ fn lit_up_to(dc: &r::Dc, l: &r::TextLayout, x: f32, y: f32, (from, to, part): (u
     Ok(())
 }
 
-/// Between two lines.
+/// Between two lines, and above the first and under the last.
 const GAP: f32 = 9.0;
+const MARGIN: f32 = 4.0;
 /// Between a line and what is sung behind it.
 const BEHIND: f32 = 1.0;
 /// Half the width of the edge a word lights up with.
@@ -898,17 +960,26 @@ mod tests {
     }
 
     #[test]
-    fn the_words_go_all_the_way_to_another_part_of_the_song() {
-        for (from, to) in [(4.0, 5.0), (4.0, 44.0), (44.0, 4.0)] {
-            let mut g = Glide::at(from);
-            let seconds = turn(&mut g, to, true);
-            // (They set out from where they were: nothing jumps.)
-            assert!((g.shown() - from).abs() < 0.02 * (to - from).abs() && g.moving() && g.to() == to, "{}", g.shown());
-            assert_eq!(seconds, if (to - from).abs() > 1.5 { FAR_S } else { TURN_S });
-        }
-        // Where animations are off: there at once.
-        let mut g = Glide::at(4.0);
-        assert_eq!((turn(&mut g, 44.0, false), g.shown()), (0.0, 44.0));
+    fn the_first_line_is_at_the_top_and_they_scroll_from_the_middle_on() {
+        // Twenty lines, some of them two rows; a view for about four.
+        let s = Sheet::new((0..20).map(|i| if i % 5 == 2 { 42.0 } else { 21.0 }));
+        let view = 137.0;
+        let top = |i: usize| s.rows[i].0 - s.at(i, view);
+        assert_eq!((s.at(0, view), top(0)), (0.0, MARGIN));
+        // The one sung goes down until it is near the middle, and stays there.
+        assert!(top(1) > top(0) && s.at(1, view) == 0.0);
+        let middle = |i: usize| top(i) + s.rows[i].1 / 2.0;
+        assert!((4..16).all(|i| (middle(i) - view * 0.44).abs() < 0.01));
+        // The last one is at the bottom, no room under it.
+        assert_eq!(s.at(19, view), s.furthest(view));
+        assert!((top(19) + s.rows[19].1 + MARGIN - view).abs() < 0.01);
+        assert!((0..19).all(|i| s.at(i, view) <= s.at(i + 1, view)));
+        // All of them fit, or there are none: nothing scrolls.
+        let short = Sheet::new([21.0, 21.0].into_iter());
+        assert_eq!((short.at(1, view), short.furthest(view)), (0.0, 0.0));
+        assert_eq!(Sheet::new(std::iter::empty()).at(3, view), 0.0);
+        // However far it is, they go all the way; at once only where animations are off.
+        assert_eq!((turn_time(30.0, true), turn_time(-2_000.0, true), turn_time(500.0, false)), (TURN_S, FAR_S, 0.0));
     }
 
     #[test]

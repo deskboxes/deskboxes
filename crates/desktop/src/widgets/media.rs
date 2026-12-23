@@ -861,9 +861,9 @@ impl App {
         if let Some(bar) = ly.bar {
             parts.push((bar.inflate(5.0), Part::Timeline));
         }
-        // (A line of the words: the song goes on from there.)
-        if let Some(at) = ly.words.filter(|_| n.can_seek) {
-            parts.extend(self.lyric_parts(at));
+        // (A line of the words: the song goes on from there. And the button back to the one sung.)
+        if let Some(at) = ly.words {
+            parts.extend(self.lyric_parts(w, at, n.can_seek));
         }
         parts
     }
@@ -910,6 +910,9 @@ impl App {
                 self.media_seek_to(pos);
             }
             return;
+        }
+        if part == Part::Tool(0) {
+            return self.lyrics_back();
         }
         let Some(n) = self.wid.media.now.as_mut() else { return };
         match part {

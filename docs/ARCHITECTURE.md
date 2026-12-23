@@ -388,7 +388,9 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     can be sung (some have each echo on its own, a fifth of a second apart); a recording of the same length (3 s) is
     timed, another version's words are stretched to the song and light no line. When each word is sung comes from
     lrc.red (TTML), then NetEase (`media/sung.rs`), and only if its lines go with LRCLIB's: else it is another cut.
-    The line due next sets the timer, and frames come only while a word is sung.
+    The line due next sets the timer, and frames come only while a word is sung. They scroll as any list: the first
+    line at the top, the one sung kept near the middle from there on, the last at the bottom; turned away by the
+    wheel, a button (or 6 seconds) brings them back.
 - **Mica and Acrylic** (`model::MICA`, `ACRYLIC`) are an opacity and a blur of the glass every box and widget has,
   not a second way of drawing it.
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
