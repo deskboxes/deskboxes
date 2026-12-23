@@ -1633,7 +1633,9 @@ namespace dbx
                 else if (kind == L"controls")
                 {
                     x += Card(L"&#xE995;", Str(L"wVolume"), Str(L"wVolumeDesc"), L"");
+                    x += Card(L"&#xE7F5;", Str(L"wOutput"), Str(L"wOutputDesc"), L"");
                     x += Card(L"&#xE706;", Str(L"wBrightness"), Str(L"wBrightnessDesc"), L"");
+                    x += Card(L"&#xE708;", Str(L"wDarkMode"), Str(L"wDarkModeDesc"), L"");
                     x += Card(L"&#xE88E;", Str(L"wEject"), Str(L"wEjectDesc"), L"");
                 }
                 else if (kind == L"clipboard")
