@@ -26,9 +26,14 @@ windows-core = { workspace = true }
 windows-numerics = "0.3"
 windows = { workspace = true, features = [
     "ApplicationModel",
+    "Data_Pdf",
+    "Data_Xml_Dom",
     "Foundation",
     "Media_Control",
+    "Storage",
     "Storage_Streams",
+    "UI",
+    "UI_Notifications",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Media_Audio_Endpoints",
     "Win32_Security_Cryptography",

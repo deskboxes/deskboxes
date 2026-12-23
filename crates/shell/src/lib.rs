@@ -28,6 +28,10 @@ pub(crate) fn pcw(h: &HSTRING) -> PCWSTR {
     PCWSTR(h.as_ptr())
 }
 
+/// What Windows' notifications know Deskboxes by: its name and picture (`HKCU`). The last part is
+/// its id.
+pub const NOTIFY_KEY: &str = r"Software\Classes\AppUserModelId\Deskboxes.Deskboxes";
+
 /// RAII guard for COM initialization on a thread.
 pub struct ComGuard(bool);
 
@@ -47,6 +51,12 @@ pub fn com_sta_guard() -> ComGuard {
         windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE).is_ok()
     };
     ComGuard(ok)
+}
+
+/// Initialize COM (MTA: Windows Runtime calls that wait) on the calling thread and uninitialize
+/// when dropped.
+pub fn com_mta() -> ComGuard {
+    ComGuard(unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).is_ok() })
 }
 
 /// Initialize COM (STA) on the calling thread for its lifetime.

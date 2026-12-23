@@ -15,6 +15,7 @@ pub mod screens;
 pub mod find;
 pub mod cal;
 pub mod fast;
+pub mod tasks;
 
 pub use geom::*;
 pub use model::*;

@@ -1708,9 +1708,38 @@ pub struct LookPreset {
     pub blur: f32,
 }
 
+/// Windows' two materials as (opacity, blur) of our glass: Mica is mostly its tint, warmed by a
+/// wallpaper blurred past recognition; Acrylic is thin, with the wallpaper's shapes showing. Only
+/// other numbers for the glass every box is drawn with, so neither costs more to draw.
+pub const MICA: (f32, f32) = (0.80, 80.0);
+pub const ACRYLIC: (f32, f32) = (0.30, 30.0);
+
+/// The material an opacity and a blur make ("" = the user's own mix).
+pub fn material_of(opacity: f32, blur: f32) -> &'static str {
+    let is = |m: (f32, f32)| (opacity - m.0).abs() < 0.005 && (blur - m.1).abs() < 0.5;
+    if is(MICA) {
+        "mica"
+    } else if is(ACRYLIC) {
+        "acrylic"
+    } else {
+        ""
+    }
+}
+
+/// A material's (opacity, blur) by its name.
+pub fn material(name: &str) -> Option<(f32, f32)> {
+    match name {
+        "mica" => Some(MICA),
+        "acrylic" => Some(ACRYLIC),
+        _ => None,
+    }
+}
+
 // Even the denser tints need a blurred backdrop when a box blends into the wallpaper.
 pub const LOOK_PRESETS: &[LookPreset] = &[
     LookPreset { id: "classic", title_bar: TitleBarStyle::Band, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.60, blur: 60.0 },
+    LookPreset { id: "mica", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: MICA.0, blur: MICA.1 },
+    LookPreset { id: "acrylic", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: ACRYLIC.0, blur: ACRYLIC.1 },
     LookPreset { id: "frosted", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 14.0, outline: "", outline_w: 1.0, color: None, opacity: 0.45, blur: 45.0 },
     LookPreset { id: "ink", title_bar: TitleBarStyle::Solid, band: 0.22, radius: 9.0, outline: "none", outline_w: 1.0, color: Some((0x15, 0x16, 0x1B)), opacity: 0.95, blur: 60.0 },
     LookPreset { id: "paper", title_bar: TitleBarStyle::Clear, band: 0.22, radius: 6.0, outline: "black", outline_w: 0.5, color: Some((0xF7, 0xF1, 0xE5)), opacity: 0.95, blur: 60.0 },
@@ -1944,6 +1973,9 @@ mod look_preset_tests {
             assert_eq!(s.default_style.title_color, tint);
             assert_eq!(s.default_style.tab_accent, tint);
         }
+        assert_eq!(material_of(MICA.0, MICA.1), "mica");
+        assert_eq!(material(material_of(ACRYLIC.0, ACRYLIC.1)), Some(ACRYLIC));
+        assert_eq!(material_of(BoxStyle::default().opacity, BoxStyle::default().blur), "");
         s.use_original_palette();
         assert_eq!(s.default_style.color.unwrap().r, 0xF7);
         s.apply_box_preset(&LOOK_PRESETS[0]);
@@ -1956,7 +1988,7 @@ mod look_preset_tests {
     fn widgets_keep_the_installed_look_until_explicitly_linked() {
         let mut s: Settings = serde_json::from_str(r#"{"default_style":{"opacity":0.8},"look":{"radius":12}}"#).unwrap();
         s.init_widget_defaults();
-        s.apply_box_preset(&LOOK_PRESETS[1]);
+        s.apply_box_preset(LOOK_PRESETS.iter().find(|p| p.id == "frosted").unwrap());
         let mut s: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
         s.init_widget_defaults();
         assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.8, 12.0));

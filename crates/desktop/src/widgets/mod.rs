@@ -36,6 +36,7 @@ pub use sidebar::T_SIDEBAR;
 
 use crate::appearance::{ink, readable};
 use crate::app::{accent, ease_out, widget_default_radius, App, Drag, Hit};
+use deskboxes_core::model::{material, material_of};
 use deskboxes_core::pages as pg;
 use deskboxes_core::*;
 use deskboxes_i18n::Lang;
@@ -297,6 +298,8 @@ pub struct WidState {
     feedback: HashMap<u32, notes::Feedback>,
     /// The task whose cross was pressed or menu opened: its widget, place and text.
     todo_aim: Option<(u32, usize, String)>,
+    /// The next reminder's minute (by the user's clock), as of `gen`.
+    remind_next: Option<(u64, i64)>,
     /// A note scrolled down (by how far), and each note laid out.
     note_scroll: HashMap<u32, f32>,
     note_lays: RefCell<HashMap<u32, (String, std::rc::Rc<notes::NoteLay>)>>,
@@ -1678,13 +1681,14 @@ impl App {
             "todo" => {
                 let part = self.part_at(&w, self.widget_rect(&w), at);
                 if self.todo_aim(&w, part) {
+                    v.extend(self.todo_time_menu(&w, &c));
                     let (up, down) = self.todo_can_step(&w);
                     v.push(json!({ "id": c("taskup"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WMoveUp), "glyph": "\u{E74A}", "enabled": up }));
                     v.push(json!({ "id": c("taskdown"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WMoveDown), "glyph": "\u{E74B}", "enabled": down }));
                     v.push(json!({ "id": c("deltask"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WDeleteTask), "glyph": "\u{E711}" }));
                 }
                 v.push(json!({ "id": c("addtask"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WAddATask), "glyph": "\u{E710}" }));
-                let any_done = notes::items(&w).iter().any(|(d, _)| *d);
+                let any_done = notes::items(&w).iter().any(|t| t.done);
                 v.push(json!({ "id": c("cleardone"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WClearCompleted), "glyph": "\u{E894}", "enabled": any_done }));
                 v.push(json!({ "id": c("hidedone"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WHideCompleted), "checkable": true, "checked": on(&w, "hidedone", false) }));
             }
@@ -1781,6 +1785,8 @@ impl App {
             "copynote" => self.note_copy(id),
             "addtask" => self.todo_add(id),
             "deltask" => self.todo_remove(id),
+            s if s.starts_with("remind.") => self.todo_remind(id, &s[7..]),
+            s if s.starts_with("repeat.") => self.todo_repeat(id, &s[7..]),
             "taskup" => self.todo_step(id, true),
             "taskdown" => self.todo_step(id, false),
             "cleardone" => self.todo_clear_done(id),
@@ -1958,7 +1964,7 @@ impl App {
         }
         secs |= self.weather_animating() || !self.wid.unseen.is_empty();
         secs |= media::watch(media);
-        let service_due = self.widget_services(services, now);
+        let service_due = [self.widget_services(services, now), self.todo_reminders()].into_iter().flatten().min();
         self.wid.anims.borrow_mut().retain(|_, a| a.running(now));
         if self.wid.edit_exit.as_ref().is_some_and(|e| self.anim_t(e.id, "edit_exit") >= 1.0) {
             self.wid.edit_exit = None;
@@ -2361,7 +2367,9 @@ impl App {
                 // or use dark lettering that has no floating text shadow.
                 let sidebar = self.in_sidebar(w.id).then(|| self.look(w));
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
+                let glass = material_of(style["opacity"].as_f64().unwrap_or(0.0) as f32, style["blur"].as_f64().unwrap_or(0.0) as f32);
                 json!({
+                    "material": glass,
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
                     "inSidebar": sidebar.is_some(),
@@ -2423,6 +2431,7 @@ impl App {
             "sidebar": self.side_json(),
             "accentGlass": self.settings.widget_accent_glass,
             "matchBoxes": self.settings.widget_match_boxes,
+            "material": material_of(self.settings.widget_style().opacity, self.settings.widget_style().blur),
             "radius": self.settings.widget_radius(),
             "default": { "color": hex_of(self.settings.widget_style()), "opacity": self.settings.widget_style().opacity, "blur": self.settings.widget_style().blur },
             "focus": self.wid.focus.take(),
@@ -2453,6 +2462,19 @@ impl App {
             "matchBoxes" => {
                 self.settings.widget_match_boxes = s == "1";
                 crate::app::set_look_metrics(&self.settings);
+                self.save_settings_soon();
+                self.widget_redraw();
+                if self.multi_screen() {
+                    self.for_each_screen(|a| a.ensure_backdrops());
+                } else {
+                    self.ensure_backdrops();
+                }
+                self.send_settings(false, None);
+            }
+            // Every widget without glass of its own.
+            "defaultMaterial" => {
+                let (Some((opacity, blur)), Some(d)) = (material(&s), self.settings.widget_defaults.as_mut()) else { return };
+                (d.style.opacity, d.style.blur) = (opacity, blur);
                 self.save_settings_soon();
                 self.widget_redraw();
                 if self.multi_screen() {
@@ -2529,6 +2551,15 @@ impl App {
             "background" => {
                 let own = self.widget_by_id(id).map(|w| ["color", "opacity", "blur"].iter().any(|k| !w.opt(k).is_empty())).unwrap_or(false);
                 self.widget_set_opt(id, "bg", if s != "1" { "none" } else if own { "glass" } else { "boxes" });
+            }
+            "material" => {
+                let Some((opacity, blur)) = material(&s) else { return };
+                // (Its color stays: its own, or the one the shared glass gave it.)
+                let color = match self.widget_by_id(id) {
+                    Some(w) if bg_of(w) == Bg::Glass => w.opt("color").to_string(),
+                    _ => hex_of(self.settings.widget_style()),
+                };
+                self.widget_set_opts(id, &[("bg", "glass"), ("color", &color), ("opacity", &opacity.to_string()), ("blur", &blur.to_string())]);
             }
             // Start with the effective defaults when customizing a widget.
             "color" | "opacity" | "blur" => {

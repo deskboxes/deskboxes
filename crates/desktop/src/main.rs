@@ -43,6 +43,7 @@ mod highlight;
 mod iconfx;
 mod live;
 mod logger;
+mod notify;
 mod pages;
 mod saved;
 mod saver;

@@ -167,7 +167,7 @@ fn compass(d: f32) -> &'static str {
 }
 
 /// Minutes after midnight on the user's clock.
-fn clock_text(m: u32) -> String {
+pub(super) fn clock_text(m: u32) -> String {
     let (h, m) = (m / 60, m % 60);
     if data::h24() {
         format!("{h}:{m:02}")

@@ -5348,7 +5348,7 @@ impl App {
         let sig = self.settings_sig();
         let view = self.settings_view_sig();
         let upd = crate::update::status();
-        let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "title": st.title_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur });
+        let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "title": st.title_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur, "material": deskboxes_core::model::material_of(st.opacity, st.blur) });
         // The fixed texts go with an open, a new language or a new host only: a refresh (one per
         // change made in the window) leaves them out and the host keeps the ones it has.
         let with_static = open || self.settings_static_sent != Some(self.lang);
@@ -5727,6 +5727,11 @@ impl App {
                 st.tab_accent = None;
             }
             "opacity" => st.opacity = val.as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32,
+            "material" => {
+                if let Some((opacity, blur)) = deskboxes_core::model::material(val.as_str().unwrap_or("")) {
+                    (st.opacity, st.blur, st.material) = (opacity, blur, deskboxes_core::model::Material::Mica);
+                }
+            }
             "blur" => {
                 st.blur = val.as_f64().unwrap_or(60.0).clamp(0.0, 200.0) as f32;
                 // (A solid box, as Paper's and Night's, shows no blur: blur asked for makes it glass.)

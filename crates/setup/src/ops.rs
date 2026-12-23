@@ -994,6 +994,8 @@ pub fn uninstall(o: &UninstallOptions, report: &dyn Fn(Report)) -> Result<(), Fa
     // (Setup's answers and the sign-in mark: nothing of the user's.)
     delete_key(r"Software\Deskboxes");
     delete_key(r"Software\Deskboxes came up");
+    // (The name its notifications go by.)
+    delete_key(deskboxes_shell::NOTIFY_KEY);
     log("uninstall done");
     Ok(())
 }

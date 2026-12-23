@@ -506,6 +506,18 @@ namespace dbx
                    (showBlur ? Card(L"&#xE8B9;", Str(L"blur"), L"", NumSlider(prefix + L"Blur", st.GetNamedNumber(L"blur", 60), 0, 80, 5, L"px", def.GetNamedNumber(L"blur", 60), blurEnabled)) : std::wstring{});
         }
 
+        // Mica or Acrylic. "Custom" is only listed while the glass is neither: it is what the sliders make.
+        std::wstring MaterialCard(const std::wstring& name, const std::wstring& now)
+        {
+            std::vector<std::pair<std::wstring, std::wstring>> all;
+            if (now.empty()) all.emplace_back(L"", Str(L"materialOwn"));
+            all.emplace_back(L"mica", Str(L"preset_mica"));
+            all.emplace_back(L"acrylic", Str(L"preset_acrylic"));
+            std::wstring x;
+            for (auto const& [id, label] : all) x += Opt(id, label, id == now);
+            return Card(L"&#xE81E;", Str(L"material"), Str(L"materialDesc"), ComboOf(name, x));
+        }
+
         // A font: the default, then a few of Windows' own, each shown in itself.
         std::wstring FontBox(const std::wstring& name, const std::wstring& font, const wchar_t* defaultLabel = L"fontDefault")
         {
@@ -1560,6 +1572,7 @@ namespace dbx
                 }
                 else if (kind == L"todo")
                 {
+                    x += Note(Str(L"wTodoHint"));
                     x += Card(L"&#xE8AC;", Str(L"wTodoTitle"), Str(L"wTodoTitleDesc"), TextField(p + L"TodoTitle", Esc(opt(L"title")), Str(L"wTodoTitleHint")));
                     x += Card(L"&#xE8EF;", Str(L"wCount"), L"", Toggle(p + L"Count", flag(L"count", true)));
                     x += Card(L"&#xE73A;", Str(L"wHideDone"), Str(L"wHideDoneDesc"), Toggle(p + L"HideDone", flag(L"hidedone", false)));
@@ -1734,6 +1747,8 @@ namespace dbx
                             surface += Card(L"&#xE8B9;", Str(L"wMediaArtBlur"), L"", NumSlider(p + L"ArtBlur", o.GetNamedNumber(L"artblur", 25),
                                             0, 60, 5, L"px", o.GetNamedNumber(L"artblurDef", 25), strength > 0 && opacity > 0));
                     }
+                    if (showColor && flag(L"canBlur", true))
+                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str());
                     surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
                                           showColor, flag(L"canBlur", true), opacity < 1);
                 }
@@ -1827,6 +1842,8 @@ namespace dbx
             }
             x += Section(Str(L"wDefaults"));
             x += Card(L"&#xE8A9;", Str(L"wMatchBoxes"), Str(L"wMatchBoxesDesc"), Toggle(L"WidgetMatchBoxes", wd.GetNamedBoolean(L"matchBoxes", false)));
+            if (!wd.GetNamedBoolean(L"matchBoxes", false))
+                x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str());
             x += Card(L"&#xE790;", Str(L"wAccentGlass"), Str(L"wAccentGlassDesc"), Toggle(L"WidgetAccentGlass", wd.GetNamedBoolean(L"accentGlass", false)));
             x += SourceCards(wd.GetNamedObject(L"sources", JsonObject()));
             auto cal = wd.GetNamedObject(L"calendar", JsonObject());
@@ -2003,7 +2020,7 @@ namespace dbx
             x = BoxPreview() + Section(Str(L"lookStyle"));
             std::vector<std::wstring> tiles;
             for (auto const& v : lk.GetNamedArray(L"presets", JsonArray())) tiles.push_back(PresetPreview(v.GetObject()));
-            x += TileGrid(tiles, 4, 125);
+            x += TileGrid(tiles, 3, 125);
             x += Card(L"&#xE790;", Str(L"colorPalette"), Str(L"boxPaletteDesc"), BoxPalette(lk, def));
             x += Section(Str(L"tabStyle"));
             tiles.clear();
@@ -3258,6 +3275,7 @@ namespace dbx
             }
 
             x += Section(Str(L"bsAppearance"));
+            x += MaterialCard(p + L"Material", o.GetNamedObject(L"style", JsonObject()).GetNamedString(L"material", L"").c_str());
             x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()), g.data.GetNamedObject(L"default", JsonObject()));
             if (multi)
             {
@@ -3507,7 +3525,7 @@ namespace dbx
             std::vector<std::wstring> tiles;
             for (auto const& v : look.GetNamedArray(L"presets", JsonArray()))
                 tiles.push_back(PresetPreview(v.GetObject()));
-            x += Section(Str(L"setupLookTitle")) + TileGrid(tiles, 4, 125);
+            x += Section(Str(L"setupLookTitle")) + TileGrid(tiles, 3, 125);
             x += Section(Str(L"setupWidgetsTitle"));
             tiles.clear();
             for (auto id : kStarters)
@@ -6138,7 +6156,7 @@ namespace dbx
                                       P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
                                       P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"TextStyle", L"opt.textstyle" },
                                       P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" }, P{ L"ArtBackdrop", L"opt.artbackdrop" },
-                                      P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" } })
+                                      P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
                 WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
@@ -6209,6 +6227,7 @@ namespace dbx
             OnText(root, L"SrcKey", L"sources", 0, L"key");
             OnToggle(root, L"WidgetMatchBoxes", L"widget", L"matchBoxes");
             OnToggle(root, L"WidgetAccentGlass", L"widget", L"accentGlass");
+            OnCombo(root, L"WidgetMaterial", [](std::wstring v) { Send(L"widget", 0, L"defaultMaterial", JsonValue::CreateStringValue(v)); });
             // The sidebar.
             OnToggle(root, L"SideOn", L"widget", L"sidebar.on");
             OnToggle(root, L"SidePinned", L"widget", L"sidebar.pinned");
@@ -6423,6 +6442,7 @@ namespace dbx
         {
             std::wstring p = L"Box" + std::to_wstring((long long)id);
             WireStyle(root, p, L"box", id);
+            OnCombo(root, p + L"Material", [id](std::wstring v) { Send(L"box", id, L"material", JsonValue::CreateStringValue(v)); });
             OnText(root, p + L"Title", L"box", id, L"title");
             OnClick(root, p + L"Remove", L"box", id, L"remove");
         }

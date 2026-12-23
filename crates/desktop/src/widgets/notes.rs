@@ -5,14 +5,19 @@
 //! rich text box over it (see `edit.rs`); a click on the title renames it. A to-do list is a heading with how many are left, a row per
 //! task (a round check box, the task, struck through once done; pointed at, a cross at its end
 //! deletes it) and an "Add a task" row; the
-//! wheel scrolls a long list. Tasks are kept in the widget's "items" option, one a line:
-//! "1\t…" done, "0\t…" not.
+//! wheel scrolls a long list. Tasks are kept in the widget's "items" option, one a line
+//! (`tasks.rs`). One can be due: typed at its end ("tomorrow 18:00"), or from its menu; Windows
+//! then shows a notification, whether the list is in view or not.
 
 use std::rc::Rc;
 use std::time::Instant;
 use super::motion::Tween;
 use super::edit::EditWhat;
 use super::notefmt::{parse, toggle_line, Ink, Parsed};
+use super::weather::clock_text;
+use deskboxes_core::cal;
+use deskboxes_core::tasks::{self, Due, Repeat, Task};
+use serde_json::{json, Value};
 use super::gfx::{alpha, mix, polyline, seg, Face};
 use super::{ease_out_back, on, size_of, Look, Part};
 use deskboxes_core::Pt;
@@ -189,13 +194,19 @@ const DEL_W: f32 = 24.0;
 // painting can all borrow the stored task names. Only edits need owned strings.
 fn task_lines(items: &str) -> impl Iterator<Item = (bool, &str)> {
     items.split('\n').filter(|l| !l.trim().is_empty()).map(|l| match l.split_once('\t') {
-        Some((d, t)) => (d == "1", t),
+        Some((d, t)) => (d == "1", t.split('\t').next().unwrap_or(t)),
         None => (false, l),
     })
 }
 
-pub fn items(w: &Widget) -> Vec<(bool, String)> {
-    task_lines(w.opt("items")).map(|(done, text)| (done, text.to_owned())).collect()
+pub fn items(w: &Widget) -> Vec<Task> {
+    tasks::read(w.opt("items"))
+}
+
+/// The user's clock, in minutes since 1970.
+fn wall_minute() -> i64 {
+    let n = super::data::now_in("");
+    n.day() * 1440 + i64::from(n.h * 60 + n.mi)
 }
 
 pub(super) fn task_summary(w: &Widget) -> (usize, bool) {
@@ -203,14 +214,15 @@ pub(super) fn task_summary(w: &Widget) -> (usize, bool) {
     (count.left, count.total > count.left)
 }
 
-pub fn store(v: &[(bool, String)]) -> String {
-    v.iter().map(|(d, t)| format!("{}\t{}", if *d { 1 } else { 0 }, t.replace(['\t', '\n', '\r'], " ").trim())).collect::<Vec<_>>().join("\n")
+/// The `i`th task if it still has that text, or wherever it is by now.
+fn place_of(v: &[Task], i: usize, text: &str) -> Option<usize> {
+    if v.get(i).is_some_and(|t| t.text == text) { Some(i) } else { v.iter().position(|t| t.text == text) }
 }
 
 /// The list without the task pressed: the `i`th if it still has that text, or wherever it is by
 /// now (what was being typed may have taken a task above it out). None: it is gone.
-fn without(mut v: Vec<(bool, String)>, i: usize, text: &str) -> Option<Vec<(bool, String)>> {
-    let at = if v.get(i).is_some_and(|t| t.1 == text) { i } else { v.iter().position(|t| t.1 == text)? };
+fn without(mut v: Vec<Task>, i: usize, text: &str) -> Option<Vec<Task>> {
+    let at = place_of(&v, i, text)?;
     v.remove(at);
     Some(v)
 }
@@ -238,7 +250,7 @@ fn gap_offset(position: usize, slot: usize, gap: f32) -> f32 {
 
 /// The list with the task at `from` put at `slot` among the `shown` others (the tasks shown,
 /// without it; the end: after the last of them). None: it stays where it is.
-fn reordered(mut v: Vec<(bool, String)>, from: usize, shown: &[usize], slot: usize) -> Option<Vec<(bool, String)>> {
+fn reordered(mut v: Vec<Task>, from: usize, shown: &[usize], slot: usize) -> Option<Vec<Task>> {
     if from >= v.len() {
         return None;
     }
@@ -730,20 +742,30 @@ impl App {
             EditWhat::Task(i) => {
                 let Some(w) = self.widget_by_id(id) else { return };
                 let mut v = items(w);
-                let t = text.trim().to_string();
+                // (When it is due, said at its end. Not said: as it was.)
+                let (t, when) = tasks::split_when(text, wall_minute());
                 match i {
                     // (Emptied: the task goes.)
                     Some(i) if i < v.len() => {
                         if t.is_empty() {
                             v.remove(i);
                         } else {
-                            v[i].1 = t;
+                            v[i].text = t;
+                            if let Some((due, repeat)) = when {
+                                v[i].set_due(Some(due), repeat);
+                            }
                         }
                     }
-                    None if !t.is_empty() => v.push((false, t)),
+                    None if !t.is_empty() => {
+                        let mut task = Task::new(t);
+                        if let Some((due, repeat)) = when {
+                            task.set_due(Some(due), repeat);
+                        }
+                        v.push(task);
+                    }
                     _ => return,
                 }
-                let updated = store(&v);
+                let updated = tasks::write(&v);
                 if updated == w.opt("items") {
                     return;
                 }
@@ -829,6 +851,8 @@ impl App {
         self.paint_editor_exit(dc, w)?;
         let l = self.lang;
         let all: Vec<_> = task_lines(w.opt("items")).collect();
+        let tasks = items(w);
+        let clock_now = wall_minute();
         let left = all.iter().filter(|(d, _)| !d).count();
         let title = if w.opt("title").is_empty() { deskboxes_i18n::t(l, deskboxes_i18n::S::WToDo) } else { w.opt("title") };
         let count = Count { left, total: all.len() };
@@ -926,7 +950,23 @@ impl App {
                     let c = mix(look.fg, look.fg3, amount);
                     let x = PAD + 26.0;
                     // Reserve the delete button so long labels don't rewrap on hover.
-                    let room = rc.w - x - PAD - DEL_W;
+                    let mut room = rc.w - x - PAD - DEL_W;
+                    if let Some(task) = tasks.get(*i).filter(|t| !t.done) {
+                        if let Some(due) = task.due {
+                            // When it is due, before the cross: red once late, plain when days away.
+                            let wide = size_of(w) != "s";
+                            let label = self.due_label(due, clock_now, wide);
+                            let ink = if due.late(clock_now) { look.red } else if due.day <= clock_now.div_euclid(1440) { look.accent } else { look.fg2 };
+                            let lw = self.text_width(&label, Face::Small, 11.0, 500).min(room * 0.6);
+                            let right = x + room;
+                            self.text(dc, &label, Face::Small, 11.0, 500, right - lw, mid + 4.0, 0.0, lw + 1.0, ink)?;
+                            room -= lw + 8.0;
+                            if wide && task.repeat != Repeat::Never {
+                                self.glyph(dc, "\u{E8EE}", 9.0, right - lw - 8.0, mid, ink)?;
+                                room -= 14.0;
+                            }
+                        }
+                    }
                     let tw = self.text(dc, t, Face::Text, fs, 400, x, mid + fs * 0.36, 0.0, room, c)?;
                     if amount > 0.0 {
                         seg(dc, x, mid - 0.5, x + tw.min(room) * amount, mid - 0.5, alpha(look.fg3, amount), 1.2, &sh.round)?;
@@ -972,7 +1012,7 @@ impl App {
     /// `todo_remove` deletes.
     pub(super) fn todo_aim(&mut self, w: &Widget, part: Option<Part>) -> bool {
         self.wid.todo_aim = match part {
-            Some(Part::Row(i) | Part::Check(i) | Part::Del(i)) if w.kind == "todo" => items(w).get(i).map(|t| (w.id, i, t.1.clone())),
+            Some(Part::Row(i) | Part::Check(i) | Part::Del(i)) if w.kind == "todo" => items(w).get(i).map(|t| (w.id, i, t.text.clone())),
             _ => None,
         };
         self.wid.todo_aim.is_some()
@@ -986,7 +1026,7 @@ impl App {
             self.widget_edit_close(true);
         }
         let Some(v) = self.widget_by_id(id).and_then(|w| without(items(w), i, &text)) else { return };
-        let s = store(&v);
+        let s = tasks::write(&v);
         self.tasks_changing(id, &s);
         self.change_layout(|l, _| {
             if let Some(w) = l.widget_mut(id) {
@@ -1005,10 +1045,149 @@ impl App {
         let Some(w) = self.widget_by_id(id) else { return };
         let mut v = items(w);
         let Some(t) = v.get_mut(i) else { return };
-        t.0 = !t.0;
-        let done = t.0;
-        self.widget_set_opt(id, "items", &store(&v));
-        self.animate_check(id, i, done);
+        let again = t.check(wall_minute());
+        let done = t.done;
+        self.widget_set_opt(id, "items", &tasks::write(&v));
+        if again {
+            // (It repeats: there again with its next time, which lights up.)
+            self.finish_edit(id, EditWhat::Task(Some(i)));
+        } else {
+            self.animate_check(id, i, done);
+        }
+    }
+
+    /// The task aimed at (its menu) changed by `f`.
+    fn todo_change(&mut self, id: u32, f: impl FnOnce(&mut Task, i64)) {
+        let Some((_, i, text)) = self.wid.todo_aim.take().filter(|a| a.0 == id) else { return };
+        if self.editing(id).is_some() {
+            self.widget_edit_close(true);
+        }
+        let Some(mut v) = self.widget_by_id(id).map(items) else { return };
+        let Some(i) = place_of(&v, i, &text) else { return };
+        f(&mut v[i], wall_minute());
+        self.widget_set_opt(id, "items", &tasks::write(&v));
+        self.finish_edit(id, EditWhat::Task(Some(i)));
+    }
+
+    /// The task aimed at is due at one of the menu's times ("" none).
+    pub(super) fn todo_remind(&mut self, id: u32, when: &str) {
+        self.todo_change(id, |t, now| {
+            let due = remind_choices(now).into_iter().find(|c| c.0 == when).map(|c| c.1);
+            let repeat = due.map_or(Repeat::Never, |d| Repeat::named(t.repeat.name(), d.day));
+            t.set_due(due, repeat);
+        });
+    }
+
+    /// The task aimed at repeats so ("" does not). One not due yet is from the next morning on.
+    pub(super) fn todo_repeat(&mut self, id: u32, how: &str) {
+        self.todo_change(id, |t, now| {
+            let due = match t.due {
+                Some(d) => d,
+                None if how.is_empty() => return,
+                None => Due { day: now.div_euclid(1440) + 1, min: Some(tasks::MORNING) },
+            };
+            t.set_due(Some(due), Repeat::named(how, due.day));
+        });
+    }
+
+    /// The menu's entries for the task aimed at: when it reminds, how it repeats.
+    pub(super) fn todo_time_menu(&self, w: &Widget, c: &dyn Fn(&str) -> String) -> Vec<Value> {
+        let Some(task) = self.wid.todo_aim.as_ref().filter(|a| a.0 == w.id).and_then(|a| items(w).into_iter().nth(a.1)) else { return vec![] };
+        let now = wall_minute();
+        let mut when: Vec<Value> = remind_choices(now)
+            .into_iter()
+            .map(|(id, due, key)| json!({ "id": c(&format!("remind.{id}")), "text": format!("{} ({})", self.widget_label(key), due.min.map(clock_text).unwrap_or_default()) }))
+            .collect();
+        if task.due.is_some() {
+            when.push(json!({ "separator": true }));
+            when.push(json!({ "id": c("remind."), "text": self.widget_label("wRemindOff"), "glyph": "\u{E711}" }));
+        }
+        let how: Vec<Value> = [("", "wRepeatNever"), ("day", "wRepeatDay"), ("workdays", "wRepeatWorkdays"), ("week", "wRepeatWeek"), ("month", "wRepeatMonth"), ("year", "wRepeatYear")]
+            .iter()
+            .map(|(id, key)| json!({ "id": c(&format!("repeat.{id}")), "text": self.widget_label(key), "radio": true, "checked": task.repeat.name() == *id }))
+            .collect();
+        vec![
+            json!({ "id": c("remindmenu"), "text": self.widget_label("wRemind"), "glyph": "\u{EA8F}", "children": when }),
+            json!({ "id": c("repeatmenu"), "text": self.widget_label("wRepeat"), "glyph": "\u{E8EE}", "children": how }),
+        ]
+    }
+
+    /// When a task is due, in a few words: its time today, else its day (and, with room, its time).
+    fn due_label(&self, due: Due, now: i64, room: bool) -> String {
+        let (y, mo, d) = cal::date(due.day);
+        let time = due.min.map(clock_text);
+        let day = match due.day - now.div_euclid(1440) {
+            0 => return time.unwrap_or_else(|| deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WToday2).to_string()),
+            1 => self.widget_label("wTomorrow").to_string(),
+            2..=6 => super::data::day_name(cal::weekday(y, mo, d), false),
+            _ => super::data::date_text(&super::data::Now { y, mo, d, ..Default::default() }, "d MMM"),
+        };
+        match time {
+            Some(t) if room => format!("{day} {t}"),
+            _ => day,
+        }
+    }
+
+    /// Reminders whose time has come (or passed while Deskboxes was not running) are shown, for
+    /// every list, on any page. Returns when the next one is.
+    pub(super) fn todo_reminders(&mut self) -> Option<Instant> {
+        let now = wall_minute();
+        if self.wid.remind_next.is_some_and(|(seen, next)| seen == self.wid.gen && now < next) {
+            return self.remind_deadline(now);
+        }
+        let hidden = self.settings.privacy.on && self.settings.privacy.hides_kind("todo");
+        let (mut next, mut due) = (i64::MAX, vec![]);
+        let l = &mut self.layout;
+        for w in l.widgets.iter_mut().chain(&mut l.sidebar.widgets).filter(|w| w.kind == "todo") {
+            remind_in(w, now, &mut next, &mut due);
+        }
+        // (Pages not shown are shared until changed: only a list with something to say is.)
+        for page in l.parked.values_mut() {
+            if page.widgets.iter().any(|w| w.kind == "todo" && items(w).iter().any(|t| t.reminds().is_some_and(|m| m <= now))) {
+                for w in std::sync::Arc::make_mut(page).widgets.iter_mut().filter(|w| w.kind == "todo") {
+                    remind_in(w, now, &mut next, &mut due);
+                }
+            } else {
+                next = page.widgets.iter().filter(|w| w.kind == "todo").flat_map(items).filter_map(|t| t.reminds()).fold(next, i64::min);
+            }
+        }
+        self.wid.remind_next = Some((self.wid.gen, next));
+        if !due.is_empty() {
+            log::info!("to-do: {} reminders", due.len());
+            // (A long time off: the first few by name, and how many more.)
+            let more = due.len().saturating_sub(MOST_AT_ONCE);
+            for (list, t) in due.iter().take(MOST_AT_ONCE) {
+                let when = t.due.map(|d| self.due_label(d, now, true)).unwrap_or_default();
+                let list = if list.is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WToDo) } else { list };
+                let title = if hidden { self.widget_label("wRemindHidden") } else { &t.text };
+                self.notify(title, &if hidden { when } else { format!("{list} · {when}") });
+            }
+            if more > 0 {
+                self.notify(&self.widget_label("wRemindMore").replace("{n}", &more.to_string()), "");
+            }
+            self.save_soon();
+            self.widget_redraw();
+            self.wid.remind_next = Some((self.wid.gen, next));
+        }
+        self.remind_deadline(now)
+    }
+
+    fn remind_deadline(&self, now: i64) -> Option<Instant> {
+        let next = self.wid.remind_next.map(|n| n.1).filter(|n| *n != i64::MAX)?;
+        let s = u64::from(super::data::now_in("").s.min(59));
+        // (Looked at again within the hour: the clock can be set, and the PC can sleep.)
+        let ahead = (((next - now).clamp(0, 60) * 60) as u64).saturating_sub(s);
+        Some(Instant::now() + std::time::Duration::from_secs(ahead.max(1)))
+    }
+
+    /// A Windows notification (in a test, only said in the log).
+    fn notify(&self, title: &str, text: &str) {
+        if self.args.desktop_dir.is_some() {
+            log::info!("to-do: would remind");
+            return;
+        }
+        let snooze = ["wSnooze10", "wSnooze60", "wSnoozeDay"].map(|k| self.widget_label(k));
+        crate::notify::reminder(title, text, snooze);
     }
 
     /// Type a new task (at the list's end, scrolled into view).
@@ -1024,7 +1203,7 @@ impl App {
         let Some((y, _)) = self.todo_rows(&w).into_iter().find(|(_, j)| *j == i) else { return };
         let at = self.widget_rect(&w);
         let look = self.look(&w);
-        let text = i.and_then(|i| items(&w).get(i).map(|t| t.1.clone())).unwrap_or_default();
+        let text = i.and_then(|i| items(&w).get(i).map(|t| t.text.clone())).unwrap_or_default();
         let fs = if size_of(&w) == "s" { 13.0 } else { 13.5 };
         // Keep the text baseline and leading edge in place, leaving the check visible.
         let field = Rect::new(at.x + PAD + 20.0, at.y + y + 2.0, at.w - 2.0 * PAD - 14.0, row_h(&w) - 4.0);
@@ -1044,7 +1223,7 @@ impl App {
                 if (p.x - start.x).abs().max((p.y - start.y).abs()) <= 4.0 {
                     return true;
                 }
-                let Some(text) = items(&w).get(i).map(|t| t.1.clone()) else { return false };
+                let Some(text) = items(&w).get(i).map(|t| t.text.clone()) else { return false };
                 let Some((top, _)) = self.todo_rows(&w).into_iter().find(|(_, j)| *j == Some(i)) else { return false };
                 let Some(slot) = self.todo_shown(w.id).iter().position(|j| *j == i) else { return false };
                 // (Typing in the list ends first: it knows its task by its place.)
@@ -1082,12 +1261,7 @@ impl App {
     pub(super) fn todo_reorder(&mut self, id: u32, from: usize, text: &str, slot: usize) {
         let Some(w) = self.widget_by_id(id) else { return };
         let v = items(w);
-        let from = if v.get(from).is_some_and(|t| t.1 == text) { from } else {
-            match v.iter().position(|t| t.1 == text) {
-                Some(i) => i,
-                None => return,
-            }
-        };
+        let Some(from) = place_of(&v, from, text) else { return };
         let shown = self.todo_shown(id);
         let Some(v) = reordered(v, from, &shown, slot) else {
             self.widget_changed();
@@ -1097,7 +1271,7 @@ impl App {
             self.widget_edit_close(true);
         }
         self.wid.feedback.remove(&id);
-        let s = store(&v);
+        let s = tasks::write(&v);
         self.change_layout(|l, _| {
             if let Some(w) = l.widget_mut(id) {
                 w.opts.insert("items".into(), s);
@@ -1128,9 +1302,9 @@ impl App {
 
     pub(super) fn todo_clear_done(&mut self, id: u32) {
         let Some(w) = self.widget_by_id(id) else { return };
-        let v: Vec<(bool, String)> = items(w).into_iter().filter(|(d, _)| !d).collect();
+        let v: Vec<Task> = items(w).into_iter().filter(|t| !t.done).collect();
         self.wid.todo_scroll.remove(&id);
-        self.widget_set_opt(id, "items", &store(&v));
+        self.widget_set_opt(id, "items", &tasks::write(&v));
     }
 
     /// The wheel over a to-do list, turned by `by` notches toward its end (`down`) or start: its
@@ -1154,9 +1328,73 @@ impl App {
     }
 }
 
+/// How many reminders are shown one by one when many come at once.
+const MOST_AT_ONCE: usize = 3;
+
+/// The times a task's menu offers at `now`: its command, when, its text.
+fn remind_choices(now: i64) -> Vec<(&'static str, Due, &'static str)> {
+    let today = now.div_euclid(1440);
+    let evening = Due { day: today, min: Some(18 * 60) };
+    let hour = now + 60;
+    let mut v = vec![("hour", Due { day: hour.div_euclid(1440), min: Some(hour.rem_euclid(1440) as u32) }, "wRemindHour")];
+    if evening.at() > hour {
+        v.push(("evening", evening, "wRemindEvening"));
+    }
+    v.push(("tomorrow", Due { day: today + 1, min: Some(tasks::MORNING) }, "wRemindTomorrow"));
+    v.push(("week", Due { day: today + 7, min: Some(tasks::MORNING) }, "wRemindWeek"));
+    v
+}
+
+/// The reminders of list `w` that are due at `now` (marked shown), and the next one's minute.
+fn remind_in(w: &mut Widget, now: i64, next: &mut i64, due: &mut Vec<(String, Task)>) {
+    let mut v = items(w);
+    let had = due.len();
+    for t in &mut v {
+        match t.reminds() {
+            Some(m) if m <= now => {
+                t.told = true;
+                due.push((w.opt("title").to_string(), t.clone()));
+            }
+            Some(m) => *next = (*next).min(m),
+            None => {}
+        }
+    }
+    if due.len() > had {
+        w.opts.insert("items".into(), tasks::write(&v));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reminder_is_shown_once_and_the_next_is_known() {
+        let now = cal::days(2026, 12, 23) * 1440 + 600;
+        let task = |text: &str, day: i64, min: u32| Task { due: Some(Due { day: now.div_euclid(1440) + day, min: Some(min) }), ..Task::new(text) };
+        let done = Task { done: true, ..task("done", 0, 0) };
+        let mut w = Widget { kind: "todo".into(), ..Default::default() };
+        w.opts.insert("title".into(), "Home".into());
+        w.opts.insert("items".into(), tasks::write(&[task("late", -3, 60), task("now", 0, 600), task("later", 0, 660), task("tomorrow", 1, 0), done, Task::new("any time")]));
+        let (mut next, mut due) = (i64::MAX, vec![]);
+        remind_in(&mut w, now, &mut next, &mut due);
+        assert_eq!(due.iter().map(|(l, t)| (l.as_str(), t.text.as_str())).collect::<Vec<_>>(), [("Home", "late"), ("Home", "now")]);
+        assert_eq!(next, now + 60);
+        let (mut next, mut due) = (i64::MAX, vec![]);
+        remind_in(&mut w, now, &mut next, &mut due);
+        assert!(due.is_empty());
+        assert_eq!(next, now + 60);
+        assert_eq!(items(&w).len(), 6);
+    }
+
+    #[test]
+    fn the_menu_offers_only_times_to_come() {
+        let day = cal::days(2026, 12, 23) * 1440;
+        let ids = |now: i64| remind_choices(now).iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(ids(day + 600), ["hour", "evening", "tomorrow", "week"]);
+        assert_eq!(ids(day + 17 * 60 + 30), ["hour", "tomorrow", "week"]);
+        assert!(remind_choices(day + 23 * 60 + 30).iter().all(|c| c.1.at() > day + 23 * 60 + 30));
+    }
 
     #[test]
     fn checking_and_unchecking_interrupted_tasks_is_continuous() {
@@ -1199,8 +1437,8 @@ mod tests {
         assert_eq!(f.meter.unwrap().fill.to, 0.0);
     }
 
-    fn list(v: &[&str]) -> Vec<(bool, String)> {
-        v.iter().map(|t| (false, t.to_string())).collect()
+    fn list(v: &[&str]) -> Vec<Task> {
+        v.iter().map(|t| Task::new(*t)).collect()
     }
 
     #[test]
@@ -1217,7 +1455,7 @@ mod tests {
     fn a_task_moves_among_those_shown() {
         let v = list(&["a", "b", "c", "d"]);
         let all = [0, 1, 2, 3];
-        let names = |v: Vec<(bool, String)>| v.into_iter().map(|t| t.1).collect::<Vec<_>>().join("");
+        let names = |v: Vec<Task>| v.into_iter().map(|t| t.text).collect::<Vec<_>>().join("");
         assert_eq!(names(reordered(v.clone(), 0, &all, 2).unwrap()), "bcad");
         assert_eq!(names(reordered(v.clone(), 3, &all, 0).unwrap()), "dabc");
         assert_eq!(names(reordered(v.clone(), 1, &all, 3).unwrap()), "acdb");
@@ -1232,7 +1470,7 @@ mod tests {
         assert_eq!(without(list(&["a", "b", "c"]), 1, "b"), Some(list(&["a", "c"])));
         assert_eq!(without(list(&["a"]), 0, "a"), Some(vec![]));
         // Two alike: the one pressed.
-        let v = vec![(false, "a".into()), (true, "a".into())];
+        let v = vec![Task::new("a"), Task { done: true, ..Task::new("a") }];
         assert_eq!(without(v, 1, "a"), Some(list(&["a"])));
     }
 
