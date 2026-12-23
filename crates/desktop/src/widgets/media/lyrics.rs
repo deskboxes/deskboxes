@@ -106,7 +106,8 @@ fn read(lrc: &str) -> Vec<(i64, String)> {
     let stamp = |s: &str| -> Option<i64> {
         let (m, rest) = s.split_once(':')?;
         let sec: f64 = rest.replace(':', ".").parse().ok()?;
-        (sec.is_finite() && (0.0..60.0).contains(&sec)).then_some(m.parse::<u32>().ok()? as i64 * 60_000 + (sec * 1000.0).round() as i64)
+        let min = m.parse::<u32>().ok()? as i64;
+        (0.0..60.0).contains(&sec).then(|| min * 60_000 + (sec * 1000.0).round() as i64)
     };
     let mut out = vec![];
     for line in lrc.lines() {
@@ -590,6 +591,32 @@ mod tests {
             turn(&mut g, to, TURN_S);
             assert!(near.contains(&g.shown()) && g.to() == to, "{}", g.shown());
         }
+    }
+
+    /// What the two libraries may answer, and a song called anything.
+    #[test]
+    fn fuzz_lyrics_answers() {
+        let one = r#"{"title":"Paper Boxes (Official Video)","artist":"SomeOneVEVO","duration":200,"syncedLyrics":"[00:10.00][01:10.5]Morning\n[00:14.00]\n[00:20.00]Coffee","plainLyrics":"Morning\nCoffee"}"#;
+        let found = r#"{"list":[{"trackName":"Paper Boxes","artistName":"Some One","duration":230,"syncedLyrics":"[00:10.00]Morning\n[00:14.00]Coffee"}],"instrumental":true}"#;
+        let netease = r#"{"title":"Paper Boxes","artist":"Some One","result":{"songs":[{"id":5,"name":"Paper Boxes","duration":201000,"artists":[{"name":"Some One"}]}]},"lrc":{"lyric":"[00:01.00]a\n[00:02.00]b\n[00:03.00]c\n[00:04.00]d\n[00:05.00]e"}}"#;
+        deskboxes_fuzz::Fuzz::json("lyrics_answers").seed(one).seed(found).seed(netease).words(&["[4294967295:59.99]", "[00:00.00]", "[", "]", " - Topic", "VEVO", " - ", "(feat. ", "syncedLyrics", "duration", "ß", "İ"]).run(|b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            let text = |k: &str| v[k].as_str().unwrap_or("Paper Boxes").to_string();
+            let seconds = v["duration"].as_i64().unwrap_or(200).clamp(1, 100_000);
+            let mut asked = 0;
+            let mut get = |url: &str| {
+                asked += 1;
+                Ok(if url.contains("/api/search?") { v["list"].clone() } else { v.clone() })
+            };
+            let got = ask(&text("title"), &text("artist"), seconds, &mut get);
+            assert!(asked <= 12, "{asked} requests");
+            if let Ok(Words::Lines(l) | Words::Loose(l)) = got {
+                assert!(!l.is_empty() && l.windows(2).all(|p| p[0].0 <= p[1].0), "lines out of order");
+                for pos in [i64::MIN, -1, 0, l[0].0, l[l.len() - 1].0, i64::MAX] {
+                    assert!(line_at(&l, pos).is_none_or(|i| i < l.len()));
+                }
+            }
+        });
     }
 
     #[test]

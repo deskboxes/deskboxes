@@ -266,7 +266,11 @@ pub fn split_when(text: &str, now: i64) -> (String, Option<(Due, Repeat)>) {
     for i in 1..words.len() {
         let Some(w) = phrase(&low[i..]) else { continue };
         let Some(found) = resolve(w, now) else { continue };
-        return (words[..i].join(" ").trim_end_matches([',', ';', ':']).to_string(), Some(found));
+        let task = words[..i].join(" ").trim_end_matches([',', ';', ':']).to_string();
+        // (", 9am": nothing but a time is the task itself.)
+        if !task.is_empty() {
+            return (task, Some(found));
+        }
     }
     (words.join(" "), None)
 }
@@ -603,5 +607,7 @@ mod tests {
         ] {
             assert_eq!(split_when(typed, now()), (typed.to_string(), None), "{typed}");
         }
+        // Nothing but a time: that is the task.
+        assert_eq!(split_when(", 9am", now()), (", 9am".to_string(), None));
     }
 }

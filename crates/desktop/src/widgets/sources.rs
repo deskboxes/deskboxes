@@ -385,7 +385,7 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
 
 /// A finite number, if it is one.
 fn num(v: &Value) -> Option<f32> {
-    v.as_f64().filter(|x| x.is_finite()).map(|x| x as f32)
+    v.as_f64().and_then(small)
 }
 
 /// The wall clock of a time written there ("2026-12-23T07:43…", whatever zone follows), in
@@ -1078,9 +1078,10 @@ mod tests {
     fn fuzz_weather_answers() {
         let om = r#"{"current":{"temperature_2m":3.4,"weather_code":61,"is_day":0},"hourly":{"time":["2026-12-01T15:00","2026-12-01T16:00"],"temperature_2m":[3,null],"weather_code":[61,3],"is_day":[1,0]},"daily":{"time":["2026-12-01","2026-12-02"],"weather_code":[61,3],"temperature_2m_max":[5,6],"temperature_2m_min":[-1,0],"precipitation_probability_max":[80,null]}}"#;
         let met = r#"{"properties":{"timeseries":[{"time":"2026-12-01T23:00:00Z","data":{"instant":{"details":{"air_temperature":-3.1}},"next_1_hours":{"summary":{"symbol_code":"lightrainshowers_night"},"details":{"probability_of_precipitation":30}},"next_6_hours":{"summary":{"symbol_code":"snow"},"details":{"air_temperature_max":2,"air_temperature_min":-5}}}},{"time":"2026-12-02T12:00:00Z","data":{"instant":{"details":{"air_temperature":1}},"next_12_hours":{"summary":{"symbol_code":"fair_day"}}}}]}}"#;
-        deskboxes_fuzz::Fuzz::json("weather_answers").seed(om).seed(met).seed(r#"{"error":true,"reason":"x"}"#).words(&["9999-12-31T23:59:59Z", "0000-01-01T00:00", "heavysleet_day", "time", "data"]).run(|b| {
+        let msn_ = r#"{"value":[{"responses":[{"weather":[{"current":{"temp":5,"feels":3,"rh":87,"windSpd":8,"windDir":256,"symbol":"n4001","cap":"Cloudy/Wind"},"forecast":{"days":[{"hourly":[{"valid":"2026-12-23T22:00:00+01:00","temp":4,"symbol":"n4000","cap":"Light rain","precip":40}],"daily":{"valid":"2026-12-23T00:00:00+01:00","tempHi":6,"tempLo":4,"uv":1,"night":{"symbol":"d4100","cap":"Light rain","precip":46}},"almanac":{"sunrise":"2026-12-23T07:43:47+01:00","sunset":"2026-12-23T15:26:04+01:00"}}]}}]}]}]}"#;
+        deskboxes_fuzz::Fuzz::json("weather_answers").seed(om).seed(met).seed(msn_).seed(r#"{"error":true,"reason":"x"}"#).words(&["9999-12-31T23:59:59Z", "0000-01-01T00:00", "heavysleet_day", "time", "data"]).run(|b| {
             let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
-            for w in [open_meteo_parse(&v), metno(&v, &|_| 3_600_000, true), metno(&v, &|_| -43_200_000, false)].into_iter().flatten() {
+            for w in [msn(&v), open_meteo_parse(&v), metno(&v, &|_| 3_600_000, true), metno(&v, &|_| -43_200_000, false)].into_iter().flatten() {
                 assert!(w.hours.len() <= 24 && w.days.len() <= 7);
                 assert!(w.hours.iter().all(|h| h.h < 24), "an hour past the day's end");
                 assert!(w.temp.is_finite() && w.hours.iter().all(|h| h.temp.is_finite()) && w.days.iter().all(|d| d.max.is_finite() && d.min.is_finite() && d.rain.is_finite()), "no temperature");

@@ -309,3 +309,26 @@ fn fuzz_sorting_rules() {
         }
     });
 }
+
+/// A task as typed, with when it is due at its end: it keeps a text, and comes back from the list as it was.
+#[test]
+fn fuzz_typed_task() {
+    use deskboxes_core::tasks::{self, Task};
+    let seeds = ["call mom tomorrow at 9", "rent every month on 24.12", "zadzwoń w piątek o 17:30", "za 2 godziny", "pay in 5 days, 9am", "milk 2.5"];
+    let words = ["every ", "co ", "at ", "o ", "in ", "za ", "tomorrow", "jutro", "31.02", "24:00", "12pm", "99999999999999999999", " workday", "minutes", "ß", "İ"];
+    seeds.into_iter().fold(Fuzz::bytes("typed_task"), |f, s| f.seed(s)).words(&words).max_len(120).run(|b| {
+        let s = String::from_utf8_lossy(b);
+        let now = 29_800_000 + b.len() as i64 * 977;
+        let (text, when) = tasks::split_when(&s, now);
+        assert_eq!(text.is_empty(), s.split_whitespace().next().is_none() && when.is_none(), "{s:?} left {text:?}");
+        let Some((due, repeat)) = when else { return };
+        let t = Task { due: Some(due), repeat, ..Task::new(text) };
+        let mut again = tasks::read(&tasks::write(std::slice::from_ref(&t)));
+        assert_eq!(again.len(), 1, "{s:?}");
+        let mut again = again.remove(0);
+        assert_eq!((again.due, again.repeat), (t.due, t.repeat), "{s:?}");
+        if again.check(now) {
+            assert!(again.due.is_some_and(|d| d.at() > now), "{s:?}: {again:?}");
+        }
+    });
+}
