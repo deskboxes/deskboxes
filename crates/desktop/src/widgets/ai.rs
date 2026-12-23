@@ -793,7 +793,7 @@ impl App {
     }
 
     /// The small tile's service: the mark, the name and how much is used on one line, the bar,
-    /// then the windows' own numbers ("5-hour 66% · Weekly 99%"). The bar and the number are the
+    /// then the windows' own numbers ("5-hour: 66% · Weekly: 99%"). The bar and the number are the
     /// fullest window, as the Claude app's ring: what runs out first stops you, whichever it is.
     fn ai_compact(&self, dc: &Dc, service: Service, usage: &Usage, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
         let known = |l: &Limit| usage.percent(l, now_ms);
@@ -813,17 +813,18 @@ impl App {
         });
         let week = usage.limits.iter().find(|l| l.kind == WindowKind::Week);
         let num = |l: &Limit| known(l).map_or_else(|| self.widget_label("wAiUnknown").to_string(), |p| format!("{p:.0}%"));
-        let line = |short_names: bool| {
+        let line = |short_names: bool, sep: &str| {
             let name = |l: &Limit| match (short_names, l.kind) {
                 (true, WindowKind::Session) => self.widget_label("wAi5hShort").to_string(),
-                (true, WindowKind::Hours(n)) => format!("{n}h"),
+                (true, WindowKind::Hours(n)) => self.widget_label("wAiHoursShort").replace("{n}", &n.to_string()),
                 (true, WindowKind::Week) => self.widget_label("wAiWeekShort").to_string(),
                 _ => self.ai_window_label(l),
             };
-            [short, week].into_iter().flatten().map(|l| format!("{} {}", name(l), num(l))).collect::<Vec<_>>().join(" · ")
+            [short, week].into_iter().flatten().map(|l| format!("{}{sep}{}", name(l), num(l))).collect::<Vec<_>>().join(" · ")
         };
-        let long = line(false);
-        let caption = if self.text_width(&long, Face::Text, 10.5, 400) <= at.w { long } else { line(true) };
+        // (The longest that fits: a number cut off would say nothing of its window.)
+        let fits = |s: &String| self.text_width(s, Face::Text, 10.5, 400) <= at.w;
+        let caption = [line(false, ": "), line(true, ": ")].into_iter().find(fits).unwrap_or_else(|| line(true, " "));
         self.text(dc, &caption, Face::Text, 10.5, 400, at.x, at.y + 38.0, 0.0, at.w, look.fg2).map(|_| ())
     }
 

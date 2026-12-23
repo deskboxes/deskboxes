@@ -316,6 +316,23 @@ namespace dbx
         struct Swatch { std::wstring tag, mark, text; };
         std::wstring Dot(const std::wstring& fill) { return L"<Ellipse Width=\"14\" Height=\"14\" Fill=\"" + fill + L"\" Stroke=\"{ThemeResource ControlStrongStrokeColorDefaultBrush}\" StrokeThickness=\"1\"/>"; }
 
+        // A palette's own name for a color ("green", "surface2") as people read it, escaped.
+        std::wstring PaletteColor(const std::wstring& id)
+        {
+            auto known = [](const std::wstring& name)
+            {
+                std::wstring key = L"pc_" + name, text = Str(key.c_str());
+                return text == Esc(key) ? std::wstring() : text;
+            };
+            if (auto text = known(id); !text.empty()) return text;
+            size_t n = id.find_last_not_of(L"0123456789") + 1;
+            if (n > 0 && n < id.size())
+                if (auto text = known(id.substr(0, n)); !text.empty()) return text + L" " + id.substr(n);
+            auto label = Esc(id);
+            if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
+            return label;
+        }
+
         // A palette's accents ([name, "#RRGGBB"]) as combo box items, each with its color.
         std::wstring AccentItems(JsonArray const& accents, const std::wstring& cur)
         {
@@ -324,8 +341,7 @@ namespace dbx
             {
                 auto pair = v.GetArray();
                 std::wstring id = pair.GetStringAt(0).c_str(), rgb = pair.GetStringAt(1).c_str();
-                auto label = Esc(id);
-                if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
+                auto label = PaletteColor(id);
                 x += L"<ComboBoxItem Tag=\"" + id + L"\"" + Sel(cur == id) + L" AutomationProperties.Name=\"" + label +
                      L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\">" + Dot(rgb) + L"<TextBlock Text=\"" + label + L"\"/></StackPanel></ComboBoxItem>";
             }
@@ -670,10 +686,11 @@ namespace dbx
             {
                 return L"<TextBox x:Name=\"" + p + L"Val\" AutomationProperties.Name=\"" + name + L", " + Str(L"ruleAccValue") + L"\" PlaceholderText=\"" + hint + L"\"" + (tip.empty() ? std::wstring() : L" ToolTipService.ToolTip=\"" + tip + L"\"") + L" Text=\"" + val + L"\"/>";
             };
-            auto number = [&](const std::wstring& unit)
+            // (`said`: the unit for a screen reader, the same for every number.)
+            auto number = [&](const std::wstring& unit, const std::wstring& said)
             {
-                return L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\" MinWidth=\"64\" MaxWidth=\"120\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions><NumberBox x:Name=\"" + p + L"Val\" AutomationProperties.Name=\"" + name + L", " + Str(L"ruleAccValue") + L", " + unit +
-                       L"\" Minimum=\"0\" SmallChange=\"1\" SpinButtonPlacementMode=\"Compact\" Value=\"" + Num(_wtof(val.c_str())) + L"\"/><TextBlock Grid.Column=\"1\" Text=\"" + unit + L"\" VerticalAlignment=\"Center\"/></Grid>";
+                return L"<Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\" MinWidth=\"64\" MaxWidth=\"120\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions><NumberBox x:Name=\"" + p + L"Val\" AutomationProperties.Name=\"" + name + L", " + Str(L"ruleAccValue") + L", " + said +
+                       L"\" Minimum=\"0\" SmallChange=\"1\" SpinButtonPlacementMode=\"Compact\" Value=\"" + Num(_wtof(val.c_str())) + L"\"/><TextBlock x:Name=\"" + p + L"Unit\" Grid.Column=\"1\" Text=\"" + unit + L"\" VerticalAlignment=\"Center\"/></Grid>";
             };
             std::vector<std::wstring> parts{ list(L"Kind", 150, Opt(L"type", Str(L"kindType"), kind == L"type") + Opt(L"name", Str(L"kindName"), kind == L"name") +
                  Opt(L"link", Str(L"kindLink"), kind == L"link") + Opt(L"ext", Str(L"kindExt"), kind == L"ext") + Opt(L"age", Str(L"kindAge"), kind == L"age") + Opt(L"size", Str(L"kindSize"), kind == L"size")) };
@@ -689,12 +706,14 @@ namespace dbx
             else if (kind == L"age")
             {
                 parts.push_back(list(L"Op", 130, Opt(L"newer", Str(L"opNewer"), op != L"older") + Opt(L"older", Str(L"opOlder"), op == L"older")));
-                parts.push_back(number(Str(op == L"older" ? L"days" : L"daysNewer")));
+                double days = _wtof(val.c_str());
+                std::wstring day = op == L"older" ? L"dayOld" : L"dayNew";
+                parts.push_back(number(Str((day + (days == 1 ? L"1" : days == std::floor(days) ? L"" : L"Part")).c_str()), Str(L"inDays")));
             }
             else if (kind == L"size")
             {
                 parts.push_back(list(L"Op", 130, Opt(L"larger", Str(L"opLarger"), op != L"smaller") + Opt(L"smaller", Str(L"opSmaller"), op == L"smaller")));
-                parts.push_back(number(Str(L"mb")));
+                parts.push_back(number(Str(L"mb"), Str(L"mb")));
             }
             else
             {
@@ -763,7 +782,7 @@ namespace dbx
                     {
                         auto pair = v.GetArray();
                         std::wstring rgb = pair.GetStringAt(1).c_str();
-                        swatches.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
+                        swatches.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
                     }
                     for (auto role : kWindowRoles)
                         x += Card(L"&#xE790;", Str((std::wstring(L"winC_") + role).c_str()), L"", ColorField(std::wstring(L"WinColor_") + role, own.GetNamedString(role, L"").c_str(), swatches));
@@ -789,7 +808,7 @@ namespace dbx
                     {
                         auto pair = n.GetArray();
                         std::wstring rgb = pair.GetStringAt(1).c_str();
-                        v.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
+                        v.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
                     }
                     if (palette.empty()) AddBright(v);
                     x += Card(L"&#xE790;", Str(L"winOutlineColor"), L"", ColorField(L"WinOutlineColor", w.GetNamedString(L"outlineColor", L"").c_str(), v));
@@ -1376,9 +1395,7 @@ namespace dbx
                     {
                         auto pair = a.GetArray();
                         std::wstring rgb = pair.GetStringAt(1).c_str();
-                        auto label = Esc(pair.GetStringAt(0).c_str());
-                        if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
-                        v.push_back({ rgb, Dot(rgb), label });
+                        v.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
                     }
                     if (v.empty()) AddBright(v);
                     x += Card(L"&#xE790;", Str(L"wSideOutlineColor"), L"", ColorField(L"SideOutlineColor", lk.GetNamedString(L"outlineColor", lk.GetNamedString(L"outlineRgb", L"")).c_str(), v));
@@ -2528,9 +2545,7 @@ namespace dbx
                 {
                     auto pair = a.GetArray();
                     std::wstring rgb = pair.GetStringAt(1).c_str();
-                    auto label = Esc(pair.GetStringAt(0).c_str());
-                    if (!label.empty()) label[0] = (wchar_t)towupper(label[0]);
-                    v.push_back({ rgb, Dot(rgb), label });
+                    v.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
                 }
                 if (v.empty()) AddBright(v);
                 x += Card(L"&#xE790;", Str(L"wSideOutlineColor"), L"", ColorField(L"SearchOutlineColor", lk.GetNamedString(L"outlineColor", lk.GetNamedString(L"outlineRgb", L"")).c_str(), v));
@@ -3107,7 +3122,7 @@ namespace dbx
             {
                 auto pair = v.GetArray();
                 std::wstring rgb = pair.GetStringAt(1).c_str();
-                swatches.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
+                swatches.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
             }
             for (auto role : kMenuRoles)
                 x += Card(L"&#xE790;", Str((std::wstring(L"menuC_") + role).c_str()), L"",
@@ -3136,7 +3151,7 @@ namespace dbx
                 {
                     auto pair = c.GetArray();
                     std::wstring rgb = pair.GetStringAt(1).c_str();
-                    v.push_back({ rgb, Dot(rgb), Esc(pair.GetStringAt(0).c_str()) });
+                    v.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
                 }
                 x += Card(L"&#xE790;", Str(L"menuIconAccent"), Str(L"menuIconAccentDesc"), ColorField(L"MenuIconAccent", m.GetNamedString(L"iconAccent", L"").c_str(), v));
             }

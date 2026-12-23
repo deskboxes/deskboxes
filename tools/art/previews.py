@@ -10,7 +10,7 @@ import tempfile
 from ctypes import wintypes as wt
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ART = Path(__file__).resolve().parent
 ROOT = ART.parent.parent
@@ -150,8 +150,12 @@ def scenes(light):
                 }
             )
         group["active_tab"] = i
+        bare = dict(group, tabs=[dict(t, items=[]) for t in group["tabs"]])
+        hover = dict(zoom=1.25, tab_hover=(i + 1) % 3)
         add(tab, "tabs", group, zoom=1.25)
-        add(tab + "Hover", "tabs", group, zoom=1.25, tab_hover=(i + 1) % 3)
+        add(tab + "Hover", "tabs", group, **hover)
+        add(tab + "Bare", "tabs", bare, zoom=1.25)
+        add(tab + "HoverBare", "tabs", bare, **hover)
     library = box("Library", AZ, 140, 22, 360, 316, az=True)
     add("az", "az", library)
     for j, (start, end) in enumerate([("A", "C"), ("C", "P"), ("P", "A")]):
@@ -458,6 +462,16 @@ def mix(a, b, t):
     return a if t <= 0 else b if t >= 1 else Image.blend(a, b, t)
 
 
+def swap(old_bare, new_bare, new, t):
+    """Another tab opens as it does on the desktop: its icons are there at once, while the box's
+    color and the tab's highlight move over. (Never two tabs' names in one place.)"""
+    if t <= 0 or t >= 1:
+        return new
+    lighter, darker = ImageChops.subtract(new, new_bare), ImageChops.subtract(new_bare, new)
+    box = Image.blend(old_bare, new_bare, t)
+    return ImageChops.subtract(ImageChops.add(box, lighter), darker)
+
+
 def cursor(im, xy, pressed=(), held=False, drag=False):
     # The tip and click cue share a single origin. Supersample only the pointer.
     S = 8
@@ -621,8 +635,9 @@ def layout_card(im, recall, layouts, light, selected):
     )
     draw.text(
         (x + w / 2, y + h / 2 - 2),
-        "Go back to this",
-        font=ImageFont.truetype("seguisb.ttf", 40),
+        # (A symbol: the pictures are the same in every language.)
+        "\ue7a7",
+        font=ImageFont.truetype("SegoeIcons.ttf", 44),
         fill=fg,
         anchor="mm",
     )
@@ -910,7 +925,13 @@ def animation(name, light):
                 ("tabs3", "tabs", 140, 0),
             ]:
                 im = mix(im, pic(tab + "Hover"), at(f, click - 8, 4))
-                im = mix(im, pic(next_tab), at(f, click + 3, 5))
+                if f > click + 3:
+                    im = swap(
+                        pic(tab + "HoverBare"),
+                        pic(next_tab + "Bare"),
+                        pic(next_tab),
+                        at(f, click + 3, 5),
+                    )
                 stops.append(
                     (click - 6, point(tab, "tab201-" + str(n)), [click], click + 15)
                 )
