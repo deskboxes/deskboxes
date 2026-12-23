@@ -821,7 +821,7 @@ impl App {
                 self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, true, self.search_loose_alpha(k), fx, &desk)?;
             }
         }
-        Ok(())
+        self.paint_widgets(dc)
     }
 
     /// The accent badge with how many icons are dragged, its top-left at `at`.

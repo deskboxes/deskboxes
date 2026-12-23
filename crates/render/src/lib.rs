@@ -269,6 +269,12 @@ impl Gpu {
         unsafe { self.dcomp.Commit() }
     }
 
+    /// Commit, and wait until the compositor has it (a frame at most).
+    pub fn commit_and_wait(&self) -> R<()> {
+        self.commit()?;
+        unsafe { self.dcomp.WaitForCommitCompletion() }
+    }
+
     fn props(target: bool) -> D2D1_BITMAP_PROPERTIES1 {
         D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -820,7 +826,8 @@ impl Surface {
 
     /// Show the surface in another window (`Some`, whose top-left is `offset` px from the
     /// surface's) instead of its own, or back in its own (`None`). Meanwhile its own window shows
-    /// `still` (drawn once, in DIPs at `scale`), so it is not left empty (black).
+    /// `still` (drawn once, in DIPs at `scale`), so it is not left empty (black). All of this shows
+    /// with the next commit, together with the frame drawn for it: not the last one, elsewhere.
     pub fn retarget(&mut self, gpu: &Gpu, hwnd: Option<HWND>, offset: (i32, i32), still: Option<(f32, &dyn Fn(&Dc) -> R<()>)>) -> R<()> {
         unsafe {
             match hwnd {
@@ -859,7 +866,7 @@ impl Surface {
                     self._target.SetRoot(&self.visual)?;
                 }
             }
-            gpu.commit()
+            Ok(())
         }
     }
 

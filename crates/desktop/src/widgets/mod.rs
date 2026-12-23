@@ -1966,6 +1966,10 @@ impl App {
         self.media_release_previous();
         self.release_faded_photos(now);
         self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+        // (The desktop behind the boxes above windows: its clocks go on by the minute.)
+        if minute && self.is_above() {
+            self.redraw_still();
+        }
         if !any && service_due.is_none() {
             self.wid.damage.clear();
             // (Left running, it would come at the last widget's pace for good.)
