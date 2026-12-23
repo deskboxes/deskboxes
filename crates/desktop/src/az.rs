@@ -79,6 +79,24 @@ fn rf(x: Rect) -> RectF {
     }
 }
 
+/// What puts `name` in Explorer's order: Windows' sort key, compared byte by byte. (Not
+/// StrCmpLogicalW: it has "m2" before "m10", "m10" before "m²" and "m²" before "m2", and Rust's
+/// sort panics on an order that goes in a circle.)
+fn explorer_key(name: &str) -> Vec<u8> {
+    use windows::Win32::Globalization::*;
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let map = |to: Option<&mut [u16]>| unsafe {
+        LCMapStringEx(windows::core::PCWSTR::null(), LCMAP_SORTKEY | (SORT_DIGITSASNUMBERS | LINGUISTIC_IGNORECASE).0, &name, to, None, None, windows::Win32::Foundation::LPARAM(0))
+    };
+    if name.is_empty() {
+        return vec![];
+    }
+    // (Its length is in bytes.)
+    let mut key = vec![0u16; map(None).max(0) as usize];
+    let n = map(Some(&mut key)).max(0) as usize;
+    key.into_iter().flat_map(u16::to_le_bytes).take(n).collect()
+}
+
 /// The index letter of a name: its first character when that is a letter (without accents:
 /// "Ł" → "L"), else "#" (digits and symbols: "2025 plan", "#tags").
 pub fn initial(name: &str) -> char {
@@ -126,13 +144,7 @@ impl App {
         let mut v: Vec<ItemKey> = tab.items.iter().filter(|k| self.items.contains_key(*k) && only.is_none_or(|(_, set)| set.contains(*k))).cloned().collect();
         let mut firsts = vec![];
         if b.az {
-            // StrCmpLogicalW (Explorer's order) on names converted once, not per comparison.
-            let mut w: Vec<(Vec<u16>, ItemKey)> = v
-                .into_iter()
-                .map(|k| (self.items[&k].display_name.encode_utf16().chain(std::iter::once(0)).collect(), k))
-                .collect();
-            w.sort_by(|x, y| unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(windows::core::PCWSTR(x.0.as_ptr()), windows::core::PCWSTR(y.0.as_ptr())) }.cmp(&0));
-            v = w.into_iter().map(|(_, k)| k).collect();
+            v.sort_by_cached_key(|k| explorer_key(&self.items[k].display_name));
             for (i, k) in v.iter().enumerate() {
                 let c = initial(&self.items[k].display_name);
                 if !firsts.iter().any(|l: &(char, usize)| l.0 == c) {
@@ -356,5 +368,61 @@ impl App {
             r::fill_round(dc, rf(Rect::new(x - w / 2.0, y, w, 2.0)), 1.0, rgba(ar, ag, ab, alpha))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn windows_order(a: &str, b: &str) -> std::cmp::Ordering {
+        let w = |s: &str| windows::core::HSTRING::from(s);
+        unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(&w(a), &w(b)) }.cmp(&0)
+    }
+
+    const NAMES: &str = "a-1|a1|a 1|co-op|coop|CO-OP 2|żółć|zolc|Żółć|zółc|'a|a'a|_x|(1)|1.|01|1|10|2|ß|ss|日本|-|--|!|~|file (2)|file 2|File 10|file2|file10|file 02|\
+        File 2.txt|file 2 (1).txt|New folder|New folder (2)|New folder (10)|new_folder|new-folder|New.folder|é|e|É|Łódź|Lodz|łódź|A|B|b|Z|ź|ż|ą|IMG_0042.JPG|IMG_42.JPG|\
+        IMG_0100.JPG|IMG-7|1.10.2024|1.2.2024|2024-01-05|2024-1-06|v1.10|v1.9|#x|@x|$1|100%|a b|ab|a_b|a.b|a+b|a,b|a;b|a&b|a=b|x (copy)|x - Copy|x - Copy (2)|x";
+
+    #[test]
+    fn names_are_in_explorers_order() {
+        let names: Vec<&str> = NAMES.split('|').collect();
+        for a in &names {
+            for b in &names {
+                assert_eq!(explorer_key(a).cmp(&explorer_key(b)), windows_order(a, b), "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn square_meters_do_not_stop_the_sort() {
+        // (What StrCmpLogicalW says: a circle.)
+        assert!(windows_order("m2 x", "m10 y").is_lt() && windows_order("m10 y", "m² plan").is_lt() && windows_order("m² plan", "m2 x").is_lt());
+        let names: Vec<String> = (0..40).map(|i| format!("Flat {} {}", 10 + i * 7 % 40, ["m2", "m10", "m²"][i % 3])).chain(["m2 x", "m10 y", "m² plan"].map(String::from)).collect();
+        for first in 0..names.len() {
+            let mut v = names.clone();
+            v.rotate_left(first);
+            v.sort_by_cached_key(|n| explorer_key(n));
+            assert!(v.windows(2).all(|w| explorer_key(&w[0]) <= explorer_key(&w[1])));
+        }
+    }
+
+    /// A box in A–Z order, whatever its files are called: no crash, and Explorer's order where
+    /// that is one.
+    #[test]
+    fn fuzz_explorer_order() {
+        deskboxes_fuzz::Fuzz::bytes("explorer_order").seed(NAMES.replace('|', "\n")).seed("m2 x\nm10 y\nm² plan").words(&["-", "'", "_", " ", "0", "1", "²", "½", "\u{ad}", "\u{200b}", "\n"]).max_len(1500).run(|b| {
+            let s = String::from_utf8_lossy(b).replace('\0', "");
+            let mut v: Vec<&str> = s.split('\n').collect();
+            v.sort_by_cached_key(|n| explorer_key(n));
+            let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '.');
+            for w in v.windows(2).filter(|w| plain(w[0]) && plain(w[1])) {
+                assert!(windows_order(w[0], w[1]).is_le(), "{:?} before {:?}", w[0], w[1]);
+            }
+            for n in v {
+                let c = initial(n);
+                assert!(c == '#' || c.is_alphabetic());
+            }
+        });
     }
 }
