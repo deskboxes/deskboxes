@@ -613,10 +613,6 @@ struct Lay {
     words: Option<Rect>,
 }
 
-/// The medium one's height, and with the song's words under the rest.
-const MEDIUM_H: f32 = 164.0;
-pub(super) const WORDS_H: f32 = 224.0;
-
 /// The large one with the song's words: the cover small beside the title, the words in the
 /// middle, the bar and the buttons under them.
 fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
@@ -665,13 +661,9 @@ fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
     let progress = on(w, "progress", true) && n.end > 0;
     let times = progress && show_times(w);
     let (p, s) = (14.0, size_of(w));
-    let words = lyrics::wanted(w);
-    if words && s == "l" {
+    if lyrics::wanted(w) {
         return lay_words(w, rc, n);
     }
-    // (The medium one grows for the words: the rest stays where it was.)
-    let under = words.then(|| Rect::new(p, MEDIUM_H - 6.0, rc.w - 2.0 * p, rc.h - MEDIUM_H - 4.0));
-    let rc = if words { Rect::new(rc.x, rc.y, rc.w, MEDIUM_H) } else { rc };
     let scale = f32::from(button_scale(w)) / 100.0;
     let (cover, x, mut cy, radius, gap) = match s {
         "s" => (Rect::new(if app { p } else { (rc.w - 42.0) / 2.0 }, p, 42.0, 42.0), p, 137.0, 15.0, 38.0),
@@ -713,7 +705,7 @@ fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
         bar: progress.then(|| Rect::new(x + inset, text_end + 14.0, text_w - 2.0 * inset, 4.0)),
         times,
         ctl: (x + text_w / 2.0, cy, radius * scale, gap),
-        words: under,
+        words: None,
     }
 }
 

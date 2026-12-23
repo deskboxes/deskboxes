@@ -1698,7 +1698,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         _ => persist::load_layout_checked(&paths.layouts, &read_name),
     };
     let mut notices = Vec::new();
-    let lay = match read {
+    let mut lay = match read {
         Ok(l) => l.unwrap_or_default(),
         Err(e) => {
             // Not overwritten unseen: a copy stays next to it (a newer version's layout, say).
@@ -1708,6 +1708,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
             Default::default()
         }
     };
+    crate::widgets::fit_sizes(&mut lay);
     if args.desktop_dir.is_none() && crate::token_elevated() {
         notices.push(Notice::Elevated);
     }

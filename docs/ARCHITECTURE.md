@@ -384,7 +384,9 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   - Clipboard history (`clip.rs`): text, files and pictures (as PNG, 48 MB in all), in memory, owned by the listener
     thread. Quick paste (`quickpaste.rs`) shows the same rows in a popup; the thread puts one on the clipboard and
     sends Ctrl+V to the window that was in front.
-  - Lyrics (`media/lyrics.rs`): LRCLIB, off until turned on, once per song; the line due next sets the timer.
+  - Lyrics (`media/lyrics.rs`, large widget only): off until turned on, once per song. LRCLIB, then NetEase; a
+    recording of the same length (3 s) is timed, another version's words are stretched to the song and light no line.
+    The line due next sets the timer.
 - **Mica and Acrylic** (`model::MICA`, `ACRYLIC`) are an opacity and a blur of the glass every box and widget has,
   not a second way of drawing it.
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one

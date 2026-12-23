@@ -516,6 +516,7 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
 107. Space on a picture, a PDF (wheel: its pages), a text, a video, a folder, a shortcut and the Recycle Bin; left
      and right go on; Space, Esc and Enter. A file only in OneDrive's cloud shows its icon and is not downloaded.
      Maximize, snap from the maximize button's flyout, pin, and drag to a screen with another scale.
-108. A Now playing widget (large, then medium) with Lyrics on: the line changes with the song, also after seeking
-     and on the next song. Off: nothing is asked of lrclib.net.
+108. A large Now playing widget with Lyrics on: the line changes with the song, also after seeking and on the next
+     song; the wheel looks around, and it goes back after 6 seconds. A remix shows the original's words with no line
+     lit. Small and medium have no such switch, and no option changes a widget's size. Off: nothing is asked.
 109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme.

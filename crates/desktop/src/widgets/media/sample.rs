@@ -1,6 +1,7 @@
 //! (Tests: `DBX_MEDIA_SAMPLE` = a folder with `song.json` (title, artist, app, pos and end in ms,
-//! playing), `cover.png` and `answer.json` (what the lyrics library would say) plays that song
-//! instead of looking at what the PC plays, and asks nobody.)
+//! playing), `cover.png`, and what the lyrics library would say to a song's name (`answer.json`) and
+//! to a search (`search.json`), plays that song instead of looking at what the PC plays, and asks
+//! nobody.)
 
 use super::super::data::{decode_bytes, post_widget, Got};
 use super::{unix_ms, Playing};
@@ -49,7 +50,7 @@ pub(super) fn play() -> bool {
 }
 
 /// The library's answer (None: no sample; an empty one: it knows no such song).
-pub(super) fn answer() -> Option<Value> {
+pub(super) fn answer(url: &str) -> Option<Value> {
     dir()?;
-    Some(json("answer.json").unwrap_or_default())
+    Some(json(if url.contains("/api/search?") { "search.json" } else { "answer.json" }).unwrap_or_default())
 }

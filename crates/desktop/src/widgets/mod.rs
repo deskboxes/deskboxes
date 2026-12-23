@@ -368,6 +368,34 @@ mod damage_tests {
     }
 
     #[test]
+    fn a_saved_size_of_another_version_is_put_right() {
+        let tall = Widget { id: 1, kind: "media".into(), size: "m".into(), rect: Rect::new(10.0, 20.0, 344.0, 224.0), ..Default::default() };
+        let mut l = MonitorLayout { widgets: vec![tall.clone()], ..Default::default() };
+        l.parked.insert(2, PageContent { widgets: vec![tall], ..Default::default() }.into());
+        fit_sizes(&mut l);
+        for w in l.widgets.iter().chain(&l.parked[&2].widgets) {
+            assert_eq!((w.rect.x, w.rect.y, w.rect.w, w.rect.h), (10.0, 20.0, 344.0, 164.0));
+        }
+    }
+
+    /// Small, medium and large are the same whatever is turned on. (A clock's other face is
+    /// another shape: a round one.)
+    #[test]
+    fn no_option_changes_a_size() {
+        let options = ["lyrics", "art", "progress", "timestamps", "artist", "appname", "seconds", "date", "weeks", "red", "net", "disk", "count", "hidedone", "stamp", "numbers", "sky", "effects", "caption"];
+        for kind in KINDS {
+            for size in ["s", "m", "l"] {
+                let plain = Widget { kind: kind.into(), size: size.into(), ..Default::default() };
+                for (o, v) in options.iter().flat_map(|o| [(*o, "1"), (*o, "0")]).chain([("detail", "details"), ("detail", "daily"), ("notestyle", "sticky"), ("frame", "print"), ("controls", "none"), ("bg", "none"), ("bg", "glass")]) {
+                    let mut w = plain.clone();
+                    w.opts.insert(o.into(), v.into());
+                    assert_eq!(dims(&w), dims(&plain), "{kind} {size} {o}={v}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_timed_widgets_follow_the_minute() {
         let mut w = Widget { kind: "clock".into(), ..Default::default() };
         assert!(minute_dependent(&w));
@@ -430,7 +458,6 @@ pub fn dims(w: &Widget) -> (f32, f32) {
     }
     match (w.kind.as_str(), s) {
         ("ai" | "controls", "m") => (344.0, 204.0),
-        ("media", "m") if on(w, "lyrics", false) => (344.0, media::WORDS_H),
         ("screentime" | "github", "m") => (344.0, 224.0),
         ("clock", "l") => (524.0, 224.0),
         ("photos", "s") => (164.0, 164.0),
@@ -439,6 +466,17 @@ pub fn dims(w: &Widget) -> (f32, f32) {
         (_, "s") => (164.0, 164.0),
         (_, "l") => (344.0, 344.0),
         _ => (344.0, 164.0),
+    }
+}
+
+/// Every widget of a saved layout at its kind's and size's own dimensions (kept by a version that
+/// had others, icons would stay clear of room that is free).
+pub fn fit_sizes(l: &mut MonitorLayout) {
+    let off = |w: &Widget| dims(w) != (w.rect.w, w.rect.h);
+    let fit = |w: &mut Widget| (w.rect.w, w.rect.h) = dims(w);
+    l.widgets.iter_mut().chain(&mut l.sidebar.widgets).for_each(fit);
+    for page in l.parked.values_mut().filter(|p| p.widgets.iter().any(off)) {
+        std::sync::Arc::make_mut(page).widgets.iter_mut().for_each(fit);
     }
 }
 
@@ -1397,6 +1435,12 @@ impl App {
                     return false;
                 }
             }
+            "media" => {
+                let by = self.wheel_steps(w.id, delta);
+                if !self.lyrics_scroll(&w, by) {
+                    return false;
+                }
+            }
             "notes" => {
                 if !self.note_scroll(w.id, -(delta as f32) / 120.0) {
                     return false;
@@ -1575,7 +1619,7 @@ impl App {
             return;
         }
         let has = |n: &str| opts.iter().any(|(k, _)| *k == n);
-        let (shape, glass) = (has("face") || has("lyrics"), has("blur") || has("bg"));
+        let (shape, glass) = (has("face"), has("blur") || has("bg"));
         if let Some((_, value)) = opts.iter().find(|(k, _)| *k == "items") {
             self.tasks_changing(id, value);
         }

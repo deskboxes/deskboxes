@@ -81,7 +81,7 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop �
 | Note | Formatted text typed right on the desktop, on plain, sticky-note or lined paper |
 | To-do list | Tasks to add, check off and delete, with reminders and repeats |
 | System monitor | Processor, memory, disk and network |
-| Now playing | The song or video playing in Spotify, your browser and other apps, with controls and, if you turn them on, lyrics |
+| Now playing | The song or video playing in Spotify, your browser and other apps, with controls and, if you turn them on in the large one, lyrics |
 | Quick controls | Volume, brightness and USB drives |
 | Clipboard history | Recent text, images and files you copied, kept in memory only, with an optional shortcut to search and paste them |
 | Screen time | Active time per app over the last seven days, counted on your PC |
@@ -180,7 +180,7 @@ Deskboxes makes these network requests:
 - **Updates:** a daily check against this repository's [releases](https://github.com/deskboxes/deskboxes/releases), which you can turn off in Settings › Updates.
 - **Usage ping:** only if you turned it on.
 - **Weather widget:** asks [MSN](https://www.msn.com/weather) for the weather at the place you chose, and [Open-Meteo](https://open-meteo.com) if MSN doesn't answer; or Open-Meteo, [MET Norway](https://api.met.no) or your own Open-Meteo server if you choose one in Settings › Widgets › Data sources.
-- **Lyrics:** off until you turn them on in a Now playing widget. It then sends each song's title, artist and length to [LRCLIB](https://lrclib.net).
+- **Lyrics:** off until you turn them on in a Now playing widget. It then sends each song's title, artist and length to [LRCLIB](https://lrclib.net), and the title and artist to NetEase Cloud Music when LRCLIB doesn't have the words.
 - **City search** (clock and weather widgets): sends what you type to Open-Meteo's place search.
 - **Stocks widget:** asks nothing until you choose a source in Settings › Widgets › Data sources: [Twelve Data](https://twelvedata.com) or [Finnhub](https://finnhub.io) with your own free key (kept encrypted for your Windows account), or Yahoo Finance. It then sends your symbols.
 - **AI usage widget:** off until you allow Claude or Codex. It then reuses their own sign-ins on your PC to ask api.anthropic.com or chatgpt.com how much of your limits is left.

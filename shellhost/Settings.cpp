@@ -1602,7 +1602,8 @@ namespace dbx
                     x += WithOptions(std::move(bar), progress ? Card(L"&#xE823;", Str(L"wMediaTimes"), L"", Toggle(p + L"Timestamps", flag(L"timestamps", size != L"s"))) : L"");
                     x += Card(L"&#xE71D;", Str(L"wShowApp"), L"", Toggle(p + L"AppName", flag(L"appname", true)));
                     x += Card(L"&#xE8D4;", Str(L"wMediaArtist"), L"", Toggle(p + L"Artist", flag(L"artist", true)));
-                    if (size != L"s")
+                    // (Only the large one has room for them.)
+                    if (size == L"l")
                         x += Card(L"&#xE8D6;", Str(L"wLyrics"), Str(L"wLyricsDesc"), Toggle(p + L"Lyrics", flag(L"lyrics", false)));
                     auto controls = Card(L"&#xE768;", Str(L"wMediaControls"), L"", Combo(p + L"Controls", opt(L"controls"),
                                { { L"", Str(L"wMediaControlsFull") }, { L"play", Str(L"wMediaControlsPlay") }, { L"none", Str(L"wMediaControlsNone") } }));
