@@ -1491,4 +1491,28 @@ mod tests {
         assert_eq!(without(list(&["a", "c"]), 1, "b"), None);
         assert_eq!(without(vec![], 0, "a"), None);
     }
+
+    #[test]
+    fn fuzz_todo() {
+        deskboxes_fuzz::Fuzz::bytes("todo").seed("0\tmilk\n1\tbread\nold line").words(&["\t", "\n", "\r", "1\t", "0\t"]).max_len(300).run(|b| {
+            let s = String::from_utf8_lossy(b);
+            let w = Widget { opts: [("items".to_string(), s.to_string())].into(), ..Default::default() };
+            let v = items(&w);
+            assert_eq!(Count::read(&s).total, v.len());
+            let kept = store(&v);
+            let w = Widget { opts: [("items".to_string(), kept.clone())].into(), ..Default::default() };
+            let again = items(&w);
+            assert_eq!(again.len(), v.len(), "a task lost: {kept:?}");
+            assert_eq!(store(&again), kept, "stored again, another list");
+            let pick = |i: usize| b.get(i).copied().unwrap_or(0) as usize;
+            let shown: Vec<usize> = (0..v.len()).filter(|i| pick(*i) % 3 != 0).collect();
+            if let Some(r) = reordered(v.clone(), pick(1) % 9, &shown, pick(2) % 9) {
+                let sorted = |mut v: Vec<(bool, String)>| { v.sort(); v };
+                assert_eq!(sorted(r), sorted(v.clone()), "a task lost while moved");
+            }
+            if let Some(t) = v.first() {
+                assert_eq!(without(v.clone(), pick(3) % 9, &t.1).map(|l| l.len()), Some(v.len() - 1));
+            }
+        });
+    }
 }

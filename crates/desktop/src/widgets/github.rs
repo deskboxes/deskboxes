@@ -465,4 +465,21 @@ mod tests {
         assert_eq!(calendar.weeks[0], [None, None, None, None, None, Some(5), Some(0)]);
         assert!(parse_calendar(&json!({"errors":[{"message":"Bad credentials"}]})).is_none());
     }
+
+    #[test]
+    fn fuzz_github_answers() {
+        let inbox = r#"[{"id":"123","unread":true,"reason":"mention","subject":{"title":"T","url":"https://api.github.com/repos/o/r/pulls/7"},"repository":{"full_name":"o/r"}},{"id":"4","unread":false}]"#;
+        let cal = r#"{"data":{"viewer":{"login":"me","contributionsCollection":{"contributionCalendar":{"totalContributions":5,"weeks":[{"contributionDays":[{"date":"2026-11-29","contributionCount":5}]}]}}}}}"#;
+        deskboxes_fuzz::Fuzz::json("github_answers").seed(inbox).seed(cal).words(&["https://api.github.com/repos/o/r/releases/1", "../..", "o/r/x", "o/..", "@evil.com/x", "issues/1?x"]).run(|b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            if let Some((count, list)) = parse_inbox(&v) {
+                assert!(list.len() <= 6 && list.len() <= count);
+                for n in list {
+                    assert!(n.target.page.starts_with("https://github.com/") && !n.target.page.contains(['\\', '@', '?', '#', ' ']) && !n.target.page.contains("/../"), "{}", n.target.page);
+                    assert!(n.target.details.is_none_or(|d| d.starts_with("https://api.github.com/repos/")));
+                }
+            }
+            parse_calendar(&v);
+        });
+    }
 }

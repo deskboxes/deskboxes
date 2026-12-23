@@ -19,3 +19,7 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+deskboxes-fuzz = { workspace = true }
+windows = { workspace = true, features = ["Win32_UI_Shell"] }

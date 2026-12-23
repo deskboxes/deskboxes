@@ -459,6 +459,18 @@ fn find_in_bin(bins: &mut BinIndex, orig: &str, id: Option<deskboxes_core::layou
         .map(|(_, r)| r.clone())
 }
 
+/// A Recycle Bin record: the original path, lowercase, and when it was deleted.
+fn bin_record(b: &[u8]) -> Option<(String, u64)> {
+    if b.len() < 28 {
+        return None;
+    }
+    let ver = u64::from_le_bytes(b[0..8].try_into().unwrap_or_default());
+    let when = u64::from_le_bytes(b[16..24].try_into().unwrap_or_default());
+    let path: Vec<u16> = b[if ver >= 2 { 28 } else { 24 }..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+    Some((String::from_utf16_lossy(&path[..end]).to_lowercase(), when))
+}
+
 /// A drive's Recycle Bin records ($I files: version, size, deletion time, then the original
 /// path), each read once.
 fn read_bin(drive: &str) -> std::collections::HashMap<String, Vec<(u64, std::path::PathBuf)>> {
@@ -470,21 +482,24 @@ fn read_bin(drive: &str) -> std::collections::HashMap<String, Vec<(u64, std::pat
         for f in files.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let Some(rest) = name.strip_prefix("$I") else { continue };
-            let Ok(b) = std::fs::read(f.path()) else { continue };
-            if b.len() < 28 {
-                continue;
-            }
-            let ver = u64::from_le_bytes(b[0..8].try_into().unwrap_or_default());
-            let when = u64::from_le_bytes(b[16..24].try_into().unwrap_or_default());
-            let path: Vec<u16> = if ver >= 2 {
-                b[28..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
-            } else {
-                b[24..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
-            };
-            let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
-            let p = String::from_utf16_lossy(&path[..end]).to_lowercase();
+            let Some((p, when)) = std::fs::read(f.path()).ok().and_then(|b| bin_record(&b)) else { continue };
             out.entry(p).or_default().push((when, sid.path().join(format!("$R{rest}"))));
         }
     }
     out
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+
+    #[test]
+    fn fuzz_recycle_bin_record() {
+        let path: Vec<u8> = "C:\\Users\\x\\Desktop\\Ż.txt\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        let v2: Vec<u8> = [&2u64.to_le_bytes()[..], &5u64.to_le_bytes(), &9u64.to_le_bytes(), &24u32.to_le_bytes(), &path].concat();
+        assert_eq!(bin_record(&v2), Some((r"c:\users\x\desktop\ż.txt".into(), 9)));
+        deskboxes_fuzz::Fuzz::bytes("recycle_bin_record").seed(v2).run(|b| {
+            assert!(bin_record(b).is_none_or(|(p, _)| !p.contains('\0')));
+        });
+    }
 }

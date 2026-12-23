@@ -6,9 +6,25 @@ use crate::geom::{Cell, Grid, Rect};
 use crate::model::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// An id nothing in the layout has. (Past the last one there is, or in a file without `next_id`,
+/// the next may be taken.)
 pub fn alloc_id(l: &mut MonitorLayout) -> u32 {
-    l.next_id = l.next_id.max(1) + 1;
-    l.next_id
+    loop {
+        l.next_id = l.next_id.max(1).wrapping_add(1).max(2);
+        if !has_id(l, l.next_id) {
+            return l.next_id;
+        }
+    }
+}
+
+fn has_id(l: &MonitorLayout, id: u32) -> bool {
+    let on_page = |boxes: &[BoxModel], widgets: &[Widget]| boxes.iter().any(|b| b.id == id || b.tabs.iter().any(|t| t.id == id)) || widgets.iter().any(|w| w.id == id);
+    l.page == id
+        || on_page(&l.boxes, &l.widgets)
+        || on_page(&[], &l.sidebar.widgets)
+        || l.parked.iter().any(|(p, c)| *p == id || on_page(&c.boxes, &c.widgets))
+        || l.pages.iter().any(|p| p.id == id)
+        || l.rules.iter().any(|r| r.id == id)
 }
 
 pub fn place_of(l: &MonitorLayout, k: &ItemKey) -> Option<Place> {
@@ -380,7 +396,7 @@ fn settle_once(l: &mut MonitorLayout, g: &Grid) -> bool {
         let mut taken = occupied(l);
         let mut back = vec![];
         for (k, h) in &l.homes {
-            if h.col < g.cols && h.row < g.rows && !taken.contains(h) && !blocked_by_boxes(l, g, *h) {
+            if (0..g.cols).contains(&h.col) && (0..g.rows).contains(&h.row) && !taken.contains(h) && !blocked_by_boxes(l, g, *h) {
                 taken.insert(*h);
                 back.push((k.clone(), *h));
             }

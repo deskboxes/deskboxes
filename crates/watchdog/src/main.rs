@@ -492,4 +492,24 @@ mod tests {
         assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
         assert_eq!(quote_arg(""), r#""""#);
     }
+
+    /// Arguments (a line each) come out of the command line as they went in.
+    #[test]
+    fn fuzz_quoting() {
+        use windows::core::{HSTRING, PCWSTR};
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+        deskboxes_fuzz::Fuzz::bytes("quoting").seed("--desktop-dir\nC:\\Test Fixtures\\").seed("a\"b\\\\\"\n\n\\").words(&["\"", "\\", " ", "\t", "\n", "\\\""]).max_len(200).run(|b| {
+            let s = String::from_utf8_lossy(b).replace('\0', "");
+            let args: Vec<&str> = s.split('\n').collect();
+            let line = HSTRING::from(std::iter::once("x.exe".to_string()).chain(args.iter().map(|a| quote_arg(a))).collect::<Vec<_>>().join(" "));
+            let mut n = 0;
+            let back: Vec<String> = unsafe {
+                let v = CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut n);
+                let out = (1..n as usize).map(|i| (*v.add(i)).to_string().unwrap()).collect();
+                let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(v as _)));
+                out
+            };
+            assert_eq!(back, args);
+        });
+    }
 }

@@ -10,6 +10,7 @@ pub mod menulook;
 pub mod selection;
 pub mod snapshot;
 pub mod persist;
+pub mod tidy;
 pub mod rules;
 pub mod screens;
 pub mod find;

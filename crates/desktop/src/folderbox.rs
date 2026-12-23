@@ -555,4 +555,25 @@ mod tests {
         assert_eq!(parent_of(r"C:\a\b\c.txt"), r"C:\a\b");
         assert!(same(r"C:\A\b\", r"c:\a\B"));
     }
+
+    /// An order of names is one order, whichever way they are compared (Rust's sort panics when it
+    /// finds out that it is not).
+    #[test]
+    fn fuzz_name_order() {
+        use std::cmp::Ordering::*;
+        deskboxes_fuzz::Fuzz::bytes("name_order").seed("File 10\nfile 2\nFile 02").seed("ż1\nZ01\nİx").seed("a-1\na1\na'1").words(&["0", "00", "9", "10", "a", "A", "K", "-"]).max_len(120).run(|b| {
+            let s = String::from_utf8_lossy(b);
+            let v: Vec<&str> = s.split('\n').take(5).collect();
+            for a in &v {
+                for b in &v {
+                    assert_eq!(natural(a, b), natural(b, a).reverse(), "{a:?} {b:?}");
+                    for c in &v {
+                        if natural(a, b) != Greater && natural(b, c) != Greater {
+                            assert!(natural(a, c) != Greater, "{a:?} ≤ {b:?} ≤ {c:?}");
+                        }
+                    }
+                }
+            }
+        });
+    }
 }

@@ -132,8 +132,8 @@ fn inline(s: &str) -> Vec<Run> {
 pub fn lines(src: &str) -> Vec<Line> {
     src.split('\n')
         .map(|raw| {
-            let l = raw.strip_suffix('\r').unwrap_or(raw);
-            let (kind, skip) = if l.starts_with('\\') { (Kind::Plain, 0) } else { marker(l).unwrap_or((Kind::Plain, 0)) };
+            let l = if raw.contains('\r') { raw.replace('\r', "").into() } else { std::borrow::Cow::from(raw) };
+            let (kind, skip) = if l.starts_with('\\') { (Kind::Plain, 0) } else { marker(&l).unwrap_or((Kind::Plain, 0)) };
             Line { kind, runs: inline(&l[skip..]) }
         })
         .collect()
@@ -403,5 +403,44 @@ mod tests {
         assert_eq!(toggle_line(src, 3), src);
         assert_eq!(toggle_line(src, 9), src);
         assert_eq!(toggle_line("[ ]", 0), "[x]");
+    }
+
+    /// A note as kept: read, written and read again it says the same, and every place in it is in it.
+    #[test]
+    fn fuzz_note() {
+        let seeds = ["# Title\n- one **two** *three*\n[x] done ~~no~~\n[ ] todo", "**<c:blue>one</c>two<c:red>three</c>**", "\\# not a heading \\*\\*", "## 🦋 <c:green>x"];
+        seeds.into_iter().fold(deskboxes_fuzz::Fuzz::bytes("note"), |f, s| f.seed(s)).words(&["**", "*", "~~", "\\", "<c:red>", "<c:blue>", "</c>", "[x] ", "[ ]", "# ", "## ", "- ", "\n", "\r\n"]).max_len(400).run(|b| {
+            let src = String::from_utf8_lossy(b);
+            let v = lines(&src);
+            // (Runs of one style after another are one run once written.)
+            let merged = |v: &[Line]| -> Vec<Line> {
+                v.iter()
+                    .map(|l| {
+                        let mut runs: Vec<Run> = vec![];
+                        for r in &l.runs {
+                            match runs.last_mut() {
+                                Some(p) if (p.b, p.i, p.s, p.ink) == (r.b, r.i, r.s, r.ink) => p.text += &r.text,
+                                _ => runs.push(r.clone()),
+                            }
+                        }
+                        Line { kind: l.kind, runs }
+                    })
+                    .collect()
+            };
+            let m = markup(&v);
+            assert_eq!(merged(&lines(&m)), merged(&v), "written as {m:?}");
+            plain(&src);
+            let p = parse(&src);
+            let n = p.shown.encode_utf16().count() as u32;
+            let all = p.heads.iter().map(|h| &h.0).chain(&p.bold).chain(&p.italic).chain(&p.strike).chain(p.inks.iter().map(|i| &i.1)).chain(p.checks.iter().map(|c| &c.text));
+            for r in all {
+                assert!(r.start <= r.end && r.end <= n, "{r:?} of {n}");
+            }
+            for c in &p.checks {
+                let t = parse(&toggle_line(&src, c.line));
+                let now = t.checks.iter().find(|x| x.line == c.line).expect("the check box is still there");
+                assert_eq!((now.done, t.checks.len(), &t.shown), (!c.done, p.checks.len(), &p.shown), "ticking changed the note");
+            }
+        });
     }
 }

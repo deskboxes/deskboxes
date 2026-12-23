@@ -1358,4 +1358,23 @@ mod tests {
             assert_eq!(Types::of(&e(p, attrs)), None, "{p}");
         }
     }
+
+    /// Icon pictures of any size, put together as on the desktop.
+    #[test]
+    fn fuzz_icon_pictures() {
+        deskboxes_fuzz::Fuzz::bytes("icon_pictures").seed([48, 48, 48, 32, 32, 200]).seed([1, 255, 16, 3, 9, 0]).max_len(12).run(|b| {
+            let n = |i: usize| b.get(i).copied().unwrap_or(1) as u32;
+            let img = |w: u32, h: u32| IconImage { w, h, bgra: (0..w * h * 4).map(|i| (i * 7 + n(5)) as u8).collect() };
+            let whole = |i: &IconImage| assert_eq!(i.bgra.len(), (i.w * i.h * 4) as usize);
+            let px = n(2).max(1);
+            let mut icon = fit(img(n(0).max(1), n(1).max(1)), px);
+            whole(&icon);
+            assert!(icon.w <= px && icon.h <= px && icon.w > 0 && icon.h > 0);
+            let over = img(n(3).max(1), n(4).max(1));
+            composite(&mut icon, &over);
+            add_shield(&mut icon, &over);
+            whole(&icon);
+            whole(&trim(&icon));
+        });
+    }
 }

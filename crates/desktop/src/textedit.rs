@@ -247,4 +247,30 @@ mod tests {
         assert_eq!(e.utf16_pos(2), 3);
         assert_eq!(e.char_pos(3), 2);
     }
+
+    /// Whatever is typed, the caret and the selection are in the text.
+    #[test]
+    fn fuzz_text_field() {
+        deskboxes_fuzz::Fuzz::bytes("text_field").seed("\x01\x02\x03\x04Ala ma kota, 2 psy").seed("\x05\x06\x07\x08\x09🦋 ą").max_len(80).run(|b| {
+            let (ops, text) = b.split_at(b.len().min(12));
+            let mut e = TextEdit::new(&String::from_utf8_lossy(text));
+            for op in ops {
+                let (word, extend, i) = (op & 16 != 0, op & 32 != 0, *op as usize % 23);
+                match op % 11 {
+                    0 => e.insert("ż 🦋"),
+                    1 => e.backspace(word),
+                    2 => e.delete(word),
+                    3 => e.left(word, extend),
+                    4 => e.right(word, extend),
+                    5 => e.move_to(i, extend),
+                    6 => e.select_all(),
+                    7 => e.insert(""),
+                    8 => (e.anchor, e.caret) = e.word_at(i),
+                    _ => assert!(e.char_pos(e.utf16_pos(e.caret)) == e.caret),
+                }
+                assert!(e.caret <= e.text.len() && e.anchor <= e.text.len());
+                e.selected();
+            }
+        });
+    }
 }

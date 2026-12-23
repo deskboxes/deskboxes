@@ -45,7 +45,10 @@ pub fn key(path: &str, pos: i32, mw: f32, mh: f32, down: u32) -> Option<String> 
 
 /// The cached picture, if it was made for `key`: (pixels, the picture's own size).
 pub fn read(file: &Path, key: &str) -> Option<(IconImage, (u32, u32))> {
-    let mut f = std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(file).ok()?);
+    read_from(std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(file).ok()?), key)
+}
+
+fn read_from(mut f: impl Read, key: &str) -> Option<(IconImage, (u32, u32))> {
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic).ok()?;
     if &magic != MAGIC {
@@ -152,5 +155,19 @@ mod tests {
         std::fs::write(&c, &mid).unwrap();
         assert_ne!(k(&a), k(&c));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fuzz_cache_file() {
+        let mut b = MAGIC.to_vec();
+        for part in [&3u32.to_le_bytes()[..], b"k|1", &2u32.to_le_bytes(), &1u32.to_le_bytes(), &30u32.to_le_bytes(), &20u32.to_le_bytes(), &[7; 8]] {
+            b.extend(part);
+        }
+        assert!(read_from(&b[..], "k|1").is_some());
+        deskboxes_fuzz::Fuzz::bytes("cache_file").seed(b).run(|b| {
+            if let Some((img, _)) = read_from(b, "k|1") {
+                assert_eq!(img.bgra.len(), img.w as usize * img.h as usize * 4);
+            }
+        });
     }
 }
