@@ -1067,7 +1067,9 @@ impl App {
         }
         // Drag feedback.
         match &self.drag {
-            Drag::Items { keys, start, cur } => {
+            // (Only our own drag. Windows' starts with the next move and has a picture of its own:
+            // one frame of ours before it showed the icon twice.)
+            Drag::Items { keys, start, cur } if self.ole_fallback => {
                 let cells = self.drag_cells();
                 let selected = keys.iter().collect();
                 self.paint_ghost(dc, &cells, &selected, cur.x - start.x, cur.y - start.y, 0.6)?;

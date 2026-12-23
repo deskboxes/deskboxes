@@ -750,7 +750,7 @@ pub struct App {
     pub drop_hl: Option<ItemKey>,
     drop_slot: Option<(u32, usize)>,
     /// Windows' drag and drop could not start for this drag: ours, on the surface.
-    ole_fallback: bool,
+    pub ole_fallback: bool,
     /// Icons an undo is bringing back, and where they go (until they show up, 10 s at most).
     returning: Option<(Instant, Vec<(u32, ItemKey, Place, usize)>)>,
     /// Edit this icon's name once the layout is redrawn (it was just created).
@@ -2065,17 +2065,13 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let mut msg = MSG::default();
     'pump: while GetMessageW(&mut msg, None, 0, 0).as_bool() {
         if msg.message == WM_APP_DRAW {
-            // Input first: posted frame requests come ahead of the pointer and keys in the queue,
-            // so while an animation runs at the refresh rate they would starve them (a drag
-            // would only move when the animation ends). Handle what is waiting, then draw.
-            let mut m = MSG::default();
-            while PeekMessageW(&mut m, None, 0, 0, PEEK_MESSAGE_REMOVE_TYPE(PM_REMOVE.0 | PM_QS_INPUT.0)).as_bool() {
-                if m.message == WM_QUIT {
-                    msg = m;
-                    break 'pump;
-                }
-                let _ = TranslateMessage(&m);
-                DispatchMessageW(&m);
+            let handle = |m: &MSG| {
+                let _ = TranslateMessage(m);
+                DispatchMessageW(m);
+            };
+            if let Some(quit) = crate::anim::input_first(&msg, handle) {
+                msg = quit;
+                break 'pump;
             }
         }
         let _ = TranslateMessage(&msg);

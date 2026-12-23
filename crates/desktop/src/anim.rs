@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PostMessageW, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_QS_INPUT, PM_REMOVE, WM_QUIT};
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// The app is closing: no more frames. (Posted frames would keep the queue from ever being empty,
@@ -80,6 +80,42 @@ fn post_frame() {
             PENDING.store(false, Ordering::Release);
         }
     }
+}
+
+/// A frame's message `msg` was taken from the queue: the input waiting goes first. (Posted frame
+/// requests come ahead of the pointer and keys, so while an animation runs at the refresh rate
+/// they would starve them: a drag would only move when the animation ends.) Some: WM_QUIT came.
+///
+/// Meanwhile frames can be asked for again. What handles the input may run a loop of its own that
+/// lasts (Windows' drag and drop, a text box's menu): with this one still counted as waiting, none
+/// were drawn until it ended, and the icon last drawn under the pointer stayed there all through
+/// the drag (2026-12-23).
+pub fn input_first(msg: &MSG, handle: impl Fn(&MSG)) -> Option<MSG> {
+    first(msg, || {
+        let mut m = MSG::default();
+        unsafe { PeekMessageW(&mut m, None, 0, 0, PEEK_MESSAGE_REMOVE_TYPE(PM_REMOVE.0 | PM_QS_INPUT.0)) }.as_bool().then_some(m)
+    }, handle)
+}
+
+fn first(msg: &MSG, mut input: impl FnMut() -> Option<MSG>, handle: impl Fn(&MSG)) -> Option<MSG> {
+    let pending = if msg.wParam.0 == 1 { &EDITOR_PENDING } else { &PENDING };
+    pending.store(false, Ordering::Release);
+    while let Some(m) = input() {
+        if m.message == WM_QUIT {
+            return Some(m);
+        }
+        handle(&m);
+    }
+    // One asked for by that input is this one: not drawn twice.
+    if pending.load(Ordering::Acquire) {
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, WM_APP_DRAW, WM_APP_DRAW, PM_REMOVE) }.as_bool() {
+            if m.wParam != msg.wParam {
+                handle(&m);
+            }
+        }
+    }
+    None
 }
 
 /// Between two frames while nothing paces them.
@@ -321,6 +357,43 @@ fn output(monitor: isize) -> Option<IDXGIOutput> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn frames_are_drawn_while_input_runs_a_loop_of_its_own() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            TARGET.store(h.0 as isize, Ordering::Relaxed);
+            let draws = || {
+                let (mut m, mut n) = (MSG::default(), 0);
+                while PeekMessageW(&mut m, None, WM_APP_DRAW, WM_APP_DRAW, PM_REMOVE).as_bool() {
+                    n += 1;
+                }
+                n
+            };
+            request_frame();
+            let mut msg = MSG::default();
+            assert!(PeekMessageW(&mut msg, None, WM_APP_DRAW, WM_APP_DRAW, PM_REMOVE).as_bool());
+            // The input waiting starts a drag, which handles messages itself until it ends.
+            let mut input = Some(MSG { hwnd: h, message: WM_MOUSEMOVE, ..Default::default() });
+            let seen = std::cell::Cell::new(0);
+            let drag = |m: &MSG| {
+                if m.message == WM_MOUSEMOVE {
+                    for _ in 0..3 {
+                        request_frame();
+                        seen.set(seen.get() + draws());
+                        PENDING.store(false, Ordering::Release);
+                    }
+                    // The last thing it does asks for one more.
+                    request_frame();
+                }
+            };
+            assert!(first(&msg, || input.take(), drag).is_none());
+            assert_eq!(seen.get(), 3, "frames drawn during the drag");
+            assert_eq!(draws(), 0, "the one asked for last is drawn once");
+            let _ = DestroyWindow(h);
+        }
+    }
 
     #[test]
     fn interactive_widget_follows_its_display_even_with_weather() {
