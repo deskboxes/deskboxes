@@ -430,6 +430,7 @@ pub fn dims(w: &Widget) -> (f32, f32) {
     }
     match (w.kind.as_str(), s) {
         ("ai" | "controls", "m") => (344.0, 204.0),
+        ("media", "m") if on(w, "lyrics", false) => (344.0, media::WORDS_H),
         ("screentime" | "github", "m") => (344.0, 224.0),
         ("clock", "l") => (524.0, 224.0),
         ("photos", "s") => (164.0, 164.0),
@@ -986,7 +987,7 @@ impl App {
             "clock" => format!("{}:{}", n.h, n.mi),
             "media" => {
                 if self.media_running() {
-                    format!("{}:{}:{:?}", n.mi, n.s, self.media_scrub_x(w.id))
+                    format!("{}:{}:{:?}:{:?}", n.mi, n.s, self.media_scrub_x(w.id), self.lyric_line())
                 } else {
                     format!("{:?}", self.media_scrub_x(w.id))
                 }
@@ -1443,10 +1444,25 @@ impl App {
         out.clamp_into(&wa)
     }
 
-    /// A spot near `r` where a new widget covers nothing (or `r` itself if none is near).
-    fn free_spot(&self, r: Rect) -> Rect {
+    /// The other widgets and the boxes on the page, where they are.
+    fn others(&self, id: Option<u32>) -> Vec<Rect> {
+        self.layout.widgets.iter().filter(|w| Some(w.id) != id).map(|w| self.widget_rect(w)).chain(self.layout.boxes.iter().map(|b| b.rect)).collect()
+    }
+
+    /// Where widget `id` goes as it changes its size from `from` to `to`: there, but where that
+    /// would put it over or under something it was clear of, the nearest free spot (what it grew
+    /// for would be hidden there).
+    fn spot_for(&self, id: u32, from: Rect, to: Rect) -> Rect {
+        let others = self.others(Some(id));
+        let clear = |r: &Rect| !others.iter().any(|o| o.intersects(r));
+        let to = to.clamp_into(&self.room());
+        if clear(&to) || !clear(&from) { to } else { self.free_spot(to, Some(id)) }
+    }
+
+    /// A spot near `r` where a new widget (or widget `id`) covers nothing (or `r` itself if none is near).
+    fn free_spot(&self, r: Rect, id: Option<u32>) -> Rect {
         let wa = self.room().inflate(-GAP);
-        let taken: Vec<Rect> = self.layout.widgets.iter().map(|w| self.widget_rect(w)).chain(self.layout.boxes.iter().map(|b| b.rect)).collect();
+        let taken = self.others(id);
         let free = |c: &Rect| !taken.iter().any(|t| t.inflate(GAP / 2.0).intersects(c));
         let r = r.clamp_into(&wa);
         if free(&r) {
@@ -1475,7 +1491,7 @@ impl App {
         let (dw, dh) = dims(&w);
         let room = self.room();
         let p = at.unwrap_or(Pt { x: room.right() - GAP - dw, y: room.y + GAP });
-        w.rect = self.free_spot(Rect::new(p.x, p.y, dw, dh));
+        w.rect = self.free_spot(Rect::new(p.x, p.y, dw, dh), None);
         let mut id = 0;
         self.change_layout(|l, _| {
             w.id = layout::alloc_id(l);
@@ -1525,16 +1541,23 @@ impl App {
 
     /// Size "s", "m" or "l" (its top-left corner stays; it stays on the screen).
     pub fn widget_resize(&mut self, id: u32, size: &str) {
-        let wa = self.room();
+        let Some(now) = self.widget_by_id(id) else { return };
+        let (dw, dh) = dims(&Widget { size: size.into(), ..now.clone() });
+        let to = self.resized_spot(id, now.rect, dw, dh);
         self.change_layout(|l, _| {
             if let Some(w) = l.widget_mut(id) {
                 w.size = size.into();
-                let (dw, dh) = dims(w);
-                w.rect = Rect::new(w.rect.x, w.rect.y, dw, dh).clamp_into(&wa);
+                w.rect = to;
             }
         });
         self.anim_start(id, "appear", APPEAR_S);
         self.widget_changed();
+    }
+
+    /// Widget `id`'s place at another size (the sidebar lays its own out).
+    fn resized_spot(&self, id: u32, now: Rect, w: f32, h: f32) -> Rect {
+        let to = Rect::new(now.x, now.y, w, h);
+        if self.in_sidebar(id) { to.clamp_into(&self.room()) } else { self.spot_for(id, now, to) }
     }
 
     /// Option `k` of widget `id` set to `v` ("" = its default). A face or size that changes its
@@ -1546,30 +1569,33 @@ impl App {
     /// Options of widget `id` set together (a place: its name, where it is and its time zone), as
     /// one change.
     pub fn widget_set_opts(&mut self, id: u32, opts: &[(&str, &str)]) {
-        let Some(w) = self.widget_by_id(id) else { return };
+        let Some(w) = self.widget_by_id(id).cloned() else { return };
         let opts: Vec<(&str, &str)> = opts.iter().copied().filter(|(k, v)| w.opt(k) != *v).collect();
         if opts.is_empty() {
             return;
         }
         let has = |n: &str| opts.iter().any(|(k, _)| *k == n);
-        let (shape, glass) = (has("face"), has("blur") || has("bg"));
+        let (shape, glass) = (has("face") || has("lyrics"), has("blur") || has("bg"));
         if let Some((_, value)) = opts.iter().find(|(k, _)| *k == "items") {
             self.tasks_changing(id, value);
         }
-        let wa = self.room();
-        let set = move |l: &mut MonitorLayout| {
+        let put = |w: &mut Widget| {
+            for (k, v) in &opts {
+                if v.is_empty() {
+                    w.opts.remove(*k);
+                } else {
+                    w.opts.insert((*k).into(), (*v).into());
+                }
+            }
+        };
+        let mut after = w.clone();
+        put(&mut after);
+        let (dw, dh) = dims(&after);
+        let to = if (dw, dh) != (w.rect.w, w.rect.h) { self.resized_spot(id, w.rect, dw, dh) } else { w.rect };
+        let set = |l: &mut MonitorLayout| {
             if let Some(w) = l.widget_mut(id) {
-                for (k, v) in opts {
-                    if v.is_empty() {
-                        w.opts.remove(k);
-                    } else {
-                        w.opts.insert(k.into(), v.into());
-                    }
-                }
-                let (dw, dh) = dims(w);
-                if (dw, dh) != (w.rect.w, w.rect.h) {
-                    w.rect = Rect::new(w.rect.x, w.rect.y, dw, dh).clamp_into(&wa);
-                }
+                put(w);
+                w.rect = to;
             }
         };
         if shape {
@@ -2299,8 +2325,8 @@ impl App {
                 self.media_got(now, art);
                 WidgetUpdate::Kind("media")
             }
-            Got::Lyrics(key, lines) => {
-                self.lyrics_got(key, lines);
+            Got::Lyrics(key, words) => {
+                self.lyrics_got(key, words);
                 WidgetUpdate::Kind("media")
             }
             Got::Ai(result) => {

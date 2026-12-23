@@ -21,8 +21,8 @@ pub enum Got {
     Photo { id: u32, gen: u64, path: PathBuf, px: (u32, u32), fill: bool, img: Option<IconImage> },
     /// What plays now (None: nothing), and its cover when that changed (Some(None): none).
     Media { now: Option<super::media::Playing>, art: Option<Option<IconImage>> },
-    /// A song's words (None: none found).
-    Lyrics(String, Option<super::media::lyrics::Lines>),
+    /// A song's words, or that there are none.
+    Lyrics(String, super::media::lyrics::Words),
     /// The internet came back: what failed is asked again.
     Online,
     Ai(super::ai::Response),

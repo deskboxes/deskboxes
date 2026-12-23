@@ -258,8 +258,10 @@ impl App {
                     r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 6.0, alpha(look.fg, 0.08))?;
                     r::fill_round(dc, r::rect(at.x, at.y + 12.0, 3.0, at.h - 24.0), 1.5, look.accent)?;
                 }
-                self.clip_mark(dc, row, Rect::new(at.x + 10.0, at.y + 6.0, 30.0, 30.0), look.fg2)?;
-                self.text(dc, &self.clip_label(row), Face::Text, 13.0, 400, at.x + 50.0, at.y + 26.0, 0.0, at.w - 90.0, look.fg)?;
+                // (The names start in one line, after pictures and icons alike.)
+                let mark = if row.is_picture() { Rect::new(at.x + 10.0, at.y + 4.0, 52.0, 34.0) } else { Rect::new(at.x + 24.0, at.y + 9.0, 24.0, 24.0) };
+                self.clip_mark(dc, row, mark, look.fg2)?;
+                self.text(dc, &self.clip_label(row), Face::Text, 13.0, 400, at.x + 72.0, at.y + 26.0, 0.0, at.w - 112.0, look.fg)?;
                 if row.pinned || i == cur {
                     let ink = if row.pinned { look.accent } else { mix(look.fg3, look.fg2, 0.5) };
                     self.glyph(dc, "\u{E718}", 14.0, at.right() - 20.0, at.y + at.h / 2.0, ink)?;

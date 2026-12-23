@@ -20,14 +20,31 @@ const KEPT: usize = 30;
 pub(super) const TURN: &str = "lyric";
 const TURN_S: f32 = 0.35;
 
-/// When each line begins (ms), in order; "" where nothing is sung.
+/// When each line begins (ms), in order; "" where nothing is sung for long.
 pub type Lines = Arc<Vec<(i64, String)>>;
+/// After the network failed: when it is tried again.
+const AGAIN: Duration = Duration::from_secs(60);
+/// A pause in the words this long (ms) shows as a note, as every player has it; in a shorter one
+/// the last line stays lit.
+const BREAK: i64 = 4_000;
+
+/// What is known of a song's words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Words {
+    Lines(Lines),
+    None,
+    Instrumental,
+    /// The library did not answer (then).
+    Failed(Instant),
+}
 
 #[derive(Default)]
 pub struct Lyrics {
-    /// By song: its lines, or none found.
-    kept: HashMap<String, Option<Lines>>,
+    /// By song.
+    kept: HashMap<String, Words>,
     asking: Option<String>,
+    /// The song that plays, and since when it does here.
+    song: Option<(String, Instant)>,
     /// The line shown now (of which song).
     at: (String, Option<usize>),
 }
@@ -79,31 +96,77 @@ fn read(lrc: &str) -> Vec<(i64, String)> {
         out.extend(times.into_iter().map(|t| (t, rest.trim().to_string())));
     }
     out.sort_by_key(|l| l.0);
+    // An empty line only says the one before is over. Kept where the next is far off.
+    let next: Vec<i64> = out.iter().skip(1).map(|l| l.0).chain([i64::MAX]).collect();
+    let mut i = 0;
+    out.retain(|l| {
+        let long = next[i] != i64::MAX && next[i] - l.0 >= BREAK;
+        i += 1;
+        !l.1.is_empty() || long
+    });
+    // (Before the first words too.)
+    if out.first().is_some_and(|l| l.0 >= BREAK && !l.1.is_empty()) {
+        out.insert(0, (0, String::new()));
+    }
     out
 }
 
-fn ask(title: &str, artist: &str, seconds: i64) -> Result<Option<Lines>, String> {
-    let get = |url: &str| -> Result<Value, String> {
-        let b = crate::update::web_get(url, &[HOST])?;
-        serde_json::from_slice(&b).map_err(|e| e.to_string())
+/// The song as the library may have it, the likeliest first: (title, artist).
+fn guesses(title: &str, artist: &str) -> Vec<(String, String)> {
+    let title = plain_title(title);
+    // (YouTube's channels: "Someone - Topic", "SomeoneVEVO".)
+    let artist = artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO").trim().to_string();
+    let first = artist.split([',', ';']).next().unwrap_or("").trim().to_string();
+    let mut v = vec![(title.clone(), artist.clone())];
+    if let Some((a, b)) = title.split_once(" - ") {
+        // "Song - Remastered 2011", and a video's "Someone - Song".
+        v.push((a.trim().into(), first.clone()));
+        v.push((b.trim().into(), a.trim().into()));
+    } else if first != artist {
+        v.push((title, first));
+    }
+    v.retain(|(t, a)| !t.is_empty() && !a.is_empty());
+    v
+}
+
+fn fetch(url: &str) -> Result<Value, String> {
+    #[cfg(debug_assertions)]
+    if let Some(v) = super::sample::answer() {
+        return Ok(v);
+    }
+    let b = crate::update::web_get(url, &[HOST])?;
+    serde_json::from_slice(&b).map_err(|e| e.to_string())
+}
+
+fn ask(title: &str, artist: &str, seconds: i64, get: &mut dyn FnMut(&str) -> Result<Value, String>) -> Result<Words, String> {
+    let words = |v: &Value| {
+        if let Some(l) = v["syncedLyrics"].as_str().map(read).filter(|l| !l.is_empty()) {
+            return Some(Words::Lines(Arc::new(l)));
+        }
+        (v["instrumental"].as_bool() == Some(true)).then_some(Words::Instrumental)
     };
-    let lines = |v: &Value| v["syncedLyrics"].as_str().map(read).filter(|l| !l.is_empty()).map(Arc::new);
-    let song = format!("track_name={}&artist_name={}", enc(title), enc(artist));
-    if seconds > 0 {
-        match get(&format!("https://{HOST}/api/get?{song}&duration={seconds}")) {
+    let guesses = guesses(title, artist);
+    if let Some((t, a)) = guesses.first() {
+        match get(&format!("https://{HOST}/api/get?track_name={}&artist_name={}&duration={seconds}", enc(t), enc(a))) {
             Ok(v) => {
-                if let Some(l) = lines(&v) {
-                    return Ok(Some(l));
+                if let Some(w) = words(&v) {
+                    return Ok(w);
                 }
             }
             Err(e) if e.contains("404") => {}
             Err(e) => return Err(e),
         }
     }
-    // Another recording of about the same length (its words come at the same times).
-    let v = get(&format!("https://{HOST}/api/search?{song}"))?;
-    let near = |x: &&Value| seconds <= 0 || x["duration"].as_f64().is_some_and(|d| (d - seconds as f64).abs() <= 3.0);
-    Ok(v.as_array().into_iter().flatten().filter(near).find_map(lines))
+    for (t, a) in &guesses {
+        // Any recording of about the same length (its words come at the same times).
+        let v = get(&format!("https://{HOST}/api/search?track_name={}&artist_name={}", enc(t), enc(a)))?;
+        let near = |x: &&Value| x["duration"].as_f64().is_some_and(|d| (d - seconds as f64).abs() <= 3.0);
+        let found: Vec<Words> = v.as_array().into_iter().flatten().filter(near).filter_map(words).collect();
+        if let Some(w) = found.iter().find(|w| matches!(w, Words::Lines(_))).or(found.first()) {
+            return Ok(w.clone());
+        }
+    }
+    Ok(Words::None)
 }
 
 impl App {
@@ -112,9 +175,8 @@ impl App {
         self.wid.media.pending_seek.map_or_else(|| n.position(unix_ms()), |s| s.position(n, Instant::now()))
     }
 
-    fn lyric_lines(&self) -> Option<&Lines> {
-        let n = self.wid.media.now.as_ref()?;
-        self.wid.media.lyrics.kept.get(&n.track_key)?.as_ref()
+    fn words(&self) -> Option<&Words> {
+        self.wid.media.lyrics.kept.get(&self.wid.media.now.as_ref()?.track_key)
     }
 
     /// Asks for the song's words when a widget shows them, and has those drawn again whose line
@@ -129,21 +191,33 @@ impl App {
         if show.is_empty() {
             return None;
         }
-        let n = self.wid.media.now.clone().filter(|n| !n.title.is_empty() && !n.artist.is_empty())?;
+        let n = self.wid.media.now.clone()?;
         let s = &mut self.wid.media.lyrics;
+        if s.song.as_ref().is_none_or(|(k, _)| *k != n.track_key) {
+            s.song = Some((n.track_key.clone(), now));
+        }
+        // (The network was away: again a minute later.)
+        if matches!(s.kept.get(&n.track_key), Some(Words::Failed(t)) if now.duration_since(*t) >= AGAIN) {
+            s.kept.remove(&n.track_key);
+        }
         if !s.kept.contains_key(&n.track_key) {
             // (One song at a time: skipping through a list asks for where it stops. A new song's
             // length comes a moment after its title.)
-            if s.asking.is_none() && n.end > 0 {
+            if s.asking.is_none() && n.end > 0 && !n.title.is_empty() {
                 s.asking = Some(n.track_key.clone());
-                let (key, title, artist, seconds) = (n.track_key.clone(), plain_title(&n.title), n.artist.clone(), (n.end + 500) / 1000);
+                let (key, title, artist, seconds) = (n.track_key.clone(), n.title.clone(), n.artist.clone(), (n.end + 500) / 1000);
                 let made = std::thread::Builder::new().name("lyrics-fetch".into()).spawn(move || {
-                    let res = ask(&title, &artist, seconds);
+                    let res = ask(&title, &artist, seconds, &mut fetch).unwrap_or_else(|e| {
+                        log::warn!("lyrics: {e}");
+                        Words::Failed(Instant::now())
+                    });
                     match &res {
-                        Ok(l) => log::info!("lyrics: {}", l.as_ref().map_or("none for this song".into(), |l| format!("{} lines", l.len()))),
-                        Err(e) => log::warn!("lyrics: {e}"),
+                        Words::Lines(l) => log::info!("lyrics: {} lines", l.len()),
+                        Words::None => log::info!("lyrics: none for this song"),
+                        Words::Instrumental => log::info!("lyrics: an instrumental"),
+                        Words::Failed(_) => {}
                     }
-                    post_widget(Got::Lyrics(key, res.unwrap_or(None)));
+                    post_widget(Got::Lyrics(key, res));
                 });
                 if made.is_err() {
                     s.asking = None;
@@ -151,7 +225,7 @@ impl App {
             }
             return None;
         }
-        let lines = self.lyric_lines().cloned()?;
+        let Some(Words::Lines(lines)) = s.kept.get(&n.track_key).cloned() else { return None };
         let pos = self.song_pos(&n);
         let at = (n.track_key.clone(), line_at(&lines, pos));
         if self.wid.media.lyrics.at != at {
@@ -168,7 +242,7 @@ impl App {
         n.playing.then(|| now + Duration::from_millis((next.0 - pos).clamp(20, 60_000) as u64))
     }
 
-    pub(in crate::widgets) fn lyrics_got(&mut self, key: String, lines: Option<Lines>) {
+    pub(in crate::widgets) fn lyrics_got(&mut self, key: String, words: Words) {
         let s = &mut self.wid.media.lyrics;
         if s.asking.as_ref() == Some(&key) {
             s.asking = None;
@@ -176,44 +250,85 @@ impl App {
         if s.kept.len() >= KEPT {
             s.kept.clear();
         }
-        s.kept.insert(key, lines);
+        s.kept.insert(key, words);
         self.widget_due_all(true);
     }
 
-    /// The line sung now, for a widget with room for one.
-    pub(super) fn lyric_now(&self, w: &Widget) -> Option<&str> {
-        let lines = self.lyric_lines().filter(|_| wanted(w))?;
-        let i = line_at(lines, self.song_pos(self.wid.media.now.as_ref()?))?;
-        Some(lines[i].1.as_str()).filter(|t| !t.is_empty())
+    /// The line shown now (part of what a widget without a background shows).
+    pub(in crate::widgets) fn lyric_line(&self) -> Option<usize> {
+        self.wid.media.lyrics.at.1
     }
 
-    pub(super) fn has_lyrics(&self, w: &Widget) -> bool {
-        wanted(w) && self.lyric_lines().is_some()
-    }
-
-    /// The words around the line sung now, that one bright, going up as the song goes on.
+    /// The words in `at`: the line sung now bright, those around it quiet, all going up as the
+    /// song goes on. Or why there are none.
     pub(super) fn paint_lyrics(&self, dc: &r::Dc, w: &Widget, at: Rect, look: &Look) -> r::R<()> {
-        const LINE: f32 = 32.0;
-        let (Some(lines), Some(n)) = (self.lyric_lines(), self.wid.media.now.as_ref()) else { return Ok(()) };
-        let cur = line_at(lines, self.song_pos(n)).map_or(-1.0, |i| i as f32);
-        let t = if self.moves(w) { ease_out(self.anim_t(w.id, TURN)) } else { 1.0 };
-        let mid = cur - (1.0 - t);
-        faded(dc, at, 36.0, true, true, || {
-            for (i, (_, text)) in lines.iter().enumerate() {
-                let off = i as f32 - mid;
-                let y = at.y + at.h / 2.0 + off * LINE;
-                if y < at.y - LINE || y > at.bottom() + LINE {
-                    continue;
+        let Some(n) = self.wid.media.now.as_ref() else { return Ok(()) };
+        let lines = match self.words() {
+            Some(Words::Lines(l)) => l,
+            other => {
+                let since = self.wid.media.lyrics.song.as_ref().filter(|s| s.0 == n.track_key).map_or(0.0, |s| s.1.elapsed().as_secs_f32());
+                let key = match other {
+                    Some(Words::Instrumental) => "wLyricsInstrumental",
+                    Some(Words::Failed(_)) => "wLyricsFailed",
+                    Some(_) => "wLyricsNone",
+                    // (Mostly there in a moment: nothing flashes by before each song's.)
+                    None if since < 1.0 => return Ok(()),
+                    // An app that does not say how long the song is: which line is sung can't be told.
+                    None if n.end <= 0 => "wLyricsNone",
+                    None => "wLyricsLooking",
+                };
+                return self.text(dc, self.widget_label(key), Face::Text, 13.0, 500, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.5, 0.5, at.w, look.fg2).map(|_| ());
+            }
+        };
+        let tall = at.h > 100.0;
+        // A long line goes on under itself, smaller if that is not enough (a wide or tall font):
+        // cut short only when nothing else helps.
+        let (size, most) = if tall { (16.0, 72.0) } else { (15.0, at.h - 6.0) };
+        let para = |i: usize| {
+            let text = if lines[i].1.is_empty() { "♪" } else { lines[i].1.as_str() };
+            [size, size - 1.5, size - 3.0, 11.0]
+                .into_iter()
+                .filter_map(|s| self.para(text, s, 600, at.w, 0.0, 0))
+                .find(|l| r::text_height(l) <= most)
+                .or_else(|| self.para(text, 11.0, 600, at.w, most / 2.0, 2))
+        };
+        let height = |i: usize| para(i).map_or(20.0, |l| r::text_height(&l));
+        // The line sung now: in the middle where there is room around it, else on top.
+        let place = |i: usize| if tall { at.y + at.h * 0.44 - height(i) / 2.0 } else { at.y + 3.0 };
+        let sung = line_at(lines, self.song_pos(n));
+        let cur = sung.unwrap_or(0);
+        let t = if self.moves(w) && cur > 0 { ease_out(self.anim_t(w.id, TURN)) } else { 1.0 };
+        let from = if t < 1.0 { place(cur - 1) + height(cur - 1) + GAP } else { place(cur) };
+        let top = from + (place(cur) - from) * t;
+        let draw = |i: usize, y: f32| -> r::R<()> {
+            // (The one before dims as this one lights up.)
+            let lit = if sung.is_none() { 0.0 } else if i == cur { t } else if i + 1 == cur { 1.0 - t } else { 0.0 };
+            para(i).map_or(Ok(()), |l| r::draw_text(dc, &l, at.x, y, alpha(look.fg, 0.45 + 0.55 * lit)))
+        };
+        faded(dc, at, if tall { 22.0 } else { 7.0 }, true, true, || {
+            let mut y = top;
+            for i in cur..lines.len() {
+                if y > at.bottom() {
+                    break;
                 }
-                let near = (1.0 - (i as f32 - cur).abs().min(1.0)) * if t < 1.0 { t } else { 1.0 };
-                let text = if text.is_empty() { "♪" } else { text };
-                let size = (15.5 * (at.w - 8.0) / self.text_width(text, Face::Text, 15.5, 600).max(1.0)).clamp(11.5, 15.5);
-                self.text(dc, text, Face::Text, size, 600, at.x + at.w / 2.0, y + 5.0, 0.5, at.w - 8.0, alpha(look.fg, 0.42 + 0.58 * near))?;
+                draw(i, y)?;
+                y += height(i) + GAP;
+            }
+            let mut y = top;
+            for i in (0..cur).rev() {
+                y -= height(i) + GAP;
+                if y + height(i) < at.y {
+                    break;
+                }
+                draw(i, y)?;
             }
             Ok(())
         })
     }
 }
+
+/// Between two lines.
+const GAP: f32 = 9.0;
 
 #[cfg(test)]
 mod tests {
@@ -222,15 +337,69 @@ mod tests {
     #[test]
     fn lines_are_read_in_order_with_their_times() {
         let l = read("[ar:Someone]\n[00:12.50]first\n[01:02.3][00:20.00] again \n[00:15.00]\nno time\n[99:99.00]bad");
-        assert_eq!(l, [(12_500, "first".to_string()), (15_000, String::new()), (20_000, "again".into()), (62_300, "again".into())]);
+        assert_eq!(l, [(0, String::new()), (12_500, "first".to_string()), (15_000, String::new()), (20_000, "again".into()), (62_300, "again".into())]);
         assert!(read("words without times").is_empty());
     }
 
     #[test]
     fn the_line_sung_now() {
-        let l = read("[00:10.00]a\n[00:20.00]b");
-        assert_eq!([0, 9_999, 10_000, 19_999, 20_000, 500_000].map(|p| line_at(&l, p)), [None, None, Some(0), Some(0), Some(1), Some(1)]);
+        let l = read("[00:03.00]a\n[00:08.00]\n[00:11.00]b");
+        assert_eq!([0, 2_999, 3_000, 9_000, 11_000, 500_000].map(|p| line_at(&l, p)), [None, None, Some(0), Some(0), Some(1), Some(1)]);
         assert_eq!(line_at(&[], 5), None);
+    }
+
+    #[test]
+    fn a_pause_shows_only_when_it_is_long() {
+        let l = read("[00:01.00]a\n[00:03.00]\n[00:20.00]b\n[00:22.00]\n[00:24.00]c\n[00:30.00]");
+        assert_eq!(l.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["a", "", "b", "c"]);
+    }
+
+    #[test]
+    fn a_song_is_looked_for_as_the_library_may_have_it() {
+        let g = |t, a| guesses(t, a).into_iter().map(|(t, a)| format!("{t}|{a}")).collect::<Vec<_>>();
+        assert_eq!(g("Song", "Band"), ["Song|Band"]);
+        assert_eq!(g("Song - Remastered 2011", "Band"), ["Song - Remastered 2011|Band", "Song|Band", "Remastered 2011|Song"]);
+        assert_eq!(g("Band - Song (Official Video)", "BandVEVO"), ["Band - Song|Band", "Band|Band", "Song|Band"]);
+        assert_eq!(g("Song", "A, B"), ["Song|A, B", "Song|A"]);
+        assert_eq!(g("Song", "Band - Topic"), ["Song|Band"]);
+        assert!(g("Song", "").is_empty());
+    }
+
+    #[test]
+    fn answers_are_told_apart() {
+        use serde_json::json;
+        let found = json!({ "duration": 200.0, "syncedLyrics": "[00:01.00]la" });
+        // Known exactly: one request.
+        let mut asked = 0;
+        let w = ask("S", "B", 200, &mut |_| { asked += 1; Ok(found.clone()) });
+        assert!(matches!(w, Ok(Words::Lines(_))) && asked == 1);
+        // Not known exactly: another recording as long, not one of another length.
+        let far = json!({ "duration": 260.0, "syncedLyrics": "[00:01.00]no" });
+        let list = json!([far, found]);
+        let w = ask("S", "B", 201, &mut |u| if u.contains("/get") { Err("HTTP 404".into()) } else { Ok(list.clone()) }).unwrap();
+        assert_eq!(w, Words::Lines(Arc::new(vec![(1_000, "la".into())])));
+        assert_eq!(ask("S", "B", 200, &mut |u| if u.contains("/get") { Err("HTTP 404".into()) } else { Ok(json!([far])) }), Ok(Words::None));
+        assert_eq!(ask("S", "B", 200, &mut |_| Ok(json!({ "instrumental": true }))), Ok(Words::Instrumental));
+        // No answer at all is not "none": it is tried again.
+        assert!(ask("S", "B", 200, &mut |_| Err("timeout".into())).is_err());
+        assert_eq!(ask("S", "", 200, &mut |_| Err("not asked".into())), Ok(Words::None));
+    }
+
+    /// Against LRCLIB itself (says only how many lines): `cargo test -p deskboxes -- --ignored real_songs --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_songs_are_found() {
+        for (t, a, s) in [
+            ("Never Gonna Give You Up (Official Video)", "RickAstleyVEVO", 213),
+            ("Rick Astley - Never Gonna Give You Up (Official Music Video)", "Rick Astley", 213),
+            ("Bohemian Rhapsody - Remastered 2011", "Queen", 354),
+            ("Take On Me", "a-ha", 225),
+            ("No such song at all 4711", "Nobody 4711", 200),
+        ] {
+            let mut n = 0;
+            let w = ask(t, a, s, &mut |u| { n += 1; fetch(u) });
+            println!("{t} | {a}: {} in {n} requests", match w { Ok(Words::Lines(l)) => format!("{} lines", l.len()), other => format!("{other:?}") });
+        }
     }
 
     #[test]

@@ -1138,7 +1138,7 @@ impl App {
             let (dw, dh) = dims(&w);
             let room = self.room();
             let at = Rect::new(room.right() - GAP - dw, room.y + GAP, dw, dh);
-            let r = self.free_spot(at);
+            let r = self.free_spot(at, None);
             self.change_layout(|l, _| {
                 if let Some(mut w) = l.remove_widget(id) {
                     w.rect = r;

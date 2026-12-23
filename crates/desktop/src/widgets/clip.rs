@@ -33,8 +33,9 @@ const MAX_PICTURES: usize = 48 << 20;
 const MAX_FILES: usize = 1000;
 const MAX_ENTRIES: usize = 50;
 const MAX_PINS: usize = 5;
-/// A row's small picture.
-const THUMB: u32 = 96;
+/// A row's small picture, and an icon.
+const THUMB: u32 = 160;
+const ICON: u32 = 64;
 
 #[derive(PartialEq)]
 enum Content {
@@ -44,10 +45,40 @@ enum Content {
     Files(Vec<String>),
 }
 
+/// What a row shows of itself: the picture copied, a file's thumbnail, or its icon.
+pub(crate) struct Thumb {
+    img: IconImage,
+    picture: bool,
+}
+
+impl Thumb {
+    fn of(c: &Content) -> Option<Arc<Thumb>> {
+        let picture = |img| Thumb { img, picture: true };
+        match c {
+            Content::Text(_) => None,
+            Content::Picture(png, _) => super::data::decode_bytes(png, (THUMB, THUMB)).ok().map(picture),
+            Content::Files(f) => {
+                use std::os::windows::fs::MetadataExt;
+                let path = f.first()?;
+                // (Another PC's file can take its time to answer: only its type's icon. One only in
+                // the cloud would be downloaded.)
+                let far = path.starts_with(r"\\");
+                let meta = if far { None } else { std::fs::metadata(path).ok() };
+                let here = meta.as_ref().is_some_and(|m| !m.is_dir() && m.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) == 0);
+                here.then(|| deskboxes_shell::icons::thumbnail(path, THUMB))
+                    .flatten()
+                    .map(picture)
+                    .or_else(|| meta.and_then(|_| deskboxes_shell::icons::item_icon(path, ICON)).map(|img| Thumb { img, picture: false }))
+            }
+        }
+        .map(Arc::new)
+    }
+}
+
 struct Item {
     id: u64,
     content: Content,
-    thumb: Option<Arc<IconImage>>,
+    thumb: Option<Arc<Thumb>>,
     pinned: bool,
 }
 
@@ -69,14 +100,15 @@ pub(crate) struct Row {
     pub preview: String,
     /// What a search looks through (small letters).
     find: Arc<str>,
-    pub thumb: Option<Arc<IconImage>>,
+    thumb: Option<Arc<Thumb>>,
     pub pinned: bool,
 }
 
 impl PartialEq for Row {
     // (What an id stands for never changes.)
     fn eq(&self, o: &Row) -> bool {
-        self.id == o.id && self.pinned == o.pinned
+        // (Its picture comes a moment later.)
+        self.id == o.id && self.pinned == o.pinned && self.thumb.is_some() == o.thumb.is_some()
     }
 }
 
@@ -86,11 +118,17 @@ impl Row {
         words.split_whitespace().all(|w| self.find.contains(w))
     }
 
+    /// It shows a picture, which wants more room than an icon.
+    pub fn is_picture(&self) -> bool {
+        self.thumb.as_ref().is_some_and(|t| t.picture)
+    }
+
     pub fn glyph(&self) -> &'static str {
         match self.kind {
+            Kind::Text if self.preview.starts_with("http://") || self.preview.starts_with("https://") => "\u{E71B}",
             Kind::Text => "\u{E8A5}",
             Kind::Picture(..) => "\u{E8B9}",
-            Kind::Files(_) => "\u{E8B7}",
+            Kind::Files(_) => "\u{E7C3}",
         }
     }
 
@@ -150,22 +188,21 @@ pub(super) struct State {
     thumbs: std::cell::RefCell<HashMap<u64, r::Bitmap>>,
 }
 
-/// (Tests: `DBX_CLIP_SAMPLES` shows made-up rows in place of what the user copied.)
+/// (Tests: `DBX_CLIP_SAMPLES` = a folder: its files as if copied one after another, its first
+/// picture copied as such, and some texts, in place of what the user copied.)
 #[cfg(debug_assertions)]
 fn samples() -> Option<Vec<Row>> {
-    std::env::var_os("DBX_CLIP_SAMPLES")?;
-    let png = include_bytes!("../../../../res/weather/icons/storm.png").to_vec();
-    let thumb = super::data::decode_bytes(&png, (THUMB, THUMB)).ok().map(Arc::new);
+    let mut files: Vec<_> = std::fs::read_dir(std::env::var_os("DBX_CLIP_SAMPLES")?).ok()?.flatten().map(|e| e.path().display().to_string()).collect();
+    files.sort();
+    let png = files.iter().find(|f| f.ends_with(".png")).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+    let size = frame_of(&png).map(|x| x.1).unwrap_or_default();
     let text = |t: &str| Content::Text(t.into());
-    let all = [
-        (text("https://github.com/deskboxes/deskboxes"), None, true),
-        (Content::Picture(png, (1920, 1080)), thumb, false),
-        (Content::Files(vec!["C:\\Docs\\Report 2026.docx".into(), "C:\\b".into(), "C:\\c".into()]), None, false),
-        (text("Zażółć gęślą jaźń, a longer text that does not fit on one line of the list at all"), None, false),
-        (text("let x = 5;\nlet y = 6;"), None, false),
-    ];
-    let more = (1..12).map(|i| (text(&format!("Copied text {i}")), None, false));
-    Some(all.into_iter().chain(more).enumerate().map(|(i, (content, thumb, pinned))| row_of(&Item { id: i as u64, content, thumb, pinned })).collect())
+    let mut all = vec![text("https://github.com/deskboxes/deskboxes"), Content::Picture(png, size)];
+    all.extend(files.iter().map(|f| Content::Files(vec![f.clone()])));
+    all.push(Content::Files(files));
+    all.extend(["Zażółć gęślą jaźń, a longer text that does not fit on one line of the list at all", "let x = 5;\nlet y = 6;", "One more"].map(text));
+    let item = |(i, content): (usize, Content)| Item { id: i as u64, thumb: Thumb::of(&content), content, pinned: i == 0 };
+    Some(all.into_iter().enumerate().map(item).map(|i| row_of(&i)).collect())
 }
 
 impl State {
@@ -647,15 +684,18 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
                 Ok(Some(content)) => {
                     let item = entries.iter().position(|i| i.content == content).and_then(|i| entries.remove(i)).unwrap_or_else(|| {
                         id += 1;
-                        let thumb = match &content {
-                            Content::Picture(png, _) => super::data::decode_bytes(png, (THUMB, THUMB)).ok().map(Arc::new),
-                            _ => None,
-                        };
-                        Item { id, content, thumb, pinned: false }
+                        Item { id, content, thumb: None, pinned: false }
                     });
                     entries.push_front(item);
                     trim(&mut entries);
                     publish(gen, &entries, None);
+                    // (The row at once, its picture when Windows has it.)
+                    if let Some(first) = entries.front_mut().filter(|i| i.thumb.is_none()) {
+                        first.thumb = Thumb::of(&first.content);
+                        if first.thumb.is_some() {
+                            publish(gen, &entries, None);
+                        }
+                    }
                 }
                 Err(()) if attempts > 0 => pending = Some((seq, epoch, attempts - 1)),
                 _ => {}
@@ -668,13 +708,40 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
     }
 }
 
-fn visible_rows(h: f32, message: bool) -> usize {
-    let reserved = if message { 106.0 } else { 78.0 };
-    ((h - reserved) / 28.0).floor().max(1.0) as usize
+const ROW: f32 = 28.0;
+/// A row with a picture.
+const PICTURE_ROW: f32 = 48.0;
+const LIST_Y: f32 = 40.0;
+
+/// The room for rows, between the heading and the message or the button.
+fn list_room(h: f32, message: bool) -> f32 {
+    h - if message { 106.0 } else { 78.0 }
 }
 
-fn row_rect(rc: Rect, i: usize) -> Rect {
-    Rect::new(12.0, 40.0 + i as f32 * 28.0, rc.w - 24.0, 26.0)
+fn row_h(row: &Row) -> f32 {
+    if row.is_picture() { PICTURE_ROW } else { ROW }
+}
+
+/// The rows from `offset` that fit in `room` (one at least): which, and where.
+fn placed(rows: &[Row], offset: usize, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
+    let mut y = LIST_Y;
+    let mut v = vec![];
+    for (i, row) in rows.iter().enumerate().skip(offset) {
+        let h = row_h(row);
+        if y + h > LIST_Y + room && !v.is_empty() {
+            break;
+        }
+        v.push((i, Rect::new(12.0, y, rc.w - 24.0, h - 2.0)));
+        y += h;
+    }
+    v
+}
+
+/// The furthest the list scrolls: from there on, all the rest fits.
+fn last_offset(rows: &[Row], room: f32) -> usize {
+    let mut left = room;
+    let fit = rows.iter().rev().take_while(|r| { left -= row_h(r); left >= 0.0 }).count();
+    rows.len() - fit.max(1).min(rows.len())
 }
 
 /// The button that opens the history with a search field.
@@ -693,19 +760,20 @@ impl App {
         }
     }
 
-    fn clip_offset(&self, w: &Widget, capacity: usize) -> (usize, usize) {
-        let max = self.wid.clip.snapshot.rows.len().saturating_sub(capacity);
+    fn clip_offset(&self, w: &Widget, h: f32) -> (usize, usize) {
+        let s = &self.wid.clip.snapshot;
+        let max = last_offset(&s.rows, list_room(h, s.message.is_some()));
         (self.wid.clip.scroll.get(&w.id).copied().unwrap_or_default().min(max), max)
     }
 
     pub(super) fn clip_can_scroll(&self, w: &Widget, delta: i16) -> bool {
-        let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1, self.wid.clip.snapshot.message.is_some()));
+        let (offset, max) = self.clip_offset(w, super::inner_dims(w).1);
         !self.clip_hidden() && ((delta < 0 && offset < max) || (delta > 0 && offset > 0))
     }
 
     pub(super) fn clip_scroll(&mut self, w: &Widget, by: i32) {
         if by != 0 {
-            let (offset, max) = self.clip_offset(w, visible_rows(super::inner_dims(w).1, self.wid.clip.snapshot.message.is_some()));
+            let (offset, max) = self.clip_offset(w, super::inner_dims(w).1);
             self.wid.clip.scroll.insert(w.id, offset.saturating_add_signed(by as isize).min(max));
             self.widget_redraw();
         }
@@ -715,11 +783,11 @@ impl App {
         if self.clip_hidden() {
             return vec![];
         }
-        let capacity = visible_rows(rc.h, self.wid.clip.snapshot.message.is_some());
-        let (offset, _) = self.clip_offset(w, capacity);
+        let s = &self.wid.clip.snapshot;
+        let (offset, _) = self.clip_offset(w, rc.h);
         let mut parts = Vec::new();
-        for (i, row) in self.wid.clip.snapshot.rows.iter().skip(offset).take(capacity).enumerate() {
-            let at = row_rect(rc, i);
+        for (i, at) in placed(&s.rows, offset, rc, list_room(rc.h, s.message.is_some())) {
+            let row = &s.rows[i];
             parts.push((Rect::new(at.right() - 24.0, at.y, 24.0, at.h), Part::Clip(row.id, true)));
             parts.push((Rect::new(at.x, at.y, at.w - 24.0, at.h), Part::Clip(row.id, false)));
         }
@@ -764,7 +832,7 @@ impl App {
 
     /// A picture's small one (covering a square), for the graphics device.
     pub(crate) fn clip_thumb(&self, row: &Row) -> Option<r::Bitmap> {
-        let img = row.thumb.as_ref()?;
+        let img = &row.thumb.as_ref()?.img;
         if let Some(b) = self.wid.clip.thumbs.borrow().get(&row.id) {
             return Some(b.clone());
         }
@@ -773,16 +841,23 @@ impl App {
         Some(b)
     }
 
-    /// A row's mark: its small picture (cut square), or what kind it is.
+    /// A row's mark: its picture or icon, or (none yet) what kind it is.
     pub(crate) fn clip_mark(&self, dc: &Dc, row: &Row, at: Rect, ink: r::Color) -> r::R<()> {
         let Some(b) = self.clip_thumb(row) else {
-            return self.glyph(dc, row.glyph(), at.w * 0.62, at.x + at.w / 2.0, at.y + at.h / 2.0, ink);
+            return self.glyph(dc, row.glyph(), at.h.min(30.0) * 0.62, at.x + at.w / 2.0, at.y + at.h / 2.0, ink);
         };
         let s = unsafe { b.GetSize() };
-        let k = (at.w / s.width.max(1.0)).max(at.h / s.height.max(1.0));
+        let (kw, kh) = (at.w / s.width.max(1.0), at.h / s.height.max(1.0));
+        // (A picture fills its place, cut to it; an icon is all there.)
+        let k = if row.is_picture() { kw.max(kh) } else { kw.min(kh) };
         let (w, h) = (s.width * k, s.height * k);
+        let to = r::rect(at.x + (at.w - w) / 2.0, at.y + (at.h - h) / 2.0, w, h);
+        if !row.is_picture() {
+            r::draw_bitmap(dc, &b, to, 1.0);
+            return Ok(());
+        }
         super::gfx::round_clipped(dc, &self.gpu.factory, at, 4.0, || {
-            r::draw_bitmap(dc, &b, r::rect(at.x + (at.w - w) / 2.0, at.y + (at.h - h) / 2.0, w, h), 1.0);
+            r::draw_bitmap(dc, &b, to, 1.0);
             Ok(())
         })
     }
@@ -822,24 +897,35 @@ impl App {
         if snapshot.rows.is_empty() {
             return self.widget_empty(dc, "\u{E8C8}", snapshot.message.unwrap_or("wClipEmpty"), rc, look);
         }
-        let capacity = visible_rows(rc.h, self.wid.clip.snapshot.message.is_some());
-        let (offset, max) = self.clip_offset(w, capacity);
-        for (i, row) in snapshot.rows.iter().skip(offset).take(capacity).enumerate() {
-            let at = row_rect(rc, i);
+        let room = list_room(rc.h, snapshot.message.is_some());
+        let (offset, max) = self.clip_offset(w, rc.h);
+        let small = rc.w < 200.0;
+        for (i, at) in placed(&snapshot.rows, offset, rc, room) {
+            let row = &snapshot.rows[i];
+            let mid = at.y + at.h / 2.0;
             let over = self.widget_hot(w.id, Part::Clip(row.id, false));
             if over > 0.0 || row.pinned {
                 let base = if row.pinned { super::gfx::alpha(look.accent, 0.1) } else { super::gfx::alpha(look.line, 0.0) };
                 r::fill_round(dc, super::rf(at), 6.0, super::gfx::mix(base, look.line, over))?;
             }
-            let pad = if rc.w >= 200.0 {
-                self.clip_mark(dc, row, Rect::new(at.x + 3.0, at.y + 2.0, 22.0, 22.0), if row.pinned { look.accent } else { look.fg2 })?;
-                29.0
-            } else {
+            let ink = if row.pinned { look.accent } else { look.fg2 };
+            // A picture shows itself (the small widget has no room for its name too), a file its
+            // icon; a text needs neither there.
+            let pad = if row.is_picture() {
+                let w = if small { at.w - 34.0 } else { 64.0 };
+                self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), ink)?;
+                if small { at.w } else { 78.0 }
+            } else if small && row.kind == Kind::Text {
                 5.0
+            } else {
+                self.clip_mark(dc, row, Rect::new(at.x + 4.0, mid - 10.0, 20.0, 20.0), ink)?;
+                31.0
             };
-            self.text(dc, &self.clip_label(row), Face::Text, 12.5, 400, at.x + pad, at.y + 17.0, 0.0, at.w - pad - 28.0, look.fg)?;
+            if pad < at.w {
+                self.text(dc, &self.clip_label(row), Face::Text, 12.5, 400, at.x + pad, mid + 4.5, 0.0, at.w - pad - 28.0, look.fg)?;
+            }
             let ink = super::gfx::mix(if row.pinned { look.accent } else { look.fg3 }, look.fg, self.widget_hot(w.id, Part::Clip(row.id, true)));
-            self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, at.y + 13.0, ink)?;
+            self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, mid, ink)?;
         }
         self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), self.widget_hot(w.id, Part::Tool(0)), look)?;
         if let Some(message) = snapshot.message {
@@ -847,7 +933,7 @@ impl App {
         }
         if max > 0 {
             let ratio = offset as f32 / max as f32;
-            let y = 40.0 + ratio * ((capacity as f32 - 1.0) * 28.0);
+            let y = LIST_Y + ratio * (room - 18.0);
             r::fill_round(dc, r::rect(rc.w - 7.0, y, 2.0, 18.0), 1.0, look.fg3)?;
         }
         Ok(())
@@ -858,16 +944,51 @@ impl App {
 mod tests {
     use super::*;
 
+    fn picture_row(id: u64) -> Row {
+        let thumb = Thumb { img: IconImage { w: 1, h: 1, bgra: vec![0; 4] }, picture: true };
+        row_of(&Item { id, content: Content::Files(vec!["C:\\a.png".into()]), thumb: Some(Arc::new(thumb)), pinned: false })
+    }
+
     #[test]
     fn history_never_runs_into_the_message_or_clear_button() {
+        let text = |id| row_of(&item(id, Content::Text("t".into()), false));
+        let mixed: Vec<Row> = (0..20).map(|i| if i % 3 == 0 { picture_row(i) } else { text(i) }).collect();
         for height in [136.0, 164.0, 316.0, 344.0] {
             let rc = Rect::new(0.0, 0.0, 164.0, height);
             for message in [false, true] {
-                let rows = visible_rows(height, message);
+                let room = list_room(height, message);
                 let end = if message { height - 63.0 } else { clear_rect(rc).y };
-                assert!(rows > 0 && row_rect(rc, rows - 1).bottom() <= end);
+                let last = last_offset(&mixed, room);
+                for offset in 0..=last {
+                    let v = placed(&mixed, offset, rc, room);
+                    assert!(!v.is_empty() && v.iter().zip(&v[1..]).all(|(a, b)| a.1.bottom() <= b.1.y));
+                    assert!(v.last().unwrap().1.bottom() <= end || v.len() == 1, "{height} {message} {offset}");
+                }
+                // Scrolled to its end, the last one is there; one before, not all are.
+                assert_eq!(placed(&mixed, last, rc, room).last().unwrap().0, 19);
+                assert_ne!(placed(&mixed, last - 1, rc, room).last().unwrap().0, 19);
             }
         }
+        assert_eq!(last_offset(&mixed[..2], list_room(344.0, false)), 0);
+        assert_eq!(last_offset(&[], 100.0), 0);
+    }
+
+    #[test]
+    fn a_file_shows_its_own_picture_or_icon() {
+        let _com = deskboxes_shell::com_mta();
+        let dir = std::env::temp_dir().join(format!("dbx-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (png, _) = png_of(&bmp_of(&dib()).unwrap()).unwrap();
+        std::fs::write(dir.join("a.png"), png).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        let of = |p: &std::path::Path| Thumb::of(&Content::Files(vec![p.display().to_string()]));
+        assert!(of(&dir.join("a.png")).unwrap().picture);
+        let (text, folder) = (of(&dir.join("a.txt")).unwrap(), of(&dir).unwrap());
+        assert!(!text.picture && !folder.picture);
+        // Not the same icon for everything.
+        assert_ne!(text.img.bgra, folder.img.bgra);
+        assert!(of(&dir.join("gone.txt")).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn item(id: u64, content: Content, pinned: bool) -> Item {

@@ -14,6 +14,8 @@
 
 use super::data::Got;
 pub mod lyrics;
+#[cfg(debug_assertions)]
+mod sample;
 mod style;
 pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
 
@@ -189,6 +191,10 @@ pub fn watch(on: bool) -> bool {
     }
     if let Some(w) = w.as_ref() {
         return w.stopping;
+    }
+    #[cfg(debug_assertions)]
+    if sample::play() {
+        return false;
     }
     let (tx, rx) = channel::<Cmd>();
     let told = tx.clone();
@@ -603,6 +609,49 @@ struct Lay {
     times: bool,
     /// The buttons' middle row: the middle of play/pause, its radius, and the gap to the others.
     ctl: (f32, f32, f32, f32),
+    /// The song's words, when shown.
+    words: Option<Rect>,
+}
+
+/// The medium one's height, and with the song's words under the rest.
+const MEDIUM_H: f32 = 164.0;
+pub(super) const WORDS_H: f32 = 224.0;
+
+/// The large one with the song's words: the cover small beside the title, the words in the
+/// middle, the bar and the buttons under them.
+fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
+    const P: f32 = 14.0;
+    const COVER: f32 = 92.0;
+    let art = on(w, "art", true);
+    let artist = on(w, "artist", true) && !n.artist.is_empty();
+    let app = on(w, "appname", true) && !n.app.is_empty();
+    let progress = on(w, "progress", true) && n.end > 0;
+    let times = progress && show_times(w);
+    let buttons = w.opt("controls") != "none";
+    let x = if art { COVER + 2.0 * P } else { P };
+    let text_w = rc.w - x - P;
+    // The lines beside the cover, in its middle (or, without it, at the top).
+    let (app_h, title_h, artist_h) = (if app { 17.0 } else { 0.0 }, 24.0, if artist { 19.0 } else { 0.0 });
+    let text_h = app_h + title_h + artist_h;
+    let top = if art { P + (COVER - text_h) / 2.0 } else { P };
+    let title_y = top + app_h + 18.0;
+    let radius = 20.0;
+    let cy = if progress { rc.h - 33.0 } else { rc.h - 38.0 };
+    let bar = progress.then(|| Rect::new(P, if buttons { 270.0 } else { rc.h - if times { 34.0 } else { 20.0 } }, rc.w - 2.0 * P, 4.0));
+    let head = if art { P + COVER } else { P + text_h };
+    let end = bar.map_or(if buttons { cy - radius - 12.0 } else { rc.h - P }, |b| b.y - 10.0);
+    Lay {
+        art: art.then_some(Rect::new(P, P, COVER, COVER)),
+        x,
+        text_w,
+        app: app.then_some((x, top + 12.0, text_w)),
+        title_y,
+        artist_y: artist.then_some(title_y + 19.0),
+        bar,
+        times,
+        ctl: (rc.w / 2.0, cy, radius * f32::from(button_scale(w)) / 100.0, 52.0),
+        words: Some(Rect::new(P, head + 10.0, rc.w - 2.0 * P, end - head - 10.0)),
+    }
 }
 
 pub(super) fn show_times(w: &Widget) -> bool {
@@ -616,6 +665,13 @@ fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
     let progress = on(w, "progress", true) && n.end > 0;
     let times = progress && show_times(w);
     let (p, s) = (14.0, size_of(w));
+    let words = lyrics::wanted(w);
+    if words && s == "l" {
+        return lay_words(w, rc, n);
+    }
+    // (The medium one grows for the words: the rest stays where it was.)
+    let under = words.then(|| Rect::new(p, MEDIUM_H - 6.0, rc.w - 2.0 * p, rc.h - MEDIUM_H - 4.0));
+    let rc = if words { Rect::new(rc.x, rc.y, rc.w, MEDIUM_H) } else { rc };
     let scale = f32::from(button_scale(w)) / 100.0;
     let (cover, x, mut cy, radius, gap) = match s {
         "s" => (Rect::new(if app { p } else { (rc.w - 42.0) / 2.0 }, p, 42.0, 42.0), p, 137.0, 15.0, 38.0),
@@ -657,6 +713,7 @@ fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
         bar: progress.then(|| Rect::new(x + inset, text_end + 14.0, text_w - 2.0 * inset, 4.0)),
         times,
         ctl: (x + text_w / 2.0, cy, radius * scale, gap),
+        words: under,
     }
 }
 
@@ -861,11 +918,10 @@ impl App {
             return Ok(());
         };
         let ly = lay(w, rc, n);
-        // (The large one has room for the words where the cover is, over the cover's colors.)
-        let words = ly.art.filter(|_| size_of(w) == "l" && self.has_lyrics(w));
-        if let Some(a) = words {
-            self.paint_lyrics(dc, w, a, look)?;
-        } else if let Some(a) = ly.art {
+        if let Some(at) = ly.words {
+            self.paint_lyrics(dc, w, at, look)?;
+        }
+        if let Some(a) = ly.art {
             let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
             let t = self.media_transition(w, ART_CHANGE);
             let fit = w.opt("artfit") == "fit";
@@ -920,8 +976,10 @@ impl App {
                 let y = if small { bar.bottom() + 1.5 } else { bar.bottom() + 13.0 };
                 let width = if small { bar.x - ly.x - 3.0 } else { 65.0 };
                 let size = if small { 10.0 } else { 11.0 };
-                self.text(dc, &clock(pos), Face::Small, size, 400, ly.x, y, 0.0, width, look.fg2)?;
-                self.text(dc, &clock(n.end), Face::Small, size, 400, ly.x + ly.text_w, y, 1.0, width, look.fg2)?;
+                // (The small one's are beside the bar, the others' under its ends.)
+                let (x0, x1) = if small { (ly.x, ly.x + ly.text_w) } else { (bar.x, bar.right()) };
+                self.text(dc, &clock(pos), Face::Small, size, 400, x0, y, 0.0, width, look.fg2)?;
+                self.text(dc, &clock(n.end), Face::Small, size, 400, x1, y, 1.0, width, look.fg2)?;
             }
         }
         self.paint_media_buttons(dc, w, &ly, n, look)
@@ -929,13 +987,10 @@ impl App {
 
     fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
         let title = if n.title.is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WUntitled) } else { &n.title };
-        let size = match size_of(w) { "s" => 14.5, "m" => 17.0, _ => 21.0 };
+        let size = match size_of(w) { "s" => 14.5, "m" => 17.0, _ if ly.words.is_some() => 18.0, _ => 21.0 };
         self.text(dc, title, Face::Display, size, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
         if let Some(y) = ly.artist_y {
-            // (With no room for more, the line sung now is where the artist is between lines.)
-            let line = self.lyric_now(w).filter(|_| size_of(w) != "l" || ly.art.is_none());
-            let (text, ink) = line.map_or((n.artist.as_str(), look.fg2), |l| (l, look.accent));
-            self.text(dc, text, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(ink, opacity))?;
+            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
         }
         Ok(())
     }

@@ -171,6 +171,26 @@ impl App {
         Ok(l.w)
     }
 
+    /// `s` in the widget's font over up to `most` lines `width` wide, centered. (Both the format and
+    /// the layout are kept: it is drawn again each second.)
+    pub(super) fn para(&self, s: &str, size: f32, weight: i32, width: f32, line_h: f32, most: u32) -> Option<TextLayout> {
+        let tf = {
+            let mut c = self.wid.text.borrow_mut();
+            let fam = if c.font.is_empty() { Face::Text.family().to_string() } else { c.font.clone() };
+            // (Apart from `line`'s, which do not wrap.)
+            let key = (fam, (size * 8.0).round() as u32 | 1 << 31, weight);
+            match c.formats.get(&key) {
+                Some(f) => f.clone(),
+                None => {
+                    let f = self.gpu.text_format_weight(&key.0, size, weight).ok()?;
+                    c.formats.insert(key, f.clone());
+                    f
+                }
+            }
+        };
+        self.gpu.label(&tf, s, width, line_h, most, true).ok()
+    }
+
     pub(crate) fn text_width(&self, s: &str, face: Face, size: f32, weight: i32) -> f32 {
         self.line(s, face, size, weight, 10_000.0).map(|l| l.w).unwrap_or(0.0)
     }
