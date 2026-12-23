@@ -167,6 +167,13 @@ namespace dbx
             return o;
         }
 
+        // `w` closed once the input being handled is over. Closed from its own handler (Esc, a
+        // button pressed with Enter), it was still in use by WinUI, which crashed on the way back.
+        void CloseSoon(mux::Window const& w)
+        {
+            if (w) w.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::High, [w] { Guarded(L"closing a window", [&] { w.Close(); }); });
+        }
+
         // Esc's text back (for showing it outside XAML markup, and for comparing).
         std::wstring Unesc(std::wstring s)
         {
@@ -6876,7 +6883,7 @@ namespace dbx
                 choices.SetNamedValue(L"widgets", widgets);
                 FlushWaiting();
                 Send(L"setup", 0, L"apply", choices, false);
-                g.window.Close();
+                CloseSoon(g.window);
             }));
         }
 
@@ -8925,14 +8932,14 @@ namespace dbx
                 auto pk = root ? Find<muxc::ColorPicker>(root, L"Picker") : muxc::ColorPicker{ nullptr };
                 if (pk && !gp.done) PickSend(Hex(pk.Color()), true, false);
                 gp.done = true;
-                if (gp.window) gp.window.Close();
+                CloseSoon(gp.window);
             }));
         if (auto b = Find<muxc::Button>(root, L"Cancel"))
             b.Click(Here([](auto&&, auto&&)
             {
                 if (!gp.done) PickSend(gp.orig, true, true);
                 gp.done = true;
-                if (gp.window) gp.window.Close();
+                CloseSoon(gp.window);
             }));
         root.KeyDown(Here([](auto&&, mux::Input::KeyRoutedEventArgs const& e)
         {
@@ -8940,7 +8947,7 @@ namespace dbx
             {
                 if (!gp.done) PickSend(gp.orig, true, true);
                 gp.done = true;
-                if (gp.window) gp.window.Close();
+                CloseSoon(gp.window);
             }
         }));
         gp.window.Closed(Here([](auto const& sender, auto&&)
@@ -8999,7 +9006,7 @@ namespace dbx
             if (auto f = Find<muxc::TextBox>(root, L"Field")) v = Trimmed(f.Text().c_str());
             if (ok && gd.text && v.empty()) return;
             DialogSend(ok, v);
-            if (gd.window) gd.window.Close();
+            CloseSoon(gd.window);
         }
     }
 
