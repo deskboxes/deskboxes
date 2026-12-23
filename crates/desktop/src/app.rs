@@ -7042,7 +7042,17 @@ impl App {
             "dbx.detachtab" => {
                 if let Some(id) = box_id.filter(|id| !self.locks_of(*id).tabs) {
                     let tab = tab_of(&ctx).or(self.box_by_id(id).map(|b| b.active_tab)).unwrap_or(0);
-                    if let Some(r) = self.box_by_id(id).map(|b| b.rect.offset(32.0, 32.0)) {
+                    if let Some(at) = self.box_by_id(id).map(|b| b.rect) {
+                        // (Beside where it was, to the side there is room on: on the screen.)
+                        let bounds = self.room().clamp_into(&Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1));
+                        let r = [(-32.0, -32.0), (32.0, -32.0), (-32.0, 32.0), (32.0, 32.0)]
+                            .map(|(x, y)| at.offset(x, y).clamp_into(&bounds))
+                            .into_iter()
+                            .max_by(|a, b| {
+                                let far = |r: &Rect| (r.x - at.x).abs() + (r.y - at.y).abs();
+                                far(a).total_cmp(&far(b))
+                            })
+                            .unwrap_or(at);
                         self.change_layout(|l, _| {
                             layout::split_tab(l, id, tab, r);
                         });
@@ -8472,10 +8482,14 @@ impl App {
                 if b {
                     n.h = (orig.h + dy).max(minh);
                 }
-                // Whole icon columns and rows (Shift: free size).
+                // (No further than the screen's edge.)
+                let k = self.room();
+                let (space_w, space_h) = (if l { n.right() - k.x } else { k.right() - n.x }, if t { n.bottom() - k.y } else { k.bottom() - n.y });
+                // Whole icon columns and rows (Shift: free size), as many as there is room for.
                 if !key_down(VK_SHIFT) {
-                    let cols = ((n.w - 2.0 * PAD) / cell_w).round().max(1.0);
-                    let rows = ((n.h - head - 8.0) / cell_h).round().max(1.0);
+                    let whole = |len: f32, space: f32| if len.round() > space { space.floor().max(1.0) } else { len.round().max(1.0) };
+                    let cols = whole((n.w - 2.0 * PAD) / cell_w, (space_w - 2.0 * PAD) / cell_w + 0.01);
+                    let rows = whole((n.h - head - 8.0) / cell_h, (space_h - head - 8.0) / cell_h + 0.01);
                     let w = if snap_w { cols * cell_w + 2.0 * PAD } else { n.w };
                     let h = head + rows * cell_h + 8.0;
                     if l {
@@ -8487,6 +8501,7 @@ impl App {
                     n.w = w;
                     n.h = h;
                 }
+                n = n.clamp_into(&k);
                 // A new size: the box glides there from where it is drawn (each column or row
                 // it snaps to eases in instead of jumping).
                 if let Some(bx) = self.box_by_id(id) {

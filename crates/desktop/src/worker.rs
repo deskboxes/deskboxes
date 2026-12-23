@@ -316,6 +316,12 @@ impl WorkerTx {
     }
 }
 
+/// A worker that does nothing it is told (for the settings check).
+#[cfg(all(debug_assertions, feature = "settings-check"))]
+pub fn nowhere() -> WorkerTx {
+    WorkerTx { tx: channel().0, ev: 0 }
+}
+
 pub fn start(cfg: Config) -> WorkerTx {
     let (tx, rx) = channel();
     let ev = unsafe { CreateEventW(None, false, false, None).expect("worker event") };

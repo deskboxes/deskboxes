@@ -173,16 +173,365 @@ impl App {
         self.search.ed = TextEdit::new(query);
         self.update_search();
         self.sync_search_hide();
-        self.search.settle();
-        // (Long enough ago for everything to have come to rest.)
-        let then = Instant::now() - std::time::Duration::from_secs(5);
-        (self.search.open_t, self.search.panel_t, self.search.hide_t, self.search.hover_t) = (then, then, then, then);
-        self.search.dim_t = self.search.dim_t.map(|_| then);
+        self.at_rest();
         if let Some(k) = keys.get(r.n(keys.len())) {
             self.sel.select_only(k);
             self.hover = r.on().then(|| k.clone());
         }
         self.look_at(&mut r)
+    }
+
+    /// Everything that moves where it goes, as after a few seconds.
+    fn at_rest(&mut self) {
+        let then = Instant::now() - std::time::Duration::from_secs(5);
+        self.search.settle();
+        (self.search.open_t, self.search.panel_t, self.search.hide_t, self.search.hover_t) = (then, then, then, then);
+        self.search.dim_t = self.search.dim_t.map(|_| then);
+        (self.pages.anim, self.pages.other, self.pages.sliding) = (None, None, false);
+        self.tucked.1 = then;
+        self.size_glide = None;
+        self.scroll_from.clear();
+        self.glide.clear();
+        self.box_snap.1.reset();
+        let open: Vec<(u32, bool)> = self.layout.boxes.iter().map(|b| (b.id, self.want_open(b))).collect();
+        for (id, o) in open {
+            self.open_t.insert(id, if o { 1.0 } else { 0.0 });
+        }
+    }
+
+    /// Something done at random on the desktop, as with a hand on the mouse; what it was.
+    fn do_something(&mut self, r: &mut Rnd, ids: &mut BTreeSet<String>) -> String {
+        // Somewhere: anywhere, or on something.
+        let (w, h) = self.size_dip;
+        let mut spots: Vec<Pt> = vec![];
+        let mid = |r: Rect| Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
+        for b in &self.layout.boxes {
+            let s = self.shown_rect(b);
+            spots.extend([mid(s), Pt { x: s.right() - 1.0, y: s.bottom() - 1.0 }, Pt { x: s.x + 6.0, y: s.y + 6.0 }]);
+            spots.extend(self.header_layout(b).tabs.iter().map(|t| mid(*t)));
+            spots.push(mid(self.header_add_rect(b)));
+        }
+        spots.extend(self.layout.widgets.iter().chain(&self.layout.sidebar.widgets).map(|w| mid(self.widget_rect(w))));
+        let cells = self.cells_in_view();
+        let place = |r: &mut Rnd| match r.n(3) {
+            0 => Pt { x: r.n(w as usize) as f32, y: r.n(h as usize) as f32 },
+            1 if !cells.is_empty() => mid(cells[r.n(cells.len())].1),
+            _ if !spots.is_empty() => spots[r.n(spots.len())],
+            _ => Pt { x: w / 2.0, y: h / 2.0 },
+        };
+        let (p, q) = (place(r), place(r));
+        // (Nothing that opens, launches or asks Windows for something.)
+        fn walk(v: &Value, out: &mut Vec<String>) {
+            for e in v.as_array().into_iter().flatten() {
+                if e["enabled"].as_bool() != Some(false) {
+                    if let Some(id) = e["id"].as_str().filter(|_| e["children"].as_array().is_none_or(|c| c.is_empty())) {
+                        out.push(id.to_string());
+                    }
+                    walk(&e["children"], out);
+                }
+            }
+        }
+        let quiet = |c: &String| {
+            !["dbx.folderexplore", "dbx.fb", "dbx.turnoff", "dbx.disable", "dbx.restore", "dbx.save", "showdesktop", "paste", "dbx.w.taskmgr", "dbx.w.open", "dbx.w.folder:", "dbx.w.copynote"].iter().any(|n| c.starts_with(n))
+        };
+        let what = r.n(16);
+        // (Keys, pages and undo reach the desktop only once nothing is being typed.)
+        if matches!(what, 8 | 10..) {
+            self.end_rename(true);
+            self.widget_edit_close(true);
+        }
+        match what {
+            0..=2 => {
+                // A right-click, and something from the menu it brings.
+                self.on_rbutton_down(p);
+                self.on_rbutton_up(p);
+                self.pages.menu_own = None;
+                // (The sidebar's handle, the search and the page's name have menus of their own.)
+                if self.side_menu_at(p) || self.on_pill(p) || self.page_pill_rect().is_some_and(|r| r.contains(p)) {
+                    return "nothing".into();
+                }
+                let (hit, v) = match self.widget_menu_at(p) {
+                    Some(id) => {
+                        self.widget_menu(id, p);
+                        (Hit::Empty, Value::from(self.pages.menu_own.take().unwrap_or_default()))
+                    }
+                    None => {
+                        let hit = self.hit_test(p);
+                        let v = self.menu_request(&hit, p, None)["extra"].clone();
+                        (hit, v)
+                    }
+                };
+                self.menu_replay = None;
+                let mut all = vec![];
+                walk(&v, &mut all);
+                ids.extend(all.iter().map(|c| c.split(':').next().unwrap_or("").to_string()));
+                all.retain(quiet);
+                if all.is_empty() {
+                    return "nothing".into();
+                }
+                let c = all[r.n(all.len())].clone();
+                self.on_command(&c, Some(MenuCtx { at: p, hit: hit.clone(), new_rect: None }));
+                format!("{c} on {hit:?}")
+            }
+            3..=5 => {
+                // Something dragged there, on the way there for a while.
+                self.on_lbutton_down(p, false);
+                let mut to = p;
+                for i in 1..=4 {
+                    to = if i == 4 { q } else { Pt { x: p.x + (q.x - p.x) * i as f32 / 4.0, y: p.y + (q.y - p.y) * i as f32 / 4.0 } };
+                    if let After::OleDrag(..) = self.on_mouse_move(to) {
+                        if let Some((keys, start)) = self.own_drag.take() {
+                            self.ole_fallback = true;
+                            self.drag = Drag::Items { keys, start, cur: to };
+                        }
+                    }
+                }
+                let over = if r.n(8) == 0 {
+                    self.cancel_drag();
+                    ", called off"
+                } else {
+                    ""
+                };
+                self.on_lbutton_up(to);
+                format!("dragged {p:?} to {to:?}{over}")
+            }
+            6 => {
+                // A click (not on a search result: it opens it), a double click where nothing opens.
+                if self.panel_at(p) {
+                    return "nothing".into();
+                }
+                let twice = r.on() && !matches!(self.hit_test(p), Hit::Item { .. }) && self.widget_at(p).is_none();
+                self.on_lbutton_down(p, false);
+                self.on_lbutton_up(p);
+                if twice {
+                    self.on_lbutton_down(p, true);
+                    self.on_lbutton_up(p);
+                }
+                format!("clicked {p:?} twice {twice}")
+            }
+            7 => {
+                let (by, ctrl) = (r.of(&[120i16, -120, -360]), r.n(4) == 0);
+                self.on_wheel(p, by, ctrl);
+                format!("wheel {by} ctrl {ctrl} at {p:?}")
+            }
+            8 => {
+                let k = r.of(&[VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_TAB, VK_HOME, VK_END, VK_ESCAPE, VK_F2, VK_DELETE, VK_BACK]);
+                self.on_key(k);
+                format!("key {:#x}", k.0)
+            }
+            9 => {
+                // The name being typed, or a search.
+                if self.rename.is_some() || self.box_edit.is_some() {
+                    let keep = r.n(4) != 0;
+                    if let Some(e) = self.box_edit.as_mut() {
+                        e.ed = TextEdit::new(r.of(&["", "New name", "Another, very much longer name than there is room for"]));
+                    }
+                    self.end_rename(keep);
+                    return format!("naming ended, kept {keep}");
+                }
+                if r.on() {
+                    self.close_search();
+                    return "search closed".into();
+                }
+                self.open_search(None);
+                let what = r.of(&["a", "zzzz", "", "file"]);
+                self.search.ed = TextEdit::new(what);
+                self.update_search();
+                self.sync_search_hide();
+                format!("search {what:?}")
+            }
+            10 => {
+                use deskboxes_core::pages as pg;
+                let all = pg::ids(&self.layout);
+                let id = all[r.n(all.len())];
+                match r.n(5) {
+                    0 if all.len() < 5 => {
+                        self.change_layout(|l, _| {
+                            pg::new_page(l, "A page", None);
+                        });
+                        "a page made".into()
+                    }
+                    1 if all.len() > 1 => {
+                        self.delete_page(id);
+                        format!("page {id} deleted")
+                    }
+                    2 => match self.layout.boxes.first().map(|b| b.id) {
+                        Some(b) => {
+                            self.change_layout(|l, g| {
+                                pg::move_box_to_page(l, b, id, g);
+                            });
+                            format!("box {b} to page {id}")
+                        }
+                        None => "nothing".into(),
+                    },
+                    _ => {
+                        self.go_page(id);
+                        format!("page {id} shown")
+                    }
+                }
+            }
+            12 | 13 => {
+                // Something changed in Settings meanwhile.
+                let (scope, key, v) = r.of(&[
+                    ("look", "titleBar", json!("clear")), ("look", "titleBar", json!("band")), ("look", "align", json!("left")), ("look", "titleSize", json!(24.0)), ("look", "titleSize", json!(9.0)),
+                    ("look", "radius", json!(20.0)), ("look", "titlesHover", json!(true)), ("look", "titleButtons", json!(true)), ("look", "titleButtons", json!(false)), ("look", "buttonsAlways", json!(false)),
+                    ("look", "outline", json!("white")), ("look", "outlineW", json!(4.0)), ("look", "reset", json!(null)), ("rollup", "edges", json!(true)), ("rollup", "edges", json!(false)), ("rollup", "reveal", json!("click")),
+                    ("tabs", "style", json!("segments")), ("tabs", "style", json!("underline")), ("tabs", "hoverSwitch", json!(true)), ("tabs", "combine", json!(false)), ("tabs", "combine", json!(true)),
+                    ("az", "letterBar", json!(true)), ("az", "letterBar", json!(false)), ("az", "letterTags", json!(true)), ("search", "field", json!(false)), ("search", "field", json!(true)), ("search", "position", json!("top")),
+                    ("search", "collapsed", json!(true)), ("search", "width", json!(5000.0)), ("search", "width", json!(0.0)), ("search", "hide", json!(true)), ("search", "hide", json!(false)), ("search", "results", json!(false)),
+                    ("icons", "blend", json!(true)), ("icons", "blend", json!(false)), ("icons", "desktop", json!(true)), ("icons", "tint", json!("box")), ("select", "outline", json!("always")), ("select", "radius", json!(20.0)),
+                    ("extras", "smoothScroll", json!(false)), ("extras", "smoothScroll", json!(true)), ("extras", "rightClick", json!("press")), ("extras", "ctrlWheel", json!(true)), ("app", "undo", json!(null)),
+                    ("widget", "matchBoxes", json!(true)), ("widget", "sidebar.on", json!(true)), ("widget", "sidebar.on", json!(false)), ("widget", "sidebar.left", json!(true)), ("widget", "sidebar.pinned", json!(true)),
+                    ("widget", "sidebar.pinned", json!(false)), ("widget", "add", json!("clock")), ("widget", "add", json!("todo")), ("pages", "enabled", json!(true)),
+                ]);
+                self.apply_setting(&json!({ "scope": scope, "key": key, "value": v }));
+                format!("setting {scope}.{key} = {v}")
+            }
+            14 => {
+                // Something done from Box settings.
+                let Some(id) = (!self.layout.boxes.is_empty()).then(|| self.layout.boxes[r.n(self.layout.boxes.len())].id) else { return "nothing".into() };
+                let c = r.of(&[
+                    "dbx.removetab", "dbx.addtab", "dbx.detachtab", "dbx.az", "dbx.rollup", "dbx.sortnow", "sort.name", "sort.type", "sort.size", "dbx.view:list", "dbx.view:details", "dbx.view:tiles", "dbx.view:covers", "dbx.view:xl",
+                    "dbx.view:desktop", "dbx.allview:list", "dbx.tint:box", "dbx.tint:off", "dbx.color:#FFEE88", "dbx.tabcolor:#336699", "dbx.copystyle", "dbx.pastestyle", "dbx.lock:size", "dbx.lock:tabs", "dbx.lock:place", "dbx.lockall", "dbx.privacy",
+                ]);
+                let tab = self.box_by_id(id).map(|b| b.tabs[b.active_tab].id);
+                self.apply_setting(&json!({ "scope": "cmd", "key": c, "box": id, "tabId": tab }));
+                format!("{c} for box {id}")
+            }
+            _ => {
+                if r.n(3) == 0 {
+                    self.redo();
+                    "redo".into()
+                } else {
+                    self.undo();
+                    "undo".into()
+                }
+            }
+        }
+    }
+
+    /// Something that must hold whatever was done, and does not.
+    fn not_right(&self) -> Option<String> {
+        let l = &self.layout;
+        let (mut at, mut ids) = (BTreeMap::new(), BTreeSet::new());
+        let pages = std::iter::once((l.page, &l.boxes, &l.loose, &l.widgets)).chain(l.parked.iter().map(|(id, p)| (*id, &p.boxes, &p.loose, &p.widgets)));
+        for (page, boxes, loose, widgets) in pages {
+            for (k, c) in loose {
+                if let Some(was) = at.insert(k.clone(), format!("page {page} {c:?}")) {
+                    return Some(format!("an icon is in two places: {k:?} {was}, {:?}", at[k]));
+                }
+            }
+            for b in boxes {
+                if !ids.insert(b.id) || b.tabs.is_empty() || b.active_tab >= b.tabs.len() {
+                    return Some(format!("a box is there twice or shows no tab: {} {}/{}", b.id, b.active_tab, b.tabs.len()));
+                }
+                let r = b.rect;
+                if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) || r.x < -1.0 || r.y < -1.0 || r.right() > self.size_dip.0 + 1.0 || r.bottom() > self.size_dip.1 + 1.0 || r.w < 40.0 || r.h < header_h() {
+                    return Some(format!("a box is off the screen or too small: {r:?} on {:?}", self.size_dip));
+                }
+                for (t, k) in b.tabs.iter().filter(|_| !b.is_folder()).flat_map(|t| t.items.iter().map(move |k| (t.id, k))) {
+                    if let Some(was) = at.insert(k.clone(), format!("page {page} box {} tab {t}", b.id)) {
+                        return Some(format!("an icon is in two places: {k:?} {was}, {:?}", at[k]));
+                    }
+                }
+            }
+            for w in widgets {
+                if !ids.insert(w.id) || !w.rect.x.is_finite() || !w.rect.y.is_finite() {
+                    return Some(format!("a widget is there twice or nowhere: {} {:?}", w.id, w.rect));
+                }
+            }
+        }
+        if let Some(w) = l.sidebar.widgets.iter().find(|w| !ids.insert(w.id)) {
+            return Some(format!("a widget is in the sidebar and elsewhere: {}", w.id));
+        }
+        if let Some(k) = self.items.keys().find(|k| !at.contains_key(*k)) {
+            return Some(format!("an icon is nowhere: {k:?}"));
+        }
+        if let Some(k) = at.keys().find(|k| !self.items.contains_key(*k)) {
+            return Some(format!("a file that is not there has a place: {k:?}"));
+        }
+        // Two in one cell only while the desktop is full.
+        let mut cells: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+        l.loose.values().for_each(|c| *cells.entry((c.col, c.row)).or_default() += 1);
+        if let Some((c, n)) = cells.iter().find(|(_, n)| **n > 1).filter(|_| self.grid_room()) {
+            return Some(format!("{n} icons in one cell with room left: {c:?}"));
+        }
+        // None under a box that stays open, while there is room elsewhere.
+        for b in l.boxes.iter().filter(|b| !self.rolls_up(b)) {
+            if let Some((k, c)) = l.loose.iter().find(|(_, c)| self.grid.cell_rect(**c).inflate(-4.0).intersects(&b.rect)).filter(|_| self.grid_room()) {
+                return Some(format!("a loose icon is under box {}: {k:?} {c:?} {:?}", b.id, b.rect));
+            }
+        }
+        if let Some(e) = self.box_edit.as_ref().filter(|e| self.box_by_id(e.id).is_none()) {
+            return Some(format!("a box that is gone is being named: {}", e.id));
+        }
+        if let Some(e) = self.rename.as_ref().filter(|e| !self.items.contains_key(&e.key)) {
+            return Some(format!("a file that is gone is being named: {:?}", e.key));
+        }
+        if let Some(k) = self.sel.set.iter().find(|k| !self.items.contains_key(*k)) {
+            return Some(format!("a file that is gone is selected: {k:?}"));
+        }
+        None
+    }
+
+    /// Desktop number `seed` with things done to it: what is wrong then.
+    fn play(&mut self, seed: u64, base: &Settings, ids: &mut BTreeSet<String>) -> Vec<(&'static str, String)> {
+        self.end_rename(false);
+        self.cancel_drag();
+        self.widget_edit_close(false);
+        self.pages = Default::default();
+        self.tucked = (false, Instant::now());
+        self.combo(seed, base);
+        self.settings.pages.enabled = true;
+        self.hist = Default::default();
+        let mut r = Rnd(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1);
+        let mut trail: Vec<String> = vec![];
+        for _ in 0..30 {
+            let drag = !matches!(self.drag, Drag::None);
+            trail.push(self.do_something(&mut r, ids));
+            if !drag && !matches!(self.drag, Drag::None) && !self.widget_held() {
+                return vec![("a drag goes on after the button is up", format!("{trail:?}"))];
+            }
+            if let Some(e) = self.not_right() {
+                return vec![("not right after some actions", format!("{e} -- {trail:?}"))];
+            }
+        }
+        self.end_rename(r.on());
+        self.widget_edit_close(true);
+        // Undone and done again: the same desktop.
+        let was = self.layout.clone();
+        let mut n = 0;
+        while self.hist.can_undo() && n < 60 {
+            self.undo();
+            n += 1;
+        }
+        if let Some(e) = self.not_right() {
+            return vec![("not right after undoing it all", format!("{e} -- {trail:?}"))];
+        }
+        for _ in 0..n {
+            self.redo();
+        }
+        if let Some(e) = self.not_right() {
+            return vec![("not right after doing it all again", format!("{e} -- {trail:?}"))];
+        }
+        let places = |l: &MonitorLayout| -> BTreeMap<ItemKey, u32> {
+            let mut m = BTreeMap::new();
+            for (page, boxes, loose) in std::iter::once((l.page, &l.boxes, &l.loose)).chain(l.parked.iter().map(|(id, p)| (*id, &p.boxes, &p.loose))) {
+                m.extend(loose.keys().map(|k| (k.clone(), page)));
+                m.extend(boxes.iter().flat_map(|b| &b.tabs).flat_map(|t| t.items.iter().map(|k| (k.clone(), 1000 + t.id))));
+            }
+            m
+        };
+        let (a, b) = (places(&was), places(&self.layout));
+        if a != b {
+            let d: Vec<_> = a.iter().filter(|(k, v)| b.get(*k) != Some(*v)).take(3).collect();
+            return vec![("undone and done again, icons are elsewhere", format!("{n} steps, {d:?} -- {trail:?}"))];
+        }
+        self.at_rest();
+        if self.tucked.0 {
+            return vec![];
+        }
+        self.look_at(&mut r).into_iter().map(|(w, h)| (w, format!("{h} -- {trail:?}"))).collect()
     }
 
     /// What is wrong with the desktop as it is now.
@@ -207,7 +556,7 @@ impl App {
                 }
                 if b.tabs.len() > 1 && self.settings.look.buttons_always && self.fully_open(b) {
                     for x in self.title_btn_rects(b).into_iter().flatten().chain([hl.add]) {
-                        if t.right() > x.x + 1.0 && t.x < x.right() - 1.0 {
+                        if t.w > 1.0 && t.right() > x.x + 1.0 && t.x < x.right() - 1.0 {
                             bad.push(("a tab lies under a title button", format!("{t:?} {x:?} in {head:?}")));
                         }
                     }
@@ -227,7 +576,8 @@ impl App {
             if !sane(icon) || !sane(label) || !fits(icon, *cell, 1.0) {
                 bad.push(("an icon is outside its cell", format!("{icon:?} {cell:?} {:?}", m.view)));
             }
-            if label.x < cell.x - 2.0 || label.right() > cell.right() + 2.0 || (!m.row() && label.y < icon.y) {
+            // (A box one icon wide has no room for a tile's name: cut off with the box.)
+            if (!m.row() || cell.w > 100.0) && (label.x < cell.x - 2.0 || label.right() > cell.right() + 2.0) || (!m.row() && label.y < icon.y) {
                 bad.push(("a name is outside its cell", format!("{label:?} {cell:?} {:?}", m.view)));
             }
             let p = Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 };
@@ -255,7 +605,7 @@ impl App {
                 Hit::Edge { id, .. } if Some(id) == *bx => {}
                 // (On a full desktop two can share a cell.)
                 Hit::Item { key, in_box: None } if self.layout.loose.get(&key) == self.layout.loose.get(k) => {}
-                other => bad.push(("a click on an icon is on something else", format!("{k:?} at {p:?} in {bx:?}: {other:?}; cell {cell:?}, grid {:?}, hit {:?}, tucked {}, loose {:?}", self.layout.loose.get(k), self.hit_rect(k, *cell, &m), self.is_tucked(None), self.layout.loose.len()))),
+                other => bad.push(("a click on an icon is on something else", format!("{k:?} at {p:?} in {bx:?}: {other:?}; cell {cell:?}, grid {:?}, hit {:?}, tucked {}, loose {:?}, box {:?}", self.layout.loose.get(k), self.hit_rect(k, *cell, &m), self.is_tucked(None), self.layout.loose.len(), in_box.map(|b| (b.rect, self.shown_rect(b), self.openness(b), over, b.view(), b.az))))),
             }
             if !self.names_private() {
                 match self.rename_spot(k) {
@@ -340,15 +690,18 @@ impl App {
         let base = self.settings.clone();
         let mut found: BTreeMap<&'static str, (u64, u64, String)> = BTreeMap::new();
         let mut done = 0u64;
+        // (What is done here reaches no file, no clipboard and no other program.)
+        let act = ask["act"].as_bool().unwrap_or(false);
+        let mut ids = BTreeSet::new();
+        self.worker = worker::nowhere();
         let mut mem: Vec<u32> = vec![];
-        let keep = ask["keep"].as_str().unwrap_or("").to_string();
         for seed in from..to {
             if Instant::now() > until {
                 break;
             }
             let mut said = BTreeSet::new();
             // (A crash is told with its combination; what comes after it is not looked at.)
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.combo(seed, &base)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if act { self.play(seed, &base, &mut ids) } else { self.combo(seed, &base) }));
             let crashed = r.is_err();
             for (what, how) in r.unwrap_or_else(|_| vec![("IT CRASHED", "see the log".into())]) {
                 let e = found.entry(what).or_insert((0, seed, how));
@@ -357,10 +710,8 @@ impl App {
                 }
             }
             // (No messages are handled meanwhile: the pictures the workers answer with would pile up.)
-            if keep != "events" {
-                drop(crate::events::take());
-            }
-            if keep != "gpu" && done % 64 == 0 {
+            drop(crate::events::take());
+            if done % 64 == 0 {
                 self.gpu.trim();
             }
             if done % 500 == 0 {
@@ -373,7 +724,11 @@ impl App {
             }
         }
         let v: Vec<Value> = found.iter().map(|(k, (n, seed, how))| json!({ "what": k, "in": n, "first": seed, "how": how })).collect();
-        let _ = std::fs::write(dir.join("combos-found.json"), serde_json::to_vec_pretty(&json!({ "done": done, "found": v, "mb": mem })).unwrap_or_default());
+        let _ = std::fs::write(dir.join("combos-found.json"), serde_json::to_vec_pretty(&json!({ "done": done, "found": v, "mb": mem, "ids": ids })).unwrap_or_default());
         self.settings = base;
+        if act {
+            // (What it asked Windows for later is not waited for.)
+            std::process::exit(0);
+        }
     }
 }

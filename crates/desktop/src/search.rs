@@ -220,6 +220,7 @@ impl Search {
     /// What it moves is where it goes (for the settings check).
     pub fn settle(&mut self) {
         self.motion = None;
+        self.snap.reset();
     }
 }
 

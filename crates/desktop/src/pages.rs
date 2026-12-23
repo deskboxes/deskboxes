@@ -1393,7 +1393,7 @@ impl App {
 
     /// Delete page `id` (shown: its neighbour slides in, with its things on it). One undo
     /// brings it back.
-    fn delete_page(&mut self, id: u32) {
+    pub(crate) fn delete_page(&mut self, id: u32) {
         // (Undo returns to the page as it was shown: the deleted page slides back in.)
         if self.pages.before.is_none() {
             self.pages.before = Some(self.layout.clone());

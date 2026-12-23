@@ -1731,7 +1731,7 @@ impl App {
         let Some((what, id)) = rest.rsplit_once(':') else { return };
         let Ok(id) = id.parse::<u32>() else { return };
         let Some(w) = self.widget_by_id(id).cloned() else { return };
-        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock") && !what.starts_with("size.") {
+        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock") && !what.starts_with("size.") && !what.starts_with("topage.") {
             return;
         }
         match what {
