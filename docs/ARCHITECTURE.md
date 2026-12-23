@@ -110,7 +110,9 @@ the core. DefView underneath is hidden (§5) and never sees input.
 `RegisterWindowMessage("TaskbarCreated")`. On it, the core:
 1. finds the new Progman
 2. recreates its surfaces from the in-memory scene (one frame, no shell calls)
-3. re-applies `FWF_NOICONS`
+3. tries the live wallpaper's glass again: a frame drawn while Progman was gone fails (`E_INVALIDARG`), which
+   says nothing about the new windows (`Live::windows_anew`)
+4. re-applies `FWF_NOICONS`
 
 **Other events:**
 - **Sleep/resume and lock:** on device loss (`DXGI_ERROR_DEVICE_REMOVED`, `D2DERR_RECREATE_TARGET`) the core

@@ -9400,6 +9400,8 @@ impl App {
         self.live_soon(1000);
         log::info!("TaskbarCreated: Explorer restarted; recreating the surface");
         self.set_above(false);
+        // (A frame drawn while the desktop was gone found no live glass: tried again on the new windows.)
+        self.live.windows_anew(self.gpu.software);
         if self.multi_screen() || !self.screens.is_empty() {
             let ms = self.find_monitors();
             if !ms.is_empty() {

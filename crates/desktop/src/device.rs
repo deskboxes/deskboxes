@@ -191,9 +191,7 @@ impl App {
         // (The old device's last word: its windows let go of.)
         let _ = self.gpu.commit();
         self.gpu = gpu;
-        if !self.gpu.software {
-            self.live.no_glass = false;
-        }
+        self.live.windows_anew(self.gpu.software);
         let mut complete = true;
         for k in (0..n).filter(|k| *k != cur).chain([cur]) {
             self.use_screen(k);

@@ -51,6 +51,17 @@ pub struct Live {
     unveiled: Vec<isize>,
 }
 
+impl Live {
+    /// Our windows are new ones (Explorer took the old ones with it, or the graphics device is
+    /// another): that the compositor's glass could not be had on the old ones, as while Explorer's
+    /// desktop was gone, says nothing about these.
+    pub fn windows_anew(&mut self, software: bool) {
+        if !software {
+            self.no_glass = false;
+        }
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         for h in [&mut self.parent_hook, &mut self.show_hook] {
@@ -475,6 +486,22 @@ unsafe fn under_view(host: HWND, view: HWND, h: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_windows_try_the_live_glass_again() {
+        let mut live = Live::default();
+        live.no_glass = true;
+        live.windows_anew(false);
+        assert!(!live.no_glass);
+    }
+
+    #[test]
+    fn windows_drawn_by_the_software_device_keep_the_still_copy() {
+        let mut live = Live::default();
+        live.no_glass = true;
+        live.windows_anew(true);
+        assert!(live.no_glass);
+    }
 
     #[test]
     fn a_wallpaper_covers_most_of_a_monitor() {
