@@ -183,11 +183,74 @@ namespace dbx
     static std::shared_future<std::vector<PackagedRegistration>> g_scan;
     static bool g_scanStarted = false;
 
+    // What a scan found, if it is not what is known already.
+    static void TakeScan(std::vector<PackagedRegistration> v, bool ok, std::function<void()> const& changed)
+    {
+        if (!ok || !g_regsLoaded || SameRegs(v, g_regs)) return;
+        Log(L"packaged registrations changed (%zu -> %zu): menus use the new ones", g_regs.size(), v.size());
+        g_regs = std::move(v);
+        WriteCache(g_regs);
+        if (changed) changed();
+    }
+
+    // An app installed, updated or removed while this host runs: its entries come and go with it.
+    // Windows says so (a package has a key here for each user who has it); nothing is polled.
+    static void WatchPackages(winrt::Microsoft::UI::Dispatching::DispatcherQueue const& ui, std::function<void()> changed)
+    {
+        struct Watch
+        {
+            HKEY key = nullptr;
+            HANDLE ev = nullptr, wait = nullptr;
+            winrt::Microsoft::UI::Dispatching::DispatcherQueue ui{ nullptr };
+            winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer settle{ nullptr };
+            bool Arm() { return RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_THREAD_AGNOSTIC, ev, TRUE) == ERROR_SUCCESS; }
+        };
+        // (Kept until the process ends: a call may be on its way at any time.)
+        auto* w = new Watch;
+        w->ui = ui;
+        constexpr auto path = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+        std::wstring at = path;
+#ifdef _DEBUG
+        // (Another key, for a test: nothing is installed for it.)
+        wchar_t other[256]{};
+        if (GetEnvironmentVariableW(L"DESKBOXES_PACKAGES_KEY", other, ARRAYSIZE(other))) at = other;
+#endif
+        LSTATUS e = RegOpenKeyExW(HKEY_CURRENT_USER, at.c_str(), 0, KEY_NOTIFY, &w->key);
+        w->ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (e || !w->ev || !w->Arm()) { Log(L"installed apps are not watched (%ld)", e); return; }
+        // (An install makes several changes, and takes a moment more.)
+        w->settle = ui.CreateTimer();
+        w->settle.IsRepeating(false);
+        w->settle.Interval(std::chrono::seconds(4));
+        w->settle.Tick([w, changed](auto&&, auto&&)
+        {
+            std::thread([ui = w->ui, changed]() mutable
+            {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                {
+                    bool ok = true;
+                    auto v = ScanPackaged(&ok);
+                    ui.TryEnqueue([v = std::move(v), ok, changed]() mutable { TakeScan(std::move(v), ok, changed); });
+                    ui = nullptr;
+                }
+                winrt::uninit_apartment();
+            }).detach();
+        });
+        RegisterWaitForSingleObject(&w->wait, w->ev, [](PVOID p, BOOLEAN)
+        {
+            auto* w = static_cast<Watch*>(p);
+            w->Arm();
+            w->ui.TryEnqueue([w] { w->settle.Stop(); w->settle.Start(); });
+        }, w, INFINITE, WT_EXECUTEDEFAULT);
+    }
+
     void StartPackagedScan(std::function<void()> ready, std::function<void()> changed)
     {
         if (g_regsLoaded || g_scanStarted) return;
         g_scanStarted = true;
         auto ui = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
+        WatchPackages(ui, changed);
         double t0 = NowMs();
         std::vector<PackagedRegistration> cached;
         const bool hit = ReadCache(cached);
@@ -219,11 +282,7 @@ namespace dbx
                         if (ready) ready();
                         return;
                     }
-                    if (!ok || SameRegs(v, g_regs)) return;
-                    Log(L"packaged registrations changed since the cache (%zu -> %zu): menus use the new ones", g_regs.size(), v.size());
-                    g_regs = std::move(v);
-                    WriteCache(g_regs);
-                    if (changed) changed();
+                    TakeScan(std::move(v), ok, changed);
                 });
                 ui = nullptr;
             }

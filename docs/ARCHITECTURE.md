@@ -397,6 +397,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
 | core→host | `hello` | `proto`, `lang`, `theme` |
 | core→host | `prefetch` | `kind: item\|background`, `folder`, `items[]` (parsing names), `shift` |
 | core→host | `warm` | as `prefetch`; built and dropped (a new host: one folder's and one picture's handlers loaded before the first right-click on one), the held prefetch kept; not built once a `show` waits |
+| core→host | `typesChanged` | a file type was taken over or a program installed: menus built ahead are dropped (store apps: the host watches Windows' own list of packages) |
 | core→host | `show` | as `prefetch` + `x`, `y` (physical px), `owner` (hwnd), `extra[]` (Deskboxes entries: id, text, glyph, placement), `classic: bool`, optional `look` (only on `show`) |
 | core→host | `settings` | open settings window |
 | core→host | `quit` | |

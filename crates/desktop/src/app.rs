@@ -10294,6 +10294,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_TYPES => {
                         let _ = KillTimer(Some(h), T_TYPES);
                         let _ = app.worker.send(Req::TypesChanged);
+                        // (And menus built ahead: a program installed now adds its entries.)
+                        if let Some(host) = &app.host {
+                            let _ = host.send("typesChanged", json!({}));
+                        }
                     }
                     T_FS => {
                         // Only the folders that changed, unless something asked for everything.
