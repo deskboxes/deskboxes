@@ -947,6 +947,14 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     }
                 }
                 Req::Folders(v) => folders = v,
+                Req::Rename { path, new_name } if fileops::name_taken(&path, &new_name).is_some() => {
+                    // Asked first, as Explorer does (Windows' own message says only that a
+                    // parameter is wrong).
+                    let taken = fileops::name_taken(&path, &new_name).unwrap_or(new_name.clone());
+                    let free = fileops::free_name(&path, &new_name);
+                    log::info!("rename {path} -> {new_name}: the name is taken; {free} offered");
+                    post(Ev::NameTaken { path, taken, free });
+                }
                 Req::Rename { path, new_name } => {
                     let r = fileops::rename_logged(&path, &new_name, cfg.owner, cfg.no_ui);
                     log::info!("rename {path} -> {new_name}: {r:?}");

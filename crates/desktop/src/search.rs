@@ -1188,7 +1188,7 @@ impl App {
 
     /// A key while the field has the keyboard.
     pub fn search_key(&mut self, vk: VIRTUAL_KEY) {
-        let (ctrl, shift) = (crate::app::key_down(VK_CONTROL), crate::app::key_down(VK_SHIFT));
+        let (ctrl, shift) = (crate::app::ctrl_down(), crate::app::key_down(VK_SHIFT));
         let owner = self.hwnd.0 as isize;
         let ed = &mut self.search.ed;
         let before = ed.string();
@@ -1293,7 +1293,9 @@ impl App {
     /// Typing on the desktop (nothing being renamed): the search opens with what was typed.
     pub fn type_to_search(&mut self, c: u32) -> bool {
         let printable = char::from_u32(c).map(|ch| !ch.is_control() && !ch.is_whitespace()).unwrap_or(false);
-        if !printable || crate::app::key_down(VK_CONTROL) || crate::app::key_down(VK_MENU) || !self.settings.show_icons || !self.settings.search.type_to_search {
+        // (Both held: right Alt, which types letters.)
+        let shortcut = crate::app::key_down(VK_CONTROL) != crate::app::key_down(VK_MENU);
+        if !printable || shortcut || !self.settings.show_icons || !self.settings.search.type_to_search {
             return false;
         }
         self.open_search(None);

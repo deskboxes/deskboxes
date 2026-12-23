@@ -1266,7 +1266,7 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let owner = GetParent(h).map(|f| HWND(GetWindowLongPtrW(f, GWLP_USERDATA) as _)).unwrap_or_default();
         let multi = GetWindowLongPtrW(h, GWLP_USERDATA) == 1;
-        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+        let ctrl = crate::app::ctrl_down();
         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
         let end = |how: usize| {
             let _ = PostMessageW(Some(owner), WM_APP_WEDIT_END, WPARAM(how), LPARAM(h.0 as isize));
@@ -1395,6 +1395,33 @@ extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             _ => {}
         }
         def(m, w, l)
+    }
+}
+
+#[cfg(test)]
+mod right_alt_tests {
+    use super::*;
+    use crate::app::right_alt::{field, letter};
+
+    #[test]
+    fn polish_letters_leave_the_rest_of_a_task_or_note() {
+        unsafe {
+            let _ = windows::Win32::System::LibraryLoader::LoadLibraryW(w!("Msftedit.dll"));
+        }
+        for (class, multi) in [(w!("EDIT"), 0), (w!("RICHEDIT50W"), 1)] {
+            let (frame, edit, old) = field(class, if multi == 1 { ES_MULTILINE } else { ES_AUTOHSCROLL }, "Buy milk", 0, edit_proc as *const ());
+            OLD_PROC.with(|o| o.set(old));
+            unsafe {
+                SetWindowLongPtrW(edit, GWLP_USERDATA, multi);
+                SendMessageW(edit, EM_SETSEL, Some(WPARAM(8)), Some(LPARAM(8)));
+            }
+            assert_eq!(letter(edit, b'A', 'ą'), "Buy milką");
+            assert_eq!(letter(edit, b'Z', 'ż'), "Buy milkąż");
+            assert_eq!(letter(edit, b'U', '€'), "Buy milkąż€");
+            unsafe {
+                let _ = DestroyWindow(frame);
+            }
+        }
     }
 }
 

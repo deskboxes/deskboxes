@@ -28,6 +28,9 @@ impl Lang {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum S {
     BadNameChars,
+    NameTakenTitle,
+    NameTakenBody,
+    NameTakenOk,
     NewBox,
     NewBoxTitle,
     RenameBox,
@@ -569,6 +572,12 @@ pub fn t(lang: Lang, s: S) -> &'static str {
         (Lang::En, WNow) => "Now",
         (Lang::Pl, BadNameChars) => "Nazwa pliku nie może zawierać żadnego z następujących znaków:\r\n\\ / : * ? \" < > |",
         (Lang::En, BadNameChars) => "A file name can't contain any of the following characters:\r\n\\ / : * ? \" < > |",
+        (Lang::Pl, NameTakenTitle) => "Ta nazwa jest już zajęta",
+        (Lang::En, NameTakenTitle) => "This name is already taken",
+        (Lang::Pl, NameTakenBody) => "W tym folderze jest już „{name}”. Nadać zamiast tego nazwę „{free}”?",
+        (Lang::En, NameTakenBody) => "This folder already has “{name}”. Use the name “{free}” instead?",
+        (Lang::Pl, NameTakenOk) => "Użyj tej nazwy",
+        (Lang::En, NameTakenOk) => "Use this name",
         (Lang::Pl, NewBox) => "Utwórz &pole tutaj",
         (Lang::En, NewBox) => "Create &box here",
         (Lang::Pl, NewBoxTitle) => "Nowe pole",

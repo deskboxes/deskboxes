@@ -178,11 +178,70 @@ fn run_logged(fo: &IFileOperation, fill: impl FnOnce(&IFileOperation) -> windows
     }
 }
 
-/// `rename`, telling what was renamed to what.
+/// The other file or folder that has the name `new_name` already, where `parsing` is. (Its own
+/// name in other capitals, or ending in dots Windows leaves out, is not another's.)
+pub fn name_taken(parsing: &str, new_name: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let (dir, own) = parsing.rsplit_once('\\')?;
+    let mut fd = WIN32_FIND_DATAW::default();
+    unsafe {
+        let h = FindFirstFileW(pcw(&wide(&format!("{dir}\\{new_name}"))), &mut fd).ok()?;
+        let _ = FindClose(h);
+    }
+    let there = String::from_utf16_lossy(&fd.cFileName[..fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len())]);
+    (there.to_lowercase() != own.to_lowercase()).then_some(there)
+}
+
+/// `new_name` with the first free number, as Explorer offers it: "name (2).txt".
+pub fn free_name(parsing: &str, new_name: &str) -> String {
+    let (stem, ext) = match new_name.rfind('.') {
+        Some(i) if i > 0 && !std::path::Path::new(parsing).is_dir() => new_name.split_at(i),
+        _ => (new_name, ""),
+    };
+    (2..).map(|n| format!("{stem} ({n}){ext}")).find(|n| name_taken(parsing, n).is_none()).unwrap_or_default()
+}
+
+/// `rename`, telling what was renamed to what. Not onto a name another file has: Windows says only
+/// "The parameter is incorrect" then, or (`no_ui`) writes over that file.
 pub fn rename_logged(parsing: &str, new_name: &str, owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
+    if name_taken(parsing, new_name).is_some() {
+        return Err(windows::Win32::Foundation::ERROR_ALREADY_EXISTS.into());
+    }
     let fo = op(owner, no_ui, true)?;
     let n = wide(new_name);
     run_logged(&fo, |fo| unsafe { fo.RenameItem(&item(parsing)?, pcw(&n), None) })
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_name_is_never_written_over() {
+        crate::com_sta();
+        let d = std::env::temp_dir().join(format!("dbx-name-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Dir.old")).unwrap();
+        for n in ["a.txt", "ą", "B.txt", "b (2).txt"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let a = d.join("a.txt").display().to_string();
+        assert_eq!(name_taken(&a, "ą").as_deref(), Some("ą"));
+        assert_eq!(name_taken(&a, "b.txt").as_deref(), Some("B.txt"));
+        assert_eq!(name_taken(&a, "dir.old").as_deref(), Some("Dir.old"));
+        for own in ["A.TXT", "a.txt.", "new.txt"] {
+            assert_eq!(name_taken(&a, own), None, "{own}");
+        }
+        assert_eq!(free_name(&a, "b.txt"), "b (3).txt");
+        assert_eq!(free_name(&a, "ą"), "ą (2)");
+        // (A folder's dot is no extension.)
+        assert_eq!(free_name(&d.join("Dir.old").display().to_string(), "B.txt"), "B.txt (2)");
+        assert!(rename_logged(&a, "b.txt", 0, true).is_err());
+        assert_eq!(std::fs::read(d.join("B.txt")).unwrap(), b"B.txt");
+        assert!(rename_logged(&a, "A.txt", 0, true).is_ok());
+        assert!(rename_logged(&a, "b (3).txt", 0, true).is_ok_and(|v| v.len() == 1));
+        assert!(d.join("b (3).txt").is_file() && !d.join("a.txt").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
 }
 
 /// `delete`, telling where each item went (its file in the Recycle Bin; "" when deleted for good).

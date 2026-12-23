@@ -1186,6 +1186,8 @@ pub enum Ask {
     Telemetry,
     /// Turn Deskboxes off? (the desktop menu, Settings › General)
     TurnOff,
+    /// A name was taken: rename the file at `path` to `free` instead? (`App::ask_free_name`)
+    FreeName { path: String, free: String },
 }
 
 impl App {
@@ -1510,6 +1512,7 @@ impl App {
             Ask::Nilesoft => self.set_nilesoft(ok),
             Ask::Telemetry => self.set_telemetry(ok),
             Ask::TurnOff if ok => self.turn_off(),
+            Ask::FreeName { path, free } => self.free_name_answer(ok, path, free),
             _ => {}
         }
         // (Waiting for this one to close.)

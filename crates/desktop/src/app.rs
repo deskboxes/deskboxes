@@ -1173,6 +1173,12 @@ pub fn key_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
 
+/// Ctrl held for a shortcut. Right Alt comes as Ctrl+Alt and types letters (ą, ć, ź, ż): taken for
+/// Ctrl, it selected all, copied, cut or undid something as they were typed.
+pub fn ctrl_down() -> bool {
+    key_down(VK_CONTROL) && !key_down(VK_MENU)
+}
+
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default()
 }
@@ -7855,7 +7861,7 @@ impl App {
 
     /// A key while a box title is edited in place; every key is ours meanwhile.
     fn box_edit_key(&mut self, vk: VIRTUAL_KEY) {
-        let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+        let (ctrl, shift) = (ctrl_down(), key_down(VK_SHIFT));
         let owner = self.hwnd.0 as isize;
         let Some(be) = self.box_edit.as_mut() else { return };
         let ed = &mut be.ed;
@@ -7952,6 +7958,23 @@ impl App {
                 });
             }
             self.invalidate();
+        }
+    }
+
+    /// The name typed is another file's: offer it with a number.
+    fn ask_free_name(&mut self, path: String, taken: &str, free: String) {
+        let l = self.lang;
+        let body = t(l, S::NameTakenBody).replace("{name}", taken).replace("{free}", &free);
+        let body = json!({ "kind": "confirm", "title": t(l, S::NameTakenTitle), "body": body, "ok": t(l, S::NameTakenOk), "cancel": t(l, S::Cancel) });
+        self.open_dialog(crate::pages::Ask::FreeName { path, free }, body);
+    }
+
+    /// The answer: renamed so, or its name kept.
+    pub fn free_name_answer(&mut self, ok: bool, path: String, free: String) {
+        if ok {
+            let _ = self.worker.send(Req::Rename { path, new_name: free });
+        } else if let Some(k) = self.sort_after_rename.take() {
+            self.sort_created(&k);
         }
     }
 
@@ -9093,7 +9116,7 @@ impl App {
     }
 
     fn on_key(&mut self, vk: VIRTUAL_KEY) -> bool {
-        let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+        let (ctrl, shift) = (ctrl_down(), key_down(VK_SHIFT));
         if ctrl && vk.0 == b'F' as u16 {
             self.open_search(None);
             return true;
@@ -9930,6 +9953,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::DropFiles(_) => {}
                         Ev::FocusIcon(h, key) => app.focus_icon(HWND(h as _), &key),
                         Ev::InfoTip { key, text } => app.on_info_tip(key, text),
+                        Ev::NameTaken { path, taken, free } => app.ask_free_name(path, &taken, free),
                         Ev::FileDone { op } => app.on_file_done(op),
                         Ev::FileStepDone { op, undo } => app.on_file_step_done(op, undo),
                         Ev::IconsAt { px, map, icons } => app.apply_sized_icons(px, map, icons),
@@ -10675,7 +10699,7 @@ fn rename_paste_text(s: &str) -> (String, bool) {
 extern "system" fn rename_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let owner = HWND(RENAME_OWNER.with(|o| o.get()) as _);
-        let ctrl = key_down(VK_CONTROL);
+        let ctrl = ctrl_down();
         match m {
             WM_KEYDOWN if w.0 == VK_RETURN.0 as usize => {
                 let _ = PostMessageW(Some(owner), WM_APP_RENAME_END, WPARAM(1), LPARAM(0));
@@ -10771,6 +10795,58 @@ fn take_foreground(frame: HWND, edit: HWND) {
 fn rename_line_px(h: HWND) -> i32 {
     let v = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as i32;
     if v > 0 { v } else { 16 }
+}
+
+/// Typing with right Alt held, as Windows sends it (Ctrl+Alt), into a hidden text box.
+#[cfg(test)]
+pub(crate) mod right_alt {
+    use super::*;
+
+    pub fn hold(on: bool) {
+        let mut keys = [0u8; 256];
+        for vk in [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU] {
+            keys[vk.0 as usize] = if on { 0x80 } else { 0 };
+        }
+        // (This thread's own table: the keyboard itself is left alone.)
+        unsafe { SetKeyboardState(&keys).unwrap() };
+    }
+
+    /// A text box with `text`, its first `sel` characters selected, and its window procedure `f`.
+    pub fn field(class: PCWSTR, style: i32, text: &str, sel: isize, f: *const ()) -> (HWND, HWND, isize) {
+        unsafe {
+            let frame = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 300, 100, None, None, None, None).unwrap();
+            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), class, &windows::core::HSTRING::from(text), WS_CHILD | WINDOW_STYLE(style as u32), 0, 0, 280, 80, Some(frame), None, None, None).unwrap();
+            SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(sel)));
+            let old = SetWindowLongPtrW(edit, GWLP_WNDPROC, f as isize);
+            (frame, edit, old)
+        }
+    }
+
+    /// The letter `c`, on key `vk`, typed into `edit`; what the box has then.
+    pub fn letter(edit: HWND, vk: u8, c: char) -> String {
+        unsafe {
+            hold(true);
+            SendMessageW(edit, WM_KEYDOWN, Some(WPARAM(vk as usize)), Some(LPARAM(1)));
+            SendMessageW(edit, WM_CHAR, Some(WPARAM(c as usize)), Some(LPARAM(1)));
+            hold(false);
+            let mut buf = [0u16; 200];
+            let n = GetWindowTextW(edit, &mut buf) as usize;
+            String::from_utf16_lossy(&buf[..n])
+        }
+    }
+
+    #[test]
+    fn polish_letters_leave_the_rest_of_a_name() {
+        // As renaming starts: the name selected, not its extension.
+        let (frame, edit, old) = field(w!("EDIT"), ES_MULTILINE | ES_AUTOVSCROLL, "New Text Document.txt", 17, rename_proc as *const ());
+        RENAME_OLD_PROC.with(|o| o.set(old));
+        assert_eq!(letter(edit, b'A', 'ą'), "ą.txt");
+        assert_eq!(letter(edit, b'C', 'ć'), "ąć.txt");
+        assert_eq!(letter(edit, b'A', 'ą'), "ąćą.txt");
+        unsafe {
+            let _ = DestroyWindow(frame);
+        }
+    }
 }
 
 #[cfg(test)]

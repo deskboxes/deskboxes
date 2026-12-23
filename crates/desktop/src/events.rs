@@ -128,6 +128,8 @@ pub enum Ev {
         op: Option<deskboxes_core::layout::FileOp>,
         undo: bool,
     },
+    /// `path` was to have a name another file has (`taken`); `free` is the same with a number.
+    NameTaken { path: String, taken: String, free: String },
     /// The files a paste is about to make copies of (`App::await_drop`).
     DropFiles(Vec<String>),
     /// A screen reader puts the focus on an icon of this window (its key).
