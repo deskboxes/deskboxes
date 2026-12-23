@@ -553,3 +553,7 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      Word by word: each word fills as it is sung, on a widget without a background too; skip far in the song: the
      words scroll all the way and the button stays on pause; click a line: the song goes on from there.
 109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme.
+110. Quick controls in each size, with two sound outputs or more: the output's name beside Volume (small: the
+     loudspeaker) opens the list and closes it; another one chosen plays at once and has the tick, in Windows'
+     sound settings too; unplug a headset with the list open. The moon turns Windows, the taskbar and Deskboxes
+     dark and light, and is lit in dark mode.

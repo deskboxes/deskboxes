@@ -150,6 +150,8 @@ pub enum Part {
     Slider(controls::Slider),
     Clip(u64, bool),
     Drive(u64),
+    /// A sound output to choose.
+    Output(u64),
     Notify(u64),
 }
 
@@ -756,7 +758,7 @@ impl App {
 
     /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
     pub(super) fn anim_start(&self, id: u32, what: &'static str, dur: f32) {
-        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "scroll" | "meter" | "check" | "gap" | "edit" | "edit_exit" | "refresh")
+        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "scroll" | "meter" | "check" | "gap" | "edit" | "edit_exit" | "refresh" | "outputs")
             .then(|| crate::anim::monitor_of(self.hwnd));
         self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur, monitor });
         crate::anim::request_frame();
@@ -1341,7 +1343,7 @@ impl App {
             "todo" => return self.todo_click(w, part),
             "media" => return self.media_click(part),
             "ai" => return self.ai_click(w, part),
-            "controls" => return self.controls_click(part),
+            "controls" => return self.controls_click(w, part),
             "clipboard" => return self.clip_click(part),
             "github" => return self.github_click(w, part),
             _ => {}

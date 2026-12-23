@@ -5,6 +5,7 @@ use windows::Win32::System::Registry::*;
 
 pub const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 pub const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 pub const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 pub fn get_dword(key: &str, value: &str) -> Option<u32> {
@@ -117,10 +118,62 @@ pub fn apps_use_light_theme() -> bool {
         Ok("dark") => return false,
         _ => {}
     }
-    get_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").map(|v| v != 0).unwrap_or(true)
+    get_dword(PERSONALIZE, "AppsUseLightTheme").map(|v| v != 0).unwrap_or(true)
+}
+
+/// Windows' light or dark mode, for apps and for the taskbar and Start, as "Choose your mode" in
+/// Windows' Settings sets both. `tell_light_mode` after.
+pub fn set_light_mode(light: bool) -> windows::core::Result<()> {
+    set_mode(PERSONALIZE, light)
+}
+
+fn set_mode(key: &str, light: bool) -> windows::core::Result<()> {
+    set_dword(key, "AppsUseLightTheme", light as u32)?;
+    set_dword(key, "SystemUsesLightTheme", light as u32)
+}
+
+/// Every window told that the mode changed, as Windows' Settings does. (It waits for each to take
+/// it, but not for one that hangs.)
+pub fn tell_light_mode() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+    let what = wide("ImmersiveColorSet");
+    unsafe {
+        let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.as_ptr() as isize), SMTO_ABORTIFHUNG, 2000, None);
+    }
 }
 
 /// Explorer's desktop icon size in pixels at 96 DPI (View → Large/Medium/Small; 48 by default).
 pub fn desktop_icon_size() -> u32 {
     get_dword(r"Software\Microsoft\Windows\Shell\Bags\1\Desktop", "IconSize").filter(|v| (16..=256).contains(v)).unwrap_or(48)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mode_is_set_for_apps_and_windows_alike() {
+        let key = format!(r"Software\DeskboxesTest{}", std::process::id());
+        for light in [true, false] {
+            set_mode(&key, light).unwrap();
+            for value in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
+                assert_eq!(get_dword(&key, value), Some(light as u32), "{value}");
+            }
+        }
+        delete_tree(&key);
+    }
+
+    /// The other mode for two seconds, and back: the taskbar and open apps follow.
+    #[test]
+    #[ignore = "changes this PC's mode for two seconds"]
+    fn windows_follows_the_mode() {
+        let now = [get_dword(PERSONALIZE, "AppsUseLightTheme"), get_dword(PERSONALIZE, "SystemUsesLightTheme")];
+        set_light_mode(now[0] == Some(0)).unwrap();
+        tell_light_mode();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        set_dword(PERSONALIZE, "AppsUseLightTheme", now[0].unwrap_or(1)).unwrap();
+        set_dword(PERSONALIZE, "SystemUsesLightTheme", now[1].unwrap_or(1)).unwrap();
+        tell_light_mode();
+    }
 }
