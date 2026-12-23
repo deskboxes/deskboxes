@@ -130,6 +130,8 @@ pub enum Ev {
     FileStepDone {
         op: Option<deskboxes_core::layout::FileOp>,
         undo: bool,
+        /// Nothing did, and nothing will: its files are gone.
+        gone: bool,
     },
     /// `path` was to have a name another file has (`taken`); `free` is the same with a number.
     NameTaken { path: String, taken: String, free: String },

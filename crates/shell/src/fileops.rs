@@ -31,6 +31,25 @@ fn item(parsing: &str) -> windows::core::Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(pcw(&p), None) }
 }
 
+/// The items at these paths, each with `add` given to an operation. One gone meanwhile is left out:
+/// it stopped all the others.
+fn each(parsing: &[String], mut add: impl FnMut(&IShellItem) -> windows::core::Result<()>) -> windows::core::Result<()> {
+    let (mut added, mut gone) = (0, None);
+    for p in parsing {
+        match item(p) {
+            Ok(i) => {
+                add(&i)?;
+                added += 1;
+            }
+            Err(e) => {
+                log::warn!("{p}: left out ({e})");
+                gone = Some(e);
+            }
+        }
+    }
+    gone.filter(|_| added == 0).map_or(Ok(()), Err)
+}
+
 /// The shell item array for a selection (drag source, data objects).
 pub fn item_array(parsing: &[String]) -> windows::core::Result<IShellItemArray> {
     unsafe {
@@ -217,6 +236,23 @@ mod name_tests {
     use super::*;
 
     #[test]
+    fn one_file_gone_does_not_stop_the_others() {
+        crate::com_sta();
+        let d = std::env::temp_dir().join(format!("dbx-gone-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("to")).unwrap();
+        let p = |n: &str| d.join(n).display().to_string();
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(d.join(n), n).unwrap();
+        }
+        let v = transfer_logged(&[p("a.txt"), p("gone.txt"), p("b.txt")], &p("to"), false, 0, true).unwrap();
+        assert_eq!(v.len(), 2);
+        assert!(d.join("to/a.txt").is_file() && d.join("to/b.txt").is_file());
+        assert!(delete_logged(&[p("gone.txt")], true, 0, true).is_err());
+        assert!(is_in(&p("a.txt"), &p("")) && is_in(r"C:\a.txt", "c:") && !is_in(&p("to/a.txt"), &p("")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn a_taken_name_is_never_written_over() {
         crate::com_sta();
         let d = std::env::temp_dir().join(format!("dbx-name-{}", std::process::id()));
@@ -252,30 +288,14 @@ pub fn delete_logged(parsing: &[String], recycle: bool, owner: isize, no_ui: boo
             fo.SetOperationFlags(FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOFX_RECYCLEONDELETE.0 | if no_ui { FOF_NO_UI.0 } else { 0 }))?;
         }
     }
-    run_logged(&fo, |fo| {
-        for p in parsing {
-            unsafe { fo.DeleteItem(&item(p)?, None)? };
-        }
-        Ok(())
-    })
+    run_logged(&fo, |fo| each(parsing, |i| unsafe { fo.DeleteItem(i, None) }))
 }
 
 /// `transfer`, telling where each item ended up (Windows may have named it "name (2)").
 pub fn transfer_logged(parsing: &[String], dest_folder: &str, copy: bool, owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
     let fo = op(owner, no_ui, true)?;
     let dest = item(dest_folder)?;
-    run_logged(&fo, |fo| {
-        for p in parsing {
-            unsafe {
-                if copy {
-                    fo.CopyItem(&item(p)?, &dest, None, None)?;
-                } else {
-                    fo.MoveItem(&item(p)?, &dest, None, None)?;
-                }
-            }
-        }
-        Ok(())
-    })
+    run_logged(&fo, |fo| each(parsing, |i| unsafe { if copy { fo.CopyItem(i, &dest, None, None) } else { fo.MoveItem(i, &dest, None, None) } }))
 }
 
 /// Shortcuts to these items in `dir`, named as Explorer names them ("a.txt - Shortcut.lnk",
@@ -321,26 +341,25 @@ pub fn make_links(parsing: &[String], dir: &str) -> Vec<String> {
     out
 }
 
-/// Copy into `dest_folder` as a right-drag's "Copy here" does: an item copied into its own
-/// folder gets a new name ("a - Copy.txt", as Explorer names it) instead of the conflict dialog.
-pub fn copy_here_logged(parsing: &[String], dest_folder: &str, owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
-    let fo = op(owner, no_ui, true)?;
+/// Is the item at `path` in `folder` itself?
+pub fn is_in(path: &str, folder: &str) -> bool {
     let norm = |s: &str| {
         let t = s.trim_end_matches(['\\', '/']);
         if t.len() == 2 && t.ends_with(':') { format!("{t}\\") } else { t.to_string() }.to_lowercase()
     };
-    let dest_norm = norm(dest_folder);
-    if parsing.iter().any(|p| std::path::Path::new(p).parent().is_some_and(|f| norm(&f.to_string_lossy()) == dest_norm)) {
+    std::path::Path::new(path).parent().is_some_and(|f| norm(&f.to_string_lossy()) == norm(folder))
+}
+
+/// Copy into `dest_folder` as a right-drag's "Copy here" does: an item copied into its own
+/// folder gets a new name ("a - Copy.txt", as Explorer names it) instead of the conflict dialog.
+pub fn copy_here_logged(parsing: &[String], dest_folder: &str, owner: isize, no_ui: bool) -> windows::core::Result<Vec<Done>> {
+    let fo = op(owner, no_ui, true)?;
+    if parsing.iter().any(|p| is_in(p, dest_folder)) {
         let flags = FOF_ALLOWUNDO.0 | FOF_RENAMEONCOLLISION.0 | if no_ui { FOF_NO_UI.0 } else { 0 };
         unsafe { fo.SetOperationFlags(FILEOPERATION_FLAGS(flags))? };
     }
     let dest = item(dest_folder)?;
-    run_logged(&fo, |fo| {
-        for p in parsing {
-            unsafe { fo.CopyItem(&item(p)?, &dest, None, None)? };
-        }
-        Ok(())
-    })
+    run_logged(&fo, |fo| each(parsing, |i| unsafe { fo.CopyItem(i, &dest, None, None) }))
 }
 
 /// Move each `from` to the full path `to` (its folder and name): an undone move goes back.

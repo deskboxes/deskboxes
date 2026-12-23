@@ -123,9 +123,17 @@ pub fn files_of(obj: &IDataObject) -> Vec<String> {
     }
 }
 
-/// The files on the clipboard. Needs an OLE-initialized STA thread.
-pub fn clipboard_files() -> Vec<String> {
-    unsafe { OleGetClipboard() }.map(|o| files_of(&o)).unwrap_or_default()
+/// The files on the clipboard, and whether they were cut. Needs an OLE-initialized STA thread.
+pub fn clipboard_files() -> (Vec<String>, bool) {
+    let Ok(o) = (unsafe { OleGetClipboard() }) else { return Default::default() };
+    (files_of(&o), preferred_effect(&o) == Some(DROPEFFECT_MOVE))
+}
+
+/// Cut files were pasted: not to be pasted again.
+pub fn clear_clipboard() {
+    if let Err(e) = unsafe { OleSetClipboard(None) } {
+        log::warn!("clipboard: {e}");
+    }
 }
 
 fn preferred_effect(obj: &IDataObject) -> Option<DROPEFFECT> {

@@ -344,6 +344,34 @@ pub fn move_to_grid_at(l: &mut MonitorLayout, moves: &[(ItemKey, Cell)], g: &Gri
 /// or resized over them) go to the nearest free cells, remembering where they were. Returns
 /// true if any icon moved.
 pub fn settle(l: &mut MonitorLayout, g: &Grid) -> bool {
+    // (Icons moving away can leave another one's own cell free: until nothing moves any more, or
+    // the rest moved with some later change, on its own to all appearance.)
+    let mut changed = false;
+    for _ in 0..8 {
+        if !(settle_once(l, g) | unstack(l, g)) {
+            break;
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// Icons that share a cell (the desktop was full) each get one of their own once there is room:
+/// one lay hidden under the other.
+fn unstack(l: &mut MonitorLayout, g: &Grid) -> bool {
+    let mut taken = HashSet::with_capacity(l.loose.len());
+    let under: Vec<(ItemKey, Cell)> = l.loose.iter().filter(|(_, c)| !taken.insert(**c)).map(|(k, c)| (k.clone(), *c)).collect();
+    let mut changed = false;
+    for (k, c) in under {
+        let Some(to) = nearest_free(l, g, c, &taken) else { break };
+        taken.insert(to);
+        l.loose.insert(k, to);
+        changed = true;
+    }
+    changed
+}
+
+fn settle_once(l: &mut MonitorLayout, g: &Grid) -> bool {
     let mut changed = false;
     let loose = &l.loose;
     l.homes.retain(|k, h| loose.get(k).is_some_and(|c| c != h));
@@ -366,7 +394,15 @@ pub fn settle(l: &mut MonitorLayout, g: &Grid) -> bool {
         }
         changed = true;
     }
-    let covered: Vec<(ItemKey, Cell)> = l.loose.iter().filter(|(_, c)| blocked_by_boxes(l, g, **c)).map(|(k, c)| (k.clone(), *c)).collect();
+    let mut covered: Vec<(ItemKey, Cell)> = l.loose.iter().filter(|(_, c)| blocked_by_boxes(l, g, **c)).map(|(k, c)| (k.clone(), *c)).collect();
+    if covered.is_empty() {
+        return changed;
+    }
+    // Only as many as there is room for: on a full desktop the others changed places for nothing,
+    // with every change of the layout.
+    let taken = occupied(l);
+    let room = (0..g.cols * g.rows).map(|n| g.nth(n)).filter(|c| !taken.contains(c) && !blocked_by_boxes(l, g, *c)).take(covered.len()).count();
+    covered.truncate(room);
     if covered.is_empty() {
         return changed;
     }
@@ -1048,6 +1084,11 @@ impl History {
                 Some(Step::Files(s))
             }
         }
+    }
+    /// The file step being undone or redone cannot be, ever: let go of. (Offered again, it kept
+    /// every step before it out of reach.)
+    pub fn files_gone(&mut self) {
+        self.busy = None;
     }
     /// The file step being undone (`undone`) or redone is finished: `op` is what really went
     /// through (only the files that did, with their new names and Recycle Bin files), None if
@@ -1824,6 +1865,18 @@ mod tests {
         h.undo(&mut l);
         h.files_done(true, Some(FileOp::Recycled(vec![])));
         assert!(h.can_undo() && !h.can_redo());
+    }
+
+    #[test]
+    fn an_undo_that_never_can_be_makes_way_for_the_one_before() {
+        let mut h = History::default();
+        let mut l = MonitorLayout::default();
+        h.record(&l);
+        h.record_files(step(recycled(&[("C:\\d\\a.txt", "C:\\$R1")])));
+        assert!(matches!(h.undo(&mut l), Some(Step::Files(_))));
+        h.files_gone();
+        assert!(h.can_undo() && !h.can_redo());
+        assert!(matches!(h.undo(&mut l), Some(Step::Layout)));
     }
 
     #[test]

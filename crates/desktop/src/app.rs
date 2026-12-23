@@ -6942,9 +6942,13 @@ impl App {
             "delete" => self.delete_selection(!key_down(VK_SHIFT)),
             "paste" | "pastelink" => {
                 let (x, y) = self.to_screen(at);
-                self.await_drop(at, box_id, &[]);
+                // (Into a folder box: into its folder, so no new icon of the desktop's is waited for.)
+                let folder = box_id.filter(|id| self.is_folder_box(*id)).and_then(|id| self.folder_box_path(id));
+                if folder.is_none() {
+                    self.await_drop(at, box_id, &[]);
+                }
                 let _ = self.worker.send(Req::Paste {
-                    folder: self.args.desktop_dir.as_ref().map(|d| d.display().to_string()),
+                    folder: folder.or_else(|| self.args.desktop_dir.as_ref().map(|d| d.display().to_string())),
                     link: cmd == "pastelink",
                     pt: (x, y),
                 });
@@ -7599,6 +7603,7 @@ impl App {
         if self.scanned_once {
             let present = self.present_keys();
             self.reconcile_pages(&present);
+            layout::evict_from_boxes(&mut self.layout, &self.grid);
         }
         if deskboxes_core::pages::count(&self.layout) > 1 && !self.settings.pages.enabled {
             log::info!("undo brought back {} pages: pages on again", deskboxes_core::pages::count(&self.layout));
@@ -7652,7 +7657,7 @@ impl App {
 
     /// An undo or redo of a file operation finished: the history keeps what really went through
     /// (new names, bin files), or offers the same step again if nothing did.
-    pub fn on_file_step_done(&mut self, op: Option<FileOp>, undo: bool) {
+    pub fn on_file_step_done(&mut self, op: Option<FileOp>, undo: bool, gone: bool) {
         if op.is_none() {
             log::warn!("{} of a file operation: nothing went through", if undo { "undo" } else { "redo" });
             if undo {
@@ -7662,7 +7667,11 @@ impl App {
             let l = self.lang;
             self.info_dialog(t(l, if undo { S::UndoFilesFailedTitle } else { S::RedoFilesFailedTitle }), t(l, S::UndoFilesFailedBody));
         }
-        self.hist.files_done(undo, op);
+        if gone {
+            self.hist.files_gone();
+        } else {
+            self.hist.files_done(undo, op);
+        }
     }
 
     /// Icons an undo brought back (from a folder, the Recycle Bin): put at their old place.
@@ -9320,7 +9329,10 @@ impl App {
                         x: self.work.x + 10.0,
                         y: self.work.y + 10.0,
                     });
-                    self.on_command("paste", Some(MenuCtx { at, hit: Hit::Empty, new_rect: None }));
+                    // Where one is working: the box with the focus, or the desktop.
+                    let bx = self.sel.focus.as_ref().and_then(|k| self.layout.boxes.iter().find(|b| b.contains(k).is_some())).map(|b| b.id);
+                    let hit = bx.map_or(Hit::Empty, |id| Hit::BoxBody { id });
+                    self.on_command("paste", Some(MenuCtx { at, hit, new_rect: None }));
                 }
                 _ => return false,
             },
@@ -10061,7 +10073,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::InfoTip { key, text } => app.on_info_tip(key, text),
                         Ev::NameTaken { path, taken, free } => app.ask_free_name(path, &taken, free),
                         Ev::FileDone { op } => app.on_file_done(op),
-                        Ev::FileStepDone { op, undo } => app.on_file_step_done(op, undo),
+                        Ev::FileStepDone { op, undo, gone } => app.on_file_step_done(op, undo, gone),
                         Ev::IconsAt { px, map, icons } => app.apply_sized_icons(px, map, icons),
                         Ev::Covers(v) => app.apply_covers(v),
                         Ev::Widget(g) => app.widget_got(g),
