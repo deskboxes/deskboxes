@@ -235,6 +235,8 @@ pub struct WidState {
     press: Option<Press>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
+    /// A widget just let go: its shadow comes down.
+    dropped: Option<(u32, Instant)>,
     /// The dragged widget easing into a snap.
     snap: crate::app::SnapEase,
     hover: motion::Hover,
@@ -294,15 +296,17 @@ pub struct WidState {
     /// The text box open over a note or a task.
     pub edit: Option<edit::WEdit>,
     edit_exit: Option<edit::EditExit>,
-    /// A to-do list's first visible row and transient note/task feedback.
-    todo_scroll: HashMap<u32, usize>,
+    /// How far a widget's list or text is scrolled (`scroll_widget`), and whether one moved in
+    /// the last frame.
+    scroll: HashMap<u32, crate::glide::Glide>,
+    scroll_moved: bool,
+    /// Transient note/task feedback.
     feedback: HashMap<u32, notes::Feedback>,
     /// The task whose cross was pressed or menu opened: its widget, place and text.
     todo_aim: Option<(u32, usize, String)>,
     /// The next reminder's minute (by the user's clock), as of `gen` and the minute looked at.
     remind_next: Option<(u64, i64, i64)>,
-    /// A note scrolled down (by how far), and each note laid out.
-    note_scroll: HashMap<u32, f32>,
+    /// Each note laid out.
     note_lays: RefCell<HashMap<u32, (String, std::rc::Rc<notes::NoteLay>)>>,
     pub sys: system::Sys,
     pub media: media::MediaState,
@@ -750,7 +754,7 @@ impl App {
 
     /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
     pub(super) fn anim_start(&self, id: u32, what: &'static str, dur: f32) {
-        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "meter" | "check" | "gap" | "edit" | "edit_exit" | "refresh")
+        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "scroll" | "meter" | "check" | "gap" | "edit" | "edit_exit" | "refresh")
             .then(|| crate::anim::monitor_of(self.hwnd));
         self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur, monitor });
         crate::anim::request_frame();
@@ -819,7 +823,7 @@ impl App {
 
     /// Widgets moving with what is around them: the sidebar, one being lifted or resized.
     pub fn widgets_moving_together(&self) -> bool {
-        self.side_animating() || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false) || self.widget_gliding() || self.wid.snap.animating()
+        self.side_animating() || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false) || self.widget_gliding() || self.wid.snap.animating() || self.wid.dropped.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < LIFT_S)
     }
 
     // ---------------------------------------------------------------- painting
@@ -829,7 +833,7 @@ impl App {
     pub fn paint_widgets(&self, dc: &Dc) -> r::R<()> {
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.widgets.iter().filter(|w| Some(w.id) != held) {
-            self.paint_one(dc, w, 0.0)?;
+            self.paint_one(dc, w, self.landing(w.id))?;
         }
         Ok(())
     }
@@ -860,7 +864,12 @@ impl App {
     pub fn paint_widget_part(&self, dc: &Dc, id: u32) -> r::R<()> {
         let Some(w) = self.widget_by_id(id) else { return Ok(()) };
         let lifted = self.wid.press.as_ref().filter(|p| p.id == id).and_then(|p| p.moving);
-        self.paint_one(dc, w, lifted.map_or(0.0, |t0| ease_out(t0.elapsed().as_secs_f32() / LIFT_S)))
+        self.paint_one(dc, w, lifted.map_or_else(|| self.landing(id), |t0| ease_out(t0.elapsed().as_secs_f32() / LIFT_S)))
+    }
+
+    /// How lifted widget `id` still looks after it was let go.
+    fn landing(&self, id: u32) -> f32 {
+        self.wid.dropped.filter(|d| d.0 == id).map_or(0.0, |(_, t0)| 1.0 - ease_out((t0.elapsed().as_secs_f32() / LIFT_S).min(1.0)))
     }
 
     fn paint_widget(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
@@ -927,7 +936,9 @@ impl App {
         let moving = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.moving.is_some());
         let (dw, dh) = dims(w);
         let to = Rect::new(w.rect.x, w.rect.y, dw, dh);
-        let (_, gt) = if moving { (at, 1.0) } else { self.widget_glide(w, to) };
+        // (Only gliding into its place after a drag, it is all there and moves as one.)
+        let sized = self.wid.glide.is_some_and(|(_, from, _)| (from.w, from.h) != (dw, dh));
+        let (_, gt) = if moving || !sized { (at, 1.0) } else { self.widget_glide(w, to) };
         let at = if gt < 1.0 { to } else { at };
         // Privacy mode coming or going, when it changes what this one shows: what it shows and
         // what it shows instead crossfade, drawn both (the weather widget fades its place alone).
@@ -1020,6 +1031,7 @@ impl App {
     /// What a widget with no background shows (its shadow is made again when this changes).
     fn content_sig(&self, w: &Widget) -> String {
         let n = data::now_in(w.opt("tz"));
+        let at = self.scrolled_to(w.id, f32::MAX);
         let t = match w.kind.as_str() {
             "clock" if on(w, "seconds", analog(w)) => format!("{}:{}:{}", n.h, n.mi, n.s),
             "clock" => format!("{}:{}", n.h, n.mi),
@@ -1032,13 +1044,14 @@ impl App {
             }
             "system" => format!("{:?}", self.wid.sys.at),
             "ai" => format!("{}:{}", n.h, n.mi),
-            "clipboard" => self.clip_hidden().to_string(),
+            "clipboard" => format!("{}|{at}", self.clip_hidden()),
+            "controls" => format!("{}|{at}", n.day()),
             "weather" => format!("{}|{}", n.day(), self.hides_place()),
-            "todo" => format!("{}|{:?}|{:?}", n.day(), self.wid.todo_scroll.get(&w.id), self.editing(w.id)),
+            "todo" => format!("{}|{at}|{:?}", n.day(), self.editing(w.id)),
             "notes" => {
-                let at = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
+                let stamp = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
                 let hovered = self.wid.hover.current.is_some_and(|(h, _)| h == w.id);
-                format!("{}|{at}|{:?}|{:?}|{hovered}", n.day(), self.editing(w.id), self.wid.note_scroll.get(&w.id))
+                format!("{}|{stamp}|{:?}|{at}|{hovered}", n.day(), self.editing(w.id))
             }
             _ => format!("{}", n.day()),
         };
@@ -1291,6 +1304,8 @@ impl App {
                 crate::anim::set(true);
             }
             self.wid.snap.reset();
+            self.wid.dropped = Some((pr.id, Instant::now()));
+            crate::anim::set(true);
             self.change_layout(|l, _| {
                 if let Some(w) = l.widgets.iter_mut().find(|w| w.id == pr.id) {
                     w.rect = to;
@@ -1408,6 +1423,7 @@ impl App {
         if self.widget_hidden(&w) {
             return false;
         }
+        let notches = -(delta as f32) / 120.0;
         match w.kind.as_str() {
             "calendar" if size_of(&w) == "l" && !scrolls => {
                 let by = self.wheel_steps(w.id, delta);
@@ -1415,35 +1431,15 @@ impl App {
                     self.calendar_month(w.id, by);
                 }
             }
-            "controls" if self.controls_can_scroll(&w, delta) => {
-                let by = self.wheel_steps(w.id, delta);
-                self.controls_scroll(&w, by);
-            }
-            "clipboard" if self.clip_can_scroll(&w, delta) => {
-                let by = self.wheel_steps(w.id, delta);
-                self.clip_scroll(&w, by);
-            }
+            "controls" if self.controls_wheel(&w, notches) => {}
+            "clipboard" if self.clip_wheel(&w, notches) => {}
+            "todo" if self.todo_wheel(w.id, notches) => {}
+            "media" if self.lyrics_wheel(&w, notches) => {}
+            "notes" if self.note_wheel(w.id, notches) => {}
             "photos" if !scrolls => {
                 let by = self.wheel_steps(w.id, delta);
                 if by != 0 {
                     self.photos_step(w.id, by);
-                }
-            }
-            "todo" => {
-                let by = self.wheel_steps(w.id, delta);
-                if !self.todo_scroll(w.id, by, delta < 0) {
-                    return false;
-                }
-            }
-            "media" => {
-                let by = self.wheel_steps(w.id, delta);
-                if !self.lyrics_scroll(&w, by) {
-                    return false;
-                }
-            }
-            "notes" => {
-                if !self.note_scroll(w.id, -(delta as f32) / 120.0) {
-                    return false;
                 }
             }
             _ => return false,
@@ -1565,9 +1561,8 @@ impl App {
         self.wid.cal.remove(&id);
         self.wid.cal_pick.remove(&id);
         self.wid.cal_anim.remove(&id);
-        self.wid.note_scroll.remove(&id);
+        self.wid.scroll.remove(&id);
         self.wid.note_lays.borrow_mut().remove(&id);
-        self.wid.todo_scroll.remove(&id);
         self.wid.feedback.remove(&id);
         if self.wid.press.as_ref().is_some_and(|p| p.id == id) {
             self.wid.press = None;
@@ -2159,9 +2154,8 @@ impl App {
         s.cal.retain(|id, _| ids.contains(id));
         s.cal_pick.retain(|id, _| ids.contains(id));
         s.cal_anim.retain(|id, _| ids.contains(id));
-        s.todo_scroll.retain(|id, _| ids.contains(id));
+        s.scroll.retain(|id, _| ids.contains(id));
         s.feedback.retain(|id, _| ids.contains(id));
-        s.note_scroll.retain(|id, _| ids.contains(id));
         s.unseen.retain(|(k, id)| *k < screens && ids.contains(id));
         s.stepped.retain(|(k, id), _| *k < screens && ids.contains(id));
     }

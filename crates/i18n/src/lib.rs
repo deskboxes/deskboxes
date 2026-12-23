@@ -1297,7 +1297,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("resetDefault", s("Reset to default", "Przywróć domyślne")),
         ("touches", s("Motion and effects", "Ruch i efekty")),
         ("smoothScroll", s("Smooth scrolling", "Płynne przewijanie")),
-        ("smoothScrollDesc", s("Boxes glide when scrolled, also when jumping to a letter or a search result", "Pola przesuwają się płynnie, także przy skoku do litery lub wyniku wyszukiwania")),
+        ("smoothScrollDesc", s("Everything that scrolls glides: boxes, widgets, search, quick paste and the Space preview", "Wszystko, co się przewija, przesuwa się płynnie: pola, widżety, wyszukiwanie, szybkie wklejanie i podgląd spacją")),
         ("dragCount", s("Count while dragging", "Licznik przy przeciąganiu")),
         ("dragCountDesc", s("Dragging several icons shows how many next to the pointer", "Przeciąganie kilku ikon pokazuje ich liczbę obok kursora")),
         ("liftBox", s("Lift boxes while moving", "Unoszenie przesuwanych pól")),

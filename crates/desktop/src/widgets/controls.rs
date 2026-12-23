@@ -3,6 +3,7 @@
 use super::{
     data::{post_widget, Got},
     gfx::Face,
+    motion::in_view,
     Look, Part,
 };
 use crate::app::App;
@@ -98,7 +99,6 @@ pub(super) struct State {
     pending: [Option<(u64, u8)>; 2],
     audio_failed: bool,
     hardware_message: Option<&'static str>,
-    drive_scroll: HashMap<u32, usize>,
 }
 
 impl State {
@@ -660,11 +660,14 @@ fn mute_rect(rc: Rect) -> Rect {
     Rect::new(rc.w - 12.0 - width, 8.0, width, 26.0)
 }
 
+/// A drive's row.
+const DRIVE: f32 = 28.0;
+
 fn drive_rect(rc: Rect, brightness: bool, index: usize) -> Rect {
     let last = if brightness { Slider::Brightness } else { Slider::Volume };
     let track = slider_track(rc, last);
     let y = if rc.w < 200.0 { track.y + 16.0 } else { track.y + 21.0 };
-    Rect::new(12.0, y + index as f32 * 28.0, rc.w - 24.0, 24.0)
+    Rect::new(12.0, y + index as f32 * DRIVE, rc.w - 24.0, 24.0)
 }
 
 fn eject_rect(row: Rect) -> Rect {
@@ -672,28 +675,21 @@ fn eject_rect(row: Rect) -> Rect {
 }
 
 impl App {
-    fn control_drives(&self, id: u32, rc: Rect) -> (usize, usize, usize) {
+    /// Where the drives show, how far they are scrolled as drawn now, and how far they scroll.
+    fn control_drives(&self, id: u32, rc: Rect) -> (Rect, f32, f32) {
         let state = &self.wid.controls;
         let y = drive_rect(rc, state.brightness.is_some(), 0).y;
         let reserved = if state.hardware_message.is_some() || state.audio_failed { 34.0 } else { 5.0 };
-        let count = ((rc.h - y - reserved) / 28.0).floor().max(1.0) as usize;
-        let max = state.drives.len().saturating_sub(count);
-        (state.drive_scroll.get(&id).copied().unwrap_or_default().min(max), count, max)
+        let count = ((rc.h - y - reserved) / DRIVE).floor().max(1.0) as usize;
+        let max = state.drives.len().saturating_sub(count) as f32 * DRIVE;
+        (Rect::new(0.0, y, rc.w, count as f32 * DRIVE), self.scrolled(id, max), max)
     }
 
-    pub(super) fn controls_can_scroll(&self, w: &Widget, delta: i16) -> bool {
+    /// The wheel over the drives, one a notch.
+    pub(super) fn controls_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let (width, height) = super::inner_dims(w);
-        let (offset, _, max) = self.control_drives(w.id, Rect::new(0.0, 0.0, width, height));
-        (delta < 0 && offset < max) || (delta > 0 && offset > 0)
-    }
-
-    pub(super) fn controls_scroll(&mut self, w: &Widget, by: i32) {
-        if by != 0 {
-            let (width, height) = super::inner_dims(w);
-            let (offset, _, max) = self.control_drives(w.id, Rect::new(0.0, 0.0, width, height));
-            self.wid.controls.drive_scroll.insert(w.id, offset.saturating_add_signed(by as isize).min(max));
-            self.widget_redraw();
-        }
+        let (_, _, max) = self.control_drives(w.id, Rect::new(0.0, 0.0, width, height));
+        self.wheel_widget(w.id, notches * DRIVE, max)
     }
 
     pub(super) fn controls_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -708,9 +704,11 @@ impl App {
             }
         }
         let bright = self.wid.controls.brightness.is_some();
-        let (offset, count, _) = self.control_drives(w.id, rc);
-        for (i, drive) in self.wid.controls.drives.iter().skip(offset).take(count).enumerate() {
-            parts.push((eject_rect(drive_rect(rc, bright, i)), Part::Drive(drive.id())));
+        let (view, off, _) = self.control_drives(w.id, rc);
+        for (i, drive) in self.wid.controls.drives.iter().enumerate() {
+            if let Some(at) = in_view(eject_rect(drive_rect(rc, bright, i).offset(0.0, -off)), view) {
+                parts.push((at, Part::Drive(drive.id())));
+            }
         }
         parts
     }
@@ -793,14 +791,20 @@ impl App {
                 self.text(dc, self.widget_label("wNoDrives"), Face::Text, 12.5, 400, 40.0, cy + 4.0, 0.0, rc.w - 56.0, look.fg2)?;
             }
         }
-        let (offset, count, max) = self.control_drives(w.id, rc);
-        for (i, drive) in state.drives.iter().skip(offset).take(count).enumerate() {
-            let row = drive_rect(rc, bright, i);
+        let (view, off, max) = self.control_drives(w.id, rc);
+        r::push_clip(dc, super::rf(view));
+        let drawn = state.drives.iter().enumerate().try_for_each(|(i, drive)| -> r::R<()> {
+            let row = drive_rect(rc, bright, i).offset(0.0, -off);
+            if in_view(row, view).is_none() {
+                return Ok(());
+            }
             self.text(dc, &format!("{}:  {}", drive.letter, drive.label), Face::Text, 12.0, 500, row.x, row.y + 16.0, 0.0, row.w - 65.0, look.fg)?;
-            self.widget_button(dc, self.widget_label("wEject"), eject_rect(row), self.widget_hot(w.id, Part::Drive(drive.id())), look)?;
-        }
-        if max > 0 {
-            let y = first.y + offset as f32 / max as f32 * ((count - 1) as f32 * 28.0);
+            self.widget_button(dc, self.widget_label("wEject"), eject_rect(row), self.widget_hot(w.id, Part::Drive(drive.id())), look)
+        });
+        r::pop_clip(dc);
+        drawn?;
+        if max > 0.0 {
+            let y = first.y + off / max * (view.h - DRIVE);
             r::fill_round(dc, r::rect(rc.w - 7.0, y + 3.0, 2.0, 18.0), 1.0, look.fg3)?;
         }
         if let Some(key) = message {

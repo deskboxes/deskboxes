@@ -1,6 +1,8 @@
 //! Short, interruptible transitions. Input changes targets, paint only samples them.
 use super::{App, Part, HOVER_S};
-use crate::app::ease_out;
+use crate::app::{ease_out, SCROLL_S};
+use crate::glide::Glide;
+use deskboxes_core::Rect;
 use std::time::Instant;
 
 #[derive(Clone, Copy)]
@@ -81,7 +83,61 @@ impl Hover {
     }
 }
 
+/// The part of `r` in `view`'s height (None: it is scrolled away).
+pub(super) fn in_view(r: Rect, view: Rect) -> Option<Rect> {
+    let (top, bottom) = (r.y.max(view.y), r.bottom().min(view.bottom()));
+    (bottom > top).then(|| Rect::new(r.x, top, r.w, bottom - top))
+}
+
+/// What scrolls in a widget (its list, its text): one `Glide` each, in DIPs.
 impl App {
+    /// How long a scroll takes: no time with "Smooth scrolling" off.
+    pub(crate) fn scroll_s(&self) -> f32 {
+        if self.settings.extras.smooth_scroll { SCROLL_S } else { 0.0 }
+    }
+
+    /// How far widget `id` is scrolled as drawn now, `max` at most.
+    pub(super) fn scrolled(&self, id: u32, max: f32) -> f32 {
+        self.wid.scroll.get(&id).map_or(0.0, Glide::shown).clamp(0.0, max.max(0.0))
+    }
+
+    /// Where it scrolls to.
+    pub(super) fn scrolled_to(&self, id: u32, max: f32) -> f32 {
+        self.wid.scroll.get(&id).map_or(0.0, Glide::to).clamp(0.0, max.max(0.0))
+    }
+
+    /// Scroll it to `to`.
+    pub(super) fn scroll_widget(&mut self, id: u32, to: f32) {
+        let s = self.scroll_s();
+        self.wid.scroll.entry(id).or_default().go(to, s);
+        if s > 0.0 {
+            self.anim_start(id, "scroll", s);
+        }
+        self.widget_redraw();
+    }
+
+    /// The wheel over it: `by` further down (up: less than 0). False: it can't go that way.
+    pub(super) fn wheel_widget(&mut self, id: u32, by: f32, max: f32) -> bool {
+        let at = self.scrolled_to(id, max);
+        let to = (at + by).clamp(0.0, max.max(0.0));
+        let goes = (to - at).abs() > 0.01;
+        if goes {
+            self.scroll_widget(id, to);
+        }
+        goes
+    }
+
+    /// Before a frame: what scrolls comes under a pointer that rests.
+    pub(crate) fn widgets_before_frame(&mut self) {
+        let moving = self.wid.scroll.values().any(Glide::moving);
+        // (Once more when it has stopped.)
+        if (moving || self.wid.scroll_moved) && self.wid.press.is_none() && self.pointer_over_us() {
+            let p = self.cursor_dip();
+            self.update_widget_hover_at(p);
+        }
+        self.wid.scroll_moved = moving;
+    }
+
     pub(super) fn set_widget_hover(&mut self, next: Option<(u32, Option<Part>)>) {
         let old = self.wid.hover.current;
         if old == next {

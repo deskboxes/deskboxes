@@ -5,6 +5,7 @@
 use super::{
     data::{post_widget, Got},
     gfx::Face,
+    motion::in_view,
     Look, Part,
 };
 use crate::app::App;
@@ -183,7 +184,6 @@ pub(super) struct State {
     gen: u64,
     worker: Option<(mpsc::Sender<Command>, Arc<Privacy>)>,
     snapshot: Snapshot,
-    scroll: HashMap<u32, usize>,
     /// The rows' small pictures on the graphics device.
     thumbs: std::cell::RefCell<HashMap<u64, r::Bitmap>>,
 }
@@ -227,7 +227,6 @@ impl State {
         } else if self.worker.take().is_some() {
             self.gen += 1;
             self.snapshot = Snapshot::default();
-            self.scroll.clear();
             self.thumbs.get_mut().clear();
         }
     }
@@ -722,26 +721,51 @@ fn row_h(row: &Row) -> f32 {
     if row.is_picture() { PICTURE_ROW } else { ROW }
 }
 
-/// The rows from `offset` that fit in `room` (one at least): which, and where.
-fn placed(rows: &[Row], offset: usize, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
-    let mut y = LIST_Y;
+/// The rows, scrolled by `off`, that show in `room` (the first and last maybe in part): which,
+/// and where.
+fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
+    let mut y = LIST_Y - off;
     let mut v = vec![];
-    for (i, row) in rows.iter().enumerate().skip(offset) {
+    for (i, row) in rows.iter().enumerate() {
         let h = row_h(row);
-        if y + h > LIST_Y + room && !v.is_empty() {
+        if y >= LIST_Y + room {
             break;
         }
-        v.push((i, Rect::new(12.0, y, rc.w - 24.0, h - 2.0)));
+        if y + h - 2.0 > LIST_Y {
+            v.push((i, Rect::new(12.0, y, rc.w - 24.0, h - 2.0)));
+        }
         y += h;
     }
     v
 }
 
-/// The furthest the list scrolls: from there on, all the rest fits.
-fn last_offset(rows: &[Row], room: f32) -> usize {
-    let mut left = room;
-    let fit = rows.iter().rev().take_while(|r| { left -= row_h(r); left >= 0.0 }).count();
-    rows.len() - fit.max(1).min(rows.len())
+/// How far to scroll for each row to be the first, up to where all the rest fits.
+fn stops(rows: &[Row], room: f32) -> Vec<f32> {
+    let all: f32 = rows.iter().map(row_h).sum();
+    let mut v = vec![0.0];
+    for row in rows {
+        let at = v[v.len() - 1];
+        if at + room >= all - 2.0 {
+            break;
+        }
+        v.push(at + row_h(row));
+    }
+    v
+}
+
+fn furthest(rows: &[Row], room: f32) -> f32 {
+    stops(rows, room).pop().unwrap_or_default()
+}
+
+/// How much a row partly out of view shows: less than three quarters of it, and it is gone (no
+/// piece of one is left at the edge).
+fn seen(at: Rect, view: Rect) -> f32 {
+    in_view(at, view).map_or(0.0, |r| (4.0 * r.h / at.h - 3.0).clamp(0.0, 1.0))
+}
+
+/// Where the rows show.
+fn list_view(rc: Rect, room: f32) -> Rect {
+    Rect::new(0.0, LIST_Y, rc.w, room)
 }
 
 /// The button that opens the history with a search field.
@@ -760,22 +784,33 @@ impl App {
         }
     }
 
-    fn clip_offset(&self, w: &Widget, h: f32) -> (usize, usize) {
+    /// The room its rows have in a widget `h` tall, and how far they scroll.
+    fn clip_room(&self, h: f32) -> (f32, f32) {
         let s = &self.wid.clip.snapshot;
-        let max = last_offset(&s.rows, list_room(h, s.message.is_some()));
-        (self.wid.clip.scroll.get(&w.id).copied().unwrap_or_default().min(max), max)
+        let room = list_room(h, s.message.is_some());
+        (room, furthest(&s.rows, room))
     }
 
-    pub(super) fn clip_can_scroll(&self, w: &Widget, delta: i16) -> bool {
-        let (offset, max) = self.clip_offset(w, super::inner_dims(w).1);
-        !self.clip_hidden() && ((delta < 0 && offset < max) || (delta > 0 && offset > 0))
+    /// The wheel over the list, a row a notch.
+    pub(super) fn clip_wheel(&mut self, w: &Widget, notches: f32) -> bool {
+        let (room, max) = self.clip_room(super::inner_dims(w).1);
+        let at = self.scrolled_to(w.id, max);
+        let by = if notches.fract() == 0.0 {
+            // (Whole notches: on to where a row begins.)
+            let stops = stops(&self.wid.clip.snapshot.rows, room);
+            let i = if notches > 0.0 { stops.partition_point(|s| *s <= at + 0.5) as f32 - 1.0 } else { stops.partition_point(|s| *s < at - 0.5) as f32 };
+            stops[(i + notches).clamp(0.0, (stops.len() - 1) as f32) as usize] - at
+        } else {
+            notches * ROW
+        };
+        !self.clip_hidden() && self.wheel_widget(w.id, by, max)
     }
 
-    pub(super) fn clip_scroll(&mut self, w: &Widget, by: i32) {
-        if by != 0 {
-            let (offset, max) = self.clip_offset(w, super::inner_dims(w).1);
-            self.wid.clip.scroll.insert(w.id, offset.saturating_add_signed(by as isize).min(max));
-            self.widget_redraw();
+    /// Every list of them back at its start.
+    fn clip_home(&mut self) {
+        let ids: Vec<u32> = self.shown_widgets().filter(|w| w.kind == "clipboard").map(|w| w.id).collect();
+        for id in ids {
+            self.scroll_widget(id, 0.0);
         }
     }
 
@@ -784,10 +819,12 @@ impl App {
             return vec![];
         }
         let s = &self.wid.clip.snapshot;
-        let (offset, _) = self.clip_offset(w, rc.h);
+        let (room, max) = self.clip_room(rc.h);
         let mut parts = Vec::new();
-        for (i, at) in placed(&s.rows, offset, rc, list_room(rc.h, s.message.is_some())) {
+        for (i, at) in placed(&s.rows, self.scrolled(w.id, max), rc, room) {
             let row = &s.rows[i];
+            let view = list_view(rc, room);
+            let Some(at) = in_view(at, view).filter(|_| seen(at, view) > 0.0) else { continue };
             parts.push((Rect::new(at.right() - 24.0, at.y, 24.0, at.h), Part::Clip(row.id, true)));
             parts.push((Rect::new(at.x, at.y, at.w - 24.0, at.h), Part::Clip(row.id, false)));
         }
@@ -866,11 +903,11 @@ impl App {
         let action = match part {
             Part::Tool(1) => return self.quick_paste_open(None),
             Part::Tool(0) => {
-                self.wid.clip.scroll.clear();
+                self.clip_home();
                 Command::Clear
             }
             Part::Clip(id, false) if !self.clip_hidden() => {
-                self.wid.clip.scroll.clear();
+                self.clip_home();
                 Command::Restore(id)
             }
             Part::Clip(id, true) if !self.clip_hidden() => Command::Pin(id),
@@ -879,6 +916,54 @@ impl App {
         if let Some((worker, _)) = &self.wid.clip.worker {
             let _ = worker.send(action);
         }
+    }
+
+    fn paint_clip_rows(&self, dc: &Dc, w: &Widget, rc: Rect, off: f32, room: f32, look: &Look) -> r::R<()> {
+        let (snapshot, small) = (&self.wid.clip.snapshot, rc.w < 200.0);
+        for (i, at) in placed(&snapshot.rows, off, rc, room) {
+            let row = &snapshot.rows[i];
+            let alpha = seen(at, list_view(rc, room));
+            if alpha <= 0.0 {
+                continue;
+            }
+            if alpha < 1.0 {
+                r::push_layer(dc, super::rf(at), alpha)?;
+            }
+            let drawn = self.paint_clip_row(dc, w, row, at, small, look);
+            if alpha < 1.0 {
+                r::pop_layer(dc);
+            }
+            drawn?;
+        }
+        Ok(())
+    }
+
+    fn paint_clip_row(&self, dc: &Dc, w: &Widget, row: &Row, at: Rect, small: bool, look: &Look) -> r::R<()> {
+        let mid = at.y + at.h / 2.0;
+        let over = self.widget_hot(w.id, Part::Clip(row.id, false));
+        if over > 0.0 || row.pinned {
+            let base = if row.pinned { super::gfx::alpha(look.accent, 0.1) } else { super::gfx::alpha(look.line, 0.0) };
+            r::fill_round(dc, super::rf(at), 6.0, super::gfx::mix(base, look.line, over))?;
+        }
+        let ink = if row.pinned { look.accent } else { look.fg2 };
+        // A picture shows itself (the small widget has no room for its name too), a file its
+        // icon; a text needs neither there.
+        let pad = if row.is_picture() {
+            let w = if small { at.w - 34.0 } else { 64.0 };
+            self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), ink)?;
+            if small { at.w } else { 78.0 }
+        } else if small && row.kind == Kind::Text {
+            5.0
+        } else {
+            self.clip_mark(dc, row, Rect::new(at.x + 4.0, mid - 10.0, 20.0, 20.0), ink)?;
+            31.0
+        };
+        if pad < at.w {
+            self.text(dc, &self.clip_label(row), Face::Text, 12.5, 400, at.x + pad, mid + 4.5, 0.0, at.w - pad - 28.0, look.fg)?;
+        }
+        let ink = super::gfx::mix(if row.pinned { look.accent } else { look.fg3 }, look.fg, self.widget_hot(w.id, Part::Clip(row.id, true)));
+        self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, mid, ink)?;
+        Ok(())
     }
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -897,43 +982,18 @@ impl App {
         if snapshot.rows.is_empty() {
             return self.widget_empty(dc, "\u{E8C8}", snapshot.message.unwrap_or("wClipEmpty"), rc, look);
         }
-        let room = list_room(rc.h, snapshot.message.is_some());
-        let (offset, max) = self.clip_offset(w, rc.h);
-        let small = rc.w < 200.0;
-        for (i, at) in placed(&snapshot.rows, offset, rc, room) {
-            let row = &snapshot.rows[i];
-            let mid = at.y + at.h / 2.0;
-            let over = self.widget_hot(w.id, Part::Clip(row.id, false));
-            if over > 0.0 || row.pinned {
-                let base = if row.pinned { super::gfx::alpha(look.accent, 0.1) } else { super::gfx::alpha(look.line, 0.0) };
-                r::fill_round(dc, super::rf(at), 6.0, super::gfx::mix(base, look.line, over))?;
-            }
-            let ink = if row.pinned { look.accent } else { look.fg2 };
-            // A picture shows itself (the small widget has no room for its name too), a file its
-            // icon; a text needs neither there.
-            let pad = if row.is_picture() {
-                let w = if small { at.w - 34.0 } else { 64.0 };
-                self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), ink)?;
-                if small { at.w } else { 78.0 }
-            } else if small && row.kind == Kind::Text {
-                5.0
-            } else {
-                self.clip_mark(dc, row, Rect::new(at.x + 4.0, mid - 10.0, 20.0, 20.0), ink)?;
-                31.0
-            };
-            if pad < at.w {
-                self.text(dc, &self.clip_label(row), Face::Text, 12.5, 400, at.x + pad, mid + 4.5, 0.0, at.w - pad - 28.0, look.fg)?;
-            }
-            let ink = super::gfx::mix(if row.pinned { look.accent } else { look.fg3 }, look.fg, self.widget_hot(w.id, Part::Clip(row.id, true)));
-            self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, mid, ink)?;
-        }
+        let (room, max) = self.clip_room(rc.h);
+        let off = self.scrolled(w.id, max);
+        r::push_clip(dc, super::rf(list_view(rc, room)));
+        let drawn = self.paint_clip_rows(dc, w, rc, off, room, look);
+        r::pop_clip(dc);
+        drawn?;
         self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), self.widget_hot(w.id, Part::Tool(0)), look)?;
         if let Some(message) = snapshot.message {
             self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 63.0, rc.w - 24.0, 28.0), look)?;
         }
-        if max > 0 {
-            let ratio = offset as f32 / max as f32;
-            let y = LIST_Y + ratio * (room - 18.0);
+        if max > 0.0 {
+            let y = LIST_Y + off / max * (room - 18.0);
             r::fill_round(dc, r::rect(rc.w - 7.0, y, 2.0, 18.0), 1.0, look.fg3)?;
         }
         Ok(())
@@ -958,19 +1018,29 @@ mod tests {
             for message in [false, true] {
                 let room = list_room(height, message);
                 let end = if message { height - 63.0 } else { clear_rect(rc).y };
-                let last = last_offset(&mixed, room);
-                for offset in 0..=last {
-                    let v = placed(&mixed, offset, rc, room);
+                let (last, view) = (furthest(&mixed, room), list_view(rc, room));
+                assert!(view.bottom() <= end, "{height} {message}");
+                for off in 0..=last as i32 {
+                    let v = placed(&mixed, off as f32, rc, room);
                     assert!(!v.is_empty() && v.iter().zip(&v[1..]).all(|(a, b)| a.1.bottom() <= b.1.y));
-                    assert!(v.last().unwrap().1.bottom() <= end || v.len() == 1, "{height} {message} {offset}");
+                    // It begins with a row, and what is pressed is in its room.
+                    assert!(v[0].1.y <= view.y + 2.0, "{height} {message} {off}");
+                    assert!(v.iter().filter_map(|(_, r)| in_view(*r, view)).all(|r| r.y >= view.y && r.bottom() <= end));
                 }
-                // Scrolled to its end, the last one is there; one before, not all are.
-                assert_eq!(placed(&mixed, last, rc, room).last().unwrap().0, 19);
-                assert_ne!(placed(&mixed, last - 1, rc, room).last().unwrap().0, 19);
+                // Scrolled to its end, the last one is there, whole; a row before, it is not.
+                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && r.bottom() <= view.bottom() + 0.01);
+                let stops = stops(&mixed, room);
+                assert!(whole(last) && !whole(stops[stops.len() - 2]));
+                // At each stop the first row is whole, and one hardly in view is not drawn.
+                for off in stops {
+                    let v = placed(&mixed, off, rc, room);
+                    assert_eq!(v[0].1.y, view.y);
+                    assert!(v.iter().all(|(_, r)| seen(*r, view) == 0.0 || r.bottom() - view.bottom() < r.h / 4.0));
+                }
             }
         }
-        assert_eq!(last_offset(&mixed[..2], list_room(344.0, false)), 0);
-        assert_eq!(last_offset(&[], 100.0), 0);
+        assert_eq!(furthest(&mixed[..2], list_room(344.0, false)), 0.0);
+        assert_eq!(furthest(&[], 100.0), 0.0);
     }
 
     #[test]

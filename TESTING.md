@@ -62,6 +62,12 @@ behind the window shows). `DESKBOXES_DRAW_WALLPAPER=1` makes the desktop draw it
 `DESKBOXES_LIVE_GLASS=1` with `--see-through` takes that wallpaper for a live one: the glass is the
 compositor's, the blurred copy over it until the log says `live glass on screen`.
 
+Motion is looked at frame by frame. In a Debug build `DBX_FRAMES=<folder>|x|y|width|height|from ms`
+saves that part of every frame drawn, and logs where quick paste and the Space preview are scrolled
+in each (`FRAME`). `python tools\checks\frames.py <folder> x y w h` says for each frame how far the
+part moved and how its brightness changed: a glide moves a little in every frame, a flash shows as a
+step in brightness.
+
 Fixtures: `target\debug\fixture-gen.exe create <dir> 1000 [--public <dir2> --dups 10]`
 creates them, and `... remove <dir>` deletes exactly what was created. The tool refuses Desktop
 folders.

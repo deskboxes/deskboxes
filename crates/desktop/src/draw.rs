@@ -457,6 +457,7 @@ impl App {
         self.step_search_change();
         self.step_blend(t);
         self.update_highlights(t);
+        self.widgets_before_frame();
         let cover_tick = self.views.covers.fx.get_mut().tick();
         let full = crate::anim::take_full();
         let damage = std::mem::take(&mut self.wid.damage);
@@ -636,6 +637,8 @@ impl App {
                 false
             }
         };
+        #[cfg(debug_assertions)]
+        self.record_frame();
         let first_frame = self.stats.draw_ms_last == 0.0;
         self.stats.draw_ms_last = t.elapsed().as_secs_f64() * 1000.0;
         if first_frame {
@@ -759,6 +762,35 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// (Tests: `DBX_FRAMES` = "folder|x|y|width|height|from": every frame drawn from `from` ms after
+    /// the first on, that part of it (DIPs) as pixels, named by its time: what moves is looked at
+    /// frame by frame, `tools/checks/frames.py`.)
+    #[cfg(debug_assertions)]
+    fn record_frame(&self) {
+        static TO: std::sync::OnceLock<Option<(std::path::PathBuf, [f32; 5], Instant)>> = std::sync::OnceLock::new();
+        let to = TO.get_or_init(|| {
+            let v = std::env::var("DBX_FRAMES").ok()?;
+            let mut v = v.split('|');
+            let dir = v.next()?.into();
+            let mut n = || v.next()?.parse::<f32>().ok();
+            Some((dir, [n()?, n()?, n()?, n()?, n()?], Instant::now()))
+        });
+        let Some((dir, [x, y, w, h, from], t0)) = to else { return };
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        if ms < *from {
+            return;
+        }
+        let (w, h) = ((w * self.scale) as u32, (h * self.scale) as u32);
+        match self.gpu.render_pixels(w, h, self.scale, (*x, *y), |dc| self.paint(dc)) {
+            Ok(px) => {
+                let mut out = w.to_le_bytes().to_vec();
+                out.extend(px);
+                let _ = std::fs::write(dir.join(format!("{:09.2}.bgra", ms)), out);
+            }
+            Err(e) => log::warn!("a frame not recorded: {e}"),
+        }
     }
 
     /// The same ghost as pixels, for a drag over other apps (Windows draws it there): width,

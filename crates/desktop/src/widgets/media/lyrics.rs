@@ -9,7 +9,8 @@ use super::super::data::{enc, post_widget, Got};
 use super::super::gfx::{alpha, faded, Face};
 use super::super::{on, size_of, Look};
 use super::{unix_ms, Playing};
-use crate::app::{ease_out, App};
+use crate::app::App;
+use crate::glide::Glide;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render as r;
 use serde_json::Value;
@@ -53,8 +54,22 @@ pub struct Lyrics {
     song: Option<(String, Instant)>,
     /// The line shown now (of which song).
     at: (String, Option<usize>),
-    /// Turned to by the wheel: which line, and when.
-    look: Option<(usize, Instant)>,
+    /// The line lit and the line in the middle, each on its way to the next (-1: before the first).
+    lit: Glide,
+    view: Glide,
+    /// Since when the wheel has turned them away from the song.
+    look: Option<Instant>,
+}
+
+/// Further than this many lines away (another part of the song): shown there, not swept to.
+const FAR: f32 = 6.0;
+
+/// The words go on to line `to`, in `seconds`.
+fn turn(g: &mut Glide, to: f32, seconds: f32) {
+    if (g.shown() - to).abs() > FAR {
+        *g = Glide::at(to - (to - g.shown()).signum());
+    }
+    g.go(to, seconds);
 }
 
 /// How long the wheel's place in the words is kept.
@@ -328,6 +343,8 @@ impl App {
             }
         });
         if show.is_empty() {
+            // (Seen again later, they are at the line sung then at once.)
+            self.wid.media.lyrics.at = Default::default();
             return None;
         }
         let n = self.wid.media.now.clone()?;
@@ -368,22 +385,37 @@ impl App {
         }
         let Some(Words::Lines(lines) | Words::Loose(lines)) = s.kept.get(&n.track_key).cloned() else { return None };
         // (Looked around with the wheel long enough ago: back to where the song is.)
-        let back = s.look.map(|(_, t)| t + LOOK);
-        if back.is_some_and(|t| now >= t) {
+        let back = s.look.map(|t| t + LOOK);
+        let moves = show.iter().any(|(_, m)| *m);
+        let seconds = if moves { TURN_S } else { 0.0 };
+        let mut moved = back.is_some_and(|t| now >= t);
+        if moved {
             s.look = None;
-            for (id, _) in &show {
-                self.wid.damage.insert(*id);
-            }
+            let to = s.lit.to().max(0.0);
+            turn(&mut s.view, to, seconds);
         }
         let back = back.filter(|t| now < *t);
         let pos = self.song_pos(&n);
         let at = (n.track_key.clone(), line_at(&lines, pos));
-        if self.wid.media.lyrics.at != at {
-            let turned = self.wid.media.lyrics.at.0 == at.0;
-            self.wid.media.lyrics.at = at.clone();
-            for (id, moves) in show {
+        let s = &mut self.wid.media.lyrics;
+        if s.at != at {
+            let line = at.1.map_or(-1.0, |i| i as f32);
+            if s.at.0 == at.0 {
+                turn(&mut s.lit, line, seconds);
+                if s.look.is_none() {
+                    turn(&mut s.view, line.max(0.0), seconds);
+                }
+            } else {
+                // (Just here: at the line sung now, at once.)
+                (s.lit, s.view) = (Glide::at(line), Glide::at(line.max(0.0)));
+            }
+            s.at = at.clone();
+            moved = true;
+        }
+        if moved {
+            for (id, _) in show {
                 self.wid.damage.insert(id);
-                if turned && moves {
+                if moves {
                     self.reply_animation(id, TURN, TURN_S);
                 }
             }
@@ -392,16 +424,20 @@ impl App {
         [next, back].into_iter().flatten().min()
     }
 
-    /// The wheel over the words, `by` lines on (down) or back: they stay there for a moment.
-    pub(in crate::widgets) fn lyrics_scroll(&mut self, w: &Widget, by: i32) -> bool {
+    /// The wheel over the words, a line a notch: they stay there for a moment.
+    pub(in crate::widgets) fn lyrics_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let Some(Words::Lines(lines) | Words::Loose(lines)) = self.words().filter(|_| wanted(w)) else { return false };
-        let last = lines.len().saturating_sub(1);
-        let now = self.wid.media.now.as_ref().and_then(|n| line_at(lines, self.song_pos(n))).unwrap_or(0);
-        if by != 0 {
-            let at = self.wid.media.lyrics.look.map_or(now, |l| l.0);
-            self.wid.media.lyrics.look = Some((at.saturating_add_signed(by as isize).min(last), Instant::now()));
-            self.widget_changed();
+        let last = lines.len().saturating_sub(1) as f32;
+        let seconds = self.scroll_s();
+        let s = &mut self.wid.media.lyrics;
+        s.look = Some(Instant::now());
+        s.view.go((s.view.to() + notches).clamp(0.0, last), seconds);
+        // (Every widget with the words shows the same place in them.)
+        let ids: Vec<u32> = self.shown_widgets().filter(|w| wanted(w)).map(|w| w.id).collect();
+        for id in ids {
+            self.anim_start(id, "scroll", seconds);
         }
+        self.widget_changed();
         true
     }
 
@@ -425,7 +461,7 @@ impl App {
 
     /// The words in `at`: the line sung now bright, those around it quiet, all going up as the
     /// song goes on. Or why there are none.
-    pub(super) fn paint_lyrics(&self, dc: &r::Dc, w: &Widget, at: Rect, look: &Look) -> r::R<()> {
+    pub(super) fn paint_lyrics(&self, dc: &r::Dc, at: Rect, look: &Look) -> r::R<()> {
         let Some(n) = self.wid.media.now.as_ref() else { return Ok(()) };
         let (lines, loose) = match self.words() {
             Some(Words::Lines(l)) => (l, false),
@@ -466,12 +502,20 @@ impl App {
         let height = |i: usize| para(i).map_or(20.0, |l| r::text_height(&l));
         // The line sung now, a little above the middle.
         let place = |i: usize| at.y + at.h * 0.44 - height(i) / 2.0;
-        let sung = line_at(lines, self.song_pos(n));
-        let look_at = self.wid.media.lyrics.look.map(|l| l.0.min(lines.len() - 1));
-        let cur = look_at.or(sung).unwrap_or(0);
-        let t = if self.moves(w) && cur > 0 && look_at.is_none() { ease_out(self.anim_t(w.id, TURN)) } else { 1.0 };
-        let from = if t < 1.0 { place(cur - 1) + height(cur - 1) + GAP } else { place(cur) };
-        let mut top = from + (place(cur) - from) * t;
+        let s = &self.wid.media.lyrics;
+        let (sung, seen) = if s.at.0 == n.track_key {
+            (s.lit.shown(), s.view.shown())
+        } else {
+            // (Not looked at yet by the clock.)
+            let i = line_at(lines, self.song_pos(n));
+            (i.map_or(-1.0, |i| i as f32), i.unwrap_or(0) as f32)
+        };
+        let seen = seen.clamp(0.0, (lines.len() - 1) as f32);
+        // Between two lines: as much of the way from where this one stands to where the next does.
+        let (cur, part) = (seen as usize, seen.fract());
+        let here = place(cur);
+        let next = if part > 0.0 && cur + 1 < lines.len() { place(cur + 1) - height(cur) - GAP } else { here };
+        let mut top = here + (next - here) * part;
         if loose {
             // (With no line to follow, no empty room before the first or after the last.)
             let tall = |v: &mut dyn Iterator<Item = usize>| {
@@ -488,12 +532,7 @@ impl App {
         }
         let draw = |i: usize, y: f32| -> r::R<()> {
             // (The one before dims as this one lights up. Guessed times light none.)
-            let lit = match sung {
-                _ if loose => 0.6,
-                Some(s) if i == s => t,
-                Some(s) if i + 1 == s => 1.0 - t,
-                _ => 0.0,
-            };
+            let lit = if loose { 0.6 } else { (1.0 - (i as f32 - sung).abs()).max(0.0) };
             para(i).map_or(Ok(()), |l| r::draw_text(dc, &l, at.x, y, alpha(look.fg, 0.45 + 0.55 * lit)))
         };
         faded(dc, at, 22.0, true, true, || {
@@ -537,6 +576,20 @@ mod tests {
         let l = read("[00:03.00]a\n[00:08.00]\n[00:11.00]b");
         assert_eq!([0, 2_999, 3_000, 9_000, 11_000, 500_000].map(|p| line_at(&l, p)), [None, None, Some(0), Some(0), Some(1), Some(1)]);
         assert_eq!(line_at(&[], 5), None);
+    }
+
+    #[test]
+    fn another_part_of_the_song_is_not_swept_to() {
+        // The next line: on from this one.
+        let mut g = Glide::at(4.0);
+        turn(&mut g, 5.0, TURN_S);
+        assert!(g.shown() < 4.5 && g.moving() && g.to() == 5.0);
+        // Forty lines on (or back): the last step only, not line by line through all of them.
+        for (from, to, near) in [(4.0, 44.0, 43.0..44.0), (44.0, 4.0, 4.0..5.01)] {
+            let mut g = Glide::at(from);
+            turn(&mut g, to, TURN_S);
+            assert!(near.contains(&g.shown()) && g.to() == to, "{}", g.shown());
+        }
     }
 
     #[test]

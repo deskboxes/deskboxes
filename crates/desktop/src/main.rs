@@ -57,6 +57,7 @@ mod above;
 mod ahead;
 mod folderbox;
 mod gallery;
+mod glide;
 mod guard;
 mod update;
 mod search;

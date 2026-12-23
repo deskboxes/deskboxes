@@ -137,6 +137,35 @@ impl Timeline {
     }
 }
 
+/// The song an app says it plays. It can say so in parts (the title, then the artist, the album
+/// last): only another song starts at its beginning, not one whose details are still coming.
+#[derive(Default)]
+struct Song {
+    title: String,
+    artist: String,
+    /// Since when (ms since 1970).
+    since: i64,
+}
+
+/// How long after its title a song's artist may come.
+const DETAILS_MS: i64 = 3_000;
+
+impl Song {
+    /// The app says this now. Whether it is another song than before.
+    fn says(&mut self, title: &str, artist: &str, now: i64) -> bool {
+        let known = !self.title.is_empty();
+        let late = title == self.title && (self.artist.is_empty() || now - self.since < DETAILS_MS);
+        let same = title == self.title && artist == self.artist;
+        (self.title, self.artist) = (title.into(), artist.into());
+        // (Nothing said for a moment, or for the first time: not another one either.)
+        let other = known && !same && !late && !title.is_empty();
+        if other || !known {
+            self.since = now;
+        }
+        other
+    }
+}
+
 const TRACK_CHANGE: &str = "media track";
 const ART_CHANGE: &str = "media cover";
 
@@ -265,6 +294,7 @@ struct Watcher {
     props_at: i64,
     last: Option<Playing>,
     timeline: Timeline,
+    song: Song,
     text: (String, String),
     art_key: String,
     /// The cover shown, by its bytes (0: none; None: not known).
@@ -517,8 +547,10 @@ impl Watcher {
                 let artist = if artist.is_empty() { p.AlbumArtist().map(|h| h.to_string()).unwrap_or_default() } else { artist };
                 let key = format!("{sid}|{title}|{artist}|{}", p.AlbumTitle().map(|h| h.to_string()).unwrap_or_default());
                 let new_song = key != self.art_key;
-                if new_song {
+                if self.song.says(&title, &artist, now) {
                     self.timeline.track_changed = true;
+                }
+                if new_song {
                     self.art_key = key;
                     self.art_again = COVER_AGAIN.iter().map(|d| t + *d).collect();
                 }
@@ -545,7 +577,8 @@ impl Watcher {
         };
         let mut np = Playing {
             app, title: self.text.0.clone(), artist: self.text.1.clone(),
-            track_key: self.art_key.clone(), ..Default::default()
+            // (Without the album: it can come later, and is no other song.)
+            track_key: format!("{sid}|{}|{}", self.text.0, self.text.1), ..Default::default()
         };
         if let Ok(pi) = s.GetPlaybackInfo() {
             let was = self.last.as_ref().is_some_and(|l| l.playing);
@@ -911,7 +944,7 @@ impl App {
         };
         let ly = lay(w, rc, n);
         if let Some(at) = ly.words {
-            self.paint_lyrics(dc, w, at, look)?;
+            self.paint_lyrics(dc, at, look)?;
         }
         if let Some(a) = ly.art {
             let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
@@ -1063,6 +1096,35 @@ mod tests {
         let mut again = sample(154_421, 6_000);
         clock.sync(&mut again, 6_100);
         assert_eq!(again.position(6_100), 154_521);
+    }
+
+    /// What the watcher does with each look: (title, artist, position, its time stamp, the clock).
+    fn played(looks: &[(&str, &str, i64, i64, i64)]) -> Vec<i64> {
+        let (mut clock, mut song) = (Timeline::default(), Song::default());
+        looks
+            .iter()
+            .map(|&(title, artist, pos, at, now)| {
+                clock.track_changed |= song.says(title, artist, now);
+                let mut n = Playing { playing: true, pos, at, end: 200_000, ..Default::default() };
+                clock.sync(&mut n, now);
+                n.position(now)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn details_that_come_later_do_not_restart_the_song() {
+        // Deskboxes starts in the middle of a song. Its artist comes a second after its title.
+        assert_eq!(played(&[("Song", "", 90_000, 1_000, 11_000), ("Song", "Artist", 90_000, 1_000, 12_000)]), [100_000, 101_000]);
+        // Its title comes late: the first look finds nothing said yet.
+        assert_eq!(played(&[("", "", 90_000, 1_000, 11_000), ("Song", "Artist", 90_000, 1_000, 12_000)]), [100_000, 101_000]);
+        // Another song that starts with the last one's offset still starts anew, once: its own
+        // artist half a second later does not start it again.
+        assert_eq!(played(&[("Song", "Artist", 90_000, 1_000, 11_000), ("Next", "Artist", 90_000, 1_000, 15_000), ("Next", "Other", 90_000, 1_000, 15_500)]), [100_000, 0, 500]);
+        // The same title by somebody else, later on, is another song.
+        assert_eq!(played(&[("Song", "One", 90_000, 1_000, 11_000), ("Song", "Two", 90_000, 1_000, 15_000)]), [100_000, 0]);
+        // Nothing said for a moment.
+        assert_eq!(played(&[("Song", "One", 90_000, 1_000, 11_000), ("", "", 90_000, 1_000, 12_000), ("Song", "One", 90_000, 1_000, 13_000)]), [100_000, 101_000, 102_000]);
     }
 
     #[test]

@@ -223,6 +223,28 @@ impl App {
         self.quick = None;
         self.peek = None;
     }
+
+    /// Something in one of these windows began to glide: frames until it is there.
+    pub(crate) fn panes_glide(&self) {
+        let quick = self.quick.as_ref().filter(|q| q.moving()).map(|q| q.win.hwnd);
+        let peek = self.peek.as_ref().filter(|p| p.moving()).map(|p| p.win.hwnd);
+        crate::anim::pane_frames(quick.or(peek).map_or(0, crate::anim::monitor_of));
+    }
+
+    /// A frame while something in one of these windows glides.
+    pub(crate) fn panes_frame(&mut self) {
+        // (Asked before drawing: the last one is drawn where it stands still.)
+        self.panes_glide();
+        if self.quick.is_some() {
+            self.quick_draw();
+        }
+        if self.peek.is_some() {
+            self.peek_draw();
+        }
+        if let Some(p) = self.peek.as_mut() {
+            p.settle();
+        }
+    }
 }
 
 /// A mouse message's point, DIPs.

@@ -9702,9 +9702,15 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 /// `None` = App busy (re-entered) or unhandled → DefWindowProc.
 unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESULT>> {
     // A native editor frame can arrive inside a modal loop, while App is borrowed.
-    if m == WM_APP_DRAW && w.0 == 1 {
+    if m == WM_APP_DRAW && w.0 == crate::anim::EDITOR {
         if crate::anim::take_editor_frame() {
             crate::widgets::widget_edit_frame();
+        }
+        return Some(Some(LRESULT(0)));
+    }
+    if m == WM_APP_DRAW && w.0 == crate::anim::PANE {
+        if crate::anim::take_pane_frame() {
+            with(|app| app.panes_frame());
         }
         return Some(Some(LRESULT(0)));
     }

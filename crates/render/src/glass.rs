@@ -142,6 +142,34 @@ fn cut(g: &Glass, within: &RectF, scale: f32) -> (RectF, [f32; 4]) {
     (m, [at(l, t), at(r, t), at(r, b), at(l, b)])
 }
 
+/// Which of the panes showing `have` to use for each of `want`, in its order: one already showing
+/// that very glass, else one nothing else wants, else (None) a new one. None: each as it is.
+fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
+    let same = |a: &Glass, b: &Glass| a.r == b.r && a.clip == b.clip && a.rad == b.rad && a.blur == b.blur && a.mask == b.mask;
+    let mut free = vec![true; have.len()];
+    let take = |at: Option<usize>, free: &mut Vec<bool>| {
+        if let Some(at) = at {
+            free[at] = false;
+        }
+        at
+    };
+    // (Its own place first: most do not move.)
+    let mut pick: Vec<Option<usize>> = want
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let at = have.get(i).filter(|h| free[i] && same(h, w)).map(|_| i).or_else(|| (0..have.len()).find(|&j| free[j] && same(have[j], w)));
+            take(at, &mut free)
+        })
+        .collect();
+    for (i, p) in pick.iter_mut().enumerate().filter(|(_, p)| p.is_none()) {
+        // (One moved: the pane that was at its place, else any.)
+        let at = free.get(i).copied().unwrap_or(false).then_some(i).or_else(|| free.iter().position(|f| *f));
+        *p = take(at, &mut free);
+    }
+    (have.len() != want.len() || pick.iter().enumerate().any(|(a, b)| Some(a) != *b)).then_some(pick)
+}
+
 /// The blurred panes behind a window's surface.
 pub struct LiveGlass {
     comp: Compositor,
@@ -281,6 +309,44 @@ impl LiveGlass {
         Ok(())
     }
 
+    /// As many panes as `want`, in its order, each with the glass it already shows: a widget let go
+    /// of goes from on top of all the others to its place among them, and each of those would else
+    /// be given its neighbour's place, a frame before or after the surface over it is drawn so.
+    fn sort(&self, panes: &mut Vec<Pane>, want: &[Glass], scale: f32, within: RectF) -> R<()> {
+        let Some(order) = same_first(&panes.iter().map(|p| &p.at).collect::<Vec<_>>(), want) else { return Ok(()) };
+        let children = self.root.Children()?;
+        let mut old: Vec<Option<Pane>> = std::mem::take(panes).into_iter().map(Some).collect();
+        let mut top = None;
+        for (at, g) in order.into_iter().zip(want) {
+            let (p, there) = match at.and_then(|i| Some((i, old[i].take()?))) {
+                // (One that is still above those before it stays where it is.)
+                Some((i, p)) if top.is_none_or(|t| i > t) => {
+                    top = Some(i);
+                    (p, true)
+                }
+                Some((_, p)) => {
+                    children.Remove(&p.sprite)?;
+                    (p, false)
+                }
+                None => {
+                    let (sprite, clip) = self.pane()?;
+                    self.apply(&sprite, &clip, g, scale, within, true)?;
+                    (Pane { at: g.clone(), sprite, clip }, false)
+                }
+            };
+            match panes.last() {
+                _ if there => {}
+                Some(under) => children.InsertAbove(&p.sprite, &under.sprite)?,
+                None => children.InsertAtBottom(&p.sprite)?,
+            }
+            panes.push(p);
+        }
+        for p in old.into_iter().flatten() {
+            children.Remove(&p.sprite)?;
+        }
+        Ok(())
+    }
+
     /// Show `want` (DIPs at `scale`, in a window `within`), lowest first, and no others.
     pub(crate) fn set(&self, want: &[Glass], scale: f32, within: RectF) -> R<()> {
         let mut p = self.panes.borrow_mut();
@@ -288,38 +354,24 @@ impl LiveGlass {
         let scale_changed = *cur_scale != scale;
         let rescaled = scale_changed || *cur_within != within;
         let mut prune_masks = panes.len() > want.len();
-        if panes.len() > want.len() {
-            let children = self.root.Children()?;
-            while panes.len() > want.len() {
-                let x = panes.last().unwrap();
-                children.Remove(&x.sprite)?;
-                panes.pop();
-            }
-        }
-        for (i, g) in want.iter().enumerate() {
-            if let Some(x) = panes.get_mut(i) {
-                // Hover and desktop focus often change only opacity. Leave
-                // the surface, placement and clip alone throughout the fade.
-                if !rescaled && x.at.r == g.r && x.at.clip == g.clip && x.at.rad == g.rad
-                    && x.at.blur == g.blur && x.at.mask == g.mask
-                {
-                    if x.at.opacity != g.opacity {
-                        x.sprite.SetOpacity(g.opacity)?;
-                        x.at.opacity = g.opacity;
-                    }
-                    continue;
+        self.sort(panes, want, scale, within)?;
+        for (x, g) in panes.iter_mut().zip(want) {
+            // Hover and desktop focus often change only opacity. Leave
+            // the surface, placement and clip alone throughout the fade.
+            if !rescaled && x.at.r == g.r && x.at.clip == g.clip && x.at.rad == g.rad
+                && x.at.blur == g.blur && x.at.mask == g.mask
+            {
+                if x.at.opacity != g.opacity {
+                    x.sprite.SetOpacity(g.opacity)?;
+                    x.at.opacity = g.opacity;
                 }
-                let mask_changed = x.at.mask != g.mask;
-                prune_masks |= mask_changed;
-                let rebrush = x.at.blur != g.blur || scale_changed || mask_changed;
-                self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
-                x.at = g.clone();
-            } else {
-                let (sprite, clip) = self.pane()?;
-                self.apply(&sprite, &clip, g, scale, within, true)?;
-                self.root.Children()?.InsertAtTop(&sprite)?;
-                panes.push(Pane { at: g.clone(), sprite, clip });
+                continue;
             }
+            let mask_changed = x.at.mask != g.mask;
+            prune_masks |= mask_changed;
+            let rebrush = x.at.blur != g.blur || scale_changed || mask_changed;
+            self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
+            x.at = g.clone();
         }
         if prune_masks && !self.masks.borrow().is_empty() {
             let visible: std::collections::HashSet<_> = want.iter().filter_map(|g| g.mask.as_ref().map(|b| b.as_raw() as usize)).collect();
@@ -357,6 +409,30 @@ mod tests {
         // No rounder than half its height.
         let low = Glass { r: rect(0.0, 0.0, 50.0, 10.0), ..g(all) };
         assert_eq!(cut(&low, &all, 1.0).1, [5.0; 4]);
+    }
+
+    #[test]
+    fn panes_keep_the_glass_they_show() {
+        let all = rect(0.0, 0.0, 2000.0, 2000.0);
+        let g = |x: f32| Glass { mask: None, r: rect(x, 0.0, 100.0, 60.0), clip: all, rad: 8.0, blur: 10.0, opacity: 1.0 };
+        let order = |have: &[f32], want: &[f32]| {
+            let (have, want): (Vec<_>, Vec<_>) = (have.iter().map(|x| g(*x)).collect(), want.iter().map(|x| g(*x)).collect());
+            same_first(&have.iter().collect::<Vec<_>>(), &want)
+        };
+        // Nothing changed, or one of them moved: each stays.
+        assert_eq!(order(&[1.0, 2.0, 3.0], &[1.0, 2.0, 3.0]), None);
+        assert_eq!(order(&[1.0, 2.0, 3.0], &[1.0, 9.0, 3.0]), None);
+        // One let go: from on top of all the others to under two of them, those as they were.
+        assert_eq!(order(&[1.0, 2.0, 3.0, 9.0], &[1.0, 9.0, 2.0, 3.0]), Some(vec![Some(0), Some(3), Some(1), Some(2)]));
+        // One picked up, and moved a little at once.
+        assert_eq!(order(&[1.0, 9.0, 2.0, 3.0], &[1.0, 2.0, 3.0, 9.5]), Some(vec![Some(0), Some(2), Some(3), Some(1)]));
+        // Two alike: both are used, once each.
+        assert_eq!(order(&[1.0, 1.0, 2.0], &[2.0, 1.0, 1.0]), Some(vec![Some(2), Some(1), Some(0)]));
+        // One gone, one more: the others keep theirs.
+        assert_eq!(order(&[1.0, 2.0, 3.0], &[2.0, 3.0]), Some(vec![Some(1), Some(2)]));
+        assert_eq!(order(&[2.0, 3.0], &[1.0, 2.0, 3.0]), Some(vec![None, Some(0), Some(1)]));
+        assert_eq!(order(&[], &[1.0]), Some(vec![None]));
+        assert_eq!(order(&[1.0], &[]), Some(vec![]));
     }
 
     #[test]

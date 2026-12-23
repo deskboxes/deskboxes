@@ -3,6 +3,7 @@
 //! that was in front; Esc, or a click elsewhere, closes it.
 
 use crate::app::{ctrl_down, key_down, App};
+use crate::glide::Glide;
 use crate::panes::{fitted, point, work_at, Kind, PaneWin};
 use crate::textedit::TextEdit;
 use crate::widgets::clip::Row;
@@ -33,14 +34,38 @@ pub struct QuickPaste {
     to: Option<isize>,
     ed: TextEdit,
     cur: usize,
-    top: usize,
+    /// How far the rows are scrolled, DIPs.
+    top: Glide,
     /// Where the pointer was last: a list that moves under it does not pick by itself.
     mouse: (f32, f32),
 }
 
-/// The first row shown so that `cur` of `n` is in view, from `top`.
-fn scrolled(top: usize, cur: usize, n: usize) -> usize {
-    top.min(cur).max((cur + 1).saturating_sub(ROWS)).min(n.saturating_sub(ROWS))
+/// How far `n` rows scroll.
+fn furthest(n: usize) -> f32 {
+    n.saturating_sub(ROWS) as f32 * ROW
+}
+
+/// How far to scroll, from `top`, so that row `cur` of `n` is whole in view.
+fn scrolled(top: f32, cur: usize, n: usize) -> f32 {
+    top.min(cur as f32 * ROW).max((cur + 1).saturating_sub(ROWS) as f32 * ROW).min(furthest(n))
+}
+
+/// The rows whole in view, scrolled by `top`: the first and the last.
+fn whole(top: f32, n: usize) -> (usize, usize) {
+    let first = (top / ROW - 0.01).ceil().max(0.0) as usize;
+    let last = ((top / ROW + 0.01).floor() as usize + ROWS - 1).min(n.saturating_sub(1));
+    (first.min(last), last)
+}
+
+impl QuickPaste {
+    pub fn moving(&self) -> bool {
+        self.top.moving()
+    }
+
+    /// The row at `y` as drawn now.
+    fn row_at(&self, y: f32) -> Option<usize> {
+        (y >= HEAD && y < HEAD + ROWS as f32 * ROW).then(|| ((y - HEAD + self.top.shown()) / ROW) as usize)
+    }
 }
 
 impl App {
@@ -75,7 +100,7 @@ impl App {
         let at = fitted(work_at(p.x, p.y), p.x - w / 2, p.y + (12.0 * scale) as i32, w, h);
         match PaneWin::open(&self.gpu, Kind::Popup, crate::widgets::label(self.lang, "wClipboard"), at, self.light) {
             Ok(win) => {
-                self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), cur: 0, top: 0, mouse: (-1.0, -1.0) });
+                self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), cur: 0, top: Glide::default(), mouse: (-1.0, -1.0) });
                 self.quick_draw();
                 if let Some(q) = &self.quick {
                     q.win.show();
@@ -93,10 +118,30 @@ impl App {
 
     /// What was copied changed, or what is searched for.
     pub fn quick_changed(&mut self) {
-        let n = self.quick_rows().len();
+        let (n, s) = (self.quick_rows().len(), self.scroll_s());
         let Some(q) = self.quick.as_mut() else { return };
         q.cur = q.cur.min(n.saturating_sub(1));
-        q.top = scrolled(q.top, q.cur, n);
+        q.top.go(scrolled(q.top.to(), q.cur, n), s);
+        self.panes_glide();
+        self.quick_draw();
+    }
+
+    /// Other words are looked for: from the first row that has them.
+    fn quick_searched(&mut self) {
+        if let Some(q) = self.quick.as_mut() {
+            (q.cur, q.top) = (0, Glide::default());
+        }
+        self.quick_changed();
+    }
+
+    /// The wheel: the rows scroll, the chosen one stays among those in view.
+    fn quick_wheel(&mut self, notches: f32) {
+        let (n, s) = (self.quick_rows().len(), self.scroll_s());
+        let Some(q) = self.quick.as_mut() else { return };
+        q.top.go((q.top.to() + notches * 3.0 * ROW).clamp(0.0, furthest(n)), s);
+        let (first, last) = whole(q.top.to(), n);
+        q.cur = q.cur.clamp(first, last);
+        self.panes_glide();
         self.quick_draw();
     }
 
@@ -126,7 +171,6 @@ impl App {
 
     pub(crate) fn quick_message(&mut self, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let scale = self.quick.as_ref()?.win.scale();
-        let row_at = |y: f32| (y >= HEAD && y < HEAD + ROWS as f32 * ROW).then(|| ((y - HEAD) / ROW) as usize);
         match m {
             WM_ACTIVATE if w.0 & 0xFFFF == WA_INACTIVE as usize => self.quick = None,
             WM_CLOSE => self.quick = None,
@@ -134,23 +178,24 @@ impl App {
             WM_CHAR => {
                 let c = char::from_u32(w.0 as u32).filter(|c| !c.is_control())?;
                 self.quick.as_mut()?.ed.insert(&c.to_string());
-                self.quick_go(0);
+                self.quick_searched();
             }
             WM_MOUSEMOVE => {
                 let at = point(l, scale);
                 let q = self.quick.as_mut()?;
                 if std::mem::replace(&mut q.mouse, at) != at {
-                    let over = row_at(at.1).map(|i| i + q.top);
-                    if let Some(i) = over.filter(|i| *i != q.cur) {
+                    if let Some(i) = q.row_at(at.1).filter(|i| *i != q.cur) {
                         if i < self.quick_rows().len() {
-                            self.quick_go(i);
+                            // (Chosen where it is: one half in view does not scroll by this.)
+                            self.quick.as_mut()?.cur = i;
+                            self.quick_draw();
                         }
                     }
                 }
             }
             WM_LBUTTONUP => {
                 let (x, y) = point(l, scale);
-                let i = row_at(y)? + self.quick.as_ref()?.top;
+                let i = self.quick.as_ref()?.row_at(y)?;
                 let id = self.quick_rows().get(i)?.id;
                 if x > W - 44.0 {
                     self.clip_pin(id);
@@ -160,10 +205,7 @@ impl App {
                 }
             }
             WM_MOUSEWHEEL => {
-                let up = ((w.0 >> 16) as i16) > 0;
-                let n = self.quick_rows().len();
-                let cur = self.quick.as_ref()?.cur;
-                self.quick_go(if up { cur.saturating_sub(3) } else { (cur + 3).min(n.saturating_sub(1)) });
+                self.quick_wheel(((w.0 >> 16) as i16) as f32 / -120.0);
             }
             WM_DPICHANGED | WM_SIZE => self.quick_draw(),
             _ => return None,
@@ -195,7 +237,7 @@ impl App {
             }
             VK_BACK | VK_DELETE => {
                 if vk == VK_BACK { q.ed.backspace(ctrl) } else { q.ed.delete(ctrl) }
-                self.quick_go(0);
+                self.quick_searched();
             }
             VK_LEFT => {
                 q.ed.left(ctrl, shift);
@@ -214,16 +256,17 @@ impl App {
         true
     }
 
-    fn quick_draw(&mut self) {
+    pub(crate) fn quick_draw(&mut self) {
         let Some(mut q) = self.quick.take() else { return };
         let look = self.pane_look();
         let rows = {
             let words = q.ed.string().to_lowercase();
             self.clip_rows().iter().filter(|r| r.matches(&words)).cloned().collect::<Vec<_>>()
         };
-        let (cur, top, ed) = (q.cur, q.top, q.ed.clone());
+        let (cur, top, ed) = (q.cur, q.top.shown(), q.ed.clone());
         self.set_font("");
         let label = |k: &str| crate::widgets::label(self.lang, k);
+        crate::glide::drawn("quick", top);
         let res = q.win.draw(&self.gpu, |dc| {
             // The search field.
             let field = Rect::new(10.0, 10.0, W - 20.0, 34.0);
@@ -252,8 +295,9 @@ impl App {
                 let k = if text.is_empty() { "wClipEmpty" } else { "wClipNone" };
                 self.text(dc, label(k), Face::Text, 13.0, 400, W / 2.0, HEAD + 60.0, 0.5, W - 40.0, look.fg2)?;
             }
-            for (i, row) in rows.iter().enumerate().skip(top).take(ROWS) {
-                let at = Rect::new(6.0, HEAD + (i - top) as f32 * ROW, W - 12.0, ROW - 2.0);
+            r::push_clip(dc, r::rect(0.0, HEAD, W, ROWS as f32 * ROW));
+            for (i, row) in rows.iter().enumerate().skip((top / ROW) as usize).take(ROWS + 1) {
+                let at = Rect::new(6.0, HEAD + i as f32 * ROW - top, W - 12.0, ROW - 2.0);
                 if i == cur {
                     r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 6.0, alpha(look.fg, 0.08))?;
                     r::fill_round(dc, r::rect(at.x, at.y + 12.0, 3.0, at.h - 24.0), 1.5, look.accent)?;
@@ -267,10 +311,11 @@ impl App {
                     self.glyph(dc, "\u{E718}", 14.0, at.right() - 20.0, at.y + at.h / 2.0, ink)?;
                 }
             }
+            r::pop_clip(dc);
             if rows.len() > ROWS {
                 let (room, n) = (ROWS as f32 * ROW, rows.len() as f32);
                 let h = (room * ROWS as f32 / n).max(24.0);
-                let y = HEAD + (room - h) * top as f32 / (n - ROWS as f32);
+                let y = HEAD + (room - h) * top / furthest(rows.len());
                 r::fill_round(dc, r::rect(W - 5.0, y, 2.0, h), 1.0, look.fg3)?;
             }
             let y = HEAD + ROWS as f32 * ROW;
@@ -311,12 +356,24 @@ mod tests {
 
     #[test]
     fn the_chosen_row_stays_in_view() {
-        assert_eq!(scrolled(0, 0, 3), 0);
-        assert_eq!(scrolled(0, 7, 20), 0);
-        assert_eq!(scrolled(0, 8, 20), 1);
-        assert_eq!(scrolled(5, 3, 20), 3);
-        assert_eq!(scrolled(0, 19, 20), 12);
+        assert_eq!(scrolled(0.0, 0, 3), 0.0);
+        assert_eq!(scrolled(0.0, 7, 20), 0.0);
+        assert_eq!(scrolled(0.0, 8, 20), ROW);
+        assert_eq!(scrolled(5.0 * ROW, 3, 20), 3.0 * ROW);
+        assert_eq!(scrolled(0.0, 19, 20), 12.0 * ROW);
         // (Fewer rows after a search: no empty space above.)
-        assert_eq!(scrolled(12, 2, 5), 0);
+        assert_eq!(scrolled(12.0 * ROW, 2, 5), 0.0);
+        // Half a row in: that one is brought in whole.
+        assert_eq!(scrolled(1.5 * ROW, 1, 20), ROW);
+    }
+
+    #[test]
+    fn the_wheel_leaves_the_chosen_row_among_those_in_view() {
+        assert_eq!(whole(0.0, 20), (0, 7));
+        assert_eq!(whole(3.0 * ROW, 20), (3, 10));
+        assert_eq!(whole(3.5 * ROW, 20), (4, 10));
+        assert_eq!(whole(furthest(20), 20), (12, 19));
+        assert_eq!(whole(0.0, 3), (0, 2));
+        assert_eq!(whole(0.0, 0), (0, 0));
     }
 }

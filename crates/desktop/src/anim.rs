@@ -32,6 +32,12 @@ static WIDGET_MONITOR: AtomicIsize = AtomicIsize::new(0);
 /// requesting a desktop redraw, and keep at most one editor frame queued.
 static EDITOR_MONITOR: AtomicIsize = AtomicIsize::new(0);
 static EDITOR_PENDING: AtomicBool = AtomicBool::new(false);
+/// The same for our small windows (quick paste, the Space preview) while something in one glides.
+static PANE_MONITOR: AtomicIsize = AtomicIsize::new(0);
+static PANE_PENDING: AtomicBool = AtomicBool::new(false);
+/// Whose frame it is (wParam of `WM_APP_DRAW`; 0: the desktop's).
+pub const EDITOR: usize = 1;
+pub const PANE: usize = 2;
 /// Only widgets moving each by itself run: 60 to 100 frames a second will do.
 static EASY: AtomicBool = AtomicBool::new(false);
 /// Frames asked for so far (queued or not): tells whether handling an input asked for one.
@@ -98,7 +104,11 @@ pub fn input_first(msg: &MSG, handle: impl Fn(&MSG)) -> Option<MSG> {
 }
 
 fn first(msg: &MSG, mut input: impl FnMut() -> Option<MSG>, handle: impl Fn(&MSG)) -> Option<MSG> {
-    let pending = if msg.wParam.0 == 1 { &EDITOR_PENDING } else { &PENDING };
+    let pending = match msg.wParam.0 {
+        EDITOR => &EDITOR_PENDING,
+        PANE => &PANE_PENDING,
+        _ => &PENDING,
+    };
     pending.store(false, Ordering::Release);
     while let Some(m) = input() {
         if m.message == WM_QUIT {
@@ -140,12 +150,26 @@ impl Paced {
 }
 
 pub fn editor_frames(monitor: isize) {
-    let old = EDITOR_MONITOR.swap(monitor, Ordering::AcqRel);
+    frames_for(&EDITOR_MONITOR, monitor);
+}
+
+/// Frames for our small windows, at the pace of `monitor` (0: no more).
+pub fn pane_frames(monitor: isize) {
+    frames_for(&PANE_MONITOR, monitor);
+}
+
+fn frames_for(what: &AtomicIsize, monitor: isize) {
+    let old = what.swap(monitor, Ordering::AcqRel);
     if monitor != 0 && old == 0 {
         if let Some(t) = THREAD.get() {
             t.unpark();
         }
     }
+}
+
+pub fn take_pane_frame() -> bool {
+    PANE_PENDING.store(false, Ordering::Release);
+    PANE_MONITOR.load(Ordering::Acquire) != 0
 }
 
 pub fn take_editor_frame() -> bool {
@@ -154,7 +178,7 @@ pub fn take_editor_frame() -> bool {
 }
 
 fn clock_needed() -> bool {
-    ON.load(Ordering::Acquire) || EDITOR_MONITOR.load(Ordering::Acquire) != 0
+    ON.load(Ordering::Acquire) || EDITOR_MONITOR.load(Ordering::Acquire) != 0 || PANE_MONITOR.load(Ordering::Acquire) != 0
 }
 
 pub fn start(target: HWND) {
@@ -175,8 +199,11 @@ pub fn start(target: HWND) {
                     let widget = WIDGET_MONITOR.load(Ordering::Relaxed);
                     let wm = WEATHER_MONITOR.load(Ordering::Relaxed);
                     let editor = EDITOR_MONITOR.load(Ordering::Acquire);
+                    let pane = PANE_MONITOR.load(Ordering::Acquire);
                     if editor != 0 {
                         editor
+                    } else if pane != 0 {
+                        pane
                     } else if widget != 0 {
                         widget
                     } else if wm == 0 || (INTERACTIVE.load(Ordering::Relaxed) && WEATHER_HZ.load(Ordering::Relaxed) < primary_hz()) {
@@ -206,10 +233,12 @@ pub fn start(target: HWND) {
                     looked = std::time::Instant::now();
                     out = output(monitor);
                 }
-                if EDITOR_MONITOR.load(Ordering::Acquire) != 0 && !EDITOR_PENDING.swap(true, Ordering::AcqRel) {
-                    let h = HWND(TARGET.load(Ordering::Relaxed) as _);
-                    if unsafe { PostMessageW(Some(h), WM_APP_DRAW, WPARAM(1), LPARAM(0)) }.is_err() {
-                        EDITOR_PENDING.store(false, Ordering::Release);
+                for (monitor, pending, whose) in [(&EDITOR_MONITOR, &EDITOR_PENDING, EDITOR), (&PANE_MONITOR, &PANE_PENDING, PANE)] {
+                    if monitor.load(Ordering::Acquire) != 0 && !pending.swap(true, Ordering::AcqRel) {
+                        let h = HWND(TARGET.load(Ordering::Relaxed) as _);
+                        if unsafe { PostMessageW(Some(h), WM_APP_DRAW, WPARAM(whose), LPARAM(0)) }.is_err() {
+                            pending.store(false, Ordering::Release);
+                        }
                     }
                 }
                 // (Easy: every other one at 120 or 144 Hz, every third at 240.)
@@ -289,6 +318,7 @@ pub fn run(on: bool, pace: Pace) {
 pub fn stop() {
     STOPPED.store(true, Ordering::Release);
     editor_frames(0);
+    pane_frames(0);
     ON.store(false, Ordering::Release);
 }
 

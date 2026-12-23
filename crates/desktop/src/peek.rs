@@ -9,6 +9,7 @@
 
 use crate::app::{ctrl_down, App};
 use crate::events::Ev;
+use crate::glide::Glide;
 use crate::panes::{fitted, point, work_at, Kind, PaneWin, TITLE_H};
 use crate::widgets::data;
 use crate::widgets::gfx::{alpha, Face};
@@ -42,8 +43,9 @@ pub enum Loaded {
 enum View {
     Waiting,
     Picture(r::Bitmap),
-    Text { text: String, cut: bool, lay: Option<(r::TextLayout, f32, f32)>, scroll: f32 },
-    Page { img: r::Bitmap, page: u32, pages: u32 },
+    Text { text: String, cut: bool, lay: Option<(r::TextLayout, f32, f32)>, scroll: Glide },
+    /// `turn`: how far below (1: a whole one) its place it still is, `was` the page it follows.
+    Page { img: r::Bitmap, page: u32, pages: u32, turn: Glide, was: Option<r::Bitmap> },
     About { img: Option<r::Bitmap>, thumb: bool, facts: Vec<String> },
 }
 
@@ -69,6 +71,26 @@ pub struct Peek {
     /// Pictures were read for this many pixels (a bigger window reads them again).
     for_px: (u32, u32),
     wheel: i32,
+    /// The page turned from, until the next is read.
+    turned: Option<u32>,
+}
+
+impl Peek {
+    /// The page turned from is out of view: its picture is not needed any more.
+    pub fn settle(&mut self) {
+        let still = !self.moving();
+        if let View::Page { was, .. } = &mut self.view {
+            was.take_if(|_| still);
+        }
+    }
+
+    pub fn moving(&self) -> bool {
+        match &self.view {
+            View::Text { scroll, .. } => scroll.moving(),
+            View::Page { turn, .. } => turn.moving(),
+            _ => false,
+        }
+    }
 }
 
 impl App {
@@ -111,7 +133,7 @@ impl App {
             Ok(win) => {
                 self.peek = Some(Peek {
                     win, keys, at, path: String::new(), name: String::new(), opens_with: String::new(), gen: 0, view: View::Waiting,
-                    shown: false, pinned: false, hot: None, for_px: (0, 0), wheel: 0,
+                    shown: false, pinned: false, hot: None, for_px: (0, 0), wheel: 0, turned: None,
                 });
                 self.peek_go(at);
             }
@@ -134,7 +156,7 @@ impl App {
     fn peek_go(&mut self, to: usize) {
         let Some(p) = self.peek.as_mut() else { return };
         let Some(key) = p.keys.get(to).cloned() else { return };
-        p.at = to;
+        (p.at, p.turned) = (to, None);
         let Some(item) = self.items.get(&key) else { return };
         // (A shortcut to a file: what it leads to.)
         let link = Some(item.link.clone()).filter(|l| item.ext.eq_ignore_ascii_case(".lnk") && !l.is_empty() && Path::new(l).exists());
@@ -196,13 +218,22 @@ impl App {
             }
             Loaded::Page { img, page, pages } => {
                 fit = Some((img.w, img.h));
-                bitmap(&img).map(|img| View::Page { img, page, pages })
+                bitmap(&img).map(|img| View::Page { img, page, pages, turn: Glide::default(), was: None })
             }
-            Loaded::Text { text, cut } => Some(View::Text { text, cut, lay: None, scroll: 0.0 }),
+            Loaded::Text { text, cut } => Some(View::Text { text, cut, lay: None, scroll: Glide::default() }),
             Loaded::About { img, thumb, facts } => Some(View::About { img: img.as_ref().and_then(bitmap), thumb, facts }),
         };
+        let s = self.scroll_s() * 1.5;
         let Some(p) = self.peek.as_mut() else { return };
-        p.view = view.unwrap_or(View::About { img: None, thumb: false, facts: vec![] });
+        let old = std::mem::replace(&mut p.view, view.unwrap_or(View::About { img: None, thumb: false, facts: vec![] }));
+        // The next page comes up after the one before, as if one long sheet scrolled.
+        if let (Some(from), View::Page { page, turn, was, .. }, View::Page { img, .. }) = (p.turned.take(), &mut p.view, old) {
+            if s > 0.0 && *page != from {
+                *turn = Glide::at(if *page > from { 1.0 } else { -1.0 });
+                turn.go(0.0, s);
+                *was = Some(img);
+            }
+        }
         if !p.shown {
             // (The first one makes the window its shape; the next ones fit in it.)
             if let Some((w, h)) = fit {
@@ -210,6 +241,7 @@ impl App {
             }
             self.peek_show();
         }
+        self.panes_glide();
         self.peek_draw();
     }
 
@@ -234,16 +266,20 @@ impl App {
 
     /// A text scrolls by `lines`, a PDF turns its pages.
     fn peek_scroll(&mut self, lines: f32) {
+        let s = self.scroll_s();
         let Some(p) = self.peek.as_mut() else { return };
         let room = p.win.size().1 - TITLE_H - PAD;
         match &mut p.view {
             View::Text { lay: Some((_, _, h)), scroll, .. } => {
-                *scroll = (*scroll + lines * 18.0).clamp(0.0, (*h - room).max(0.0));
+                scroll.go((scroll.to() + lines * 18.0).clamp(0.0, (*h - room).max(0.0)), s);
+                self.panes_glide();
                 self.peek_draw();
             }
             View::Page { page, pages, .. } => {
-                let to = if lines > 0.0 { (*page + 1).min(*pages - 1) } else { page.saturating_sub(1) };
-                if to != *page {
+                let from = *page;
+                let to = if lines > 0.0 { (from + 1).min(*pages - 1) } else { from.saturating_sub(1) };
+                if to != from {
+                    p.turned = Some(from);
                     self.peek_load(to);
                 }
             }
@@ -313,12 +349,17 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 let p = self.peek.as_mut()?;
-                p.wheel += ((w.0 >> 16) as i16) as i32;
+                let delta = ((w.0 >> 16) as i16) as i32;
+                if matches!(p.view, View::Text { .. }) {
+                    self.peek_scroll(-3.0 * delta as f32 / 120.0);
+                    return Some(LRESULT(0));
+                }
+                p.wheel += delta;
                 let notches = p.wheel / 120;
                 p.wheel %= 120;
                 if notches != 0 {
                     match p.view {
-                        View::Text { .. } | View::Page { .. } => self.peek_scroll(-3.0 * notches as f32),
+                        View::Page { .. } => self.peek_scroll(-notches as f32),
                         _ => self.peek_step(-notches.signum()),
                     }
                 }
@@ -384,7 +425,7 @@ impl App {
         Some(LRESULT(0))
     }
 
-    fn peek_draw(&mut self) {
+    pub(crate) fn peek_draw(&mut self) {
         self.set_font("");
         let buttons = self.peek_buttons();
         let open = self.peek_open_text();
@@ -401,10 +442,18 @@ impl App {
                 });
             }
             if let Some((_, _, th)) = lay {
-                *scroll = scroll.min((*th - (body.h - PAD)).max(0.0));
+                let most = (*th - (body.h - PAD)).max(0.0);
+                if scroll.to() > most {
+                    *scroll = Glide::at(most);
+                }
             }
         }
         let (view, name, hot, pinned) = (&p.view, &p.name, p.hot, p.pinned);
+        match view {
+            View::Text { scroll, .. } => crate::glide::drawn("text", scroll.shown()),
+            View::Page { turn, .. } => crate::glide::drawn("page", turn.shown()),
+            _ => {}
+        }
         let end = buttons.first().map_or(w, |b| b.1.x);
         let icon = p.keys.get(p.at).and_then(|k| self.items.get(k)).and_then(|i| self.bitmaps.get(&i.icon)).cloned();
         let res = p.win.draw(&self.gpu, |dc| {
@@ -440,15 +489,22 @@ impl App {
                 View::Picture(b) => {
                     picture(b, body, false);
                 }
-                View::Page { img, page, pages } => {
+                View::Page { img, page, pages, turn, was } => {
                     let room = if *pages > 1 { Rect::new(0.0, body.y, w, body.h - 30.0) } else { body };
-                    picture(img, room, false);
+                    let off = turn.shown();
+                    r::push_clip(dc, r::rect(room.x, room.y, room.w, room.h));
+                    if let Some(was) = was.as_ref().filter(|_| off != 0.0) {
+                        picture(was, room.offset(0.0, (off - off.signum()) * room.h), false);
+                    }
+                    picture(img, room.offset(0.0, off * room.h), false);
+                    r::pop_clip(dc);
                     if *pages > 1 {
                         self.text(dc, &format!("{} / {pages}", page + 1), Face::Small, 12.0, 400, w / 2.0, h - 10.0, 0.5, 200.0, look.fg2)?;
                     }
                 }
                 View::Text { lay, scroll, cut, .. } => {
                     if let Some((l, _, th)) = lay {
+                        let scroll = scroll.shown();
                         r::push_clip(dc, r::rect(0.0, body.y, w, body.h));
                         r::draw_text(dc, l, PAD, body.y + 4.0 - scroll, look.fg)?;
                         r::pop_clip(dc);
@@ -457,7 +513,7 @@ impl App {
                             let bar = (body.h * room / th).max(30.0);
                             r::fill_round(dc, r::rect(w - 6.0, body.y + (body.h - bar) * scroll / (th - room), 3.0, bar), 1.5, look.fg3)?;
                         }
-                        if *cut && *scroll >= *th - room - 1.0 {
+                        if *cut && scroll >= *th - room - 1.0 {
                             let t = crate::widgets::label(self.lang, "peekCut");
                             let tw = self.text_width(t, Face::Small, 12.0, 500) + 20.0;
                             r::fill_round(dc, r::rect(w / 2.0 - tw / 2.0, h - 34.0, tw, 24.0), 12.0, look.accent)?;

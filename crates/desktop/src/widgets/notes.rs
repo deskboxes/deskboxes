@@ -11,7 +11,7 @@
 
 use std::rc::Rc;
 use std::time::Instant;
-use super::motion::Tween;
+use super::motion::{in_view, Tween};
 use super::edit::EditWhat;
 use super::notefmt::{parse, toggle_line, Ink, Parsed};
 use super::weather::clock_text;
@@ -447,7 +447,7 @@ impl App {
         let nl = self.note_lay(w, rc.w - 2.0 * PAD)?;
         let view = Rect::new(0.0, HEAD_H + 1.0, rc.w, rc.h - HEAD_H - 1.0 - 6.0);
         let max = (nl.h - (view.h - 14.0)).max(0.0);
-        let off = self.wid.note_scroll.get(&w.id).copied().unwrap_or(0.0).clamp(0.0, max);
+        let off = self.scrolled(w.id, max);
         Some((nl, view, view.y + 8.0 - off, max))
     }
 
@@ -688,22 +688,12 @@ impl App {
     }
 
     /// The wheel over a long note: it scrolls. False: it can't (any further).
-    pub(super) fn note_scroll(&mut self, id: u32, by: f32) -> bool {
+    pub(super) fn note_wheel(&mut self, id: u32, notches: f32) -> bool {
         let Some(w) = self.widget_by_id(id).cloned() else { return false };
         let (dw, dh) = super::dims(&w);
         self.set_font(w.opt("font"));
-        let Some((_, view, top, max)) = self.note_view(&w, Rect::new(0.0, 0.0, dw, dh)) else { return false };
-        if max <= 0.0 {
-            return false;
-        }
-        let off = view.y + 8.0 - top;
-        let to = (off + by * 48.0).clamp(0.0, max);
-        if (to - off).abs() < 0.01 {
-            return false;
-        }
-        self.wid.note_scroll.insert(id, to);
-        self.widget_redraw();
-        true
+        let Some((_, _, _, max)) = self.note_view(&w, Rect::new(0.0, 0.0, dw, dh)) else { return false };
+        self.wheel_widget(id, notches * 48.0, max)
     }
 
     /// The note's text on the clipboard, as it reads (lines as Windows writes them).
@@ -776,9 +766,8 @@ impl App {
                 }
                 if i.is_none() {
                     // (The new one in view.)
-                    let shown = self.todo_shown(id);
-                    let fit = self.todo_fit(id);
-                    self.wid.todo_scroll.insert(id, (shown.len() + 1).saturating_sub(fit));
+                    let end = self.todo_max(id);
+                    self.scroll_widget(id, end);
                 }
             }
         }
@@ -800,6 +789,17 @@ impl App {
         (((h - HEAD - 6.0) / row_h(w)).floor() as usize).max(1)
     }
 
+    /// How far its rows scroll.
+    fn todo_max(&self, id: u32) -> f32 {
+        let rh = self.widget_by_id(id).map_or(0.0, row_h);
+        (self.todo_shown(id).len() + 1).saturating_sub(self.todo_fit(id)) as f32 * rh
+    }
+
+    /// Where its rows show.
+    fn todo_view(&self, w: &Widget) -> Rect {
+        Rect::new(0.0, HEAD, super::dims(w).0, self.todo_fit(w.id) as f32 * row_h(w))
+    }
+
     /// The task dragged in this list, if one is.
     fn todo_dragged(&self, id: u32) -> Option<&TaskDrag> {
         self.wid.press.as_ref().filter(|p| p.id == id).and_then(|p| p.task.as_ref())
@@ -817,18 +817,18 @@ impl App {
         shown
     }
 
-    /// The rows in view: (row's top, the task's index or None for "Add a task").
+    /// The rows in view as drawn now, the first and last maybe in part: (row's top, the task's
+    /// index or None for "Add a task").
     fn todo_rows(&self, w: &Widget) -> Vec<(f32, Option<usize>)> {
-        let shown = self.todo_order(w.id);
-        let fit = self.todo_fit(w.id);
-        let all: Vec<Option<usize>> = shown.into_iter().map(Some).chain(std::iter::once(None)).collect();
-        let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min(all.len().saturating_sub(fit));
+        let (rh, view) = (row_h(w), self.todo_view(w));
+        let off = self.scrolled(w.id, self.todo_max(w.id));
         let drag = self.todo_dragged(w.id).map(|d| (d.slot, d.gap.at(Instant::now())));
-        all.into_iter().skip(off).take(fit).enumerate().map(|(k, i)| {
-            let shift = drag.filter(|(slot, _)| i.is_some() && *slot != off + k)
-                .map_or(0.0, |(slot, gap)| gap_offset(off + k, slot, gap));
-            (HEAD + (k as f32 + shift) * row_h(w), i)
-        }).collect()
+        let all = self.todo_order(w.id).into_iter().map(Some).chain(std::iter::once(None));
+        all.enumerate().map(|(k, i)| {
+            let shift = drag.filter(|(slot, _)| i.is_some() && *slot != k)
+                .map_or(0.0, |(slot, gap)| gap_offset(k, slot, gap));
+            (HEAD + (k as f32 + shift) * rh - off, i)
+        }).filter(|(y, _)| y + rh > view.y + 0.01 && *y < view.bottom() - 0.01).collect()
     }
 
     pub(super) fn todo_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -844,7 +844,8 @@ impl App {
                 None => v.push((Rect::new(PAD - 6.0, y, rc.w - 2.0 * PAD + 12.0, rh), Part::Setup)),
             }
         }
-        v
+        let view = self.todo_view(w);
+        v.into_iter().filter_map(|(r, p)| in_view(r, view).map(|r| (r, p))).collect()
     }
 
     pub(super) fn paint_todo(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -908,14 +909,16 @@ impl App {
         let rows = self.todo_rows(w);
         // A dragged task: its place is left open, and it is drawn last, where the pointer has it.
         let dragged = self.todo_dragged(w.id).cloned();
-        let lowest = HEAD + rows.len().saturating_sub(2) as f32 * rh;
+        let (view, max) = (self.todo_view(w), self.todo_max(w.id));
+        let lowest = HEAD + self.todo_fit(w.id).min(self.todo_shown(w.id).len() + 1).saturating_sub(2) as f32 * rh;
         let draw: Vec<(f32, Option<usize>, bool)> = rows
             .iter()
             .filter(|(_, i)| dragged.as_ref().is_none_or(|t| *i != Some(t.from)))
             .map(|(y, i)| (*y, *i, false))
             .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(HEAD, lowest.max(HEAD)), Some(t.from), true)))
             .collect();
-        for (y, i, held) in &draw {
+        r::push_clip(dc, super::gfx::rf(view));
+        let drawn = draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(PAD - 6.0, y + 2.0, rc.w - 2.0 * PAD + 12.0, rh - 4.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };
@@ -936,7 +939,7 @@ impl App {
                 None => {
                     self.glyph(dc, "\u{E710}", 12.0, cx, mid, look.accent)?;
                     if editing == Some(EditWhat::Task(None)) {
-                        continue;
+                        return Ok(());
                     }
                     self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WAddATask), Face::Text, fs, 400, PAD + 26.0, mid + fs * 0.36, 0.0, rc.w - 2.0 * PAD - 26.0, look.accent)?;
                 }
@@ -945,7 +948,7 @@ impl App {
                     let amount = self.check_amount(w.id, *i, done);
                     self.paint_check(dc, (cx, mid), CheckShape::Task, amount, self.widget_hot(w.id, Part::Check(*i)), look)?;
                     if editing == Some(EditWhat::Task(Some(*i))) {
-                        continue;
+                        return Ok(());
                     }
                     let c = mix(look.fg, look.fg3, amount);
                     let x = PAD + 26.0;
@@ -989,18 +992,17 @@ impl App {
                     }
                 }
             }
-        }
+            Ok(())
+        });
+        r::pop_clip(dc);
+        drawn?;
         // More above or below: a thin line at that edge.
-        let shown = if on(w, "hidedone", false) { left } else { all.len() } + 1;
-        if shown > rows.len() {
-            let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min(shown - rows.len());
-            if off > 0 {
-                r::fill_rect(dc, r::rect(PAD, HEAD - 1.0, rc.w - 2.0 * PAD, 1.0), look.line)?;
-            }
-            if off + rows.len() < shown {
-                let y = HEAD + rows.len() as f32 * rh;
-                r::fill_rect(dc, r::rect(PAD, y.min(rc.h - 4.0), rc.w - 2.0 * PAD, 1.0), look.line)?;
-            }
+        let off = self.scrolled(w.id, max);
+        if off > 0.5 {
+            r::fill_rect(dc, r::rect(PAD, HEAD - 1.0, rc.w - 2.0 * PAD, 1.0), look.line)?;
+        }
+        if off < max - 0.5 {
+            r::fill_rect(dc, r::rect(PAD, view.bottom().min(rc.h - 4.0), rc.w - 2.0 * PAD, 1.0), look.line)?;
         }
         Ok(())
     }
@@ -1200,15 +1202,21 @@ impl App {
 
     /// Type a new task (at the list's end, scrolled into view).
     pub(super) fn todo_add(&mut self, id: u32) {
-        let shown = self.todo_shown(id).len() + 1;
-        let fit = self.todo_fit(id);
-        self.wid.todo_scroll.insert(id, shown.saturating_sub(fit));
         self.todo_edit(id, None);
     }
 
     fn todo_edit(&mut self, id: u32, i: Option<usize>) {
         let Some(w) = self.widget_by_id(id).cloned() else { return };
-        let Some((y, _)) = self.todo_rows(&w).into_iter().find(|(_, j)| *j == i) else { return };
+        // Its row whole in view: the text box is where that glides to.
+        let shown = self.todo_shown(id);
+        let Some(k) = i.map_or(Some(shown.len()), |i| shown.iter().position(|j| *j == i)) else { return };
+        let (rh, max) = (row_h(&w), self.todo_max(id));
+        let (top, was) = (k as f32 * rh, self.scrolled_to(id, max));
+        let off = was.min(top).max(top + rh - self.todo_view(&w).h).clamp(0.0, max);
+        if off != was {
+            self.scroll_widget(id, off);
+        }
+        let y = HEAD + top - off;
         let at = self.widget_rect(&w);
         let look = self.look(&w);
         let text = i.and_then(|i| items(&w).get(i).map(|t| t.text.clone())).unwrap_or_default();
@@ -1247,8 +1255,9 @@ impl App {
         let y = p.y - at.y - task.grab;
         let shown = self.todo_shown(w.id);
         let others = shown.len().saturating_sub(1);
-        let off = self.wid.todo_scroll.get(&w.id).copied().unwrap_or(0).min((shown.len() + 1).saturating_sub(self.todo_fit(w.id)));
-        let slot = (((y - HEAD) / rh).round().max(0.0) as usize + off).min(others);
+        let off = self.scrolled(w.id, self.todo_max(w.id));
+        let slot = (((y - HEAD).max(0.0) + off) / rh).round().max(0.0) as usize;
+        let slot = slot.min(others);
         if slot != task.slot {
             let duration = if self.moves(&w) { super::HOVER_S } else { 0.0 };
             task.gap.retarget(slot as f32, Instant::now(), duration);
@@ -1311,28 +1320,20 @@ impl App {
     pub(super) fn todo_clear_done(&mut self, id: u32) {
         let Some(w) = self.widget_by_id(id) else { return };
         let v: Vec<Task> = items(w).into_iter().filter(|t| !t.done).collect();
-        self.wid.todo_scroll.remove(&id);
+        self.scroll_widget(id, 0.0);
         self.widget_set_opt(id, "items", &tasks::write(&v));
     }
 
-    /// The wheel over a to-do list, turned by `by` notches toward its end (`down`) or start: its
-    /// rows scroll. False: they can't (any further).
-    pub(super) fn todo_scroll(&mut self, id: u32, by: i32, down: bool) -> bool {
-        let shown = self.todo_shown(id).len() + 1;
-        let fit = self.todo_fit(id);
-        if shown <= fit {
-            return false;
+    /// The wheel over a to-do list, a row a notch. False: it can't scroll (any further).
+    pub(super) fn todo_wheel(&mut self, id: u32, notches: f32) -> bool {
+        let max = self.todo_max(id);
+        let at = self.scrolled_to(id, max);
+        // (A text box open over a row would stay behind.)
+        if self.editing(id).is_some() && (at + notches).clamp(0.0, max) != at {
+            self.widget_edit_close(true);
         }
-        let cur = self.wid.todo_scroll.get(&id).copied().unwrap_or(0).min(shown - fit) as i32;
-        let last = (shown - fit) as i32;
-        if (down && cur >= last) || (!down && cur <= 0) {
-            return false;
-        }
-        if by != 0 {
-            self.wid.todo_scroll.insert(id, (cur + by).clamp(0, last) as usize);
-            self.widget_changed();
-        }
-        true
+        let rh = self.widget_by_id(id).map_or(0.0, row_h);
+        self.wheel_widget(id, notches * rh, self.todo_max(id))
     }
 }
 
