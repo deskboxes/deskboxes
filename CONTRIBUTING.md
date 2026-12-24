@@ -81,8 +81,6 @@ The automated checks run against generated fixture folders in their own windows.
 | `tools/` | Test scripts, fixture generator, Settings artwork renderer and release script. |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md), performance notes and visual fidelity references. |
 
-[AGENTS.md](AGENTS.md) has a quick map of where each part of the app lives.
-
 ## Pull request guidelines
 
 - Keep a pull request to one change. Small pull requests are reviewed faster.
