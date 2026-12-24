@@ -1,0 +1,62 @@
+# Features
+
+Everything Deskboxes does. New here? Start with the [README](../README.md).
+
+## Boxes and the desktop
+
+- **Boxes.** Move, resize and snap boxes to screen edges and to each other. Each box has its own material (Mica, Acrylic or your own mix), color, transparency, background blur, icon size and view (icons, list, details, tiles, or covers for games, with Steam's own cover art).
+- **Tabs.** Several groups of icons in one box. Drag a box onto another to combine them, or a tab out to make it a box.
+- **Roll-up.** A box docked at a screen edge can fold down to its title and open when you point at it.
+- **Sorting rules.** File type (documents, images, games, game launchers, installers and more), name, extension, shortcut target, age and size. "Sort now" tidies everything at once. On a new install, setup asks first: sort the desktop into boxes, start with one empty box, or leave it as it is.
+- **A–Z index.** Keep a box in name order with a letter bar for jumping to a letter and dividers between letters.
+- **Folder boxes.** A folder's files in a box, with navigation into subfolders and tabs.
+- **Desktop pages.** More desktops side by side; new files go to the page you're on or the first page.
+- **Several monitors.** Boxes and pages on every screen; drag between them. An unplugged screen's boxes wait on the main screen and go back when it returns.
+- **Boxes above windows.** A shortcut or a hot corner brings the boxes over your apps; drag from them into an app.
+- **Search.** Type anywhere on the desktop to find an icon, filter the results by type, hide the rest or make a box of them.
+- **Preview with Space.** Select an icon and press Space to see its picture, text, PDF or thumbnail in a window; the arrow keys go through the icons around it. Nothing is downloaded from the cloud for it.
+- **Hide all.** Double-click an empty spot to show only the wallpaper.
+- **Icon looks.** Tint icons, or let them blend into the wallpaper until you point at them.
+- **Selection styles.** Choose how icons look when you point at them and select them: five styles, or your own colors, corners, outline and animation.
+- **Saved layouts.** Save how your boxes are arranged, under a name and with a picture of it, and go back to it, or to any of the last seven days.
+- **Move to another PC.** Export boxes, pages, rules and settings to one file and import it on the new PC.
+- **Locks.** Stop boxes and icons from being moved or resized by accident.
+- **Privacy mode.** Hide icon names and pictures, box titles, the weather widget's place, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time, AI usage and clipboard widgets show, when someone is looking over your shoulder. Choose what it hides in Settings › Desktop › Locks and privacy; it fades in and out quickly, or at once if you turn that off.
+- **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them. After a big change (sorting, restoring a layout, removing a box) an Undo button shows at the bottom of the screen, and Settings offers Undo after it removes or resets something.
+- **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
+- **Menu appearance.** In Settings › Appearance › Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
+- **Classic menus and Nilesoft Shell.** Use File Explorer's classic menus instead; if you have [Nilesoft Shell](https://nilesoft.org), it draws them.
+- **Accessible.** Narrator reads the boxes and icons; Tab and F6 move between boxes. Settings has a search box.
+- **English and Polish**, following the Windows display language.
+
+## Widgets
+
+Put widgets on your wallpaper from the widget gallery: right-click the desktop › **Deskboxes › Widgets**, or **Settings › Widgets**. Icons keep clear of them, and each desktop page has its own.
+
+| Widget | What it shows |
+| --- | --- |
+| Clock | Digital or analog, with the date, seconds and any city's time |
+| Calendar | Today, what's coming up or the whole month, with your events, public holidays and week numbers |
+| Weather | Now, the next hours and the next days, or wind, humidity, UV and sun times, with rain, snow and sunshine moving on the card |
+| Photos | A slideshow from a folder |
+| Stocks | Up to 8 symbols with the day's chart |
+| Note | Formatted text typed right on the desktop, on plain, sticky-note or lined paper |
+| To-do list | Tasks to add, check off and delete, with reminders and repeats |
+| System monitor | Processor, memory, disk and network |
+| Now playing | The song or video playing in Spotify, your browser and other apps, with controls and, if you turn them on in the large one, lyrics |
+| Quick controls | Volume, the sound output, brightness, dark mode and USB drives |
+| Clipboard history | Recent text, images and files you copied, kept in memory only, with an optional shortcut to search and paste them |
+| Screen time | Active time per app over the last seven days, counted on your PC |
+| AI usage | How much of your Claude and Codex usage limits is left (off until you allow each one) |
+| GitHub | Unread notifications and your contributions, with your own token |
+
+Drag a widget by its edges to resize it; right-click it for its options. Each has its own background, font, colors, corners and shadow. The **widget sidebar** keeps widgets in a strip at the left or right edge of a screen, the same on every desktop page: always visible, or rolled up to a handle until you point at it.
+
+Weather data by MSN, by [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), or by [MET Norway](https://api.met.no) (CC BY 4.0) when chosen; place names from [GeoNames](https://www.geonames.org).
+
+## Where Deskboxes keeps its files
+
+| What | Where |
+| --- | --- |
+| Settings, box layouts, saved layouts | `%APPDATA%\Deskboxes` |
+| Icon cache and logs | `%LOCALAPPDATA%\Deskboxes` |
