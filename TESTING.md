@@ -108,7 +108,7 @@ python tools\checks\combos.py act 200000 6
 ```
 
 Fuzzing (`tools\fuzz.ps1`): what Deskboxes reads from outside, changed at random millions of times — layout,
-settings, export and snapshot files, web answers, what is typed, file names, the installer's payload. Checked:
+settings, export and snapshot files, web answers, what is typed, file names, the installer's payload, and how a music player tells where the song is. Checked:
 no crash, no endless loop, no absurd use of memory, and what each target promises (what is saved is read back
 the same, every icon has one place, an address checked is the one connected to). Nothing is shown and nothing
 needs installing. What it finds is made small and kept in `target\fuzz\<target>`; `-File` runs one such input
@@ -280,7 +280,7 @@ Run B.1–B.9 there, plus:
     the entry and turns privacy mode off.
 51. Settings: switching pages slides the new page's cards in; the navigation marker glides.
 52. Settings › Look › Little touches, each with a switch: smooth scrolling in boxes, a count
-    next to the pointer when dragging several icons, a soft shadow under a box being moved,
+    next to the pointer when dragging several icons (nothing gets a shadow while it is moved),
     Ctrl + wheel stepping the icon size (small / medium / large).
 53. Marquee from the wallpaper selects only loose icons; from inside a box, only that box's.
     Double-click a title: the box rolls up and stays up until the pointer leaves and returns.
@@ -552,8 +552,8 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      and right go on; Space, Esc and Enter. A file only in OneDrive's cloud shows its icon and is not downloaded.
      Move it by its title, size it by every edge and corner, double-click the title, maximize, snap from the
      maximize button's flyout, pin, and drag to a screen with another scale.
-108. A large Now playing widget with Lyrics on: the line changes with the song, also after seeking and on the next
-     song; the first line is at the top and they scroll from the middle on;
+108. A large Now playing widget with Lyrics on: the line changes with the song, also after seeking (it never goes back to
+     where it was) and on the next song; the first line is at the top and they scroll from the middle on;
      the wheel looks around, and the round button (or 6 seconds) goes back. A remix shows the original's words with no line
      lit. Small and medium have no such switch, and no option changes a widget's size. Off: nothing is asked.
      Word by word: each word fills as it is sung, on a widget without a background too; skip far in the song: the

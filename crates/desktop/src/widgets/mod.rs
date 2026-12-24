@@ -1032,7 +1032,7 @@ impl App {
             "clock" => format!("{}:{}", n.h, n.mi),
             "media" => {
                 if self.media_running() {
-                    format!("{}:{}:{:?}:{:?}", n.mi, n.s, self.media_scrub_x(w.id), self.lyric_line())
+                    format!("{:?}:{:?}:{:?}", self.media_second().map(|s| s.0), self.media_scrub_x(w.id), self.lyric_line())
                 } else {
                     format!("{:?}", self.media_scrub_x(w.id))
                 }
@@ -1920,12 +1920,15 @@ impl App {
         let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
         self.wid.drawn_at = at;
         let now = Instant::now();
+        // (The song's seconds, not the PC's: its time was drawn up to one late.)
+        let song = self.media_second().map(|s| s.0);
+        let song_second = std::mem::replace(&mut self.wid.media.second, song) != song;
         // Service demand includes off-page widgets and is identical for every screen.
         let mut services = WidgetServices::default();
         for w in self.layout.widgets.iter().chain(&self.layout.sidebar.widgets).chain(self.layout.parked.values().flat_map(|p| &p.widgets)) {
             services.add(w);
         }
-        let (mut any, mut secs, mut media) = (false, false, false);
+        let (mut any, mut secs, mut media, mut sings) = (false, false, false, false);
         // How soon the moving pictures go on, on any screen that shows some.
         let mut step: Option<u64> = None;
         let mut photo_due: Option<Instant> = None;
@@ -2008,10 +2011,12 @@ impl App {
                 step = Some(step.unwrap_or(u64::MAX).min(left));
             }
             // (How busy the PC is is noted whether it is drawn or not.)
-            secs |= !each.is_empty() || a.shown_widgets().any(|w| w.kind == "system");
-            if second {
-                a.wid.damage.extend(each.into_iter().filter(|id| !a.wid.unseen.contains(&(cur, *id))));
-            }
+            let playing: Vec<u32> = a.shown_widgets().filter(|w| w.kind == "media" && each.contains(&w.id)).map(|w| w.id).collect();
+            sings |= !playing.is_empty();
+            secs |= each.len() > playing.len() || a.shown_widgets().any(|w| w.kind == "system");
+            let turned = |id: &u32| if playing.contains(id) { song_second } else { second };
+            let due: Vec<u32> = each.into_iter().filter(|id| turned(id) && !a.wid.unseen.contains(&(cur, *id))).collect();
+            a.wid.damage.extend(due);
             if minute {
                 let timed: Vec<_> = a.shown_widgets().filter(|w| minute_dependent(w)).map(|w| w.id).collect();
                 a.wid.damage.extend(timed);
@@ -2059,6 +2064,9 @@ impl App {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
         ms = ms.min(step.unwrap_or(u64::MAX));
+        if let Some((_, left)) = self.media_second().filter(|_| sings) {
+            ms = ms.min(left + 5);
+        }
         if let Some(t) = service_due {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }

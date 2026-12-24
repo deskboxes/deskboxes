@@ -62,6 +62,8 @@ pub struct MediaState {
     pub now: Option<Playing>,
     /// The last click here (a seek, a play or pause): its number, and when (ms since 1970).
     clicks: Option<(u32, i64)>,
+    /// The second of it drawn last.
+    pub(super) second: Option<i64>,
     previous_track: Option<Playing>,
     art: Option<style::Artwork>,
     previous_art: Option<style::Artwork>,
@@ -882,6 +884,12 @@ impl App {
     /// Whether a Now playing widget's time moves on (it is drawn again each second).
     pub(super) fn media_running(&self) -> bool {
         self.wid.media.now.as_ref().is_some_and(|n| n.playing && n.end > 0)
+    }
+
+    /// The second of the song that plays, and how long until the next (ms).
+    pub(super) fn media_second(&self) -> Option<(i64, u64)> {
+        let pos = self.wid.media.now.as_ref().filter(|_| self.media_running())?.position(unix_ms());
+        Some((pos / 1_000, (1_000 - pos % 1_000) as u64))
     }
 
     fn media_transition(&self, w: &Widget, what: &'static str) -> f32 {

@@ -390,9 +390,15 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     can be sung (some have each echo on its own, a fifth of a second apart); a recording of the same length (3 s) is
     timed, another version's words are stretched to the song and light no line. When each word is sung comes from
     lrc.red (TTML), then NetEase (`media/sung.rs`), and only if its lines go with LRCLIB's: else it is another cut.
+    They are asked at once (`ahead`), and LRCLIB's lines show while the times of the words are still to come.
+    Windows doesn't say which song is next, so the next one's can't be asked for early.
     The line due next sets the timer, and frames come only while a word is sung. They scroll as any list: the first
     line at the top, the one sung kept near the middle from there on, the last at the bottom; turned away by the
     wheel, a button (or 6 seconds) brings them back.
+  - Where the song is (`media/clock.rs`): players tell it now and then, a little off, late, or from before a skip.
+    `Clock` makes one steady run of that: a small difference is evened out (15 % slower or faster), the place it was
+    moved away from is not believed at once, and what was clicked here shows until the player has done it. A made-up
+    player (`fuzz_player`) checks that it never jumps but to where the song is.
 - **Mica and Acrylic** (`model::MICA`, `ACRYLIC`) are an opacity and a blur of the glass every box and widget has,
   not a second way of drawing it.
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
