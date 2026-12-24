@@ -9,17 +9,19 @@
 //! Apps say things a little at a time: a new song's title comes before its cover, and a pause is
 //! done a moment after it is asked for. So the cover is read again whenever the app says something
 //! changed and a second and three seconds after a new song (kept only when its bytes differ), and
-//! a play or pause asked for here is shown as asked until the app says so (at most 2 seconds),
-//! never what the app still said just before.
+//! a play, pause or seek asked for here is shown as asked until the app says so, never what it still
+//! said just before (`clock.rs`: where the song is, from what the app tells).
 
 use super::data::Got;
 pub mod lyrics;
+mod clock;
 #[cfg(debug_assertions)]
 mod sample;
 mod style;
 mod sung;
 pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
 
+use clock::{shown_after, Clock, Run};
 use super::gfx::{self, alpha, rf, round_clipped, Face};
 use super::{on, size_of, Look, Part};
 use crate::app::{ease_out, App};
@@ -49,39 +51,21 @@ pub struct Playing {
     pub at: i64,
     pub end: i64,
     start: i64,
+    /// The same as it is shown (`clock.rs`).
+    run: Option<Run>,
+    /// The last click here the player was told of.
+    done: u32,
 }
 
 #[derive(Default)]
 pub struct MediaState {
     pub now: Option<Playing>,
-    pending_seek: Option<PendingSeek>,
+    /// The last click here (a seek, a play or pause): its number, and when (ms since 1970).
+    clicks: Option<(u32, i64)>,
     previous_track: Option<Playing>,
     art: Option<style::Artwork>,
     previous_art: Option<style::Artwork>,
     pub lyrics: lyrics::Lyrics,
-}
-
-/// The drag has ended, but Windows may still report the position from before it.
-#[derive(Clone, Copy)]
-struct PendingSeek {
-    pos: i64,
-    at: Instant,
-}
-
-impl PendingSeek {
-    fn position(self, n: &Playing, now: Instant) -> i64 {
-        let elapsed = if n.playing { now.saturating_duration_since(self.at).as_millis() as i64 } else { 0 };
-        self.pos.saturating_add(elapsed).clamp(0, n.end)
-    }
-
-    fn waiting(self, n: &Playing, now: Instant, wall_ms: i64) -> bool {
-        if !n.can_seek || n.end <= 0 || now >= self.at + HOLD {
-            return false;
-        }
-        // Some players publish whole seconds, others the exact requested position.
-        let target = self.position(n, now);
-        n.position(wall_ms).abs_diff(target) > 750
-    }
 }
 
 impl Playing {
@@ -91,57 +75,16 @@ impl Playing {
     }
 
     fn position(&self, wall_ms: i64) -> i64 {
-        let elapsed = if self.playing { wall_ms.saturating_sub(self.at).max(0) } else { 0 };
-        self.pos.saturating_add(elapsed).clamp(0, self.end.max(0))
+        self.run().shown(wall_ms).clamp(0, self.end.max(0))
     }
-}
 
-/// Windows can keep returning the same (position, timestamp) across a skip or
-/// a pause. Keep that raw sample separate from our running clock, so cover
-/// updates and periodic reads cannot undo a restart or add back paused time.
-#[derive(Default)]
-struct Timeline {
-    sample: Option<(i64, i64)>,
-    carried_position: bool,
-    track_changed: bool,
-    pos: i64,
-    at: i64,
-    playing: bool,
-}
+    /// How it goes on from here.
+    fn run(&self) -> Run {
+        self.run.unwrap_or_else(|| Run::new(self.pos, self.at, self.playing))
+    }
 
-impl Timeline {
-    fn sync(&mut self, n: &mut Playing, now: i64) {
-        let sample = (n.pos, n.at);
-        let same_position = self.sample.is_some_and(|(pos, _)| pos == n.pos);
-        if !same_position {
-            self.carried_position = false;
-        }
-        let new_song = std::mem::take(&mut self.track_changed);
-        if new_song && same_position && (n.pos != 0 || self.sample == Some(sample)) {
-            // Some players publish the last seek offset again under the new
-            // title, even with fresh timestamps on both pause and play. Ignore
-            // that exact offset until the player reports a different position.
-            self.carried_position = n.pos != 0;
-            self.pos = 0;
-            self.at = now;
-        } else if !self.carried_position && self.sample != Some(sample) {
-            // A changed position with the old stamp is a seek without its time.
-            self.pos = n.pos;
-            self.at = if n.at <= 0 || n.at > now || self.sample.is_some_and(|(_, at)| at == n.at) {
-                now
-            } else {
-                n.at
-            };
-        } else if n.playing != self.playing {
-            if self.playing {
-                self.pos = self.pos.saturating_add(now.saturating_sub(self.at).max(0));
-            }
-            self.at = now;
-        }
-        self.sample = Some(sample);
-        self.playing = n.playing;
-        n.pos = self.pos;
-        n.at = self.at;
+    fn follow(&mut self, run: Run) {
+        (self.playing, self.pos, self.at, self.run) = (run.playing, run.pos, run.at, Some(run));
     }
 }
 
@@ -183,10 +126,12 @@ const ART_CHANGE: &str = "media cover";
 
 #[derive(Clone, Copy)]
 enum Cmd {
-    Toggle,
+    /// (Its number, whether it is to play, and when it was clicked.)
+    Toggle(u32, bool, i64),
     Prev,
     Next,
-    Seek(i64),
+    /// (Where to in the player's own ticks and in the song (ms), and when.)
+    Seek(u32, i64, i64, i64),
     /// Something changed: look again (`props`: the title and cover too).
     Look { props: bool },
     ReloadArt,
@@ -212,8 +157,6 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(60);
 /// After a button: when to look if the app says nothing.
 const AFTER_CMD: Duration = Duration::from_secs(1);
-/// How long a play or pause asked for is shown before the app has said so.
-const HOLD: Duration = Duration::from_secs(2);
 /// When a new song's cover is read again (some apps change it without saying so).
 const COVER_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
@@ -264,9 +207,9 @@ pub fn watch(on: bool) -> bool {
                             break;
                         }
                         Ok(c) => {
-                            w.command(c);
+                            let now = w.command(c);
                             props |= matches!(c, Cmd::Prev | Cmd::Next);
-                            until = until.min(Instant::now() + AFTER_CMD).min(w.due());
+                            until = until.min(Instant::now() + if now { Duration::ZERO } else { AFTER_CMD }).min(w.due());
                         }
                         Err(RecvTimeoutError::Timeout) => break,
                     }
@@ -305,7 +248,9 @@ struct Watcher {
     sid: String,
     props_at: i64,
     last: Option<Playing>,
-    timeline: Timeline,
+    clock: Clock,
+    /// The last click dealt with.
+    done: u32,
     song: Song,
     text: (String, String),
     art_key: String,
@@ -313,10 +258,6 @@ struct Watcher {
     art_hash: Option<u64>,
     /// When the cover is read again.
     art_again: Vec<Instant>,
-    /// A play or pause asked for here, shown until the app says so or until then.
-    asked: Option<(bool, Instant)>,
-    /// An early timeline event can still contain the old position. Check once more before the hold ends.
-    seek_check: Option<Instant>,
     /// Until when a stop may be only a moment's (`brief`).
     rest: Option<Instant>,
     /// It has found nothing playing once (an earlier watcher's song may have been shown).
@@ -422,89 +363,51 @@ fn brief(rest: &mut Option<Instant>, playing: bool, was: bool, far: bool, t: Ins
     rest.is_some_and(|until| t < until)
 }
 
-/// What is shown while a play or pause asked for here (`asked`) is not done yet: as asked, where
-/// it is now (`now`: ms since 1970), until the app says so or the time is up. Returns `true` when
-/// the hold expired without the app adopting `want`.
-fn hold(np: &mut Playing, asked: &mut Option<(bool, Instant)>, now: i64, t: Instant) -> bool {
-    let Some((want, until)) = *asked else { return false };
-    if np.playing == want {
-        *asked = None;
-        return false;
-    }
-    if t >= until {
-        *asked = None;
-        return true;
-    }
-    if np.playing {
-        np.pos = np.position(now);
-    }
-    np.playing = want;
-    np.at = now;
-    false
-}
-
 impl Watcher {
-    fn command(&mut self, c: Cmd) {
-        let Some(s) = self.session.as_ref() else {
-            if let Cmd::Toggle = c {
-                self.asked = None;
-                self.last = None;
+    /// Tells the player. Whether to look at once: it did not take it, so it is shown as it is.
+    fn command(&mut self, c: Cmd) -> bool {
+        if let Cmd::Toggle(id, ..) | Cmd::Seek(id, ..) = c {
+            self.done = id;
+        }
+        let took = match (self.session.as_ref(), c) {
+            (None, _) => false,
+            (Some(s), Cmd::Toggle(_, on, at)) => {
+                self.clock.ask(on, at);
+                s.TryTogglePlayPauseAsync().and_then(|a| a.join()).map_err(|e| log::warn!("now playing: command failed: {e}")).unwrap_or(false)
             }
-            return;
+            (Some(s), Cmd::Seek(_, ticks, pos, at)) => {
+                let took = s.TryChangePlaybackPositionAsync(ticks).and_then(|a| a.join()).map_err(|e| log::warn!("now playing: command failed: {e}")).unwrap_or(false);
+                if took {
+                    self.clock.seek(pos, at);
+                }
+                took
+            }
+            (Some(s), Cmd::Prev) => s.TrySkipPreviousAsync().and_then(|a| a.join()).unwrap_or(false),
+            (Some(s), Cmd::Next) => s.TrySkipNextAsync().and_then(|a| a.join()).unwrap_or(false),
+            _ => return false,
         };
-        if let Cmd::Toggle = c {
-            let was = self.asked.map(|a| a.0).or(self.last.as_ref().map(Playing::shows_playing)).unwrap_or(false);
-            self.asked = Some((!was, Instant::now() + HOLD));
+        if !took && matches!(c, Cmd::Toggle(..) | Cmd::Seek(..)) {
+            // (Said again though nothing changed: the click is undone.)
+            self.clock.refused();
+            self.last = None;
+            return true;
         }
-        if matches!(c, Cmd::Seek(_)) {
-            self.seek_check = Some(Instant::now() + HOLD - Duration::from_millis(300));
-        }
-        let r = match c {
-            Cmd::Toggle => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
-            Cmd::Prev => s.TrySkipPreviousAsync().and_then(|a| a.join()),
-            Cmd::Next => s.TrySkipNextAsync().and_then(|a| a.join()),
-            Cmd::Seek(ticks) => s.TryChangePlaybackPositionAsync(ticks).and_then(|a| a.join()),
-            Cmd::Look { .. } | Cmd::ReloadArt | Cmd::Stop => return,
-        };
-        match r {
-            Ok(true) => {
-                // A deliberate seek can legitimately return to the discarded offset.
-                if let Cmd::Seek(ticks) = c {
-                    let start = self.last.as_ref().map_or(0, |n| n.start);
-                    if self.timeline.sample.is_some_and(|(pos, _)| pos.saturating_add(start) == ticks / 10_000) {
-                        self.timeline.carried_position = false;
-                    }
-                }
-            }
-            // (Not done: clear `last` so `look()` reposts the real state to undo the optimistic click.)
-            Ok(false) | Err(_) => {
-                if let Err(e) = r {
-                    log::warn!("now playing: command failed: {e}");
-                }
-                if let Cmd::Toggle = c {
-                    self.asked = None;
-                    self.last = None;
-                }
-            }
-        }
+        false
     }
 
-    /// When it should look again by itself: a cover to read again, or a play or pause asked for
-    /// that the app has not done in time.
+    /// When it should look again by itself: a cover to read again, or something the player has not
+    /// done or said in time.
     fn due(&self) -> Instant {
         let far = Instant::now() + LOOK_EVERY;
         let cover = self.art_again.first().copied().unwrap_or(far);
-        let asked = self.asked.map(|a| a.1 + Duration::from_millis(5)).unwrap_or(far);
+        let clock = self.clock.due().map(|d| Instant::now() + Duration::from_millis((d - unix_ms()).max(0) as u64 + 5)).unwrap_or(far);
         let rest = self.rest.map(|t| t + Duration::from_millis(5)).unwrap_or(far);
-        cover.min(asked).min(rest).min(self.seek_check.unwrap_or(far))
+        cover.min(clock).min(rest)
     }
 
     /// `props`: the app said the title and cover may have changed.
     fn look(&mut self, mut props: bool) {
         let t = Instant::now();
-        if self.seek_check.is_some_and(|deadline| t >= deadline) {
-            self.seek_check = None;
-        }
         // (A cover read again when the app says something changed, or when it is time.)
         let mut art_too = props;
         while self.art_again.first().is_some_and(|a| *a <= t) {
@@ -539,8 +442,7 @@ impl Watcher {
         let Some(s) = cur else {
             self.unhook_session();
             self.sid.clear();
-            self.timeline = Timeline::default();
-            self.asked = None;
+            self.clock = Clock::default();
             self.art_again.clear();
             let first = !std::mem::replace(&mut self.looked, true);
             if self.last.take().is_some() || !self.art_key.is_empty() || first {
@@ -560,11 +462,10 @@ impl Watcher {
                 s.TimelinePropertiesChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| h())).ok(),
             ];
             if sid != self.sid {
-                self.timeline = Timeline::default();
+                self.clock = Clock::default();
             }
             self.sid = sid.clone();
             self.session = Some(s.clone());
-            self.asked = None;
             props = true;
             art_too = true;
         }
@@ -582,7 +483,7 @@ impl Watcher {
                 let key = format!("{sid}|{title}|{artist}|{}", p.AlbumTitle().map(|h| h.to_string()).unwrap_or_default());
                 let new_song = key != self.art_key;
                 if self.song.says(&title, &artist, now) {
-                    self.timeline.track_changed = true;
+                    self.clock.track_changed = true;
                 }
                 if new_song {
                     self.art_key = key;
@@ -634,17 +535,16 @@ impl Watcher {
             np.pos = t.Position().map(ms).unwrap_or(0).saturating_sub(start);
             // (100 ns since 1601 → ms since 1970.)
             np.at = t.LastUpdatedTime().map(|d| d.UniversalTime.saturating_sub(116_444_736_000_000_000) / 10_000).unwrap_or(0);
-            let was = &self.timeline;
-            let here = was.pos.saturating_add(if was.playing { now.saturating_sub(was.at).max(0) } else { 0 });
-            far = was.sample.is_some_and(|s| s != (np.pos, np.at)) && np.pos.abs_diff(here) > 1_500;
-            self.timeline.sync(&mut np, now);
+            let here = self.clock.run.shown(now);
+            far = self.clock.sample.is_some_and(|s| s != (np.pos, np.at)) && np.pos.abs_diff(here) > 1_500;
         }
-        let asked = self.asked.is_some();
-        let expired = hold(&mut np, &mut self.asked, now, t);
+        let asked = self.clock.asked().is_some();
+        self.clock.sync(&mut np, now);
+        np.done = self.done;
         // (A stop asked for here shows at once.)
         let was = !asked && self.last.as_ref().is_some_and(Playing::shows_playing);
         np.brief = brief(&mut self.rest, np.playing, was, far, t);
-        if expired || Some(&np) != self.last.as_ref() || art.is_some() {
+        if Some(&np) != self.last.as_ref() || art.is_some() {
             self.last = Some(np.clone());
             super::data::post_widget(Got::Media { now: Some(np), art });
         }
@@ -885,23 +785,19 @@ impl App {
     }
 
     fn media_seek_to(&mut self, pos: i64) {
-        let Some(n) = self.wid.media.now.as_ref().filter(|n| n.can_seek) else { return };
-        let ms = n.start.saturating_add(pos);
-        self.wid.media.pending_seek = Some(PendingSeek { pos, at: Instant::now() });
-        send(Cmd::Seek(ms.saturating_mul(10_000)));
+        let click = self.click_number();
+        let Some(n) = self.wid.media.now.as_mut().filter(|n| n.can_seek) else { return };
+        let (ms, now) = (n.start.saturating_add(pos), unix_ms());
+        // (There at once; the player is a moment later.)
+        n.follow(Run::new(pos, now, n.playing));
+        self.wid.media.clicks = Some((click, now));
+        send(Cmd::Seek(click, ms.saturating_mul(10_000), pos, now));
         self.wid.gen += 1;
         self.widget_tick();
     }
 
-    /// Keep a deadline even while paused, in case the player rejects the seek silently.
-    pub(super) fn media_seek_deadline(&mut self, now: Instant) -> Option<Instant> {
-        let until = self.wid.media.pending_seek?.at + HOLD;
-        if now < until {
-            return Some(until);
-        }
-        self.wid.media.pending_seek = None;
-        self.widget_redraw();
-        None
+    fn click_number(&self) -> u32 {
+        self.wid.media.clicks.map_or(1, |c| c.0.wrapping_add(1))
     }
 
     pub(super) fn media_click(&mut self, part: Part) {
@@ -914,6 +810,7 @@ impl App {
         if part == Part::Tool(0) {
             return self.lyrics_back();
         }
+        let click = self.click_number();
         let Some(n) = self.wid.media.now.as_mut() else { return };
         match part {
             Part::Prev if n.can_prev => send(Cmd::Prev),
@@ -922,8 +819,10 @@ impl App {
                 // (Shown at once, where it is now; the app does it a moment later.)
                 let want = !n.shows_playing();
                 n.brief = false;
-                let _ = hold(n, &mut Some((want, Instant::now() + HOLD)), unix_ms(), Instant::now());
-                send(Cmd::Toggle);
+                let now = unix_ms();
+                n.follow(n.run().turned(want, now));
+                self.wid.media.clicks = Some((click, now));
+                send(Cmd::Toggle(click, want, now));
             }
             _ => return,
         }
@@ -935,11 +834,7 @@ impl App {
         let song_changed = old_track.map(|n| &n.track_key) != now.as_ref().map(|n| &n.track_key);
         let track_motion = song_changed && old_track.is_some() && now.is_some();
         let art_motion = art.is_some() && now.is_some() && old_track.is_some();
-        if let Some(seek) = self.wid.media.pending_seek {
-            if song_changed || !now.as_ref().is_some_and(|n| seek.waiting(n, Instant::now(), unix_ms())) {
-                self.wid.media.pending_seek = None;
-            }
-        }
+        let now = now.map(|n| shown_after(self.wid.media.clicks, old_track, n, unix_ms()));
         if song_changed || !now.as_ref().is_some_and(|n| n.can_seek && n.end > 0) {
             if let Some(p) = self.wid.press.as_mut().filter(|p| p.part == Some(Part::Timeline)) {
                 p.scrub_x = None;
@@ -1037,7 +932,7 @@ impl App {
         if let Some(bar) = ly.bar {
             let scrub_x = self.media_scrub_x(w.id);
             let pos = scrub_x.map_or_else(
-                || self.wid.media.pending_seek.map_or_else(|| n.position(unix_ms()), |seek| seek.position(n, Instant::now())),
+                || n.position(unix_ms()),
                 |x| timeline_pos(n, bar, x),
             );
             let hot = if n.can_seek { self.widget_hot(w.id, Part::Timeline) } else { 0.0 };
@@ -1126,7 +1021,7 @@ mod tests {
 
     #[test]
     fn skipping_after_seeking_discards_the_old_offset_even_with_fresh_timestamps() {
-        let mut clock = Timeline::default();
+        let mut clock = Clock::default();
         let mut old = sample(154_421, 1_000);
         old.end = 244_200;
         clock.sync(&mut old, 1_100);
@@ -1158,7 +1053,7 @@ mod tests {
 
     /// What the watcher does with each look: (title, artist, position, its time stamp, the clock).
     fn played(looks: &[(&str, &str, i64, i64, i64)]) -> Vec<i64> {
-        let (mut clock, mut song) = (Timeline::default(), Song::default());
+        let (mut clock, mut song) = (Clock::default(), Song::default());
         looks
             .iter()
             .map(|&(title, artist, pos, at, now)| {
@@ -1189,7 +1084,7 @@ mod tests {
 
     #[test]
     fn skipping_does_not_carry_elapsed_time_across_songs() {
-        let mut clock = Timeline::default();
+        let mut clock = Clock::default();
         let mut first = sample(0, 1_000);
         clock.track_changed = true;
         clock.sync(&mut first, 95_000);
@@ -1210,7 +1105,7 @@ mod tests {
 
     #[test]
     fn stale_timeline_freezes_on_pause_and_excludes_paused_time() {
-        let mut clock = Timeline::default();
+        let mut clock = Clock::default();
         clock.track_changed = true;
         clock.sync(&mut sample(0, 1_000), 10_000);
         let mut paused = sample(0, 1_000);
@@ -1225,7 +1120,7 @@ mod tests {
     #[test]
     fn position_changes_with_a_reused_or_missing_timestamp_apply_once() {
         for stamp in [0, 1_000] {
-            let mut clock = Timeline::default();
+            let mut clock = Clock::default();
             clock.track_changed = true;
             clock.sync(&mut sample(0, stamp), 1_000);
             let mut seek = sample(35_000, stamp);
@@ -1253,32 +1148,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_asked_for_shows_until_the_app_has_done_it() {
-        let t = Instant::now();
-        let mut asked = Some((false, t + HOLD));
-        // The app still says it plays (it was at 10 s at 1,000 ms): shown paused where it is now.
-        let mut np = Playing { playing: true, pos: 10_000, at: 1_000, end: 60_000, ..Default::default() };
-        hold(&mut np, &mut asked, 1_500, t);
-        assert!(!np.playing);
-        assert_eq!((np.pos, np.at), (10_500, 1_500));
-        assert!(asked.is_some());
-        // It has paused: as it says, and nothing held any more.
-        let mut np = Playing { playing: false, pos: 10_600, at: 1_600, ..Default::default() };
-        hold(&mut np, &mut asked, 1_700, t);
-        assert!(!np.playing && asked.is_none());
-        assert_eq!(np.pos, 10_600);
-    }
-
-    #[test]
-    fn an_app_that_does_not_do_it_is_shown_as_it_is_in_the_end() {
-        let t = Instant::now();
-        let mut asked = Some((true, t + HOLD));
-        let mut np = Playing { playing: false, ..Default::default() };
-        hold(&mut np, &mut asked, 0, t + HOLD);
-        assert!(!np.playing && asked.is_none());
-    }
-
-    #[test]
     fn changing_songs_is_not_a_pause() {
         assert!(is_playing(4, false));
         assert!(is_playing(2, true));
@@ -1292,25 +1161,6 @@ mod tests {
         assert_ne!(art_hash(Some(&[])), 0);
         assert_ne!(art_hash(Some(&[1, 2, 3])), art_hash(Some(&[1, 2, 4])));
         assert_eq!(art_hash(Some(&[1, 2, 3])), art_hash(Some(&[1, 2, 3])));
-    }
-
-    #[test]
-    fn seek_ignores_stale_playback_until_acknowledged_or_expired() {
-        let at = Instant::now();
-        let seek = PendingSeek { pos: 80_000, at };
-        let mut n = Playing { playing: true, can_seek: true, pos: 12_000, at: 1000, end: 100_000, ..Default::default() };
-        let later = at + Duration::from_millis(300);
-        assert!(seek.waiting(&n, later, 1300));
-        assert_eq!(seek.position(&n, later), 80_300);
-        n.playing = false;
-        assert_eq!(seek.position(&n, later), 80_000);
-        assert!(!seek.waiting(&n, at + HOLD, 3000));
-        n.pos = 80_000;
-        assert!(!seek.waiting(&n, later, 1300));
-        let next = PendingSeek { pos: 4_000, at: later };
-        assert!(next.waiting(&n, later, 1300));
-        n.can_seek = false;
-        assert!(!next.waiting(&n, later, 1300));
     }
 
     #[test]

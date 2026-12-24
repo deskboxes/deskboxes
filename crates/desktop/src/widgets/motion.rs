@@ -143,6 +143,11 @@ impl App {
         if old == next {
             return;
         }
+        let tip = |a: &App, on: Option<(u32, Option<Part>)>| on.and_then(|(id, part)| a.widget_tip(id, part?));
+        let (was, is) = (tip(self, old), tip(self, next));
+        if was != is {
+            self.tip_later(is.is_some());
+        }
         let now = Instant::now();
         let leaving = old.filter(|(id, _)| next.is_none_or(|(n, _)| n != *id));
         for (id, _) in leaving.into_iter().chain(next) {

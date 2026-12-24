@@ -41,6 +41,7 @@ pub(super) fn play() -> bool {
             end: s["end"].as_i64().unwrap_or(0),
             start: 0,
             brief: false,
+            ..Default::default()
         };
         std::thread::spawn(move || {
             let _com = deskboxes_shell::com_mta();

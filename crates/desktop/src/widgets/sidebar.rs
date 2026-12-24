@@ -106,6 +106,14 @@ fn ease_out_inv(e: f32) -> f32 {
     1.0 - (1.0 - e.clamp(0.0, 1.0)).cbrt()
 }
 
+/// Among `others` widgets, where one held with its middle at `mid` goes: the place (`at`: where it
+/// would be there) it is nearest to. (Not by whose middle it is past: a tall widget is past a low
+/// one's before it has moved at all, and would have to leave the screen to get above it.)
+fn nearest_place(others: usize, mid: Pt, at: impl Fn(usize) -> Option<Rect>) -> usize {
+    let far = |r: Rect| (r.x + r.w / 2.0 - mid.x).hypot(r.y + r.h / 2.0 - mid.y);
+    (0..=others).filter_map(|i| Some((i, far(at(i)?)))).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(others, |(i, _)| i)
+}
+
 impl App {
     // ---------------------------------------------------------------- where it is
 
@@ -308,28 +316,14 @@ impl App {
         let mut sizes: Vec<(f32, f32)> = others.iter().map(|o| o.1).collect();
         let mut slot = None;
         if over {
-            // Before the first of the others (as they are without it) past the dragged center
-            // (handling both full-width rows and side-by-side Small widgets).
-            let (alone, _) = self.side_slots(&sizes);
-            let cx = held.x + held.w / 2.0;
-            let cy = held.y + held.h / 2.0 + self.side_scroll_shown();
-            let i = alone
-                .iter()
-                .position(|r| {
-                    if cy < r.y {
-                        true
-                    } else if cy < r.bottom() {
-                        if r.w < INNER * 0.75 {
-                            cx < r.x + r.w / 2.0
-                        } else {
-                            cy < r.y + r.h / 2.0
-                        }
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or(alone.len());
+            // The place it is nearest to: where it would be drawn in each.
             let d = self.widget_by_id(id).map(fit_dims).unwrap_or((INNER, 164.0));
+            let mid = Pt { x: held.x + held.w / 2.0, y: held.y + held.h / 2.0 + self.side_scroll_shown() };
+            let i = nearest_place(sizes.len(), mid, |i| {
+                let mut with = sizes.clone();
+                with.insert(i, d);
+                self.side_slots(&with).0.get(i).copied()
+            });
             sizes.insert(i, d);
             slot = Some(i);
         }
@@ -926,13 +920,13 @@ impl App {
         let rad = self.side_radius();
         let look = self.side_look();
         if self.layout.sidebar.look.get("shadow").map(|s| s.as_str()) != Some("off") {
-            gfx::lift_shadow(dc, panel, rad, 0.7)?;
+            gfx::card_shadow(dc, panel, rad, 0.7)?;
         }
         self.side_glass(dc, panel, rad, &look)?;
         r::push_clip(dc, rf(panel.inflate(-1.0)));
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.sidebar.widgets.iter().filter(|w| Some(w.id) != held) {
-            self.paint_one(dc, w, 0.0)?;
+            self.paint_one(dc, w)?;
         }
         if self.layout.sidebar.widgets.iter().all(|w| Some(w.id) == held) {
             // Empty: how to fill it.
@@ -979,7 +973,7 @@ impl App {
         if hot > 0.0 {
             look.opacity = (look.opacity + 0.12 * hot).min(1.0);
         }
-        gfx::lift_shadow(dc, tab, TAB_R, 0.55 + 0.25 * hot)?;
+        gfx::card_shadow(dc, tab, TAB_R, 0.55 + 0.25 * hot)?;
         self.side_glass(dc, tab, TAB_R, &look)?;
         // The arrow, in the middle of the part that shows, pointing away from the edge.
         let vis = if left { Rect::new(w.x, tab.y, (tab.right() - w.x).max(0.0), tab.h) } else { Rect::new(tab.x, tab.y, (w.right() - tab.x).max(0.0), tab.h) };
@@ -1235,5 +1229,55 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Widgets of these heights in a column, the held one put in at `i`.
+    fn column(others: &[f32], held: f32, i: usize) -> Option<Rect> {
+        let y: f32 = others[..i].iter().map(|h| h + 16.0).sum();
+        Some(Rect::new(0.0, y, 344.0, held))
+    }
+
+    fn place(others: &[f32], held: f32, top: f32) -> usize {
+        nearest_place(others.len(), Pt { x: 172.0, y: top + held / 2.0 }, |i| column(others, held, i))
+    }
+
+    #[test]
+    fn a_held_widget_stays_where_it_is_until_it_is_moved() {
+        // A tall one among low ones, and the other way round, each picked up in its place.
+        for (others, held) in [(vec![164.0, 224.0, 344.0], 344.0), (vec![344.0, 344.0, 344.0], 164.0)] {
+            for i in 0..=others.len() {
+                let top = column(&others, held, i).unwrap().y;
+                for by in [-20.0, 0.0, 20.0] {
+                    assert_eq!(place(&others, held, top + by), i, "{held} at {i}, moved {by}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn it_changes_places_halfway_past_its_neighbor() {
+        // A calendar (344) under the system monitor (164): above it once it is half of that and
+        // the gap up, still on the screen.
+        let others = [164.0, 224.0];
+        assert_eq!(place(&others, 344.0, 180.0 - 89.0), 1);
+        assert_eq!(place(&others, 344.0, 180.0 - 91.0), 0);
+        // And under the photo below it, by half of that one.
+        assert_eq!(place(&others, 344.0, 180.0 + 119.0), 1);
+        assert_eq!(place(&others, 344.0, 180.0 + 121.0), 2);
+        assert_eq!(place(&others, 344.0, 5000.0), 2);
+        assert_eq!(place(&[], 344.0, 50.0), 0);
+    }
+
+    #[test]
+    fn small_ones_go_beside_each_other() {
+        // Two halves of a row and one held: left, right, or the row below.
+        let at = |i: usize| Some(Rect::new(if i % 2 == 0 { 0.0 } else { 180.0 }, (i / 2) as f32 * 180.0, 164.0, 164.0));
+        let place = |x: f32, y: f32| nearest_place(2, Pt { x, y }, at);
+        assert_eq!((place(90.0, 90.0), place(250.0, 90.0), place(90.0, 260.0)), (0, 1, 2));
     }
 }

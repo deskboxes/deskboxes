@@ -158,6 +158,14 @@ fn deg(t: f32) -> String {
     }
 }
 
+/// The room the drop before a chance of rain takes.
+const RAIN_MARK: f32 = 8.5;
+
+/// That drop's color.
+fn rain_mark(look: &Look) -> Color {
+    if look.light { rgba(0x00, 0x5F, 0xB8, 1.0) } else { rgba(0x7C, 0xC4, 0xFF, 1.0) }
+}
+
 /// The least chance of rain (%) worth a mention.
 const RAIN_FROM: f32 = 20.0;
 
@@ -368,7 +376,11 @@ impl App {
                     None => {
                         text.draw(&t, Face::Text, 13.0, 600, cx, temp_y, 0.5, cw, look.fg)?;
                         if let Some(h) = wx.hours.get(i).filter(|h| wet && h.rain >= RAIN_FROM) {
-                            text.draw(&format!("{}%", h.rain.round()), Face::Small, 10.5, 600, cx, 155.5, 0.5, cw, self.rain_ink(w, look))?;
+                            // (A drop before it says what it is; the two in the middle.)
+                            let s = format!("{}%", h.rain.round());
+                            let x = cx - (self.text_width(&s, Face::Small, 10.5, 600) + RAIN_MARK) / 2.0;
+                            gfx::raindrop(dc, &self.gpu.factory, x + 3.0, 152.0, rain_mark(look))?;
+                            text.draw(&s, Face::Small, 10.5, 600, x + RAIN_MARK, 155.5, 0.0, cw, self.rain_ink(w, look))?;
                         }
                     }
                 }
@@ -399,7 +411,8 @@ impl App {
             text.draw(&name, Face::Text, 13.0, 600, p, y + 21.0, 0.0, 70.0, look.fg)?;
             self.weather_icon(dc, d.code, true, p + 86.0, y + 16.0, 22.0, look)?;
             if d.rain >= RAIN_FROM {
-                text.draw(&format!("{}%", d.rain.round()), Face::Small, 11.0, 600, p + 104.0, y + 20.0, 0.0, 40.0, self.rain_ink(w, look))?;
+                gfx::raindrop(dc, &self.gpu.factory, p + 103.5, y + 16.2, rain_mark(look))?;
+                text.draw(&format!("{}%", d.rain.round()), Face::Small, 11.0, 600, p + 100.5 + RAIN_MARK, y + 20.0, 0.0, 36.0, self.rain_ink(w, look))?;
             }
             text.draw(&deg(d.min), Face::Text, 13.0, 400, bx0 - 10.0, y + 21.0, 1.0, 40.0, look.fg2)?;
             text.draw(&deg(d.max), Face::Text, 13.0, 600, rc.w - p, y + 21.0, 1.0, 40.0, look.fg)?;

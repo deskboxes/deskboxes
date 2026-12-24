@@ -1300,8 +1300,6 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("smoothScrollDesc", s("Everything that scrolls glides: boxes, widgets, search, quick paste and the Space preview", "Wszystko, co się przewija, przesuwa się płynnie: pola, widżety, wyszukiwanie, szybkie wklejanie i podgląd spacją")),
         ("dragCount", s("Count while dragging", "Licznik przy przeciąganiu")),
         ("dragCountDesc", s("Dragging several icons shows how many next to the pointer", "Przeciąganie kilku ikon pokazuje ich liczbę obok kursora")),
-        ("liftBox", s("Lift boxes while moving", "Unoszenie przesuwanych pól")),
-        ("liftBoxDesc", s("A box you move casts a soft shadow", "Przesuwane pole rzuca delikatny cień")),
         ("rightClick", s("Right-click menus", "Menu prawego przycisku myszy")),
         ("rightClickDesc", s("Automatic waits for release where you can drag or select with the right button. “On press” disables both gestures.", "W trybie automatycznym menu otwiera się po naciśnięciu, chyba że można przeciągać lub zaznaczać prawym przyciskiem. Opcja „Po naciśnięciu” wyłącza oba gesty.")),
         ("rightClickAuto", s("Automatic", "Automatycznie")),

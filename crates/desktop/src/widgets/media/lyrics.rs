@@ -26,7 +26,7 @@ const HOST: &str = "lrclib.net";
 const NETEASE: &str = "music.163.com";
 const RED: &str = "lrc.red";
 /// How many songs' words are kept (skipping back does not ask again).
-const KEPT: usize = 30;
+const KEPT: usize = 200;
 pub(super) const TURN: &str = "lyric";
 const TURN_S: f32 = 0.5;
 /// To another part of the song: all the way too, a little longer.
@@ -383,8 +383,52 @@ fn tidied(mut l: Vec<Line>) -> Vec<Line> {
 /// A recording this much longer or shorter (s) is the same one.
 const SAME: f64 = 3.0;
 
-/// Asks for a song's words: `words`: when each word is sung, too.
-fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut(&str) -> Result<Value, String>) -> Result<Words, String> {
+/// What `ask` asks each library first, all at once (they took up to two seconds one after the
+/// other); it takes each answer when it comes to it.
+fn ahead(title: &str, artist: &str, seconds: i64, words: bool) -> impl FnMut(&str) -> Result<Value, String> {
+    let mut asked = std::collections::HashMap::new();
+    if let Some(first) = guesses(title, artist).first() {
+        let plain = plainest(title, artist).unwrap_or_else(|| first.clone());
+        let more = [red_url(&plain, seconds), netease_url(&plain)];
+        for url in [this_url(first, seconds), search_url(first)].into_iter().chain(more.into_iter().filter(|_| words)) {
+            let of = url.clone();
+            if let Ok(t) = std::thread::Builder::new().name("lyrics-ask".into()).spawn(move || fetch(&of)) {
+                asked.insert(url, t);
+            }
+        }
+    }
+    move |url| match asked.remove(url) {
+        Some(t) => t.join().unwrap_or_else(|_| Err("the request broke off".into())),
+        None => fetch(url),
+    }
+}
+
+fn this_url(song: &(String, String), seconds: i64) -> String {
+    format!("https://{HOST}/api/get?track_name={}&artist_name={}&duration={seconds}", enc(&song.0), enc(&song.1))
+}
+
+fn search_url(song: &(String, String)) -> String {
+    format!("https://{HOST}/api/search?track_name={}&artist_name={}", enc(&song.0), enc(&song.1))
+}
+
+fn red_url(song: &(String, String), seconds: i64) -> String {
+    format!("https://{RED}/api/v1?track={}&artist={}&duration={seconds}", enc(&song.0), enc(&song.1))
+}
+
+fn netease_url(song: &(String, String)) -> String {
+    format!("https://{NETEASE}/api/search/get?s={}&type=1&limit=10", enc(&format!("{} {}", song.1, song.0)))
+}
+
+/// The song by its plainest name: what the two that know the words one by one are asked for.
+fn plainest(title: &str, artist: &str) -> Option<(String, String)> {
+    let guesses = guesses(title, artist);
+    let first = guesses.first()?;
+    guesses.iter().min_by_key(|g| g.0.chars().count()).filter(|g| bare(&g.0) == bare(&first.0)).or(Some(first)).cloned()
+}
+
+/// Asks for a song's words: `words`: when each word is sung, too. `soon` is told the lines when
+/// they are known and only that is still to come.
+fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut(&str) -> Result<Value, String>, soon: &mut dyn FnMut(Words)) -> Result<Words, String> {
     let guesses = guesses(title, artist);
     let Some(first) = guesses.first() else { return Ok(Words::None) };
     let off = |d: f64| (d - seconds as f64).abs();
@@ -400,7 +444,7 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
     let mut failed = None;
     // ---- LRCLIB: this very recording, else any as long (its words come at the same times); of
     // several files the first that can be sung.
-    match get(&format!("https://{HOST}/api/get?track_name={}&artist_name={}&duration={seconds}", enc(&first.0), enc(&first.1))) {
+    match get(&this_url(first, seconds)) {
         Ok(v) => match timed(&v) {
             Some(l) => better(&mut best, l),
             None if v["instrumental"].as_bool() == Some(true) => return Ok(Words::Instrumental),
@@ -413,7 +457,7 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
         if failed.is_some() || done(&best) {
             break;
         }
-        let mut found = match get(&format!("https://{HOST}/api/search?track_name={}&artist_name={}", enc(&g.0), enc(&g.1))) {
+        let mut found = match get(&search_url(g)) {
             Ok(Value::Array(v)) => v,
             Ok(_) => vec![],
             Err(e) => {
@@ -445,10 +489,13 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
     let mut second = None;
     if words || known.is_none() {
         // ---- The two that know the words one by one, by the song's plainest name.
-        let plain = guesses.iter().min_by_key(|g| g.0.chars().count()).filter(|g| bare(&g.0) == bare(&first.0)).unwrap_or(first);
+        if let Some(l) = known {
+            soon(Words::Lines(Arc::new(tidied(l.to_vec()))));
+        }
+        let plain = plainest(title, artist).unwrap_or_else(|| first.clone());
         for (i, from) in [red, netease].into_iter().enumerate() {
             let any = i == 1 && best.is_none() && other.is_none() && second.is_none();
-            match from(plain, seconds, known, words, any, get) {
+            match from(&plain, seconds, known, words, any, get) {
                 Ok(Some(w @ Words::Sung(_))) => return Ok(w),
                 Ok(w) => second = second.or(w),
                 Err(e) => failed = failed.or(Some(e)),
@@ -486,7 +533,7 @@ type Get<'a> = &'a mut dyn FnMut(&str) -> Result<Value, String>;
 
 /// lrc.red's words for the song (and its lines, when none are `known`).
 fn red(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: bool, _any: bool, get: Get) -> Result<Option<Words>, String> {
-    let v = get(&format!("https://{RED}/api/v1?track={}&artist={}&duration={seconds}", enc(&song.0), enc(&song.1)))?;
+    let v = get(&red_url(song, seconds))?;
     let near: Vec<&Value> = v["results"]
         .as_array()
         .into_iter()
@@ -516,8 +563,7 @@ fn red(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: boo
 
 /// NetEase's words for the song: of a recording as long, else (`any`) of another version.
 fn netease(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: bool, any: bool, get: Get) -> Result<Option<Words>, String> {
-    let (title, artist) = song;
-    let v = get(&format!("https://{NETEASE}/api/search/get?s={}&type=1&limit=10", enc(&format!("{artist} {title}"))))?;
+    let v = get(&netease_url(song))?;
     let mut found: Vec<(f64, i64)> = v["result"]["songs"]
         .as_array()
         .into_iter()
@@ -561,7 +607,7 @@ fn netease(song: &(String, String), seconds: i64, known: Option<&[Line]>, words:
 impl App {
     /// How far the song is, ms.
     fn song_pos(&self, n: &Playing) -> i64 {
-        self.wid.media.pending_seek.map_or_else(|| n.position(unix_ms()), |s| s.position(n, Instant::now()))
+        n.position(unix_ms())
     }
 
     fn words(&self) -> Option<&Words> {
@@ -604,7 +650,11 @@ impl App {
                 let (title, artist, seconds) = (n.title.clone(), n.artist.clone(), (n.end + 500) / 1000);
                 let made = std::thread::Builder::new().name("lyrics-fetch".into()).spawn(move || {
                     let t = Instant::now();
-                    let res = ask(&title, &artist, seconds, words, &mut fetch).unwrap_or_else(|e| {
+                    let mut soon = |w: Words| {
+                        log::info!("lyrics: the lines ({:.1} s)", t.elapsed().as_secs_f32());
+                        post_widget(Got::Lyrics(key.clone(), w, false));
+                    };
+                    let res = ask(&title, &artist, seconds, words, &mut ahead(&title, &artist, seconds, words), &mut soon).unwrap_or_else(|e| {
                         log::warn!("lyrics: {e}");
                         Words::Failed(Instant::now())
                     });
@@ -617,7 +667,7 @@ impl App {
                         Words::Failed(_) => "failed".into(),
                     };
                     log::info!("lyrics: {what} ({:.1} s)", t.elapsed().as_secs_f32());
-                    post_widget(Got::Lyrics(key, res));
+                    post_widget(Got::Lyrics(key, res, true));
                 });
                 if made.is_err() {
                     s.asking = None;
@@ -723,13 +773,19 @@ impl App {
         self.widget_changed();
     }
 
-    pub(in crate::widgets) fn lyrics_got(&mut self, key: String, words: Words) {
+    /// A song's words (`all`: no more of them come).
+    pub(in crate::widgets) fn lyrics_got(&mut self, key: String, words: Words, all: bool) {
         let s = &mut self.wid.media.lyrics;
-        if s.asking.as_ref() == Some(&key) {
+        if all && s.asking.as_ref() == Some(&key) {
             s.asking = None;
         }
         if s.kept.len() >= KEPT {
             s.kept.clear();
+        }
+        // (Other lines than those shown so far: they are there at once, not scrolled to.)
+        let lines = |w: &Words| w.sheet().map(|s| s.0.clone());
+        if s.at.0 == key && s.kept.get(&key).and_then(lines) != lines(&words) {
+            s.at = Default::default();
         }
         s.kept.insert(key, words);
         self.widget_due_all(true);
@@ -1007,12 +1063,12 @@ mod tests {
         let w = ask("S", "B", 200, false, &mut |u| {
             n += 1;
             Ok(if u.contains("/api/search?") { json!([at(200.0, made_up(20, 200)), at(260.0, made_up(9, 4_000)), at(201.0, made_up(8, 4_000))]) } else { at(200.0, made_up(20, 200)) })
-        });
+        }, &mut |_| {});
         let Ok(Words::Lines(l)) = w else { panic!("{w:?}") };
         assert_eq!((l.iter().filter(|l| !l.1.is_empty()).count(), n), (8, 2));
         // Only bad ones anywhere: what stands there twice, once.
         let twice = "[00:10.00]Every little box\n[00:10.40]every little box!\n[00:10.80]On the desk\n[00:20.00]On the desk";
-        let w = ask("S", "B", 200, false, &mut |u| if u.contains("lrclib") { Ok(if u.contains("/api/search?") { json!([]) } else { at(200.0, twice.into()) }) } else { Ok(json!({})) });
+        let w = ask("S", "B", 200, false, &mut |u| if u.contains("lrclib") { Ok(if u.contains("/api/search?") { json!([]) } else { at(200.0, twice.into()) }) } else { Ok(json!({})) }, &mut |_| {});
         let Ok(Words::Lines(l)) = w else { panic!("{w:?}") };
         assert_eq!(l.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["", "Every little box", "On the desk", "On the desk"]);
     }
@@ -1040,7 +1096,7 @@ mod tests {
                     u if u.contains("lrc.red") => found(kind),
                     _ => json!({}),
                 })
-            });
+            }, &mut |_| {});
             (w.unwrap(), asked.len())
         };
         // Off: the lines alone, and nobody else is asked.
@@ -1069,7 +1125,7 @@ mod tests {
                 asked += 1;
                 Ok(if url.contains("/api/search?") { v["list"].clone() } else if url.ends_with(".ttml") { v["ttml"].clone() } else { v.clone() })
             };
-            let got = ask(&text("title"), &text("artist"), seconds, true, &mut get);
+            let got = ask(&text("title"), &text("artist"), seconds, true, &mut get, &mut |_| {});
             assert!(asked <= 14, "{asked} requests");
             if let Ok(Words::Sung(s)) = &got {
                 assert_eq!(s.lines.len(), s.sings.len());
@@ -1120,21 +1176,21 @@ mod tests {
         let lines = |v: &[(i64, &str)]| Arc::new(v.iter().map(|l| (l.0, l.1.to_string())).collect::<Vec<_>>());
         // Known exactly: one request.
         let mut asked = 0;
-        let w = ask("S", "B", 200, false, &mut |_| { asked += 1; Ok(at(200.0, "[00:01.00]la\n[00:02.00]li")) });
+        let w = ask("S", "B", 200, false, &mut |_| { asked += 1; Ok(at(200.0, "[00:01.00]la\n[00:02.00]li")) }, &mut |_| {});
         assert!(matches!(w, Ok(Words::Lines(_))) && asked == 1);
         // Another recording as long, before one of another length.
         let mut get = |u: &str| if u.contains("/api/search?") { Ok(json!([at(260.0, "[00:01.00]no\n[00:02.00]no"), at(200.0, "[00:01.00]la\n[00:02.00]li")])) } else { no() };
-        assert_eq!(ask("S", "B", 201, false, &mut get), Ok(Words::Lines(lines(&[(1_000, "la"), (2_000, "li")]))));
-        assert_eq!(ask("S", "B", 200, false, &mut |_| Ok(json!({ "instrumental": true }))), Ok(Words::Instrumental));
+        assert_eq!(ask("S", "B", 201, false, &mut get, &mut |_| {}), Ok(Words::Lines(lines(&[(1_000, "la"), (2_000, "li")]))));
+        assert_eq!(ask("S", "B", 200, false, &mut |_| Ok(json!({ "instrumental": true })), &mut |_| {}), Ok(Words::Instrumental));
         // Only another version: its words, stretched, and never as if they were timed.
         let mut get = |u: &str| if u.contains("/api/search?") { Ok(json!([at(100.0, "[00:10.00]la\n[00:20.00]li")])) } else { Ok(json!({})) };
-        assert_eq!(ask("S - Remix", "B, C", 200, false, &mut get), Ok(Words::Loose(lines(&[(20_000, "la"), (40_000, "li")]))));
+        assert_eq!(ask("S - Remix", "B, C", 200, false, &mut get, &mut |_| {}), Ok(Words::Loose(lines(&[(20_000, "la"), (40_000, "li")]))));
         // Another song of that name is no version of it.
         let mut get = |u: &str| if u.contains("/api/search?") { Ok(json!([{ "trackName": "S", "artistName": "Else", "duration": 100.0, "syncedLyrics": "[00:10.00]x\n[00:20.00]y" }])) } else { Ok(json!({})) };
-        assert_eq!(ask("S", "B", 200, false, &mut get), Ok(Words::None));
+        assert_eq!(ask("S", "B", 200, false, &mut get, &mut |_| {}), Ok(Words::None));
         // No answer at all is not "none": it is tried again.
-        assert!(ask("S", "B", 200, false, &mut |_| Err("timeout".into())).is_err());
-        assert_eq!(ask("S", "", 200, false, &mut |_| Err("not asked".into())), Ok(Words::None));
+        assert!(ask("S", "B", 200, false, &mut |_| Err("timeout".into()), &mut |_| {}).is_err());
+        assert_eq!(ask("S", "", 200, false, &mut |_| Err("not asked".into()), &mut |_| {}), Ok(Words::None));
     }
 
     #[test]
@@ -1152,7 +1208,7 @@ mod tests {
                 u if u.contains("lrc.red") => Ok(json!({ "results": [] })),
                 u if u.contains("search") => Ok(song.clone()),
                 u => { assert!(u.contains("id=2")); Ok(json!({ "lrc": { "lyric": text } })) }
-            });
+            }, &mut |_| {});
             let Ok(Words::Lines(l)) = w else { panic!("{w:?}") };
             assert_eq!((l.len(), l[0].1.as_str()), (5, "one"));
         }
@@ -1188,7 +1244,8 @@ mod tests {
             ("No such song at all 4711", "Nobody 4711", 200),
         ] {
             let (mut n, t0) = (0, Instant::now());
-            let w = ask(t, a, s, true, &mut |u| { n += 1; fetch(u) });
+            let (mut all_at_once, mut lines) = (ahead(t, a, s, true), None);
+            let w = ask(t, a, s, true, &mut |u| { n += 1; all_at_once(u) }, &mut |_| lines = Some(t0.elapsed().as_secs_f32()));
             let said = match &w {
                 Ok(Words::Sung(l)) => format!("{} lines, {} words, {} with others behind", l.lines.len(), l.sings.iter().map(|s| s.words.len()).sum::<usize>(), l.sings.iter().filter(|s| s.back.is_some()).count()),
                 Ok(Words::Lines(l)) => format!("{} lines, timed", l.len()),
@@ -1196,7 +1253,7 @@ mod tests {
                 other => format!("{other:?}"),
             };
             let rushed = w.as_ref().ok().and_then(Words::sheet).map_or(0, |s| rushed(s.0));
-            println!("{t} | {a}: {said}; {rushed} rushed; {n} requests, {:.1} s", t0.elapsed().as_secs_f32());
+            println!("{t} | {a}: {said}; {rushed} rushed; {n} requests, lines after {lines:.2?} s, all after {:.2} s", t0.elapsed().as_secs_f32());
             all.push(w);
         }
         // Word by word; the remix has the original's lines, unlit; no song nothing.

@@ -55,7 +55,6 @@ pub const KINDS: [&str; 14] = ["clock", "calendar", "weather", "photos", "stocks
 
 /// How long pointing at a widget takes to show its button.
 const HOVER_S: f32 = 0.14;
-const LIFT_S: f32 = 0.16;
 /// The gap kept between widgets, and from the screen's edges, when one snaps to them.
 const GAP: f32 = 16.0;
 const SNAP: f32 = 10.0;
@@ -237,8 +236,6 @@ pub struct WidState {
     press: Option<Press>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
-    /// A widget just let go: its shadow comes down.
-    dropped: Option<(u32, Instant)>,
     /// The dragged widget easing into a snap.
     snap: crate::app::SnapEase,
     hover: motion::Hover,
@@ -709,7 +706,7 @@ impl App {
                 }
                 if !own_glass && w.opt("text").is_empty() {
                     let panel = self.side_surface(gfx::hex(&c.bg).unwrap_or(lk.tint), !c.dark);
-                    let base = lk.panel.map_or(panel, |base| mix(panel, base, opacity));
+                    let base = lk.panel.map_or(panel, |base| mix(panel, base, gfx::under(opacity)));
                     let surface = if bg == Bg::None { panel } else { mix(base, lk.tint, opacity) };
                     scheme_text(&mut lk, &c, surface);
                 }
@@ -825,9 +822,9 @@ impl App {
         self.wid.press.is_some()
     }
 
-    /// Widgets moving with what is around them: the sidebar, one being lifted or resized.
+    /// Widgets moving with what is around them: the sidebar, one being moved or resized.
     pub fn widgets_moving_together(&self) -> bool {
-        self.side_animating() || self.wid.press.as_ref().and_then(|p| p.moving).map(|t0| t0.elapsed().as_secs_f32() < LIFT_S).unwrap_or(false) || self.widget_gliding() || self.wid.snap.animating() || self.wid.dropped.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < LIFT_S)
+        self.side_animating() || self.widget_gliding() || self.wid.snap.animating()
     }
 
     // ---------------------------------------------------------------- painting
@@ -837,15 +834,15 @@ impl App {
     pub fn paint_widgets(&self, dc: &Dc) -> r::R<()> {
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.widgets.iter().filter(|w| Some(w.id) != held) {
-            self.paint_one(dc, w, self.landing(w.id))?;
+            self.paint_one(dc, w)?;
         }
         Ok(())
     }
 
     /// A widget that cannot be drawn is left out (said once): the rest of the desktop is drawn all
     /// the same. Not when it is the graphics device that failed: that ends the frame.
-    fn paint_one(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
-        let res = dc.part(w.id as u64, || self.paint_widget(dc, w, lift));
+    fn paint_one(&self, dc: &Dc, w: &Widget) -> r::R<()> {
+        let res = dc.part(w.id as u64, || self.paint_widget(dc, w));
         let Err(e) = res else { return Ok(()) };
         if r::device_lost(&e) {
             return Err(e);
@@ -867,44 +864,38 @@ impl App {
     /// Widget `id`, wherever it is in the frame (made again by itself: `App::widget_parts`).
     pub fn paint_widget_part(&self, dc: &Dc, id: u32) -> r::R<()> {
         let Some(w) = self.widget_by_id(id) else { return Ok(()) };
-        let lifted = self.wid.press.as_ref().filter(|p| p.id == id).and_then(|p| p.moving);
-        self.paint_one(dc, w, lifted.map_or_else(|| self.landing(id), |t0| ease_out(t0.elapsed().as_secs_f32() / LIFT_S)))
+        self.paint_one(dc, w)
     }
 
-    /// How lifted widget `id` still looks after it was let go.
-    fn landing(&self, id: u32) -> f32 {
-        self.wid.dropped.filter(|d| d.0 == id).map_or(0.0, |(_, t0)| 1.0 - ease_out((t0.elapsed().as_secs_f32() / LIFT_S).min(1.0)))
-    }
-
-    fn paint_widget(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
+    fn paint_widget(&self, dc: &Dc, w: &Widget) -> r::R<()> {
         let t = if self.moves(w) { self.anim_t(w.id, "appear") } else { 1.0 };
         if t >= 1.0 {
-            return self.paint_widget_now(dc, w, lift);
+            return self.paint_widget_now(dc, w);
         }
         // Coming in: from a little smaller, fading in, settling with a slight overshoot.
         let at = self.widget_rect(w);
         let k = 0.9 + 0.1 * ease_out_back(t);
         r::push_layer(dc, rf(at.inflate(40.0)), ease_out(t * 1.6).min(1.0))?;
-        let res = gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_widget_now(dc, w, lift));
+        let res = gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_widget_now(dc, w));
         r::pop_layer(dc);
         res
     }
 
-    fn paint_widget_now(&self, dc: &Dc, w: &Widget, lift: f32) -> r::R<()> {
+    fn paint_widget_now(&self, dc: &Dc, w: &Widget) -> r::R<()> {
         let at = self.widget_rect(w);
         let look = self.look(w);
         let hov = self.hover_alpha(w.id);
         self.set_font(w.opt("font"));
         let shadow = on(w, "shadow", true);
         if w.kind == "photos" && !self.widget_hidden(w) {
-            return self.paint_photos(dc, w, at, &look, hov, lift);
+            return self.paint_photos(dc, w, at, &look, hov);
         }
         let round = analog(w);
         let rad = if round { at.w / 2.0 } else { widget_radius(w) };
         if look.bg == Bg::None {
             // Pointed at: the mark desktop icons have (Settings › Selection: its color, strength
             // and outline), as a pane that shows what can be picked up.
-            let a = hov.max(lift);
+            let a = hov;
             if a > 0.0 {
                 let grays = [0x40, 0x60, 0x20].map(|g| rgba(255, 255, 255, g as f32 / 255.0));
                 let m = self.mark_for(grays, None);
@@ -915,8 +906,8 @@ impl App {
                 }
             }
         } else {
-            // (Resting, a soft shadow; lifted, a deeper one.)
-            gfx::lift_shadow(dc, at, rad, if shadow { lift.max(REST_SHADOW) } else { lift })?;
+            // (The same moving and at rest.)
+            gfx::card_shadow(dc, at, rad, if shadow { REST_SHADOW } else { 0.0 })?;
             if let Some(paper) = notes::paper(w) {
                 let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;
                 gfx::fill_c(dc, &g, paper)?;
@@ -1048,7 +1039,7 @@ impl App {
             }
             "system" => format!("{:?}", self.wid.sys.at),
             "ai" => format!("{}:{}", n.h, n.mi),
-            "clipboard" => format!("{}|{at}", self.clip_hidden()),
+            "clipboard" => format!("{}|{at}|{}", self.clip_hidden(), self.clip_sig(w.id)),
             "controls" => format!("{}|{at}", n.day()),
             "weather" => format!("{}|{}", n.day(), self.hides_place()),
             "todo" => format!("{}|{at}|{:?}", n.day(), self.editing(w.id)),
@@ -1239,6 +1230,11 @@ impl App {
         self.set_widget_hover(next);
     }
 
+    /// The part of a widget the pointer is on.
+    pub(crate) fn widget_hovered(&self) -> Option<(u32, Part)> {
+        self.wid.hover.current.and_then(|(id, part)| Some((id, part?)))
+    }
+
     /// The pointer left the window.
     pub fn widget_leave(&mut self) {
         if self.wid.press.is_none() {
@@ -1308,8 +1304,6 @@ impl App {
                 crate::anim::set(true);
             }
             self.wid.snap.reset();
-            self.wid.dropped = Some((pr.id, Instant::now()));
-            crate::anim::set(true);
             self.change_layout(|l, _| {
                 if let Some(w) = l.widgets.iter_mut().find(|w| w.id == pr.id) {
                     w.rect = to;
@@ -1926,7 +1920,6 @@ impl App {
         let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
         self.wid.drawn_at = at;
         let now = Instant::now();
-        let seek_due = self.media_seek_deadline(now);
         // Service demand includes off-page widgets and is identical for every screen.
         let mut services = WidgetServices::default();
         for w in self.layout.widgets.iter().chain(&self.layout.sidebar.widgets).chain(self.layout.parked.values().flat_map(|p| &p.widgets)) {
@@ -2062,9 +2055,6 @@ impl App {
         // The next tick: the next second (a clock with seconds), else the next minute; a
         // picture due sooner sooner.
         let mut ms = if secs || n.s >= 60 { 1000 - n.ms as u64 + 5 } else { (60 - n.s as u64) * 1000 - n.ms as u64 + 20 };
-        if let Some(t) = seek_due {
-            ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 5);
-        }
         if let Some(t) = photo_due {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
@@ -2367,8 +2357,8 @@ impl App {
                 self.media_got(now, art);
                 WidgetUpdate::Kind("media")
             }
-            Got::Lyrics(key, words) => {
-                self.lyrics_got(key, words);
+            Got::Lyrics(key, words, all) => {
+                self.lyrics_got(key, words, all);
                 WidgetUpdate::Kind("media")
             }
             Got::Ai(result) => {

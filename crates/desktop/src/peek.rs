@@ -14,7 +14,8 @@ use crate::panes::{Caption, fitted, point, work_at, Kind, PaneWin, TITLE_H};
 use crate::widgets::data;
 use crate::widgets::gfx::{alpha, Face};
 use deskboxes_core::snapshot::IconImage;
-use deskboxes_core::{ItemKey, Rect};
+use crate::scrollbar::{paint_thumb, PaneBar, Track};
+use deskboxes_core::{ItemKey, Pt, Rect};
 use deskboxes_render as r;
 use std::path::{Path, PathBuf};
 use windows::core::{HSTRING, PCWSTR};
@@ -69,6 +70,7 @@ pub struct Peek {
     shown: bool,
     pinned: bool,
     hot: Option<Btn>,
+    bar: PaneBar,
     /// The caption button held down.
     down: Option<Caption>,
     /// Pictures were read for this many pixels (a bigger window reads them again).
@@ -88,11 +90,20 @@ impl Peek {
     }
 
     pub fn moving(&self) -> bool {
-        match &self.view {
+        let glides = match &self.view {
             View::Text { scroll, .. } => scroll.moving(),
             View::Page { turn, .. } => turn.moving(),
             _ => false,
-        }
+        };
+        glides || self.bar.moving()
+    }
+
+    /// A long text's scroll bar.
+    fn track(&self) -> Option<Track> {
+        let View::Text { lay: Some((_, _, tall)), scroll, .. } = &self.view else { return None };
+        let (w, h) = self.win.size();
+        let (body, room) = (h - TITLE_H, h - TITLE_H - PAD);
+        Track::right(w - 2.0, TITLE_H + 4.0, body - 8.0, room, tall - room, scroll.shown())
     }
 }
 
@@ -136,7 +147,7 @@ impl App {
             Ok(win) => {
                 self.peek = Some(Peek {
                     win, keys, at, path: String::new(), name: String::new(), opens_with: String::new(), gen: 0, view: View::Waiting,
-                    shown: false, pinned: false, hot: None, down: None, for_px: (0, 0), wheel: 0, turned: None,
+                    shown: false, pinned: false, hot: None, bar: PaneBar::default(), down: None, for_px: (0, 0), wheel: 0, turned: None,
                 });
                 self.peek_go(at);
             }
@@ -290,6 +301,15 @@ impl App {
         }
     }
 
+    /// Its thumb is held: the text is there at once.
+    fn peek_scroll_to(&mut self, to: f32) {
+        if let Some(View::Text { scroll, .. }) = self.peek.as_mut().map(|p| &mut p.view) {
+            *scroll = Glide::at(to);
+        }
+        self.panes_glide();
+        self.peek_draw();
+    }
+
     /// The title bar's buttons, left to right.
     fn peek_buttons(&self) -> Vec<(Btn, Rect)> {
         let Some(p) = &self.peek else { return vec![] };
@@ -368,6 +388,30 @@ impl App {
                     }
                 }
             }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if self.peek.as_ref()?.track().is_some_and(|t| { let (x, y) = point(l, scale); t.zone.contains(Pt { x, y }) }) => {
+                let (x, y) = point(l, scale);
+                let p = self.peek.as_mut()?;
+                let to = p.bar.press(p.track(), Pt { x, y })?;
+                unsafe {
+                    SetCapture(p.win.hwnd);
+                }
+                self.peek_scroll_to(to);
+            }
+            WM_LBUTTONUP if self.peek.as_ref()?.bar.held() => {
+                self.peek.as_mut()?.bar.release();
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            WM_CAPTURECHANGED if self.peek.as_ref()?.bar.held() => {
+                self.peek.as_mut()?.bar.release();
+            }
+            WM_MOUSEMOVE if self.peek.as_ref()?.bar.held() => {
+                let (x, y) = point(l, scale);
+                let p = self.peek.as_ref()?;
+                let to = p.bar.drag(p.track(), Pt { x, y })?;
+                self.peek_scroll_to(to);
+            }
             WM_MOUSEMOVE | WM_NCMOUSEMOVE | WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 let hot = match m {
                     WM_MOUSEMOVE => { let (x, y) = point(l, scale); self.peek_button_at(x, y) }
@@ -379,12 +423,15 @@ impl App {
                 if hot != p.down.map(Btn::Caption) {
                     p.down = None;
                 }
-                if std::mem::replace(&mut p.hot, hot) != hot {
+                let at = (m == WM_MOUSEMOVE).then(|| { let (x, y) = point(l, scale); Pt { x, y } });
+                let bar = p.bar.hover(p.track(), at);
+                if (std::mem::replace(&mut p.hot, hot) != hot) | bar {
                     let outside = if m == WM_NCMOUSEMOVE { TME_NONCLIENT } else { Default::default() };
                     let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | outside, hwndTrack: p.win.hwnd, dwHoverTime: 0 };
                     unsafe {
                         let _ = TrackMouseEvent(&mut t);
                     }
+                    self.panes_glide();
                     self.peek_draw();
                 }
                 if m == WM_NCMOUSEMOVE {
@@ -480,6 +527,7 @@ impl App {
                 }
             }
         }
+        let (track, bar_hot) = (p.track(), p.bar.hot());
         let (view, name, hot, pinned) = (&p.view, &p.name, p.hot, p.pinned);
         match view {
             View::Text { scroll, .. } => crate::glide::drawn("text", scroll.shown()),
@@ -556,9 +604,8 @@ impl App {
                         r::draw_text(dc, l, PAD, body.y + 4.0 - scroll, look.fg)?;
                         r::pop_clip(dc);
                         let room = body.h - PAD;
-                        if *th > room {
-                            let bar = (body.h * room / th).max(30.0);
-                            r::fill_round(dc, r::rect(w - 6.0, body.y + (body.h - bar) * scroll / (th - room), 3.0, bar), 1.5, look.fg3)?;
+                        if let Some(t) = &track {
+                            paint_thumb(dc, t, bar_hot, look.fg, 1.0, 0.0)?;
                         }
                         if *cut && scroll >= *th - room - 1.0 {
                             let t = crate::widgets::label(self.lang, "peekCut");

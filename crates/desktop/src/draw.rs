@@ -1587,15 +1587,6 @@ impl App {
         }
         let surface = self.box_surface(b, tone, tint);
         let light = ink(surface).r == 0.0;
-        // Being moved: a soft shadow, as if lifted off the desktop (under the wallpaper copy a
-        // box is filled with, so it shows only around it).
-        if self.settings.extras.lift_box && st.material == Material::Mica && matches!(self.drag, Drag::MoveBox { id, .. } if id == b.id) {
-            let k = ease_out(self.move_t0.elapsed().as_secs_f32() / crate::app::LIFT_S);
-            for i in 1..=6 {
-                let g = i as f32 * 2.5;
-                r::fill_round(dc, rf(body.inflate(g).offset(0.0, 3.0 + i as f32)), radius() + g, rgba(0, 0, 0, 0.045 * k))?;
-            }
-        }
         // A soft copy aligned to the monitor replaces the normal material as the
         // box blends away. Keep live wallpapers on the compositor's glass path.
         if self.glass_live() && blend > 0.0 {

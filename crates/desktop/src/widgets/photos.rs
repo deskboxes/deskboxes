@@ -78,10 +78,13 @@ fn draw_photo(dc: &Dc, b: &Bitmap, dst: Rect, rad: f32, opacity: f32) -> r::R<()
 }
 
 /// A picture lying on the desktop: a soft shadow under it.
-fn photo_shadow(dc: &Dc, rc: Rect, rad: f32, a: f32, lift: f32) -> r::R<()> {
+fn photo_shadow(dc: &Dc, rc: Rect, rad: f32, a: f32) -> r::R<()> {
+    if a <= 0.0 {
+        return Ok(());
+    }
     for i in 1..=5 {
-        let g = i as f32 * (1.6 + lift * 1.2);
-        r::fill_round(dc, rf(rc.inflate(g).offset(0.0, 1.0 + i as f32 * (0.6 + lift))), rad + g, rgba(0, 0, 0, (0.045 + 0.02 * lift) * a))?;
+        let g = i as f32 * 1.6;
+        r::fill_round(dc, rf(rc.inflate(g).offset(0.0, 1.0 + i as f32 * 0.6)), rad + g, rgba(0, 0, 0, 0.045 * a))?;
     }
     Ok(())
 }
@@ -103,15 +106,14 @@ impl App {
         vec![(Rect::new(rc.x + 8.0, my, 40.0, 36.0), Part::Prev), (Rect::new(rc.right() - 48.0, my, 40.0, 36.0), Part::Next)]
     }
 
-    pub(super) fn paint_photos(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32, lift: f32) -> r::R<()> {
+    pub(super) fn paint_photos(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32) -> r::R<()> {
         let l = self.lang;
         let rad = widget_radius(w);
-        // (Its shadow off: none resting, still one when picked up.)
-        let shade = if on(w, "shadow", true) { 1.0 } else { lift };
+        let shade = if on(w, "shadow", true) { 1.0 } else { 0.0 };
         let st = self.photos_of(w.id);
         let Some((path, bmp)) = st.and_then(|s| s.cur.as_ref()) else {
             // Nothing to show yet, or nothing there.
-            gfx::lift_shadow(dc, at, rad, lift.max(shade * super::REST_SHADOW))?;
+            gfx::card_shadow(dc, at, rad, shade * super::REST_SHADOW)?;
             self.glass(dc, at, rad, look)?;
             let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
             let empty = st.is_some_and(|s| s.listed && s.files.is_empty());
@@ -148,14 +150,14 @@ impl App {
         let print_rad = if w.opt("radius").is_empty() { 3.0 } else { rad };
         let inner = match frame {
             "print" => {
-                photo_shadow(dc, at, print_rad, shade, lift)?;
+                photo_shadow(dc, at, print_rad, shade)?;
                 let paper = if self.light { rgba(0xFB, 0xFB, 0xF8, 1.0) } else { rgba(0xF2, 0xF1, 0xEC, 1.0) };
                 r::fill_round(dc, rf(at), print_rad, paper)?;
                 r::stroke_round(dc, rf(at.inflate(-0.5)), (print_rad - 0.5).max(0.0), rgba(0, 0, 0, 0.07), 1.0)?;
                 at.inflate(-INSET)
             }
             "glass" => {
-                gfx::lift_shadow(dc, at, rad, if shade >= 1.0 { lift.max(super::REST_SHADOW) } else { lift })?;
+                gfx::card_shadow(dc, at, rad, shade * super::REST_SHADOW)?;
                 self.glass(dc, at, rad, look)?;
                 at.inflate(-INSET)
             }
@@ -225,7 +227,7 @@ impl App {
             for s in &pics {
                 let a = if change == Change::Slide { 1.0 } else { s.a };
                 let rc = if change == Change::Slide { place(bmp) } else { s.rc };
-                gfx::scaled(dc, rc.x + rc.w / 2.0, rc.y + rc.h / 2.0, s.sx, 1.0, || photo_shadow(dc, rc, prad, a * shade, lift))?;
+                gfx::scaled(dc, rc.x + rc.w / 2.0, rc.y + rc.h / 2.0, s.sx, 1.0, || photo_shadow(dc, rc, prad, a * shade))?;
             }
         }
         let draw = || -> r::R<()> {

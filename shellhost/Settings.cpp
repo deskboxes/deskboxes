@@ -2206,7 +2206,6 @@ namespace dbx
             x = Section(Str(L"lookInteraction"));
             x += Card(L"&#xE8CB;", Str(L"smoothScroll"), Str(L"smoothScrollDesc"), Toggle(L"ExSmooth", ex.GetNamedBoolean(L"smoothScroll", true)));
             x += Card(L"&#xE8B3;", Str(L"dragCount"), Str(L"dragCountDesc"), Toggle(L"ExCount", ex.GetNamedBoolean(L"dragCount", true)));
-            x += Card(L"&#xE7C4;", Str(L"liftBox"), Str(L"liftBoxDesc"), Toggle(L"ExLift", ex.GetNamedBoolean(L"liftBox", true)));
             layout.Customize(L"DesktopEffectsGrp", L"&#xE7F4;", L"navDesktop");
             auto a = g.data.GetNamedObject(L"above", JsonObject());
             auto az = g.data.GetNamedObject(L"az", JsonObject());
@@ -7490,7 +7489,6 @@ namespace dbx
                 OnToggle(root, L"PgShowName", L"pages", L"showName");
                 OnToggle(root, L"ExSmooth", L"extras", L"smoothScroll");
                 OnToggle(root, L"ExCount", L"extras", L"dragCount");
-                OnToggle(root, L"ExLift", L"extras", L"liftBox");
             }
             else if (p == L"az")
             {

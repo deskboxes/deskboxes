@@ -1881,8 +1881,6 @@ pub struct ExtrasSettings {
     pub smooth_scroll: bool,
     /// Dragging several icons shows how many next to the pointer.
     pub drag_count: bool,
-    /// A box being moved casts a soft shadow, as if lifted.
-    pub lift_box: bool,
     /// Ctrl + mouse wheel makes the icons bigger or smaller (as on Explorer's desktop).
     pub ctrl_wheel_size: bool,
     /// Space shows a preview of the selected icon.
@@ -1892,7 +1890,7 @@ pub struct ExtrasSettings {
 
 impl Default for ExtrasSettings {
     fn default() -> Self {
-        ExtrasSettings { smooth_scroll: true, drag_count: true, lift_box: true, ctrl_wheel_size: true, peek: true, right_click: RightClick::Auto }
+        ExtrasSettings { smooth_scroll: true, drag_count: true, ctrl_wheel_size: true, peek: true, right_click: RightClick::Auto }
     }
 }
 

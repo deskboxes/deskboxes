@@ -1,6 +1,7 @@
-//! Scroll bars that can be grabbed: a box's, the widget sidebar's and the search results'. A thin
-//! thumb that grows when pointed at; dragged, the list follows; a press beside the thumb brings
-//! it there. Also: a box that has fewer rows than it is scrolled to (an icon taken out of its
+//! The scroll bar, the same one wherever something scrolls: a box's, the widget sidebar's, the
+//! search results', a widget's list, and those of our small windows (`PaneBar`). A thin thumb that
+//! grows when pointed at; dragged, the list follows; a press beside the thumb brings it there.
+//! Also: a box that has fewer rows than it is scrolled to (an icon taken out of its
 //! last row) glides back up.
 
 use crate::app::{ease_out, App, Drag, Hit, PAD};
@@ -15,6 +16,8 @@ pub enum Bar {
     Box(u32),
     Side,
     Results,
+    /// A widget's list.
+    Widget(u32),
 }
 
 /// The scroll bar pointed at, the one before, and since when.
@@ -47,6 +50,11 @@ pub struct Track {
 }
 
 impl Track {
+    /// The bar at `edge`, the right one of a list that shows `view` of itself, from `y` for `h`.
+    pub fn right(edge: f32, y: f32, h: f32, view: f32, max: f32, s: f32) -> Option<Track> {
+        (max > 0.0 && h > 4.0).then(|| Track { zone: Rect::new(edge - ZONE_W, y, ZONE_W, h), y, h, view, max, s, edge, at_right: true })
+    }
+
     /// The thumb's top and height.
     pub fn thumb(&self) -> (f32, f32) {
         let h = (self.h * self.view / (self.view + self.max).max(1.0)).max(MIN_THUMB).min(self.h);
@@ -65,6 +73,69 @@ impl Track {
     }
 }
 
+/// A bar's thumb, `hot` (0..1) grown, in `c` at `a`, `dy` below where it is laid out.
+pub fn paint_thumb(dc: &Dc, t: &Track, hot: f32, c: Color, a: f32, dy: f32) -> r::R<()> {
+    let w = THUMB_W + (THUMB_HOT_W - THUMB_W) * hot;
+    let (y, h) = t.thumb();
+    let x = if t.at_right { t.edge - w } else { t.edge };
+    let rect = RectF { left: x, top: y + dy, right: x + w, bottom: y + dy + h };
+    r::fill_round(dc, rect, w / 2.0, Color { a: (0.35 + 0.25 * hot) * a, ..c })
+}
+
+/// The bar of a small window of ours, which gets the pointer's messages itself.
+#[derive(Default)]
+pub struct PaneBar {
+    over: bool,
+    since: Option<Instant>,
+    /// Held: how far down the thumb.
+    grab: Option<f32>,
+}
+
+impl PaneBar {
+    /// The pointer is at `p` (None: away). True: it came onto the bar or left it.
+    pub fn hover(&mut self, t: Option<Track>, p: Option<Pt>) -> bool {
+        let over = self.grab.is_some() || t.zip(p).is_some_and(|(t, p)| t.zone.contains(p));
+        let turned = over != self.over;
+        if turned {
+            (self.over, self.since) = (over, Some(Instant::now()));
+        }
+        turned
+    }
+
+    /// A press at `p`: where the list goes, if it was on the bar.
+    pub fn press(&mut self, t: Option<Track>, p: Pt) -> Option<f32> {
+        let t = t.filter(|t| t.zone.contains(p))?;
+        let (top, h) = t.thumb();
+        let on = p.y >= top && p.y <= top + h;
+        self.grab = Some(if on { p.y - top } else { h / 2.0 });
+        self.hover(Some(t), Some(p));
+        self.drag(Some(t), p)
+    }
+
+    /// The pointer went to `p`: where the list goes, while the thumb is held.
+    pub fn drag(&self, t: Option<Track>, p: Pt) -> Option<f32> {
+        Some(t?.scroll_at(p.y - self.grab?))
+    }
+
+    pub fn held(&self) -> bool {
+        self.grab.is_some()
+    }
+
+    /// The button was let go. True: the thumb was held.
+    pub fn release(&mut self) -> bool {
+        self.grab.take().is_some()
+    }
+
+    pub fn hot(&self) -> f32 {
+        let k = self.since.map_or(1.0, |t| ease_out(t.elapsed().as_secs_f32() / HOT_S));
+        if self.over { k } else if self.since.is_some() { 1.0 - k } else { 0.0 }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.since.is_some_and(|t| t.elapsed().as_secs_f32() < HOT_S)
+    }
+}
+
 impl App {
     /// A scroll bar where it is now (None: nothing to scroll, or not shown).
     pub fn bar_track(&self, bar: Bar) -> Option<Track> {
@@ -79,11 +150,11 @@ impl App {
                 let (c, s) = (Self::content_rect(b), self.shown_rect(b));
                 let c = Rect::new(s.x, c.y + s.y - b.rect.y, s.w, (c.h + s.h - b.rect.h).max(0.0));
                 let (y, h) = (c.y + PAD, c.h - 2.0 * PAD);
-                let edge = c.right() - 2.0;
-                (h > 4.0).then(|| Track { zone: Rect::new(edge - ZONE_W, y, ZONE_W, h), y, h, view: c.h, max, s: self.shown_scroll(id), edge, at_right: true })
+                Track::right(c.right() - 2.0, y, h, c.h, max, self.shown_scroll(id))
             }
             Bar::Side => self.side_track(),
             Bar::Results => self.search_track(),
+            Bar::Widget(id) => self.widget_track(id),
         }
     }
 
@@ -91,6 +162,8 @@ impl App {
     pub fn bar_at(&self, p: Pt) -> Option<Bar> {
         let bar = if self.panel_at(p) {
             Bar::Results
+        } else if let Some(id) = self.widget_bar_at(p) {
+            Bar::Widget(id)
         } else if self.side_covers(p) {
             Bar::Side
         } else {
@@ -135,6 +208,7 @@ impl App {
                 }
                 Bar::Side => self.side_scroll_set(s, false),
                 Bar::Results => self.search_scroll_jump(s),
+                Bar::Widget(id) => self.widget_scroll_jump(id, s),
             }
         }
         self.invalidate();
@@ -157,7 +231,7 @@ impl App {
     }
 
     /// How far a scroll bar is grown (0..1).
-    fn bar_hot(&self, bar: Bar) -> f32 {
+    pub(crate) fn bar_hot(&self, bar: Bar) -> f32 {
         if matches!(self.drag, Drag::Bar { bar: b, .. } if b == bar) {
             return 1.0;
         }
@@ -174,12 +248,7 @@ impl App {
     /// A scroll bar's thumb in `c`, at `a`, `dy` below where it is laid out.
     pub fn paint_bar(&self, dc: &Dc, bar: Bar, c: Color, a: f32, dy: f32) -> r::R<()> {
         let Some(t) = self.bar_track(bar) else { return Ok(()) };
-        let hot = self.bar_hot(bar);
-        let w = THUMB_W + (THUMB_HOT_W - THUMB_W) * hot;
-        let (y, h) = t.thumb();
-        let x = if t.at_right { t.edge - w } else { t.edge };
-        let rect = RectF { left: x, top: y + dy, right: x + w, bottom: y + dy + h };
-        r::fill_round(dc, rect, w / 2.0, Color { a: (0.35 + 0.25 * hot) * a, ..c })
+        paint_thumb(dc, &t, self.bar_hot(bar), c, a, dy)
     }
 
     /// Before a frame: no box stays scrolled past its end (icons taken out of its last row, the
@@ -237,6 +306,23 @@ mod tests {
         let t = track(200.0, 50.0);
         assert_eq!(t.scroll_at(-500.0), 0.0);
         assert_eq!(t.scroll_at(5000.0), 200.0);
+    }
+
+    #[test]
+    fn a_small_windows_bar_is_grabbed_and_let_go() {
+        let (t, mut b) = (Some(track(200.0, 0.0)), PaneBar::default());
+        let on = |y: f32| Pt { x: 6.0, y };
+        assert_eq!(b.press(t, Pt { x: 40.0, y: 50.0 }), None, "beside the bar");
+        assert!(!b.held() && b.drag(t, on(60.0)).is_none());
+        // On the thumb: the list stays until the pointer goes; as far down as the pointer went.
+        assert_eq!(b.press(t, on(30.0)), Some(0.0));
+        assert_eq!(b.drag(t, on(80.0)), Some(100.0));
+        // Held, the pointer may leave the bar.
+        assert!(!b.hover(t, Some(Pt { x: 300.0, y: 80.0 })) && b.over);
+        assert!(b.release() && !b.release());
+        assert!(b.hover(t, None) && !b.over);
+        // Beside the thumb: it comes there.
+        assert_eq!(b.press(t, on(209.0)), Some(200.0));
     }
 
     #[test]

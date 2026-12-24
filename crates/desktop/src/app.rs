@@ -143,8 +143,6 @@ pub const HOVER_FADE_S: f32 = deskboxes_core::select::FADE_IN_S;
 pub const SEARCH_EXPAND_S: f32 = 0.14;
 /// A box gliding to where it was scrolled, s.
 pub const SCROLL_S: f32 = 0.16;
-/// A moved box's shadow fading in, s.
-pub const LIFT_S: f32 = 0.14;
 /// A title's tabs making room for its buttons (and taking it back), s.
 pub(crate) const HDR_ROOM_S: f32 = 0.16;
 /// A new tab growing in, s.
@@ -803,8 +801,6 @@ pub struct App {
     pub scroll_from: HashMap<u32, (f32, Instant)>,
     /// The scroll bar pointed at.
     pub bars: crate::scrollbar::BarState,
-    /// When the box being moved was picked up (its shadow fades in).
-    pub move_t0: Instant,
     /// The title button under the pointer: box, 1 = search, 2 = +, since.
     pub hdr_btn: Option<(u32, u8, Instant)>,
     /// The search button closing again: box, how far open it was, since.
@@ -1873,7 +1869,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         no_reveal: None,
         scroll_from: HashMap::new(),
         bars: Default::default(),
-        move_t0: Instant::now(),
         hdr_btn: None,
         search_btn_out: None,
         hdr_hover_t0: Instant::now(),
@@ -3292,7 +3287,6 @@ impl App {
             || self.pages_animating()
             || self.scroll_animating()
             || self.bars_animating()
-            || (matches!(self.drag, Drag::MoveBox { .. }) && self.move_t0.elapsed().as_secs_f32() < LIFT_S)
             || !self.vanishing.is_empty()
             || !self.appearing.is_empty()
             || self.box_edit.as_ref().map(|e| e.since.elapsed().as_secs_f32() < EDIT_FADE_S).unwrap_or(false)
@@ -4144,7 +4138,28 @@ impl App {
         self.draw_all_again();
     }
 
+    /// The pointer came on something with a tooltip (`on`), or left it.
+    pub(crate) fn tip_later(&mut self, on: bool) {
+        if self.btn_tip.take().is_some() {
+            self.invalidate();
+        }
+        unsafe {
+            if on {
+                SetTimer(Some(self.msg_hwnd), T_BTNTIP, GetDoubleClickTime().clamp(200, 1500) + 300, None);
+            } else {
+                let _ = KillTimer(Some(self.msg_hwnd), T_BTNTIP);
+            }
+        }
+    }
+
     fn btn_tip_due(&mut self) {
+        // An icon in a widget.
+        let over = self.widget_hovered().and_then(|(id, part)| self.widget_tip(id, part));
+        if let Some(text) = over.filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.widget_held()) {
+            self.btn_tip = Some((text.to_string(), self.cursor_dip(), Instant::now()));
+            self.invalidate();
+            return;
+        }
         // A folder box's title: where its folder is.
         if self.hdr_btn.is_none() {
             let path = self.folder_title_hover.and_then(|id| self.folder_box_path(id));
@@ -5510,7 +5525,7 @@ impl App {
                 "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "name": s.name, "rects": s.rects })).collect::<Vec<_>>(),
                 "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "rects": s.rects })).collect::<Vec<_>>(),
             },
-            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "liftBox": self.settings.extras.lift_box, "peek": self.settings.extras.peek, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
+            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "peek": self.settings.extras.peek, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
             "look": {
                 "titleBar": self.settings.look.title_bar,
                 "band": self.settings.look.band,
@@ -5874,7 +5889,6 @@ impl App {
                 match k {
                     "smoothScroll" => ex.smooth_scroll = on,
                     "dragCount" => ex.drag_count = on,
-                    "liftBox" => ex.lift_box = on,
                     "rightClick" => {
                         let Ok(mode) = serde_json::from_value(val.clone()) else { return };
                         ex.right_click = mode;
@@ -8336,7 +8350,6 @@ impl App {
                             let orig = self.box_by_id(id).map(|b| b.rect).unwrap_or_default();
                             self.box_snap.0 = id;
                             self.box_snap.1.reset();
-                            self.move_t0 = Instant::now();
                             crate::anim::set(true);
                             Drag::MoveBox { id, start, orig, cur: p }
                         }

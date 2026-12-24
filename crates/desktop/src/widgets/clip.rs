@@ -9,8 +9,9 @@ use super::{
     Look, Part,
 };
 use crate::app::App;
+use crate::scrollbar::Track;
 use deskboxes_core::snapshot::IconImage;
-use deskboxes_core::{Rect, Widget};
+use deskboxes_core::{Pt, Rect, Widget};
 use deskboxes_render::{self as r, Dc};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
@@ -126,11 +127,13 @@ impl Row {
 
     pub fn glyph(&self) -> &'static str {
         match self.kind {
-            Kind::Text if self.preview.starts_with("http://") || self.preview.starts_with("https://") => "\u{E71B}",
-            Kind::Text => "\u{E8A5}",
             Kind::Picture(..) => "\u{E8B9}",
-            Kind::Files(_) => "\u{E7C3}",
+            Kind::Text | Kind::Files(_) => "\u{E7C3}",
         }
+    }
+
+    pub fn is_text(&self) -> bool {
+        self.kind == Kind::Text
     }
 
     /// What its row says, a picture's size and more files named by `picture` and `more`.
@@ -712,9 +715,9 @@ const ROW: f32 = 28.0;
 const PICTURE_ROW: f32 = 48.0;
 const LIST_Y: f32 = 40.0;
 
-/// The room for rows, between the heading and the message or the button.
+/// The room for rows, between the heading and the message or the bottom.
 fn list_room(h: f32, message: bool) -> f32 {
-    h - if message { 106.0 } else { 78.0 }
+    h - LIST_Y - if message { 38.0 } else { 8.0 }
 }
 
 fn row_h(row: &Row) -> f32 {
@@ -773,8 +776,9 @@ fn find_rect(rc: Rect) -> Rect {
     Rect::new(rc.w - 36.0, 9.0, 26.0, 24.0)
 }
 
+/// The button that clears it, beside that one.
 fn clear_rect(rc: Rect) -> Rect {
-    Rect::new(12.0, rc.h - 34.0, (rc.w - 24.0).min(125.0), 24.0)
+    Rect::new(rc.w - 61.0, 9.0, 25.0, 24.0)
 }
 
 impl App {
@@ -789,6 +793,43 @@ impl App {
         let s = &self.wid.clip.snapshot;
         let room = list_room(h, s.message.is_some());
         (room, furthest(&s.rows, room))
+    }
+
+    /// The list's scroll bar in a widget's own `rc` (its edge is the widget's, not the text's).
+    fn clip_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
+        if self.clip_hidden() {
+            return None;
+        }
+        let (room, max) = self.clip_room(rc.h);
+        Track::right(rc.w + super::corner_inset(w) - 2.0, LIST_Y, room, room, max, self.scrolled(w.id, max))
+    }
+
+    /// What widget `id` shows of it (one without a background is drawn again only when this changes).
+    pub(super) fn clip_sig(&self, id: u32) -> String {
+        let s = &self.wid.clip.snapshot;
+        let rows: Vec<_> = s.rows.iter().map(|r| (r.id, r.pinned, r.thumb.is_some())).collect();
+        format!("{rows:?}{:?}{:.2}", s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
+    }
+
+    /// The same where it is on the screen.
+    pub(crate) fn widget_track(&self, id: u32) -> Option<Track> {
+        let w = self.widget_by_id(id).filter(|w| w.kind == "clipboard")?;
+        let at = super::inner(w, self.widget_rect(w));
+        let t = self.clip_track(w, Rect::new(0.0, 0.0, at.w, at.h))?;
+        Some(Track { zone: t.zone.offset(at.x, at.y), y: t.y + at.y, edge: t.edge + at.x, ..t })
+    }
+
+    /// The widget whose scroll bar is under `p`.
+    pub(crate) fn widget_bar_at(&self, p: Pt) -> Option<u32> {
+        if !self.over_widget_layer(p) {
+            return None;
+        }
+        self.widget_at(p).filter(|id| self.widget_track(*id).is_some_and(|t| t.zone.contains(p)))
+    }
+
+    /// Its thumb is dragged: the list is there at once.
+    pub(crate) fn widget_scroll_jump(&mut self, id: u32, to: f32) {
+        self.wid.scroll.entry(id).or_default().go(to, 0.0);
     }
 
     /// The wheel over the list, a row a notch.
@@ -878,8 +919,12 @@ impl App {
         Some(b)
     }
 
-    /// A row's mark: its picture or icon, or (none yet) what kind it is.
+    /// A row's mark: its picture or icon, or (none yet) what kind it is. (A text has none: a page
+    /// beside it would say it is a file.)
     pub(crate) fn clip_mark(&self, dc: &Dc, row: &Row, at: Rect, ink: r::Color) -> r::R<()> {
+        if row.kind == Kind::Text {
+            return Ok(());
+        }
         let Some(b) = self.clip_thumb(row) else {
             return self.glyph(dc, row.glyph(), at.h.min(30.0) * 0.62, at.x + at.w / 2.0, at.y + at.h / 2.0, ink);
         };
@@ -897,6 +942,16 @@ impl App {
             r::draw_bitmap(dc, &b, to, 1.0);
             Ok(())
         })
+    }
+
+    /// What an icon without words does: its tooltip.
+    pub(crate) fn widget_tip(&self, id: u32, part: Part) -> Option<&'static str> {
+        self.widget_by_id(id).filter(|w| w.kind == "clipboard")?;
+        match part {
+            Part::Tool(0) => Some(self.widget_label("wClearClipboard")),
+            Part::Tool(1) => Some(self.widget_label("wClipFind")),
+            _ => None,
+        }
     }
 
     pub(super) fn clip_click(&mut self, part: Part) {
@@ -947,13 +1002,13 @@ impl App {
         }
         let ink = if row.pinned { look.accent } else { look.fg2 };
         // A picture shows itself (the small widget has no room for its name too), a file its
-        // icon; a text needs neither there.
+        // icon; a text is what it says.
         let pad = if row.is_picture() {
             let w = if small { at.w - 34.0 } else { 64.0 };
             self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), ink)?;
             if small { at.w } else { 78.0 }
-        } else if small && row.kind == Kind::Text {
-            5.0
+        } else if row.kind == Kind::Text {
+            8.0
         } else {
             self.clip_mark(dc, row, Rect::new(at.x + 4.0, mid - 10.0, 20.0, 20.0), ink)?;
             31.0
@@ -969,11 +1024,13 @@ impl App {
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let heading = if rc.w < 200.0 { "wClipboardShort" } else { "wClipboard" };
         let find = !self.clip_hidden() && !self.wid.clip.snapshot.rows.is_empty();
-        self.widget_heading(dc, heading, "\u{E77F}", rc.w - if find { 42.0 } else { 12.0 }, look)?;
+        self.widget_heading(dc, heading, "\u{E77F}", rc.w - if find { 63.0 } else { 12.0 }, look)?;
         if find {
-            let (at, hot) = (find_rect(rc), self.widget_hot(w.id, Part::Tool(1)));
-            r::fill_round(dc, super::rf(at), 5.0, super::gfx::alpha(look.fg, 0.1 * hot))?;
-            self.glyph(dc, "\u{E721}", 13.0, at.x + at.w / 2.0, at.y + at.h / 2.0, super::gfx::mix(look.fg2, look.fg, hot))?;
+            for (at, part, glyph) in [(clear_rect(rc), Part::Tool(0), "\u{E74D}"), (find_rect(rc), Part::Tool(1), "\u{E721}")] {
+                let hot = self.widget_hot(w.id, part);
+                r::fill_round(dc, super::rf(at), 5.0, super::gfx::alpha(look.fg, 0.1 * hot))?;
+                self.glyph(dc, glyph, 13.0, at.x + at.w / 2.0, at.y + at.h / 2.0, super::gfx::mix(look.fg2, look.fg, hot))?;
+            }
         }
         if self.clip_hidden() {
             return self.widget_empty(dc, "\u{ED1A}", "wClipPaused", rc, look);
@@ -988,15 +1045,13 @@ impl App {
         let drawn = self.paint_clip_rows(dc, w, rc, off, room, look);
         r::pop_clip(dc);
         drawn?;
-        self.widget_button(dc, self.widget_label("wClearClipboard"), clear_rect(rc), self.widget_hot(w.id, Part::Tool(0)), look)?;
         if let Some(message) = snapshot.message {
-            self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 63.0, rc.w - 24.0, 28.0), look)?;
+            self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 34.0, rc.w - 24.0, 28.0), look)?;
         }
-        if max > 0.0 {
-            let y = LIST_Y + off / max * (room - 18.0);
-            r::fill_round(dc, r::rect(rc.w - 7.0, y, 2.0, 18.0), 1.0, look.fg3)?;
+        match self.clip_track(w, rc) {
+            Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -1010,14 +1065,14 @@ mod tests {
     }
 
     #[test]
-    fn history_never_runs_into_the_message_or_clear_button() {
+    fn history_never_runs_into_the_message_or_the_edge() {
         let text = |id| row_of(&item(id, Content::Text("t".into()), false));
         let mixed: Vec<Row> = (0..20).map(|i| if i % 3 == 0 { picture_row(i) } else { text(i) }).collect();
         for height in [136.0, 164.0, 316.0, 344.0] {
             let rc = Rect::new(0.0, 0.0, 164.0, height);
             for message in [false, true] {
                 let room = list_room(height, message);
-                let end = if message { height - 63.0 } else { clear_rect(rc).y };
+                let end = height - if message { 34.0 } else { 8.0 };
                 let (last, view) = (furthest(&mixed, room), list_view(rc, room));
                 assert!(view.bottom() <= end, "{height} {message}");
                 for off in 0..=last as i32 {

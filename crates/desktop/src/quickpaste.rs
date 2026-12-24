@@ -8,9 +8,11 @@ use crate::panes::{fitted, point, work_at, Kind, PaneWin};
 use crate::textedit::TextEdit;
 use crate::widgets::clip::Row;
 use crate::widgets::gfx::{alpha, mix, Face};
-use deskboxes_core::{Rect, Widget};
+use crate::scrollbar::{paint_thumb, PaneBar, Track};
+use deskboxes_core::{Pt, Rect, Widget};
 use deskboxes_render as r;
 use windows::Win32::Foundation::*;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -36,6 +38,7 @@ pub struct QuickPaste {
     cur: usize,
     /// How far the rows are scrolled, DIPs.
     top: Glide,
+    bar: PaneBar,
     /// Where the pointer was last: a list that moves under it does not pick by itself.
     mouse: (f32, f32),
 }
@@ -59,7 +62,13 @@ fn whole(top: f32, n: usize) -> (usize, usize) {
 
 impl QuickPaste {
     pub fn moving(&self) -> bool {
-        self.top.moving()
+        self.top.moving() || self.bar.moving()
+    }
+
+    /// The scroll bar of `n` rows.
+    fn track(&self, n: usize) -> Option<Track> {
+        let room = ROWS as f32 * ROW;
+        Track::right(W - 2.0, HEAD + 4.0, room - 8.0, room, furthest(n), self.top.shown())
     }
 
     /// The row at `y` as drawn now.
@@ -100,7 +109,7 @@ impl App {
         let at = fitted(work_at(p.x, p.y), p.x - w / 2, p.y + (12.0 * scale) as i32, w, h);
         match PaneWin::open(&self.gpu, Kind::Popup, crate::widgets::label(self.lang, "wClipboard"), at, self.light) {
             Ok(win) => {
-                self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), cur: 0, top: Glide::default(), mouse: (-1.0, -1.0) });
+                self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), cur: 0, top: Glide::default(), bar: PaneBar::default(), mouse: (-1.0, -1.0) });
                 self.quick_draw();
                 if let Some(q) = &self.quick {
                     q.win.show();
@@ -145,6 +154,17 @@ impl App {
         self.quick_draw();
     }
 
+    /// Its thumb is held: the rows are there at once.
+    fn quick_scroll_to(&mut self, to: f32) {
+        let n = self.quick_rows().len();
+        let Some(q) = self.quick.as_mut() else { return };
+        q.top = Glide::at(to);
+        let (first, last) = whole(to, n);
+        q.cur = q.cur.clamp(first, last);
+        self.panes_glide();
+        self.quick_draw();
+    }
+
     fn quick_go(&mut self, to: usize) {
         if let Some(q) = self.quick.as_mut() {
             q.cur = to;
@@ -180,8 +200,43 @@ impl App {
                 self.quick.as_mut()?.ed.insert(&c.to_string());
                 self.quick_searched();
             }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let (x, y) = point(l, scale);
+                let n = self.quick_rows().len();
+                let q = self.quick.as_mut()?;
+                let to = q.bar.press(q.track(n), Pt { x, y })?;
+                unsafe {
+                    SetCapture(q.win.hwnd);
+                }
+                self.quick_scroll_to(to);
+            }
+            WM_MOUSELEAVE | WM_CAPTURECHANGED => {
+                let q = self.quick.as_mut()?;
+                if m == WM_CAPTURECHANGED {
+                    q.bar.release();
+                }
+                if q.bar.hover(None, None) {
+                    self.panes_glide();
+                    self.quick_draw();
+                }
+            }
             WM_MOUSEMOVE => {
                 let at = point(l, scale);
+                let n = self.quick_rows().len();
+                let q = self.quick.as_mut()?;
+                let (t, p) = (q.track(n), Pt { x: at.0, y: at.1 });
+                if let Some(to) = q.bar.drag(t, p) {
+                    self.quick_scroll_to(to);
+                    return Some(LRESULT(0));
+                }
+                if q.bar.hover(t, Some(p)) {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: q.win.hwnd, dwHoverTime: 0 };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut t);
+                    }
+                    self.panes_glide();
+                    self.quick_draw();
+                }
                 let q = self.quick.as_mut()?;
                 if std::mem::replace(&mut q.mouse, at) != at {
                     if let Some(i) = q.row_at(at.1).filter(|i| *i != q.cur) {
@@ -194,6 +249,12 @@ impl App {
                 }
             }
             WM_LBUTTONUP => {
+                if self.quick.as_mut()?.bar.release() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    return Some(LRESULT(0));
+                }
                 let (x, y) = point(l, scale);
                 let i = self.quick.as_ref()?.row_at(y)?;
                 let id = self.quick_rows().get(i)?.id;
@@ -264,6 +325,7 @@ impl App {
             self.clip_rows().iter().filter(|r| r.matches(&words)).cloned().collect::<Vec<_>>()
         };
         let (cur, top, ed) = (q.cur, q.top.shown(), q.ed.clone());
+        let (track, hot) = (q.track(rows.len()), q.bar.hot());
         self.set_font("");
         let label = |k: &str| crate::widgets::label(self.lang, k);
         crate::glide::drawn("quick", top);
@@ -302,21 +364,19 @@ impl App {
                     r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 6.0, alpha(look.fg, 0.08))?;
                     r::fill_round(dc, r::rect(at.x, at.y + 12.0, 3.0, at.h - 24.0), 1.5, look.accent)?;
                 }
-                // (The names start in one line, after pictures and icons alike.)
+                // (The names start in one line, after pictures and icons alike; a text has neither.)
                 let mark = if row.is_picture() { Rect::new(at.x + 10.0, at.y + 4.0, 52.0, 34.0) } else { Rect::new(at.x + 24.0, at.y + 9.0, 24.0, 24.0) };
                 self.clip_mark(dc, row, mark, look.fg2)?;
-                self.text(dc, &self.clip_label(row), Face::Text, 13.0, 400, at.x + 72.0, at.y + 26.0, 0.0, at.w - 112.0, look.fg)?;
+                let name = if row.is_text() { 14.0 } else { 72.0 };
+                self.text(dc, &self.clip_label(row), Face::Text, 13.0, 400, at.x + name, at.y + 26.0, 0.0, at.w - 40.0 - name, look.fg)?;
                 if row.pinned || i == cur {
                     let ink = if row.pinned { look.accent } else { mix(look.fg3, look.fg2, 0.5) };
                     self.glyph(dc, "\u{E718}", 14.0, at.right() - 20.0, at.y + at.h / 2.0, ink)?;
                 }
             }
             r::pop_clip(dc);
-            if rows.len() > ROWS {
-                let (room, n) = (ROWS as f32 * ROW, rows.len() as f32);
-                let h = (room * ROWS as f32 / n).max(24.0);
-                let y = HEAD + (room - h) * top / furthest(rows.len());
-                r::fill_round(dc, r::rect(W - 5.0, y, 2.0, h), 1.0, look.fg3)?;
+            if let Some(t) = &track {
+                paint_thumb(dc, t, hot, look.fg, 1.0, 0.0)?;
             }
             let y = HEAD + ROWS as f32 * ROW;
             r::fill_rect(dc, r::rect(0.0, y, W, 1.0), look.line)?;

@@ -250,6 +250,14 @@ pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<Path> 
     })
 }
 
+/// A raindrop 8 tall and 6 wide around (`cx`, `cy`).
+pub fn raindrop(dc: &Dc, f: &ID2D1Factory1, cx: f32, cy: f32, c: Color) -> R<()> {
+    // (Its tip at the top; round at the bottom, where it is widest.)
+    let pts: Vec<(f32, f32)> = (0..32).map(|i| i as f32 * std::f32::consts::TAU / 32.0).map(|t| (3.9 * t.sin() * (t / 2.0).sin().powf(1.4), -4.0 * t.cos())).collect();
+    let drop = polyline(f, &pts, true)?;
+    r::translated(dc, cx, cy, || fill_c(dc, &drop, c))
+}
+
 fn round_rect(f: &ID2D1Factory1, rc: Rect, rad: f32) -> R<ID2D1Geometry> {
     unsafe { f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast() }
 }
@@ -338,8 +346,8 @@ pub fn hash01(i: u32, salt: u32) -> f32 {
     (x & 0xFF_FFFF) as f32 / 16_777_216.0
 }
 
-/// A shadow under a card lifted off the desktop (`k` 0…1: how far lifted).
-pub fn lift_shadow(dc: &Dc, rc: Rect, rad: f32, k: f32) -> R<()> {
+/// A soft shadow under a card (`k` 0…1: how strong).
+pub fn card_shadow(dc: &Dc, rc: Rect, rad: f32, k: f32) -> R<()> {
     if k <= 0.01 {
         return Ok(());
     }
@@ -351,6 +359,12 @@ pub fn lift_shadow(dc: &Dc, rc: Rect, rad: f32, k: f32) -> R<()> {
 }
 
 // ------------------------------------------------------------------ the surface
+
+/// How strong the wash under a pane's own color is, at its `opacity`: the same in every pane, so
+/// each lets as much through as its Transparency says.
+pub fn under(opacity: f32) -> f32 {
+    0.1 + 0.2 * opacity.clamp(0.0, 1.0)
+}
 
 impl App {
     /// A ring filled `f` of the way round from the top, clockwise.
@@ -397,11 +411,11 @@ impl App {
 
     pub(super) fn glass_backdrop(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
         if let Some(panel) = look.panel {
-            return r::fill_round(dc, rf(rc), rad, Color { a: look.opacity, ..panel });
+            return r::fill_round(dc, rf(rc), rad, Color { a: under(look.opacity), ..panel });
         }
         self.frost(dc, rc, rad, look.blur.round() as i32)?;
-        let op = look.opacity.clamp(0.0, 1.0);
-        let lumc = if look.light { rgba(255, 255, 255, 0.10 + 0.2 * op) } else { rgba(0, 0, 0, 0.10 + 0.2 * op) };
+        let op = under(look.opacity);
+        let lumc = if look.light { rgba(255, 255, 255, op) } else { rgba(0, 0, 0, op) };
         r::fill_round(dc, rf(rc), rad, lumc)
     }
 
