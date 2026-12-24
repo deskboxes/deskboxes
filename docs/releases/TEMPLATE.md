@@ -1,45 +1,29 @@
-## Highlights
+One sentence on what this release is about.
 
-One or two sentences on what this release is about, with the **headline features in bold**.
+%BETA%
 
-### 🧭 Headline feature
+## New
 
-What it does for the user and how to get to it (**Settings › Page › Option**, **right-click a box › …**). PR: #123 (Thanks, @contributor!)
+- What you can do now, and where to find it (**Settings › Page › Option**)
 
-### 🧩 Other notable changes
+## Improved
 
-- **Area:** the change in one sentence.
+- What works better
 
-### ✨ Thanks
+## Fixed
 
-Thanks to @someone and @someone-else for reporting issues and sending pull requests!
+- The problem people saw, such as "Menus staying open when you clicked away"
 
-### 🔗 Useful links
+## Known issues
 
-- [Install Deskboxes](https://github.com/deskboxes/deskboxes#-installation)
-- [Report a bug](https://github.com/deskboxes/deskboxes/issues/new/choose)
-- [Questions and ideas](https://github.com/deskboxes/deskboxes/discussions)
-
----
-
-## Full release notes
-
-### Area (Title Case, alphabetical)
-
-* Added … in #123
-* Fixed … in #124 by @contributor
-* Improved …
-* Removed …
-
-### Known issues
-
-* …
+- What still doesn't work
 
 <!--
 Writing these notes:
-- Past tense, one change per bullet, the effect the user sees (not the code change).
-- Link the pull request (`in #123`) and credit outside contributors (`by @name`).
-- tools\release.ps1 adds the "Installer hashes" table at the top; don't write it here.
-- Settings › Updates shows these notes as plain text: headings, bullets and paragraphs only;
-  tables, pictures and HTML are left out there.
+- Name each change once, in plain words, as people see it. No code details.
+- One line per change. Leave out changes nobody notices, and sections with nothing in them.
+- Credit outside contributors: "in #123 by @name".
+- In a beta, replace %BETA% with the note from the last beta's file. Otherwise remove it.
+- tools\release.ps1 adds the installer's SHA-256 at the end; don't write it here.
+- Settings › Updates shows headings, bullets and paragraphs only.
 -->
