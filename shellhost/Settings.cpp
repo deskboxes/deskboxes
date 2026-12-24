@@ -8859,6 +8859,64 @@ namespace dbx
             return CallNextHookEx(nullptr, code, wp, lp);
         }
 
+        // Opens a new window with its first picture already in it. Activate alone shows it at once,
+        // black until XAML has drawn (about 0.15 s for Settings). It is shown cloaked first: XAML
+        // draws then, off the screen. Once its content is drawn it is opened as any window is, for
+        // Windows' own motion, and uncloaked when that picture is back in it (hiding drops it).
+        void OpenDrawn(mux::Window const& window, HWND hwnd)
+        {
+            auto root = window.Content().try_as<mux::FrameworkElement>();
+            BOOL on = TRUE;
+            if (IsWindowVisible(hwnd) || !root || FAILED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on, sizeof(on))))
+            {
+                window.Activate();
+                SetForegroundWindow(hwnd);
+                return;
+            }
+            struct Wait
+            {
+                winrt::event_token frame{};
+                int frames = 0;
+                bool loaded = false, open = false, done = false;
+                winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer late{ nullptr };
+            };
+            auto st = std::make_shared<Wait>();
+            auto open = [st, window, hwnd]
+            {
+                if (st->open || st->done || !IsWindow(hwnd)) return;
+                st->open = true;
+                ShowWindow(hwnd, SW_HIDE);
+                window.Activate();
+                SetForegroundWindow(hwnd);
+            };
+            auto reveal = [st, open, hwnd]
+            {
+                if (st->done) return;
+                open();
+                st->done = true;
+                mux::Media::CompositionTarget::Rendering(st->frame);
+                if (st->late) st->late.Stop();
+                st->late = nullptr;
+                BOOL off = FALSE;
+                if (IsWindow(hwnd)) DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
+            };
+            root.Loaded([st](auto&&, auto&&) { st->loaded = true; });
+            // (Told before each frame: at the third one the content has been drawn twice.)
+            st->frame = mux::Media::CompositionTarget::Rendering([st, open, reveal](auto&&, auto&&)
+                {
+                    if (!st->loaded) return;
+                    if (++st->frames == 3) open();
+                    else if (st->frames >= 6) reveal();
+                });
+            // (Never kept from opening: a frame that does not come is not waited for.)
+            st->late = window.DispatcherQueue().CreateTimer();
+            st->late.Interval(std::chrono::milliseconds(700));
+            st->late.IsRepeating(false);
+            st->late.Tick([reveal](auto&&, auto&&) { Log(L"window opened without waiting for its first frame"); reveal(); });
+            st->late.Start();
+            window.AppWindow().Show(false);
+        }
+
         void MakeWindow()
         {
             g.window = mux::Window();
@@ -9142,8 +9200,7 @@ namespace dbx
             gp.window = nullptr;
             ScheduleRecycleAfterWindow();
         }));
-        gp.window.Activate();
-        SetForegroundWindow(hwnd);
+        OpenDrawn(gp.window, hwnd);
         Log(L"color picker opened for %s (box %g)", gp.key.c_str(), gp.box);
     }
 
@@ -9319,8 +9376,7 @@ namespace dbx
             gd.window = nullptr;
             ScheduleRecycleAfterWindow();
         }));
-        gd.window.Activate();
-        SetForegroundWindow(hwnd);
+        OpenDrawn(gd.window, hwnd);
         Log(L"dialog %g opened", gd.id);
     }
 
@@ -9523,9 +9579,8 @@ namespace dbx
         if (open)
         {
             FitFace(fresh);
-            g.window.Activate();
+            OpenDrawn(g.window, g.hwnd);
             if (IsIconic(g.hwnd)) ShowWindow(g.hwnd, SW_RESTORE);
-            SetForegroundWindow(g.hwnd);
             TimeOpen(t0);
             static bool toured = false;
             if (fresh && !toured && !ShotsDir().empty())
