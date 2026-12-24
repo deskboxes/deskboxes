@@ -359,7 +359,7 @@ Run B.1–B.9 there, plus:
 ### B.17 Installer (2026-11-20)
 
 Build it with `.\build.ps1 -Installer` (Release, everything). The result is
-`out\Release\DeskboxesSetup.exe` (about 21 MB): one file, no administrator rights, English or
+`out\Release\DeskboxesSetup.exe` (about 21 MB): one file, one optional administrator prompt (the desktop-menu package, Windows 11), English or
 Polish following Windows' display language (`--lang pl|en` to force one).
 
 72. Run `DeskboxesSetup.exe` on a PC without Deskboxes. The window looks like Settings (Mica,

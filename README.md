@@ -82,7 +82,9 @@ Clock, calendar, weather, photos, stocks, notes, to-do list, system monitor and 
 
 ## Installation
 
-[Download the installer](https://github.com/deskboxes/deskboxes/releases/latest/download/DeskboxesSetup.exe) and run it. It needs 64-bit Windows 11, but no administrator rights, and it keeps itself up to date.
+[Download the installer](https://github.com/deskboxes/deskboxes/releases/latest/download/DeskboxesSetup.exe) and run it on 64-bit Windows 11. Deskboxes installs for your account only and keeps itself up to date.
+
+Windows asks for administrator permission once, to add **Turn on Deskboxes** to the desktop menu for when Deskboxes is off. If you say no, everything else installs the same.
 
 > [!NOTE]
 > The installer isn't code-signed yet, so Windows may warn you. Choose **More info › Run anyway**. Each [release](https://github.com/deskboxes/deskboxes/releases/latest) lists the SHA-256 hash to check your download against.
