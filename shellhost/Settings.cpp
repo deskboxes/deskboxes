@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <list>
 #include <dwmapi.h>
 #include "AccentKeys.h"
 #include "NeutralKeys.h"
@@ -167,11 +168,93 @@ namespace dbx
             return o;
         }
 
+        // A window comes and goes with its picture in it (OpenDrawn, and here).
+        constexpr UINT_PTR kLeaveTimer = 0x4C56, kStandInTimer = 0x5349;
+        constexpr const wchar_t* kLeaving = L"DeskboxesLeaving";
+        constexpr const wchar_t* kDrawing = L"DeskboxesDrawing";  // unseen, its first picture not done
+        constexpr const wchar_t* kStandIn = L"DeskboxesStandIn";
+
+        // The window itself instead of its stand-in, if it has one (see OpenDrawn).
+        void EndStandIn(HWND hwnd)
+        {
+            KillTimer(hwnd, kStandInTimer);
+            HWND standIn = static_cast<HWND>(RemovePropW(hwnd, kStandIn));
+            if (!standIn) return;
+            BOOL on = TRUE, off = FALSE;
+            DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
+            DwmFlush();
+            DwmFlush();
+            DwmSetWindowAttribute(standIn, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof(on));
+            DestroyWindow(standIn);
+        }
+
+        // Closed at once, WinUI drops the content before the window, and Windows fades out an empty
+        // black one. So a visible window is hidden first, which plays the same motion, and closed
+        // when that is over (it is hidden then). WinUI crashes when a window is closed before its
+        // first picture is done: asked for that early, OpenDrawn closes it then, still unseen.
+        LRESULT CALLBACK LeaveProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR)
+        {
+            if (msg == WM_CLOSE && IsWindowVisible(hwnd))
+            {
+                SetPropW(hwnd, kLeaving, reinterpret_cast<HANDLE>(1));
+                if (GetPropW(hwnd, kDrawing)) return 0;
+                EndStandIn(hwnd);
+                SetTimer(hwnd, kLeaveTimer, 300, nullptr);
+                ShowWindow(hwnd, SW_HIDE);
+                return 0;
+            }
+            if (msg == WM_TIMER && wp == kLeaveTimer)
+            {
+                KillTimer(hwnd, kLeaveTimer);
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            if (msg == WM_TIMER && wp == kStandInTimer)
+            {
+                EndStandIn(hwnd);
+                return 0;
+            }
+            if (msg == WM_NCDESTROY)
+            {
+                if (HWND standIn = static_cast<HWND>(RemovePropW(hwnd, kStandIn))) DestroyWindow(standIn);
+                RemovePropW(hwnd, kLeaving);
+                RemovePropW(hwnd, kDrawing);
+                RemoveWindowSubclass(hwnd, LeaveProc, id);
+            }
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        }
+
+        // Closes `w` as its close button does (see LeaveProc). It is kept until it is gone: its own
+        // variable may hold the next window by then.
+        void CloseWindow(mux::Window const& w)
+        {
+            if (!w) return;
+            static std::list<mux::Window> leaving;
+            if (std::find(leaving.begin(), leaving.end(), w) == leaving.end())
+            {
+                leaving.push_back(w);
+                w.Closed([](auto const& sender, auto&&)
+                    {
+                        // (Let go of once its Closed is over.)
+                        auto gone = sender.template try_as<mux::Window>();
+                        if (gone) gone.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [gone] { leaving.remove(gone); });
+                    });
+            }
+            SendMessageW(winrt::Microsoft::UI::GetWindowFromWindowId(w.AppWindow().Id()), WM_CLOSE, 0, 0);
+        }
+
+        // Closes `w` at once, without its motion. (By value: its Closed handler lets go of the
+        // window's own variable, and it must outlive its Close.)
+        void CloseNow(mux::Window w)
+        {
+            if (w) w.Close();
+        }
+
         // `w` closed once the input being handled is over. Closed from its own handler (Esc, a
         // button pressed with Enter), it was still in use by WinUI, which crashed on the way back.
         void CloseSoon(mux::Window const& w)
         {
-            if (w) w.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::High, [w] { Guarded(L"closing a window", [&] { w.Close(); }); });
+            if (w) w.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::High, [w] { Guarded(L"closing a window", [&] { CloseWindow(w); }); });
         }
 
         // Esc's text back (for showing it outside XAML markup, and for comparing).
@@ -8859,12 +8942,52 @@ namespace dbx
             return CallNextHookEx(nullptr, code, wp, lp);
         }
 
+        // A window where `hwnd` (cloaked) is, showing it live: the client area is all of it.
+        HWND MakeStandIn(HWND hwnd)
+        {
+            BOOL motion = TRUE;
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
+            RECT all{}, seen{};
+            if (!motion || !GetWindowRect(hwnd, &all) || FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &seen, sizeof(seen)))) return nullptr;
+            static ATOM cls = []
+            {
+                WNDCLASSW wc{};
+                wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return m == WM_NCCALCSIZE && w ? 0 : DefWindowProcW(h, m, w, l); };
+                wc.hInstance = GetModuleHandleW(nullptr);
+                wc.lpszClassName = L"DeskboxesStandIn";
+                return RegisterClassW(&wc);
+            }();
+            int w = seen.right - seen.left, h = seen.bottom - seen.top;
+            // (Not a tool window: Windows gives those no motion. This style keeps it off the taskbar.)
+            HWND s = cls ? CreateWindowExW(WS_EX_NOACTIVATE, MAKEINTATOM(cls), L"", WS_OVERLAPPEDWINDOW, seen.left, seen.top, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr) : nullptr;
+            if (!s) return nullptr;
+            // (Asks for its client area again: at its making that is not all of it yet.)
+            SetWindowPos(s, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            BOOL dark = FALSE;
+            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark)))) DwmSetWindowAttribute(s, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+            HTHUMBNAIL live{};
+            DWM_THUMBNAIL_PROPERTIES tp{};
+            tp.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
+            tp.rcDestination = { 0, 0, w, h };
+            tp.rcSource = { seen.left - all.left, seen.top - all.top, seen.right - all.left, seen.bottom - all.top };
+            tp.fVisible = TRUE;
+            tp.opacity = 255;
+            if (FAILED(DwmRegisterThumbnail(s, hwnd, &live)) || FAILED(DwmUpdateThumbnailProperties(live, &tp)))
+            {
+                DestroyWindow(s);
+                return nullptr;
+            }
+            return s;
+        }
+
         // Opens a new window with its first picture already in it. Activate alone shows it at once,
-        // black until XAML has drawn (about 0.15 s for Settings). It is shown cloaked first: XAML
-        // draws then, off the screen. Once its content is drawn it is opened as any window is, for
-        // Windows' own motion, and uncloaked when that picture is back in it (hiding drops it).
+        // black until XAML has drawn (about 0.15 s for Settings), and XAML draws only in a window
+        // that is shown. So it is shown cloaked until it is drawn. Windows plays its opening motion
+        // only the first time a window is shown, cloaked or not, so that is played by a stand-in
+        // that shows the window live, and the window takes its place when it is over.
         void OpenDrawn(mux::Window const& window, HWND hwnd)
         {
+            SetWindowSubclass(hwnd, LeaveProc, 2, 0);
             auto root = window.Content().try_as<mux::FrameworkElement>();
             BOOL on = TRUE;
             if (IsWindowVisible(hwnd) || !root || FAILED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on, sizeof(on))))
@@ -8877,43 +9000,53 @@ namespace dbx
             {
                 winrt::event_token frame{};
                 int frames = 0;
-                bool loaded = false, open = false, done = false;
+                bool loaded = false, done = false;
                 winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer late{ nullptr };
             };
             auto st = std::make_shared<Wait>();
             auto open = [st, window, hwnd]
             {
-                if (st->open || st->done || !IsWindow(hwnd)) return;
-                st->open = true;
-                ShowWindow(hwnd, SW_HIDE);
-                window.Activate();
-                SetForegroundWindow(hwnd);
-            };
-            auto reveal = [st, open, hwnd]
-            {
-                if (st->done) return;
-                open();
-                st->done = true;
+                if (std::exchange(st->done, true)) return;
                 mux::Media::CompositionTarget::Rendering(st->frame);
                 if (st->late) st->late.Stop();
                 st->late = nullptr;
-                BOOL off = FALSE;
-                if (IsWindow(hwnd)) DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
+                if (!IsWindow(hwnd)) return;
+                RemovePropW(hwnd, kDrawing);
+                if (GetPropW(hwnd, kLeaving))  // (closed meanwhile)
+                {
+                    window.Activate();
+                    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return;
+                }
+                window.Activate();
+                SetForegroundWindow(hwnd);
+                if (HWND s = MakeStandIn(hwnd))
+                {
+                    SetPropW(hwnd, kStandIn, s);
+                    bool top = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+                    SetWindowPos(s, top ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    SetTimer(hwnd, kStandInTimer, 300, nullptr);
+                }
+                else
+                {
+                    BOOL off = FALSE;
+                    DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
+                }
             };
             root.Loaded([st](auto&&, auto&&) { st->loaded = true; });
-            // (Told before each frame: at the third one the content has been drawn twice.)
-            st->frame = mux::Media::CompositionTarget::Rendering([st, open, reveal](auto&&, auto&&)
-                {
-                    if (!st->loaded) return;
-                    if (++st->frames == 3) open();
-                    else if (st->frames >= 6) reveal();
-                });
+            // (Told before each frame. The small pictures are read by the sixth.)
+            st->frame = mux::Media::CompositionTarget::Rendering([st, open](auto&&, auto&&) { if (st->loaded && ++st->frames >= 6) open(); });
             // (Never kept from opening: a frame that does not come is not waited for.)
             st->late = window.DispatcherQueue().CreateTimer();
             st->late.Interval(std::chrono::milliseconds(700));
             st->late.IsRepeating(false);
-            st->late.Tick([reveal](auto&&, auto&&) { Log(L"window opened without waiting for its first frame"); reveal(); });
+            st->late.Tick([open, hwnd](auto&&, auto&&)
+                {
+                    if (IsWindow(hwnd) && !GetPropW(hwnd, kLeaving)) Log(L"window opened without waiting for its first frame");
+                    open();
+                });
             st->late.Start();
+            SetPropW(hwnd, kDrawing, reinterpret_cast<HANDLE>(1));
             window.AppWindow().Show(false);
         }
 
@@ -9114,7 +9247,7 @@ namespace dbx
 
     void ShowColorPicker(JsonObject const& data, std::function<void(JsonObject)> send)
     {
-        if (gp.window && !gp.done) { PickSend(gp.orig, true, true); gp.done = true; gp.window.Close(); }
+        if (gp.window && !gp.done) { PickSend(gp.orig, true, true); gp.done = true; CloseWindow(gp.window); }
         gp = Picker{};
         gp.send = std::move(send);
         gp.box = data.GetNamedNumber(L"box", 0);
@@ -9249,7 +9382,7 @@ namespace dbx
 
     void ShowDialog(JsonObject const& data, std::function<void(JsonObject)> send)
     {
-        if (gd.window && !gd.done) { DialogSend(false, L""); gd.window.Close(); }
+        if (gd.window && !gd.done) { DialogSend(false, L""); CloseWindow(gd.window); }
         gd = Dialog{};
         gd.send = std::move(send);
         gd.id = data.GetNamedNumber(L"dialog", 0);
@@ -9405,6 +9538,15 @@ namespace dbx
     void ShowIn(JsonObject const& data, bool open, std::function<void(JsonObject)> send)
     {
         double t0 = NowMs();
+        // On its way out (see LeaveProc): closed now, before anything is read into it, and opened
+        // anew if asked for.
+        if (g.window && GetPropW(g.hwnd, kLeaving))
+        {
+            if (!open) return;
+            // (Not drawn yet, so not seen either: it stays.)
+            if (GetPropW(g.hwnd, kDrawing)) RemovePropW(g.hwnd, kLeaving);
+            else CloseNow(g.window);
+        }
         // A refresh leaves out the fixed texts (strings, color and category names, known folders):
         // the ones had so far stay. A new table (an open, another language) is read anew.
         bool newStrings = data.HasKey(L"strings");
@@ -9535,13 +9677,13 @@ namespace dbx
         }
         if (g.page == L"widgetsettings" && !FaceWidgetData())
         {
-            if (g.window) g.window.Close();
+            CloseWindow(g.window);
             return;
         }
         // The face window with nothing to show as a face (its box gone): closed.
         if (g_cur == &g_states[1] && !IsFace(g.page))
         {
-            if (g.window) g.window.Close();
+            CloseWindow(g.window);
             return;
         }
         // A box gone while its settings show (removed there, or on the desktop): nothing left to set.
@@ -9550,7 +9692,7 @@ namespace dbx
             // (Settings' own window stays, on Home.)
             if (g_cur == &g_states[1])
             {
-                g.window.Close();
+                CloseWindow(g.window);
                 return;
             }
             g.page = L"home";
@@ -9574,7 +9716,7 @@ namespace dbx
             g.page = L"home";
             g.focusExp.clear();
             Build();
-            if (!g.window.Content()) { g.window.Close(); return; }
+            if (!g.window.Content()) { CloseNow(g.window); return; }
         }
         if (open)
         {
