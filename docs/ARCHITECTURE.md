@@ -391,7 +391,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     timed, another version's words are stretched to the song and light no line. When each word is sung comes from
     lrc.red (TTML), then NetEase (`media/sung.rs`), and only if its lines go with LRCLIB's: else it is another cut.
     They are asked at once (`ahead`), and LRCLIB's lines show while the times of the words are still to come.
-    Windows doesn't say which song is next, so the next one's can't be asked for early.
+    Windows doesn't say which song is next, so the next one's can't be asked for early. The widget makes room for
+    the words only when there are some (`Lyrics::open`): what has none, as a video, looks as with Lyrics off.
     The line due next sets the timer, and frames come only while a word is sung. They scroll as any list: the first
     line at the top, the one sung kept near the middle from there on, the last at the bottom; turned away by the
     wheel, a button (or 6 seconds) brings them back.

@@ -39,6 +39,9 @@ const BACK_S: f32 = 0.2;
 const LEAD: i64 = 250;
 /// Each word lights up as it is sung.
 const SING: &str = "sing";
+/// The way between the view with the words and the one without.
+pub(super) const VIEW: &str = "lyrics view";
+const VIEW_S: f32 = 0.45;
 
 /// When each line begins (ms), in order; "" where nothing is sung for long.
 pub type Line = (i64, String);
@@ -117,6 +120,11 @@ pub struct Lyrics {
     /// By song (`key`).
     kept: HashMap<String, Words>,
     asking: Option<String>,
+    /// The large widget makes room for the words: there are some (while the next song's are looked
+    /// for, as it was). What has none, as a video, looks as with Lyrics off.
+    open: bool,
+    /// A widget showed them the last time too: a change is a motion then.
+    seen: bool,
     /// The song that plays, and since when it does here.
     song: Option<(String, Instant)>,
     /// A widget shows them word by word.
@@ -610,6 +618,11 @@ impl App {
         n.position(unix_ms())
     }
 
+    /// Whether this widget is laid out for the words now.
+    pub(in crate::widgets) fn lyrics_open(&self, w: &Widget) -> bool {
+        self.wid.media.lyrics.open && wanted(w)
+    }
+
     fn words(&self) -> Option<&Words> {
         let s = &self.wid.media.lyrics;
         s.kept.get(&key(self.wid.media.now.as_ref()?, s.by_word))
@@ -628,6 +641,7 @@ impl App {
         if show.is_empty() {
             // (Seen again later, they are at the line sung then at once.)
             self.wid.media.lyrics.at = Default::default();
+            self.wid.media.lyrics.seen = false;
             return None;
         }
         let n = self.wid.media.now.clone()?;
@@ -642,10 +656,24 @@ impl App {
         if matches!(s.kept.get(&key), Some(Words::Failed(t)) if now.duration_since(*t) >= AGAIN) {
             s.kept.remove(&key);
         }
+        let open = match s.kept.get(&key) {
+            Some(w) => w.sheet().is_some() || matches!(w, Words::Failed(_)),
+            None => s.open && n.end > 0 && !n.video,
+        };
+        let was_seen = std::mem::replace(&mut s.seen, true);
+        if std::mem::replace(&mut s.open, open) != open {
+            for (w, moves, _) in &show {
+                self.wid.damage.insert(w.id);
+                if was_seen && *moves {
+                    self.reply_animation(w.id, VIEW, VIEW_S);
+                }
+            }
+        }
+        let s = &mut self.wid.media.lyrics;
         if !s.kept.contains_key(&key) {
             // (One song at a time: skipping through a list asks for where it stops. A new song's
             // length comes a moment after its title.)
-            if s.asking.is_none() && n.end > 0 && !n.title.is_empty() {
+            if s.asking.is_none() && n.end > 0 && !n.video && !n.title.is_empty() {
                 s.asking = Some(key.clone());
                 let (title, artist, seconds) = (n.title.clone(), n.artist.clone(), (n.end + 500) / 1000);
                 let made = std::thread::Builder::new().name("lyrics-fetch".into()).spawn(move || {
@@ -819,7 +847,7 @@ impl App {
     /// The room widget `w` has for the words, from its corner.
     fn lyric_at(&self, w: &Widget, words: &Words) -> Option<Rect> {
         let (dw, dh) = super::super::inner_dims(w);
-        let at = super::lay(w, Rect::new(0.0, 0.0, dw, dh), self.wid.media.now.as_ref()?).words?;
+        let at = self.media_lay(w, Rect::new(0.0, 0.0, dw, dh), self.wid.media.now.as_ref()?).words?;
         Some(Self::lyric_view(words, at))
     }
 
@@ -893,14 +921,10 @@ impl App {
         let Some((lines, loose)) = words.and_then(Words::sheet) else {
             let since = self.wid.media.lyrics.song.as_ref().filter(|s| s.0 == n.track_key).map_or(0.0, |s| s.1.elapsed().as_secs_f32());
             let key = match words {
-                Some(Words::Instrumental) => "wLyricsInstrumental",
                 Some(Words::Failed(_)) => "wLyricsFailed",
-                Some(_) => "wLyricsNone",
                 // (Mostly there in a moment: nothing flashes by before each song's.)
-                None if since < 2.0 => return Ok(()),
-                // An app that does not say how long the song is: which line is sung can't be told.
-                None if n.end <= 0 => "wLyricsNone",
-                None => "wLyricsLooking",
+                None if since >= 2.0 => "wLyricsLooking",
+                _ => return Ok(()),
             };
             return self.text(dc, self.widget_label(key), Face::Text, 13.0, 500, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.5, 0.5, at.w, look.fg2).map(|_| ());
         };

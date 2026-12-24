@@ -46,6 +46,8 @@ pub struct Playing {
     pub can_next: bool,
     pub can_toggle: bool,
     pub can_seek: bool,
+    /// The app says it is a video (browsers call theirs music): no song's words are looked for.
+    video: bool,
     /// Where it was (ms) at `at` (ms since 1970), and how long it is (0: not known).
     pub pos: i64,
     pub at: i64,
@@ -255,6 +257,7 @@ struct Watcher {
     done: u32,
     song: Song,
     text: (String, String),
+    video: bool,
     art_key: String,
     /// The cover shown, by its bytes (0: none; None: not known).
     art_hash: Option<u64>,
@@ -293,7 +296,19 @@ impl Drop for Watcher {
     }
 }
 
-/// An app's name as Windows shows it: from its package, else its program's.
+/// A program's name in the Start menu (Firefox tells who it is by a number only).
+fn start_menu_name(aumid: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
+    let path = windows::core::HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
+    unsafe {
+        let name = SHCreateItemFromParsingName::<_, _, IShellItem>(&path, None).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let s = name.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as _));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
+/// An app's name as Windows shows it: from its package, else the Start menu, else its program's.
 fn app_name(aumid: &str) -> String {
     if let Ok(i) = windows::ApplicationModel::AppInfo::GetFromAppUserModelId(&windows::core::HSTRING::from(aumid)) {
         if let Ok(n) = i.DisplayInfo().and_then(|d| d.DisplayName()) {
@@ -302,9 +317,17 @@ fn app_name(aumid: &str) -> String {
             }
         }
     }
+    start_menu_name(aumid).unwrap_or_else(|| name_from_id(aumid))
+}
+
+fn name_from_id(aumid: &str) -> String {
     let s = aumid.rsplit(['\\', '!']).next().unwrap_or(aumid);
     let s = s.strip_suffix(".exe").or_else(|| s.strip_suffix(".EXE")).unwrap_or(s);
     let s = s.rsplit('.').next().unwrap_or(s);
+    // (A number is no name: none is shown then.)
+    if s.len() >= 12 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return String::new();
+    }
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
@@ -500,6 +523,7 @@ impl Watcher {
                     }
                 }
                 self.text = (title, artist);
+                self.video = p.PlaybackType().and_then(|t| t.Value()).is_ok_and(|t| t == windows::Media::MediaPlaybackType::Video);
             }
         }
         let app = if let Some(n) = self.app_names.get(&sid) {
@@ -515,7 +539,7 @@ impl Watcher {
         let mut np = Playing {
             app, title: self.text.0.clone(), artist: self.text.1.clone(),
             // (Without the album: it can come later, and is no other song.)
-            track_key: format!("{sid}|{}|{}", self.text.0, self.text.1), ..Default::default()
+            track_key: format!("{sid}|{}|{}", self.text.0, self.text.1), video: self.video, ..Default::default()
         };
         if let Ok(pi) = s.GetPlaybackInfo() {
             let was = self.last.as_ref().is_some_and(|l| l.playing);
@@ -588,6 +612,26 @@ struct Lay {
     ctl: (f32, f32, f32, f32),
     /// The song's words, when shown.
     words: Option<Rect>,
+    /// How large the title is.
+    title: f32,
+}
+
+impl Lay {
+    /// On the way (`t`: 0 to 1) to `to`: the cover shrinks to make room for the words, or grows
+    /// back. (The texts don't cross it: they fade here and there.)
+    fn towards(self, to: Lay, t: f32) -> Lay {
+        let f = |a: f32, b: f32| a + (b - a) * t;
+        let rect = |a: Option<Rect>, b: Option<Rect>| match (a, b) {
+            (Some(a), Some(b)) => Some(Rect::new(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))),
+            (_, b) => b,
+        };
+        Lay {
+            art: rect(self.art, to.art),
+            bar: rect(self.bar, to.bar),
+            ctl: (f(self.ctl.0, to.ctl.0), f(self.ctl.1, to.ctl.1), f(self.ctl.2, to.ctl.2), f(self.ctl.3, to.ctl.3)),
+            ..to
+        }
+    }
 }
 
 /// The large one with the song's words: the cover small beside the title, the words in the
@@ -624,6 +668,7 @@ fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
         times,
         ctl: (rc.w / 2.0, cy, radius * f32::from(button_scale(w)) / 100.0, 52.0),
         words: Some(Rect::new(P, head + 10.0, rc.w - 2.0 * P, end - head - 10.0)),
+        title: 18.0,
     }
 }
 
@@ -631,14 +676,15 @@ pub(super) fn show_times(w: &Widget) -> bool {
     on(w, "timestamps", size_of(w) != "s")
 }
 
-fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
+/// `words`: with room for the song's words.
+fn lay(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
     let art = on(w, "art", true);
     let artist = on(w, "artist", true) && !n.artist.is_empty();
     let app = on(w, "appname", true) && !n.app.is_empty();
     let progress = on(w, "progress", true) && n.end > 0;
     let times = progress && show_times(w);
     let (p, s) = (14.0, size_of(w));
-    if lyrics::wanted(w) {
+    if words {
         return lay_words(w, rc, n);
     }
     let scale = f32::from(button_scale(w)) / 100.0;
@@ -683,6 +729,7 @@ fn lay(w: &Widget, rc: Rect, n: &Playing) -> Lay {
         times,
         ctl: (x + text_w / 2.0, cy, radius * scale, gap),
         words: None,
+        title: match s { "s" => 14.5, "m" => 17.0, _ => 21.0 },
     }
 }
 
@@ -752,9 +799,14 @@ fn timeline_pos(n: &Playing, bar: Rect, x: f32) -> i64 {
 }
 
 impl App {
+    /// How it is laid out: with the song's words when there are some, else as without them.
+    fn media_lay(&self, w: &Widget, rc: Rect, n: &Playing) -> Lay {
+        lay(w, rc, n, self.lyrics_open(w))
+    }
+
     pub(super) fn media_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         let Some(n) = self.wid.media.now.as_ref() else { return vec![] };
-        let ly = lay(w, rc, n);
+        let ly = self.media_lay(w, rc, n);
         let (_, cy, radius, gap) = ly.ctl;
         let h = (radius + 2.0).max(17.0);
         let mut parts: Vec<_> = ly.buttons(w).filter(|(part, _)| enabled(n, *part)).map(|(part, x)| {
@@ -781,7 +833,7 @@ impl App {
 
     pub(super) fn media_seek(&mut self, w: &Widget, at: Rect, x: f32) {
         let Some(n) = self.wid.media.now.as_ref().filter(|n| n.can_seek) else { return };
-        let Some(bar) = lay(w, at, n).bar else { return };
+        let Some(bar) = self.media_lay(w, at, n).bar else { return };
         let pos = timeline_pos(n, bar, x);
         self.media_seek_to(pos);
     }
@@ -903,9 +955,19 @@ impl App {
             self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 33.0, 0.5, rc.w - 24.0, look.fg)?;
             return Ok(());
         };
-        let ly = lay(w, rc, n);
+        let (open, turn) = (self.lyrics_open(w), self.media_transition(w, lyrics::VIEW));
+        let ly = if turn < 1.0 { lay(w, rc, n, !open).towards(lay(w, rc, n, open), turn) } else { lay(w, rc, n, open) };
+        // How much of what is where it was before still shows, and of what comes.
+        let (going, coming) = ((1.0 - turn / 0.4).max(0.0), ((turn - 0.85) / 0.15).clamp(0.0, 1.0));
         if let Some(at) = ly.words {
-            self.paint_lyrics(dc, w, at, look)?;
+            if turn < 1.0 {
+                r::push_layer(dc, rf(at), coming)?;
+            }
+            let painted = self.paint_lyrics(dc, w, at, look);
+            if turn < 1.0 {
+                r::pop_layer(dc);
+            }
+            painted?;
         }
         if let Some(a) = ly.art {
             let radius = cover_radius(w).min(a.w.min(a.h) / 2.0);
@@ -928,14 +990,22 @@ impl App {
             })?;
             r::stroke_round(dc, rf(a.inflate(-0.5)), (radius - 0.5).max(0.0), alpha(look.fg, 0.14), 1.0)?;
         }
-        if let Some((x, y, width)) = ly.app {
-            self.text(dc, &n.app, Face::Small, 11.5, 600, x, y, 0.0, width, look.fg2)?;
-        }
+        let app = |ly: &Lay, n: &Playing, opacity: f32| match ly.app {
+            Some((x, y, width)) => self.text(dc, &n.app, Face::Small, 11.5, 600, x, y, 0.0, width, alpha(look.fg2, opacity)).map(|_| ()),
+            None => Ok(()),
+        };
         let t = self.media_transition(w, TRACK_CHANGE);
-        if let Some(previous) = self.wid.media.previous_track.as_ref().filter(|_| t < 0.55) {
-            self.paint_media_text(dc, w, &lay(w, rc, previous), previous, (1.0 - t / 0.55).max(0.0), -5.0 * t, look)?;
+        if turn < 1.0 {
+            let old = self.wid.media.previous_track.as_ref().filter(|_| t < 1.0).unwrap_or(n);
+            let from = lay(w, rc, old, !open);
+            app(&from, old, going)?;
+            self.paint_media_text(dc, w, &from, old, going, 0.0, look)?;
         }
-        self.paint_media_text(dc, w, &ly, n, ((t - 0.30) / 0.70).clamp(0.0, 1.0), 5.0 * (1.0 - t), look)?;
+        app(&ly, n, coming)?;
+        if let Some(previous) = self.wid.media.previous_track.as_ref().filter(|_| t < 0.55 && turn >= 1.0) {
+            self.paint_media_text(dc, w, &lay(w, rc, previous, open), previous, (1.0 - t / 0.55).max(0.0), -5.0 * t, look)?;
+        }
+        self.paint_media_text(dc, w, &ly, n, ((t - 0.30) / 0.70).clamp(0.0, 1.0) * coming, 5.0 * (1.0 - t), look)?;
         let small = size_of(w) == "s";
         if let Some(bar) = ly.bar {
             let scrub_x = self.media_scrub_x(w.id);
@@ -973,8 +1043,7 @@ impl App {
 
     fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
         let title = if n.title.is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WUntitled) } else { &n.title };
-        let size = match size_of(w) { "s" => 14.5, "m" => 17.0, _ if ly.words.is_some() => 18.0, _ => 21.0 };
-        self.text(dc, title, Face::Display, size, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
+        self.text(dc, title, Face::Display, ly.title, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
         if let Some(y) = ly.artist_y {
             self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
         }
@@ -1195,10 +1264,30 @@ mod tests {
     }
 
     #[test]
+    fn a_number_is_no_apps_name() {
+        assert_eq!(name_from_id("308046B0AF4A39CB"), "");
+        assert_eq!((name_from_id("Spotify.exe"), name_from_id("Chrome"), name_from_id(r"C:\Apps\vlc.exe")), ("Spotify".into(), "Chrome".into(), "Vlc".into()));
+    }
+
+    /// What this PC calls the apps: `cargo test -p deskboxes -- --ignored apps_as_the_start_menu --nocapture`.
+    #[test]
+    #[ignore]
+    fn apps_as_the_start_menu_calls_them() {
+        // (As on the watching thread.)
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        for id in ["308046B0AF4A39CB", "Chrome", "MSEdge", "Spotify.exe", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "no.such.app"] {
+            println!("{id}: {:?}", app_name(id));
+        }
+    }
+
+    #[test]
     fn seeking_does_not_overlap_the_largest_playback_buttons() {
         let n = Playing { end: 9_000_000, artist: "Artist".into(), ..Default::default() };
         for size in ["s", "m", "l"] {
-            for art in ["0", "1"] {
+            for (art, words) in [("0", false), ("1", false), ("0", true), ("1", true)] {
+                if words && size != "l" {
+                    continue;
+                }
                 let w = Widget {
                     kind: "media".into(),
                     size: size.into(),
@@ -1206,7 +1295,7 @@ mod tests {
                     ..Default::default()
                 };
                 let (width, height) = super::super::dims(&w);
-                let ly = lay(&w, Rect::new(0.0, 0.0, width, height), &n);
+                let ly = lay(&w, Rect::new(0.0, 0.0, width, height), &n, words);
                 let (_, button_y, radius, _) = ly.ctl;
                 let bar = ly.bar.unwrap();
                 assert!(bar.w > 0.0 && bar.inflate(5.0).bottom() <= button_y - (radius + 2.0).max(17.0));

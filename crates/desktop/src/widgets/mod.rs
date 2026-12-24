@@ -1032,9 +1032,9 @@ impl App {
             "clock" => format!("{}:{}", n.h, n.mi),
             "media" => {
                 if self.media_running() {
-                    format!("{:?}:{:?}:{:?}", self.media_second().map(|s| s.0), self.media_scrub_x(w.id), self.lyric_line())
+                    format!("{:?}:{:?}:{:?}:{}", self.media_second().map(|s| s.0), self.media_scrub_x(w.id), self.lyric_line(), self.lyrics_open(w))
                 } else {
-                    format!("{:?}", self.media_scrub_x(w.id))
+                    format!("{:?}:{}", self.media_scrub_x(w.id), self.lyrics_open(w))
                 }
             }
             "system" => format!("{:?}", self.wid.sys.at),
