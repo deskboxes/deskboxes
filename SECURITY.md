@@ -25,5 +25,5 @@ You will get an answer within a few days. Once the issue is confirmed, a fix is 
 These matter most:
 
 - **Updates.** Installed copies download installers from this repository's releases and check their SHA-256 hash before installing them.
-- **The installer** (`DeskboxesSetup.exe`), which installs per user without administrator rights.
+- **The installer** (`DeskboxesSetup.exe`), which installs per user. On Windows 11 it asks for administrator rights once, only to register the desktop-menu package; that step is optional.
 - **File operations** that Deskboxes performs on your desktop (move, copy, delete, rename, undo).
