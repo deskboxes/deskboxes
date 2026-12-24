@@ -996,11 +996,8 @@ impl App {
     pub(super) fn paint_media(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let Some(n) = self.wid.media.now.as_ref() else {
-            self.widget_mark(dc, "\u{E8D6}", rc.w / 2.0, rc.h / 2.0 - 20.0, look)?;
-            self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
-            if size_of(w) != "s" {
-                self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WPlayMusicOrAVideo), Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
-            }
+            self.widget_mark(dc, "\u{E8D6}", rc.w / 2.0, rc.h / 2.0 - 12.0, look)?;
+            self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 33.0, 0.5, rc.w - 24.0, look.fg)?;
             return Ok(());
         };
         let ly = lay(w, rc, n);
