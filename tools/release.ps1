@@ -43,6 +43,15 @@ Set-Location $root
 
 $signingKey = Join-Path $env:USERPROFILE '.deskboxes\update-signing-key.pem'
 if (-not (Test-Path $signingKey)) { throw "No update signing key at $signingKey (restore it from its backup; see tools\signing-key.ps1)." }
+# The app only takes what the key it was built with signed.
+$pub = [System.Security.Cryptography.ECDsa]::Create()
+$pub.ImportFromPem((Get-Content $signingKey -Raw))
+$q = $pub.ExportParameters($false).Q
+$pub.Dispose()
+$mine = ([Convert]::ToHexString($q.X) + [Convert]::ToHexString($q.Y)).ToLower()
+if (-not (Select-String -Path (Join-Path $root 'crates\desktop\src\update.rs') -SimpleMatch "UPDATE_KEY: &str = `"$mine`"" -Quiet)) {
+    throw "The signing key at $signingKey is not the one the app checks (UPDATE_KEY in crates\desktop\src\update.rs)."
+}
 
 $notesFile = Join-Path $root "docs\releases\$Version.md"
 if (-not (Test-Path $notesFile)) { throw "Write the release notes first: $notesFile (see docs\releases\TEMPLATE.md)." }

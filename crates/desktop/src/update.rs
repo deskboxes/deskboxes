@@ -63,8 +63,10 @@ struct Feed {
     signature: String,
 }
 
-/// The release key's public half: x, then y (P-256). See `tools\signing-key.ps1`.
-const UPDATE_KEY: &str = "f5411a17a66e58394bb963fac91eb11d8507d5087eaef8557e96810ecbbf2fd857ba058e8d8c2bbad308a7d1f8f8ed825b1e47d29d4aab54dab340493dfd5362";
+/// The release key's public half: x, then y (P-256). See `tools\signing-key.ps1`. (A new one since
+/// 0.2.0 beta 9: the first was lost with a Windows reinstall, 2026-12-19, so betas 5 to 8 take no
+/// later version by themselves.)
+const UPDATE_KEY: &str = "0caa3ed292785988e35e4fe8395ba8f34067c62fabf2ca98d2083cb987a068390609fd76e7d34f1d0a17b68fc2ee3f0f47996533ab292143ad313dba7b2554da";
 
 impl Feed {
     fn signed_text(&self) -> String {
@@ -1229,7 +1231,7 @@ mod tests {
             url: "https://github.com/deskboxes/deskboxes/releases/download/v0.0.1/DeskboxesSetup.exe".into(),
             sha256: "0".repeat(64),
             size: 1,
-            signature: "bGPLHKefJXAaQ+O37pPgvG0Me3+97TmKyXbxqC3b/oqmq2kBqndb728bwZ3JrfqPdia5JtEPzTrrzFVpVyT17g==".into(),
+            signature: "ZDUPf2zhx8ylKESv9AW8himP820L1fUdbvNOQptbdGspbhT0bie6W/G7JL969SeP4ghVEl+z4EARW79mfVncJA==".into(),
         };
         assert!(f.verified().is_ok());
         f.size = 2;
