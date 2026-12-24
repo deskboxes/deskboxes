@@ -34,6 +34,21 @@ function Step($name, [scriptblock]$body) {
     Write-Host ("   ok in {0:n1} s" -f $sw.Elapsed.TotalSeconds)
 }
 
+# One build at a time in a folder, the next waits: two at once empty each other's output (an
+# installer went without Settings' 130 pictures, 2026-12-24).
+$sha = [Security.Cryptography.SHA256]::Create()
+$id = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant()))).Replace('-', '').Substring(0, 16)
+$turn = New-Object Threading.Mutex $false, "Local\DeskboxesBuild-$id"
+try {
+    if (-not $turn.WaitOne(0)) {
+        Write-Host 'Another build runs in this folder: waiting for it to end' -ForegroundColor Yellow
+        if (-not $turn.WaitOne([TimeSpan]::FromMinutes(20))) { throw 'The other build has not ended in 20 minutes.' }
+    }
+} catch [Threading.AbandonedMutexException] {
+    # (That build was ended halfway: it is our turn.)
+}
+try {
+
 if ($Only -in 'all', 'rust') {
     Step "cargo build ($config)" {
         Push-Location $root
@@ -126,3 +141,8 @@ if ($Installer) {
     Write-Host ("Installer: {0} ({1:n1} MB)" -f $setupOut, ((Get-Item $setupOut).Length / 1MB)) -ForegroundColor Green
 }
 Write-Host "Build finished: out\$config\ and $(Join-Path $target $config.ToLower())\" -ForegroundColor Green
+
+} finally {
+    $turn.ReleaseMutex()
+    $turn.Dispose()
+}

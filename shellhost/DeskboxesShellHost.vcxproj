@@ -130,12 +130,9 @@
       <SettingsPics Include="$(ArtDir)*.jpg;$(ArtDir)*.mp4"
                     Exclude="$(ArtDir)colors*;$(ArtDir)t_colors*;$(ArtDir)icons.jpg;$(ArtDir)icons_l.jpg;$(ArtDir)look*.jpg;$(ArtDir)blend.mp4;$(ArtDir)blend_l.mp4" />
     </ItemGroup>
-    <!-- (Once the list came back empty for a moment, and an installer was made without them, 2026-12-24.) -->
-    <Error Condition="'@(SettingsPics)' == ''" Text="No pictures for Settings found in $(ArtDir). Build again." />
     <Copy SourceFiles="@(SettingsPics)" DestinationFolder="$(OutDir)settings" />
     <!-- Each page's colorful icon (tools/art/icons.py): ms-appx:///settings/icons/TAG.svg, and TAG.png for the Welcome hero (icon_png.py). -->
     <ItemGroup><SettingsIcons Include="$(MSBuildThisFileDirectory)..\res\settings\icons\*.svg;$(MSBuildThisFileDirectory)..\res\settings\icons\*.png" /></ItemGroup>
-    <Error Condition="'@(SettingsIcons)' == ''" Text="No page icons for Settings found in $(ArtDir)icons. Build again." />
     <Copy SourceFiles="@(SettingsIcons)" DestinationFolder="$(OutDir)settings\icons" />
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
