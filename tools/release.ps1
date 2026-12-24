@@ -3,7 +3,7 @@
 #   tools\release.ps1 -Version 0.2.0            build it: version bump, installer, latest.json and
 #                                               the release notes in out\Release\release (nothing
 #                                               leaves this PC)
-#   tools\release.ps1 -Version 0.2.0 -Publish   the same, then commit "Deskboxes 0.2.0", tag v0.2.0,
+#   tools\release.ps1 -Version 0.2.0 -Publish   the same, then commit "Release 0.2.0", tag v0.2.0,
 #                                               push both and create the GitHub release with the
 #                                               installer, latest.json and the notes
 #   ... -Publish -Legacy                        also publish it to the old deskboxes/releases
@@ -17,8 +17,8 @@
 # Never use X.Y.Z-N for a fix: a version with "-" is older than X.Y.Z. A fix is the next patch
 # (0.2.1).
 #
-# Release notes: docs/releases/<version>.md (see docs/releases/TEMPLATE.md). The script puts the
-# installer's SHA-256 table at the top, as "## Installer hashes".
+# Release notes: docs/releases/<version>.md (see docs/releases/TEMPLATE.md). The script adds the
+# installer's SHA-256 at the end.
 #
 # Installed copies read https://github.com/deskboxes/deskboxes/releases/latest/download/latest.json
 # once a day (crates/desktop/src/update.rs): {version, url, sha256, size, signature}. They check
@@ -111,17 +111,11 @@ function Write-Feed($r, $path) {
 }
 Write-Feed $repo (Join-Path $out 'latest.json')
 
-# The notes: the installer hashes first, then the notes as written.
+# The notes as written, then the installer's hash.
 $body = (Get-Content $notesFile -Raw -Encoding utf8).TrimEnd()
-$hashes = @"
-## Installer hashes
-
-| Description | Filename | sha256 hash |
-| --- | --- | --- |
-| Per user - x64 | [DeskboxesSetup.exe](https://github.com/$repo/releases/download/v$Version/DeskboxesSetup.exe) | $sha |
-"@
+$hash = "SHA-256 of DeskboxesSetup.exe: ``$sha``"
 $notes = Join-Path $out 'notes.md'
-Set-Content $notes ($hashes + "`n`n" + $body + "`n") -Encoding utf8NoBOM
+Set-Content $notes ($body + "`n`n" + $hash + "`n") -Encoding utf8NoBOM
 Write-Host ("{0}: {1:n1} MB, sha256 {2}" -f $setup, ($f.Length / 1MB), $sha.ToLower()) -ForegroundColor Green
 
 if (-not $Publish) {
@@ -133,7 +127,7 @@ if (-not $Publish) {
 git add Cargo.toml Cargo.lock
 git diff --cached --quiet
 if ($LASTEXITCODE) {
-    git commit -q -m $title
+    git commit -q -m ($title -replace '^Deskboxes', 'Release')
 }
 git tag -a "v$Version" -m $title
 git push -q origin main "v$Version"
