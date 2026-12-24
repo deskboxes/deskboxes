@@ -17,12 +17,12 @@ A desktop organizer for Windows 11 and an alternative to Fences. Free for person
 </div>
 
 <p align="center">
-  <img src="docs/media/deskboxes.gif" alt="A messy desktop sorted into boxes, a box rolling up at the screen edge, and switching desktop pages" width="900">
+  <img src="docs/media/deskboxes.webp" alt="A click in Settings sorts a messy desktop into boxes, then a box rolls up at the screen edge and the desktop switches to another page" width="900">
 </p>
 
 Deskboxes only changes how your icons are shown. **Your files stay where they are**, in the Desktop folder, and every other program sees them as before.
 
-## It sorts itself
+## It can sort itself
 
 New files go into the right box by type, name, date or size. Games from Steam, Epic, GOG and other stores get a box of their own. Keep several groups in one box and switch between them with tabs.
 
