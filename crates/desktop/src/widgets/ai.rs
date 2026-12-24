@@ -39,13 +39,6 @@ impl Service {
         }
     }
 
-    fn consent(self) -> &'static str {
-        match self {
-            Self::Claude => "wClaudeConsent",
-            Self::Codex => "wCodexConsent",
-        }
-    }
-
     fn allow(self) -> &'static str {
         match self {
             Self::Claude => "wClaudeAllow",
@@ -663,19 +656,14 @@ impl App {
             let key = if self.wid.ai.0.iter().all(|p| p.stop.is_some()) { "wLoading" } else { "wAiSignIn" };
             return self.ai_empty(dc, key, body, look, &Service::ALL);
         }
-        if compact {
-            let consent = if offers.len() == 1 { offers[0].consent() } else { "wAiConsentBoth" };
-            let button = offer_button(rc, offers.len(), 0);
-            self.widget_copy_lines(dc, consent, Rect::new(12.0, body.y, rc.w - 24.0, button.y - body.y - 3.0), look)?;
-        }
+        // Each app's logo, in the middle of the room over its button (side by side over buttons
+        // that are one under the other).
+        let y = (body.y + offer_button(rc, offers.len(), 0).y) / 2.0;
+        let radius = if compact { 15.0 } else { 20.0 };
         for (i, service) in offers.iter().copied().enumerate() {
             let button = offer_button(rc, offers.len(), i);
-            if !compact {
-                let top = body.y + ((body.h - 160.0) * 0.35).max(0.0);
-                let at = Rect::new(button.x, top, button.w, button.y - top);
-                self.ai_header(dc, service, "", None, at, look)?;
-                self.widget_copy_lines(dc, service.consent(), Rect::new(at.x, at.y + 22.0, at.w, at.h - 28.0), look)?;
-            }
+            let aside = if compact { (i as f32 - (offers.len() - 1) as f32 / 2.0) * (2.0 * radius + 12.0) } else { 0.0 };
+            self.ai_mark(dc, service, (button.x + button.w / 2.0 + aside, y), radius, look.fg)?;
             self.widget_button(dc, self.widget_label(service.allow()), button, self.widget_hot(w.id, Part::Tool(service as u8)), look)?;
         }
         Ok(())

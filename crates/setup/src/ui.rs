@@ -683,7 +683,7 @@ impl App {
                 y = self.hero(1, y, Hero::App, self.s(T::Tagline), Some(&cap));
                 let dir = self.dir.display().to_string();
                 y = self.card(2, y, G_FOLDER, self.s(T::Location), Some(&dir), Control::Button(Id::Change, self.s(T::Change).into()));
-                y = self.card(3, y, G_AUTOSTART, self.s(T::Autostart), Some(self.s(T::AutostartDesc)), Control::Toggle(Id::Autostart, self.autostart));
+                y = self.card(3, y, G_AUTOSTART, self.s(T::Autostart), None, Control::Toggle(Id::Autostart, self.autostart));
                 y = self.card(4, y, G_START, self.s(T::StartMenu), Some(self.s(T::StartMenuDesc)), Control::Toggle(Id::StartMenu, self.start_menu));
                 if let Some(on) = self.nilesoft {
                     y = self.card(5, y, G_MENU, self.s(T::Nilesoft), Some(self.s(T::NilesoftDesc)), Control::Toggle(Id::Nilesoft, on));
