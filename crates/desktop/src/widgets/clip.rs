@@ -5,7 +5,7 @@
 use super::{
     data::{post_widget, Got},
     gfx::Face,
-    motion::in_view,
+    motion::{in_view, list_ends, list_stops},
     Look, Part,
 };
 use crate::app::App;
@@ -711,6 +711,8 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
 }
 
 const ROW: f32 = 28.0;
+/// Between two rows (in a row's height).
+const GAP: f32 = 2.0;
 /// A row with a picture.
 const PICTURE_ROW: f32 = 48.0;
 const LIST_Y: f32 = 40.0;
@@ -734,36 +736,21 @@ fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
         if y >= LIST_Y + room {
             break;
         }
-        if y + h - 2.0 > LIST_Y {
-            v.push((i, Rect::new(12.0, y, rc.w - 24.0, h - 2.0)));
+        if y + h - GAP > LIST_Y {
+            v.push((i, Rect::new(12.0, y, rc.w - 24.0, h - GAP)));
         }
         y += h;
     }
     v
 }
 
-/// How far to scroll for each row to be the first, up to where all the rest fits.
+/// Where it comes to rest. (The gap under the last row is no part of the list.)
 fn stops(rows: &[Row], room: f32) -> Vec<f32> {
-    let all: f32 = rows.iter().map(row_h).sum();
-    let mut v = vec![0.0];
-    for row in rows {
-        let at = v[v.len() - 1];
-        if at + room >= all - 2.0 {
-            break;
-        }
-        v.push(at + row_h(row));
-    }
-    v
+    list_stops(rows.iter().map(row_h), room + GAP)
 }
 
 fn furthest(rows: &[Row], room: f32) -> f32 {
     stops(rows, room).pop().unwrap_or_default()
-}
-
-/// How much a row partly out of view shows: less than three quarters of it, and it is gone (no
-/// piece of one is left at the edge).
-fn seen(at: Rect, view: Rect) -> f32 {
-    in_view(at, view).map_or(0.0, |r| (4.0 * r.h / at.h - 3.0).clamp(0.0, 1.0))
 }
 
 /// Where the rows show.
@@ -834,17 +821,9 @@ impl App {
 
     /// The wheel over the list, a row a notch.
     pub(super) fn clip_wheel(&mut self, w: &Widget, notches: f32) -> bool {
-        let (room, max) = self.clip_room(super::inner_dims(w).1);
-        let at = self.scrolled_to(w.id, max);
-        let by = if notches.fract() == 0.0 {
-            // (Whole notches: on to where a row begins.)
-            let stops = stops(&self.wid.clip.snapshot.rows, room);
-            let i = if notches > 0.0 { stops.partition_point(|s| *s <= at + 0.5) as f32 - 1.0 } else { stops.partition_point(|s| *s < at - 0.5) as f32 };
-            stops[(i + notches).clamp(0.0, (stops.len() - 1) as f32) as usize] - at
-        } else {
-            notches * ROW
-        };
-        !self.clip_hidden() && self.wheel_widget(w.id, by, max)
+        let (room, _) = self.clip_room(super::inner_dims(w).1);
+        let stops = stops(&self.wid.clip.snapshot.rows, room);
+        !self.clip_hidden() && self.wheel_rows(w.id, notches, &stops, ROW)
     }
 
     /// Every list of them back at its start.
@@ -862,10 +841,11 @@ impl App {
         let s = &self.wid.clip.snapshot;
         let (room, max) = self.clip_room(rc.h);
         let mut parts = Vec::new();
-        for (i, at) in placed(&s.rows, self.scrolled(w.id, max), rc, room) {
+        let rows = placed(&s.rows, self.scrolled(w.id, max), rc, room);
+        let view = list_ends(rows.iter().map(|(_, r)| *r), list_view(rc, room)).view;
+        for (i, at) in rows {
             let row = &s.rows[i];
-            let view = list_view(rc, room);
-            let Some(at) = in_view(at, view).filter(|_| seen(at, view) > 0.0) else { continue };
+            let Some(at) = in_view(at, view) else { continue };
             parts.push((Rect::new(at.right() - 24.0, at.y, 24.0, at.h), Part::Clip(row.id, true)));
             parts.push((Rect::new(at.x, at.y, at.w - 24.0, at.h), Part::Clip(row.id, false)));
         }
@@ -964,11 +944,17 @@ impl App {
         self.open_dialog(crate::pages::Ask::ClearClipboard, body);
     }
 
-    /// (Tests: one text in the history, or none.)
+    /// (Tests: `n` rows in the history, every third one a picture.)
     #[cfg(all(debug_assertions, feature = "settings-check"))]
-    pub(crate) fn clip_for_test(&mut self, some: bool) {
-        let content = Content::Text("x".into());
-        self.wid.clip.snapshot.rows = if some { vec![row_of(&Item { id: 1, thumb: Thumb::of(&content), content, pinned: true })] } else { vec![] };
+    pub(crate) fn clip_for_test(&mut self, n: usize) {
+        let picture = Thumb { img: IconImage { w: 82, h: 70, bgra: (0..70 * 82).flat_map(|i| [(i / 82 * 3) as u8, 90, (i % 82 * 3) as u8, 255]).collect() }, picture: true };
+        self.wid.clip.snapshot.rows = (0..n as u64)
+            .map(|id| {
+                let shown = id % 3 == 2;
+                let content = if shown { Content::Files(vec!["C:\\picture.png".into()]) } else { Content::Text(format!("Copied text number {id}").into()) };
+                row_of(&Item { id, content, thumb: shown.then(|| Arc::new(Thumb { img: IconImage { w: picture.img.w, h: picture.img.h, bgra: picture.img.bgra.clone() }, picture: true })), pinned: id == 0 })
+            })
+            .collect();
     }
 
     /// Clear it now (it was asked, here or in Settings).
@@ -996,19 +982,7 @@ impl App {
     fn paint_clip_rows(&self, dc: &Dc, w: &Widget, rc: Rect, off: f32, room: f32, look: &Look) -> r::R<()> {
         let (snapshot, small) = (&self.wid.clip.snapshot, rc.w < 200.0);
         for (i, at) in placed(&snapshot.rows, off, rc, room) {
-            let row = &snapshot.rows[i];
-            let alpha = seen(at, list_view(rc, room));
-            if alpha <= 0.0 {
-                continue;
-            }
-            if alpha < 1.0 {
-                r::push_layer(dc, super::rf(at), alpha)?;
-            }
-            let drawn = self.paint_clip_row(dc, w, row, at, small, look);
-            if alpha < 1.0 {
-                r::pop_layer(dc);
-            }
-            drawn?;
+            self.paint_clip_row(dc, w, &snapshot.rows[i], at, small, look)?;
         }
         Ok(())
     }
@@ -1061,10 +1035,8 @@ impl App {
         }
         let (room, max) = self.clip_room(rc.h);
         let off = self.scrolled(w.id, max);
-        r::push_clip(dc, super::rf(list_view(rc, room)));
-        let drawn = self.paint_clip_rows(dc, w, rc, off, room, look);
-        r::pop_clip(dc);
-        drawn?;
+        let ends = list_ends(placed(&snapshot.rows, off, rc, room).into_iter().map(|(_, r)| r), list_view(rc, room));
+        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || self.paint_clip_rows(dc, w, rc, off, room, look))?;
         if let Some(message) = snapshot.message {
             self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 34.0, rc.w - 24.0, 28.0), look)?;
         }
@@ -1098,19 +1070,20 @@ mod tests {
                 for off in 0..=last as i32 {
                     let v = placed(&mixed, off as f32, rc, room);
                     assert!(!v.is_empty() && v.iter().zip(&v[1..]).all(|(a, b)| a.1.bottom() <= b.1.y));
-                    // It begins with a row, and what is pressed is in its room.
+                    // It begins with a row, no room is left empty while there is more, and what is
+                    // pressed is in its room.
                     assert!(v[0].1.y <= view.y + 2.0, "{height} {message} {off}");
+                    assert!(v[v.len() - 1].1.bottom() + GAP >= view.bottom() - 0.01, "{height} {message} {off}");
                     assert!(v.iter().filter_map(|(_, r)| in_view(*r, view)).all(|r| r.y >= view.y && r.bottom() <= end));
                 }
-                // Scrolled to its end, the last one is there, whole; a row before, it is not.
-                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && r.bottom() <= view.bottom() + 0.01);
+                // Scrolled to its end, the last one is there, whole, at the bottom; a stop before,
+                // it is not.
+                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && (r.bottom() - view.bottom()).abs() < 0.01);
                 let stops = stops(&mixed, room);
                 assert!(whole(last) && !whole(stops[stops.len() - 2]));
-                // At each stop the first row is whole, and one hardly in view is not drawn.
-                for off in stops {
-                    let v = placed(&mixed, off, rc, room);
-                    assert_eq!(v[0].1.y, view.y);
-                    assert!(v.iter().all(|(_, r)| seen(*r, view) == 0.0 || r.bottom() - view.bottom() < r.h / 4.0));
+                // At each stop but the last the first row is whole.
+                for off in &stops[..stops.len() - 1] {
+                    assert_eq!(placed(&mixed, *off, rc, room)[0].1.y, view.y);
                 }
             }
         }

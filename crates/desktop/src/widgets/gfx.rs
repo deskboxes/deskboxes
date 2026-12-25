@@ -297,10 +297,21 @@ pub fn round_clipped(dc: &Dc, f: &ID2D1Factory1, rc: Rect, rad: f32, draw: impl 
 /// What `draw` draws, kept inside `rc` and faded out over `fade` at its top (when `top`) and
 /// its bottom (when `bottom`): more is there, scrolled out of view.
 pub fn faded(dc: &Dc, rc: Rect, fade: f32, top: bool, bottom: bool, draw: impl FnOnce() -> R<()>) -> R<()> {
-    let k = (fade / rc.h.max(1.0)).min(0.5);
+    faded_by(dc, rc, if top { fade } else { 0.0 }, if bottom { fade } else { 0.0 }, draw)
+}
+
+/// `faded`, with a length of its own at each end (0: a plain edge).
+pub fn faded_by(dc: &Dc, rc: Rect, top: f32, bottom: f32, draw: impl FnOnce() -> R<()>) -> R<()> {
+    if top <= 0.0 && bottom <= 0.0 {
+        deskboxes_render::push_clip(dc, rf(rc));
+        let res = draw();
+        deskboxes_render::pop_clip(dc);
+        return res;
+    }
+    let k = |fade: f32| (fade / rc.h.max(1.0)).clamp(0.0, 0.5);
     let on = rgba(0, 0, 0, 1.0);
-    let off = rgba(0, 0, 0, 0.0);
-    let stops = [(0.0, if top { off } else { on }), (k, on), (1.0 - k, on), (1.0, if bottom { off } else { on })];
+    let edge = |fade: f32| if fade > 0.0 { rgba(0, 0, 0, 0.0) } else { on };
+    let stops = [(0.0, edge(top)), (k(top), on), (1.0 - k(bottom), on), (1.0, edge(bottom))];
     dc.push_layer(Layer { bounds: rf(rc), opacity: 1.0, mask: None, fade: Some(Paint::linear(0.0, rc.y, 0.0, rc.bottom(), &stops)) })?;
     let res = draw();
     dc.pop_layer();
