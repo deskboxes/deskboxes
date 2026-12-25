@@ -155,11 +155,6 @@ impl PaneWin {
         }
     }
 
-    /// Where the caption buttons begin, DIPs from the left.
-    pub fn buttons_x(&self) -> f32 {
-        Caption::all(self.size().0)[0].1.x
-    }
-
     pub fn maximized(&self) -> bool {
         unsafe { IsZoomed(self.hwnd) }.as_bool()
     }

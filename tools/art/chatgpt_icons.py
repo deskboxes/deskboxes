@@ -15,7 +15,7 @@ CHECKS = ROOT / 'out/icon-check'
 SIZES = (16, 20, 24, 32, 48, 256)
 BACKGROUNDS = ('#202020', '#FFFFFF')
 ORDER = '''organize boxes tabs rollup rules az folder locks
-desktop widgets sidebar pages above hide blend saved search privacy
+desktop widgets sidebar pages above hide peek blend saved search privacy
 lookgroup look colors icons select menus touches'''.split()
 
 
@@ -133,7 +133,7 @@ def preview(name, icons):
 
 def contact_sheet():
     tile_width, tile_height = 152, 144
-    sheet = Image.new('RGB', (5 * tile_width, 5 * tile_height), '#e8e8e8')
+    sheet = Image.new('RGB', (5 * tile_width, -(-len(ORDER) // 5) * tile_height), '#e8e8e8')
     draw = ImageDraw.Draw(sheet)
     for index, name in enumerate(ORDER):
         x, y = index % 5 * tile_width, index // 5 * tile_height

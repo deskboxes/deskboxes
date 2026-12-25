@@ -1101,7 +1101,6 @@ namespace dbx
             x += Card(L"&#xF2B7;", Str(L"language"), Str(L"languageDesc"),
                       Combo(L"Language", lang, { { L"", Str(L"langAuto") }, { L"en", L"English" }, { L"pl", L"Polski" } }));
             auto ex = g.data.GetNamedObject(L"extras", JsonObject());
-            x += Card(L"&#xE8FF;", Str(L"peek"), Str(L"peekDesc"), Toggle(L"ExPeek", ex.GetNamedBoolean(L"peek", true)));
             x += Card(L"&#xE71E;", Str(L"ctrlWheel"), L"", Toggle(L"ExWheel", ex.GetNamedBoolean(L"ctrlWheel", true)));
             x += Card(L"&#xE962;", Str(L"rightClick"), Str(L"rightClickDesc"),
                       Combo(L"RightClick", ex.GetNamedString(L"rightClick", L"auto").c_str(),
@@ -2543,6 +2542,11 @@ namespace dbx
             return x;
         }
 
+        std::wstring PagePeek()
+        {
+            return Card(L"&#xE8FF;", Str(L"peek"), L"", Toggle(L"ExPeek", g.data.GetNamedObject(L"extras", JsonObject()).GetNamedBoolean(L"peek", true)));
+        }
+
         std::wstring PageFolder()
         {
             auto fb = g.data.GetNamedObject(L"folderBoxes", JsonObject());
@@ -2937,6 +2941,7 @@ namespace dbx
             { L"folder", L"folder", L"pageFolder", L"tileFolder", nullptr, nullptr },
             { L"above", L"above", L"pageAbove", L"tileAbove", nullptr, nullptr },
             { L"hide", L"hide", L"pageHide", L"tileHide", L"hide", L"doubleClick" },
+            { L"peek", L"peek", L"peek", L"tilePeek", L"extras", L"peek" },
             { L"saved", L"saved", L"pageSaved", L"tileSaved", nullptr, nullptr },
             { L"pages", L"pages", L"pagePages", L"tilePages", L"pages", L"enabled" },
             { L"search", L"search", L"pageSearch", L"tileSearch", L"search", L"field" },
@@ -3641,6 +3646,7 @@ namespace dbx
             { L"pages", L"pagePages", L"&#xE7C4;", PagePages, L"desktop", true, L"heroPages", L"pages" },
             { L"above", L"pageAbove", L"&#xE8A0;", PageAbove, L"desktop", true, L"heroAbove", L"above" },
             { L"hide", L"pageHide", L"&#xE91B;", PageHide, L"desktop", true, L"heroHide", L"hide" },
+            { L"peek", L"peek", L"&#xE8FF;", PagePeek, L"desktop", true, L"heroPeek", L"peek" },
             { L"saved", L"pageSaved", L"&#xE81C;", PageSaved, L"saved", true, L"heroSaved", L"saved" },
             { L"search", L"pageSearch", L"&#xE721;", PageSearch, L"desktop", true, L"heroSearch", L"search" },
             { L"privacy", L"pagePrivacy", L"&#xED1A;", PagePrivacy, L"desktop", true, L"heroPrivacy", L"privacy" },
@@ -3820,12 +3826,6 @@ namespace dbx
             return of.empty() ? Str(cur->title) : of + L" – " + Str(cur->title);
         }
 
-        std::wstring FaceXaml(const Page* cur, const std::wstring& page)
-        {
-            return LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-<Grid x:Name="TitleBar" Height="48" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
-<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + FaceTitle(cur) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></StackPanel></Grid>
         // The Undo bar over the bottom of a window (ShowUndoBar): the desktop's (undobar.rs) in the
         // window's own colors (PaintUndoBar). What happened, Undo at its right end, and along its
         // bottom the time left.
@@ -3842,6 +3842,12 @@ namespace dbx
                    L"<Border x:Name=\"UndoBarEdge\" Grid.ColumnSpan=\"3\" CornerRadius=\"8\" BorderThickness=\"1\" IsHitTestVisible=\"False\"/></Grid>";
         }
 
+        std::wstring FaceXaml(const Page* cur, const std::wstring& page)
+        {
+            return LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+<Grid x:Name="TitleBar" Height="48" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
+<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + FaceTitle(cur) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></StackPanel></Grid>
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="LeftMinimal" IsPaneVisible="False" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" IsTitleBarAutoPaddingEnabled="False">)" +
                    page + L"</NavigationView>" + UndoBarXaml() + L"</Grid>";
         }
@@ -4002,12 +4008,6 @@ namespace dbx
             SendNow(k, o);
         }
 
-        // A named element by walking the tree: for cards moved in from another XAML document
-        // (Refresh), whose names their new page's FindName does not know.
-        mux::DependencyObject FindNamed(mux::DependencyObject const& o, const std::wstring& name)
-        {
-            if (auto fe = o.try_as<mux::FrameworkElement>(); fe && fe.Name() == name && !Gone(fe)) return o;
-            int n = mux::Media::VisualTreeHelper::GetChildrenCount(o);
         // Whether it left the page that is shown (see Forget).
         bool Gone(winrt::Windows::Foundation::IInspectable const& o)
         {
@@ -4017,6 +4017,12 @@ namespace dbx
             return false;
         }
 
+        // A named element by walking the tree: for cards moved in from another XAML document
+        // (Refresh), whose names their new page's FindName does not know.
+        mux::DependencyObject FindNamed(mux::DependencyObject const& o, const std::wstring& name)
+        {
+            if (auto fe = o.try_as<mux::FrameworkElement>(); fe && fe.Name() == name && !Gone(fe)) return o;
+            int n = mux::Media::VisualTreeHelper::GetChildrenCount(o);
             for (int i = 0; i < n; i++)
                 if (auto r = FindNamed(mux::Media::VisualTreeHelper::GetChild(o, i), name)) return r;
             return nullptr;
@@ -4035,13 +4041,13 @@ namespace dbx
         template <class T> T Find(mux::FrameworkElement const& root, const std::wstring& name)
         {
             auto o = root.FindName(name);
+            if (Gone(o)) o = nullptr;
             if (!o) o = FindLazy(name);
             if (!o && g.moved) o = FindNamed(root, name);
             return o ? o.try_as<T>() : T{ nullptr };
         }
 
         // ------------------------------------------------------------ smooth scrolling
-            if (Gone(o)) o = nullptr;
         // Motion and effects › Smooth scrolling, in this window too: a wheel notch glides to its
         // place in every list that scrolls (a drop-down's list jumped a row at a time). The
         // wheel is taken at the list's content, before its ScrollViewer, and the view is moved
@@ -7308,7 +7314,6 @@ namespace dbx
             {
                 // General / Updates / Locks / Privacy / About
                 OnToggle(root, L"ExWheel", L"extras", L"ctrlWheel");
-                OnToggle(root, L"ExPeek", L"extras", L"peek");
                 OnToggle(root, L"Autostart", L"app", L"autostart");
                 if (auto b = Find<muxc::Button>(root, L"RunSetup")) b.Click(Here([](auto&&, auto&&) { OpenFace(L"welcome"); }));
                 OnCombo(root, L"RightClick", [](std::wstring v) { Send(L"extras", 0, L"rightClick", JsonValue::CreateStringValue(v)); });
@@ -7515,6 +7520,8 @@ namespace dbx
                     OnToggle(root, L"Az" + std::to_wstring((long long)id), L"box", L"az", id);
                 }
             }
+            else if (p == L"peek")
+                OnToggle(root, L"ExPeek", L"extras", L"peek");
             else if (p == L"hide")
             {
                 OnToggle(root, L"HideDbl", L"hide", L"doubleClick");
@@ -7690,6 +7697,7 @@ namespace dbx
 
         void Build();
         void Update();
+        void EndCards(bool keep = true);
 
         // The new page's cards rise into place as Windows Settings' do: from a little below,
         // quickly at first and then settling (its decelerate curve), fading in at the start.
@@ -7697,7 +7705,6 @@ namespace dbx
         // not have its composition visual taken (WinUI ends the process).
         void Rise(mux::UIElement const& move, mux::UIElement const& body)
         {
-        void EndCards(bool keep = true);
             auto vis = mux::Hosting::ElementCompositionPreview::GetElementVisual(move);
             auto comp = vis.Compositor();
             auto a = comp.CreateVector3KeyFrameAnimation();
@@ -7759,6 +7766,8 @@ namespace dbx
             ++g.fillGen;
             g.fillPending = 0;
             if (g.fillTimer) { g.fillTimer.Stop(); g.fillTimer = nullptr; }
+            EndCards(false);
+            g.gone.clear();
             g.lazyRoots.clear();
             g.builtPage = g.page;
             g.movedNames = nullptr;
@@ -7766,8 +7775,6 @@ namespace dbx
             g.shownXaml = std::move(g_nextXaml);
             double tp = NowMs();
             Replace(nav.Content(), [&] { nav.Content(page); });
-            EndCards(false);
-            g.gone.clear();
             double tw = NowMs();
             Wire(page);
             if (Timing()) Log(L"settings timing: page %s: put in in %.1f ms, wired in %.1f ms", g.page.c_str(), tw - tp, NowMs() - tw);
@@ -8028,6 +8035,7 @@ namespace dbx
                 if (!od)
                 {
                     auto o = shown.FindName(name);
+                    if (Gone(o)) o = nullptr;
                     if (!o) o = FindLazy(name);
                     if (o) od = o.try_as<mux::DependencyObject>();
                 }
@@ -8035,7 +8043,6 @@ namespace dbx
                 if (el == L"ToggleSwitch")
                 {
                     bool v = AttrOn(xaml, t, L"IsOn");
-                    if (Gone(o)) o = nullptr;
                     if (auto b = od.try_as<muxc::ToggleSwitch>(); b && b.IsOn() != v) { b.IsOn(v); changed++; }
                 }
                 else if (el == L"CheckBox")
@@ -8216,13 +8223,6 @@ namespace dbx
             return true;
         }
 
-        // Show the new data on the page that is there. False: it cannot be (build the window).
-        bool Refresh()
-        {
-            // The form owns its draft until Apply or Close, even if Settings refreshes.
-            if (g.page == L"welcome") { PaintPresets(); return true; }
-            auto cur = CurrentPage();
-            double t0 = NowMs();
         // ------------------------------------------------------------ cards that come and go
         // A setting can bring others with it, take them away or lock them. Only those cards change
         // then, in the page that is there, opening and closing in place. (The page used to be made
@@ -8657,6 +8657,13 @@ namespace dbx
             return true;
         }
 
+        // Show the new data on the page that is there. False: it cannot be (build the window).
+        bool Refresh()
+        {
+            // The form owns its draft until Apply or Close, even if Settings refreshes.
+            if (g.page == L"welcome") { PaintPresets(); return true; }
+            auto cur = CurrentPage();
+            double t0 = NowMs();
             std::wstring x = PageXaml(cur, false);
             if (Timing()) Log(L"settings timing: refresh of %s: markup made in %.1f ms%s", g.page.c_str(), NowMs() - t0, x == g.shownXaml ? L", the same" : L"");
             auto root = g.window.Content().try_as<mux::FrameworkElement>();
@@ -8710,6 +8717,7 @@ namespace dbx
                 auto fsv = Find<muxc::ScrollViewer>(fresh, L"Scroll");
                 auto content = fsv ? fsv.Content() : nullptr;
                 if (!content) { g.wiring = false; return false; }
+                g.gone.clear();
                 g.moved = false;  // (its names are its own: no walk for the ones a page lacks)
                 // Changing a palette or a dependent option may replace the page.
                 muxc::Control focus{ nullptr };
@@ -8717,7 +8725,6 @@ namespace dbx
                     if (auto old = mux::Input::FocusManager::GetFocusedElement(shown.XamlRoot()).try_as<muxc::Control>();
                         old && !old.Name().empty() && Find<muxc::Control>(shown, old.Name().c_str()) == old)
                         focus = Find<muxc::Control>(fresh, old.Name().c_str());
-                g.gone.clear();
                 Wire(fresh);
                 if (g.page == L"look") g.lookRoot = winrt::make_weak(shown);
                 fsv.Content(nullptr);
@@ -8795,13 +8802,6 @@ namespace dbx
             return end;
         }
 
-        // The window's outline (Appearance › Settings window): Windows draws its 1 px edge in the
-        // color; a wider one is the page's own border inside it, with the window's corners (none
-        // while maximized).
-        void FitOutlineCorners(mux::FrameworkElement const& root)
-        {
-            if (auto grid = root.try_as<mux::Controls::Grid>())
-                if (grid.BorderThickness().Left > 0) grid.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(IsZoomed(g.hwnd) ? 0 : 8));
         // The Undo bar's colors: the window's own (its palette, or Windows' theme and accent), but
         // well apart from the page it lies over: its background taken toward the accent and the
         // text, further until it stands out, with an edge of the accent.
@@ -8855,6 +8855,13 @@ namespace dbx
             Find<muxc::Border>(root, L"UndoBarLine").Background(brush(ReadableText(tint, card, 2.0)));
         }
 
+        // The window's outline (Appearance › Settings window): Windows draws its 1 px edge in the
+        // color; a wider one is the page's own border inside it, with the window's corners (none
+        // while maximized).
+        void FitOutlineCorners(mux::FrameworkElement const& root)
+        {
+            if (auto grid = root.try_as<mux::Controls::Grid>())
+                if (grid.BorderThickness().Left > 0) grid.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(IsZoomed(g.hwnd) ? 0 : 8));
         }
 
         void ApplyOutline(mux::FrameworkElement const& root, bool contrast)
@@ -9106,6 +9113,8 @@ namespace dbx
             ++g.fillGen;
             g.fillPending = 0;
             if (g.fillTimer) { g.fillTimer.Stop(); g.fillTimer = nullptr; }
+            EndCards(false);
+            g.gone.clear();
             g.lazyRoots.clear();
             g.builtPage = g.page;
             g.movedNames = nullptr;
@@ -9113,8 +9122,6 @@ namespace dbx
             g.shownXaml = std::move(page);
             g.stringsSig = g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str();
             ApplyWindowLook(root);
-            EndCards(false);
-            g.gone.clear();
             KeepForNow(g.window.Content(), g.window.DispatcherQueue());
             g.window.Content(root);
             g.window.SetTitleBar(Find<mux::UIElement>(root, L"TitleBar"));
@@ -9278,13 +9285,6 @@ namespace dbx
             return (L"," + std::wstring(v) + L",").find(L"," + std::wstring(tag) + L",") != std::wstring::npos;
         }
 
-        void TourNext(size_t i)
-        {
-            if (!g.window) return;
-            while (i < std::size(kPages) && !TourWants(kPages[i].tag)) i++;
-            if (i >= std::size(kPages)) { Log(L"settings tour: done"); return; }
-            g.page = kPages[i].tag;
-            g.focusExp.clear();
         // Tests (DBX_SETTINGS_FLIP=1, with the tour): every switch turned and every list's choices
         // picked on each page, then put back; after each the page that is there must be what a
         // page made anew from its markup would be. The log says how each change was shown.
@@ -9381,6 +9381,13 @@ namespace dbx
             { UseState u(mine); Log(L"settings flip: page %s: %d changes, %d wrong", page, n, bad); then(); }
         }
 
+        void TourNext(size_t i)
+        {
+            if (!g.window) return;
+            while (i < std::size(kPages) && !TourWants(kPages[i].tag)) i++;
+            if (i >= std::size(kPages)) { Log(L"settings tour: done"); return; }
+            g.page = kPages[i].tag;
+            g.focusExp.clear();
             // Optional fixture check: exercise the same groups Settings search indexes.
             if (GetEnvironmentVariableW(L"DBX_SETTINGS_SHOTS_EXPAND", nullptr, 0))
             {
@@ -9421,13 +9428,6 @@ namespace dbx
                     double t1 = NowMs();
                     Guarded(L"tour", [&] { LoadXaml(x); });
                     Log(L"settings tour: page %s: %zu chars, markup %.1f ms, read %.1f ms", g.page.c_str(), x.size(), t1 - t0, NowMs() - t1);
-                    auto next = g.window.DispatcherQueue().CreateTimer();
-                    next.IsRepeating(false);
-                    next.Interval(std::chrono::milliseconds(900));
-                    g.tourTimers.push_back(next);
-                    next.Tick(Here([i](auto&& s, auto&&) { s.template as<winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer>().Stop(); Guarded(L"tour", [i] { TourNext(i + 1); }); }));
-                    next.Start();
-                 }));
                     if (GetEnvironmentVariableW(L"DBX_SETTINGS_FLIP", nullptr, 0))
                     {
                         FlipPage(Here([i] { Guarded(L"tour", [i] { TourNext(i + 1); }); }));
@@ -9457,6 +9457,13 @@ namespace dbx
                         watch.Start();
                         return;
                     }
+                    auto next = g.window.DispatcherQueue().CreateTimer();
+                    next.IsRepeating(false);
+                    next.Interval(std::chrono::milliseconds(900));
+                    g.tourTimers.push_back(next);
+                    next.Tick(Here([i](auto&& s, auto&&) { s.template as<winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer>().Stop(); Guarded(L"tour", [i] { TourNext(i + 1); }); }));
+                    next.Start();
+                 }));
             t.Start();
         }
 
