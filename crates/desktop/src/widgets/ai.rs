@@ -276,7 +276,15 @@ fn now_epoch() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// The time in the gallery's pictures (tools/art/samples/ai.rs).
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+static ART_NOW_MS: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
 fn now_epoch_ms() -> u64 {
+    #[cfg(all(debug_assertions, feature = "settings-art"))]
+    if let Some(t) = *ART_NOW_MS.lock().unwrap() {
+        return t;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
