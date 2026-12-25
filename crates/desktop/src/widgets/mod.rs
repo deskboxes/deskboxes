@@ -2459,8 +2459,8 @@ impl App {
                     "canBlur": sidebar.as_ref().is_none_or(|look| look.panel.is_none()),
                     "canShadow": sidebar.as_ref().is_none_or(|look| look.bg != Bg::None || !look.light || w.kind == "photos"),
                     "opts": w.opts,
-                    "aiClaude": on(w, "aiClaude", false),
-                    "aiCodex": on(w, "aiCodex", false),
+                    "aiClaude": ai::Service::Claude.wanted(w),
+                    "aiCodex": ai::Service::Codex.wanted(w),
                     "aiClaudeFound": self.wid.ai.found()[0],
                     "aiCodexFound": self.wid.ai.found()[1],
                     "githubTokenSet": !self.settings.github_token.is_empty(),
@@ -2626,9 +2626,7 @@ impl App {
             }
             "opt.aiClaude" | "opt.aiCodex" if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") => {
                 let service = if key == "opt.aiClaude" { ai::Service::Claude } else { ai::Service::Codex };
-                if s != "1" || self.wid.ai.found()[service as usize] {
-                    self.widget_set_opt(id, service.opt(), if s == "1" { "1" } else { "" });
-                }
+                self.widget_set_opt(id, service.opt(), if s == "1" { "" } else { "0" });
             }
             "clearClipboard" if self.widget_by_id(id).is_some_and(|w| w.kind == "clipboard") => self.clip_click(Part::Tool(0)),
             "clearGithubToken" if self.widget_by_id(id).is_some_and(|w| w.kind == "github") => self.github_set_token(""),
@@ -2772,7 +2770,7 @@ impl WidgetServices {
             "ai" => {
                 self.ai = true;
                 for service in ai::Service::ALL {
-                    self.ai_enabled[service as usize] |= on(w, service.opt(), false);
+                    self.ai_enabled[service as usize] |= service.wanted(w);
                 }
             }
             "controls" => self.controls = true,
@@ -2882,25 +2880,47 @@ impl App {
     fn widget_empty_in(
         &self, dc: &Dc, key: &str, at: Rect, look: &Look, draw_mark: impl FnOnce(f32, f32) -> r::R<()>,
     ) -> r::R<()> {
+        self.widget_empty_text(dc, self.widget_label(key), "", at, look, draw_mark)
+    }
+
+    /// Every widget with nothing to show looks like this: its mark, what is so (`title`) and, where
+    /// there is something to do about it, that (`more`), in the middle of `at`. Long texts wrap.
+    fn widget_empty_text(
+        &self, dc: &Dc, title: &str, more: &str, at: Rect, look: &Look, draw_mark: impl FnOnce(f32, f32) -> r::R<()>,
+    ) -> r::R<()> {
         let w = at.w - 24.0;
-        let mut lines: Vec<String> = Vec::new();
-        for word in self.widget_label(key).split_whitespace() {
-            match lines.last_mut() {
-                Some(l) if self.text_width(&format!("{l} {word}"), gfx::Face::Text, 11.5, 400) <= w => {
-                    l.push(' ');
-                    l.push_str(word);
+        let wrapped = |text: &str, size: f32, weight: i32, most: usize| {
+            let mut lines: Vec<String> = Vec::new();
+            for word in text.split_whitespace() {
+                match lines.last_mut() {
+                    Some(l) if self.text_width(&format!("{l} {word}"), gfx::Face::Text, size, weight) <= w => {
+                        l.push(' ');
+                        l.push_str(word);
+                    }
+                    _ => lines.push(word.to_string()),
                 }
-                _ => lines.push(word.to_string()),
             }
-        }
-        let lines = &lines[..lines.len().min(if at.h < 140.0 { 3 } else { 4 })];
+            lines.truncate(most);
+            lines
+        };
+        let (size, step) = if at.w < 200.0 { (12.0, 15.5) } else { (13.5, 17.0) };
+        let (small, small_step) = (size - 0.5, step - 0.5);
         let icon = if at.h < 94.0 { 30.0 } else { 54.0 };
-        let block = icon + 15.0 * lines.len() as f32;
-        let top = at.y + ((at.h - block) / 2.0).max(0.0);
+        let title = wrapped(title, size, 600, if at.h < 140.0 { 3 } else { 4 });
+        let high = icon + step * title.len() as f32;
+        // (What there is no room for is left out whole.)
+        let mut more = wrapped(more, small, 400, 3);
+        if high + small_step * more.len() as f32 > at.h - 8.0 {
+            more.clear();
+        }
+        let top = at.y + ((at.h - high - small_step * more.len() as f32) / 2.0).max(0.0);
         let cx = at.x + at.w / 2.0;
         draw_mark(cx, top + (icon - 10.0) / 2.0)?;
-        for (i, l) in lines.iter().enumerate() {
-            self.text(dc, l, gfx::Face::Text, 11.5, 400, cx, top + icon + 11.0 + i as f32 * 15.0, 0.5, w, look.fg2)?;
+        for (i, l) in title.iter().enumerate() {
+            self.text(dc, l, gfx::Face::Text, size, 600, cx, top + icon + 11.0 + i as f32 * step, 0.5, w, look.fg)?;
+        }
+        for (i, l) in more.iter().enumerate() {
+            self.text(dc, l, gfx::Face::Text, small, 400, cx, top + high + 12.0 + i as f32 * small_step, 0.5, w, look.fg2)?;
         }
         Ok(())
     }

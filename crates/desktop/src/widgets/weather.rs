@@ -269,9 +269,7 @@ impl App {
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
             let hot = self.widget_hot(w.id, Part::Setup);
-            self.glyph(dc, "\u{E707}", 26.0, rc.w / 2.0, rc.h / 2.0 - 14.0 - hot * 2.0, super::gfx::mix(look.fg2, look.accent, hot))?;
-            text.draw(deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), Face::Text, 14.0, 600, rc.w / 2.0, rc.h / 2.0 + 22.0, 0.5, rc.w - 24.0, look.fg)?;
-            return Ok(());
+            return self.widget_empty_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), "", rc, look, |cx, cy| self.widget_mark(dc, "\u{E707}", cx, cy - 2.0 * hot, look));
         }
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };

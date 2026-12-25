@@ -115,15 +115,15 @@ impl App {
             // Nothing to show yet, or nothing there.
             gfx::card_shadow(dc, at, rad, shade * super::REST_SHADOW)?;
             self.glass(dc, at, rad, look)?;
-            let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-            let empty = st.is_some_and(|s| s.listed && s.files.is_empty());
-            self.widget_mark(dc, "\u{EB9F}", cx, cy - if empty { 23.0 } else { 0.0 } - 2.0 * self.widget_hot(w.id, Part::Setup), look)?;
-            if empty {
+            let hot = self.widget_hot(w.id, Part::Setup);
+            if !st.is_some_and(|s| s.listed && s.files.is_empty()) {
+                self.widget_mark(dc, "\u{EB9F}", at.x + at.w / 2.0, at.y + at.h / 2.0 - 2.0 * hot, look)?;
+            } else {
                 let folder = st.map(|s| s.key.split('|').next().unwrap_or("").to_string()).unwrap_or_default();
                 let name = std::path::Path::new(&folder).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(folder);
                 let t = format!("{} {name}", deskboxes_i18n::t(l, deskboxes_i18n::S::WNoPicturesIn));
-                self.text(dc, &t, Face::Text, 13.5, 600, cx, cy + 20.0, 0.5, at.w - 24.0, look.fg)?;
-                self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WClickToChooseAFolder), Face::Text, 12.0, 400, cx, cy + 39.0, 0.5, at.w - 24.0, look.fg2)?;
+                let todo = deskboxes_i18n::t(l, deskboxes_i18n::S::WClickToChooseAFolder);
+                self.widget_empty_text(dc, &t, todo, at, look, |cx, cy| self.widget_mark(dc, "\u{EB9F}", cx, cy - 2.0 * hot, look))?;
             }
             return Ok(());
         };

@@ -986,7 +986,8 @@ impl App {
             if small {
                 self.widget_copy_lines(dc, "wNoDrives", Rect::new(first.x, first.y + 4.0, first.w, 30.0), look)?;
             } else {
-                let cy = (first.y + rc.h) / 2.0;
+                // (Where the first drive would be.)
+                let cy = first.y + first.h / 2.0;
                 self.glyph(dc, "\u{E88E}", 16.0, 24.0, cy, look.fg2)?;
                 self.text(dc, self.widget_label("wNoDrives"), Face::Text, 12.5, 400, 40.0, cy + 4.0, 0.0, rc.w - 56.0, look.fg2)?;
             }

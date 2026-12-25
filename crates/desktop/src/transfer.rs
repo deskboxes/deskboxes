@@ -291,14 +291,13 @@ impl App {
             profile: Some((e.profile.clone(), profile_now)).filter(|(o, n)| !o.is_empty() && !n.is_empty() && !o.eq_ignore_ascii_case(n)),
         };
         log::info!("import {} (from {}, {}): {} of {} icons matched by name", path.display(), e.app, e.exported, remap.keys.len(), e.items.len());
-        let mut layout: MonitorLayout = match serde_json::from_value(remap.value(e.layout)) {
+        let layout: MonitorLayout = match serde_json::from_value(remap.value(e.layout)) {
             Ok(l) => l,
             Err(err) => {
                 log::warn!("import layout: {err}");
                 return self.info_dialog(t(self.lang, S::ImportPickTitle), t(self.lang, S::ImportBad));
             }
         };
-        clear_imported_ai_consent(&mut layout);
         let mut settings: Settings = serde_json::from_value(e.settings).unwrap_or_else(|_| self.settings.clone());
         // (This PC's own: Deskboxes is on here.)
         settings.enabled = self.settings.enabled;
@@ -325,8 +324,7 @@ impl App {
                 names.insert(id.clone(), n.clone());
             }
             match serde_json::from_value::<MonitorLayout>(remap.value(v)) {
-                Ok(mut m) => {
-                    clear_imported_ai_consent(&mut m);
+                Ok(m) => {
                     let _ = std::fs::create_dir_all(&dir);
                     if let Err(err) = persist::save_layout(&dir, &id, &m) {
                         log::warn!("import saved layout {id}: {err}");
@@ -387,21 +385,6 @@ fn clear_personal(layout: &mut MonitorLayout) {
     clear(&mut layout.widgets);
     clear(&mut layout.sidebar.widgets);
     for page in layout.parked.values_mut() {
-        clear(&mut std::sync::Arc::make_mut(page).widgets);
-    }
-}
-
-/// AI sign-in access is granted on this PC through the widget or Settings.
-fn clear_imported_ai_consent(layout: &mut MonitorLayout) {
-    let clear = |widgets: &mut [deskboxes_core::Widget]| {
-        for w in widgets.iter_mut().filter(|w| w.kind == "ai") {
-            w.opts.remove("aiClaude");
-            w.opts.remove("aiCodex");
-        }
-    };
-    clear(&mut layout.widgets);
-    clear(&mut layout.sidebar.widgets);
-    for page in layout.parked.values_mut().filter(|p| p.widgets.iter().any(|w| w.kind == "ai")) {
         clear(&mut std::sync::Arc::make_mut(page).widgets);
     }
 }
@@ -531,7 +514,6 @@ mod tests {
             taken.sort_unstable();
             assert!(taken.windows(2).all(|w| w[0] != w[1]), "two icons became one");
             let Ok(mut l) = serde_json::from_value::<MonitorLayout>(remap.value(e.layout)) else { return };
-            clear_imported_ai_consent(&mut l);
             clear_personal(&mut l);
             assert!(persist::read_layout(&persist::layout_bytes("desktop", &l)).is_ok(), "the imported layout cannot be read");
             for id in e.saved.keys().filter(|id| crate::saved::is_id(id)) {

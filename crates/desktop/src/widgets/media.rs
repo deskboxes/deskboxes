@@ -951,9 +951,7 @@ impl App {
     pub(super) fn paint_media(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let Some(n) = self.wid.media.now.as_ref() else {
-            self.widget_mark(dc, "\u{E8D6}", rc.w / 2.0, rc.h / 2.0 - 12.0, look)?;
-            self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 600, rc.w / 2.0, rc.h / 2.0 + 33.0, 0.5, rc.w - 24.0, look.fg)?;
-            return Ok(());
+            return self.widget_empty_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), "", rc, look, |cx, cy| self.widget_mark(dc, "\u{E8D6}", cx, cy, look));
         };
         let (open, turn) = (self.lyrics_open(w), self.media_transition(w, lyrics::VIEW));
         let ly = if turn < 1.0 { lay(w, rc, n, !open).towards(lay(w, rc, n, open), turn) } else { lay(w, rc, n, open) };
