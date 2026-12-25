@@ -300,14 +300,15 @@ fn link_of(e: &Entry, kind: ItemKind, ext: &str, links: Option<&mut LinkReader>)
     link.unwrap_or_default()
 }
 
-/// Full item for an entry, reusing `links` across shortcuts on the same COM thread.
-pub fn item_from_entry_with(e: &Entry, links: Option<&mut LinkReader>) -> Item {
+/// Full item for an entry, reusing `links` across shortcuts on the same COM thread. `shown`: its
+/// display name, if its folder said so already (`children`).
+pub fn item_from_entry_with(e: &Entry, links: Option<&mut LinkReader>, shown: Option<String>) -> Item {
     let kind = kind_of(e);
     let ext = if kind == ItemKind::Folder { String::new() } else { Path::new(&e.name).extension().map(|x| format!(".{}", x.to_string_lossy().to_lowercase())).unwrap_or_default() };
     Item {
         link: link_of(e, kind, &ext, links),
         key: file_key(&e.path),
-        display_name: display_name(&e.path).unwrap_or_else(|| e.name.clone()),
+        display_name: shown.or_else(|| display_name(&e.path)).unwrap_or_else(|| e.name.clone()),
         parsing_name: e.path.clone(),
         kind,
         ext,
@@ -322,7 +323,7 @@ pub fn item_from_entry_with(e: &Entry, links: Option<&mut LinkReader>) -> Item {
 /// Full item for an entry (one CreateFile + one shell item, and a shortcut's target; run on a
 /// worker).
 pub fn item_from_entry(e: &Entry) -> Item {
-    item_from_entry_with(e, None)
+    item_from_entry_with(e, None, None)
 }
 
 /// Virtual desktop items and whether Windows shows them by default (Desktop Icon Settings).
