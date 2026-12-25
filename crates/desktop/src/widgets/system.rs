@@ -336,6 +336,9 @@ impl App {
 
 /// Task Manager, as Ctrl+Shift+Esc opens it.
 pub fn task_manager() {
+    if deskboxes_shell::not_opened("Task Manager") {
+        return;
+    }
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     unsafe {

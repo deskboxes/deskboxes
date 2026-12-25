@@ -4630,7 +4630,8 @@ impl App {
                 json!({ "id": b.id, "rect": px(b.rect), "tabs": tabs, "active": b.active_tab, "view": b.view, "icon_size": b.icon_size })
             })
             .collect();
-        let v = json!({ "items": items, "boxes": boxes, "scale": self.scale, "loose": self.layout.loose.len() });
+        let widgets: Vec<Value> = self.layout.widgets.iter().map(|w| json!({ "id": w.id, "kind": w.kind, "rect": px(self.widget_rect(w)) })).collect();
+        let v = json!({ "items": items, "boxes": boxes, "widgets": widgets, "scale": self.scale, "loose": self.layout.loose.len() });
         let _ = persist::write_atomic(p, serde_json::to_string_pretty(&v).unwrap_or_default().as_bytes());
     }
 

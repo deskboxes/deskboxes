@@ -149,6 +149,7 @@ fn parse_args() -> Args {
             "--stats-out" => a.stats_out = Some(next(&mut i).into()),
             "--scene-out" => a.scene_out = Some(next(&mut i).into()),
             "--no-ui-ops" => a.no_ui_ops = true,
+            "--no-open" => deskboxes_shell::NO_OPEN.store(true, std::sync::atomic::Ordering::Relaxed),
             "--no-host" => a.no_host = true,
             "--host" => a.host = Some(next(&mut i).into()),
             "--watchdog-pid" => a.watchdog_pid = next(&mut i).parse().ok(),

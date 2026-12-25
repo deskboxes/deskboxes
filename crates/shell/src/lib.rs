@@ -66,9 +66,24 @@ pub fn com_sta() {
     }
 }
 
+/// Tests that press at random (`--no-open`): nothing is opened, only logged.
+pub static NO_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True (and logged) when nothing is to be opened.
+pub fn not_opened(what: &str) -> bool {
+    let no = NO_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+    if no {
+        log::info!("not opened (--no-open): {what}");
+    }
+    no
+}
+
 /// Open the item with its default verb (what a double-click does), on a fresh STA thread so the
 /// UI thread never blocks on a shell call.
 pub fn open_default(parsing_names: Vec<String>, owner: isize) {
+    if not_opened(&parsing_names.join(", ")) {
+        return;
+    }
     std::thread::spawn(move || unsafe {
         use windows::Win32::UI::Shell::*;
         let _com = com_sta_guard();
