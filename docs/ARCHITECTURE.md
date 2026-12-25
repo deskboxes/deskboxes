@@ -34,7 +34,7 @@ Right after first paint, the core spawns `deskboxes-shellhost.exe` at below-norm
 its pipe (REPORT.md §22; it was about 300 ms later).
 
 **Who restarts whom:**
-- The watchdog restarts the core up to 3 times in 60 s, then gives up with icons restored.
+- The watchdog restarts the core up to 3 times in 150 s, then gives up with icons restored.
   An explicit launch with `--enable` can turn Deskboxes back on. Recovery uses the saved setting.
   Turning Deskboxes off tells the watchdog to supervise cleanup and then leave it off.
 - The core restarts the shell host whenever it exits.
@@ -624,7 +624,7 @@ subset, and in places a simpler form. Everything here was checked against the co
 
 | Design (section) | Phase 1 as built |
 |---|---|
-| Core restarts the watchdog (§1) | Not implemented. The watchdog supervises the core: restart ≤ 3 times in 60 s, hang check by `WM_NULL` every 3 s with a 6 s timeout, icons restored before each restart and when it gives up, stop on `WM_CLOSE`. Verified by `tools/watchdog-check.ps1`. |
+| Core restarts the watchdog (§1) | Not implemented. The watchdog supervises the core: restart ≤ 3 times in 150 s, hang check by `WM_NULL` every 3 s with a 6 s timeout, icons restored before each restart and when it gives up, stop on `WM_CLOSE`. Verified by `tools/watchdog-check.ps1`. |
 | Shell workers ×2–4 STA with a priority queue (§2) | One STA worker thread. It is event-driven (`MsgWaitForMultipleObjectsEx`, no polling) and coalesces queued scans. New or changed entries are resolved on up to 8 MTA threads in parallel (display name, file id, system icon index). Icon images are then extracted on the STA, de-duplicated by system icon index. Cold reconcile of 1,000 items fell from 2.5 s to 0.8 s. |
 | FS thread with overlapped `ReadDirectoryChangesExW`, `SHChangeNotifyRegister`, registry notifications (§2, §6, §9) | One blocking `ReadDirectoryChangesW` thread per folder. A change triggers a rescan after 75 ms (the fast path, ~1 ms for 1,000 items); only changed entries go through the shell. Not done: `SHChangeNotifyRegister`, `RegNotifyChangeKeyValue` (the filters are read at each scan). |
 | Persistence thread (§2) | Saves run on the UI thread from a 1 s debounce timer: atomic tmp + flush + rename. |

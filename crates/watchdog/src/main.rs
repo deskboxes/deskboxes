@@ -8,7 +8,7 @@
 //! - exit code 0 from the core = clean exit (quit, "Disable Deskboxes"): the watchdog exits too,
 //! - crash, abnormal exit or a hang (no answer to WM_NULL within 6 s three times in a row, 3 s
 //!   apart; while it starts, before its first answer, only after 90 s): native icons are restored at
-//!   once, then the core is restarted, at most 3 times in 60 s,
+//!   once, then the core is restarted, at most 3 times in 150 s (a hang takes 25 s to be sure of),
 //! - WM_CLOSE to its "DeskboxesWatchdog" window (sent by `deskboxes --restore-icons`): stop without
 //!   restarting.
 //!
@@ -340,9 +340,9 @@ fn main() {
     }
     let mut starts: Vec<Instant> = vec![];
     loop {
-        starts.retain(|t| t.elapsed() < Duration::from_secs(60));
+        starts.retain(|t| t.elapsed() < Duration::from_secs(150));
         if starts.len() >= 4 {
-            log("core failed 3 times within 60 s: giving up with native icons restored");
+            log("core failed 4 times within 150 s: giving up with native icons restored");
             deskboxes_shell::hide::restore();
             break;
         }

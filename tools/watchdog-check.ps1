@@ -2,7 +2,7 @@
 #   crash  -> icons restored, core restarted
 #   stall  -> (core suspended for 17 s, as when a graphics driver stands still) left alone
 #   hang   -> (core suspended) detected by three WM_NULL timeouts, core killed and restarted
-#   3 restarts in 60 s, then one more failure -> watchdog gives up, exits
+#   3 restarts in 150 s, then one more failure -> watchdog gives up, exits
 #   deskboxes --restore-icons -> watchdog and core both stop, no restart
 # Runs the app non-elevated through run-as-user.exe. Leaves no processes or fixture files behind.
 param([string]$Config = "debug")
