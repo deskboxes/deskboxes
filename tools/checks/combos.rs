@@ -962,12 +962,12 @@ impl App {
         }
         // The clipboard's trash: nothing to clear, no question; something, asked.
         self.pages.dialog_pending = None;
-        self.clip_for_test(false);
+        self.clip_for_test(0);
         self.widget_command("dbx.w.clearclipboard:951", Pt::default());
         if self.pages.dialog_pending.is_some() {
             return vec![("asked to clear nothing", String::new())];
         }
-        self.clip_for_test(true);
+        self.clip_for_test(1);
         self.widget_command("dbx.w.clearclipboard:951", Pt::default());
         match self.pages.dialog_pending.take() {
             Some((_, crate::pages::Ask::ClearClipboard, body)) if body["title"].as_str().is_some_and(|t| !t.is_empty()) && body["body"].as_str().is_some_and(|t| !t.is_empty()) => {}
@@ -1087,6 +1087,51 @@ impl App {
         self.gallery_drag = None;
     }
 
+    /// Pictures of the lists that scroll, at rest and on the way: `list-<n>.bgra`.
+    fn list_pictures(&mut self, dir: &std::path::Path, base: &Settings) {
+        self.settings = base.clone();
+        self.settings.search.field = false;
+        (self.scale, self.size_dip, self.work) = (1.5, (1280.0, 720.0), Rect::new(0.0, 0.0, 1280.0, 720.0));
+        self.wall = None;
+        self.layout = MonitorLayout::default();
+        self.items.clear();
+        self.clip_for_test(9);
+        let tasks = (0..9).map(|i| format!("{}\tTask number {i}", i % 4 / 3)).collect::<Vec<_>>().join("\n");
+        for (i, (kind, size, x, y)) in [("clipboard", "m", 20.0, 20.0), ("todo", "m", 20.0, 204.0), ("clipboard", "s", 384.0, 20.0), ("todo", "s", 384.0, 204.0), ("clipboard", "l", 568.0, 20.0), ("todo", "l", 932.0, 20.0)].into_iter().enumerate() {
+            let mut w = Widget { id: 960 + i as u32, kind: kind.into(), size: size.into(), ..Default::default() };
+            w.opts.insert("bg".into(), "glass".into());
+            w.opts.insert("items".into(), tasks.clone());
+            let (ww, wh) = crate::widgets::dims(&w);
+            w.rect = Rect::new(x, y, ww, wh);
+            self.layout.widgets.push(w);
+        }
+        self.layout_gen += 1;
+        self.at_rest();
+        let ids: Vec<u32> = self.layout.widgets.iter().map(|w| w.id).collect();
+        for n in 0..12 {
+            // (Whole rows down, then to the very end, then a little on the way.)
+            for id in &ids {
+                self.widget_scroll_jump(*id, match n { 0..=5 => n as f32 * 34.0, 6 => 10_000.0, _ => (n - 6) as f32 * 9.0 });
+            }
+            for _ in 0..8 {
+                self.prepare();
+                let _ = deskboxes_render::List::new(&self.gpu.rdc.clone(), 1280.0, 720.0, |dc| self.paint(dc));
+                let px = self.gpu.render_pixels(1920, 600, 1.5, (0.0, 0.0), |dc| {
+                    deskboxes_render::fill_rect(dc, deskboxes_render::rect(0.0, 0.0, 1280.0, 720.0), deskboxes_render::rgba(58, 84, 112, 1.0))?;
+                    self.paint(dc)
+                });
+                if let Ok(px) = px {
+                    let mut out = 1920u32.to_le_bytes().to_vec();
+                    out.extend(px);
+                    let _ = std::fs::write(dir.join(format!("snap-list-{n:02}.bgra")), out);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+        }
+        self.clip_for_test(0);
+    }
+
     /// Combinations `from`..`to`: what is wrong, how often, and the first combination each shows in.
     pub fn check_combos(&mut self, dir: &std::path::Path) {
         let ask: Value = std::fs::read(dir.join("combos.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -1102,6 +1147,7 @@ impl App {
         self.worker = worker::nowhere();
         if snap && from == 0 {
             self.snap_pictures(dir, &base);
+            self.list_pictures(dir, &base);
         }
         let mut mem: Vec<u32> = vec![];
         for seed in from..to {

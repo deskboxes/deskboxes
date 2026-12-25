@@ -6,7 +6,7 @@ mod sound;
 use super::{
     data::{post_widget, Got},
     gfx::{alpha, mix, Face},
-    motion::in_view,
+    motion::{in_view, list_ends, list_stops},
     Look, Part,
 };
 use crate::app::{ease_out, App};
@@ -753,6 +753,13 @@ impl App {
     /// What scrolls (the drives, or the outputs to choose from): where it shows, how far it is
     /// scrolled as drawn now, and how far it scrolls.
     fn control_list(&self, id: u32, rc: Rect) -> (Rect, f32, f32) {
+        let (view, stops) = self.control_stops(id, rc);
+        let max = stops.last().copied().unwrap_or(0.0);
+        (view, self.scrolled(id, max), max)
+    }
+
+    /// Where it shows, and where it comes to rest.
+    fn control_stops(&self, id: u32, rc: Rect) -> (Rect, Vec<f32>) {
         let state = &self.wid.controls;
         let (y, rows) = if state.open == Some(id) {
             (outputs_top(rc), state.outputs.list.len())
@@ -760,9 +767,8 @@ impl App {
             (drive_rect(rc, state.brightness.is_some(), 0).y, state.drives.len())
         };
         let reserved = if state.hardware_message.is_some() || state.audio_failed { 34.0 } else { 5.0 };
-        let count = ((rc.h - y - reserved) / DRIVE).floor().max(1.0) as usize;
-        let max = rows.saturating_sub(count) as f32 * DRIVE;
-        (Rect::new(0.0, y, rc.w, count as f32 * DRIVE), self.scrolled(id, max), max)
+        let room = (rc.h - y - reserved).max(DRIVE);
+        (Rect::new(0.0, y, rc.w, room), list_stops(std::iter::repeat_n(DRIVE, rows), room))
     }
 
     /// What shows the outputs to choose from, when there is more than one.
@@ -792,8 +798,8 @@ impl App {
     /// The wheel over the drives or the outputs, one a notch.
     pub(super) fn controls_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let (width, height) = super::inner_dims(w);
-        let (_, _, max) = self.control_list(w.id, Rect::new(0.0, 0.0, width, height));
-        self.wheel_widget(w.id, notches * DRIVE, max)
+        let (_, stops) = self.control_stops(w.id, Rect::new(0.0, 0.0, width, height));
+        self.wheel_rows(w.id, notches, &stops, DRIVE)
     }
 
     pub(super) fn controls_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -954,8 +960,8 @@ impl App {
         let outputs = &self.wid.controls.outputs;
         let (view, off, _) = self.control_list(w.id, rc);
         let left = if rc.w < 200.0 { 22.0 } else { 28.0 };
-        r::push_clip(dc, super::rf(view));
-        let drawn = outputs.list.iter().enumerate().try_for_each(|(i, output)| -> r::R<()> {
+        let ends = list_ends((0..outputs.list.len()).map(|i| output_row(rc, view.y - off, i)), view);
+        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || outputs.list.iter().enumerate().try_for_each(|(i, output)| -> r::R<()> {
             let row = output_row(rc, view.y - off, i);
             if in_view(row, view).is_none() {
                 return Ok(());
@@ -970,9 +976,7 @@ impl App {
                 self.glyph(dc, "\u{E73E}", 11.0, row.x + left / 2.0, mid, look.accent)?;
             }
             self.text(dc, &output.name, Face::Text, 12.5, if now { 600 } else { 400 }, row.x + left, mid + 4.5, 0.0, row.w - left - 6.0, look.fg).map(|_| ())
-        });
-        r::pop_clip(dc);
-        drawn
+        }))
     }
 
     fn paint_drives(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -993,17 +997,15 @@ impl App {
             }
         }
         let (view, off, _) = self.control_list(w.id, rc);
-        r::push_clip(dc, super::rf(view));
-        let drawn = state.drives.iter().enumerate().try_for_each(|(i, drive)| -> r::R<()> {
+        let ends = list_ends((0..state.drives.len()).map(|i| drive_rect(rc, bright, i).offset(0.0, -off)), view);
+        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || state.drives.iter().enumerate().try_for_each(|(i, drive)| -> r::R<()> {
             let row = drive_rect(rc, bright, i).offset(0.0, -off);
             if in_view(row, view).is_none() {
                 return Ok(());
             }
             self.text(dc, &format!("{}:  {}", drive.letter, drive.label), Face::Text, 12.0, 500, row.x, row.y + 16.0, 0.0, row.w - 65.0, look.fg)?;
             self.widget_button(dc, self.widget_label("wEject"), eject_rect(row), self.widget_hot(w.id, Part::Drive(drive.id())), look)
-        });
-        r::pop_clip(dc);
-        drawn
+        }))
     }
 }
 

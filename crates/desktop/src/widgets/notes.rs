@@ -782,22 +782,21 @@ impl App {
         task_lines(w.opt("items")).enumerate().filter(|(_, (d, _))| !(hide && *d)).map(|(i, _)| i).collect()
     }
 
-    /// How many rows fit (the "Add a task" row among them).
-    fn todo_fit(&self, id: u32) -> usize {
-        let Some(w) = self.widget_by_id(id) else { return 1 };
-        let h = super::dims(w).1;
-        (((h - HEAD - 6.0) / row_h(w)).floor() as usize).max(1)
+    /// Where its rows come to rest (the "Add a task" row among them).
+    fn todo_stops(&self, id: u32) -> Vec<f32> {
+        let Some(w) = self.widget_by_id(id) else { return vec![0.0] };
+        super::motion::list_stops(std::iter::repeat_n(row_h(w), self.todo_shown(id).len() + 1), self.todo_view(w).h)
     }
 
     /// How far its rows scroll.
     fn todo_max(&self, id: u32) -> f32 {
-        let rh = self.widget_by_id(id).map_or(0.0, row_h);
-        (self.todo_shown(id).len() + 1).saturating_sub(self.todo_fit(id)) as f32 * rh
+        self.todo_stops(id).pop().unwrap_or(0.0)
     }
 
     /// Where its rows show.
     fn todo_view(&self, w: &Widget) -> Rect {
-        Rect::new(0.0, HEAD, super::dims(w).0, self.todo_fit(w.id) as f32 * row_h(w))
+        let (width, h) = super::dims(w);
+        Rect::new(0.0, HEAD, width, h - HEAD - 6.0)
     }
 
     /// The task dragged in this list, if one is.
@@ -834,7 +833,9 @@ impl App {
     pub(super) fn todo_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         let rh = row_h(w);
         let mut v = vec![];
-        for (y, i) in self.todo_rows(w) {
+        let rows = self.todo_rows(w);
+        let view = super::motion::list_ends(rows.iter().map(|(y, _)| Rect::new(0.0, *y, rc.w, rh)), self.todo_view(w)).view;
+        for (y, i) in rows {
             match i {
                 Some(i) => {
                     v.push((Rect::new(PAD - 6.0, y, 30.0, rh), Part::Check(i)));
@@ -844,7 +845,6 @@ impl App {
                 None => v.push((Rect::new(PAD - 6.0, y, rc.w - 2.0 * PAD + 12.0, rh), Part::Setup)),
             }
         }
-        let view = self.todo_view(w);
         v.into_iter().filter_map(|(r, p)| in_view(r, view).map(|r| (r, p))).collect()
     }
 
@@ -911,15 +911,17 @@ impl App {
         // A dragged task: its place is left open, and it is drawn last, where the pointer has it.
         let dragged = self.todo_dragged(w.id).cloned();
         let (view, max) = (self.todo_view(w), self.todo_max(w.id));
-        let lowest = HEAD + self.todo_fit(w.id).min(self.todo_shown(w.id).len() + 1).saturating_sub(2) as f32 * rh;
+        let off = self.scrolled(w.id, max);
+        // (A dragged task goes no lower than the last one's place.)
+        let lowest = (HEAD + self.todo_shown(w.id).len().saturating_sub(1) as f32 * rh - off).min(view.bottom() - rh);
         let draw: Vec<(f32, Option<usize>, bool)> = rows
             .iter()
             .filter(|(_, i)| dragged.as_ref().is_none_or(|t| *i != Some(t.from)))
             .map(|(y, i)| (*y, *i, false))
             .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(HEAD, lowest.max(HEAD)), Some(t.from), true)))
             .collect();
-        r::push_clip(dc, super::gfx::rf(view));
-        let drawn = draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
+        let ends = super::motion::list_ends(rows.iter().map(|(y, _)| Rect::new(0.0, *y, rc.w, rh)), view);
+        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(PAD - 6.0, y + 2.0, rc.w - 2.0 * PAD + 12.0, rh - 4.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };
@@ -994,16 +996,13 @@ impl App {
                 }
             }
             Ok(())
-        });
-        r::pop_clip(dc);
-        drawn?;
-        // More above or below: a thin line at that edge.
-        let off = self.scrolled(w.id, max);
-        if off > 0.5 {
+        }))?;
+        // More above or below, and no task cut off there to show it: a thin line at that edge.
+        if off > 0.5 && ends.top <= 0.0 {
             r::fill_rect(dc, r::rect(PAD, HEAD - 1.0, rc.w - 2.0 * PAD, 1.0), look.line)?;
         }
-        if off < max - 0.5 {
-            r::fill_rect(dc, r::rect(PAD, view.bottom().min(rc.h - 4.0), rc.w - 2.0 * PAD, 1.0), look.line)?;
+        if off < max - 0.5 && ends.bottom <= 0.0 {
+            r::fill_rect(dc, r::rect(PAD, ends.view.bottom(), rc.w - 2.0 * PAD, 1.0), look.line)?;
         }
         Ok(())
     }
@@ -1355,7 +1354,7 @@ impl App {
             self.widget_edit_close(true);
         }
         let rh = self.widget_by_id(id).map_or(0.0, row_h);
-        self.wheel_widget(id, notches * rh, self.todo_max(id))
+        self.wheel_rows(id, notches, &self.todo_stops(id), rh)
     }
 }
 
