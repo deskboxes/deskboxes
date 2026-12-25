@@ -43,6 +43,7 @@ mod highlight;
 mod iconfx;
 mod live;
 mod logger;
+mod moving;
 mod notify;
 mod panes;
 mod peek;

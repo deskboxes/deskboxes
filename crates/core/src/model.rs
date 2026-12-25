@@ -1505,10 +1505,10 @@ pub struct SearchSettings {
 ///   "round" its corners (0 square – 1 a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
 ///   "outlineW" its width;
-/// - "size": "s", "m" (default), "l"; "snap" "off" (no snapping while it is moved or resized);
+/// - "size": "s", "m" (default), "l";
 ///   "hint" "on" (Ctrl+F shown in it).
 pub const SEARCH_LOOK_KEYS: &[&str] =
-    &["scheme", "schemeAccent", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "snap", "hint"];
+    &["scheme", "schemeAccent", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
 
 impl SearchSettings {
     pub fn position_locked(&self, lock_all: bool) -> bool {
@@ -1886,6 +1886,8 @@ impl RightClick {
 pub struct ExtrasSettings {
     /// Boxes scroll smoothly (wheel, letter index, search) instead of a row at once.
     pub smooth_scroll: bool,
+    /// What is moved snaps to lines, and sizes go by steps (Shift held: not then).
+    pub snap: bool,
     /// Dragging several icons shows how many next to the pointer.
     pub drag_count: bool,
     /// Ctrl + mouse wheel makes the icons bigger or smaller (as on Explorer's desktop).
@@ -1897,7 +1899,7 @@ pub struct ExtrasSettings {
 
 impl Default for ExtrasSettings {
     fn default() -> Self {
-        ExtrasSettings { smooth_scroll: true, drag_count: true, ctrl_wheel_size: true, peek: true, right_click: RightClick::Auto }
+        ExtrasSettings { smooth_scroll: true, snap: true, drag_count: true, ctrl_wheel_size: true, peek: true, right_click: RightClick::Auto }
     }
 }
 

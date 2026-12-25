@@ -8,7 +8,8 @@
 
 use crate::app::{accent, App};
 use crate::widgets::{dims, KINDS};
-use deskboxes_core::{Pt, Rect, Widget};
+use crate::moving::Moved;
+use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Dc};
 use std::time::Instant;
 use windows::Win32::Foundation::POINT;
@@ -22,7 +23,7 @@ pub struct GalleryDrag {
     pub kind: String,
     pub at: Option<Rect>,
     pub side: bool,
-    started: Instant,
+    pub started: Instant,
 }
 
 impl App {
@@ -71,8 +72,13 @@ impl App {
             let room = self.room();
             let x = (p.x - w / 2.0).clamp(room.x, (room.right() - w).max(room.x));
             let y = (p.y - 18.0).clamp(room.y, (room.bottom() - h).max(room.y));
-            Rect::new(x, y, w, h)
+            let raw = Rect::new(x, y, w, h);
+            // (Lined up as a widget on the desktop is.)
+            if side { self.move_freely(Moved::Tile, raw) } else { self.move_to(Moved::Tile, raw) }
         });
+        if at.is_none() {
+            self.moving.settle();
+        }
         let timed_out = self.gallery_drag.as_ref().is_some_and(|d| d.started.elapsed().as_secs() > 120);
         if let Some(d) = self.gallery_drag.as_mut() {
             if d.at != at || d.side != side {
@@ -98,7 +104,7 @@ impl App {
         match d.at {
             Some(_) if esc || timed_out => log::info!("gallery: carrying {kind} given up"),
             Some(_) if d.side => self.side_command(&format!("dbx.side.add.{kind}")),
-            Some(r) => self.add_widget(&kind, Some(Pt { x: r.x, y: r.y })),
+            Some(r) => self.drop_widget(&kind, r),
             None => log::info!("gallery: {kind} let go off the desktop"),
         }
     }
@@ -121,10 +127,17 @@ impl App {
         }
     }
 
+    /// The carried widget over the page (not over the sidebar), where its outline is drawn.
+    pub fn gallery_tile(&self) -> Option<Rect> {
+        let o = self.moving.offset(Moved::Tile);
+        self.gallery_drag.as_ref().filter(|d| !d.side).and_then(|d| d.at).map(|r| r.offset(o.x, o.y))
+    }
+
     /// Where the carried widget would land: its outline, filled lightly with the accent.
     pub fn paint_gallery_drop(&self, dc: &Dc) -> r::R<()> {
-        let Some(d) = self.gallery_drag.as_ref() else { return Ok(()) };
-        let Some(at) = d.at else { return Ok(()) };
+        let Some(at) = self.gallery_drag.as_ref().and_then(|d| d.at) else { return Ok(()) };
+        let o = self.moving.offset(Moved::Tile);
+        let at = at.offset(o.x, o.y);
         let (ar, ag, ab) = accent();
         let rf = r::rect(at.x, at.y, at.w, at.h);
         r::fill_round(dc, rf, 12.0, r::rgba(ar, ag, ab, 0.18))?;

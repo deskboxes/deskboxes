@@ -2201,6 +2201,7 @@ namespace dbx
             auto& x = layout.rows;
             x = Section(Str(L"lookInteraction"));
             x += Card(L"&#xE8CB;", Str(L"smoothScroll"), L"", Toggle(L"ExSmooth", ex.GetNamedBoolean(L"smoothScroll", true)));
+            x += Card(L"&#xE80A;", Str(L"snap"), Str(L"snapDesc"), Toggle(L"ExSnap", ex.GetNamedBoolean(L"snap", true)));
             x += Card(L"&#xE8B3;", Str(L"dragCount"), Str(L"dragCountDesc"), Toggle(L"ExCount", ex.GetNamedBoolean(L"dragCount", true)));
             layout.Customize(L"DesktopEffectsGrp", L"&#xE7F4;", L"navDesktop");
             auto a = g.data.GetNamedObject(L"above", JsonObject());
@@ -2642,7 +2643,6 @@ namespace dbx
         std::wstring PageSearch()
         {
             auto se = g.data.GetNamedObject(L"search", JsonObject());
-            auto lk = se.GetNamedObject(L"look", JsonObject());
             std::wstring x;
             x += Card(L"&#xE721;", Str(L"searchField"), Str(L"searchFieldDesc"), Toggle(L"SearchField", se.GetNamedBoolean(L"field", true)));
             x += Card(L"&#xE765;", Str(L"typeSearch"), L"", Toggle(L"TypeSearch", se.GetNamedBoolean(L"typeToSearch", true)));
@@ -2655,7 +2655,6 @@ namespace dbx
             std::wstring pos = se.GetNamedString(L"position", L"bottom").c_str();
             x += Card(L"&#xE8A0;", Str(L"searchPosition"), Str(L"searchPositionDesc"),
                       Combo(L"SearchPosition", pos == L"top" ? L"top" : L"bottom", { { L"bottom", Str(L"searchBottom") }, { L"top", Str(L"searchTop") } }));
-            x += Card(L"&#xE80A;", Str(L"searchSnap"), Str(L"searchSnapDesc"), Toggle(L"SearchSnap", lk.GetNamedBoolean(L"snap", true)));
             if (se.GetNamedBoolean(L"moved", false))
                 x += Card(L"&#xE777;", Str(L"searchReset"), Str(L"searchResetDesc"), Btn(L"SearchReset", Str(L"searchResetBtn")));
             return x + L"<StackPanel x:Name=\"SearchAppearanceHead\">" + Section(Str(L"pageLook")) + L"</StackPanel>" + SearchAppearance();
@@ -7340,6 +7339,7 @@ namespace dbx
                 OnToggle(root, L"PgBounce", L"pages", L"bounce");
                 OnToggle(root, L"PgShowName", L"pages", L"showName");
                 OnToggle(root, L"ExSmooth", L"extras", L"smoothScroll");
+                OnToggle(root, L"ExSnap", L"extras", L"snap");
                 OnToggle(root, L"ExCount", L"extras", L"dragCount");
             }
             else if (p == L"az")
@@ -7490,7 +7490,6 @@ namespace dbx
                 OnToggle(root, L"SearchHideToggle", L"search", L"hideToggle");
                 OnClick(root, L"SearchReset", L"search", 0, L"reset");
                 OnCombo(root, L"SearchPosition", [](std::wstring v) { Send(L"search", 0, L"position", JsonValue::CreateStringValue(v)); });
-                OnToggle(root, L"SearchSnap", L"search", L"look.snap");
                 RememberGroups(root, { L"SearchSizeGrp", L"SearchSurfaceGrp", L"SearchShapeGrp" });
                 OnToggle(root, L"SearchCollapsed", L"search", L"collapsed");
                 SampleSlider(root, L"SearchWidth", L"width", SampleUnit::Pixels);

@@ -36,6 +36,7 @@ pub use data::Got;
 pub use sidebar::T_SIDEBAR;
 
 use crate::appearance::{ink, readable};
+use crate::moving::Moved;
 use crate::app::{accent, ease_out, widget_default_radius, App, Drag, Hit};
 use deskboxes_core::model::{material, material_of};
 use deskboxes_core::pages as pg;
@@ -57,7 +58,6 @@ pub const KINDS: [&str; 14] = ["clock", "calendar", "weather", "photos", "stocks
 const HOVER_S: f32 = 0.14;
 /// The gap kept between widgets, and from the screen's edges, when one snaps to them.
 const GAP: f32 = 16.0;
-const SNAP: f32 = 10.0;
 
 /// What a widget sits on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -236,8 +236,6 @@ pub struct WidState {
     press: Option<Press>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
-    /// The dragged widget easing into a snap.
-    snap: crate::app::SnapEase,
     hover: motion::Hover,
     /// Widgets to draw again by themselves (`widget_timer`), and the second (of the local time)
     /// the time was looked at last.
@@ -590,7 +588,7 @@ impl App {
     /// it is being dragged.
     pub fn widget_rect(&self, w: &Widget) -> Rect {
         if let Some(p) = self.wid.press.as_ref().filter(|p| p.id == w.id && p.moving.is_some()) {
-            let o = self.wid.snap.offset();
+            let o = self.moving.offset(Moved::Widget(w.id));
             return p.rect.offset(o.x, o.y);
         }
         let (dw, dh) = dims(w);
@@ -834,7 +832,7 @@ impl App {
 
     /// Widgets moving with what is around them: the sidebar, one being moved or resized.
     pub fn widgets_moving_together(&self) -> bool {
-        self.side_animating() || self.widget_gliding() || self.wid.snap.animating()
+        self.side_animating() || self.widget_gliding()
     }
 
     // ---------------------------------------------------------------- painting
@@ -864,6 +862,19 @@ impl App {
             log::warn!("widget {} ({}) not drawn: {e}", w.id, w.kind);
         }
         Ok(())
+    }
+
+    /// The widget being dragged to be put down on the page, and where it is drawn (not one over
+    /// the sidebar, to go into it).
+    pub fn widget_carried(&self) -> Option<(u32, Rect)> {
+        let p = self.wid.press.as_ref().filter(|p| p.moving.is_some())?;
+        self.widget_by_id(p.id).map(|w| (p.id, self.widget_rect(w)))
+    }
+
+    /// Where a widget on the page is once it is at rest.
+    pub fn widget_rest(&self, w: &Widget) -> Rect {
+        let (dw, dh) = dims(w);
+        Rect::new(w.rect.x, w.rect.y, dw, dh)
     }
 
     /// The widget being dragged: over the boxes and the sidebar (it can go into it).
@@ -1216,15 +1227,13 @@ impl App {
             if pr.moving.is_none() && far && !locked {
                 self.wid.press.as_mut().unwrap().moving = Some(Instant::now());
                 self.set_widget_hover(Some((id, None)));
-                self.wid.snap.reset();
+                self.move_start(Moved::Widget(id));
             }
             if self.wid.press.as_ref().unwrap().moving.is_some() {
                 let pr = self.wid.press.as_ref().unwrap();
                 let r0 = Rect::new(p.x - pr.grab.x, p.y - pr.grab.y, pr.rect.w, pr.rect.h);
                 // (Over the sidebar: where the pointer takes it, to go in.)
-                let r = if self.side_covers(p) { r0 } else { self.wid.snap.hold(r0, self.snap_widget(id, r0), SNAP * crate::app::SNAP_RELEASE).0 };
-                // (Snapping eases the last few DIPs in, as a box's does.)
-                self.wid.snap.follow(r0, r);
+                let r = if self.side_covers(p) { self.move_freely(Moved::Widget(id), r0) } else { self.move_to(Moved::Widget(id), r0) };
                 self.wid.press.as_mut().unwrap().rect = r;
                 // The sidebar's widgets make way for it (or close up behind it).
                 self.side_carry(id, p, r);
@@ -1312,12 +1321,12 @@ impl App {
             }
             log::info!("widget {} moved to {:.0},{:.0}", pr.id, to.x, to.y);
             // (Let go mid-glide: it settles from where it was drawn.)
-            let o = self.wid.snap.offset();
+            let o = self.moving.offset(Moved::Widget(pr.id));
             if o.x.abs() > 0.5 || o.y.abs() > 0.5 {
                 self.wid.glide = Some((pr.id, to.offset(o.x, o.y), Instant::now()));
                 crate::anim::set(true);
             }
-            self.wid.snap.reset();
+            self.moving.settle();
             self.change_layout(|l, _| {
                 if let Some(w) = l.widgets.iter_mut().find(|w| w.id == pr.id) {
                     w.rect = to;
@@ -1463,39 +1472,6 @@ impl App {
         true
     }
 
-    /// Where a widget dragged to `r` goes: inside the work area, its edges caught by the
-    /// screen's edges (a gap from them) and by the other widgets' and boxes' edges.
-    fn snap_widget(&self, id: u32, r: Rect) -> Rect {
-        let wa = self.room();
-        let mut xs = vec![wa.x + GAP, wa.right() - GAP];
-        let mut ys = vec![wa.y + GAP, wa.bottom() - GAP];
-        let others = self.layout.widgets.iter().filter(|w| w.id != id).map(|w| self.widget_rect(w)).chain(self.layout.boxes.iter().map(|b| b.rect));
-        for o in others {
-            xs.extend([o.x, o.right(), o.x - GAP, o.right() + GAP]);
-            ys.extend([o.y, o.bottom(), o.y - GAP, o.bottom() + GAP]);
-        }
-        let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
-        let best = |a: f32, b: f32, lines: &[f32]| -> f32 {
-            // (The move that brings either edge onto a line, the smallest within reach.)
-            let mut m: Option<f32> = None;
-            for &l in lines {
-                for e in [a, b] {
-                    let d = l - e;
-                    if d.abs() <= SNAP && m.map(|x| d.abs() < x.abs()).unwrap_or(true) {
-                        m = Some(d);
-                    }
-                }
-            }
-            m.unwrap_or(0.0)
-        };
-        let mut out = r;
-        if !shift {
-            out.x += best(r.x, r.right(), &xs);
-            out.y += best(r.y, r.bottom(), &ys);
-        }
-        out.clamp_into(&wa)
-    }
-
     /// The other widgets and the boxes on the page, where they are.
     fn others(&self, id: Option<u32>) -> Vec<Rect> {
         self.layout.widgets.iter().filter(|w| Some(w.id) != id).map(|w| self.widget_rect(w)).chain(self.layout.boxes.iter().map(|b| b.rect)).collect()
@@ -1544,6 +1520,22 @@ impl App {
         let room = self.room();
         let p = at.unwrap_or(Pt { x: room.right() - GAP - dw, y: room.y + GAP });
         w.rect = self.free_spot(Rect::new(p.x, p.y, dw, dh), None);
+        self.put_widget(w);
+    }
+
+    /// Add a widget of `kind` right at `at` (let go there, where its outline showed it); a free
+    /// spot close by only where it would cover something.
+    pub fn drop_widget(&mut self, kind: &str, at: Rect) {
+        if !KINDS.contains(&kind) {
+            return;
+        }
+        let covers = self.others(None).iter().any(|o| o.inflate(-1.0).intersects(&at));
+        let rect = if covers { self.free_spot(at, None) } else { at };
+        self.put_widget(Widget { kind: kind.into(), rect, ..Default::default() });
+    }
+
+    fn put_widget(&mut self, mut w: Widget) {
+        let kind = w.kind.clone();
         let mut id = 0;
         self.change_layout(|l, _| {
             w.id = layout::alloc_id(l);

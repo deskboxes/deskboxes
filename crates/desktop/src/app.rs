@@ -1,5 +1,6 @@
 //! The core's UI thread: windows, state, input, menus, boxes, persistence (ARCHITECTURE §2–§10).
 
+use crate::moving::Moved;
 use crate::events::{self, Ev, WM_APP_DRAW, WM_APP_EVENTS, WM_APP_REFOCUS, WM_APP_RENAME_END};
 use crate::textedit::TextEdit;
 use crate::worker::{self, Req};
@@ -187,8 +188,6 @@ pub const GLIDE_S: f32 = 0.18;
 pub const VANISH_S: f32 = 0.22;
 /// A new icon (a file made, a delete undone) growing and fading in, s.
 pub const APPEAR_S: f32 = 0.22;
-/// A box gliding the last few DIPs when it snaps to an edge (or lets go of one), s.
-const SNAP_GLIDE_S: f32 = 0.09;
 /// A resized box (or widget) gliding to its next size, s.
 pub const SIZE_GLIDE_S: f32 = 0.14;
 
@@ -856,10 +855,8 @@ pub struct App {
     pub vanishing: Vec<Vanish>,
     /// Icons that have just appeared (see `APPEAR_S`), since when.
     pub appearing: FastMap<ItemKey, Instant>,
-    /// A moved box gliding into a snap: box, offset it is drawn at (from its rect) when the glide
-    /// started, start; and the snap correction of the last move.
-    /// The box being moved, and its easing into snaps.
-    pub box_snap: (u32, SnapEase),
+    /// What is dragged over the desktop, how it eases onto lines, and the lines it is on.
+    pub moving: crate::moving::Moving,
     /// A box being resized gliding to its new (snapped) size: box, the rect it was drawn at
     /// when the size changed, since.
     pub size_glide: Option<(u32, Rect, Instant)>,
@@ -1122,80 +1119,6 @@ pub fn ease_out(t: f32) -> f32 {
 pub fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     let f = |x: f32, y: f32| x + (y - x) * t;
     Rect::new(f(a.x, b.x), f(a.y, b.y), f(a.w, b.w), f(a.h, b.h))
-}
-
-/// A dragged thing (a box, a widget, the search field) easing into a snap instead of jumping the
-/// last few DIPs: the snap's correction of the last move, where snapping put it last, and the
-/// offset it was drawn at (from where it now is) when the glide started.
-#[derive(Default)]
-pub struct SnapEase {
-    delta: Pt,
-    last: Option<Rect>,
-    glide: Option<(Pt, Instant)>,
-}
-
-/// How much further than it was caught a snapped edge lets go: snapped at 8 DIPs, let go past 16.
-/// (Dragged back and forth at the catching distance it caught and let go at once, by turns.)
-pub const SNAP_RELEASE: f32 = 2.0;
-
-impl SnapEase {
-    /// A new drag: no correction yet.
-    pub fn reset(&mut self) {
-        self.delta = Pt { x: 0.0, y: 0.0 };
-        self.last = None;
-        self.glide = None;
-    }
-
-    /// Snapping's result `snapped` for the pointer's `raw`, kept on the line it was on (each axis)
-    /// until the pointer takes it more than `release` DIPs from it; and which axes were kept.
-    pub fn hold(&self, raw: Rect, snapped: Rect, release: f32) -> (Rect, [bool; 2]) {
-        let mut r = snapped;
-        let mut kept = [false, false];
-        if let Some(l) = self.last {
-            if self.delta.x.abs() > 0.01 && (snapped.x - raw.x).abs() < 0.01 && (l.x - raw.x).abs() <= release {
-                r.x = l.x;
-                kept[0] = true;
-            }
-            if self.delta.y.abs() > 0.01 && (snapped.y - raw.y).abs() < 0.01 && (l.y - raw.y).abs() <= release {
-                r.y = l.y;
-                kept[1] = true;
-            }
-        }
-        (r, kept)
-    }
-
-    /// The pointer took it to `raw` and snapping to `snapped`: a new correction glides in. Not
-    /// while it stays where snapping put it (each axis): it would follow the pointer a DIP or two,
-    /// then glide back, at every move.
-    pub fn follow(&mut self, raw: Rect, snapped: Rect) {
-        let delta = Pt { x: snapped.x - raw.x, y: snapped.y - raw.y };
-        let moved = |now: f32, was: Option<f32>| was.is_none_or(|w| (now - w).abs() > 0.5);
-        let gx = (delta.x - self.delta.x).abs() > 0.5 && moved(snapped.x, self.last.map(|l| l.x));
-        let gy = (delta.y - self.delta.y).abs() > 0.5 && moved(snapped.y, self.last.map(|l| l.y));
-        if gx || gy {
-            let now = self.offset();
-            let step = |g: bool, was: f32, is: f32| if g { was - is } else { 0.0 };
-            self.glide = Some((Pt { x: now.x + step(gx, self.delta.x, delta.x), y: now.y + step(gy, self.delta.y, delta.y) }, Instant::now()));
-            crate::anim::set(true);
-        }
-        self.delta = delta;
-        self.last = Some(snapped);
-    }
-
-    /// Where it is drawn relative to where it is (gliding to 0).
-    pub fn offset(&self) -> Pt {
-        match self.glide {
-            Some((from, t0)) => {
-                let k = 1.0 - ease_out((t0.elapsed().as_secs_f32() / SNAP_GLIDE_S).min(1.0));
-                Pt { x: from.x * k, y: from.y * k }
-            }
-            None => Pt { x: 0.0, y: 0.0 },
-        }
-    }
-
-    pub fn animating(&self) -> bool {
-        self.glide.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < SNAP_GLIDE_S)
-    }
 }
 
 /// Where a gliding icon is at `now` on its way to `to` (no glide: at `to`).
@@ -1921,7 +1844,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         btn_tip: None,
         vanishing: vec![],
         appearing: Default::default(),
-        box_snap: (0, SnapEase::default()),
+        moving: Default::default(),
         size_glide: None,
         hover_hdr: None,
         hdr_rooms: HashMap::new(),
@@ -3101,15 +3024,11 @@ impl App {
 
     /// Where a snapping box is drawn relative to its rect (gliding to 0).
     pub fn snap_offset(&self, id: u32) -> Pt {
-        if self.box_snap.0 == id {
-            self.box_snap.1.offset()
-        } else {
-            Pt { x: 0.0, y: 0.0 }
-        }
+        self.moving.offset(Moved::Box(id))
     }
 
     pub fn snap_animating(&self) -> bool {
-        self.box_snap.1.animating()
+        self.moving.animating()
             || self.size_glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SIZE_GLIDE_S).unwrap_or(false)
     }
 
@@ -5332,7 +5251,7 @@ impl App {
                 "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
                 "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
                 "size": if s.look("size").is_empty() { "m" } else { s.look("size") },
-                "snap": s.look("snap") != "off", "hint": s.look("hint") == "on",
+                "hint": s.look("hint") == "on",
             },
         })
     }
@@ -5577,7 +5496,7 @@ impl App {
                 "list": self.saved_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "name": s.name, "rects": s.rects })).collect::<Vec<_>>(),
                 "backups": self.backup_layouts().iter().map(|s| json!({ "id": s.id, "when": s.when, "boxes": s.boxes, "rects": s.rects })).collect::<Vec<_>>(),
             },
-            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "dragCount": self.settings.extras.drag_count, "peek": self.settings.extras.peek, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
+            "extras": { "smoothScroll": self.settings.extras.smooth_scroll, "snap": self.settings.extras.snap, "dragCount": self.settings.extras.drag_count, "peek": self.settings.extras.peek, "ctrlWheel": self.settings.extras.ctrl_wheel_size, "rightClick": self.settings.extras.right_click },
             "look": {
                 "titleBar": self.settings.look.title_bar,
                 "band": self.settings.look.band,
@@ -5940,6 +5859,7 @@ impl App {
                 let ex = &mut self.settings.extras;
                 match k {
                     "smoothScroll" => ex.smooth_scroll = on,
+                    "snap" => ex.snap = on,
                     "dragCount" => ex.drag_count = on,
                     "rightClick" => {
                         let Ok(mode) = serde_json::from_value(val.clone()) else { return };
@@ -8420,8 +8340,7 @@ impl App {
                         Hit::Header { id, .. } if self.locks_of(id).position => Drag::None,
                         Hit::Header { id, .. } => {
                             let orig = self.box_by_id(id).map(|b| b.rect).unwrap_or_default();
-                            self.box_snap.0 = id;
-                            self.box_snap.1.reset();
+                            self.move_start(Moved::Box(id));
                             crate::anim::set(true);
                             Drag::MoveBox { id, start, orig, cur: p }
                         }
@@ -8503,25 +8422,7 @@ impl App {
                 Drag::Items { keys, start, cur: p }
             }
             Drag::MoveBox { id, start, orig, .. } => {
-                let raw = orig.offset(p.x - start.x, p.y - start.y);
-                let mut r = raw;
-                if !key_down(VK_SHIFT) {
-                    // Snap to the screen edges, other boxes and the icon grid (Shift: no snapping).
-                    let mut others: Vec<Rect> = self.layout.boxes.iter().filter(|b| b.id != id).map(|b| b.rect).collect();
-                    let g = &self.grid;
-                    for c in 0..=g.cols {
-                        others.push(Rect::new(g.origin.x + c as f32 * g.cell_w, g.origin.y, 0.0, 0.0));
-                    }
-                    for rw in 0..=g.rows {
-                        others.push(Rect::new(g.origin.x, g.origin.y + rw as f32 * g.cell_h, 0.0, 0.0));
-                    }
-                    r = layout::snap(r, &others, &self.room(), 10.0);
-                    r = self.box_snap.1.hold(raw, r, 10.0 * SNAP_RELEASE).0.clamp_into(&self.room());
-                }
-                // Snapping (or letting go) moves the box a few DIPs at once: glide them instead,
-                // from where it is drawn now.
-                self.box_snap.0 = id;
-                self.box_snap.1.follow(raw, r);
+                let r = self.move_to(Moved::Box(id), orig.offset(p.x - start.x, p.y - start.y));
                 if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
                     b.rect = r;
                 }
@@ -8560,8 +8461,9 @@ impl App {
                 // (No further than the screen's edge.)
                 let k = self.room();
                 let (space_w, space_h) = (if l { n.right() - k.x } else { k.right() - n.x }, if t { n.bottom() - k.y } else { k.bottom() - n.y });
-                // Whole icon columns and rows (Shift: free size), as many as there is room for.
-                if !key_down(VK_SHIFT) {
+                // Whole icon columns and rows (Shift, or snapping off: free size), as many as there is
+                // room for.
+                if self.snapping() {
                     let whole = |len: f32, space: f32| if len.round() > space { space.floor().max(1.0) } else { len.round().max(1.0) };
                     let cols = whole((n.w - 2.0 * PAD) / cell_w, (space_w - 2.0 * PAD) / cell_w + 0.01);
                     let rows = whole((n.h - head - 8.0) / cell_h, (space_h - head - 8.0) / cell_h + 0.01);
@@ -11190,53 +11092,6 @@ mod privacy_tests {
         assert_eq!(before, privacy_weights(fade.phase));
         assert!(!fade.step(turn + Duration::from_millis(60), false));
         assert_eq!(privacy_weights(fade.phase), (1.0, 0.0));
-    }
-}
-
-#[cfg(test)]
-mod snap_ease_tests {
-    use super::{Pt, Rect, SnapEase, SNAP_GLIDE_S};
-
-    #[test]
-    fn a_snap_starts_where_the_pointer_had_it_and_eases_in() {
-        let mut s = SnapEase::default();
-        // Pulled 6 DIPs right onto an edge: drawn where the pointer had it first.
-        s.follow(Rect::new(100.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
-        let o = s.offset();
-        assert!((o.x + 6.0).abs() < 0.3 && o.y.abs() < 0.01, "{o:?}");
-        assert!(s.animating());
-        // The same correction on the next move: no new glide.
-        let before = s.glide.map(|(_, t0)| t0);
-        s.follow(Rect::new(101.0, 52.0, 80.0, 30.0), Rect::new(107.0, 52.0, 80.0, 30.0));
-        assert_eq!(before, s.glide.map(|(_, t0)| t0));
-        std::thread::sleep(std::time::Duration::from_secs_f32(SNAP_GLIDE_S + 0.02));
-        assert!(!s.animating());
-        assert_eq!(s.offset(), Pt { x: 0.0, y: 0.0 });
-    }
-
-    #[test]
-    fn held_at_a_snap_it_does_not_follow_the_pointer_and_glide_back() {
-        let mut s = SnapEase::default();
-        s.follow(Rect::new(100.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
-        std::thread::sleep(std::time::Duration::from_secs_f32(SNAP_GLIDE_S + 0.02));
-        // The pointer moves a DIP or two; snapping keeps it on the same line: no glide.
-        s.follow(Rect::new(102.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
-        assert!(!s.animating());
-        assert_eq!(s.offset(), Pt { x: 0.0, y: 0.0 });
-    }
-
-    #[test]
-    fn a_snapped_edge_lets_go_only_when_taken_clearly_away() {
-        let mut s = SnapEase::default();
-        s.follow(Rect::new(100.0, 50.0, 80.0, 30.0), Rect::new(106.0, 50.0, 80.0, 30.0));
-        // Just past the catching distance (snapping lets go): kept on the line.
-        let raw = Rect::new(97.0, 50.0, 80.0, 30.0);
-        let (r, kept) = s.hold(raw, raw, 16.0);
-        assert_eq!((r.x, kept), (106.0, [true, false]));
-        // Far enough: let go.
-        let raw = Rect::new(88.0, 50.0, 80.0, 30.0);
-        let (r, kept) = s.hold(raw, raw, 16.0);
-        assert_eq!((r.x, kept), (88.0, [false, false]));
     }
 }
 

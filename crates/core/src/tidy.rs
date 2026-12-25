@@ -27,6 +27,10 @@ pub fn settings(b: &[u8]) -> Option<(Settings, bool)> {
         }
     };
     s.tidy();
+    // (Until 0.2.0 beta 9 only the search field had this, among its looks.)
+    if s.search.look.remove("snap").is_some_and(|v| v == "off") {
+        s.extras.snap = false;
+    }
     Some((s, whole))
 }
 
@@ -166,6 +170,17 @@ mod tests {
     use super::*;
     use crate::persist::{layout_bytes, read_layout};
     use serde_json::json;
+
+    #[test]
+    fn the_search_fields_own_snapping_switch_becomes_everyones() {
+        let read = |look: &str| settings(format!(r#"{{"search":{{"look":{{{look}"size":"l"}}}}}}"#).as_bytes()).unwrap().0;
+        let s = read(r#""snap":"off","#);
+        assert!(!s.extras.snap && !s.search.look.contains_key("snap") && s.search.look("size") == "l");
+        // (Saved and read again: still off.)
+        assert!(!settings(&serde_json::to_vec(&s).unwrap()).unwrap().0.extras.snap);
+        assert!(read("").extras.snap);
+    }
+
 
     fn read(monitor: serde_json::Value) -> MonitorLayout {
         let l = read_layout(json!({ "schema": 1, "topology": "t", "monitor": monitor }).to_string().as_bytes()).unwrap();

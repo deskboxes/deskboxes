@@ -1052,7 +1052,7 @@ impl App {
         r
     }
 
-    fn paint(&self, dc: &Dc) -> r::R<()> {
+    pub(crate) fn paint(&self, dc: &Dc) -> r::R<()> {
         self.paint_back(dc)?;
         if !self.settings.show_icons {
             return Ok(());
@@ -1086,6 +1086,7 @@ impl App {
         if self.paint_inactive {
             return self.paint_page_pill(dc);
         }
+        self.paint_guides(dc)?;
         self.paint_held_widget(dc)?;
         self.paint_gallery_drop(dc)?;
         self.paint_page_edge(dc)?;

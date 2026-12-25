@@ -109,6 +109,15 @@ compared with the whole desktop drawn again. It reaches no file, no clipboard an
 python tools\checks\combos.py act 200000 6
 ```
 
+`snap` drags a box, a widget, the search field and a widget from the gallery across each desktop: they stay
+where they may be and where they are let go, every line shown goes through what is dragged and through
+something on the page, and none is left afterwards. `$env:DBX_PICTURES` = a folder: eight pictures of such
+drags there, too.
+
+```powershell
+python tools\checks\combos.py snap 9000 4
+```
+
 Fuzzing (`tools\fuzz.ps1`): what Deskboxes reads from outside, changed at random millions of times — layout,
 settings, export and snapshot files, web answers, what is typed, file names, the installer's payload, and how a music player tells where the song is. Checked:
 no crash, no endless loop, no absurd use of memory, and what each target promises (what is saved is read back
@@ -287,7 +296,9 @@ Run B.1–B.9 there, plus:
 53. Marquee from the wallpaper selects only loose icons; from inside a box, only that box's.
     Double-click a title: the box rolls up and stays up until the pointer leaves and returns.
 54. Deleting an icon: it shrinks and fades out. Rolling a box out: its icons fade in with it.
-    A box snapping to an edge glides the last few pixels.
+    Drag a box, a widget, the search field and a widget from the gallery near each other and near the
+    screen's edges and middle: each glides the last few pixels and lines show what it is in line with.
+    Shift held: no lines. A box over another's title: "Group with this box" and no lines.
 55. Right-click a fixture folder in a box and choose Copy. Open the desktop menu and paste.
     Verify a second folder with the same contents appears. Repeat via Show more options,
     then Cut and paste into a different fixture folder and verify that the source moved.
