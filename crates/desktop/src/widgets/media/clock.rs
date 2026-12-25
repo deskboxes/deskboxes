@@ -38,9 +38,14 @@ impl Run {
     }
 
     /// What is left of being ahead: the song runs up to 15 % slower (or faster) until it is where
-    /// the player says, so it never goes back for that.
+    /// the player says, so it never goes back for that. More than a second off, it runs at half (or
+    /// one and a half) the speed until it is only that.
     fn left(&self, now: i64) -> i64 {
-        self.ahead.signum() * (self.ahead.abs() - self.since(self.ahead_at, now).saturating_mul(3) / 20).max(0)
+        const MUCH: i64 = 1_000;
+        let (off, since) = (self.ahead.saturating_abs(), self.since(self.ahead_at, now));
+        let hurry = (off - MUCH).max(0).saturating_mul(2);
+        let left = if since < hurry { off - since / 2 } else { off.min(MUCH) - (since - hurry).saturating_mul(3) / 20 };
+        self.ahead.signum() * left.max(0)
     }
 
     /// Where it is shown.
@@ -204,7 +209,9 @@ impl Clock {
             // say no more for seconds. One that stays there says so again.)
             self.doubt = None;
             return false;
-        } else if near(there, here, by) && (told.playing || self.run.playing || turning || sought || near(there, self.run.told(now), 250)) {
+        } else if (near(there, here, by) || near(there, self.run.told(now), SAME_PLACE)) && (told.playing || self.run.playing || turning || sought || near(there, self.run.told(now), 250)) {
+            // (Or near where it said it was before: it did not move, only what is shown is still on
+            // its way there. A pause and a start right after a seek had it jump back two seconds.)
             // Players tell where they are every few seconds, often a fifth of a second off: the
             // light on the words jumped back each time. (Told anything but the same place while it stands
             // still, it was moved.)
