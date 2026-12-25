@@ -109,9 +109,9 @@ compared with the whole desktop drawn again. It reaches no file, no clipboard an
 python tools\checks\combos.py act 200000 6
 ```
 
-`snap` drags a box, a widget, the search field and a widget from the gallery across each desktop: they stay
-where they may be and where they are let go, every line shown goes through what is dragged and through
-something on the page, and none is left afterwards. `$env:DBX_PICTURES` = a folder: eight pictures of such
+`snap` drags a box, a widget and the search field across each desktop: they stay where they may be and
+where they are let go, every line shown goes through what is dragged and through something on the page,
+and none is left afterwards. `$env:DBX_PICTURES` = a folder: seven pictures of such
 drags there, too. It also checks the ways back: Esc while a widget is moved or resized, the question before the
 clipboard history is cleared, and Undo for cleared tasks, a deleted page and the search field's place. Its
 pictures `snap-list-*` show the widgets' lists scrolled: a row that partly fits is there, fading at the edge,
@@ -299,7 +299,7 @@ Run B.1–B.9 there, plus:
 53. Marquee from the wallpaper selects only loose icons; from inside a box, only that box's.
     Double-click a title: the box rolls up and stays up until the pointer leaves and returns.
 54. Deleting an icon: it shrinks and fades out. Rolling a box out: its icons fade in with it.
-    Drag a box, a widget, the search field and a widget from the gallery near each other and near the
+    Drag a box, a widget and the search field near each other and near the
     screen's edges and middle: each glides the last few pixels and lines show what it is in line with.
     Shift held: no lines. A box over another's title: "Group with this box" and no lines.
 55. Right-click a fixture folder in a box and choose Copy. Open the desktop menu and paste.

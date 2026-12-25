@@ -1210,8 +1210,6 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("bsAll", s("All settings", "Wszystkie ustawienia")),
         ("bsOpenBtn", s("Box settings", "Ustawienia pola")),
         ("galTitle", s("Add widgets", "Dodaj widżety")),
-        ("galIntro", s("Click Add, or drag a widget's picture onto the desktop or the sidebar.", "Kliknij Dodaj albo przeciągnij obrazek widżetu na pulpit lub pasek boczny.")),
-        ("galDrag", s("Drag onto the desktop", "Przeciągnij na pulpit")),
         ("galAdd", s("Add", "Dodaj")),
         ("galToSide", s("Add to the sidebar", "Dodaj do paska bocznego")),
         ("galCatTime", s("Time and weather", "Czas i pogoda")),

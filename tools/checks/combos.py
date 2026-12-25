@@ -6,8 +6,8 @@
     python tools/checks/combos.py snap [desktops] [processes] [first] (pictures: DBX_PICTURES=<folder>)
 
 The second does 30 things at random to each desktop, as with a mouse and a keyboard. The third drags
-a box, a widget, the search field and a widget from the gallery across each one: all must line up by
-the same rules, and every line shown must go through something.
+a box, a widget and the search field across each one: all must line up by the same rules, and every
+line shown must go through something.
 
 Runs on a desktop nobody sees, with Windows' software graphics, and stops after about a minute."""
 import ctypes as ct, json, os, subprocess, sys, tempfile, shutil
@@ -86,7 +86,7 @@ for what, (n, seed, how) in sorted(found.items(), key=lambda x: -x[1][0]):
     print(f"  {n:6}  {what}\n          first: {seed}  {how}")
 if snap:
     print("  lines seen while dragging: " + ", ".join(sorted(ids)))
-    if len(ids) < 4:
+    if len(ids) < 3:
         found["a kind of drag shows no lines"] = (1, 0, "")
 if act:
     print(f"  frames made in parts and compared: {parts}")

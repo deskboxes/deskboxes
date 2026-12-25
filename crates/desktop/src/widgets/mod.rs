@@ -1521,17 +1521,6 @@ impl App {
         self.put_widget(w);
     }
 
-    /// Add a widget of `kind` right at `at` (let go there, where its outline showed it); a free
-    /// spot close by only where it would cover something.
-    pub fn drop_widget(&mut self, kind: &str, at: Rect) {
-        if !KINDS.contains(&kind) {
-            return;
-        }
-        let covers = self.others(None).iter().any(|o| o.inflate(-1.0).intersects(&at));
-        let rect = if covers { self.free_spot(at, None) } else { at };
-        self.put_widget(Widget { kind: kind.into(), rect, ..Default::default() });
-    }
-
     fn put_widget(&mut self, mut w: Widget) {
         let kind = w.kind.clone();
         let mut id = 0;

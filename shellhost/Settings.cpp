@@ -3537,7 +3537,7 @@ namespace dbx
         }
 
         // A widget in the gallery: its picture, name and what it shows; Add, and
-        // the sidebar beside it. The picture can be dragged out onto the desktop (see WireTiles).
+        // the sidebar beside it.
         std::wstring GalleryTile(const WKind& k)
         {
             std::wstring kind = k.kind, name = Str(k.name);
@@ -3546,7 +3546,7 @@ namespace dbx
             std::wstring pic = L"w_" + kind;
             return L"<Border Style=\"{StaticResource DbxCardStyle}\" Padding=\"0\">"
                    L"<StackPanel>"
-                   L"<Grid x:Name=\"GalPic_" + kind + L"\" Background=\"Transparent\" ToolTipService.ToolTip=\"" + Str(L"galDrag") + L"\"><Viewbox><Grid Width=\"448\" Height=\"252\">" +
+                   L"<Grid x:Name=\"GalPic_" + kind + L"\" Background=\"Transparent\"><Viewbox><Grid Width=\"448\" Height=\"252\">" +
                    Pic(pic, L"", L"14,14,0,0", pic.c_str(), pic) + L"</Grid></Viewbox></Grid>"
                    L"<StackPanel Spacing=\"6\" Margin=\"12,10,12,12\">"
                    L"<TextBlock Text=\"" + name + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" TextTrimming=\"CharacterEllipsis\"/>"
@@ -3587,8 +3587,7 @@ namespace dbx
         {
             auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
             auto sb = wd.GetNamedObject(L"sidebar", JsonObject());
-            std::wstring x = L"<TextBlock Text=\"" + Str(L"galIntro") + L"\" Style=\"{StaticResource BodyTextBlockStyle}\" TextWrapping=\"Wrap\" Margin=\"1,0,0,8\"/>";
-            x += GalleryTiles(3);
+            std::wstring x = GalleryTiles(3);
             x += Section(Str(L"galMore"));
             x += Card(L"&#xE8A0;", Str(L"pageSidebar"), Str(L"galSidebarDesc"), Toggle(L"GalSidebar", sb.GetNamedBoolean(L"on", false)));
             uint32_t have = wd.GetNamedArray(L"list", JsonArray()).Size();
@@ -6620,7 +6619,7 @@ namespace dbx
             if (!IsFace(tag)) GoTo(tag);
         }
 
-        // The gallery's tiles: Add, to the sidebar, or the picture dragged out.
+        // The gallery's tiles: Add, or to the sidebar; the picture's clip plays while pointed at.
         void WireTiles(mux::FrameworkElement const& root)
         {
             for (auto const& k : kWKinds)
@@ -6630,38 +6629,7 @@ namespace dbx
                     b.Click(Here([kind](auto&&, auto&&) { Send(L"widget", 0, L"add", JsonValue::CreateStringValue(kind), false); }));
                 if (auto b = Find<muxc::Button>(root, L"GalSide_" + kind))
                     b.Click(Here([kind](auto&&, auto&&) { SendCmd(L"dbx.side.add." + kind, 0); }));
-                auto pic = Find<muxc::Grid>(root, L"GalPic_" + kind);
-                if (!pic) continue;
-                WireClip(root, pic, Find<mux::FrameworkElement>(root, L"Clip_w_" + kind));
-                // Pressed and moved a little: the core follows the pointer from then on (it puts
-                // the widget where the button is let go, if that is on the desktop).
-                struct Press { bool down = false, sent = false; winrt::Windows::Foundation::Point at{}; };
-                auto st = std::make_shared<Press>();
-                pic.PointerPressed([st](auto&& s, mux::Input::PointerRoutedEventArgs const& e)
-                    {
-                        auto el = s.template as<mux::UIElement>();
-                        if (!e.GetCurrentPoint(el).Properties().IsLeftButtonPressed()) return;
-                        st->down = true;
-                        st->sent = false;
-                        st->at = e.GetCurrentPoint(el).Position();
-                        el.CapturePointer(e.Pointer());
-                    });
-                pic.PointerMoved([st, kind](auto&& s, mux::Input::PointerRoutedEventArgs const& e)
-                    {
-                        if (!st->down || st->sent) return;
-                        auto el = s.template as<mux::UIElement>();
-                        auto p = e.GetCurrentPoint(el).Position();
-                        if (std::abs(p.X - st->at.X) + std::abs(p.Y - st->at.Y) < 8) return;
-                        st->sent = true;
-                        SendCmd(L"dbx.gdrag:" + kind, 0);
-                    });
-                auto up = [st](auto&& s, mux::Input::PointerRoutedEventArgs const& e)
-                {
-                    st->down = false;
-                    s.template as<mux::UIElement>().ReleasePointerCapture(e.Pointer());
-                };
-                pic.PointerReleased(up);
-                pic.PointerCaptureLost([st](auto&&, auto&&) { st->down = false; });
+                if (auto pic = Find<muxc::Grid>(root, L"GalPic_" + kind)) WireClip(root, pic, Find<mux::FrameworkElement>(root, L"Clip_w_" + kind));
             }
         }
 

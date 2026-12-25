@@ -1,6 +1,6 @@
-//! Lining up what is dragged (a box, a widget, the search field, a widget carried out of the
-//! gallery) with the screen and with everything else on the page, and the lines that show to
-//! what. The one place for it: all of them snap alike.
+//! Lining up what is dragged (a box, a widget, the search field) with the screen and with
+//! everything else on the page, and the lines that show to what. The one place for it: all of
+//! them snap alike.
 
 use crate::geom::*;
 

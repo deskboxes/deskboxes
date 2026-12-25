@@ -765,10 +765,7 @@ impl App {
 
     /// Where the thing being dragged is (not where it is drawn, easing there).
     fn dragged_at(&self, who: Moved) -> Option<Rect> {
-        let r = match who {
-            Moved::Tile => return self.gallery_drag.as_ref().and_then(|d| d.at),
-            _ => self.dragged().filter(|(w, _)| *w == who)?.1,
-        };
+        let r = self.dragged().filter(|(w, _)| *w == who)?.1;
         let o = self.moving.offset(who);
         Some(r.offset(-o.x, -o.y))
     }
@@ -792,18 +789,17 @@ impl App {
         None
     }
 
-    /// Made-up desktop `seed`: a box, a widget, the search field and a widget from the gallery
-    /// dragged across it, all with the same rules.
+    /// Made-up desktop `seed`: a box, a widget and the search field dragged across it, all with
+    /// the same rules.
     fn drag_across(&mut self, seed: u64, base: &Settings, seen: &mut BTreeSet<String>) -> Vec<(&'static str, String)> {
         self.end_rename(false);
         self.cancel_drag();
-        self.gallery_drag = None;
         self.combo(seed, base);
         let mut r = Rnd(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
         self.close_search();
         (self.settings.lock_all, self.settings.search.field, self.settings.extras.snap) = (false, true, r.n(6) != 0);
         self.at_rest();
-        let mut whos = vec![Moved::Search, Moved::Tile];
+        let mut whos = vec![Moved::Search];
         whos.extend(self.layout.boxes.first().map(|b| Moved::Box(b.id)));
         whos.extend(self.layout.widgets.first().map(|w| Moved::Widget(w.id)));
         let mid = |r: Rect| Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
@@ -816,10 +812,6 @@ impl App {
                     self.move_start(who);
                     self.drag = Drag::MoveBox { id, start, orig, cur: start };
                     start
-                }
-                Moved::Tile => {
-                    self.gallery_drag = Some(crate::gallery::GalleryDrag { kind: "clock".into(), at: None, side: false, started: Instant::now() });
-                    mid(self.work)
                 }
                 Moved::Widget(id) => {
                     let at = self.widget_by_id(id).map(|w| self.widget_rect(w)).unwrap_or_default();
@@ -841,15 +833,7 @@ impl App {
                 let n = 12 + r.n(30);
                 for i in 1..=n {
                     let q = Pt { x: p.x + (to.x - p.x) * i as f32 / n as f32, y: p.y + (to.y - p.y) * i as f32 / n as f32 };
-                    if who == Moved::Tile {
-                        let raw = Rect::new(q.x - 80.0, q.y - 18.0, 164.0, 164.0);
-                        let at = self.move_to(who, raw);
-                        if let Some(d) = self.gallery_drag.as_mut() {
-                            d.at = Some(at);
-                        }
-                    } else {
-                        self.on_mouse_move(q);
-                    }
+                    self.on_mouse_move(q);
                     self.rolled();
                     let Some(at) = self.dragged_at(who) else { continue };
                     let guides = self.guides_shown();
@@ -877,11 +861,7 @@ impl App {
                 }
             }
             let over = self.dragged().is_none();
-            if who == Moved::Tile {
-                self.gallery_drag = None;
-            } else {
-                self.on_lbutton_up(p);
-            }
+            self.on_lbutton_up(p);
             if self.dragged().is_some() || !self.guides_shown().is_empty() {
                 return vec![("lines after it was let go", format!("{who:?}: {:?}, {:?}", self.dragged(), self.drag))];
             }
@@ -1081,10 +1061,6 @@ impl App {
         self.on_mouse_move(Pt { x: p.x + 5.0, y: p.y - 421.0 });
         shot(self, "6-search-middle");
         self.cancel_drag();
-        let at = self.move_to(Moved::Tile, Rect::new(464.0, 344.0, 164.0, 164.0));
-        self.gallery_drag = Some(crate::gallery::GalleryDrag { kind: "clock".into(), at: Some(at), side: false, started: Instant::now() });
-        shot(self, "7-from-gallery");
-        self.gallery_drag = None;
     }
 
     /// Pictures of the lists that scroll, at rest and on the way: `list-<n>.bgra`.
