@@ -22,6 +22,10 @@ SIZE = (1280, 720)
 # The language of the pictures (`--lang pl`): each file's name ends in _pl then. English is the one
 # without. The scenes are written in English; `tr` says what a word is in them.
 LANG = "en"
+TRIP = (
+    "Weekend at the lake\n\nSaturday\n  9:40   Train, platform 4\n 13:00   Lunch by the water\n 15:30   Walk to the waterfall\n\nTo pack\n  Warm jackets\n  Board games\n  Camera",
+    "Weekend nad jeziorem\n\nSobota\n  9:40   Pociąg, peron 4\n 13:00   Obiad nad wodą\n 15:30   Spacer do wodospadu\n\nSpakować\n  Ciepłe kurtki\n  Gry planszowe\n  Aparat",
+)
 PL = {
     # Boxes and tabs.
     "Apps": "Aplikacje", "Projects": "Projekty", "Favorites": "Ulubione", "Folders": "Foldery",
@@ -34,6 +38,8 @@ PL = {
     "Taxes": "Podatki", "Journal": "Dziennik", "Art": "Sztuka", "Music": "Muzyka", "Travel": "Podróże",
     "Games": "Gry", "Archive": "Archiwum", "Calculator": "Kalkulator", "Settings": "Ustawienia",
     "Notepad": "Notatnik", "Photos": "Zdjęcia",
+    # The Space preview.
+    "Trip": "Wycieczka", "Lake": "Jezioro", "Mountains": "Góry", "Waterfall": "Wodospad", "Notes": "Notatki", "Space": "Spacja",
 }
 
 
@@ -68,7 +74,11 @@ WALLS = {
     "look": ("midnight", "grass"),
     "colors": ("brook", "sahara"),
     "photos": ("flower", "pool"),
+    "peek": ("dusk", "bloom"),
 }
+# The photographs among the files of the Space preview's scene, by the files' names.
+PEEK = {"Lake": "lagoon", "Mountains": "peaks", "Waterfall": "cascade"}
+PEEK_WINDOW = (216, 32, 400, 265)
 APPS = "Chrome Spotify Discord Code Terminal Notepad Photos Deskboxes"
 DOCS = "Report Budget Pitch Meeting Plan Contract"
 CREATE = "Blender Photos VLC Obsidian Firefox Steam"
@@ -88,6 +98,15 @@ def icons(frames):
             continue
         name = {"Google Chrome": "Chrome", "VS Code": "Code"}.get(name, name)
         sources[name] = path
+    # (A photograph's icon is its thumbnail, as in Windows.)
+    for name, photo in PEEK.items():
+        thumb = Image.open(ART / "nature" / (photo + ".jpg")).convert("RGB").resize((256, 144), Image.Resampling.LANCZOS)
+        mask = Image.new("L", thumb.size)
+        rounded(mask, 0, 0, 255, 143, 8, 255)
+        tile = Image.new("RGBA", (256, 256))
+        tile.paste(thumb, (0, 56), mask)
+        sources[name] = OUT / f"thumb_{photo}.png"
+        tile.save(sources[name])
     names = set()
     for scene in frames.values():
         for group in scene["boxes"]:
@@ -251,6 +270,13 @@ def scenes(light):
         box("Files", FOLDERS, 350, 58, 264, id=202),
     )
     add("empty", "hide")
+    trip = box("Trip", "Lake Mountains Notes Waterfall Plan Report", 22, 8, 172, 344)
+    add("peek", "peek", trip)
+    for i, (key, name) in enumerate([("A", "Lake"), ("B", "Mountains"), ("C", "Notes")]):
+        add("peek" + key, "peek", trip, item_selected=name)
+        shows = {"picture": str(ART / "nature" / (PEEK[name] + ".jpg"))} if name in PEEK else {"text": TRIP[LANG == "pl"]}
+        # (The window itself, drawn by the app at the frame's top left; `animation` puts it in its place.)
+        add("peekWindow" + key, "peek", trip, peek={"w": PEEK_WINDOW[2], "h": PEEK_WINDOW[3], "icon": name, "name": f"({i + 1}/6)  {tr(name)}", "app": "", **shows})
     add(
         "above",
         "above",
@@ -887,6 +913,30 @@ def animation(name, light):
         app = window(pic("back"), light)
         front = app.point(lambda a: a * 0.72)
         paste_boxes(front, base, rects("above"))
+    elif name == "peek":
+        x, y, w, h = [2 * v for v in PEEK_WINDOW]
+        windows = [pic("peekWindow" + key).crop((0, 0, w, h)) for key in "ABC"]
+
+        def preview(im, shown, t):
+            """The preview over the desktop, `t` of the way open (as Windows opens a window)."""
+            if t <= 0:
+                return im
+            k = 0.93 + 0.07 * t
+            size = (round(w * k), round(h * k))
+            at_ = (x + (w - size[0]) // 2, y + (h - size[1]) // 2)
+            result = im.copy()
+            shade = Image.new("L", im.size)
+            rounded(shade, at_[0], at_[1] + 12, *size, 16, 120)
+            result.paste("black", (0, 0, *im.size), shade.filter(ImageFilter.GaussianBlur(20)))
+            mask = Image.new("L", (size[0] * 2, size[1] * 2))
+            rounded(mask, 0, 0, size[0] * 2 - 1, size[1] * 2 - 1, 32, 255)
+            mask = mask.resize(size, Image.Resampling.LANCZOS)
+            edge = Image.new("RGB", size, "#b8b8b8" if light else "#4a4a4a")
+            result.paste(edge, at_, mask)
+            inner = (size[0] - 2, size[1] - 2)
+            result.paste(shown.resize(inner, Image.Resampling.LANCZOS), (at_[0] + 1, at_[1] + 1), mask.resize(inner, Image.Resampling.LANCZOS))
+            return mix(im, result, t)
+
     elif name == "pages":
         overview = page_pair(pic("blank"), base, pic("pages2"), light)
     elif name == "rules":
@@ -916,6 +966,7 @@ def animation(name, light):
         "privacy": 69,
         "search": 82,
         "above": 68,
+        "peek": 58,
         "az": 62,
         "folder": 78,
         "colors": 51,
@@ -1092,6 +1143,19 @@ def animation(name, light):
             im = mix(app, front, at(f, 34, 10) - at(f, 126, 10))
             im = keys(im, ["Win", "Shift", "D"], at(f, 18, 8) - at(f, 82, 8), light)
             im = keys(im, ["Esc"], at(f, 111, 8) - at(f, 149, 8), light)
+        elif name == "peek":
+            # Selected, Space, on to the next two with the right arrow, Space again.
+            shown = windows[0]
+            for key, at_, i in [("A", 22, 0), ("B", 84, 1), ("C", 116, 2)]:
+                im = mix(im, pic("peek" + key), at(f, at_, 3))
+                shown = mix(shown, windows[i], at(f, at_, 3))
+            im = mix(im, base, at(f, 162, 8))
+            im = preview(im, shown, at(f, 40, 8) - at(f, 148, 7))
+            im = keys(im, [tr("Space")], at(f, 33, 6) - at(f, 64, 6), light)
+            for start in (77, 109):
+                im = keys(im, ["→"], at(f, start, 5) - at(f, start + 19, 5), light)
+            im = keys(im, [tr("Space")], at(f, 141, 6) - at(f, 163, 6), light)
+            im = follow(im, f, (150, 214), [(16, point("peek", "iconLake", 0.6, 0.6), [20], 30)])
         elif name == "pages":
             x = round(1280 * (at(f, 52, 21) - at(f, 121, 21)))
             im = pic("blank").copy()
@@ -1230,7 +1294,7 @@ def pictures(light):
     still(banner(light), "home" + suffix)
 
 
-MOVIES = ["tabs", "rollup", "rules", "az", "blend", "blended", "colors", "folder", "above", "hide", "saved", "pages", "search", "locks", "privacy", "widgets"]
+MOVIES = ["tabs", "rollup", "rules", "az", "blend", "blended", "colors", "folder", "above", "hide", "peek", "saved", "pages", "search", "locks", "privacy", "widgets"]
 
 
 def language():

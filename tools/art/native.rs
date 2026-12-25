@@ -110,6 +110,12 @@ impl App {
                 .map(|n| (201, Some(n as usize), false));
             self.folder_back_hover = (f["back_hover"] == true).then_some(201);
             self.hover = f["item_hover"].as_str().map(|name| ItemKey(name.into()));
+            self.sel.clear();
+            if let Some(name) = f["item_selected"].as_str() {
+                // (Lit at once: no frames before this one.)
+                self.settings.select.anim = "none".into();
+                self.sel.select_only(&ItemKey(name.into()));
+            }
             self.az_at = None;
             self.az_ind = None;
             self.open_t.clear();
@@ -185,7 +191,18 @@ impl App {
             }
             targets.push(marks);
             self.make_shadows();
-            let list = r::List::new(&self.gpu.rdc, cw, ch, |dc| self.paint(dc))?;
+            let mut failed = None;
+            let list = r::List::new(&self.gpu.rdc, cw, ch, |dc| {
+                self.paint(dc)?;
+                // (The Space preview's window alone: the script puts it over the desktop.)
+                if f["peek"].is_object() {
+                    failed = self.art_peek(dc, &f["peek"]).err();
+                }
+                Ok(())
+            })?;
+            if let Some(e) = failed {
+                return Err(e);
+            }
             let pixels = list.pixels(&self.gpu, self.scale, 1280, 720)?;
             std::fs::write(dir.join(format!("{i}.bgra")), pixels)?;
         }

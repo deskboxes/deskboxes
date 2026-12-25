@@ -80,6 +80,23 @@ pub struct Peek {
     turned: Option<u32>,
 }
 
+/// The window as it is drawn.
+struct Shown<'a> {
+    size: (f32, f32),
+    icon: Option<r::Bitmap>,
+    name: &'a str,
+    open: &'a str,
+    buttons: &'a [(Btn, Rect)],
+    view: &'a View,
+    hot: Option<Btn>,
+    pinned: bool,
+    down: Option<Caption>,
+    maximized: bool,
+    front: bool,
+    /// A long text's scroll bar, and how lit it is.
+    bar: Option<(Track, f32)>,
+}
+
 impl Peek {
     /// The page turned from is out of view: its picture is not needed any more.
     pub fn settle(&mut self) {
@@ -312,13 +329,18 @@ impl App {
 
     /// The title bar's buttons, left to right.
     fn peek_buttons(&self) -> Vec<(Btn, Rect)> {
-        let Some(p) = &self.peek else { return vec![] };
-        let right = p.win.buttons_x() - 4.0;
+        self.peek.as_ref().map(|p| self.peek_buttons_in(p.win.size().0, &p.opens_with)).unwrap_or_default()
+    }
+
+    /// Those of a window `w` wide, for a file that opens in `app`.
+    fn peek_buttons_in(&self, w: f32, app: &str) -> Vec<(Btn, Rect)> {
+        let all = Caption::all(w);
+        let right = all[0].1.x - 4.0;
         let pin = Rect::new(right - 40.0, 5.0, 36.0, 30.0);
         let mut v = vec![(Btn::Pin, pin)];
-        v.extend(Caption::all(p.win.size().0).map(|(c, r)| (Btn::Caption(c), r)));
-        if !p.opens_with.is_empty() {
-            let w = self.text_width(&self.peek_open_text(), Face::Text, 12.0, 400) + 44.0;
+        v.extend(all.map(|(c, r)| (Btn::Caption(c), r)));
+        if !app.is_empty() {
+            let w = self.text_width(&self.peek_open_text(app), Face::Text, 12.0, 400) + 44.0;
             if pin.x - 8.0 - w > 120.0 {
                 v.insert(0, (Btn::Open, Rect::new(pin.x - 8.0 - w, 5.0, w, 30.0)));
             }
@@ -326,8 +348,7 @@ impl App {
         v
     }
 
-    fn peek_open_text(&self) -> String {
-        let app = self.peek.as_ref().map(|p| p.opens_with.as_str()).unwrap_or("");
+    fn peek_open_text(&self, app: &str) -> String {
         crate::widgets::label(self.lang, "peekOpenWith").replace("{app}", app)
     }
 
@@ -507,8 +528,8 @@ impl App {
     pub(crate) fn peek_draw(&mut self) {
         self.set_font("");
         let buttons = self.peek_buttons();
-        let open = self.peek_open_text();
         let Some(mut p) = self.peek.take() else { return };
+        let open = self.peek_open_text(&p.opens_with);
         let look = self.pane_look();
         let (w, h) = p.win.size();
         let body = Rect::new(0.0, TITLE_H, w, (h - TITLE_H).max(1.0));
@@ -527,111 +548,16 @@ impl App {
                 }
             }
         }
-        let (track, bar_hot) = (p.track(), p.bar.hot());
-        let (view, name, hot, pinned) = (&p.view, &p.name, p.hot, p.pinned);
-        match view {
+        let bar = p.track().map(|t| (t, p.bar.hot()));
+        match &p.view {
             View::Text { scroll, .. } => crate::glide::drawn("text", scroll.shown()),
             View::Page { turn, .. } => crate::glide::drawn("page", turn.shown()),
             _ => {}
         }
-        let end = buttons.iter().map(|b| b.1.x).fold(w, f32::min);
-        let (down, maximized) = (p.down, p.win.maximized());
         let front = unsafe { GetForegroundWindow() } == p.win.hwnd;
         let icon = p.keys.get(p.at).and_then(|k| self.items.get(k)).and_then(|i| self.bitmaps.get(&i.icon)).cloned();
-        let res = p.win.draw(&self.gpu, |dc| {
-            let mut x = 14.0;
-            if let Some(b) = &icon {
-                r::draw_bitmap(dc, b, r::rect(x, 12.0, 16.0, 16.0), 1.0);
-                x += 26.0;
-            }
-            self.text(dc, name, Face::Text, 12.0, 400, x, 24.5, 0.0, end - x - 12.0, look.fg)?;
-            for (b, at) in &buttons {
-                let over = hot == Some(*b);
-                if let Btn::Caption(c) = b {
-                    let held = down == Some(*c);
-                    let red = r::rgba(0xC4, 0x2B, 0x1C, if held { 0.9 } else { 1.0 });
-                    let (back, ink) = match c {
-                        Caption::Close if over => (red, r::rgba(255, 255, 255, 1.0)),
-                        _ if over => (alpha(look.fg, if held { 0.06 } else { 0.10 }), look.fg),
-                        _ => (alpha(look.fg, 0.0), if front { look.fg } else { look.fg3 }),
-                    };
-                    r::fill_rect(dc, r::rect(at.x, at.y, at.w, at.h), back)?;
-                    self.glyph(dc, c.glyph(maximized), 10.0, at.x + at.w / 2.0, at.y + at.h / 2.0, ink)?;
-                    continue;
-                }
-                let on = *b == Btn::Pin && pinned;
-                if over || on || *b == Btn::Open {
-                    r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 4.0, alpha(look.fg, if over { 0.10 } else { 0.05 }))?;
-                }
-                let mid = at.y + at.h / 2.0;
-                match b {
-                    Btn::Open => {
-                        self.glyph(dc, "\u{E8A7}", 13.0, at.x + 16.0, mid, look.fg)?;
-                        self.text(dc, &open, Face::Text, 12.0, 400, at.x + 32.0, mid + 4.5, 0.0, at.w - 36.0, look.fg)?;
-                    }
-                    Btn::Caption(_) => {}
-                    Btn::Pin => self.glyph(dc, if pinned { "\u{E77A}" } else { "\u{E718}" }, 14.0, at.x + at.w / 2.0, mid, if on { look.accent } else { look.fg })?,
-                }
-            }
-            let picture = |b: &r::Bitmap, room: Rect, grow: bool| {
-                let s = unsafe { b.GetPixelSize() };
-                let at = fit_in(room, s.width as f32, s.height as f32, if grow { f32::MAX } else { 1.0 / self.scale });
-                r::draw_bitmap(dc, b, r::rect(at.x, at.y, at.w, at.h), 1.0);
-                at
-            };
-            match view {
-                View::Waiting => self.glyph(dc, "\u{E712}", 22.0, w / 2.0, body.y + body.h / 2.0, look.fg2)?,
-                View::Picture(b) => {
-                    picture(b, body, false);
-                }
-                View::Page { img, page, pages, turn, was } => {
-                    let room = if *pages > 1 { Rect::new(0.0, body.y, w, body.h - 30.0) } else { body };
-                    let off = turn.shown();
-                    r::push_clip(dc, r::rect(room.x, room.y, room.w, room.h));
-                    if let Some(was) = was.as_ref().filter(|_| off != 0.0) {
-                        picture(was, room.offset(0.0, (off - off.signum()) * room.h), false);
-                    }
-                    picture(img, room.offset(0.0, off * room.h), false);
-                    r::pop_clip(dc);
-                    if *pages > 1 {
-                        self.text(dc, &format!("{} / {pages}", page + 1), Face::Small, 12.0, 400, w / 2.0, h - 10.0, 0.5, 200.0, look.fg2)?;
-                    }
-                }
-                View::Text { lay, scroll, cut, .. } => {
-                    if let Some((l, _, th)) = lay {
-                        let scroll = scroll.shown();
-                        r::push_clip(dc, r::rect(0.0, body.y, w, body.h));
-                        r::draw_text(dc, l, PAD, body.y + 4.0 - scroll, look.fg)?;
-                        r::pop_clip(dc);
-                        let room = body.h - PAD;
-                        if let Some(t) = &track {
-                            paint_thumb(dc, t, bar_hot, look.fg, 1.0, 0.0)?;
-                        }
-                        if *cut && scroll >= *th - room - 1.0 {
-                            let t = crate::widgets::label(self.lang, "peekCut");
-                            let tw = self.text_width(t, Face::Small, 12.0, 500) + 20.0;
-                            r::fill_round(dc, r::rect(w / 2.0 - tw / 2.0, h - 34.0, tw, 24.0), 12.0, look.accent)?;
-                            self.text(dc, t, Face::Small, 12.0, 500, w / 2.0, h - 18.0, 0.5, tw, look.on_accent)?;
-                        }
-                    }
-                }
-                View::About { img, thumb, facts } => {
-                    let below = facts.len() as f32 * 20.0 + PAD;
-                    let room = Rect::new(PAD, body.y, w - 2.0 * PAD, (body.h - below - PAD).max(40.0));
-                    let mut y = body.y + body.h * 0.45;
-                    if let Some(b) = img {
-                        // (An icon at most its own 256 px.)
-                        let room = if *thumb { room } else { fit_in(room, 128.0, 128.0, 1.0) };
-                        y = picture(b, room, !*thumb).bottom() + PAD + 8.0;
-                    }
-                    for (i, f) in facts.iter().enumerate() {
-                        let (size, weight, ink) = if i == 0 { (15.0, 600, look.fg) } else { (13.0, 400, look.fg2) };
-                        self.text(dc, f, Face::Text, size, weight, w / 2.0, y + i as f32 * 20.0, 0.5, w - 2.0 * PAD, ink)?;
-                    }
-                }
-            }
-            Ok(())
-        });
+        let shown = Shown { size: (w, h), icon, name: &p.name, open: &open, buttons: &buttons, view: &p.view, hot: p.hot, pinned: p.pinned, down: p.down, maximized: p.win.maximized(), front, bar };
+        let res = p.win.draw(&self.gpu, |dc| self.peek_paint(dc, &shown, &look));
         if let Err(e) = res {
             log::warn!("preview not drawn: {e}");
             if r::device_lost(&e) {
@@ -639,6 +565,105 @@ impl App {
             }
         }
         self.peek = Some(p);
+    }
+
+    /// What is in the window.
+    fn peek_paint(&self, dc: &r::Dc, p: &Shown, look: &crate::widgets::Look) -> r::R<()> {
+        let Shown { size: (w, h), name, open, buttons, view, hot, pinned, down, maximized, front, .. } = *p;
+        let body = Rect::new(0.0, TITLE_H, w, (h - TITLE_H).max(1.0));
+        let end = buttons.iter().map(|b| b.1.x).fold(w, f32::min);
+        let mut x = 14.0;
+        if let Some(b) = &p.icon {
+            r::draw_bitmap(dc, b, r::rect(x, 12.0, 16.0, 16.0), 1.0);
+            x += 26.0;
+        }
+        self.text(dc, name, Face::Text, 12.0, 400, x, 24.5, 0.0, end - x - 12.0, look.fg)?;
+        for (b, at) in buttons {
+            let over = hot == Some(*b);
+            if let Btn::Caption(c) = b {
+                let held = down == Some(*c);
+                let red = r::rgba(0xC4, 0x2B, 0x1C, if held { 0.9 } else { 1.0 });
+                let (back, ink) = match c {
+                    Caption::Close if over => (red, r::rgba(255, 255, 255, 1.0)),
+                    _ if over => (alpha(look.fg, if held { 0.06 } else { 0.10 }), look.fg),
+                    _ => (alpha(look.fg, 0.0), if front { look.fg } else { look.fg3 }),
+                };
+                r::fill_rect(dc, r::rect(at.x, at.y, at.w, at.h), back)?;
+                self.glyph(dc, c.glyph(maximized), 10.0, at.x + at.w / 2.0, at.y + at.h / 2.0, ink)?;
+                continue;
+            }
+            let on = *b == Btn::Pin && pinned;
+            if over || on || *b == Btn::Open {
+                r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 4.0, alpha(look.fg, if over { 0.10 } else { 0.05 }))?;
+            }
+            let mid = at.y + at.h / 2.0;
+            match b {
+                Btn::Open => {
+                    self.glyph(dc, "\u{E8A7}", 13.0, at.x + 16.0, mid, look.fg)?;
+                    self.text(dc, open, Face::Text, 12.0, 400, at.x + 32.0, mid + 4.5, 0.0, at.w - 36.0, look.fg)?;
+                }
+                Btn::Caption(_) => {}
+                Btn::Pin => self.glyph(dc, if pinned { "\u{E77A}" } else { "\u{E718}" }, 14.0, at.x + at.w / 2.0, mid, if on { look.accent } else { look.fg })?,
+            }
+        }
+        let picture = |b: &r::Bitmap, room: Rect, grow: bool| {
+            let s = unsafe { b.GetPixelSize() };
+            let at = fit_in(room, s.width as f32, s.height as f32, if grow { f32::MAX } else { 1.0 / self.scale });
+            r::draw_bitmap(dc, b, r::rect(at.x, at.y, at.w, at.h), 1.0);
+            at
+        };
+        match view {
+            View::Waiting => self.glyph(dc, "\u{E712}", 22.0, w / 2.0, body.y + body.h / 2.0, look.fg2)?,
+            View::Picture(b) => {
+                picture(b, body, false);
+            }
+            View::Page { img, page, pages, turn, was } => {
+                let room = if *pages > 1 { Rect::new(0.0, body.y, w, body.h - 30.0) } else { body };
+                let off = turn.shown();
+                r::push_clip(dc, r::rect(room.x, room.y, room.w, room.h));
+                if let Some(was) = was.as_ref().filter(|_| off != 0.0) {
+                    picture(was, room.offset(0.0, (off - off.signum()) * room.h), false);
+                }
+                picture(img, room.offset(0.0, off * room.h), false);
+                r::pop_clip(dc);
+                if *pages > 1 {
+                    self.text(dc, &format!("{} / {pages}", page + 1), Face::Small, 12.0, 400, w / 2.0, h - 10.0, 0.5, 200.0, look.fg2)?;
+                }
+            }
+            View::Text { lay, scroll, cut, .. } => {
+                if let Some((l, _, th)) = lay {
+                    let scroll = scroll.shown();
+                    r::push_clip(dc, r::rect(0.0, body.y, w, body.h));
+                    r::draw_text(dc, l, PAD, body.y + 4.0 - scroll, look.fg)?;
+                    r::pop_clip(dc);
+                    let room = body.h - PAD;
+                    if let Some((t, hot)) = &p.bar {
+                        paint_thumb(dc, t, *hot, look.fg, 1.0, 0.0)?;
+                    }
+                    if *cut && scroll >= *th - room - 1.0 {
+                        let t = crate::widgets::label(self.lang, "peekCut");
+                        let tw = self.text_width(t, Face::Small, 12.0, 500) + 20.0;
+                        r::fill_round(dc, r::rect(w / 2.0 - tw / 2.0, h - 34.0, tw, 24.0), 12.0, look.accent)?;
+                        self.text(dc, t, Face::Small, 12.0, 500, w / 2.0, h - 18.0, 0.5, tw, look.on_accent)?;
+                    }
+                }
+            }
+            View::About { img, thumb, facts } => {
+                let below = facts.len() as f32 * 20.0 + PAD;
+                let room = Rect::new(PAD, body.y, w - 2.0 * PAD, (body.h - below - PAD).max(40.0));
+                let mut y = body.y + body.h * 0.45;
+                if let Some(b) = img {
+                    // (An icon at most its own 256 px.)
+                    let room = if *thumb { room } else { fit_in(room, 128.0, 128.0, 1.0) };
+                    y = picture(b, room, !*thumb).bottom() + PAD + 8.0;
+                }
+                for (i, f) in facts.iter().enumerate() {
+                    let (size, weight, ink) = if i == 0 { (15.0, 600, look.fg) } else { (13.0, 400, look.fg2) };
+                    self.text(dc, f, Face::Text, size, weight, w / 2.0, y + i as f32 * 20.0, 0.5, w - 2.0 * PAD, ink)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn peek_text(&self, text: &str, width: f32) -> Option<r::TextLayout> {
@@ -870,5 +895,29 @@ mod tests {
         let got = load(&dir.display().to_string(), (800, 600), 0, false);
         assert!(matches!(&got, Loaded::About { thumb: false, facts, .. } if facts[1].contains('1')));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+impl App {
+    /// The window for Settings' pictures (tools/art/native.rs): `f`'s file in a window its size, at
+    /// the top left of the frame.
+    pub fn art_peek(&self, dc: &r::Dc, f: &serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
+        let text = |k: &str| f[k].as_str().unwrap_or("");
+        let size = (f["w"].as_f64().ok_or("no width")? as f32, f["h"].as_f64().ok_or("no height")? as f32);
+        self.set_font("");
+        let view = if f["picture"].is_string() {
+            View::Picture(self.gpu.load_image_scaled(text("picture"), 1.0)?.0)
+        } else {
+            let lay = self.peek_text(text("text"), size.0 - 2.0 * PAD).ok_or("no text")?;
+            let tall = r::text_height(&lay);
+            View::Text { text: text("text").into(), cut: false, lay: Some((lay, size.0 - 2.0 * PAD, tall)), scroll: Glide::at(0.0) }
+        };
+        let icon = self.items.get(&ItemKey(text("icon").into())).and_then(|i| self.bitmaps.get(&i.icon)).cloned();
+        let buttons = self.peek_buttons_in(size.0, text("app"));
+        let open = self.peek_open_text(text("app"));
+        r::fill_rect(dc, r::rect(0.0, 0.0, size.0, size.1), if self.light { r::rgba(0xF3, 0xF3, 0xF3, 1.0) } else { r::rgba(0x20, 0x20, 0x20, 1.0) })?;
+        self.peek_paint(dc, &Shown { size, icon, name: text("name"), open: &open, buttons: &buttons, view: &view, hot: None, pinned: false, down: None, maximized: false, front: true, bar: None }, &self.pane_look())?;
+        Ok(())
     }
 }
