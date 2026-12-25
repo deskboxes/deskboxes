@@ -820,9 +820,10 @@ namespace dbx
         // White lettering as on the desktop: a dark copy of it just under it.
         std::wstring DesktopName(const std::wstring& text, double size)
         {
-            auto t = [&](const wchar_t* color, const wchar_t* margin)
-            { return L"<TextBlock Text=\"" + text + L"\" FontSize=\"" + Num(size) + L"\" Foreground=\"" + color + L"\" Margin=\"" + margin + L"\" HorizontalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\"/>"; };
-            return L"<Grid>" + t(L"#73000000", L"0,2,0,0") + t(L"#99000000", L"1,1,0,0") + t(L"White", L"0,0,1,2") + L"</Grid>";
+            // (A screen reader hears it once.)
+            auto t = [&](const wchar_t* color, const wchar_t* margin, bool shade = true)
+            { return L"<TextBlock" + std::wstring(shade ? L" AutomationProperties.AccessibilityView=\"Raw\"" : L"") + L" Text=\"" + text + L"\" FontSize=\"" + Num(size) + L"\" Foreground=\"" + color + L"\" Margin=\"" + margin + L"\" HorizontalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\"/>"; };
+            return L"<Grid>" + t(L"#73000000", L"0,2,0,0") + t(L"#99000000", L"1,1,0,0") + t(L"White", L"0,0,1,2", false) + L"</Grid>";
         }
 
         // A choice shown by a picture the desktop drew of it (settings/PICTURE.jpg, tools/art).
