@@ -867,13 +867,14 @@ impl App {
         let badge = if on(w, "count", true) { opacity(old.left, left) } else { 0.0 };
         // Keep the heading still while the badge enters or leaves.
         let width = rc.w - 2.0 * PAD - if on(w, "count", true) { 40.0 } else { 0.0 };
-        let icon = if width >= 160.0 {
-            self.glyph(dc, "\u{E8FD}", 16.0, PAD + 8.0, 24.0, look.accent)?;
+        // (As high as every other widget's heading: `widget_heading`.)
+        let icon = if self.text_width(title, Face::Text, 15.0, 600) + 24.0 <= width {
+            self.glyph(dc, "\u{E8FD}", 16.0, PAD + 8.0, 21.0, look.accent)?;
             24.0
         } else {
             0.0
         };
-        self.text(dc, title, Face::Text, 15.0, 600, PAD + icon, 29.0, 0.0, width - icon, look.fg)?;
+        self.text(dc, title, Face::Text, 15.0, 600, PAD + icon, 26.0, 0.0, width - icon, look.fg)?;
         if badge > 0.0 {
             let label = left.to_string();
             let last = if left != old.left { old.left.to_string() } else { String::new() };
@@ -883,17 +884,17 @@ impl App {
             let cx = rc.w - PAD - pw * 0.5;
             let pulse = if left != old.left { 4.0 * t * (1.0 - t) } else { 0.0 };
             let h = 10.0 + pulse - 2.0 * (1.0 - badge);
-            r::fill_round(dc, r::rect(cx - pw * 0.5, 25.0 - h, pw, h * 2.0), h, alpha(look.accent, badge))?;
+            r::fill_round(dc, r::rect(cx - pw * 0.5, 21.0 - h, pw, h * 2.0), h, alpha(look.accent, badge))?;
             let direction = if left < old.left { 1.0 } else { -1.0 };
             let digit = |text, y, a| self.text(dc, text, Face::Text, 11.5, 600, cx, y, 0.5, 80.0, alpha(look.on_accent, a));
             if old.left != left && old.left > 0 {
-                digit(&last, 29.0 - direction * t * 5.0, 1.0 - t)?;
+                digit(&last, 25.0 - direction * t * 5.0, 1.0 - t)?;
             }
             if left > 0 {
                 if old.left == left {
-                    digit(&label, 29.0, 1.0)?;
+                    digit(&label, 25.0, 1.0)?;
                 } else {
-                    digit(&label, 29.0 + direction * (1.0 - t) * 5.0, t)?;
+                    digit(&label, 25.0 + direction * (1.0 - t) * 5.0, t)?;
                 }
             }
         }
