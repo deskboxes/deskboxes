@@ -500,6 +500,12 @@ missed`: should never appear). `DBX_SETTINGS_SHOTS=<folder>` walks every page on
 and saves each as `<page>.bmp` and the whole page as `<page>_all.bmp` (works on a hidden desktop);
 `DBX_SETTINGS_SHOTS_PAGES=<tags>` (comma-separated) limits it to those pages.
 Add `DBX_SETTINGS_SHOTS_EXPAND=1` to open the groups indexed by Settings search on those pages.
+`DBX_SETTINGS_FLIP=1` then turns every switch and picks up to four choices of every list on each page, and puts
+them back. After each change the page that is there is compared with its markup (`settings flip: page <tag>: <n>
+changes, <n> wrong`, each with a `WRONG:` line); `settings: page <tag> changed, its cards made again` should never
+appear. `DBX_SETTINGS_FLIP_ONLY=<name>` does one control and saves frames of the motion (`flipA*.bmp`,
+`flipB*.bmp`). `DBX_SETTINGS_BAR=<text's key>` shows the Undo bar on each page, saves it coming and there, and logs
+when it went.
 For an Appearance review use `look,icons,blend,select,search,widgets,widgetsettings,sidebar,menus,window,touches`.
 Use `welcome` for the first-run setup form and `widgetsettings` for the first widget in the fixture.
 
