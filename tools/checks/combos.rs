@@ -953,6 +953,16 @@ impl App {
             Some((_, crate::pages::Ask::ClearClipboard, body)) if body["title"].as_str().is_some_and(|t| !t.is_empty()) && body["body"].as_str().is_some_and(|t| !t.is_empty()) => {}
             other => return vec![("the clipboard is cleared without asking", format!("{other:?}"))],
         }
+        // Another language: all of the desktop drawn again at once, its widgets too.
+        let (gen, was) = (self.wid.gen, self.settings.language.clone());
+        let mut speak = |app: &mut App, l: &str| app.apply_setting(&json!({ "scope": "app", "id": 0, "key": "language", "value": l }));
+        self.others_dirty = false;
+        speak(self, if self.lang == deskboxes_i18n::Lang::Pl { "en" } else { "pl" });
+        let shown = self.others_dirty && self.wid.gen != gen;
+        speak(self, &was);
+        if !shown {
+            return vec![("another language waits to be shown", String::new())];
+        }
         // The search field put back, and that undone.
         self.settings.search.at = Some([0.2, 0.3]);
         let was = self.settings.search.clone();
