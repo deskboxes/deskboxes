@@ -296,7 +296,10 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 
 **Operations** are pure functions on `MonitorLayout` and return an inverse op for undo:
 - move item, create/rename/delete box, combine boxes into tabs, split a tab out, reorder tabs, roll up
-- snapping math: box edges to other boxes and screen edges, sizes to whole icon cells, Shift disables
+- snapping (`core::snap`), one set of rules for all that is dragged (boxes, widgets, the search field, a widget
+  from the gallery): to the screen's edges, a gap from them and its middle, and to the edges, middles and sides of
+  the other things; boxes to the icon grid too. `desktop/src/moving.rs` does the drag's part of it (the glide, the
+  lines, Shift). Nothing dragged has snapping of its own. Box sizes go by whole icon cells
 
 ---
 
@@ -589,7 +592,7 @@ owned by a host window, forwarding `WM_INITMENUPOPUP`, `WM_DRAWITEM`, `WM_MEASUR
 | Loose icons (grid, auto-arrange, align to grid, remembered positions) | `MonitorLayout.loose` + `core::grid` |
 | Sorting rules (type/name/target/date/size; order; preview; apply now / auto) | `core::rules` (pure, unit-tested); shortcut targets resolved by shell workers |
 | Layout backups (daily ×7, manual save/restore), per-monitor-configuration layouts | `core::persist` + `TopologySig` |
-| Snapping (boxes and edges, gap, cell sizes, Shift off) | `core::snap` (pure, unit-tested) |
+| Snapping (everything dragged: edges, middles, gap, lines; Shift off) | `core::snap` (pure, unit-tested) |
 | Settings window (WinUI 3, Mica, NavigationView, pl/en) | shell host `SettingsWindow` |
 | View / Sort by / Undo / New in the background menu | host shows them; View/Sort/Undo are `command` messages to the core; New is Windows' ShellNew submenu from the background `IContextMenu` |
 

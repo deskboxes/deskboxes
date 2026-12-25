@@ -8,6 +8,7 @@ pub mod pages;
 pub mod select;
 pub mod menulook;
 pub mod selection;
+pub mod snap;
 pub mod snapshot;
 pub mod persist;
 pub mod tidy;

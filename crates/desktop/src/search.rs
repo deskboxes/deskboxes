@@ -16,6 +16,7 @@
 mod motion;
 
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
+use crate::moving::Moved;
 use crate::textedit::TextEdit;
 use crate::appearance::{glass_alpha, ink, mix, readable};
 use deskboxes_core::find::{Folded, Query, Scratch};
@@ -148,8 +149,6 @@ pub struct Panel {
 
 pub struct Search {
     pub ed: TextEdit,
-    /// The field being moved easing into a snap, as a box does.
-    pub snap: crate::app::SnapEase,
     /// Keys go to the search field.
     pub focused: bool,
     /// None: the whole desktop; Some(box): that box only (its field is in its title).
@@ -198,8 +197,6 @@ pub struct Search {
     motion: Option<motion::Motion>,
     query: Query,
     highlights: std::cell::RefCell<std::collections::HashMap<ItemKey, Vec<std::ops::Range<u32>>>>,
-    /// The lines the pill snapped to while it is dragged.
-    pub guides: Vec<layout::Guide>,
     /// Names folded for matching, kept between keystrokes: per icon, the display name and file
     /// name they were made from, the display name's and the file name's (None: it folds the same).
     pub folded: std::collections::HashMap<ItemKey, FoldedName>,
@@ -220,7 +217,6 @@ impl Search {
     /// What it moves is where it goes (for the settings check).
     pub fn settle(&mut self) {
         self.motion = None;
-        self.snap.reset();
     }
 }
 
@@ -229,7 +225,6 @@ impl Default for Search {
         let past = Instant::now() - Duration::from_secs(5);
         Search {
             ed: TextEdit::new(""),
-            snap: Default::default(),
             focused: false,
             scope: None,
             scope_items: Default::default(),
@@ -260,7 +255,6 @@ impl Default for Search {
             motion: None,
             query: Query::default(),
             highlights: Default::default(),
-            guides: vec![],
             folded: Default::default(),
             categories: Default::default(),
         }
@@ -466,7 +460,7 @@ impl App {
     }
 
     /// A pill `w` wide around `c`, kept on the screen.
-    fn pill_rect_at(&self, c: Pt, w: f32) -> Rect {
+    pub(crate) fn pill_rect_at(&self, c: Pt, w: f32) -> Rect {
         let k = self.work;
         let h = self.pill_h();
         let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
@@ -477,7 +471,7 @@ impl App {
     /// The pill, where it is drawn now (its width eases between quiet and open).
     pub fn pill_rect(&self) -> Rect {
         // (Moved onto a snap, or let go mid-glide: easing the last few DIPs in.)
-        let o = self.search.snap.offset();
+        let o = self.moving.offset(Moved::Search);
         if let Drag::Pill { preview: Some(r), .. } = self.drag {
             return r.offset(o.x, o.y);
         }
@@ -597,51 +591,24 @@ impl App {
         if end != 0 && preview.is_none() && went < 4.0 {
             return true;
         }
-        let k = self.work;
-        // Hold Alt to bypass snapping.
-        let snap = self.settings.search.look("snap") != "off" && unsafe { GetKeyState(VK_MENU.0 as i32) } >= 0;
-        let was_guides = std::mem::take(&mut self.search.guides);
         if preview.is_none() {
-            self.search.snap.reset();
+            self.move_start(Moved::Search);
         }
-        let mut raw_at = None;
-        let (c, w) = if end == 0 || end == PILL_PRESS {
-            let at = orig.offset(dx, p.y - start.y);
-            raw_at = Some(at);
-            let r = if snap {
-                let others: Vec<Rect> = self.layout.boxes.iter().map(|b| b.rect).collect();
-                let (r, mut g) = layout::snap_guided(at, &others, &k, 16.0, 8.0);
-                // (Kept on the line it was on until taken clearly away: its guide with it.)
-                let (r, kept) = self.search.snap.hold(at, r, 8.0 * crate::app::SNAP_RELEASE);
-                for (axis, keep) in kept.iter().enumerate() {
-                    if *keep {
-                        g.retain(|x| matches!(x, layout::Guide::V(_)) != (axis == 0));
-                        g.extend(was_guides.iter().filter(|x| matches!(x, layout::Guide::V(_)) == (axis == 0)));
-                    }
-                }
-                self.search.guides = g;
-                r
-            } else {
-                at
-            };
-            (Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, r.w)
+        let r = if end == 0 || end == PILL_PRESS {
+            self.move_to(Moved::Search, orig.offset(dx, p.y - start.y))
         } else {
             let raw = if end > 0 { orig.w + dx } else { orig.w - dx };
             let collapse = raw < PILL_COLLAPSE_W;
-            // Snap to steps of 20 and to the usual width.
-            let raw = if snap && !collapse {
+            // Steps of 20, and the usual width.
+            let raw = if self.snapping() && !collapse {
                 let step = (raw / 20.0).round() * 20.0;
                 if (raw - PILL_IDLE_W).abs() <= 6.0 { PILL_IDLE_W } else if (raw - step).abs() <= 4.0 { step } else { raw }
             } else {
                 raw
             };
             let w = if collapse { self.pill_h() } else { raw.clamp(PILL_MIN_W, self.pill_max_w()) };
-            (Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w)
+            self.pill_rect_at(Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w)
         };
-        let r = self.pill_rect_at(c, w);
-        if let Some(at) = raw_at {
-            self.search.snap.follow(at, r);
-        }
         self.drag = Drag::Pill { start, orig, end, preview: Some(r) };
         self.invalidate();
         true
@@ -689,7 +656,6 @@ impl App {
             return false;
         }
         self.drag = Drag::None;
-        self.search.guides.clear();
         unsafe {
             if GetCapture() == self.hwnd {
                 let _ = ReleaseCapture();
@@ -1109,7 +1075,6 @@ impl App {
             || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
             || self.search.dim_t.map(|t| t.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
             || self.search.scroll_from.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < crate::app::SCROLL_S)
-            || self.search.snap.animating()
     }
 
     /// Where the results list is scrolled to as drawn: gliding to `scroll`, as a box's list does.
@@ -1439,17 +1404,6 @@ impl App {
         let a = if awake { lk.rest + (1.0 - lk.rest) * ft } else { 1.0 + (lk.rest - 1.0) * ft };
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
         let rad = p.h / 2.0 * lk.round.max(0.12);
-        // While it is dragged: the lines it snapped to.
-        if matches!(self.drag, crate::app::Drag::Pill { .. }) {
-            let k = self.work;
-            let line = Color { a: 0.85, ..lk.accent };
-            for g in &s.guides {
-                match *g {
-                    layout::Guide::V(x) => r::fill_rect(dc, rf(Rect::new((x * self.scale).round() / self.scale - 0.5, k.y, 1.0, k.h)), line)?,
-                    layout::Guide::H(y) => r::fill_rect(dc, rf(Rect::new(k.x, (y * self.scale).round() / self.scale - 0.5, k.w, 1.0)), line)?,
-                }
-            }
-        }
         if lk.shadow {
             for (spread, alpha) in [(1.0, 0.10), (3.0, 0.05), (6.0, 0.03)] {
                 r::fill_round(dc, rf(p.offset(0.0, spread * 0.5).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;

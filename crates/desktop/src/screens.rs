@@ -346,6 +346,8 @@ impl App {
         let rect = b.rect;
         self.layout.boxes.push(b);
         self.drag = Drag::MoveBox { id, start: there, orig: rect, cur: there };
+        // (That screen's lines, not this one's.)
+        self.move_start(crate::moving::Moved::Box(id));
         // The pointer's messages come to this screen's window from now on.
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);

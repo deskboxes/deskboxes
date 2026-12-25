@@ -196,7 +196,12 @@ impl App {
         self.scroll_from.clear();
         self.glide.clear();
         self.box_glide.clear();
-        self.box_snap.1.reset();
+        self.moving.settle();
+        self.rolled();
+    }
+
+    /// Boxes rolled up or down as far as they go.
+    fn rolled(&mut self) {
         let open: Vec<(u32, bool)> = self.layout.boxes.iter().map(|b| (b.id, self.want_open(b))).collect();
         for (id, o) in open {
             self.open_t.insert(id, if o { 1.0 } else { 0.0 });
@@ -432,7 +437,7 @@ impl App {
                     ("az", "letterBar", json!(true)), ("az", "letterBar", json!(false)), ("az", "letterTags", json!(true)), ("search", "field", json!(false)), ("search", "field", json!(true)), ("search", "position", json!("top")),
                     ("search", "collapsed", json!(true)), ("search", "width", json!(5000.0)), ("search", "width", json!(0.0)), ("search", "hide", json!(true)), ("search", "hide", json!(false)), ("search", "results", json!(false)),
                     ("icons", "blend", json!(true)), ("icons", "blend", json!(false)), ("icons", "desktop", json!(true)), ("icons", "tint", json!("box")), ("select", "outline", json!("always")), ("select", "radius", json!(20.0)),
-                    ("extras", "smoothScroll", json!(false)), ("extras", "smoothScroll", json!(true)), ("extras", "rightClick", json!("press")), ("extras", "ctrlWheel", json!(true)), ("app", "undo", json!(null)),
+                    ("extras", "smoothScroll", json!(false)), ("extras", "smoothScroll", json!(true)), ("extras", "snap", json!(false)), ("extras", "snap", json!(true)), ("extras", "rightClick", json!("press")), ("extras", "ctrlWheel", json!(true)), ("app", "undo", json!(null)),
                     ("widget", "matchBoxes", json!(true)), ("widget", "sidebar.on", json!(true)), ("widget", "sidebar.on", json!(false)), ("widget", "sidebar.left", json!(true)), ("widget", "sidebar.pinned", json!(true)),
                     ("widget", "sidebar.pinned", json!(false)), ("widget", "add", json!("clock")), ("widget", "add", json!("todo")), ("pages", "enabled", json!(true)),
                 ]);
@@ -739,6 +744,263 @@ impl App {
         layout::nearest_free(&self.layout, &self.grid, Cell { col: 0, row: 0 }, &self.layout.loose.values().copied().collect()).is_some()
     }
 
+    // -------------------------------------------------------------------- lining up while dragged
+
+    /// What is on the page a line can come from, found without the code that snaps: x (or y) of
+    /// every edge and middle, and of the gaps beside things and in from the screen's edges.
+    fn lines_there(&self, who: Moved, x: bool) -> Vec<f32> {
+        let span = |r: Rect| if x { (r.x, r.right()) } else { (r.y, r.bottom()) };
+        let (room, screen) = (span(self.room()), span(self.work));
+        let mut v = vec![(screen.0 + screen.1) / 2.0, room.0, room.1, room.0 + 16.0, room.1 - 16.0, screen.0 + 16.0, screen.1 - 16.0];
+        let mut things: Vec<Rect> = self.layout.boxes.iter().filter(|b| who != Moved::Box(b.id)).map(|b| self.shown_rect(b)).collect();
+        things.extend(self.layout.widgets.iter().filter(|w| who != Moved::Widget(w.id)).map(|w| self.widget_rest(w)));
+        if who != Moved::Search {
+            things.push(self.pill_rect());
+        }
+        for (a, b) in things.into_iter().map(span) {
+            v.extend([a, b, (a + b) / 2.0, a - 16.0, b + 16.0]);
+        }
+        v
+    }
+
+    /// Where the thing being dragged is (not where it is drawn, easing there).
+    fn dragged_at(&self, who: Moved) -> Option<Rect> {
+        let r = match who {
+            Moved::Tile => return self.gallery_drag.as_ref().and_then(|d| d.at),
+            _ => self.dragged().filter(|(w, _)| *w == who)?.1,
+        };
+        let o = self.moving.offset(who);
+        Some(r.offset(-o.x, -o.y))
+    }
+
+    /// Whether the lines shown are true: each goes through an edge or the middle of what is
+    /// dragged, and through something there is on the page.
+    fn lines_true(&self, who: Moved, at: Rect) -> Option<String> {
+        use deskboxes_core::snap::Guide;
+        for g in self.guides_shown() {
+            let (v, lo, hi, x) = match g {
+                Guide::V(v) => (v, at.x, at.right(), true),
+                Guide::H(v) => (v, at.y, at.bottom(), false),
+            };
+            if ![lo, hi, (lo + hi) / 2.0].iter().any(|e| (e - v).abs() < 1.1) {
+                return Some(format!("{g:?} is not on {at:?}"));
+            }
+            if !self.lines_there(who, x).iter().any(|e| (e - v).abs() < 1.1) {
+                return Some(format!("nothing is at {g:?}, {who:?} at {at:?}"));
+            }
+        }
+        None
+    }
+
+    /// Made-up desktop `seed`: a box, a widget, the search field and a widget from the gallery
+    /// dragged across it, all with the same rules.
+    fn drag_across(&mut self, seed: u64, base: &Settings, seen: &mut BTreeSet<String>) -> Vec<(&'static str, String)> {
+        self.end_rename(false);
+        self.cancel_drag();
+        self.gallery_drag = None;
+        self.combo(seed, base);
+        let mut r = Rnd(seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1);
+        self.close_search();
+        (self.settings.lock_all, self.settings.search.field, self.settings.extras.snap) = (false, true, r.n(6) != 0);
+        self.at_rest();
+        let mut whos = vec![Moved::Search, Moved::Tile];
+        whos.extend(self.layout.boxes.first().map(|b| Moved::Box(b.id)));
+        whos.extend(self.layout.widgets.first().map(|w| Moved::Widget(w.id)));
+        let mid = |r: Rect| Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
+        for who in whos {
+            self.at_rest();
+            let from = match who {
+                Moved::Box(id) => {
+                    let orig = self.box_by_id(id).map(|b| b.rect).unwrap_or_default();
+                    let start = Pt { x: orig.x + 3.0, y: orig.y + 3.0 };
+                    self.move_start(who);
+                    self.drag = Drag::MoveBox { id, start, orig, cur: start };
+                    start
+                }
+                Moved::Tile => {
+                    self.gallery_drag = Some(crate::gallery::GalleryDrag { kind: "clock".into(), at: None, side: false, started: Instant::now() });
+                    mid(self.work)
+                }
+                Moved::Widget(id) => {
+                    let at = self.widget_by_id(id).map(|w| self.widget_rect(w)).unwrap_or_default();
+                    // (By its corner: no button there. Another thing may lie over it.)
+                    let p = Pt { x: at.x + 9.0, y: at.y + 9.0 };
+                    self.on_lbutton_down(p, false);
+                    p
+                }
+                _ => {
+                    let p = mid(self.pill_rect());
+                    self.on_lbutton_down(p, false);
+                    p
+                }
+            };
+            let mut p = from;
+            let mut last = None;
+            for _ in 0..4 {
+                let to = Pt { x: r.n(self.work.w as usize) as f32, y: self.work.y + r.n(self.work.h as usize) as f32 };
+                let n = 12 + r.n(30);
+                for i in 1..=n {
+                    let q = Pt { x: p.x + (to.x - p.x) * i as f32 / n as f32, y: p.y + (to.y - p.y) * i as f32 / n as f32 };
+                    if who == Moved::Tile {
+                        let raw = Rect::new(q.x - 80.0, q.y - 18.0, 164.0, 164.0);
+                        let at = self.move_to(who, raw);
+                        if let Some(d) = self.gallery_drag.as_mut() {
+                            d.at = Some(at);
+                        }
+                    } else {
+                        self.on_mouse_move(q);
+                    }
+                    self.rolled();
+                    let Some(at) = self.dragged_at(who) else { continue };
+                    let guides = self.guides_shown();
+                    if let Some(e) = self.lines_true(who, at) {
+                        return vec![("a line shows where nothing is", e)];
+                    }
+                    if !self.settings.extras.snap && !guides.is_empty() {
+                        return vec![("lines with snapping off", format!("{who:?} {guides:?}"))];
+                    }
+                    let room = if who == Moved::Search { self.work } else { self.room() };
+                    let fits = at.w > room.w || at.h > room.h || room.inflate(1.0).contains(Pt { x: at.x, y: at.y }) && at.right() <= room.right() + 1.0 && at.bottom() <= room.bottom() + 1.0;
+                    if !fits && !matches!(who, Moved::Widget(_)) {
+                        return vec![("dragged out of where it may be", format!("{who:?} {at:?} of {room:?}"))];
+                    }
+                    if !guides.is_empty() {
+                        seen.insert(format!("{who:?}").split('(').next().unwrap_or("").to_string());
+                    }
+                    last = Some(at);
+                }
+                p = to;
+                self.prepare();
+                let (rdc, (w, h)) = (self.gpu.rdc.clone(), self.size_dip);
+                if let Err(e) = deskboxes_render::List::new(&rdc, w, h, |dc| self.paint_frame(dc)) {
+                    return vec![("a drag could not be drawn", format!("{who:?}: {e}"))];
+                }
+            }
+            let over = self.dragged().is_none();
+            if who == Moved::Tile {
+                self.gallery_drag = None;
+            } else {
+                self.on_lbutton_up(p);
+            }
+            if self.dragged().is_some() || !self.guides_shown().is_empty() {
+                return vec![("lines after it was let go", format!("{who:?}: {:?}, {:?}", self.dragged(), self.drag))];
+            }
+            let now = match who {
+                Moved::Box(id) => self.box_by_id(id).map(|b| b.rect),
+                Moved::Widget(id) => self.layout.widgets.iter().find(|w| w.id == id).map(|w| w.rect),
+                _ => None,
+            };
+            if let (Some(a), Some(b), false) = (last, now, over) {
+                if (a.x - b.x).abs() > 1.0 || (a.y - b.y).abs() > 1.0 {
+                    return vec![("it did not stay where it was let go", format!("{who:?} {a:?} {b:?}"))];
+                }
+            }
+        }
+        vec![]
+    }
+
+    /// Pictures of drags on a tidy desktop, to look at: `snap-<n>-<what>.bgra` (width, then rows).
+    fn snap_pictures(&mut self, dir: &std::path::Path, base: &Settings) {
+        // (One with enough icons.)
+        for seed in 1.. {
+            self.combo(seed, base);
+            if self.items.len() >= 40 {
+                break;
+            }
+        }
+        self.settings = base.clone();
+        self.settings.search.field = true;
+        (self.scale, self.size_dip, self.work) = (1.0, (1600.0, 900.0), Rect::new(0.0, 0.0, 1600.0, 852.0));
+        (self.icon_dip, self.icon_px) = (48.0, 48);
+        self.grid = Grid::new(self.work, 76.0, 100.0);
+        self.wall = None;
+        let keys: Vec<ItemKey> = { let mut v: Vec<_> = self.items.keys().cloned().collect(); v.sort(); v };
+        let mut l = MonitorLayout::default();
+        let style = self.settings.default_style.clone();
+        let a = layout::create_box(&mut l, Rect::new(120.0, 90.0, 324.0, 243.0), "Work", style.clone());
+        let b = layout::create_box(&mut l, Rect::new(1010.0, 400.0, 324.0, 243.0), "Games", style);
+        layout::reconcile(&mut l, &keys, &self.grid);
+        for (i, id) in [a, b].into_iter().enumerate() {
+            let mine: Vec<ItemKey> = keys.iter().skip(i * 7).take(7).cloned().collect();
+            let tab = l.boxes.iter().find(|b| b.id == id).map_or(0, |b| b.active_tab);
+            layout::move_to_tab(&mut l, &mine, id, tab, None);
+        }
+        for (id, kind, x, y) in [(900, "clock", 640.0, 90.0), (901, "calendar", 640.0, 420.0)] {
+            let mut w = Widget { id, kind: kind.into(), size: "m".into(), ..Default::default() };
+            let (ww, wh) = crate::widgets::dims(&w);
+            w.rect = Rect::new(x, y, ww, wh);
+            l.widgets.push(w);
+        }
+        self.layout = l;
+        self.items_gen += 1;
+        self.layout_gen += 1;
+        self.sync_roll();
+        self.close_search();
+        self.sel = Selection::default();
+        let shot = |s: &mut Self, name: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let open: Vec<u32> = s.layout.boxes.iter().map(|b| b.id).collect();
+            for id in open {
+                s.open_t.insert(id, 1.0);
+            }
+            // (What is made on the way, shadows and texts, cannot be made into a picture: then again.)
+            for _ in 0..8 {
+                s.prepare();
+                let _ = deskboxes_render::List::new(&s.gpu.rdc.clone(), 1600.0, 900.0, |dc| s.paint(dc));
+                let px = s.gpu.render_pixels(1600, 900, 1.0, (0.0, 0.0), |dc| {
+                    deskboxes_render::fill_rect(dc, deskboxes_render::rect(0.0, 0.0, 1600.0, 900.0), deskboxes_render::rgba(58, 84, 112, 1.0))?;
+                    s.paint(dc)
+                });
+                if let Ok(px) = px {
+                    let mut out = 1600u32.to_le_bytes().to_vec();
+                    out.extend(px);
+                    let _ = std::fs::write(dir.join(format!("snap-{name}.bgra")), out);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            log::error!("no picture {name}");
+        };
+        let carry = |s: &mut Self, id: u32, dx: f32, dy: f32| {
+            let orig = s.box_by_id(id).map(|b| b.rect).unwrap_or_default();
+            let start = Pt { x: orig.x + 60.0, y: orig.y + 12.0 };
+            s.move_start(Moved::Box(id));
+            s.drag = Drag::MoveBox { id, start, orig, cur: start };
+            s.on_mouse_move(Pt { x: start.x + dx, y: start.y + dy });
+        };
+        self.at_rest();
+        shot(self, "0-rest");
+        carry(self, b, 0.0, -306.0);
+        shot(self, "1-box-tops");
+        self.cancel_drag();
+        carry(self, b, -550.0, -56.0);
+        shot(self, "2-box-beside-and-middle");
+        self.cancel_drag();
+        carry(self, b, 270.0, 206.0);
+        shot(self, "3-box-corner");
+        self.cancel_drag();
+        carry(self, b, -880.0, -308.0);
+        shot(self, "4-box-over-title");
+        self.cancel_drag();
+        let p = Pt { x: 649.0, y: 99.0 };
+        self.on_lbutton_down(p, false);
+        self.on_mouse_move(Pt { x: p.x - 175.0, y: p.y + 4.0 });
+        self.on_mouse_move(Pt { x: p.x - 176.0, y: p.y + 4.0 });
+        shot(self, "5-widget-beside-box");
+        self.widget_press_lost();
+        let c = self.pill_rect();
+        let p = Pt { x: c.x + c.w / 2.0, y: c.y + c.h / 2.0 };
+        self.on_lbutton_down(p, false);
+        self.on_mouse_move(Pt { x: p.x + 5.0, y: p.y - 420.0 });
+        self.on_mouse_move(Pt { x: p.x + 5.0, y: p.y - 421.0 });
+        shot(self, "6-search-middle");
+        self.cancel_drag();
+        let at = self.move_to(Moved::Tile, Rect::new(464.0, 344.0, 164.0, 164.0));
+        self.gallery_drag = Some(crate::gallery::GalleryDrag { kind: "clock".into(), at: Some(at), side: false, started: Instant::now() });
+        shot(self, "7-from-gallery");
+        self.gallery_drag = None;
+    }
+
     /// Combinations `from`..`to`: what is wrong, how often, and the first combination each shows in.
     pub fn check_combos(&mut self, dir: &std::path::Path) {
         let ask: Value = std::fs::read(dir.join("combos.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -749,8 +1011,12 @@ impl App {
         let mut done = 0u64;
         // (What is done here reaches no file, no clipboard and no other program.)
         let act = ask["act"].as_bool().unwrap_or(false);
+        let snap = ask["snap"].as_bool().unwrap_or(false);
         let mut ids = BTreeSet::new();
         self.worker = worker::nowhere();
+        if snap && from == 0 {
+            self.snap_pictures(dir, &base);
+        }
         let mut mem: Vec<u32> = vec![];
         for seed in from..to {
             if Instant::now() > until {
@@ -758,7 +1024,7 @@ impl App {
             }
             let mut said = BTreeSet::new();
             // (A crash is told with its combination; what comes after it is not looked at.)
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if act { self.play(seed, &base, &mut ids) } else { self.combo(seed, &base) }));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if snap { self.drag_across(seed, &base, &mut ids) } else if act { self.play(seed, &base, &mut ids) } else { self.combo(seed, &base) }));
             let crashed = r.is_err();
             for (what, how) in r.unwrap_or_else(|_| vec![("IT CRASHED", "see the log".into())]) {
                 let e = found.entry(what).or_insert((0, seed, how));
@@ -783,7 +1049,7 @@ impl App {
         let v: Vec<Value> = found.iter().map(|(k, (n, seed, how))| json!({ "what": k, "in": n, "first": seed, "how": how })).collect();
         let _ = std::fs::write(dir.join("combos-found.json"), serde_json::to_vec_pretty(&json!({ "done": done, "parts": PARTS.load(std::sync::atomic::Ordering::Relaxed), "found": v, "mb": mem, "ids": ids })).unwrap_or_default());
         self.settings = base;
-        if act {
+        if act || snap {
             // (What it asked Windows for later is not waited for.)
             std::process::exit(0);
         }
