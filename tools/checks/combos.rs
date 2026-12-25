@@ -437,7 +437,7 @@ impl App {
                     ("az", "letterBar", json!(true)), ("az", "letterBar", json!(false)), ("az", "letterTags", json!(true)), ("search", "field", json!(false)), ("search", "field", json!(true)), ("search", "position", json!("top")),
                     ("search", "collapsed", json!(true)), ("search", "width", json!(5000.0)), ("search", "width", json!(0.0)), ("search", "hide", json!(true)), ("search", "hide", json!(false)), ("search", "results", json!(false)),
                     ("icons", "blend", json!(true)), ("icons", "blend", json!(false)), ("icons", "desktop", json!(true)), ("icons", "tint", json!("box")), ("select", "outline", json!("always")), ("select", "radius", json!(20.0)),
-                    ("extras", "smoothScroll", json!(false)), ("extras", "smoothScroll", json!(true)), ("extras", "snap", json!(false)), ("extras", "snap", json!(true)), ("extras", "rightClick", json!("press")), ("extras", "ctrlWheel", json!(true)), ("app", "undo", json!(null)),
+                    ("extras", "smoothScroll", json!(false)), ("extras", "smoothScroll", json!(true)), ("default", "applyAll", json!(true)), ("extras", "snap", json!(false)), ("extras", "snap", json!(true)), ("extras", "rightClick", json!("press")), ("extras", "ctrlWheel", json!(true)), ("app", "undo", json!(null)),
                     ("widget", "matchBoxes", json!(true)), ("widget", "sidebar.on", json!(true)), ("widget", "sidebar.on", json!(false)), ("widget", "sidebar.left", json!(true)), ("widget", "sidebar.pinned", json!(true)),
                     ("widget", "sidebar.pinned", json!(false)), ("widget", "add", json!("clock")), ("widget", "add", json!("todo")), ("pages", "enabled", json!(true)),
                 ]);

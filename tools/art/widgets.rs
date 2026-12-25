@@ -9,6 +9,8 @@ impl App {
             return Ok(());
         }
         let t = f["t"].as_f64().unwrap_or(0.0);
+        let pl = self.lang == deskboxes_i18n::Lang::Pl;
+        let word = |en: &'static str, polish: &'static str| if pl { polish } else { en };
         let path = |k: &str| std::path::PathBuf::from(f[k].as_str().unwrap_or(""));
         // A clip's frame says how far along its widget is (gallery.py, `story`); the still picture
         // says nothing.
@@ -23,8 +25,8 @@ impl App {
         self.wid.ai = ai::State::sample([num("a", 42.0), num("b", 28.0), num("c", 17.0), num("d", 61.0)]);
         self.wid.controls = controls::State::sample(num("volume", 64.0) as u8, num("brightness", 38.0) as u8);
         self.wid.screentime = screentime::State::sample(num("grown", 1.0));
-        self.wid.github = github::State::sample(num("grown", 1.0));
-        self.wid.clip = clip::State::sample(&path("picture"), num("copied", 0.0) > 0.0);
+        self.wid.github = github::State::sample(num("grown", 1.0), [word("Snap boxes to the grid", "Przyciąganie pól do siatki"), word("Release 2.4", "Wydanie 2.4")]);
+        self.wid.clip = clip::State::sample(&path("picture"), num("copied", 0.0) > 0.0, [word("Trail map and packing list for Saturday", "Mapa szlaku i lista rzeczy na sobotę"), word("Platform 4, 9:42", "Peron 4, 9:42")]);
         let sys = &mut self.wid.sys;
         *sys = Default::default();
         for i in 0..60 {
@@ -44,9 +46,9 @@ impl App {
                     let hour = |h: u32, temp, code| data::Hour { h, temp, code, day: (7..19).contains(&h), rain: if code > 50 { 60.0 } else { 0.0 } };
                     let day = |d, code, max, min| data::Day { date: (2026, 9, d), code, max, min, rain: 0.0 };
                     let (temp, code, by_day, text) = match num("weather", 0.0) as u8 {
-                        0 => (21.0, 2, true, "Partly sunny"),
-                        1 => (17.0, 63, true, "Rain"),
-                        _ => (12.0, 0, false, "Clear"),
+                        0 => (21.0, 2, true, word("Partly sunny", "Częściowo słonecznie")),
+                        1 => (17.0, 63, true, word("Rain", "Deszcz")),
+                        _ => (12.0, 0, false, word("Clear", "Bezchmurnie")),
                     };
                     let got = data::Weather {
                         temp,
@@ -101,7 +103,9 @@ impl App {
     }
 
     fn set_art_events(&mut self) {
+        let pl = self.lang == deskboxes_i18n::Lang::Pl;
+        let word = |en: &'static str, polish: &'static str| if pl { polish } else { en };
         let event = |date: &str, time: &str, title: &str| deskboxes_core::model::CalEvent { date: date.into(), time: time.into(), title: title.into(), yearly: false };
-        self.settings.calendar.events = vec![event("2026-10-16", "12:30", "Lunch with Ola"), event("2026-10-17", "", "Hiking trip"), event("2026-10-21", "18:00", "Concert")];
+        self.settings.calendar.events = vec![event("2026-10-16", "12:30", word("Lunch with Ola", "Obiad z Olą")), event("2026-10-17", "", word("Hiking trip", "Wycieczka w góry")), event("2026-10-21", "18:00", word("Concert", "Koncert"))];
     }
 }

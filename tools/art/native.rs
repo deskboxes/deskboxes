@@ -35,7 +35,7 @@ impl App {
                 key.clone(),
                 Item {
                     key,
-                    display_name: name.clone(),
+                    display_name: data["names"][name].as_str().unwrap_or(name).to_string(),
                     kind: ItemKind::File,
                     parsing_name: name.clone(),
                     ext: String::new(),

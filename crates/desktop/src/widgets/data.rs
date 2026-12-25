@@ -165,6 +165,18 @@ fn icu() -> Option<&'static (UOpen, USet, UGet, UClose)> {
 }
 
 static TZ_CACHE: OnceLock<Mutex<HashMap<String, (i64, Option<i64>)>>> = OnceLock::new();
+/// Whose dates and times: Windows' own region. (Pictures for Settings say theirs.)
+#[cfg(not(all(debug_assertions, feature = "settings-art")))]
+fn region() -> PCWSTR {
+    PCWSTR::null()
+}
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+fn region() -> PCWSTR {
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    PCWSTR(NAME.get_or_init(|| std::env::var("DBX_REGION").unwrap_or("en-US".into()).encode_utf16().chain([0]).collect()).as_ptr())
+}
+
 static LOCALE_CACHE: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();
 
 pub fn reset_tz() {
@@ -225,7 +237,7 @@ fn locale_info(t: u32) -> String {
         return s.clone();
     }
     let mut b = [0u16; 128];
-    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), t, Some(&mut b)) };
+    let n = unsafe { GetLocaleInfoEx(region(), t, Some(&mut b)) };
     let s = String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]);
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(t, s.clone());
     s
@@ -236,7 +248,7 @@ pub fn date_text(n: &Now, pat: &str) -> String {
     let st = n.st();
     let p = HSTRING::from(pat);
     let mut b = [0u16; 128];
-    let len = unsafe { GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&st), PCWSTR(p.as_ptr()), Some(&mut b), PCWSTR::null()) };
+    let len = unsafe { GetDateFormatEx(region(), ENUM_DATE_FORMATS_FLAGS(0), Some(&st), PCWSTR(p.as_ptr()), Some(&mut b), PCWSTR::null()) };
     cap(&String::from_utf16_lossy(&b[..(len.max(1) - 1) as usize]))
 }
 

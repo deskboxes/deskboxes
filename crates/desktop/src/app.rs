@@ -109,6 +109,8 @@ pub enum Notice {
 
 /// What Settings' Undo bar puts back: the last thing removed or reset there.
 pub enum SettingsUndo {
+    /// The default look applied to every box.
+    AllLooks,
     /// A sorting rule (the layout's own undo, while it is the next one).
     Rule,
     /// Box looks: the settings from before.
@@ -132,6 +134,7 @@ pub fn undo_names(what: &str) -> Option<(S, S, S)> {
         "widget" => (S::UndoBarWidget, S::UndoRemoveWidget, S::RedoRemoveWidget),
         "tab" => (S::UndoBarTab, S::UndoRemoveTab, S::RedoRemoveTab),
         "rule" => (S::UndoBarRule, S::UndoRemoveRule, S::RedoRemoveRule),
+        "looks" => (S::UndoBarLooks, S::UndoLooks, S::RedoLooks),
         _ => return None,
     })
 }
@@ -6237,11 +6240,18 @@ impl App {
             ("default", "applyAll") => {
                 let st = self.settings.default_style.clone();
                 // Every page's boxes (one undo step).
+                let was = self.layout.clone();
                 self.change_layout(|l, _| {
                     for b in l.boxes.iter_mut().chain(l.parked.values_mut().flat_map(|c| std::sync::Arc::make_mut(c).boxes.iter_mut())) {
                         b.apply_style_to_all(&st);
                     }
                 });
+                // (Every box's own colors at one click: the way back shows at once, there and here.)
+                if self.layout != was {
+                    self.hist.label_last("looks");
+                    self.offer_undo("looks");
+                    self.offer_settings_undo(SettingsUndo::AllLooks);
+                }
                 self.send_settings(false, None);
             }
             ("default", _) => {
@@ -7537,6 +7547,12 @@ impl App {
     fn settings_undo_now(&mut self) {
         let Some(u) = self.settings_undo.take() else { return };
         match u {
+            SettingsUndo::AllLooks => {
+                if self.hist.next_label(true) == Some("looks") {
+                    self.undo();
+                    self.send_settings(false, None);
+                }
+            }
             SettingsUndo::Rule => {
                 if self.hist.next_label(true) == Some("rule") {
                     self.undo();
