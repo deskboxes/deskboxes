@@ -390,6 +390,7 @@ namespace dbx
 
         // One settings card: optional glyph, title and description on the left, control right (on
         // a narrow page a wide control goes under the text, see Reflow).
+        // `glyph`: a glyph, or markup of its own (a service's logo: `Logo`).
         // `descName`: the description's name, so a new one is set in place (see SyncValues).
         std::wstring Card(const std::wstring& glyph, const std::wstring& title, const std::wstring& desc, const std::wstring& control, const std::wstring& descName = L"")
         {
@@ -403,7 +404,8 @@ namespace dbx
                              L"<Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>";
             const bool locked = !g_need.empty();
             const std::wstring gray = locked ? L" Foreground=\"{ThemeResource TextFillColorDisabledBrush}\"" : L"";
-            if (!glyph.empty()) x += L"<FontIcon Glyph=\"" + glyph + L"\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"" + gray + L"/>";
+            if (glyph.starts_with(L"<")) x += glyph;
+            else if (!glyph.empty()) x += L"<FontIcon Glyph=\"" + glyph + L"\" FontSize=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\"" + gray + L"/>";
             x += L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"" + title + L"\" TextWrapping=\"Wrap\"" + gray + L"/>";
             if (!desc.empty() || !descName.empty())
                 x += L"<TextBlock" + (descName.empty() ? std::wstring() : L" x:Name=\"" + descName + L"\"") + L" Text=\"" + desc + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\"" + gray + L"/>";
@@ -417,6 +419,18 @@ namespace dbx
                 named = L"<ContentControl IsEnabled=\"False\" IsTabStop=\"False\"" + gray + L">" + named + L"</ContentControl>";
             x += L"</StackPanel><Grid Grid.Column=\"2\" VerticalAlignment=\"Center\" HorizontalAlignment=\"Right\">" + named + L"</Grid></Grid></Border>";
             return x;
+        }
+
+        // An AI service's own logo as a card's icon, as large as a glyph. (The shapes the widget draws,
+        // `CLAUDE_LOGO` and `CODEX_CLOUD` in widgets/ai.rs, each number apart for XAML's reader.)
+        std::wstring Logo(bool claude)
+        {
+            const std::wstring at = L"<Viewbox Width=\"20\" Height=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\" AutomationProperties.AccessibilityView=\"Raw\"" + std::wstring(g_need.empty() ? L"" : L" Opacity=\"0.4\"") + L">";
+            if (claude)
+                return at + L"<Canvas Width=\"24\" Height=\"24\"><Path Fill=\"#D97757\" Data=\"F1 m4.7144 15.9555 4.7174 -2.6471 .079 -.2307 -.079 -.1275h-.2307l-.7893 -.0486 -2.6956 -.0729 -2.3375 -.0971 -2.2646 -.1214 -.5707 -.1215 -.5343 -.7042 .0546 -.3522 .4797 -.3218 .686 .0608 1.5179 .1032 2.2767 .1578 1.6514 .0972 2.4468 .255h.3886l.0546 -.1579 -.1336 -.0971 -.1032 -.0972L6.973 9.8356l-2.55 -1.6879 -1.3356 -.9714 -.7225 -.4918 -.3643 -.4614 -.1578 -1.0078 .6557 -.7225 .8803 .0607 .2246 .0607 .8925 .686 1.9064 1.4754 2.4893 1.8336 .3643 .3035 .1457 -.1032 .0182 -.0728 -.164 -.2733 -1.3539 -2.4467 -1.445 -2.4893 -.6435 -1.032 -.17 -.6194c-.0607 -.255 -.1032 -.4674 -.1032 -.7285L6.287 .1335 6.6997 0l.9957 .1336 .419 .3642 .6192 1.4147 1.0018 2.2282 1.5543 3.0296 .4553 .8985 .2429 .8318 .091 .255h.1579v-.1457l.1275 -1.706 .2368 -2.0947 .2307 -2.6957 .0789 -.7589 .3764 -.9107 .7468 -.4918 .5828 .2793 .4797 .686 -.0668 .4433 -.2853 1.8517 -.5586 2.9021 -.3643 1.9429h.2125l.2429 -.2429 .9835 -1.3053 1.6514 -2.0643 .7286 -.8196 .85 -.9046 .5464 -.4311h1.0321l.759 1.1293 -.34 1.1657 -1.0625 1.3478 -.8804 1.1414 -1.2628 1.7 -.7893 1.36 .0729 .1093 .1882 -.0183 2.8535 -.607 1.5421 -.2794 1.8396 -.3157 .8318 .3886 .091 .3946 -.3278 .8075 -1.967 .4857 -2.3072 .4614 -3.4364 .8136 -.0425 .0304 .0486 .0607 1.5482 .1457 .6618 .0364h1.621l3.0175 .2247 .7892 .522 .4736 .6376 -.079 .4857 -1.2142 .6193 -1.6393 -.3886 -3.825 -.9107 -1.3113 -.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314 .1275 .5768 -.3218 .4554 -.34 -.0486 -2.2039 -1.6575 -.85 -.7468 -1.9246 -1.621h-.1275v.17l.4432 .6496 2.3436 3.5214 .1214 1.0807 -.17 .3521 -.6071 .2125 -.6679 -.1214 -1.3721 -1.9246L14.38 17.959l-1.1414 -1.9428 -.1397 .079 -.674 7.2552 -.3156 .3703 -.7286 .2793 -.6071 -.4614 -.3218 -.7468 .3218 -1.4753 .3886 -1.9246 .3157 -1.53 .2853 -1.9004 .17 -.6314 -.0121 -.0425 -.1397 .0182 -1.4328 1.9672 -2.1796 2.9446 -1.7243 1.8456 -.4128 .164 -.7164 -.3704 .0667 -.6618 .4008 -.5889 2.386 -3.0357 1.4389 -1.882 .929 -1.0868 -.0062 -.1579h-.0546l-6.3385 4.1164 -1.1293 .1457 -.4857 -.4554 .0608 -.7467 .2307 -.2429 1.9064 -1.3114Z\"/></Canvas></Viewbox>";
+            return at + L"<Canvas Width=\"18\" Height=\"18\"><Canvas Canvas.Left=\"-3\" Canvas.Top=\"-3\"><Path Data=\"F1 M9.064 3.344a4.6 4.6 0 0 1 2.285 -.312q1.5 .173 2.673 1.275 .016 .015 .037 .021a.1 .1 0 0 0 .043 0 4.55 4.55 0 0 1 3.046 .275l.047 .022 .116 .057a4.58 4.58 0 0 1 2.188 2.399q.313 .765 .315 1.595a4.2 4.2 0 0 1 -.134 1.223 .12 .12 0 0 0 .03 .115q.89 .91 1.183 2.17 .433 2.138 -.887 3.854l-.136 .166a4.55 4.55 0 0 1 -2.201 1.388 .12 .12 0 0 0 -.081 .076c-.191 .551 -.383 1.023 -.74 1.494 -.9 1.187 -2.222 1.846 -3.711 1.838q-1.78 -.009 -3.157 -1.302a.11 .11 0 0 0 -.105 -.024c-.388 .125 -.78 .143 -1.204 .138a4.44 4.44 0 0 1 -1.945 -.466 4.54 4.54 0 0 1 -1.61 -1.335c-.152 -.202 -.303 -.392 -.414 -.617a6 6 0 0 1 -.37 -.961 4.6 4.6 0 0 1 -.014 -2.298 .1 .1 0 0 0 .006 -.056 .1 .1 0 0 0 -.027 -.048 4.5 4.5 0 0 1 -1.034 -1.651 3.9 3.9 0 0 1 -.251 -1.192 5.2 5.2 0 0 1 .141 -1.6Q3.659 7.92 5.086 6.97q.318 -.212 .601 -.33a6 6 0 0 1 .646 -.227 .1 .1 0 0 0 .065 -.066 4.5 4.5 0 0 1 .829 -1.615 4.54 4.54 0 0 1 1.837 -1.388z\"><Path.Fill>"
+                        L"<LinearGradientBrush StartPoint=\"0,0\" EndPoint=\"0,1\"><GradientStop Color=\"#B1A7FF\"/><GradientStop Color=\"#7A9DFF\" Offset=\"0.5\"/><GradientStop Color=\"#3941FF\" Offset=\"1\"/></LinearGradientBrush>"
+                        L"</Path.Fill></Path><Path Fill=\"White\" Data=\"F1 M12.546 13.909a.637 .637 0 0 0 0 1.272h3.636a.637 .637 0 1 0 0 -1.272zM8.462 9.23a.637 .637 0 0 0 -1.106 .631l1.272 2.224 -1.266 2.136a.636 .636 0 1 0 1.095 .649l1.454 -2.455a.64 .64 0 0 0 .005 -.64z\"/></Canvas></Canvas></Viewbox>";
         }
 
         std::wstring Section(const std::wstring& title)
@@ -1706,10 +1720,10 @@ namespace dbx
                     const bool claude = flag(L"aiClaudeFound", false), codex = flag(L"aiCodexFound", false);
                     {
                         Need need(!claude, Str(L"wClaudeSignIn"));
-                        x += Card(L"&#xE99A;", Str(L"wClaudeAllow"), claude ? Str(L"wClaudeConsent") : L"", Toggle(p + L"AiClaude", claude && flag(L"aiClaude", true)));
+                        x += Card(Logo(true), Str(L"wClaudeAllow"), claude ? Str(L"wClaudeConsent") : L"", Toggle(p + L"AiClaude", claude && flag(L"aiClaude", true)));
                     }
                     Need need(!codex, Str(L"wCodexSignIn"));
-                    x += Card(L"&#xE99A;", Str(L"wCodexAllow"), codex ? Str(L"wCodexConsent") : L"", Toggle(p + L"AiCodex", codex && flag(L"aiCodex", true)));
+                    x += Card(Logo(false), Str(L"wCodexAllow"), codex ? Str(L"wCodexConsent") : L"", Toggle(p + L"AiCodex", codex && flag(L"aiCodex", true)));
                 }
                 else if (kind == L"controls")
                 {
