@@ -8,6 +8,7 @@
 #include "MenuOpacity.h"
 #include "Ipc.h"
 #include "Log.h"
+#include "Clip.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -2926,7 +2927,7 @@ namespace dbx
             bool anim = HasClip(clip);
             // With a clip, the picture is its first frame and is loaded at its own size (448 wide
             // on a tile, 1280 on a page), as the clip's frames are, so both are scaled the same
-            // way (see ClipDevice); without, Windows loads it at the size it shows at.
+            // way (see ClipState); without, Windows loads it at the size it shows at.
             std::wstring decode = !anim ? L"" : name.rfind(L"t_", 0) == 0 ? L" DecodePixelWidth=\"448\"" : L" DecodePixelWidth=\"1280\"";
             auto img = [&](const wchar_t* theme, const std::wstring& file)
             { return std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\"><BitmapImage x:Key=\"Pic\" UriSource=\"ms-appx:///settings/" + file + L".jpg\"" + decode + L"/></ResourceDictionary>"; };
@@ -5663,137 +5664,43 @@ namespace dbx
             return u;
         }
 
-        // The feature clips. A player's own video element drew its video in a way of its own
-        // (softer than the picture over it, half a pixel off, and a first play off its place
-        // until half a second in), so the switch from picture to video showed. So the player
-        // only decodes (a frame server), each frame is copied out at the clip's own size and
-        // shown as an image in the same kind of brush as the picture, which is loaded at its
-        // own size too (DecodePixelWidth in Pic): both are scaled the same way, and the picture,
-        // which is the clip's first frame (tools/art/previews.py), and that frame look the same.
-
-        // (From windows.graphics.directx.direct3d11.interop.h, whose ABI namespace Windows clashes
-        // with winrt's in this project's other files.)
-        extern "C" HRESULT __stdcall CreateDirect3D11SurfaceFromDXGISurface(IDXGISurface* dgxiSurface, void** graphicsSurface);
-
-        // The device the frames are copied on (one for all clips; the players use it from their
-        // own threads); another once it is gone (a graphics driver updated or reset).
-        std::mutex g_clipDevLock;
-        winrt::com_ptr<ID3D11Device> g_clipDev;
-        winrt::Microsoft::UI::Dispatching::DispatcherQueueController g_clipThread{ nullptr };
-
-        winrt::com_ptr<ID3D11Device> ClipDevice()
-        {
-            std::lock_guard<std::mutex> l(g_clipDevLock);
-            if (g_clipDev && FAILED(g_clipDev->GetDeviceRemovedReason()))
-            {
-                Log(L"settings: the clips' graphics device is gone (0x%08X); another is made", (unsigned)g_clipDev->GetDeviceRemovedReason());
-                g_clipDev = nullptr;
-            }
-            for (auto type : { D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP })
-            {
-                if (g_clipDev) break;
-                if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, g_clipDev.put(), nullptr, nullptr)))
-                    if (auto mt = g_clipDev.try_as<ID3D10Multithread>()) mt->SetMultithreadProtected(TRUE);
-            }
-            return g_clipDev;
-        }
-
-        // A surface of the clip's size that a frame is copied to.
-        winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface ClipSurface(winrt::com_ptr<ID3D11Device> const& dev, UINT w, UINT h)
-        {
-            if (!dev || !w || !h) return nullptr;
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width = w;
-            d.Height = h;
-            d.MipLevels = 1;
-            d.ArraySize = 1;
-            d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            d.SampleDesc.Count = 1;
-            d.Usage = D3D11_USAGE_DEFAULT;
-            d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            winrt::com_ptr<ID3D11Texture2D> tex;
-            if (FAILED(dev->CreateTexture2D(&d, nullptr, tex.put()))) return nullptr;
-            winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface s{ nullptr };
-            if (FAILED(CreateDirect3D11SurfaceFromDXGISurface(tex.as<IDXGISurface>().get(), winrt::put_abi(s)))) return nullptr;
-            return s;
-        }
+        // The feature clips (Clip.h). Each frame is shown as an image in the same kind of brush as the
+        // picture over it, which is loaded at its own size too (DecodePixelWidth in Pic): both are
+        // scaled the same way, and the picture, which is the clip's first frame
+        // (tools/art/previews.py), and that frame look the same. (A player's own video element drew
+        // its video softer than the picture and half a pixel off, so the switch showed.)
 
         // A clip on its element (Clip_KEY in Pic: a Border whose ImageBrush shows the frames) and
         // the picture over it (Still_KEY), which fades once the clip shows its first frame and
-        // comes back when it stops. Polled, as a frame shows apart from the player's state. The
-        // timer is kept here: a timer nothing holds is released at once and never ticks.
-        // What the player's own threads use of a clip. (Nothing of XAML: the last to let go of it
-        // may be one of them, and XAML's objects belong to the window's thread.)
-        struct ClipFrames
+        // comes back when it stops. The timer is kept here: a timer nothing holds is released at
+        // once and never ticks.
+        // The images clips are shown in, used again from clip to clip: WinUI keeps the graphics memory
+        // of one written to many times (some 25 MB) even when the image itself is gone, so with a new
+        // one for each visit to a page it grew by that with every visit.
+        // (Held by whoever shows one; free again when the last of them lets go.)
+        using ClipImage = std::shared_ptr<mux::Media::Imaging::WriteableBitmap>;
+        std::vector<ClipImage> g_clipImages;
+
+        ClipImage TakeClipImage(int w, int h)
         {
-            std::mutex lock;                                   // of the surface, its size and device
-            winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface surface{ nullptr };
-            winrt::com_ptr<ID3D11Device> dev;
-            UINT w = 0, h = 0;                                 // known once the clip is open
-            winrt::Microsoft::UI::Dispatching::DispatcherQueue queue{ nullptr };
-            // A frame being copied, and which play (`play`, counted up by each start) the frame on
-            // show is from.
-            std::atomic<bool> busy{ false };
-            std::atomic<int> play{ 0 };
-            std::atomic<int> shownPlay{ -1 };
-            std::atomic<bool> told{ false };                   // that a frame could not be shown
-
-            // The surface for a clip of the size known, made (anew when its device is gone).
-            bool Surface()
-            {
-                std::lock_guard<std::mutex> l(lock);
-                if (!w || !h) return true;
-                if (surface && SUCCEEDED(dev->GetDeviceRemovedReason())) return true;
-                surface = nullptr;
-                dev = ClipDevice();
-                surface = ClipSurface(dev, w, h);
-                return surface != nullptr;
-            }
-
-            void Trouble(winrt::hresult_error const& e)
-            {
-                if (!told.exchange(true)) Log(L"settings: a clip's frame could not be shown: 0x%08X %s", (unsigned)e.code().value, e.message().c_str());
-            }
-        };
-
-        // The thread the players are made and ended on. One that was playing takes 0.3 s to end
-        // (on the dev PC), and a new one waits for it: on the window's thread each page with a
-        // clip that was left held up the one coming in for as long. (One thread, with a message
-        // loop, for all: each player made on a pool's thread left a window behind.)
-        bool OnClipThread(std::function<void()> work)
-        {
-            return Guarded(L"a clip", [&]
-                {
-                    if (!g_clipThread) g_clipThread = winrt::Microsoft::UI::Dispatching::DispatcherQueueController::CreateOnDedicatedThread();
-                    g_clipThread.DispatcherQueue().TryEnqueue([work] { Guarded(L"a clip", work); });
-                });
-        }
-
-        void CloseClip(winrt::Windows::Media::Playback::MediaPlayer const& mp)
-        {
-            if (!mp) return;
-            OnClipThread([mp]
-                {
-                    mp.Source(nullptr);
-                    mp.Close();
-                });
+            for (auto& o : g_clipImages)
+                if (o.use_count() == 1 && o->PixelWidth() == w && o->PixelHeight() == h) return o;
+            g_clipImages.push_back(std::make_shared<mux::Media::Imaging::WriteableBitmap>(w, h));
+            return g_clipImages.back();
         }
 
         struct ClipState
         {
             bool enabled = true;
             bool want = false;
-            bool loading = false;                              // its player is being made
             bool revealed = false;                             // first frame of this play was shown
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer clear{ nullptr };   // see Release
             winrt::event_token clearTick{};
             winrt::weak_ref<mux::UIElement> still;
             winrt::weak_ref<mux::UIElement> player;
-            winrt::Windows::Media::Playback::MediaPlayer mp{ nullptr };
-            winrt::event_token opened{}, frame{}, failed{};
-            mux::Media::Imaging::SoftwareBitmapSource frames{ nullptr };
-            std::shared_ptr<ClipFrames> fr = std::make_shared<ClipFrames>();
+            std::shared_ptr<ClipPlayer> mp;
+            ClipImage frames;
 
             void Cover(bool on)
             {
@@ -5808,29 +5715,21 @@ namespace dbx
                     {
                         Cover(true);
                         if (timer) timer.Stop();
-                        if (mp) mp.Pause();
+                        if (mp) mp->Pause();
                     });
             }
 
-            // Stopped, and its player, its file and its threads let go of.
+            // Stopped, and its player, its file and its thread let go of.
             void Release()
             {
                 Stop();
-                if (mp)
-                    Guarded(L"closing a clip", [&]
-                        {
-                            mp.VideoFrameAvailable(frame);
-                            mp.MediaOpened(opened);
-                            mp.MediaFailed(failed);
-                        });
-                CloseClip(mp);
-                loading = false;
                 mp = nullptr;
                 // Its last frame stays until the picture has faded back over it: cleared at once
                 // (another tile's clip starting released this one), the tile showed bare gray
                 // for the fade.
                 Guarded(L"clearing a clip's frame", [&]
                 {
+                    if (!frames) return;
                     if (auto border = player.get().try_as<muxc::Border>())
                         if (auto brush = border.Background().try_as<mux::Media::ImageBrush>())
                         {
@@ -5845,21 +5744,16 @@ namespace dbx
                                     // go after the fade, even if the tile has already started again.
                                     auto outgoing = std::move(old);
                                     t.Stop();
-                                    if (auto b = wb.get(); b && b.ImageSource() == outgoing) b.ImageSource(nullptr);
+                                    if (auto b = wb.get(); b && b.ImageSource() == *outgoing) b.ImageSource(nullptr);
                                 }));
                             clear.Start();
                         }
                 });
                 frames = nullptr;
-                // (A frame still on its way keeps its own.)
-                auto next = std::make_shared<ClipFrames>();
-                next->play = fr->play.load();
-                fr = std::move(next);
             }
         };
 
-        // The clips with a player, the one used last at the end. A player holds its file decoded
-        // and some ten threads: keep only the most recent one so hovering tiles stays light.
+        // The clips with a player, the one used last at the end: only that one keeps it.
         std::vector<std::weak_ptr<ClipState>> g_clips;
         constexpr size_t kClipsKept = 1;
 
@@ -5876,33 +5770,28 @@ namespace dbx
             }
         }
 
-        // The window closed: release players, D3D11 clip device, and dedicated clip thread.
+        // The window closed.
         void ReleaseClips()
         {
             for (auto const& w : std::exchange(g_clips, {}))
                 if (auto c = w.lock()) c->Release();
-            {
-                std::lock_guard<std::mutex> l(g_clipDevLock);
-                g_clipDev = nullptr;
-            }
-            if (auto old = std::exchange(g_clipThread, nullptr))
-                Guarded(L"stopping clip thread", [&] { old.ShutdownQueueAsync(); });
+            g_clipImages.clear();
         }
 
-        // Called on the UI thread when the first rendered frame of `play` lands on the element:
-        // show the video underneath and fade out the still image after a single 60 ms beat (no polling).
-        void RevealOnFrame(std::weak_ptr<ClipState> ws, int play)
+        // The first frame of this play is on the element: show it and fade out the still picture
+        // over it after a single 60 ms beat (no polling).
+        void RevealClip(std::shared_ptr<ClipState> const& st)
         {
-            auto st = ws.lock();
-            if (!st || !st->want || st->revealed || st->fr->play != play) return;
             st->revealed = true;
-            if (auto p = st->player.get()) p.Opacity(1.0);
+            auto p = st->player.get();
+            if (!p) return;
+            p.Opacity(1.0);
             if (!st->timer)
             {
-                st->timer = st->fr->queue.CreateTimer();
+                st->timer = p.DispatcherQueue().CreateTimer();
                 st->timer.Interval(std::chrono::milliseconds(60));
                 st->timer.IsRepeating(false);
-                st->timer.Tick(Here([ws](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const& t, auto&&)
+                st->timer.Tick(Here([ws = std::weak_ptr<ClipState>(st)](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const& t, auto&&)
                     {
                         t.Stop();
                         auto st = ws.lock();
@@ -5913,145 +5802,47 @@ namespace dbx
             st->timer.Start();
         }
 
-        // The player's frame, copied out and put on the clip's element (one at a time; a frame
-        // that comes meanwhile is skipped). On one of the player's threads: `ws` is for the
-        // window's alone.
-        void ShowFrame(winrt::Windows::Media::Playback::MediaPlayer const& mp, std::weak_ptr<ClipFrames> wf, std::weak_ptr<ClipState> ws)
+        // A frame of the player is there: onto the clip's element.
+        void ShowFrame(std::shared_ptr<ClipState> const& st)
         {
-            namespace wgi = winrt::Windows::Graphics::Imaging;
-            using winrt::Windows::Foundation::AsyncStatus;
-            auto f = wf.lock();
-            if (!f || f->busy.exchange(true)) return;
-            auto done = [wf] { if (auto f = wf.lock()) f->busy = false; };
-            try
-            {
-                winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface surface{ nullptr };
-                {
-                    std::lock_guard<std::mutex> l(f->lock);
-                    surface = f->surface;
-                }
-                if (!surface) { done(); return; }
-                int play = f->play;
-                mp.CopyFrameToVideoSurface(surface);
-                auto copy = wgi::SoftwareBitmap::CreateCopyFromSurfaceAsync(surface, wgi::BitmapAlphaMode::Premultiplied);
-                copy.Completed([ws, wf, play, done](auto const& op, AsyncStatus status)
-                    {
-                        auto f = wf.lock();
-                        if (!f) return;
-                        try
-                        {
-                            if (status != AsyncStatus::Completed) throw winrt::hresult_error(op.ErrorCode());
-                            auto bmp = op.GetResults();
-                            bool queued = f->queue.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [ws, wf, play, bmp, done]
-                                {
-                                    auto st = ws.lock();
-                                    auto f = wf.lock();
-                                    // (Released meanwhile, perhaps with another player since.)
-                                    if (!st || !f || st->fr != f || !st->frames) { done(); return; }
-                                    try
-                                    {
-                                        st->frames.SetBitmapAsync(bmp).Completed([ws, wf, play, done](auto&&, AsyncStatus s)
-                                            {
-                                                if (auto f = wf.lock(); f && s == AsyncStatus::Completed)
-                                                {
-                                                    if (f->shownPlay.exchange(play) != play && f->queue)
-                                                        f->queue.TryEnqueue([ws, play] { RevealOnFrame(ws, play); });
-                                                }
-                                                done();
-                                            });
-                                    }
-                                    catch (winrt::hresult_error const& e) { f->Trouble(e); done(); }
-                                });
-                            if (!queued) done();
-                        }
-                        catch (winrt::hresult_error const& e) { f->Trouble(e); done(); }
-                    });
-            }
-            catch (winrt::hresult_error const& e) { f->Trouble(e); done(); }
+            auto border = st->player.get().try_as<muxc::Border>();
+            auto brush = border ? border.Background().try_as<mux::Media::ImageBrush>() : nullptr;
+            if (!brush || !st->mp) return;
+            int w = 0, h = 0, play = 0;
+            st->mp->Size(w, h);
+            if (!w || !h) return;
+            if (!st->frames || st->frames->PixelWidth() != w || st->frames->PixelHeight() != h) st->frames = TakeClipImage(w, h);
+            auto px = st->frames->PixelBuffer();
+            if (!st->mp->Take(px.data(), px.Length(), play) || play != st->mp->Played()) return;
+            st->frames->Invalidate();
+            if (brush.ImageSource() != *st->frames) brush.ImageSource(*st->frames);
+            if (st->want && !st->revealed) RevealClip(st);
         }
 
-        // Its player (from the beginning, if it played before).
-        void PlayClip(const std::wstring& clip, std::shared_ptr<ClipState> st)
+        // Its player, from the beginning.
+        void PlayClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
         {
-            ClipUsed(st);
-            Guarded(clip.c_str(), [&]
-                {
-                    st->revealed = false;
-                    ++st->fr->play;
-                    // (Its graphics device may have gone since the last play.)
-                    if (!st->fr->Surface()) Log(L"settings: clip %s: no surface", clip.c_str());
-                    auto s = st->mp.PlaybackSession();
-                    if (s.Position() > std::chrono::milliseconds(0))
-                        s.Position(std::chrono::seconds(0));
-                    st->mp.Play();
-                });
-        }
-
-        // The clip's player is made (paused, at the start), and played if it is still wanted.
-        void LoadClip(mux::FrameworkElement const& e, const std::wstring& clip, std::shared_ptr<ClipState> st)
-        {
-            namespace wmp = winrt::Windows::Media::Playback;
-            std::wstring file = ExeDir() + L"\\settings\\" + clip + (e.ActualTheme() == mux::ElementTheme::Light ? L"_l" : L"") + L".mp4";
-            if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) { st->Stop(); return; }
-            auto brush = e.try_as<muxc::Border>() ? e.as<muxc::Border>().Background().try_as<mux::Media::ImageBrush>() : nullptr;
-            if (!brush) return;
-            st->fr->queue = e.DispatcherQueue();
-            st->frames = mux::Media::Imaging::SoftwareBitmapSource();
-            brush.ImageSource(st->frames);
-            std::weak_ptr<ClipState> ws = st;
-            std::weak_ptr<ClipFrames> wf = st->fr;
-            auto make = [ws, wf, clip, file, queue = st->fr->queue]
+            if (!st->mp)
             {
-                wmp::MediaPlayer mp{ nullptr };
-                winrt::event_token opened{}, frame{}, failed{};
-                bool made = Guarded(clip.c_str(), [&]
+                std::wstring file = ExeDir() + L"\\settings\\" + clip + (e.ActualTheme() == mux::ElementTheme::Light ? L"_l" : L"") + L".mp4";
+                if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return st->Stop();
+                // (On its thread: nothing of XAML there but the queue. The last to let go of the
+                // state must be the window's thread, so only a weak one goes along.)
+                st->mp = ClipPlayer::Open(file, g.hwnd, [queue = e.DispatcherQueue(), ws = std::weak_ptr<ClipState>(st)]
                     {
-                        mp = wmp::MediaPlayer();
-                        mp.CommandManager().IsEnabled(false);
-                        mp.IsMuted(true);
-                        mp.IsLoopingEnabled(true);
-                        mp.AutoPlay(false);
-                        mp.IsVideoFrameServerEnabled(true);
-                        failed = mp.MediaFailed([clip](auto&&, wmp::MediaPlayerFailedEventArgs const& f)
-                            { Log(L"settings: clip %s failed (%d, 0x%08X): %s", clip.c_str(), (int)f.Error(), (unsigned)f.ExtendedErrorCode().value, f.ErrorMessage().c_str()); });
-                        opened = mp.MediaOpened([wf, clip](wmp::MediaPlayer const& m, auto&&)
+                        Guarded(L"asking for a clip's frame", [&]
                             {
-                                auto f = wf.lock();
-                                if (!f) return;
-                                Guarded(clip.c_str(), [&]
+                                queue.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [ws]
                                     {
-                                        auto s = m.PlaybackSession();
-                                        {
-                                            std::lock_guard<std::mutex> l(f->lock);
-                                            f->w = s.NaturalVideoWidth();
-                                            f->h = s.NaturalVideoHeight();
-                                        }
-                                        if (!f->Surface()) Log(L"settings: clip %s: no surface for %ux%u", clip.c_str(), f->w, f->h);
+                                        if (auto st = ws.lock()) Guarded(L"a clip's frame", [&] { ShowFrame(st); });
                                     });
                             });
-                        frame = mp.VideoFrameAvailable([wf, ws](wmp::MediaPlayer const& m, auto&&) { ShowFrame(m, wf, ws); });
-                        mp.Source(winrt::Windows::Media::Core::MediaSource::CreateFromUri(winrt::Windows::Foundation::Uri(FileUri(file))));
                     });
-                if (!made) { CloseClip(mp); mp = nullptr; }
-                bool queued = queue.TryEnqueue([=]
-                    {
-                        auto st = ws.lock();
-                        // (Not wanted any more: released meanwhile.)
-                        if (!st || st->fr != wf.lock()) return CloseClip(mp);
-                        st->loading = false;
-                        st->mp = mp;
-                        st->opened = opened;
-                        st->frame = frame;
-                        st->failed = failed;
-                        // Leaving while the player was being created bypasses
-                        // PlayClip and therefore the one-player eviction list.
-                        if (mp && st->want && g.window) PlayClip(clip, st);
-                        else st->Release();
-                    });
-                if (!queued) CloseClip(mp);
-            };
-            st->loading = OnClipThread(make);
-            if (!st->loading) st->Release();
+                if (!st->mp) return st->Stop();
+            }
+            ClipUsed(st);
+            st->revealed = false;
+            st->mp->Play();
         }
 
         // Start (or restart from the beginning) a feature's clip on its element; see WireClip.
@@ -6068,8 +5859,7 @@ namespace dbx
             }
             st->want = true;
             st->Cover(true);
-            if (st->mp) PlayClip(clip, st);
-            else if (!st->loading) Guarded(clip.c_str(), [&] { LoadClip(e, clip, st); });
+            Guarded(clip.c_str(), [&] { PlayClip(e, clip, st); });
         }
 
         // A feature's clip (see Pic), muted and looping under the picture, which is its first

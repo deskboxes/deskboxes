@@ -73,7 +73,9 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>d3d11.lib;shell32.lib;ole32.lib;oleaut32.lib;user32.lib;advapi32.lib;gdi32.lib;shlwapi.lib;propsys.lib;comctl32.lib;uxtheme.lib;dwmapi.lib;shcore.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- (Not in Windows' N editions: loaded with the first clip, Clip.cpp.) -->
+      <DelayLoadDLLs>mfplat.dll;mfreadwrite.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <AdditionalDependencies>delayimp.lib;mfplat.lib;mfreadwrite.lib;mfuuid.lib;shell32.lib;ole32.lib;oleaut32.lib;user32.lib;advapi32.lib;gdi32.lib;shlwapi.lib;propsys.lib;comctl32.lib;uxtheme.lib;dwmapi.lib;shcore.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'"><ClCompile><PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile></ItemDefinitionGroup>
@@ -110,6 +112,7 @@
     <ClCompile Include="MenuView.cpp" />
     <ClCompile Include="Ipc.cpp" />
     <ClCompile Include="Settings.cpp" />
+    <ClCompile Include="Clip.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>
