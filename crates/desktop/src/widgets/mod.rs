@@ -612,7 +612,8 @@ impl App {
             Bg::None => (auto, false, 0.0, 0.0),
         } };
         let weather = w.kind == "weather" && bg != Bg::None && self.weather_of(w).0.is_some();
-        let sky = w.kind == "weather" && bg != Bg::None && weather::colors(w);
+        // (Without a place there is no sky yet: glass, as every other empty widget.)
+        let sky = w.kind == "weather" && bg != Bg::None && weather::colors(w) && weather::key_of(w).is_some();
         let album = w.kind == "media" && bg != Bg::None && media::art_backdrop(w);
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
         let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
