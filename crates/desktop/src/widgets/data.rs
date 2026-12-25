@@ -709,6 +709,9 @@ pub fn pictures_dir() -> PathBuf {
 
 /// Open a file as a double-click in Explorer does.
 pub fn open_file(p: &Path) {
+    if deskboxes_shell::not_opened(&p.display().to_string()) {
+        return;
+    }
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let f = HSTRING::from(p.as_os_str());
