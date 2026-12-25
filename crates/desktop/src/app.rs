@@ -227,8 +227,20 @@ pub const TAB_ANIM_S: f32 = 0.16;
 /// A name field fading in.
 pub const EDIT_FADE_S: f32 = 0.12;
 pub const TAB_COLOR_S: f32 = 0.22;
-/// Pointer rest before a hover prefetch, ms.
-const HOVER_PREFETCH_MS: u32 = 150;
+/// A hover prefetch: once the pointer has stood on an item this long (ms), or been on it so long at
+/// all. (One only passing over builds nothing: each is a tenth of a second of the shell's work.)
+const HOVER_STILL_MS: u32 = 40;
+const HOVER_PREFETCH_MS: u64 = 150;
+/// Moved less than this (px) between two looks, it stands.
+const HOVER_STILL_PX: i32 = 6;
+
+fn cursor_pos() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
+}
 
 static HEADER_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x41F0_0000); // 30.0
 static RADIUS_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4100_0000); // 8.0
@@ -661,6 +673,8 @@ pub struct App {
     pub fixture_screens: String,
     pub sel: Selection,
     pub hover: Option<ItemKey>,
+    /// Since when it is the one pointed at, and where the pointer was when last looked at.
+    hover_since: (Instant, POINT),
     pub drag: Drag,
     pub scroll: HashMap<u32, f32>,
     pub labels: FastMap<(ItemKey, bool, i32), TextLayout>,
@@ -1793,6 +1807,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         fixture_screens,
         sel: Selection::default(),
         hover: None,
+        hover_since: (Instant::now(), POINT::default()),
         drag: Drag::None,
         scroll: HashMap::new(),
         labels: Default::default(),
@@ -6519,6 +6534,16 @@ impl App {
     /// several selected other than the focused one was built only at the press. The same menu
     /// asked for again is not sent (`send_prefetch`).
     fn prefetch_hover(&mut self) {
+        let (since, was) = self.hover_since;
+        let at = cursor_pos();
+        if (at.x - was.x).abs().max((at.y - was.y).abs()) > HOVER_STILL_PX && since.elapsed().as_millis() < u128::from(HOVER_PREFETCH_MS) {
+            // (Still on its way: looked at again.)
+            self.hover_since.1 = at;
+            unsafe {
+                SetTimer(Some(self.msg_hwnd), T_HOVER, HOVER_STILL_MS, None);
+            }
+            return;
+        }
         if self.menu.is_some() || !matches!(self.drag, Drag::None) {
             return;
         }
@@ -8597,7 +8622,8 @@ impl App {
                     unsafe {
                         match &h {
                             Some(_) if self.host.is_some() => {
-                                SetTimer(Some(self.msg_hwnd), T_HOVER, HOVER_PREFETCH_MS, None);
+                                self.hover_since = (Instant::now(), cursor_pos());
+                                SetTimer(Some(self.msg_hwnd), T_HOVER, HOVER_STILL_MS, None);
                             }
                             _ => {
                                 let _ = KillTimer(Some(self.msg_hwnd), T_HOVER);
