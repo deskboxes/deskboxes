@@ -673,7 +673,7 @@ impl App {
         let mid = at.y + at.h / 2.0;
         self.ai_mark(dc, service, (at.x + 14.0, mid), 12.0, look.fg)?;
         let (x, w) = (at.x + 36.0, at.w - 36.0);
-        let under = usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms))).unwrap_or_default();
+        let under = usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms, w))).unwrap_or_default();
         let y = if under.is_empty() { mid + 5.0 } else { mid - 2.0 };
         self.text(dc, self.widget_label(service.name()), Face::Text, 13.5, 600, x, y, 0.0, w, look.fg)?;
         self.text(dc, &under, Face::Text, 11.0, 400, x, mid + 13.0, 0.0, w, look.fg2).map(|_| ())
@@ -794,12 +794,15 @@ impl App {
         }
     }
 
-    fn ai_sample_age(&self, t: u64, now_ms: u64) -> String {
+    /// How old the numbers are, in as many words as fit in `w`.
+    fn ai_sample_age(&self, t: u64, now_ms: u64, w: f32) -> String {
         match now_ms.saturating_sub(t) / HOUR_MS {
             0 => {
                 let time = t / 1_000;
                 let local = super::data::local_epoch(time).unwrap_or(time);
-                self.widget_label("wAiAsOf").replace("{time}", &format!("{:02}:{:02}", local / 3600 % 24, local / 60 % 60))
+                let at = super::weather::clock_text((local / 60 % 1440) as u32);
+                let whole = self.widget_label("wAiAsOf").replace("{time}", &at);
+                if self.text_width(&whole, Face::Text, 11.0, 400) <= w { whole } else { at }
             }
             hours @ 1..=23 => self.widget_label("wAiHoursAgo").replace("{n}", &hours.to_string()),
             24..=47 => self.widget_label("wAiDayAgo").to_string(),
@@ -816,7 +819,7 @@ impl App {
         let local = super::data::local_epoch(reset).unwrap_or(reset);
         let today = super::data::local_epoch(now).unwrap_or(now) / 86_400;
         let day = local / 86_400;
-        let time = format!("{:02}:{:02}", local / 3600 % 24, local / 60 % 60);
+        let time = super::weather::clock_text((local / 60 % 1440) as u32);
         if day == today {
             time
         } else {
@@ -1067,3 +1070,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/art/samples/ai.rs"));

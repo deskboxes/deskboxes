@@ -264,6 +264,12 @@ static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 
 /// The Windows accent color (Settings › Personalization › Colors), read once and again after a
 /// settings change; the classic highlight color if there is none.
+/// The accent color of the gallery's pictures (tools/art/widgets.rs).
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+pub fn set_art_accent(c: u32) {
+    ACCENT.store(0x0100_0000 | c, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn accent() -> (u8, u8, u8) {
     let v = ACCENT.load(std::sync::atomic::Ordering::Relaxed);
     if v != 0 {
