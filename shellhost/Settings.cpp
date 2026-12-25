@@ -250,8 +250,6 @@ namespace dbx
             return DefSubclassProc(hwnd, msg, wp, lp);
         }
 
-        // Closes `w` as its close button does (see LeaveProc). It is kept until it is gone: its own
-        // variable may hold the next window by then.
         // What was taken out of a window, kept until WinUI is done with it. A group of the list on
         // the left that is opening goes on being laid out after the list is gone, and reads the
         // NavigationView it was in: let go of at once, that took the whole app down.
@@ -266,6 +264,8 @@ namespace dbx
             t.Start();
         }
 
+        // Closes `w` as its close button does (see LeaveProc). It is kept until it is gone: its own
+        // variable may hold the next window by then.
         void CloseWindow(mux::Window const& w)
         {
             if (!w) return;
@@ -6479,6 +6479,7 @@ namespace dbx
         std::wstring FaceSizeFile()
         {
             wchar_t buf[MAX_PATH];
+            if (DWORD n = GetEnvironmentVariableW(L"DBX_PROFILE", buf, MAX_PATH); n && n < MAX_PATH) return std::wstring(buf) + L"\\windows.ini";
             if (!GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH)) return L"";
             return std::wstring(buf) + L"\\Deskboxes\\windows.ini";
         }

@@ -44,6 +44,8 @@ namespace
             else if (s == L"--shift") a.req.shift = true;
             else if (s == L"--out") a.out = next();
             else if (s == L"--pipe") a.pipe = next();
+            // (A test's own folder: its windows' sizes are kept there, not with the user's.)
+            else if (s == L"--profile") SetEnvironmentVariableW(L"DBX_PROFILE", next().c_str());
             else if (s == L"--at") { a.at = true; a.req.pt.x = _wtoi(next().c_str()); a.req.pt.y = _wtoi(next().c_str()); }
             else if (s == L"--keyboard") a.req.keyboard = true;
             else if (s == L"--look") a.lookFile = next();

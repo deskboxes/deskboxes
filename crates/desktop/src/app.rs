@@ -5078,12 +5078,13 @@ impl App {
         let n = self.host_count;
         // (On a thread of its own: at sign-in a virus scanner can hold a program's start for
         // seconds, and the desktop did not answer meanwhile.)
+        let profile = self.args.profile.clone();
         std::thread::spawn(move || {
             if let Some(mut c) = old {
                 let _ = c.kill();
                 let _ = c.wait_timeout_ms(500);
             }
-            let started = deskboxes_ipc::spawn_host(&exe, &name);
+            let started = deskboxes_ipc::spawn_host(&exe, &name, profile.as_deref());
             match &started {
                 Ok(c) => log::info!("shell host started pid={} {}", c.id(), exe.display()),
                 Err(e) => log::error!("cannot start the shell host {}: {e}", exe.display()),

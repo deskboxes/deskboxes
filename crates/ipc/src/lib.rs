@@ -265,8 +265,14 @@ impl HostClient {
 /// Spawn the shell host serving `pipe_name`, at below-normal priority.
 /// (At normal priority: a menu is waited for. Below normal, a busy slow PC kept a right-click
 /// waiting; the host's own background work, the package scan, runs below normal itself.)
-pub fn spawn_host(exe: &std::path::Path, pipe_name: &str) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(exe).arg("--pipe").arg(pipe_name).spawn()
+/// `profile`: a test's own folder, for what the host keeps (its windows' sizes) as well.
+pub fn spawn_host(exe: &std::path::Path, pipe_name: &str, profile: Option<&std::path::Path>) -> std::io::Result<std::process::Child> {
+    let mut c = std::process::Command::new(exe);
+    c.arg("--pipe").arg(pipe_name);
+    if let Some(p) = profile {
+        c.arg("--profile").arg(p);
+    }
+    c.spawn()
 }
 
 #[cfg(test)]
