@@ -158,7 +158,15 @@ pub fn markup(v: &[Line]) -> String {
         let mut esc = l.kind == Kind::Plain && text.starts_with(['#', '-', '[']) && marker(&text).is_some();
         let mut ink = None;
         let (mut b, mut i, mut s) = (false, false, false);
+        // (Neighbors in one style are one text: "<c" and ":blue>" are a mark only together.)
+        let mut runs: Vec<Run> = vec![];
         for r in l.runs.iter().filter(|r| !r.text.is_empty()) {
+            match runs.last_mut() {
+                Some(p) if (p.b, p.i, p.s, p.ink) == (r.b, r.i, r.s, r.ink) => p.text += &r.text,
+                _ => runs.push(r.clone()),
+            }
+        }
+        for r in &runs {
             if r.ink != ink {
                 if ink.is_some() {
                     if s { out.push_str("~~"); }
@@ -408,7 +416,7 @@ mod tests {
     /// A note as kept: read, written and read again it says the same, and every place in it is in it.
     #[test]
     fn fuzz_note() {
-        let seeds = ["# Title\n- one **two** *three*\n[x] done ~~no~~\n[ ] todo", "**<c:blue>one</c>two<c:red>three</c>**", "\\# not a heading \\*\\*", "## 🦋 <c:green>x"];
+        let seeds = ["# Title\n- one **two** *three*\n[x] done ~~no~~\n[ ] todo", "**<c:blue>one</c>two<c:red>three</c>**", "\\# not a heading \\*\\*", "## 🦋 <c:green>x", "<c~~~~:blue></c>"];
         seeds.into_iter().fold(deskboxes_fuzz::Fuzz::bytes("note"), |f, s| f.seed(s)).words(&["**", "*", "~~", "\\", "<c:red>", "<c:blue>", "</c>", "[x] ", "[ ]", "# ", "## ", "- ", "\n", "\r\n"]).max_len(400).run(|b| {
             let src = String::from_utf8_lossy(b);
             let v = lines(&src);
