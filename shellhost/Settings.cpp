@@ -1541,6 +1541,7 @@ namespace dbx
                 Need need(!own && !scheme, NeedNot(L"wSideBg", Str(L"wSideLikeBoxes")));
                 double op = scheme ? 0.9 : def.GetNamedNumber(L"opacity", 0.6);
                 x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SideOpacity", 1.0 - lk.GetNamedNumber(L"opacity", op), 1.0 - op));
+                Need clear(lk.GetNamedNumber(L"opacity", op) >= 1, NeedAbove(L"transparency"));
                 x += Card(L"&#xE8B9;", Str(L"blur"), L"", NumSlider(L"SideBlur", lk.GetNamedNumber(L"blur", 60), 0, 80, 5, L"px", def.GetNamedNumber(L"blur", 60)));
             }
             layout.Customize(L"SideShapeGrp", L"&#xE71A;", L"menuSecShape");
@@ -1781,11 +1782,14 @@ namespace dbx
 
                 else if (kind == L"ai")
                 {
-                    const bool claude = flag(L"aiClaude", false), codex = flag(L"aiCodex", false);
-                    x += Card(L"&#xE99A;", Str(L"wClaudeAllow"), Str(claude || o.GetNamedBoolean(L"aiClaudeFound", false) ? L"wClaudeConsent" : L"wClaudeSignIn"),
-                              Toggle(p + L"AiClaude", claude, claude || o.GetNamedBoolean(L"aiClaudeFound", false)));
-                    x += Card(L"&#xE99A;", Str(L"wCodexAllow"), Str(codex || o.GetNamedBoolean(L"aiCodexFound", false) ? L"wCodexConsent" : L"wCodexSignIn"),
-                              Toggle(p + L"AiCodex", codex, codex || o.GetNamedBoolean(L"aiCodexFound", false)));
+                    // (On by themselves where signed in on this PC.)
+                    const bool claude = flag(L"aiClaudeFound", false), codex = flag(L"aiCodexFound", false);
+                    {
+                        Need need(!claude, Str(L"wClaudeSignIn"));
+                        x += Card(L"&#xE99A;", Str(L"wClaudeAllow"), claude ? Str(L"wClaudeConsent") : L"", Toggle(p + L"AiClaude", claude && flag(L"aiClaude", true)));
+                    }
+                    Need need(!codex, Str(L"wCodexSignIn"));
+                    x += Card(L"&#xE99A;", Str(L"wCodexAllow"), codex ? Str(L"wCodexConsent") : L"", Toggle(p + L"AiCodex", codex && flag(L"aiCodex", true)));
                 }
                 else if (kind == L"controls")
                 {
@@ -1868,7 +1872,7 @@ namespace dbx
                 x += WithOptions(std::move(style), std::move(paper));
                 x += Card(L"&#xE8E9;", Str(L"wFSize"), L"", NumSlider(p + L"FSize", o.GetNamedNumber(L"fsize", 14), 10, 28, 1, L"px", o.GetNamedNumber(L"fsizeDef", 14)));
                 x += Card(L"&#xE8DD;", Str(L"wWeight"), L"", Combo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"", Str(L"wWeightRegular") }, { L"semibold", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
-                x += Card(L"&#xE8E4;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"", Str(L"wAlignLeft") }, { L"center", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
+                x += Card(L"&#xE8E3;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"", Str(L"wAlignLeft") }, { L"center", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
             }
             else if (kind == L"system")
             {
@@ -2301,7 +2305,10 @@ namespace dbx
             auto on = [&](const wchar_t* k) { return p.GetNamedBoolean(k, true); };
             Need need(!on(L"enabled"), NeedOn(L"pagesOn", L"pagePages"));
             x += Card(L"&#xE768;", Str(L"pagesAnimate"), Str(L"pagesAnimateDesc"), Toggle(L"PgAnimate", on(L"animate")));
-            x += Card(L"&#xE945;", Str(L"pagesBounce"), L"", Toggle(L"PgBounce", on(L"bounce")));
+            {
+                Need slides(!on(L"animate"), NeedOn(L"pagesAnimate"));
+                x += Card(L"&#xE945;", Str(L"pagesBounce"), L"", Toggle(L"PgBounce", on(L"bounce")));
+            }
             x += Card(L"&#xE8EC;", Str(L"pagesShowName"), Str(L"pagesShowNameDesc"), Toggle(L"PgShowName", on(L"showName")));
             return layout.Finish();
         }
@@ -2377,9 +2384,15 @@ namespace dbx
             auto& x = layout.rows;
             x = IconSample() + Section(Str(L"lookStyle"));
             x += Card(L"&#xE790;", Str(L"tint"), L"", TintBox(L"IconTint", ic.GetNamedString(L"tint", L"").c_str(), false));
-            x += Card(L"&#xE706;", Str(L"tintStrength"), Str(L"tintStrengthDesc"),
-                      Percent(L"IconTintS", ic.GetNamedNumber(L"tintStrength", 1.0), Def(L"icons", L"tintStrength", 1.0), 10));
+            const std::wstring tinted = NeedNot(L"tint", Str(L"tintNone"));
+            {
+                // (A box's own tint has this strength too.)
+                Need need(!ic.GetNamedBoolean(L"tintUsed", true), tinted);
+                x += Card(L"&#xE706;", Str(L"tintStrength"), Str(L"tintStrengthDesc"),
+                          Percent(L"IconTintS", ic.GetNamedNumber(L"tintStrength", 1.0), Def(L"icons", L"tintStrength", 1.0), 10));
+            }
             layout.Customize(L"IconScopeGrp", L"&#xE7F4;", L"lookIconScope");
+            Need need(ic.GetNamedString(L"tint", L"").empty() && !ic.GetNamedBoolean(L"blend", false), tinted);
             x += Card(L"&#xE7F4;", Str(L"iconsDesktop"), L"", Toggle(L"IconDesk", ic.GetNamedBoolean(L"desktop", false)));
             return layout.Finish() + Caption(Str(L"perBoxNote"));
         }
@@ -2462,6 +2475,8 @@ namespace dbx
             auto& x = layout.rows;
             x = BlendSample() + Section(Str(L"lookStyle"));
             x += Card(L"&#xE81E;", Str(L"blend"), Str(L"blendDesc"), Toggle(L"IconBlend", ic.GetNamedBoolean(L"blend", false)));
+            // (All of it is for boxes that blend in on their own, too.)
+            Need need(!ic.GetNamedBoolean(L"blendUsed", true), NeedOn(L"blend"));
             x += Card(L"&#xE706;", Str(L"blendStrength"), Str(L"blendStrengthDesc"),
                       Percent(L"IconBlendS", ic.GetNamedNumber(L"blendStrength", 0.8), Def(L"icons", L"blendStrength", 0.8), 10));
             layout.Customize(L"BlendScopeGrp", L"&#xE7F4;", L"lookIconScope");
@@ -2624,7 +2639,9 @@ namespace dbx
             std::wstring corners = Combo(L"AboveCorner", corner, { { L"", Str(L"aboveNone") }, { L"tl", Str(L"cornerTL") }, { L"tr", Str(L"cornerTR") }, { L"bl", Str(L"cornerBL") }, { L"br", Str(L"cornerBR") } });
             x += Card(L"&#xE7C4;", Str(L"aboveCorner"), Str(L"aboveCornerDesc"), corners);
             x += LookLink(L"GoEffects", L"pageTouches", L"aboveDim");
-            x += Card(L"&#xE8A0;", Str(L"aboveSide"), Str(L"aboveSideDesc"), Toggle(L"AboveSide", a.GetNamedBoolean(L"sidebar", true)));
+            const bool side = g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"sidebar", JsonObject()).GetNamedBoolean(L"on", false);
+            if (Need need(!side, NeedOn(L"wSideOn", L"pageSidebar")); true)
+                x += Card(L"&#xE8A0;", Str(L"aboveSide"), Str(L"aboveSideDesc"), Toggle(L"AboveSide", a.GetNamedBoolean(L"sidebar", true)));
             x += Card(L"&#xE768;", Str(L"aboveTry"), Str(L"aboveTryDesc"), Btn(L"AboveNow", Str(L"aboveTry"), true, true));
             return x;
         }
@@ -2781,7 +2798,10 @@ namespace dbx
             double opDef = lk.GetNamedNumber(L"opacityDef", 0.9);
             x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SearchOpacity", 1.0 - lk.GetNamedNumber(L"opacity", opDef), 1.0 - opDef, 0, 70));
             x += Card(L"&#xE7B3;", Str(L"searchRest"), Str(L"searchRestDesc"), Percent(L"SearchRest", lk.GetNamedNumber(L"rest", 0.62), 0.62, 20, 100));
-            x += Card(L"&#xE8B9;", Str(L"blur"), L"", Toggle(L"SearchBlur", lk.GetNamedBoolean(L"blur", true)));
+            {
+                Need clear(lk.GetNamedNumber(L"opacity", opDef) >= 1, NeedAbove(L"transparency"));
+                x += Card(L"&#xE8B9;", Str(L"blur"), L"", Toggle(L"SearchBlur", lk.GetNamedBoolean(L"blur", true)));
+            }
             layout.Customize(L"SearchShapeGrp", L"&#xE71A;", L"menuSecShape");
             x += Card(L"&#xE71A;", Str(L"searchRound"), L"", Percent(L"SearchRound", lk.GetNamedNumber(L"round", 1), 1));
             x += Card(L"&#xE81E;", Str(L"wSideShadow"), L"", Toggle(L"SearchShadow", lk.GetNamedBoolean(L"shadow", true)));
@@ -3440,27 +3460,6 @@ namespace dbx
             return nullptr;
         }
 
-        // A color from the boxes' palette: "" (automatic) or the color's place in it.
-        std::wstring PaletteCombo(const std::wstring& name, const std::wstring& curHex, bool enabled = true)
-        {
-            auto colors = g.data.GetNamedArray(L"colors", JsonArray());
-            std::wstring items = Opt(L"", Str(L"bsAuto"), curHex.empty());
-            bool known = curHex.empty();
-            for (uint32_t i = 0; i < colors.Size(); i++)
-            {
-                if (colors.GetAt(i).ValueType() != JsonValueType::Object) continue;
-                auto c = colors.GetObjectAt(i);
-                std::wstring rgb = c.GetNamedString(L"rgb", L"").c_str();
-                bool is = !curHex.empty() && _wcsicmp(rgb.c_str(), curHex.c_str()) == 0;
-                known |= is;
-                items += Opt(std::to_wstring(i), Esc(c.GetNamedString(L"name", L"").c_str()), is);
-            }
-            // A color picked by hand: shown as itself; Custom... opens the picker.
-            if (!known) items += Opt(L"cur", Esc(curHex), true);
-            items += Opt(L"custom", Str(L"selCustom"), false);
-            return ComboOf(name, items, enabled);
-        }
-
         // Box settings: everything about one box, that its menu had (General, Appearance,
         // Behavior, View and sorting, its folder). Its controls send what the menu entries sent.
         std::wstring PageBoxFace()
@@ -3518,7 +3517,7 @@ namespace dbx
             if (multi)
             {
                 auto t = tabs.GetObjectAt(active);
-                x += Card(L"&#xE790;", Str(L"bsTabColor"), Str(L"bsTabColorDesc"), PaletteCombo(L"BsTabColor", t.GetNamedString(L"color", L"").c_str()));
+                x += Card(L"&#xE790;", Str(L"bsTabColor"), Str(L"bsTabColorDesc"), ColorBox(L"BsTabColor", t.GetNamedString(L"color", L"").c_str()));
             }
             x += Card(L"&#xE790;", Str(L"tint"), L"", TintBox(L"Tint" + n, o.GetNamedString(L"tint", L"").c_str(), true));
             auto blending = Card(L"&#xE81E;", Str(L"blend"), Str(multi ? L"bsBlendGroup" : L"bsBlendDesc"),
@@ -6905,7 +6904,14 @@ namespace dbx
             btn(L"BsFolderUp", L"dbx.folderup");
             btn(L"BsFolderChange", L"dbx.fbchange");
             btn(L"BsFolderOpen", L"dbx.folderexplore");
-            OnCombo(root, L"BsTabColor", [id](std::wstring v) { if (v != L"cur") SendCmd(L"dbx.tabcolor:" + v, id); });
+            WireColor(root, L"BsTabColor", []() -> JsonObject
+                {
+                    auto o = FaceBoxData();
+                    if (!o) return JsonObject();
+                    auto tabs = o.GetNamedArray(L"tabs", JsonArray());
+                    auto active = (uint32_t)o.GetNamedNumber(L"active", 0);
+                    return active < tabs.Size() ? tabs.GetObjectAt(active) : JsonObject();
+                }, L"color", [id](std::wstring v) { Send(L"box", id, L"tabColor", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"BsPage", [id](std::wstring v) { if (!v.empty()) SendCmd(L"dbx.pagebox:" + v, id); });
             OnCombo(root, L"BsView", [id](std::wstring v)
                 {
