@@ -6,8 +6,8 @@
 //! - watches the core that started it, whose process handle it was given;
 //! both then:
 //! - exit code 0 from the core = clean exit (quit, "Disable Deskboxes"): the watchdog exits too,
-//! - crash, abnormal exit or a hang (no answer to WM_NULL within 6 s twice in a row, checked every
-//!   3 s; while it starts, before its first answer, only after 90 s): native icons are restored at
+//! - crash, abnormal exit or a hang (no answer to WM_NULL within 6 s three times in a row, 3 s
+//!   apart; while it starts, before its first answer, only after 90 s): native icons are restored at
 //!   once, then the core is restarted, at most 3 times in 60 s,
 //! - WM_CLOSE to its "DeskboxesWatchdog" window (sent by `deskboxes --restore-icons`): stop without
 //!   restarting.
@@ -172,6 +172,8 @@ fn supervise(core: &Core) -> Outcome {
     let (ph, pid) = (core.h, core.pid);
     let mut last_check = Instant::now();
     const CHECK: Duration = Duration::from_secs(3);
+    /// Answers missed in a row that make a hang.
+    const HUNG: u32 = 3;
     // The core answers once its first frame is up: until then it is starting, not hung (on a slow
     // PC at sign-in that took over 6 s, and the restart showed Explorer's icons first).
     const STARTING: Duration = Duration::from_secs(90);
@@ -201,9 +203,10 @@ fn supervise(core: &Core) -> Outcome {
         }
         // (While the session ends the core is busy saving: not a hang.)
         if last_check.elapsed() >= CHECK && !ending() {
-            last_check = Instant::now();
             if let Some(h) = core_window(pid) {
-                let ok = unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 6000, None) };
+                // (Waited for in full each time. With SMTO_ABORTIFHUNG only the first wait was one:
+                // Windows took the core for hung from then on, and the next came back at once.)
+                let ok = unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_BLOCK, 6000, None) };
                 pump();
                 if STOP.load(Ordering::SeqCst) {
                     return Outcome::Stopped;
@@ -218,10 +221,12 @@ fn supervise(core: &Core) -> Outcome {
                     answered = true;
                     misses = 0;
                 } else if answered {
-                    // (Twice in a row: one long step, a big file operation's start, is not a hang.)
+                    // (Three times in a row, some 24 s: a graphics driver can stand still for
+                    // twenty, for every app at once. The core goes on after that. One started in
+                    // its place would have to wait as well, with Explorer's icons on the screen.)
                     misses += 1;
                     log(&format!("core did not answer ({misses})"));
-                    if misses >= 2 {
+                    if misses >= HUNG {
                         return Outcome::Hung;
                     }
                 } else if started.elapsed() >= STARTING {
@@ -231,13 +236,14 @@ fn supervise(core: &Core) -> Outcome {
             } else if answered {
                 misses += 1;
                 log(&format!("core window gone while process still alive ({misses})"));
-                if misses >= 2 {
+                if misses >= HUNG {
                     return Outcome::Hung;
                 }
             } else if started.elapsed() >= STARTING {
                 log("core never created its window while starting");
                 return Outcome::Hung;
             }
+            last_check = Instant::now();
         }
     }
 }
