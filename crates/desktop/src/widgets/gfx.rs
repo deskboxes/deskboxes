@@ -250,6 +250,204 @@ pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<Path> 
     })
 }
 
+/// One step of an SVG path, in absolute coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// The control point, then the end.
+    Quad([f32; 4]),
+    /// The two control points, then the end.
+    Cubic([f32; 6]),
+    /// Radii, how far the ellipse is turned (degrees), the larger of the two arcs, clockwise, the end.
+    Arc { r: (f32, f32), turn: f32, large: bool, clockwise: bool, to: (f32, f32) },
+    Close,
+}
+
+/// The steps of SVG path data (`M L H V C S Q T A Z`, the small letters relative to where the
+/// pen is). None: not path data.
+pub fn svg_steps(d: &str) -> Option<Vec<Step>> {
+    let b = d.as_bytes();
+    let mut i = 0;
+    let skip = |i: &mut usize| {
+        while *i < b.len() && matches!(b[*i], b' ' | b',' | b'\t' | b'\n' | b'\r') {
+            *i += 1;
+        }
+    };
+    // A number ends where one more could not continue it: "2.6471.079-.2307" is three.
+    let num = |i: &mut usize| -> Option<f32> {
+        skip(i);
+        let from = *i;
+        if *i < b.len() && matches!(b[*i], b'+' | b'-') {
+            *i += 1;
+        }
+        let digits = |i: &mut usize| {
+            let at = *i;
+            while *i < b.len() && b[*i].is_ascii_digit() {
+                *i += 1;
+            }
+            *i > at
+        };
+        let whole = digits(i);
+        let part = *i < b.len() && b[*i] == b'.' && {
+            *i += 1;
+            digits(i)
+        };
+        if !whole && !part {
+            return None;
+        }
+        if *i < b.len() && matches!(b[*i], b'e' | b'E') {
+            *i += 1;
+            if *i < b.len() && matches!(b[*i], b'+' | b'-') {
+                *i += 1;
+            }
+            if !digits(i) {
+                return None;
+            }
+        }
+        d[from..*i].parse::<f32>().ok().filter(|v| v.is_finite())
+    };
+    // (An arc's flags are a letter each: "012.28" is 0, 1, 2.28.)
+    let flag = |i: &mut usize| -> Option<bool> {
+        skip(i);
+        let f = matches!(b.get(*i)?, b'0' | b'1').then(|| b[*i] == b'1')?;
+        *i += 1;
+        Some(f)
+    };
+    let mut out = Vec::new();
+    let (mut pen, mut start) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
+    // The last control point of a cubic (for S) and of a quadratic (for T).
+    let (mut last_c, mut last_q): (Option<(f32, f32)>, Option<(f32, f32)>) = (None, None);
+    let mut cmd = 0u8;
+    loop {
+        skip(&mut i);
+        if i >= b.len() {
+            break;
+        }
+        if b[i].is_ascii_alphabetic() {
+            cmd = b[i];
+            i += 1;
+            if cmd.eq_ignore_ascii_case(&b'z') {
+                out.push(Step::Close);
+                pen = start;
+                (last_c, last_q) = (None, None);
+                continue;
+            }
+        } else if cmd == 0 || cmd.eq_ignore_ascii_case(&b'z') {
+            return None;
+        }
+        let o = if cmd.is_ascii_lowercase() { pen } else { (0.0, 0.0) };
+        let pt = |i: &mut usize| -> Option<(f32, f32)> { Some((num(i)? + o.0, num(i)? + o.1)) };
+        let (c, q) = match cmd.to_ascii_uppercase() {
+            b'M' => {
+                pen = pt(&mut i)?;
+                start = pen;
+                out.push(Step::Move(pen.0, pen.1));
+                // (More pairs after it are lines.)
+                cmd = if cmd == b'm' { b'l' } else { b'L' };
+                (None, None)
+            }
+            b'L' => {
+                pen = pt(&mut i)?;
+                out.push(Step::Line(pen.0, pen.1));
+                (None, None)
+            }
+            b'H' => {
+                pen.0 = num(&mut i)? + o.0;
+                out.push(Step::Line(pen.0, pen.1));
+                (None, None)
+            }
+            b'V' => {
+                pen.1 = num(&mut i)? + o.1;
+                out.push(Step::Line(pen.0, pen.1));
+                (None, None)
+            }
+            b'C' | b'S' => {
+                let c1 = if cmd.eq_ignore_ascii_case(&b'c') { pt(&mut i)? } else { last_c.map_or(pen, |(x, y)| (2.0 * pen.0 - x, 2.0 * pen.1 - y)) };
+                let (c2, to) = (pt(&mut i)?, pt(&mut i)?);
+                out.push(Step::Cubic([c1.0, c1.1, c2.0, c2.1, to.0, to.1]));
+                pen = to;
+                (Some(c2), None)
+            }
+            b'Q' | b'T' => {
+                let c1 = if cmd.eq_ignore_ascii_case(&b'q') { pt(&mut i)? } else { last_q.map_or(pen, |(x, y)| (2.0 * pen.0 - x, 2.0 * pen.1 - y)) };
+                let to = pt(&mut i)?;
+                out.push(Step::Quad([c1.0, c1.1, to.0, to.1]));
+                pen = to;
+                (None, Some(c1))
+            }
+            b'A' => {
+                let (rx, ry, turn) = (num(&mut i)?, num(&mut i)?, num(&mut i)?);
+                let (large, clockwise) = (flag(&mut i)?, flag(&mut i)?);
+                let to = pt(&mut i)?;
+                out.push(Step::Arc { r: (rx.abs(), ry.abs()), turn, large, clockwise, to });
+                pen = to;
+                (None, None)
+            }
+            _ => return None,
+        };
+        (last_c, last_q) = (c, q);
+    }
+    Some(out)
+}
+
+/// SVG path data `d` (a constant: kept by its address) as a path in its `view`-square, filled by
+/// SVG's rule (nonzero: a hole is a contour turning the other way).
+pub fn svg_path(f: &ID2D1Factory1, d: &'static str, view: f32) -> R<Path> {
+    let h = Hash::new(6).u(d.as_ptr() as u64).u(d.len() as u64).done();
+    Path::kept(f, h, RectF { left: 0.0, top: 0.0, right: view, bottom: view }, || unsafe {
+        let g = f.CreatePathGeometry()?;
+        let s = g.Open()?;
+        s.SetFillMode(D2D1_FILL_MODE_WINDING);
+        let (mut open, mut start) = (false, v2(0.0, 0.0));
+        for step in svg_steps(d).unwrap_or_default() {
+            // (A line or curve right after a close starts where that contour started.)
+            if !open && !matches!(step, Step::Move(..) | Step::Close) {
+                s.BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+                open = true;
+            }
+            match step {
+                Step::Move(x, y) => {
+                    if open {
+                        s.EndFigure(D2D1_FIGURE_END_OPEN);
+                    }
+                    start = v2(x, y);
+                    s.BeginFigure(start, D2D1_FIGURE_BEGIN_FILLED);
+                    open = true;
+                }
+                Step::Line(x, y) => s.AddLine(v2(x, y)),
+                Step::Quad([x1, y1, x, y]) => s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(x1, y1), point2: v2(x, y) }),
+                Step::Cubic([x1, y1, x2, y2, x, y]) => s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v2(x1, y1), point2: v2(x2, y2), point3: v2(x, y) }),
+                Step::Arc { r, turn, large, clockwise, to } => s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: v2(to.0, to.1),
+                    size: D2D_SIZE_F { width: r.0, height: r.1 },
+                    rotationAngle: turn,
+                    sweepDirection: if clockwise { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                    arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                }),
+                Step::Close => {
+                    if open {
+                        s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                }
+            }
+        }
+        if open {
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        s.Close()?;
+        g.cast()
+    })
+}
+
+/// SVG path data `d` (in a `view`-square) filled with `p`: its point `from` at `to`, `k` times as large.
+#[allow(clippy::too_many_arguments)]
+pub fn svg_fill(dc: &Dc, f: &ID2D1Factory1, d: &'static str, view: f32, from: (f32, f32), to: (f32, f32), k: f32, p: &Paint) -> R<()> {
+    let g = svg_path(f, d, view)?;
+    dc.moved(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: to.0 - from.0 * k, M32: to.1 - from.1 * k }, || fill(dc, &g, p))
+}
+
 /// A raindrop 8 tall and 6 wide around (`cx`, `cy`).
 pub fn raindrop(dc: &Dc, f: &ID2D1Factory1, cx: f32, cy: f32, c: Color) -> R<()> {
     // (Its tip at the top; round at the bottom, where it is widest.)

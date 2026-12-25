@@ -7,7 +7,7 @@ use super::{
 };
 use crate::app::App;
 use deskboxes_core::{cal, Rect, Widget};
-use deskboxes_render::{self as r, rgba, Color, Dc};
+use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -117,75 +117,14 @@ fn capital(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
-/// A Store app's install folder, by its package name's start (the newest installed).
-fn package_root(prefixes: &[&str]) -> Option<PathBuf> {
-    const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
-    let name = deskboxes_shell::reg::subkeys(PACKAGES).into_iter().filter(|k| prefixes.iter().any(|p| k.starts_with(p))).max()?;
-    deskboxes_shell::reg::get_string(&format!(r"{PACKAGES}\{name}"), "PackageRootFolder").map(PathBuf::from)
-}
+/// Claude's spark, in a 24-square it fills.
+static CLAUDE_LOGO: &str = "m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z";
 
-/// A service's own logo as its app shows it: the Claude app's icon (its own installer or the
-/// Store's), the Codex app's cloud with a prompt (in the app's bundle: its Store tiles are
-/// OpenAI's knot). None: the app is not installed (the drawn mark instead).
-fn logo_image(service: Service) -> Option<deskboxes_core::snapshot::IconImage> {
-    match service {
-        Service::Claude => {
-            let ico = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AnthropicClaude").join("app.ico");
-            let file = if ico.is_file() {
-                ico
-            } else {
-                let root = package_root(&["Claude_", "AnthropicPBC.Claude_", "Anthropic.Claude_"])?;
-                ["assets", "Assets", "images", "Images"].iter().find_map(|d| {
-                    ["Square44x44Logo.targetsize-256_altform-unplated.png", "Square44x44Logo.png"].iter().map(|f| root.join(d).join(f)).find(|p| p.is_file())
-                })?
-            };
-            super::data::decode_icon(&file, 64).ok()
-        }
-        Service::Codex => {
-            let asar = package_root(&["OpenAI.Codex_"])?.join("app").join("resources").join("app.asar");
-            let png = asar_file(&asar, b"\"codex-app-ga-logo.", 1 << 20)?;
-            super::data::decode_bytes(&png, (64, 64)).ok()
-        }
-    }
-}
+/// The Codex app's mark: a cloud, in a 24-square (the cloud in 3…21)…
+static CODEX_CLOUD: &str = "M9.064 3.344a4.6 4.6 0 0 1 2.285-.312q1.5.173 2.673 1.275.016.015.037.021a.1.1 0 0 0 .043 0 4.55 4.55 0 0 1 3.046.275l.047.022.116.057a4.58 4.58 0 0 1 2.188 2.399q.313.765.315 1.595a4.2 4.2 0 0 1-.134 1.223.12.12 0 0 0 .03.115q.89.91 1.183 2.17.433 2.138-.887 3.854l-.136.166a4.55 4.55 0 0 1-2.201 1.388.12.12 0 0 0-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838q-1.78-.009-3.157-1.302a.11.11 0 0 0-.105-.024c-.388.125-.78.143-1.204.138a4.44 4.44 0 0 1-1.945-.466 4.54 4.54 0 0 1-1.61-1.335c-.152-.202-.303-.392-.414-.617a6 6 0 0 1-.37-.961 4.6 4.6 0 0 1-.014-2.298.1.1 0 0 0 .006-.056.1.1 0 0 0-.027-.048 4.5 4.5 0 0 1-1.034-1.651 3.9 3.9 0 0 1-.251-1.192 5.2 5.2 0 0 1 .141-1.6Q3.659 7.92 5.086 6.97q.318-.212.601-.33a6 6 0 0 1 .646-.227.1.1 0 0 0 .065-.066 4.5 4.5 0 0 1 .829-1.615 4.54 4.54 0 0 1 1.837-1.388z";
 
-/// A file from an Electron app's bundle (`.asar`: an 16-byte head, its index as JSON, then the
-/// files), the first whose name starts with `name` (`"` and its start). The index is searched,
-/// not read as JSON: it is megabytes, the file one entry.
-fn asar_file(asar: &Path, name: &[u8], max: u64) -> Option<Vec<u8>> {
-    file_in(std::fs::File::open(asar).ok()?, name, max)
-}
-
-fn file_in(mut f: impl std::io::Read + std::io::Seek, name: &[u8], max: u64) -> Option<Vec<u8>> {
-    let mut head = [0u8; 16];
-    f.read_exact(&mut head).ok()?;
-    let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]) as u64;
-    let (index_size, json_len) = (word(4), word(12));
-    if json_len > 64 << 20 || json_len + 8 > index_size + 8 {
-        return None;
-    }
-    let mut index = vec![0u8; json_len as usize];
-    f.read_exact(&mut index).ok()?;
-    let at = index.windows(name.len()).position(|w| w == name)?;
-    // The entry after the name: {"size":N,"offset":"M",...} (in either order).
-    let rest = &index[at..(at + 400).min(index.len())];
-    // (Cut off in the middle of a letter, maybe.)
-    let rest = String::from_utf8_lossy(rest);
-    let entry = rest.split_once('{')?.1.split_once('}')?.0;
-    let num = |key: &str| -> Option<u64> {
-        let s = &entry[entry.find(key)? + key.len()..];
-        let s = s.trim_start_matches([':', '"', ' ']);
-        s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok()
-    };
-    let (size, offset) = (num("\"size\"")?, num("\"offset\"")?);
-    if size == 0 || size > max {
-        return None;
-    }
-    f.seek(std::io::SeekFrom::Start(offset.checked_add(8 + index_size)?)).ok()?;
-    let mut out = vec![0u8; size as usize];
-    f.read_exact(&mut out).ok()?;
-    Some(out)
-}
+/// …and the prompt on it (`>_`), drawn white.
+static CODEX_PROMPT: &str = "M12.546 13.909a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z";
 
 const CLAUDE_CLAY: Color = Color { r: 217.0 / 255.0, g: 119.0 / 255.0, b: 87.0 / 255.0, a: 1.0 };
 const HOUR_MS: u64 = 3_600_000;
@@ -748,48 +687,19 @@ impl App {
         })
     }
 
-    /// The service's own logo where its app is installed (read once per graphics device).
-    fn ai_logo(&self, service: Service) -> Option<r::Bitmap> {
-        let i = (service == Service::Codex) as usize;
-        if let Some(b) = &self.wid.ai_logos.borrow()[i] {
-            return b.clone();
-        }
-        let b = logo_image(service).and_then(|img| self.gpu.bitmap(&img).ok());
-        self.wid.ai_logos.borrow_mut()[i] = Some(b.clone());
-        b
-    }
-
+    /// The service's own logo, about `2 × radius` across, around (`x`, `y`).
     fn ai_mark(&self, dc: &Dc, service: Service, (x, y): (f32, f32), radius: f32, fg: Color) -> r::R<()> {
-        if let Some(b) = self.ai_logo(service) {
-            let s = radius * 2.3;
-            r::draw_bitmap(dc, &b, r::rect(x - s / 2.0, y - s / 2.0, s, s), fg.a.max(0.6));
-            return Ok(());
-        }
-        let style = &self.shapes()?.round;
+        let a = fg.a.max(0.6);
+        // (Each fills `2.2 × radius` with as much of its 24-square as its drawing takes: the spark
+        // all of it, the cloud 3…21.)
+        let f = &self.gpu.factory;
+        let fill = |d, span: f32, paint: &Paint| gfx::svg_fill(dc, f, d, 24.0, (12.0, 12.0), (x, y), radius * 2.2 / span, paint);
         match service {
-            Service::Claude => {
-                for i in 0..6 {
-                    let angle = i as f32 * std::f32::consts::PI / 6.0;
-                    let (dy, dx) = angle.sin_cos();
-                    let (dx, dy) = (dx * radius, dy * radius);
-                    gfx::seg(dc, x - dx, y - dy, x + dx, y + dy, CLAUDE_CLAY, radius * 0.23, style)?;
-                }
-                Ok(())
-            }
+            Service::Claude => fill(CLAUDE_LOGO, 24.0, &Paint::Solid(gfx::alpha(CLAUDE_CLAY, a))),
             Service::Codex => {
-                // The Codex app's mark drawn: a cloud (round lobes), a prompt in it.
-                let blue = rgba(88, 96, 255, 1.0);
-                for i in 0..7 {
-                    let a = i as f32 * std::f32::consts::TAU / 7.0;
-                    let (s, c) = a.sin_cos();
-                    r::fill_round(dc, r::rect((x + c * radius * 0.52) - (radius * 0.5), (y + s * radius * 0.52) - (radius * 0.5), 2.0 * (radius * 0.5), 2.0 * (radius * 0.5)), radius * 0.5, blue)?;
-                }
-                r::fill_round(dc, r::rect((x) - (radius * 0.6), (y) - (radius * 0.6), 2.0 * (radius * 0.6), 2.0 * (radius * 0.6)), radius * 0.6, blue)?;
-                let ink = rgba(235, 240, 255, 1.0);
-                let k = radius * 0.3;
-                gfx::seg(dc, x - k * 1.3, y - k * 0.8, x - k * 0.5, y, ink, radius * 0.16, style)?;
-                gfx::seg(dc, x - k * 0.5, y, x - k * 1.3, y + k * 0.8, ink, radius * 0.16, style)?;
-                gfx::seg(dc, x + k * 0.2, y + k * 0.8, x + k * 1.3, y + k * 0.8, ink, radius * 0.16, style)
+                let stops = [(0.0, rgba(177, 167, 255, a)), (0.5, rgba(122, 157, 255, a)), (1.0, rgba(57, 65, 255, a))];
+                fill(CODEX_CLOUD, 18.0, &Paint::linear(12.0, 3.0, 12.0, 21.0, &stops))?;
+                fill(CODEX_PROMPT, 18.0, &Paint::Solid(rgba(255, 255, 255, a)))
             }
         }
     }
@@ -931,20 +841,22 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_read_out_of_an_app_bundle() {
-        let json = br#"{"files":{"assets":{"files":{"other.png":{"size":2,"offset":"0"},"codex-app-ga-logo.ab12.png":{"size":3,"offset":"5"}}}}}"#;
-        let mut asar = Vec::new();
-        for v in [4u32, json.len() as u32 + 8, json.len() as u32 + 4, json.len() as u32] {
-            asar.extend_from_slice(&v.to_le_bytes());
+    fn the_logos_are_whole_paths_in_their_square() {
+        use super::super::gfx::{svg_steps, Step};
+        for (d, contours, lo, hi) in [(CLAUDE_LOGO, 1, 0.0, 24.0), (CODEX_CLOUD, 1, 2.5, 21.5), (CODEX_PROMPT, 2, 7.0, 17.0)] {
+            let steps = svg_steps(d).expect("path data");
+            assert_eq!(steps.iter().filter(|s| matches!(s, Step::Move(..))).count(), contours);
+            // (Every end point inside the square the drawing takes: no number read wrong.)
+            for s in &steps {
+                let (x, y) = match *s {
+                    Step::Move(x, y) | Step::Line(x, y) => (x, y),
+                    Step::Quad([.., x, y]) | Step::Cubic([.., x, y]) => (x, y),
+                    Step::Arc { to, .. } => to,
+                    Step::Close => continue,
+                };
+                assert!((lo..=hi).contains(&x) && (lo..=hi).contains(&y), "{s:?}");
+            }
         }
-        asar.extend_from_slice(json);
-        asar.extend_from_slice(b"ab...PNG!");
-        let file = std::env::temp_dir().join(format!("dbx-asar-test-{}.asar", std::process::id()));
-        std::fs::write(&file, &asar).unwrap();
-        assert_eq!(asar_file(&file, b"\"codex-app-ga-logo.", 100).as_deref(), Some(&b"PNG"[..]));
-        assert_eq!(asar_file(&file, b"\"codex-app-ga-logo.", 2), None);
-        assert_eq!(asar_file(&file, b"\"missing.", 100), None);
-        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
@@ -1052,21 +964,6 @@ mod tests {
             if let Some(t) = auth_value(&s) {
                 assert!(!t.contains(['\r', '\n', ' ']), "a header of its own");
             }
-        });
-    }
-
-    #[test]
-    fn fuzz_app_bundle() {
-        let json = br#"{"files":{"a.js":{"size":3,"offset":"0"},"codex-app-ga-logo.x.png":{"size":4,"offset":"5"}}}"#;
-        let mut asar = vec![];
-        for v in [4u32, json.len() as u32 + 8, json.len() as u32 + 4, json.len() as u32] {
-            asar.extend(v.to_le_bytes());
-        }
-        asar.extend(json);
-        asar.extend(b"ab...PNG!");
-        assert_eq!(file_in(std::io::Cursor::new(&asar), b"\"codex-app-ga-logo.", 1 << 20).as_deref(), Some(&b"PNG!"[..]));
-        deskboxes_fuzz::Fuzz::bytes("app_bundle").seed(asar).words(&["\"codex-app-ga-logo.", "\"size\"", "\"offset\"", "{", "}"]).run(|b| {
-            file_in(std::io::Cursor::new(b), b"\"codex-app-ga-logo.", 1 << 20);
         });
     }
 }
