@@ -170,6 +170,7 @@ pub struct ScreenRt {
     pub wall_unread: bool,
     pub wall_live: bool,
     pub label_bmps: crate::draw::ShadowCache,
+    pub items_drawn: std::cell::RefCell<crate::draw::ItemsDrawn>,
     pub frame_ok: bool,
     pub moved: crate::app::Motion,
     // Stepping rolls on one screen removes stale boxes from its map.
@@ -207,6 +208,7 @@ impl ScreenRt {
             wall_unread: false,
             wall_live: false,
             label_bmps: Default::default(),
+            items_drawn: Default::default(),
             frame_ok: false,
             moved: Default::default(),
             open_t: Default::default(),
@@ -250,6 +252,7 @@ impl App {
         std::mem::swap(&mut self.wall_unread, &mut s.wall_unread);
         std::mem::swap(&mut self.wall_live, &mut s.wall_live);
         std::mem::swap(&mut self.label_bmps, &mut s.label_bmps);
+        std::mem::swap(self.items_drawn.get_mut(), s.items_drawn.get_mut());
         std::mem::swap(&mut self.frame_ok, &mut s.frame_ok);
         std::mem::swap(&mut self.moved, &mut s.moved);
         std::mem::swap(&mut self.open_t, &mut s.open_t);
@@ -405,7 +408,7 @@ impl App {
             self.pages.edge = None;
             self.paint_inactive = true;
             anim |= self.draw_screen_only(full, damage);
-            other |= self.moved.other;
+            other |= self.moved.other || self.moved.marks;
             self.paint_inactive = false;
             // (A frame that could not be drawn is drawn again next time.)
             if !self.frame_ok {

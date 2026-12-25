@@ -1,7 +1,8 @@
 //! Scene drawing (docs/ARCHITECTURE.md §4). Everything is in DIPs; the surface transform scales.
 //! A frame is drawn into a list, and only what differs from the list on screen is drawn on the
 //! surface (`deskboxes_render::Surface::show`); when only widgets that move by themselves changed
-//! (a clock's second, a raindrop), just their parts of the list are made again (`App::widget_parts`).
+//! (a clock's second, a raindrop) or icons pointed at, just their parts of the list are made again
+//! (`App::widget_parts`).
 
 use crate::app::{ease_out, header_h, radius, App, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
@@ -33,8 +34,8 @@ struct Atlas {
 }
 
 impl ShadowCache {
-    // Two full 2048-square BGRA pages per output. A larger visible set always wins.
-    const BUDGET: usize = 32 << 20;
+    // About 2,000 labels' per output. A larger visible set always wins.
+    const BUDGET: usize = 8 << 20;
 
     pub fn clear(&mut self) { *self = Self::default(); }
     pub fn remove(&mut self, key: &LabelKey) { self.entries.remove(key); }
@@ -54,7 +55,7 @@ impl ShadowCache {
         for (key, s) in batch {
             if last.as_ref() != Some(&s.bmp) {
                 let sz = unsafe { s.bmp.GetPixelSize() };
-                let bytes = sz.width as usize * sz.height as usize * 4;
+                let bytes = sz.width as usize * sz.height as usize;
                 self.bytes += bytes;
                 self.pages.push(std::rc::Rc::new(Atlas { used: self.frame.into(), bytes }));
                 last = Some(s.bmp.clone());
@@ -117,11 +118,39 @@ fn scaled_about_center(x: Rect, s: f32) -> Rect {
 
 use crate::app::accent;
 
+#[derive(Clone, Copy)]
 pub struct Theme {
     pub text: Color,
     /// Icons pointed at and selected (`highlight.rs`).
     pub mark: crate::highlight::Mark,
 }
+
+/// How an icon was drawn in the frame shown, to be drawn again by itself (`App::paint_item`).
+struct ItemDrawn {
+    key: ItemKey,
+    cell: Rect,
+    th: Theme,
+    shadow: bool,
+    on_wall: bool,
+    opacity: f32,
+    fx: crate::iconfx::IconFx,
+    m: crate::views::Metrics,
+    /// How far it was pointed at and selected, and there (it may be just coming in).
+    state: std::cell::Cell<((f32, f32), f32)>,
+}
+
+/// The icons of the frame a screen shows, in the order drawn: each a part of its list.
+#[derive(Default)]
+pub struct ItemsDrawn {
+    v: Vec<ItemDrawn>,
+    /// That frame is being made.
+    making: bool,
+}
+
+/// The parts of a list that are icons (and which of `ItemsDrawn`; widgets' are their ids).
+const ITEM_PART: u64 = 1 << 48;
+/// More icons than this changing at once: all of the frame is made again.
+const MANY_ITEMS: usize = 48;
 
 impl App {
     fn box_theme(&self, b: &BoxModel) -> Theme {
@@ -238,9 +267,7 @@ impl App {
             both.extend(ahead.iter().cloned());
             self.pictures_first(&both);
         }
-        for (k, cell, in_box) in &cells {
-            self.prep_label(k, *cell, *in_box);
-        }
+        self.prep_labels(&cells);
         self.make_shadows();
         self.request_sized_icons(&cells);
         if self.prep_gen != self.items_gen || !self.uploads.is_empty() {
@@ -303,19 +330,45 @@ impl App {
 
     /// `prep_label`; `shadows` false: the layouts only (offscreen labels past the picture budget).
     fn prep_label_with(&mut self, k: &ItemKey, cell: Rect, in_box: Option<u32>, shadows: bool) {
-        let t_layout = Instant::now();
-        let m = self.metrics_of(in_box);
-        let (w, full, row) = self.label_spec(k, cell, &m);
+        let (m, shadows) = self.prep_how(in_box, shadows);
+        self.prep_label_as(k, cell, &m, shadows);
+    }
+
+    /// The labels of `cells` (each box's icons are next to each other).
+    fn prep_labels(&mut self, cells: &[(ItemKey, Rect, Option<u32>)]) {
+        let t = Instant::now();
+        for run in cells.chunk_by(|a, b| a.2 == b.2) {
+            let (m, shadows) = self.prep_how(run[0].2, true);
+            for (k, cell, _) in run {
+                self.prep_label_as(k, *cell, &m, shadows);
+            }
+        }
+        PREP_MS.with(|c| {
+            let (a, b) = c.get();
+            c.set((a + t.elapsed().as_secs_f64() * 1000.0, b));
+        });
+    }
+
+    /// How the labels of `in_box` are made ready: its cells, and whether they need shadows.
+    fn prep_how(&self, in_box: Option<u32>, shadows: bool) -> (crate::views::Metrics, bool) {
+        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.blends_labels(b) && self.box_is_light(b));
+        (self.metrics_of(in_box), shadows && !light_box)
+    }
+
+    fn prep_label_as(&mut self, k: &ItemKey, cell: Rect, m: &crate::views::Metrics, shadows: bool) {
+        let (w, full, row) = self.label_spec(k, cell, m);
+        if !full {
+            // (Nearly always: it is there, with its shadow.)
+            let key = App::lkey(k, w, false, row);
+            if self.labels.contains_key(&key) && (!shadows || self.label_bmps.get(&key).is_some()) {
+                return;
+            }
+        }
         let _ = self.label_for(k, w, full, row);
         if !row && full {
             let _ = self.label_layout(k, w, false);
         }
-        PREP_MS.with(|c| {
-            let (a, b) = c.get();
-            c.set((a + t_layout.elapsed().as_secs_f64() * 1000.0, b));
-        });
-        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.blends_labels(b) && self.box_is_light(b));
-        if light_box || !shadows {
+        if !shadows {
             return;
         }
         // The shadow pictures are made together (`make_shadows`, before the frame is drawn).
@@ -323,8 +376,7 @@ impl App {
             let key = App::lkey(k, w, f, row);
             if self.label_bmps.get(&key).is_none() && !self.shadow_queued.contains(&key) {
                 if let Some(l) = self.labels.get(&key) {
-                    let h = r::text_height(l);
-                    self.shadow_queue.push((key.clone(), l.clone(), w, h));
+                    self.shadow_queue.push((key.clone(), l.l.clone(), w, l.h));
                     self.shadow_queued.insert(key);
                 }
             }
@@ -479,7 +531,7 @@ impl App {
         }
         self.views.covers.fx.get_mut().trim_covers(cover_tick);
         self.release_faded_photos(t);
-        let widgets_only = !self.moved.other && !self.undo_bar_sliding() && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
+        let widgets_only = !self.moved.other && !self.moved.marks && !self.undo_bar_sliding() && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
         let weather = self.weather_animating();
         let pace = if widgets_only {
             crate::anim::Pace::widgets(weather, self.widget_animation_monitor())
@@ -488,8 +540,11 @@ impl App {
         };
         crate::anim::run(mine || others, pace);
         self.note_long_animation((mine || others) && !(widgets_only && (weather || self.lyrics_sing())), mine);
-        // (Widgets moving by themselves are not in its tree.)
-        if full {
+        // (Widgets moving by themselves are not in its tree. Nor is it made for every frame of what
+        // glides or is dragged: when that is where it goes.)
+        self.uia_due |= full || self.moved.other;
+        if self.uia_due && !self.moved.other && matches!(self.drag, Drag::None) {
+            self.uia_due = false;
             crate::uia::update(self);
         }
         if self.args.stats_out.is_some() && self.frame_times.len() < 100_000 {
@@ -525,22 +580,22 @@ impl App {
         });
     }
 
-    /// The widgets this frame has to make again, when only they changed by themselves since the last
-    /// one: those in `damage` and those moving (then or now). None: something else changed, all of
+    /// The widgets and icons this frame has to make again, when only they changed by themselves since
+    /// the last one: widgets in `damage` and those moving (then or now), icons whose mark changed. None: something else changed, all of
     /// the frame is made.
-    fn widget_parts(&self, damage: &std::collections::BTreeSet<u32>) -> Option<Vec<u64>> {
+    fn widget_parts(&self, damage: &std::collections::BTreeSet<u32>, now: &crate::app::Motion) -> Option<Vec<u64>> {
         if self.surf.is_none() || !self.frame_ok || self.diag || self.is_above() || self.page_frame().is_some() {
             return None;
         }
-        let now = self.motion();
         if now.other || self.moved.other {
             return None;
         }
         Some(
-            self.shown_widgets()
+            self.drawn_widgets()
                 .filter(|w| damage.contains(&w.id) || now.widgets.contains(&w.id) || self.moved.widgets.contains(&w.id))
                 .map(|w| w.id as u64)
                 .chain((now.undo_bar || self.moved.undo_bar).then_some(crate::undobar::PART))
+                .chain(self.item_parts_changed()?)
                 .collect(),
         )
     }
@@ -556,7 +611,8 @@ impl App {
         }
         self.step_roll_anim();
         self.vanish_animating();
-        let parts = if full { None } else { self.widget_parts(damage) };
+        let begun = self.motion();
+        let parts = if full { None } else { self.widget_parts(damage, &begun) };
         if parts.as_ref().is_some_and(|p| p.is_empty()) {
             self.moved = self.motion();
             return self.moved.any();
@@ -575,11 +631,13 @@ impl App {
         let mut res = match &parts {
             Some(p) => surf.redo(&self.gpu, self.scale, p, |dc, id| match id {
                 crate::undobar::PART => self.paint_undo_bar_now(dc),
+                id if id & ITEM_PART != 0 => self.paint_item_part(dc, (id ^ ITEM_PART) as usize),
                 id => self.paint_widget_part(dc, id as u32),
             }),
             None => Ok(None),
         };
         if let Ok(None) = res {
+            self.stats.whole_lists += 1;
             *self.paint_memo.borrow_mut() = None;
             self.prepare();
             t_prep = t.elapsed().as_secs_f64() * 1000.0;
@@ -589,7 +647,21 @@ impl App {
             t_beside = t.elapsed().as_secs_f64() * 1000.0;
             *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
             let (rdc, (w, h)) = (self.gpu.rdc.clone(), self.size_dip);
-            res = r::List::new(&rdc, w, h, |dc| self.paint_frame(dc)).and_then(|l| surf.show(&self.gpu, self.scale, l)).map(Some);
+            {
+                let d = self.items_drawn.get_mut();
+                d.v.clear();
+                d.making = true;
+            }
+            let list = r::List::new(&rdc, w, h, |dc| self.paint_frame(dc));
+            self.items_drawn.get_mut().making = false;
+            res = list.and_then(|l| surf.show(&self.gpu, self.scale, l)).map(Some);
+        } else if self.args.check_frames && !self.weather_animating() && begun.widgets.is_empty() && self.widgets_moving().is_empty() && !begun.undo_bar && self.appearing.is_empty() {
+            // (Tests: what was made again alone, against all of the frame made again. Not what goes
+            // with the clock: it has gone on meanwhile.)
+            let (rdc, (w, h)) = (self.gpu.rdc.clone(), self.size_dip);
+            if let Ok(l) = r::List::new(&rdc, w, h, |dc| self.paint_frame(dc)) {
+                surf.check_list(&l);
+            }
         }
         let t_paint = t.elapsed().as_secs_f64() * 1000.0;
         *self.paint_memo.borrow_mut() = None;
@@ -692,7 +764,9 @@ impl App {
         }
         self.selection_changed_check();
         self.pages_after_frame();
-        self.moved = self.motion();
+        // (What was moving when this frame began may have ended while it was drawn, a moment before
+        // its end: it gets one more, which shows it there.)
+        self.moved = self.motion().and(begun);
         self.moved.any()
     }
 
@@ -705,9 +779,7 @@ impl App {
         }
         let cells = self.cells_in_view();
         self.upload_in_view(&cells);
-        for (k, cell, in_box) in &cells {
-            self.prep_label(k, *cell, *in_box);
-        }
+        self.prep_labels(&cells);
         self.make_shadows();
         self.request_sized_icons(&cells);
         pages::switch_to(&mut self.layout, back);
@@ -729,7 +801,7 @@ impl App {
             if self.hides_names() {
                 let name = self.items.get(k).map(|i| i.display_name.as_str()).unwrap_or("");
                 let (lw, full, row) = self.label_spec(k, *cell, &m);
-                let lay = self.labels.get(&App::lkey(k, lw, full, row));
+                let lay = self.labels.get(&App::lkey(k, lw, full, row)).map(|l| &l.l);
                 self.paint_private(dc, name, lay, icon.offset(dx, dy), label.offset(dx, dy), cell.offset(dx, dy), &self.desktop_theme(), true, false, alpha)?;
                 continue;
             }
@@ -759,10 +831,11 @@ impl App {
             }
             let (lw, _, row) = self.label_spec(k, *cell, &m);
             let lk = App::lkey(k, lw, false, row);
-            if let (Some(b), Some(l)) = (self.label_bmps.get(&lk), self.labels.get(&lk)) {
+            let l = self.labels.get(&lk).map(|l| &l.l);
+            if let (Some(b), Some(l)) = (self.label_bmps.get(&lk), l) {
                 r::draw_shadow(dc, b, label.x + dx, label.y + dy, self.scale, alpha);
                 r::draw_text(dc, l, label.x + dx, label.y + dy, ghost_text)?;
-            } else if let Some(l) = self.labels.get(&lk) {
+            } else if let Some(l) = l {
                 r::draw_text(dc, l, label.x + dx, label.y + dy, ghost_text)?;
             }
         }
@@ -1278,6 +1351,48 @@ impl App {
     /// `on_wall`: drawn straight on the wallpaper (on the desktop, or in a box with next to no glass).
     #[allow(clippy::too_many_arguments)]
     fn paint_item(&self, dc: &Dc, k: &ItemKey, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, opacity: f32, fx: crate::iconfx::IconFx, m: &crate::views::Metrics) -> r::R<()> {
+        let part = {
+            let mut d = self.items_drawn.borrow_mut();
+            d.making.then(|| {
+                d.v.push(ItemDrawn { key: k.clone(), cell, th: *th, shadow, on_wall, opacity, fx, m: *m, state: (self.highlight_of(k), self.appear_t(k)).into() });
+                ITEM_PART | (d.v.len() - 1) as u64
+            })
+        };
+        match part {
+            Some(p) => dc.part(p, || self.paint_item_now(dc, k, cell, th, shadow, on_wall, opacity, fx, m)),
+            None => self.paint_item_now(dc, k, cell, th, shadow, on_wall, opacity, fx, m),
+        }
+    }
+
+    /// The parts of the frame shown that are icons to be drawn again: pointed at, selected or there
+    /// more or less than they were. None: too many.
+    fn item_parts_changed(&self) -> Option<Vec<u64>> {
+        let d = self.items_drawn.borrow();
+        let mut out = vec![];
+        for (i, x) in d.v.iter().enumerate() {
+            if x.state.get() != (self.highlight_of(&x.key), self.appear_t(&x.key)) {
+                out.push(ITEM_PART | i as u64);
+                if out.len() > MANY_ITEMS {
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Icon number `i` of the frame shown, drawn again as it was (but for the pointer, the
+    /// selection and its coming in).
+    fn paint_item_part(&self, dc: &Dc, i: usize) -> r::R<()> {
+        let d = self.items_drawn.borrow();
+        let Some(x) = d.v.get(i) else { return Ok(()) };
+        x.state.set((self.highlight_of(&x.key), self.appear_t(&x.key)));
+        // (A loose icon's blending goes with the pointer; a box's icons blend together.)
+        let fx = if x.fx.backing == crate::iconfx::Backing::Desktop { self.desktop_icon_fx(&x.key) } else { x.fx };
+        self.paint_item_now(dc, &x.key, x.cell, &x.th, x.shadow, x.on_wall, x.opacity, fx, &x.m)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_item_now(&self, dc: &Dc, k: &ItemKey, cell: Rect, th: &Theme, shadow: bool, on_wall: bool, opacity: f32, fx: crate::iconfx::IconFx, m: &crate::views::Metrics) -> r::R<()> {
         let Some(it) = self.items.get(k) else { return Ok(()) };
         if opacity <= 0.002 {
             return Ok(());
@@ -1286,12 +1401,16 @@ impl App {
         let grow = self.appear_t(k);
         let opacity = opacity * grow;
         let (lw, full, row) = self.label_spec(k, cell, m);
-        let (icon, label) = self.item_parts(k, cell, full, m);
+        let lk = App::lkey(k, lw, full, row);
+        let lay = self.labels.get(&lk);
+        let (icon, label) = self.item_parts_with(cell, m, || self.height_of(lay, full));
         let marked = self.highlight_of(k);
-        let hit = self.hit_rect(k, cell, m);
-        let desktop = (on_wall && (marked.0 > 0.0 || marked.1 > 0.0 || self.sel.focus.as_ref() == Some(k)))
-            .then(|| self.wall_mark(th, hit));
-        self.paint_mark(dc, k, hit, desktop.as_ref().unwrap_or(th), (marked.0 * opacity, marked.1 * opacity))?;
+        if marked.0 > 0.0 || marked.1 > 0.0 || self.sel.focus.as_ref() == Some(k) {
+            let hit = self.hit_rect(k, cell, m);
+            let desktop = on_wall.then(|| self.wall_mark(th, hit));
+            self.paint_mark(dc, k, hit, desktop.as_ref().unwrap_or(th), (marked.0 * opacity, marked.1 * opacity))?;
+        }
+        let lay = lay.map(|l| &l.l);
         // (Privacy mode coming or going: the icon and its name fading over to the other.)
         let (visible, masked) = self.privacy_opacity(self.settings.privacy.names);
         // Pointed at: the icon a little bigger (Settings › Look › Selection).
@@ -1299,7 +1418,6 @@ impl App {
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
         if masked > 0.0 {
             // (The name's own lines: a selected one's, all of it, as its highlight has grown to.)
-            let lay = self.labels.get(&App::lkey(k, lw, full, row));
             self.paint_private(dc, &it.display_name, lay, icon, label, cell, th, shadow, on_wall, opacity * masked * cut_ghost)?;
         }
         if visible <= 0.0 {
@@ -1334,7 +1452,7 @@ impl App {
                     icon = Rect::new(icon.x + (icon.w - n) / 2.0, icon.y + (icon.h - n) / 2.0, n, n);
                 }
             }
-            r::stroke_round(dc, rf(scaled_about_center(self.cover_parts(k, cell, full).0, lift).inflate(-0.5)), radius, Color { a: edge.a * a, ..edge }, 1.0)?;
+            r::stroke_round(dc, rf(scaled_about_center(crate::covers::cover_parts(cell, 0.0).0, lift).inflate(-0.5)), radius, Color { a: edge.a * a, ..edge }, 1.0)?;
         }
         // Blending in: the wallpaper's color behind the icon.
         let wall_icon = (!covered && fx.blend.amount() > 0.0).then(|| self.wall_color_at(Pt { x: icon.x + icon.w / 2.0, y: icon.y + icon.h / 2.0 }));
@@ -1395,8 +1513,7 @@ impl App {
             let dim = Color { a: text_c.a * opacity * 0.72, ..text_c };
             self.paint_item_texts(dc, k, cell, label, m, dim, shadow.then_some(shadow_c))?;
         }
-        let lk = App::lkey(k, lw, full, row);
-        if let Some(l) = self.labels.get(&lk).filter(|_| self.search.dim_t.is_some()) {
+        if let Some(l) = lay.filter(|_| self.search.dim_t.is_some()) {
             let color = if th.mark.gray {
                 let (r, g, b) = accent();
                 rgba(r, g, b, 1.0)
@@ -1405,7 +1522,7 @@ impl App {
             };
             self.paint_search_hits(dc, k, l, label.x, label.y, Color { a: text_c.a * opacity, ..text_c }, color)?;
         }
-        match (shadow, self.label_bmps.get(&lk), self.labels.get(&lk)) {
+        match (shadow, if shadow { self.label_bmps.get(&lk) } else { None }, lay) {
             (true, Some(b), Some(l)) => {
                 // The shadow (cached), then the text.
                 r::draw_shadow_color(dc, b, label.x, label.y, self.scale, shadow_c)?;

@@ -222,7 +222,7 @@ impl App {
     pub fn row_label(&mut self, key: &ItemKey, w: f32) -> Option<TextLayout> {
         let k = Self::lkey(key, w, false, true);
         if let Some(l) = self.labels.get(&k) {
-            return Some(l.clone());
+            return Some(l.l.clone());
         }
         let text = self.items.get(key)?.display_name.clone();
         let l = self.gpu.label(&self.label_tf, &text, w, self.line_h, 1, false).ok()?;

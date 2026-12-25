@@ -163,7 +163,9 @@ impl Factories {
 fn create_device(or_software: bool) -> R<(ID3D11Device, bool)> {
     unsafe {
         let mut dev: Option<ID3D11Device> = None;
-        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        // (The driver's own threads take about 10 MB and a tenth more processor time here: a frame
+        // is a few hundred small drawings.)
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
         let mut hw = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, None);
         // (Long checks: not on the user's GPU.)
         if cfg!(debug_assertions) && std::env::var_os("DESKBOXES_WARP").is_some() {
@@ -341,8 +343,11 @@ impl Gpu {
     }
 
     fn offscreen_on(dc: &ID2D1DeviceContext, w: u32, h: u32, f: impl FnOnce(&Dc) -> R<()>) -> R<Bitmap> {
+        Self::offscreen_in(dc, w, h, &Self::props(true), f)
+    }
+    fn offscreen_in(dc: &ID2D1DeviceContext, w: u32, h: u32, props: &D2D1_BITMAP_PROPERTIES1, f: impl FnOnce(&Dc) -> R<()>) -> R<Bitmap> {
         unsafe {
-            let bmp = dc.CreateBitmap(D2D_SIZE_U { width: w.max(1), height: h.max(1) }, None, 0, &Self::props(true))?;
+            let bmp = dc.CreateBitmap(D2D_SIZE_U { width: w.max(1), height: h.max(1) }, None, 0, props)?;
             dc.SetTarget(&bmp);
             dc.BeginDraw();
             dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -532,9 +537,11 @@ impl Gpu {
     /// (the first frame of a desktop with 779 labels spent 112 of 126 ms on its labels' shadows,
     /// 610 of 620 on a slow CPU). In the order given; (layout, `w`, `h` DIPs).
     pub fn shadowed_labels(&self, items: &[(TextLayout, f32, f32)], scale: f32) -> R<Vec<Shadow>> {
-        // Pages of at most 2048 x 2048 px (a texture any device takes), the labels in rows with
-        // room between them so no blur reaches the next (the glow's blur: about 7.5 DIPs).
+        // Pages of at most 2048 x 512 px, the labels in rows with room between them so no blur
+        // reaches the next (the glow's blur: about 7.5 DIPs). Low ones: what the blurs are made
+        // in is as big as the page, and a page goes only when no label on it is used.
         const PAGE: u32 = 2048;
+        const PAGE_H: u32 = 512;
         let m = LABEL_MARGIN;
         let gap = (8.0 * scale).ceil() as u32;
         let mut out = Vec::with_capacity(items.len());
@@ -545,7 +552,7 @@ impl Gpu {
             while i < items.len() {
                 let (_, w, h) = &items[i];
                 let (pw, ph) = (((w + 2.0 * m) * scale).ceil() as u32, ((h + 2.0 * m) * scale).ceil() as u32);
-                if pw > PAGE || ph > PAGE {
+                if pw > PAGE || ph > PAGE_H {
                     break;
                 }
                 if x > 0 && x + pw > PAGE {
@@ -553,7 +560,7 @@ impl Gpu {
                     y += row_h + gap;
                     row_h = 0;
                 }
-                if y + ph > PAGE {
+                if y + ph > PAGE_H {
                     break;
                 }
                 placed.push((i, x, y, pw, ph));
@@ -611,12 +618,18 @@ impl Gpu {
     /// The shadow of the glyphs in `cl`, as a `pw` x `ph` px picture.
     fn shadow_picture(&self, cl: &ID2D1CommandList, pw: u32, ph: u32, scale: f32) -> R<Bitmap> {
         let id = Matrix3x2::identity();
+        // (The names as a picture first: blurred as they are recorded, Direct2D takes longer and
+        // about 6 MB more.)
+        let glyphs = self.offscreen(pw, ph, |dc| unsafe {
+            dc.d2d().DrawImage(cl, None, None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            Ok(())
+        })?;
         // Blurred copies of the glyphs in black; `gain` > 1 strengthens the blur's core (the
         // alpha is scaled and clamped), which gives Explorer's dark edge right at the strokes.
         let shadow = |sigma: f32, gain: f32| -> R<ID2D1Image> {
             unsafe {
                 let fx = self.rdc.CreateEffect(&CLSID_D2D1Shadow)?;
-                fx.SetInput(0, cl, true);
+                fx.SetInput(0, &glyphs, true);
                 fx.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(sigma * scale).to_le_bytes())?;
                 let mut c = [0u8; 16];
                 c[12..16].copy_from_slice(&1.0f32.to_le_bytes());
@@ -641,7 +654,10 @@ impl Gpu {
             }
         };
         let (glow, drop) = (shadow(2.5, 0.7)?, shadow(1.2, 2.0)?);
-        self.offscreen(pw, ph, |dc| unsafe {
+        // (Black all over: only how dark it is where is kept, a quarter of a colored picture.)
+        let mut alpha = Self::props(true);
+        alpha.pixelFormat.format = DXGI_FORMAT_A8_UNORM;
+        Self::offscreen_in(&self.rdc, pw, ph, &alpha, |dc| unsafe {
             let dc = dc.d2d();
             dc.SetTransform(&id);
             dc.DrawImage(&glow, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
@@ -979,12 +995,8 @@ pub fn draw_shadow_color(dc: &Dc, s: &Shadow, x: f32, y: f32, scale: f32, color:
     }
     let m = LABEL_MARGIN;
     let dst = rect(x - m, y - m, (s.src.right - s.src.left) / scale, (s.src.bottom - s.src.top) / scale);
-    if color.r == 0.0 && color.g == 0.0 && color.b == 0.0 {
-        dc.bitmap(&s.bmp, dst, Some(s.src), color.a);
-        Ok(())
-    } else {
-        dc.masked(&s.bmp, dst, Some(s.src), Paint::Solid(color))
-    }
+    // (It holds only how dark it is where: such a picture can fill, not be drawn.)
+    dc.masked(&s.bmp, dst, Some(s.src), Paint::Solid(color))
 }
 
 pub fn draw_text(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {

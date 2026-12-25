@@ -101,7 +101,8 @@ python tools\checks\combos.py 200000 6
 
 `act` does 30 things at random to each desktop instead, as with a mouse and a keyboard (drags, menu entries,
 settings, pages, tabs, widgets, undo): after each one every icon is in one place, boxes are on the screen and
-no icon is under one. It reaches no file, no clipboard and no other program.
+no icon is under one. Now and then the pointer goes somewhere, and what is drawn again for that alone is
+compared with the whole desktop drawn again. It reaches no file, no clipboard and no other program.
 
 ```powershell
 python tools\checks\combos.py act 200000 6
