@@ -252,6 +252,20 @@ namespace dbx
 
         // Closes `w` as its close button does (see LeaveProc). It is kept until it is gone: its own
         // variable may hold the next window by then.
+        // What was taken out of a window, kept until WinUI is done with it. A group of the list on
+        // the left that is opening goes on being laid out after the list is gone, and reads the
+        // NavigationView it was in: let go of at once, that took the whole app down.
+        void KeepForNow(winrt::Windows::Foundation::IInspectable const& gone, winrt::Microsoft::UI::Dispatching::DispatcherQueue const& queue)
+        {
+            if (!gone || !queue) return;
+            auto t = queue.CreateTimer();
+            t.Interval(std::chrono::seconds(2));
+            t.IsRepeating(false);
+            // (The timer is held by its own handler until then.)
+            t.Tick([t, kept = gone](auto&&, auto&&) mutable { kept = nullptr; t.Stop(); t = nullptr; });
+            t.Start();
+        }
+
         void CloseWindow(mux::Window const& w)
         {
             if (!w) return;
@@ -263,6 +277,7 @@ namespace dbx
                     {
                         // (Let go of once its Closed is over.)
                         auto gone = sender.template try_as<mux::Window>();
+                        if (gone) KeepForNow(gone.Content(), gone.DispatcherQueue());
                         if (gone) gone.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [gone] { leaving.remove(gone); });
                     });
             }
@@ -1553,7 +1568,7 @@ namespace dbx
                 if (o.GetNamedBoolean(L"inSidebar", false)) also(Str(L"wInSideShort"));
                 else if (locked) also(Str(L"wLocked"));
 
-                auto row = Card(k.glyph, name, sum, Btn(p + L"Edit", Str(L"faceWidget")));
+                auto row = Card(k.glyph, name, sum, Btn(p + L"Edit", Str(L"faceWidget")), p + L"Sum");
                 if (!g.indexing) return row;
             }
             const bool photos = kind == L"photos";
@@ -3391,7 +3406,7 @@ namespace dbx
             {
                 Need every(all, NeedOff(L"lockAll", L"pageLocks"));
                 Need need(tabsLocked, NeedOff(L"bsLockTabs"));
-                x += Card(L"&#xE8F1;", Str(L"bsTabs"), tabs.Size() <= 1 ? Str(L"bsTabsOne") : Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs.Size())), Btn(L"BsAddTab", Str(L"bsAddTab"), !tabsLocked));
+                x += Card(L"&#xE8F1;", Str(L"bsTabs"), tabs.Size() <= 1 ? Str(L"bsTabsOne") : Fill(Str(L"bsTabsDesc"), L"{n}", std::to_wstring(tabs.Size())), Btn(L"BsAddTab", Str(L"bsAddTab"), !tabsLocked), L"BsTabsN");
                 if (multi)
                 {
                     x += Card(L"&#xE8A7;", Str(L"bsTabMore"), Str(L"bsTabMoreDesc"),
@@ -3550,7 +3565,7 @@ namespace dbx
             x += Section(Str(L"galMore"));
             x += Card(L"&#xE8A0;", Str(L"pageSidebar"), Str(L"galSidebarDesc"), Toggle(L"GalSidebar", sb.GetNamedBoolean(L"on", false)));
             uint32_t have = wd.GetNamedArray(L"list", JsonArray()).Size();
-            x += Card(L"&#xE713;", Str(L"galYours"), Fill(Str(L"galYoursDesc"), L"{n}", std::to_wstring(have)), Btn(L"GalManage", Str(L"galManage")));
+            x += Card(L"&#xE713;", Str(L"galYours"), Fill(Str(L"galYoursDesc"), L"{n}", std::to_wstring(have)), Btn(L"GalManage", Str(L"galManage")), L"GalYoursN");
             return x;
         }
 
@@ -8431,6 +8446,7 @@ namespace dbx
             g.shownXaml = std::move(page);
             g.stringsSig = g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str();
             ApplyWindowLook(root);
+            KeepForNow(g.window.Content(), g.window.DispatcherQueue());
             g.window.Content(root);
             g.window.SetTitleBar(Find<mux::UIElement>(root, L"TitleBar"));
             Wire(root);
