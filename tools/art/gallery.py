@@ -60,16 +60,57 @@ def scene(kind, light, t=0.0, **more):
     return dict(wall=photo(walls[int(light)]), boxes=[], widgets=widgets, zoom=places[0][0]["zoom"], accent=accent[int(light)], gallery=True, t=t, picture=picture, **more)
 
 
+# The box looks and tab styles offered on Settings' Default box looks page.
+LOOKS = ("afterglow", "grass")
+PRESETS = ["classic", "mica", "acrylic", "frosted", "ink", "paper"]
+TABS = ["pills", "underline", "segments"]
+
+
+def look(preset, light, tab_style=None):
+    zoom = 1.9
+    w, h = 252, 146
+    box = p.box("Apps", "Chrome Spotify Discord", (640 / zoom - w) / 2, (360 / zoom - h) / 2, w, h)
+    if tab_style:
+        box["tabs"][0]["title"] = "Work"
+        box["tabs"].append({"id": 212, "title": "Games", "items": ["Steam"]})
+        box["tabs"][0]["items"] = ["Report", "Budget", "Pitch"]
+    return dict(wall=photo(LOOKS[int(light)]), boxes=[box], widgets=[], zoom=zoom, preset=preset, tab_style=tab_style or "pills", accent=BLUE[int(light)])
+
+
+# What is behind the samples that follow the settings while they are changed (Settings.cpp,
+# `PreviewBack`): a strip of a photograph, by page.
+BACKS = {"look": LOOKS, "icons": ("horizon", "silk"), "select": ("ridge", "lagoon"), "menus": ("maples", "spring"), "search": ("stars", "lavender")}
+# The icons in them.
+APPS = {"photos": "Photos", "folder": "folder_Projects", "notes": "Notepad", "music": "Spotify", "games": "Xbox"}
+
+
+def backs():
+    for page, walls in BACKS.items():
+        for light in [False, True]:
+            im = Image.open(photo(walls[int(light)])).convert("RGB")
+            w, h = 1200, 400
+            im = im.resize((w, round(im.height * w / im.width)), Image.Resampling.LANCZOS)
+            top = (im.height - h) // 2
+            p.still(im.crop((0, top, w, top + h)), "back_" + page + ("_l" if light else ""))
+    (p.DEST / "apps").mkdir(exist_ok=True)
+    for name, source in APPS.items():
+        icon = Image.open(p.ART / "icons" / (source + ".png")).convert("RGBA")
+        icon.resize((96, 96), Image.Resampling.LANCZOS).save(p.DEST / "apps" / (name + ".png"), optimize=True)
+
+
 if __name__ == "__main__":
     p.OUT.mkdir(exist_ok=True)
+    backs()
     for light in [False, True]:
         frames = {"w_" + kind: scene(kind, light) for kind in KINDS}
+        frames |= {"look_" + preset: look(preset, light) for preset in PRESETS}
+        frames |= {"tab_" + style: look("classic", light, style) for style in TABS}
         p.render(light, frames)
         for key in frames:
             im = Image.open(p.OUT / (key + ("_l" if light else "") + ".png"))
             p.still(im.resize((448, 252), Image.Resampling.LANCZOS), key + ("_l" if light else ""))
         # (All of them on one sheet, to look at.)
-        sheet = Image.new("RGB", (4 * 650, 4 * 370), "#808080")
+        sheet = Image.new("RGB", (4 * 650, 6 * 370), "#808080")
         for i, key in enumerate(frames):
             im = Image.open(p.OUT / (key + ("_l" if light else "") + ".png")).resize((640, 360), Image.Resampling.LANCZOS)
             sheet.paste(im, (i % 4 * 650, i // 4 * 370))
