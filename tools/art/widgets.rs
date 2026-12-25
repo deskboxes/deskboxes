@@ -10,26 +10,31 @@ impl App {
         }
         let t = f["t"].as_f64().unwrap_or(0.0);
         let path = |k: &str| std::path::PathBuf::from(f[k].as_str().unwrap_or(""));
-        *data::ART_NOW.lock().unwrap() = Some(t);
+        // A clip's frame says how far along its widget is (gallery.py, `story`); the still picture
+        // says nothing.
+        let num = |k: &str, or: f64| f["s"][k].as_f64().unwrap_or(or);
+        *data::ART_NOW.lock().unwrap() = Some(num("clock", t));
+        *weather::ART_T.lock().unwrap() = Some(num("sky", t));
         crate::app::set_art_accent(f["accent"].as_u64().unwrap_or(0x60CDFF) as u32);
         self.settings.github_token = "sample".into();
         self.wid.gen += 1;
         self.wid.shown.borrow_mut().clear();
         self.wid.anims.borrow_mut().clear();
-        self.wid.ai = ai::State::sample();
-        self.wid.controls = controls::State::sample(f["volume"].as_u64().unwrap_or(64) as u8, f["brightness"].as_u64().unwrap_or(38) as u8);
-        self.wid.screentime = screentime::State::sample();
-        self.wid.github = github::State::sample();
-        self.wid.clip = clip::State::sample(&path("picture"));
+        self.wid.ai = ai::State::sample([num("a", 42.0), num("b", 28.0), num("c", 17.0), num("d", 61.0)]);
+        self.wid.controls = controls::State::sample(num("volume", 64.0) as u8, num("brightness", 38.0) as u8);
+        self.wid.screentime = screentime::State::sample(num("grown", 1.0));
+        self.wid.github = github::State::sample(num("grown", 1.0));
+        self.wid.clip = clip::State::sample(&path("picture"), num("copied", 0.0) > 0.0);
         let sys = &mut self.wid.sys;
         *sys = Default::default();
         for i in 0..60 {
-            let x = i as f64 + t * 2.0;
-            sys.cpu.push_back((0.24 + 0.10 * (x * 0.31).sin() + 0.07 * (x * 0.83).sin() + 0.05 * (x * 1.9).cos()).clamp(0.03, 0.95) as f32);
-            sys.down.push_back(2.4e6 * (1.0 + 0.8 * (x * 0.21).sin()) + 4e5);
-            sys.up.push_back(3.1e5 * (1.0 + 0.6 * (x * 0.37).cos()));
+            // (Whole turns in the clip's six seconds, so it starts over without a jump.)
+            let turn = |n: f64| std::f64::consts::TAU * (n * i as f64 / 60.0 + n * t / 6.0);
+            sys.cpu.push_back((0.27 + 0.10 * turn(2.0).sin() + 0.07 * (turn(5.0) + 1.0).sin() + 0.05 * turn(11.0).cos()).clamp(0.03, 0.95) as f32);
+            sys.down.push_back(2.4e6 * (1.0 + 0.6 * turn(1.0).sin() + 0.3 * turn(4.0).sin()) + 4e5);
+            sys.up.push_back(3.1e5 * (1.0 + 0.6 * turn(3.0).cos()));
         }
-        sys.mem = (12_700_000_000, 34_200_000_000);
+        sys.mem = ((12.7e9 + 1.1e9 * (std::f64::consts::TAU * t / 6.0).sin()) as u64, 34_200_000_000);
         sys.art_disk();
         sys.at = Some(Instant::now());
         let widgets = self.layout.widgets.clone();
@@ -38,13 +43,22 @@ impl App {
                 "weather" => {
                     let hour = |h: u32, temp, code| data::Hour { h, temp, code, day: (7..19).contains(&h), rain: if code > 50 { 60.0 } else { 0.0 } };
                     let day = |d, code, max, min| data::Day { date: (2026, 9, d), code, max, min, rain: 0.0 };
+                    let (temp, code, by_day, text) = match num("weather", 0.0) as u8 {
+                        0 => (21.0, 2, true, "Partly sunny"),
+                        1 => (17.0, 63, true, "Rain"),
+                        _ => (12.0, 0, false, "Clear"),
+                    };
                     let got = data::Weather {
-                        temp: 21.0,
-                        code: 2,
-                        day: true,
-                        text: "Partly sunny".into(),
+                        temp,
+                        code,
+                        day: by_day,
+                        text: text.into(),
                         more: Default::default(),
-                        hours: vec![hour(10, 21.0, 2), hour(11, 22.0, 1), hour(12, 23.0, 0), hour(13, 24.0, 0), hour(14, 24.0, 2), hour(15, 23.0, 3), hour(16, 21.0, 61), hour(17, 19.0, 3)],
+                        hours: match num("weather", 0.0) as u8 {
+                            0 => vec![hour(10, 21.0, 2), hour(11, 22.0, 1), hour(12, 23.0, 0), hour(13, 24.0, 0), hour(14, 24.0, 2), hour(15, 23.0, 3), hour(16, 21.0, 61), hour(17, 19.0, 3)],
+                            1 => vec![hour(10, 17.0, 63), hour(11, 17.0, 63), hour(12, 18.0, 61), hour(13, 18.0, 61), hour(14, 19.0, 3), hour(15, 20.0, 2), hour(16, 20.0, 2), hour(17, 19.0, 1)],
+                            _ => (0..8).map(|i| hour((22 + i) % 24, 12.0 - (i as f32 * 0.6).round(), if i == 3 { 2 } else { 0 })).collect(),
+                        },
                         days: vec![day(16, 2, 24.0, 13.0), day(17, 0, 25.0, 14.0), day(18, 3, 21.0, 12.0), day(19, 61, 18.0, 11.0), day(20, 1, 22.0, 12.0)],
                     };
                     if let Some((key, ..)) = self.weather_key(w) {
@@ -58,10 +72,13 @@ impl App {
                         let series = (0..n)
                             .map(|i| {
                                 let k = i as f64 / (n - 1) as f64;
-                                let wave = (k * 9.0 + seed).sin() * 0.0035 + (k * 23.0 + seed * 2.0).sin() * 0.0018;
-                                ((prev + (price - prev) * k) * (1.0 + wave * (1.0 - k))) as f32
+                                let go = std::f64::consts::TAU * t / 6.0;
+                                let wave = (k * 9.0 + seed + go).sin() * 0.0035 + (k * 23.0 + seed * 2.0 + go * 2.0).sin() * 0.0018;
+                                ((prev + (price - prev) * k) * (1.0 + wave)) as f32
                             })
-                            .collect();
+                            .collect::<Vec<f32>>();
+                        // (The price is where the line ends.)
+                        let price = series.last().copied().unwrap_or(price as f32) as f64;
                         data::Quote { symbol: symbol.into(), name: name.into(), price, prev, currency: "USD".into(), series, live: true }
                     };
                     let list = vec![quote("NOVA", "Nova Energy", 184.32, 180.10, 0.4), quote("ALPN", "Alpine Foods", 62.18, 62.90, 2.0), quote("LUMN", "Lumen Labs", 341.75, 332.60, 3.3)];
@@ -75,7 +92,7 @@ impl App {
                         Photos { listed: true, files: vec![path("picture")], cur: Some((path("picture"), b)), opaque: true, shown_at: Some(Instant::now() - std::time::Duration::from_secs(30)), every: 60, ..Default::default() },
                     );
                 }
-                "media" => self.wid.media = media::MediaState::sample(&self.gpu, &path("picture"), (t * 1000.0) as i64)?,
+                "media" => self.wid.media = media::MediaState::sample(&self.gpu, &path("picture"), (t * 1000.0) as i64, num("song", 0.0) as usize)?,
                 _ => {}
             }
         }

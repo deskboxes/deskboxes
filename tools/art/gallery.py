@@ -2,11 +2,17 @@
 (widgets.rs, samples/), over the photographs of the feature pictures. See README.md.
 
     cargo build -p deskboxes --features settings-art
-    python tools/art/gallery.py [--stills]
+    python tools/art/gallery.py [--stills] [KIND ...]
+
+Without --stills also the clips the widgets' pictures play when pointed at (`story`). They are
+encoded by Windows (encode.cpp, built with Visual Studio), so FFmpeg is not needed.
 """
 
+import json
+import subprocess
 import sys
 
+import cv2
 from PIL import Image
 
 import previews as p
@@ -50,14 +56,155 @@ def photo(name):
     return str(p.ART / "nature" / (name + ".jpg"))
 
 
-def scene(kind, light, t=0.0, **more):
+def scene(kind, light, t=0.0, opts=None, picture=None, **more):
+    """`opts`: more of the first widget's options; `s`: its state (widgets.rs)."""
     walls, accent, places = KINDS[kind]
     widgets = []
-    for i, (at, opts) in enumerate(places):
+    for i, (at, own) in enumerate(places):
         rect = {k: at[k] for k in "xywh"}
-        widgets.append({"id": 301 + i, "kind": kind, "rect": rect, "size": at["size"], "opts": {"bg": "glass", "blur": "40", **opts}, "locked": False})
-    picture = photo(PICTURES[kind][int(light)]) if kind in PICTURES else ""
-    return dict(wall=photo(walls[int(light)]), boxes=[], widgets=widgets, zoom=places[0][0]["zoom"], accent=accent[int(light)], gallery=True, t=t, picture=picture, **more)
+        widgets.append({"id": 301 + i, "kind": kind, "rect": rect, "size": at["size"], "opts": {"bg": "glass", "blur": "40", **own, **((opts or {}) if i == 0 else {})}, "locked": False})
+    if kind in PICTURES:
+        picture = photo(picture or PICTURES[kind][int(light)])
+    return dict(wall=photo(walls[int(light)]), boxes=[], widgets=widgets, zoom=places[0][0]["zoom"], accent=accent[int(light)], gallery=True, t=t, picture=picture or "", **more)
+
+
+def turn(f, *steps):
+    """Which of the states shows at frame `f`: [(state, how much of it)], one over the other.
+    `steps`: (first frame, state, frames it takes to come in)."""
+    seen = [(steps[0][1], 1.0)]
+    for start, state, takes in steps[1:]:
+        k = p.at(f, start, takes)
+        if k >= 1:
+            seen = [(state, 1.0)]
+        elif k > 0:
+            seen.append((state, k))
+    return seen
+
+
+NOTE = KINDS["notes"][2][0][1]["note"]
+TODO = ["Water the plants", "Call Ola", "Pack for the hike"]
+
+
+def story(kind, light, f):
+    """What the widget shows at frame `f` of its clip, as `turn` gives it: a few seconds of its day.
+    Every one begins and ends as the still picture."""
+    at = p.at
+    t = {"t": f / p.FPS}
+    if kind == "clock":
+        # Two hours go by.
+        gone = 7200 * at(f, 12, 126)
+        return turn(f, (0, {"s": {"clock": gone}}, 0), (156, {"s": {"clock": 0}}, 16))
+    if kind == "calendar":
+        day = lambda n: {"s": {"clock": n * 86400}}
+        return turn(f, (0, day(0), 0), (34, day(1), 9), (76, day(5), 9), (134, day(0), 12))
+    if kind == "weather":
+        sky = lambda n: {"s": {"weather": n, "sky": 40 + f / p.FPS}}
+        # (The sky moves on through the clip, so its start comes back over its end.)
+        return turn(f, (0, sky(0), 0), (38, sky(1), 14), (92, sky(2), 14), (150, {"s": {"weather": 0, "sky": 40}}, 20))
+    if kind == "photos":
+        first, second, third = (("pool", "swell", "sakura"), ("lupines", "lagoon", "bloom"))[int(light)]
+        show = lambda name: {"picture": name}
+        return turn(f, (0, show(first), 0), (30, show(second), 18), (84, show(third), 18), (142, show(first), 18))
+    if kind in ("stocks", "system"):
+        # New figures a few times a second, so they can be read.
+        return [({"t": f // 10 / 3, "s": {"clock": f / p.FPS}}, 1.0)]
+    if kind == "notes":
+        body, line = NOTE.rsplit("[ ] ", 1)
+        typed = line[: round(len(line) * max(0, min(1, (f - 34) / 52)))]
+        steps = [(0, NOTE, 0), (14, body + "[ ] ", 8)]
+        if typed:
+            steps.append((34, body + "[ ] " + typed, 1))
+        steps += [(104, body + "[x] " + line, 6), (148, NOTE, 10)]
+        return [({"opts": {"note": n}}, k) for n, k in turn(f, *steps)]
+    if kind == "todo":
+        items = lambda *done: {"opts": {"items": "\n".join(f"{int(i in done)}\t{x}" for i, x in enumerate(TODO))}}
+        return turn(f, (0, items(0), 0), (45, items(0, 1), 6), (91, items(0, 1, 2), 6), (146, items(0), 10))
+    if kind == "media":
+        # The next song, then back to the first.
+        song = {"picture": ("aurora", "tide")[int(light)], "s": {"song": 1}, "t": max(0, f - 60) / p.FPS}
+        return turn(f, (0, {"t": 0.0} if f >= 140 else t, 0), (60, song, 10), (148, {"t": 0.0}, 14))
+    if kind == "ai":
+        # The day's use goes up, and starts over.
+        used, back = at(f, 14, 78), at(f, 104, 10)
+        a = 42 + 53 * used if f < 104 else 95 * (1 - back) if f < 120 else 42 * at(f, 120, 40)
+        c = 17 + 31 * used if f < 104 else 48 * (1 - back) if f < 120 else 17 * at(f, 120, 40)
+        rest = used - at(f, 120, 40)
+        return [({"s": {"a": a, "b": 28 + 9 * rest, "c": c, "d": 61 + 5 * rest}}, 1.0)]
+    if kind == "controls":
+        volume = 64 - 34 * at(f, 32, 26) + 34 * at(f, 142, 22)
+        bright = 38 + 47 * at(f, 88, 26) - 47 * at(f, 142, 22)
+        return [({"s": {"volume": round(volume), "brightness": round(bright)}}, 1.0)]
+    if kind == "clipboard":
+        return turn(f, (0, {}, 0), (44, {"s": {"copied": 1}}, 9), (142, {}, 12))
+    if kind in ("screentime", "github"):
+        grown = 1 - at(f, 10, 16) if f < 30 else max(0.0, min(1.0, (f - 30) / 104))
+        if kind == "screentime":
+            grown = 1 - at(f, 10, 16) if f < 30 else at(f, 30, 76)
+        return [({"s": {"grown": grown}}, 1.0)]
+    raise ValueError(kind)
+
+
+# Where a clip has a pointer (`previews.follow`): at rest, then (frame it arrives, place, frames it
+# clicks, frame it leaves); the places on the 640 x 360 of the picture.
+POINTERS = {
+    "todo": ((130, 300), [(34, (85, 200), [41], 56), (79, (85, 255), [87], 104)]),
+    "media": ((560, 320), [(48, (510, 259), [56], 74)]),
+}
+
+
+def drag(im, f):
+    """The pointer that moves the sliders of Quick controls."""
+    x = lambda percent: 94 + 452 * percent / 100
+    place = p.path(f, [(0, x(64) + 60, 175), (24, x(64), 130), (32, x(64), 130), (58, x(30), 130), (66, x(30), 130), (80, x(38), 216), (88, x(38), 216), (114, x(85), 216), (122, x(85), 216), (140, x(85) + 40, 262)])
+    held = 27 <= f < 63 or 84 <= f < 119
+    return p.mix(im, p.cursor(im, place, held=held), p.at(f, 10, 6) - p.at(f, 124, 8))
+
+
+def clip(kind, light):
+    """The clip of `kind`, and its first frame as the still picture under it."""
+    stem = "w_" + kind + ("_l" if light else "")
+    frames, layers = {}, []
+    for f in range(p.FRAMES):
+        used = []
+        for state, k in story(kind, light, f):
+            key = json.dumps(state, sort_keys=True)
+            frames.setdefault(key, scene(kind, light, **state))
+            used.append((key, k))
+        layers.append(used)
+    pictures = {}
+    size = (448, 252)
+    # (Drawn at 1280 x 720; the pointer goes on before it is made smaller.)
+    p.render(light, frames, lambda key, im: pictures.__setitem__(key, im))
+    target = p.OUT / (stem + ".mp4")
+    encoder = subprocess.Popen([str(p.OUT / "encode.exe"), str(target), *map(str, size), str(p.FPS), "80" if kind == "photos" else "88"], stdin=subprocess.PIPE)
+    for f, used in enumerate(layers):
+        im = pictures[used[0][0]]
+        for key, k in used[1:]:
+            im = p.mix(im, pictures[key], k)
+        if kind in POINTERS:
+            im = p.follow(im, f, *POINTERS[kind])
+        if kind == "controls":
+            im = drag(im, f)
+        encoder.stdin.write(im.resize(size, Image.Resampling.LANCZOS).tobytes("raw", "BGR"))
+    encoder.stdin.close()
+    if encoder.wait():
+        raise RuntimeError(stem)
+    # What the player shows first is what the picture must be, or it jumps when the clip starts.
+    ok, first = cv2.VideoCapture(str(target)).read()
+    assert ok, stem
+    p.still(Image.fromarray(first[:, :, ::-1]), stem)
+    target.replace(p.DEST / target.name)
+    print(stem, len(frames), "frames drawn,", (p.DEST / target.name).stat().st_size // 1024, "KB", flush=True)
+
+
+def build_encoder():
+    exe, source = p.OUT / "encode.exe", p.ART / "encode.cpp"
+    if exe.exists() and exe.stat().st_mtime > source.stat().st_mtime:
+        return
+    where = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    vs = subprocess.run([where, "-latest", "-property", "installationPath"], capture_output=True, text=True, check=True).stdout.strip()
+    command = f'"{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul && cl /nologo /O2 /EHsc /std:c++17 "{source}" /Fe:"{exe}" /Fo:"{p.OUT}\\encode.obj"'
+    subprocess.run(f'cmd /s /c "{command}"', check=True)
 
 
 # The box looks and tab styles offered on Settings' Default box looks page.
@@ -100,6 +247,13 @@ def backs():
 
 if __name__ == "__main__":
     p.OUT.mkdir(exist_ok=True)
+    build_encoder()
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if only:
+        for kind in only:
+            for light in [False, True]:
+                clip(kind, light)
+        sys.exit()
     backs()
     for light in [False, True]:
         frames = {"w_" + kind: scene(kind, light) for kind in KINDS}
@@ -115,3 +269,6 @@ if __name__ == "__main__":
             im = Image.open(p.OUT / (key + ("_l" if light else "") + ".png")).resize((640, 360), Image.Resampling.LANCZOS)
             sheet.paste(im, (i % 4 * 650, i // 4 * 370))
         sheet.save(p.OUT / ("sheet" + ("_l" if light else "") + ".png"))
+        if "--stills" not in sys.argv:
+            for kind in KINDS:
+                clip(kind, light)

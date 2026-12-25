@@ -13,6 +13,15 @@ Home uses two drawn boxes with two icons each so the labels stay legible in the 
 
 The script adds the pointer, keycaps and transitions. The saved layout card, split views, file routes, keycaps and example Photos window are illustrations. Pointer targets come from the desktop’s hit rectangles in targets.json and targets_l.json. Keep the initial frames legible with motion disabled. The two sides of each feature toggle and its corresponding tile intentionally share a scene. Page and tile videos use identical timings at 30 fps. Posters come from each encoded first frame. A box is as wide as its columns (80 each) plus 12, so no empty space shows beside its icons. A scene with room to spare can be drawn larger with `zoom`; its rectangles are then on a canvas that much smaller than 640 x 360. CARGO_TARGET_DIR is honored. Use `--reuse` to re-encode from existing PNGs in `tools/art/out` after editing just the motion. Rebuild the shell host to copy the results.
 
+## Widget gallery and Appearance pages
+
+~~~powershell
+cargo build -p deskboxes --features settings-art
+python tools/art/gallery.py [--stills] [KIND ...]
+~~~
+
+Draws each widget of the gallery with sample data (widgets.rs, samples/), the box looks, the tab styles, and the photographs and icons behind the samples on the Appearance pages. The time in them is always the same, so a run changes only what changed in the app. Without `--stills` it also makes the clip each widget plays when pointed at (`story` in gallery.py). A clip begins and ends as its still picture, which is the clip's first frame as decoded. They are encoded by Windows' own H.264 encoder (encode.cpp, built with Visual Studio), so FFmpeg is not needed. `pip install opencv-python` reads the first frame back.
+
 ## Photography
 
 Nature photographs from [Unsplash](https://unsplash.com/license), framed at 16∶9 (32∶9 for Home) and adjusted for exposure. WALLS in previews.py pairs the dark and light photographs by feature.

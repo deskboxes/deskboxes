@@ -329,7 +329,8 @@ def scenes(light):
     return result
 
 
-def render(light, frames=None):
+def render(light, frames=None, keep=None):
+    """`keep` takes each frame (its key, the picture) in place of a file in OUT."""
     frames = frames or scenes(light)
     suffix = "_l" if light else ""
     with tempfile.TemporaryDirectory(prefix="deskboxes-art-") as tmp:
@@ -420,7 +421,7 @@ def render(light, frames=None):
             ):
                 raise ct.WinError(ct.get_last_error())
             try:
-                if kernel.WaitForSingleObject(wt.HANDLE(pi.hp), 90000) != 0:
+                if kernel.WaitForSingleObject(wt.HANDLE(pi.hp), 600000) != 0:
                     kernel.TerminateProcess(wt.HANDLE(pi.hp), 1)
                     raise TimeoutError("Artwork fixture timed out")
             finally:
@@ -437,8 +438,14 @@ def render(light, frames=None):
                 im = Image.frombytes(
                     "RGBA", SIZE, f.read_bytes(), "raw", "BGRA"
                 ).convert("RGB")
-                im.save(OUT / (key + suffix + ".png"), compress_level=1)
+                f.unlink()
+                if keep:
+                    keep(key, im)
+                else:
+                    im.save(OUT / (key + suffix + ".png"), compress_level=1)
             targets = json.loads((profile / "targets.json").read_bytes())
+            if keep:
+                return
             (OUT / ("targets" + suffix + ".json")).write_text(
                 json.dumps(dict(zip(frames, targets, strict=True)))
             )
