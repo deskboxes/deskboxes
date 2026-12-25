@@ -4063,6 +4063,30 @@ namespace dbx
             t.Start();
         }
 
+        // Controls that leave the window (a page or a group's cards made again) can still be held by
+        // something outside it: Narrator, or any other tool that uses UI Automation. A dropdown
+        // opened after it left took the whole app down ("Catastrophic failure"). So what goes has
+        // its lists closed, and answers to nothing any more. `swap` puts the new content in.
+        void EachControl(mux::DependencyObject const& o, std::function<bool(muxc::Control const&)> const& f)
+        {
+            if (auto c = o.try_as<muxc::Control>(); c && !f(c)) return;
+            int n = mux::Media::VisualTreeHelper::GetChildrenCount(o);
+            for (int i = 0; i < n; i++) EachControl(mux::Media::VisualTreeHelper::GetChild(o, i), f);
+        }
+        template <class F> void Replace(winrt::Windows::Foundation::IInspectable const& old, F swap)
+        {
+            auto was = old.try_as<mux::DependencyObject>();
+            if (was)
+                EachControl(was, [](muxc::Control const& c)
+                {
+                    if (auto cb = c.try_as<muxc::ComboBox>(); cb && cb.IsDropDownOpen()) cb.IsDropDownOpen(false);
+                    return true;
+                });
+            swap();
+            // (What a control holds is disabled with it.)
+            if (was) EachControl(was, [](muxc::Control const& c) { c.IsEnabled(false); return false; });
+        }
+
         std::wstring Tag(muxc::ComboBox const& c, const wchar_t* fallback)
         {
             auto it = c.SelectedItem().try_as<muxc::ComboBoxItem>();
@@ -6761,7 +6785,7 @@ namespace dbx
             else
                 std::erase_if(g.lazyRoots, [](auto const& w) { return !w.get(); });
             ForgetGroupCtls(name);
-            ex.Content(cards);
+            Replace(now, [&] { ex.Content(cards); });
             g.lazyRoots.push_back(winrt::make_weak(cards));
             long long id = 0;
             if (swscanf_s(name.c_str(), L"Box%lld", &id) == 1) WireBoxCards(cards, (double)id);
@@ -7553,7 +7577,7 @@ namespace dbx
             g.moved = false;
             g.shownXaml = std::move(g_nextXaml);
             double tp = NowMs();
-            nav.Content(page);
+            Replace(nav.Content(), [&] { nav.Content(page); });
             double tw = NowMs();
             Wire(page);
             if (Timing()) Log(L"settings timing: page %s: put in in %.1f ms, wired in %.1f ms", g.page.c_str(), tw - tp, NowMs() - tw);
@@ -8068,7 +8092,7 @@ namespace dbx
                 Wire(fresh);
                 if (g.page == L"look") g.lookRoot = winrt::make_weak(shown);
                 fsv.Content(nullptr);
-                sv.Content(content);
+                Replace(sv.Content(), [&] { sv.Content(content); });
                 g.movedNames = fresh;
                 g.moved = true;
                 if (focus) focus.Focus(mux::FocusState::Programmatic);
