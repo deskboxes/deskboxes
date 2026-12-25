@@ -297,8 +297,8 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 **Operations** are pure functions on `MonitorLayout`. Undo keeps whole layouts (`layout::History`). What was typed or set
 in a widget since a step stays when that step is undone or redone (`keep_edits`), as it is no part of it:
 - move item, create/rename/delete box, combine boxes into tabs, split a tab out, reorder tabs, roll up
-- snapping (`core::snap`), one set of rules for all that is dragged (boxes, widgets, the search field, a widget
-  from the gallery): to the screen's edges, a gap from them and its middle, and to the edges, middles and sides of
+- snapping (`core::snap`), one set of rules for all that is dragged (boxes, widgets, the search
+  field): to the screen's edges, a gap from them and its middle, and to the edges, middles and sides of
   the other things; boxes to the icon grid too. `desktop/src/moving.rs` does the drag's part of it (the glide, the
   lines, Shift). Nothing dragged has snapping of its own. Box sizes go by whole icon cells
 

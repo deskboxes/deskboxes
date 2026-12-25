@@ -877,8 +877,6 @@ pub struct App {
     pub pending_tab: Option<(u32, usize)>,
     /// Page the settings window opens on next ("rules", "boxes", ...).
     pub settings_page: Option<String>,
-    /// A widget being carried out of the gallery (gallery.rs).
-    pub gallery_drag: Option<crate::gallery::GalleryDrag>,
     pub pending_drop: Option<(Instant, Pt, Option<u32>)>,
     right_menu: Option<RightMenu>,
     /// The drag Windows runs for our icons now was started with the right button.
@@ -1857,7 +1855,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hdr_rooms: HashMap::new(),
         pending_tab: None,
         settings_page: None,
-        gallery_drag: None,
         pending_drop: None,
         right_menu: None,
         right_drag: false,
@@ -7336,8 +7333,6 @@ impl App {
                 self.settings_page = Some("gallery".into());
                 self.send_settings(true, None);
             }
-            // A tile dragged out of the gallery: followed until the button is let go.
-            c if c.starts_with("dbx.gdrag:") => self.gallery_drag_start(&c["dbx.gdrag:".len()..]),
             "dbx.rollup" => {
                 if let Some(id) = box_id {
                     self.toggle_box_roll_mode(id);
@@ -10290,7 +10285,6 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     T_SAVE => app.save(),
                     crate::widgets::T_WIDGET => app.widget_timer(),
-                    crate::gallery::T_GALLERY => app.gallery_timer(),
                     crate::widgets::T_SIDEBAR => app.side_timer(),
                     T_SETTINGS_SYNC => app.settings_sync(),
                     T_PRIORITY => {

@@ -997,7 +997,7 @@ impl App {
     pub fn side_menu(&mut self, at: Pt) {
         let l = self.lang;
         let s = self.layout.sidebar.clone();
-        // (Widgets are added from the gallery: dragged onto the sidebar, or added there.)
+        // (Widgets are added from the gallery.)
         let mut v = vec![json!({ "id": "dbx.widgets", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WidgetsDots), "glyph": "\u{ECA5}" }), json!({ "separator": true })];
         v.push(json!({ "id": "dbx.side.pinned", "text": deskboxes_i18n::t(l, deskboxes_i18n::S::WAlwaysVisible), "glyph": "\u{E718}", "checkable": true, "checked": s.pinned }));
         if !s.pinned {

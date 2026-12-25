@@ -1,6 +1,6 @@
-//! What is being dragged over the desktop (a box, a widget, the search field, a widget carried out
-//! of the gallery): all of them line up the same way (`deskboxes_core::snap`), ease onto a line
-//! instead of jumping, and show the lines they are on. Nothing has snapping of its own.
+//! What is being dragged over the desktop (a box, a widget, the search field): all of them line up
+//! the same way (`deskboxes_core::snap`), ease onto a line instead of jumping, and show the lines
+//! they are on. Nothing has snapping of its own.
 
 use crate::app::{accent, ease_out, header_h, App, Drag};
 use deskboxes_core::snap::{Guide, Scene};
@@ -19,8 +19,6 @@ pub enum Moved {
     Box(u32),
     Widget(u32),
     Search,
-    /// A widget carried out of the gallery: its outline.
-    Tile,
 }
 
 /// The thing dragged last, and how it lines up.
@@ -138,8 +136,7 @@ impl App {
         self.dragged().filter(|(who, _)| *who == self.moving.who).map(|_| self.moving.guides.clone()).unwrap_or_default()
     }
 
-    /// Whether what is moved or resized snaps now. (The key as it is, not as our messages have it:
-    /// a widget carried out of the gallery has the keyboard over there.)
+    /// Whether what is moved or resized snaps now.
     pub fn snapping(&self) -> bool {
         self.settings.extras.snap && unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000 == 0
     }
@@ -179,9 +176,6 @@ impl App {
     /// What is being dragged right now to be put down on the page, and where it is drawn. (Not a
     /// box over another's title, about to become its tab, nor a widget going into the sidebar.)
     pub(crate) fn dragged(&self) -> Option<(Moved, Rect)> {
-        if let Some(at) = self.gallery_tile() {
-            return Some((Moved::Tile, at));
-        }
         if let Some((id, at)) = self.widget_carried() {
             return Some((Moved::Widget(id), at));
         }

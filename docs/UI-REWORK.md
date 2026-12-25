@@ -56,7 +56,7 @@ Controls send the same commands the menu entries sent (scope `cmd`, run by the c
 
 ## Widgets
 
-- **Desktop menu › Widgets…** opens the gallery: categories, a tile per widget, and **Add**. Dragging a tile out onto the desktop or the sidebar places it there. The core follows the pointer until the button is released, so no OLE is needed across processes.
+- **Desktop menu › Widgets…** opens the gallery: categories, a tile per widget, and **Add**.
 - Each tile also has **Add to the sidebar**. **Widget settings** at the bottom opens Settings › Widgets, where each widget's options stay.
 - A widget's menu keeps its everyday actions (refresh, add an event, next picture…) and **Customize widget**. The sidebar's menu starts with **Widgets…**.
 - New widgets:
@@ -84,7 +84,7 @@ A welcome, then four steps, about a minute:
 
 1. **Look:** pick a preset. The desktop changes at once.
 2. **Your desktop:** start with Windows, sort my icons into boxes now, roll up at the screen edges, hide all with a double-click.
-3. **Widgets:** the gallery's tiles (Add, add to the sidebar, drag) and the sidebar switch.
+3. **Widgets:** the gallery's tiles (Add, add to the sidebar) and the sidebar switch.
 4. **Try it:** five things to try on the desktop, and Open Settings.
 
 Each choice applies when it is made, as on the Settings pages, so there is nothing to apply at the end and nothing lost if the window is closed. **Done** and **Not now** close the window and mark setup as offered. New installs get setup after the first sort of the desktop. Existing users see a one-time offer on Home (**Run setup** / **Not now**). Settings › General › Setup runs it again. It replaces the Welcome tour.

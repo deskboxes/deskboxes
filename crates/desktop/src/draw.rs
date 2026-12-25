@@ -1088,7 +1088,6 @@ impl App {
         }
         self.paint_guides(dc)?;
         self.paint_held_widget(dc)?;
-        self.paint_gallery_drop(dc)?;
         self.paint_page_edge(dc)?;
         self.paint_search(dc)?;
         self.paint_page_pill(dc)?;
