@@ -577,6 +577,15 @@ impl App {
         self.layout.widgets.iter().chain(side.iter())
     }
 
+    /// The shown widgets there is something to see of: not under a rolled-up sidebar, with the
+    /// desktop's icons hidden, or (the page's) while the boxes are above the windows. The others
+    /// keep their time and data, and ask for no frames.
+    pub fn drawn_widgets(&self) -> impl Iterator<Item = &Widget> + '_ {
+        let desktop = !self.is_above() && self.tuck_alpha(None) > 0.002;
+        let side_out = self.side_out() > 0.0;
+        self.shown_widgets().filter(move |w| self.settings.show_icons && if self.in_sidebar(w.id) { side_out } else { desktop })
+    }
+
     /// Where widget `w` is drawn: where it is (in the sidebar: as far out as that is), or where
     /// it is being dragged.
     pub fn widget_rect(&self, w: &Widget) -> Rect {
@@ -806,7 +815,7 @@ impl App {
     /// This screen's widgets that move now, each only itself.
     pub fn widgets_moving(&self) -> Vec<u32> {
         let flashing = self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
-        self.shown_widgets()
+        self.drawn_widgets()
             .filter(|w| {
                 self.wid.weather_frames.contains(&(self.cur, w.id))
                     || self.anim_running(w.id)
@@ -843,8 +852,11 @@ impl App {
     /// A widget that cannot be drawn is left out (said once): the rest of the desktop is drawn all
     /// the same. Not when it is the graphics device that failed: that ends the frame.
     fn paint_one(&self, dc: &Dc, w: &Widget) -> r::R<()> {
-        let res = dc.part(w.id as u64, || self.paint_widget(dc, w));
-        let Err(e) = res else { return Ok(()) };
+        dc.part(w.id as u64, || self.paint_or_leave_out(dc, w))
+    }
+
+    fn paint_or_leave_out(&self, dc: &Dc, w: &Widget) -> r::R<()> {
+        let Err(e) = self.paint_widget(dc, w) else { return Ok(()) };
         if r::device_lost(&e) {
             return Err(e);
         }
@@ -865,7 +877,8 @@ impl App {
     /// Widget `id`, wherever it is in the frame (made again by itself: `App::widget_parts`).
     pub fn paint_widget_part(&self, dc: &Dc, id: u32) -> r::R<()> {
         let Some(w) = self.widget_by_id(id) else { return Ok(()) };
-        self.paint_one(dc, w)
+        // (It is the part: one in it, and all of the frame would be made instead.)
+        self.paint_or_leave_out(dc, w)
     }
 
     fn paint_widget(&self, dc: &Dc, w: &Widget) -> r::R<()> {
@@ -1942,9 +1955,7 @@ impl App {
             }
             any |= a.shown_widgets().next().is_some();
             media |= a.shown_widgets().any(|w| w.kind == "media");
-            let desktop = !a.is_above() && a.tuck_alpha(None) > 0.002;
-            let side_out = a.side_out() > 0.0;
-            let drawn: std::collections::HashSet<u32> = a.shown_widgets().filter(|w| a.settings.show_icons && if a.in_sidebar(w.id) { side_out } else { desktop }).map(|w| w.id).collect();
+            let drawn: std::collections::HashSet<u32> = a.drawn_widgets().map(|w| w.id).collect();
             // Keep time and services current while covered, but do not repaint hidden
             // seconds, system meters or playback progress. Visibility changes dirty them below.
             let running = a.media_running();

@@ -58,7 +58,7 @@ for i in range(procs):
     assert k.AssignProcessToJobObject(job, wt.HANDLE(pi.hp)), ct.get_last_error()
     k.ResumeThread(wt.HANDLE(pi.ht))
     runs.append((prof, pi))
-total, found, mb, ids = 0, {}, [], set()
+total, parts, found, mb, ids = 0, 0, {}, [], set()
 for prof, pi in runs:
     if k.WaitForSingleObject(wt.HANDLE(pi.hp), 90000):
         k.TerminateProcess(wt.HANDLE(pi.hp), 1)
@@ -69,6 +69,7 @@ for prof, pi in runs:
         continue
     d = json.loads(f.read_text(encoding="utf8"))
     total += d["done"]
+    parts += d["parts"]
     ids |= set(d["ids"])
     mb = [max(a) for a in zip(mb, d["mb"])] if mb else d["mb"]
     for x in d["found"]:
@@ -79,5 +80,6 @@ print(f"{total} combinations, memory every 500: {mb[:4]} .. {mb[-4:]} MB")
 for what, (n, seed, how) in sorted(found.items(), key=lambda x: -x[1][0]):
     print(f"  {n:6}  {what}\n          first: {seed}  {how}")
 if act:
+    print(f"  frames made in parts and compared: {parts}")
     print("  menu entries seen: " + " ".join(sorted(ids)))
 sys.exit(bool(found) or not total)

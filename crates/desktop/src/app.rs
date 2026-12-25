@@ -302,6 +302,12 @@ pub const PAD: f32 = 6.0;
 pub const EDGE: f32 = 10.0;
 
 
+/// An icon's name laid out, and how high it is (asked for with every icon drawn).
+pub struct Label {
+    pub l: TextLayout,
+    pub h: f32,
+}
+
 /// What is animating on a screen.
 #[derive(Clone, Debug, Default)]
 pub struct Motion {
@@ -311,11 +317,22 @@ pub struct Motion {
     pub widgets: Vec<u32>,
     /// The undo bar, by itself as well.
     pub undo_bar: bool,
+    /// Icons' marks fading, icons coming in: only those icons are drawn.
+    pub marks: bool,
 }
 
 impl Motion {
     pub fn any(&self) -> bool {
-        self.other || self.undo_bar || !self.widgets.is_empty()
+        self.other || self.undo_bar || self.marks || !self.widgets.is_empty()
+    }
+
+    /// All that is animating in this or in `o`.
+    pub fn and(mut self, o: Motion) -> Motion {
+        self.other |= o.other;
+        self.undo_bar |= o.undo_bar;
+        self.marks |= o.marks;
+        self.widgets.extend(o.widgets.into_iter().filter(|w| !self.widgets.contains(w)).collect::<Vec<_>>());
+        self
     }
 }
 
@@ -541,6 +558,8 @@ pub struct Stats {
     /// How many of them were of parts of the screen only, and how many found nothing to draw.
     pub part_draws: usize,
     pub still_draws: usize,
+    /// Frames whose list was made whole (the others: only what moved in them).
+    pub whole_lists: usize,
     /// `--check-frames`: frames compared with all of them drawn anew, those that differed, and the
     /// worst difference (of 255) of a color.
     pub checked: (u32, u32, u32),
@@ -677,13 +696,16 @@ pub struct App {
     hover_since: (Instant, POINT),
     pub drag: Drag,
     pub scroll: HashMap<u32, f32>,
-    pub labels: FastMap<(ItemKey, bool, i32), TextLayout>,
+    pub labels: FastMap<(ItemKey, bool, i32), Label>,
     /// The label widths each icon has layouts for, used longest ago first (`remember_label`).
     pub label_widths: FastMap<ItemKey, Vec<i32>>,
     /// Our icons being dragged through OLE (out of our window and maybe back): keys and start.
     pub own_drag: Option<(Vec<ItemKey>, Pt)>,
     /// Desktop labels pre-rendered with their shadow (same keys as `labels`).
     pub label_bmps: crate::draw::ShadowCache,
+    pub items_drawn: std::cell::RefCell<crate::draw::ItemsDrawn>,
+    /// What a screen reader is told (`uia.rs`) is older than what is shown.
+    pub uia_due: bool,
     /// Labels whose shadow is to be made (`make_shadows`), and their keys.
     pub shadow_queue: Vec<((ItemKey, bool, i32), deskboxes_render::TextLayout, f32, f32)>,
     pub shadow_queued: FastSet<(ItemKey, bool, i32)>,
@@ -1814,6 +1836,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         label_widths: Default::default(),
         own_drag: None,
         label_bmps: Default::default(),
+        items_drawn: Default::default(),
+        uia_due: false,
         shadow_queue: Vec::new(),
         shadow_queued: Default::default(),
         views: Default::default(),
@@ -2893,25 +2917,31 @@ impl App {
 
     /// Icon rect and label rect of an item in a cell (of a box with metrics `m`).
     pub fn item_parts(&self, key: &ItemKey, cell: Rect, full: bool, m: &crate::views::Metrics) -> (Rect, Rect) {
+        self.item_parts_with(cell, m, || self.label_height(key, cell.w - 4.0, full))
+    }
+
+    /// The same, `height` being its name's under the icon (not asked for in the row views).
+    pub fn item_parts_with(&self, cell: Rect, m: &crate::views::Metrics, height: impl FnOnce() -> f32) -> (Rect, Rect) {
         if m.row() {
             return self.row_parts(cell, m);
         }
         if m.view == deskboxes_core::model::View::Covers {
-            return self.cover_parts(key, cell, full);
+            return crate::covers::cover_parts(cell, height());
         }
         // Where Explorer puts them (measured on its own desktop): the icon 7 DIPs into the cell,
         // the label 3 DIPs under it.
         let icon = Rect::new(cell.x + (cell.w - m.icon) / 2.0, cell.y + 7.0, m.icon, m.icon);
         let lw = cell.w - 4.0;
-        let lh = self.label_height(key, lw, full);
-        (icon, Rect::new(cell.x + 2.0, icon.bottom() + 3.0, lw, lh))
+        (icon, Rect::new(cell.x + 2.0, icon.bottom() + 3.0, lw, height()))
     }
 
     pub fn label_height(&self, key: &ItemKey, w: f32, full: bool) -> f32 {
-        match self.labels.get(&(key.clone(), full, w as i32)) {
-            Some(l) => deskboxes_render::text_height(l),
-            None => self.line_h * if full { 1.0 } else { 2.0 },
-        }
+        self.height_of(self.labels.get(&(key.clone(), full, w as i32)), full)
+    }
+
+    /// The height of a name under its icon (`l` None: not laid out yet).
+    pub fn height_of(&self, l: Option<&Label>, full: bool) -> f32 {
+        l.map_or(self.line_h * if full { 1.0 } else { 2.0 }, |l| l.h)
     }
 
     /// The name's layout as `label_spec` says (a row view's one line, or under the icon).
@@ -2926,7 +2956,7 @@ impl App {
     pub fn label_layout(&mut self, key: &ItemKey, w: f32, full: bool) -> Option<TextLayout> {
         let k = (key.clone(), full, w as i32);
         if let Some(l) = self.labels.get(&k) {
-            return Some(l.clone());
+            return Some(l.l.clone());
         }
         let text = self.items.get(key)?.display_name.clone();
         let l = self.gpu.label(&self.label_tf, &text, w, self.line_h, if full { 0 } else { 2 }, true).ok()?;
@@ -2954,7 +2984,8 @@ impl App {
                 }
             }
         }
-        self.labels.insert(k, l);
+        let h = deskboxes_render::text_height(&l);
+        self.labels.insert(k, Label { l, h });
     }
 
     /// Forget the labels of these icons (renamed or gone), on every screen.
@@ -3279,10 +3310,10 @@ impl App {
 
     /// What is animating (keeps the frame clock running).
     pub fn motion(&self) -> Motion {
-        Motion { other: self.animating_other(), widgets: self.widgets_moving(), undo_bar: self.undo_bar_moving() }
+        Motion { other: self.animating_other(), widgets: self.widgets_moving(), undo_bar: self.undo_bar_moving(), marks: self.highlight_animating() || !self.appearing.is_empty() }
     }
 
-    /// Whether anything but widgets moving each by itself is animating.
+    /// Whether anything but widgets and icons, each by itself, is animating.
     fn animating_other(&self) -> bool {
         self.anim_roll
             || !self.glide.is_empty()
@@ -3295,7 +3326,6 @@ impl App {
             || self.snap_animating()
             || self.header_animating()
             || self.blend_animating()
-            || self.highlight_animating()
             || self.tuck_animating()
             || self.privacy_animating()
             || self.above_animating()
@@ -3303,7 +3333,6 @@ impl App {
             || self.scroll_animating()
             || self.bars_animating()
             || !self.vanishing.is_empty()
-            || !self.appearing.is_empty()
             || self.box_edit.as_ref().map(|e| e.since.elapsed().as_secs_f32() < EDIT_FADE_S).unwrap_or(false)
             || self.widgets_moving_together()
     }
@@ -4622,7 +4651,7 @@ impl App {
             let lk = App::lkey(&k, lw, full, row);
             self.vanishing.push(Vanish {
                 icon: self.icon_bitmap(it, &m).map(|(_, b)| b.clone()),
-                label: self.labels.get(&lk).map(|l| (l.clone(), self.label_bmps.get(&lk).cloned())),
+                label: self.labels.get(&lk).map(|l| (l.l.clone(), self.label_bmps.get(&lk).cloned())),
                 icon_rect,
                 label_at: Pt { x: label.x, y: label.y },
                 in_box: bx,
@@ -4743,14 +4772,8 @@ impl App {
         self.capture_appearing(&old, first);
         self.items_gen += 1;
         self.shown_cache.borrow_mut().clear();
-        if first {
-            self.labels.clear();
-            self.views.forget_texts();
-            self.label_widths.clear();
-            self.clear_label_bmps_all();
-        } else {
-            self.forget_labels(&stale);
-        }
+        // (The first scan too: the snapshot's names are the ones shown already.)
+        self.forget_labels(&stale);
         if let Some(nv) = &native {
             if nv.spacing.0 > 0 && nv.spacing.1 > 0 {
                 let cp = (nv.spacing.0 as u32, nv.spacing.1 as u32);
@@ -7387,8 +7410,8 @@ impl App {
                                 let color = v.parse::<usize>().ok().and_then(|i| BOX_COLORS.get(i)).map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
                                 b.set_background(b.active_tab, color);
                             }
-                            "opacity" => b.style.opacity = 1.0 - v.parse::<f32>().unwrap_or(40.0).clamp(0.0, 100.0) / 100.0,
-                            _ => b.style.blur = v.parse::<f32>().unwrap_or(60.0).max(0.0),
+                            "opacity" => b.style.opacity = 1.0 - v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(40.0).clamp(0.0, 100.0) / 100.0,
+                            _ => b.style.blur = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(60.0).max(0.0),
                         }
                     });
                 }
@@ -8635,7 +8658,8 @@ impl App {
                         }
                     }
                     self.hover = h;
-                    self.invalidate_local();
+                    // (Only the icons it left and came to: `App::item_parts_changed`.)
+                    crate::anim::request_widgets();
                 }
                 if !self.tracking_leave {
                     let mut tme = TRACKMOUSEEVENT {

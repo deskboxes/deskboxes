@@ -452,7 +452,7 @@ pub(crate) fn ink(l: &TextLayout) -> RectF {
         let r = e.1;
         now.insert(key, e);
         // (Two generations: what has not been drawn for a whole one is let go.)
-        if now.len() >= 512 {
+        if now.len() >= 2048 {
             *before = std::mem::take(now);
         }
         r
@@ -1449,25 +1449,44 @@ pub(crate) fn parts_of(at: &[RectF], scale: f32, w: u32, h: u32) -> Option<Vec<R
     if v.len() > MANY {
         v = on_grid(&v, w, h);
     }
+    // What two of them cost more as one.
+    let more = |a: &RECT, b: &RECT| {
+        let meets = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        // (Overlapping ones must be one: each part's pixels are drawn once.)
+        if meets { i64::MIN } else { area(&around(a, b)) - area(a) - area(b) - PART_COST }
+    };
+    // (Kept between rounds, for `i` < `j`: only the one just made is new.)
+    let w = v.len();
+    let mut cost = vec![0i64; w * w];
+    for i in 0..w {
+        for j in i + 1..w {
+            cost[i * w + j] = more(&v[i], &v[j]);
+        }
+    }
     loop {
         // The two that cost least as one.
         let mut best: Option<(i64, usize, usize)> = None;
         for i in 0..v.len() {
-            for j in i + 1..v.len() {
-                let u = around(&v[i], &v[j]);
-                let meets = v[i].left < v[j].right && v[j].left < v[i].right && v[i].top < v[j].bottom && v[j].top < v[i].bottom;
-                // (Overlapping ones must be one: each part's pixels are drawn once.)
-                let more = if meets { i64::MIN } else { area(&u) - area(&v[i]) - area(&v[j]) - PART_COST };
-                if best.is_none_or(|(b, ..)| more < b) {
-                    best = Some((more, i, j));
+            for (j, &c) in cost[i * w..i * w + v.len()].iter().enumerate().skip(i + 1) {
+                if best.is_none_or(|(b, ..)| c < b) {
+                    best = Some((c, i, j));
                 }
             }
         }
         match best {
-            Some((more, i, j)) if more < 0 || v.len() > MAX_PARTS => {
+            Some((c, i, j)) if c < 0 || v.len() > MAX_PARTS => {
                 let u = around(&v[i], &v[j]);
                 v.swap_remove(j);
                 v[i] = u;
+                // (The last one is at `j` now, and `i` is another.)
+                for k in [i, j] {
+                    for o in 0..v.len() {
+                        let (a, b) = (k.min(o), k.max(o));
+                        if a < b && b < v.len() {
+                            cost[a * w + b] = more(&v[a], &v[b]);
+                        }
+                    }
+                }
             }
             _ => break,
         }
@@ -1796,6 +1815,24 @@ impl Surface {
         Ok(())
     }
 
+    /// (Tests.) What it shows against `list`, all of the frame made anew: counted if it differs.
+    pub fn check_list(&self, list: &List) {
+        let at = self.differs(list);
+        if let (Some(first), Some(c)) = (at.first(), &self.check) {
+            c.wrong.set(c.wrong.get() + 1);
+            log::error!("CHECK what was made again alone differs from the whole: {} of {} at {first:?}", at.len(), list.ops.len());
+        }
+    }
+
+    /// (Tests.) Where what it shows differs from `list` (DIPs).
+    pub fn differs(&self, list: &List) -> Vec<RectF> {
+        let mut at = vec![];
+        if let Some((_, now)) = self.shown.borrow().as_ref() {
+            now.changes(list, &mut at);
+        }
+        at
+    }
+
     /// (Frames compared, those that differed, the worst difference of a channel) since `check`.
     pub fn checked(&self) -> Option<(u32, u32, u32)> {
         self.check.as_ref().map(|c| (c.frames.get(), c.wrong.get(), c.worst.get()))
@@ -2036,6 +2073,96 @@ mod tests {
         let of = |blur: f32| List::new(&gpu.rdc, 400.0, 300.0, |dc| dc.glass(rect(0.0, 0.0, 10.0, 10.0), 2.0, blur)).unwrap();
         assert_eq!(diff(&of(5.0), &of(9.0)), vec![]);
         assert_eq!(of(5.0).glasses().len(), 1);
+    }
+
+    /// `parts_of` as it was first written, every cost worked out again in each round.
+    fn parts_the_long_way(v: &[RECT]) -> Vec<RECT> {
+        let mut v = v.to_vec();
+        loop {
+            let mut best: Option<(i64, usize, usize)> = None;
+            for i in 0..v.len() {
+                for j in i + 1..v.len() {
+                    let meets = v[i].left < v[j].right && v[j].left < v[i].right && v[i].top < v[j].bottom && v[j].top < v[i].bottom;
+                    let more = if meets { i64::MIN } else { area(&around(&v[i], &v[j])) - area(&v[i]) - area(&v[j]) - PART_COST };
+                    if best.is_none_or(|(b, ..)| more < b) {
+                        best = Some((more, i, j));
+                    }
+                }
+            }
+            match best {
+                Some((more, i, j)) if more < 0 || v.len() > MAX_PARTS => {
+                    v[i] = around(&v[i], &v[j]);
+                    v.swap_remove(j);
+                }
+                _ => return v,
+            }
+        }
+    }
+
+    #[test]
+    fn parts_are_joined_as_when_every_cost_is_worked_out_again() {
+        let mut s = 7u64;
+        let mut rnd = |n: u64| {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) % n
+        };
+        for _ in 0..3000 {
+            let n = rnd(MANY as u64 + 1) as usize;
+            let big = [30, 200, 600][rnd(3) as usize];
+            let at: Vec<RECT> = (0..n)
+                .map(|_| {
+                    let (l, t) = (rnd(4000) as i32, rnd(3000) as i32);
+                    RECT { left: l, top: t, right: l + 1 + rnd(big) as i32, bottom: t + 1 + rnd(big) as i32 }
+                })
+                .collect();
+            let f: Vec<RectF> = at.iter().map(|r| rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)).collect();
+            // (A surface so large that no part is most of it.)
+            let long = parts_the_long_way(&at);
+            if let Some(v) = parts_of(&f, 1.0, 10_000, 10_000) {
+                assert_eq!(v.iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>(), long.iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_shadow_kept_as_its_darkness_looks_as_a_picture_of_it() {
+        let gpu = warp();
+        let tf = gpu.text_format("Segoe UI", 12.0, false).unwrap();
+        let l = gpu.label(&tf, "Budget plan for the next quarter", 71.0, 16.0, 2, true).unwrap();
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            let s = gpu.shadowed_labels(&[(l.clone(), 71.0, 32.0)], scale).unwrap().remove(0);
+            let sz = unsafe { s.bmp.GetPixelSize() };
+            let picture = gpu
+                .offscreen(sz.width, sz.height, |dc| unsafe {
+                    let b = brush(dc.d2d(), c(0, 0, 0, 1.0))?;
+                    dc.d2d().SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                    dc.d2d().FillOpacityMask(&s.bmp, &b, None, None);
+                    dc.d2d().SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    Ok(())
+                })
+                .unwrap();
+            for (x, y) in [(20.0f32, 20.0f32), (20.3, 20.6), (21.5, 20.25)] {
+                let m = crate::LABEL_MARGIN;
+                let dst = rect(x - m, y - m, (s.src.right - s.src.left) / scale, (s.src.bottom - s.src.top) / scale);
+                let made = |as_picture: bool| {
+                    let l = List::new(&gpu.rdc, 120.0, 80.0, |dc| {
+                        dc.fill(Shape::Rect(rect(0.0, 0.0, 120.0, 80.0)), c(255, 255, 255, 1.0))?;
+                        if as_picture {
+                            dc.bitmap(&picture, dst, Some(s.src), 0.9);
+                            Ok(())
+                        } else {
+                            crate::draw_shadow_color(dc, &s, x, y, scale, c(0, 0, 0, 0.9))
+                        }
+                    });
+                    l.unwrap().pixels(&gpu, scale, (120.0 * scale) as u32, (80.0 * scale) as u32).unwrap()
+                };
+                let (a, b) = (made(true), made(false));
+                let worst = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                println!("scale {scale} at {x},{y}: worst {worst}, darkest {}", b.iter().min().unwrap());
+                assert!(*b.iter().min().unwrap() < 100, "it is there");
+                assert!(worst <= 4, "scale {scale} at {x},{y}: {worst}");
+            }
+        }
     }
 
     /// Windows' software device: the same pixels on any PC.

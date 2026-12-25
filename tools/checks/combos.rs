@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 
 struct Rnd(u64);
 
+/// Frames made in parts that were compared (`parts_differ`).
+static PARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Rnd {
     fn n(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
@@ -192,11 +195,60 @@ impl App {
         self.size_glide = None;
         self.scroll_from.clear();
         self.glide.clear();
+        self.box_glide.clear();
         self.box_snap.1.reset();
         let open: Vec<(u32, bool)> = self.layout.boxes.iter().map(|b| (b.id, self.want_open(b))).collect();
         for (id, o) in open {
             self.open_t.insert(id, if o { 1.0 } else { 0.0 });
         }
+    }
+
+    /// The pointer goes somewhere: a frame in which only what it left and came to is made again,
+    /// against all of it made again.
+    fn parts_differ(&mut self, r: &mut Rnd) -> Option<String> {
+        let (w, h) = self.size_dip;
+        self.at_rest();
+        (self.tip, self.tab_anim, self.tab_color_from) = (None, None, None);
+        for _ in 0..40 {
+            self.draw();
+            if !self.moved.any() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let rdc = self.gpu.rdc.clone();
+        // (Something going on by the clock, in the frame just made: that is not a part's doing.)
+        let list = deskboxes_render::List::new(&rdc, w, h, |dc| self.paint_frame(dc)).ok()?;
+        if let Some(first) = self.surf.as_ref()?.differs(&list).first() {
+            return (!self.moved.any()).then(|| format!("drawn twice it differs, at {first:?}"));
+        }
+        for _ in 0..3 {
+            let cells = self.cells_in_view();
+            let p = match r.n(4) {
+                0 => Pt { x: r.n(w as usize) as f32, y: r.n(h as usize) as f32 },
+                _ if cells.is_empty() => return None,
+                _ => {
+                    let c = cells[r.n(cells.len())].1;
+                    Pt { x: c.x + c.w / 2.0, y: c.y + c.h / 2.0 }
+                }
+            };
+            let whole = self.stats.whole_lists;
+            self.on_mouse_move(p);
+            self.draw_requested();
+            // (Made whole, or going on by the clock: nothing to compare.)
+            let m = &self.moved;
+            if self.stats.whole_lists != whole || m.other || m.undo_bar || !m.widgets.is_empty() || !self.appearing.is_empty() || !matches!(self.drag, Drag::None) {
+                continue;
+            }
+            PARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let rdc = self.gpu.rdc.clone();
+            let list = deskboxes_render::List::new(&rdc, w, h, |dc| self.paint_frame(dc)).ok()?;
+            let at = self.surf.as_ref()?.differs(&list);
+            if let Some(first) = at.first() {
+                return Some(format!("{} place(s), first {first:?}, the pointer at {p:?}", at.len()));
+            }
+        }
+        None
     }
 
     /// Something done at random on the desktop, as with a hand on the mouse; what it was.
@@ -399,7 +451,7 @@ impl App {
                 format!("{c} for box {id}")
             }
             _ => {
-                if r.n(3) == 0 {
+                if r.n(12) == 0 {
                     self.redo();
                     "redo".into()
                 } else {
@@ -494,6 +546,11 @@ impl App {
             }
             if let Some(e) = self.not_right() {
                 return vec![("not right after some actions", format!("{e} -- {trail:?}"))];
+            }
+            if r.n(12) == 0 {
+                if let Some(e) = self.parts_differ(&mut r) {
+                    return vec![("what was drawn again alone is not as when all is drawn", format!("{e} -- {trail:?}"))];
+                }
             }
         }
         self.end_rename(r.on());
@@ -724,7 +781,7 @@ impl App {
             }
         }
         let v: Vec<Value> = found.iter().map(|(k, (n, seed, how))| json!({ "what": k, "in": n, "first": seed, "how": how })).collect();
-        let _ = std::fs::write(dir.join("combos-found.json"), serde_json::to_vec_pretty(&json!({ "done": done, "found": v, "mb": mem, "ids": ids })).unwrap_or_default());
+        let _ = std::fs::write(dir.join("combos-found.json"), serde_json::to_vec_pretty(&json!({ "done": done, "parts": PARTS.load(std::sync::atomic::Ordering::Relaxed), "found": v, "mb": mem, "ids": ids })).unwrap_or_default());
         self.settings = base;
         if act {
             // (What it asked Windows for later is not waited for.)

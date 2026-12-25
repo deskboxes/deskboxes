@@ -179,6 +179,12 @@ anything dirty, so nothing can be forgotten. All is drawn again when everything 
 display or the PC comes back, and every ten minutes. `--check-frames` (tests) also draws each frame whole and
 logs an error where the two differ.
 
+The list itself is made again in parts where that is safe: a widget that moved by itself, an icon pointed at,
+selected or fading in (each is a part of the list, `Dc::part`; `App::widget_parts` says which). Anything else
+asks for all of it (`anim::request_frame`). `--check-frames` and `tools/checks/combos.py act` compare a list made
+again in parts with one made whole. A widget nobody can see (under the rolled-up sidebar, behind the boxes above
+the windows) asks for no frames: `App::drawn_widgets`.
+
 **No polling.** Redraws happen only on input, model change, wallpaper/theme change or an active animation. The
 frame clock (`anim.rs`) waits for the display's vertical blank, and keeps its own 16 ms time while that wait comes
 back at once (the display is off). Widgets that move by themselves are held while nobody can see them

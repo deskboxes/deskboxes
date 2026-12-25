@@ -149,13 +149,12 @@ impl App {
         self.invalidate();
     }
 
-    /// Where a Covers cell's cover goes and its name under it.
-    pub fn cover_parts(&self, key: &ItemKey, cell: Rect, full: bool) -> (Rect, Rect) {
-        let cover = Rect::new(cell.x + (cell.w - COVER_W) / 2.0, cell.y + 6.0, COVER_W, COVER_H);
-        let lw = cell.w - 4.0;
-        let lh = self.label_height(key, lw, full);
-        (cover, Rect::new(cell.x + 2.0, cover.bottom() + 5.0, lw, lh))
-    }
+}
+
+/// Where a Covers cell's cover goes and its name under it, `lh` high.
+pub fn cover_parts(cell: Rect, lh: f32) -> (Rect, Rect) {
+    let cover = Rect::new(cell.x + (cell.w - COVER_W) / 2.0, cell.y + 6.0, COVER_W, COVER_H);
+    (cover, Rect::new(cell.x + 2.0, cover.bottom() + 5.0, cell.w - 4.0, lh))
 }
 
 /// A Covers cell (the cover, its name in two lines under it).
