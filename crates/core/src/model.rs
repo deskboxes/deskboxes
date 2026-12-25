@@ -202,6 +202,7 @@ pub struct Rgba {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoxStyle {
+    #[serde(deserialize_with = "known_material")]
     pub material: Material,
     /// Tint color; `None` = the theme's Mica tint.
     pub color: Option<Rgba>,
@@ -215,6 +216,12 @@ pub struct BoxStyle {
     pub title_color: Option<Rgba>,
     /// Color for the selected tab when the tab has no explicit color.
     pub tab_accent: Option<Rgba>,
+}
+
+/// (One this version does not know, from a newer one: the usual. It cost the whole layout.)
+fn known_material<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Material, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(if v == "Plain" { Material::Plain } else { Material::Mica })
 }
 
 fn opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
