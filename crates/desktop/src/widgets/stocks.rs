@@ -147,16 +147,12 @@ impl App {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
         if let Some((t, t2)) = self.stocks_wants(w) {
-            self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 20.0 - self.widget_hot(w.id, Part::Setup) * 2.0, look)?;
-            self.text(dc, t, Face::Text, 13.5, 600, rc.w / 2.0, rc.h / 2.0 + 25.0, 0.5, rc.w - 24.0, look.fg)?;
-            self.text(dc, t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 44.0, 0.5, rc.w - 24.0, look.fg2)?;
-            return Ok(());
+            let hot = self.widget_hot(w.id, Part::Setup);
+            return self.widget_empty_text(dc, t, t2, rc, look, |cx, cy| self.widget_mark(dc, "\u{E9D2}", cx, cy - 2.0 * hot, look));
         }
         let Some(qs) = got.filter(|q| !q.is_empty()) else {
             let t = if err.is_some() { deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetPrices) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingPrices) };
-            self.widget_mark(dc, "\u{E9D2}", rc.w / 2.0, rc.h / 2.0 - 15.0, look)?;
-            self.text(dc, t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 30.0, 0.5, rc.w - 24.0, look.fg2)?;
-            return Ok(());
+            return self.widget_empty_text(dc, t, "", rc, look, |cx, cy| self.widget_mark(dc, "\u{E9D2}", cx, cy, look));
         };
         let p = 16.0;
         let mv = self.moves(w);
