@@ -86,6 +86,18 @@ impl App {
             self.layout.widgets = serde_json::from_value(f["widgets"].clone())?;
             self.layout_gen += 1;
             self.art_widgets(f)?;
+            // A look's picture: the box in that look, as a new one comes out.
+            if let Some(id) = f["preset"].as_str() {
+                let p = deskboxes_core::model::LOOK_PRESETS.iter().find(|p| p.id == id).ok_or("no such look")?;
+                self.settings.apply_box_preset(p);
+                self.settings.tabs.style = f["tab_style"].as_str().unwrap_or("pills").into();
+                for b in &mut self.layout.boxes {
+                    b.style = self.settings.default_style.clone();
+                }
+                self.apply_look();
+                self.backdrops.clear();
+                crate::app::set_art_accent(f["accent"].as_u64().unwrap_or(0x60CDFF) as u32);
+            }
             self.grid.cell_w = 80.;
             self.grid.cell_h = 94.;
             self.icon_dip = 48.;

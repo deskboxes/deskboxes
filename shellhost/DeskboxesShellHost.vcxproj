@@ -131,9 +131,12 @@
     <PropertyGroup><ArtDir>$(MSBuildThisFileDirectory)..\res\settings\</ArtDir></PropertyGroup>
     <ItemGroup>
       <SettingsPics Include="$(ArtDir)*.jpg;$(ArtDir)*.mp4"
-                    Exclude="$(ArtDir)colors*;$(ArtDir)t_colors*;$(ArtDir)icons.jpg;$(ArtDir)icons_l.jpg;$(ArtDir)look*.jpg;$(ArtDir)blend.mp4;$(ArtDir)blend_l.mp4" />
+                    Exclude="$(ArtDir)colors*;$(ArtDir)t_colors*;$(ArtDir)icons.jpg;$(ArtDir)icons_l.jpg;$(ArtDir)look.jpg;$(ArtDir)look_l.jpg;$(ArtDir)blend.mp4;$(ArtDir)blend_l.mp4" />
     </ItemGroup>
     <Copy SourceFiles="@(SettingsPics)" DestinationFolder="$(OutDir)settings" />
+    <!-- The icons in the samples (tools/art/gallery.py). -->
+    <ItemGroup><SettingsApps Include="$(ArtDir)apps\*.png" /></ItemGroup>
+    <Copy SourceFiles="@(SettingsApps)" DestinationFolder="$(OutDir)settings\apps" />
     <!-- Each page's colorful icon (tools/art/icons.py): ms-appx:///settings/icons/TAG.svg, and TAG.png for the Welcome hero (icon_png.py). -->
     <ItemGroup><SettingsIcons Include="$(MSBuildThisFileDirectory)..\res\settings\icons\*.svg;$(MSBuildThisFileDirectory)..\res\settings\icons\*.png" /></ItemGroup>
     <Copy SourceFiles="@(SettingsIcons)" DestinationFolder="$(OutDir)settings\icons" />

@@ -9,6 +9,7 @@
 #include "Ipc.h"
 #include "Log.h"
 #include "Clip.h"
+#include <wincodec.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -783,12 +784,48 @@ namespace dbx
             return x + L"</Grid>";
         }
 
-        std::wstring PresetTile(const std::wstring& name, const std::wstring& title, const std::wstring& picture,
-                                const wchar_t* layout = L"")
+        // What is behind a sample that follows the settings while they are changed: a photograph
+        // (settings/back_PAGE.jpg, _l in the light theme; tools/art/gallery.py), as in the feature
+        // pictures. `attrs`: the grid's; `content` lies over it.
+        std::wstring PreviewBack(const std::wstring& page, const std::wstring& attrs, const std::wstring& content, const wchar_t* corner = L"8")
+        {
+            auto img = [&](const wchar_t* theme, const wchar_t* suffix)
+            { return std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\"><BitmapImage x:Key=\"Pic\" UriSource=\"ms-appx:///settings/back_" + page + suffix + L".jpg\"/></ResourceDictionary>"; };
+            return L"<Grid Background=\"Transparent\" CornerRadius=\"" + std::wstring(corner) + L"\" " + attrs + L"><Border CornerRadius=\"" + corner + L"\" IsHitTestVisible=\"False\"><Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" +
+                   img(L"Default", L"") + img(L"Dark", L"") + img(L"Light", L"_l") + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>"
+                   L"<Border.Background><ImageBrush ImageSource=\"{ThemeResource Pic}\" Stretch=\"UniformToFill\"/></Border.Background></Border>" + content + L"</Grid>";
+        }
+
+        // The photograph behind blurred, as Mica and Acrylic do on the desktop.
+        std::wstring Frost(const std::wstring& name, const std::wstring& corner)
+        {
+            return L"<Border" + (name.empty() ? std::wstring() : L" x:Name=\"" + name + L"\"") + L" CornerRadius=\"" + corner + L"\" IsHitTestVisible=\"False\"><Border.Background>"
+                   L"<AcrylicBrush TintColor=\"Transparent\" TintOpacity=\"0\" TintLuminosityOpacity=\"0\" FallbackColor=\"Transparent\"/></Border.Background></Border>";
+        }
+
+        // White lettering as on the desktop: a dark copy of it just under it.
+        std::wstring DesktopName(const std::wstring& text, double size)
+        {
+            auto t = [&](const wchar_t* color, const wchar_t* margin)
+            { return L"<TextBlock Text=\"" + text + L"\" FontSize=\"" + Num(size) + L"\" Foreground=\"" + color + L"\" Margin=\"" + margin + L"\" HorizontalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\"/>"; };
+            return L"<Grid>" + t(L"#73000000", L"0,2,0,0") + t(L"#99000000", L"1,1,0,0") + t(L"White", L"0,0,1,2") + L"</Grid>";
+        }
+
+        // A choice shown by a picture the desktop drew of it (settings/PICTURE.jpg, tools/art).
+        std::wstring Pic(const std::wstring& name, const std::wstring& size, const wchar_t* corner = L"8", const wchar_t* clip = nullptr, const std::wstring& key = L"");
+        std::wstring PictureTile(const std::wstring& name, const std::wstring& title, const std::wstring& picture)
         {
             return L"<Button x:Name=\"" + name + L"\" Style=\"{StaticResource DbxPresetButtonStyle}\" AutomationProperties.Name=\"" + title +
-                   L"\"><StackPanel Spacing=\"6\"><Grid Style=\"{StaticResource DbxPresetPreviewStyle}\"" + layout + L">" + picture +
-                   L"</Grid><TextBlock Text=\"" + title + L"\" TextAlignment=\"Center\" TextWrapping=\"Wrap\"/></StackPanel></Button>";
+                   L"\"><StackPanel Spacing=\"6\"><Viewbox><Grid Width=\"448\" Height=\"252\">" + Pic(picture, L"", L"10", nullptr, L"") +
+                   L"</Grid></Viewbox><TextBlock Text=\"" + title + L"\" TextAlignment=\"Center\" TextWrapping=\"Wrap\"/></StackPanel></Button>";
+        }
+
+        std::wstring PresetTile(const std::wstring& name, const std::wstring& title, const std::wstring& picture,
+                                const wchar_t* page, const wchar_t* layout = L" Height=\"92\"")
+        {
+            return L"<Button x:Name=\"" + name + L"\" Style=\"{StaticResource DbxPresetButtonStyle}\" AutomationProperties.Name=\"" + title +
+                   L"\"><StackPanel Spacing=\"6\">" + PreviewBack(page, layout, picture, L"5") +
+                   L"<TextBlock Text=\"" + title + L"\" TextAlignment=\"Center\" TextWrapping=\"Wrap\"/></StackPanel></Button>";
         }
 
         // A switch as Windows Settings shows it: "On"/"Off" on its left, the switch at the card's
@@ -2032,24 +2069,11 @@ namespace dbx
             wchar_t b[16]; swprintf_s(b, L"#%02X%s", (int)std::lround(std::clamp(a, 0.0, 1.0) * 255.0), rgb); return b;
         }
 
-        // Small surface samples intentionally show no tabs. Those are a separate choice.
+        // (A look's picture shows no tabs. Those are a separate choice.)
         std::wstring PresetPreview(JsonObject const& p)
         {
-            std::wstring id = p.GetNamedString(L"id").c_str(), col = p.GetNamedString(L"color", L"").c_str();
-            bool light = id == L"paper" || (col.empty() && g.data.GetNamedObject(L"look", JsonObject()).GetNamedBoolean(L"light", false));
-            if (col.empty()) col = light ? L"#F3F3F3" : L"#202020";
-            auto bg = Argb(p.GetNamedNumber(L"opacity", 0.6), col.c_str() + 1);
-            auto radius = Num(p.GetNamedNumber(L"radius", 8) * 0.8);
-            std::wstring edge = id == L"ink" ? L"Transparent" : light ? L"#33000000" : L"#33FFFFFF";
-            auto band = p.GetNamedString(L"titleBar", L"band");
-            std::wstring tint = band == L"clear" ? L"Transparent" : band == L"solid" ? L"#70000000" : L"#38000000";
-            std::wstring ink = light ? L"#BF000000" : L"#DBFFFFFF";
-            auto pic = L"<Border Background=\"" + bg + L"\" CornerRadius=\"" + radius + L"\" BorderBrush=\"" + edge + L"\" BorderThickness=\"1\"><StackPanel>"
-                       L"<Border Background=\"" + tint + L"\" Height=\"20\" CornerRadius=\"" + radius + L"," + radius + L",0,0\"><Border Width=\"32\" Height=\"4\" CornerRadius=\"2\" Background=\"" + ink + L"\"/></Border>"
-                       L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\" Margin=\"0,10,0,9\" HorizontalAlignment=\"Center\">";
-            for (auto c : { L"#FFCF5A", L"#67BAF6", L"#B29AFC" })
-                pic += std::wstring(L"<Border Width=\"12\" Height=\"12\" CornerRadius=\"3\" Background=\"") + c + L"\"/>";
-            return PresetTile(L"Preset_" + id, Str((L"preset_" + id).c_str()), pic + L"</StackPanel></StackPanel></Border>", L" Padding=\"12,10\" Height=\"75\"");
+            std::wstring id = p.GetNamedString(L"id").c_str();
+            return PictureTile(L"Preset_" + id, Str((L"preset_" + id).c_str()), L"look_" + id);
         }
 
         struct TabChoice { const wchar_t* id; const wchar_t* label; };
@@ -2057,27 +2081,28 @@ namespace dbx
 
         std::wstring TabTile(TabChoice t)
         {
-            bool line = std::wstring_view(t.id) == L"underline", seg = std::wstring_view(t.id) == L"segments";
-            std::wstring pic = L"<Border Background=\"#CE23262E\" Padding=\"6\" CornerRadius=\"6\"><Viewbox StretchDirection=\"DownOnly\"><Border Padding=\"3\" CornerRadius=\"6\" Background=\"";
-            pic += seg ? L"#68000000" : L"Transparent";
-            pic += L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"4\"><Border CornerRadius=\"4\" Background=\"";
-            pic += line ? L"#2490D9FF" : seg ? L"#35FFFFFF" : L"#55000000";
-            pic += L"\"><Grid><TextBlock Margin=\"9,3\" FontSize=\"12\" Foreground=\"White\" FontWeight=\"SemiBold\" Text=\"" + Str(L"previewTab1") + L"\"/>";
-            if (line) pic += L"<Border Height=\"2\" Background=\"#90D9FF\" VerticalAlignment=\"Bottom\"/>";
-            pic += L"</Grid></Border><TextBlock VerticalAlignment=\"Center\" Foreground=\"#C0FFFFFF\" FontSize=\"12\" Margin=\"6,0\" Text=\"" + Str(L"previewTab2") + L"\"/></StackPanel></Border></Viewbox></Border>";
-            return PresetTile(std::wstring(L"TabPick_") + t.id, Str(t.label), pic, L" Height=\"58\" Padding=\"8\"");
+            return PictureTile(std::wstring(L"TabPick_") + t.id, Str(t.label), std::wstring(L"tab_") + t.id);
+        }
+
+        // The samples' icons (settings/apps, tools/art/gallery.py): real ones, as on the desktop.
+        constexpr const wchar_t* kSampleApps[] = { L"photos", L"folder", L"notes", L"music", L"games" };
+
+        std::wstring SelIcon(int i, double size, const std::wstring& name)
+        {
+            return L"<Border" + (name.empty() ? std::wstring() : L" x:Name=\"" + name + L"\"") + L" Width=\"" + Num(size) + L"\" Height=\"" + Num(size) +
+                   L"\" HorizontalAlignment=\"Center\"><Image Source=\"ms-appx:///settings/apps/" + kSampleApps[i] + L".png\"/></Border>";
         }
 
         // Two boxes on the same backdrop. Their named parts are painted in place,
         // including while a slider is held.
         std::wstring BoxPreview()
         {
-            std::wstring x = LR"(<Grid MinHeight="148" Padding="18,12" Style="{StaticResource DbxPreviewStyle}" ColumnSpacing="16" AutomationProperties.AccessibilityView="Raw">
+            std::wstring x = LR"(<Grid Margin="22,20" ColumnSpacing="18">
 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="1.25*"/></Grid.ColumnDefinitions>)";
             for (int i = 0; i < 2; ++i)
             {
                 auto n = std::to_wstring(i);
-                x += L"<Border VerticalAlignment=\"Center\" Grid.Column=\"" + n + L"\" x:Name=\"SampleBox" + n + L"\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
+                x += L"<Grid Grid.Column=\"" + n + L"\" VerticalAlignment=\"Center\">" + Frost(L"SampleFrost" + n, L"8") + L"<Border x:Name=\"SampleBox" + n + L"\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
                      L"<Border x:Name=\"SampleBand" + n + L"\" Padding=\"6,0\"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>";
                 if (!i)
                     x += L"<TextBlock x:Name=\"SampleSingle\" Margin=\"6,0\" TextTrimming=\"CharacterEllipsis\" VerticalAlignment=\"Center\" Text=\"" + Str(L"boxPreviewTitle") + L"\"/>";
@@ -2087,12 +2112,13 @@ namespace dbx
                          L"<Border x:Name=\"SampleIndicator\" Height=\"2\" VerticalAlignment=\"Bottom\"/></Grid></Border>"
                          L"<TextBlock x:Name=\"SampleOther\" Margin=\"8,0\" Opacity=\"0.74\" VerticalAlignment=\"Center\" Text=\"" + Str(L"previewTab2") + L"\"/></StackPanel></Border></Viewbox>";
                 x += L"<TextBlock Grid.Column=\"1\" x:Name=\"SampleButtons" + n + L"\" FontFamily=\"Segoe Fluent Icons, Segoe MDL2 Assets\" FontSize=\"11\" Opacity=\"0.75\" Margin=\"4,0\" VerticalAlignment=\"Center\"/>";
-                x += L"</Grid></Border><StackPanel Grid.Row=\"1\" Margin=\"8,10,8,12\" Orientation=\"Horizontal\" Spacing=\"14\" HorizontalAlignment=\"Center\">";
-                for (auto [glyph, color] : { std::pair{ L"&#xE8B7;", L"#FFCF55" }, { L"&#xE91B;", L"#56A9ED" }, { L"&#xE8A5;", L"#A486E8" } })
-                    x += std::wstring(L"<Border Width=\"25\" Height=\"25\" CornerRadius=\"6\" Background=\"") + color + L"\"><FontIcon FontSize=\"15\" Glyph=\"" + glyph + L"\" Foreground=\"#FF192331\"/></Border>";
-                x += L"</StackPanel></Grid></Border>";
+                x += L"</Grid></Border><StackPanel Grid.Row=\"1\" Margin=\"8,14,8,14\" Orientation=\"Horizontal\" Spacing=\"6\" HorizontalAlignment=\"Center\">";
+                for (int j = 0; j < 3; j++)
+                    x += L"<StackPanel Width=\"68\" Spacing=\"5\">" + SelIcon((i ? 2 : 0) + j, 40, L"") + L"<TextBlock x:Name=\"SampleName" + n + std::to_wstring(j) + L"\" FontSize=\"12\" TextAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" Text=\"" +
+                         Str((L"selS" + std::to_wstring((i ? 2 : 0) + j + 1)).c_str()) + L"\"/></StackPanel>";
+                x += L"</StackPanel></Grid></Border></Grid>";
             }
-            return x + L"</Grid>";
+            return PreviewBack(L"look", L"MinHeight=\"180\" AutomationProperties.AccessibilityView=\"Raw\"", x + L"</Grid>");
         }
 
         std::wstring PageLook()
@@ -2227,22 +2253,12 @@ namespace dbx
             return { Argb(a, c), Argb(la, c), line ? s.GetNamedNumber(L"outlineW", 1.0) : 0.0, s.GetNamedNumber(L"radius", 8.0) };
         }
 
-        const std::pair<const wchar_t*, const wchar_t*> kSelIcons[] = {
-            { L"&#xE91B;", L"#FF5DCAA5" }, { L"&#xE8B7;", L"#FFEF9F27" }, { L"&#xE70B;", L"#FFAFA9EC" }, { L"&#xE8D6;", L"#FFF0997B" }, { L"&#xE7FC;", L"#FF97C459" } };
-
-        std::wstring SelIcon(int i, double size, const std::wstring& name)
-        {
-            return L"<Border" + (name.empty() ? std::wstring() : L" x:Name=\"" + name + L"\"") + L" Width=\"" + Num(size) + L"\" Height=\"" + Num(size) + L"\" CornerRadius=\"" + Num(size / 6) + L"\" Background=\"" + kSelIcons[i].second +
-                   L"\" HorizontalAlignment=\"Center\"><FontIcon Glyph=\"" + kSelIcons[i].first + L"\" FontSize=\"" + Num(size * 0.55) + L"\" Foreground=\"#E6101820\"/></Border>";
-        }
-
         std::wstring IconSample()
         {
-            std::wstring x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" MinHeight="148" Padding="12" AutomationProperties.AccessibilityView="Raw">
-                <Viewbox StretchDirection="DownOnly"><Grid><StackPanel Orientation="Horizontal" Spacing="36">)";
+            std::wstring x = L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"12\"><StackPanel Orientation=\"Horizontal\" Spacing=\"30\">";
             for (int i = 0; i < 5; ++i)
-                x += SelIcon(i, 48, L"EffectIcon" + std::to_wstring(i));
-            return x + L"</StackPanel></Grid></Viewbox></Grid>";
+                x += L"<StackPanel Width=\"80\" Spacing=\"6\">" + SelIcon(i, 56, L"EffectIcon" + std::to_wstring(i)) + DesktopName(Str((L"selS" + std::to_wstring(i + 1)).c_str()), 13) + L"</StackPanel>";
+            return PreviewBack(L"icons", L"MinHeight=\"180\" AutomationProperties.AccessibilityView=\"Raw\"", x + L"</StackPanel></Viewbox>");
         }
 
         std::wstring PageIcons()
@@ -2273,12 +2289,12 @@ namespace dbx
             {
                 auto m = SelMarkOf(p, selected, false);
                 bool grow = !selected && p.GetNamedString(L"anim", L"") == L"grow";
-                return L"<Grid Width=\"46\" Height=\"54\"><Border CornerRadius=\"" + Num(m.radius * 0.75) + L"\" Background=\"" + m.fill + L"\" BorderBrush=\"" + m.line + L"\" BorderThickness=\"" + Num(m.width) +
-                       L"\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"6\">" + SelIcon(i, grow ? 29 : 26, L"") + L"<Border Width=\"26\" Height=\"4\" CornerRadius=\"2\" Background=\"#D9FFFFFF\"/></StackPanel></Grid>";
+                return L"<Grid Width=\"58\" Height=\"70\"><Border CornerRadius=\"" + Num(m.radius * 0.8) + L"\" Background=\"" + m.fill + L"\" BorderBrush=\"" + m.line + L"\" BorderThickness=\"" + Num(m.width) +
+                       L"\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"3\">" + SelIcon(i, grow ? 38 : 35, L"") + DesktopName(Str((L"selS" + std::to_wstring(i + 1)).c_str()), 10.5) + L"</StackPanel></Grid>";
             };
-            auto picture = L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">" +
-                           item(1, false) + item(0, true) + L"</StackPanel>";
-            return PresetTile(L"SelPreset_" + id, Str((L"selP_" + id).c_str()), picture);
+            auto picture = L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"6\"><StackPanel Orientation=\"Horizontal\" Spacing=\"5\">" +
+                           item(1, false) + item(0, true) + L"</StackPanel></Viewbox>";
+            return PresetTile(L"SelPreset_" + id, Str((L"selP_" + id).c_str()), picture, L"select");
         }
 
         std::wstring PageSelect()
@@ -2288,15 +2304,15 @@ namespace dbx
             auto px = [&](const wchar_t* name, const wchar_t* key, double d, double mn, double mx, double step) { return NumSlider(name, s.GetNamedNumber(key, d), mn, mx, step, L"px", Def(L"select", key, d)); };
             Appearance layout;
             auto& x = layout.rows;
-            x = L"<Grid Style=\"{StaticResource DbxPreviewStyle}\" MinHeight=\"148\" Padding=\"8\" x:Name=\"SelSample\"><Viewbox StretchDirection=\"DownOnly\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">";
+            std::wstring sample = L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"8\"><StackPanel Orientation=\"Horizontal\" Spacing=\"8\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">";
             for (int i = 0; i < 5; i++)
             {
                 std::wstring n = std::to_wstring(i);
                 auto label = Str((L"selS" + std::to_wstring(i + 1)).c_str());
-                x += L"<Button x:Name=\"SelItem" + n + L"\" AutomationProperties.Name=\"" + label + L"\" Style=\"{StaticResource DbxSampleButtonStyle}\"><Grid Width=\"92\" MinHeight=\"100\" Background=\"Transparent\"><Border x:Name=\"SelHov" + n + L"\" Opacity=\"0\"/><Border x:Name=\"SelOn" + n + L"\" Opacity=\"0\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"7\">" +
-                     SelIcon(i, 48, L"SelIcon" + n) + L"<Border Background=\"#A0000000\" CornerRadius=\"4\" Padding=\"4,1\" HorizontalAlignment=\"Center\"><TextBlock Text=\"" + label + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"White\" TextWrapping=\"Wrap\"/></Border></StackPanel></Grid></Button>";
+                sample += L"<Button x:Name=\"SelItem" + n + L"\" AutomationProperties.Name=\"" + label + L"\" Style=\"{StaticResource DbxSampleButtonStyle}\"><Grid Width=\"92\" MinHeight=\"100\" Background=\"Transparent\"><Border x:Name=\"SelHov" + n + L"\" Opacity=\"0\"/><Border x:Name=\"SelOn" + n + L"\" Opacity=\"0\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"7\">" +
+                     SelIcon(i, 48, L"SelIcon" + n) + DesktopName(label, 12) + L"</StackPanel></Grid></Button>";
             }
-            x += L"</StackPanel></Viewbox></Grid>" + Caption(Str(L"selTry"), L"1,2,0,0");
+            x = PreviewBack(L"select", L"x:Name=\"SelSample\" MinHeight=\"180\"", sample + L"</StackPanel></Viewbox>") + Caption(Str(L"selTry"), L"1,2,0,0");
             x += Section(Str(L"lookStyle"));
             std::vector<std::wstring> tiles;
             for (auto const& v : s.GetNamedArray(L"presets", JsonArray())) tiles.push_back(SelPresetPreview(v.GetObject()));
@@ -2323,9 +2339,10 @@ namespace dbx
             // The rectangle: its own, with its own picture.
             layout.Customize(L"SelBandGrp", L"&#xE739;", L"selSecBand");
             x += WNote(Str(L"selBandNote"));
-            x += L"<Grid Style=\"{StaticResource DbxPreviewStyle}\" Height=\"112\" Margin=\"0,0,0,4\"><Viewbox StretchDirection=\"DownOnly\"><Grid><StackPanel Orientation=\"Horizontal\" Spacing=\"44\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">";
-            for (int i = 0; i < 5; i++) x += SelIcon(i, 44, L"");
-            x += L"</StackPanel><Border x:Name=\"SelBandDemo\" Width=\"248\" Height=\"76\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\"/></Grid></Viewbox></Grid>";
+            std::wstring band = L"<Viewbox StretchDirection=\"DownOnly\"><Grid><StackPanel Orientation=\"Horizontal\" Spacing=\"44\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">";
+            for (int i = 0; i < 5; i++) band += SelIcon(i, 44, L"");
+            band += L"</StackPanel><Border x:Name=\"SelBandDemo\" Width=\"248\" Height=\"76\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\"/></Grid></Viewbox>";
+            x += PreviewBack(L"select", L"Height=\"128\" Margin=\"0,0,0,4\"", band);
             x += Card(L"&#xE790;", Str(L"selBandColor"), L"", SelColorBox(L"SelBandColor", s.GetNamedString(L"bandColor", L"accent").c_str(), true));
             x += Card(L"&#xE706;", Str(L"selBandStrength"), L"", pct(L"SelBandStrength", L"bandStrength", 0.30));
             x += Card(L"&#xE71A;", Str(L"selBandRadius"), L"", px(L"SelBandRadius", L"bandRadius", 2.0, 0, 20, 1));
@@ -2635,12 +2652,12 @@ namespace dbx
             auto lk = se.GetNamedObject(L"look", JsonObject());
             Appearance layout;
             auto& x = layout.rows;
-            x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" MinHeight="148" Padding="12" AutomationProperties.AccessibilityView="Raw">
-                <Viewbox StretchDirection="DownOnly"><Border x:Name="SearchSample">
+            std::wstring sample = L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"12\"><Grid>" + Frost(L"SearchFrost", L"8") + LR"(<Border x:Name="SearchSample">
                 <Grid Padding="8,0" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <FontIcon x:Name="SearchSampleIcon" Glyph="&#xE721;" FontSize="16"/>
                 <TextBlock x:Name="SearchSampleText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text=")" + Str(L"pageSearch") +
-                LR"("/><TextBlock x:Name="SearchSampleHint" Grid.Column="2" VerticalAlignment="Center" Text="Ctrl+F"/></Grid></Border></Viewbox></Grid>)";
+                LR"("/><TextBlock x:Name="SearchSampleHint" Grid.Column="2" VerticalAlignment="Center" Text="Ctrl+F"/></Grid></Border></Grid></Viewbox>)";
+            x = PreviewBack(L"search", L"MinHeight=\"168\" AutomationProperties.AccessibilityView=\"Raw\"", sample);
             std::wstring id = lk.GetNamedString(L"scheme", L"").c_str();
             {
                 std::wstring items = Opt(L"", Str(L"mpal_windows"), id.empty()) + Opt(L"window", Str(L"wSideSchemeWindow"), id == L"window") + Opt(L"menus", Str(L"winPaletteMenus"), id == L"menus");
@@ -2789,7 +2806,7 @@ namespace dbx
         // NAME_l.jpg in the light one (drawn scenes, made by tools/art). `corner`: the CornerRadius.
         // `clip` (with `key`, naming the elements Clip_KEY and ClipG_KEY): the feature's clip, which
         // WireClip plays over the picture while the pointer is on it; its first frame is the picture.
-        std::wstring Pic(const std::wstring& name, const std::wstring& size, const wchar_t* corner = L"8", const wchar_t* clip = nullptr, const std::wstring& key = L"")
+        std::wstring Pic(const std::wstring& name, const std::wstring& size, const wchar_t* corner, const wchar_t* clip, const std::wstring& key)
         {
             bool anim = HasClip(clip);
             // With a clip, the picture is its first frame and is loaded at its own size (448 wide
@@ -3179,21 +3196,27 @@ namespace dbx
         {
             std::wstring id = preset.GetNamedString(L"id").c_str();
             auto title = Str((L"mdes_" + id).c_str());
-            auto height = Num(preset.GetNamedNumber(L"itemHeight", 32) * 0.53);
+            // A few entries of the menu in that design, at three quarters of its size.
+            constexpr double k = 0.75;
             auto opacity = preset.GetNamedBoolean(L"blur", true) ? preset.GetNamedNumber(L"opacity", 0.9) : 1.0;
-            auto line = [&](const std::wstring& fill)
+            auto radius = Num(preset.GetNamedNumber(L"radius", 8) * k);
+            auto row = [&](size_t i, const wchar_t* fill)
             {
-                return L"<Border Width=\"42\" Height=\"2\" CornerRadius=\"1\" Background=\"" + fill +
-                       L"\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Center\" Margin=\"6,0\"/>";
+                return L"<Border Background=\"" + std::wstring(fill) + L"\" Height=\"" + Num(preset.GetNamedNumber(L"itemHeight", 32) * k) + L"\" CornerRadius=\"" + Num(preset.GetNamedNumber(L"itemRadius", 4) * k) +
+                       L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"7\" Margin=\"8,0\" VerticalAlignment=\"Center\"><FontIcon Glyph=\"" + kMenuSampleIcons[i] + L"\" FontSize=\"11\" Foreground=\"{ThemeResource TextFillColorPrimaryBrush}\"/><TextBlock FontSize=\"10.5\" Text=\"" +
+                       Str((L"menuS" + std::to_wstring(i + 1)).c_str()) + L"\"/></StackPanel></Border>";
             };
-            auto picture = L"<Border Width=\"98\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\" Background=\"" +
-                Argb(opacity, L"F3F3F3") + L"\" BorderBrush=\"#9BA3B1\" BorderThickness=\"" +
-                Num(preset.GetNamedNumber(L"borderW", 1)) + L"\" CornerRadius=\"" + Num(preset.GetNamedNumber(L"radius", 8) * 0.65) +
-                L"\" Padding=\"" + Num(3 + preset.GetNamedNumber(L"padding", 0) * 0.5) +
-                L"\"><StackPanel Spacing=\"2\"><Border Background=\"#DCE2ED\" Height=\"" + height +
-                L"\" CornerRadius=\"" + Num(preset.GetNamedNumber(L"itemRadius", 4) * 0.65) + L"\">" + line(L"#596578") +
-                L"</Border><Border Height=\"" + height + L"\">" + line(L"#596578") + L"</Border></StackPanel></Border>";
-            return PresetTile(MenuTileName(id), title, picture);
+            // (In the window's own theme, as the menus are.)
+            auto img = [&](const wchar_t* theme, const wchar_t* rgb, const wchar_t* line)
+            {
+                return std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\"><SolidColorBrush x:Key=\"Bg\" Color=\"" + Argb(opacity, rgb) + L"\"/><SolidColorBrush x:Key=\"Ln\" Color=\"" + line + L"\"/></ResourceDictionary>";
+            };
+            auto picture = L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"8\"><Grid Width=\"122\"><Grid.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" +
+                img(L"Default", L"2C2C2C", L"#59FFFFFF") + img(L"Dark", L"2C2C2C", L"#59FFFFFF") + img(L"Light", L"F9F9F9", L"#59000000") + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Grid.Resources>" +
+                (opacity < 1 ? Frost(L"", radius) : std::wstring()) + L"<Border Background=\"{ThemeResource Bg}\" BorderBrush=\"{ThemeResource Ln}\" BorderThickness=\"" +
+                Num(preset.GetNamedNumber(L"borderW", 1)) + L"\" CornerRadius=\"" + radius + L"\" Padding=\"" + Num(preset.GetNamedNumber(L"padding", 0) * k + 2) + L"\"><StackPanel>" +
+                row(4, L"{ThemeResource SubtleFillColorSecondaryBrush}") + row(2, L"Transparent") + row(3, L"Transparent") + L"</StackPanel></Border></Grid></Viewbox>";
+            return PresetTile(MenuTileName(id), title, picture, L"menus", L" Height=\"116\"");
         }
 
         std::wstring PageMenus()
@@ -3203,39 +3226,38 @@ namespace dbx
             std::wstring palette = m.GetNamedString(L"palette", L"windows").c_str();
             Appearance layout;
             auto& x = layout.rows;
-            x = LR"(<Grid Style="{StaticResource DbxPreviewStyle}" Padding="16" Height="268" AutomationProperties.AccessibilityView="Raw">
-                <Viewbox StretchDirection="DownOnly"><Grid MinWidth="208" MaxWidth="320">
+            std::wstring sample = LR"(<Viewbox StretchDirection="DownOnly" Margin="16"><Grid MinWidth="208" MaxWidth="320">
                     <Border x:Name="MenuSampleShadow" Height="8" VerticalAlignment="Bottom" CornerRadius="0,0,8,8" IsHitTestVisible="False">
                         <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                             <GradientStop Color="#24000000" Offset="0"/><GradientStop Color="#00000000" Offset="1"/>
                         </LinearGradientBrush></Border.Background>
                     </Border>
-                    <Border x:Name="MenuSample" BackgroundSizing="InnerBorderEdge"><StackPanel>)";
+                    )" + Frost(L"MenuFrost", L"8") + LR"(<Border x:Name="MenuSample" BackgroundSizing="InnerBorderEdge"><StackPanel>)";
             for (size_t i = 0; i < std::size(kMenuSampleIcons); ++i)
             {
                 auto n = std::to_wstring(i);
-                if (i == 4) x += L"<Border x:Name=\"MenuSampleRule\" Height=\"1\" Margin=\"5,3\"/>";
+                if (i == 4) sample += L"<Border x:Name=\"MenuSampleRule\" Height=\"1\" Margin=\"5,3\"/>";
                 auto overlay = [&](const wchar_t* state)
                 {
                     return std::wstring(L"<Border x:Name=\"MenuSample") + state + n + L"\" Opacity=\"0\" IsHitTestVisible=\"False\">"
                            L"<Border.OpacityTransition><ScalarTransition Duration=\"0:0:0.083\"/></Border.OpacityTransition></Border>";
                 };
-                x += L"<Border x:Name=\"MenuSampleRow" + n + L"\" Background=\"Transparent\"><Grid>" +
+                sample += L"<Border x:Name=\"MenuSampleRow" + n + L"\" Background=\"Transparent\"><Grid>" +
                     overlay(L"Hover") + overlay(L"Press") + L"<Grid ColumnSpacing=\"9\" Padding=\"10,0\" IsHitTestVisible=\"False\">"
                     L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
                     L"<FontIcon x:Name=\"MenuSampleIcon" + n + L"\" Glyph=\"" + kMenuSampleIcons[i] + L"\" FontSize=\"16\"/>"
                     L"<TextBlock x:Name=\"MenuSampleText" + n + L"\" Grid.Column=\"1\" VerticalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" Text=\"" +
                     Str((L"menuS" + std::to_wstring(i + 1)).c_str()) + L"\"/>";
                 if (i < 2)
-                    x += L"<FontIcon x:Name=\"MenuSampleHint" + n + L"\" Grid.Column=\"2\" Glyph=\"&#xE76C;\" FontSize=\"11\"/>";
+                    sample += L"<FontIcon x:Name=\"MenuSampleHint" + n + L"\" Grid.Column=\"2\" Glyph=\"&#xE76C;\" FontSize=\"11\"/>";
                 if (i == 5)
-                    x += L"<FontIcon x:Name=\"MenuSampleHint" + n + L"\" Grid.Column=\"2\" Glyph=\"&#xE73E;\" FontSize=\"14\"/>";
+                    sample += L"<FontIcon x:Name=\"MenuSampleHint" + n + L"\" Grid.Column=\"2\" Glyph=\"&#xE73E;\" FontSize=\"14\"/>";
                 // Shortcuts, as the real menu shows them (Paste's dimmed with it).
                 if (i == 2 || i == 3)
-                    x += L"<TextBlock x:Name=\"MenuSampleKey" + n + L"\" Grid.Column=\"2\" VerticalAlignment=\"Center\" FontSize=\"12\" Text=\"" + std::wstring(i == 2 ? L"F5" : L"Ctrl+V") + L"\"/>";
-                x += L"</Grid></Grid></Border>";
+                    sample += L"<TextBlock x:Name=\"MenuSampleKey" + n + L"\" Grid.Column=\"2\" VerticalAlignment=\"Center\" FontSize=\"12\" Text=\"" + std::wstring(i == 2 ? L"F5" : L"Ctrl+V") + L"\"/>";
+                sample += L"</Grid></Grid></Border>";
             }
-            x += L"</StackPanel></Border></Grid></Viewbox></Grid>" + Caption(Str(L"menuTry"));
+            x = PreviewBack(L"menus", L"Height=\"300\" AutomationProperties.AccessibilityView=\"Raw\"", sample + L"</StackPanel></Border></Grid></Viewbox>") + Caption(Str(L"menuTry"));
             if (g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(L"explorerMenus", false)) x += Note(Str(L"menuClassicNote"));
 
             x += Card(L"&#xE768;", Str(L"menuInstantOpen"), Str(L"menuInstantOpenDesc"), Toggle(L"MenuInstantOpen", m.GetNamedBoolean(L"instantOpen", true)));
@@ -4310,6 +4332,72 @@ namespace dbx
 
         // A sample uses the model's resolved colors, even for inherited schemes.
         // Paint in place so a slider drag never rebuilds the page.
+        // A sample's icon, 96 x 96 premultiplied BGRA (read once).
+        const std::vector<uint8_t>& SamplePixels(int i)
+        {
+            static std::vector<uint8_t> all[std::size(kSampleApps)];
+            auto& px = all[i];
+            if (!px.empty()) return px;
+            px.resize(96 * 96 * 4);
+            winrt::com_ptr<IWICImagingFactory> f;
+            winrt::com_ptr<IWICBitmapDecoder> d;
+            winrt::com_ptr<IWICBitmapFrameDecode> frame;
+            winrt::com_ptr<IWICFormatConverter> c;
+            std::wstring file = ExeDir() + L"\\settings\\apps\\" + kSampleApps[i] + L".png";
+            HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put()));
+            if (SUCCEEDED(hr)) hr = f->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put());
+            if (SUCCEEDED(hr)) hr = d->GetFrame(0, frame.put());
+            if (SUCCEEDED(hr)) hr = f->CreateFormatConverter(c.put());
+            if (SUCCEEDED(hr)) hr = c->Initialize(frame.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom);
+            if (SUCCEEDED(hr)) hr = c->CopyPixels(nullptr, 96 * 4, (UINT)px.size(), px.data());
+            if (FAILED(hr)) Log(L"settings: %s: 0x%08X", file.c_str(), (unsigned)hr);
+            return px;
+        }
+
+        // A sample's icon tinted as the desktop does it (iconfx.rs, `tint_ramp`): how bright each
+        // spot is picks its shade, from nearly black over the color to nearly white; its own
+        // colors stay under it where the tint is not at full strength.
+        void TintSample(muxc::Border const& b, int i, const std::wstring& tint, double strength)
+        {
+            auto image = b.Child().try_as<muxc::Image>();
+            if (!image) return;
+            if (!IsHex(tint) || strength <= 0)
+            {
+                std::wstring uri = std::wstring(L"ms-appx:///settings/apps/") + kSampleApps[i] + L".png";
+                image.Source(mux::Media::Imaging::BitmapImage(winrt::Windows::Foundation::Uri(uri)));
+                return;
+            }
+            auto& from = SamplePixels(i);
+            auto t = ArgbColor(tint);
+            const double rgb[3] = { t.B / 255.0, t.G / 255.0, t.R / 255.0 };
+            double ramp[5][3];
+            for (int c = 0; c < 3; c++)
+            {
+                ramp[0][c] = rgb[c] * 0.16;
+                ramp[1][c] = rgb[c] * 0.55;
+                ramp[2][c] = rgb[c];
+                ramp[3][c] = rgb[c] + (1 - rgb[c]) * 0.42;
+                ramp[4][c] = rgb[c] + (1 - rgb[c]) * 0.8;
+            }
+            auto out = image.Source().try_as<mux::Media::Imaging::WriteableBitmap>();
+            if (!out) out = mux::Media::Imaging::WriteableBitmap(96, 96);
+            uint8_t* to = out.PixelBuffer().data();
+            for (size_t p = 0; p + 3 < from.size(); p += 4)
+            {
+                const double a = from[p + 3] / 255.0;
+                const double l = a > 0 ? std::min(1.0, (0.0722 * from[p] + 0.7152 * from[p + 1] + 0.2126 * from[p + 2]) / 255.0 / a) * 4 : 0;
+                const int n = std::min(3, (int)l);
+                for (int c = 0; c < 3; c++)
+                {
+                    const double shade = (ramp[n][c] + (ramp[n + 1][c] - ramp[n][c]) * (l - n)) * a * 255;
+                    to[p + c] = (uint8_t)std::lround(from[p + c] + (shade - from[p + c]) * strength);
+                }
+                to[p + 3] = from[p + 3];
+            }
+            out.Invalidate();
+            if (image.Source() != out) image.Source(out);
+        }
+
         void PaintAppearanceSample(mux::FrameworkElement const& root)
         {
             if (g.page == L"search")
@@ -4334,6 +4422,13 @@ namespace dbx
                 sample.Background(brush(L"background", L"#202020", lk.GetNamedNumber(L"opacity", 0.9)));
                 sample.BorderBrush(brush(L"outlineRgb", L"#FFFFFF", lk.GetNamedNumber(L"outlineAlpha", 0.11)));
                 sample.BorderThickness(mux::ThicknessHelper::FromUniformLength(lk.GetNamedString(L"outline", L"") == L"none" ? 0 : lk.GetNamedNumber(L"outlineW", 1)));
+                if (auto f = Find<muxc::Border>(root, L"SearchFrost"))
+                {
+                    f.Width(w);
+                    f.Height(h);
+                    f.CornerRadius(sample.CornerRadius());
+                    f.Opacity(lk.GetNamedBoolean(L"blur", true) ? sample.Opacity() : 0.0);
+                }
                 auto ink = brush(L"foreground", L"#FFFFFF", 1);
                 auto icon = Find<muxc::FontIcon>(root, L"SearchSampleIcon");
                 icon.Foreground(ink);
@@ -4373,19 +4468,8 @@ namespace dbx
                 return;
             }
             for (int i = 0; i < 5; ++i)
-            {
-                auto b = Find<muxc::Border>(root, L"EffectIcon" + std::to_wstring(i));
-                if (!b) continue;
-                auto c = ArgbColor(kSelIcons[i].second);
-                auto target = IsHex(tint) ? ArgbColor(tint) : c;
-                auto mix = [&](double a, double v) { return (uint8_t)std::lround(a + (v - a) * strength); };
-                c.R = mix(c.R, target.R);
-                c.G = mix(c.G, target.G);
-                c.B = mix(c.B, target.B);
-                auto fg = ArgbColor((c.R * 0.2126 + c.G * 0.7152 + c.B * 0.0722) > 140 ? L"#101820" : L"#FFFFFF");
-                b.Background(mux::Media::SolidColorBrush(c));
-                b.Child().as<muxc::FontIcon>().Foreground(mux::Media::SolidColorBrush(fg));
-            }
+                if (auto b = Find<muxc::Border>(root, L"EffectIcon" + std::to_wstring(i)))
+                    TintSample(b, i, tint, strength);
         }
 
         enum class SampleUnit { Pixels, Percent, Transparency };
@@ -4780,7 +4864,7 @@ namespace dbx
                 muxc::FontIcon icon{ nullptr }, hint{ nullptr };
                 muxc::TextBlock text{ nullptr }, key{ nullptr };
             };
-            muxc::Border frame{ nullptr }, shadow{ nullptr }, rule{ nullptr };
+            muxc::Border frame{ nullptr }, shadow{ nullptr }, rule{ nullptr }, frost{ nullptr };
             Row rows[std::size(kMenuSampleIcons)];
             Row* active = nullptr;
             bool pressing = false;
@@ -4853,6 +4937,11 @@ namespace dbx
             auto radius = mux::CornerRadiusHelper::FromUniformRadius(rounding);
             view.frame.Background(surface(L"bg", bg));
             view.frame.CornerRadius(radius);
+            if (view.frost)
+            {
+                view.frost.CornerRadius(radius);
+                view.frost.Opacity(blur ? 1.0 : 0.0);
+            }
             view.frame.BorderBrush(brush(rgb(L"border", dark ? L"#555555" : L"#CECECE")));
             view.frame.BorderThickness(mux::ThicknessHelper::FromUniformLength(m.GetNamedNumber(L"borderW", 1)));
             view.frame.Padding(mux::ThicknessHelper::FromUniformLength(3 + m.GetNamedNumber(L"padding", 0)));
@@ -4919,6 +5008,7 @@ namespace dbx
             auto& view = *g_menuPreview;
             view.frame = sample;
             view.shadow = Find<muxc::Border>(root, L"MenuSampleShadow");
+            view.frost = Find<muxc::Border>(root, L"MenuFrost");
             view.rule = Find<muxc::Border>(root, L"MenuSampleRule");
             for (size_t i = 0; i < std::size(view.rows); ++i)
             {
@@ -5047,21 +5137,9 @@ namespace dbx
             auto clear = brush(L"#00000000");
             auto band = bar == L"clear" ? clear : bar == L"solid" ? brush(Argb(0.85, bg.c_str() + 1)) :
                         brush(Argb(lk.GetNamedNumber(L"band", 0.22) * (light ? 0.45 : 1.0), L"000000"));
-            // A soft transition in the sample wallpaper stands in for blur. Varying
-            // the gradient avoids running a backdrop effect in the Settings window.
-            double spread = 0.012 + std::clamp(def.GetNamedNumber(L"blur", 60) / 80, 0.0, 1.0) * 0.48;
-            mux::Media::LinearGradientBrush glass;
-            glass.StartPoint({ 0, 0 });
-            glass.EndPoint({ 1, 0.65f });
-            for (auto [offset, color] : { std::pair{ 0.5 - spread, L"#415C83" }, { 0.5 + spread, L"#9370A2" } })
-            {
-                auto behind = ArgbColor(color);
-                auto mix = [alpha](int a, int b) { return (uint8_t)std::clamp(std::round(a * alpha + b * (1 - alpha)), 0.0, 255.0); };
-                mux::Media::GradientStop stop;
-                stop.Offset(offset);
-                stop.Color({ 255, mix(c.R, behind.R), mix(c.G, behind.G), mix(c.B, behind.B) });
-                glass.GradientStops().Append(stop);
-            }
+            auto glass = brush(Argb(alpha, bg.c_str() + 1));
+            // (Windows' own blur in a window has one strength: less of it shows for less.)
+            double frost = std::clamp(def.GetNamedNumber(L"blur", 60) / 24, 0.0, 1.0);
             auto border = brush(edge), text = brush(fg);
             for (int i = 0; i < 2; ++i)
             {
@@ -5073,6 +5151,13 @@ namespace dbx
                     b.BorderBrush(border);
                     b.Background(glass);
                 }
+                if (auto f = Find<muxc::Border>(root, L"SampleFrost" + n))
+                {
+                    f.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(radius));
+                    f.Opacity(frost);
+                }
+                for (int j = 0; j < 3; j++)
+                    if (auto t = Find<muxc::TextBlock>(root, L"SampleName" + n + std::to_wstring(j))) t.Foreground(text);
                 if (auto buttons = Find<muxc::TextBlock>(root, L"SampleButtons" + n))
                 {
                     buttons.Foreground(text);
@@ -5843,49 +5928,6 @@ namespace dbx
                     }));
                 focus.LostFocus(Here([stop](auto&&, auto&&) { stop(); }));
             }
-        }
-
-        // The backdrop of the pictures of presets and samples (DbxPreviewBrush): the desktop's
-        // wallpaper, as they will be seen on it; without one that can be read, the accent's colors.
-        // Put in the app's resources before a page is made (its markup refers to it).
-        std::wstring g_previewFor;
-        void PreviewBackdrop()
-        {
-            auto desk = g.data ? g.data.GetNamedObject(L"desk", JsonObject()) : JsonObject();
-            std::wstring path = desk.GetNamedString(L"wallpaper", L"").c_str();
-            WIN32_FILE_ATTRIBUTE_DATA fad{};
-            bool exists = !path.empty() && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad);
-            std::wstring key = exists ? path + L"|" + std::to_wstring(fad.ftLastWriteTime.dwLowDateTime) : L"accent|" + AccentRgb();
-            if (key == g_previewFor) return;
-            g_previewFor = key;
-            auto res = mux::Application::Current().Resources();
-            auto name = winrt::box_value(L"DbxPreviewBrush");
-            try
-            {
-                if (exists)
-                {
-                    mux::Media::Imaging::BitmapImage bmp;
-                    bmp.DecodePixelWidth(1280);
-                    bmp.UriSource(winrt::Windows::Foundation::Uri(FileUri(path)));
-                    mux::Media::ImageBrush brush;
-                    brush.ImageSource(bmp);
-                    brush.Stretch(mux::Media::Stretch::UniformToFill);
-                    res.Insert(name, brush);
-                    return;
-                }
-                auto a = ArgbColor(L"#" + AccentRgb());
-                auto shade = [&](double k) { return winrt::Windows::UI::Color{ 255, (uint8_t)(a.R * k), (uint8_t)(a.G * k), (uint8_t)(a.B * k) }; };
-                mux::Media::LinearGradientBrush grad;
-                grad.StartPoint({ 0, 0 });
-                grad.EndPoint({ 1, 1 });
-                mux::Media::GradientStop s0, s1;
-                s0.Color(shade(0.28)); s0.Offset(0);
-                s1.Color(shade(0.62)); s1.Offset(1);
-                grad.GradientStops().Append(s0);
-                grad.GradientStops().Append(s1);
-                res.Insert(name, grad);
-            }
-            catch (winrt::hresult_error const& e) { Log(L"settings: preview backdrop: %s", e.message().c_str()); }
         }
 
         // Home's map: the wallpaper under it (read here, off the markup, at about the size it
@@ -8331,7 +8373,6 @@ namespace dbx
             if (!g.window) return;
             TellPage();
             SmoothSoon();
-            PreviewBackdrop();
             // The same page keeps its scroll position across refreshes; another page starts at the top.
             double scroll = 0;
             if (g.page == g.builtPage)
