@@ -42,7 +42,7 @@ These scripts follow three rules:
 |---|---|---|
 | `tools\core-check.ps1` | 1,000-item fixture with 2 boxes and a tab pair. Covers: click / Ctrl+click / rubber band / Ctrl+A / arrows; drag into a box, undo, drag on the grid; tab switch; context menu for `.txt` compared with Explorer's recorded menu; background menu; rename, drop onto a folder and delete through the shell; persistence across restarts | all pass |
 | `tools\perf-check.ps1` | the §7 numbers, Release (REPORT.md §3) | see REPORT |
-| `tools\watchdog-check.ps1` | crash → icons restored and restart; hang (suspended core) → detected and restarted; gives up after 3 restarts in 60 s; `--restore-icons` stops both | all pass |
+| `tools\watchdog-check.ps1` | crash → icons restored and restart; hang (suspended core) → detected after some 25 s and restarted; a stall of 17 s left alone; gives up after 3 restarts in 60 s; `--restore-icons` stops both | all pass |
 | `tools\real-desktop-check.ps1` | **real desktop**, short: cold and warm start, each exiting by itself after 3 s; samples every ~20 ms for an empty desktop; restore verified by query | 0 empty-desktop samples; icons restored |
 | `tools\menu-key-check.ps1` | regression check: menu opened with the Menu key, closed, then a right-click; the shell host must survive | pass, 3 of 3 rounds |
 | `tools\menu-probe.ps1` | **diagnostic**: Windows' own menus read through UI Automation (Explorer window on a fixture, plus the real desktop with `-Desktop`) | — |

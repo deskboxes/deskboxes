@@ -97,7 +97,9 @@ every member. Tab accent changes only the tab in the title bar. Use `App::SETTIN
 for context menu commands that open a settings editor.
 
 Start with a short introduction in `kPages`. Where a visual example helps, follow it with a
-compact sample on `DbxPreviewStyle`. Give the primary choices a **Style** heading. Use tiles
+compact sample over a photograph (`PreviewBack`, with `Frost` for blur), with real icons
+(`SelIcon`). No glyphs on a gradient: a choice is shown by a picture the desktop drew of it
+(`PictureTile`, made by `tools/art/gallery.py`) or by a live sample. Give the primary choices a **Style** heading. Use tiles
 for a short list of distinct designs and a labeled palette dropdown for colors. Apply the same
 swatch order across pages with `PaletteDots`. Keep the sample responsive to slider changes.
 
@@ -117,7 +119,7 @@ control handlers with `Here` so they operate on the window that created the cont
 | `DbxPanelStyle` | A card of text or a status (padding 20,16) |
 | `DbxTilePanelStyle`, `DbxTileButtonStyle` | Picture surfaces and tiles |
 | `DbxPresetButtonStyle`, `DbxPresetPreviewStyle` | Preset tiles, built with `PresetTile` |
-| `DbxPreviewStyle`, `DbxPreviewBrush` | Preview surfaces and the shared blue-slate backdrop |
+| `DbxBack_look`, `_icons`, `_select`, `_menus`, `_search` | The photograph behind each page's samples, one brush for all its tiles |
 | `DbxIconButtonStyle` | Icon-only buttons |
 | `DbxSectionTextStyle` | Headings |
 | `DbxCaptionTextStyle`, `DbxNoteTextStyle` | Descriptions and notes |
