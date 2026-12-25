@@ -5761,6 +5761,9 @@ impl App {
                 self.lang = Lang::pick(&self.settings.language, unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() });
                 self.save_settings_soon();
                 self.send_settings(false, None);
+                // (Everything on the desktop has words in it, and nothing else asks for a frame:
+                // the widgets kept the old language until the pointer came to one.)
+                self.widget_changed();
             }
             ("app", "disable") => self.ask_turn_off(),
             ("app", "undo") => self.settings_undo_now(),

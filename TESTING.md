@@ -113,7 +113,8 @@ python tools\checks\combos.py act 200000 6
 where they are let go, every line shown goes through what is dragged and through something on the page,
 and none is left afterwards. `$env:DBX_PICTURES` = a folder: seven pictures of such
 drags there, too. It also checks the ways back: Esc while a widget is moved or resized, the question before the
-clipboard history is cleared, and Undo for cleared tasks, a deleted page and the search field's place. Its
+clipboard history is cleared, Undo for cleared tasks, a deleted page and the search field's place, and that
+another language is shown at once. Its
 pictures `snap-list-*` show the widgets' lists scrolled: a row that partly fits is there, fading at the edge,
 and the last one ends at the bottom.
 
