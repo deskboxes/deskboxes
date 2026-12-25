@@ -38,8 +38,9 @@ impl Folder {
     }
 
     /// The display name, and the icon's index and overlay (1-based, 0: none), of the file `name` in
-    /// it. None: the folder does not know it (the caller asks by its path).
-    pub fn ask(&self, name: &str) -> Option<(String, (i32, u32))> {
+    /// it. None: the folder does not know it (the caller asks by its path). Without `index` that is
+    /// -1: for it Windows reads the icon of each shortcut and program from its file.
+    pub fn ask(&self, name: &str, index: bool) -> Option<(String, (i32, u32))> {
         unsafe {
             let n = wide(name);
             let mut pidl = std::ptr::null_mut();
@@ -54,8 +55,8 @@ impl Folder {
             StrRetToStrW(&mut ret, Some(child.0), &mut text).ok()?;
             let shown = text.to_string().ok();
             CoTaskMemFree(Some(text.0 as _));
-            let icon = SHMapPIDLToSystemImageListIndex(&self.sf, child.0, None);
-            if icon < 0 {
+            let icon = if index { SHMapPIDLToSystemImageListIndex(&self.sf, child.0, None) } else { -1 };
+            if index && icon < 0 {
                 return None;
             }
             let mut over = 0i32;
@@ -72,18 +73,18 @@ pub struct Folders(HashMap<PathBuf, Option<Folder>>);
 impl Folders {
     /// As `Folder::ask`, for a file by its whole path. None too for what is in no folder (the
     /// Recycle Bin and the like).
-    pub fn ask(&mut self, path: &str) -> Option<(String, (i32, u32))> {
+    pub fn ask(&mut self, path: &str, index: bool) -> Option<(String, (i32, u32))> {
         let p = Path::new(path);
         let (dir, name) = (p.parent().filter(|d| !d.as_os_str().is_empty())?, p.file_name()?.to_str()?);
         if !self.0.contains_key(dir) {
             self.0.insert(dir.into(), Folder::open(dir));
         }
-        self.0.get(dir)?.as_ref()?.ask(name)
+        self.0.get(dir)?.as_ref()?.ask(name, index)
     }
 
     /// The icon's index and overlay of a file (or anything else the shell shows).
-    pub fn icon(&mut self, path: &str) -> (i32, u32) {
-        self.ask(path).map_or_else(|| crate::icons::sys_index(path), |a| a.1)
+    pub fn icon(&mut self, path: &str, index: bool) -> (i32, u32) {
+        self.ask(path, index).map_or_else(|| crate::icons::sys_index(path), |a| a.1)
     }
 }
 
@@ -106,12 +107,13 @@ mod tests {
         let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
         let mut f = Folders::default();
         for n in ["one.txt", "two.txt", "zażółć 🦋.txt", "name with   spaces.txt", "link.url", "A folder"] {
-            let (shown, icon) = f.ask(&at(n)).expect(n);
+            let (shown, icon) = f.ask(&at(n), true).expect(n);
+            assert_eq!(f.ask(&at(n), false), Some((shown.clone(), (-1, icon.1))), "{n}");
             assert_eq!((Some(shown), icon), (items::display_name(&at(n)), icons::sys_index(&at(n))), "{n}");
         }
-        assert_eq!(f.icon(&at("one.txt")), f.icon(&at("two.txt")));
-        assert!(f.ask(&at("gone.txt")).is_none() && f.ask("::{645FF040-5081-101B-9F08-00AA002F954E}").is_none() && f.ask("").is_none());
-        assert!(f.icon("::{645FF040-5081-101B-9F08-00AA002F954E}").0 >= 0);
+        assert_eq!(f.icon(&at("one.txt"), true), f.icon(&at("two.txt"), true));
+        assert!(f.ask(&at("gone.txt"), true).is_none() && f.ask("::{645FF040-5081-101B-9F08-00AA002F954E}", true).is_none() && f.ask("", true).is_none());
+        assert!(f.icon("::{645FF040-5081-101B-9F08-00AA002F954E}", true).0 >= 0);
         assert_eq!(f.0.len(), 1);
         drop(f);
         let _ = std::fs::remove_dir_all(&dir);
@@ -127,7 +129,7 @@ mod tests {
             let (entries, _) = items::scan(&dirs, items::filters());
             let t = std::time::Instant::now();
             let f = Folder::open(Path::new(dir)).expect("the folder");
-            let new: Vec<_> = entries.iter().map(|e| f.ask(&e.name)).collect();
+            let new: Vec<_> = entries.iter().map(|e| f.ask(&e.name, true)).collect();
             let fast = t.elapsed().as_secs_f64() * 1000.0;
             let t = std::time::Instant::now();
             let old: Vec<_> = entries.iter().map(|e| (items::display_name(&e.path), icons::sys_index(&e.path))).collect();

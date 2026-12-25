@@ -600,7 +600,7 @@ fn make_images(jobs: &[(&str, bool)], px: u32) -> Vec<(String, Option<IconImage>
 
 /// How many threads `on_sta_threads` uses for `n` jobs.
 fn sta_threads(n: usize) -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6).min(n / 4).max(1)
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8).min(n / 4).max(1)
 }
 
 /// `f` for each job on a few STA threads (shell image calls), the jobs taken in turn; results in
@@ -720,7 +720,7 @@ fn resolve(entries: &[&Entry]) -> Vec<(Item, (i32, u32))> {
     entries
         .iter()
         .map(|e| {
-            let (shown, sys) = folders.ask(&e.path).map_or((None, None), |(shown, sys)| (Some(shown), Some(sys)));
+            let (shown, sys) = folders.ask(&e.path, !per_instance_icon(&e.path)).map_or((None, None), |(shown, sys)| (Some(shown), Some(sys)));
             (items::item_from_entry_with(e, links.as_mut(), shown), sys.unwrap_or_else(|| icons::sys_index(&e.path)))
         })
         .collect()
@@ -1224,7 +1224,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     let mut map = Vec::with_capacity(items.len());
                     c.prefetch_images(&items.iter().map(|(_, p, a)| (p.as_str(), *a)).collect::<Vec<_>>());
                     let mut folders = children::Folders::default();
-                    let syss: Vec<(i32, u32)> = items.iter().map(|(_, p, _)| folders.icon(p)).collect();
+                    let syss: Vec<(i32, u32)> = items.iter().map(|(_, p, _)| folders.icon(p, !per_instance_icon(p))).collect();
                     let own_icons: Vec<&str> = items
                         .iter()
                         .zip(&syss)
