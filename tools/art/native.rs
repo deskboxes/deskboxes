@@ -85,6 +85,7 @@ impl App {
             self.layout.boxes = serde_json::from_value(f["boxes"].clone())?;
             self.layout.widgets = serde_json::from_value(f["widgets"].clone())?;
             self.layout_gen += 1;
+            self.art_widgets(f)?;
             self.grid.cell_w = 80.;
             self.grid.cell_h = 94.;
             self.icon_dip = 48.;

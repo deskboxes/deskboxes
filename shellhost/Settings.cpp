@@ -1313,163 +1313,6 @@ namespace dbx
             return kWKinds[0];
         }
 
-        // Today's short weekday ("FRI") and day of the month, for the previews.
-        std::pair<std::wstring, std::wstring> TodayShort()
-        {
-            SYSTEMTIME st{};
-            GetLocalTime(&st);
-            wchar_t wd[32] = {};
-            GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &st, L"ddd", wd, 32, nullptr);
-            CharUpperBuffW(wd, (DWORD)wcslen(wd));
-            return { Esc(wd), std::to_wstring(st.wDay) };
-        }
-
-        // A kind's picture on the add button: the widget, small, on a wallpaper.
-        std::wstring WPreview(const std::wstring& kind)
-        {
-            const std::wstring glass = L"Background=\"#B8202020\" BorderBrush=\"#30FFFFFF\" BorderThickness=\"1\" CornerRadius=\"7\"";
-            auto bar = [](int w, const wchar_t* fill)
-            {
-                return L"<Rectangle Width=\"" + std::to_wstring(w) + L"\" Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"" + fill + L"\" HorizontalAlignment=\"Left\"/>";
-            };
-            auto [wd, day] = TodayShort();
-            std::wstring m;
-            if (kind == L"clock")
-                m = L"<StackPanel><TextBlock Text=\"10:09\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"40\" FontWeight=\"SemiBold\" Foreground=\"White\" HorizontalAlignment=\"Center\"/>"
-                    L"<TextBlock Text=\"" + wd + L" " + day + L"\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"#E6FFFFFF\" HorizontalAlignment=\"Center\" Margin=\"0,-6,0,0\"/></StackPanel>";
-            else if (kind == L"calendar")
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L"><Grid ColumnSpacing=\"10\" Padding=\"10,0\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                    L"<StackPanel VerticalAlignment=\"Center\"><TextBlock Text=\"" + wd + L"\" FontSize=\"10\" FontWeight=\"SemiBold\" Foreground=\"#FFFF6B6B\" HorizontalAlignment=\"Center\"/>"
-                    L"<TextBlock Text=\"" + day + L"\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"28\" FontWeight=\"SemiBold\" Foreground=\"White\" HorizontalAlignment=\"Center\" Margin=\"0,-4,0,0\"/></StackPanel>"
-                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"7\">"
-                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"5\" Height=\"5\" Fill=\"#FF60CDFF\" VerticalAlignment=\"Center\"/>" + bar(36, L"#B3FFFFFF") + L"</StackPanel>"
-                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"5\" Height=\"5\" Fill=\"#FFFF6B6B\" VerticalAlignment=\"Center\"/>" + bar(28, L"#80FFFFFF") + L"</StackPanel>"
-                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"5\" Height=\"5\" Fill=\"#FF60CDFF\" VerticalAlignment=\"Center\"/>" + bar(32, L"#80FFFFFF") + L"</StackPanel>"
-                    L"</StackPanel></Grid></Border>";
-            else if (kind == L"weather")
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L"><Grid ColumnSpacing=\"8\" Padding=\"12,0\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                    L"<FontIcon Glyph=\"&#xE706;\" FontSize=\"30\" Foreground=\"#FFFFC83D\" VerticalAlignment=\"Center\"/>"
-                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"3\"><TextBlock Text=\"21&#x00B0;\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"28\" FontWeight=\"SemiBold\" Foreground=\"White\"/>" +
-                    bar(40, L"#99FFFFFF") + L"</StackPanel></Grid></Border>";
-            else if (kind == L"photos")
-                m = L"<Grid Width=\"124\" Height=\"76\" CornerRadius=\"7\" BorderBrush=\"#40FFFFFF\" BorderThickness=\"1\" Background=\"{StaticResource DbxPreviewBrush}\">"
-                    L"<Ellipse Width=\"16\" Height=\"16\" Fill=\"#FFF2F6FC\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Top\" Margin=\"0,12,22,0\"/>"
-                    L"<Polygon Points=\"0,76 0,52 26,34 48,50 72,28 102,48 124,40 124,76\" Fill=\"#FF3F6B57\"/>"
-                    L"<Polygon Points=\"0,76 0,62 34,52 66,64 98,54 124,60 124,76\" Fill=\"#FF2C4B3E\"/></Grid>";
-            else if (kind == L"notes")
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,12\"><StackPanel Spacing=\"8\">" + bar(92, L"#E6FFFFFF") + bar(100, L"#99FFFFFF") + bar(64, L"#99FFFFFF") +
-                    L"</StackPanel></Border>";
-            else if (kind == L"todo")
-            {
-                auto row = [&](bool done, int w)
-                {
-                    std::wstring c = done ? L"<Grid Width=\"10\" Height=\"10\"><Ellipse Fill=\"#FF60CDFF\"/><FontIcon Glyph=\"&#xE73E;\" FontSize=\"7\" Foreground=\"#FF101010\"/></Grid>"
-                                          : L"<Ellipse Width=\"10\" Height=\"10\" Stroke=\"#B3FFFFFF\" StrokeThickness=\"1.2\"/>";
-                    return L"<StackPanel Orientation=\"Horizontal\" Spacing=\"7\">" + c + L"<Grid VerticalAlignment=\"Center\">" + bar(w, done ? L"#59FFFFFF" : L"#B3FFFFFF") + L"</Grid></StackPanel>";
-                };
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,10\"><StackPanel Spacing=\"7\">" + row(true, 60) + row(false, 76) + row(false, 50) + L"</StackPanel></Border>";
-            }
-            else if (kind == L"system")
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid ColumnSpacing=\"10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                    L"<StackPanel><TextBlock Text=\"23%\" FontFamily=\"Segoe UI Variable Display\" FontSize=\"16\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
-                    L"<Polyline Points=\"0,24 8,20 16,22 24,12 32,16 40,8 48,14\" Stroke=\"#FF60CDFF\" StrokeThickness=\"1.6\" StrokeLineJoin=\"Round\" Margin=\"0,4,0,0\"/></StackPanel>"
-                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"9\">"
-                    L"<Grid><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#30FFFFFF\"/>" + bar(30, L"#FFC69CFF") + L"</Grid>"
-                    L"<Grid><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#30FFFFFF\"/>" + bar(20, L"#FF5ED6CC") + L"</Grid>"
-                    L"<Grid><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#30FFFFFF\"/>" + bar(12, L"#FF60CDFF") + L"</Grid>"
-                    L"</StackPanel></Grid></Border>";
-            else if (kind == L"media")
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"9\"><Grid ColumnSpacing=\"9\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                    L"<Border Width=\"52\" Height=\"52\" CornerRadius=\"5\" VerticalAlignment=\"Center\" Background=\"{StaticResource DbxPreviewBrush}\">"
-                    L"<FontIcon Glyph=\"&#xE8D6;\" FontSize=\"18\" Foreground=\"#CCFFFFFF\"/></Border>"
-                    L"<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\" Spacing=\"6\">" + bar(44, L"#E6FFFFFF") + bar(30, L"#80FFFFFF") +
-                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"7\" Margin=\"0,3,0,0\"><FontIcon Glyph=\"&#xE892;\" FontSize=\"8\" Foreground=\"White\"/>"
-                    L"<Grid Width=\"16\" Height=\"16\"><Ellipse Fill=\"White\"/><FontIcon Glyph=\"&#xE768;\" FontSize=\"7\" Foreground=\"#FF101010\"/></Grid>"
-                    L"<FontIcon Glyph=\"&#xE893;\" FontSize=\"8\" Foreground=\"White\"/></StackPanel></StackPanel></Grid></Border>";
-            else if (kind == L"ai")
-            {
-                // Two services, each a name, a meter and how much of it is used.
-                auto row = [&](const wchar_t* name, int used, const wchar_t* fill)
-                {
-                    return L"<Grid ColumnSpacing=\"6\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"36\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
-                           L"<TextBlock Text=\"" + std::wstring(name) + L"\" FontSize=\"9\" FontWeight=\"SemiBold\" Foreground=\"#E6FFFFFF\" VerticalAlignment=\"Center\"/>"
-                           L"<Grid Grid.Column=\"1\" VerticalAlignment=\"Center\"><Rectangle Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"#33FFFFFF\"/>"
-                           L"<Rectangle Width=\"" + std::to_wstring(used * 46 / 100) + L"\" Height=\"5\" RadiusX=\"2.5\" RadiusY=\"2.5\" Fill=\"" + fill + L"\" HorizontalAlignment=\"Left\"/></Grid>"
-                           L"<TextBlock Grid.Column=\"2\" Text=\"" + std::to_wstring(used) + L"%\" FontSize=\"9\" Foreground=\"#B3FFFFFF\" VerticalAlignment=\"Center\"/></Grid>";
-                };
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,0\"><StackPanel Spacing=\"9\" VerticalAlignment=\"Center\">" +
-                    row(L"Claude", 42, L"#FFE8875B") + row(L"Codex", 18, L"#FF60CDFF") + L"</StackPanel></Border>";
-            }
-            else if (kind == L"controls")
-            {
-                // Volume and brightness, each a glyph and a slider.
-                auto row = [&](const wchar_t* glyph, int at)
-                {
-                    return L"<Grid ColumnSpacing=\"7\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                           L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"12\" Foreground=\"White\"/>"
-                           L"<Grid Grid.Column=\"1\" VerticalAlignment=\"Center\"><Rectangle Height=\"4\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#33FFFFFF\"/>"
-                           L"<Rectangle Width=\"" + std::to_wstring(at) + L"\" Height=\"4\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#FF60CDFF\" HorizontalAlignment=\"Left\"/>"
-                           L"<Ellipse Width=\"10\" Height=\"10\" Fill=\"White\" HorizontalAlignment=\"Left\" Margin=\"" + std::to_wstring(at - 5) + L",0,0,0\"/></Grid></Grid>";
-                };
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"12,0\"><StackPanel Spacing=\"12\" VerticalAlignment=\"Center\">" +
-                    row(L"&#xE767;", 58) + row(L"&#xE706;", 36) + L"</StackPanel></Border>";
-            }
-            else if (kind == L"clipboard")
-            {
-                // A few copied texts, the newest pinned.
-                auto chip = [&](int w, bool pin)
-                {
-                    return L"<Border Background=\"#1AFFFFFF\" CornerRadius=\"4\" Padding=\"6,4\"><Grid><Rectangle Width=\"" + std::to_wstring(w) + L"\" Height=\"4\" RadiusX=\"2\" RadiusY=\"2\" Fill=\"#B3FFFFFF\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Center\"/>" +
-                           (pin ? std::wstring(L"<FontIcon Glyph=\"&#xE718;\" FontSize=\"8\" Foreground=\"#FF60CDFF\" HorizontalAlignment=\"Right\"/>") : std::wstring()) + L"</Grid></Border>";
-                };
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"8,0\"><StackPanel Spacing=\"4\" VerticalAlignment=\"Center\">" +
-                    chip(70, true) + chip(52, false) + chip(62, false) + L"</StackPanel></Border>";
-            }
-            else if (kind == L"screentime")
-            {
-                // Today's total over a week of bars.
-                std::wstring bars;
-                const int hs[] = { 18, 26, 14, 30, 22, 9, 24 };
-                for (int i = 0; i < 7; i++)
-                    bars += L"<Rectangle Width=\"7\" Height=\"" + std::to_wstring(hs[i]) + L"\" RadiusX=\"2\" RadiusY=\"2\" VerticalAlignment=\"Bottom\" Fill=\"" + std::wstring(i == 6 ? L"#FF60CDFF" : L"#66FFFFFF") + L"\"/>";
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid ColumnSpacing=\"8\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
-                    L"<StackPanel VerticalAlignment=\"Center\"><TextBlock Text=\"4h 12m\" FontSize=\"13\" FontWeight=\"SemiBold\" Foreground=\"White\"/>" + bar(30, L"#80FFFFFF") + L"</StackPanel>"
-                    L"<StackPanel Grid.Column=\"1\" Orientation=\"Horizontal\" Spacing=\"3\" VerticalAlignment=\"Bottom\" HorizontalAlignment=\"Right\">" + bars + L"</StackPanel></Grid></Border>";
-            }
-            else if (kind == L"github")
-            {
-                // A contribution graph: weeks of green squares.
-                std::wstring cells;
-                const wchar_t* shades[] = { L"#26FFFFFF", L"#FF0E4429", L"#FF006D32", L"#FF26A641", L"#FF39D353" };
-                for (int c = 0; c < 12; c++)
-                    for (int r = 0; r < 5; r++)
-                        cells += L"<Rectangle Grid.Column=\"" + std::to_wstring(c) + L"\" Grid.Row=\"" + std::to_wstring(r) + L"\" Width=\"6\" Height=\"6\" RadiusX=\"1.5\" RadiusY=\"1.5\" Fill=\"" + shades[(c * 7 + r * 3 + c * r) % 5] + L"\"/>";
-                std::wstring cols, rows;
-                for (int c = 0; c < 12; c++) cols += L"<ColumnDefinition Width=\"Auto\"/>";
-                for (int r = 0; r < 5; r++) rows += L"<RowDefinition Height=\"Auto\"/>";
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"8,6\"><StackPanel Spacing=\"5\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\">"
-                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"5\"><Ellipse Width=\"7\" Height=\"7\" Fill=\"#FF2F81F7\" VerticalAlignment=\"Center\"/>" + bar(40, L"#B3FFFFFF") + L"</StackPanel>"
-                    L"<Grid ColumnSpacing=\"2\" RowSpacing=\"2\"><Grid.ColumnDefinitions>" + cols + L"</Grid.ColumnDefinitions><Grid.RowDefinitions>" + rows + L"</Grid.RowDefinitions>" + cells + L"</Grid></StackPanel></Border>";
-            }
-            else
-                m = L"<Border Width=\"124\" Height=\"72\" " + glass + L" Padding=\"10,8\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
-                    L"<TextBlock Text=\"AAPL\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"White\"/>"
-                    L"<TextBlock Text=\"+1.24%\" FontSize=\"11\" FontWeight=\"SemiBold\" Foreground=\"#FF6CCB5F\" HorizontalAlignment=\"Right\"/>"
-                    L"<Polyline Grid.Row=\"1\" Points=\"0,30 10,26 20,28 30,20 40,23 50,15 60,18 70,10 80,13 90,6 102,8\" Stroke=\"#FF6CCB5F\" StrokeThickness=\"1.6\" StrokeLineJoin=\"Round\" VerticalAlignment=\"Bottom\" Margin=\"0,0,0,2\"/></Grid></Border>";
-            return L"<Grid Style=\"{StaticResource DbxPresetPreviewStyle}\" Height=\"104\">"
-                   L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"8\">" + m + L"</Viewbox></Grid>";
-        }
-
-        std::wstring WAddButton(const WKind& k)
-        {
-            std::wstring name = Str(k.name);
-            return L"<Button x:Name=\"WAdd_" + std::wstring(k.kind) + L"\" AutomationProperties.Name=\"" + Str(L"wAdd") + L": " + name + L"\" Style=\"{StaticResource DbxTileButtonStyle}\" Padding=\"6,6,6,10\" VerticalContentAlignment=\"Top\">"
-                   L"<StackPanel Spacing=\"2\">" + WPreview(k.kind) +
-                   L"<TextBlock Style=\"{StaticResource BodyStrongTextBlockStyle}\" TextAlignment=\"Center\" TextWrapping=\"Wrap\" Margin=\"0,8,0,0\"><Run FontFamily=\"{StaticResource SymbolThemeFontFamily}\" FontSize=\"11\" FontWeight=\"Normal\" Text=\"&#xE710;\"/><Run Text=\"&#xA0; " + name + L"\"/></TextBlock>"
-                   L"<TextBlock Text=\"" + Str(k.desc) + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\" TextAlignment=\"Center\" MaxLines=\"2\"/>"
-                   L"</StackPanel></Button>";
-        }
-
         // "18:00" in the user's own time format.
         std::wstring TimeText(const std::wstring& hm)
         {
@@ -2952,7 +2795,7 @@ namespace dbx
             // With a clip, the picture is its first frame and is loaded at its own size (448 wide
             // on a tile, 1280 on a page), as the clip's frames are, so both are scaled the same
             // way (see ClipState); without, Windows loads it at the size it shows at.
-            std::wstring decode = !anim ? L"" : name.rfind(L"t_", 0) == 0 ? L" DecodePixelWidth=\"448\"" : L" DecodePixelWidth=\"1280\"";
+            std::wstring decode = !anim ? L"" : name.rfind(L"t_", 0) == 0 || name.rfind(L"w_", 0) == 0 ? L" DecodePixelWidth=\"448\"" : L" DecodePixelWidth=\"1280\"";
             auto img = [&](const wchar_t* theme, const std::wstring& file)
             { return std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\"><BitmapImage x:Key=\"Pic\" UriSource=\"ms-appx:///settings/" + file + L".jpg\"" + decode + L"/></ResourceDictionary>"; };
             // The picture; with a clip, it lies over the video (named Still_KEY) covering exactly
@@ -3635,9 +3478,14 @@ namespace dbx
         std::wstring GalleryTile(const WKind& k)
         {
             std::wstring kind = k.kind, name = Str(k.name);
-            return L"<Border Style=\"{StaticResource DbxCardStyle}\" Padding=\"10\">"
-                   L"<StackPanel Spacing=\"6\">"
-                   L"<Grid x:Name=\"GalPic_" + kind + L"\" Background=\"Transparent\" ToolTipService.ToolTip=\"" + Str(L"galDrag") + L"\">" + WPreview(kind) + L"</Grid>"
+            // (The picture as in Home's tiles: the widget itself, drawn by the desktop with sample
+            // data over a photograph, tools/art/gallery.py; its clip plays while pointed at.)
+            std::wstring pic = L"w_" + kind;
+            return L"<Border Style=\"{StaticResource DbxCardStyle}\" Padding=\"0\">"
+                   L"<StackPanel>"
+                   L"<Grid x:Name=\"GalPic_" + kind + L"\" Background=\"Transparent\" ToolTipService.ToolTip=\"" + Str(L"galDrag") + L"\"><Viewbox><Grid Width=\"448\" Height=\"252\">" +
+                   Pic(pic, L"", L"14,14,0,0", pic.c_str(), pic) + L"</Grid></Viewbox></Grid>"
+                   L"<StackPanel Spacing=\"6\" Margin=\"12,10,12,12\">"
                    L"<TextBlock Text=\"" + name + L"\" Style=\"{StaticResource BodyStrongTextBlockStyle}\" TextTrimming=\"CharacterEllipsis\"/>"
                    L"<TextBlock Text=\"" + Str(k.desc) + L"\" Style=\"{StaticResource DbxCaptionTextStyle}\" TextWrapping=\"Wrap\" MaxLines=\"2\" MinHeight=\"34\"/>"
                    L"<Grid ColumnSpacing=\"6\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
@@ -3645,18 +3493,17 @@ namespace dbx
                    L"<StackPanel Orientation=\"Horizontal\" Spacing=\"6\"><FontIcon Glyph=\"&#xE710;\" FontSize=\"12\"/><TextBlock Text=\"" + Str(L"galAdd") + L"\"/></StackPanel></Button>"
                    L"<Button x:Name=\"GalSide_" + kind + L"\" Grid.Column=\"1\" ToolTipService.ToolTip=\"" + Str(L"galToSide") + L"\" AutomationProperties.Name=\"" + Str(L"galToSide") + L": " + name + L"\">"
                    L"<FontIcon Glyph=\"&#xE8A0;\" FontSize=\"14\"/></Button></Grid>"
-                   L"</StackPanel></Border>";
+                   L"</StackPanel></StackPanel></Border>";
         }
 
         // The gallery's categories, each with its widgets (a kind not there yet is left out).
         struct GalleryCat { const wchar_t* title; const wchar_t* kinds[3]; };
         const GalleryCat kGalleryCats[] = {
-            { L"galCatTime", { L"clock", L"calendar", L"screentime" } },
+            { L"galCatTime", { L"clock", L"calendar", L"weather" } },
             { L"galCatNotes", { L"notes", L"todo", L"clipboard" } },
-            { L"galCatWeather", { L"weather", L"stocks", nullptr } },
+            { L"galCatSystem", { L"system", L"controls", L"screentime" } },
+            { L"galCatDev", { L"stocks", L"ai", L"github" } },
             { L"galCatMedia", { L"photos", L"media", nullptr } },
-            { L"galCatSystem", { L"system", L"controls", nullptr } },
-            { L"galCatDev", { L"ai", L"github", nullptr } },
         };
 
         std::wstring GalleryTiles(int perRow)
@@ -6284,12 +6131,9 @@ namespace dbx
             WirePlace(root, p, id);
         }
 
-        // Widgets: the add buttons, each widget's options, and the calendar's holidays and events.
+        // Widgets: each widget's options, and the calendar's holidays and events.
         void WireWidgets(mux::FrameworkElement const& root)
         {
-            for (auto const& k : kWKinds)
-                if (auto b = Find<muxc::Button>(root, L"WAdd_" + std::wstring(k.kind)))
-                    b.Click(Here([kind = std::wstring(k.kind)](auto&&, auto&&) { Send(L"widget", 0, L"add", JsonValue::CreateStringValue(kind)); }));
             auto wd = g.data.GetNamedObject(L"widgets", JsonObject());
             for (auto const& v : wd.GetNamedArray(L"list", JsonArray()))
             {
@@ -6679,6 +6523,7 @@ namespace dbx
                     b.Click(Here([kind](auto&&, auto&&) { SendCmd(L"dbx.side.add." + kind, 0); }));
                 auto pic = Find<muxc::Grid>(root, L"GalPic_" + kind);
                 if (!pic) continue;
+                WireClip(root, pic, Find<mux::FrameworkElement>(root, L"Clip_w_" + kind));
                 // Pressed and moved a little: the core follows the pointer from then on (it puts
                 // the widget where the button is let go, if that is on the desktop).
                 struct Press { bool down = false, sent = false; winrt::Windows::Foundation::Point at{}; };

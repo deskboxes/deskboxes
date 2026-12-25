@@ -2949,3 +2949,7 @@ fn widget_bar(dc: &Dc, at: Rect, progress: f32, color: Color, look: &Look) -> r:
     }
     Ok(())
 }
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+#[path = "../../../../tools/art/widgets.rs"]
+mod art;

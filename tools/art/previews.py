@@ -329,8 +329,8 @@ def scenes(light):
     return result
 
 
-def render(light):
-    frames = scenes(light)
+def render(light, frames=None):
+    frames = frames or scenes(light)
     suffix = "_l" if light else ""
     with tempfile.TemporaryDirectory(prefix="deskboxes-art-") as tmp:
         profile = Path(tmp)

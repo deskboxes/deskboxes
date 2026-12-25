@@ -1259,3 +1259,6 @@ mod tests {
         assert!(!excluded(false, Flag::Value(1), Flag::Value(1)));
     }
 }
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/art/samples/clip.rs"));

@@ -483,3 +483,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/art/samples/github.rs"));

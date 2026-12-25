@@ -111,6 +111,10 @@ impl Now {
 
 /// The time now here (`tz` ""), or in IANA time zone `tz` ("Europe/Warsaw").
 pub fn now_in(tz: &str) -> Now {
+    #[cfg(all(debug_assertions, feature = "settings-art"))]
+    if let Some(n) = art_now(tz) {
+        return n;
+    }
     if !tz.is_empty() {
         let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
         if let Some(off) = zone_offset_ms(tz, utc as f64) {
@@ -711,4 +715,18 @@ pub fn open_file(p: &Path) {
     unsafe {
         ShellExecuteW(None, windows::core::w!("open"), PCWSTR(f.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
+}
+
+/// The time in the gallery's pictures (tools/art/gallery.py): seconds after 10:09:36 on 16 October
+/// 2026.
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+pub(super) static ART_NOW: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+fn art_now(tz: &str) -> Option<Now> {
+    let t = (*ART_NOW.lock().ok()?)?;
+    let hours = match tz { "Asia/Tokyo" => 7, "America/New_York" => -6, "Europe/London" => -1, _ => 0 };
+    let ms = ((10 + hours) * 3600 + 9 * 60 + 36) as i64 * 1000 + (t * 1000.0) as i64;
+    let s = (ms / 1000) as u32;
+    Some(Now { y: 2026, mo: 10, d: 16, h: s / 3600, mi: s / 60 % 60, s: s % 60, ms: (ms % 1000) as u32 })
 }
