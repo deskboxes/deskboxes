@@ -487,7 +487,7 @@ impl App {
             crate::anim::Pace::Interactive
         };
         crate::anim::run(mine || others, pace);
-        self.note_long_animation((mine || others) && !(weather && widgets_only), mine);
+        self.note_long_animation((mine || others) && !(widgets_only && (weather || self.lyrics_sing())), mine);
         // (Widgets moving by themselves are not in its tree.)
         if full {
             crate::uia::update(self);

@@ -194,7 +194,8 @@ impl Clock {
     fn hear(&mut self, told: Run, new_song: bool, turning: bool, now: i64) -> bool {
         let (there, here) = (told.told(now), self.run.shown(now));
         // (Moved, stopped or started from here: its player may have been slow to do it.)
-        let sought = self.before.iter().any(|b| b.2);
+        let sought_at = self.before.iter().filter(|b| b.2).map(|b| b.1).max();
+        let sought = sought_at.is_some();
         let by = if sought || turning { 2 * SAME_PLACE } else { SAME_PLACE };
         if self.sample.is_none() || new_song {
             self.run = told;
@@ -209,6 +210,10 @@ impl Clock {
             // still, it was moved.)
             self.run = self.run.evened(told, now);
             self.doubt = None;
+        } else if sought_at.is_some_and(|t| told.at < t) {
+            // Its own time is from before it was moved from here: it cannot say where to. (Paused, then
+            // moved: a player that says only the pause had the song jump away two seconds later.)
+            return false;
         } else if sought || self.left(there, false, now) {
             // Elsewhere, right after it was moved from here; or back where it just came from.
             self.doubt = Some(told);
@@ -315,6 +320,21 @@ mod tests {
         let mut n = told(20_010, 9_100, true);
         clock.sync(&mut n, 9_110);
         assert!(near(n.position(9_110), 20_110, 0) && clock.due().is_none());
+    }
+
+    #[test]
+    fn a_pause_told_late_does_not_undo_the_seek_after_it() {
+        let mut clock = Clock::default();
+        clock.sync(&mut told(10_000, 1_000, true), 1_000);
+        // Moved in the player itself, which did not say so; then paused and moved from here.
+        clock.ask(false, 7_920);
+        clock.seek(42_100, 8_040);
+        let mut n = told(48_000, 8_000, false);
+        for now in [8_060, 9_000, 10_060, 20_000] {
+            clock.sync(&mut n, now);
+            assert_eq!(n.position(now), 42_100, "at {now}");
+            n = told(48_000, 8_000, false);
+        }
     }
 
     #[test]

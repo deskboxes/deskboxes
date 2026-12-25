@@ -150,7 +150,7 @@ fn day_of(y: i32, m: u32, d: u32) -> Option<i64> {
 }
 
 fn clock(h: u32, m: u32) -> Option<u32> {
-    (h < 24 && m < 60).then_some(h * 60 + m)
+    (h < 24 && m < 60).then(|| h * 60 + m)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

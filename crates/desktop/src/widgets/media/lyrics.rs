@@ -780,6 +780,12 @@ impl App {
         [next, back].into_iter().flatten().min()
     }
 
+    /// Whether words light up as they are sung: that goes on for as long as the music does.
+    pub(crate) fn lyrics_sing(&self) -> bool {
+        let now = Instant::now();
+        self.wid.anims.borrow().iter().any(|((_, what), a)| *what == SING && a.running(now))
+    }
+
     /// The wheel over the words: they stay there for a moment, or until the button brings them back.
     pub(in crate::widgets) fn lyrics_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let Some(words) = self.words().filter(|_| wanted(w)).cloned() else { return false };
