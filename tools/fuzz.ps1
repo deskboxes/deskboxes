@@ -70,5 +70,6 @@ try {
 }
 finally {
     Pop-Location
-    foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) }
+    # (Taken away, not left empty: an empty FUZZ_INPUT made the next run in this window fail.)
+    foreach ($k in $old.Keys) { if ($null -eq $old[$k]) { Remove-Item "Env:$k" -ErrorAction Ignore } else { [Environment]::SetEnvironmentVariable($k, $old[$k]) } }
 }
