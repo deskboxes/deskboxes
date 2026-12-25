@@ -21,7 +21,11 @@ One sentence on what this release is about.
 <!--
 Writing these notes:
 - Name each change once, in plain words, as people see it. No code details.
-- One line per change. Leave out changes nobody notices, and sections with nothing in them.
+- One line per change, two short sentences at most. Leave out changes nobody notices, and empty
+  sections.
+- Say what changed, not that something did: "Menus open as soon as you press the button", never
+  "Choose when menus open".
+- Numbers say what they are and when: "60% less processor time while idle".
 - Credit outside contributors: "in #123 by @name".
 - In a beta, replace %BETA% with the note from the last beta's file. Otherwise remove it.
 - tools\release.ps1 adds the installer's SHA-256 at the end; don't write it here.
