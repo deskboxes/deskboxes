@@ -789,16 +789,17 @@ namespace dbx
     void ScheduleRecycleAfterWindow()
     {
         // WinUI windows (Settings, color picker, dialogs) leave committed memory behind after
-        // closing. A minute later, if no host window or menu is open, recycle to a fresh host.
+        // closing (some 100 MB). A quarter of a minute later (opened again before, Settings is there at
+        // once), if no host window or menu is open, recycle to a fresh host.
         static winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer after{ nullptr };
         if (!after)
         {
             after = g_ui.CreateTimer();
             after.IsRepeating(false);
-            after.Interval(std::chrono::seconds(60));
+            after.Interval(std::chrono::seconds(15));
             after.Tick([](auto&&, auto&&)
                 {
-                    if (!HostWindowsOpen()) RecycleWhenIdle(L"host window closed a minute ago (its memory goes with this host)");
+                    if (!HostWindowsOpen()) RecycleWhenIdle(L"host window closed 15 s ago (its memory goes with this host)");
                 });
         }
         after.Stop();
