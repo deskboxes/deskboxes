@@ -2112,7 +2112,7 @@ namespace dbx
         std::wstring BoxPreview()
         {
             std::wstring x = LR"(<Grid Margin="22,20" ColumnSpacing="18">
-<Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="1.25*"/></Grid.ColumnDefinitions>)";
+<Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>)";
             for (int i = 0; i < 2; ++i)
             {
                 auto n = std::to_wstring(i);
@@ -2126,11 +2126,11 @@ namespace dbx
                          L"<Border x:Name=\"SampleIndicator\" Height=\"2\" VerticalAlignment=\"Bottom\"/></Grid></Border>"
                          L"<TextBlock x:Name=\"SampleOther\" Margin=\"8,0\" Opacity=\"0.74\" VerticalAlignment=\"Center\" Text=\"" + Str(L"previewTab2") + L"\"/></StackPanel></Border></Viewbox>";
                 x += L"<TextBlock Grid.Column=\"1\" x:Name=\"SampleButtons" + n + L"\" FontFamily=\"Segoe Fluent Icons, Segoe MDL2 Assets\" FontSize=\"11\" Opacity=\"0.75\" Margin=\"4,0\" VerticalAlignment=\"Center\"/>";
-                x += L"</Grid></Border><StackPanel Grid.Row=\"1\" Margin=\"8,14,8,14\" Orientation=\"Horizontal\" Spacing=\"6\" HorizontalAlignment=\"Center\">";
+                x += L"</Grid></Border><Viewbox Grid.Row=\"1\" Margin=\"8,14,8,14\" StretchDirection=\"DownOnly\"><StackPanel Orientation=\"Horizontal\" Spacing=\"6\">";
                 for (int j = 0; j < 3; j++)
                     x += L"<StackPanel Width=\"68\" Spacing=\"5\">" + SelIcon((i ? 2 : 0) + j, 40, L"") + L"<TextBlock x:Name=\"SampleName" + n + std::to_wstring(j) + L"\" FontSize=\"12\" TextAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" Text=\"" +
                          Str((L"selS" + std::to_wstring((i ? 2 : 0) + j + 1)).c_str()) + L"\"/></StackPanel>";
-                x += L"</StackPanel></Grid></Border></Grid>";
+                x += L"</StackPanel></Viewbox></Grid></Border></Grid>";
             }
             return PreviewBack(L"look", L"MinHeight=\"180\" AutomationProperties.AccessibilityView=\"Raw\"", x + L"</Grid>");
         }
