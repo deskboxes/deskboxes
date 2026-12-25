@@ -2772,6 +2772,19 @@ namespace dbx
             return dir;
         }
 
+        // The file of a picture or clip in the theme and language shown, without its extension:
+        // NAME, NAME_l in the light theme, and either with _pl after it in Polish. Pictures with
+        // nothing to read in them are there once, for every language. (Each looked for once.)
+        std::wstring ArtFile(const std::wstring& name, bool light)
+        {
+            std::wstring file = name + (light ? L"_l" : L"");
+            if (Str(L"artLang") != L"pl") return file;
+            static std::map<std::wstring, bool> known;
+            auto [it, added] = known.try_emplace(file, false);
+            if (added) it->second = GetFileAttributesW((ExeDir() + L"\\settings\\" + file + L"_pl.jpg").c_str()) != INVALID_FILE_ATTRIBUTES;
+            return it->second ? file + L"_pl" : file;
+        }
+
         // The clip of a feature (settings/CLIP.mp4, CLIP_l.mp4 in the light theme), if there is one.
         // (Looked for once each: a page's markup is made again on every refresh.)
         bool HasClip(const wchar_t* clip)
@@ -2817,7 +2830,7 @@ namespace dbx
         }
 
         // A feature's picture, filling a rounded frame: res/settings/NAME.jpg in the dark theme,
-        // NAME_l.jpg in the light one (drawn scenes, made by tools/art). `corner`: the CornerRadius.
+        // NAME_l.jpg in the light one, NAME_pl.jpg in Polish (drawn scenes, made by tools/art). `corner`: the CornerRadius.
         // `clip` (with `key`, naming the elements Clip_KEY and ClipG_KEY): the feature's clip, which
         // WireClip plays over the picture while the pointer is on it; its first frame is the picture.
         std::wstring Pic(const std::wstring& name, const std::wstring& size, const wchar_t* corner, const wchar_t* clip, const std::wstring& key)
@@ -2834,7 +2847,7 @@ namespace dbx
             // moves when one gives way to the other.
             std::wstring x = L"<Border " + (anim ? L"x:Name=\"Still_" + key + L"\" IsHitTestVisible=\"False\" Margin=\"1\"" : size) + L" CornerRadius=\"" + corner + L"\"" +
                    (anim ? L"" : L" BorderBrush=\"{ThemeResource CardStrokeColorDefaultBrush}\" BorderThickness=\"1\"") + L">"
-                   L"<Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" + img(L"Default", name) + img(L"Dark", name) + img(L"Light", name + L"_l") +
+                   L"<Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" + img(L"Default", ArtFile(name, false)) + img(L"Dark", ArtFile(name, false)) + img(L"Light", ArtFile(name, true)) +
                    L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>";
             // Let the Home image decode at its arranged size. A Viewbox scales
             // the already rasterized heading and icon labels a second time.
@@ -5844,7 +5857,7 @@ namespace dbx
         {
             if (!st->mp)
             {
-                std::wstring file = ExeDir() + L"\\settings\\" + clip + (e.ActualTheme() == mux::ElementTheme::Light ? L"_l" : L"") + L".mp4";
+                std::wstring file = ExeDir() + L"\\settings\\" + ArtFile(clip, e.ActualTheme() == mux::ElementTheme::Light) + L".mp4";
                 if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return st->Stop();
                 // (On its thread: nothing of XAML there but the queue. The last to let go of the
                 // state must be the window's thread, so only a weak one goes along.)
@@ -7311,8 +7324,7 @@ namespace dbx
                 OnToggle(root, L"ButtonsAlways", L"look", L"buttonsAlways");
                 OnToggle(root, L"ScrollHover", L"look", L"scrollHover");
                 OnConfirm(root, L"LookReset", L"askResetLooks", L"askResetLooksBody", L"okReset", L"undoneLooks", [] { Send(L"look", 0, L"reset", JsonValue::CreateBooleanValue(true), false); });
-                if (auto b = Find<muxc::Button>(root, L"ApplyAll"))
-                    b.Click(Here([](auto&&, auto&&) { FlushWaiting(); Send(L"default", 0, L"applyAll", JsonValue::CreateBooleanValue(true), false); }));
+                OnConfirm(root, L"ApplyAll", L"askApplyAll", L"askApplyAllBody", L"apply", L"undoneApplyAll", [] { Send(L"default", 0, L"applyAll", JsonValue::CreateBooleanValue(true), false); });
                 PaintPresets();
             }
             else if (p == L"rules")

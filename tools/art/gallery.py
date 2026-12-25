@@ -2,17 +2,15 @@
 (widgets.rs, samples/), over the photographs of the feature pictures. See README.md.
 
     cargo build -p deskboxes --features settings-art
-    python tools/art/gallery.py [--stills] [KIND ...]
+    python tools/art/gallery.py [--lang pl] [--stills] [KIND ...]
 
 Without --stills also the clips the widgets' pictures play when pointed at (`story`). They are
 encoded by Windows (encode.cpp, built with Visual Studio), so FFmpeg is not needed.
 """
 
 import json
-import subprocess
 import sys
 
-import cv2
 from PIL import Image
 
 import previews as p
@@ -32,6 +30,22 @@ def small(x):
 # Each kind: its photograph (dark, light; names in nature/), its accent color (dark, light) and its
 # widgets (place, options).
 BLUE, AMBER, ROSE, MINT, LILAC = (0x60CDFF, 0x005FB8), (0xFFC46B, 0x9A5B00), (0xFF9EB8, 0xB3345C), (0x7BE0B8, 0x0B7A55), (0xC5B3FF, 0x6A4BC4)
+# (The widgets' own texts are the app's, in the language of the pictures.)
+# Nothing to read in these: every language shows the English one.
+WORDLESS = {"photos"}
+WORDS = {
+    "Tokyo": "Tokio",
+    "# Cabin weekend\n- Warm jackets\n- Board games\n[ ] Book the train": "# Weekend w domku\n- Ciepłe kurtki\n- Gry planszowe\n[ ] Kupić bilety",
+    "Water the plants": "Podlać kwiaty",
+    "Call Ola": "Zadzwonić do Oli",
+    "Pack for the hike": "Spakować plecak",
+}
+
+
+def words(text):
+    return "\n".join("\t".join(WORDS.get(cell, cell) for cell in line.split("\t")) for line in WORDS.get(text, text).split("\n")) if p.LANG == "pl" else text
+
+
 KINDS = {
     "clock": (("alpine", "dawn"), AMBER, [(small(28), {"face": "analog"}), (small(208), {"tz": "Asia/Tokyo", "place": "Tokyo"})]),
     "calendar": (("sakura", "spring"), ROSE, [(medium(), {})]),
@@ -62,7 +76,7 @@ def scene(kind, light, t=0.0, opts=None, picture=None, **more):
     widgets = []
     for i, (at, own) in enumerate(places):
         rect = {k: at[k] for k in "xywh"}
-        widgets.append({"id": 301 + i, "kind": kind, "rect": rect, "size": at["size"], "opts": {"bg": "glass", "blur": "40", **own, **((opts or {}) if i == 0 else {})}, "locked": False})
+        widgets.append({"id": 301 + i, "kind": kind, "rect": rect, "size": at["size"], "opts": {k: words(v) for k, v in {"bg": "glass", "blur": "40", **own, **((opts or {}) if i == 0 else {})}.items()}, "locked": False})
     if kind in PICTURES:
         picture = photo(picture or PICTURES[kind][int(light)])
     return dict(wall=photo(walls[int(light)]), boxes=[], widgets=widgets, zoom=places[0][0]["zoom"], accent=accent[int(light)], gallery=True, t=t, picture=picture or "", **more)
@@ -109,12 +123,13 @@ def story(kind, light, f):
         # New figures a few times a second, so they can be read.
         return [({"t": f // 10 / 3, "s": {"clock": f / p.FPS}}, 1.0)]
     if kind == "notes":
-        body, line = NOTE.rsplit("[ ] ", 1)
+        note = words(NOTE)
+        body, line = note.rsplit("[ ] ", 1)
         typed = line[: round(len(line) * max(0, min(1, (f - 34) / 52)))]
-        steps = [(0, NOTE, 0), (14, body + "[ ] ", 8)]
+        steps = [(0, note, 0), (14, body + "[ ] ", 8)]
         if typed:
             steps.append((34, body + "[ ] " + typed, 1))
-        steps += [(104, body + "[x] " + line, 6), (148, NOTE, 10)]
+        steps += [(104, body + "[x] " + line, 6), (148, note, 10)]
         return [({"opts": {"note": n}}, k) for n, k in turn(f, *steps)]
     if kind == "todo":
         items = lambda *done: {"opts": {"items": "\n".join(f"{int(i in done)}\t{x}" for i, x in enumerate(TODO))}}
@@ -162,7 +177,7 @@ def drag(im, f):
 
 def clip(kind, light):
     """The clip of `kind`, and its first frame as the still picture under it."""
-    stem = "w_" + kind + ("_l" if light else "")
+    stem = "w_" + kind + p.ending(light)
     frames, layers = {}, []
     for f in range(p.FRAMES):
         used = []
@@ -175,8 +190,7 @@ def clip(kind, light):
     size = (448, 252)
     # (Drawn at 1280 x 720; the pointer goes on before it is made smaller.)
     p.render(light, frames, lambda key, im: pictures.__setitem__(key, im))
-    target = p.OUT / (stem + ".mp4")
-    encoder = subprocess.Popen([str(p.OUT / "encode.exe"), str(target), *map(str, size), str(p.FPS), "80" if kind == "photos" else "88"], stdin=subprocess.PIPE)
+    run = p.encoder(stem, size, 80 if kind == "photos" else 88)
     for f, used in enumerate(layers):
         im = pictures[used[0][0]]
         for key, k in used[1:]:
@@ -185,26 +199,8 @@ def clip(kind, light):
             im = p.follow(im, f, *POINTERS[kind])
         if kind == "controls":
             im = drag(im, f)
-        encoder.stdin.write(im.resize(size, Image.Resampling.LANCZOS).tobytes("raw", "BGR"))
-    encoder.stdin.close()
-    if encoder.wait():
-        raise RuntimeError(stem)
-    # What the player shows first is what the picture must be, or it jumps when the clip starts.
-    ok, first = cv2.VideoCapture(str(target)).read()
-    assert ok, stem
-    p.still(Image.fromarray(first[:, :, ::-1]), stem)
-    target.replace(p.DEST / target.name)
-    print(stem, len(frames), "frames drawn,", (p.DEST / target.name).stat().st_size // 1024, "KB", flush=True)
-
-
-def build_encoder():
-    exe, source = p.OUT / "encode.exe", p.ART / "encode.cpp"
-    if exe.exists() and exe.stat().st_mtime > source.stat().st_mtime:
-        return
-    where = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
-    vs = subprocess.run([where, "-latest", "-property", "installationPath"], capture_output=True, text=True, check=True).stdout.strip()
-    command = f'"{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul && cl /nologo /O2 /EHsc /std:c++17 "{source}" /Fe:"{exe}" /Fo:"{p.OUT}\\encode.obj"'
-    subprocess.run(f'cmd /s /c "{command}"', check=True)
+        run.stdin.write(im.resize(size, Image.Resampling.LANCZOS).tobytes("raw", "BGR"))
+    p.finish(run, stem)
 
 
 # The box looks and tab styles offered on Settings' Default box looks page.
@@ -218,8 +214,8 @@ def look(preset, light, tab_style=None):
     w, h = 252, 146
     box = p.box("Apps", "Chrome Spotify Discord", (640 / zoom - w) / 2, (360 / zoom - h) / 2, w, h)
     if tab_style:
-        box["tabs"][0]["title"] = "Work"
-        box["tabs"].append({"id": 212, "title": "Games", "items": ["Steam"]})
+        box["tabs"][0]["title"] = p.tr("Work")
+        box["tabs"].append({"id": 212, "title": p.tr("Games"), "items": ["Steam"]})
         box["tabs"][0]["items"] = ["Report", "Budget", "Pitch"]
     return dict(wall=photo(LOOKS[int(light)]), boxes=[box], widgets=[], zoom=zoom, preset=preset, tab_style=tab_style or "pills", accent=BLUE[int(light)])
 
@@ -238,7 +234,7 @@ def backs():
             w, h = 1200, 400
             im = im.resize((w, round(im.height * w / im.width)), Image.Resampling.LANCZOS)
             top = (im.height - h) // 2
-            p.still(im.crop((0, top, w, top + h)), "back_" + page + ("_l" if light else ""))
+            p.still(im.crop((0, top, w, top + h)), "back_" + page + p.ending(light))
     (p.DEST / "apps").mkdir(exist_ok=True)
     for name, source in APPS.items():
         icon = Image.open(p.ART / "icons" / (source + ".png")).convert("RGBA")
@@ -247,28 +243,31 @@ def backs():
 
 if __name__ == "__main__":
     p.OUT.mkdir(exist_ok=True)
-    build_encoder()
+    p.language()
+    p.build_encoder()
     only = [a for a in sys.argv[1:] if not a.startswith("--")]
     if only:
         for kind in only:
             for light in [False, True]:
                 clip(kind, light)
         sys.exit()
-    backs()
+    if p.LANG == "en":
+        backs()
     for light in [False, True]:
-        frames = {"w_" + kind: scene(kind, light) for kind in KINDS}
+        frames = {"w_" + kind: scene(kind, light) for kind in KINDS if p.LANG == "en" or kind not in WORDLESS}
         frames |= {"look_" + preset: look(preset, light) for preset in PRESETS}
         frames |= {"tab_" + style: look("classic", light, style) for style in TABS}
         p.render(light, frames)
         for key in frames:
-            im = Image.open(p.OUT / (key + ("_l" if light else "") + ".png"))
-            p.still(im.resize((448, 252), Image.Resampling.LANCZOS), key + ("_l" if light else ""))
+            im = Image.open(p.OUT / (key + p.ending(light) + ".png"))
+            p.still(im.resize((448, 252), Image.Resampling.LANCZOS), key + p.ending(light))
         # (All of them on one sheet, to look at.)
         sheet = Image.new("RGB", (4 * 650, 6 * 370), "#808080")
         for i, key in enumerate(frames):
-            im = Image.open(p.OUT / (key + ("_l" if light else "") + ".png")).resize((640, 360), Image.Resampling.LANCZOS)
+            im = Image.open(p.OUT / (key + p.ending(light) + ".png")).resize((640, 360), Image.Resampling.LANCZOS)
             sheet.paste(im, (i % 4 * 650, i // 4 * 370))
-        sheet.save(p.OUT / ("sheet" + ("_l" if light else "") + ".png"))
+        sheet.save(p.OUT / ("sheet" + p.ending(light) + ".png"))
         if "--stills" not in sys.argv:
             for kind in KINDS:
-                clip(kind, light)
+                if p.LANG == "en" or kind not in WORDLESS:
+                    clip(kind, light)

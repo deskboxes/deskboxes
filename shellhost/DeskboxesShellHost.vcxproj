@@ -131,7 +131,7 @@
     <PropertyGroup><ArtDir>$(MSBuildThisFileDirectory)..\res\settings\</ArtDir></PropertyGroup>
     <ItemGroup>
       <SettingsPics Include="$(ArtDir)*.jpg;$(ArtDir)*.mp4"
-                    Exclude="$(ArtDir)colors*;$(ArtDir)t_colors*;$(ArtDir)icons.jpg;$(ArtDir)icons_l.jpg;$(ArtDir)look.jpg;$(ArtDir)look_l.jpg;$(ArtDir)blend.mp4;$(ArtDir)blend_l.mp4" />
+                    Exclude="$(ArtDir)colors*;$(ArtDir)t_colors*;$(ArtDir)icons.jpg;$(ArtDir)icons_l.jpg;$(ArtDir)icons_pl.jpg;$(ArtDir)icons_l_pl.jpg;$(ArtDir)look.jpg;$(ArtDir)look_l.jpg;$(ArtDir)look_pl.jpg;$(ArtDir)look_l_pl.jpg;$(ArtDir)blend.mp4;$(ArtDir)blend_l.mp4;$(ArtDir)blend_pl.mp4;$(ArtDir)blend_l_pl.mp4" />
     </ItemGroup>
     <Copy SourceFiles="@(SettingsPics)" DestinationFolder="$(OutDir)settings" />
     <!-- The icons in the samples (tools/art/gallery.py). -->

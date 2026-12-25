@@ -10,6 +10,7 @@ import tempfile
 from ctypes import wintypes as wt
 from pathlib import Path
 
+import cv2
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ART = Path(__file__).resolve().parent
@@ -18,6 +19,32 @@ OUT = ART / "out"
 DEST = ROOT / "res/settings"
 FPS = 30
 SIZE = (1280, 720)
+# The language of the pictures (`--lang pl`): each file's name ends in _pl then. English is the one
+# without. The scenes are written in English; `tr` says what a word is in them.
+LANG = "en"
+PL = {
+    # Boxes and tabs.
+    "Apps": "Aplikacje", "Projects": "Projekty", "Favorites": "Ulubione", "Folders": "Foldery",
+    "Studio": "Studio", "Tools": "Narzędzia", "Work": "Praca", "Library": "Biblioteka",
+    "Documents": "Dokumenty", "Media": "Media", "Play": "Gry", "Watch": "Filmy", "Files": "Pliki",
+    "Create": "Tworzenie", "Recent": "Ostatnie", "Spreadsheets": "Arkusze", "Website": "Strona",
+    # Icons (programs keep their names).
+    "Report": "Raport", "Budget": "Budżet", "Pitch": "Oferta", "Meeting": "Spotkanie", "Plan": "Plan",
+    "Contract": "Umowa", "Resume": "CV", "Data": "Dane", "Scans": "Skany", "Receipt": "Paragon",
+    "Taxes": "Podatki", "Journal": "Dziennik", "Art": "Sztuka", "Music": "Muzyka", "Travel": "Podróże",
+    "Games": "Gry", "Archive": "Archiwum", "Calculator": "Kalkulator", "Settings": "Ustawienia",
+    "Notepad": "Notatnik", "Photos": "Zdjęcia",
+}
+
+
+def tr(text):
+    return PL.get(text, text) if LANG == "pl" else text
+
+
+def ending(light):
+    """What the names of the files of this theme and language end in."""
+    return ("_l" if light else "") + ("" if LANG == "en" else "_" + LANG)
+
 FRAMES = 180
 DRAG_FRAMES = 28
 WALLS = {
@@ -79,7 +106,7 @@ def box(title, names, x=150, y=64, w=340, h=242, id=201, color=None, **opts):
         rect={"x": x, "y": y, "w": w, "h": h},
         style=style,
         active_tab=0,
-        tabs=[{"id": id + 10, "title": title, "items": names.split()}],
+        tabs=[{"id": id + 10, "title": tr(title), "items": names.split()}],
         **opts,
     )
 
@@ -144,7 +171,7 @@ def scenes(light):
             group["tabs"].append(
                 {
                     "id": 212 + j,
-                    "title": title,
+                    "title": tr(title),
                     "items": items.split(),
                     "settings": {"style": box("", "", color=color)["style"]},
                 }
@@ -156,7 +183,7 @@ def scenes(light):
         add(tab + "Hover", "tabs", group, **hover)
         add(tab + "Bare", "tabs", bare, zoom=1.25)
         add(tab + "HoverBare", "tabs", bare, **hover)
-    library = box("Library", AZ, 140, 22, 360, 316, az=True)
+    library = box("Library", " ".join(sorted(AZ.split(), key=tr)), 140, 22, 360, 316, az=True)
     add("az", "az", library)
     for j, (start, end) in enumerate([("A", "C"), ("C", "P"), ("P", "A")]):
         for i in range(10):
@@ -231,16 +258,18 @@ def scenes(light):
         box("Recent", "Music Projects Report Plan", 392, 54, 186, id=202),
     )
     add("back", "above")
+    # (A short name: one of these boxes is narrow.)
+    apps_title = "Apki" if LANG == "pl" else "Apps"
     add(
         "saved",
         "saved",
-        box("Apps", "Chrome Spotify Discord", 318, 38, 264, 142),
+        box(apps_title, "Chrome Spotify Discord", 318, 38, 264, 142),
         box("Work", "Report Budget Pitch", 318, 187, 264, 142, id=202, color=blue),
     )
     add(
         "restored",
         "saved",
-        box("Apps", "Chrome Spotify Discord", 318, 14, 126, 332),
+        box(apps_title, "Chrome Spotify Discord", 318, 14, 126, 332),
         box("Work", "Report Budget Pitch", 458, 14, 126, 332, id=202, color=blue),
     )
     add("emptyLayout", "saved")
@@ -270,13 +299,13 @@ def scenes(light):
     projects = box(
         "Projects",
         "Website Scans Art Archive Budget Plan Pitch Report",
-        folder=r"C:\Projects",
+        folder="C:\\" + tr("Projects"),
     )
     website = box(
         "Website",
         "Code Terminal Chrome Firefox Plan Budget Pitch Report",
-        folder=r"C:\Projects",
-        folder_at=r"C:\Projects\Website",
+        folder="C:\\" + tr("Projects"),
+        folder_at="C:\\" + tr("Projects") + "\\" + tr("Website"),
     )
     add("folder", "folder", projects)
     add("folderHover", "folder", projects, item_hover="Website")
@@ -300,10 +329,11 @@ def scenes(light):
     )
     apps = box("Favorites", "Photos Steam Blender Discord Code", 107, 10, 426, 142)
     for query in ["", "p", "ph", "pho", "phot", "photo"]:
-        add("search" + query, "search", apps, query=query)
+        # (What finds "Photos": in Polish the first letters of "Zdjęcia".)
+        add("search" + query, "search", apps, query=tr("Photos").lower()[: len(query)])
     add("fieldHover", "search", apps, query="", field_hover=True)
     add("focus", "search", apps, query="", focus=True)
-    add("clearHover", "search", apps, query="photo", clear_hover=True)
+    add("clearHover", "search", apps, query=tr("Photos").lower()[:5], clear_hover=True)
     for i in range(25):
         t = ease(i / 24)
         widgets = []
@@ -332,7 +362,7 @@ def scenes(light):
 def render(light, frames=None, keep=None):
     """`keep` takes each frame (its key, the picture) in place of a file in OUT."""
     frames = frames or scenes(light)
-    suffix = "_l" if light else ""
+    suffix = ending(light)
     with tempfile.TemporaryDirectory(prefix="deskboxes-art-") as tmp:
         profile = Path(tmp)
         files = profile / "files"
@@ -340,7 +370,7 @@ def render(light, frames=None, keep=None):
         (profile / "settings.json").write_text(
             json.dumps(
                 {
-                    "language": "en",
+                    "language": LANG,
                     "window": {"theme": "light" if light else "dark"},
                     "look": {"title_size": 17},
                     "update": {"auto": False},
@@ -353,6 +383,7 @@ def render(light, frames=None, keep=None):
                 {
                     "light": light,
                     "icons": icons(frames),
+                    "names": {name: tr(name) for name in icons(frames)},
                     "frames": list(frames.values()),
                 }
             )
@@ -403,7 +434,7 @@ def render(light, frames=None, keep=None):
             si.desk = name
             pi = Process()
             kernel = ct.WinDLL("kernel32", use_last_error=True)
-            env = dict(os.environ, LOCALAPPDATA=tmp)
+            env = dict(os.environ, LOCALAPPDATA=tmp, DBX_REGION={"en": "en-US", "pl": "pl-PL"}[LANG])
             block = ct.create_unicode_buffer(
                 "\0".join(f"{k}={v}" for k, v in sorted(env.items())) + "\0"
             )
@@ -576,7 +607,7 @@ def window(back, light):
     fg = "#282635" if light else "white"
     draw.text(
         (200, 81),
-        "Photos",
+        tr("Photos"),
         font=ImageFont.truetype("seguisb.ttf", 26),
         fill=fg,
         anchor="lm",
@@ -611,7 +642,7 @@ def layout_card(im, recall, layouts, light, selected):
     )
     draw.text(
         (170, 214),
-        "Studio" if recall == "restored" else "Work",
+        tr("Studio" if recall == "restored" else "Work"),
         font=ImageFont.truetype("seguisb.ttf", 46),
         fill=fg,
         anchor="lm",
@@ -809,7 +840,7 @@ def lock_badge(light, locked):
 
 
 def animation(name, light):
-    suffix = "_l" if light else ""
+    suffix = ending(light)
     geo = json.loads((OUT / ("targets" + suffix + ".json")).read_bytes())
     cache = {}
 
@@ -851,7 +882,7 @@ def animation(name, light):
     elif name == "privacy":
         hidden = cue(pic("masked"), light, 914, 597, "\ued1a")
     elif name == "folder":
-        inside = cue(pic("inside"), light, 640, 657, "\ue8b7", "Projects  ›  Website")
+        inside = cue(pic("inside"), light, 640, 657, "\ue8b7", tr("Projects") + "  ›  " + tr("Website"))
     elif name == "above":
         app = window(pic("back"), light)
         front = app.point(lambda a: a * 0.72)
@@ -1097,79 +1128,43 @@ def still(im, stem):
     im.save(DEST / (stem + ".jpg"), quality=92, optimize=True, subsampling=0)
 
 
+def build_encoder():
+    exe, source = OUT / "encode.exe", ART / "encode.cpp"
+    if exe.exists() and exe.stat().st_mtime > source.stat().st_mtime:
+        return
+    where = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    vs = subprocess.run([where, "-latest", "-property", "installationPath"], capture_output=True, text=True, check=True).stdout.strip()
+    command = f'"{vs}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul && cl /nologo /O2 /EHsc /std:c++17 "{source}" /Fe:"{exe}" /Fo:"{OUT}\\encode.obj"'
+    subprocess.run(f'cmd /s /c "{command}"', check=True)
+
+
+def encoder(stem, size, quality):
+    return subprocess.Popen([str(OUT / "encode.exe"), str(OUT / (stem + ".mp4")), *map(str, size), str(FPS), str(quality)], stdin=subprocess.PIPE)
+
+
+def finish(run, stem):
+    """The clip is done: into res/settings, its first frame as the still picture under it. (As the
+    player shows it: what is not the same jumps when the clip starts.)"""
+    run.stdin.close()
+    if run.wait():
+        raise RuntimeError(stem)
+    target = OUT / (stem + ".mp4")
+    ok, first = cv2.VideoCapture(str(target)).read()
+    assert ok, stem
+    still(Image.fromarray(first[:, :, ::-1]), stem)
+    target.replace(DEST / target.name)
+    print(stem, (DEST / target.name).stat().st_size // 1024, "KB", flush=True)
+
+
 def movie(name, light):
-    suffix = "_l" if light else ""
-    target = name + suffix
-    print(target, flush=True)
-    opts = [
-        "ffmpeg",
-        "-v",
-        "error",
-        "-y",
-        "-filter_threads",
-        "1",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "-s",
-        "1280x720",
-        "-r",
-        str(FPS),
-        "-i",
-        "pipe:0",
-    ]
-    outputs = []
-    for stem, width in [(target, 1280), ("t_" + target, 448)]:
-        if width == 1280 and name == "blended":
-            continue
-        outputs.append(stem)
-        opts += [
-            "-vf",
-            f"scale={width}:-2:flags=lanczos",
-            "-an",
-            "-c:v",
-            "libx264",
-            "-profile:v",
-            "main",
-            "-level:v",
-            "3.1",
-            "-threads",
-            "3",
-            "-preset",
-            "fast",
-            "-crf",
-            "17",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            str(OUT / (stem + ".mp4")),
-        ]
-    with subprocess.Popen(opts, stdin=subprocess.PIPE) as encoder:
-        for frame in animation(name, light):
-            encoder.stdin.write(frame.tobytes())
-    if encoder.returncode:
-        raise RuntimeError(target)
-    for stem in outputs:
-        path = OUT / (stem + ".mp4")
-        # Match the very first decoded frame, including the tile's chroma subsampling.
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-y",
-                "-i",
-                str(path),
-                "-frames:v",
-                "1",
-                str(OUT / "first.png"),
-            ],
-            check=True,
-        )
-        still(Image.open(OUT / "first.png"), stem)
-        path.replace(DEST / path.name)
+    target = name + ending(light)
+    runs = [(stem, size, encoder(stem, size, quality)) for stem, size, quality in [(target, SIZE, 72), ("t_" + target, (448, 252), 80)] if not (size == SIZE and name == "blended")]
+    for frame in animation(name, light):
+        for _, size, run in runs:
+            im = frame if size == SIZE else frame.resize(size, Image.Resampling.LANCZOS)
+            run.stdin.write(im.tobytes("raw", "BGR"))
+    for stem, _, run in runs:
+        finish(run, stem)
 
 
 def banner(light):
@@ -1205,7 +1200,7 @@ def banner(light):
             fill=(0, 0, 0, 36) if light else (255, 255, 255, 45),
             width=2,
         )
-        draw.text((x + w / 2, y + 36), title, anchor="mm", font=heading, fill=fg)
+        draw.text((x + w / 2, y + 36), tr(title), anchor="mm", font=heading, fill=fg)
         for i, name in enumerate(items):
             cx = x + 104 + i * 178
             top = y + 99
@@ -1214,12 +1209,12 @@ def banner(light):
             ).convert("RGBA")
             icon = icon.resize((127, 127), Image.Resampling.LANCZOS)
             hero.paste(icon, (cx - 63, top), icon)
-            draw.text((cx, top + 157), name, anchor="mm", font=label, fill=fg)
+            draw.text((cx, top + 157), tr(name), anchor="mm", font=label, fill=fg)
     return hero
 
 
 def pictures(light):
-    suffix = "_l" if light else ""
+    suffix = ending(light)
     for key in [
         "icons",
         "look",
@@ -1235,28 +1230,28 @@ def pictures(light):
     still(banner(light), "home" + suffix)
 
 
+MOVIES = ["tabs", "rollup", "rules", "az", "blend", "blended", "colors", "folder", "above", "hide", "saved", "pages", "search", "locks", "privacy", "widgets"]
+
+
+def language():
+    """`--lang pl`, taken from the command line."""
+    global LANG
+    if "--lang" in sys.argv:
+        i = sys.argv.index("--lang")
+        LANG = sys.argv[i + 1]
+        del sys.argv[i : i + 2]
+    assert LANG in ("en", "pl")
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    for light in [False, True]:
+    language()
+    build_encoder()
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
+    for light in [t for t in (False, True) if ("--dark" not in sys.argv or not t) and ("--light" not in sys.argv or t)]:
         if "--reuse" not in sys.argv:
             render(light)
-        pictures(light)
-        for name in [
-            "tabs",
-            "rollup",
-            "rules",
-            "az",
-            "blend",
-            "blended",
-            "colors",
-            "folder",
-            "above",
-            "hide",
-            "saved",
-            "pages",
-            "search",
-            "locks",
-            "privacy",
-            "widgets",
-        ]:
+        if not only:
+            pictures(light)
+        for name in only or ([] if "--stills" in sys.argv else MOVIES):
             movie(name, light)

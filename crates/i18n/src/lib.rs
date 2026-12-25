@@ -199,6 +199,9 @@ pub enum S {
     TurnOffBody,
     TurnOffOk,
     UndoBarSorting,
+    UndoBarLooks,
+    UndoLooks,
+    RedoLooks,
     UndoBarLayout,
     UndoBarBox,
     UndoBarWidget,
@@ -783,6 +786,12 @@ pub fn t(lang: Lang, s: S) -> &'static str {
         (Lang::En, MenusPaused) => "Menus aren't working right now: Deskboxes tries again shortly. If this keeps happening, restart Deskboxes.",
         (Lang::Pl, UndoBarButton) => "Cofnij",
         (Lang::En, UndoBarButton) => "Undo",
+        (Lang::Pl, UndoBarLooks) => "Domyślny wygląd we wszystkich polach",
+        (Lang::En, UndoBarLooks) => "Default look applied to all boxes",
+        (Lang::Pl, UndoLooks) => "&Cofnij wygląd pól",
+        (Lang::En, UndoLooks) => "&Undo Box Looks",
+        (Lang::Pl, RedoLooks) => "&Ponów wygląd pól",
+        (Lang::En, RedoLooks) => "&Redo Box Looks",
         (Lang::Pl, UndoBarSorting) => "Ikony posortowane do pól",
         (Lang::En, UndoBarSorting) => "Icons sorted into boxes",
         (Lang::Pl, UndoBarLayout) => "Przywrócono zapisany układ",
@@ -1285,6 +1294,8 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("resetDefault", s("Reset to default", "Przywróć domyślne")),
         ("touches", s("Motion and effects", "Ruch i efekty")),
         ("smoothScroll", s("Smooth scrolling", "Płynne przewijanie")),
+        // (Which pictures Settings shows: `ArtFile` in Settings.cpp.)
+        ("artLang", s("en", "pl")),
         ("snap", s("Snap while moving and resizing", "Przyciąganie przy przesuwaniu i zmianie rozmiaru")),
         ("snapDesc", s("Boxes, widgets and the search field line up with each other and with the screen, and lines show to what. Hold Shift to place them freely", "Pola, widżety i pole wyszukiwania wyrównują się do siebie i do ekranu, a linie pokazują, do czego. Przytrzymaj Shift, by ustawić je dowolnie")),
         ("dragCount", s("Count while dragging", "Licznik przy przeciąganiu")),
@@ -1449,6 +1460,8 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("askDeleteRuleBody", s("Icons it already sorted stay where they are.", "Ikony, które już posortowała, zostaną na swoich miejscach.")),
         ("askResetLooks", s("Reset default box looks?", "Przywrócić domyślny wygląd pól?")),
         ("askResetLooksBody", s("This restores the original defaults and shared title bar and tab settings. Individual box colors, transparency and blur are preserved.", "Przywrócisz ustawienia początkowe oraz wspólny wygląd pasków tytułu i kart. Pola zachowają własne kolory, przezroczystość i rozmycie.")),
+        ("askApplyAll", s("Apply the default look to all boxes?", "Zastosować domyślny wygląd do wszystkich pól?")),
+        ("askApplyAllBody", s("Every box on every page loses its own colors, transparency and blur.", "Każde pole na każdej stronie straci własne kolory, przezroczystość i rozmycie.")),
         ("askResetMenu", s("Reset menu looks?", "Przywrócić domyślny wygląd menu?")),
         ("askRemoveEvent", s("Delete this event?", "Usunąć to wydarzenie?")),
         ("askClearDone", s("Clear completed tasks?", "Usunąć ukończone zadania?")),
@@ -1461,6 +1474,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("undoneSaved", s("Saved layout deleted", "Zapisany układ usunięty")),
         ("undoneRule", s("Rule deleted", "Reguła usunięta")),
         ("undoneLooks", s("Default box looks reset", "Przywrócono domyślny wygląd pól")),
+        ("undoneApplyAll", s("Default look applied to all boxes", "Domyślny wygląd we wszystkich polach")),
         ("undoneMenu", s("Menu looks reset", "Przywrócono domyślny wygląd menu")),
         ("undoneEvent", s("Event deleted", "Wydarzenie usunięte")),
         ("undoneDone", s("Completed tasks cleared", "Ukończone zadania usunięte")),
@@ -2232,6 +2246,19 @@ pub fn color_name(lang: Lang, i: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_pictures_have_a_polish_one() {
+        // (Where there is nothing to read, one picture is for every language: tools/art/README.md.)
+        let wordless = |n: &str| n.starts_with("back_") || n.starts_with("w_photos");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../res/settings");
+        let names: std::collections::BTreeSet<String> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".jpg") || n.ends_with(".mp4")).collect();
+        assert!(names.len() > 100);
+        for n in names.iter().filter(|n| !n.contains("_pl.") && !wordless(n)) {
+            let polish = n.replace('.', "_pl.");
+            assert!(names.contains(&polish), "{n} has no {polish}");
+        }
+    }
+
     #[test]
     fn pick() {
         assert_eq!(Lang::pick("", 0x0415), Lang::Pl);
