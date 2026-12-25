@@ -727,6 +727,8 @@ fn art_now(tz: &str) -> Option<Now> {
     let t = (*ART_NOW.lock().ok()?)?;
     let hours = match tz { "Asia/Tokyo" => 7, "America/New_York" => -6, "Europe/London" => -1, _ => 0 };
     let ms = ((10 + hours) * 3600 + 9 * 60 + 36) as i64 * 1000 + (t * 1000.0) as i64;
+    let day = 16 + (ms / 86_400_000) as u32;
+    let ms = ms % 86_400_000;
     let s = (ms / 1000) as u32;
-    Some(Now { y: 2026, mo: 10, d: 16, h: s / 3600, mi: s / 60 % 60, s: s % 60, ms: (ms % 1000) as u32 })
+    Some(Now { y: 2026, mo: 10, d: day, h: s / 3600, mi: s / 60 % 60, s: s % 60, ms: (ms % 1000) as u32 })
 }

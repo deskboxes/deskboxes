@@ -53,9 +53,17 @@ pub const CALM_MS: u64 = 200;
 
 /// Seconds on a clock that only the effects read (wrapping each hour, which no one sees).
 fn fx_time() -> f32 {
+    #[cfg(all(debug_assertions, feature = "settings-art"))]
+    if let Some(t) = *ART_T.lock().unwrap() {
+        return t as f32;
+    }
     static T0: OnceLock<Instant> = OnceLock::new();
     (T0.get_or_init(Instant::now).elapsed().as_secs_f64() % 3600.0) as f32
 }
+
+/// That clock in the gallery's pictures (tools/art/gallery.py).
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+pub(super) static ART_T: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sky {
