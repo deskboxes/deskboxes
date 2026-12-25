@@ -39,6 +39,7 @@ namespace dbx
             JsonObject data{ nullptr };
             std::function<void(JsonObject)> send;
             bool wiring = false; // building the content: control events are not user changes
+            std::wstring face;               // what this window is for (FaceKey; "": Settings)
             std::wstring page = L"home";    // shown page (navigation tag)
             std::wstring builtPage;          // page of the content now in the window
             // Pages visited before (`back`) and gone back from (`forward`): the mouse's back and
@@ -89,6 +90,7 @@ namespace dbx
             // A page switch waiting for the old page to fade out (kept here: a timer nothing
             // holds is released at once and never ticks).
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer switchTimer{ nullptr };
+            mux::FrameworkElement nextPage{ nullptr };  // the page that comes then (see SwitchPage)
             // Finding a setting (the box at the top of the navigation): every page's cards and
             // headings, gathered by building the pages' text once (`indexing`).
             struct Entry { std::wstring page, title, desc; bool isPage = false; std::wstring group, widget; };
@@ -104,11 +106,33 @@ namespace dbx
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer flashTimer{ nullptr };
             std::function<void()> flashEnd;   // gives the outlined card its own border back
         };
-        // One state per window: [0] Settings, [1] a face of its own (box or widget
-        // settings, gallery, setup). `g` is the one being worked on: set from the window a message is for
-        // (WindowHook), and by Here for what runs later (timers, the queue, layout).
-        State g_states[2];
-        State* g_cur = &g_states[0];
+        // A state for each window: Settings' (the first, always there), and one for each face opened
+        // (a box's settings, a widget's, the gallery, setup), known by what it shows (`State::face`).
+        // However many are open, none takes another's window. (There was one for all the faces:
+        // opening a second widget's settings took over the first one's window.) A closed window's
+        // state stays, emptied, for what may still run later with it; a new window has a new one,
+        // and all go with this process, soon after the last window closes.
+        // `g` is the one being worked on: set from the window a message is for (AimHook), and by
+        // Here for what runs later (timers, the queue, layout).
+        std::vector<std::unique_ptr<State>> g_states = [] { std::vector<std::unique_ptr<State>> v; v.push_back(std::make_unique<State>()); return v; }();
+        State* SettingsState() { return g_states[0].get(); }
+        State* g_cur = SettingsState();
+
+        // Something each window has its own of, besides its State.
+        template <class T> struct PerWindow
+        {
+            T start{};
+            std::map<State*, T> all;
+            PerWindow() = default;
+            PerWindow(const wchar_t* s) : start(s) {}
+            T& operator()()
+            {
+                auto it = all.find(g_cur);
+                if (it != all.end()) return it->second;
+                if constexpr (std::is_copy_constructible_v<T>) return all.emplace(g_cur, start).first->second;
+                else return all[g_cur];
+            }
+        };
 #define g (*g_cur)
         // A nested message pump must not redirect an in-progress callback to the
         // other window. The hook supplies a fallback only outside an owned scope.
@@ -595,8 +619,8 @@ namespace dbx
         // markup (as is whether it can be used), so a drag never makes the cards anew (see
         // Refresh). Wired by OnSlider.
         struct NumInfo { double def = 0; std::wstring unit; bool enabled = true; };
-        std::map<std::wstring, NumInfo> g_nums_[2];
-#define g_nums g_nums_[g_cur - g_states]
+        PerWindow<std::map<std::wstring, NumInfo>> g_nums_;
+#define g_nums g_nums_()
         std::wstring NumSlider(const std::wstring& name, double value, double mn, double mx, double step, const wchar_t* unit, double def, bool enabled = true)
         {
             enabled = enabled && g_need.empty();
@@ -3030,8 +3054,8 @@ namespace dbx
         }
 
         // DeskMap's markup as Home's page was last made with it (PutMap puts it in).
-        std::wstring g_mapNext_[2];
-#define g_mapNext g_mapNext_[g_cur - g_states]
+        PerWindow<std::wstring> g_mapNext_;
+#define g_mapNext g_mapNext_()
 
         // Home's map of the desktop page: the wallpaper (set by WireMap) and the boxes where
         // they are, in their colors, each a button to its group on the Boxes page. Drawn at the
@@ -3445,6 +3469,21 @@ namespace dbx
         // box or widget settings, the gallery and setup ("welcome"). A face is a page shown
         // without the navigation, in a window sized for it; everything else (cards, wiring,
         // refreshing in place) is a page's.
+        // What a face's window is for: a widget's settings are another window than another widget's.
+        std::wstring FaceKey(const std::wstring& tag, long long id)
+        {
+            return tag == L"boxsettings" || tag == L"widgetsettings" ? tag + L":" + std::to_wstring(id) : tag;
+        }
+        // The state of the window for it: the one open, else a new one.
+        State* FaceState(const std::wstring& key)
+        {
+            for (auto const& s : g_states)
+                if (s->face == key) return s.get();
+            g_states.push_back(std::make_unique<State>());
+            g_states.back()->face = key;
+            return g_states.back().get();
+        }
+
         bool IsFace(const std::wstring& tag) { return tag == L"boxsettings" || tag == L"widgetsettings" || tag == L"gallery" || tag == L"welcome"; }
 
         // Two or more buttons side by side in a card.
@@ -3838,12 +3877,21 @@ namespace dbx
         }
 
         // A face: its name on the title bar, the page under it, no navigation (see IsFace).
+        // A face's title: which widget or box it is for first (several can be open).
+        std::wstring FaceTitle(const Page* cur)
+        {
+            std::wstring of;
+            if (std::wstring(cur->tag) == L"widgetsettings") { if (auto w = FaceWidgetData()) of = WidgetName(w); }
+            else if (std::wstring(cur->tag) == L"boxsettings") { if (auto b = FaceBoxData()) of = Esc(b.GetNamedString(L"title", L"").c_str()); }
+            return of.empty() ? Str(cur->title) : of + L" – " + Str(cur->title);
+        }
+
         std::wstring FaceXaml(const Page* cur, const std::wstring& page)
         {
             return LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="48" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
-<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + Str(cur->title) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/></StackPanel></Grid>
+<Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + FaceTitle(cur) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></StackPanel></Grid>
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="LeftMinimal" IsPaneVisible="False" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" IsTitleBarAutoPaddingEnabled="False">)" +
                    page + L"</NavigationView></Grid>";
         }
@@ -3939,8 +3987,9 @@ namespace dbx
             g_sentAt[k] = NowMs();
             if (Timing()) Log(L"settings timing: sent %s", k.c_str());
             // (Either window's: the same pipe.)
-            auto& out = g.send ? g.send : g_states[0].send ? g_states[0].send : g_states[1].send;
-            if (out) out(o);
+            if (g.send) return g.send(o);
+            for (auto const& s : g_states)
+                if (s->send) return s->send(o);
         }
 
         void FlushWaiting()
@@ -4341,8 +4390,8 @@ namespace dbx
         // ------------------------------------------------------------ numbers and colors
         // The sliders of the shown page (NumSlider), by name; their label and reset button follow.
         struct NumCtl { muxc::Grid row{ nullptr }; muxc::Slider slider{ nullptr }; };
-        std::map<std::wstring, NumCtl> g_sliders_[2];
-#define g_sliders g_sliders_[g_cur - g_states]
+        PerWindow<std::map<std::wstring, NumCtl>> g_sliders_;
+#define g_sliders g_sliders_()
 
         // A slider's value text ("60%", "8 px") and its reset button (shown off the default).
         void PaintNum(const std::wstring& name)
@@ -4401,8 +4450,8 @@ namespace dbx
         // in, under `key`; `set`: sends a pick.
         using ColorOwner = std::function<JsonObject()>;
         struct ColorCtl { std::wstring name; muxc::ComboBox list{ nullptr }; muxc::Button btn{ nullptr }; muxc::Border sw{ nullptr }; ColorOwner owner; std::wstring key; std::function<void(std::wstring)> set; };
-        std::vector<ColorCtl> g_colors_[2];
-#define g_colors g_colors_[g_cur - g_states]
+        PerWindow<std::vector<ColorCtl>> g_colors_;
+#define g_colors g_colors_()
 
         winrt::Windows::UI::Color ArgbColor(const std::wstring& hex)
         {
@@ -4687,8 +4736,8 @@ namespace dbx
             std::vector<std::pair<std::wstring, muxc::Button>> presets;
             muxc::Border band{ nullptr };
         };
-        std::shared_ptr<SelView> g_sel_[2];
-#define g_sel g_sel_[g_cur - g_states]
+        PerWindow<std::shared_ptr<SelView>> g_sel_;
+#define g_sel g_sel_()
 
         // `live`: after a click or the pointer (else set at once: the page is being made).
         void PaintSelItem(SelView::Item const& it, bool live = true)
@@ -4874,8 +4923,8 @@ namespace dbx
 
         // Look's presets: the one in use has the frame (none after a change here, until the core
         // says otherwise).
-        std::vector<std::pair<std::wstring, muxc::Button>> g_presets_[2];
-#define g_presets g_presets_[g_cur - g_states]
+        PerWindow<std::vector<std::pair<std::wstring, muxc::Button>>> g_presets_;
+#define g_presets g_presets_()
         struct MenuPreview
         {
             struct Row
@@ -4900,8 +4949,8 @@ namespace dbx
                 row.text.Foreground(over ? hoverText : text);
             }
         };
-        std::unique_ptr<MenuPreview> g_menuPreview_[2];
-#define g_menuPreview g_menuPreview_[g_cur - g_states]
+        PerWindow<std::unique_ptr<MenuPreview>> g_menuPreview_;
+#define g_menuPreview g_menuPreview_()
 
         JsonObject MenuPaletteRoles(JsonObject const& m)
         {
@@ -5294,7 +5343,7 @@ namespace dbx
         // switches the page; an entry under the closed Look group: build the window anew.
         void GoTo(const std::wstring& want)
         {
-            if (g_cur != &g_states[0] && !IsFace(want)) { OpenFace(want); return; }
+            if (g_cur != SettingsState() && !IsFace(want)) { OpenFace(want); return; }
             const std::wstring tag = CanonPage(want);
             NoteVisit(tag);
             g.page = tag;
@@ -6499,8 +6548,8 @@ namespace dbx
         // ------------------------------------------------------------ the faces: wiring
         // The window sized for the face it shows: Settings as it opens; Box settings narrow,
         // beside the pointer (where the box was right-clicked); the gallery and setup centered.
-        std::wstring g_sizedFor_[2] = { L"-", L"-" };  // the face the window was last sized for ("": Settings)
-#define g_sizedFor g_sizedFor_[g_cur - g_states]
+        PerWindow<std::wstring> g_sizedFor_{ L"-" };  // the face the window was last sized for ("": Settings)
+#define g_sizedFor g_sizedFor_()
 
         // A face's size the user left it at (in DIPs), kept between windows and runs.
         std::wstring FaceSizeFile()
@@ -6568,17 +6617,29 @@ namespace dbx
                 y = std::clamp<int>(y, wa.top, wa.bottom - h);
             }
             if (IsZoomed(g.hwnd)) ShowWindow(g.hwnd, SW_RESTORE);
+            // (Opened from the same place as another that is still there: not right on top of it.)
+            const int by = MulDiv(32, dpi, 96);
+            for (int tries = 0; tries < 12; tries++)
+            {
+                bool taken = false;
+                for (auto const& s : g_states)
+                    if (RECT r{}; s.get() != g_cur && s->hwnd && IsWindowVisible(s->hwnd) && GetWindowRect(s->hwnd, &r))
+                        taken |= std::abs(r.left - x) < by && std::abs(r.top - y) < by;
+                if (!taken) break;
+                x += by;
+                y += by;
+                if (x + w > wa.right) x = wa.left;
+                if (y + h > wa.bottom) y = wa.top;
+            }
             g.window.AppWindow().MoveAndResize({ x, y, w, h });
         }
 
-        // Another face (or, from a face, a page of Settings): the window made anew for it.
         void OpenFace(const std::wstring& tag, long long box, std::wstring find)
         {
             if (!g.window) return;
-            // Settings from a face, or a face from Settings: the other window (opened, or brought
-            // to the front), this one left as it is.
-            int slot = IsFace(tag) ? 1 : 0;
-            if (&g_states[slot] != g_cur)
+            // Each has a window of its own (opened, or brought to the front): this one is left as it is.
+            State* to = IsFace(tag) ? FaceState(FaceKey(tag, box)) : SettingsState();
+            if (to != g_cur)
             {
                 JsonObject d;
                 for (auto const& f : g.data) d.Insert(f.Key(), f.Value());
@@ -6592,10 +6653,10 @@ namespace dbx
                 if (tag == L"widgetsettings") wd.SetNamedValue(L"focus", JsonValue::CreateNumberValue((double)box));
                 d.SetNamedValue(L"widgets", wd);
                 auto send = g.send;
-                g.window.DispatcherQueue().TryEnqueue([d, send, slot, find]
+                g.window.DispatcherQueue().TryEnqueue([d, send, to, find]
                     {
                         Guarded(L"another window", [&] {
-                            UseState u(&g_states[slot]);
+                            UseState u(to);
                             ShowIn(d, true, send);
                             if (!find.empty() && g.window && g.page == L"widgetsettings")
                                 OpenFound({ g.page, find, L"", false });
@@ -6603,23 +6664,7 @@ namespace dbx
                     });
                 return;
             }
-            if (!IsFace(tag)) { GoTo(tag); return; }
-            SaveFaceSize();
-            if (tag == L"widgetsettings") g.faceWidget = box;
-            else if (box) g.faceBox = box;
-            if (tag == L"welcome") g.setup = {};
-            g.page = tag;
-            g.window.DispatcherQueue().TryEnqueue(Here([]
-                {
-                    Guarded(L"a window face", []
-                        {
-                            Build();
-                            FitFace(false);
-                            if (g.window)
-                                g.window.Title(IsFace(g.page) ? winrt::hstring(Unesc(Str(CurrentPage()->title)))
-                                                              : g.data.GetNamedObject(L"strings", JsonObject()).GetNamedString(L"title", L"Deskboxes"));
-                        });
-                }));
+            if (!IsFace(tag)) GoTo(tag);
         }
 
         // The gallery's tiles: Add, to the sidebar, or the picture dragged out.
@@ -7571,8 +7616,8 @@ namespace dbx
         // cards fade out quickly, and then the new ones rise into place (see Rise).
         // The page to show next, made while the one before fades out, and its markup (as
         // `shownXaml`).
-        std::wstring g_nextXaml_[2];
-#define g_nextXaml g_nextXaml_[g_cur - g_states]
+        PerWindow<std::wstring> g_nextXaml_;
+#define g_nextXaml g_nextXaml_()
         mux::FrameworkElement MakePage(bool anim)
         {
             mux::FrameworkElement page{ nullptr };
@@ -7659,15 +7704,14 @@ namespace dbx
         }
 
         // The page that comes next, waiting for the old one to fade out (see SwitchPage).
-        mux::FrameworkElement g_nextPage_[2]{ nullptr, nullptr };
-#define g_nextPage g_nextPage_[g_cur - g_states]
+#define g_nextPage g.nextPage
 
         // The core hears which page is shown (the sidebar stays out while its widget's is).
-        std::wstring g_toldPage_[2];
-#define g_toldPage g_toldPage_[g_cur - g_states]
+        PerWindow<std::wstring> g_toldPage_;
+#define g_toldPage g_toldPage_()
         void TellPage()
         {
-            if (g_cur != &g_states[0] || g.page == g_toldPage || !g.send) return;
+            if (g_cur != SettingsState() || g.page == g_toldPage || !g.send) return;
             g_toldPage = g.page;
             JsonObject o;
             o.SetNamedValue(L"scope", JsonValue::CreateStringValue(L"win"));
@@ -8161,9 +8205,9 @@ namespace dbx
         // WinUI's controls take their accent from (AccentKeys.h, made from its generic.xaml).
         // Windows' own unless changed. Applied to a new root (Build), and a change where it is
         // (RestyleInPlace).
-        std::wstring g_lookSig_[2], g_backdrop_[2];
-#define g_lookSig g_lookSig_[g_cur - g_states]
-#define g_backdrop g_backdrop_[g_cur - g_states]
+        PerWindow<std::wstring> g_lookSig_, g_backdrop_;
+#define g_lookSig g_lookSig_()
+#define g_backdrop g_backdrop_()
 
         std::wstring WindowLookSig() { return g.data.GetNamedObject(L"window", JsonObject()).Stringify().c_str(); }
 
@@ -8248,12 +8292,12 @@ namespace dbx
         // The brushes a look puts over WinUI's (its grays, its accent), one per key and kept: a look
         // changed while the page stays changes their colors where they are (RestyleInPlace), as
         // what shows took them when it was made. (A key put in or taken out then is not read again.)
-        std::map<std::wstring, mux::Media::SolidColorBrush> g_lookBrushes_[2];
-#define g_lookBrushes g_lookBrushes_[g_cur - g_states]
-        winrt::weak_ref<mux::FrameworkElement> g_lookRoot_[2];
-#define g_lookRoot g_lookRoot_[g_cur - g_states]
-        std::set<std::wstring> g_lookKeys_[2];   // the keys in that root's resources
-#define g_lookKeys g_lookKeys_[g_cur - g_states]
+        PerWindow<std::map<std::wstring, mux::Media::SolidColorBrush>> g_lookBrushes_;
+#define g_lookBrushes g_lookBrushes_()
+        PerWindow<winrt::weak_ref<mux::FrameworkElement>> g_lookRoot_;
+#define g_lookRoot g_lookRoot_()
+        PerWindow<std::set<std::wstring>> g_lookKeys_;   // the keys in that root's resources
+#define g_lookKeys g_lookKeys_()
 
         // False when asked to change the look in place and the new one has other keys than the
         // one before: the window is to be built again.
@@ -8732,8 +8776,8 @@ namespace dbx
                 if (HWND h = reinterpret_cast<MSG*>(lp)->hwnd)
                 {
                     HWND root = GetAncestor(h, GA_ROOT);
-                    for (auto& s : g_states)
-                        if (s.hwnd && s.hwnd == root) { g_cur = &s; break; }
+                    for (auto const& s : g_states)
+                        if (s->hwnd && s->hwnd == root) { g_cur = s.get(); break; }
                 }
             return CallNextHookEx(nullptr, code, wp, lp);
         }
@@ -8946,7 +8990,9 @@ namespace dbx
                     if (g.flashTimer) g.flashTimer.Stop();
                     g.flashTimer = nullptr;
                     g.flashEnd = nullptr;
-                    if (!g_states[g_cur == &g_states[0] ? 1 : 0].window)
+                    // (Its next window is another: see State.)
+                    if (!g.face.empty()) g.face = L"closed";
+                    if (std::none_of(g_states.begin(), g_states.end(), [](auto const& s) { return s.get() != g_cur && s->window; }))
                     {
                         ReleaseClips();
                         SettingsClosed();
@@ -9313,7 +9359,7 @@ namespace dbx
     {
         // A face asked for (box or widget settings, the gallery, setup) opens in a window of its own;
         // the rest in Settings. Each open window is brought up to the data.
-        int slot = 0;
+        State* to = SettingsState();
         if (open)
         {
             std::wstring page = data.HasKey(L"page") && data.GetNamedValue(L"page").ValueType() == JsonValueType::String ? data.GetNamedString(L"page").c_str() : L"";
@@ -9322,13 +9368,19 @@ namespace dbx
             bool widget = wd.HasKey(L"focus") && wd.GetNamedValue(L"focus").ValueType() == JsonValueType::Number &&
                           !wd.GetNamedBoolean(L"focusSources", false) &&
                           !(wd.HasKey(L"eventDate") && wd.GetNamedValue(L"eventDate").ValueType() == JsonValueType::String);
-            slot = widget || page == L"setup" || IsFace(page) || (page.empty() && box) ? 1 : 0;
+            if (widget) to = FaceState(FaceKey(L"widgetsettings", (long long)wd.GetNamedNumber(L"focus")));
+            else if (page == L"setup") to = FaceState(FaceKey(L"welcome", 0));
+            else if (IsFace(page) || (page.empty() && box)) to = FaceState(FaceKey(page.empty() ? L"boxsettings" : page, box ? (long long)data.GetNamedNumber(L"focusBox") : 0));
         }
-        for (int i : { 1 - slot, slot })
-        {
-            UseState u(&g_states[i]);
-            ShowIn(data, open && i == slot, send);
-        }
+        // (By number: a window's data can close it.)
+        for (size_t i = 0; i < g_states.size(); i++)
+            if (State* s = g_states[i].get(); s != to && (s->window || s == SettingsState()))
+            {
+                UseState u(s);
+                ShowIn(data, false, send);
+            }
+        UseState u(to);
+        ShowIn(data, open, send);
     }
 
     void ShowIn(JsonObject const& data, bool open, std::function<void(JsonObject)> send)
@@ -9477,7 +9529,7 @@ namespace dbx
             return;
         }
         // The face window with nothing to show as a face (its box gone): closed.
-        if (g_cur == &g_states[1] && !IsFace(g.page))
+        if (g_cur != SettingsState() && !IsFace(g.page))
         {
             CloseWindow(g.window);
             return;
@@ -9486,7 +9538,7 @@ namespace dbx
         if (!open && g.page == L"boxsettings" && !FaceBoxData())
         {
             // (Settings' own window stays, on Home.)
-            if (g_cur == &g_states[1])
+            if (g_cur != SettingsState())
             {
                 CloseWindow(g.window);
                 return;
@@ -9494,7 +9546,7 @@ namespace dbx
             g.page = L"home";
         }
         auto title = g.data.GetNamedObject(L"strings", JsonObject()).GetNamedString(L"title", L"Deskboxes");
-        g.window.Title(IsFace(g.page) ? winrt::hstring(Unesc(Str(CurrentPage()->title))) : title);
+        g.window.Title(IsFace(g.page) ? winrt::hstring(Unesc(FaceTitle(CurrentPage()))) : title);
         // A page is on its way in: brought up to this data once it is there (a whole new window's
         // content now was replaced by that page, made from the data before).
         if (!fresh && !open && g.switchTimer && g.switchTimer.IsRunning()) { g.changedMeanwhile = true; return; }
@@ -9541,10 +9593,11 @@ namespace dbx
 
     void ShowPlaces(JsonObject const& data)
     {
-        UseState u(&g_states[1]);
-        if (!g.window || g.page != L"widgetsettings") return;
-        // (An answer to words typed before the last ones: the next answer is the one to show.)
         double id = data.GetNamedNumber(L"box", 0);
+        auto in = std::find_if(g_states.begin(), g_states.end(), [&](auto const& s) { return s->window && s->page == L"widgetsettings" && (double)s->faceWidget == id; });
+        if (in == g_states.end()) return;
+        UseState u(in->get());
+        // (An answer to words typed before the last ones: the next answer is the one to show.)
         if (id != g.placeFor || std::wstring(data.GetNamedString(L"query", L"").c_str()) != g.placeText) return;
         auto root = g.window.Content().try_as<mux::FrameworkElement>();
         auto nav = root ? Find<muxc::NavigationView>(root, L"Nav") : muxc::NavigationView{ nullptr };
@@ -9565,5 +9618,8 @@ namespace dbx
         box.IsSuggestionListOpen(true);
     }
 
-    bool HostWindowsOpen() { return g_states[0].window || g_states[1].window || gp.window || gd.window; }
+    bool HostWindowsOpen()
+    {
+        return gp.window || gd.window || std::any_of(g_states.begin(), g_states.end(), [](auto const& s) { return s->window != nullptr; });
+    }
 }
