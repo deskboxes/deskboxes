@@ -1,6 +1,7 @@
 # watchdog-check.ps1: exercises deskboxes-watchdog.exe against a fixture core in window mode.
 #   crash  -> icons restored, core restarted
-#   hang   -> (core suspended) detected by two WM_NULL timeouts, core killed and restarted
+#   stall  -> (core suspended for 17 s, as when a graphics driver stands still) left alone
+#   hang   -> (core suspended) detected by three WM_NULL timeouts, core killed and restarted
 #   3 restarts in 60 s, then one more failure -> watchdog gives up, exits
 #   deskboxes --restore-icons -> watchdog and core both stop, no restart
 # Runs the app non-elevated through run-as-user.exe. Leaves no processes or fixture files behind.
@@ -54,12 +55,12 @@ try {
     $results.crashRestart = [bool]$p2
 
     # B. hang: suspend the core once it has answered a check (before, it counts as starting); the
-    # watchdog must see WM_NULL time out twice in a row (3 s period, 6 s timeout)
+    # watchdog must see WM_NULL time out three times in a row (6 s each, 3 s apart)
     Start-Sleep -Seconds 5
     $h = (Get-Process -Id $p2).Handle
     [void][WdChk.N]::NtSuspendProcess($h)
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $p3 = Wait-NewCore @($p1, $p2) 30000
+    $p3 = Wait-NewCore @($p1, $p2) 45000
     $results.hangRestart = [bool]$p3
     $results.hangDetectMs = $sw.ElapsedMilliseconds
     if (Get-Process -Id $p2 -ErrorAction SilentlyContinue) { [void][WdChk.N]::NtResumeProcess($h); Stop-Process -Id $p2 -Force }
@@ -78,11 +79,18 @@ try {
     $results.logHang = $text -match "core hung"
     $results.logGaveUp = $text -match "giving up"
 
-    # E. --restore-icons stops both, no restart
+    # E. a stall is left alone; --restore-icons stops both, no restart
     $mark = (Get-Item $log).Length
     Start-Watchdog
     $p5 = Wait-NewCore @() 15000
-    Start-Sleep -Seconds 2
+    # A stall: too short for a hang.
+    Start-Sleep -Seconds 5
+    $h = (Get-Process -Id $p5).Handle
+    [void][WdChk.N]::NtSuspendProcess($h)
+    Start-Sleep -Seconds 17
+    [void][WdChk.N]::NtResumeProcess($h)
+    Start-Sleep -Seconds 10
+    $results.stallLeftAlone = -not (Get-Process -Id $p5).HasExited -and -not (Core-Pids | Where-Object { $_ -ne $p5 })
     $out = & $runas -- (Join-Path $bin "deskboxes.exe") --restore-icons
     Start-Sleep -Seconds 4
     $results.restoreIconsStopsAll = [bool]$p5 -and (-not (Wd-Pids)) -and (-not (Core-Pids))

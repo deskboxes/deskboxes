@@ -222,7 +222,7 @@ both sets for more than one frame.
 | Path | Trigger |
 |---|---|
 | Clean exit / "Disable Deskboxes" | core (not when it starts again right away: sign-out with the autostart intact, an update that relaunches) |
-| Crash, hang, abnormal exit | watchdog (waits on the process handle; hang = 2 consecutive 6 s `SendMessageTimeout(WM_NULL)` timeouts or 90 s without answering/creating a window at startup; on recovery the core re-hides) |
+| Crash, hang, abnormal exit | watchdog (waits on the process handle; hang = 3 consecutive 6 s `SendMessageTimeout(WM_NULL)` timeouts or 90 s without answering/creating a window at startup; on recovery the core re-hides) |
 | The core never came up at sign-in | `deskboxes-watchdog --after` (the logon task's second action): 10 s after, unless the core noted that it came up (a volatile key, gone at sign-out), runs, or the session ends |
 | `deskboxes --restore-icons` | panic command: asks a running core to quit, kills it after 2 s, restores |
 | `deskboxes --uninstall` | restore + remove the logon task / Run entry and Explorer menu verb |
