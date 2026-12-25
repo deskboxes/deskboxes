@@ -7,7 +7,7 @@ use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::layout::{FileId, FileMove, FileOp};
 use deskboxes_core::Item;
 use deskboxes_shell::items::{self, DirSpec, Entry};
-use deskboxes_shell::{fileops, icons, view};
+use deskboxes_shell::{children, fileops, icons, view};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, SendError, Sender};
 use std::time::Instant;
@@ -712,13 +712,26 @@ fn per_instance_icon(parsing: &str) -> bool {
     matches!(ext.as_str(), "lnk" | "url" | "website" | "exe" | "ico" | "cur" | "ani" | "appref-ms" | "msc" | "scr" | "cpl" | "pif")
 }
 
-/// Shell lookups for new entries on up to 8 MTA threads (SHCreateItemFromParsingName,
-/// GetDisplayName, the file id and SHGetFileInfo's system icon index are free-threaded; icon
-/// IMAGES are extracted afterwards on the worker's STA). Order is preserved.
+/// The items and system icon indexes of entries, on this thread: each folder is opened once and
+/// asked about its files (`children`); what it does not know is asked for by its whole path.
+fn resolve(entries: &[&Entry]) -> Vec<(Item, (i32, u32))> {
+    let mut links = items::LinkReader::new();
+    let mut folders = children::Folders::default();
+    entries
+        .iter()
+        .map(|e| {
+            let (shown, sys) = folders.ask(&e.path).map_or((None, None), |(shown, sys)| (Some(shown), Some(sys)));
+            (items::item_from_entry_with(e, links.as_mut(), shown), sys.unwrap_or_else(|| icons::sys_index(&e.path)))
+        })
+        .collect()
+}
+
+/// Shell lookups for new entries on up to 8 MTA threads (a folder's own answers, the file ids and
+/// `SHGetFileInfo` are free-threaded; icon IMAGES are extracted afterwards on the worker's STA).
+/// Order is preserved.
 fn resolve_parallel(entries: &[&Entry]) -> Vec<(Item, (i32, u32))> {
     if entries.len() < 32 {
-        let mut links = items::LinkReader::new();
-        return entries.iter().map(|e| (items::item_from_entry_with(e, links.as_mut()), icons::sys_index(&e.path))).collect();
+        return resolve(entries);
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
     let chunk = entries.len().div_ceil(threads);
@@ -729,10 +742,7 @@ fn resolve_parallel(entries: &[&Entry]) -> Vec<(Item, (i32, u32))> {
                 s.spawn(move || {
                     use windows::Win32::System::Com::*;
                     let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                    let v: Vec<_> = {
-                        let mut links = items::LinkReader::new();
-                        part.iter().map(|e| (items::item_from_entry_with(e, links.as_mut()), icons::sys_index(&e.path))).collect()
-                    };
+                    let v = resolve(part);
                     if init.is_ok() {
                         unsafe { CoUninitialize() };
                     }
@@ -1213,7 +1223,8 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                     let mut fresh = Vec::new();
                     let mut map = Vec::with_capacity(items.len());
                     c.prefetch_images(&items.iter().map(|(_, p, a)| (p.as_str(), *a)).collect::<Vec<_>>());
-                    let syss: Vec<(i32, u32)> = items.iter().map(|(_, p, _)| icons::sys_index(p)).collect();
+                    let mut folders = children::Folders::default();
+                    let syss: Vec<(i32, u32)> = items.iter().map(|(_, p, _)| folders.icon(p)).collect();
                     let own_icons: Vec<&str> = items
                         .iter()
                         .zip(&syss)

@@ -3,6 +3,7 @@
 //! opened with `FILE_READ_ATTRIBUTES` only (no OneDrive hydration), and file changes go through
 //! `IFileOperation`.
 
+pub mod children;
 pub mod autostart;
 pub mod fileops;
 pub mod hide;
