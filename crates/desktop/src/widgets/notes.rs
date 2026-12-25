@@ -1318,11 +1318,32 @@ impl App {
         self.todo_reorder(id, i, &text, slot);
     }
 
+    /// Clear the completed tasks: one step, with Undo offered.
     pub(super) fn todo_clear_done(&mut self, id: u32) {
+        // (Typing in the list ends first, with what was typed.)
+        if self.editing(id).is_some() {
+            self.widget_edit_close(true);
+        }
         let Some(w) = self.widget_by_id(id) else { return };
         let v: Vec<Task> = items(w).into_iter().filter(|t| !t.done).collect();
+        let left = tasks::write(&v);
+        if w.opt("items") == left {
+            return;
+        }
         self.scroll_widget(id, 0.0);
-        self.widget_set_opt(id, "items", &tasks::write(&v));
+        self.tasks_changing(id, &left);
+        self.change_layout(|l, _| {
+            if let Some(w) = l.widget_mut(id) {
+                if left.is_empty() {
+                    w.opts.remove("items");
+                } else {
+                    w.opts.insert("items".into(), left);
+                }
+            }
+        });
+        self.widget_changed();
+        self.hist.label_last("done");
+        self.offer_undo("done");
     }
 
     /// The wheel over a to-do list, a row a notch. False: it can't scroll (any further).

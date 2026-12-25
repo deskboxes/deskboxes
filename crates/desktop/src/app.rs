@@ -109,6 +109,8 @@ pub enum Notice {
 
 /// What Settings' Undo bar puts back: the last thing removed or reset there.
 pub enum SettingsUndo {
+    /// The search field put back: where it was, and as wide.
+    Search(Box<deskboxes_core::model::SearchSettings>),
     /// The default look applied to every box.
     AllLooks,
     /// A sorting rule (the layout's own undo, while it is the next one).
@@ -135,6 +137,8 @@ pub fn undo_names(what: &str) -> Option<(S, S, S)> {
         "tab" => (S::UndoBarTab, S::UndoRemoveTab, S::RedoRemoveTab),
         "rule" => (S::UndoBarRule, S::UndoRemoveRule, S::RedoRemoveRule),
         "looks" => (S::UndoBarLooks, S::UndoLooks, S::RedoLooks),
+        "page" => (S::UndoBarPage, S::UndoDeletePage, S::RedoDeletePage),
+        "done" => (S::UndoBarDone, S::UndoClearDone, S::RedoClearDone),
         _ => return None,
     })
 }
@@ -4358,7 +4362,7 @@ impl App {
         let before = self.layout.clone();
         if self.apply_rules(None, false) {
             layout::evict_from_boxes(&mut self.layout, &self.grid);
-            self.hist.record_owned(before);
+            self.hist.record(before, &self.layout);
             self.hist.label_last("sorting");
             self.layout_changed();
             self.offer_undo("sorting");
@@ -4419,7 +4423,7 @@ impl App {
         }
         layout::evict_from_boxes(&mut self.layout, &self.grid);
         if self.layout != before {
-            self.hist.record_owned(before);
+            self.hist.record(before, &self.layout);
             self.layout_changed();
         }
     }
@@ -5909,7 +5913,11 @@ impl App {
                         self.settings.search.at = None;
                     }
                     "collapsed" => self.settings.search.collapsed = on,
-                    "reset" => self.reset_pill(),
+                    "reset" => {
+                        let was = self.settings.search.clone();
+                        self.reset_pill();
+                        self.offer_settings_undo(SettingsUndo::Search(Box::new(was)));
+                    }
                     // Its width at rest (0: the usual).
                     "width" => {
                         self.settings.search.width = val.as_f64().unwrap_or(0.0).max(0.0) as f32;
@@ -7581,7 +7589,12 @@ impl App {
                 }
                 self.saved_changed();
             }
+            SettingsUndo::Todo(..) if self.hist.next_label(true) == Some("done") => self.undo(),
             SettingsUndo::Todo(id, items) => self.widget_set_opt(id, "items", &items),
+            SettingsUndo::Search(s) => {
+                let now = &mut self.settings.search;
+                (now.at, now.width, now.collapsed) = (s.at, s.width, s.collapsed);
+            }
         }
         log::info!("settings: undone");
         self.save_settings_soon();
@@ -8097,7 +8110,7 @@ impl App {
         let before = self.layout.clone();
         if self.apply_rules(Some(&one), true) {
             layout::evict_from_boxes(&mut self.layout, &self.grid);
-            self.hist.record_owned(before);
+            self.hist.record(before, &self.layout);
             self.layout_changed();
             log::info!("rules: sorted the new icon after its rename");
         }
@@ -9863,6 +9876,14 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 if l.0 != app.hwnd.0 as isize {
                     app.widget_press_lost();
                 }
+                Some(LRESULT(0))
+            }
+            // Esc puts a widget being moved or resized back, as a box.
+            WM_KEYDOWN if is_surface && w.0 == VK_ESCAPE.0 as usize && app.widget_held() => {
+                let _ = ReleaseCapture();
+                app.widget_press_lost();
+                let p = app.cursor_dip();
+                app.set_cursor(p, &app.hit_test(p));
                 Some(LRESULT(0))
             }
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR if is_surface && matches!(app.drag, Drag::Pill { .. }) => {

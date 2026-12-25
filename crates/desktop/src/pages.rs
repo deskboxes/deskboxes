@@ -1186,6 +1186,8 @@ pub enum Ask {
     Telemetry,
     /// Turn Deskboxes off? (the desktop menu, Settings › General)
     TurnOff,
+    /// Clear the clipboard widget's history?
+    ClearClipboard,
     /// A name was taken: rename the file at `path` to `free` instead? (`App::ask_free_name`)
     FreeName { path: String, free: String },
     /// The file at `path` would be of another type with its new `name`: rename it all the same?
@@ -1408,6 +1410,8 @@ impl App {
             pg::delete(l, id, g);
         });
         self.pages.shown = Some(self.layout.page);
+        self.hist.label_last("page");
+        self.offer_undo("page");
     }
 
     /// Turning pages off with several: asked first (everything goes onto one).
@@ -1514,6 +1518,7 @@ impl App {
             Ask::Nilesoft => self.set_nilesoft(ok),
             Ask::Telemetry => self.set_telemetry(ok),
             Ask::TurnOff if ok => self.turn_off(),
+            Ask::ClearClipboard if ok => self.clip_clear(),
             Ask::FreeName { path, free } => self.rename_answer(ok, path, free),
             Ask::NewType { path, name } => self.rename_answer(ok, path, name),
             _ => {}

@@ -202,6 +202,12 @@ pub enum S {
     UndoBarLooks,
     UndoLooks,
     RedoLooks,
+    UndoBarPage,
+    UndoDeletePage,
+    RedoDeletePage,
+    UndoBarDone,
+    UndoClearDone,
+    RedoClearDone,
     UndoBarLayout,
     UndoBarBox,
     UndoBarWidget,
@@ -786,6 +792,18 @@ pub fn t(lang: Lang, s: S) -> &'static str {
         (Lang::En, MenusPaused) => "Menus aren't working right now: Deskboxes tries again shortly. If this keeps happening, restart Deskboxes.",
         (Lang::Pl, UndoBarButton) => "Cofnij",
         (Lang::En, UndoBarButton) => "Undo",
+        (Lang::Pl, UndoBarPage) => "Usunięto stronę",
+        (Lang::En, UndoBarPage) => "Page deleted",
+        (Lang::Pl, UndoDeletePage) => "&Cofnij usunięcie strony",
+        (Lang::En, UndoDeletePage) => "&Undo Delete Page",
+        (Lang::Pl, RedoDeletePage) => "&Ponów usunięcie strony",
+        (Lang::En, RedoDeletePage) => "&Redo Delete Page",
+        (Lang::Pl, UndoBarDone) => "Ukończone zadania usunięte",
+        (Lang::En, UndoBarDone) => "Completed tasks cleared",
+        (Lang::Pl, UndoClearDone) => "&Cofnij usunięcie zadań",
+        (Lang::En, UndoClearDone) => "&Undo Clear Completed",
+        (Lang::Pl, RedoClearDone) => "&Ponów usunięcie zadań",
+        (Lang::En, RedoClearDone) => "&Redo Clear Completed",
         (Lang::Pl, UndoBarLooks) => "Domyślny wygląd we wszystkich polach",
         (Lang::En, UndoBarLooks) => "Default look applied to all boxes",
         (Lang::Pl, UndoLooks) => "&Cofnij wygląd pól",
@@ -1086,6 +1104,11 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
 
 pub fn widget_text(lang: Lang, key: &str) -> &'static str {
     WIDGET_STRINGS.iter().find(|(k, _, _)| *k == key).map(|(_, en, pl)| if lang == Lang::Pl { *pl } else { *en }).unwrap_or("")
+}
+
+/// One of the Settings window's texts, for the same question asked on the desktop.
+pub fn settings_text(lang: Lang, key: &str) -> &'static str {
+    settings_strings(lang).into_iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v)
 }
 
 /// Strings of the settings window (shown by the shell host), as (key, text).
@@ -1475,6 +1498,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("undoneRule", s("Rule deleted", "Reguła usunięta")),
         ("undoneLooks", s("Default box looks reset", "Przywrócono domyślny wygląd pól")),
         ("undoneApplyAll", s("Default look applied to all boxes", "Domyślny wygląd we wszystkich polach")),
+        ("undoneSearch", s("Search field put back", "Przywrócono pole wyszukiwania")),
         ("undoneMenu", s("Menu looks reset", "Przywrócono domyślny wygląd menu")),
         ("undoneEvent", s("Event deleted", "Wydarzenie usunięte")),
         ("undoneDone", s("Completed tasks cleared", "Ukończone zadania usunięte")),

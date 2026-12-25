@@ -294,7 +294,8 @@ UndoStack   { Vec<Op> } // metadata ops + references to shell file ops (rename e
 **Placement.** Each item appears exactly once: in the loose grid or in one box tab. Items not yet placed go to
 `default_target`, or are matched by the rules.
 
-**Operations** are pure functions on `MonitorLayout` and return an inverse op for undo:
+**Operations** are pure functions on `MonitorLayout`. Undo keeps whole layouts (`layout::History`). What was typed or set
+in a widget since a step stays when that step is undone or redone (`keep_edits`), as it is no part of it:
 - move item, create/rename/delete box, combine boxes into tabs, split a tab out, reorder tabs, roll up
 - snapping (`core::snap`), one set of rules for all that is dragged (boxes, widgets, the search field, a widget
   from the gallery): to the screen's edges, a gap from them and its middle, and to the edges, middles and sides of

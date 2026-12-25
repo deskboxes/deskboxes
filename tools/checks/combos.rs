@@ -899,6 +899,92 @@ impl App {
         vec![]
     }
 
+    /// Esc while a widget is moved or resized, the clipboard's trash, and Undo for what clears
+    /// many things at once.
+    fn ways_back(&mut self, seed: u64, base: &Settings) -> Vec<(&'static str, String)> {
+        self.end_rename(false);
+        self.cancel_drag();
+        self.widget_press_lost();
+        self.combo(seed, base);
+        self.close_search();
+        // (The search field could lie over the widget.)
+        (self.settings.lock_all, self.settings.privacy.on, self.settings.search.field) = (false, false, false);
+        self.layout.boxes.clear();
+        self.layout.sidebar = Default::default();
+        let mut w = Widget { id: 950, kind: "todo".into(), size: "m".into(), ..Default::default() };
+        w.opts.insert("items".into(), "1\ta\n0\tb\n1\tc".into());
+        let (ww, wh) = crate::widgets::dims(&w);
+        w.rect = Rect::new(self.work.x + 40.0, self.work.y + 40.0, ww, wh);
+        let clip = Widget { id: 951, kind: "clipboard".into(), size: "s".into(), rect: Rect::new(self.work.x + 420.0, self.work.y + 40.0, 164.0, 164.0), ..Default::default() };
+        self.layout.widgets = vec![w, clip];
+        self.hist = Default::default();
+        self.at_rest();
+        let rect = |s: &Self| s.widget_by_id(950).map(|w| (w.rect, w.size.clone()));
+        let items = |s: &Self| s.widget_by_id(950).map(|w| w.opt("items").to_string()).unwrap_or_default();
+        let was = rect(self);
+        let at = was.as_ref().map(|r| r.0).unwrap_or_default();
+        for (what, p) in [("moving", Pt { x: at.x + 9.0, y: at.y + 9.0 }), ("resizing", Pt { x: at.right() - 1.0, y: at.y + at.h / 2.0 })] {
+            self.on_lbutton_down(p, false);
+            self.on_mouse_move(Pt { x: p.x + 30.0, y: p.y + 30.0 });
+            self.on_mouse_move(Pt { x: p.x + 220.0, y: p.y + 60.0 });
+            if !self.widget_held() {
+                return vec![("a widget is not held", what.into())];
+            }
+            self.widget_press_lost();
+            self.on_lbutton_up(Pt { x: p.x + 220.0, y: p.y + 60.0 });
+            if rect(self) != was || self.hist.can_undo() || !self.guides_shown().is_empty() {
+                return vec![("Esc did not put the widget back", format!("{what}: {was:?} {:?}", rect(self)))];
+            }
+        }
+        // Completed tasks cleared, one added, then Undo: all of them.
+        self.widget_command("dbx.w.cleardone:950", Pt::default());
+        if items(self) != "0\tb" || self.hist.next_label(true) != Some("done") || self.undo_bar.is_none() {
+            return vec![("no Undo for cleared tasks", items(self))];
+        }
+        self.widget_set_opt(950, "items", "0\tb\n0\tnew");
+        self.undo();
+        if items(self) != "1\ta\n0\tb\n1\tc\n0\tnew" {
+            return vec![("Undo lost tasks", items(self))];
+        }
+        // A page deleted.
+        self.settings.pages.enabled = true;
+        self.change_layout(|l, _| {
+            deskboxes_core::pages::new_page(l, "Second", None);
+        });
+        let last = deskboxes_core::pages::ids(&self.layout).last().copied().unwrap_or(0);
+        self.delete_page(last);
+        if self.hist.next_label(true) != Some("page") || self.undo_bar.is_none() || deskboxes_core::pages::count(&self.layout) != 1 {
+            return vec![("no Undo for a deleted page", String::new())];
+        }
+        self.undo();
+        if deskboxes_core::pages::count(&self.layout) != 2 {
+            return vec![("the page did not come back", String::new())];
+        }
+        // The clipboard's trash: nothing to clear, no question; something, asked.
+        self.pages.dialog_pending = None;
+        self.clip_for_test(false);
+        self.widget_command("dbx.w.clearclipboard:951", Pt::default());
+        if self.pages.dialog_pending.is_some() {
+            return vec![("asked to clear nothing", String::new())];
+        }
+        self.clip_for_test(true);
+        self.widget_command("dbx.w.clearclipboard:951", Pt::default());
+        match self.pages.dialog_pending.take() {
+            Some((_, crate::pages::Ask::ClearClipboard, body)) if body["title"].as_str().is_some_and(|t| !t.is_empty()) && body["body"].as_str().is_some_and(|t| !t.is_empty()) => {}
+            other => return vec![("the clipboard is cleared without asking", format!("{other:?}"))],
+        }
+        // The search field put back, and that undone.
+        self.settings.search.at = Some([0.2, 0.3]);
+        let was = self.settings.search.clone();
+        self.apply_setting(&json!({ "scope": "search", "id": 0, "key": "reset", "value": true }));
+        let reset = self.settings.search.at.is_none();
+        self.apply_setting(&json!({ "scope": "app", "id": 0, "key": "undo", "value": true }));
+        if !reset || self.settings.search != was {
+            return vec![("the search field did not go back", format!("{:?}", self.settings.search.at))];
+        }
+        vec![]
+    }
+
     /// Pictures of drags on a tidy desktop, to look at: `snap-<n>-<what>.bgra` (width, then rows).
     fn snap_pictures(&mut self, dir: &std::path::Path, base: &Settings) {
         // (One with enough icons.)
@@ -1024,7 +1110,7 @@ impl App {
             }
             let mut said = BTreeSet::new();
             // (A crash is told with its combination; what comes after it is not looked at.)
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if snap { self.drag_across(seed, &base, &mut ids) } else if act { self.play(seed, &base, &mut ids) } else { self.combo(seed, &base) }));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if snap { let mut v = self.drag_across(seed, &base, &mut ids); v.extend(self.ways_back(seed, &base)); v } else if act { self.play(seed, &base, &mut ids) } else { self.combo(seed, &base) }));
             let crashed = r.is_err();
             for (what, how) in r.unwrap_or_else(|_| vec![("IT CRASHED", "see the log".into())]) {
                 let e = found.entry(what).or_insert((0, seed, how));

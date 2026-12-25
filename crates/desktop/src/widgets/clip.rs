@@ -954,13 +954,33 @@ impl App {
         }
     }
 
+    /// Clear the history, pinned items too: asked first, as there is no way back.
+    fn clip_clear_ask(&mut self) {
+        if self.wid.clip.snapshot.rows.is_empty() {
+            return;
+        }
+        let text = |key| deskboxes_i18n::settings_text(self.lang, key);
+        let body = serde_json::json!({ "kind": "confirm", "title": text("askClearClip"), "body": text("askClearClipBody"), "ok": text("okClear"), "cancel": text("dlgCancel"), "danger": true });
+        self.open_dialog(crate::pages::Ask::ClearClipboard, body);
+    }
+
+    /// (Tests: one text in the history, or none.)
+    #[cfg(all(debug_assertions, feature = "settings-check"))]
+    pub(crate) fn clip_for_test(&mut self, some: bool) {
+        let content = Content::Text("x".into());
+        self.wid.clip.snapshot.rows = if some { vec![row_of(&Item { id: 1, thumb: Thumb::of(&content), content, pinned: true })] } else { vec![] };
+    }
+
+    /// Clear it now (it was asked, here or in Settings).
+    pub(crate) fn clip_clear(&mut self) {
+        self.clip_home();
+        self.clip_send(Command::Clear);
+    }
+
     pub(super) fn clip_click(&mut self, part: Part) {
         let action = match part {
             Part::Tool(1) => return self.quick_paste_open(None),
-            Part::Tool(0) => {
-                self.clip_home();
-                Command::Clear
-            }
+            Part::Tool(0) => return self.clip_clear_ask(),
             Part::Clip(id, false) if !self.clip_hidden() => {
                 self.clip_home();
                 Command::Restore(id)

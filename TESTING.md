@@ -112,7 +112,8 @@ python tools\checks\combos.py act 200000 6
 `snap` drags a box, a widget, the search field and a widget from the gallery across each desktop: they stay
 where they may be and where they are let go, every line shown goes through what is dragged and through
 something on the page, and none is left afterwards. `$env:DBX_PICTURES` = a folder: eight pictures of such
-drags there, too.
+drags there, too. It also checks the ways back: Esc while a widget is moved or resized, the question before the
+clipboard history is cleared, and Undo for cleared tasks, a deleted page and the search field's place.
 
 ```powershell
 python tools\checks\combos.py snap 9000 4

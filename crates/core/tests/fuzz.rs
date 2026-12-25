@@ -135,7 +135,7 @@ fn fuzz_layout_file() {
             }
             settle(&mut l);
             placed(&l, &present, &g, &format!("after {op}"));
-            h.record_owned(before);
+            h.record(before, &l);
             if r.n(4) == 0 {
                 h.undo(&mut l);
                 settle(&mut l);
