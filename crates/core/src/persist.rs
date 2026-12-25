@@ -29,6 +29,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     r
 }
 
+/// Removes what `write_atomic` (and the wallpaper's cache) left in `dirs` when the process ended in
+/// the middle of it, as at a shutdown: `<name>.<process>.<number>.tmp`, not touched for an hour.
+/// Returns how many.
+pub fn sweep_tmp(dirs: &[&Path]) -> usize {
+    let ours = |name: &str| {
+        let mut p = name.rsplit('.');
+        let number = |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        p.next() == Some("tmp") && number(p.next()) && number(p.next()) && p.next().is_some()
+    };
+    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() >= 3600));
+    let files = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten();
+    files.filter(|e| e.file_name().to_str().is_some_and(ours) && old(e)).filter(|e| std::fs::remove_file(e.path()).is_ok()).count()
+}
+
 /// A file that is there but cannot be read as this version reads it (damaged, or written by a
 /// newer version) is copied aside before the defaults used instead are ever saved over it:
 /// `<name>.unreadable-<unix time>.bak` next to it. Returns where it went.
@@ -298,6 +312,36 @@ pub fn backup_layouts_daily(layouts: &Path, backups: &Path) -> std::io::Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_old_half_written_files_are_swept() {
+        let dir = std::env::temp_dir().join(format!("dbx-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let make = |name: &str, aged: bool| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+        };
+        for n in ["snapshot.bin.12164.3.tmp", "wallpaper.cache.7.0.tmp", "desktop.json", "my.notes.tmp", "a.b.3.tmp", "12.3.tmp"] {
+            make(n, true);
+        }
+        make("settings.json.99.1.tmp", false);
+        assert_eq!(sweep_tmp(&[&dir, &dir.join("none")]), 2);
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["12.3.tmp", "a.b.3.tmp", "desktop.json", "my.notes.tmp", "settings.json.99.1.tmp"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_material_from_a_newer_version_does_not_cost_the_layout() {
+        let l = br#"{"schema":1,"topology":"desktop","monitor":{"boxes":[{"id":10,"rect":{"x":7.0,"y":2.0,"w":250.0,"h":250.0},"style":{"material":"Velvet","opacity":0.3},"tabs":[{"id":11,"title":"Fruit","items":[]}],"active_tab":0}],"loose":{}}}"#;
+        let m = read_layout(l).unwrap();
+        assert_eq!((m.boxes.len(), m.boxes[0].style.opacity), (1, 0.3));
+    }
+
     #[test]
     fn backup_retention_only_counts_completed_days() {
         assert_eq!(backup_day("2024-02-29"), Some(20240229));
