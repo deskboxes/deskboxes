@@ -138,6 +138,12 @@ if ($Installer) {
         $p = Start-Process (Join-Path $target 'release\deskboxes-setup.exe') -ArgumentList '--pack', "`"$stage`"", "`"$setupOut`"", '--app-version', $ver -NoNewWindow -Wait -PassThru
         $global:LASTEXITCODE = $p.ExitCode
     }
+    # Windows lets a program start only once the antivirus has read all of it: 3 to 4 s for a new
+    # installer (2026-12-25), and once per file. So it is started here, before anyone waits for it.
+    Step 'first start (antivirus)' {
+        $p = Start-Process $setupOut -ArgumentList '--list' -WindowStyle Hidden -Wait -PassThru
+        $global:LASTEXITCODE = $p.ExitCode
+    }
     Write-Host ("Installer: {0} ({1:n1} MB)" -f $setupOut, ((Get-Item $setupOut).Length / 1MB)) -ForegroundColor Green
 }
 Write-Host "Build finished: out\$config\ and $(Join-Path $target $config.ToLower())\" -ForegroundColor Green
