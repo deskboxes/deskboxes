@@ -7,6 +7,23 @@
       <ResourceDictionary.MergedDictionaries>
         <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
       </ResourceDictionary.MergedDictionaries>
+      <!-- The photographs behind the Appearance pages' samples (tools/art/gallery.py), loaded when first shown. -->
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+          <ImageBrush x:Key="DbxBack_look" ImageSource="ms-appx:///settings/back_look.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_icons" ImageSource="ms-appx:///settings/back_icons.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_select" ImageSource="ms-appx:///settings/back_select.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_menus" ImageSource="ms-appx:///settings/back_menus.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_search" ImageSource="ms-appx:///settings/back_search.jpg" Stretch="UniformToFill" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <ImageBrush x:Key="DbxBack_look" ImageSource="ms-appx:///settings/back_look_l.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_icons" ImageSource="ms-appx:///settings/back_icons_l.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_select" ImageSource="ms-appx:///settings/back_select_l.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_menus" ImageSource="ms-appx:///settings/back_menus_l.jpg" Stretch="UniformToFill" />
+          <ImageBrush x:Key="DbxBack_search" ImageSource="ms-appx:///settings/back_search_l.jpg" Stretch="UniformToFill" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
       <!-- Settings' shared styles (docs/SETTINGS-DESIGN.md). Its markup is made in Settings.cpp. -->
       <Style x:Key="DbxCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />

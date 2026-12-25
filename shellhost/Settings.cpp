@@ -786,14 +786,13 @@ namespace dbx
 
         // What is behind a sample that follows the settings while they are changed: a photograph
         // (settings/back_PAGE.jpg, _l in the light theme; tools/art/gallery.py), as in the feature
-        // pictures. `attrs`: the grid's; `content` lies over it.
+        // pictures. `attrs`: the grid's; `content` lies over it. The brush is the app's own
+        // (App.xaml, DbxBack_PAGE), so all of a page's tiles share one picture and visiting the
+        // page again does not load another.
         std::wstring PreviewBack(const std::wstring& page, const std::wstring& attrs, const std::wstring& content, const wchar_t* corner = L"8")
         {
-            auto img = [&](const wchar_t* theme, const wchar_t* suffix)
-            { return std::wstring(L"<ResourceDictionary x:Key=\"") + theme + L"\"><BitmapImage x:Key=\"Pic\" UriSource=\"ms-appx:///settings/back_" + page + suffix + L".jpg\"/></ResourceDictionary>"; };
-            return L"<Grid Background=\"Transparent\" CornerRadius=\"" + std::wstring(corner) + L"\" " + attrs + L"><Border CornerRadius=\"" + corner + L"\" IsHitTestVisible=\"False\"><Border.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries>" +
-                   img(L"Default", L"") + img(L"Dark", L"") + img(L"Light", L"_l") + L"</ResourceDictionary.ThemeDictionaries></ResourceDictionary></Border.Resources>"
-                   L"<Border.Background><ImageBrush ImageSource=\"{ThemeResource Pic}\" Stretch=\"UniformToFill\"/></Border.Background></Border>" + content + L"</Grid>";
+            return L"<Grid Background=\"Transparent\" CornerRadius=\"" + std::wstring(corner) + L"\" " + attrs + L"><Border CornerRadius=\"" + corner +
+                   L"\" IsHitTestVisible=\"False\" Background=\"{ThemeResource DbxBack_" + page + L"}\"/>" + content + L"</Grid>";
         }
 
         // The photograph behind blurred, as Mica and Acrylic do on the desktop.
