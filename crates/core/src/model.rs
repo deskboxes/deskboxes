@@ -1084,7 +1084,7 @@ impl WindowLook {
             }
             "paletteAccent" => self.palette_accent = v.into(),
             "darkFlavor" => self.dark_flavor = if crate::menulook::DARK_FLAVORS.contains(&v) { v.into() } else { String::new() },
-            "outline" => self.outline = (val.as_f64().or_else(|| v.parse().ok()).unwrap_or(0.0) as f32).clamp(0.0, 4.0).round(),
+            "outline" => self.outline = (val.as_f64().or_else(|| v.parse().ok()).filter(|x| x.is_finite()).unwrap_or(0.0) as f32).clamp(0.0, 4.0).round(),
             "outlineColor" => {
                 let hex = v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit());
                 self.outline_color = if hex { v.to_ascii_uppercase() } else { String::new() };
