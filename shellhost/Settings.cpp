@@ -7500,7 +7500,13 @@ namespace dbx
                 OnToggle(root, L"TypeSearch", L"search", L"typeToSearch");
                 OnToggle(root, L"SearchResults", L"search", L"results");
                 OnToggle(root, L"SearchHideToggle", L"search", L"hideToggle");
-                OnClick(root, L"SearchReset", L"search", 0, L"reset");
+                if (auto b = Find<muxc::Button>(root, L"SearchReset"))
+                    b.Click(Here([](auto&&, auto&&)
+                        {
+                            g_undoKey = L"undoneSearch";
+                            g_undoIn = g_cur;
+                            Send(L"search", 0, L"reset", JsonValue::CreateBooleanValue(true), false);
+                        }));
                 OnCombo(root, L"SearchPosition", [](std::wstring v) { Send(L"search", 0, L"position", JsonValue::CreateStringValue(v)); });
                 RememberGroups(root, { L"SearchSizeGrp", L"SearchSurfaceGrp", L"SearchShapeGrp" });
                 OnToggle(root, L"SearchCollapsed", L"search", L"collapsed");

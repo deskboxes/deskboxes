@@ -4,7 +4,7 @@
 
 use crate::geom::{Cell, Grid, Rect};
 use crate::model::*;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// An id nothing in the layout has. (Past the last one there is, or in a file without `next_id`,
 /// the next may be taken.)
@@ -891,8 +891,9 @@ pub struct FileStep {
 }
 
 enum Entry {
-    /// The layout before, and what the change was called (for "Undo sorting"), if it has a name.
-    Layout(MonitorLayout, Option<&'static str>),
+    /// The layout before, what the change was called (for "Undo sorting"), if it has a name, and
+    /// what was in the widgets right after it (`keep_edits`).
+    Layout(MonitorLayout, Option<&'static str>, Contents),
     Files(FileStep),
 }
 
@@ -914,6 +915,66 @@ struct InFlight {
     at: usize,
     /// Something new was done meanwhile (the redo stack was cleared).
     superseded: bool,
+}
+
+/// What is in the widgets (a note's text, a list's tasks, their settings), by widget.
+type Contents = BTreeMap<u32, BTreeMap<String, String>>;
+
+/// The widgets on every page and in the sidebar.
+fn all_widgets(l: &MonitorLayout) -> impl Iterator<Item = &Widget> {
+    l.widgets.iter().chain(&l.sidebar.widgets).chain(l.parked.values().flat_map(|p| &p.widgets))
+}
+
+fn contents(l: &MonitorLayout) -> Contents {
+    all_widgets(l).map(|w| (w.id, w.opts.clone())).collect()
+}
+
+/// The layout `to` is about to be put back in place of `now`. What was typed or set in a widget
+/// since the step (`then`: right after it) is no part of the step, and stays: a note written after
+/// a box was moved is not lost with the move.
+fn keep_edits(to: &mut MonitorLayout, now: &MonitorLayout, then: &Contents) {
+    for w in all_widgets(now) {
+        let Some(was) = then.get(&w.id).filter(|was| **was != w.opts) else { continue };
+        let t = match to.widgets.iter_mut().chain(&mut to.sidebar.widgets).find(|t| t.id == w.id) {
+            Some(t) => Some(t),
+            // (Pages not shown are shared until changed.)
+            None => to.parked.values_mut().find(|p| p.widgets.iter().any(|t| t.id == w.id)).and_then(|p| std::sync::Arc::make_mut(p).widgets.iter_mut().find(|t| t.id == w.id)),
+        };
+        let Some(t) = t else { continue };
+        for k in was.keys().chain(w.opts.keys()).collect::<BTreeSet<_>>() {
+            let (a, b) = (was.get(k), w.opts.get(k));
+            if a == b {
+                continue;
+            }
+            let text = |v: Option<&String>| v.map_or("", |v| v.as_str()).to_string();
+            let v = if k == "items" { merge_lines(&text(t.opts.get(k)), &text(a), &text(b)) } else { text(b) };
+            if v.is_empty() && b.is_none_or(|b| b.is_empty()) {
+                t.opts.remove(k);
+            } else {
+                t.opts.insert(k.clone(), v);
+            }
+        }
+    }
+}
+
+/// A list of tasks as it is `now`, with what the step did to it taken back: the lines it took out
+/// (in `to`, not in `then`) are back where they were, those it put in are gone.
+fn merge_lines(to: &str, then: &str, now: &str) -> String {
+    let lines = |s: &str| -> Vec<String> { s.lines().map(String::from).collect() };
+    let (to, then, mut v) = (lines(to), lines(then), lines(now));
+    let less = |a: &[String], b: &[String]| -> Vec<(usize, String)> {
+        let mut b = b.to_vec();
+        a.iter().enumerate().filter(|(_, l)| b.iter().position(|x| x == *l).map(|i| b.remove(i)).is_none()).map(|(i, l)| (i, l.clone())).collect()
+    };
+    for (_, l) in less(&then, &to) {
+        if let Some(i) = v.iter().position(|x| *x == l) {
+            v.remove(i);
+        }
+    }
+    for (i, l) in less(&to, &then) {
+        v.insert(i.min(v.len()), l);
+    }
+    v.join("\n")
 }
 
 /// Undo history: whole-layout snapshots (layouts are small: a few KB for 1,000 items) and file
@@ -940,16 +1001,13 @@ impl History {
             b.superseded = true;
         }
     }
-    pub fn record(&mut self, before: &MonitorLayout) {
-        self.push(Entry::Layout(before.clone(), None));
-    }
-    /// `record` for a layout the caller has no more use for (no second copy).
-    pub fn record_owned(&mut self, before: MonitorLayout) {
-        self.push(Entry::Layout(before, None));
+    /// The layout was `before`; it is `now`.
+    pub fn record(&mut self, before: MonitorLayout, now: &MonitorLayout) {
+        self.push(Entry::Layout(before, None, contents(now)));
     }
     /// Names the change just recorded (`what`: "sorting", "layout", "box"...).
     pub fn label_last(&mut self, what: &'static str) {
-        if let Some(Entry::Layout(_, label)) = self.undo.last_mut() {
+        if let Some(Entry::Layout(_, label, _)) = self.undo.last_mut() {
             *label = Some(what);
         }
     }
@@ -959,7 +1017,7 @@ impl History {
             return None;
         }
         match if undo { self.undo.last() } else { self.redo.last() } {
-            Some(Entry::Layout(_, label)) => *label,
+            Some(Entry::Layout(_, label, _)) => *label,
             _ => None,
         }
     }
@@ -1001,8 +1059,10 @@ impl History {
             return None;
         }
         match self.undo.pop()? {
-            Entry::Layout(prev, label) => {
-                self.redo.push(Entry::Layout(std::mem::replace(current, prev), label));
+            Entry::Layout(mut prev, label, then) => {
+                keep_edits(&mut prev, current, &then);
+                let then = contents(&prev);
+                self.redo.push(Entry::Layout(std::mem::replace(current, prev), label, then));
                 Some(Step::Layout)
             }
             Entry::Files(s) => {
@@ -1016,8 +1076,10 @@ impl History {
             return None;
         }
         match self.redo.pop()? {
-            Entry::Layout(next, label) => {
-                self.undo.push(Entry::Layout(std::mem::replace(current, next), label));
+            Entry::Layout(mut next, label, then) => {
+                keep_edits(&mut next, current, &then);
+                let then = contents(&next);
+                self.undo.push(Entry::Layout(std::mem::replace(current, next), label, then));
                 Some(Step::Layout)
             }
             Entry::Files(s) => {
@@ -1490,7 +1552,7 @@ mod tests {
     fn undo_redo() {
         let mut l = MonitorLayout::default();
         let mut h = History::default();
-        h.record(&l);
+        h.record(l.clone(), &l);
         create_box(&mut l, Rect::new(0.0, 0.0, 10.0, 10.0), "x", BoxStyle::default());
         assert!(h.undo(&mut l).is_some());
         assert!(l.boxes.is_empty());
@@ -1709,6 +1771,68 @@ mod tests {
         assert_eq!(l.loose[&ks[0]], Cell { col: 1, row: 0 });
     }
 
+    fn with_note(l: &mut MonitorLayout, id: u32, k: &str, v: &str) {
+        let page = l.parked.values_mut().find(|p| p.widgets.iter().any(|w| w.id == id));
+        let w = match page {
+            Some(p) => std::sync::Arc::make_mut(p).widgets.iter_mut().find(|w| w.id == id),
+            None => l.widget_mut(id),
+        };
+        w.unwrap().opts.insert(k.into(), v.into());
+    }
+
+    #[test]
+    fn undo_keeps_what_was_typed_since() {
+        let widget = |id| Widget { id, kind: "notes".into(), ..Default::default() };
+        let mut l = MonitorLayout { widgets: vec![widget(900)], ..Default::default() };
+        l.sidebar.widgets.push(widget(901));
+        let b = create_box(&mut l, Rect::new(0.0, 0.0, 100.0, 100.0), "x", BoxStyle::default());
+        let text = |l: &MonitorLayout, id| all_widgets(l).find(|w| w.id == id).map(|w| w.opt("note").to_string()).unwrap();
+        with_note(&mut l, 900, "note", "first");
+        let mut h = History::default();
+        // A box is moved, then notes are written: the move goes back, the notes stay.
+        let before = l.clone();
+        set_box_rect(&mut l, b, Rect::new(300.0, 0.0, 100.0, 100.0));
+        h.record(before, &l);
+        with_note(&mut l, 900, "note", "first, and more");
+        with_note(&mut l, 901, "note", "new");
+        h.undo(&mut l);
+        assert_eq!((l.boxes[0].rect.x, text(&l, 900), text(&l, 901)), (0.0, "first, and more".into(), "new".into()));
+        // And on the way forward.
+        with_note(&mut l, 900, "note", "third");
+        h.redo(&mut l);
+        assert_eq!((l.boxes[0].rect.x, text(&l, 900), text(&l, 901)), (300.0, "third".into(), "new".into()));
+        // On a page that is not shown.
+        let p2 = crate::pages::new_page(&mut l, "", None);
+        crate::pages::switch_to(&mut l, p2);
+        with_note(&mut l, 900, "note", "from afar");
+        h.undo(&mut l);
+        assert_eq!(text(&l, 900), "from afar");
+        // A widget taken away comes back with its text.
+        let before = l.clone();
+        l.remove_widget(901);
+        h.record(before, &l);
+        h.undo(&mut l);
+        assert_eq!(text(&l, 901), "new");
+    }
+
+    #[test]
+    fn undo_gives_tasks_back_among_those_added_since() {
+        let mut l = MonitorLayout { widgets: vec![Widget { id: 900, kind: "todo".into(), ..Default::default() }], ..Default::default() };
+        with_note(&mut l, 900, "items", "1\ta\n0\tb\n1\tc");
+        let mut h = History::default();
+        let before = l.clone();
+        with_note(&mut l, 900, "items", "0\tb");
+        h.record(before, &l);
+        with_note(&mut l, 900, "items", "1\tb\n0\tnew");
+        h.undo(&mut l);
+        assert_eq!(l.widgets[0].opt("items"), "1\ta\n1\tb\n1\tc\n0\tnew");
+        h.redo(&mut l);
+        assert_eq!(l.widgets[0].opt("items"), "1\tb\n0\tnew");
+        // Nothing done since: exactly as it was.
+        h.undo(&mut l);
+        assert_eq!(l.widgets[0].opt("items"), "1\ta\n1\tb\n1\tc\n0\tnew");
+    }
+
     #[test]
     fn undo_steps_share_the_pages_they_did_not_change() {
         let g = grid();
@@ -1718,16 +1842,16 @@ mod tests {
         let p2 = crate::pages::new_page(&mut l, "", None);
         crate::pages::move_items_to_page(&mut l, &k[1..], p2, &g);
         let mut h = History::default();
-        h.record(&l);
+        h.record(l.clone(), &l);
         // A change on the page shown; the reconcile that follows a scan finds nothing gone there.
         create_box(&mut l, Rect::new(0.0, 0.0, 100.0, 100.0), "x", BoxStyle::default());
         assert!(!reconcile(&mut l, &k, &g));
-        let Some(Entry::Layout(before, _)) = h.undo.last() else { panic!() };
+        let Some(Entry::Layout(before, ..)) = h.undo.last() else { panic!() };
         assert!(std::sync::Arc::ptr_eq(&before.parked[&p2], &l.parked[&p2]));
         assert!(std::sync::Arc::ptr_eq(&before.loose.keys().next().unwrap().0, &l.loose.keys().next().unwrap().0));
         // An item there gone: that page is copied, the undo step keeps it as it was.
         reconcile(&mut l, &k[..2], &g);
-        let Some(Entry::Layout(before, _)) = h.undo.last() else { panic!() };
+        let Some(Entry::Layout(before, ..)) = h.undo.last() else { panic!() };
         assert!(!std::sync::Arc::ptr_eq(&before.parked[&p2], &l.parked[&p2]));
         assert_eq!(before.parked[&p2].loose.len(), 2);
         assert_eq!(l.parked[&p2].loose.len(), 1);
@@ -1784,7 +1908,7 @@ mod tests {
     fn an_undo_that_never_can_be_makes_way_for_the_one_before() {
         let mut h = History::default();
         let mut l = MonitorLayout::default();
-        h.record(&l);
+        h.record(l.clone(), &l);
         h.record_files(step(recycled(&[("C:\\d\\a.txt", "C:\\$R1")])));
         assert!(matches!(h.undo(&mut l), Some(Step::Files(_))));
         h.files_gone();
@@ -1836,7 +1960,7 @@ mod tests {
         let mut l = MonitorLayout::default();
         h.record_files(step(recycled(&[("C:\\d\\a.txt", "C:\\$Ra")])));
         h.undo(&mut l);
-        h.record(&l);
+        h.record(l.clone(), &l);
         h.files_done(true, Some(recycled(&[("C:\\d\\a.txt", "")])));
         assert!(!h.can_redo());
         assert_eq!(h.next_undo(), Some(None));

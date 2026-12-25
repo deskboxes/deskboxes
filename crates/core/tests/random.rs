@@ -153,7 +153,7 @@ fn run(seed: u64, steps: usize) {
         assert!(again == l, "after {after}: icons move on their own");
         if undoable && l != before {
             let changed = l.clone();
-            h.record_owned(before.clone());
+            h.record(before.clone(), &l);
             if r.n(3) == 0 {
                 assert!(matches!(h.undo(&mut l), Some(Step::Layout)) && l == before, "after {after}: undo");
                 assert!(matches!(h.redo(&mut l), Some(Step::Layout)) && l == changed, "after {after}: redo");

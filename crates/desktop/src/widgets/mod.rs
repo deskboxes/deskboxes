@@ -1265,7 +1265,7 @@ impl App {
         }
     }
 
-    /// The mouse went to another window while a widget was held: the widget stays as it was.
+    /// Esc, or the mouse went to another window, while a widget was held: it stays as it was.
     pub fn widget_press_lost(&mut self) {
         let Some(pr) = self.wid.press.take() else { return };
         self.set_widget_hover(None);
@@ -2632,7 +2632,7 @@ impl App {
                 let service = if key == "opt.aiClaude" { ai::Service::Claude } else { ai::Service::Codex };
                 self.widget_set_opt(id, service.opt(), if s == "1" { "" } else { "0" });
             }
-            "clearClipboard" if self.widget_by_id(id).is_some_and(|w| w.kind == "clipboard") => self.clip_click(Part::Tool(0)),
+            "clearClipboard" if self.widget_by_id(id).is_some_and(|w| w.kind == "clipboard") => self.clip_clear(),
             "clearGithubToken" if self.widget_by_id(id).is_some_and(|w| w.kind == "github") => self.github_set_token(""),
             // (A note from Settings' many-line box: its line breaks as "\n".)
             "opt.note" => {
