@@ -165,6 +165,10 @@ A wide page is never touched. Text wraps; it is not cut off, except names that c
 - The same thing has the same name on every page: Transparency, Background blur, Corner rounding,
   Outline, Outline width, Color palette.
 - A state that needs attention is an `InfoBar` under the card it is about.
+- What was removed or reset is offered back on the Undo bar (`OnConfirm`, `ShowUndoBar`), in the window
+  it was done in. It is the desktop's bar (`undobar.rs`): icon, text, Undo at the right end, a line
+  for the 8 s it stays, held by the pointer. Its color is the window's own, taken away from the page's
+  until it stands out (`PaintUndoBar`).
 
 ## Accessibility
 
@@ -180,9 +184,12 @@ A wide page is never touched. Text wraps; it is not cut off, except names that c
 The core sends the settings again after a change (a number or a color picker's drag: once the
 changes pause). `Refresh` compares the new markup with the shown one: nothing happens when it is
 the same; when only values differ (`IsOn`, `IsSelected`, `Value`, `Text` of a named text…) they are
-read from the markup and set in place, and nothing is made (`SyncValues`); anything else rebuilds
-the cards. So what changes with a value (enabled, a frame, a swatch, a label) is set in code, not
-written into the markup. A new kind of value control must be added to `Shape` and `SyncValues`.
+read from the markup and set in place, and nothing is made (`SyncValues`). When cards come, go or
+are locked, only those change (`PatchPage`): the markup before and after is compared as a tree, new
+cards open and old ones close in place, and every other control stays the one it was. Only what it
+cannot match (a live sample, Home) rebuilds the page. What changes with a value (a frame, a swatch,
+a label) is set in code, not written into the markup. A new kind of value control must be added to
+`Shape` and `SyncValues`, and checked with `DBX_SETTINGS_FLIP` (`TESTING.md` B.22).
 With `DBX_SETTINGS_TIMING=1` every value refresh also reads the page the old way and logs what the
 markup's reading missed: it should never log.
 

@@ -106,6 +106,31 @@ namespace dbx
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer findTimer{ nullptr };
             winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer flashTimer{ nullptr };
             std::function<void()> flashEnd;   // gives the outlined card its own border back
+            // Cards coming in or going out of the page that is there (see PatchPage, CardsStep).
+            struct CardMove
+            {
+                mux::FrameworkElement card{ nullptr };
+                muxc::Panel from{ nullptr };      // going: what it is taken out of then
+                bool in = false, tall = false;    // tall: one of a stack, its height moves too
+                double height = 0, gap = 0;
+                mux::Thickness margin{};
+                winrt::Windows::Foundation::IInspectable was[4]{};  // its own Height, MinHeight, Margin, Opacity
+            };
+            std::vector<CardMove> cardMoves;
+            double cardsSince = 0;
+            winrt::event_token cardsFrame{};
+            winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer cardsTimer{ nullptr };
+            // What left the shown page: its names may still find it (see Find).
+            std::vector<winrt::weak_ref<mux::FrameworkElement>> gone;
+            // The Undo bar: its time (kept here, as switchTimer) and motion, and what was left of
+            // it when the pointer came on it.
+            struct UndoBar
+            {
+                winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer timer{ nullptr };
+                mux::Media::Animation::Storyboard slide{ nullptr }, line{ nullptr };
+                double left = 0, since = 0;
+                bool shown = false, over = false, focused = false;
+            } undo;
         };
         // A state for each window: Settings' (the first, always there), and one for each face opened
         // (a box's settings, a widget's, the gallery, setup), known by what it shows (`State::face`).
@@ -2925,7 +2950,7 @@ namespace dbx
             if (!t.scope) return false;
             std::wstring sc = t.scope, k = t.key;
             if (sc == L"app") return g.data.GetNamedObject(L"app", JsonObject()).GetNamedBoolean(k == L"lockAll" ? L"lockAll" : L"privacy", false);
-            bool def = sc == L"search" || sc == L"pages";
+            bool def = sc == L"search" || sc == L"pages" || sc == L"extras";
             return g.data.GetNamedObject(t.scope, JsonObject()).GetNamedBoolean(t.key, def);
         }
 
@@ -3801,8 +3826,24 @@ namespace dbx
 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 <Grid x:Name="TitleBar" Height="48" Background="Transparent"><StackPanel Orientation="Horizontal" Spacing="12" Margin="16,0,16,0" VerticalAlignment="Center">
 <Image Source="ms-appx:///deskboxes-small.png" Width="16" Height="16"/><TextBlock Text=")" + FaceTitle(cur) + LR"(" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></StackPanel></Grid>
+        // The Undo bar over the bottom of a window (ShowUndoBar): the desktop's (undobar.rs) in the
+        // window's own colors (PaintUndoBar). What happened, Undo at its right end, and along its
+        // bottom the time left.
+        std::wstring UndoBarXaml()
+        {
+            return L"<Grid x:Name=\"UndoBar\" Grid.Row=\"1\" Visibility=\"Collapsed\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" Margin=\"24,0,24,24\" Height=\"48\" MinWidth=\"260\" CornerRadius=\"8\" Translation=\"0,0,40\">"
+                   L"<Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform><Grid.Shadow><ThemeShadow/></Grid.Shadow>"
+                   L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+                   L"<FontIcon x:Name=\"UndoBarIcon\" FontSize=\"16\" Margin=\"16,0,12,0\" VerticalAlignment=\"Center\"/>"
+                   L"<TextBlock x:Name=\"UndoBarText\" Grid.Column=\"1\" VerticalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" Margin=\"0,0,24,0\" AutomationProperties.LiveSetting=\"Polite\"/>"
+                   L"<Button x:Name=\"UndoBarBtn\" Grid.Column=\"2\" Content=\"" + Str(L"undoButton") + L"\" Height=\"32\" MinWidth=\"64\" Padding=\"12,0\" Margin=\"0,0,8,0\" VerticalAlignment=\"Center\"/>"
+                   L"<Border x:Name=\"UndoBarTrack\" Grid.ColumnSpan=\"3\" Height=\"3\" VerticalAlignment=\"Bottom\"/>"
+                   L"<Border x:Name=\"UndoBarLine\" Grid.ColumnSpan=\"3\" Height=\"3\" VerticalAlignment=\"Bottom\"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>"
+                   L"<Border x:Name=\"UndoBarEdge\" Grid.ColumnSpan=\"3\" CornerRadius=\"8\" BorderThickness=\"1\" IsHitTestVisible=\"False\"/></Grid>";
+        }
+
 <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="LeftMinimal" IsPaneVisible="False" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False" IsTitleBarAutoPaddingEnabled="False">)" +
-                   page + L"</NavigationView></Grid>";
+                   page + L"</NavigationView>" + UndoBarXaml() + L"</Grid>";
         }
 
         std::wstring BuildXaml(const std::wstring& page)
@@ -3874,10 +3915,7 @@ namespace dbx
             top(L"bug");
             top(L"about");
             x += L"</NavigationView.FooterMenuItems>" + page + L"</NavigationView>";
-            // Settings' Undo bar (ShowUndoBar).
-            x += L"<InfoBar x:Name=\"UndoBar\" Grid.Row=\"1\" IsOpen=\"False\" Severity=\"Informational\" IsClosable=\"True\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" MinWidth=\"360\" Margin=\"0,0,0,24\""
-                 L" Background=\"{ThemeResource SolidBackgroundFillColorTertiaryBrush}\"><InfoBar.ActionButton><Button x:Name=\"UndoBarBtn\" Content=\"" + Str(L"undoButton") + L"\"/></InfoBar.ActionButton></InfoBar></Grid>";
-            return x;
+            return x + UndoBarXaml() + L"</Grid>";
         }
 
         // ------------------------------------------------------------ sending
@@ -3968,8 +4006,17 @@ namespace dbx
         // (Refresh), whose names their new page's FindName does not know.
         mux::DependencyObject FindNamed(mux::DependencyObject const& o, const std::wstring& name)
         {
-            if (auto fe = o.try_as<mux::FrameworkElement>(); fe && fe.Name() == name) return o;
+            if (auto fe = o.try_as<mux::FrameworkElement>(); fe && fe.Name() == name && !Gone(fe)) return o;
             int n = mux::Media::VisualTreeHelper::GetChildrenCount(o);
+        // Whether it left the page that is shown (see Forget).
+        bool Gone(winrt::Windows::Foundation::IInspectable const& o)
+        {
+            if (!o || g.gone.empty()) return false;
+            for (auto const& w : g.gone)
+                if (auto e = w.get(); e && e == o) return true;
+            return false;
+        }
+
             for (int i = 0; i < n; i++)
                 if (auto r = FindNamed(mux::Media::VisualTreeHelper::GetChild(o, i), name)) return r;
             return nullptr;
@@ -3981,7 +4028,7 @@ namespace dbx
             for (auto const& w : g.lazyRoots)
                 if (auto r = w.get())
                     if (winrt::unbox_value_or<winrt::hstring>(r.Tag(), L"") != L"stale")
-                        if (auto o = r.FindName(name)) return o;
+                        if (auto o = r.FindName(name); o && !Gone(o)) return o;
             return nullptr;
         }
 
@@ -3994,6 +4041,7 @@ namespace dbx
         }
 
         // ------------------------------------------------------------ smooth scrolling
+            if (Gone(o)) o = nullptr;
         // Motion and effects › Smooth scrolling, in this window too: a wheel notch glides to its
         // place in every list that scrolls (a drop-down's list jumped a row at a time). The
         // wheel is taken at the list's content, before its ScrollViewer, and the view is moved
@@ -4249,26 +4297,155 @@ namespace dbx
                 b.Click(Here([scope, id, key](auto&&, auto&&) { Send(scope, id, key, JsonValue::CreateBooleanValue(true), false); }));
         }
 
-        // Settings' Undo bar (in the window, under the page): what was just removed or reset, and
-        // Undo, for 10 seconds.
-        int g_undoGen = 0;
-        void ShowUndoBar(const wchar_t* key)
+        // The Undo bar (in the window, over the page's bottom): what was just removed or reset, and
+        // Undo, for as long as the desktop's stays (undobar.rs: STAY_S, IN_S, OUT_S). It slides in
+        // and out; the pointer on it, or the keyboard, holds its time.
+        constexpr double kUndoStay = 8000, kUndoIn = 260, kUndoOut = 160, kUndoRefill = 200;
+        void PaintUndoBar(mux::FrameworkElement const& root);
+
+        muxc::Grid UndoBarOf()
         {
             auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr;
-            auto bar = root ? Find<muxc::InfoBar>(root, L"UndoBar") : nullptr;
-            if (!bar) return;
-            bar.Message(winrt::hstring(Unesc(Str(key))));
-            bar.IsOpen(true);
-            int gen = ++g_undoGen;
-            auto t = g.window.DispatcherQueue().CreateTimer();
-            t.IsRepeating(false);
-            t.Interval(std::chrono::seconds(10));
-            t.Tick([gen, weak = winrt::make_weak(bar)](auto&& timer, auto&&)
+            return root ? Find<muxc::Grid>(root, L"UndoBar") : muxc::Grid{ nullptr };
+        }
+
+        bool Animates() { return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled(); }
+
+        // One value of `of` to `to` in `ms`, by way of `key` (value, ms) if given.
+        void Moves(mux::Media::Animation::Storyboard const& s, mux::DependencyObject const& of, const wchar_t* what, double to, double ms, bool eased, std::pair<double, double> key = { 0, 0 })
+        {
+            using namespace mux::Media::Animation;
+            DoubleAnimationUsingKeyFrames a;
+            auto add = [&](double v, double at, bool ease)
+            {
+                EasingDoubleKeyFrame k;
+                k.KeyTime(KeyTimeHelper::FromTimeSpan(std::chrono::milliseconds((long long)at)));
+                k.Value(v);
+                if (ease) { CubicEase e; e.EasingMode(EasingMode::EaseOut); k.EasingFunction(e); }
+                a.KeyFrames().Append(k);
+            };
+            if (key.second > 0) add(key.first, key.second, true);
+            add(to, ms, eased);
+            Storyboard::SetTarget(a, of);
+            Storyboard::SetTargetProperty(a, what);
+            s.Children().Append(a);
+        }
+
+        void HideUndoBar()
+        {
+            auto bar = UndoBarOf();
+            auto& u = g.undo;
+            if (u.timer) u.timer.Stop();
+            if (!bar || !std::exchange(u.shown, false)) return;
+            bar.IsHitTestVisible(false);
+            if (!Animates()) { bar.Visibility(mux::Visibility::Collapsed); return; }
+            u.slide = mux::Media::Animation::Storyboard();
+            Moves(u.slide, bar, L"Opacity", 0, kUndoOut, false);
+            Moves(u.slide, bar.RenderTransform(), L"Y", 14, kUndoOut, false);
+            u.slide.Completed(Here([weak = winrt::make_weak(bar)](auto&&, auto&&)
                 {
-                    timer.Stop();
-                    if (auto b = weak.get(); b && gen == g_undoGen) b.IsOpen(false);
-                });
-            t.Start();
+                    if (auto b = weak.get(); b && !g.undo.shown) b.Visibility(mux::Visibility::Collapsed);
+                }));
+            u.slide.Begin();
+        }
+
+        // The pointer or the keyboard came on it, or left it.
+        void HoldUndoBar()
+        {
+            auto& u = g.undo;
+            if (!u.shown || !u.timer) return;
+            bool hold = u.over || u.focused;
+            if (hold == !u.timer.IsRunning()) return;
+            if (hold)
+            {
+                u.timer.Stop();
+                u.left = std::max(0.0, u.left - (NowMs() - u.since));
+                if (u.line) u.line.Pause();
+                return;
+            }
+            u.since = NowMs();
+            if (u.line) u.line.Resume();
+            u.timer.Interval(std::chrono::milliseconds((long long)std::max(1.0, u.left)));
+            u.timer.Start();
+        }
+
+        void ShowUndoBar(const wchar_t* key)
+        {
+            auto bar = UndoBarOf();
+            if (!bar) return;
+            auto root = g.window.Content().as<mux::FrameworkElement>();
+            auto& u = g.undo;
+            const std::wstring_view what = key;
+            Find<muxc::TextBlock>(root, L"UndoBarText").Text(winrt::hstring(Unesc(Str(key))));
+            // (As the desktop's: something went, or was put in place.)
+            const bool went = what == L"undoneSaved" || what == L"undoneRule" || what == L"undoneEvent";
+            Find<muxc::FontIcon>(root, L"UndoBarIcon").Glyph(went ? L"\xE74D" : L"\xE73E");
+            PaintUndoBar(root);
+            auto line = Find<muxc::Border>(root, L"UndoBarLine");
+            auto length = line.RenderTransform().as<mux::Media::ScaleTransform>();
+            const bool animates = Animates(), there = u.shown;
+            const auto place = bar.RenderTransform().as<mux::Media::TranslateTransform>();
+            // (Where they are now: a storyboard let go of gives them back what they were.)
+            const double y = place.Y(), alpha = bar.Opacity(), len = length.ScaleX();
+            const bool showing = bar.Visibility() == mux::Visibility::Visible;
+            if (u.slide) u.slide.Stop();
+            if (u.line) u.line.Stop();
+            u.slide = u.line = nullptr;
+            u.shown = true;
+            u.left = kUndoStay;
+            u.since = NowMs();
+            bar.IsHitTestVisible(true);
+            bar.Visibility(mux::Visibility::Visible);
+            for (auto name : { L"UndoBarLine", L"UndoBarTrack" })
+                Find<muxc::Border>(root, name).Visibility(animates ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+            if (animates && !there)
+            {
+                // (Going away just now: from there.)
+                place.Y(showing ? y : 28);
+                bar.Opacity(showing ? alpha : 0);
+                u.slide = mux::Media::Animation::Storyboard();
+                Moves(u.slide, bar, L"Opacity", 1, kUndoIn, true);
+                Moves(u.slide, place, L"Y", 0, kUndoIn, true);
+                u.slide.Begin();
+            }
+            else { place.Y(0); bar.Opacity(1); }
+            if (animates)
+            {
+                // (Another change while it is there: the line fills up again, then runs.)
+                length.ScaleX(there ? len : 1);
+                u.line = mux::Media::Animation::Storyboard();
+                Moves(u.line, length, L"ScaleX", 0, kUndoStay, false, there ? std::pair{ 1 - kUndoRefill / kUndoStay, kUndoRefill } : std::pair{ 0.0, 0.0 });
+                u.line.Begin();
+            }
+            if (!u.timer)
+            {
+                u.timer = g.window.DispatcherQueue().CreateTimer();
+                u.timer.IsRepeating(false);
+                u.timer.Tick(Here([](auto&&, auto&&) { HideUndoBar(); }));
+            }
+            u.timer.Stop();
+            u.timer.Interval(std::chrono::milliseconds((long long)kUndoStay));
+            u.timer.Start();
+            if (u.over || u.focused) HoldUndoBar();
+            if (auto peer = mux::Automation::Peers::FrameworkElementAutomationPeer::FromElement(Find<muxc::TextBlock>(root, L"UndoBarText")))
+                peer.RaiseAutomationEvent(mux::Automation::Peers::AutomationEvents::LiveRegionChanged);
+        }
+
+        void WireUndoBar(mux::FrameworkElement const& root)
+        {
+            auto bar = Find<muxc::Grid>(root, L"UndoBar");
+            auto undo = Find<muxc::Button>(root, L"UndoBarBtn");
+            if (!bar || !undo) return;
+            g.undo = {};
+            bar.PointerEntered(Here([](auto&&, auto&&) { g.undo.over = true; HoldUndoBar(); }));
+            bar.PointerExited(Here([](auto&&, auto&&) { g.undo.over = false; HoldUndoBar(); }));
+            undo.GotFocus(Here([](auto&& b, auto&&) { g.undo.focused = b.template as<muxc::Button>().FocusState() == mux::FocusState::Keyboard; HoldUndoBar(); }));
+            undo.LostFocus(Here([](auto&&, auto&&) { g.undo.focused = false; HoldUndoBar(); }));
+            undo.Click(Here([](auto&&, auto&&)
+                {
+                    HideUndoBar();
+                    Send(L"app", 0, L"undo", JsonValue::CreateBooleanValue(true), false);
+                }));
         }
 
         // What the Undo bar says once the core has removed or reset it (UndoReady), and in which
@@ -6974,14 +7151,7 @@ namespace dbx
                 }));
             if (auto b = Find<muxc::Button>(root, L"GoBoxLooks")) b.Click(Here([](auto&&, auto&&) { GoTo(L"look"); }));
             WireFind(root);
-            if (auto b = Find<muxc::Button>(root, L"UndoBarBtn"))
-                b.Click(Here([](auto&&, auto&&)
-                    {
-                        g_undoGen++;
-                        if (auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr)
-                            if (auto bar = Find<muxc::InfoBar>(root, L"UndoBar")) bar.IsOpen(false);
-                        Send(L"app", 0, L"undo", JsonValue::CreateBooleanValue(true), false);
-                    }));
+            WireUndoBar(root);
             if (auto nav = Find<muxc::NavigationView>(root, L"Nav"))
             {
                 // The pane closed by its button (to icons) stays so, in this window and the next.
@@ -7527,6 +7697,7 @@ namespace dbx
         // not have its composition visual taken (WinUI ends the process).
         void Rise(mux::UIElement const& move, mux::UIElement const& body)
         {
+        void EndCards(bool keep = true);
             auto vis = mux::Hosting::ElementCompositionPreview::GetElementVisual(move);
             auto comp = vis.Compositor();
             auto a = comp.CreateVector3KeyFrameAnimation();
@@ -7595,6 +7766,8 @@ namespace dbx
             g.shownXaml = std::move(g_nextXaml);
             double tp = NowMs();
             Replace(nav.Content(), [&] { nav.Content(page); });
+            EndCards(false);
+            g.gone.clear();
             double tw = NowMs();
             Wire(page);
             if (Timing()) Log(L"settings timing: page %s: put in in %.1f ms, wired in %.1f ms", g.page.c_str(), tw - tp, NowMs() - tw);
@@ -7834,7 +8007,7 @@ namespace dbx
             {
                 std::function<void(mux::DependencyObject const&)> walk = [&](mux::DependencyObject const& o)
                 {
-                    if (auto fe = o.try_as<mux::FrameworkElement>(); fe && !fe.Name().empty()) named.emplace(fe.Name().c_str(), o);
+                    if (auto fe = o.try_as<mux::FrameworkElement>(); fe && !fe.Name().empty() && !Gone(fe)) named.emplace(fe.Name().c_str(), o);
                     int n = mux::Media::VisualTreeHelper::GetChildrenCount(o);
                     for (int i = 0; i < n; i++) walk(mux::Media::VisualTreeHelper::GetChild(o, i));
                 };
@@ -7862,6 +8035,7 @@ namespace dbx
                 if (el == L"ToggleSwitch")
                 {
                     bool v = AttrOn(xaml, t, L"IsOn");
+                    if (Gone(o)) o = nullptr;
                     if (auto b = od.try_as<muxc::ToggleSwitch>(); b && b.IsOn() != v) { b.IsOn(v); changed++; }
                 }
                 else if (el == L"CheckBox")
@@ -8049,6 +8223,440 @@ namespace dbx
             if (g.page == L"welcome") { PaintPresets(); return true; }
             auto cur = CurrentPage();
             double t0 = NowMs();
+        // ------------------------------------------------------------ cards that come and go
+        // A setting can bring others with it, take them away or lock them. Only those cards change
+        // then, in the page that is there, opening and closing in place. (The page used to be made
+        // anew for it: nothing could move, and every switch on it flashed.) The page's markup before
+        // and after is read as a tree, and what differs is put on the elements made from it.
+        struct Node
+        {
+            std::wstring tag, key;
+            std::vector<std::pair<std::wstring, std::wstring>> attrs;
+            std::vector<Node> kids;
+            size_t from = 0, to = 0, head = 0;  // in the markup: all of it, and its start tag's end
+            size_t shape = 0;                   // equal for two that show the same but for values
+
+            const std::wstring* attr(std::wstring_view name) const
+            {
+                for (auto const& [k, v] : attrs)
+                    if (k == name) return &v;
+                return nullptr;
+            }
+            bool part() const { return tag.find(L'.') != std::wstring::npos; }  // (<Grid.RowDefinitions>)
+        };
+
+        // The element of `x` at `i` (a "<"); `i` goes past it. Throws where it is not markup.
+        Node ReadNode(const std::wstring& x, size_t& i)
+        {
+            Node n;
+            n.from = i;
+            auto bad = [] { throw winrt::hresult_error(E_INVALIDARG, L"not markup"); };
+            size_t p = i + 1, e = x.find_first_of(L" \t\r\n/>", p);
+            if (e == std::wstring::npos) bad();
+            n.tag = x.substr(p, e - p);
+            for (p = e;;)
+            {
+                p = x.find_first_not_of(L" \t\r\n", p);
+                if (p == std::wstring::npos) bad();
+                if (x[p] == L'/' || x[p] == L'>') break;
+                size_t eq = x.find(L"=\"", p), q = eq == std::wstring::npos ? eq : x.find(L'"', eq + 2);
+                if (q == std::wstring::npos) bad();
+                n.attrs.emplace_back(x.substr(p, eq - p), x.substr(eq + 2, q - eq - 2));
+                p = q + 1;
+            }
+            const bool empty = x[p] == L'/';
+            n.head = p + (empty ? 2 : 1);
+            n.shape = std::hash<std::wstring>{}(Shape(x.substr(n.from, p - n.from) + L">"));
+            i = n.head;
+            while (!empty)
+            {
+                i = x.find(L'<', i);
+                if (i == std::wstring::npos) bad();
+                if (x[i + 1] == L'/') { i = x.find(L'>', i) + 1; break; }
+                n.kids.push_back(ReadNode(x, i));
+                n.shape = n.shape * 1000003 ^ n.kids.back().shape;
+            }
+            n.to = i;
+            // What tells it from its neighbors: its name, else the first text in it (a card's title),
+            // else the first name.
+            std::function<const std::wstring*(Node const&, const wchar_t*)> first = [&](Node const& o, const wchar_t* k) -> const std::wstring*
+            {
+                if (auto v = o.attr(k); v && !v->empty()) return v;
+                for (auto const& c : o.kids)
+                    if (auto v = first(c, k)) return v;
+                return nullptr;
+            };
+            auto own = n.attr(L"x:Name");
+            auto text = own ? nullptr : first(n, L"Text");
+            auto name = own || text ? nullptr : first(n, L"x:Name");
+            n.key = n.tag + (own ? L"#" + *own : text ? L"\"" + *text : name ? L"#" + *name : std::wstring());
+            return n;
+        }
+
+        const Node* NodeNamed(Node const& n, std::wstring_view name)
+        {
+            if (auto v = n.attr(L"x:Name"); v && *v == name) return &n;
+            for (auto const& k : n.kids)
+                if (auto r = NodeNamed(k, name)) return r;
+            return nullptr;
+        }
+
+        // Cards coming in open from nothing, those going close; what is under them moves along.
+        constexpr double kCardIn = 220, kCardOut = 170;
+
+        void EndCards(bool keep)
+        {
+            if (g.cardsFrame) mux::Media::CompositionTarget::Rendering(std::exchange(g.cardsFrame, {}));
+            if (g.cardsTimer) g.cardsTimer.Stop();
+            for (auto& m : std::exchange(g.cardMoves, {}))
+            {
+                if (!keep) continue;
+                if (m.in)
+                {
+                    const mux::DependencyProperty of[] = { mux::FrameworkElement::HeightProperty(), mux::FrameworkElement::MinHeightProperty(), mux::FrameworkElement::MarginProperty(), mux::UIElement::OpacityProperty() };
+                    for (int i = 0; i < 4; i++)
+                        if (m.was[i] == mux::DependencyProperty::UnsetValue()) m.card.ClearValue(of[i]);
+                        else m.card.SetValue(of[i], m.was[i]);
+                }
+                else if (uint32_t at = 0; m.from && m.from.Children().IndexOf(m.card, at))
+                    Replace(m.card, [&] { m.from.Children().RemoveAt(at); });
+            }
+        }
+
+        void CardsStep()
+        {
+            const double ms = NowMs() - g.cardsSince;
+            bool on = false;
+            for (auto& m : g.cardMoves)
+            {
+                const double t = std::clamp(ms / (m.in ? kCardIn : kCardOut), 0.0, 1.0), eased = 1 - std::pow(1 - t, 3);
+                const double k = m.in ? eased : 1 - eased;
+                on |= t < 1;
+                m.card.Opacity(m.in ? std::clamp((t - 0.15) / 0.6, 0.0, 1.0) : std::clamp(1 - t * 1.8, 0.0, 1.0));
+                if (!m.tall) continue;
+                m.card.MinHeight(0);
+                m.card.Height(m.height * k);
+                // (The space the stack puts beside it opens and closes too.)
+                m.card.Margin(mux::ThicknessHelper::FromLengths(m.margin.Left, m.margin.Top * k, m.margin.Right, m.margin.Bottom * k - m.gap * (1 - k)));
+            }
+            if (!on) EndCards();
+        }
+
+        struct Patch
+        {
+            const std::wstring& was;
+            const std::wstring& now;
+            std::vector<mux::FrameworkElement> added;
+            std::vector<State::CardMove> moves;
+            int changed = 0;
+        };
+
+        mux::FrameworkElement MakeNode(Patch& c, Node const& n, bool wired = true)
+        {
+            std::wstring x = wired ? c.now.substr(n.from, n.to - n.from) : c.now.substr(n.from, n.head - n.from) + L"</" + n.tag + L">";
+            // (The live samples are held on to by what paints them: such a page is made anew.)
+            if (x.find(L"Sample") != std::wstring::npos) throw winrt::hresult_error(E_NOTIMPL, L"a sample");
+            if (!n.attr(L"xmlns"))
+                x.insert(1 + n.tag.size(), L" xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"");
+            auto e = LoadXaml(x);
+            if (wired) c.added.push_back(e);
+            c.changed++;
+            return e;
+        }
+
+        // `n` leaves the page: its names are not found any more, its lists close.
+        void Forget(Patch& c, Node const& n, mux::UIElement const& live)
+        {
+            c.changed++;
+            std::erase_if(g.gone, [](auto const& w) { return !w.get(); });
+            std::function<void(Node const&)> each = [&](Node const& o)
+            {
+                if (auto name = o.attr(L"x:Name"))
+                {
+                    winrt::Windows::Foundation::IInspectable e = nullptr;
+                    if (auto body = ShownBody()) e = Find<mux::FrameworkElement>(body, *name);
+                    if (auto fe = e.try_as<mux::FrameworkElement>()) g.gone.push_back(winrt::make_weak(fe));
+                    g_sliders.erase(*name);
+                    std::erase_if(g_colors, [&](ColorCtl const& k) { return k.name == *name; });
+                }
+                for (auto const& k : o.kids) each(k);
+            };
+            each(n);
+            std::erase_if(g.lazyRoots, [&](auto const& w) { auto r = w.get(); return !r || r == live; });
+            EachControl(live, [](muxc::Control const& k)
+                {
+                    if (auto cb = k.try_as<muxc::ComboBox>(); cb && cb.IsDropDownOpen()) cb.IsDropDownOpen(false);
+                    return true;
+                });
+        }
+
+        // The start tag's differences, put on the element. False: one of them cannot be.
+        bool PatchAttrs(mux::UIElement const& live, Node const& o, Node const& n)
+        {
+            auto differs = [&](std::pair<std::wstring, std::wstring> const& a, Node const& in) { auto v = in.attr(a.first); return !v || *v != a.second; };
+            std::set<std::wstring> names;
+            for (auto const& a : o.attrs) if (differs(a, n)) names.insert(a.first);
+            for (auto const& a : n.attrs) if (differs(a, o)) names.insert(a.first);
+            for (auto const& k : names)
+            {
+                auto v = n.attr(k);
+                std::wstring to = v ? AttrText(*v) : L"";
+                auto fe = live.try_as<mux::FrameworkElement>();
+                auto text = live.try_as<muxc::TextBlock>();
+                if (k == L"AutomationProperties.HelpText") mux::Automation::AutomationProperties::SetHelpText(live, to);
+                else if (k == L"AutomationProperties.Name") mux::Automation::AutomationProperties::SetName(live, to);
+                else if (k == L"ToolTipService.ToolTip") muxc::ToolTipService::SetToolTip(live, v ? winrt::box_value(winrt::hstring(to)) : nullptr);
+                else if (k == L"Opacity") live.Opacity(v ? _wtof(to.c_str()) : 1.0);
+                else if (k == L"IsEnabled" && live.try_as<muxc::Control>()) live.as<muxc::Control>().IsEnabled(to != L"False");
+                else if (k == L"MinHeight" && fe) { if (v) fe.MinHeight(_wtof(to.c_str())); else fe.ClearValue(mux::FrameworkElement::MinHeightProperty()); }
+                else if (k == L"Text" && text) text.Text(to);
+                // (A group's first row has no line over it: another row is first now.)
+                else if (k == L"BorderThickness" && live.try_as<muxc::Border>() && (!v || to == L"0"))
+                {
+                    if (v) live.as<muxc::Border>().BorderThickness({});
+                    else live.ClearValue(muxc::Border::BorderThicknessProperty());
+                }
+                // (No longer gray. The other way it is made again: a theme's brush is markup's to find.)
+                else if (k == L"Foreground" && !v && text) text.ClearValue(muxc::TextBlock::ForegroundProperty());
+                else if (k == L"Foreground" && !v && live.try_as<muxc::FontIcon>()) live.ClearValue(muxc::IconElement::ForegroundProperty());
+                // (What a control shows: SyncValues.)
+                else if (k == L"IsOn" || k == L"IsChecked" || k == L"IsSelected" || k == L"IsExpanded" || k == L"Value") continue;
+                else return false;
+            }
+            return true;
+        }
+
+        // The live element made from `o`, as `n` has it. False: it is to be made again.
+        bool PatchNode(Patch& c, mux::UIElement const& live, Node const& o, Node const& n);
+
+        // In place of `was` (from `o`) what `n` says: `was` itself where it only gets, or loses, the
+        // holder that locks it (its switch stays the one it is); else a new one.
+        mux::UIElement Another(Patch& c, mux::UIElement const& was, Node const& o, Node const& n, std::function<void()> const& take)
+        {
+            auto same = [&](mux::UIElement const& e, Node const& a, Node const& b) -> mux::UIElement
+            {
+                if (a.tag == b.tag && PatchNode(c, e, a, b)) return e;
+                Forget(c, a, e);
+                return MakeNode(c, b);
+            };
+            if (n.tag == L"ContentControl" && o.tag != n.tag && n.kids.size() == 1 && n.kids[0].tag == o.tag)
+            {
+                auto holder = MakeNode(c, n, false).as<muxc::ContentControl>();
+                take();
+                holder.Content(same(was, o, n.kids[0]));
+                return holder;
+            }
+            if (auto holder = was.try_as<muxc::ContentControl>(); holder && o.tag == L"ContentControl" && o.tag != n.tag && o.kids.size() == 1 && o.kids[0].tag == n.tag)
+                if (auto held = holder.Content().try_as<mux::UIElement>())
+                {
+                    holder.Content(nullptr);
+                    take();
+                    c.changed++;
+                    return same(held, o.kids[0], n);
+                }
+            Forget(c, o, was);
+            auto made = MakeNode(c, n);
+            Replace(was, take);
+            return made;
+        }
+
+        // Which of `a` stay as which of `b`, in order: the most that are equal by `same`.
+        std::vector<std::pair<int, int>> Align(size_t n, size_t m, std::function<bool(size_t, size_t)> const& same)
+        {
+            std::vector<std::vector<int>> best(n + 1, std::vector<int>(m + 1));
+            for (size_t i = n; i-- > 0;)
+                for (size_t j = m; j-- > 0;)
+                    best[i][j] = same(i, j) ? best[i + 1][j + 1] + 1 : std::max(best[i + 1][j], best[i][j + 1]);
+            std::vector<std::pair<int, int>> v;
+            for (size_t i = 0, j = 0; i < n && j < m;)
+                if (same(i, j)) v.emplace_back((int)i++, (int)j++);
+                else if (best[i + 1][j] >= best[i][j + 1]) i++;
+                else j++;
+            return v;
+        }
+
+        bool PatchKids(Patch& c, muxc::Panel const& panel, std::vector<Node const*> const& o, std::vector<Node const*> const& n)
+        {
+            auto live = panel.Children();
+            if (live.Size() != o.size()) return false;  // (something put more in it: not ours to match)
+            auto stack = panel.try_as<muxc::StackPanel>();
+            const bool tall = stack && stack.Orientation() == muxc::Orientation::Vertical;
+            // Pairs: the same; between those, the same thing changed; and what is left one for one.
+            std::vector<std::pair<int, int>> pairs = Align(o.size(), n.size(), [&](size_t i, size_t j) { return o[i]->shape == n[j]->shape; });
+            pairs.emplace_back((int)o.size(), (int)n.size());
+            std::vector<std::pair<int, int>> all;
+            int i0 = 0, j0 = 0;
+            for (auto [i1, j1] : pairs)
+            {
+                auto near_ = Align(i1 - i0, j1 - j0, [&](size_t i, size_t j) { return o[i0 + i]->key == n[j0 + j]->key; });
+                if (near_.empty() && i1 - i0 == j1 - j0)
+                    for (int k = 0; k < i1 - i0; k++)
+                        if (o[i0 + k]->tag == n[j0 + k]->tag || o[i0 + k]->tag == L"ContentControl" || n[j0 + k]->tag == L"ContentControl") near_.emplace_back(k, k);
+                for (auto [i, j] : near_) all.emplace_back(i0 + i, j0 + j);
+                if (i1 < (int)o.size() || j1 < (int)n.size()) all.emplace_back(i1, j1);
+                i0 = i1 + 1;
+                j0 = j1 + 1;
+            }
+            all.emplace_back((int)o.size(), (int)n.size());
+            uint32_t at = 0;
+            int i = 0, j = 0;
+            const double gap = tall ? stack.Spacing() : 0;
+            for (auto [pi, pj] : all)
+            {
+                for (; i < pi; i++)
+                {
+                    auto e = live.GetAt(at).as<mux::FrameworkElement>();
+                    Forget(c, *o[i], e);
+                    // (Out of a grid at once: another card may be where it was.)
+                    if (!tall) { Replace(e, [&] { live.RemoveAt(at); }); continue; }
+                    State::CardMove m;
+                    m.card = e; m.from = panel; m.tall = true; m.height = e.ActualHeight(); m.gap = gap; m.margin = e.Margin();
+                    e.IsHitTestVisible(false);
+                    c.moves.push_back(std::move(m));
+                    at++;
+                }
+                for (; j < pj; j++)
+                {
+                    auto e = MakeNode(c, *n[j]);
+                    live.InsertAt(at++, e);
+                    State::CardMove m;
+                    m.card = e; m.in = true; m.tall = tall; m.gap = gap; m.margin = e.Margin();
+                    c.moves.push_back(std::move(m));
+                }
+                if (pi == (int)o.size() || pj == (int)n.size()) break;
+                auto e = live.GetAt(at);
+                if (!(o[pi]->tag == n[pj]->tag && PatchNode(c, e, *o[pi], *n[pj])))
+                {
+                    auto made = Another(c, e, *o[pi], *n[pj], [&] { live.RemoveAt(at); });
+                    live.InsertAt(at, made);
+                }
+                at++;
+                i = pi + 1;
+                j = pj + 1;
+            }
+            return true;
+        }
+
+        bool PatchNode(Patch& c, mux::UIElement const& live, Node const& o, Node const& n)
+        {
+            if (o.shape == n.shape) return true;
+            if (o.tag != n.tag || !PatchAttrs(live, o, n)) return false;
+            // Its parts (columns, brushes): only a group's header may differ.
+            auto split = [](Node const& x, bool parts) { std::vector<Node const*> v; for (auto const& k : x.kids) if (k.part() == parts) v.push_back(&k); return v; };
+            auto op = split(o, true), np = split(n, true), ok = split(o, false), nk = split(n, false);
+            auto ex = live.try_as<muxc::Expander>();
+            if (op.size() != np.size()) return false;
+            for (size_t i = 0; i < op.size(); i++)
+            {
+                if (op[i]->shape == np[i]->shape) continue;
+                if (!ex || op[i]->tag != L"Expander.Header" || np[i]->tag != op[i]->tag || op[i]->kids.size() != 1 || np[i]->kids.size() != 1) return false;
+                auto header = ex.Header().try_as<mux::UIElement>();
+                if (!header || !PatchNode(c, header, op[i]->kids[0], np[i]->kids[0])) return false;
+            }
+            if (o.tag == L"StackPanel" || o.tag == L"Grid")
+            {
+                auto panel = live.try_as<muxc::Panel>();
+                return panel && PatchKids(c, panel, ok, nk);
+            }
+            bool same = ok.size() == nk.size();
+            for (size_t i = 0; same && i < ok.size(); i++) same = ok[i]->shape == nk[i]->shape;
+            if (same) return true;
+            if (ok.size() != 1 || nk.size() != 1) return false;
+            // One thing in it.
+            auto border = live.try_as<muxc::Border>();
+            auto holder = ex || border ? nullptr : live.try_as<muxc::ContentControl>();
+            if (!border && !ex && !(holder && o.tag == L"ContentControl")) return false;
+            if (ex)
+            {
+                // (Opening and closing are FillGroup's.)
+                auto lazy = [](Node const& b) { auto v = b.attr(L"x:Name"); return v && v->size() > 4 && v->compare(v->size() - 4, 4, L"Lazy") == 0; };
+                if (lazy(*ok[0]) || lazy(*nk[0])) return false;
+            }
+            auto inner = border ? border.Child() : (ex ? ex.Content() : holder.Content()).try_as<mux::UIElement>();
+            if (!inner) return false;
+            if (ok[0]->tag == nk[0]->tag && PatchNode(c, inner, *ok[0], *nk[0])) return true;
+            auto put = [&](mux::UIElement const& e) { if (border) border.Child(e); else if (ex) ex.Content(e); else holder.Content(e); };
+            put(Another(c, inner, *ok[0], *nk[0], [&] { put(nullptr); }));
+            return true;
+        }
+
+        // A new card's controls do what they are for, and the other cards' go on as they were: the
+        // lists of what the page paints (sliders, colors, samples) keep theirs.
+        void WirePart(mux::FrameworkElement const& e)
+        {
+            auto lazy = std::exchange(g.lazyRoots, {});
+            bool moved = std::exchange(g.moved, false);
+            auto sliders = std::exchange(g_sliders, {});
+            auto colors = std::exchange(g_colors, {});
+            auto presets = std::exchange(g_presets, {});
+            auto sel = g_sel;
+            auto menu = std::move(g_menuPreview);
+            auto look = g.lookRoot;
+            bool ok = Guarded(L"a card's controls", [&] { Wire(e); });
+            g.lazyRoots = std::move(lazy);
+            g.lazyRoots.push_back(winrt::make_weak(e));
+            g.moved = moved;
+            for (auto& kv : sliders) g_sliders.emplace(kv.first, kv.second);
+            for (auto& k : colors)
+                if (std::none_of(g_colors.begin(), g_colors.end(), [&](ColorCtl const& x) { return x.name == k.name; })) g_colors.push_back(k);
+            for (auto& k : presets)
+                if (std::none_of(g_presets.begin(), g_presets.end(), [&](auto const& x) { return x.first == k.first; })) g_presets.push_back(k);
+            g_sel = sel;
+            g_menuPreview = std::move(menu);
+            g.lookRoot = look;
+            if (!ok) throw winrt::hresult_error(E_FAIL, L"not wired");
+        }
+
+        // The shown page as `x` has it, changed where it differs. False: make the page again.
+        bool PatchPage(mux::FrameworkElement const& shown, const std::wstring& x)
+        {
+            // (Home's map and tiles are filled in apart from its markup.)
+            if (g.page == L"home" || g.page == L"welcome") return false;
+            const double t0 = NowMs();
+            size_t a = 0, b = 0;
+            const Node was = ReadNode(g.shownXaml, a), now = ReadNode(x, b);
+            auto ob = NodeNamed(was, L"PageBody"), nb = NodeNamed(now, L"PageBody");
+            auto body = Find<muxc::StackPanel>(shown, L"PageBody");
+            if (!ob || !nb || !body) return false;
+            // (Around the cards only the title may differ.)
+            if (Shape(g.shownXaml.substr(0, ob->from)) != Shape(x.substr(0, nb->from)) || Shape(g.shownXaml.substr(ob->to)) != Shape(x.substr(nb->to))) return false;
+            EndCards();
+            Patch c{ g.shownXaml, x };
+            g.wiring = true;
+            if (!PatchNode(c, body, *ob, *nb)) return false;
+            for (auto const& e : c.added) WirePart(e);
+            SyncValues(shown, x);
+            if (double w = body.ActualWidth(); w > 0 && w < kReflowFrom)
+                for (auto const& k : body.Children()) Reflow(k, w);
+            Log(L"settings: page %s changed in place: %d part(s), %zu coming or going, in %.1f ms", g.page.c_str(), c.changed, c.moves.size(), NowMs() - t0);
+            if (c.moves.empty()) return true;
+            // As tall as they are to be, before the first frame shows them.
+            body.UpdateLayout();
+            for (auto& m : c.moves)
+            {
+                if (!m.in) continue;
+                m.height = m.card.ActualHeight();
+                const mux::DependencyProperty of[] = { mux::FrameworkElement::HeightProperty(), mux::FrameworkElement::MinHeightProperty(), mux::FrameworkElement::MarginProperty(), mux::UIElement::OpacityProperty() };
+                for (int i = 0; i < 4; i++) m.was[i] = m.card.ReadLocalValue(of[i]);
+            }
+            g.cardMoves = std::move(c.moves);
+            if (!Animates()) { EndCards(); return true; }
+            g.cardsSince = NowMs();
+            CardsStep();
+            g.cardsFrame = mux::Media::CompositionTarget::Rendering(Here([](auto&&, auto&&) { Guarded(L"cards moving", [] { CardsStep(); }); }));
+            // (A window nobody sees gets no frames: there all the same, in a moment.)
+            if (!g.cardsTimer)
+            {
+                g.cardsTimer = g.window.DispatcherQueue().CreateTimer();
+                g.cardsTimer.IsRepeating(false);
+                g.cardsTimer.Interval(std::chrono::milliseconds(600));
+                g.cardsTimer.Tick(Here([](auto&&, auto&&) { Guarded(L"cards in place", [] { EndCards(); }); }));
+            }
+            g.cardsTimer.Stop();
+            g.cardsTimer.Start();
+            return true;
+        }
+
             std::wstring x = PageXaml(cur, false);
             if (Timing()) Log(L"settings timing: refresh of %s: markup made in %.1f ms%s", g.page.c_str(), NowMs() - t0, x == g.shownXaml ? L", the same" : L"");
             auto root = g.window.Content().try_as<mux::FrameworkElement>();
@@ -8080,7 +8688,10 @@ namespace dbx
                     if (Guarded(L"page XAML", [&] { fresh = LoadXaml(x); })) SyncValuesParsed(shown, fresh, x);
                 }
             }
-            else if (bool inPlace = false; Guarded(L"group XAML", [&] { inPlace = RefreshGroups(shown, x); }) && inPlace)
+            else if (bool patched = false; Guarded(L"cards in place", [&] { patched = PatchPage(shown, x); }) && patched)
+            {
+            }
+            else if (bool inPlace = false; EndCards(), Guarded(L"group XAML", [&] { inPlace = RefreshGroups(shown, x); }) && inPlace)
             {
                 if (g.page == L"home") PutMap(shown);
             }
@@ -8106,6 +8717,7 @@ namespace dbx
                     if (auto old = mux::Input::FocusManager::GetFocusedElement(shown.XamlRoot()).try_as<muxc::Control>();
                         old && !old.Name().empty() && Find<muxc::Control>(shown, old.Name().c_str()) == old)
                         focus = Find<muxc::Control>(fresh, old.Name().c_str());
+                g.gone.clear();
                 Wire(fresh);
                 if (g.page == L"look") g.lookRoot = winrt::make_weak(shown);
                 fsv.Content(nullptr);
@@ -8190,6 +8802,59 @@ namespace dbx
         {
             if (auto grid = root.try_as<mux::Controls::Grid>())
                 if (grid.BorderThickness().Left > 0) grid.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(IsZoomed(g.hwnd) ? 0 : 8));
+        // The Undo bar's colors: the window's own (its palette, or Windows' theme and accent), but
+        // well apart from the page it lies over: its background taken toward the accent and the
+        // text, further until it stands out, with an edge of the accent.
+        void PaintUndoBar(mux::FrameworkElement const& root)
+        {
+            using C = winrt::Windows::UI::Color;
+            auto w = g.data.GetNamedObject(L"window", JsonObject());
+            bool dark = root.ActualTheme() == mux::ElementTheme::Dark;
+            C bg = dark ? C{ 255, 0x20, 0x20, 0x20 } : C{ 255, 0xF3, 0xF3, 0xF3 }, ink = dark ? C{ 255, 255, 255, 255 } : C{ 255, 0x1A, 0x1A, 0x1A };
+            std::wstring accent = w.GetNamedString(L"accent", L"").c_str();
+            if (auto v = w.GetNamedValue(L"colors", JsonValue::CreateNullValue()); v.ValueType() == JsonValueType::Object)
+            {
+                auto pal = v.GetObject();
+                auto role = [&](const wchar_t* k, C& c) { if (std::wstring h = pal.GetNamedString(k, L"").c_str(); IsHex(h)) c = ArgbColor(h); };
+                role(L"bg", bg);
+                role(L"text", ink);
+                if (std::wstring a = pal.GetNamedString(L"accent", L"").c_str(); IsHex(a)) accent = a;
+            }
+            C tint = ArgbColor(IsHex(accent) ? accent : L"#" + AccentRgb());
+            HIGHCONTRAST hc{ sizeof(hc) };
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0);
+            bool contrast = hc.dwFlags & HCF_HIGHCONTRASTON;
+            C card = bg;
+            if (contrast)
+            {
+                auto sys = [](int i) { COLORREF c = GetSysColor(i); return C{ 255, GetRValue(c), GetGValue(c), GetBValue(c) }; };
+                card = sys(COLOR_WINDOW); ink = sys(COLOR_WINDOWTEXT); tint = sys(COLOR_HIGHLIGHT);
+            }
+            else
+            {
+                auto apart = [&](C c)
+                {
+                    double a = RelativeLuminance(c) + 0.05, b = RelativeLuminance(bg) + 0.05;
+                    return std::max(a, b) / std::min(a, b);
+                };
+                for (int i = 0; i < 12; i++)
+                {
+                    card = MixColor(MixColor(bg, tint, 0.24 + i * 0.03), ink, (dark ? 0.08 : 0.02) + i * 0.02);
+                    if (apart(card) >= (dark ? 1.9 : 1.35)) break;
+                }
+            }
+            auto brush = [](C c) { return mux::Media::SolidColorBrush(c); };
+            C text = ReadableText(ink, card, 4.5), soft = text, faint = text;
+            soft.A = 0xD0;
+            faint.A = 0x1C;
+            Find<muxc::Grid>(root, L"UndoBar").Background(brush(card));
+            Find<muxc::Border>(root, L"UndoBarEdge").BorderBrush(brush(contrast ? ink : MixColor(card, tint, 0.65)));
+            Find<muxc::TextBlock>(root, L"UndoBarText").Foreground(brush(text));
+            Find<muxc::FontIcon>(root, L"UndoBarIcon").Foreground(brush(soft));
+            Find<muxc::Border>(root, L"UndoBarTrack").Background(brush(faint));
+            Find<muxc::Border>(root, L"UndoBarLine").Background(brush(ReadableText(tint, card, 2.0)));
+        }
+
         }
 
         void ApplyOutline(mux::FrameworkElement const& root, bool contrast)
@@ -8448,6 +9113,8 @@ namespace dbx
             g.shownXaml = std::move(page);
             g.stringsSig = g.data.GetNamedObject(L"strings", JsonObject()).Stringify().c_str();
             ApplyWindowLook(root);
+            EndCards(false);
+            g.gone.clear();
             KeepForNow(g.window.Content(), g.window.DispatcherQueue());
             g.window.Content(root);
             g.window.SetTitleBar(Find<mux::UIElement>(root, L"TitleBar"));
@@ -8618,6 +9285,102 @@ namespace dbx
             if (i >= std::size(kPages)) { Log(L"settings tour: done"); return; }
             g.page = kPages[i].tag;
             g.focusExp.clear();
+        // Tests (DBX_SETTINGS_FLIP=1, with the tour): every switch turned and every list's choices
+        // picked on each page, then put back; after each the page that is there must be what a
+        // page made anew from its markup would be. The log says how each change was shown.
+        // (`turned`: the one just turned; the core does not say back what it was told.)
+        std::wstring Unlike(mux::UIElement const& e, Node const& n, const std::wstring& turned)
+        {
+            std::wstring type = winrt::get_class_name(e).c_str();
+            type = type.substr(type.rfind(L'.') + 1);
+            if (type != n.tag) return type + L" for " + n.key;
+            if (Gone(e)) return n.key + L" had left";
+            if (auto t = e.try_as<muxc::TextBlock>(); t && !n.attr(L"x:Name"))
+                if (auto v = n.attr(L"Text"); v && t.Text() != AttrText(*v)) return L"text " + std::wstring(t.Text().c_str()) + L" for " + *v;
+            if (auto t = e.try_as<muxc::ToggleSwitch>()) return t.Name() == turned || t.IsOn() == (n.attr(L"IsOn") != nullptr) ? L"" : L"switch " + n.key;
+            if (auto v = n.attr(L"AutomationProperties.HelpText"); v && mux::Automation::AutomationProperties::GetHelpText(e) != AttrText(*v)) return L"help text of " + n.key;
+            std::vector<Node const*> kids;
+            for (auto const& k : n.kids) if (!k.part()) kids.push_back(&k);
+            std::vector<mux::UIElement> live;
+            if (n.tag == L"StackPanel" || n.tag == L"Grid") for (auto const& k : e.as<muxc::Panel>().Children()) live.push_back(k);
+            else if (auto b = e.try_as<muxc::Border>()) { if (b.Child()) live.push_back(b.Child()); }
+            else if (auto x = e.try_as<muxc::Expander>()) { if (!x.IsExpanded()) return L""; live.push_back(x.Content().try_as<mux::UIElement>()); }
+            else if (n.tag == L"ContentControl") live.push_back(e.as<muxc::ContentControl>().Content().try_as<mux::UIElement>());
+            else return L"";
+            if (live.size() != kids.size()) return n.key + L": " + std::to_wstring(live.size()) + L" in it, not " + std::to_wstring(kids.size());
+            for (size_t i = 0; i < live.size(); i++)
+                if (auto w = Unlike(live[i], *kids[i], turned); !w.empty()) return w;
+            return L"";
+        }
+
+        winrt::fire_and_forget FlipPage(std::function<void()> then)
+        {
+            State* mine = g_cur;
+            winrt::apartment_context ui;
+            struct Flip { std::wstring name; int to; };
+            std::vector<Flip> flips;
+            wchar_t only[128]{};
+            GetEnvironmentVariableW(L"DBX_SETTINGS_FLIP_ONLY", only, 128);
+            for (size_t p = 0; (p = g.shownXaml.find(L"x:Name=\"", p)) != std::wstring::npos;)
+            {
+                TagRef t = TagAround(g.shownXaml, p);
+                p += 8;
+                std::wstring name = g.shownXaml.substr(p, g.shownXaml.find(L'"', p) - p);
+                // (Not what reaches outside this window, or makes it anew.)
+                if (name == L"Autostart" || name == L"ExplorerMenus" || name == L"Language" || name.rfind(L"Update", 0) == 0 || name.rfind(L"Win", 0) == 0 || name.rfind(L"Telemetry", 0) == 0 || name.rfind(L"HomeT_", 0) == 0) continue;
+                if (only[0] && name != only) continue;
+                if (t.el == L"ToggleSwitch") flips.push_back({ name, -1 });
+                else if (t.el == L"ComboBox") for (int i = 0; i < 4; i++) flips.push_back({ name, i });
+            }
+            const wchar_t* page = CurrentPage()->tag;
+            int n = 0, bad = 0;
+            for (auto const& f : flips)
+                for (bool back : { false, true })
+                {
+                    static int was = 0;
+                    bool did = false;
+                    {
+                        UseState u(mine);
+                        if (!g.window) co_return;
+                        auto body = ShownBody();
+                        auto o = body ? Find<muxc::Control>(body, f.name) : nullptr;
+                        if (o && o.IsEnabled())
+                        {
+                            if (auto t = o.try_as<muxc::ToggleSwitch>()) { t.IsOn(!t.IsOn()); did = true; }
+                            else if (auto cb = o.try_as<muxc::ComboBox>())
+                            {
+                                if (!back) was = cb.SelectedIndex();
+                                int to = back ? was : f.to;
+                                if (to >= 0 && to < (int)cb.Items().Size() && to != cb.SelectedIndex()) { cb.SelectedIndex(to); did = true; }
+                            }
+                        }
+                    }
+                    if (!did) continue;
+                    if (only[0])
+                        for (int k = 0; k < 14; k++)
+                        {
+                            { UseState u(mine); if (auto body = ShownBody()) ShotOf(body, ShotsDir() + L"\\flip" + (back ? L"B" : L"A") + std::to_wstring(100 + k) + L".bmp"); }
+                            co_await winrt::resume_after(std::chrono::milliseconds(28));
+                            co_await ui;
+                        }
+                    co_await winrt::resume_after(std::chrono::milliseconds(170));
+                    co_await ui;
+                    {
+                        UseState u(mine);
+                        if (!g.window) co_return;
+                        EndCards();
+                        if (auto body = ShownBody())
+                        {
+                            std::wstring why;
+                            Guarded(L"flip", [&] { size_t i = 0; Node all = ReadNode(g.shownXaml, i); if (auto b = NodeNamed(all, L"PageBody")) why = Unlike(body, *b, f.name); });
+                            n++;
+                            if (!why.empty()) { bad++; Log(L"settings flip: %s: %s %d%s: WRONG: %s", page, f.name.c_str(), f.to, back ? L" back" : L"", why.c_str()); }
+                        }
+                    }
+                }
+            { UseState u(mine); Log(L"settings flip: page %s: %d changes, %d wrong", page, n, bad); then(); }
+        }
+
             // Optional fixture check: exercise the same groups Settings search indexes.
             if (GetEnvironmentVariableW(L"DBX_SETTINGS_SHOTS_EXPAND", nullptr, 0))
             {
@@ -8665,6 +9428,35 @@ namespace dbx
                     next.Tick(Here([i](auto&& s, auto&&) { s.template as<winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer>().Stop(); Guarded(L"tour", [i] { TourNext(i + 1); }); }));
                     next.Start();
                  }));
+                    if (GetEnvironmentVariableW(L"DBX_SETTINGS_FLIP", nullptr, 0))
+                    {
+                        FlipPage(Here([i] { Guarded(L"tour", [i] { TourNext(i + 1); }); }));
+                        return;
+                    }
+                    // (Tests: DBX_SETTINGS_BAR=<text's key>: the Undo bar on each page, coming, there and gone.)
+                    if (wchar_t bar[64]{}; GetEnvironmentVariableW(L"DBX_SETTINGS_BAR", bar, 64))
+                    {
+                        static const std::wstring key = bar;
+                        ShowUndoBar(key.c_str());
+                        auto watch = g.window.DispatcherQueue().CreateTimer();
+                        watch.Interval(std::chrono::milliseconds(120));
+                        g.tourTimers.push_back(watch);
+                        watch.Tick(Here([i, k = std::make_shared<int>(0), dir](auto&& s, auto&&)
+                            {
+                                auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr;
+                                auto b = UndoBarOf();
+                                if (!root || !b) return;
+                                int n = ++*k;
+                                if (n <= 3 || n == 20 || n == 40 || n == 68 || n == 74) ShotOf(root, dir + L"\\" + kPages[i].tag + L"_bar" + std::to_wstring(100 + n) + L".bmp");
+                                bool gone = b.Visibility() == mux::Visibility::Collapsed;
+                                if (!gone && n < 100) return;
+                                Log(L"settings bar: %s after %d ms", gone ? L"gone" : L"STILL THERE", n * 120);
+                                s.template as<winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer>().Stop();
+                                Guarded(L"tour", [i] { TourNext(i + 1); });
+                            }));
+                        watch.Start();
+                        return;
+                    }
             t.Start();
         }
 
@@ -8924,7 +9716,7 @@ namespace dbx
                         ReleaseClips();
                         SettingsClosed();
                     }
-                    g.window = nullptr; g.hwnd = nullptr; g.builtPage.clear(); g_sel = nullptr; g_menuPreview.reset(); g_sliders.clear(); g_colors.clear(); g_presets.clear(); g_nums.clear();
+                    g.window = nullptr; g.hwnd = nullptr; g.builtPage.clear(); g_sel = nullptr; g_menuPreview.reset(); g_sliders.clear(); g_colors.clear(); g_presets.clear(); g_nums.clear(); EndCards(false); g.gone.clear(); g.undo = {};
                     g.index.clear(); g.hits.clear(); g.shownXaml.clear(); g.lastSig.clear(); g.stringsSig.clear(); g.strs.clear(); g.strsOk = false; g.placeList.clear(); g.data = nullptr;
                     g.back.clear(); g.forward.clear();
                     // Drop the per-window theme resources and large page buffers. Let Windows
