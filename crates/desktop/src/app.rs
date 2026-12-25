@@ -5420,6 +5420,10 @@ impl App {
                         "cats": self.box_cats(b), "tabId": b.tabs.get(b.active_tab).map(|t| t.id).unwrap_or(0), "newHere": b.tabs.get(b.active_tab).map(|t| self.layout.new_items_to == Some(t.id)).unwrap_or(false) })
             })
             .collect();
+        let every = || self.layout.boxes.iter().chain(self.layout.parked.values().flat_map(|c| &c.boxes));
+        let colored = |tint: &str| !matches!(tint, "" | "off");
+        let tint_used = colored(&self.settings.icons.tint) || every().any(|b| (0..b.tabs.len()).any(|i| colored(&b.settings_for(i).tint)));
+        let blend_used = self.settings.icons.blend || every().any(|b| b.blending() == "on");
         // The screen this page is on (its size in DIPs, as the boxes' rects are) and its wallpaper.
         let desk = {
             let (w, h) = self
@@ -5501,7 +5505,9 @@ impl App {
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
             "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
-            "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active },
+            "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active,
+                // (On any page: what the strengths are for.)
+                "tintUsed": tint_used, "blendUsed": blend_used },
             "select": self.select_json(),
             "menu": self.settings.menu.settings_json(!reg::apps_use_light_theme()),
             "window": self.window_json(),
@@ -6032,6 +6038,16 @@ impl App {
                         self.send_settings(false, None);
                     }
                 }
+            }
+            // The open tab's color ("": as its box).
+            ("box", "tabColor") => {
+                let hex = val.as_str().unwrap_or("").trim_start_matches('#');
+                let color = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).map(|x| Rgba { r: (x >> 16) as u8, g: (x >> 8) as u8, b: x as u8, a: 255 });
+                self.change_layout(|l, _| {
+                    if let Some(t) = l.boxes.iter_mut().find(|b| b.id == id).and_then(|b| b.tabs.get_mut(tab_index)) {
+                        t.set_accent(color);
+                    }
+                });
             }
             ("box", "tint") | ("box", "blend") => {
                 let v = val.as_str().unwrap_or("").to_string();
@@ -10282,6 +10298,14 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_SETTINGS_SYNC => app.settings_sync(),
                     T_PRIORITY => {
                         let _ = KillTimer(Some(h), T_PRIORITY);
+                        let p = &app.paths;
+                        let dirs: Vec<std::path::PathBuf> = [p.settings.parent(), Some(&*p.layouts), p.snapshot.parent()].into_iter().flatten().map(Into::into).collect();
+                        std::thread::spawn(move || {
+                            let n = persist::sweep_tmp(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>());
+                            if n > 0 {
+                                log::info!("{n} file(s) left half written removed");
+                            }
+                        });
                         use windows::Win32::System::Threading::*;
                         let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
                     }
