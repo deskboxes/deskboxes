@@ -4402,6 +4402,7 @@ namespace dbx
             if (!image) return;
             if (!IsHex(tint) || strength <= 0)
             {
+                if (image.Source().try_as<mux::Media::Imaging::BitmapImage>()) return; // (its own colors already)
                 std::wstring uri = std::wstring(L"ms-appx:///settings/apps/") + kSampleApps[i] + L".png";
                 image.Source(mux::Media::Imaging::BitmapImage(winrt::Windows::Foundation::Uri(uri)));
                 return;
