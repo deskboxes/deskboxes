@@ -115,8 +115,9 @@ namespace dbx::widgets
             int screen = -1;           // the layer it is in
             bool live = false;
             bool pressed = false;      // the core has the left button: it went down on its background
-            bool held = false;         // it went down on a button of it, at `from` (its surface's pixels)
-            POINT from{};
+            bool control = false;      // it went down on something of the widget's own (a button, a text)
+            bool held = false;         // and on what can be dragged by: from `from` (its surface's pixels)
+            POINT from{}, at{};        // `at`: where the pointer was last
             DispatcherQueueTimer again{ nullptr }, settled{ nullptr };
             bool drawing = false, stale = false;
             uint64_t seen = 0;         // the last picture sent (a hash)
@@ -226,15 +227,23 @@ namespace dbx::widgets
 
         // ------------------------------------------------------------ the pointer
 
+        // Where the pointer is, in the core's surface. (Not the cursor's place: a finger has none.)
+        void Follow(Cell& c, muxi::PointerRoutedEventArgs const& e)
+        {
+            auto it = g_layers.find(c.screen);
+            if (it == g_layers.end()) return;
+            auto p = e.GetCurrentPoint(it->second.canvas).Position();
+            c.at = { std::lround(p.X * it->second.scale), std::lround(p.Y * it->second.scale) };
+        }
+
         // To the core's surface, as the message it would have had there.
         void Post(Cell const& c, UINT m, WPARAM w)
         {
             auto it = g_layers.find(c.screen);
             if (it == g_layers.end()) return;
-            POINT p;
-            GetCursorPos(&p);
+            POINT p = c.at;
             // (The wheel's place is on the screen, a button's in the window.)
-            if (m != WM_MOUSEWHEEL) ScreenToClient(it->second.surface, &p);
+            if (m == WM_MOUSEWHEEL) ClientToScreen(it->second.surface, &p);
             PostMessageW(it->second.surface, m, w, MAKELPARAM((short)p.x, (short)p.y));
         }
 
@@ -243,14 +252,6 @@ namespace dbx::widgets
             if (g_hover == id) return;
             g_hover = id;
             g_pipe.Write(Msg(L"hover", (double)id));
-        }
-
-        POINT InSurface(Cell const& c)
-        {
-            POINT p;
-            GetCursorPos(&p);
-            if (auto it = g_layers.find(c.screen); it != g_layers.end()) ScreenToClient(it->second.surface, &p);
-            return p;
         }
 
         // What is under the pointer takes a drag for itself (text, a slider, a switch), or not (a button:
@@ -288,6 +289,7 @@ namespace dbx::widgets
             {
                 auto c = weak.lock();
                 if (!c || !c->live) return;
+                Follow(*c, e);
                 auto p = e.GetCurrentPoint(nullptr).Properties();
                 // The core gets the foreground, for the menu host or its own window.
                 DWORD pid = 0;
@@ -297,8 +299,7 @@ namespace dbx::widgets
                 if (p.IsRightButtonPressed()) Post(*c, WM_RBUTTONDOWN, MK_RBUTTON);
                 else if (p.IsLeftButtonPressed())
                 {
-                    POINT at;
-                    GetCursorPos(&at);
+                    POINT at = c->at;
                     DWORD now = GetTickCount();
                     bool twice = g_downId == c->m.id && now - g_downAt <= GetDoubleClickTime() && abs(at.x - g_downPt.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 && abs(at.y - g_downPt.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
                     g_downAt = twice ? 0 : now; g_downPt = at; g_downId = c->m.id;
@@ -314,6 +315,7 @@ namespace dbx::widgets
             {
                 auto c = weak.lock();
                 if (!c) return;
+                Follow(*c, e);
                 if (c->pressed) { Post(*c, WM_MOUSEMOVE, MK_LBUTTON); return; }
                 // The edges resize it: the cursor says so.
                 using Shape = input::InputSystemCursorShape;
@@ -330,6 +332,7 @@ namespace dbx::widgets
             {
                 auto c = weak.lock();
                 if (!c) return;
+                Follow(*c, e);
                 auto kind = e.GetCurrentPoint(nullptr).Properties().PointerUpdateKind();
                 if (kind == input::PointerUpdateKind::RightButtonReleased) { Post(*c, WM_RBUTTONUP, 0); e.Handled(true); return; }
                 if (!c->pressed || kind != input::PointerUpdateKind::LeftButtonReleased) return;
@@ -344,9 +347,11 @@ namespace dbx::widgets
             {
                 auto c = weak.lock();
                 if (!c || !c->live || c->pressed) return;
-                c->held = e.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed() && !DragsItself(e.OriginalSource().try_as<mux::DependencyObject>(), c->grid.as<mux::DependencyObject>());
+                c->control = e.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed();
+                c->held = c->control && !DragsItself(e.OriginalSource().try_as<mux::DependencyObject>(), c->grid.as<mux::DependencyObject>());
                 if (!c->held) return;
-                c->from = InSurface(*c);
+                Follow(*c, e);
+                c->from = c->at;
                 SendPicture(c);
             })), true);
             g.AddHandler(mux::UIElement::PointerMovedEvent(), box_value(muxi::PointerEventHandler([weak](auto&& s, muxi::PointerRoutedEventArgs const& e)
@@ -355,11 +360,12 @@ namespace dbx::widgets
                 if (!c || !c->held || c->pressed) return;
                 if (!e.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()) { c->held = false; return; }
                 auto it = g_layers.find(c->screen);
-                POINT p = InSurface(*c);
+                Follow(*c, e);
+                POINT p = c->at;
                 // (As far as the core has it: `widget_move`.)
                 double slack = 4 * (it == g_layers.end() ? 1 : it->second.scale);
                 if (std::max(abs(p.x - c->from.x), abs(p.y - c->from.y)) <= slack) return;
-                c->held = false;
+                c->held = c->control = false;
                 for (auto at = e.OriginalSource().try_as<mux::DependencyObject>(); at && at != s.template try_as<mux::DependencyObject>(); at = mux::Media::VisualTreeHelper::GetParent(at))
                     if (auto u = at.try_as<mux::UIElement>()) u.ReleasePointerCaptures();
                 if (!s.template as<mux::UIElement>().CapturePointer(e.Pointer()) || it == g_layers.end()) return;
@@ -372,7 +378,8 @@ namespace dbx::widgets
                 auto c = weak.lock();
                 if (!c) return;
                 c->held = false;
-                // (After the control is done with it.)
+                // (Not after a right-click, or it would close the menu. After the control is done with it.)
+                if (!std::exchange(c->control, false)) return;
                 g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [c] { Guarded(L"the keyboard back", [&] { KeyboardBack(c); }); });
             })), true);
             // (The core's window took the pointer: it has the rest of the drag from Windows. With the
@@ -387,9 +394,19 @@ namespace dbx::widgets
             {
                 auto c = weak.lock();
                 if (!c) return;
+                Follow(*c, e);
                 auto p = e.GetCurrentPoint(nullptr).Properties();
                 if (p.IsHorizontalMouseWheel()) return;
                 Post(*c, WM_MOUSEWHEEL, MAKEWPARAM(0, (short)p.MouseWheelDelta()));
+                e.Handled(true);
+            });
+            // A finger held on it is a right-click.
+            g.RightTapped([weak](auto&&, muxi::RightTappedRoutedEventArgs const& e)
+            {
+                auto c = weak.lock();
+                if (!c || !c->live || e.PointerDeviceType() == input::PointerDeviceType::Mouse) return;
+                Post(*c, WM_RBUTTONDOWN, MK_RBUTTON);
+                Post(*c, WM_RBUTTONUP, 0);
                 e.Handled(true);
             });
             g.PointerEntered([weak](auto&&, auto&&) { if (auto c = weak.lock(); c && c->live) Hover(c->m.id); });
@@ -521,6 +538,8 @@ namespace dbx::widgets
             c->host = muxc::ContentPresenter();
             c->host.HorizontalContentAlignment(mux::HorizontalAlignment::Stretch);
             c->host.VerticalContentAlignment(mux::VerticalAlignment::Stretch);
+            // (A widget has one size, whatever Windows' text size: as the texts the core draws.)
+            c->host.IsTextScaleFactorEnabled(false);
             // (A picture is as large as what is painted: with this, always as the widget.)
             c->host.Background(mux::Media::SolidColorBrush(winrt::Microsoft::UI::Colors::Transparent()));
             auto grid = c->grid.as<muxc::Grid>();

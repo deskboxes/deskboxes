@@ -77,6 +77,15 @@ class Input(ct.Structure):
     _fields_ = [("type", wt.DWORD), ("u", Either)]
 
 
+class PointerInfo(ct.Structure):
+    _fields_ = [("type", wt.DWORD), ("id", wt.UINT), ("frame", wt.UINT), ("flags", wt.UINT), ("device", wt.HANDLE), ("hwnd", wt.HWND), ("at", wt.POINT), ("himetric", wt.POINT), ("raw", wt.POINT), ("raw_himetric", wt.POINT),
+                ("time", wt.DWORD), ("history", wt.UINT), ("data", ct.c_int32), ("keys", wt.DWORD), ("count", ct.c_uint64), ("change", ct.c_int)]
+
+
+class TouchInfo(ct.Structure):
+    _fields_ = [("p", PointerInfo), ("flags", wt.UINT), ("mask", wt.UINT), ("contact", wt.RECT), ("raw", wt.RECT), ("angle", wt.UINT), ("pressure", wt.UINT)]
+
+
 u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wt.POINT], wt.HWND
 u.GetForegroundWindow.restype = wt.HWND
 
@@ -252,6 +261,16 @@ class App:
     def click(self, x, y, down=2):
         self.press(x, y, down)
         self.button(down * 2)
+
+    def finger(self, x, y, how):
+        """A finger touches ("down"), moves ("move") or leaves ("up") the window at `x`, `y`."""
+        if how == "down":
+            assert self.ours(x, y), f"another program's window is at {x},{y}"
+        t = TouchInfo()
+        t.p.type, t.p.at = 2, self.on_screen(x, y)
+        t.p.flags = {"down": 0x10000 | 2 | 4, "move": 0x20000 | 2 | 4, "up": 0x40000}[how]
+        assert u.InjectTouchInput(1, ct.byref(t)), ct.get_last_error()
+        time.sleep(0.02)
 
     def keys(self, *vks):
         """Each pressed and let go; a tuple: held together."""
@@ -781,6 +800,39 @@ def real_button_drag():
         a.close()
 
 
+def real_touch():
+    """With a finger: a tap clicks, a drag moves it, held it opens the menu."""
+    assert u.InitializeTouchInjection(1, 3), ct.get_last_error()
+    a = App([widget(n="4", text="Hello")])
+    try:
+        settled(a)
+        a.to(700, 500)                          # the mouse is elsewhere
+        a.finger(96, 102, "down"), a.finger(96, 102, "up")
+        saved(a, "n", "5")
+        a.finger(300, 60, "down")
+        for i in range(1, 25):
+            a.finger(300 + i * 8, 60 + i * 8, "move")
+        a.shot("real-touch")
+        a.finger(300 + 24 * 8, 60 + 24 * 8, "up")
+        time.sleep(1.6)
+        w = a.layout()["widgets"][0]["rect"]
+        print(f"   let go at {w['x']:.0f},{w['y']:.0f}")
+        assert w["x"] > 150 and w["y"] > 150, "it did not move"
+        x, y = w["x"], w["y"]
+        settled(a, x + 200, y + 100, "live where it was let go")
+        a.finger(x + 260, y + 20, "down")
+        for _ in range(60):
+            a.finger(x + 260, y + 20, "move")
+        a.finger(x + 260, y + 20, "up")
+        a.wait(a.shown_menu, "the menu", 4)
+        w = a.layout()["widgets"][0]["rect"]
+        assert (w["x"], w["y"]) == (x, y), "it moved while held"
+        a.keys(0x1B)
+        time.sleep(0.4)
+    finally:
+        a.close()
+
+
 def real_keyboard():
     """After a click on a button the keyboard is the desktop's; in a text it stays there."""
     a = App([widget(n="4", text="Hello")], [box()])
@@ -870,6 +922,13 @@ def real_menu():
         a.keys(0x1B)
         time.sleep(0.5)
         settled(a)
+        # And on its button, right after a click on it.
+        a.click(96, 102)
+        a.click(96, 102, 8)
+        time.sleep(1.2)
+        assert a.shown_menu(), "no menu over its button"
+        a.keys(0x1B)
+        time.sleep(0.4)
     finally:
         a.close()
 
