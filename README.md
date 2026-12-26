@@ -60,7 +60,7 @@ Give each box its own color, transparency and blur. Or let the icons take on you
 
 ## Widgets on your wallpaper
 
-Clock, calendar, weather, photos, stocks, notes, to-do list, system monitor and now playing. The 0.2.0 beta adds quick controls, clipboard history, screen time, AI usage and GitHub.
+Clock, calendar, weather, photos, stocks, notes, to-do list, system monitor, now playing, quick controls, clipboard history, screen time, AI usage and GitHub.
 
 <p align="center">
   <picture><source media="(prefers-color-scheme: light)" srcset="docs/media/widgets_l.jpg"><img src="docs/media/widgets.jpg" alt="A clock, a sticky note, a calendar and a to-do list on the wallpaper" width="900"></picture>
@@ -73,6 +73,7 @@ Clock, calendar, weather, photos, stocks, notes, to-do list, system monitor and 
 - **Several monitors:** boxes and pages on every screen
 - **Undo:** Ctrl+Z for moved boxes, and for moved, renamed and deleted files
 - **Saved layouts:** go back to one you saved, or to any of the last seven days
+- **Preview:** select an icon and press Space to see the file without opening it
 - **Hide all:** double-click the desktop to see only the wallpaper
 - **Privacy mode:** hide names and pictures when someone is looking
 
@@ -89,7 +90,7 @@ Windows asks for administrator permission once, to add **Turn on Deskboxes** to 
 > [!NOTE]
 > The installer isn't code-signed yet, so Windows may warn you. Choose **More info › Run anyway**. Each [release](https://github.com/deskboxes/deskboxes/releases/latest) lists the SHA-256 hash to check your download against.
 
-**Want the 0.2.0 beta?** Turn on **Settings › Updates › Get beta versions**. Betas are unfinished and always send a daily ping with crash counts.
+**Want new features early?** Turn on **Settings › Updates › Get beta versions**. Betas are unfinished and always send a daily ping with crash counts.
 
 <details>
 <summary><b>Turn off, uninstall, or bring the Windows icons back</b></summary>
