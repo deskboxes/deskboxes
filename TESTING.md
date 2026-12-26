@@ -143,6 +143,14 @@ python tools\checks\winui.py
 python tools\checks\winui.py --seen
 ```
 
+On your own desktop, with made-up files and the installed Deskboxes ended meanwhile (read "Safety first"):
+clicks, a drag, Win+D, a program behind the icons, memory and processor time at rest; with `--explorer` also an
+Explorer restart.
+
+```powershell
+python tools\checks\winui_desktop.py
+```
+
 Fuzzing (`tools\fuzz.ps1`): what Deskboxes reads from outside, changed at random millions of times — layout,
 settings, export and snapshot files, web answers, what is typed, file names, the installer's payload, and how a music player tells where the song is. Checked:
 no crash, no endless loop, no absurd use of memory, and what each target promises (what is saved is read back

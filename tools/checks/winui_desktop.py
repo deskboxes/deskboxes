@@ -72,6 +72,39 @@ def usage(pid):
     return m.private_ws / 2 ** 20, m.private / 2 ** 20, sum((x.dwHighDateTime << 32 | x.dwLowDateTime) / 1e7 for x in f[2:])
 
 
+# A program that moves behind the icons, as Wallpaper Engine puts its window there. (Explorer may go on
+# drawing its own wallpaper over it: then only the order of the windows and the clicks are checked.)
+WALLPAPER = """
+import ctypes, tkinter, time
+u = ctypes.windll.user32
+u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+r = tkinter.Tk()
+r.overrideredirect(True)
+w, h = r.winfo_screenwidth(), r.winfo_screenheight()
+c = tkinter.Canvas(r, width=w, height=h, bg="#203040", highlightthickness=0)
+c.pack()
+bars = [c.create_rectangle(0, 0, 0, 0, fill=f, width=0) for f in ("#ff8040", "#40c0ff", "#a0ff60")]
+r.geometry(f"{w}x{h}+0+0")
+r.update()
+top = u.GetAncestor(r.winfo_id(), 2)
+p = u.FindWindowW("Progman", None)
+u.SetParent(top, p)
+u.SetWindowLongW(top, -16, u.GetWindowLongW(top, -16) & 0x7FFFFFFF | 0x40000000)
+u.SetWindowLongW(top, -20, u.GetWindowLongW(top, -20) | 0x80000)   # (layered, or nothing of it is seen there)
+u.SetLayeredWindowAttributes(top, 0, 255, 2)
+u.SetWindowPos(top, u.FindWindowExW(p, None, "SHELLDLL_DefView", None), 0, 0, w, h, 0x50)
+def go():
+    t = time.time() * 200
+    for i, b in enumerate(bars):
+        x = (t + i * w / 3) % w
+        c.coords(b, x, 0, x + 160, h)
+    r.after(33, go)
+go()
+r.after(20000, r.destroy)
+r.mainloop()
+"""
+
+
 def front():
     return t.text_of(u.GetClassNameW, u.GetForegroundWindow() or 0)
 
@@ -117,6 +150,24 @@ def main():
         time.sleep(0.6)
         a.wait(lambda: a.live_at(450, 100), "live after Win+D", 5)
         a.screen("desktop-2", (0, 0, 1060, 900))
+        # Over a live wallpaper: the desktop goes over it, and the widgets over that.
+        moving = subprocess.Popen([sys.executable, "-c", WALLPAPER])
+        try:
+            a.wait(lambda: "live wallpaper: Tk" in a.log(), "the live wallpaper seen", 12)
+            time.sleep(2.5)
+            assert a.live_at(450, 100) and a.ours(560, 60), "the widget is not on top of the live wallpaper"
+            a.screen("desktop-live-1", (0, 0, 1060, 900))
+            a.click(96 + 360, 102)
+            t.saved(a, "n", "1", 2)
+            a.screen("desktop-live-2", (0, 0, 1060, 900))
+        finally:
+            moving.kill()
+        a.wait(lambda: a.log().count("live wallpaper: none"), "the live wallpaper gone", 12)
+        time.sleep(1)
+        a.wait(lambda: a.live_at(450, 100), "live after it", 5)
+        a.click(96 + 360, 102)
+        t.saved(a, "n", "2", 2)
+        print("   over a live wallpaper and after it: live, and takes clicks")
         # At rest.
         time.sleep(14)
         host = a.widget_host()
@@ -140,9 +191,10 @@ def main():
             show_desktop(True)
             a.screen("desktop-3", (0, 0, 1060, 900))
             a.click(96 + 360, 102)
-            t.saved(a, "n", "1", 2)
+            t.saved(a, "n", "3", 2)
         a.close(keep=True)
         log = a.log() + a.host_log()
+        assert "live wallpaper: Microsoft" not in log, "the widgets' layer was taken for a live wallpaper"
         print("   log:", *[l for l in log.splitlines() if " WARN " in l or " ERROR " in l][:12], sep="\n     ")
     finally:
         if sys.exc_info()[0] and a:

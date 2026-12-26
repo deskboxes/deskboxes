@@ -741,12 +741,21 @@ surface is drawn under its children.
 - WinUI takes no window that is another program's child. The layer is made on its own and moved to the desktop
   once WinUI is in it.
 - Its clear background is set after its content. Before that, WinUI crashes.
+- WinUI's own window in it is as large as the screen: `live.rs` leaves out what is in a Deskboxes window, or it
+  would take it for a live wallpaper.
+- Text does not follow Windows' text size, as the core's does not: a widget has one size.
 - When Explorer ends, the layer is gone without a message. The core tells of the new place (`layers`).
 
 **The pointer.** A control on a widget takes its own clicks. What the widget's background gets is posted to the
 core's surface as the window message it would have had there: presses, moves with the button down, right-clicks,
-the wheel. The core's own code does the rest. When files are dragged over a widget, the layer goes out of the
-way and the core's surface takes them.
+the wheel. The core's own code does the rest. Its place comes from the event, not from the cursor, so a finger
+works too, and one held on a widget is a right-click. When files are dragged over a widget, the layer goes out
+of the way and the core's surface takes them.
+
+- A button held and moved 4 DIPs drags the widget and is not clicked. Text, sliders, switches and scroll bars
+  keep their drags.
+- After a click the keyboard goes back to the core's surface, unless a text is being typed or a menu is open.
+- While the boxes are above the windows, no widget is live on the desktop behind them.
 
 **Messages** (a pipe of its own, framed as in §11):
 
@@ -762,12 +771,12 @@ way and the core's surface takes them.
 | host→core | `placed` | `rev`: that `place` is on screen |
 | host→core | `picture` | `id`, `size`, `w`, `h`, `px` (premultiplied BGRA, base64) |
 | host→core | `hover`, `files` | the widget pointed at (0: none); files are dragged over one |
-| host→core | `act` | `act: "opt"`, `key`, `value`: an option set in the widget |
+| host→core | `act` | `act: "opt"`: an option set in the widget; `"do"`: something asked for (connect a device); `key`, `value` |
 
 **When it fails.** Ended by itself, it is started again at once, at most five times a minute. It counts as hung
 when Windows says so twice in a row, 3 s apart, or when a `place` is not on screen after 5 s, and is replaced.
 Betas count both (`crashes-widgets`). Nothing looks at it while no widget is live.
 
 **A new kind** has a `View` (`shellhost/widgets/View.h`), its name in `MakeView` and in `WINUI_KINDS`, and its data
-in the core. Its controls stay 6 DIPs and more off the edges, which resize it. Kind `sample` is for tests only.
-`deskboxes-shellhost.exe --widget-picture KIND --out FILE` makes its picture for the gallery.
+in the core, told by `wui_data`. Its controls stay 6 DIPs and more off the edges, which resize it. Kind `sample` is for tests only.
+`deskboxes-shellhost.exe --widget-picture KIND --out FILE` makes its picture for the gallery (`tools/art/gallery.py`, `WINUI`).
