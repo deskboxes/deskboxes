@@ -756,33 +756,44 @@ fn enabled(n: &Playing, part: Part) -> bool {
 }
 
 fn draw_icon(dc: &Dc, factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory1, part: Part, playing: bool, at: (f32, f32), s: f32, scale: f32, color: Color) -> r::R<()> {
+    // (All of it on whole pixels: at this size a bar between two of them looks bent.)
     let (x, y) = at;
-    let pill = |left, right, top, bottom| {
-        r::fill_round(dc, r::rect(x + left * s, y + top * s, (right - left) * s, (bottom - top) * s), s * 0.09, color)
+    let snap = |d: f32| (d * scale).round() / scale;
+    let some = |d: f32| snap(d).max(1.0 / scale);
+    // (As tall as it can be with its middle right at `y`.)
+    let high = |d: f32| {
+        let n = (d * scale).round().max(1.0);
+        let off = (y * scale - n / 2.0).fract().abs();
+        (if (0.25..0.75).contains(&off) { n + 1.0 } else { n }) / scale
     };
-    let triangle = |a: f32, b: f32| {
-        let path = gfx::polyline(factory, &[(x + a * s, y - 0.54 * s), (x + b * s, y), (x + a * s, y + 0.54 * s)], true)?;
+    let (tall, play) = (high(s * 1.12), high(s * 1.04));
+    let top = snap(y - tall / 2.0);
+    let bar = |left: f32, width: f32| r::fill_rect(dc, r::rect(left, top, width, tall), color);
+    // Its flat side at `flat`, its tip at `tip`, `h` tall.
+    let triangle = |flat: f32, tip: f32, h: f32| {
+        let top = snap(y - h / 2.0);
+        let path = gfx::polyline(factory, &[(flat, top), (tip, top + h / 2.0), (flat, top + h)], true)?;
         gfx::fill_c(dc, &path, color)
     };
+    let (thin, wide) = (some(s * 0.22), some(s * 0.94));
+    // (The bar and the triangle, in the middle together.)
+    let left = snap(x - (thin + wide) / 2.0);
     match part {
         Part::Play if playing => {
-            let snap = |d: f32| (d * scale).round() / scale;
-            let width = snap(s * 0.35).max(1.0 / scale);
-            let gap = snap(s * 0.30).max(1.0 / scale);
-            let height = snap(s * 1.14);
+            let (width, gap) = (some(s * 0.35), some(s * 0.30));
             let left = snap(x - width - gap / 2.0);
-            let top = snap(y - height / 2.0);
-            r::fill_rect(dc, r::rect(left, top, width, height), color)?;
-            r::fill_rect(dc, r::rect(left + width + gap, top, width, height), color)
+            bar(left, width)?;
+            bar(left + width + gap, width)
         }
-        Part::Play => triangle(-0.37, 0.67),
+        // (A little to the right: its weight is on the left.)
+        Part::Play => triangle(snap(x - 0.37 * s), snap(x - 0.37 * s) + play, play),
         Part::Prev => {
-            pill(-0.66, -0.46, -0.56, 0.56)?;
-            triangle(0.52, -0.48)
+            bar(left, thin)?;
+            triangle(left + thin + wide, left + thin, tall)
         }
         Part::Next => {
-            pill(0.46, 0.66, -0.56, 0.56)?;
-            triangle(-0.52, 0.48)
+            bar(left + wide, thin)?;
+            triangle(left, left + wide, tall)
         }
         _ => Ok(()),
     }
