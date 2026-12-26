@@ -48,7 +48,7 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop â
 | Quick controls | Volume, the sound output, brightness, dark mode and USB drives |
 | Clipboard history | Recent text, images and files you copied, kept in memory only, with an optional shortcut to search and paste them |
 | Screen time | Active time per app over the last seven days, counted on your PC |
-| Bluetooth | Your paired devices, which are connected and their battery, as a list or tiles; headphones and speakers connect and disconnect with a click |
+| Bluetooth (in the 0.3.0 betas) | Your paired devices, which are connected and their battery, as a list or tiles; headphones and speakers connect and disconnect with a click |
 | AI usage | How much of your Claude and Codex usage limits is left (the ones you are signed in to on this PC) |
 | GitHub | Unread notifications and your contributions, with your own token |
 
