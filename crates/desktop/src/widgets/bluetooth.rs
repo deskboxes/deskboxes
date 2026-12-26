@@ -1,5 +1,5 @@
 //! The Bluetooth widget's data: the paired devices, which are connected, their battery, and connecting
-//! and disconnecting headphones and speakers. WinUI draws it (shellhost/widgets/Bluetooth.cpp).
+//! and disconnecting headphones and speakers. How it looks: `bluetooth/view.rs`.
 //!
 //! A thread of its own while a Bluetooth widget is there. Windows tells it what changes (two device
 //! watchers, one for each kind of Bluetooth, and the radio); only the battery is asked for, now and
@@ -11,6 +11,8 @@
 //! Windows has no way for an app to connect any device. Sound devices can be asked to
 //! (`KSPROPERTY_ONESHOT_RECONNECT`, what Windows' own Connect button does); a mouse, a keyboard or a
 //! controller connects by itself once it is on, and nothing here offers it.
+
+mod view;
 
 use super::data::{post_widget, Got};
 use serde_json::{json, Value};
@@ -129,6 +131,7 @@ pub(super) struct State {
     ask: Option<Sender<Told>>,
     gen: u64,
     pub now: Snapshot,
+    marks: Vec<view::Mark>,
 }
 
 impl State {
@@ -149,16 +152,12 @@ impl State {
         } else if let Some(a) = self.ask.take_if(|_| !present) {
             let _ = a.send(Told::Stop);
             self.gen += 1;
-            self.now = Snapshot::default();
+            (self.now, self.marks) = Default::default();
         }
     }
 
-    pub fn got(&mut self, gen: u64, s: Snapshot) -> bool {
-        if gen != self.gen || self.now == s {
-            return false;
-        }
-        self.now = s;
-        true
+    fn fresh(&self, gen: u64, s: &Snapshot) -> bool {
+        gen == self.gen && self.now != *s
     }
 
     pub fn ask(&self, what: Do) {
@@ -248,13 +247,18 @@ fn found(d: &DeviceInformation, le: bool) -> Option<Found> {
     let kind = if le { kind_le(number(&p, WANTED[5]).unwrap_or(0)) } else { kind_classic(number(&p, WANTED[3]).unwrap_or(0), number(&p, WANTED[4]).unwrap_or(0)) };
     Some(Found {
         id: d.Id().ok()?.to_string(),
-        name: d.Name().map(|n| n.to_string()).unwrap_or_default(),
+        name: d.Name().map(|n| own_name(&n.to_string())).unwrap_or_default(),
         le,
         address: address.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase(),
         container: value(&p, WANTED[1]).and_then(|v| v.GetGuid().ok()),
         kind,
         connected: value(&p, CONNECTED).and_then(|v| v.GetBoolean().ok()).unwrap_or(false),
     })
+}
+
+/// AirPods and others of Apple's add " - Find My" to the name they were given.
+fn own_name(s: &str) -> String {
+    s.strip_suffix(" - Find My").unwrap_or(s).to_string()
 }
 
 /// What a device says it is (the Bluetooth class of device: its major and minor part).
@@ -670,6 +674,7 @@ mod tests {
 
     #[test]
     fn what_devices_say_they_are() {
+        assert_eq!([own_name("Ann's AirPods - Find My"), own_name("Find My"), own_name("Mouse")], ["Ann's AirPods", "Find My", "Mouse"]);
         assert_eq!([kind_classic(4, 6), kind_classic(4, 1), kind_classic(4, 5), kind_classic(5, 0x20), kind_classic(5, 0x10), kind_classic(5, 2), kind_classic(2, 3)], ["headphones", "headphones", "speaker", "mouse", "keyboard", "gamepad", "phone"]);
         assert_eq!([kind_le(962), kind_le(961), kind_le(964), kind_le(0x0941), kind_le(192), kind_le(0)], ["mouse", "keyboard", "gamepad", "headphones", "watch", ""]);
     }

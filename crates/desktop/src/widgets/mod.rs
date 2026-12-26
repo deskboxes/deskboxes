@@ -151,6 +151,8 @@ pub enum Part {
     Slider(controls::Slider),
     Clip(u64, bool),
     Drive(u64),
+    /// A Bluetooth device to connect or disconnect.
+    Device(u64),
     /// A sound output to choose.
     Output(u64),
     Notify(u64),
@@ -505,7 +507,7 @@ pub fn widget_radius(w: &Widget) -> f32 {
 /// How far the widgets laid out from their edges (a heading 12 DIPs in, rows under it) move in
 /// from a round corner: nothing at Windows' 8, more as the corners grow (14 at the most).
 pub(super) fn corner_inset(w: &Widget) -> f32 {
-    if !matches!(w.kind.as_str(), "ai" | "controls" | "clipboard" | "screentime" | "github") {
+    if !matches!(w.kind.as_str(), "ai" | "bluetooth" | "controls" | "clipboard" | "screentime" | "github") {
         return 0.0;
     }
     (widget_radius(w) * 0.45 - 4.0).clamp(0.0, 14.0)
@@ -1026,6 +1028,7 @@ impl App {
             "stocks" => self.paint_stocks(dc, w, rc, look),
             "ai" => self.paint_ai(dc, w, rc, look),
             "controls" => self.paint_controls(dc, w, rc, look),
+            "bluetooth" => self.paint_bluetooth(dc, w, rc, look),
             "clipboard" => self.paint_clip(dc, w, rc, look),
             "screentime" => self.paint_screentime(dc, w, rc, look),
             "github" => self.paint_github(dc, w, rc, look),
@@ -1073,6 +1076,7 @@ impl App {
             "ai" => format!("{}:{}", n.h, n.mi),
             "clipboard" => format!("{}|{at}|{}", self.clip_hidden(), self.clip_sig(w.id)),
             "controls" => format!("{}|{at}", n.day()),
+            "bluetooth" => format!("{at}|{:.2}", self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "weather" => format!("{}|{}", n.day(), self.hides_place()),
             "todo" => format!("{}|{at}|{:?}", n.day(), self.editing(w.id)),
             "notes" => {
@@ -1160,6 +1164,7 @@ impl App {
             "stocks" => self.stocks_parts(w, rc),
             "ai" => self.ai_parts(w, rc),
             "controls" => self.controls_parts(w, rc),
+            "bluetooth" => self.bluetooth_parts(w, rc),
             "clipboard" => self.clip_parts(w, rc),
             "github" => self.github_parts(rc),
             "weather" => self.weather_parts(w, rc),
@@ -1368,6 +1373,7 @@ impl App {
             "media" => return self.media_click(part),
             "ai" => return self.ai_click(w, part),
             "controls" => return self.controls_click(w, part),
+            "bluetooth" => return self.bluetooth_click(part),
             "clipboard" => return self.clip_click(part),
             "github" => return self.github_click(w, part),
             _ => {}
@@ -1421,7 +1427,7 @@ impl App {
             ("todo" | "media", Some(p)) => self.widget_click(w, p),
             ("todo" | "media", None) => {}
             ("system", _) => system::task_manager(),
-            ("ai" | "clipboard" | "github" | "controls", Some(_)) => {}
+            ("ai" | "bluetooth" | "clipboard" | "github" | "controls", Some(_)) => {}
             _ => self.widget_customize(w.id),
         }
     }
@@ -1460,6 +1466,7 @@ impl App {
                 }
             }
             "controls" if self.controls_wheel(&w, notches) => {}
+            "bluetooth" if self.bluetooth_wheel(&w, notches) => {}
             "clipboard" if self.clip_wheel(&w, notches) => {}
             "todo" if self.todo_wheel(w.id, notches) => {}
             "media" if self.lyrics_wheel(&w, notches) => {}
@@ -2408,10 +2415,8 @@ impl App {
             }
             Got::GithubToken(gen, token) => return self.github_token_got(gen, token),
             Got::Bluetooth(gen, s) => {
-                if self.wid.bluetooth.got(gen, s) {
-                    self.wui_data("bluetooth");
-                }
-                return;
+                if !self.bluetooth_got(gen, s) { return; }
+                WidgetUpdate::Kind("bluetooth")
             }
         };
         self.damage_reply(changed);

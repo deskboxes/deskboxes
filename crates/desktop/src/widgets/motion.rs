@@ -7,7 +7,7 @@ use std::time::Instant;
 
 #[derive(Clone, Copy)]
 pub(super) struct Tween {
-    from: f32,
+    pub from: f32,
     pub to: f32,
     start: Instant,
     seconds: f32,

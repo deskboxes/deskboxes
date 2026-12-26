@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The kinds drawn there. ("sample" is for tests: no gallery has it.)
-const WINUI_KINDS: [&str; 2] = ["bluetooth", "sample"];
+const WINUI_KINDS: [&str; 1] = ["sample"];
 /// The texts on them (`widget_text`).
 const TEXTS: [&str; 15] = [
     "wBluetooth", "wBtConnected", "wBtNot", "wBtConnecting", "wBtDisconnecting", "wBtFailed", "wBtConnect", "wBtDisconnect", "wBtWake", "wBtOff", "wBtTurnOn", "wBtNone", "wBtAdd", "wBtMissing", "wBtBattery",

@@ -800,9 +800,14 @@ impl App {
 
     /// The same where it is on the screen.
     pub(crate) fn widget_track(&self, id: u32) -> Option<Track> {
-        let w = self.widget_by_id(id).filter(|w| w.kind == "clipboard")?;
+        let w = self.widget_by_id(id)?;
         let at = super::inner(w, self.widget_rect(w));
-        let t = self.clip_track(w, Rect::new(0.0, 0.0, at.w, at.h))?;
+        let rc = Rect::new(0.0, 0.0, at.w, at.h);
+        let t = match w.kind.as_str() {
+            "clipboard" => self.clip_track(w, rc)?,
+            "bluetooth" => self.bluetooth_track(w, rc)?,
+            _ => return None,
+        };
         Some(Track { zone: t.zone.offset(at.x, at.y), y: t.y + at.y, edge: t.edge + at.x, ..t })
     }
 
@@ -926,12 +931,15 @@ impl App {
 
     /// What an icon without words does: its tooltip.
     pub(crate) fn widget_tip(&self, id: u32, part: Part) -> Option<&'static str> {
-        self.widget_by_id(id).filter(|w| w.kind == "clipboard")?;
-        match part {
-            Part::Tool(0) => Some(self.widget_label("wClearClipboard")),
-            Part::Tool(1) => Some(self.widget_label("wClipFind")),
-            _ => None,
-        }
+        let on = self.wid.bluetooth.now.power == super::bluetooth::Power::On;
+        let key = match (self.widget_by_id(id)?.kind.as_str(), part) {
+            ("clipboard", Part::Tool(0)) => "wClearClipboard",
+            ("clipboard", Part::Tool(1)) => "wClipFind",
+            ("bluetooth", Part::Tool(0)) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
+            ("bluetooth", Part::Tool(1)) => "wBtAdd",
+            _ => return None,
+        };
+        Some(self.widget_label(key))
     }
 
     /// Clear the history, pinned items too: asked first, as there is no way back.
