@@ -6410,7 +6410,6 @@ impl App {
         if !locks.tabs {
             if tab_click {
                 push(json!({ "id": "dbx.detachtab", "text": t(l, S::SplitTab), "glyph": "\u{E8A7}", "placement": "top" }));
-                push(json!({ "id": "dbx.removetab", "text": t(l, S::RemoveTab), "glyph": "\u{E711}", "placement": "top" }));
             } else {
                 push(json!({ "id": "dbx.addtab", "text": t(l, S::AddTab), "glyph": "\u{E710}", "placement": "top" }));
             }
@@ -6419,7 +6418,9 @@ impl App {
             push(json!({ "id": "dbx.folderexplore", "text": t(l, S::FolderOpenExplorer), "glyph": "\u{EC50}", "placement": "top" }));
         }
         push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": locks.position && locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
-        push(json!({ "id": "dbx.removebox", "text": t(l, if b.tabs.len() > 1 { S::RemoveBoxGroup } else { S::RemoveBoxShort }), "glyph": "\u{E74D}", "placement": "top" }));
+        if let Some(v) = remove_entry(l, b, at_tab, locks.tabs, self.hides_titles()) {
+            push(v);
+        }
         push(json!({ "id": "dbx.boxsettings", "text": t(l, S::BoxSettingsDots), "glyph": Self::SETTINGS_GLYPH, "placement": "top" }));
         push(json!({ "separator": true, "placement": "top" }));
         top
@@ -10634,6 +10635,65 @@ pub(crate) fn tidy_menu(v: Vec<Value>) -> Vec<Value> {
         out.pop();
     }
     out
+}
+
+/// "Remove [title]" in a box's menu. In a group: only the box whose tab was clicked, else the one
+/// shown, never the whole group. A title that is empty, hidden or long is left out ("Remove box").
+fn remove_entry(l: Lang, b: &BoxModel, at_tab: Option<usize>, tabs_locked: bool, hide_title: bool) -> Option<Value> {
+    const LONGEST: usize = 32;
+    let grouped = b.tabs.len() > 1;
+    if grouped && tabs_locked {
+        return None;
+    }
+    let title = b.tabs.get(at_tab.unwrap_or(b.active_tab)).map(|t| t.title.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let text = if hide_title || title.is_empty() || title.chars().count() > LONGEST {
+        t(l, S::RemoveBoxShort).to_string()
+    } else {
+        // (One & in a menu marks its shortcut key; two are the character.)
+        t(l, S::RemoveNamed).replace("{name}", &title.replace('&', "&&"))
+    };
+    Some(json!({ "id": if grouped { "dbx.removetab" } else { "dbx.removebox" }, "text": text, "glyph": "\u{E74D}", "placement": "top" }))
+}
+
+#[cfg(test)]
+mod remove_entry_tests {
+    use super::*;
+
+    fn a_box(titles: &[&str]) -> BoxModel {
+        let mut l = MonitorLayout::default();
+        let id = layout::create_box(&mut l, Rect::new(0.0, 0.0, 300.0, 200.0), titles[0], BoxStyle::default());
+        for title in &titles[1..] {
+            layout::add_tab(&mut l, id, title, BoxStyle::default());
+        }
+        l.boxes.remove(0)
+    }
+
+    fn entry(b: &BoxModel, at_tab: Option<usize>) -> (String, String) {
+        let v = remove_entry(Lang::En, b, at_tab, false, false).unwrap();
+        assert_eq!(v["glyph"], "\u{E74D}");
+        (v["id"].as_str().unwrap().into(), v["text"].as_str().unwrap().into())
+    }
+
+    #[test]
+    fn only_the_box_clicked_is_removed() {
+        assert_eq!(entry(&a_box(&["Projects"]), None), ("dbx.removebox".into(), "Remove Projects".into()));
+        let group = a_box(&["Projects", "Games"]);
+        assert_eq!(entry(&group, Some(0)), ("dbx.removetab".into(), "Remove Projects".into()));
+        assert_eq!(entry(&group, None), ("dbx.removetab".into(), "Remove Games".into()));
+        assert!(remove_entry(Lang::En, &group, Some(0), true, false).is_none());
+        assert!(remove_entry(Lang::En, &a_box(&["Projects"]), None, true, false).is_some());
+    }
+
+    #[test]
+    fn a_title_that_cannot_be_shown_is_left_out() {
+        let text = |title: &str| entry(&a_box(&[title]), None).1;
+        assert_eq!(text("R&D"), "Remove R&&D");
+        assert_eq!(text("  "), "Remove box");
+        assert_eq!(text(&"a".repeat(32)), format!("Remove {}", "a".repeat(32)));
+        assert_eq!(text(&"a".repeat(33)), "Remove box");
+        assert_eq!(remove_entry(Lang::En, &a_box(&["Projects"]), None, false, true).unwrap()["text"], "Remove box");
+        assert_eq!(remove_entry(Lang::Pl, &a_box(&["Projekty"]), None, false, false).unwrap()["text"], "Usuń Projekty");
+    }
 }
 
 #[cfg(test)]
