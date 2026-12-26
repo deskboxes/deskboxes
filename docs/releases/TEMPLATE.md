@@ -1,4 +1,4 @@
-One sentence on what this release is about.
+One sentence that names the two or three things people get.
 
 %BETA%
 
@@ -9,6 +9,10 @@ One sentence on what this release is about.
 ## Improved
 
 - What works better
+
+## Changed
+
+- What will surprise people who update: an option that moved, a new default
 
 ## Fixed
 
@@ -27,7 +31,9 @@ Writing these notes:
   "Choose when menus open".
 - Known issues are only what people run into in normal use, not rare cases.
 - A regular version compares with the last regular version: no bugs that only its betas had.
-- Numbers say what they are and when: "60% less processor time while idle".
+- Numbers are measured, and say what they are and when: "60% less processor time while idle". Give
+  before and after when you have both: "0.4 seconds instead of 1.5".
+- Go through every commit since the last release, and confirm each line in the source.
 - Credit outside contributors: "in #123 by @name".
 - In a beta, replace %BETA% with the note from the last beta's file. Otherwise remove it.
 - tools\release.ps1 adds the installer's SHA-256 at the end; don't write it here.
