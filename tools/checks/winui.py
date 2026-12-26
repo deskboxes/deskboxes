@@ -225,9 +225,17 @@ class App:
         return p
 
     def to(self, x, y):
-        p = self.on_screen(x, y)
-        u.SetCursorPos(p.x, p.y)
-        time.sleep(0.03)
+        """The pointer goes there, as a hand moves it: a few steps, each a real movement."""
+        p, now = self.on_screen(x, y), wt.POINT()
+        u.GetCursorPos(ct.byref(now))
+        w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+        for i in range(1, 5):
+            px, py = now.x + (p.x - now.x) * i // 4, now.y + (p.y - now.y) * i // 4
+            i = (Input * 1)()
+            i[0].type, i[0].u.m.flags = 0, 0x8001
+            i[0].u.m.dx, i[0].u.m.dy = (px * 65536 + 32768) // w, (py * 65536 + 32768) // h
+            u.SendInput(1, i, ct.sizeof(Input))
+            time.sleep(0.008)
 
     def button(self, flag, data=0):
         """2 and 4: left down and up; 8 and 16: right; 0x800: the wheel by `data`."""
@@ -635,6 +643,23 @@ def part_bluetooth():
             a.close()
 
 
+def part_settings():
+    """The Bluetooth widget in Settings: its own page, the gallery and what privacy mode hides."""
+    for lang, size in (("en", "m"), ("pl", "s")):
+        to = OUT / f"settings-{lang}"
+        shutil.rmtree(to, ignore_errors=True)
+        to.mkdir()
+        a = App([widget(1, 40, 40, size, "bluetooth")], settings={"language": lang}, extra=["--open-settings"],
+                env={"DBX_BLUETOOTH": str(bluetooth()), "DBX_SETTINGS_SHOTS": str(to), "DBX_SETTINGS_SHOTS_PAGES": "widgetsettings,gallery,privacy"})
+        try:
+            a.wait(lambda: "settings tour: done" in a.host_log(), "the pictures", 40)
+            for p in to.glob("*.bmp"):
+                Image.open(p).convert("RGB").save(p.with_suffix(".png"))
+                p.unlink()
+        finally:
+            a.close()
+
+
 def part_many():
     """Ten widgets of all sizes, light: all live, all at their places."""
     ws = [widget(id=i + 1, x=30 + (i % 4) * 360, y=30 + (i // 4) * 190, size="s" if i % 3 == 2 else "m", n=str(i)) for i in range(10)]
@@ -721,6 +746,91 @@ def real_drag():
         a.close()
 
 
+def real_button_drag():
+    """Dragged by one of its buttons: it moves, and the button is not clicked. A slip of 2 pixels is a click."""
+    a = App([widget(n="4", text="Hello")])
+    try:
+        settled(a)
+        a.press(96, 102)
+        a.to(98, 102)
+        a.button(4)
+        saved(a, "n", "5")
+        a.press(96, 102)
+        missing = []
+        for i in range(1, 25):
+            a.to(96 + i * 8, 102 + i * 8)
+            missing += [] if find_button(a.shot()) else [i]
+        a.shot("real-button-drag")
+        a.button(4)
+        time.sleep(1.6)
+        w = a.layout()["widgets"][0]
+        print(f"   let go at {w['rect']['x']:.0f},{w['rect']['y']:.0f}; frames without contents {missing}")
+        assert w["rect"]["x"] > 150 and w["rect"]["y"] > 150, "it did not move"
+        assert w["opts"]["n"] == "5", "it was clicked too"
+        assert not missing
+        # Text is selected by a drag, as anywhere.
+        x, y = w["rect"]["x"], w["rect"]["y"]
+        settled(a, x + 160, y + 80, "live where it was let go")
+        a.press(x + 30, y + 108)
+        for i in range(1, 12):
+            a.to(x + 30 + i * 8, y + 108)
+        a.button(4)
+        time.sleep(1.2)
+        assert a.layout()["widgets"][0]["rect"]["x"] == x, "dragged by its text"
+    finally:
+        a.close()
+
+
+def real_keyboard():
+    """After a click on a button the keyboard is the desktop's; in a text it stays there."""
+    a = App([widget(n="4", text="Hello")], [box()])
+    try:
+        settled(a)
+        a.click(96, 102)
+        saved(a, "n", "5")
+        a.click(300, 147)
+        a.keys(0x23, 0x41)                      # End, a: typed into the text
+        a.click(96, 102)                        # the button: the text is left, and saved
+        saved(a, "text", "Helloa"), saved(a, "n", "6")
+        time.sleep(0.3)
+        a.keys(0x20)                            # Space: not the button's
+        time.sleep(1.2)
+        assert opts(a)["n"] == "6", "Space pressed the button: the keyboard is still there"
+        a.shot("real-keyboard")
+    finally:
+        a.close()
+
+
+def real_above():
+    """The boxes above the windows: the desktop behind them keeps the widget's contents, and has it live after."""
+    a = App([widget(n="4", text="Hello")], [box()])
+    import tkinter
+    front = tkinter.Tk()
+    front.title("Another program")
+    front.geometry("300x120+60+720")
+    try:
+        settled(a)
+        before = a.shot("above-0")
+        for i in range(2):
+            front.update()
+            front.focus_force()
+            front.update()
+            time.sleep(0.3)
+            u.PostMessageW(a.core(), 0x312, 0x4442, 0)         # WM_HOTKEY, HK_ABOVE
+            a.wait(lambda: a.log().count("boxes above windows: on") == i + 1, "the boxes above")
+            a.wait(lambda: not a.region(), "the widget a picture")
+            time.sleep(0.5)
+            assert has_contents(a.shot("above-1")), "no contents on the desktop behind"
+            u.PostMessageW(a.core(), 0x312, 0x4442, 0)
+            front.update()
+            a.wait(lambda: a.log().count("boxes above windows: off") == i + 1, "the boxes back")
+            settled(a, what="live again")
+        print("   pixels that differ after:", apart(before, a.shot("above-2"), (40, 40, 344, 164)))
+    finally:
+        front.destroy()
+        a.close()
+
+
 def real_resize():
     """Resized by its corner: another size, its contents laid out for it."""
     a = App([widget(n="4", text="Hello")])
@@ -760,6 +870,38 @@ def real_menu():
         a.keys(0x1B)
         time.sleep(0.5)
         settled(a)
+    finally:
+        a.close()
+
+
+def real_bluetooth():
+    """Click a device: it connects, goes to the top, and a second click disconnects it."""
+    a = App([widget(1, 40, 40, "l", "bluetooth"), widget(2, 420, 40, "m", "bluetooth", view="tiles"), widget(3, 420, 230, "s", "bluetooth", device="3")], env={"DBX_BLUETOOTH": str(bluetooth())})
+    try:
+        for x, y in ((100, 60), (480, 60), (480, 260)):
+            a.wait(lambda: a.live_at(x, y), "live")
+        time.sleep(1)
+        a.to(200, 260)              # the speaker's row
+        time.sleep(0.4)
+        a.shot("real-bluetooth-1")
+        a.click(200, 260)
+        time.sleep(0.5)
+        a.shot("real-bluetooth-2")  # connecting
+        time.sleep(1.6)
+        a.shot("real-bluetooth-3")  # connected, further up
+        a.click(500, 310)           # the small one: disconnects it
+        time.sleep(2)
+        a.shot("real-bluetooth-4")
+        a.click(66, 344)            # Bluetooth off
+        time.sleep(1.2)
+        a.shot("real-bluetooth-5")
+        a.click(500, 60, 8)         # its menu
+        time.sleep(1)
+        from PIL import ImageGrab
+        p = a.on_screen(0, 0)
+        ImageGrab.grab((p.x, p.y, p.x + 900, p.y + 460)).save(OUT / "real-bluetooth-menu.png")
+        a.keys(0x1B)
+        time.sleep(0.4)
     finally:
         a.close()
 

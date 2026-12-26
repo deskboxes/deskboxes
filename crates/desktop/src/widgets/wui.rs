@@ -91,6 +91,8 @@ pub struct State {
     pictures_changed: bool,
     pictures_read: bool,
     files: Option<Instant>,
+    /// The desktop behind the boxes above the windows is drawn: all of it here (`App::paint_still`).
+    pub still: std::cell::Cell<bool>,
     /// A frame of everything was drawn since it was last told what changed.
     pub due: bool,
 }
@@ -590,8 +592,10 @@ impl App {
     // ---------------------------------------------------------------- pictures
 
     /// Whether WinUI shows widget `w`'s contents here now, and only what is under them is drawn.
+    /// (While the boxes are above the windows, or go there: nothing. What stays on the desktop is
+    /// drawn once, and keeps its pictures.)
     pub(super) fn wui_shows(&self, w: &Widget) -> bool {
-        self.wid.wui.shows(self.cur, w.id)
+        !self.wid.wui.still.get() && self.wid.wui.shows(self.cur, w.id)
     }
 
     /// What is on widget `w`'s card, from its last picture.
@@ -626,7 +630,7 @@ impl App {
         }
     }
 
-    fn wui_keep_picture(&mut self, id: u32, img: IconImage, size: &str) {
+    pub(super) fn wui_keep_picture(&mut self, id: u32, img: IconImage, size: &str) {
         match self.gpu.bitmap(&img) {
             Ok(bitmap) => {
                 self.wid.wui.pictures.insert(id, Picture { bitmap, px: (img.w, img.h), size: size.into() });

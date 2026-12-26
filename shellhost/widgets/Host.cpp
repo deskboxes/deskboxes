@@ -114,7 +114,9 @@ namespace dbx::widgets
             std::map<std::wstring, mux::Media::SolidColorBrush> brushes;   // by what each is for
             int screen = -1;           // the layer it is in
             bool live = false;
-            bool pressed = false;      // the left button went down on its background
+            bool pressed = false;      // the core has the left button: it went down on its background
+            bool held = false;         // it went down on a button of it, at `from` (its surface's pixels)
+            POINT from{};
             DispatcherQueueTimer again{ nullptr }, settled{ nullptr };
             bool drawing = false, stale = false;
             uint64_t seen = 0;         // the last picture sent (a hash)
@@ -243,6 +245,39 @@ namespace dbx::widgets
             g_pipe.Write(Msg(L"hover", (double)id));
         }
 
+        POINT InSurface(Cell const& c)
+        {
+            POINT p;
+            GetCursorPos(&p);
+            if (auto it = g_layers.find(c.screen); it != g_layers.end()) ScreenToClient(it->second.surface, &p);
+            return p;
+        }
+
+        // What is under the pointer takes a drag for itself (text, a slider, a switch), or not (a button:
+        // the widget can be dragged by it).
+        bool DragsItself(mux::DependencyObject at, mux::DependencyObject const& top)
+        {
+            for (; at && at != top; at = mux::Media::VisualTreeHelper::GetParent(at))
+                if (at.try_as<muxc::TextBox>() || at.try_as<muxc::RichEditBox>() || at.try_as<muxc::PasswordBox>() || at.try_as<muxc::Slider>() || at.try_as<muxc::ToggleSwitch>() ||
+                    at.try_as<muxc::Primitives::ScrollBar>() || at.try_as<muxc::Primitives::Thumb>())
+                    return true;
+            return false;
+        }
+
+        // The keyboard goes back to the desktop after a click, unless something is being typed or
+        // chosen: typing anywhere searches, Ctrl+Z undoes.
+        void KeyboardBack(std::shared_ptr<Cell> const& c)
+        {
+            auto it = g_layers.find(c->screen);
+            auto root = c->grid.as<mux::UIElement>().XamlRoot();
+            if (it == g_layers.end() || !root) return;
+            auto now = muxi::FocusManager::GetFocusedElement(root).try_as<mux::DependencyObject>();
+            if (now && (now.try_as<muxc::TextBox>() || now.try_as<muxc::RichEditBox>() || now.try_as<muxc::PasswordBox>())) return;
+            for (auto const& p : mux::Media::VisualTreeHelper::GetOpenPopupsForXamlRoot(root))
+                if (!p.Child().try_as<muxc::ToolTip>()) return;
+            SetFocus(it->second.surface);
+        }
+
         // The left button on a widget's background, from when it goes down until it is let go. The
         // core drags the widget; what it draws then is asked for now, before it moves.
         void WirePointer(std::shared_ptr<Cell> const& c)
@@ -303,6 +338,43 @@ namespace dbx::widgets
                 s.template as<mux::UIElement>().ReleasePointerCapture(e.Pointer());
                 e.Handled(true);
             });
+            // Held by a button and moved: the widget goes along, as by its background, and nothing is
+            // clicked.
+            g.AddHandler(mux::UIElement::PointerPressedEvent(), box_value(muxi::PointerEventHandler([weak](auto&&, muxi::PointerRoutedEventArgs const& e)
+            {
+                auto c = weak.lock();
+                if (!c || !c->live || c->pressed) return;
+                c->held = e.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed() && !DragsItself(e.OriginalSource().try_as<mux::DependencyObject>(), c->grid.as<mux::DependencyObject>());
+                if (!c->held) return;
+                c->from = InSurface(*c);
+                SendPicture(c);
+            })), true);
+            g.AddHandler(mux::UIElement::PointerMovedEvent(), box_value(muxi::PointerEventHandler([weak](auto&& s, muxi::PointerRoutedEventArgs const& e)
+            {
+                auto c = weak.lock();
+                if (!c || !c->held || c->pressed) return;
+                if (!e.GetCurrentPoint(nullptr).Properties().IsLeftButtonPressed()) { c->held = false; return; }
+                auto it = g_layers.find(c->screen);
+                POINT p = InSurface(*c);
+                // (As far as the core has it: `widget_move`.)
+                double slack = 4 * (it == g_layers.end() ? 1 : it->second.scale);
+                if (std::max(abs(p.x - c->from.x), abs(p.y - c->from.y)) <= slack) return;
+                c->held = false;
+                for (auto at = e.OriginalSource().try_as<mux::DependencyObject>(); at && at != s.template try_as<mux::DependencyObject>(); at = mux::Media::VisualTreeHelper::GetParent(at))
+                    if (auto u = at.try_as<mux::UIElement>()) u.ReleasePointerCaptures();
+                if (!s.template as<mux::UIElement>().CapturePointer(e.Pointer()) || it == g_layers.end()) return;
+                c->pressed = true;
+                PostMessageW(it->second.surface, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((short)c->from.x, (short)c->from.y));
+                Post(*c, WM_MOUSEMOVE, MK_LBUTTON);
+            })), true);
+            g.AddHandler(mux::UIElement::PointerReleasedEvent(), box_value(muxi::PointerEventHandler([weak](auto&&, auto&&)
+            {
+                auto c = weak.lock();
+                if (!c) return;
+                c->held = false;
+                // (After the control is done with it.)
+                g_ui.TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [c] { Guarded(L"the keyboard back", [&] { KeyboardBack(c); }); });
+            })), true);
             // (The core's window took the pointer: it has the rest of the drag from Windows. With the
             // button up by now, it may not have heard of that.)
             g.PointerCaptureLost([weak](auto&&, auto&&)
@@ -758,8 +830,14 @@ namespace dbx::widgets
         int code = 1;
         try
         {
-            if (std::ifstream f(a.texts, std::ios::binary); f)
-                JsonObject::TryParse(Utf8ToWide(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>())), g_texts);
+            auto read = [](std::wstring const& path)
+            {
+                JsonObject o{ nullptr };
+                std::ifstream f(path, std::ios::binary);
+                if (f) JsonObject::TryParse(Utf8ToWide(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>())), o);
+                return o;
+            };
+            if (auto o = read(a.texts)) g_texts = o;
             Model m;
             m.id = 1; m.kind = a.kind; m.size = a.size;
             // (`dims` in widgets/mod.rs, for the kinds made here.)
@@ -771,6 +849,7 @@ namespace dbx::widgets
                 m.look.fg = { 230, 0, 0, 0 }; m.look.fg2 = { 153, 0, 0, 0 }; m.look.fg3 = { 97, 0, 0, 0 };
                 m.look.line = { 23, 0, 0, 0 }; m.look.accent = { 255, 0, 95, 184 }; m.look.onAccent = { 255, 255, 255, 255 };
             }
+            m.look.accent = ToColor(a.accent, m.look.accent);
             auto c = MakeCell(m, false);
             if (!c) co_return mux::Application::Current().Exit();
             // (Off every screen: WinUI draws only what is in a window that is shown.)
@@ -780,9 +859,10 @@ namespace dbx::widgets
             PutIn(*c, 0);
             c->grid.as<muxc::Grid>().Opacity(1);
             ShowCell(*c);
-            c->view->Sample();
+            if (auto o = read(a.data)) c->view->Data(o);
+            else c->view->Sample();
             winrt::apartment_context ui;
-            co_await winrt::resume_after(std::chrono::milliseconds(600));
+            co_await winrt::resume_after(std::chrono::milliseconds(a.wait));
             co_await ui;
             mux::Media::Imaging::RenderTargetBitmap b;
             co_await b.RenderAsync(c->host);
