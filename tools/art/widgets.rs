@@ -113,7 +113,7 @@ impl App {
     fn set_art_events(&mut self) {
         let pl = self.lang == deskboxes_i18n::Lang::Pl;
         let word = |en: &'static str, polish: &'static str| if pl { polish } else { en };
-        let event = |date: &str, time: &str, title: &str| deskboxes_core::model::CalEvent { date: date.into(), time: time.into(), title: title.into(), yearly: false };
+        let event = |date: &str, time: &str, title: &str| deskboxes_core::model::CalEvent { date: date.into(), time: time.into(), title: title.into(), ..Default::default() };
         self.settings.calendar.events = vec![event("2026-10-16", "12:30", word("Lunch with Ola", "Obiad z Olą")), event("2026-10-17", "", word("Hiking trip", "Wycieczka w góry")), event("2026-10-21", "18:00", word("Concert", "Koncert"))];
     }
 }

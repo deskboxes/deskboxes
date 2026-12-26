@@ -168,10 +168,7 @@ impl App {
             .calendar
             .events
             .iter()
-            .filter(|e| match cal::parse_date(&e.date) {
-                Some((ey, em, ed)) => (em, ed) == (m, d) && (ey == y || (e.yearly && y > ey)),
-                None => false,
-            })
+            .filter(|e| e.on(z))
             .map(|e| Item { time: e.time.clone(), title: e.title.clone(), holiday: false, off: false })
             .collect();
         ev.sort_by(|a, b| a.time.cmp(&b.time));

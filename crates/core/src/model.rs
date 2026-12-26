@@ -138,6 +138,26 @@ mod rename_tests {
     }
 
     #[test]
+    fn events_come_back_when_they_should() {
+        use crate::cal::days;
+        let e = |date: &str, repeat: &str, yearly| CalEvent { date: date.into(), repeat: repeat.into(), yearly, ..Default::default() };
+        let on = |e: &CalEvent, y, m, d| e.on(days(y, m, d));
+        let once = e("2026-12-24", "", false);
+        assert!(on(&once, 2026, 12, 24) && !on(&once, 2027, 12, 24) && !on(&once, 2026, 12, 31));
+        let week = e("2026-12-24", "week", false);
+        assert!(on(&week, 2026, 12, 24) && on(&week, 2026, 12, 31) && on(&week, 2027, 1, 7) && !on(&week, 2026, 12, 17) && !on(&week, 2026, 12, 30));
+        // The last day of a shorter month, and the 31st again after it.
+        let month = e("2027-01-31", "month", false);
+        assert!(on(&month, 2027, 2, 28) && !on(&month, 2027, 2, 27) && on(&month, 2027, 3, 31) && !on(&month, 2027, 3, 30) && on(&month, 2027, 4, 30) && !on(&month, 2026, 12, 31));
+        assert!(on(&month, 2028, 2, 29) && !on(&month, 2028, 2, 28));
+        let mid = e("2027-01-15", "month", false);
+        assert!(on(&mid, 2027, 2, 15) && !on(&mid, 2027, 2, 28));
+        let year = e("2020-05-02", "", true);
+        assert!(on(&year, 2020, 5, 2) && on(&year, 2027, 5, 2) && !on(&year, 2019, 5, 2) && !on(&year, 2027, 6, 2));
+        assert!(!e("soon", "week", false).on(20_000));
+    }
+
+    #[test]
     fn hidden_extensions_stay() {
         let lnk = item(r"C:\D\Game.lnk", "Game");
         assert_eq!(lnk.hidden_ext().as_deref(), Some(".lnk"));
@@ -1238,6 +1258,28 @@ pub struct CalEvent {
     pub title: String,
     /// Every year on that day (a birthday).
     pub yearly: bool,
+    /// Every "week" or "month" from that day on ("": not so).
+    pub repeat: String,
+}
+
+impl CalEvent {
+    /// Whether it is on day `z` (days since 1970). On the 31st of each month: on the last day of shorter ones.
+    pub fn on(&self, z: i64) -> bool {
+        let Some((y, m, d)) = crate::cal::parse_date(&self.date) else { return false };
+        let start = crate::cal::days(y, m, d);
+        if z == start {
+            return true;
+        }
+        if z < start {
+            return false;
+        }
+        let (zy, zm, zd) = crate::cal::date(z);
+        match self.repeat.as_str() {
+            "week" => (z - start) % 7 == 0,
+            "month" => zd == d || (zd < d && crate::cal::date(z + 1).1 != zm),
+            _ => self.yearly && zy > y && (zm, zd) == (m, d),
+        }
+    }
 }
 
 /// Settings › Desktop pages.

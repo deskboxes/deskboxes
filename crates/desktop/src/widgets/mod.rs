@@ -2526,7 +2526,7 @@ impl App {
                 })
             })
             .collect();
-        let events: Vec<Value> = self.settings.calendar.events.iter().map(|e| json!({ "date": e.date, "time": e.time, "title": e.title, "yearly": e.yearly })).collect();
+        let events: Vec<Value> = self.settings.calendar.events.iter().map(|e| json!({ "date": e.date, "time": e.time, "title": e.title, "yearly": e.yearly, "repeat": e.repeat })).collect();
         json!({
             "list": list,
             "sidebar": self.side_json(),
@@ -2696,7 +2696,7 @@ impl App {
                     return;
                 }
                 let time = val["time"].as_str().unwrap_or("").trim().to_string();
-                c.events.push(CalEvent { date: cal::fmt_date(y, m, d), time, title, yearly: val["yearly"].as_bool().unwrap_or(false) });
+                c.events.push(CalEvent { date: cal::fmt_date(y, m, d), time, title, yearly: val["repeat"] == "year", repeat: val["repeat"].as_str().filter(|r| matches!(*r, "week" | "month")).unwrap_or("").to_string() });
                 c.events.sort_by(|a, b| (&a.date, &a.time).cmp(&(&b.date, &b.time)));
             }
             "removeEvent" => {

@@ -169,7 +169,7 @@ fn saved(l: &MonitorLayout) {
 #[test]
 fn fuzz_settings_file() {
     let full = serde_json::to_vec(&Settings {
-        calendar: CalendarSettings { holidays: "PL".into(), events: vec![CalEvent { date: "2026-12-24".into(), time: "18:00".into(), title: "Wigilia".into(), yearly: true }] },
+        calendar: CalendarSettings { holidays: "PL".into(), events: vec![CalEvent { date: "2026-12-24".into(), time: "18:00".into(), title: "Wigilia".into(), yearly: true, repeat: String::new() }] },
         window: WindowLook { palette: "ctp-auto".into(), colors: BTreeMap::from([("bg".into(), "#112233".into())]), ..Default::default() },
         ..Default::default()
     })

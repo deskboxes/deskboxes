@@ -2055,10 +2055,11 @@ namespace dbx
                 std::wstring tm = e.GetNamedString(L"time", L"").c_str();
                 if (!tm.empty()) when += L"  \x00B7  " + TimeText(tm);
                 when = Esc(when);
-                if (yearly) when += L"  \x00B7  " + Str(L"wYearly");
-                x += Card(yearly ? L"&#xE8EE;" : L"&#xE787;", Esc(std::wstring(e.GetNamedString(L"title", L"").c_str())), when, IconButton(L"CalDel" + std::to_wstring(i), L"&#xE74D;", Str(L"wEventDel"), true));
+                std::wstring repeat = yearly ? L"wYearly" : e.GetNamedString(L"repeat", L"") == L"week" ? L"wEventWeek" : e.GetNamedString(L"repeat", L"") == L"month" ? L"wEventMonth" : L"";
+                if (!repeat.empty()) when += L"  \x00B7  " + Str(repeat.c_str());
+                x += Card(!repeat.empty() ? L"&#xE8EE;" : L"&#xE787;", Esc(std::wstring(e.GetNamedString(L"title", L"").c_str())), when, IconButton(L"CalDel" + std::to_wstring(i), L"&#xE74D;", Str(L"wEventDel"), true));
             }
-            // A new event: what, the day, the time if it has one, and whether it comes back each year.
+            // A new event: what, the day, the time if it has one, and whether it comes back.
             x += L"<Border x:Name=\"CalAdd\" Style=\"{StaticResource DbxCardStyle}\" Margin=\"0,4,0,0\">"
                  L"<Grid RowSpacing=\"8\" ColumnSpacing=\"16\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
                  L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
@@ -2069,7 +2070,9 @@ namespace dbx
                  L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
                  L"<CalendarDatePicker x:Name=\"CalDate\" PlaceholderText=\"" + Str(L"wEventDate") + L"\" MinWidth=\"170\" AutomationProperties.Name=\"" + Str(L"wEventDate") + L"\"/>"
                  L"<TimePicker x:Name=\"CalTime\" Grid.Column=\"1\" MinWidth=\"0\" AutomationProperties.Name=\"" + Str(L"wEventTime") + L"\"/>"
-                 L"<CheckBox x:Name=\"CalYearly\" Grid.Column=\"2\" Content=\"" + Str(L"wYearly") + L"\" MinWidth=\"0\"/></Grid></Grid></Border>";
+                 L"<ComboBox x:Name=\"CalRepeat\" Grid.Column=\"2\" MinWidth=\"130\" SelectedIndex=\"0\" AutomationProperties.Name=\"" + Str(L"wEventRepeat") + L"\">"
+                 L"<ComboBoxItem Tag=\"\" Content=\"" + Str(L"wEventOnce") + L"\"/><ComboBoxItem Tag=\"week\" Content=\"" + Str(L"wEventWeek") + L"\"/><ComboBoxItem Tag=\"month\" Content=\"" + Str(L"wEventMonth") +
+                 L"\"/><ComboBoxItem Tag=\"year\" Content=\"" + Str(L"wYearly") + L"\"/></ComboBox></Grid></Grid></Border>";
             return x;
         }
 
@@ -6487,9 +6490,9 @@ namespace dbx
             auto title = Find<muxc::TextBox>(root, L"CalTitle");
             auto date = Find<muxc::CalendarDatePicker>(root, L"CalDate");
             auto time = Find<muxc::TimePicker>(root, L"CalTime");
-            auto yearly = Find<muxc::CheckBox>(root, L"CalYearly");
+            auto repeat = Find<muxc::ComboBox>(root, L"CalRepeat");
             auto addBtn = Find<muxc::Button>(root, L"CalAddBtn");
-            if (!title || !date || !time || !yearly || !addBtn) return;
+            if (!title || !date || !time || !repeat || !addBtn) return;
             // Opened from a day's "Add event" on the desktop: that day, and the title ready for typing.
             if (!g.eventDate.empty())
             {
@@ -6497,13 +6500,13 @@ namespace dbx
                 g.eventDate.clear();
                 title.Loaded(Here([](auto&& sender, auto&&) { sender.template as<muxc::TextBox>().Focus(mux::FocusState::Programmatic); }));
             }
-            auto add = [t = winrt::make_weak(title), d = winrt::make_weak(date), tm = winrt::make_weak(time), y = winrt::make_weak(yearly)]
+            auto add = [t = winrt::make_weak(title), d = winrt::make_weak(date), tm = winrt::make_weak(time), y = winrt::make_weak(repeat)]
             {
                 auto title = t.get();
                 auto date = d.get();
                 auto time = tm.get();
-                auto yearly = y.get();
-                if (!title || !date || !time || !yearly) return;
+                auto repeat = y.get();
+                if (!title || !date || !time || !repeat) return;
                 std::wstring what = title.Text().c_str();
                 what.erase(0, what.find_first_not_of(L' '));
                 what.erase(what.find_last_not_of(L' ') + 1);
@@ -6533,8 +6536,8 @@ namespace dbx
                 e.SetNamedValue(L"title", JsonValue::CreateStringValue(what));
                 e.SetNamedValue(L"date", JsonValue::CreateStringValue(day));
                 e.SetNamedValue(L"time", JsonValue::CreateStringValue(hm));
-                auto yv = yearly.IsChecked();
-                e.SetNamedValue(L"yearly", JsonValue::CreateBooleanValue(yv && yv.Value()));
+                auto chosen = repeat.SelectedItem().try_as<muxc::ComboBoxItem>();
+                e.SetNamedValue(L"repeat", JsonValue::CreateStringValue(chosen ? winrt::unbox_value_or<winrt::hstring>(chosen.Tag(), L"") : L""));
                 Send(L"calendar", 0, L"addEvent", e);
             };
             addBtn.Click(Here([add](auto&&, auto&&) { add(); }));
