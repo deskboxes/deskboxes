@@ -985,6 +985,15 @@ impl App {
     }
 }
 
+/// The light on a word from `a` to `b` of which `part` is sung: all bright up to the first, all dim
+/// from the second. The soft edge between them stays on the word: it grows as it begins and closes as
+/// it ends, so nothing of the word before dims again (words can be timed in parts: "vis", "age").
+fn light(a: f32, b: f32, part: f32) -> (f32, f32) {
+    let at = a + (b - a) * part;
+    let soft = EDGE.min(at - a).min(b - at).max(0.005);
+    (at - soft, at + soft)
+}
+
 /// `l` at (`x`, `y`) with its letters lit up to a word's (from, to, how much of it), in `bright`,
 /// the others in `dim`: line by line, the edge soft.
 fn lit_up_to(dc: &r::Dc, l: &r::TextLayout, x: f32, y: f32, (from, to, part): (u32, u32, f32), bright: r::Color, dim: r::Color) -> r::R<()> {
@@ -1003,9 +1012,9 @@ fn lit_up_to(dc: &r::Dc, l: &r::TextLayout, x: f32, y: f32, (from, to, part): (u
             Some(bright.into())
         } else {
             let (a, b) = (edge(from.max(first), false)?, edge(to.min(last).max(1) - 1, true)?);
-            // (Past the last letter: all of it is bright when the word is over.)
-            let at = x + a + (b + EDGE - a) * part;
-            Some(r::Paint::linear(at - EDGE, 0.0, at + EDGE, 0.0, &[(0.0, bright), (1.0, dim)]))
+            // (The last letter can reach a little past its own room.)
+            let (lit, unlit) = light(a, if to >= last { b + 2.0 } else { b }, part);
+            Some(r::Paint::linear(x + lit, 0.0, x + unlit, 0.0, &[(0.0, bright), (1.0, dim)]))
         };
         r::push_clip(dc, row);
         let drawn = dc.painted_text(l, x, y, paint.unwrap_or_else(|| dim.into()), false, None);
@@ -1036,6 +1045,28 @@ mod tests {
         let l = read("[ar:Someone]\n[00:12.50]first\n[01:02.3][00:20.00] again \n[00:15.00]\nno time\n[99:99.00]bad");
         assert_eq!(l, [(0, String::new()), (12_500, "first".to_string()), (15_000, String::new()), (20_000, "again".into()), (62_300, "again".into())]);
         assert!(read("words without times").is_empty());
+    }
+
+    /// "vis" and "age", timed apart: as the second begins, the light jumped back over the first.
+    #[test]
+    fn the_light_on_a_line_never_goes_back() {
+        let shine = |(lit, unlit): (f32, f32), x: f32| ((unlit - x) / (unlit - lit)).clamp(0.0, 1.0);
+        // Two parts of a word, a short one, and one after a space.
+        let words = [(0.0, 19.0), (19.0, 42.0), (42.0, 47.0), (50.5, 80.0)];
+        let mut was = [0.0f32; 80];
+        for (i, (a, b)) in words.into_iter().enumerate() {
+            for k in 0..=100 {
+                let now = light(a, b, k as f32 / 100.0);
+                for (x, was) in was.iter_mut().enumerate() {
+                    let s = shine(now, x as f32 + 0.5);
+                    assert!(s >= *was - 0.001, "part {i}, {k} %: at {x} from {was} to {s}");
+                    // Nothing of the next one is lit before it is sung.
+                    assert!((x as f32) < b || s == 0.0, "part {i}, {k} %: {x} lit {s}");
+                    *was = s;
+                }
+            }
+        }
+        assert!(was.iter().all(|s| *s == 1.0));
     }
 
     #[test]
