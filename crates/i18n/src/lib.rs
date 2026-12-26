@@ -1408,7 +1408,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
             s("Works anywhere on the screen, not only at the edges", "Działa w każdym miejscu ekranu, nie tylko przy krawędziach"),
         ),
         ("color", s("Color", "Kolor")),
-        ("colorAuto", s("Windows theme", "Motyw Windows")),
+        ("colorAuto", s("Default", "Domyślny")),
         ("transparency", s("Transparency", "Przezroczystość")),
         ("blur", s("Background blur", "Rozmycie tła")),
         ("applyAll", s("Apply the default look to all boxes", "Zastosuj domyślny wygląd do wszystkich pól")),
