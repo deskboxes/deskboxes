@@ -947,8 +947,8 @@ impl App {
         let (moves, by_word) = (self.moves(w), by_word(w));
         // How much of `words` is sung: the letters of the one sung now, and how far it is.
         let sung = |v: &[Word]| match sung::reached(v, pos) {
-            Some((i, part)) => (v[i].from, v[i].to, if moves { part } else { 1.0 }),
-            None => (0, 0, 0.0),
+            Some((i, part)) => (v[i].from, v[i].to, if moves { part } else { 1.0 }, v.get(i + 1).is_none_or(|n| n.from > v[i].to)),
+            None => (0, 0, 0.0, false),
         };
         let draw = |i: usize, y: f32| -> r::R<()> {
             let (main, back) = self.lyric_text(words, &lines[i], i, at.w);
@@ -958,7 +958,7 @@ impl App {
             let dim = DIM + 0.2 * self.widget_hot(w.id, Part::Row(i)) * (1.0 - lit);
             let sing = words.sing(i).filter(|s| by_word && !s.words.is_empty() && !sung::right_to_left(&lines[i].1));
             // A pause fills its note.
-            let pause = lines[i].1.is_empty().then(|| lines.get(i + 1)).flatten().map(|next| (0, 1, ((pos - lines[i].0) as f32 / (next.0 - lines[i].0).max(1) as f32).clamp(0.0, 1.0)));
+            let pause = lines[i].1.is_empty().then(|| lines.get(i + 1)).flatten().map(|next| (0, 1, ((pos - lines[i].0) as f32 / (next.0 - lines[i].0).max(1) as f32).clamp(0.0, 1.0), true));
             let filled = if now == Some(i) && !loose { sing.map(|s| sung(&s.words)).or(pause.filter(|_| by_word && moves)) } else { None };
             match filled {
                 Some(to) => lit_up_to(dc, &main, at.x, y, to, alpha(look.fg, 1.0), alpha(look.fg, dim))?,
@@ -994,9 +994,9 @@ fn light(a: f32, b: f32, part: f32) -> (f32, f32) {
     (at - soft, at + soft)
 }
 
-/// `l` at (`x`, `y`) with its letters lit up to a word's (from, to, how much of it), in `bright`,
-/// the others in `dim`: line by line, the edge soft.
-fn lit_up_to(dc: &r::Dc, l: &r::TextLayout, x: f32, y: f32, (from, to, part): (u32, u32, f32), bright: r::Color, dim: r::Color) -> r::R<()> {
+/// `l` at (`x`, `y`) with its letters lit up to a word's (from, to, how much of it, whether it ends
+/// there: a space follows), in `bright`, the others in `dim`: line by line, the edge soft.
+fn lit_up_to(dc: &r::Dc, l: &r::TextLayout, x: f32, y: f32, (from, to, part, ends): (u32, u32, f32, bool), bright: r::Color, dim: r::Color) -> r::R<()> {
     let edge = |c: u32, after: bool| {
         let (mut px, mut py, mut m) = (0.0f32, 0.0f32, Default::default());
         unsafe { l.HitTestTextPosition(c, after, &mut px, &mut py, &mut m) }.map(|_| px)
@@ -1012,8 +1012,8 @@ fn lit_up_to(dc: &r::Dc, l: &r::TextLayout, x: f32, y: f32, (from, to, part): (u
             Some(bright.into())
         } else {
             let (a, b) = (edge(from.max(first), false)?, edge(to.min(last).max(1) - 1, true)?);
-            // (The last letter can reach a little past its own room.)
-            let (lit, unlit) = light(a, if to >= last { b + 2.0 } else { b }, part);
+            // (The last letter reaches a little past its own room.)
+            let (lit, unlit) = light(a, if ends || to >= last { b + 1.5 } else { b }, part);
             Some(r::Paint::linear(x + lit, 0.0, x + unlit, 0.0, &[(0.0, bright), (1.0, dim)]))
         };
         r::push_clip(dc, row);
