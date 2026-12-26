@@ -5,9 +5,13 @@ ended or hung.
     .\\build.ps1 -Only shellhost
     python tools/checks/winui.py [part ...]     (all, but for those that take longest)
 
-Runs on a desktop nobody sees, with a test widget no gallery has ("sample"). The mouse is not used: what
-it does to WinUI's controls is done as Narrator does it, and what goes to the desktop is sent there as
-the widget host would. Pictures go to %TEMP%\\deskboxes-winui."""
+Runs on a desktop nobody sees, with a test widget no gallery has ("sample"); what goes to the desktop is
+sent there as the widget host would. Pictures go to %TEMP%\\deskboxes-winui.
+
+    python tools/checks/winui.py --seen [part ...]
+
+The parts named real_...: a window on your own desktop, with the real mouse and keyboard (hands off for a
+minute). A press goes only to windows of the test."""
 import ctypes as ct, json, os, re, shutil, subprocess, sys, tempfile, time
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -30,10 +34,12 @@ u.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
 g.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
 g.CreateDIBSection.argtypes = [wt.HDC, ct.c_void_p, wt.UINT, ct.c_void_p, wt.HANDLE, wt.DWORD]
 u.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
-DESK = f"DeskboxesWinui{os.getpid()}"
-desk = u.CreateDesktopW(DESK, None, None, 0, 0x1FF, None)
-assert desk, ct.get_last_error()
-assert u.SetThreadDesktop(desk), ct.get_last_error()
+SEEN = "--seen" in sys.argv
+DESK = None if SEEN else f"DeskboxesWinui{os.getpid()}"
+if not SEEN:
+    desk = u.CreateDesktopW(DESK, None, None, 0, 0x1FF, None)
+    assert desk, ct.get_last_error()
+    assert u.SetThreadDesktop(desk), ct.get_last_error()
 EACH = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
 
@@ -53,6 +59,26 @@ def run(args, env=None):
     assert k.CreateProcessW(None, ct.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args])), None, None, False, 0x08000400, block, None, ct.byref(si), ct.byref(pi)), ct.get_last_error()
     k.CloseHandle(wt.HANDLE(pi.ht))
     return wt.HANDLE(pi.hp), pi.dwPid if hasattr(pi, "dwPid") else pi.pid
+
+
+class KeyIn(ct.Structure):
+    _fields_ = [("vk", wt.WORD), ("scan", wt.WORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ct.c_void_p)]
+
+
+class MouseIn(ct.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("data", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ct.c_void_p)]
+
+
+class Either(ct.Union):
+    _fields_ = [("k", KeyIn), ("m", MouseIn)]
+
+
+class Input(ct.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", Either)]
+
+
+u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wt.POINT], wt.HWND
+u.GetForegroundWindow.restype = wt.HWND
 
 
 def text_of(f, h):
@@ -92,6 +118,16 @@ class App:
         self.hwnd = self.wait(self.find, "its window")
 
     def find(self):
+        got = self.windows()
+        return got[0] if got else None
+
+    def left_of(self, h):
+        r = wt.RECT()
+        u.GetWindowRect(h, ct.byref(r))
+        return r.left
+
+    def windows(self):
+        """Its test windows, one for each screen."""
         got = []
 
         def each(h, _):
@@ -102,7 +138,7 @@ class App:
             return True
 
         u.EnumWindows(EACH(each), 0)
-        return got[0] if got else None
+        return got
 
     def wait(self, f, what, s=15.0):
         end = time.time() + s
@@ -171,6 +207,73 @@ class App:
             time.sleep(pause)
             self.mouse(0x202, *b)
 
+    # The real mouse and keyboard (--seen).
+
+    def ours(self, x, y):
+        """Whether the window at `x`, `y` of the test window is the test's."""
+        p = self.on_screen(x, y)
+        pid = wt.DWORD()
+        u.GetWindowThreadProcessId(u.WindowFromPoint(p), ct.byref(pid))
+        return pid.value in self.pids()
+
+    def pids(self):
+        return {self.pid, self.widget_host(), *map(int, re.findall(r"shell host started pid=(\d+)", self.log()))}
+
+    def on_screen(self, x, y):
+        p = wt.POINT(int(x), int(y))
+        u.ClientToScreen(self.hwnd, ct.byref(p))
+        return p
+
+    def to(self, x, y):
+        p = self.on_screen(x, y)
+        u.SetCursorPos(p.x, p.y)
+        time.sleep(0.03)
+
+    def button(self, flag, data=0):
+        """2 and 4: left down and up; 8 and 16: right; 0x800: the wheel by `data`."""
+        i = (Input * 1)()
+        i[0].type, i[0].u.m.flags, i[0].u.m.data = 0, flag, data & 0xFFFFFFFF
+        u.SendInput(1, i, ct.sizeof(Input))
+        time.sleep(0.03)
+
+    def press(self, x, y, down=2):
+        self.to(x, y)
+        assert self.ours(x, y), f"another program's window is at {x},{y}"
+        self.button(down)
+
+    def click(self, x, y, down=2):
+        self.press(x, y, down)
+        self.button(down * 2)
+
+    def keys(self, *vks):
+        """Each pressed and let go; a tuple: held together."""
+        pid = wt.DWORD()
+        u.GetWindowThreadProcessId(u.GetForegroundWindow(), ct.byref(pid))
+        assert pid.value in self.pids(), "another program has the keyboard"
+        for vk in vks:
+            hold = vk if isinstance(vk, tuple) else (vk,)
+            for v, up in [(v, 0) for v in hold] + [(v, 2) for v in reversed(hold)]:
+                i = (Input * 1)()
+                i[0].type, i[0].u.k.vk, i[0].u.k.flags = 1, v, up
+                u.SendInput(1, i, ct.sizeof(Input))
+            time.sleep(0.04)
+
+    def shown_menu(self):
+        """A window of the menu host is on screen."""
+        pid = {int(n) for n in re.findall(r"shell host started pid=(\d+)", self.log())}
+        got = []
+
+        def each(h, _):
+            p, r = wt.DWORD(), wt.RECT()
+            u.GetWindowThreadProcessId(h, ct.byref(p))
+            u.GetWindowRect(h, ct.byref(r))
+            if p.value in pid and u.IsWindowVisible(h) and r.right - r.left > 100 and r.bottom - r.top > 60:
+                got.append(h)
+            return True
+
+        u.EnumWindows(EACH(each), 0)
+        return got
+
     def widget_host(self):
         """The widget host's pid now."""
         n = re.findall(r"widget host started pid=(\d+)", self.log())
@@ -222,36 +325,429 @@ def box(id=50, x=600, y=60, w=300, h=240):
     return {"id": id, "rect": {"x": x, "y": y, "w": w, "h": h}, "style": {}, "active_tab": 0, "tabs": [{"id": id + 1, "title": "Box", "items": []}]}
 
 
-def worst(a, b, area):
-    """The largest difference of a pixel in `area` (x, y, w, h)."""
+def apart(a, b, area):
+    """How many pixels of `area` (x, y, w, h) anyone could tell apart."""
     x, y, w, h = area
     c = (x, y, x + w, y + h)
-    return max(hi for _, hi in ImageChops.difference(a.crop(c), b.crop(c)).getextrema())
+    d = ImageChops.difference(a.crop(c), b.crop(c))
+    return sum(max(p) > 8 for p in (d.get_flattened_data() if hasattr(d, "get_flattened_data") else d.getdata()))
+
+
+CARD = (56, 56, 312, 132)   # what is on the medium widget at 40,40 (inside its card)
+
+
+def settled(a, x=200, y=120, what="the widget live"):
+    """Live, its picture gone, nothing moving: a picture of the window then."""
+    a.wait(lambda: a.live_at(x, y), what)
+    time.sleep(0.7)
+    return a.shot()
+
+
+def has_contents(img, at=(40, 40)):
+    """The accent button is there, on a widget at `at`."""
+    x, y = at
+    r, gr, b = img.getpixel((x + 20, y + 62))
+    return max(r, gr, b) > 120
 
 
 # ---------------------------------------------------------------- the parts
 
-def part_live():
-    """A widget comes up live, and looks the same as its picture."""
+def part_same():
+    """The app's picture of a widget is what WinUI shows, to the pixel."""
+    for light in (False, True):
+        a = App([widget(n="4", text="Hello")], [box()], light=light)
+        try:
+            live = settled(a)
+            live.save(OUT / f"same-live-{light}.png")
+            # A box dragged elsewhere: all widgets are pictures meanwhile.
+            a.drag((700, 75), (760, 300), up=False)
+            a.wait(lambda: not a.live_at(200, 120), "a picture while a box is dragged")
+            time.sleep(0.2)
+            pic = a.shot(f"same-picture-{light}")
+            d = apart(live, pic, CARD)
+            a.mouse(0x202, 760, 300)
+            back = settled(a)
+            print(f"   {'light' if light else 'dark'}: {d} pixels of the picture differ, live again {apart(live, back, CARD)}")
+            assert has_contents(pic), "nothing on the card while a box is dragged"
+            # (The corners of a button: WinUI rounds them a little differently in a picture.)
+            assert d <= 40, f"{d} pixels of the picture differ from the live widget"
+        finally:
+            a.close()
+
+
+def part_drag():
+    """A widget is dragged: its contents are there in every frame, and it is live where it is let go."""
     a = App([widget(n="4", text="Hello")])
     try:
-        a.wait(lambda: a.live_at(200, 120), "the widget live")
-        ms = (time.time() - a.t0) * 1000
-        time.sleep(0.8)
-        live = a.shot("live")
-        # Something dragged: all are pictures.
-        a.drag((500, 500), (520, 520), up=False)
-        a.mouse(0x202, 520, 520)
-        print(f"   live {ms:.0f} ms after the start; regions {a.region()}")
-        return live
+        settled(a)
+        a.mouse(0x201, 300, 60, 1)
+        missing = []
+        for i in range(1, 25):
+            x, y = 300 + i * 12, 60 + i * 10
+            a.mouse(0x200, x, y, 1)
+            time.sleep(0.02)
+            img = a.shot()
+            # (Where it is drawn: found by its button's color, as it glides after the pointer.)
+            if not find_button(img):
+                missing.append(i)
+                img.save(OUT / f"drag-missing-{i}.png")
+        a.mouse(0x202, 588, 300)
+        assert not missing, f"no contents in the frames {missing}"
+        a.wait(lambda: not a.live_at(60, 60) and a.region(), "live at its new place")
+        time.sleep(1.5)
+        w = a.layout()["widgets"][0]["rect"]
+        img = a.shot("drag-after")
+        r = a.region()
+        print(f"   let go at {w['x']:.0f},{w['y']:.0f}; live {min(q[0] for q in r)},{min(q[1] for q in r)}")
+        assert (min(q[0] for q in r), min(q[1] for q in r)) == (round(w["x"]), round(w["y"])), "the live widget is not where it was let go"
+        assert find_button(img), "no contents after"
     finally:
         a.close()
 
 
-PARTS = {n[5:]: f for n, f in globals().items() if n.startswith("part_")}
+def find_button(img):
+    """Where the test widget's accent button is: its left edge (None: nowhere)."""
+    # (Six pixels of its one color in a row, with the dark text of a button after them.)
+    want = getattr(find_button, "color", None)
+    small = img.crop((0, 0, *img.size))
+    px = small.load()
+    for y in range(50, img.size[1] - 8, 6):
+        for x in range(30, img.size[0] - 8, 6):
+            c = px[x, y]
+            if want and max(abs(c[i] - want[i]) for i in range(3)) <= 6 and all(px[x + d, y] == c for d in (1, 2, 3)):
+                return x, y
+    if want is None:
+        find_button.color = img.getpixel((60, 102))
+        return find_button(img)
+    return None
+
+
+def part_box():
+    """A box over a widget: the box gets its part, the widget keeps the rest."""
+    a = App([widget(n="4", text="Hello")], [box(x=250, y=100, w=300, h=240)])
+    try:
+        a.wait(lambda: a.live_at(100, 60), "the widget live")
+        time.sleep(0.7)
+        a.shot("box")
+        assert a.live_at(100, 100) and not a.live_at(300, 150), f"the box's part is not cut out: {a.region()}"
+        assert not a.live_at(100, 300)
+    finally:
+        a.close()
+
+
+def part_restart():
+    """Started again, the widgets' contents are there before WinUI is."""
+    a = App([widget(n="4", text="Hello")])
+    settled(a)
+    live = a.shot()
+    a.close(keep=True)
+    b = App([], profile=a.prof)
+    try:
+        # (From the first frame on: while the layer is not there yet.)
+        img = None
+        while not b.live_at(200, 120):
+            img = b.shot()
+            t = time.time() - b.t0
+            if has_contents(img):
+                break
+            time.sleep(0.01)
+        assert img and not b.live_at(200, 120), "live before a picture could be looked at"
+        img.save(OUT / "restart-first.png")
+        print(f"   there {t * 1000:.0f} ms after the start, {apart(live, img, CARD)} pixels differ from the live one")
+        settled(b)
+    finally:
+        b.close()
+
+
+def part_killed():
+    """The widget process is ended: the pictures stay, and it comes back by itself."""
+    a = App([widget(n="4", text="Hello")])
+    try:
+        live = settled(a)
+        pid = a.widget_host()
+        assert pid, "no widget process in the log"
+        h = wt.HANDLE(k.OpenProcess(1, False, pid))
+        assert k.TerminateProcess(h, 9), ct.get_last_error()
+        t = time.time()
+        gap = 0
+        while a.widget_host() == pid or not a.live_at(200, 120):
+            img = a.shot()
+            gap += not has_contents(img)
+            assert time.time() - t < 15, a.log()[-2000:]
+            time.sleep(0.02)
+        took = time.time() - t
+        again = settled(a)
+        print(f"   live again after {took:.1f} s, {gap} pictures of the window without its contents; {apart(live, again, CARD)} pixels differ")
+        assert gap <= 3, f"{gap} pictures without the widget's contents"
+    finally:
+        a.close()
+
+
+def part_hung():
+    """The widget process stops answering: it is replaced."""
+    a = App([widget(n="4", text="Hello")])
+    try:
+        settled(a)
+        pid = a.widget_host()
+        assert pid, "no widget process in the log"
+        # Its threads stopped, as a deadlock would.
+        h = wt.HANDLE(k.OpenProcess(0x800, False, pid))
+        assert ct.WinDLL("ntdll").NtSuspendProcess(h) == 0
+        t = time.time()
+        # The desktop goes on: a drag makes it wait for the widget's layer.
+        a.drag((300, 60), (420, 200))
+        a.wait(lambda: a.widget_host() != pid, "another process", 25)
+        a.wait(lambda: a.region(), "live again")
+        print(f"   replaced after {time.time() - t:.1f} s")
+        time.sleep(0.7)
+        assert find_button(a.shot("hung-after")), "no contents after"
+    finally:
+        a.close()
+
+
+def two_pages(first, second):
+    """What a layout of two pages has besides its first page's widgets (`shown`: page 1)."""
+    return {"page": 1, "pages": [{"id": 1, "name": "One"}, {"id": 2, "name": "Two"}], "parked": {"2": {"boxes": [], "loose": {}, "homes": {}, "widgets": second}}}
+
+
+def part_pages():
+    """A page slides in: its widget's contents come with it, and it is live once it is there."""
+    a = App([widget(n="4", text="Hello")], pages=two_pages(None, [widget(id=2, x=40, y=300, n="7", text="Two")]))
+    try:
+        settled(a)
+        time.sleep(0.6)
+        # A tilt wheel's notch to the right: the next page.
+        u.PostMessageW(a.hwnd, 0x20E, 120 << 16, 0)
+        empty, seen, t = [], 0, time.time()
+        while not a.live_at(200, 400):
+            img = a.shot()
+            seen += 1
+            if time.time() - t > 0.03 and not find_button(img):
+                empty.append(round((time.time() - t) * 1000))
+                img.save(OUT / f"pages-empty-{empty[-1]}.png")
+            assert time.time() - t < 10, a.log()[-1500:]
+        time.sleep(0.6)
+        a.shot("pages-after")
+        print(f"   live on the other page after {time.time() - t - 0.6:.2f} s; {seen} pictures on the way, without contents at {empty} ms")
+        assert not a.live_at(100, 60), "the first page's widget is still live"
+        assert not empty
+    finally:
+        a.close()
+
+
+def part_sidebar():
+    """In the sidebar: live while it stays out."""
+    side = {"on": True, "pinned": True, "left": False, "screen": "", "click": False, "widgets": [widget(id=3, n="2"), widget(id=4, size="s", n="9")], "look": {}}
+    a = App([widget(n="4", text="Hello")], sidebar=side)
+    try:
+        a.wait(lambda: len({(q[0] // 300) for q in a.region()}) > 1 and a.live_at(200, 120), "the page's and the sidebar's live")
+        time.sleep(0.7)
+        a.shot("sidebar")
+        right = [q for q in a.region() if q[0] > 1000]
+        assert right, "none of the sidebar's is live"
+        print(f"   the sidebar's are live from {min(q[0] for q in right)},{min(q[1] for q in right)} to {max(q[2] for q in right)},{max(q[3] for q in right)}")
+    finally:
+        a.close()
+
+
+def part_privacy():
+    """Privacy mode does not leave a hidden kind's contents on screen, nor send them."""
+    a = App([widget(n="4", text="Hello")], settings={"privacy": {"on": True, "widgets": ["sample", "notes"]}})
+    try:
+        time.sleep(3)
+        a.shot("privacy")
+        assert not a.region(), "a hidden widget is live"
+        assert not has_contents(a.shot()), "its contents show"
+    finally:
+        a.close()
+
+
+def part_bare():
+    """No background: the contents' shadow is the same live and as a picture."""
+    a = App([widget(n="4", text="Hello", bg="none")], [box()])
+    try:
+        live = settled(a)
+        live.save(OUT / "bare-live.png")
+        a.drag((700, 75), (760, 300), up=False)
+        a.wait(lambda: not a.live_at(200, 120), "a picture while a box is dragged")
+        time.sleep(0.2)
+        pic = a.shot("bare-picture")
+        d = apart(live, pic, (30, 30, 370, 190))
+        a.mouse(0x202, 760, 300)
+        print(f"   {d} pixels of the picture differ")
+        assert has_contents(pic) and d <= 60, f"{d} pixels differ"
+    finally:
+        a.close()
+
+
+def part_screens():
+    """Two screens: each has a layer of its own, with its page's widgets."""
+    # (The fixture's screens; page 2 is the second one's.)
+    a = App([widget(n="4", text="Hello")], extra=["--screens", "760x520,700x520"],
+            pages={"page": 1, "pages": [{"id": 1, "screen": "fixture-1"}, {"id": 2, "screen": "fixture-2"}], "shown": {"fixture-1": 1, "fixture-2": 2},
+                   "parked": {"2": {"boxes": [], "loose": {}, "homes": {}, "widgets": [widget(id=2, x=60, y=200, n="7", text="Two")]}}})
+    try:
+        both = a.wait(lambda: len(w := a.windows()) == 2 and w, "two windows")
+        for i, h in enumerate(sorted(both, key=lambda h: a.left_of(h))):
+            a.hwnd = h
+            w = (200, 120) if i == 0 else (200, 280)
+            a.wait(lambda: a.live_at(*w), f"screen {i + 1}: its widget live")
+        time.sleep(0.7)
+        for i, h in enumerate(sorted(both, key=lambda h: a.left_of(h))):
+            a.hwnd = h
+            a.shot(f"screens-{i + 1}")
+    finally:
+        a.close()
+
+
+def part_many():
+    """Ten widgets of all sizes, light: all live, all at their places."""
+    ws = [widget(id=i + 1, x=30 + (i % 4) * 360, y=30 + (i // 4) * 190, size="s" if i % 3 == 2 else "m", n=str(i)) for i in range(10)]
+    a = App(ws, light=True)
+    try:
+        for w in ws:
+            q = w["rect"]
+            a.wait(lambda: a.live_at(q["x"] + 60, q["y"] + 60), f"widget {w['id']} live")
+        time.sleep(0.8)
+        a.shot("many")
+    finally:
+        a.close()
+
+
+def part_gone():
+    """The last WinUI widget is off the layout from the start: no process for it."""
+    a = App([])
+    try:
+        time.sleep(2)
+        assert a.widget_host() is None, "a widget process with nothing to do"
+    finally:
+        a.close()
+
+
+def opts(a, id=1):
+    m = a.layout()
+    return next((w["opts"] for w in m["widgets"] + m.get("sidebar", {}).get("widgets", []) if w["id"] == id), None)
+
+
+def saved(a, key, value, id=1):
+    a.wait(lambda: (opts(a, id) or {}).get(key) == value, f"{key}={value} saved (now {opts(a, id)})", 6)
+
+
+def real_controls():
+    """Click, switch, type and leave: each is saved by the app."""
+    a = App([widget(n="4", text="Hello")])
+    try:
+        settled(a)
+        a.click(96, 102)
+        a.click(168, 102)
+        saved(a, "n", "5"), saved(a, "on", "1")
+        a.click(300, 147)
+        a.keys(0x23, 0x41, 0x42, 0x43)          # End, a, b, c
+        a.click(300, 60)                        # its card: the text is left
+        saved(a, "text", "Helloabc")
+        time.sleep(0.4)
+        a.shot("real-controls")
+    finally:
+        a.close()
+
+
+def real_drag():
+    """Dragged by its card with the mouse: contents in every frame, live where it is let go."""
+    a = App([widget(n="4", text="Hello")], [box()])
+    try:
+        settled(a)
+        a.press(300, 60)
+        missing, places = [], []
+        for i in range(1, 31):
+            a.to(300 + i * 8, 60 + i * 9)
+            f = find_button(a.shot())
+            places.append(f)
+            missing += [] if f else [i]
+        a.button(4)
+        time.sleep(1.6)
+        r, w = a.region(), a.layout()["widgets"][0]["rect"]
+        a.shot("real-drag")
+        print(f"   let go at {w['x']:.0f},{w['y']:.0f}; live at {min(q[0] for q in r)},{min(q[1] for q in r)}; frames without contents {missing}")
+        assert w["x"] > 200 and w["y"] > 200, "it did not move"
+        assert not missing
+        assert (min(q[0] for q in r), min(q[1] for q in r)) == (round(w["x"]), round(w["y"]))
+        # Esc puts it back where it was.
+        x, y = w["x"], w["y"]
+        a.press(x + 260, y + 20)
+        for i in range(1, 12):
+            a.to(x + 260 + i * 10, y + 20)
+        a.keys(0x1B)
+        a.button(4)
+        time.sleep(1.3)
+        w = a.layout()["widgets"][0]["rect"]
+        assert (w["x"], w["y"]) == (x, y), f"Esc left it at {w}"
+        settled(a, x + 100, y + 100, "live after Esc")
+    finally:
+        a.close()
+
+
+def real_resize():
+    """Resized by its corner: another size, its contents laid out for it."""
+    a = App([widget(n="4", text="Hello")])
+    try:
+        settled(a)
+        a.press(382, 202)
+        for i in range(1, 16):
+            a.to(382, 202 + i * 12)
+        a.button(4)
+        a.wait(lambda: a.live_at(200, 350), "live, large")
+        time.sleep(0.8)
+        a.shot("real-resize")
+        a.wait(lambda: a.layout()["widgets"][0]["size"] == "l", "its size saved", 5)
+        # The wheel over its list goes to the list.
+        before = a.shot()
+        a.to(200, 300)
+        assert a.ours(200, 300)
+        for _ in range(3):
+            a.button(0x800, -120)
+        time.sleep(0.8)
+        assert apart(before, a.shot("real-wheel"), (60, 180, 300, 190)) > 200, "the list did not scroll"
+    finally:
+        a.close()
+
+
+def real_menu():
+    """A right-click on its card opens the widget's own menu."""
+    a = App([widget(n="4", text="Hello")])
+    try:
+        settled(a)
+        a.click(300, 60, 8)
+        time.sleep(1.2)
+        p = a.on_screen(0, 0)
+        from PIL import ImageGrab
+        ImageGrab.grab((p.x, p.y, p.x + 900, p.y + 640)).save(OUT / "real-menu.png")
+        assert a.shown_menu(), "no menu"
+        a.keys(0x1B)
+        time.sleep(0.5)
+        settled(a)
+    finally:
+        a.close()
+
+
+def real_box():
+    """The part of a widget under a box: clicks go to the box."""
+    a = App([widget(n="4", text="Hello")], [box(x=60, y=80, w=300, h=240)])
+    try:
+        a.wait(lambda: a.live_at(300, 50), "the widget live")
+        time.sleep(0.7)
+        a.click(96, 102)
+        time.sleep(1.5)
+        assert (opts(a) or {}).get("n") == "4", "the click went through the box"
+    finally:
+        a.close()
+
+
+PARTS = {n.replace("part_", ""): f for n, f in globals().items() if n.startswith("real_" if SEEN else "part_") and callable(f)}
 
 if __name__ == "__main__":
-    want = sys.argv[1:] or list(PARTS)
+    want = [n for n in sys.argv[1:] if n != "--seen"] or list(PARTS)
+    mouse = wt.POINT()
+    u.GetCursorPos(ct.byref(mouse))
     bad = 0
     for n in want:
         t = time.time()
@@ -261,4 +757,6 @@ if __name__ == "__main__":
         except AssertionError as e:
             bad += 1
             print(f"FAIL {n}: {PARTS[n].__doc__.strip().splitlines()[0]}\n     {e}")
+    if SEEN:
+        u.SetCursorPos(mouse.x, mouse.y)
     sys.exit(bool(bad))

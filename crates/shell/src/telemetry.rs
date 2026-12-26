@@ -37,7 +37,7 @@ pub fn is_id(s: &str) -> bool {
 /// (beta versions on): how many times each part crashed since the last ping.
 pub fn payload(id: &str, version: &str, installed: bool, crashes: Option<Crashes>) -> String {
     let (id, version) = (serde_json::json!(id), serde_json::json!(version));
-    let crashed = crashes.map_or(String::new(), |[d, m, s]| format!(",\"crashes\":{{\"desktop\":{d},\"menus\":{m},\"settings\":{s}}}"));
+    let crashed = crashes.map_or(String::new(), |[d, m, s, w]| format!(",\"crashes\":{{\"desktop\":{d},\"menus\":{m},\"settings\":{s},\"widgets\":{w}}}"));
     if installed {
         format!("{{\"id\":{id},\"version\":{version},\"event\":\"installed\"{crashed}}}")
     } else {
@@ -59,21 +59,24 @@ pub fn send(id: &str, version: &str, installed: bool, crashes: Option<Crashes>) 
 
 /// Crashes since the last ping that told of them: the desktop (the core: restarted by the
 /// watchdog after it crashed or hung), the menus and Settings (the shell host ending badly, with
-/// Settings open in it or not).
-pub type Crashes = [u32; 3];
+/// Settings open in it or not), the widgets (their process ended by itself, or was ended because it
+/// did not answer).
+pub type Crashes = [u32; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
     Desktop,
     Menus,
     Settings,
+    Widgets,
 }
 
 /// The core's exit code when it asks its watchdog to start it again on purpose (after importing
 /// a layout): not a crash, so not counted as one.
 pub const RESTART_EXIT: u32 = 75;
 
-const PARTS: [(Part, &str); 3] = [(Part::Desktop, "crashes-desktop"), (Part::Menus, "crashes-menus"), (Part::Settings, "crashes-settings")];
+const PARTS: [(Part, &str); 4] =
+    [(Part::Desktop, "crashes-desktop"), (Part::Menus, "crashes-menus"), (Part::Settings, "crashes-settings"), (Part::Widgets, "crashes-widgets")];
 
 /// Where Deskboxes keeps them, as the watchdog finds it (the core's own update folder: the same
 /// one in an installed copy).
@@ -196,8 +199,8 @@ mod tests {
 
     #[test]
     fn a_beta_says_how_often_each_part_crashed() {
-        let p = payload("x", "0.2.0-beta.1", false, Some([1, 0, 2]));
-        assert_eq!(p, r#"{"id":"x","version":"0.2.0-beta.1","crashes":{"desktop":1,"menus":0,"settings":2}}"#);
+        let p = payload("x", "0.2.0-beta.1", false, Some([1, 0, 2, 3]));
+        assert_eq!(p, r#"{"id":"x","version":"0.2.0-beta.1","crashes":{"desktop":1,"menus":0,"settings":2,"widgets":3}}"#);
         let v: serde_json::Value = serde_json::from_str(&p).unwrap();
         assert_eq!(v["crashes"]["settings"], 2);
     }
@@ -206,18 +209,18 @@ mod tests {
     fn crashes_are_counted_and_forgotten_once_told() {
         let dir = std::env::temp_dir().join(format!("dbx-crashes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(crashes(&dir), [0, 0, 0]);
+        assert_eq!(crashes(&dir), [0, 0, 0, 0]);
         count_crash(&dir, Part::Desktop);
         count_crash(&dir, Part::Settings);
         count_crash(&dir, Part::Settings);
         let told = crashes(&dir);
-        assert_eq!(told, [1, 0, 2]);
+        assert_eq!(told, [1, 0, 2, 0]);
         // One more while the ping was on its way: kept for the next one.
         count_crash(&dir, Part::Settings);
         forget_crashes(&dir, Some(told));
-        assert_eq!(crashes(&dir), [0, 0, 1]);
+        assert_eq!(crashes(&dir), [0, 0, 1, 0]);
         forget_crashes(&dir, None);
-        assert_eq!(crashes(&dir), [0, 0, 0]);
+        assert_eq!(crashes(&dir), [0, 0, 0, 0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -209,9 +209,19 @@ impl App {
             Say::Gone => {
                 u.starting = false;
                 u.forget_process();
+                let mut clean = true;
                 if let Some(mut c) = u.child.take() {
+                    // (The pipe goes a moment before the process does.)
+                    let end = Instant::now() + Duration::from_millis(200);
+                    while matches!(c.try_wait(), Ok(None)) && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     let _ = c.kill();
-                    let _ = c.wait();
+                    clean = c.wait().is_ok_and(|s| s.success());
+                }
+                if !self.quitting && !clean {
+                    // (Told by a beta's ping: see `telemetry::count_crash`.)
+                    deskboxes_shell::telemetry::count_crash(&self.paths.update, deskboxes_shell::telemetry::Part::Widgets);
                 }
                 if !self.quitting && self.wui_widgets().next().is_some() {
                     log::warn!("widget host gone; starting it again");
@@ -383,7 +393,9 @@ impl App {
             self.wid.wui.layers.clear();
             self.wui_send("layers", json!({ "list": layers }));
         }
-        let now: Vec<(u32, Value)> = self.wui_widgets().map(|w| (w.id, self.wui_model(w))).collect();
+        // (What privacy mode hides is not told: it keeps what it had, and is not live.)
+        let hidden: Vec<u32> = self.wui_widgets().filter(|w| self.widget_hidden(w)).map(|w| w.id).collect();
+        let now: Vec<(u32, Value)> = self.wui_widgets().filter(|w| !hidden.contains(&w.id)).map(|w| (w.id, self.wui_model(w))).collect();
         for (id, m) in &now {
             let s = m.to_string();
             if self.wid.wui.told.get(id) != Some(&s) {
@@ -391,7 +403,7 @@ impl App {
                 self.wid.wui.told.insert(*id, s);
             }
         }
-        let gone: Vec<u32> = self.wid.wui.told.keys().filter(|id| !now.iter().any(|(i, _)| i == *id)).copied().collect();
+        let gone: Vec<u32> = self.wid.wui.told.keys().filter(|id| !hidden.contains(id) && !now.iter().any(|(i, _)| i == *id)).copied().collect();
         for id in gone {
             self.wui_send("gone", json!({ "w": id }));
             self.wid.wui.told.remove(&id);
@@ -541,12 +553,14 @@ impl App {
 
     // ---------------------------------------------------------------- pictures
 
-    /// What is on widget `w`'s card, unless WinUI shows it.
+    /// Whether WinUI shows widget `w`'s contents here now, and only what is under them is drawn.
+    pub(super) fn wui_shows(&self, w: &Widget) -> bool {
+        self.wid.wui.shows(self.cur, w.id)
+    }
+
+    /// What is on widget `w`'s card, from its last picture.
     pub(super) fn paint_wui(&self, dc: &Dc, w: &Widget, rc: Rect) -> r::R<()> {
         let u = &self.wid.wui;
-        if u.shows(self.cur, w.id) {
-            return Ok(());
-        }
         let Some(p) = u.pictures.get(&w.id).filter(|p| p.size == size_of(w)) else { return Ok(()) };
         // On whole pixels, as WinUI has it: moved by less, its text would go soft.
         let (at, s) = (self.widget_rect(w), self.scale);
@@ -567,8 +581,10 @@ impl App {
         }
         self.wui_keep_picture(id, IconImage { w, h, bgra }, v["size"].as_str().unwrap_or(""));
         self.wid.wui.pictures_changed = true;
-        // (Seen only where it is drawn: not live now.)
-        if !(0..self.screens.len().max(1)).any(|k| self.wid.wui.shows(k, id)) {
+        self.wid.shadows.borrow_mut().retain(|(_, i), _| *i != id);
+        // (Seen where it is drawn: not live now, or on no card, where its shadow is.)
+        let bare = self.widget_by_id(id).is_some_and(|w| bg_of(w) == Bg::None);
+        if bare || !(0..self.screens.len().max(1)).any(|k| self.wid.wui.shows(k, id)) {
             self.wid.damage.insert(id);
             crate::anim::request_widgets();
         }

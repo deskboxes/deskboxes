@@ -73,13 +73,14 @@ Beta versions are unfinished, so they come with the usage ping and a count of cr
 Once a day, the usage ping with how many times each part of Deskboxes crashed since the last ping:
 
 ```json
-{"id":"fa332f51-b0f4-4517-8709-eed2203403ea","version":"0.2.0-beta.1","crashes":{"desktop":0,"menus":1,"settings":0}}
+{"id":"fa332f51-b0f4-4517-8709-eed2203403ea","version":"0.2.0-beta.1","crashes":{"desktop":0,"menus":1,"settings":0,"widgets":0}}
 ```
 
 - `desktop`: the desktop (the boxes) closed by itself or stopped answering and was restarted.
 - `menus` and `settings`: the part that shows the menus, or the Settings window, closed by itself.
+- `widgets`: the part that shows the controls on some widgets closed by itself or stopped answering and was restarted.
 
-Nothing else: no crash details, file names, logs or settings. The counts are kept on your PC in `%LOCALAPPDATA%\Deskboxes\update\crashes-desktop`, `crashes-menus` and `crashes-settings` until they're sent. They start from zero when betas are turned on, and a regular version never sends them.
+Nothing else: no crash details, file names, logs or settings. The counts are kept on your PC in `%LOCALAPPDATA%\Deskboxes\update\crashes-desktop`, `crashes-menus`, `crashes-settings` and `crashes-widgets` until they're sent. They start from zero when betas are turned on, and a regular version never sends them.
 
 The collector adds up each ID's counts per UTC date and removes them with the rest of the ping after 30 days.
 

@@ -631,7 +631,7 @@ impl App {
     /// Draw `f` (in the widget's own coordinates, its top-left at 0,0) over a soft dark shadow of
     /// itself, as Windows draws text on the lock screen: readable on any wallpaper. What `f`
     /// draws is recorded once per `sig` and kept.
-    pub(super) fn shadowed(&self, dc: &Dc, id: (usize, u32), at: (f32, f32), sig: &str, f: impl FnOnce(&Dc) -> R<()>) -> R<()> {
+    pub(super) fn shadowed(&self, dc: &Dc, id: (usize, u32), at: (f32, f32), sig: &str, contents: bool, f: impl FnOnce(&Dc) -> R<()>) -> R<()> {
         let kept = self.wid.shadows.borrow().get(&id).filter(|(s, _)| s == sig).map(|(_, c)| c.clone());
         let cl = match kept {
             Some(c) => c,
@@ -641,7 +641,7 @@ impl App {
                 cl
             }
         };
-        r::translated(dc, at.0, at.1, || dc.shadowed(&cl))
+        r::translated(dc, at.0, at.1, || dc.shadowed(&cl, contents))
     }
 
     pub(super) fn glass_outline(&self, dc: &Dc, rc: Rect, rad: f32, light: bool) -> R<()> {

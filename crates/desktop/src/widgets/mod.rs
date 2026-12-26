@@ -988,7 +988,10 @@ impl App {
                 if self.in_sidebar(w.id) {
                     sig.push_str(&format!("{:?}", look));
                 }
-                self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, |dc| self.paint_kind(dc, w, local, &look))
+                // (WinUI's contents have their shadow from here, and are over it.)
+                self.shadowed(dc, (self.cur, w.id), (at.x, at.y), &sig, !wui::in_winui(&w.kind) || !self.wui_shows(w), |dc| self.paint_kind(dc, w, local, &look))
+            } else if wui::in_winui(&w.kind) && !self.widget_hidden(w) && self.wui_shows(w) {
+                Ok(())
             } else {
                 r::translated(dc, at.x, at.y, || self.paint_kind(dc, w, local, &look))
             };
