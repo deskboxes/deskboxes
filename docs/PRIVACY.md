@@ -73,7 +73,7 @@ Beta versions are unfinished, so they come with the usage ping and a count of cr
 Once a day, the usage ping with how many times each part of Deskboxes crashed since the last ping:
 
 ```json
-{"id":"fa332f51-b0f4-4517-8709-eed2203403ea","version":"0.2.0-beta.1","crashes":{"desktop":0,"menus":1,"settings":0,"widgets":0}}
+{"id":"fa332f51-b0f4-4517-8709-eed2203403ea","version":"0.3.0-beta.1","crashes":{"desktop":0,"menus":1,"settings":0,"widgets":0}}
 ```
 
 - `desktop`: the desktop (the boxes) closed by itself or stopped answering and was restarted.
@@ -114,6 +114,7 @@ These widgets start their own work only while a widget of that kind exists, incl
 | Quick controls | Reads the names of your sound outputs, and reads and changes the default one, its volume, Windows' light or dark mode, and the brightness of the laptop panel or first supported DDC/CI monitor. It reads drive letters, volume labels and USB device IDs, and requests safe removal from Windows when you click Eject. This information stays in memory on your PC. |
 | Clipboard history | Keeps up to 20 recent text entries, including up to five pins, in memory on your PC. Deskboxes skips copies marked private by the source app and pauses capture and hides history in Deskboxes privacy mode. Clear history or remove the last clipboard widget to discard Deskboxes' copy. Restoring an entry puts it on the Windows clipboard with markers that opt it out of Windows clipboard history and cloud sync. |
 | Screen time | Counts foreground time by executable path and friendly app name while the Windows session is unlocked and you've provided input in the last two minutes. It stores daily totals for up to seven calendar days in `screentime.json` beside `snapshot.bin` in your local Deskboxes profile. The file stays on your PC. |
+| Bluetooth | Asks Windows for your paired devices: name, kind, whether each is connected, and its battery. If Windows has no battery value for a connected Bluetooth Low Energy device, the device itself is asked. Nothing is sent. The last picture of the widget, with the names on it, is kept in `widget-pictures.bin` in your local Deskboxes profile, so the widget is there as soon as Deskboxes starts. |
 | GitHub | Sends your personal access token in an HTTPS header only to api.github.com to read unread notifications and your contribution calendar. Windows DPAPI encrypts the token for your Windows account in `settings.json`. Layout exports omit it. Notification details and the calendar stay in memory. Clicking a notification opens its GitHub web page in your browser. Deskboxes may first look up the page address on api.github.com. Remove the token in Settings › Widgets to stop requests and delete the stored token. |
 
 These requests use HTTPS without redirects or cookies. Anthropic, OpenAI and GitHub see your IP address and the Deskboxes user agent when you enable their corresponding features.

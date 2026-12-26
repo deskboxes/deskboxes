@@ -6,8 +6,10 @@
 //        Show the menu at the cursor or at physical pixel X,Y (test harness); --keyboard shows KeyTips;
 //        --look: a menu look as the core sends it (JSON, UTF-8).
 //   --widgets --pipe NAME                Serve the core as its widget host (widgets/Host.cpp).
-//   --widget-picture KIND --out FILE [--size s|m|l] [--light] [--scale N]
-//        One widget with made-up data as a .png with no background.
+//   --widget-picture KIND --out FILE [--size s|m|l] [--light] [--scale N] [--accent #AARRGGBB]
+//                  [--texts FILE] [--data FILE] [--wait MS]
+//        One widget as a .png with no background (tools/art/gallery.py): its texts and what it
+//        shows as JSON, else made-up data; taken MS after it is there.
 //   --pipe NAME                          Serve the core over \.\pipe\NAME (normal mode; exits with the core).
 //
 // Never shows a MessageBox: errors go to the log and the exit code.
@@ -55,6 +57,10 @@ namespace
             else if (s == L"--widget-picture") a.picture.kind = next();
             else if (s == L"--size") a.picture.size = next();
             else if (s == L"--light") a.picture.light = true;
+            else if (s == L"--texts") a.picture.texts = next();
+            else if (s == L"--data") a.picture.data = next();
+            else if (s == L"--accent") a.picture.accent = next();
+            else if (s == L"--wait") a.picture.wait = std::clamp(_wtoi(next().c_str()), 100, 10000);
             else if (s == L"--scale") a.picture.scale = std::clamp(_wtof(next().c_str()), 1.0, 4.0);
             // (A test's own folder: its windows' sizes are kept there, not with the user's.)
             else if (s == L"--profile") SetEnvironmentVariableW(L"DBX_PROFILE", next().c_str());

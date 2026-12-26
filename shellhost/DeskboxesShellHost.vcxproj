@@ -114,6 +114,7 @@
     <ClCompile Include="MenuView.cpp" />
     <ClCompile Include="Ipc.cpp" />
     <ClCompile Include="Pipe.cpp" />
+    <ClCompile Include="widgets\Bluetooth.cpp" />
     <ClCompile Include="widgets\Host.cpp" />
     <ClCompile Include="widgets\Sample.cpp" />
     <ClCompile Include="Settings.cpp" />

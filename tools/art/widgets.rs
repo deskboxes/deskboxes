@@ -40,6 +40,14 @@ impl App {
         sys.art_disk();
         sys.at = Some(Instant::now());
         let widgets = self.layout.widgets.clone();
+        // What WinUI draws, drawn by it before (gallery.py, `winui`).
+        if let Ok(png) = std::fs::read(path("ui")) {
+            for w in widgets.iter().filter(|w| wui::in_winui(&w.kind)) {
+                let (dw, dh) = dims(w);
+                let img = data::decode_bytes(&png, ((dw * self.scale).round() as u32, (dh * self.scale).round() as u32))?;
+                self.wui_keep_picture(w.id, img, size_of(w));
+            }
+        }
         for w in &widgets {
             match w.kind.as_str() {
                 "weather" => {

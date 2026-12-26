@@ -17,7 +17,11 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The kinds drawn there. ("sample" is for tests: no gallery has it.)
-const WINUI_KINDS: [&str; 1] = ["sample"];
+const WINUI_KINDS: [&str; 2] = ["bluetooth", "sample"];
+/// The texts on them (`widget_text`).
+const TEXTS: [&str; 15] = [
+    "wBluetooth", "wBtConnected", "wBtNot", "wBtConnecting", "wBtDisconnecting", "wBtFailed", "wBtConnect", "wBtDisconnect", "wBtWake", "wBtOff", "wBtTurnOn", "wBtNone", "wBtAdd", "wBtMissing", "wBtBattery",
+];
 /// Starts it again, looks whether it still answers, ends it when no widget needs it.
 pub const T_WUI: usize = 69;
 /// How often it is looked at while something of it is on screen, ms.
@@ -79,6 +83,7 @@ pub struct State {
     unused: Option<Instant>,
     layers: BTreeMap<usize, Layer>,
     layers_told: String,
+    texts_told: Option<Lang>,
     /// Each widget as it was told, by id.
     told: HashMap<u32, String>,
     rev: u64,
@@ -102,6 +107,7 @@ impl State {
         self.hung = false;
         self.layers.clear();
         self.layers_told.clear();
+        self.texts_told = None;
         self.told.clear();
     }
 }
@@ -271,7 +277,7 @@ impl App {
             crate::anim::request_frame();
         }
         if crate::seen::display_off() {
-            return self.wui_timer(LOOK_MS);
+            return self.wui_timer(10 * LOOK_MS);
         }
         // Two looks in a row, or something told and never shown: it hangs.
         let hung = u.layers.values().any(|l| l.window != 0 && unsafe { IsHungAppWindow(HWND(l.window as _)).as_bool() });
@@ -322,6 +328,9 @@ impl App {
                 self.wid.wui.ready = true;
                 self.others_dirty = true;
                 self.wui_sync();
+                for kind in WINUI_KINDS {
+                    self.wui_data(kind);
+                }
                 self.invalidate();
             }
             "layer" => {
@@ -363,11 +372,34 @@ impl App {
                     }
                 }
             }
+            "act" => {
+                let (key, val) = (v["key"].as_str().unwrap_or(""), v["value"].as_str().unwrap_or(""));
+                // (Not what privacy mode hides: it is not on screen.)
+                let Some(w) = self.widget_by_id(id).filter(|w| in_winui(&w.kind) && !self.widget_hidden(w)) else { return };
+                match (w.kind.as_str(), key) {
+                    ("bluetooth", "connect" | "disconnect") => self.wid.bluetooth.ask(bluetooth::Do::Connect(val.into(), key == "connect")),
+                    ("bluetooth", "radio") => self.wid.bluetooth.ask(bluetooth::Do::Radio(val == "1")),
+                    ("bluetooth", "add") => data::open_file(std::path::Path::new("ms-settings:bluetooth")),
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
 
     // ---------------------------------------------------------------- what it is told
+
+    /// What the service of widgets of `kind` knows now, if there is one.
+    pub(super) fn wui_data(&self, kind: &str) {
+        let value = match kind {
+            "bluetooth" => self.wid.bluetooth.now.json(),
+            _ => return,
+        };
+        // (Privacy mode: not told. Told once it is off again.)
+        if self.wid.wui.ready && self.wui_widgets().any(|w| w.kind == kind && !self.widget_hidden(w)) {
+            self.wui_send("data", json!({ "kind": kind, "value": value }));
+        }
+    }
 
     /// The screens' layers and the widgets, as they are now: what changed is told. After a frame of
     /// everything at rest, and when it starts.
@@ -384,6 +416,10 @@ impl App {
         }
         if !self.wid.wui.ready {
             return;
+        }
+        if self.wid.wui.texts_told.replace(self.lang) != Some(self.lang) {
+            let list: serde_json::Map<String, Value> = TEXTS.iter().map(|k| (k.to_string(), label(self.lang, k).into())).collect();
+            self.wui_send("texts", json!({ "list": list }));
         }
         let layers = self.wui_layers();
         let s = layers.to_string();

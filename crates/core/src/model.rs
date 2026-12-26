@@ -1836,7 +1836,7 @@ pub struct PrivacySettings {
 }
 
 /// The widget kinds privacy mode can hide, as Settings › Privacy mode lists them.
-pub const PRIVATE_KINDS: [&str; 10] = ["notes", "todo", "calendar", "photos", "stocks", "ai", "github", "screentime", "clipboard", "media"];
+pub const PRIVATE_KINDS: [&str; 11] = ["notes", "todo", "calendar", "photos", "stocks", "ai", "github", "screentime", "clipboard", "media", "bluetooth"];
 
 impl Default for PrivacySettings {
     fn default() -> Self {

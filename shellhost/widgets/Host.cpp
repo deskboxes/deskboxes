@@ -12,6 +12,7 @@
 #include "../Log.h"
 #include "../Pipe.h"
 #include <DispatcherQueue.h>
+#include <fstream>
 #include <robuffer.h>
 #include <windowsx.h>
 #include <windows.ui.composition.interop.h>
@@ -34,8 +35,12 @@ namespace dbx::widgets
 {
     std::wstring Model::Opt(const wchar_t* key) const { return Str(opts, key); }
 
+    static JsonObject g_texts;
+    std::wstring Text(const wchar_t* key) { return Str(g_texts, key); }
+
     std::unique_ptr<View> MakeView(std::wstring const& kind, Ctx ctx)
     {
+        if (kind == L"bluetooth") return MakeBluetooth(std::move(ctx));
         if (kind == L"sample") return MakeSample(std::move(ctx));
         return nullptr;
     }
@@ -44,6 +49,8 @@ namespace dbx::widgets
     {
         // How long after a change the core's picture is made again, ms.
         constexpr int kPictureMs = 250;
+        // And once more when what moves in a widget (a switch, a row going up) has settled, ms.
+        constexpr int kSettledMs = 900;
         // How far in from a widget's edge the pointer takes the edge, DIPs (`EDGE_IN` in resize.rs).
         constexpr double kEdge = 6;
         // Memory not in use is given back this long after the last thing happened, s.
@@ -108,7 +115,7 @@ namespace dbx::widgets
             int screen = -1;           // the layer it is in
             bool live = false;
             bool pressed = false;      // the left button went down on its background
-            DispatcherQueueTimer again{ nullptr };
+            DispatcherQueueTimer again{ nullptr }, settled{ nullptr };
             bool drawing = false, stale = false;
             uint64_t seen = 0;         // the last picture sent (a hash)
         };
@@ -202,12 +209,15 @@ namespace dbx::widgets
         {
             Active();
             if (!c->again)
-            {
-                c->again = g_ui.CreateTimer();
-                c->again.IsRepeating(false);
-                c->again.Interval(std::chrono::milliseconds(kPictureMs));
-                c->again.Tick([w = std::weak_ptr(c)](auto&&, auto&&) { if (auto c = w.lock()) SendPicture(c); });
-            }
+                for (auto [t, ms] : { std::pair(&c->again, kPictureMs), std::pair(&c->settled, kSettledMs) })
+                {
+                    *t = g_ui.CreateTimer();
+                    t->IsRepeating(false);
+                    t->Interval(std::chrono::milliseconds(ms));
+                    t->Tick([w = std::weak_ptr(c)](auto&&, auto&&) { if (auto c = w.lock()) SendPicture(c); });
+                }
+            c->settled.Stop();
+            c->settled.Start();
             // (Not put off: what changes all the time has its picture made four times a second.)
             if (!c->again.IsRunning()) c->again.Start();
         }
@@ -349,6 +359,9 @@ namespace dbx::widgets
                 { L"AccentTextFillColorTertiaryBrush", Faded(k.accent, 0.8) },
                 { L"TextOnAccentFillColorPrimaryBrush", k.onAccent },
                 { L"TextOnAccentFillColorSecondaryBrush", Faded(k.onAccent, 0.7) },
+                // (WinUI's own of its light and dark theme: here for `Ctx::brush`.)
+                { L"ControlFillColorDefaultBrush", k.light ? Color{ 0xB3, 255, 255, 255 } : Color{ 0x0F, 255, 255, 255 } },
+                { L"SystemFillColorCriticalBrush", k.light ? Color{ 255, 0xC4, 0x2B, 0x1C } : Color{ 255, 0xFF, 0x99, 0xA4 } },
             };
             bool first = c.brushes.empty();
             for (auto const& [name, color] : want)
@@ -411,6 +424,23 @@ namespace dbx::widgets
                 o.SetNamedValue(L"value", JsonValue::CreateStringValue(value));
                 g_pipe.Write(o);
                 PictureSoon(c);
+            };
+            ctx.act = [weak](const wchar_t* what, std::wstring const& value)
+            {
+                auto c = weak.lock();
+                if (!c) return;
+                auto o = Msg(L"act", (double)c->m.id);
+                o.SetNamedValue(L"act", JsonValue::CreateStringValue(L"do"));
+                o.SetNamedValue(L"key", JsonValue::CreateStringValue(what));
+                o.SetNamedValue(L"value", JsonValue::CreateStringValue(value));
+                g_pipe.Write(o);
+            };
+            ctx.brush = [weak](const wchar_t* name) -> mux::Media::Brush
+            {
+                auto c = weak.lock();
+                if (!c) return nullptr;
+                auto it = c->brushes.find(name);
+                return it == c->brushes.end() ? nullptr : it->second;
             };
             ctx.changed = [weak] { if (auto c = weak.lock()) PictureSoon(c); };
             c->view = MakeView(m.kind, std::move(ctx));
@@ -656,7 +686,7 @@ namespace dbx::widgets
             auto it = g_cells.find(id);
             if (it == g_cells.end()) return;
             auto c = it->second;
-            if (c->again) c->again.Stop();
+            if (c->again) { c->again.Stop(); c->settled.Stop(); }
             if (g_hover == id) g_hover = 0;
             PutIn(*c, -1);
             g_cells.erase(it);
@@ -670,6 +700,12 @@ namespace dbx::widgets
             {
                 g_core = (HWND)(intptr_t)Number(o, L"core");
                 g_pipe.Write(Msg(L"ready"));
+            }
+            else if (t == L"texts")
+            {
+                // (Before the widgets, or in another language now.)
+                g_texts = o.GetNamedObject(L"list", JsonObject());
+                for (auto const& [id, c] : g_cells) { c->view->Show(c->m); PictureSoon(c); }
             }
             else if (t == L"layers") OnLayers(o.GetNamedArray(L"list", JsonArray()));
             else if (t == L"widget") OnWidget(o.GetNamedObject(L"w", JsonObject()));
@@ -722,6 +758,8 @@ namespace dbx::widgets
         int code = 1;
         try
         {
+            if (std::ifstream f(a.texts, std::ios::binary); f)
+                JsonObject::TryParse(Utf8ToWide(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>())), g_texts);
             Model m;
             m.id = 1; m.kind = a.kind; m.size = a.size;
             // (`dims` in widgets/mod.rs, for the kinds made here.)

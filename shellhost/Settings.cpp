@@ -1377,6 +1377,7 @@ namespace dbx
             { L"controls", L"&#xE9E9;", L"wControls", L"wControlsDesc" },
             { L"clipboard", L"&#xE8C8;", L"wClipboard", L"wClipboardDesc" },
             { L"screentime", L"&#xE916;", L"wScreentime", L"wScreentimeDesc" },
+            { L"bluetooth", L"&#xE702;", L"wBluetooth", L"wBluetoothDesc" },
             { L"github", L"&#xE943;", L"wGithub", L"wGithubDesc" },
         };
 
@@ -1392,6 +1393,7 @@ namespace dbx
             { L"ai", L"PrivHideAi", L"privacyHide.ai" },
             { L"github", L"PrivHideGithub", L"privacyHide.github" },
             { L"screentime", L"PrivHideScreentime", L"privacyHide.screentime" },
+            { L"bluetooth", L"PrivHideBluetooth", L"privacyHide.bluetooth" },
             { L"clipboard", L"PrivHideClipboard", L"privacyHide.clipboard" },
             { L"media", L"PrivHideMedia", L"privacyHide.media" },
         };
@@ -1769,6 +1771,21 @@ namespace dbx
                 else if (kind == L"screentime")
                 {
                     x += Card(L"&#xE916;", Str(L"wScreenWeek"), Str(L"wScreenSettingsDesc"), L"");
+                }
+                else if (kind == L"bluetooth")
+                {
+                    {
+                        Need need(size == L"s", NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
+                        x += Card(L"&#xE8FD;", Str(L"wBtView"), L"", Combo(p + L"BtView", opt(L"view"), { { L"", Str(L"wBtList") }, { L"tiles", Str(L"wBtTiles") } }));
+                    }
+                    Need need(size != L"s", NeedPick(L"wSize", Str(L"wSizeS")));
+                    std::wstring items = Opt(L"", Str(L"wBtFirst"), opt(L"device").empty());
+                    for (auto const& v : o.GetNamedArray(L"btDevices", JsonArray()))
+                    {
+                        std::wstring dev = v.GetObject().GetNamedString(L"id", L"").c_str();
+                        items += Opt(Esc(dev), Esc(v.GetObject().GetNamedString(L"name", L"").c_str()), dev == opt(L"device"));
+                    }
+                    x += Card(L"&#xE702;", Str(L"wBtDevice"), L"", ComboOf(p + L"BtDevice", items));
                 }
                 else if (kind == L"github")
                 {
@@ -3590,11 +3607,11 @@ namespace dbx
         }
 
         // The gallery's categories, each with its widgets (a kind not there yet is left out).
-        struct GalleryCat { const wchar_t* title; const wchar_t* kinds[3]; };
+        struct GalleryCat { const wchar_t* title; const wchar_t* kinds[4]; };
         const GalleryCat kGalleryCats[] = {
             { L"galCatTime", { L"clock", L"calendar", L"weather" } },
             { L"galCatNotes", { L"notes", L"todo", L"clipboard" } },
-            { L"galCatSystem", { L"system", L"controls", L"screentime" } },
+            { L"galCatSystem", { L"system", L"controls", L"bluetooth", L"screentime" } },
             { L"galCatDev", { L"stocks", L"ai", L"github" } },
             { L"galCatMedia", { L"photos", L"media", nullptr } },
         };
@@ -6370,7 +6387,8 @@ namespace dbx
                                       P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
                                       P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"TextStyle", L"opt.textstyle" },
                                       P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" }, P{ L"ArtBackdrop", L"opt.artbackdrop" },
-                                      P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" } })
+                                      P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" },
+                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
                 WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });

@@ -32,6 +32,7 @@ pub enum Got {
     Screentime(u64, super::screentime::Snapshot),
     Github(u64, super::github::Snapshot),
     GithubToken(u64, Option<String>),
+    Bluetooth(u64, super::bluetooth::Snapshot),
 }
 
 fn post(g: Got) {

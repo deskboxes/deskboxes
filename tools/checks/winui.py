@@ -100,7 +100,7 @@ def lp(x, y):
 class App:
     """The app on a page of `widgets` and `boxes`; `profile`: one of an App before."""
 
-    def __init__(self, widgets, boxes=(), settings=None, profile=None, light=False, extra=(), sidebar=None, pages=None):
+    def __init__(self, widgets, boxes=(), settings=None, profile=None, light=False, extra=(), sidebar=None, pages=None, env=None):
         self.prof = profile or Path(tempfile.mkdtemp(prefix="dbx-winui-"))
         (self.prof / "files").mkdir(exist_ok=True)
         (self.prof / "files/a.txt").write_text("x")
@@ -112,7 +112,7 @@ class App:
             m.update({"sidebar": sidebar} if sidebar else {})
             m.update(pages or {})
             (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
-        env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof))
+        env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
         self.t0 = time.time()
         self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched", *extra], env)
         self.hwnd = self.wait(self.find, "its window")
@@ -316,9 +316,9 @@ class App:
         assert "panic" not in log.lower(), log[-2000:]
 
 
-def widget(id=1, x=40, y=40, size="m", **o):
+def widget(id=1, x=40, y=40, size="m", kind="sample", **o):
     w, h = {"s": (164, 164), "m": (344, 164), "l": (344, 344)}[size]
-    return {"id": id, "kind": "sample", "rect": {"x": x, "y": y, "w": w, "h": h}, "size": size, "opts": o}
+    return {"id": id, "kind": kind, "rect": {"x": x, "y": y, "w": w, "h": h}, "size": size, "opts": o}
 
 
 def box(id=50, x=600, y=60, w=300, h=240):
@@ -598,6 +598,41 @@ def part_screens():
             a.shot(f"screens-{i + 1}")
     finally:
         a.close()
+
+
+DEVICES = [
+    {"id": "1", "name": "WH-1000XM5", "kind": "headphones", "connected": True, "battery": 80, "can": True},
+    {"id": "2", "name": "MX Master 3S", "kind": "mouse", "connected": True, "battery": 10},
+    {"id": "3", "name": "Living room speaker with a long name", "kind": "speaker", "connected": False, "can": True},
+    {"id": "4", "name": "Xbox Controller", "kind": "gamepad", "connected": False},
+    {"id": "5", "name": "Keychron K3", "kind": "keyboard", "connected": True, "battery": 55},
+    {"id": "6", "name": "Galaxy Watch", "kind": "watch", "connected": False},
+]
+
+
+def bluetooth(devices=DEVICES, power="on"):
+    f = OUT / f"bluetooth-{os.getpid()}.json"
+    f.write_text(json.dumps({"power": power, "devices": sorted(devices, key=lambda d: (not d["connected"], d["name"].lower()))}), encoding="utf8")
+    return f
+
+
+def part_bluetooth():
+    """The Bluetooth widget, all sizes, as a list and as tiles, light and dark, English and Polish."""
+    for lang, light in (("en", False), ("pl", True)):
+        ws = [widget(1, 30, 30, "l", "bluetooth"), widget(2, 400, 30, "l", "bluetooth", view="tiles"), widget(3, 770, 30, "m", "bluetooth"), widget(4, 770, 210, "m", "bluetooth", view="tiles"),
+              widget(5, 1140, 30, "s", "bluetooth"), widget(6, 1320, 30, "s", "bluetooth", device="2"), widget(7, 1140, 210, "s", "bluetooth", device="3")]
+        a = App(ws, light=light, settings={"language": lang}, env={"DBX_BLUETOOTH": str(bluetooth())})
+        try:
+            for w in ws:
+                a.wait(lambda: a.live_at(w["rect"]["x"] + 60, w["rect"]["y"] + 60), f"widget {w['id']} live")
+            time.sleep(1)
+            a.shot(f"bluetooth-{lang}")
+            for power, devices in (("off", DEVICES), ("on", []), ("", [])):
+                bluetooth(devices, power)
+                time.sleep(1.2)
+                a.shot(f"bluetooth-{lang}-{power or 'missing'}{'' if devices else '-none'}")
+        finally:
+            a.close()
 
 
 def part_many():

@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.UI.h>
 
@@ -37,6 +38,11 @@ namespace dbx::widgets
     {
         // Option `key` set to `value` ("": its default), saved by the core.
         std::function<void(const wchar_t* key, std::wstring const& value)> option;
+        // Something the widget asks of the core ("connect"), with what.
+        std::function<void(const wchar_t* what, std::wstring const& value)> act;
+        // One of the widget's own brushes by its WinUI name ("AccentFillColorDefaultBrush"): it
+        // changes its color by itself. (For what XAML's {ThemeResource} cannot say.)
+        std::function<winrt::Microsoft::UI::Xaml::Media::Brush(const wchar_t* name)> brush;
         // It looks different now for a reason of its own (not the pointer, the keyboard, `Show` or
         // `Data`: those are known): the core's picture of it is made again.
         std::function<void()> changed;
@@ -55,13 +61,17 @@ namespace dbx::widgets
         virtual void Sample() {}
     };
 
+    // One of the app's texts (crates/i18n, `widget_text`), in its language.
+    std::wstring Text(const wchar_t* key);
+
     // A view for `kind`; none: it is not one of these.
     std::unique_ptr<View> MakeView(std::wstring const& kind, Ctx ctx);
     std::unique_ptr<View> MakeSample(Ctx ctx);
+    std::unique_ptr<View> MakeBluetooth(Ctx ctx);
 
     // Serves the core on \\.\pipe\<pipe> until it is gone.
     bool Start(std::wstring const& pipe);
     // One widget with its sample data as a .png with no background (`--widget-picture`).
-    struct PictureArgs { std::wstring kind, size = L"m", out; bool light = false; double scale = 2; };
+    struct PictureArgs { std::wstring kind, size = L"m", out, texts, data, accent; bool light = false; double scale = 2; int wait = 600; };
     void MakePicture(PictureArgs const& a);
 }

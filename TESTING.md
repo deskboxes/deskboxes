@@ -122,6 +122,27 @@ and the last one ends at the bottom.
 python tools\checks\combos.py snap 9000 4
 ```
 
+Widgets drawn with WinUI (`tools/checks/winui.py`): the app itself with a widget no gallery has. Live and as a
+picture they look the same, their contents are there in every frame of a drag and a page slide, a box over one
+gets its own part, and a widget process that is ended or stops answering is replaced. Runs on a desktop nobody
+sees. With `--seen` it opens a window at the top left and uses the real mouse and keyboard for a minute.
+
+```powershell
+cargo build -p deskboxes
+```
+
+```powershell
+.\build.ps1 -Only shellhost
+```
+
+```powershell
+python tools\checks\winui.py
+```
+
+```powershell
+python tools\checks\winui.py --seen
+```
+
 Fuzzing (`tools\fuzz.ps1`): what Deskboxes reads from outside, changed at random millions of times — layout,
 settings, export and snapshot files, web answers, what is typed, file names, the installer's payload, and how a music player tells where the song is. Checked:
 no crash, no endless loop, no absurd use of memory, and what each target promises (what is saved is read back

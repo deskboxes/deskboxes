@@ -9,6 +9,7 @@
 //! drawing, `data.rs` what comes from the web, the clock and the disk.
 
 mod ai;
+mod bluetooth;
 mod calendar;
 pub(crate) mod clip;
 mod controls;
@@ -53,7 +54,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1CommandList;
 
 pub const T_WIDGET: usize = 62;
 
-pub const KINDS: [&str; 14] = ["clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media", "ai", "controls", "clipboard", "screentime", "github"];
+pub const KINDS: [&str; 15] = ["bluetooth", "clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media", "ai", "controls", "clipboard", "screentime", "github"];
 
 /// How long pointing at a widget takes to show its button.
 const HOVER_S: f32 = 0.14;
@@ -313,6 +314,7 @@ pub struct WidState {
     controls: controls::State,
     screentime: screentime::State,
     github: github::State,
+    bluetooth: bluetooth::State,
     /// The sidebar rolled out or back, scrolled, its handle pointed at.
     pub side: sidebar::SideState,
     /// The wheel's part of a notch left over (a touchpad turns it bit by bit), on which widget.
@@ -1740,6 +1742,13 @@ impl App {
             "ai" | "github" => {
                 v.push(json!({ "id": c("servicerefresh"), "text": self.widget_label("wRefresh"), "glyph": "\u{E72C}" }));
             }
+            "bluetooth" => {
+                let on = self.wid.bluetooth.now.power == bluetooth::Power::On;
+                if self.wid.bluetooth.now.power != bluetooth::Power::Missing {
+                    v.push(json!({ "id": c("btpower"), "text": self.widget_label(if on { "wBtPowerOff" } else { "wBtPowerOn" }), "glyph": "\u{E702}" }));
+                }
+                v.push(json!({ "id": c("btadd"), "text": self.widget_label("wBtAdd"), "glyph": "\u{E710}" }));
+            }
             "clipboard" => {
                 v.push(json!({ "id": c("clearclipboard"), "text": self.widget_label("wClearClipboard"), "glyph": "\u{E74D}" }));
             }
@@ -1841,6 +1850,8 @@ impl App {
                 self.widget_changed();
             }
             "servicerefresh" if w.kind == "ai" => self.ai_click(&w, Part::Tool(2)),
+            "btpower" => self.wid.bluetooth.ask(bluetooth::Do::Radio(self.wid.bluetooth.now.power != bluetooth::Power::On)),
+            "btadd" => data::open_file(std::path::Path::new("ms-settings:bluetooth")),
             "servicerefresh" if w.kind == "github" => self.github_click(&w, Part::Tool(0)),
             "clearclipboard" if w.kind == "clipboard" => self.clip_click(Part::Tool(0)),
             "next" => self.photos_step(id, 1),
@@ -2396,6 +2407,12 @@ impl App {
                 WidgetUpdate::Kind("github")
             }
             Got::GithubToken(gen, token) => return self.github_token_got(gen, token),
+            Got::Bluetooth(gen, s) => {
+                if self.wid.bluetooth.got(gen, s) {
+                    self.wui_data("bluetooth");
+                }
+                return;
+            }
         };
         self.damage_reply(changed);
     }
@@ -2424,7 +2441,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found())).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found(), self.wid.bluetooth.now.devices.iter().map(|d| (&d.id, &d.name)).collect::<std::collections::BTreeSet<_>>())).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -2461,6 +2478,7 @@ impl App {
                     "aiCodex": ai::Service::Codex.wanted(w),
                     "aiClaudeFound": self.wid.ai.found()[0],
                     "aiCodexFound": self.wid.ai.found()[1],
+                    "btDevices": if w.kind == "bluetooth" { self.wid.bluetooth.now.devices.iter().map(|d| json!({ "id": d.id, "name": d.name })).collect() } else { vec![] },
                     "githubTokenSet": !self.settings.github_token.is_empty(),
                     "githubTokenFailed": self.wid.github.token_failed,
                     "face": if analog(w) { "analog" } else { "digital" },
@@ -2760,6 +2778,7 @@ struct WidgetServices {
     clipboard: bool,
     screentime: bool,
     github: bool,
+    bluetooth: bool,
 }
 
 impl WidgetServices {
@@ -2775,6 +2794,7 @@ impl WidgetServices {
             "clipboard" => self.clipboard = true,
             "screentime" => self.screentime = true,
             "github" => self.github = true,
+            "bluetooth" => self.bluetooth = true,
             _ => {}
         }
     }
@@ -2783,6 +2803,7 @@ impl WidgetServices {
 impl App {
     fn widget_services(&mut self, present: WidgetServices, now: Instant) -> Option<Instant> {
         self.wid.controls.watch(present.controls);
+        self.wid.bluetooth.watch(present.bluetooth);
         self.wid.clip.watch(present.clipboard || !self.settings.quick_paste.is_empty(), self.clip_paused());
         self.wid.screentime.watch(present.screentime, &self.paths.snapshot);
         let ai = self.wid.ai.due(present.ai, present.ai_enabled, now);
