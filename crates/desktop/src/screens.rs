@@ -534,7 +534,7 @@ impl App {
             let _ = GetClientRect(hwnd, &mut cr);
         }
         let (wpx, hpx) = ((cr.right - cr.left).max(1) as u32, (cr.bottom - cr.top).max(1) as u32);
-        s.surf = Surface::new(&self.gpu, hwnd, wpx, hpx, self.over_wallpaper).map_err(|e| log::warn!("screen {}: surface: {e}", m.id)).ok();
+        s.surf = Surface::new(&self.gpu, hwnd, wpx, hpx, self.over_wallpaper, crate::app::over_children(self.desktop_mode)).map_err(|e| log::warn!("screen {}: surface: {e}", m.id)).ok();
         s.hwnd = hwnd;
         s.origin_px = origin;
         s.scale = scale;

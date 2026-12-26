@@ -5,6 +5,9 @@
 //   --show-menu [--at X Y] [--keyboard] [--look FILE] (same selection args)
 //        Show the menu at the cursor or at physical pixel X,Y (test harness); --keyboard shows KeyTips;
 //        --look: a menu look as the core sends it (JSON, UTF-8).
+//   --widgets --pipe NAME                Serve the core as its widget host (widgets/Host.cpp).
+//   --widget-picture KIND --out FILE [--size s|m|l] [--light] [--scale N]
+//        One widget with made-up data as a .png with no background.
 //   --pipe NAME                          Serve the core over \.\pipe\NAME (normal mode; exits with the core).
 //
 // Never shows a MessageBox: errors go to the log and the exit code.
@@ -15,6 +18,8 @@
 #include "MenuModel.h"
 #include "MenuView.h"
 #include "Ipc.h"
+#include "widgets/View.h"
+#include <algorithm>
 #include <fstream>
 
 using namespace winrt;
@@ -26,6 +31,8 @@ namespace
         bool dump = false, show = false, classic = false, json = false, at = false;
         std::wstring out, pipe, lookFile;
         dbx::MenuRequest req;
+        bool widgets = false;
+        dbx::widgets::PictureArgs picture;
     };
 
     Args Parse()
@@ -44,6 +51,11 @@ namespace
             else if (s == L"--shift") a.req.shift = true;
             else if (s == L"--out") a.out = next();
             else if (s == L"--pipe") a.pipe = next();
+            else if (s == L"--widgets") a.widgets = true;
+            else if (s == L"--widget-picture") a.picture.kind = next();
+            else if (s == L"--size") a.picture.size = next();
+            else if (s == L"--light") a.picture.light = true;
+            else if (s == L"--scale") a.picture.scale = std::clamp(_wtof(next().c_str()), 1.0, 4.0);
             // (A test's own folder: its windows' sizes are kept there, not with the user's.)
             else if (s == L"--profile") SetEnvironmentVariableW(L"DBX_PROFILE", next().c_str());
             else if (s == L"--at") { a.at = true; a.req.pt.x = _wtoi(next().c_str()); a.req.pt.y = _wtoi(next().c_str()); }
@@ -117,7 +129,18 @@ namespace
         winrt::init_apartment(winrt::apartment_type::single_threaded);
         dbx::g_onLaunched = [&a]
         {
-            if (!a.pipe.empty())
+            if (!a.picture.kind.empty())
+            {
+                a.picture.out = a.out;
+                Microsoft::UI::Xaml::Application::Current().DispatcherShutdownMode(Microsoft::UI::Xaml::DispatcherShutdownMode::OnExplicitShutdown);
+                dbx::widgets::MakePicture(a.picture);
+            }
+            else if (a.widgets)
+            {
+                Microsoft::UI::Xaml::Application::Current().DispatcherShutdownMode(Microsoft::UI::Xaml::DispatcherShutdownMode::OnExplicitShutdown);
+                if (a.pipe.empty() || !dbx::widgets::Start(a.pipe)) Microsoft::UI::Xaml::Application::Current().Exit();
+            }
+            else if (!a.pipe.empty())
             {
                 // Long-lived host: no window until the core asks for a menu.
                 Microsoft::UI::Xaml::Application::Current().DispatcherShutdownMode(Microsoft::UI::Xaml::DispatcherShutdownMode::OnExplicitShutdown);
@@ -169,7 +192,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
     Args a = Parse();
     dbx::Log(L"shellhost start (%s): %s", ElevationLine().c_str(), GetCommandLineW());
     if (a.dump) return DumpMode(a);
-    if (a.show || !a.pipe.empty()) return XamlMode(a);
+    if (a.show || !a.pipe.empty() || !a.picture.kind.empty()) return XamlMode(a);
     dbx::Log(L"no mode given; exiting");
     return 2;
 }

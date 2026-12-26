@@ -162,6 +162,8 @@ pub enum Ev {
     },
     /// A widget's weather, prices, places or pictures (`widgets::data`).
     Widget(crate::widgets::Got),
+    /// The widgets' WinUI process (its number): started, connected, a message of its, gone.
+    Widgets(u32, crate::widgets::wui::Say),
 }
 
 struct Queue {

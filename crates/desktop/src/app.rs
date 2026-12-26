@@ -1164,7 +1164,7 @@ pub fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default()
 }
 
-fn find_host(a: &Args) -> Option<PathBuf> {
+pub(crate) fn find_host(a: &Args) -> Option<PathBuf> {
     if let Some(h) = &a.host {
         return Some(h.clone());
     }
@@ -1241,6 +1241,13 @@ unsafe fn register_classes() {
 /// On the desktop it is a layered window: what lies behind one that is not (the wallpaper) is not
 /// drawn under it, and shows black through what is see-through in it (seen on 26300). Its own pixels
 /// are the compositor's, each with its own opacity; the layer's is full.
+/// Whether the desktop is drawn over the child windows of its window. Not in a test's own window: the
+/// widgets' WinUI layer is a child of it (on the real desktop the two lie side by side in Explorer's
+/// window). But for the live glass's test, which needs the place under them itself.
+pub(crate) fn over_children(desktop: bool) -> bool {
+    desktop || std::env::var_os("DESKBOXES_LIVE_GLASS").is_some()
+}
+
 pub(crate) unsafe fn create_surface_window(desktop: bool, mon: RECT, test: Option<RECT>) -> windows::core::Result<(HWND, POINT)> {
     let hinst = GetModuleHandleW(None)?;
     if desktop {
@@ -1602,7 +1609,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let mut cr = RECT::default();
     let _ = GetClientRect(hwnd, &mut cr);
     let (wpx, hpx) = ((cr.right - cr.left) as u32, (cr.bottom - cr.top) as u32);
-    let surf = Surface::new(&gpu, hwnd, wpx, hpx, over_wallpaper).ok();
+    let surf = Surface::new(&gpu, hwnd, wpx, hpx, over_wallpaper, over_children(desktop_mode)).ok();
     let t_window = t0.elapsed().as_secs_f64() * 1000.0;
     let size_dip = (wpx as f32 / scale, hpx as f32 / scale);
     let work = if desktop_mode {
@@ -5007,7 +5014,7 @@ impl App {
                 let _ = c.kill();
                 let _ = c.wait_timeout_ms(500);
             }
-            let started = deskboxes_ipc::spawn_host(&exe, &name, profile.as_deref());
+            let started = deskboxes_ipc::spawn_host(&exe, &name, profile.as_deref(), false);
             match &started {
                 Ok(c) => log::info!("shell host started pid={} {}", c.id(), exe.display()),
                 Err(e) => log::error!("cannot start the shell host {}: {e}", exe.display()),
@@ -9410,7 +9417,7 @@ impl App {
                     self.hwnd = h;
                     self.origin_px = o;
                     let (w, hh) = ((mon.right - mon.left) as u32, (mon.bottom - mon.top) as u32);
-                    self.surf = Surface::new(&self.gpu, h, w, hh, self.over_wallpaper).map_err(|e| log::error!("surface: {e}")).ok();
+                    self.surf = Surface::new(&self.gpu, h, w, hh, self.over_wallpaper, true).map_err(|e| log::error!("surface: {e}")).ok();
                     let _ = windows::Win32::System::Ole::RegisterDragDrop(h, &crate::droptarget::DropTarget::create(h));
                     self.draw();
                     if self.surf.is_some() && self.frame_ok {
@@ -9533,6 +9540,7 @@ impl App {
         // The layout and the snapshot are written on a thread of their own: finished before the
         // process goes.
         crate::saver::flush(std::time::Duration::from_secs(15));
+        self.wui_stop();
         if let Some(h) = &self.host {
             let _ = h.send("quit", json!({}));
         }
@@ -10127,6 +10135,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                         Ev::IconsAt { px, map, icons } => app.apply_sized_icons(px, map, icons),
                         Ev::Covers(v) => app.apply_covers(v),
                         Ev::Widget(g) => app.widget_got(g),
+                        Ev::Widgets(n, s) => app.wui_said(n, s),
                         Ev::Peek(gen, got) => app.peek_got(gen, got),
                         Ev::Installing { started: false, failed: false, .. } => app.send_settings(false, None),
                         Ev::Installing { started: false, .. } => {
@@ -10290,6 +10299,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_SAVE => app.save(),
                     crate::widgets::T_WIDGET => app.widget_timer(),
                     crate::widgets::T_SIDEBAR => app.side_timer(),
+                    crate::widgets::wui::T_WUI => app.wui_look(),
                     T_SETTINGS_SYNC => app.settings_sync(),
                     T_PRIORITY => {
                         let _ = KillTimer(Some(h), T_PRIORITY);
@@ -11208,6 +11218,7 @@ impl App {
                 if under_icons(hide::host(), h) {
                     log::info!("Explorer's icon view came over the desktop: back under it");
                     let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    self.wui_raise();
                 }
             }
         }

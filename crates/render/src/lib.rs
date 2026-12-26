@@ -795,9 +795,10 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32, sparse: bool) -> R<Surface> {
+    /// `over`: over the window's child windows, else under them.
+    pub fn new(gpu: &Gpu, hwnd: HWND, w: u32, h: u32, sparse: bool, over: bool) -> R<Surface> {
         unsafe {
-            let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let target = gpu.dcomp.CreateTargetForHwnd(hwnd, over)?;
             let visual = gpu.dcomp.CreateVisual()?;
             target.SetRoot(&visual)?;
             let mut s = Surface {

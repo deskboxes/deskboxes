@@ -428,9 +428,11 @@ impl App {
                         continue;
                     }
                     let _ = SetWindowPos(h, Some(HWND_TOP), p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                    self.wui_raise();
                 } else if self.live_over(host, view, h) {
                     log::info!("a live wallpaper or Explorer's icon view came over the desktop: back under it");
                     let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    self.wui_raise();
                 }
             }
         }

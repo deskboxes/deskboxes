@@ -29,6 +29,7 @@ mod sources;
 mod stocks;
 mod system;
 mod weather;
+pub(crate) mod wui;
 
 pub(crate) use edit::widget_edit_frame;
 pub(crate) use weather::clock_text;
@@ -316,6 +317,8 @@ pub struct WidState {
     pub side: sidebar::SideState,
     /// The wheel's part of a notch left over (a touchpad turns it bit by bit), on which widget.
     wheel: (u32, i32),
+    /// The widgets WinUI draws, and the process that does.
+    pub wui: wui::State,
 }
 
 /// A data reply changes either a shared service, one location or one photo frame.
@@ -1025,6 +1028,7 @@ impl App {
             "todo" => self.paint_todo(dc, w, rc, look),
             "system" => self.paint_system(dc, w, rc, look),
             "media" => self.paint_media(dc, w, rc, look),
+            k if wui::in_winui(k) => self.paint_wui(dc, w, rc),
             _ => Ok(()),
         }
     }
@@ -2086,6 +2090,7 @@ impl App {
     /// The graphics device is gone: pictures and command lists made with it go (the pictures are
     /// read again).
     pub fn widgets_forget_device(&mut self) {
+        self.wui_device_changed();
         let s = &mut self.wid;
         s.shadows.get_mut().clear();
         *s.shapes.get_mut() = None;

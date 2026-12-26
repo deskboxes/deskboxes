@@ -197,7 +197,7 @@ impl App {
             self.use_screen(k);
             let mut rect = RECT::default();
             self.surf = unsafe { GetClientRect(self.hwnd, &mut rect) }
-                .and_then(|_| Surface::new(&self.gpu, self.hwnd, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32, self.over_wallpaper))
+                .and_then(|_| Surface::new(&self.gpu, self.hwnd, (rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32, self.over_wallpaper, crate::app::over_children(self.desktop_mode)))
                 .map_err(|e| log::error!("surface: {e}"))
                 .ok();
             if self.surf.is_some() {
