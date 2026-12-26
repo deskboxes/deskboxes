@@ -121,39 +121,50 @@ pub(super) fn choose(enumerator: &IMMDeviceEnumerator, id: &str) -> bool {
 /// Told when an output comes, goes, is renamed or becomes the one in use: they are listed again
 /// only then.
 pub(super) struct Watch {
-    enumerator: IMMDeviceEnumerator,
-    client: Option<IMMNotificationClient>,
+    told: Option<Told>,
     changed: Arc<AtomicBool>,
 }
 
 impl Watch {
     pub fn new(enumerator: &IMMDeviceEnumerator) -> Self {
         let changed = Arc::new(AtomicBool::new(true));
-        let client: IMMNotificationClient = Listener(changed.clone()).into();
-        let told = unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.is_ok();
-        Self { enumerator: enumerator.clone(), client: told.then_some(client), changed }
+        let set = changed.clone();
+        Self { told: Told::new(enumerator, move || set.store(true, Ordering::Release)), changed }
     }
 
     /// Whether to list them again (not told at all: each time).
     pub fn changed(&self) -> bool {
-        self.changed.swap(false, Ordering::AcqRel) || self.client.is_none()
+        self.changed.swap(false, Ordering::AcqRel) || self.told.is_none()
     }
 }
 
-impl Drop for Watch {
+/// Calls `f` when a sound device comes, goes, connects, is renamed or becomes the one in use, until
+/// it is dropped. (On a thread of Windows' own, which must not be kept waiting.)
+pub(in crate::widgets) struct Told {
+    enumerator: IMMDeviceEnumerator,
+    client: IMMNotificationClient,
+}
+
+impl Told {
+    pub fn new(enumerator: &IMMDeviceEnumerator, f: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+        let client: IMMNotificationClient = Listener(Box::new(f)).into();
+        unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.ok()?;
+        Some(Self { enumerator: enumerator.clone(), client })
+    }
+}
+
+impl Drop for Told {
     fn drop(&mut self) {
-        if let Some(client) = self.client.take() {
-            let _ = unsafe { self.enumerator.UnregisterEndpointNotificationCallback(&client) };
-        }
+        let _ = unsafe { self.enumerator.UnregisterEndpointNotificationCallback(&self.client) };
     }
 }
 
 #[implement(IMMNotificationClient)]
-struct Listener(Arc<AtomicBool>);
+struct Listener(Box<dyn Fn() + Send + Sync>);
 
 impl Listener {
     fn tell(&self) -> windows::core::Result<()> {
-        self.0.store(true, Ordering::Release);
+        (self.0)();
         Ok(())
     }
 }

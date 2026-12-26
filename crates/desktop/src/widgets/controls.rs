@@ -1,7 +1,7 @@
 //! Quick controls: volume, the sound output, brightness, Windows' light or dark mode and USB
 //! drives. Core Audio and the slower monitor and storage APIs have separate workers.
 
-mod sound;
+pub(super) mod sound;
 
 use super::{
     data::{post_widget, Got},

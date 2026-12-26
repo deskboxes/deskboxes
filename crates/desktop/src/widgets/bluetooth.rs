@@ -5,6 +5,9 @@
 //! watchers, one for each kind of Bluetooth, and the radio); only the battery is asked for, now and
 //! then, as Windows tells of no change to it.
 //!
+//! A sound device is connected while Windows can play through it, not while there is a Bluetooth link
+//! to it: AirPods keep their link after they are disconnected.
+//!
 //! Windows has no way for an app to connect any device. Sound devices can be asked to
 //! (`KSPROPERTY_ONESHOT_RECONNECT`, what Windows' own Connect button does); a mouse, a keyboard or a
 //! controller connects by itself once it is on, and nothing here offers it.
@@ -101,7 +104,11 @@ enum Told {
     /// A watcher has told of all there are.
     All,
     Radio,
+    /// A sound device came, went, connected or disconnected.
+    Sound,
     Do(Do),
+    /// The widget is gone.
+    Stop,
 }
 
 /// A paired device as a watcher tells of it. One with both kinds of Bluetooth is told of twice.
@@ -139,9 +146,8 @@ impl State {
             if let Err(e) = r {
                 log::warn!("bluetooth: no thread: {e}");
             }
-        } else if !present && self.ask.is_some() {
-            // (Its thread ends with what it is told next, a few seconds later at the most.)
-            self.ask = None;
+        } else if let Some(a) = self.ask.take_if(|_| !present) {
+            let _ = a.send(Told::Stop);
             self.gen += 1;
             self.now = Snapshot::default();
         }
@@ -202,7 +208,7 @@ fn made_up(gen: u64, file: std::path::PathBuf) -> Sender<Told> {
                     s.power = if on { Power::On } else { Power::Off };
                     post_widget(Got::Bluetooth(gen, s.clone()));
                 }
-                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Told::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 _ => {}
             }
             if let Some((id, on, _)) = asked.take_if(|a| a.2.elapsed().as_secs() >= 1) {
@@ -341,6 +347,8 @@ struct Audio {
     container: Option<GUID>,
     /// The driver's path: a device's address is in it.
     path: String,
+    /// Windows can play through it now.
+    active: bool,
     control: IKsControl,
 }
 
@@ -364,7 +372,7 @@ impl Audio {
                     let control = filter?.Activate::<IKsControl>(CLSCTX_ALL, None)?;
                     let store = d.OpenPropertyStore(STGM_READ)?;
                     let container = store.GetValue(&PROPERTYKEY { fmtid: CONTAINER.fmtid, pid: CONTAINER.pid }).and_then(|v| PropVariantToGUID(&v)).ok();
-                    let a = Audio { container, path, control };
+                    let a = Audio { container, path, active: d.GetState()? == DEVICE_STATE_ACTIVE, control };
                     Ok(a.supports().then_some(a))
                 };
                 // (An output whose driver is gone fails here, and is none that could be connected.)
@@ -391,7 +399,12 @@ impl Audio {
         self.property(KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_BASICSUPPORT, &mut can).is_ok()
     }
 
-    /// Asks. Whether it did, the watcher tells.
+    /// Whether Windows plays through `f`. None: it is no sound device.
+    fn plays(all: &[Audio], f: &Found) -> Option<bool> {
+        all.iter().filter(|a| a.of(f)).map(|a| a.active).reduce(|a, b| a || b)
+    }
+
+    /// Asks. Whether it did, `active` tells a second or two later.
     fn connect(&self, on: bool) -> windows::core::Result<()> {
         self.property(if on { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT }, KSPROPERTY_TYPE_GET, std::ptr::null_mut())
     }
@@ -462,8 +475,8 @@ fn battery_asked(id: &str) -> windows::core::Result<Option<u8>> {
 
 // ------------------------------------------------------------ the thread
 
-/// Connected ones first, then by name; one with both kinds of Bluetooth once.
-fn list(found: &BTreeMap<String, Found>) -> Vec<Found> {
+/// Connected ones first, then by name; one with both kinds of Bluetooth once. `plays`: `Audio::plays`.
+fn list(found: &BTreeMap<String, Found>, plays: impl Fn(&Found) -> Option<bool>) -> Vec<Found> {
     let mut v: Vec<Found> = vec![];
     for f in found.values().filter(|f| !f.name.trim().is_empty()) {
         let same = |o: &Found| (o.container.is_some() && o.container == f.container) || (!f.address.is_empty() && o.address == f.address);
@@ -480,6 +493,9 @@ fn list(found: &BTreeMap<String, Found>) -> Vec<Found> {
             }
             None => v.push(f.clone()),
         }
+    }
+    for f in &mut v {
+        f.connected = plays(f).unwrap_or(f.connected);
     }
     v.sort_by_key(|f| (!f.connected, f.name.to_lowercase(), f.id.clone()));
     v
@@ -502,19 +518,24 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
         .filter_map(|le| watcher(le, &me).map_err(|e| log::warn!("bluetooth: no watcher ({}): {e}", if le { "low energy" } else { "classic" })).ok())
         .collect();
     let mut all_told = watchers.len();
-    // (Only the watchers and the widget are left with an end: this one would keep itself waiting.)
-    drop(me);
+    let sound = unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok().and_then(|en| {
+        super::controls::sound::Told::new(&en, move || {
+            let _ = me.send(Told::Sound);
+        })
+    });
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
     let mut batteries: BTreeMap<String, Option<u8>> = BTreeMap::new();
     let mut asked: BTreeMap<String, (bool, Instant)> = BTreeMap::new();
     let mut failed: BTreeMap<String, Instant> = BTreeMap::new();
     let mut ask_battery: Vec<Instant> = vec![];
     let mut shown: Option<Snapshot> = None;
-    loop {
+    'told: loop {
         // What came of what was asked for, and what is due next.
         let now = Instant::now();
+        let audio = if found.is_empty() { vec![] } else { Audio::all().unwrap_or_default() };
+        let devices = list(&found, |f| Audio::plays(&audio, f));
         asked.retain(|id, (on, since)| {
-            let done = found.get(id).is_none_or(|f| f.connected == *on);
+            let done = devices.iter().find(|d| d.id == *id).is_none_or(|d| d.connected == *on);
             if !done && since.elapsed() >= PATIENCE {
                 failed.insert(id.clone(), now);
                 return false;
@@ -522,7 +543,6 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
             !done
         });
         failed.retain(|_, t| t.elapsed() < SAY_FAILED);
-        let devices = list(&found);
         // One that connected: its battery, now and a little later.
         let new = devices.iter().any(|d| d.connected && !batteries.contains_key(&d.id));
         batteries.retain(|id, _| devices.iter().any(|d| d.connected && d.id == *id));
@@ -542,7 +562,6 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
         if batteries.is_empty() {
             ask_battery.clear();
         }
-        let audio = if devices.is_empty() { vec![] } else { Audio::all().unwrap_or_default() };
         let s = Snapshot {
             power: power(radio.as_ref()),
             known: all_told == 0,
@@ -572,11 +591,12 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
         let mut next = match first {
             Ok(m) => Some(m),
             Err(RecvTimeoutError::Timeout) => None,
-            // (The widget is gone, and the watchers with it.)
             Err(RecvTimeoutError::Disconnected) => break,
         };
         // (They come several at once: all that are there, then one look.)
         while let Some(m) = next {
+            // (A sound device that connects is there, gone and there again within a tenth of a second.)
+            let more = Duration::from_millis(if matches!(m, Told::Sound) { 150 } else { 40 });
             match m {
                 Told::Is(f) => {
                     found.insert(f.id.clone(), f);
@@ -594,7 +614,8 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
                     found.remove(&id);
                 }
                 Told::All => all_told = all_told.saturating_sub(1),
-                Told::Radio => {}
+                Told::Radio | Told::Sound => {}
+                Told::Stop => break 'told,
                 Told::Do(Do::Radio(on)) => {
                     if let Some(r) = &radio {
                         let r = r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|a| a.join());
@@ -614,9 +635,10 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
                     }
                 }
             }
-            next = told.recv_timeout(Duration::from_millis(40)).ok();
+            next = told.recv_timeout(more).ok();
         }
     }
+    drop(sound);
     for w in watchers {
         let _ = w.Stop();
     }
@@ -633,8 +655,17 @@ mod tests {
     #[test]
     fn connected_first_and_one_with_both_kinds_once() {
         let all: BTreeMap<_, _> = [f("a", "Mouse", true, "01", false, "mouse"), f("b", "Buds", true, "02", true, ""), f("c", "Buds", false, "02", false, "headphones"), f("d", "Zoo", false, "03", true, ""), f("e", " ", false, "04", true, "")].into();
-        let got: Vec<_> = list(&all).iter().map(|d| (d.id.clone(), d.connected, d.kind)).collect();
+        let got: Vec<_> = list(&all, |_| None).iter().map(|d| (d.id.clone(), d.connected, d.kind)).collect();
         assert_eq!(got, [("c".into(), true, "headphones"), ("d".to_string(), true, ""), ("a".into(), false, "mouse")]);
+    }
+
+    /// AirPods that were disconnected keep their Bluetooth link: a click is to connect them then.
+    #[test]
+    fn a_sound_device_is_connected_while_it_can_play() {
+        let all: BTreeMap<_, _> = [f("a", "AirPods", false, "01", true, "headphones"), f("m", "Mouse", true, "02", true, "mouse")].into();
+        let connected = |plays: bool| list(&all, |f| (f.id == "a").then_some(plays)).iter().map(|d| (d.id.clone(), d.connected)).collect::<Vec<_>>();
+        assert_eq!(connected(true), [("a".to_string(), true), ("m".to_string(), true)]);
+        assert_eq!(connected(false), [("m".to_string(), true), ("a".to_string(), false)]);
     }
 
     #[test]
@@ -668,8 +699,8 @@ mod tests {
             }
         }
         let (audio, parts) = (Audio::all().unwrap(), parts());
-        for d in list(&all) {
-            println!("a {} (low energy {}): connected {}, address {}, container {}, can connect {}, battery {:?}", if d.kind.is_empty() { "device" } else { d.kind }, d.le, d.connected, !d.address.is_empty(), d.container.is_some(), audio.iter().any(|a| a.of(&d)), battery(&d, &parts));
+        for d in list(&all, |_| None) {
+            println!("a {} (low energy {}): link {}, plays {:?}, address {}, container {}, can connect {}, battery {:?}", if d.kind.is_empty() { "device" } else { d.kind }, d.le, d.connected, Audio::plays(&audio, &d), !d.address.is_empty(), d.container.is_some(), audio.iter().any(|a| a.of(&d)), battery(&d, &parts));
         }
         for w in w {
             let _ = w.Stop();
