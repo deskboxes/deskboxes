@@ -1948,7 +1948,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wInSide", s("In the sidebar", "Na pasku bocznym")),
         ("wInSideShort", s("In the sidebar", "Na pasku bocznym")),
         ("wSideOn", s("Widget sidebar", "Pasek boczny z widżetami")),
-        ("wSideOnDesc", s("A strip of glass at the edge of the screen for your widgets, the same on every desktop page", "Szklany pasek przy krawędzi ekranu na widżety, ten sam na każdej stronie pulpitu")),
+        ("wSideOnDesc", s("A strip at the edge of the screen for your widgets, the same on every desktop page", "Pasek przy krawędzi ekranu na widżety, ten sam na każdej stronie pulpitu")),
         ("wSidePinned", s("Always visible", "Zawsze widoczny")),
         ("wSidePinnedDesc", s("Boxes and icons move out of its way. Off: it rolls up to a handle at the edge and slides out over the desktop", "Pola i ikony robią mu miejsce. Wyłączone: zwija się do uchwytu przy krawędzi i wysuwa się nad pulpit")),
         ("wSideOpen", s("Opens when you", "Otwiera się, gdy")),
