@@ -283,9 +283,9 @@ impl App {
 
     /// Whether the weather moves: its effects on, it on glass, a place chosen, motion allowed.
     pub(super) fn weather_lives(&self, w: &Widget) -> bool {
-        w.kind == "weather" && bg_of(w) != Bg::None && on(w, "effects", true) && self.moves(w) && self.weather_of(w).0.is_some()
-            // (Microsoft's plays while it is pointed at.)
-            && (self.weather_real(w) || colors(w) && self.wid.hover.current.is_some_and(|(id, _)| id == w.id) && self.weather_art_moves(w))
+        w.kind == "weather" && bg_of(w) != Bg::None && self.moves(w) && self.weather_of(w).0.is_some()
+            // (Microsoft's plays while it is pointed at. The effects are the realistic sky's.)
+            && (self.weather_real(w) && on(w, "effects", true) || colors(w) && self.wid.hover.current.is_some_and(|(id, _)| id == w.id) && self.weather_art_moves(w))
     }
 
     /// Whether its weather needs every frame of the display (rain, snow, a storm falling).

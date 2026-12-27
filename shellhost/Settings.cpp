@@ -762,9 +762,10 @@ namespace dbx
         }
 
         // The switch or selector is also the group's heading. No second click to reveal its settings.
-        std::wstring WithOptions(std::wstring header, std::wstring options)
+        // `come`: its options come and go with what is chosen, in place, so without any it is made the same.
+        std::wstring WithOptions(std::wstring header, std::wstring options, bool come = false)
         {
-            if (options.empty()) return header;
+            if (options.empty() && !come) return header;
             auto row = FlatRows(std::move(header), false);
             row.insert(row.find(L'>'), L" MinHeight=\"66\"");
             return L"<Border Style=\"{StaticResource DbxCardStyle}\" Padding=\"0\"><StackPanel>" + row +
@@ -1845,7 +1846,14 @@ namespace dbx
                 if (each || g.indexing)
                     for (size_t i = 0; i < std::size(kWeathers); i++)
                         picks += Card(WeatherIcon(i), Str((std::wstring(L"wWx_") + kWeathers[i]).c_str()), L"", Combo(p + kWeathers[i], opt(kWeathers[i]), { { L"", Str(L"colorAuto") }, { L"real", Str(L"wWxReal") } }));
-                x += picks.empty() ? std::move(head) : WithOptions(std::move(head), std::move(picks));
+                // (Of the realistic sky only: there while one is chosen, so nothing without effect is offered.)
+                if (skies || g.indexing)
+                {
+                    picks += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
+                                  Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid", { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
+                    picks += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
+                }
+                x += WithOptions(std::move(head), std::move(picks), true);
             }
             else if (kind == L"calendar")
             {
@@ -1897,13 +1905,6 @@ namespace dbx
                     x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
                 }
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
-                if (kind == L"weather")
-                {
-                    Need need(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
-                    x += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
-                              Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid",
-                                    { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
-                }
                 const bool dialAccent = analog && (flag(L"seconds", true) || opt(L"marks") != L"none" || accentGlass);
                 // (The others have nothing in it.)
                 if (kind == L"calendar" || kind == L"clock" || kind == L"todo" || media)
@@ -1929,12 +1930,7 @@ namespace dbx
                     Need need(!background, NeedOn(L"wBg"));
                     if (!sticky) surface += corners();
                     if (kind == L"weather")
-                    {
                         surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
-                        // (The other look has a background that moves only with a folder of them.)
-                        Need real(!skies && !(flag(L"art", false) && flag(L"sky", true)), NeedPick(L"wWxLook", Str(L"wWxReal")));
-                        surface += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
-                    }
                     // (Its color shows where neither the sky nor the cover is over it.)
                     std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
                     if (media)
