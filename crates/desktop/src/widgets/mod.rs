@@ -763,6 +763,10 @@ impl App {
         if let Some(c) = gfx::hex(w.opt("text")) {
             (lk.fg, lk.fg2, lk.fg3, lk.line) = (c, gfx::alpha(c, 0.74), gfx::alpha(c, 0.5), gfx::alpha(c, 0.14));
         }
+        // Right on the wallpaper, whatever it is: nearly as strong as a desktop icon's name.
+        if bg == Bg::None && !floating {
+            (lk.fg2, lk.fg3) = (gfx::alpha(lk.fg, 0.92), gfx::alpha(lk.fg, 0.72));
+        }
         if weather && (sky || on(w, "effects", true)) {
             lk.fg.a = 1.0;
             lk.fg2 = gfx::alpha(lk.fg, if w.opt("text").is_empty() { 0.95 } else { 1.0 });
