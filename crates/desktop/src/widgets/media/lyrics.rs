@@ -8,7 +8,7 @@
 
 use super::super::data::{enc, post_widget, Got};
 use super::super::gfx::{alpha, cut_off, Face};
-use super::super::icons;
+use super::super::{icons, win};
 use super::super::{on, size_of, Look, Part};
 use super::super::motion::in_view;
 use super::super::notes::line_metrics;
@@ -736,6 +736,7 @@ impl App {
         let word_changed = std::mem::replace(&mut s.word, word) != word;
         let singing = n.playing && over.is_some_and(|o| pos < o);
         let mut back = None::<Instant>;
+        let on = self.wid.hover.current.map(|h| h.0);
         for (w, moves, words) in &show {
             let Some(at) = self.lyric_at(w, &kept) else { continue };
             let live = self.lyric_sheet(&kept, at.w, w).at(seen, at.h);
@@ -743,7 +744,10 @@ impl App {
             let new = !s.places.contains_key(&w.id);
             let place = s.places.entry(w.id).or_default();
             place.live = live;
-            // (Looked around with the wheel long enough ago: back to where the song is.)
+            // (Looked around with the wheel, and the pointer gone long enough: back to where the song is.)
+            if place.look.is_some() && on == Some(w.id) {
+                place.look = Some(now);
+            }
             place.look = place.look.filter(|t| now < *t + LOOK);
             back = back.into_iter().chain(place.look.map(|t| t + LOOK)).min();
             let scroll = self.wid.scroll.entry(w.id).or_default();
@@ -899,7 +903,7 @@ impl App {
         let place = self.wid.media.lyrics.places.get(&w.id)?;
         let there = place.back.shown();
         let down = self.scrolled_to(w.id, f32::MAX) < place.live;
-        (there > 0.01).then(|| (Rect::new(at.right() - 30.0, at.bottom() - 32.0, 28.0, 28.0), there, down))
+        (there > 0.01).then(|| (Rect::new(at.right() - 36.0, at.bottom() - 36.0, 32.0, 32.0), there, down))
     }
 
     /// The part of `at` the words have (under another version's it says so).
@@ -978,10 +982,14 @@ impl App {
         // Turned away from the song: the button back, its arrow to where that is.
         let Some((b, there, down)) = self.lyric_back(w, at) else { return Ok(()) };
         let hot = self.widget_hot(w.id, Part::Tool(0));
-        let size = b.w * (0.8 + 0.2 * there);
-        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        r::fill_round(dc, r::rect(cx - size / 2.0, cy - size / 2.0, size, size), 4.0, alpha(look.accent, there * (1.0 - 0.1 * hot)))?;
-        self.icon_sized(dc, if down { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP }, 16.0, cx, cy, alpha(look.on_accent, there))
+        // (Windows' flyout, solid: none of the words show through it.)
+        r::push_layer(dc, r::rect(b.x - 16.0, b.y - 16.0, b.w + 32.0, b.h + 32.0), there)?;
+        let res = win::flyout(dc, b, 4.0, look.light).and_then(|own| {
+            r::fill_round(dc, r::rect(b.x, b.y, b.w, b.h), 4.0, alpha(win::subtle(look.light), hot))?;
+            self.icon_sized(dc, if down { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP }, 16.0, b.x + b.w / 2.0, b.y + b.h / 2.0, own.fg)
+        });
+        r::pop_layer(dc);
+        res
     }
 }
 
