@@ -421,28 +421,31 @@ impl App {
         match size_of(w) {
             "s" => self.cal_tile(dc, rc, look, &n, true),
             "m" => {
-                self.cal_tile(dc, Rect::new(rc.x, rc.y, 148.0, rc.h), look, &n, false)?;
+                // (On a card of its own, beside what is coming up.)
+                let day = Rect::new(rc.x + 8.0, rc.y + 8.0, 136.0, rc.h - 16.0);
+                self.win_card(dc, day, 0.0, look)?;
+                self.cal_tile(dc, day, look, &n, false)?;
                 self.cal_agenda(dc, Rect::new(rc.x + 160.0, rc.y, rc.w - 160.0 - EDGE, rc.h), look, today)
             }
             _ => self.cal_month(dc, w, rc, look, today),
         }
     }
 
-    /// Today: the weekday, the day large, the month (or today's first event).
-    fn cal_tile(&self, dc: &Dc, rc: Rect, look: &Look, n: &data::Now, events: bool) -> r::R<()> {
-        self.win_header(dc, &icons::CALENDAR, &data::date_text(n, "dddd"), rc.right() - EDGE, look)?;
-        let (x, w) = (rc.x + EDGE, rc.w - 2.0 * EDGE);
-        // (Its digits stand a little in from where their line starts.)
-        self.win_text(dc, &n.d.to_string(), Type::Display, x - 3.0, rc.y + 82.0, 0.0, w + 6.0, look.fg)?;
-        let cy = rc.bottom() - EDGE - 10.0;
+    /// Today in the middle of `at`: the weekday, the day large, the month (or today's first event).
+    fn cal_tile(&self, dc: &Dc, at: Rect, look: &Look, n: &data::Now, events: bool) -> r::R<()> {
+        let (cx, w, cy) = (at.x + at.w / 2.0, at.w - 20.0, at.bottom() - 22.0);
+        self.win_text(dc, &data::date_text(n, "dddd"), Type::Body, cx, at.y + 22.0, 0.5, w, look.fg)?;
+        self.win_text(dc, &n.d.to_string(), Type::Display, cx, at.y + at.h / 2.0, 0.5, w, look.fg)?;
         match if events { self.day_items(n.day()).into_iter().next() } else { None } {
             Some(it) => {
-                r::fill_round(dc, r::rect(x, cy - 8.0, 3.0, 16.0), 1.5, if it.holiday { look.red } else { look.accent })?;
                 let t = if it.time.is_empty() { it.title } else { format!("{} {}", it.time, it.title) };
-                self.win_text(dc, &t, Type::Body, x + 10.0, cy, 0.0, w - 10.0, look.fg)?;
+                let tw = self.win_width(&t, Type::Caption).min(w - 9.0);
+                let x = cx - (tw + 9.0) / 2.0;
+                r::fill_round(dc, r::rect(x, cy - 6.0, 3.0, 12.0), 1.5, if it.holiday { look.red } else { look.accent })?;
+                self.win_text(dc, &t, Type::Caption, x + 9.0, cy, 0.0, tw + 1.0, look.fg2)?;
             }
             None => {
-                self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Body, x, cy, 0.0, w, look.fg2)?;
+                self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Caption, cx, cy, 0.5, w, look.fg2)?;
             }
         }
         Ok(())
