@@ -1018,8 +1018,8 @@ impl App {
     }
 
     /// Where a drag would land: the icon taking it highlighted (a folder, the Recycle Bin, a
-    /// program), as Explorer does; else the box outlined, with a marker where our icons go.
-    fn paint_drop_feedback(&self, dc: &Dc, cells: &[(ItemKey, Rect, Option<u32>)], cur: Pt, onto: Option<ItemKey>, own: bool) -> r::R<()> {
+    /// program), as Explorer does; else the box outlined. (Where our own icons go, the others make way.)
+    fn paint_drop_feedback(&self, dc: &Dc, cells: &[(ItemKey, Rect, Option<u32>)], cur: Pt, onto: Option<ItemKey>) -> r::R<()> {
         let (ar, ag, ab) = accent_on(self.light);
         if let Some(t) = onto {
             if let Some((_, cell, bx)) = cells.iter().find(|(k, _, _)| *k == t) {
@@ -1029,39 +1029,6 @@ impl App {
             }
         } else if let Some(b) = self.drop_box(cur).and_then(|id| self.box_by_id(id)) {
             r::stroke_round(dc, rf(b.rect), radius_of(b), rgba(ar, ag, ab, 0.9), 2.0)?;
-            // Where our icons go: a box's own order (a folder box's, for its own icons).
-            let ours = match &self.drag {
-                Drag::Items { keys, .. } => !b.is_folder() || self.folder_box_owns(b, keys),
-                _ => !b.is_folder(),
-            };
-            // (Where the icons make room instead, none.)
-            if own && ours && self.fully_open(b) && cur.y >= App::content_rect(b).y && !b.az && self.box_want.is_none() && self.box_room.is_none() {
-                let (_, at) = self.box_drop_slot(b, cur);
-                let c = App::content_rect(b);
-                let m = self.metrics(Some(b));
-                r::push_clip(dc, rf(c));
-                let line = if m.row() && self.box_cols(b) == 1 {
-                    Rect::new(at.x + 4.0, at.y - 1.5, m.cell_w - 8.0, 3.0)
-                } else if m.row() {
-                    Rect::new(at.x - 1.5, at.y + 3.0, 3.0, m.cell_h - 6.0)
-                } else {
-                    Rect::new(at.x - 1.5, at.y + 6.0, 3.0, m.cell_h - 14.0)
-                };
-                r::fill_round(dc, rf(line), 1.5, rgba(ar, ag, ab, 1.0))?;
-                r::pop_clip(dc);
-            }
-        } else if let (true, Drag::Items { keys, .. }) = (own, &self.drag) {
-            // In between icons on the desktop: a line where they go.
-            if let (Some((at, dir)), None) = (self.grid_insert_at(cur, keys), &self.preview_loose) {
-                let r0 = self.grid.cell_rect(at);
-                let line = match dir {
-                    (1, _) => Rect::new(r0.x - 1.5, r0.y + 8.0, 3.0, r0.h - 16.0),
-                    (-1, _) => Rect::new(r0.right() - 1.5, r0.y + 8.0, 3.0, r0.h - 16.0),
-                    (_, -1) => Rect::new(r0.x + 8.0, r0.bottom() - 1.5, r0.w - 16.0, 3.0),
-                    _ => Rect::new(r0.x + 8.0, r0.y - 1.5, r0.w - 16.0, 3.0),
-                };
-                r::fill_round(dc, rf(line), 1.5, rgba(ar, ag, ab, 1.0))?;
-            }
         }
         Ok(())
     }
@@ -1260,13 +1227,12 @@ impl App {
                 if self.settings.extras.drag_count && keys.len() > 1 {
                     self.paint_drag_count(dc, keys.len(), Pt { x: cur.x + 12.0, y: cur.y + 14.0 })?;
                 }
-                self.paint_drop_feedback(dc, &cells, *cur, self.drop_onto_item(*cur, keys), true)?;
+                self.paint_drop_feedback(dc, &cells, *cur, self.drop_onto_item(*cur, keys))?;
             }
             // Windows' drag and drop over us (our icons, or files from an app).
             Drag::None if self.drop_at.is_some() => {
                 let cells = self.visible_cells();
-                let own = self.own_drag.is_some();
-                self.paint_drop_feedback(dc, &cells, self.drop_at.unwrap(), self.drop_hl.clone(), own)?;
+                self.paint_drop_feedback(dc, &cells, self.drop_at.unwrap(), self.drop_hl.clone())?;
             }
             Drag::Tab { id, tab, cur, .. } => {
                 if let Some(b) = self.box_by_id(*id) {
@@ -1306,7 +1272,6 @@ impl App {
         let (Drag::Rubber { start, cur, .. } | Drag::RightRubber { start, cur, .. }) = &self.drag else { return Ok(()) };
         let band = Rect::from_points(*start, *cur);
         // A band started in a box stays inside it (it selects only that box's icons).
-        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
         let scope = match &self.drag {
             Drag::Rubber { scope: Some(id), .. } | Drag::RightRubber { scope: Some(id), .. } => self.box_by_id(*id),
             _ => None,
@@ -1341,6 +1306,7 @@ impl App {
     /// An icon's tooltip as Windows 11 draws one: a small rounded card under the pointer with the
     /// full name, then Explorer's own text (type, size, date ...), fading in.
     fn paint_tip(&self, dc: &Dc) -> r::R<()> {
+        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
         if let Some((text, at, t0)) = &self.btn_tip {
             self.paint_tip_card(dc, text, "", *at, shown(*t0))?;
         }

@@ -134,7 +134,7 @@ fn want_at_in(app: &crate::app::App, hwnd: HWND, pt: &POINTL, failed: &std::coll
         let dragged = own.is_some_and(|k| k.contains(&key));
         // Our own icons next to an icon (its name, the room around it) go in beside it: only
         // its picture takes them in (as the icons making room show).
-        let beside = own.is_some_and(|k| app.onto_icon(p, k).is_none());
+        let beside = own.is_some_and(|k| app.onto_icon(p, k).is_none_or(|t| app.makes_way(&t, k)));
         if !dragged && !beside && !failed.contains(&*key.0) {
             if let Some(it) = app.items.get(&key) {
                 let container = it.is_folder() || crate::app::is_recycle_bin(&it.parsing_name) || it.ext.eq_ignore_ascii_case("zip") || it.parsing_name.starts_with("::");

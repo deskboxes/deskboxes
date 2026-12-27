@@ -363,6 +363,14 @@ pub fn accent_on(light: bool) -> (u8, u8, u8) {
     c
 }
 
+/// Tests: where the last mouse message was, in place of the real mouse (`plain_drag`).
+static TEST_POINTER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Tests (DBX_PLAIN_DRAG, Debug builds): icons are dragged by us alone, as Windows' drag follows the real mouse.
+fn plain_drag() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("DBX_PLAIN_DRAG").is_some()
+}
+
 static ACCENT_ON: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
 
 fn reset_accent() {
@@ -957,6 +965,8 @@ pub struct App {
     pub tab_grow: Option<(u32, usize, Instant)>,
     /// A title button's tooltip: text, where, since.
     pub btn_tip: Option<(String, Pt, Instant)>,
+    /// The tooltip fading out: its two texts, its place, how much of it had shown, since when.
+    pub tip_out: Option<(String, String, Pt, f32, Instant)>,
     pub vanishing: Vec<Vanish>,
     /// Icons that have just appeared (see `APPEAR_S`), since when.
     pub appearing: FastMap<ItemKey, Instant>,
@@ -965,8 +975,6 @@ pub struct App {
     /// A box being resized gliding to its new (snapped) size: box, the rect it was drawn at
     /// when the size changed, since.
     pub size_glide: Option<(u32, Rect, Instant)>,
-    /// The tooltip fading out: its two texts, its place, how much of it had shown, since when.
-    pub tip_out: Option<(String, String, Pt, f32, Instant)>,
     /// The box title under the pointer: (box, tab, on the + button).
     /// Set with `set_hover_hdr`.
     pub hover_hdr: Option<(u32, Option<usize>, bool)>,
@@ -1948,6 +1956,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hdr_hover_t0: Instant::now(),
         tab_grow: None,
         btn_tip: None,
+        tip_out: None,
         vanishing: vec![],
         appearing: Default::default(),
         moving: Default::default(),
@@ -1956,7 +1965,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hdr_rooms: HashMap::new(),
         pending_tab: None,
         settings_page: None,
-        tip_out: None,
         pending_drop: None,
         right_menu: None,
         right_drag: false,
@@ -2655,7 +2663,15 @@ impl App {
         let it = self.items.get(&key)?;
         let ext = std::path::Path::new(&it.parsing_name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let accepts = it.is_folder() || matches!(ext.as_str(), "exe" | "lnk" | "zip" | "bat" | "cmd") || is_recycle_bin(&it.parsing_name);
-        accepts.then_some(key)
+        (accepts && !self.makes_way(&key, keys)).then_some(key)
+    }
+
+    /// Programs and folders dragged onto a program are being put in order, not opened with it: the
+    /// program makes way for them as any other icon. (In boxes full of shortcuts hardly any did.)
+    pub fn makes_way(&self, onto: &ItemKey, keys: &[ItemKey]) -> bool {
+        let program = |i: &Item| matches!(i.ext.trim_start_matches('.').to_ascii_lowercase().as_str(), "exe" | "lnk" | "url" | "bat" | "cmd" | "appref-ms");
+        let onto = self.items.get(onto).is_some_and(|i| !i.is_folder() && !is_recycle_bin(&i.parsing_name) && program(i));
+        onto && keys.iter().all(|k| self.items.get(k).is_some_and(|i| i.is_folder() || i.kind == ItemKind::Virtual || program(i)))
     }
 
     /// The icon (not one of `keys`) whose own picture is under `p`: what a drop there goes onto
@@ -2765,8 +2781,10 @@ impl App {
             self.invalidate();
         }
         if self.room.is_some() || self.box_want.is_some() {
+            // (A moment, so that icons only passed on the way elsewhere stay; hardly any once they move.)
+            let ms = if self.box_room.is_some() || self.preview_loose.is_some() { 30 } else { 80 };
             unsafe {
-                SetTimer(Some(self.msg_hwnd), T_ROOM, 140, None);
+                SetTimer(Some(self.msg_hwnd), T_ROOM, ms, None);
             }
         }
     }
@@ -3940,6 +3958,10 @@ impl App {
     }
 
     pub fn cursor_dip(&self) -> Pt {
+        if plain_drag() {
+            let at = TEST_POINTER.load(std::sync::atomic::Ordering::Relaxed);
+            return Pt { x: f32::from(at as i16) / self.scale, y: f32::from((at >> 16) as i16) / self.scale };
+        }
         let mut c = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut c);
@@ -4372,6 +4394,7 @@ impl App {
             || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
             || self.tab_grow.map(|(_, _, t0)| busy(t0, TAB_GROW_S)).unwrap_or(false)
             || self.btn_tip.as_ref().map(|t| busy(t.2, TIP_FADE_S)).unwrap_or(false)
+            || self.tip_out.as_ref().is_some_and(|t| busy(t.4, TIP_OUT_S))
     }
 
     /// A new tab in a box, its title being edited. A folder box's new tab shows the open tab's
@@ -4394,7 +4417,6 @@ impl App {
             crate::anim::set(true);
             if folder.is_some() {
                 self.folder_moved(id);
-            || self.tip_out.as_ref().is_some_and(|t| busy(t.4, TIP_OUT_S))
             } else {
                 self.begin_rename(RenameTarget::Box { id, tab });
             }
@@ -8591,7 +8613,7 @@ impl App {
                                     self.sel.select_only(&key);
                                 }
                             }
-                            self.ole_fallback = false;
+                            self.ole_fallback = plain_drag();
                             Drag::Items {
                                 keys: self.selected_in_order(),
                                 start,
@@ -8670,7 +8692,7 @@ impl App {
                 let ours = over == self.hwnd || unsafe { GetAncestor(over, GA_ROOT) } == unsafe { GetAncestor(self.hwnd, GA_ROOT) } && !self.desktop_mode;
                 let host = hide::host();
                 let desktop_bg = self.desktop_mode && (over == host || unsafe { GetAncestor(over, GA_ROOT) } == host);
-                if !self.ole_fallback || (!ours && !desktop_bg) {
+                if !self.ole_fallback || (!ours && !desktop_bg && !plain_drag()) {
                     let paths: Vec<String> = keys.iter().filter_map(|k| self.items.get(k)).map(|i| i.parsing_name.clone()).collect();
                     let ghost = self.ghost_pixels(&keys, start);
                     self.own_drag = Some((keys.clone(), start));
@@ -10016,6 +10038,9 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
         }
         let is_surface = h == app.hwnd;
+        if is_surface && m == WM_MOUSEMOVE && plain_drag() {
+            TEST_POINTER.store(l.0, std::sync::atomic::Ordering::Relaxed);
+        }
         // (Input reaching the window: timed to the end of the frame that shows it.)
         if is_surface && app.input_at.is_none() && matches!(m, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR) {
             app.input_at = Some((Instant::now(), crate::anim::requests()));
