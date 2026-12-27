@@ -72,8 +72,9 @@ pub fn readable(fg: Color, bg: Color, floor: f32) -> Color {
         return fg;
     }
     let end = ink(bg);
-    for i in 1..8 {
-        let t = i as f32 / 8.0;
+    // (In steps too small to be seen as what is behind it changes.)
+    for i in 1..32 {
+        let t = i as f32 / 32.0;
         let c = Color { a: fg.a + (1.0 - fg.a) * t, ..mix(fg, end, t) };
         if fits(c, bg, floor) {
             return c;

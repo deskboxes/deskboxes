@@ -709,7 +709,8 @@ impl App {
         let black = rgba(0, 0, 0, 1.0);
         // What its texts are on, with a veil of `tone` under the glass.
         let surface = |tone: Color| if ground != Ground::Glass { tint } else {
-            crate::appearance::surface(|wall| mix(mix(wall, tone, 0.1 + 0.2 * opacity), tint, opacity), || self.wall_color_at(at()))
+            // (Always the wallpaper there: a guess at the worst one jumped as the transparency was changed.)
+            mix(mix(self.wall_color_at(at()), tone, 0.1 + 0.2 * opacity), tint, opacity)
         };
         let light = if floating {
             self.side_look().light
@@ -780,8 +781,9 @@ impl App {
             lk.up = readable(lk.up, surface, 4.0);
             lk.down = readable(lk.down, surface, 4.0);
             lk.red = lk.down;
-            // (A blue accent on a blue of its own would hardly show.)
-            if colored {
+            // (A blue accent on a blue of its own would hardly show. Only on a solid one: on glass what is
+            // behind it changes with every step of its transparency, and the accent jumped to white.)
+            if colored && ground != Ground::Glass {
                 lk.accent = crate::appearance::toward_text(lk.accent, lk.fg, surface, 3.0);
                 lk.on_accent = ink(lk.accent);
             }
