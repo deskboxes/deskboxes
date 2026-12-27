@@ -264,8 +264,10 @@ impl App {
     pub(crate) fn win_text_box(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, focused: bool, own: bool, line: BoxLine, look: &Look) -> r::R<()> {
         let light = look.light;
         let fill = match (focused, own) {
-            (false, _) => control(light, hot),
-            // (In a color scheme, a shade of its color.)
+            (false, false) => control(light, hot),
+            // (In a color scheme, a shade of its colors: white or gray would take them out of it.)
+            (false, true) if light => rgba(255, 255, 255, 0.35 - 0.1 * hot),
+            (false, true) => alpha(look.accent, 0.07 + 0.03 * hot),
             (true, true) => on(light, (0, 0.3), (255, 0.6)),
             (true, false) => on(light, (0x1E, 0.7), (255, 1.0)),
         };

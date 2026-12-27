@@ -341,7 +341,14 @@ impl PillLook {
 
     /// The same on its material.
     fn on_material(self, app: &App, rect: Rect, m: r::Material) -> Self {
-        self.on(app.material_color(m, Pt { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }))
+        let made = app.material_color(m, Pt { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 });
+        let more = self.more_color(1.0);
+        self.on(mix(made, more, more.a))
+    }
+
+    /// Over its material in a scheme: more of the scheme's color than a material has.
+    fn more_color(&self, a: f32) -> Color {
+        Color { a: if self.scheme { 0.5 * a } else { 0.0 }, ..self.bg }
     }
 
     fn on(mut self, surface: Color) -> Self {
@@ -1493,7 +1500,10 @@ impl App {
         // time turned light fields gray on dark wallpapers and vice versa.
         let bg_a = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * (0.65 + 0.35 * a) * if frosted { 0.95 } else { 1.0 } };
         match lk.made {
-            Some(m) => self.material(dc, p, rad, m)?,
+            Some(m) => {
+                self.material(dc, p, rad, m)?;
+                r::fill_round(dc, rf(p), rad, lk.more_color(1.0))?;
+            }
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,
         }
         let lk = match lk.made {
@@ -2042,7 +2052,10 @@ impl App {
         };
         let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * if frosted { 0.86 } else { 1.0 } };
         match lk.made {
-            Some(m) => self.material_fading(dc, f, pr, m, a)?,
+            Some(m) => {
+                self.material_fading(dc, f, pr, m, a)?;
+                r::fill_round(dc, rf(f), pr, lk.more_color(a))?;
+            }
             None => r::fill_round(dc, rf(f), pr, Color { a: opacity * a, ..lk.bg })?,
         }
         let lk = match lk.made {
