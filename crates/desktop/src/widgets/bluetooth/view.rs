@@ -4,7 +4,7 @@
 use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
-use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON, TEXT};
+use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON};
 use super::super::{ease_in_out, rf, size_of, App, Look, Part};
 use super::{Device, Do, Power, Snapshot, State};
 use crate::scrollbar::{Bar, Track};
@@ -18,6 +18,8 @@ use std::time::Instant;
 const TILE: (f32, f32) = (48.0, 4.0);
 /// What a device's icon stands on in the list.
 const SQUARE: f32 = 28.0;
+/// Where its name starts beside that.
+const NAME: f32 = EDGE + SQUARE + 12.0;
 /// How long a device takes to its new place and color.
 pub(in crate::widgets) const MOVE_S: f32 = 0.333;
 /// A battery this low is marked, percent.
@@ -416,7 +418,7 @@ impl App {
         let draw = |key: &'static str, off: f32| {
             let mut s = self.widget_label(key);
             // (How it connects, where there is room to say it.)
-            if key == "wBtWake" && self.win_width(s, Type::Caption) > room {
+            if matches!(key, "wBtWake" | "wBtFailed") && self.win_width(s, Type::Caption) > room {
                 s = self.widget_label("wBtNot");
             }
             self.win_text(dc, s, Type::Caption, x, cy + off * ROLL, align, room, alpha(ink, 1.0 - off * off)).map(|_| ())
@@ -439,14 +441,14 @@ impl App {
     /// The same on a square that lights up while it is connected, as a button of Windows' Quick Settings:
     /// that is seen without reading.
     fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, on: f32, busy: f32, look: &Look) -> r::R<()> {
-        let at = Rect::new(ICON - SQUARE / 2.0, cy - SQUARE / 2.0, SQUARE, SQUARE);
+        let at = Rect::new(EDGE, cy - SQUARE / 2.0, SQUARE, SQUARE);
         if on < 1.0 {
             self.win_card(dc, at, 0.0, look)?;
         }
         r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on))?;
         // (The ink turns over in the middle, as what is under it does.)
         let ink = mix(look.fg2, look.on_accent, ((on - 0.4) / 0.2).clamp(0.0, 1.0));
-        self.device_mark(dc, m, ICON, cy, busy, ink, ink)
+        self.device_mark(dc, m, EDGE + SQUARE / 2.0, cy, busy, ink, ink)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -472,9 +474,9 @@ impl App {
             // (Its name first: how it is, in what that leaves.)
             let name = self.win_width(&m.d.name, Type::Body);
             let words = self.win_width(self.widget_label(says(&m.d)), Type::Caption);
-            let room = (right - TEXT - 12.0 - words.min(110.0)).max(40.0);
-            self.win_text(dc, &m.d.name, Type::Body, TEXT, cy, 0.0, room, ink)?;
-            self.paint_words(dc, m, right, cy, 1.0, right - TEXT - 12.0 - name.min(room), bad, v(m.said.1))
+            let room = (right - NAME - 12.0 - words.min(110.0)).max(40.0);
+            self.win_text(dc, &m.d.name, Type::Body, NAME, cy, 0.0, room, ink)?;
+            self.paint_words(dc, m, right, cy, 1.0, right - NAME - 12.0 - name.min(room), bad, v(m.said.1))
         };
         let square = || -> r::R<()> {
             // (The ink turns over in the middle, as the tile under it does: never the same as it.)
@@ -521,14 +523,16 @@ impl App {
         let hot = if m.d.can { self.widget_hot(w.id, Part::Device(key(&m.d))) } else { 0.0 };
         self.win_row(dc, alone_rect(rc), hot, false, look)?;
         let (ink, room) = (mix(look.fg2, look.fg, on), rc.w - 2.0 * EDGE);
-        self.device_square(dc, m, HEADER + 14.0, on, busy, look)?;
-        self.win_text(dc, &m.d.name, Type::Body, TEXT, HEADER + 14.0, 0.0, rc.w - EDGE - TEXT, ink)?;
-        self.paint_words(dc, m, EDGE, HEADER + 40.0, 0.0, room, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
+        let beside = rc.w - EDGE / 2.0 - NAME;
+        self.device_square(dc, m, HEADER + 17.0, on, busy, look)?;
+        self.win_text(dc, &m.d.name, Type::Body, NAME, HEADER + 8.0, 0.0, beside, ink)?;
+        self.paint_words(dc, m, NAME, HEADER + 26.0, 0.0, beside, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
         let Some(b) = m.d.battery else { return Ok(()) };
         let c = if b <= LOW { look.down } else { look.accent };
         let ink = alpha(if b <= LOW { look.down } else { look.fg }, on);
-        self.icon(dc, battery_icon(b), ICON, HEADER + 70.0, ink)?;
-        self.win_text(dc, &format!("{b}%"), Type::Subtitle, TEXT, HEADER + 70.0, 0.0, rc.w - EDGE - TEXT, ink)?;
+        // (The battery's outline starts before where the others do.)
+        self.icon(dc, battery_icon(b), ICON + 2.0, HEADER + 66.0, ink)?;
+        self.win_text(dc, &format!("{b}%"), Type::Subtitle, NAME, HEADER + 66.0, 0.0, rc.w - EDGE - NAME, ink)?;
         self.win_bar(dc, EDGE, HEADER + 95.0, room, v(m.battery) * on, c, look)
     }
 }
