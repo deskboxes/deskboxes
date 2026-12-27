@@ -28,7 +28,7 @@ struct Fit {
 fn fit(size: &str) -> Fit {
     match size {
         "s" => Fit { left: 20.0, place: (30.0, 14.0), now: (72.0, 48.0), panel: 0.0 },
-        "m" => Fit { left: 24.0, place: (24.0, 14.0), now: (56.0, 38.0), panel: 74.0 },
+        "m" => Fit { left: 20.0, place: (25.0, 14.0), now: (56.0, 36.0), panel: 62.0 },
         _ => Fit { left: 33.0, place: (42.0, 20.0), now: (94.0, 52.0), panel: 194.0 },
     }
 }
@@ -80,6 +80,11 @@ impl App {
         self.text(dc, s, Face::Text, size, 600, x, cy + size * 0.35, align, max_w, c)
     }
 
+    /// How far down things fall on a card this large: to its forecast.
+    pub(super) fn weather_falls_to(card: Rect) -> f32 {
+        if card.h < 200.0 && card.w > 200.0 { card.h - INSET - fit("m").panel - 2.0 } else { 251.0f32.min(card.h) }
+    }
+
     pub(super) fn paint_weather_card(&self, dc: &Dc, w: &Widget, rc: Rect, wx: &data::Weather, look: &Look) -> r::R<()> {
         let (l, size) = (self.lang, size_of(w));
         let (code, _) = Self::sky_of(w, wx);
@@ -121,10 +126,14 @@ impl App {
         if size == "s" {
             return Ok(());
         }
-        let panel = Rect::new(INSET, rc.h - INSET - f.panel, rc.w - 2.0 * INSET, f.panel);
+        // (Without its frame the first and last column stand under the ends of what is above.)
+        let inset = if size == "m" { 2.0 } else { INSET };
+        let panel = Rect::new(inset, rc.h - INSET - f.panel, rc.w - 2.0 * inset, f.panel);
         let e = come(0.12);
         self.coming_in(dc, panel, e, 0.0, 8.0, || {
-            if self.weather_card_colors(w) {
+            // (The medium one has no frame: with one the forecast was half of it.)
+            if size == "m" {
+            } else if self.weather_card_colors(w) {
                 r::fill_round(dc, super::super::rf(panel), 4.0, self.weather_base(w, wx))?;
                 r::fill_round(dc, super::super::rf(panel), 4.0, if look.light { rgba(255, 255, 255, 0.45) } else { rgba(157, 168, 217, 0.10) })?;
             } else {
@@ -133,7 +142,7 @@ impl App {
             let what = detail(w);
             let facts = if what == "details" { self.weather_facts(w, &wx.more) } else { vec![] };
             if !facts.is_empty() {
-                return self.weather_fact_grid(dc, &facts, panel, look);
+                return self.weather_fact_grid(dc, &facts, panel, if size == "m" { f.left } else { panel.x + 12.0 }, look);
             }
             // (The hours start with the next: now is over them.)
             let later = usize::from(wx.hours.len() > COLUMNS);
@@ -152,11 +161,11 @@ impl App {
     fn weather_column(&self, dc: &Dc, c: &Column, cx: f32, panel: Rect, compact: bool, look: &Look) -> r::R<()> {
         let wide = (panel.w - 2.0 * PAD) / COLUMNS as f32;
         if compact {
-            self.strong(dc, &c.over, 12.0, cx, panel.y + 14.0, 0.5, wide, look.fg)?;
-            self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, panel.y + 36.0, 24.0, look)?;
+            self.strong(dc, &c.over, 12.0, cx, panel.y + 12.0, 0.5, wide, look.fg)?;
+            self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, panel.y + 31.0, 20.0, look)?;
             // (The day's lowest beside its highest: they fit in one line.)
             let value = match &c.under { Err(low) => format!("{} {low}", c.value), Ok(_) => c.value.clone() };
-            return self.strong(dc, &value, 12.0, cx, panel.y + 59.0, 0.5, wide, look.fg).map(|_| ());
+            return self.strong(dc, &value, 12.0, cx, panel.y + 50.0, 0.5, wide, look.fg).map(|_| ());
         }
         self.strong(dc, &c.over, 14.0, cx, panel.y + 34.0, 0.5, wide, look.fg)?;
         self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, panel.y + 80.0, 24.0, look)?;
@@ -196,10 +205,10 @@ impl App {
     }
 
     /// Wind, humidity and the like: up to six, three beside each other.
-    fn weather_fact_grid(&self, dc: &Dc, facts: &[(&'static str, String)], panel: Rect, look: &Look) -> r::R<()> {
-        let (wide, high) = ((panel.w - 24.0) / 3.0, panel.h / 2.0);
+    fn weather_fact_grid(&self, dc: &Dc, facts: &[(&'static str, String)], panel: Rect, left: f32, look: &Look) -> r::R<()> {
+        let (wide, high) = ((panel.w - 2.0 * (left - panel.x)) / 3.0, panel.h / 2.0);
         for (i, (name, value)) in facts.iter().enumerate().take(6) {
-            let (x, y) = (panel.x + 12.0 + (i % 3) as f32 * wide, panel.y + (i / 3) as f32 * high);
+            let (x, y) = (left + (i % 3) as f32 * wide, panel.y + (i / 3) as f32 * high);
             let gap = if high > 50.0 { 11.0 } else { 7.5 };
             self.text(dc, name, Face::Text, 12.0, 400, x, y + high / 2.0 - gap + 4.2, 0.0, wide - 6.0, look.fg2)?;
             self.strong(dc, value, if high > 50.0 { 14.0 } else { 12.0 }, x, y + high / 2.0 + gap, 0.0, wide - 6.0, look.fg)?;

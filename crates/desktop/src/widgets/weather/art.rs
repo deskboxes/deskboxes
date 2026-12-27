@@ -311,8 +311,8 @@ impl App {
                 })?;
             }
             let Some(sheet) = scene.drops.first().and_then(|_| art.picture(self, "sprites.png", (2048, 1))) else { return Ok(()) };
-            // (Nothing falls past the picture's own lower edge.)
-            r::push_clip(dc, r::rect(card.x, top, card.w, 251.0f32.min(card.h)));
+            // (Nothing falls past the picture's own lower edge, or across the forecast.)
+            r::push_clip(dc, r::rect(card.x, top, card.w, Self::weather_falls_to(card)));
             for d in scene.drops.iter().filter(|d| (d.from..d.to).contains(&t)) {
                 let ([_, x, y], [_, a]) = (at(&d.way, t), at(&d.shown, t));
                 let s = &art.sprites[d.sprite];
