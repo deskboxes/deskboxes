@@ -1162,7 +1162,8 @@ pub enum After {
 }
 
 pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    // (None as well once the thread is on its way out.)
+    APP.try_with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f))).ok().flatten()
 }
 
 thread_local! {
@@ -9747,6 +9748,8 @@ impl App {
             return;
         }
         self.widget_edit_close(true);
+        // (Our other windows ask for the app as they go: while it is still there.)
+        (self.quick, self.peek) = (None, None);
         self.set_above(false);
         self.live_stop();
         crate::seen::unwatch_display();
