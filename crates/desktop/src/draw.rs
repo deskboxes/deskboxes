@@ -158,7 +158,7 @@ impl App {
         // (Selected, its outline, pointed at.)
         if self.box_is_light(b) {
             let grays = [rgba(0, 0, 0, 0.09), rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.05)];
-            let text = if self.blends_labels(b) { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.9) };
+            let text = if self.light_letters(b) { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.9) };
             Theme { text, mark: self.mark_for(grays, Some(b)) }
         } else {
             let grays = [rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.08)];
@@ -252,6 +252,15 @@ impl App {
         match self.box_made(b) {
             Some(m) => mix(glass, self.material_color(m, Self::title_spot(b)), self.box_blend(b).color()),
             None => glass,
+        }
+    }
+
+    /// Its icons blend into the wallpaper, with light letters under them: not on a box so bright that
+    /// those could not be read.
+    pub fn light_letters(&self, b: &BoxModel) -> bool {
+        self.blends_labels(b) && {
+            let (tone, tint, _) = self.box_layers(b, self.box_blend(b));
+            crate::widgets::gfx::lum(self.box_surface(b, tone, tint)) < 0.6
         }
     }
 
@@ -393,7 +402,7 @@ impl App {
 
     /// How the labels of `in_box` are made ready: its cells, and whether they need shadows.
     fn prep_how(&self, in_box: Option<u32>, shadows: bool) -> (crate::views::Metrics, bool) {
-        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.blends_labels(b) && self.box_is_light(b));
+        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.light_letters(b) && self.box_is_light(b));
         (self.metrics_of(in_box), shadows && !light_box)
     }
 
@@ -1538,7 +1547,8 @@ impl App {
             }
         }
         // The soft shadow keeps light letters distinct across wallpaper highlights.
-        let (text_c, shadow_c) = if fx.blend.amount() > 0.0 {
+        // (On a box too bright for them they are dark, as the box's other ones.)
+        let (text_c, shadow_c) = if fx.blend.amount() > 0.0 && th.text.r > 0.5 {
             let c = self.wall_color_at(Pt { x: label.x + label.w * 0.5, y: label.y + label.h * 0.5 });
             let name = crate::iconfx::blend_name(c, fx.blend);
             let shade = crate::iconfx::blend_shadow(c, fx.blend);
@@ -1797,9 +1807,13 @@ impl App {
                 let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
                 tint = Color { r: f.r + (tint.r - f.r) * t, g: f.g + (tint.g - f.g) * t, b: f.b + (tint.b - f.b) * t, a: tint.a };
             }
-        }
-        let surface = self.box_surface(b, tone, tint);
+        // (On its way from another tab's color: what is seen of it now, so the letters turn with it.)
+        let surface = match (made, was) {
+            (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material::new(m.mica, self.light, from), Self::title_spot(b)), left),
+            _ => self.box_surface(b, tone, tint),
+        };
         let light = ink(surface).r == 0.0;
+        }
         let made = self.box_made(b);
         // A soft copy aligned to the monitor replaces the normal material as the
         // box blends away. Keep live wallpapers on the compositor's glass path.
@@ -1845,7 +1859,7 @@ impl App {
         } else {
             1.0
         };
-        let light_titles = self.blends_surface(b);
+        let light_titles = self.blends_surface(b) && self.light_letters(b);
         let hdr_a = shown_title * (1.0 - 0.42 * blend);
         let header_layer = hdr_a < 0.999;
         // Where the title ends and the page begins, on a whole pixel: one's edge is the other's.
@@ -2041,7 +2055,8 @@ impl App {
                 gfx::fill_c(dc, &shape(apart)?, c)?;
                 tab_bg = mix(tab_bg, c, c.a);
             }
-            let floor = if active { 4.5 } else { 4.0 };
+            // (The open tab is only a shade off the title: its letters keep the title's color.)
+            let floor = if !active { 4.0 } else if tc.is_none() && n > 1 { 3.4 } else { 4.5 };
             // Windows' two shades of text: the open tab (and every one with a line) the full one.
             let dim = if light_titles { 0.84 } else if light { 0.62 } else { 0.77 };
             let shade = if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
@@ -2216,7 +2231,7 @@ impl App {
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
         let a = grown * fade;
-        let shadow = (!light && self.box_is_clear(b)) || self.blends_labels(b);
+        let shadow = (!light && self.box_is_clear(b)) || self.light_letters(b);
         r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a))?;
         r::pop_clip(dc);
         let narrow = rect.w < b.rect.w - 0.5;
