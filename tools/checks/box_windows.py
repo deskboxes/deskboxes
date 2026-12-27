@@ -16,8 +16,8 @@ param([int]$app, [string]$todo, [string]$out)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]; $T = [System.Windows.Automation.TreeScope]
 function By($p, $v) { New-Object System.Windows.Automation.PropertyCondition($p, $v) }
-$pids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$app" | ForEach-Object ProcessId) + $app
-function Windows { foreach ($w in $A::RootElement.FindAll($T::Children, [System.Windows.Automation.Condition]::TrueCondition)) { if ($pids -contains $w.Current.ProcessId -and $w.Current.ClassName -like 'WinUI*') { $w } } }
+# (Asked each time: just built, the program with the windows starts a moment later.)
+function Windows { $pids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$app" | ForEach-Object ProcessId) + $app; foreach ($w in $A::RootElement.FindAll($T::Children, [System.Windows.Automation.Condition]::TrueCondition)) { if ($pids -contains $w.Current.ProcessId -and $w.Current.ClassName -like 'WinUI*') { $w } } }
 $log = @()
 foreach ($step in ($todo -split ';')) {
     $title, $name = $step -split '/', 2; $done = $false
