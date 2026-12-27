@@ -1059,6 +1059,13 @@ impl App {
     }
 }
 
+impl MediaState {
+    /// A cover shows, or the last one is still going.
+    pub(super) fn covered(&self) -> bool {
+        self.now.is_some() && (self.art.is_some() || self.previous_art.is_some())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -685,7 +685,9 @@ impl App {
         let weather = real && bg != Bg::None && self.weather_of(w).0.is_some();
         // (Without a place there is no sky yet: glass, as every other empty widget.)
         let sky = real && bg != Bg::None && weather::colors(w) && weather::key_of(w).is_some();
-        let album = w.kind == "media" && bg != Bg::None && media::art_backdrop(w);
+        // (Nor a cover: made as the others are, until one is there.)
+        let covered = self.wid.media.covered();
+        let album = w.kind == "media" && bg != Bg::None && covered && media::art_backdrop(w);
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
         let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
         // (A sky and an album's colors are painted over glass as it was.)
