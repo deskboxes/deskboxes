@@ -103,8 +103,8 @@ impl App {
         if st.files.len() < 2 || st.cur.is_none() {
             return vec![];
         }
-        let my = rc.h / 2.0 - 18.0;
-        vec![(Rect::new(rc.x + 8.0, my, 40.0, 36.0), Part::Prev), (Rect::new(rc.right() - 48.0, my, 40.0, 36.0), Part::Next)]
+        let my = rc.h / 2.0 - 32.0;
+        vec![(Rect::new(rc.x, my, 36.0, 64.0), Part::Prev), (Rect::new(rc.right() - 36.0, my, 36.0, 64.0), Part::Next)]
     }
 
     pub(super) fn paint_photos(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32) -> r::R<()> {
@@ -266,13 +266,16 @@ impl App {
             gfx::fill_round_b(dc, Rect::new(rc.x, rc.bottom() - h, rc.w, h), prad, &br)?;
             self.text(dc, &name, Face::Small, 12.0, 400, rc.x + 12.0, rc.bottom() - 12.0, 0.0, rc.w - 24.0, rgba(255, 255, 255, 0.95))?;
         }
-        // Pointed at: the arrows to the pictures before and after.
+        // Pointed at: the buttons to the pictures before and after, as in Windows' Photos (WinUI's FlipView).
         if hov > 0.01 && st.files.len() > 1 {
             let my = at.y + at.h / 2.0;
-            for (pt, icon, cx) in [(Part::Prev, &icons::CHEVRON_LEFT, at.x + 24.0), (Part::Next, &icons::CHEVRON_NEXT, at.right() - 24.0)] {
-                let a = 0.38 + 0.22 * self.widget_hot(w.id, pt);
-                r::fill_round(dc, r::rect(cx - 16.0, my - 16.0, 32.0, 32.0), 4.0, rgba(0, 0, 0, a * hov))?;
-                self.icon(dc, icon, cx, my, rgba(255, 255, 255, 0.95 * hov))?;
+            for (pt, icon, cx) in [(Part::Prev, &icons::CARET_LEFT, at.x + 18.0), (Part::Next, &icons::CARET_RIGHT, at.right() - 18.0)] {
+                let hot = self.widget_hot(w.id, pt);
+                let (fill, line, ink) = if self.light { (rgba(0xF9, 0xF9, 0xF9, 0.88), rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.45 + 0.17 * hot)) } else { (rgba(0x2C, 0x2C, 0x2C, 0.88), rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.54 + 0.25 * hot)) };
+                let b = Rect::new((cx - 10.0).round(), (my - 23.0).round(), 20.0, 46.0);
+                r::fill_round(dc, rf(b), 4.0, gfx::alpha(fill, hov))?;
+                r::stroke_round(dc, rf(b.inflate(-0.5)), 3.5, gfx::alpha(line, hov), 1.0)?;
+                self.icon_sized(dc, icon, 12.0, b.x + 10.0, b.y + 23.0, gfx::alpha(ink, hov))?;
             }
         }
         Ok(())
