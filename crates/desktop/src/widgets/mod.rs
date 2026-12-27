@@ -778,7 +778,7 @@ impl App {
             lk.red = lk.down;
             // (A blue accent on a blue of its own would hardly show.)
             if colored {
-                lk.accent = readable(lk.accent, surface, 3.0);
+                lk.accent = crate::appearance::toward_text(lk.accent, lk.fg, surface, 3.0);
                 lk.on_accent = ink(lk.accent);
             }
         }

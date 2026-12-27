@@ -51,6 +51,16 @@ pub fn tab_hover(text: Color, bg: Color, veil: Color, floor: f32) -> Color {
     rgba(tone, tone, tone, veil.a)
 }
 
+/// A faded color made only as opaque as it has to be to read on `bg`; the same where that is not enough.
+pub fn stronger(fg: Color, bg: Color, floor: f32) -> Color {
+    (0..=8).map(|i| Color { a: fg.a + (1.0 - fg.a) * i as f32 / 8.0, ..fg }).find(|c| fits(*c, bg, floor)).unwrap_or(fg)
+}
+
+/// `c` on `bg`, nearer to the color of the texts there until it shows: not black beside white letters.
+pub fn toward_text(c: Color, text: Color, bg: Color, floor: f32) -> Color {
+    (0..=8).map(|i| mix(c, mix(bg, text, text.a), i as f32 / 8.0)).find(|c| fits(*c, bg, floor)).unwrap_or(c)
+}
+
 /// Preserve a readable foreground. Otherwise strengthen it toward black or white,
 /// including its opacity, until it clears the requested contrast on the actual fill.
 pub fn readable(fg: Color, bg: Color, floor: f32) -> Color {
@@ -71,6 +81,21 @@ pub fn readable(fg: Color, bg: Color, floor: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accent_on_its_own_color_goes_toward_the_texts() {
+        let (blue, white) = (rgba(0x00, 0x78, 0xD4, 1.0), rgba(255, 255, 255, 1.0));
+        let c = toward_text(rgba(0x00, 0x5F, 0xB8, 1.0), white, blue, 3.0);
+        assert!(fits(c, blue, 3.0) && luminance(c) > luminance(blue));
+        assert_eq!(toward_text(rgba(255, 200, 0, 1.0), white, rgba(20, 20, 20, 1.0), 3.0), rgba(255, 200, 0, 1.0));
+    }
+
+    #[test]
+    fn faded_letters_get_stronger_before_they_change_color() {
+        let (red, dim) = (rgba(0xE0, 0x2A, 0x08, 1.0), rgba(255, 255, 255, 0.77));
+        let c = stronger(dim, red, 3.4);
+        assert!(c.r == 1.0 && c.g == 1.0 && c.a > dim.a && fits(c, red, 3.4));
+    }
 
     #[test]
     fn scheme_tint_keeps_transparent_and_solid_endpoints() {

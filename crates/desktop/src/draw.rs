@@ -99,6 +99,24 @@ pub(crate) fn paint_private_bar(dc: &Dc, rr: Rect, color: Color, opacity: f32) -
     r::fill_round(dc, rf(rr), rr.h / 2.0, Color { a: color.a * 0.80 * opacity, ..color })
 }
 
+/// How many bytes the first sign of a text takes: a letter with its accents, a whole emoji (a family is
+/// several joined by U+200D, a flag two letters).
+fn first_sign(s: &str) -> usize {
+    let mut chars = s.char_indices();
+    let Some((_, first)) = chars.next() else { return 0 };
+    let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    let (mut joined, mut letters) = (false, usize::from(flag(first)));
+    for (i, c) in chars {
+        let more = matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}');
+        if !more && !joined && !(flag(c) && letters == 1) {
+            return i;
+        }
+        letters += usize::from(flag(c));
+        joined = c == '\u{200D}';
+    }
+    s.len()
+}
+
 pub(crate) fn rf(x: Rect) -> RectF {
     RectF {
         left: x.x,
@@ -2053,12 +2071,13 @@ impl App {
                 gfx::fill_c(dc, &shape(apart)?, c)?;
                 tab_bg = mix(tab_bg, c, c.a);
             }
-            // (The open tab is only a shade off the title: its letters keep the title's color.)
-            let floor = if !active { 4.0 } else if tc.is_none() && n > 1 { 3.4 } else { 4.5 };
+            // (Tabs are only a shade off the title: their letters keep the title's color as long as they can.)
+            let floor = if n > 1 { 3.4 } else { 4.5 };
             // Windows' two shades of text: the open tab (and every one with a line) the full one.
             let dim = if light_titles { 0.84 } else if light { 0.62 } else { 0.77 };
             let shade = if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
-            let mut c = lettering(Color { a: preferred.a * shade, ..preferred }, tab_bg, floor);
+            let faded = Color { a: preferred.a * shade, ..preferred };
+            let mut c = lettering(if n > 1 { crate::appearance::stronger(faded, tab_bg, floor) } else { faded }, tab_bg, floor);
             if hovered && !active && !line_tabs && tr.w > 0.0 {
                 // (A colored one shows more of its color: from 30% to 52%.)
                 let veil = tab_hover(c, tab_bg, tc.map(|c| Color { a: 0.22 / 0.70, ..c }).unwrap_or(hover_fill), floor);
@@ -2078,14 +2097,6 @@ impl App {
                 let y = edge_y - if header_of(b) < 36.0 { 5.0 } else { 7.0 };
                 r::fill_round(dc, rf(Rect::new(tr.x + (tr.w - w) / 2.0, y, w, 3.0)), 1.5, readable(lc, tab_bg, 3.0))?;
             }
-            if tr.w < look.title_size + 2.0 {
-                // Very crowded tabs still have a distinct, clickable mark.
-                let d = (tr.w * 0.5).min(if active { 6.0 } else { 3.0 });
-                if d >= 1.0 {
-                    r::fill_round(dc, rf(Rect::new(tr.x + (tr.w - d) / 2.0, tr.y + (tr.h - d) / 2.0, d, d)), d / 2.0, c)?;
-                }
-                continue;
-            }
             let tf = if active { &title_tf_bold } else { &title_tf };
             let center = n > 1 || look.align != "left";
             // A folder box's tab in a subfolder says which.
@@ -2093,12 +2104,18 @@ impl App {
             // Below the width of a letter and an ellipsis, keep the initial.
             let compact = tr.w < look.title_size * 2.0 + 6.0;
             if compact {
-                if let Some((end, _)) = title.char_indices().nth(1) {
-                    title.truncate(end);
-                }
+                title.truncate(first_sign(&title));
             }
             // (Less room around it before any of it is cut.)
             let whole = self.gpu.label(tf, &title, 10_000.0, title_line_h, 1, false).map_or(0.0, |l| r::text_width(&l).ceil());
+            if tr.w < look.title_size + 2.0 && (whole == 0.0 || whole + 2.0 > tr.w) {
+                // Very crowded tabs still have a distinct, clickable mark.
+                let d = (tr.w * 0.5).min(if active { 6.0 } else { 3.0 });
+                if d >= 1.0 {
+                    r::fill_round(dc, rf(Rect::new(tr.x + (tr.w - d) / 2.0, tr.y + (tr.h - d) / 2.0, d, d)), d / 2.0, c)?;
+                }
+                continue;
+            }
             let pad = if compact { 1.0 } else { ((tr.w - whole) / 2.0).floor().clamp(3.0, 8.0) };
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), title_line_h, 1, center) {
                 let h = r::text_height(&l);
