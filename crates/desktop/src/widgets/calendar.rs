@@ -422,10 +422,10 @@ impl App {
             "s" => self.cal_tile(dc, rc, look, &n, true),
             "m" => {
                 // (On a card of its own, beside what is coming up.)
-                let day = Rect::new(rc.x + 8.0, rc.y + 8.0, 136.0, rc.h - 16.0);
+                let day = Rect::new(rc.x + EDGE, rc.y + EDGE, 124.0, rc.h - 2.0 * EDGE);
                 self.win_card(dc, day, 0.0, look)?;
                 self.cal_tile(dc, day, look, &n, false)?;
-                self.cal_agenda(dc, Rect::new(rc.x + 160.0, rc.y, rc.w - 160.0 - EDGE, rc.h), look, today)
+                self.cal_agenda(dc, Rect::new(rc.x + 156.0, rc.y, rc.w - 156.0 - EDGE, rc.h), look, today)
             }
             _ => self.cal_month(dc, w, rc, look, today),
         }

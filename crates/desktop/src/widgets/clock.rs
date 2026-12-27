@@ -63,7 +63,6 @@ impl App {
         if wide > avail {
             big = (big * avail / wide).floor();
         }
-        let tw = fit(big);
         let label = if w.opt("tz").is_empty() { "" } else { w.opt("place") };
         let date = if !on(w, "date", true) {
             String::new()
@@ -72,7 +71,12 @@ impl App {
         } else {
             data::long_date(&n)
         };
-        // Stacked and centered as one: the city, the time, the date.
+        // Stacked and centered as one: the city, the time, the date. (All of it within Windows' margins,
+        // what hangs under the date's line too.)
+        let part = |s: &str, size: f32| if s.is_empty() { 0.0 } else { size };
+        let words = part(label, labsz) * DIGIT_H + part(&date, datesz) * (DIGIT_H + 0.2);
+        big = big.min(((rc.h - 2.0 * super::win::EDGE - words) / (DIGIT_H + part(label, 0.24) + part(&date, 0.3))).floor());
+        let tw = fit(big);
         let gap1 = big * 0.24;
         let gap2 = big * 0.3;
         let mut h = big * DIGIT_H;
@@ -82,7 +86,7 @@ impl App {
         if !date.is_empty() {
             h += gap2 + datesz * DIGIT_H;
         }
-        let mut y = (rc.h - h) / 2.0;
+        let mut y = (rc.h - h - part(&date, datesz) * 0.2) / 2.0;
         let align = if size == "s" {
             0.5
         } else {

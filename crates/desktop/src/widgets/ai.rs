@@ -612,7 +612,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, now_ms: u64, at: Rect, line: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
-        self.ai_mark(dc, service, (at.x + 10.0, mid), 9.0, look.fg)?;
+        self.ai_mark(dc, service, (at.x + 11.0, mid), 9.0, look.fg)?;
         let (x, w) = (at.x + 28.0, at.w - 28.0);
         let room = if line { w / 2.0 } else { w };
         let said = usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms, room))).unwrap_or_default();
@@ -781,7 +781,7 @@ impl App {
             None => self.ai_percent(None),
         };
         let vw = self.win_width(&value, Type::Caption).ceil() + 2.0;
-        self.ai_mark(dc, service, (at.x + 7.0, at.y + 9.0), 7.0, look.fg)?;
+        self.ai_mark(dc, service, (at.x + 8.0, at.y + 9.0), 7.0, look.fg)?;
         self.win_text(dc, self.widget_label(service.name()), Type::Body, at.x + 20.0, at.y + 9.0, 0.0, at.w - 24.0 - vw, look.fg)?;
         let usage = match usage {
             Ok(usage) => usage,

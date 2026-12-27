@@ -957,7 +957,8 @@ impl App {
                 Some(i) => {
                     let (done, t) = all[*i];
                     let amount = self.check_amount(w.id, *i, done);
-                    self.paint_check(dc, (cx, mid), CheckShape::Task, amount, self.widget_hot(w.id, Part::Check(*i)), look)?;
+                    // (The circle starts where the icons do, and is wider.)
+                    self.paint_check(dc, (PAD + 10.0, mid), CheckShape::Task, amount, self.widget_hot(w.id, Part::Check(*i)), look)?;
                     if editing == Some(EditWhat::Task(Some(*i))) {
                         return Ok(());
                     }

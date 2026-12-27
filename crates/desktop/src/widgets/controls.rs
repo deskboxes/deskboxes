@@ -836,7 +836,7 @@ impl Plan {
 
 /// The icon button at the header's right.
 fn mode_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - EDGE / 2.0 - BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
+    Rect::new(rc.w - EDGE - BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
 /// Back from the outputs, in the place of the widget's own icon.
@@ -1016,6 +1016,10 @@ impl App {
                 let mode = mode_rect(rc);
                 // (Filled, on the accent color, while dark mode is on.)
                 let dark = !self.light;
+                // (Off, it is seen too: as a toggle button of Windows, on the same edge as all under it.)
+                if !dark {
+                    self.win_card(dc, mode, 0.0, look)?;
+                }
                 self.win_button(dc, mode, if dark { &icons::MOON_ON } else { &icons::MOON }, self.widget_hot(w.id, Part::Tool(1)), dark, look)?;
                 self.win_header(dc, &icons::OPTIONS, self.widget_label(if small { "wControlsShort" } else { "wControls" }), mode.x, look)?;
                 self.paint_volume(dc, w, &plan, look)?;
@@ -1199,8 +1203,8 @@ mod tests {
                         if let Some(last) = plan.items.len().checked_sub(1) {
                             assert!(plan.item(last).bottom() - plan.stops().pop().unwrap() <= view.bottom() + 1.0, "{said}");
                         }
-                        // A drive's button ends where the header's does.
-                        assert_eq!(eject_rect(Rect::new(4.0, 0.0, rc.w - 8.0, 32.0)).right(), mode_rect(rc).right());
+                        // A drive's button has nothing around it: its icon ends where the header's button does.
+                        assert_eq!(eject_rect(Rect::new(4.0, 0.0, rc.w - 8.0, 32.0)).right() - EDGE / 2.0, mode_rect(rc).right());
                     }
                     // The outputs in the sliders' place: two in sight at least.
                     let open = Plan::new(rc, sliders, true, vec![Output(0), Output(1), Output(2)]);
