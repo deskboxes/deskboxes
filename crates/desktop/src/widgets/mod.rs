@@ -385,6 +385,15 @@ fn minute_dependent(w: &Widget) -> bool {
 mod damage_tests {
     use super::*;
 
+    /// Everything new has the background the others have; a clock from before stays on the wallpaper.
+    #[test]
+    fn a_new_widget_has_a_background_and_an_old_clock_keeps_none() {
+        for kind in ["clock", "calendar", "notes", "media", "system"] {
+            assert!(bg_of(&new_widget(kind)) == Bg::Boxes, "{kind}");
+        }
+        assert!(bg_of(&Widget { kind: "clock".into(), ..Default::default() }) == Bg::None);
+    }
+
     #[test]
     fn parked_widgets_only_repaint_on_their_visible_monitor() {
         let widget = |id| Widget { id, kind: "screentime".into(), ..Default::default() };
@@ -507,10 +516,14 @@ pub fn dims(w: &Widget) -> (f32, f32) {
 
 /// One that was just added. Lyrics are on for Now playing (the large one shows them). Not a default of
 /// the option: widgets from before send no song's name to a lyrics library until that is turned on.
+/// Nor is a clock's background: one from before stays on the wallpaper as it is.
 pub(super) fn new_widget(kind: &str) -> Widget {
     let mut w = Widget { kind: kind.into(), ..Default::default() };
     if kind == "media" {
         w.opts.insert("lyrics".into(), "1".into());
+    }
+    if kind == "clock" {
+        w.opts.insert("bg".into(), "boxes".into());
     }
     w
 }
