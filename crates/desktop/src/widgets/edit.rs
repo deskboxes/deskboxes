@@ -387,6 +387,9 @@ impl App {
             // (A text box has 4 px corners, a whole widget 8.)
             let corner = if multi { windows::Win32::Graphics::Dwm::DWMWCP_ROUND } else { windows::Win32::Graphics::Dwm::DWMWCP_ROUNDSMALL };
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+            // (It comes and goes with the widget, by our own drawing: Windows fades no window on top of that.)
+            let still = windows::core::BOOL(1);
+            let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED, &still as *const _ as _, 4);
             self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, field, font, brush });
             let _ = ShowWindow(frame, SW_SHOWNOACTIVATE);
             // Present the native text and frame together, before the next desktop frame.
@@ -429,12 +432,6 @@ impl App {
                 id: e.id, field: e.field, colors: s.colors, scale: self.scale,
                 tools: BAR.with(|v| v.borrow_mut().as_mut().map(|b| std::mem::take(&mut b.painted)).unwrap_or_default()),
             });
-        unsafe {
-            let _ = DestroyWindow(e.frame);
-            BAR.with(|b| *b.borrow_mut() = None);
-            let _ = DeleteObject(e.font.into());
-            let _ = DeleteObject(e.brush.into());
-        }
         self.invalidate_local();
         if keep {
             self.widget_typed(e.id, e.what, &text);
@@ -442,6 +439,16 @@ impl App {
         if let Some(exit) = exit {
             self.wid.edit_exit = Some(exit);
             self.anim_start(e.id, "edit_exit", CLOSE_S);
+        }
+        // What was typed is on screen under the text box before that goes: else the widget showed
+        // for a moment as it was while typed into, empty.
+        self.draw();
+        unsafe {
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            let _ = DestroyWindow(e.frame);
+            BAR.with(|b| *b.borrow_mut() = None);
+            let _ = DeleteObject(e.font.into());
+            let _ = DeleteObject(e.brush.into());
         }
         Some((e.id, e.what, text))
     }
