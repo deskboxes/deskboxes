@@ -77,7 +77,7 @@ pub struct SideState {
     away_since: Option<Instant>,
     /// Kept out while Settings customizes one of its widgets: since when, and whether Settings
     /// has been in front since.
-    hold: Option<(Instant, bool)>,
+    hold: Option<(Instant, isize)>,
     /// While a widget is carried: where its widgets make way to (each one's rect, scrolled),
     /// and the place it would go in (before which of them).
     pub(super) preview: Option<Vec<(u32, Rect)>>,
@@ -619,7 +619,7 @@ impl App {
             return;
         }
         self.side_set_open(true);
-        self.wid.side.hold = Some((Instant::now(), false));
+        self.wid.side.hold = Some((Instant::now(), 0));
         self.side_arm(250);
     }
 
@@ -633,18 +633,25 @@ impl App {
     }
 
     fn side_hold_check(&mut self) {
-        let Some((since, seen)) = self.wid.side.hold else { return };
-        let mut pid = 0u32;
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        }
-        let front = self.host_child.as_ref().is_some_and(|c| c.id() == pid);
+        let Some((since, window)) = self.wid.side.hold else { return };
+        let (mut pid, mut class) = (0u32, [0u16; 64]);
+        let front = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId};
+            let h = GetForegroundWindow();
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let n = GetClassNameW(h, &mut class).max(0) as usize;
+            // (A settings window, not the menu it was opened from.)
+            let settings = self.host_child.as_ref().is_some_and(|c| c.id() == pid) && String::from_utf16_lossy(&class[..n]).starts_with("WinUIDesktop");
+            if settings { h.0 as isize } else { 0 }
+        };
+        // Each widget has a window of its own: another one's in front keeps nothing open. (The last to
+        // come in the first two seconds is this one's.)
+        let window = if front != 0 && since.elapsed() < Duration::from_secs(2) { front } else if window == 0 { front } else { window };
         // (Not there yet: a slower PC takes a moment to open it.)
-        if self.settings_open_request.is_none() || (seen && !front) || (!seen && since.elapsed() > Duration::from_secs(8)) {
+        if self.settings_open_request.is_none() || (window != 0 && front != window && since.elapsed() >= Duration::from_secs(2)) || (window == 0 && since.elapsed() > Duration::from_secs(8)) {
             self.side_unhold();
         } else {
-            self.wid.side.hold = Some((since, seen || front));
+            self.wid.side.hold = Some((since, window));
             self.side_arm(250);
         }
     }
