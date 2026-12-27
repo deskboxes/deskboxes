@@ -716,24 +716,12 @@ namespace dbx
                    (showBlur ? blur() : std::wstring{});
         }
 
-        // A widget's Mica, Acrylic (Windows' own), or glass of the user's transparency and blur. `own`:
-        // whether there are sliders for that here (else it is only listed while it is that).
-        std::wstring WidgetMaterialCard(const std::wstring& name, const std::wstring& now, bool own)
+        // Windows' own Mica or Acrylic, or glass of the user's transparency and blur. `own`: whether there are
+        // sliders for that here (else it is only listed while it is that).
+        std::wstring MaterialCard(const std::wstring& name, const std::wstring& now, bool own = true)
         {
             std::wstring x = Opt(L"mica", Str(L"preset_mica"), now == L"mica") + Opt(L"acrylic", Str(L"preset_acrylic"), now == L"acrylic");
             if (own || now == L"custom") x += Opt(L"custom", Str(L"materialOwn"), now == L"custom");
-            return Card(L"&#xE81E;", Str(L"material"), Str(L"materialDesc"), ComboOf(name, x));
-        }
-
-        // Mica or Acrylic. "Custom" is only listed while the glass is neither: it is what the sliders make.
-        std::wstring MaterialCard(const std::wstring& name, const std::wstring& now)
-        {
-            std::vector<std::pair<std::wstring, std::wstring>> all;
-            if (now.empty()) all.emplace_back(L"", Str(L"materialOwn"));
-            all.emplace_back(L"mica", Str(L"preset_mica"));
-            all.emplace_back(L"acrylic", Str(L"preset_acrylic"));
-            std::wstring x;
-            for (auto const& [id, label] : all) x += Opt(id, label, id == now);
             return Card(L"&#xE81E;", Str(L"material"), Str(L"materialDesc"), ComboOf(name, x));
         }
 
@@ -1940,7 +1928,7 @@ namespace dbx
                     if (flag(L"canBlur", true))
                     {
                         Need need2(!colorNeeds.empty(), colorNeeds);
-                        surface += WidgetMaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true);
+                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str());
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
@@ -2045,7 +2033,7 @@ namespace dbx
             x += Card(L"&#xE8A9;", Str(L"wMatchBoxes"), Str(L"wMatchBoxesDesc"), Toggle(L"WidgetMatchBoxes", wd.GetNamedBoolean(L"matchBoxes", false)));
             {
                 Need need(wd.GetNamedBoolean(L"matchBoxes", false), NeedOff(L"wMatchBoxes"));
-                x += WidgetMaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
+                x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
             }
             // (It tints glass; Windows' materials are as they are.)
             bool anyGlass = wd.GetNamedString(L"material", L"") == L"custom";
@@ -2229,7 +2217,9 @@ namespace dbx
             x += TileGrid(tiles, 3, 134);
             layout.Customize(L"LookSurface", L"&#xE71A;", L"boxSurfaceGroup");
             std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
-            x = StyleCards(L"Def", def, g.data.GetNamedObject(L"defaults", JsonObject()).GetNamedObject(L"style", JsonObject()), false);
+            const bool glass = def.GetNamedString(L"material", L"") == L"custom";
+            x = MaterialCard(L"DefMaterial", def.GetNamedString(L"material", L"").c_str());
+            x += StyleCards(L"Def", def, g.data.GetNamedObject(L"defaults", JsonObject()).GetNamedObject(L"style", JsonObject()), false, glass, L"", glass);
             x += Card(L"&#xE71A;", Str(L"corners"), Str(L"cornersDesc"), NumSlider(L"LookRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", Def(L"look", L"radius", 8)));
             x += Card(L"&#xE739;", Str(L"outline"), L"",
                       [&]
@@ -3526,8 +3516,10 @@ namespace dbx
             }
 
             x += Section(Str(L"bsAppearance"));
-            x += MaterialCard(p + L"Material", o.GetNamedObject(L"style", JsonObject()).GetNamedString(L"material", L"").c_str());
-            x += StyleCards(p, o.GetNamedObject(L"style", JsonObject()), g.data.GetNamedObject(L"default", JsonObject()));
+            auto style = o.GetNamedObject(L"style", JsonObject());
+            const bool glass = style.GetNamedString(L"material", L"") == L"custom";
+            x += MaterialCard(p + L"Material", style.GetNamedString(L"material", L"").c_str());
+            x += StyleCards(p, style, g.data.GetNamedObject(L"default", JsonObject()), true, glass, L"", glass);
             if (multi)
             {
                 auto t = tabs.GetObjectAt(active);
@@ -7489,6 +7481,7 @@ namespace dbx
                         PaintPresets(std::wstring_view(key) != L"titleSize");
                     });
                 };
+                OnCombo(root, L"DefMaterial", [](std::wstring v) { Send(L"default", 0, L"material", JsonValue::CreateStringValue(v)); });
                 num(L"DefOpacity", L"opacity", 100, true);
                 num(L"DefBlur", L"blur", 1, true);
                 num(L"LookBand", L"band", 100);

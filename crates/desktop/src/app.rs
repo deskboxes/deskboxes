@@ -2319,7 +2319,9 @@ impl App {
             if self.multi_screen() && deskboxes_core::screens::screen_of(&self.layout, page) != cur_scr {
                 continue;
             }
-            blurs.push(b.style.blur as i32);
+            if self.box_made(b).is_none() {
+                blurs.push(b.style.blur as i32);
+            }
             blend |= b.blending() == "on";
         }
         // A single, monitor-aligned blur shared by blended boxes and loose icon masks.
@@ -2329,7 +2331,7 @@ impl App {
         blurs.push(self.settings.default_style.blur as i32);
         blurs.extend(self.widget_blurs());
         let mut want: Vec<Behind> = blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).collect();
-        want.extend(self.widget_materials().into_iter().map(Behind::Made));
+        want.extend(self.widget_materials().into_iter().chain(self.box_materials()).map(Behind::Made));
         self.backdrops.retain(|k, _| want.contains(k));
         let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
         let mut seen = std::collections::HashSet::new();
@@ -5415,7 +5417,7 @@ impl App {
         let sig = self.settings_sig();
         let view = self.settings_view_sig();
         let upd = crate::update::status();
-        let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "title": st.title_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur, "material": deskboxes_core::model::material_of(st.opacity, st.blur) });
+        let style = |st: &BoxStyle| json!({ "color": st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "title": st.title_color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default(), "opacity": st.opacity, "blur": st.blur, "material": st.surface().name() });
         // The fixed texts go with an open, a new language or a new host only: a refresh (one per
         // change made in the window) leaves them out and the host keeps the ones it has.
         let with_static = open || self.settings_static_sent != Some(self.lang);
@@ -5697,7 +5699,7 @@ impl App {
                 self.layout_gen = self.layout_gen.wrapping_add(1);
                 self.preview_cache = None;
                 self.save_soon();
-                if old.blur != new.blur {
+                if old != new {
                     if self.multi_screen() {
                         self.for_each_screen(|a| a.ensure_backdrops());
                     } else {
@@ -5799,14 +5801,14 @@ impl App {
                 st.title_color = None;
                 st.tab_accent = None;
             }
-            "opacity" => st.opacity = val.as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32,
+            "opacity" => st.set_glass(val.as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32, st.blur),
             "material" => {
-                if let Some((opacity, blur)) = deskboxes_core::model::material(val.as_str().unwrap_or("")) {
-                    (st.opacity, st.blur, st.material) = (opacity, blur, deskboxes_core::model::Material::Mica);
+                if let Some(s) = val.as_str().and_then(deskboxes_core::model::Surface::named) {
+                    st.set_surface(s);
                 }
             }
             "blur" => {
-                st.blur = val.as_f64().unwrap_or(60.0).clamp(0.0, 200.0) as f32;
+                st.set_glass(st.opacity, val.as_f64().unwrap_or(60.0).clamp(0.0, 200.0) as f32);
                 // (A solid box, as Paper's and Night's, shows no blur: blur asked for makes it glass.)
                 if st.blur > 0.0 && st.material == deskboxes_core::model::Material::Plain {
                     st.material = deskboxes_core::model::Material::Mica;
@@ -7423,8 +7425,8 @@ impl App {
                                 let color = v.parse::<usize>().ok().and_then(|i| BOX_COLORS.get(i)).map(|(_, _, (r, g, bl))| Rgba { r: *r, g: *g, b: *bl, a: 255 });
                                 b.set_background(b.active_tab, color);
                             }
-                            "opacity" => b.style.opacity = 1.0 - v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(40.0).clamp(0.0, 100.0) / 100.0,
-                            _ => b.style.blur = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(60.0).max(0.0),
+                            "opacity" => { let blur = b.style.blur; b.style.set_glass(1.0 - v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(40.0).clamp(0.0, 100.0) / 100.0, blur) }
+                            _ => { let opacity = b.style.opacity; b.style.set_glass(opacity, v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(60.0).max(0.0)) }
                         }
                     });
                 }

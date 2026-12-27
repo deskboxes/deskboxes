@@ -232,10 +232,34 @@ pub struct BoxStyle {
     /// Blur radius in DIPs (Mica uses a large blur).
     #[serde(deserialize_with = "blur")]
     pub blur: f32,
+    /// These two are the user's own numbers, also where they are the ones a material was before it
+    /// was Windows' own (`surface`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_glass: bool,
     /// Title text color; `None` = theme.
     pub title_color: Option<Rgba>,
     /// Color for the selected tab when the tab has no explicit color.
     pub tab_accent: Option<Rgba>,
+}
+
+impl BoxStyle {
+    /// What the box is made of. (A solid one is only its color.)
+    pub fn surface(&self) -> Surface {
+        if self.own_glass || self.material == Material::Plain { Surface::Custom } else { Surface::of_glass(self.opacity, self.blur) }
+    }
+
+    /// Made of `s` from now on.
+    pub fn set_surface(&mut self, s: Surface) {
+        let new = BoxStyle::default();
+        (self.opacity, self.blur) = material(s.name()).unwrap_or((new.opacity, new.blur));
+        (self.material, self.own_glass) = (Material::Mica, false);
+    }
+
+    /// A transparency and blur of the user's own.
+    pub fn set_glass(&mut self, opacity: f32, blur: f32) {
+        (self.opacity, self.blur) = (opacity, blur);
+        self.own_glass = !material_of(opacity, blur).is_empty();
+    }
 }
 
 /// (One this version does not know, from a newer one: the usual. It cost the whole layout.)
@@ -259,6 +283,7 @@ impl Default for BoxStyle {
             color: None,
             opacity: 0.6,
             blur: 60.0,
+            own_glass: false,
             title_color: None,
             tab_accent: None,
         }
@@ -1697,8 +1722,8 @@ impl Default for LookSettings {
     }
 }
 
-/// What a widget's glass is made of: one of Windows' two materials, or the user's own transparency
-/// and blur.
+/// What a box's or a widget's glass is made of: one of Windows' two materials, or the user's own
+/// transparency and blur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Mica,
@@ -1766,11 +1791,11 @@ impl Settings {
         }
     }
 
-    /// What the glass widgets share is made of. (As the boxes': theirs is not one of Windows'.)
+    /// What the glass widgets share is made of.
     pub fn widget_surface(&self) -> Surface {
         match &self.widget_defaults {
             Some(d) if !self.widget_match_boxes => d.surface(),
-            _ => Surface::Custom,
+            _ => self.default_style.surface(),
         }
     }
 
@@ -1799,6 +1824,7 @@ impl Settings {
         self.default_style.material = if p.blur > 0.0 { Material::Mica } else { Material::Plain };
         self.default_style.opacity = p.opacity;
         self.default_style.blur = p.blur;
+        self.default_style.own_glass = false;
         if original {
             self.use_original_palette();
         }
@@ -1821,9 +1847,9 @@ pub struct LookPreset {
     pub blur: f32,
 }
 
-/// Windows' two materials as (opacity, blur) of our glass: Mica is mostly its tint, warmed by a
-/// wallpaper blurred past recognition; Acrylic is thin, with the wallpaper's shapes showing. Only
-/// other numbers for the glass every box is drawn with, so neither costs more to draw.
+/// Windows' two materials as they are saved, as an (opacity, blur) of our glass. Before 0.3.0 beta 3
+/// they were only that; it is still what older versions, and a box as it blends into the wallpaper,
+/// draw in their place.
 pub const MICA: (f32, f32) = (0.80, 80.0);
 pub const ACRYLIC: (f32, f32) = (0.30, 30.0);
 
@@ -1878,6 +1904,7 @@ impl LookSettings {
                 && (p.outline == "none" || near(p.outline_w, self.outline_w))
                 && near(p.opacity, style.opacity)
                 && near(p.blur, style.blur)
+                && !style.own_glass
         }).map(|p| p.id)
     }
 }
@@ -2118,6 +2145,30 @@ mod look_preset_tests {
         s.widget_match_boxes = true;
         d(&mut s, &|d| d.surface = "mica".into());
         assert_eq!(s.widget_surface(), Surface::Custom);
+        // As the boxes: also where those are one of the two.
+        s.default_style.set_surface(Surface::Acrylic);
+        assert_eq!(s.widget_surface(), Surface::Acrylic);
+    }
+
+    #[test]
+    fn a_box_is_mica_by_its_name_but_never_by_a_slider() {
+        let mut st = BoxStyle::default();
+        assert_eq!(st.surface(), Surface::Custom);
+        st.set_surface(Surface::Mica);
+        assert_eq!((st.surface(), st.opacity, st.blur), (Surface::Mica, MICA.0, MICA.1));
+        let old: BoxStyle = serde_json::from_str(r#"{"material":"Mica","opacity":0.8,"blur":80.0}"#).unwrap();
+        assert_eq!(old, st, "a box that was Mica is the real one");
+        st.set_glass(ACRYLIC.0, ACRYLIC.1);
+        assert_eq!(st.surface(), Surface::Custom);
+        let kept: BoxStyle = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+        assert_eq!(kept.surface(), Surface::Custom);
+        st.set_glass(0.5, 40.0);
+        assert_eq!((st.surface(), st.own_glass), (Surface::Custom, false));
+        st.set_surface(Surface::Custom);
+        assert_eq!(st, BoxStyle::default());
+        st.set_surface(Surface::Mica);
+        st.material = Material::Plain;
+        assert_eq!(st.surface(), Surface::Custom, "a solid box");
     }
 
     #[test]

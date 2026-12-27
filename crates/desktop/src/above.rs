@@ -509,7 +509,7 @@ impl App {
             return;
         };
         // (Mica shows the wallpaper, whatever is in front of it.)
-        let made: Vec<Behind> = self.widget_materials().into_iter().map(Behind::Made).collect();
+        let made: Vec<Behind> = self.widget_materials().into_iter().chain(self.box_materials()).map(Behind::Made).collect();
         let mut blurs: Vec<i32> = self.layout.boxes.iter().map(|b| b.style.blur as i32).collect();
         blurs.push(self.settings.default_style.blur as i32);
         blurs.sort();

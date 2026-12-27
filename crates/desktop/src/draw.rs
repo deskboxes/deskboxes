@@ -171,7 +171,35 @@ impl App {
         })
     }
 
-    /// The tint and luminosity layers, also used to predict the surface under text.
+    /// Which of Windows' materials a box is made of, if one.
+    pub fn box_made(&self, b: &BoxModel) -> Option<r::Material> {
+        use deskboxes_core::model::Surface;
+        match b.style.surface() {
+            Surface::Custom => None,
+            s => Some(r::Material::new(s == Surface::Mica, self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)))),
+        }
+    }
+
+    /// The materials of the boxes on this screen's pages.
+    pub fn box_materials(&self) -> Vec<r::Material> {
+        let screen = deskboxes_core::screens::current(&self.layout);
+        let mut all = vec![];
+        for (page, b) in deskboxes_core::pages::all_boxes(&self.layout) {
+            if self.multi_screen() && deskboxes_core::screens::screen_of(&self.layout, page) != screen {
+                continue;
+            }
+            all.extend(self.box_made(b).filter(|m| !all.contains(m)));
+        }
+        all
+    }
+
+    /// Where a box's color is looked up: in the middle of its title.
+    fn title_spot(b: &BoxModel) -> Pt {
+        Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 }
+    }
+
+    /// The tint and luminosity layers, also used to predict the surface under text. (Of a box made
+    /// of a material: those it has as it blends into the wallpaper.)
     fn box_layers(&self, b: &BoxModel, blend: crate::iconfx::Blend) -> (Color, Color, f32) {
         let tint = self.box_tint(b);
         let op = b.style.opacity.clamp(0.0, 1.0);
@@ -208,9 +236,13 @@ impl App {
         let wall = if tint.a == 1.0 || tone.a == 1.0 {
             tone
         } else {
-            self.wall_color_at(Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 })
+            self.wall_color_at(Self::title_spot(b))
         };
-        mix(mix(wall, tone, tone.a), tint, tint.a)
+        let glass = mix(mix(wall, tone, tone.a), tint, tint.a);
+        match self.box_made(b) {
+            Some(m) => mix(glass, self.material_color(m, Self::title_spot(b)), self.box_blend(b).color()),
+            None => glass,
+        }
     }
 
     pub fn box_is_light(&self, b: &BoxModel) -> bool {
@@ -1728,18 +1760,23 @@ impl App {
         let auto_tint = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
         let shown_c = App::box_color(b);
         // Another tab just opened with its own color: the background crossfades.
+        let mut was = None;
         if let Some((_, from, t0)) = self.tab_color_from.filter(|(id, _, _)| *id == b.id) {
             let t = ease_out(t0.elapsed().as_secs_f32() / crate::app::TAB_COLOR_S);
             if t < 1.0 {
+                was = Some((from.map(|c| (c.r, c.g, c.b)), 1.0 - t));
                 let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
                 tint = Color { r: f.r + (tint.r - f.r) * t, g: f.g + (tint.g - f.g) * t, b: f.b + (tint.b - f.b) * t, a: tint.a };
             }
         }
         let surface = self.box_surface(b, tone, tint);
         let light = ink(surface).r == 0.0;
+        let made = self.box_made(b);
         // A soft copy aligned to the monitor replaces the normal material as the
         // box blends away. Keep live wallpapers on the compositor's glass path.
-        if self.glass_live() && blend > 0.0 {
+        if made.is_some() && blend <= 0.0 {
+            // (Drawn below.)
+        } else if self.glass_live() && blend > 0.0 {
             let from = if st.material == Material::Mica { st.blur as f32 } else { 0.0 };
             let blur = from * bk + crate::iconfx::BLEND_BLUR as f32 * (1.0 - bk);
             self.frost(dc, body, radius(), blur.round() as i32)?;
@@ -1752,8 +1789,25 @@ impl App {
                 dc.fill(r::Shape::Round(rf(body), radius()), paint)?;
             }
         }
-        r::fill_round(dc, rf(body), radius(), tone)?;
-        r::fill_round(dc, rf(body), radius(), tint)?;
+        if made.is_none() || blend > 0.0 {
+            r::fill_round(dc, rf(body), radius(), tone)?;
+            r::fill_round(dc, rf(body), radius(), tint)?;
+        }
+        if let Some(m) = made {
+            let copy = Behind::Made(m);
+            if blend <= 0.0 {
+                self.material(dc, body, radius(), m)?;
+            } else if let Some(bd) = self.backdrops.get(&copy) {
+                // On its way to or from the wallpaper: as much of the material as is left of it.
+                dc.fill(r::Shape::Round(rf(body), radius()), r::backdrop_paint(bd, self.behind_down(copy) as f32 / self.scale, self.mon_offset(), bk))?;
+            } else {
+                r::fill_round(dc, rf(body), radius(), Color { a: bk, ..m.plain() })?;
+            }
+            if let Some((from, left)) = was {
+                let from = r::Material::new(m.mica, self.light, from);
+                r::fill_round(dc, rf(body), radius(), Color { a: left * bk, ..self.material_color(from, Self::title_spot(b)) })?;
+            }
+        }
         // The title bar: a darker band (or an opaque one) across the top, clipped to the box.
         let look = &self.settings.look;
         // Titles only when pointed at: the whole title bar fades in and out (always shown on a
