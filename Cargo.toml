@@ -6,6 +6,7 @@ members = [
     "spikes/hide-icons",
     "tools/run-as-user",
     "tools/fixture-gen",
+    "tools/menu-command",
     "crates/core",
     "crates/i18n",
     "crates/ipc",

@@ -254,7 +254,7 @@ namespace dbx
                     if (auto c = CommandStoreHandler(v, &icon))
                     {
                         MenuEntry e; e.source = Source::CommandStore; e.id = v;
-                        if (ReadExplorerCommand(c.get(), m->items.get(), e, false))
+                        if (ReadExplorerCommand(c.get(), m->items.get(), e))
                         {
                             e.id = v; if (e.iconRef.empty()) e.iconRef = icon;
                             Decorate(e, pol); e.iconRef.clear(); // row uses glyphs
@@ -340,7 +340,7 @@ namespace dbx
                 auto c = CommandStoreHandler(s.name, &icon);
                 if (!c) continue;
                 MenuEntry e; e.source = Source::CommandStore;
-                if (!ReadExplorerCommand(c.get(), m->items.get(), e, false)) continue;
+                if (!ReadExplorerCommand(c.get(), m->items.get(), e)) continue;
                 e.id = s.name; if (e.iconRef.empty()) e.iconRef = icon;
                 Decorate(e, pol);
                 auto at = s.after.empty() ? list.end() : FindId(list, s.after);
@@ -359,12 +359,12 @@ namespace dbx
             if (!c) continue;
             SetCommandSite(c.get(), siteFolder);
             MenuEntry e; e.source = Source::Packaged; e.packageFamily = reg.family;
-            if (!ReadExplorerCommand(c.get(), m->items.get(), e, false)) continue;
+            if (!ReadExplorerCommand(c.get(), m->items.get(), e)) continue;
             if (e.id.empty()) { wchar_t g[64]; StringFromGUID2(reg.clsid, g, 64); e.id = g; }
             if (e.hasSubmenu)
             {
                 // A root whose subcommands are all hidden is not shown (an empty flyout).
-                LoadChildren(e, m->items.get());
+                LoadChildren(e, m->items.get(), siteFolder);
                 size_t visible = 0;
                 for (auto& ch : e.children) if (!ch.separator) ++visible;
                 if (visible == 0) { Log(L"packaged %s: no visible subcommands, hidden", e.text.c_str()); continue; }

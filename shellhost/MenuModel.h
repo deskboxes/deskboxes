@@ -125,12 +125,14 @@ namespace dbx
     // ended since: an update, a crash).
     bool CommandsAlive(const BuiltMenu& m);
     std::vector<PackagedRegistration> PackagedFor(const std::vector<std::wstring>& itemTypes);
+    void AddTestCommand(const std::wstring& clsid);             // --command
+    bool RunPackaged(BuiltMenu& m, const std::wstring& path);   // --run: "Title\Sub"
     winrt::com_ptr<IExplorerCommand> GetCommand(const CLSID& clsid);   // cached instances
     winrt::com_ptr<IExplorerCommand> CommandStoreHandler(const std::wstring& name, std::wstring* iconRef);
-    bool ReadExplorerCommand(IExplorerCommand* c, IShellItemArray* items, MenuEntry& e, bool loadChildren);
+    bool ReadExplorerCommand(IExplorerCommand* c, IShellItemArray* items, MenuEntry& e);
     void SetCommandSite(IExplorerCommand* c, IShellItem* folder); // our view as the command's site
     void SetMenuSite(IContextMenu* cm, IShellItem* folder);       // the same for a classic menu
-    void LoadChildren(MenuEntry& e, IShellItemArray* items);
+    void LoadChildren(MenuEntry& e, IShellItemArray* items, IShellItem* folder);
     std::vector<std::wstring> ItemTypesFor(const MenuRequest& r);
     bool ExtensionPromoted(const std::wstring& packageFamily); // 26H2 HKCU preference
     bool CustomizableMenuPresent();

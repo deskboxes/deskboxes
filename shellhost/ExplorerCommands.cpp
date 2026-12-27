@@ -13,6 +13,7 @@ namespace dbx
     // cached IExplorerCommand instances stay in their apartment.
 
     static std::vector<PackagedRegistration> g_regs;
+    static PackagedRegistration g_testCommand; // --command (a check)
     static bool g_regsLoaded = false;
     static std::map<std::wstring, com_ptr<IClassFactory>> g_cfCache; // key: CLSID string
 
@@ -335,7 +336,29 @@ namespace dbx
             std::wstring key = r.family + L"|" + g;
             if (seen.insert(key).second) out.push_back(r);
         }
+        if (g_testCommand.clsid != CLSID{}) out.push_back(g_testCommand);
         return out;
+    }
+
+    void AddTestCommand(const std::wstring& clsid)
+    {
+        g_testCommand.family = L"Deskboxes.Test";
+        if (FAILED(CLSIDFromString(clsid.c_str(), &g_testCommand.clsid))) Log(L"--command: not a class: %s", clsid.c_str());
+    }
+
+    bool RunPackaged(BuiltMenu& m, const std::wstring& path)
+    {
+        std::vector<MenuEntry>* list = &m.packaged;
+        for (size_t a = 0;;)
+        {
+            size_t b = path.find(L'\\', a);
+            auto title = path.substr(a, b == std::wstring::npos ? b : b - a);
+            auto it = std::find_if(list->begin(), list->end(), [&](auto& e) { return e.text == title; });
+            if (it == list->end()) { Log(L"--run: no entry %s", title.c_str()); return false; }
+            if (b == std::wstring::npos) return SUCCEEDED(InvokeExplorerCommand(m, *it));
+            list = &it->children;
+            a = b + 1;
+        }
     }
 
     // A NEW command instance per menu, like Explorer: some handlers keep per-instance state
@@ -470,7 +493,7 @@ namespace dbx
         ows->SetSite(site.as<IServiceProvider>().get());
     }
 
-    bool ReadExplorerCommand(IExplorerCommand* c, IShellItemArray* items, MenuEntry& e, bool loadChildren)
+    bool ReadExplorerCommand(IExplorerCommand* c, IShellItemArray* items, MenuEntry& e)
     {
         EXPCMDSTATE st = ECS_ENABLED;
         // Same order as Explorer: a fast query first, the slow one only when the handler
@@ -502,7 +525,6 @@ namespace dbx
         if (SUCCEEDED(c->GetCanonicalName(&canon)) && canon != GUID_NULL && e.id.empty())
         { wchar_t g[64]; StringFromGUID2(canon, g, 64); e.id = g; }
         e.cmd.copy_from(c);
-        if (e.hasSubmenu && loadChildren) LoadChildren(e, items);
         return true;
     }
 
@@ -516,7 +538,10 @@ namespace dbx
         return hr;
     }
 
-    void LoadChildren(MenuEntry& e, IShellItemArray* items)
+    // Every entry of a submenu is an object of its own and gets the site itself, as from Explorer:
+    // with nothing selected it has no other way to the folder. ("Custom Context Menu" did nothing
+    // on the desktop without it, and reported success.)
+    void LoadChildren(MenuEntry& e, IShellItemArray* items, IShellItem* folder)
     {
         if (e.childrenLoaded || !e.cmd) return;
         e.childrenLoaded = true;
@@ -526,7 +551,8 @@ namespace dbx
         while (en->Next(1, &sub, &got) == S_OK && got == 1)
         {
             MenuEntry ce; ce.source = e.source; ce.packageFamily = e.packageFamily;
-            if (ReadExplorerCommand(sub, items, ce, false)) e.children.push_back(std::move(ce));
+            SetCommandSite(sub, folder);
+            if (ReadExplorerCommand(sub, items, ce)) e.children.push_back(std::move(ce));
             sub->Release();
         }
     }
@@ -559,6 +585,7 @@ namespace dbx
 
     bool ExtensionPromoted(const std::wstring& family)
     {
+        if (family == g_testCommand.family && !family.empty()) return true; // (in plain sight)
         // Windows 11 26H2 Settings > Personalization > Context menu: per-extension toggle.
         // Preferences (user choice) wins over DefaultState.
         const std::wstring base = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ContextMenu\\";

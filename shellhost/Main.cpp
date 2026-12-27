@@ -5,6 +5,8 @@
 //   --show-menu [--at X Y] [--keyboard] [--look FILE] (same selection args)
 //        Show the menu at the cursor or at physical pixel X,Y (test harness); --keyboard shows KeyTips;
 //        --look: a menu look as the core sends it (JSON, UTF-8).
+//   --command {CLSID}                    Add this IExplorerCommand to the menu, as if an app had registered it
+//        (tools/checks/menu_command.py). With --dump-menu, --run "Title\Sub" runs an entry of it.
 //   --pipe NAME                          Serve the core over \.\pipe\NAME (normal mode; exits with the core).
 //
 // Never shows a MessageBox: errors go to the log and the exit code.
@@ -24,7 +26,7 @@ namespace
     struct Args
     {
         bool dump = false, show = false, classic = false, json = false, at = false;
-        std::wstring out, pipe, lookFile;
+        std::wstring out, pipe, lookFile, run;
         dbx::MenuRequest req;
     };
 
@@ -49,6 +51,8 @@ namespace
             else if (s == L"--at") { a.at = true; a.req.pt.x = _wtoi(next().c_str()); a.req.pt.y = _wtoi(next().c_str()); }
             else if (s == L"--keyboard") a.req.keyboard = true;
             else if (s == L"--look") a.lookFile = next();
+            else if (s == L"--command") dbx::AddTestCommand(next());
+            else if (s == L"--run") a.run = next();
             else if (s == L"--background") a.req.background = true;
             else if (s == L"--folder") a.req.folder = next();
             else if (s == L"--items") { while (i + 1 < argc) a.req.items.push_back(argv[++i]); }
@@ -97,6 +101,7 @@ namespace
         // the second shows the warm cost a user sees on every later right-click.
         auto cold = dbx::BuildMenu(a.req);
         auto warm = dbx::BuildMenu(a.req);
+        if (!a.run.empty()) return dbx::RunPackaged(*warm, a.run) ? 0 : 1;
         if (a.json)
         {
             std::wstring j = dbx::DumpMenuJson(*warm, a.classic);

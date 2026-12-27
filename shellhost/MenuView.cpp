@@ -86,6 +86,17 @@ namespace dbx
         return x && (_wcsicmp(x, L".png") == 0 || _wcsicmp(x, L".jpg") == 0 || _wcsicmp(x, L".jpeg") == 0 || _wcsicmp(x, L".bmp") == 0);
     }
 
+    // By its first bytes: PNG, JPEG, GIF or BMP.
+    static bool IsPicture(const std::wstring& p)
+    {
+        HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return false;
+        char b[4]{}; DWORD n = 0;
+        ReadFile(f, b, sizeof(b), &n, nullptr);
+        CloseHandle(f);
+        return n == 4 && (memcmp(b, "\x89PNG", 4) == 0 || memcmp(b, "\xFF\xD8\xFF", 3) == 0 || memcmp(b, "GIF8", 4) == 0 || memcmp(b, "BM", 2) == 0);
+    }
+
     // File -> IRandomAccessStream synchronously (no blocking wait on the UI thread).
     static winrt::Windows::Storage::Streams::IRandomAccessStream StreamFromFile(const std::wstring& path)
     {
@@ -126,6 +137,7 @@ namespace dbx
     }
 
     // "path,-id" | "path,index" | "path" (.ico) | "@{...}" (indirect) -> image of `size` pixels
+    static mux::Media::ImageSource SvgFromFile(const std::wstring& path, int px);
     static mux::Media::ImageSource ImageFromRef(const std::wstring& refIn, int size)
     {
         if (refIn.empty()) return nullptr;
@@ -146,24 +158,39 @@ namespace dbx
             ref = LoadIndirect(ref);
             if (IsImageFile(ref)) return store(BitmapFromFile(TargetSizeVariant(ref, size)));
         }
+        // "path,index" as an app or its user wrote it: quotes, spaces around it and a comma in the
+        // file's name are all fine for Explorer.
+        auto plain = [](std::wstring p) {
+            p.erase(std::remove(p.begin(), p.end(), L'"'), p.end());
+            auto a = p.find_first_not_of(L" \t"), b = p.find_last_not_of(L" \t");
+            p = a == std::wstring::npos ? L"" : p.substr(a, b - a + 1);
+            wchar_t exp[MAX_PATH * 2]{};
+            ExpandEnvironmentStringsW(p.c_str(), exp, ARRAYSIZE(exp));
+            return std::wstring(exp);
+        };
         int index = 0;
-        std::wstring path = ref;
+        std::wstring file = plain(ref);
         auto comma = ref.find_last_of(L',');
-        if (comma != std::wstring::npos)
+        if (comma != std::wstring::npos && !PathFileExistsW(file.c_str()))
         {
-            std::wstring tail = ref.substr(comma + 1);
-            if (!tail.empty() && (iswdigit(tail[0]) || tail[0] == L'-')) { index = _wtoi(tail.c_str()); path = ref.substr(0, comma); }
+            std::wstring tail = plain(ref.substr(comma + 1));
+            if (!tail.empty() && (iswdigit(tail[0]) || tail[0] == L'-')) { index = _wtoi(tail.c_str()); file = plain(ref.substr(0, comma)); }
         }
-        path.erase(std::remove(path.begin(), path.end(), L'"'), path.end());
-        wchar_t exp[MAX_PATH * 2]{};
-        ExpandEnvironmentStringsW(path.c_str(), exp, ARRAYSIZE(exp));
+        const wchar_t* exp = file.c_str();
         HICON icon = nullptr;
         if (SHDefExtractIconW(exp, index, 0, &icon, nullptr, MAKELONG(size, size)) != S_OK || !icon)
         {
             if (icon) { DestroyIcon(icon); icon = nullptr; }
             icon = (HICON)LoadImageW(nullptr, exp, IMAGE_ICON, size, size, LR_LOADFROMFILE);
         }
-        if (!icon) return nullptr;
+        if (!icon)
+        {
+            // No icon in it: a picture, whatever it is called ("Custom Context Menu" takes any file).
+            if (_wcsicmp(PathFindExtensionW(exp), L".svg") == 0 && PathFileExistsW(exp)) return store(SvgFromFile(file, size));
+            if (IsPicture(file)) return store(BitmapFromFile(file));
+            Log(L"no icon in %s", refIn.c_str());
+            return nullptr;
+        }
         auto img = ImageFromIcon(icon);
         DestroyIcon(icon);
         return store(img);
@@ -1427,7 +1454,7 @@ namespace dbx
         {
         case Source::Classic: LoadClassicSubmenu(m, *e); break;
         case Source::Packaged:
-        case Source::CommandStore: LoadChildren(*e, m.items.get()); break;
+        case Source::CommandStore: LoadChildren(*e, m.items.get(), m.siteFolder.get()); break;
         default: break;
         }
         if (_wcsicmp(e->id.c_str(), L"New") == 0) DropSeparators(e->children);
