@@ -73,12 +73,13 @@ def main():
         # From the map on Home, then from the page Boxes.
         got = press("*/MapBox_11", "Work/BsAll", "*/BoxOpen13", "*/BoxOpen14", "*/BoxOpen22", "*/BoxOpen12")
         check("a window for each of three tabs and for another box", faces(got[-1][2:]) == ["Games", "Media", "Photos", "Work"], got)
-        # A change in the window of a box that is not the open tab: that box has it, and is shown.
+        # A change in the window of a box that is not the open tab: that box has it.
         press("Media/BsAz")
         time.sleep(1.5)
         b = next(b for b in saved()["boxes"] if b["id"] == 11)
         own = {t["title"]: (t.get("settings") or {}).get("az", False) for t in b["tabs"]}
-        check("a change in one window is for its box only", own == {"Work": False, "Games": False, "Media": True} and b["active_tab"] == 2, (own, b["active_tab"]))
+        check("a box whose settings open is not brought to the front", b["active_tab"] == 0, b["active_tab"])
+        check("a change in one window is for its box only", own == {"Work": False, "Games": False, "Media": True}, (own, b["active_tab"]))
         # Taken out of the group, a box keeps its window.
         got = press("Games/BsSplit", "Games/BsAz")
         time.sleep(1.5)

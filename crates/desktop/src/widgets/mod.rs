@@ -109,6 +109,8 @@ pub struct Look {
     pub down: Color,
     /// Sundays and days off in the calendar.
     pub red: Color,
+    /// The icon beside its name (None: as its text).
+    pub icon: Option<Color>,
 }
 
 impl Look {
@@ -122,7 +124,7 @@ impl Look {
 /// that is no color of Windows', so the paler shades are made of it.
 pub(crate) fn controls_look(light: bool, bg: Color, fg: Color, accent: Color, on_accent: Color, own: bool) -> Look {
     let [a, b, c] = if own { [fg, Color { a: 0.77 * fg.a, ..fg }, Color { a: 0.55 * fg.a, ..fg }] } else { win::text_colors(light) };
-    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent }
+    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
@@ -745,6 +747,7 @@ impl App {
                 up,
                 down,
                 red: down,
+                icon: None,
             }
         } else {
             Look {
@@ -764,6 +767,7 @@ impl App {
                 up,
                 down,
                 red: down,
+                icon: None,
             }
         };
         // Shared or individually tinted glass can land on either a light or a dark
@@ -832,6 +836,20 @@ impl App {
             lk.accent = c;
             lk.on_accent = ink(c);
         }
+        let own = w.opt("iconcolor");
+        lk.icon = match if own.is_empty() { self.settings.widget_icons.as_str() } else { own } {
+            "accent" => Some(lk.accent),
+            // (Its background's own color, or where it has none what the wallpaper gives it: strong
+            // enough to be seen on it.)
+            "bg" => {
+                let c = if colored { tint } else { self.wall_color_at(at()) };
+                let (gray, most) = (gfx::lum(c), [c.r, c.g, c.b].into_iter().fold(0.02, f32::max));
+                let full = |v: f32| ((gray + (v - gray) * 1.8) / most).clamp(0.0, 1.0);
+                let c = Color { r: full(c.r), g: full(c.g), b: full(c.b), a: 1.0 };
+                Some(crate::appearance::toward_text(c, lk.fg, if bg == Bg::None { black } else { tint }, 3.5))
+            }
+            c => gfx::hex(c),
+        };
         lk
     }
 
@@ -2588,7 +2606,7 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found(), self.wid.bluetooth.now.devices.iter().map(|d| (&d.id, &d.name)).collect::<std::collections::BTreeSet<_>>())).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.widget_icons, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found(), self.wid.bluetooth.now.devices.iter().map(|d| (&d.id, &d.name)).collect::<std::collections::BTreeSet<_>>())).unwrap_or_default()
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -2681,6 +2699,7 @@ impl App {
             "sidebar": self.side_json(),
             "accentGlass": self.settings.widget_accent_glass,
             "matchBoxes": self.settings.widget_match_boxes,
+            "iconColor": self.settings.widget_icons,
             "material": self.settings.widget_surface().name(),
             "radius": self.settings.widget_radius(),
             "default": { "color": hex_of(self.settings.widget_style()), "opacity": self.settings.widget_style().opacity, "blur": self.settings.widget_style().blur },
@@ -2711,6 +2730,11 @@ impl App {
             _ => String::new(),
         };
         match key {
+            "iconColor" => {
+                self.settings.widget_icons = s;
+                self.save_settings_soon();
+                self.widget_redraw();
+            }
             "matchBoxes" => {
                 self.settings.widget_match_boxes = s == "1";
                 crate::app::set_look_metrics(&self.settings);

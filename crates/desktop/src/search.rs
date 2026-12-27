@@ -491,12 +491,21 @@ impl App {
 
     /// Where its words start.
     fn pill_text_x(&self) -> f32 {
-        11.0
+        if self.pill_classic() { self.pill_h() + 4.0 } else { 11.0 }
     }
 
-    /// The magnifier's place at its end.
+    /// As it was until 0.3.0 beta 4 (Settings › Search › Style): round, the magnifier in front in the
+    /// accent color.
+    pub(crate) fn pill_classic(&self) -> bool {
+        self.settings.search.look("style") == "classic"
+    }
+
+    /// The magnifier's place: at its end, or in front.
     fn pill_glyph_rect(&self) -> Rect {
         let p = self.pill_rect();
+        if self.pill_classic() {
+            return Rect::new(p.x + 2.0, p.y, p.h, p.h);
+        }
         Rect::new(p.right() - PILL_BTN_EDGE - PILL_BTN, p.y + 2.0, PILL_BTN, p.h - 4.0)
     }
 
@@ -744,6 +753,10 @@ impl App {
     }
 
     pub(crate) fn pill_clear_rect(&self) -> Rect {
+        if self.pill_classic() {
+            let p = self.pill_rect();
+            return Rect::new(p.right() - 5.0 - PILL_BTN, p.y + 2.0, PILL_BTN, p.h - 4.0);
+        }
         // (Before the magnifier, as in WinUI's AutoSuggestBox.)
         self.pill_glyph_rect().offset(-PILL_BTN, 0.0)
     }
@@ -1338,7 +1351,7 @@ impl App {
         let x = p.x + self.pill_text_x();
         let text = if self.search.scope.is_none() { self.search_query() } else { String::new() };
         let l = self.gpu.label(self.pill_tf(), &text, 10_000.0, 20.0, 1, false).ok()?;
-        let room = p.right() - x - 2.0 * PILL_BTN - 72.0;
+        let room = p.right() - x - if self.pill_classic() { 1.0 } else { 2.0 } * PILL_BTN - 72.0;
         let w = r::text_width(&l);
         let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
         let x = if w > room { x - (cx - room + 4.0).max(0.0) } else { x };
@@ -1384,6 +1397,18 @@ impl App {
             }
             None => PillLook::windows(light),
         };
+        // An accent chosen in place of the palette's, or of Windows' with its colors.
+        let chosen = match s.look("schemeAccent") {
+            "windows" => {
+                let (r, g, b) = crate::app::accent_on(lk.light);
+                Some(rgba(r, g, b, 1.0))
+            }
+            c => hex(c),
+        };
+        if let Some(c) = chosen {
+            lk.accent = readable(c, lk.bg, 3.2);
+            lk.border = lk.border.map(|_| c);
+        }
         if lk.scheme {
             lk.fg = readable(lk.fg, lk.bg, 5.5);
             lk.accent = readable(lk.accent, lk.bg, 3.2);
@@ -1403,8 +1428,9 @@ impl App {
             lk = PillLook { made: Some(m), bg: m.plain(), opacity: if mica { 1.0 } else { 0.85 }, blur: !mica, ..lk };
         }
         lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
-        lk.radius = s.look_num("radius", lk.radius, 0.0, SEARCH_RADIUS_MAX);
-        lk.usual_line = s.look("outline").is_empty();
+        let classic = self.pill_classic();
+        lk.radius = s.look_num("radius", if classic { SEARCH_RADIUS_MAX } else { lk.radius }, 0.0, SEARCH_RADIUS_MAX);
+        lk.usual_line = s.look("outline").is_empty() && !classic;
         lk.shadow = s.look("shadow") != "off";
         let w = s.look_num("outlineW", 1.0, 0.5, 4.0);
         let accent = lk.border.unwrap_or(lk.accent);
@@ -1414,6 +1440,8 @@ impl App {
             "white" => Some((rgba(255, 255, 255, 0.6), w)),
             "black" => Some((rgba(0, 0, 0, 0.5), w)),
             "custom" => Some((hex(s.look("outlineColor")).unwrap_or(accent), w)),
+            // (The old one in a palette: a line in its color.)
+            _ if classic && lk.scheme => Some((Color { a: 0.55, ..accent }, w)),
             _ => Some((Color { a: if lk.light { 0.09 } else { 0.11 }, ..lk.fg }, w)),
         };
         lk
@@ -1501,16 +1529,34 @@ impl App {
         let global = s.scope.is_none();
         let typing = global && s.focused;
         let look = lk.controls();
-        self.win_text_box(dc, p, rad, hot, typing, lk.scheme, lk.line(), &look)?;
-        // The magnifier: in the middle of a field that is only that, else at its end.
+        let classic = self.pill_classic();
+        if classic {
+            if hot > 0.0 {
+                r::fill_round(dc, rf(p), rad, Color { a: 0.05 * hot, ..look.fg })?;
+            }
+            if let Some((c, w)) = lk.outline {
+                r::stroke_round(dc, rf(p.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
+            }
+            // (Typed into: the accent color along its foot.)
+            if typing {
+                r::push_clip(dc, rf(Rect::new(p.x, p.bottom() - 2.0, p.w, 2.0)));
+                let res = r::fill_round(dc, rf(p), rad, lk.accent);
+                r::pop_clip(dc);
+                res?;
+            }
+        } else {
+            self.win_text_box(dc, p, rad, hot, typing, lk.scheme, lk.line(), &look)?;
+        }
+        // The magnifier: in the middle of a field that is only that, else at its end (or in front).
+        let glass = if classic { lk.accent } else { look.fg2 };
         if p.w <= p.h + 0.5 {
-            return self.glyph(dc, "\u{E721}", 14.0, p.x + p.w / 2.0, p.y + p.h / 2.0, look.fg);
+            return self.glyph(dc, "\u{E721}", 14.0, p.x + p.w / 2.0, p.y + p.h / 2.0, if classic { glass } else { look.fg });
         }
         let g = self.pill_glyph_rect();
-        self.glyph_centered(dc, "\u{E721}", Pt { x: g.x + g.w / 2.0, y: p.y + p.h / 2.0 }, look.fg2)?;
+        self.glyph_centered(dc, "\u{E721}", Pt { x: g.x + g.w / 2.0, y: p.y + p.h / 2.0 }, glass)?;
         let tx = p.x + self.pill_text_x();
         let searching = global && self.searching();
-        let end = if searching { self.pill_clear_rect().x - 4.0 } else { g.x };
+        let end = if searching { self.pill_clear_rect().x - 4.0 } else if classic { p.right() - 14.0 } else { g.x };
         r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (end - (tx - 4.0)).max(0.0), p.h)));
         if searching {
             // The query, then how many were found.

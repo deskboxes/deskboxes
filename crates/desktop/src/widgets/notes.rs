@@ -557,7 +557,7 @@ impl App {
         let hovered = self.hover_alpha(w.id);
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
-        self.icon(dc, &icons::NOTE, ICON, HEAD_H / 2.0, alpha(look.fg, reveal))?;
+        self.icon(dc, &icons::NOTE, ICON, HEAD_H / 2.0, alpha(look.icon.unwrap_or(look.fg), reveal))?;
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
             if hot > 0.0 {

@@ -1260,6 +1260,9 @@ pub struct Settings {
     /// Tint widget glass with the accent color and light its edges.
     pub widget_accent_glass: bool,
     pub widget_match_boxes: bool,
+    /// The icon beside a widget's name: "" as its text, "accent" Windows' accent color, "bg" from the
+    /// widget's background, or "#RRGGBB". One widget's own: its option "iconcolor" ("text" there: as its text).
+    pub widget_icons: String,
     /// Snapshot of the former shared defaults, taken once when upgrading.
     pub widget_defaults: Option<WidgetDefaults>,
     /// The calendar widgets' events and holidays.
@@ -1681,6 +1684,7 @@ impl Default for Settings {
             pages: PagesSettings::default(),
             widget_accent_glass: false,
             widget_match_boxes: false,
+            widget_icons: String::new(),
             widget_defaults: None,
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
@@ -1784,6 +1788,8 @@ pub struct SearchSettings {
 }
 
 /// The keys of `SearchSettings::look`:
+/// - "style": "" as Windows' search boxes, "classic" as it was until 0.3.0 beta 4: round, the
+///   magnifier in front;
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
 /// - "material": `Surface`'s name; without one Mica, or Custom where "opacity" or "blur" is set;
@@ -1794,7 +1800,7 @@ pub struct SearchSettings {
 /// - "size": "s", "m" (default), "l";
 ///   "hint" "on" (Ctrl+F shown in it).
 pub const SEARCH_LOOK_KEYS: &[&str] =
-    &["scheme", "schemeAccent", "material", "opacity", "rest", "blur", "radius", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
+    &["style", "scheme", "schemeAccent", "material", "opacity", "rest", "blur", "radius", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
 
 /// The most its corners can be rounded: a pill at every size.
 pub const SEARCH_RADIUS_MAX: f32 = 20.0;

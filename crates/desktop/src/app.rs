@@ -205,8 +205,6 @@ pub(crate) fn privacy_weights(phase: f32) -> (f32, f32) {
 
 /// TrackMouseEvent's notification (winuser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// Space between tabs in a box title.
-pub const TAB_GAP: f32 = 0.0;
 /// Roll-up / roll-down animation length, s.
 const ROLL_ANIM_S: f32 = 0.16;
 /// Icons stepping aside for a box (and back), s.
@@ -379,7 +377,7 @@ fn reset_accent() {
     share_accent();
 }
 
-/// The palettes of the menus, search, the sidebar and Settings have Windows' accent unless told otherwise.
+/// For the palettes of the menus, search, the sidebar and Settings that are to have Windows' accent.
 fn share_accent() {
     deskboxes_core::menulook::set_windows_accent(accent_on(false), accent_on(true));
 }
@@ -967,6 +965,8 @@ pub struct App {
     pub btn_tip: Option<(String, Pt, Instant)>,
     /// The tooltip fading out: its two texts, its place, how much of it had shown, since when.
     pub tip_out: Option<(String, String, Pt, f32, Instant)>,
+    /// Tabs on their way to other places in box `.0`'s title: where each (by its id) was, since when.
+    tab_slide: Option<(u32, Vec<(u32, f32)>, Instant)>,
     pub vanishing: Vec<Vanish>,
     /// Icons that have just appeared (see `APPEAR_S`), since when.
     pub appearing: FastMap<ItemKey, Instant>,
@@ -985,6 +985,8 @@ pub struct App {
     pub pending_tab: Option<(u32, usize)>,
     /// Page the settings window opens on next ("rules", "boxes", ...).
     pub settings_page: Option<String>,
+    /// The tab whose Box settings are to open.
+    settings_tab: Option<u32>,
     pub pending_drop: Option<(Instant, Pt, Option<u32>)>,
     right_menu: Option<RightMenu>,
     /// The drag Windows runs for our icons now was started with the right button.
@@ -1957,6 +1959,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         tab_grow: None,
         btn_tip: None,
         tip_out: None,
+        tab_slide: None,
         vanishing: vec![],
         appearing: Default::default(),
         moving: Default::default(),
@@ -1965,6 +1968,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hdr_rooms: HashMap::new(),
         pending_tab: None,
         settings_page: None,
+        settings_tab: None,
         pending_drop: None,
         right_menu: None,
         right_drag: false,
@@ -4050,6 +4054,14 @@ impl App {
     /// A box's title: its tabs from the left, as wide as their names (or sharing the title:
     /// Settings › Tabs), narrower when there is no room, and the + button after them.
     pub fn header_layout(&self, b: &BoxModel) -> HeaderLayout {
+        let moved = match self.drag {
+            Drag::Tab { id, tab, start, cur } if id == b.id => Some((tab, start, cur)),
+            _ => None,
+        };
+        self.header_layout_with(b, moved)
+    }
+
+    fn header_layout_with(&self, b: &BoxModel, moved: Option<(usize, Pt, Pt)>) -> HeaderLayout {
         let r = self.shown_rect(b);
         let n = b.tabs.len();
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
@@ -4071,11 +4083,84 @@ impl App {
             }
             return HeaderLayout { tabs: vec![title], add: self.title_slot(b) };
         }
+        let (x0, ws) = self.tab_widths(b, r, lead, right - btns, k);
+        let mut xs: Vec<f32> = ws.iter().scan(x0, |x, w| { let at = *x; *x += w; Some(at) }).collect();
+        let end = x0 + ws.iter().sum::<f32>();
+        // One is being moved along the title: it goes with the pointer, and the others make way for it.
+        if let Some((tab, x, slot)) = moved.and_then(|m| self.tab_moved(b, m, x0, &ws)) {
+            let mut at = x0;
+            for (nth, i) in (0..n).filter(|i| *i != tab).enumerate() {
+                at += if nth == slot { ws[tab] } else { 0.0 };
+                xs[i] = at;
+                at += ws[i];
+            }
+            xs[tab] = x;
+        }
+        if let Some((_, from, t0)) = self.tab_slide.as_ref().filter(|s| s.0 == b.id) {
+            let p = ease_out(t0.elapsed().as_secs_f32() / GLIDE_S);
+            for (i, t) in b.tabs.iter().enumerate().filter(|(i, _)| p < 1.0 && moved.is_none_or(|m| m.0 != *i)) {
+                if let Some((_, was)) = from.iter().find(|f| f.0 == t.id) {
+                    xs[i] = was + (xs[i] - was) * p;
+                }
+            }
+        }
+        let (top, bottom) = if self.line_tabs(b) { (0.0, header_of(b)) } else { self.tab_span(b) };
+        let tabs = xs.iter().zip(&ws).map(|(x, w)| Rect::new(*x, r.y + top, *w, bottom - top)).collect();
+        let (w, h) = TITLE_BTN;
+        HeaderLayout { tabs, add: Rect::new(end + 6.0, self.title_mid(b) - h / 2.0, w, h) }
+    }
+
+    /// Where tab `m` (its number, where it was taken, where the pointer is) is as it is moved along its
+    /// title: the tab, its left edge, and its place among the others. None: carried out of the title.
+    fn tab_moved(&self, b: &BoxModel, (tab, start, cur): (usize, Pt, Pt), x0: f32, ws: &[f32]) -> Option<(usize, f32, usize)> {
+        if !self.tab_in_title(b, cur) || tab >= ws.len() || ws.len() < 2 {
+            return None;
+        }
+        let (all, own) = (ws.iter().sum::<f32>(), ws[tab]);
+        let x = (x0 + ws[..tab].iter().sum::<f32>() + cur.x - start.x).clamp(x0, x0 + all - own);
+        // The place whose left edge is nearest to its own.
+        let mut places = vec![x0];
+        for (_, w) in ws.iter().enumerate().filter(|(i, _)| *i != tab) {
+            places.push(places[places.len() - 1] + w);
+        }
+        let slot = (0..places.len()).min_by(|a, c| (places[*a] - x).abs().total_cmp(&(places[*c] - x).abs()))?;
+        Some((tab, x, slot))
+    }
+
+    /// Box `id`'s tabs are on their way to other places.
+    pub fn tabs_gliding(&self, id: u32) -> bool {
+        self.tab_slide.as_ref().is_some_and(|s| s.0 == id && s.2.elapsed().as_secs_f32() < GLIDE_S)
+    }
+
+    /// A tab at `p` is still being put in order, not carried away.
+    pub fn tab_in_title(&self, b: &BoxModel, p: Pt) -> bool {
+        Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_of(b) + 32.0).contains(p)
+    }
+
+    /// The place of a tab being moved (`tab_moved`).
+    fn tab_place(&self, b: &BoxModel, m: (usize, Pt, Pt)) -> Option<usize> {
+        let (x0, ws) = (self.header_layout_with(b, None).tabs.first()?.x, self.header_layout_with(b, None).tabs.iter().map(|t| t.w).collect::<Vec<_>>());
+        self.tab_moved(b, m, x0, &ws).map(|t| t.2)
+    }
+
+    /// The tabs glide from where they are drawn with `m` moved to where they are next.
+    fn tabs_glide(&mut self, id: u32, m: (usize, Pt, Pt)) {
+        let Some(b) = self.box_by_id(id).filter(|_| crate::pages::windows_animates()) else { return };
+        let from = b.tabs.iter().zip(&self.header_layout_with(b, Some(m)).tabs).map(|(t, r)| (t.id, r.x)).collect();
+        self.tab_slide = Some((id, from, Instant::now()));
+    }
+
+    /// Where a box's tabs begin, and how wide each is (`right`: what they end before, `k`: how much
+    /// of the + is there).
+    fn tab_widths(&self, b: &BoxModel, r: Rect, lead: f32, right: f32, k: f32) -> (f32, Vec<f32>) {
+        let n = b.tabs.len();
+        let (_, bold, line) = self.title_fonts(b);
+        let wide = |i: usize| self.gpu.label(&bold, &self.tab_label(b, i), 10_000.0, line, 1, false).map(|l| deskboxes_render::text_width(&l)).unwrap_or(60.0);
         let line_tabs = self.line_tabs(b);
         let (left, pad) = if line_tabs { (4.0, LINE_TAB_PAD) } else { (TITLE_LEFT, TAB_PAD) };
         let x0 = r.x + left + lead;
         let plus = 6.0 + TITLE_BTN.0;
-        let room = (right - x0 - btns - plus * k).max(0.0);
+        let room = (right - x0 - plus * k).max(0.0);
         let mut ws: Vec<f32> = (0..n).map(|i| wide(i).min(180.0) + pad).collect();
         // Never let their widths push the last tabs under the buttons: equal parts that can still
         // be hit first, then the rest by the length of the names.
@@ -4092,18 +4177,7 @@ impl App {
             }
             ws[gi] = g;
         }
-        let (top, bottom) = if line_tabs { (0.0, header_of(b)) } else { self.tab_span(b) };
-        let mut x = x0;
-        let tabs: Vec<Rect> = ws
-            .iter()
-            .map(|w| {
-                let t = Rect::new(x, r.y + top, *w, bottom - top);
-                x += w;
-                t
-            })
-            .collect();
-        let (w, h) = TITLE_BTN;
-        HeaderLayout { tabs, add: Rect::new(x + 6.0, self.title_mid(b) - h / 2.0, w, h) }
+        (x0, ws)
     }
 
     /// Its tabs share the whole title.
@@ -4174,10 +4248,6 @@ impl App {
 
     /// Where a dragged tab `from` would go in its box's title for pointer x: an index in the
     /// list without it.
-    pub fn tab_insert_index(&self, b: &BoxModel, from: usize, x: f32) -> usize {
-        self.header_layout(b).tabs.iter().enumerate().filter(|(i, t)| *i != from && t.x + t.w / 2.0 < x).count()
-    }
-
     /// Another box whose title is under `p` (for combining boxes and moving tabs).
     pub fn header_target(&self, except: u32, p: Pt) -> Option<u32> {
         let (b, r) = self.box_at(p, 2.0, Some(except))?;
@@ -4393,6 +4463,7 @@ impl App {
             || busy(self.hdr_hover_t0, HOVER_FADE_S)
             || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
             || self.tab_grow.map(|(_, _, t0)| busy(t0, TAB_GROW_S)).unwrap_or(false)
+            || self.tab_slide.as_ref().is_some_and(|s| busy(s.2, GLIDE_S))
             || self.btn_tip.as_ref().map(|t| busy(t.2, TIP_FADE_S)).unwrap_or(false)
             || self.tip_out.as_ref().is_some_and(|t| busy(t.4, TIP_OUT_S))
     }
@@ -4433,11 +4504,11 @@ impl App {
 
     /// A dragged tab released at `cur`: reorder in its own title, move into the box whose title
     /// is under the pointer, or tear off into a new box there.
-    fn drop_tab(&mut self, id: u32, tab: usize, cur: Pt) {
+    fn drop_tab(&mut self, id: u32, tab: usize, start: Pt, cur: Pt) {
         let Some(b) = self.box_by_id(id) else { return };
-        let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_of(b) + 32.0);
-        if own.contains(cur) {
-            let to = self.tab_insert_index(b, tab, cur.x);
+        if self.tab_in_title(b, cur) {
+            let to = self.tab_place(b, (tab, start, cur)).unwrap_or(tab);
+            self.tabs_glide(id, (tab, start, cur));
             self.change_layout(|l, _| {
                 layout::move_tab(l, id, tab, to);
             });
@@ -5456,7 +5527,7 @@ impl App {
         let hexc = |c: deskboxes_render::Color| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
         // The accents of its own preset (none for Windows', the window's and the menus').
         let (accent, accents) = match s.look("scheme") {
-            "" | "window" | "menus" => (String::new(), json!([])),
+            "" | "window" | "menus" => (s.look("schemeAccent").to_string(), json!([])),
             id => {
                 let mut l = deskboxes_core::menulook::MenuLook::default();
                 l.set_palette(id);
@@ -5470,12 +5541,13 @@ impl App {
             "position": s.position, "collapsed": s.collapsed, "moved": s.at.is_some() || s.width > 0.0 || s.collapsed,
             "width": self.pill_rest_w().round(), "widthMax": self.pill_max_w_now().round(), "widthDef": self.pill_usual_w(),
             "look": {
+                "style": s.look("style"), "accent": hexc(lk.accent),
                 "scheme": s.look("scheme"), "schemeAccent": accent, "accents": accents,
                 "background": hexc(lk.bg), "foreground": hexc(lk.fg), "height": self.pill_h(),
                 "outlineAlpha": lk.outline.map_or(0.0, |(c, _)| c.a),
                 "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
                 "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
-                "rest": num("rest", 1.0, 0.2, 1.0), "radius": lk.radius, "usualLine": lk.usual_line,
+                "rest": num("rest", 1.0, 0.2, 1.0), "radius": lk.radius, "radiusDef": if self.pill_classic() { 20 } else { 4 }, "usualLine": lk.usual_line,
                 "material": s.surface().name(), "blur": lk.blur, "shadow": s.look("shadow") != "off",
                 "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
                 "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
@@ -5493,7 +5565,7 @@ impl App {
         let look = w.palette_look(&self.settings.menu);
         json!({
             "theme": w.theme, "backdrop": w.backdrop, "accent": w.accent,
-            "palette": w.palette, "paletteAccent": look.as_ref().map(|l| l.accent_in(l.palette_for(dark))).unwrap_or(""),
+            "palette": w.palette, "paletteAccent": look.as_ref().map(|l| l.accent_in(l.palette_for(dark)).to_string()).unwrap_or_default(),
             "darkFlavor": if w.dark_flavor.is_empty() { "mocha" } else { w.dark_flavor.as_str() },
             "accents": if w.palette == "menus" { json!([]) } else { look.as_ref().map(|l| l.accents_json(dark)).unwrap_or(json!([])) },
             "colors": look.as_ref().and_then(|l| l.window_colors(dark)),
@@ -5699,6 +5771,7 @@ impl App {
         let mut body = json!({
             "open": open,
             "focusBox": focus_box,
+            "focusTab": if open { self.settings_tab.take() } else { None },
             "page": if open { self.settings_page.take() } else { None },
             "targets": targets,
             "categories": categories,
@@ -5909,8 +5982,7 @@ impl App {
         if scope == "sources" {
             return self.apply_sources_setting(key, val);
         }
-        // It is for the box whose window sent it, never for its neighbor in the group; that box is
-        // shown then, so what changes is seen.
+        // It is for the box whose window sent it, never for its neighbor in the group.
         let target = v["tabId"].as_f64().map(|n| n as u32);
         let mut tab_index = 0;
         if matches!(scope, "box" | "cmd") && id != 0 {
@@ -5922,7 +5994,6 @@ impl App {
                 }
                 None => b.active_tab,
             };
-            self.set_active_tab(id, tab_index);
         }
         // A command from a window face (Box settings, the gallery, setup): what the same entry of
         // a menu did, for the box given (as if its title was right-clicked).
@@ -5947,7 +6018,18 @@ impl App {
                 return;
             }
             let key = key.to_string();
+            // (Commands are for the open tab. For another it is that one only while the command runs: the
+            // box goes on showing what it showed.)
+            let shown = self.box_by_id(id).and_then(|b| b.tabs.get(b.active_tab)).map(|t| t.id).filter(|_| !matches!(key.as_str(), "dbx.addtab" | "dbx.boxsettings"));
+            if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id).filter(|_| shown.is_some()) {
+                b.active_tab = tab_index;
+            }
             self.on_command(&key, ctx);
+            if let (Some(tab), Some(b)) = (shown, self.layout.boxes.iter_mut().find(|b| b.id == id)) {
+                if let Some(i) = b.tabs.iter().position(|t| t.id == tab) {
+                    b.active_tab = i;
+                }
+            }
             // (A change the window shows: sent to it at once, not when the next change pauses.)
             self.send_settings(false, None);
             return;
@@ -7577,13 +7659,9 @@ impl App {
             "dbx.settings" => self.send_settings(true, None),
             // A box's own window (the host's Box settings face), for the box right-clicked.
             "dbx.boxsettings" => {
-                // (For the tab right-clicked: the window shows and changes the box's open tab.)
-                if let (Some(id), Some(t)) = (box_id, tab_of(&ctx)) {
-                    if self.box_by_id(id).is_some_and(|b| b.active_tab != t && t < b.tabs.len()) {
-                        self.set_active_tab(id, t);
-                    }
-                }
-                if box_id.is_some() {
+                // (For the tab right-clicked, which need not be the open one.)
+                if let Some(b) = box_id.and_then(|id| self.box_by_id(id)) {
+                    self.settings_tab = tab_of(&ctx).and_then(|t| b.tabs.get(t)).or(b.tabs.get(b.active_tab)).map(|t| t.id);
                     self.settings_page = Some("boxsettings".into());
                     self.send_settings(true, box_id);
                 }
@@ -8621,7 +8699,11 @@ impl App {
                             }
                         }
                         Hit::Header { id, tab: Some(_), add: false } if self.locks_of(id).tabs => Drag::None,
-                        Hit::Header { id, tab: Some(tab), add: false } => Drag::Tab { id, tab, start, cur: p },
+                        Hit::Header { id, tab: Some(tab), add: false } => {
+                            // (Taken, a tab is the open one, as in Windows' apps.)
+                            self.set_active_tab(id, tab);
+                            Drag::Tab { id, tab, start, cur: p }
+                        }
                         Hit::Header { add: true, .. } => Drag::None,
                         Hit::Header { id, .. } if self.locks_of(id).position => Drag::None,
                         Hit::Header { id, .. } => {
@@ -8793,7 +8875,11 @@ impl App {
             }
             // (Handled above: `bar_move`.)
             Drag::Bar { .. } | Drag::Pill { .. } => drag,
-            Drag::Tab { id, tab, start, .. } => {
+            Drag::Tab { id, tab, start, cur } => {
+                let place = |a: &App, p: Pt| a.box_by_id(id).and_then(|b| a.tab_place(b, (tab, start, p)));
+                if place(self, cur) != place(self, p) {
+                    self.tabs_glide(id, (tab, start, cur));
+                }
                 // Over another box: open it if it is rolled up, so its title can take the tab.
                 if let Some(d) = self.header_target(id, p) {
                     self.hover_reveal(&self.hit_test(p), true);
@@ -8979,7 +9065,7 @@ impl App {
                 _ => {}
             },
             Drag::Items { keys, start, cur } => self.drop_items(keys, start, cur),
-            Drag::Tab { id, tab, cur, .. } => self.drop_tab(id, tab, cur),
+            Drag::Tab { id, tab, start, cur } => self.drop_tab(id, tab, start, cur),
             Drag::MoveBox { id, cur, orig, .. } => {
                 self.reveal(id);
                 // Released over another box's header: combine into tabs.

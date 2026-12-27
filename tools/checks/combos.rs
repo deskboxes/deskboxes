@@ -627,7 +627,8 @@ impl App {
                 if !sane(*t) || !fits(*t, head, 1.0) {
                     bad.push(("a title or tab sticks out of its box", format!("tab {i} {t:?} of {} in {head:?}", hl.tabs.len())));
                 }
-                if hl.tabs.get(i + 1).is_some_and(|n| n.x < t.right() - 0.5) {
+                // (Put in another order, they pass each other on the way.)
+                if !self.tabs_gliding(b.id) && hl.tabs.get(i + 1).is_some_and(|n| n.x < t.right() - 0.5) {
                     bad.push(("tabs overlap", format!("{t:?} {:?}", hl.tabs[i + 1])));
                 }
                 if b.tabs.len() > 1 && self.look_of(b).buttons_always && self.fully_open(b) {

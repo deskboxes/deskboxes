@@ -5,7 +5,7 @@
 //! (`App::widget_parts`).
 
 use crate::widgets::gfx;
-use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S, TIP_OUT_S};
+use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S, TIP_FADE_S, TIP_OUT_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
@@ -1236,18 +1236,7 @@ impl App {
             }
             Drag::Tab { id, tab, cur, .. } => {
                 if let Some(b) = self.box_by_id(*id) {
-                    let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_of(b) + 32.0);
-                    if own.contains(*cur) {
-                        // Reordering: a marker where the tab goes.
-                        let (ar, ag, ab) = accent_on(self.box_is_light(b));
-                        let others: Vec<Rect> = self.header_layout(b).tabs.iter().enumerate().filter(|(i, _)| i != tab).map(|(_, r)| *r).collect();
-                        let to = self.tab_insert_index(b, *tab, cur.x);
-                        let x = match others.get(to) {
-                            Some(r) => r.x - TAB_GAP / 2.0,
-                            None => others.last().map(|r| r.right() + TAB_GAP / 2.0).unwrap_or(self.title_area(b).x),
-                        };
-                        r::fill_round(dc, rf(Rect::new(x - 1.5, b.rect.y + 5.0, 3.0, header_of(b) - 10.0)), 1.5, rgba(ar, ag, ab, 1.0))?;
-                    } else {
+                    if !self.tab_in_title(b, *cur) {
                         if let Some(t) = self.header_target(*id, *cur).and_then(|d| self.box_by_id(d)) {
                             self.paint_header_target(dc, t)?;
                         }
@@ -2037,6 +2026,14 @@ impl App {
         let clear = self.box_is_clear(b) && look.title_bar != TitleBarStyle::Solid;
         let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);
         let pointed = hov.and_then(|h| h.1).filter(|_| n > 1 && !on_search);
+        // The tab in hand, and whether it is moved along the title.
+        let held = match self.drag {
+            Drag::Tab { id, tab, .. } if id == b.id => hl.tabs.get(tab).map(|t| (tab, *t)),
+            // (Let go, it glides into its place over them.)
+            Drag::None if self.tabs_gliding(b.id) => hl.tabs.get(b.active_tab).map(|t| (b.active_tab, *t)),
+            _ => None,
+        };
+        let lifted = matches!(self.drag, Drag::None) || matches!(self.drag, Drag::Tab { cur, .. } if self.tab_in_title(b, cur));
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
             if editing == Some(i) || searched_here {
@@ -2046,7 +2043,7 @@ impl App {
             let tc = tab_color(i);
             let hovered = pointed == Some(i);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
-            let dragged = matches!(self.drag, Drag::Tab { id, tab: dt, .. } if id == b.id && dt == i);
+            let dragged = held.is_some_and(|h| h.0 == i);
             let filled = active && n > 1 && !line_tabs;
             let mut tab_bg = if filled { mix(if page { surface } else { header }, open_fill, open_fill.a) } else { header };
             if let Some(c) = open_color.filter(|_| filled) {
@@ -2114,9 +2111,14 @@ impl App {
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), title_line_h, 1, center) {
                 let h = r::text_height(&l);
                 let shadow = light_titles || (c.r + c.g + c.b > 1.5 && (clear || shaded));
-                if dragged {
+                // (Carried out of the title, its place is only marked. Moved along it, it covers the others.)
+                if dragged && !lifted {
                     c.a *= 0.45;
                 }
+                let covered = held.filter(|(h, _)| lifted && *h != i).map(|(_, o)| {
+                    let side = if tr.x + tr.w / 2.0 < o.x + o.w / 2.0 { Rect::new(tr.x, tr.y, (o.x - tr.x).max(0.0), tr.h) } else { Rect::new(o.right(), tr.y, (tr.right() - o.right()).max(0.0), tr.h) };
+                    r::push_clip(dc, rf(side));
+                });
                 let (visible, masked) = self.privacy_opacity(self.settings.privacy.titles);
                 let (x, y) = (tr.x + pad, mid - h / 2.0);
                 // Something found in it: WinUI's InfoBadge, a dot at the end of its name.
@@ -2131,18 +2133,20 @@ impl App {
                     let x0 = if center { x + (tr.w - 2.0 * pad - tw) / 2.0 } else { x };
                     self.paint_dashes(dc, &title, x0, mid, tw, Color { a: c.a * masked, ..c }, shadow)?;
                 }
-                if visible <= 0.0 {
-                    continue;
-                }
                 c.a *= visible;
                 let shade = crate::iconfx::blend_shadow(tab_bg, fade);
-                if shadow {
+                if visible <= 0.0 {
+                    // (Only its dashes.)
+                } else if shadow {
                     r::draw_text_shadow(dc, &l, x, y + 1.0, Color { a: 0.45 * c.a * shade.a, ..shade })?;
                 }
-                if light_titles && light {
+                if visible > 0.0 && light_titles && light {
                     r::draw_text_soft_color(dc, &l, x, y, c, shade)?;
-                } else {
+                } else if visible > 0.0 {
                     r::draw_text(dc, &l, x, y, c)?;
+                }
+                if covered.is_some() {
+                    r::pop_clip(dc);
                 }
             }
         }

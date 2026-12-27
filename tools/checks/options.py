@@ -32,6 +32,8 @@ PANEL = [({}, "font", "Georgia", ALL), ({}, "text", RED, ALL), ({}, "bg", "none"
          (GLASS, "material", "acrylic", ALL), ({**GLASS, "material": "mica"}, "material", "custom", ALL), (GLASS, "color", "#204080", ALL), (OWN, "color", "#204080", ALL), (OWN, "opacity", "0.1", ALL), (SHEER, "blur", "5", ALL)]
 # (Not here: a song's words, the source of prices and the folder of photos, which have no made-up data; and the units of
 # the weather, which are asked for: only the week's colors follow them.)
+# The icon beside a widget's name: what has one.
+ICONS = [({}, "iconcolor", PINK, ALL), ({}, "iconcolor", "accent", ALL), ({}, "iconcolor", "bg", ALL), ({"iconcolor": "accent"}, "iconcolor", "text", ALL)]
 OPTIONS = {
     # (A clock has no background until it is given one.)
     "clock": [({"bg": "boxes", **b}, *o) for b, *o in PANEL if o[0] != "bg"] + [({}, "bg", "boxes", ALL)] + [({}, "h24", "1", ALL), ({}, "seconds", "1", ALL), ({}, "date", "0", ALL), ({"tz": "Asia/Tokyo"}, "place", "Osaka", ALL), ({}, "weight", "light", ALL), ({}, "weight", "regular", ALL), ({}, "weight", "bold", ALL),
@@ -48,12 +50,12 @@ OPTIONS = {
                + [(REAL, "units", "f", L), (REAL, "detail", "daily", "m"), (REAL, "detail", "details", ML), (REAL, "sky", "0", ALL), (REAL, "effects", "0", ALL), (REAL, "textstyle", "solid", ALL), ({**REAL, **GLASS}, "color", "#204080", NO), ({**REAL, **GLASS}, "opacity", "0.1", ALL),
                   ({"sky": "0", **REAL, **GLASS}, "color", "#204080", ALL), ({"sky": "0", **REAL, **GLASS}, "material", "acrylic", ALL), ({"sky": "0", **REAL, **OWN}, "opacity", "0.1", ALL), ({"sky": "0", **REAL, **SHEER}, "blur", "5", ALL)],
     "photos": [({}, "frame", "print", "sm"), ({}, "frame", "glass", "sm"), ({}, "radius", "24", "sm"), ({"frame": "print"}, "radius", "24", "sm"), ({"frame": "glass"}, "radius", "24", "sm"), ({}, "fit", "fit", "sm"), ({}, "caption", "1", "sm"), ({}, "shadow", "0", "sm")],
-    "stocks": PANEL,
-    "notes": PANEL + [({}, "title", "Trip", ALL), ({}, "notestyle", "sticky", ALL), ({}, "notestyle", "lined", ALL), ({}, "paper", "blue", NO), *[(STICKY, "paper", c, ALL) for c in ("orange", "pink", "purple", "blue", "green")],
+    "stocks": PANEL + ICONS,
+    "notes": PANEL + ICONS + [({}, "title", "Trip", ALL), ({}, "notestyle", "sticky", ALL), ({}, "notestyle", "lined", ALL), ({}, "paper", "blue", NO), *[(STICKY, "paper", c, ALL) for c in ("orange", "pink", "purple", "blue", "green")],
                       ({}, "fsize", "22", ALL), ({}, "fsize", "10", ALL), ({}, "weight", "light", ALL), ({}, "weight", "semibold", ALL), ({}, "weight", "bold", ALL), ({}, "align", "center", ALL), ({}, "align", "right", ALL),
                       (STICKY, "radius", "24", ALL), (STICKY, "bg", "none", NO), (STICKY, "text", RED, ALL), (STICKY, "font", "Georgia", ALL), ({"edited": "1760000000"}, "stamp", "1", ALL)],
-    "todo": PANEL + [({}, "title", "Home", ALL), ({}, "count", "0", ALL), ({}, "hidedone", "1", ALL), ({}, "accent", PINK, ALL)],
-    "system": PANEL + [({}, "disk", "0", ML), ({"net": "0"}, "disk", "0", ML), ({}, "net", "0", ALL), ({}, "cpucolor", PINK, ALL), ({}, "memcolor", PINK, ALL), ({}, "diskcolor", PINK, ML), ({"disk": "0"}, "diskcolor", PINK, NO), ({}, "netcolor", PINK, L), ({"net": "0"}, "netcolor", PINK, NO)],
+    "todo": PANEL + ICONS + [({}, "title", "Home", ALL), ({}, "count", "0", ALL), ({}, "hidedone", "1", ALL), ({}, "accent", PINK, ALL)],
+    "system": PANEL + ICONS + [({}, "disk", "0", ML), ({"net": "0"}, "disk", "0", ML), ({}, "net", "0", ALL), ({}, "cpucolor", PINK, ALL), ({}, "memcolor", PINK, ALL), ({}, "diskcolor", PINK, ML), ({"disk": "0"}, "diskcolor", PINK, NO), ({}, "netcolor", PINK, L), ({"net": "0"}, "netcolor", PINK, NO)],
     "media": [o for o in PANEL if o[1] not in ("material", "color", "opacity", "blur")]
              + [({}, "art", "0", ALL), ({}, "artfit", "fit", ALL), ({}, "artradius", "20", ALL), ({}, "artradius", "0", ALL), ({"art": "0"}, "artradius", "20", NO), ({"art": "0"}, "artfit", "fit", NO), ({}, "progress", "0", ALL),
                 ({}, "timestamps", "0", ML), ({}, "timestamps", "1", S), ({"progress": "0"}, "timestamps", "1", NO), ({}, "appname", "0", ALL), ({}, "artist", "0", ALL), ({}, "controls", "play", ALL), ({}, "controls", "none", ALL),
@@ -61,12 +63,12 @@ OPTIONS = {
                 ({}, "accent", PINK, ALL), ({}, "artaccent", "0", ALL), ({"accent": PINK}, "artaccent", "0", NO), ({}, "artbackdrop", "colors", ALL), ({}, "artbackdrop", "glass", ALL), ({}, "artstrength", "20", ALL), ({}, "artblur", "0", ALL),
                 ({"artbackdrop": "colors"}, "artblur", "0", NO), ({"artbackdrop": "glass"}, "artstrength", "20", NO), ({"artbackdrop": "glass"}, "artblur", "0", NO), (GLASS, "color", "#204080", NO), (GLASS, "opacity", "0.1", ALL),
                 ({"artbackdrop": "glass", **GLASS}, "color", "#204080", ALL), ({"artbackdrop": "glass", **GLASS}, "material", "acrylic", ALL), ({"artbackdrop": "glass", **OWN}, "opacity", "0.1", ALL), ({"artbackdrop": "glass", **SHEER}, "blur", "5", ALL)],
-    "ai": PANEL + [({}, "aiClaude", "0", ALL), ({}, "aiCodex", "0", ALL)],
-    "bluetooth": PANEL + [({}, "view", "tiles", ML)],
-    "controls": PANEL,
-    "clipboard": PANEL,
-    "screentime": PANEL,
-    "github": PANEL,
+    "ai": PANEL + ICONS + [({}, "aiClaude", "0", ALL), ({}, "aiCodex", "0", ALL)],
+    "bluetooth": PANEL + ICONS + [({}, "view", "tiles", ML)],
+    "controls": PANEL + ICONS,
+    "clipboard": PANEL + ICONS,
+    "screentime": PANEL + ICONS,
+    "github": PANEL + ICONS,
 }
 
 
@@ -88,7 +90,7 @@ DESKTOP = [
     (MICA, ["icons", "blend", True], True), (MICA + BLEND, ["icons", "blendStrength", 0.3], True),
     *[([], ["select", "preset", v], v != "modern") for v in ("classic", "modern", "accent", "outline", "frame", "lift")], ([], ["select", "color", "#3080FF"], True), ([], ["select", "hoverColor", "#FF40C0"], True), ([], ["select", "color", "box"], True, {"set": [["default", "color", "#C04080"]]}),
     ([], ["select", "radius", 18], True), ([], ["select", "hover", 0.6], True), ([], ["select", "strength", 0.8], True), ([], ["select", "outline", "selected"], True), ([], ["select", "outline", "always"], True), (LIT, ["select", "outlineW", 4], True), ([], ["select", "outlineW", 4], False), ([], ["select", "brighten", False], True, {"item_hover": "Report"}),
-    ([], ["search", "position", "top"], True), ([], ["search", "collapsed", True], True), ([], ["search", "width", 400], True), ([["search", "collapsed", True]], ["search", "look.radius", 0], True), ([], ["search", "look.size", "s"], True), ([], ["search", "look.size", "l"], True), *[([["search", "look.size", v]], ["search", "look.hint", True], True) for v in "sml"],
+    ([], ["search", "position", "top"], True), ([], ["search", "look.style", "classic"], True), ([], ["search", "look.schemeAccent", "#FF40C0"], False), ([], ["search", "collapsed", True], True), ([], ["search", "width", 400], True), ([["search", "collapsed", True]], ["search", "look.radius", 0], True), ([], ["search", "look.size", "s"], True), ([], ["search", "look.size", "l"], True), *[([["search", "look.size", v]], ["search", "look.hint", True], True) for v in "sml"],
     ([], ["search", "look.material", "mica"], False), ([], ["search", "look.material", "acrylic"], True), ([], ["search", "look.material", "custom"], True), ([["search", "look.material", "mica"]], ["search", "look.opacity", 0.4], False), ([["search", "look.scheme", "ctp-mocha"]], ["search", "look.material", "acrylic"], True),
     ([], ["search", "look.opacity", 0.4], True), ([], ["search", "look.rest", 0.2], True), ([], ["search", "look.rest", 1.0], False), ([["search", "look.opacity", 0.4]], ["search", "look.blur", False], True), ([], ["search", "look.radius", 0], True), ([], ["search", "look.shadow", False], True),
     *[([], ["search", "look.outline", v], True) for v in ("none", "accent", "white", "black")], (EDGE[:1], EDGE[1], True), (EDGE, ["search", "look.outlineW", 4], True), ([], ["search", "look.outlineW", 4], True), ([["search", "look.outline", "none"]], ["search", "look.outlineW", 4], False),

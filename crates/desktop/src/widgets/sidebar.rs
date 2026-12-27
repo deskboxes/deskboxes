@@ -830,16 +830,18 @@ impl App {
         if lk.get("bg").map(|s| s.as_str()) != Some("scheme") {
             return None;
         }
-        let look = match lk.get("scheme").map(|s| s.as_str()).unwrap_or("window") {
+        let mut look = match lk.get("scheme").map(|s| s.as_str()).unwrap_or("window") {
             "window" => self.settings.window.palette_look(&self.settings.menu)?,
             "menus" => self.settings.menu.clone(),
             id => {
                 let mut l = menulook::MenuLook::default();
                 l.set_palette(id);
-                l.accent = lk.get("schemeAccent").cloned().unwrap_or_default();
                 l
             }
         };
+        if let Some(a) = lk.get("schemeAccent").filter(|a| !a.is_empty()) {
+            look.accent = a.clone();
+        }
         let window = lk.get("scheme").is_none_or(|s| s == "window");
         look.window_roles(if window { self.settings.window.dark(!self.light) } else { !self.light })
     }
@@ -1170,10 +1172,16 @@ impl App {
     /// The accent of the sidebar's own preset, by name (its first unless one was chosen).
     fn side_scheme_accent(&self) -> String {
         let lk = &self.layout.sidebar.look;
-        let mut l = menulook::MenuLook::default();
-        l.set_palette(lk.get("scheme").map(|s| s.as_str()).unwrap_or("window"));
-        l.accent = lk.get("schemeAccent").cloned().unwrap_or_default();
-        l.accent_in(l.palette_for(!self.light)).to_string()
+        let chosen = lk.get("schemeAccent").cloned().unwrap_or_default();
+        match lk.get("scheme").map(|s| s.as_str()).unwrap_or("window") {
+            "window" | "menus" => chosen,
+            id => {
+                let mut l = menulook::MenuLook::default();
+                l.set_palette(id);
+                l.accent = chosen;
+                l.accent_in(l.palette_for(!self.light)).to_string()
+            }
+        }
     }
 
     /// The accents of the sidebar's own preset, as [name, "#RRGGBB"] (none for "window" and "menus").

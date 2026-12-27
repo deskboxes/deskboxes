@@ -203,7 +203,7 @@ impl App {
             more.clear();
         }
         let (cx, mut y) = (at.x + at.w / 2.0, at.y + ((at.h - high(&more)) / 2.0).max(0.0));
-        self.icon(dc, icon, cx, y + 10.0, look.fg2)?;
+        self.icon(dc, icon, cx, y + 10.0, look.icon.unwrap_or(look.fg2))?;
         y += 28.0;
         for l in &title {
             self.win_text(dc, l, Type::Body, cx, y + 10.0, 0.5, width, look.fg)?;
@@ -326,7 +326,7 @@ impl App {
 
     /// A widget's icon and its name, up to `right`.
     pub(crate) fn win_header(&self, dc: &Dc, icon: &Icon, title: &str, right: f32, look: &Look) -> r::R<()> {
-        self.icon(dc, icon, ICON, HEADER / 2.0, look.fg)?;
+        self.icon(dc, icon, ICON, HEADER / 2.0, look.icon.unwrap_or(look.fg))?;
         self.win_text(dc, title, Type::Caption, TEXT, HEADER / 2.0, 0.0, right - TEXT, look.fg).map(|_| ())
     }
 

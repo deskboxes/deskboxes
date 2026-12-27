@@ -542,22 +542,6 @@ namespace dbx
             return label;
         }
 
-        // A palette's accents ([name, "#RRGGBB"]) as combo box items, each with its color; before them
-        // Windows' own, which it is until one is chosen.
-        std::wstring AccentItems(JsonArray const& accents, const std::wstring& cur)
-        {
-            std::wstring x = L"<ComboBoxItem Tag=\"\"" + Sel(cur.empty()) + L" AutomationProperties.Name=\"" + Str(L"winAccentAuto") +
-                             L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><FontIcon Glyph=\"&#xE790;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"winAccentAuto") + L"\"/></StackPanel></ComboBoxItem>";
-            for (auto const& v : accents)
-            {
-                auto pair = v.GetArray();
-                std::wstring id = pair.GetStringAt(0).c_str(), rgb = pair.GetStringAt(1).c_str();
-                auto label = PaletteColor(id);
-                x += L"<ComboBoxItem Tag=\"" + id + L"\"" + Sel(cur == id) + L" AutomationProperties.Name=\"" + label +
-                     L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\">" + Dot(rgb) + L"<TextBlock Text=\"" + label + L"\"/></StackPanel></ComboBoxItem>";
-            }
-            return x;
-        }
         std::wstring Mark(const wchar_t* glyph) { return L"<FontIcon Glyph=\"" + std::wstring(glyph) + L"\" FontSize=\"14\"/>"; }
 
         std::wstring SwatchItem(Swatch const& s, bool selected)
@@ -575,11 +559,28 @@ namespace dbx
             return L"<StackPanel Orientation=\"Horizontal\" Spacing=\"2\">" + Dot(bg) + Dot(text) + Dot(accent) + L"</StackPanel>";
         }
 
-        // A palette's accent colors to pick from; grayed out where it has none.
-        std::wstring AccentCard(const std::wstring& name, const std::wstring& desc, JsonArray const& accents, const std::wstring& cur)
+        void AddBright(std::vector<Swatch>& v);
+        // The accent beside a palette: the palette's own until another is chosen (`palette` false: with
+        // Windows' colors, Windows' own); Windows'; the palette's others, or where it has none any color.
+        std::wstring AccentCard(const std::wstring& name, const std::wstring& desc, JsonArray const& accents, const std::wstring& cur, bool palette)
         {
-            Need need(accents.Size() == 0, Str(L"needAccents"));
-            return Card(L"&#xE790;", Str(L"menuAccent"), desc, ComboOf(name, accents.Size() ? AccentItems(accents, cur) : Opt(L"", L"&#x2013;", true)));
+            std::vector<Swatch> v;
+            auto pair = [&](uint32_t i) { return accents.GetArrayAt(i); };
+            if (palette) v.push_back({ L"", accents.Size() ? Dot(pair(0).GetStringAt(1).c_str()) : Mark(L"&#xE790;"), Str(L"winFromScheme") });
+            v.push_back({ palette ? L"windows" : L"", Mark(L"&#xE770;"), Str(L"winAccentAuto") });
+            for (uint32_t i = 0; i < accents.Size(); i++)
+                v.push_back({ pair(i).GetStringAt(0).c_str(), Dot(pair(i).GetStringAt(1).c_str()), PaletteColor(pair(i).GetStringAt(0).c_str()) });
+            if (!accents.Size()) AddBright(v);
+            std::wstring items;
+            bool known = false;
+            for (auto const& s : v)
+            {
+                const bool is = _wcsicmp(s.tag.c_str(), cur.c_str()) == 0;
+                known |= is;
+                items += SwatchItem(s, is);
+            }
+            if (!known && cur.size() == 7) items += SwatchItem({ cur, Dot(cur), cur }, true);
+            return Card(L"&#xE790;", Str(L"menuAccent"), desc, ComboOf(name, items));
         }
 
         std::wstring PaletteItems(const std::wstring& current, bool includeWindows = false)
@@ -652,6 +653,19 @@ namespace dbx
             std::vector<Swatch> v{ AutoSwatch() };
             AddBright(v);
             return ColorField(name, current, v);
+        }
+
+        std::wstring AccentRgb();
+        // The icon beside a widget's name: for all widgets, or one ("" as all of them).
+        std::wstring IconColorBox(const std::wstring& name, const std::wstring& cur, bool one)
+        {
+            std::vector<Swatch> v;
+            if (one) v.push_back({ L"", Mark(L"&#xE8EE;"), Str(L"wSideLikeBoxes") });
+            v.push_back({ one ? L"text" : L"", Mark(L"&#xE8D2;"), Str(L"wIconText") });
+            v.push_back({ L"accent", Dot(L"#" + AccentRgb()), Str(L"winAccentAuto") });
+            v.push_back({ L"bg", Mark(L"&#xE771;"), Str(L"wIconBg") });
+            AddBright(v);
+            return ColorField(name, cur, v);
         }
 
         // Tint choices: for all boxes ("" = none) or one box ("" = as all boxes, "off" = none).
@@ -1051,7 +1065,7 @@ namespace dbx
                 auto accents = w.GetNamedArray(L"accents", JsonArray());
                 // (With Windows' colors it is the accent further down.)
                 const bool painted = w.GetNamedValue(L"colors", JsonValue::CreateNullValue()).ValueType() == JsonValueType::Object;
-                if (painted) x += AccentCard(L"WinPaletteAccent", L"", accents, w.GetNamedString(L"paletteAccent", L"").c_str());
+                if (painted) x += AccentCard(L"WinPaletteAccent", L"", accents, w.GetNamedString(L"paletteAccent", L"").c_str(), true);
                 {
                     Need need(palette != L"ctp-auto", NeedPick(L"colorPalette", Str(L"mpal_ctp-auto")));
                     x += Card(L"&#xE793;", Str(L"menuDarkFlavor"), Str(L"menuDarkFlavorDesc"),
@@ -1500,7 +1514,7 @@ namespace dbx
                 x += Card(L"&#xE790;", Str(L"colorPalette"), L"", ComboOf(L"SideScheme", items));
                 if (scheme && !lk.GetNamedBoolean(L"schemeOk", true)) x += Note(Str(id == L"menus" ? L"wSideSchemeNoMenus" : L"wSideSchemeNone"));
                 auto accents = lk.GetNamedArray(L"accents", JsonArray());
-                x += AccentCard(L"SideSchemeAccent", L"", accents, lk.GetNamedString(L"schemeAccent", L"").c_str());
+                x += AccentCard(L"SideSchemeAccent", L"", accents, lk.GetNamedString(L"schemeAccent", L"").c_str(), true);
                 if (!scheme || lk.GetNamedBoolean(L"schemeOk", true))
                     x += Card(L"&#xECA5;", Str(L"wSideSchemeWidgets"), Str(L"wSideSchemeWidgetsDesc"), Toggle(L"SideSchemeWidgets", lk.GetNamedBoolean(L"schemeWidgets", true)));
             }
@@ -1846,9 +1860,9 @@ namespace dbx
                 if (each || g.indexing)
                     for (size_t i = 0; i < std::size(kWeathers); i++)
                         picks += Card(WeatherIcon(i), Str((std::wstring(L"wWx_") + kWeathers[i]).c_str()), L"", Combo(p + kWeathers[i], opt(kWeathers[i]), { { L"", Str(L"colorAuto") }, { L"real", Str(L"wWxReal") } }));
-                // (Of the realistic sky only: there while one is chosen, so nothing without effect is offered.)
-                if (skies || g.indexing)
+                // (Of the realistic sky only.)
                 {
+                    Need need(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
                     picks += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
                                   Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid", { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
                     picks += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
@@ -1905,6 +1919,9 @@ namespace dbx
                     x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
                 }
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
+                // (The others have no icon beside a name.)
+                for (auto k : { L"ai", L"bluetooth", L"controls", L"clipboard", L"screentime", L"github", L"stocks", L"system", L"notes", L"todo" })
+                    if (kind == k) x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(p + L"IconColor", opt(L"iconcolor"), true));
                 const bool dialAccent = analog && (flag(L"seconds", true) || opt(L"marks") != L"none" || accentGlass);
                 // (The others have nothing in it.)
                 if (kind == L"calendar" || kind == L"clock" || kind == L"todo" || media)
@@ -2062,6 +2079,7 @@ namespace dbx
             }
             x += Section(Str(L"wDefaults"));
             x += Card(L"&#xE8A9;", Str(L"wMatchBoxes"), Str(L"wMatchBoxesDesc"), Toggle(L"WidgetMatchBoxes", wd.GetNamedBoolean(L"matchBoxes", false)));
+            x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(L"WidgetIconColor", wd.GetNamedString(L"iconColor", L"").c_str(), false));
             {
                 Need need(wd.GetNamedBoolean(L"matchBoxes", false), NeedOff(L"wMatchBoxes"));
                 x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
@@ -2828,6 +2846,7 @@ namespace dbx
                 <TextBlock x:Name="SearchSampleText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text=")" + Str(L"scSearch") +
                 LR"("/><TextBlock x:Name="SearchSampleHint" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Text="Ctrl+F"/></Grid></Grid></Border></Grid></Viewbox>)";
             x = PreviewBack(L"search", L"MinHeight=\"168\" AutomationProperties.AccessibilityView=\"Raw\"", sample);
+            x += Card(L"&#xE721;", Str(L"lookStyle"), L"", Combo(L"SearchStyle", lk.GetNamedString(L"style", L"").c_str(), { { L"", L"Windows" }, { L"classic", Str(L"searchClassic") } }));
             std::wstring id = lk.GetNamedString(L"scheme", L"").c_str();
             {
                 std::wstring items = Opt(L"", Str(L"mpal_windows"), id.empty()) + Opt(L"window", Str(L"wSideSchemeWindow"), id == L"window") + Opt(L"menus", Str(L"winPaletteMenus"), id == L"menus");
@@ -2836,7 +2855,7 @@ namespace dbx
             }
             if (!lk.GetNamedBoolean(L"schemeOk", true)) x += Note(Str(id == L"menus" ? L"wSideSchemeNoMenus" : L"wSideSchemeNone"));
             auto accents = lk.GetNamedArray(L"accents", JsonArray());
-            x += AccentCard(L"SearchSchemeAccent", L"", accents, lk.GetNamedString(L"schemeAccent", L"").c_str());
+            x += AccentCard(L"SearchSchemeAccent", L"", accents, lk.GetNamedString(L"schemeAccent", L"").c_str(), !lk.GetNamedString(L"scheme", L"").empty());
             layout.Customize(L"SearchSizeGrp", L"&#xE740;", L"lookSize");
             std::wstring size = lk.GetNamedString(L"size", L"m").c_str();
             x += Card(L"&#xE740;", Str(L"searchSize"), L"",
@@ -2861,7 +2880,7 @@ namespace dbx
                 x += Card(L"&#xE8B9;", Str(L"blur"), L"", Toggle(L"SearchBlur", lk.GetNamedBoolean(L"blur", true)));
             }
             layout.Customize(L"SearchShapeGrp", L"&#xE71A;", L"menuSecShape");
-            x += Card(L"&#xE71A;", Str(L"searchRound"), L"", NumSlider(L"SearchRound", lk.GetNamedNumber(L"radius", 4), 0, 20, 1, L"px", 4));
+            x += Card(L"&#xE71A;", Str(L"searchRound"), L"", NumSlider(L"SearchRound", lk.GetNamedNumber(L"radius", 4), 0, 20, 1, L"px", lk.GetNamedNumber(L"radiusDef", 4)));
             x += Card(L"&#xE81E;", Str(L"wSideShadow"), L"", Toggle(L"SearchShadow", lk.GetNamedBoolean(L"shadow", true)));
             std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
             x += Card(L"&#xE739;", Str(L"outline"), L"",
@@ -3458,7 +3477,7 @@ namespace dbx
             // After a manual override, selecting the base preset again must be possible.
             if (selected.empty()) items += Opt(L"", Str(L"menuCustomColors"), true);
             x += Card(L"&#xE790;", Str(L"colorPalette"), Str(L"menuPaletteDesc"), ComboOf(L"MenuPalette", items));
-            x += AccentCard(L"MenuAccent", Str(L"menuAccentDesc"), m.GetNamedArray(L"accents", JsonArray()), m.GetNamedString(L"accent", L"").c_str());
+            x += AccentCard(L"MenuAccent", Str(L"menuAccentDesc"), m.GetNamedArray(L"accents", JsonArray()), m.GetNamedString(L"accent", L"").c_str(), palette != L"windows");
             {
                 Need need(palette != L"ctp-auto", NeedPick(L"colorPalette", Str(L"mpal_ctp-auto")));
                 x += Card(L"&#xE793;", Str(L"menuDarkFlavor"), Str(L"menuDarkFlavorDesc"),
@@ -3528,6 +3547,12 @@ namespace dbx
                 if (b.ValueType() == JsonValueType::Object && (long long)b.GetObject().GetNamedNumber(L"id", 0) == id)
                     return (long long)b.GetObject().GetNamedNumber(L"tabId", 0);
             return 0;
+        }
+        // The tab Box settings are asked for: the one said, else the box's open one.
+        long long FocusTab(JsonObject const& data)
+        {
+            if (data.HasKey(L"focusTab") && data.GetNamedValue(L"focusTab").ValueType() == JsonValueType::Number) return (long long)data.GetNamedNumber(L"focusTab");
+            return OpenTab(data, (long long)data.GetNamedNumber(L"focusBox", 0));
         }
         // What a face's window is for: a widget's settings are another window than another widget's, and
         // a box's than another box's, also in one group (`id`: its tab's).
@@ -4813,13 +4838,14 @@ namespace dbx
                 }
                 auto ink = brush(L"foreground", L"#FFFFFF", 1);
                 auto icon = Find<muxc::FontIcon>(root, L"SearchSampleIcon");
-                icon.Foreground(ink);
+                const bool classic = lk.GetNamedString(L"style", L"") == L"classic";
+                icon.Foreground(classic ? brush(L"accent", L"#FFFFFF", 1) : ink);
                 // (WinUI's text box on its material: a fill a little lighter, a line that is strong at the bottom.)
                 auto fore = ArgbColor(IsHex(std::wstring(lk.GetNamedString(L"foreground", L"").c_str())) ? std::wstring(lk.GetNamedString(L"foreground", L"").c_str()) : std::wstring(L"#FFFFFF"));
                 const bool light = fore.R + fore.G + fore.B < 384;
                 if (auto fill = Find<muxc::Border>(root, L"SearchSampleFill"))
                 {
-                    fill.Background(mux::Media::SolidColorBrush(ArgbColor(light ? L"#B3FFFFFF" : L"#0FFFFFFF")));
+                    fill.Background(mux::Media::SolidColorBrush(ArgbColor(classic ? L"#00FFFFFF" : light ? L"#B3FFFFFF" : L"#0FFFFFFF")));
                     fill.CornerRadius(sample.CornerRadius());
                 }
                 if (auto line = Find<muxc::Border>(root, L"SearchSampleLine"))
@@ -4830,7 +4856,10 @@ namespace dbx
                 }
                 auto row = Find<muxc::Grid>(root, L"SearchSampleRow");
                 row.Padding(mux::ThicknessHelper::FromLengths(collapsed ? 0 : 10, 0, collapsed ? 0 : 13, 0));
-                muxc::Grid::SetColumn(icon, collapsed ? 0 : 2);
+                // (The old one has it in front.)
+                row.ColumnDefinitions().GetAt(0).Width(classic && !collapsed ? mux::GridLengthHelper::Auto() : mux::GridLengthHelper::FromValueAndType(1, mux::GridUnitType::Star));
+                row.ColumnDefinitions().GetAt(1).Width(classic && !collapsed ? mux::GridLengthHelper::FromValueAndType(1, mux::GridUnitType::Star) : mux::GridLengthHelper::Auto());
+                muxc::Grid::SetColumn(icon, collapsed || classic ? 0 : 2);
                 muxc::Grid::SetColumnSpan(icon, collapsed ? 3 : 1);
                 icon.HorizontalAlignment(mux::HorizontalAlignment::Center);
                 icon.FontSize(collapsed ? 14 : 12);
@@ -4838,6 +4867,7 @@ namespace dbx
                 {
                     auto t = Find<muxc::TextBlock>(root, key);
                     bool hint = std::wstring_view(key) == L"SearchSampleHint";
+                    muxc::Grid::SetColumn(t, (hint ? 1 : 0) + (classic ? 1 : 0));
                     t.Visibility(!collapsed && (!hint || (lk.GetNamedBoolean(L"hint", false) && w >= 220)) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
                     if (!hint) t.FontSize(h < 32 ? 12 : h > 32 ? 16 : 14);
                     t.Foreground(ink);
@@ -6587,7 +6617,7 @@ namespace dbx
             OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });
             for (const wchar_t* k : kWeathers)
                 OnCombo(root, p + k, [id, key = std::wstring(L"opt.") + k](std::wstring v) { Send(L"widget", id, key.c_str(), JsonValue::CreateStringValue(v)); });
-            for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
+            for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"IconColor", L"opt.iconcolor" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
                 WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             // (Automatic until set: a reset makes them so again.)
             for (auto [name, key] : { P{ L"Radius", L"opt.radius" }, P{ L"ArtRadius", L"opt.artradius" }, P{ L"FSize", L"opt.fsize" },
@@ -6653,6 +6683,7 @@ namespace dbx
             OnText(root, L"SrcWeatherUrl", L"sources", 0, L"weatherUrl");
             OnText(root, L"SrcKey", L"sources", 0, L"key");
             OnToggle(root, L"WidgetMatchBoxes", L"widget", L"matchBoxes");
+            WireColor(root, L"WidgetIconColor", [] { return g.data.GetNamedObject(L"widgets", JsonObject()); }, L"iconColor", [](std::wstring v) { Send(L"widget", 0, L"iconColor", JsonValue::CreateStringValue(v)); });
             OnToggle(root, L"WidgetAccentGlass", L"widget", L"accentGlass");
             OnCombo(root, L"WidgetMaterial", [](std::wstring v) { Send(L"widget", 0, L"defaultMaterial", JsonValue::CreateStringValue(v)); });
             // The sidebar.
@@ -7018,6 +7049,7 @@ namespace dbx
                 JsonObject d;
                 for (auto const& f : g.data) d.Insert(f.Key(), f.Value());
                 d.SetNamedValue(L"page", JsonValue::CreateStringValue(tag == L"welcome" ? L"setup" : tag));
+                if (d.HasKey(L"focusTab")) d.Remove(L"focusTab");
                 if (box && tag == L"boxsettings") d.SetNamedValue(L"focusBox", JsonValue::CreateNumberValue((double)box));
                 else if (d.HasKey(L"focusBox")) d.Remove(L"focusBox");
                 // (Not a widget's group or a calendar day the other window was opened for.)
@@ -7916,6 +7948,7 @@ namespace dbx
                 OnCombo(root, L"SearchSize", [](std::wstring v) { Send(L"search", 0, L"look.size", JsonValue::CreateStringValue(v == L"m" ? L"" : v)); });
                 OnToggle(root, L"SearchHint", L"search", L"look.hint");
                 OnCombo(root, L"SearchScheme", [](std::wstring v) { Send(L"search", 0, L"look.scheme", JsonValue::CreateStringValue(v)); });
+                OnCombo(root, L"SearchStyle", [](std::wstring v) { Send(L"search", 0, L"look.style", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"SearchSchemeAccent", [](std::wstring v) { Send(L"search", 0, L"look.schemeAccent", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"SearchMaterial", [](std::wstring v) { Send(L"search", 0, L"look.material", JsonValue::CreateStringValue(v)); });
                 SampleSlider(root, L"SearchOpacity", L"look.opacity", SampleUnit::Transparency);
@@ -10341,7 +10374,7 @@ namespace dbx
                           !(wd.HasKey(L"eventDate") && wd.GetNamedValue(L"eventDate").ValueType() == JsonValueType::String);
             if (widget) to = FaceState(FaceKey(L"widgetsettings", (long long)wd.GetNamedNumber(L"focus")));
             else if (page == L"setup") to = FaceState(FaceKey(L"welcome", 0));
-            else if (IsFace(page) || (page.empty() && box)) to = FaceState(FaceKey(page.empty() ? L"boxsettings" : page, box ? OpenTab(data, (long long)data.GetNamedNumber(L"focusBox")) : 0));
+            else if (IsFace(page) || (page.empty() && box)) to = FaceState(FaceKey(page.empty() ? L"boxsettings" : page, box ? FocusTab(data) : 0));
         }
         // (By number: a window's data can close it.)
         for (size_t i = 0; i < g_states.size(); i++)
@@ -10465,13 +10498,13 @@ namespace dbx
             if (boxFace)
             {
                 if (data.HasKey(L"focusBox") && data.GetNamedValue(L"focusBox").ValueType() == JsonValueType::Number)
-                    g.faceTab = OpenTab(data, g.faceBox = (long long)data.GetNamedNumber(L"focusBox"));
+                    g.faceBox = (long long)data.GetNamedNumber(L"focusBox"), g.faceTab = FocusTab(data);
                 if (!FaceBoxData()) g.page = L"home";
             }
             else if (data.HasKey(L"focusBox") && data.GetNamedValue(L"focusBox").ValueType() == JsonValueType::Number)
             {
                 // (A box's settings are its own window face now.)
-                g.faceTab = OpenTab(data, g.faceBox = (long long)data.GetNamedNumber(L"focusBox"));
+                g.faceBox = (long long)data.GetNamedNumber(L"focusBox"), g.faceTab = FocusTab(data);
                 g.page = FaceBoxData() ? L"boxsettings" : L"boxes";
             }
             // A widget opens its editor. Events and data sources are shared on Widgets.
