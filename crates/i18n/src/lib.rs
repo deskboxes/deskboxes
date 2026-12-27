@@ -1332,6 +1332,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("tabPills", s("Filled", "Wypełnione")),
         ("tabUnderline", s("Underlined", "Podkreślone")),
         ("tabSegments", s("Segmented", "Segmentowe")),
+        ("tabWindows", s("Windows", "Windows")),
         ("tabHover", s("Switch boxes on hover", "Przełączaj pola po wskazaniu karty")),
         ("tabCombine", s("Group boxes by dragging", "Grupuj pola przez przeciąganie")),
         ("tabCombineDesc", s("Drag one box’s title onto another to group them as tabs", "Przeciągnij tytuł pola na tytuł innego pola, aby zgrupować je na kartach")),

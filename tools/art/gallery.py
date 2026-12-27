@@ -213,7 +213,7 @@ def clip(kind, light):
 # The box looks and tab styles offered on Settings' Default box looks page.
 LOOKS = ("afterglow", "grass")
 PRESETS = ["classic", "mica", "acrylic", "frosted", "ink", "paper"]
-TABS = ["pills", "underline", "segments"]
+TABS = ["pills", "underline", "segments", "windows"]
 
 
 def look(preset, light, tab_style=None):

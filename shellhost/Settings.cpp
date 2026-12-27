@@ -2188,7 +2188,7 @@ namespace dbx
         }
 
         struct TabChoice { const wchar_t* id; const wchar_t* label; };
-        constexpr TabChoice kTabChoices[] = { { L"pills", L"tabPills" }, { L"underline", L"tabUnderline" }, { L"segments", L"tabSegments" } };
+        constexpr TabChoice kTabChoices[] = { { L"pills", L"tabPills" }, { L"underline", L"tabUnderline" }, { L"segments", L"tabSegments" }, { L"windows", L"tabWindows" } };
 
         std::wstring TabTile(TabChoice t)
         {
@@ -2246,7 +2246,7 @@ namespace dbx
             x += Section(Str(L"tabStyle"));
             tiles.clear();
             for (auto t : kTabChoices) tiles.push_back(TabTile(t));
-            x += TileGrid(tiles, 3, 134);
+            x += TileGrid(tiles, 4, 134);
             layout.Customize(L"LookSurface", L"&#xE71A;", L"boxSurfaceGroup");
             std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
             const bool glass = def.GetNamedString(L"material", L"") == L"custom";
@@ -5441,7 +5441,15 @@ namespace dbx
             bool light = alpha >= 0.35 && c.R * 0.2126 + c.G * 0.7152 + c.B * 0.0722 > 153;
             if (!IsHex(fg)) fg = light ? L"#191919" : L"#FFFFFF";
             bool colored = IsHex(accent);
-            if (!colored) accent = L"#" + AccentRgb();
+            // (A tab's line has Windows' shade of it for dark or light, as on the desktop.)
+            std::wstring lineRgb = accent;
+            if (!colored)
+            {
+                accent = L"#" + AccentRgb();
+                using Type = winrt::Windows::UI::ViewManagement::UIColorType;
+                auto s = winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(light ? Type::AccentDark1 : Type::AccentLight2);
+                wchar_t hex[16]; swprintf_s(hex, L"#%02X%02X%02X", s.R, s.G, s.B); lineRgb = hex;
+            }
             auto brush = [](std::wstring const& hex) { return mux::Media::SolidColorBrush(ArgbColor(hex)); };
             std::wstring edge = outline == L"accent" ? accent : outline == L"box" ? bg : outline == L"black" ? L"#000000" :
                                 outline == L"white" ? L"#FFFFFF" : IsHex(outline) ? outline : light ? L"#30000000" : L"#30FFFFFF";
@@ -5494,28 +5502,38 @@ namespace dbx
                     t.FontSize(size);
                     t.Foreground(text);
                     int w = weight == L"light" ? 300 : weight == L"bold" ? 700 : weight == L"normal" ? 400 : 600;
-                    if (std::wstring_view(name) == L"SampleOther") w = w >= 600 ? 400 : 300;
+                    if (std::wstring_view(name) == L"SampleOther" || (std::wstring_view(name) == L"SampleActive" && tabs == L"windows")) w = w >= 600 ? 400 : 300;
                     t.FontWeight({ (uint16_t)w });
                     if (std::wstring_view(name) == L"SampleActive")
-                        t.Margin(tabs == L"underline" ? mux::Thickness{ 9, 1, 9, 3 } : mux::Thickness{ 9, 2, 9, 2 });
+                        t.Margin(tabs == L"underline" ? mux::Thickness{ 9, 1, 9, 3 } : tabs == L"windows" ? mux::Thickness{ 11, 4, 11, 4 } : mux::Thickness{ 9, 2, 9, 2 });
                     if (std::wstring_view(name) == L"SampleOther")
                         t.Margin({ 8, 0, 8, tabs == L"underline" ? 2.0 : 0.0 });
                     if (std::wstring_view(name) == L"SampleSingle")
                         t.HorizontalAlignment(lk.GetNamedString(L"align", L"center") == L"left" ? mux::HorizontalAlignment::Left : mux::HorizontalAlignment::Center);
                 }
-            bool seg = tabs == L"segments", line = tabs == L"underline";
+            bool seg = tabs == L"segments", line = tabs == L"underline", win = tabs == L"windows";
             if (auto t = Find<muxc::Border>(root, L"SampleTrack"))
             {
-                t.Background(seg ? brush(light ? L"#10000000" : L"#3D000000") : clear);
-                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::clamp(radius - 1, 0.0, size)));
+                t.Background(seg ? brush(light ? L"#10000000" : L"#3D000000") : win ? brush(light ? L"#08000000" : L"#1A000000") : clear);
+                t.BorderBrush(win ? brush(light ? L"#17000000" : L"#17FFFFFF") : clear);
+                t.BorderThickness(mux::ThicknessHelper::FromUniformLength(win ? 1 : 0));
+                t.Padding(mux::ThicknessHelper::FromUniformLength(win ? 0 : 2));
+                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::clamp(radius - 1, 0.0, win ? 4.0 : size)));
             }
             if (auto t = Find<muxc::Border>(root, L"SampleFill"))
             {
                 auto neutral = seg ? (light ? L"#D9FFFFFF" : L"#21FFFFFF") : (light ? L"#14000000" : L"#4D000000");
-                t.Background(line || colored ? brush(Argb(line ? 0.14 : 0.24, accent.c_str() + 1)) : brush(neutral));
-                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::clamp(radius - (seg || line ? 3 : 2), 0.0, size)));
+                if (win) neutral = light ? L"#B3FFFFFF" : L"#14FFFFFF";
+                t.Background(line || (colored && !win) ? brush(Argb(line ? 0.14 : 0.24, lineRgb.c_str() + 1)) : brush(neutral));
+                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::clamp(radius - (seg || line ? 3 : win ? 1 : 2), 0.0, win ? 4.0 : size)));
             }
-            if (auto t = Find<muxc::Border>(root, L"SampleIndicator")) t.Background(line ? brush(accent) : clear);
+            if (auto t = Find<muxc::Border>(root, L"SampleIndicator"))
+            {
+                t.Background(line || win ? brush(lineRgb) : clear);
+                t.Width(win ? 16 : std::numeric_limits<double>::quiet_NaN());
+                t.Height(win ? 3 : 2);
+                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(win ? 1.5 : 0));
+            }
             for (auto choice : kTabChoices)
                 if (auto b = Find<muxc::Button>(root, std::wstring(L"TabPick_") + choice.id)) MarkTile(b, tabs == choice.id);
         }

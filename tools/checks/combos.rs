@@ -46,7 +46,7 @@ impl App {
         s.look.buttons_always = r.on();
         s.look.outline = r.of(&["", "none", "accent", "white"]).into();
         s.look.outline_w = r.of(&[0.5, 1.0, 4.0]);
-        s.tabs.style = r.of(&["pills", "underline", "segments"]).into();
+        s.tabs.style = r.of(&["pills", "underline", "segments", "windows"]).into();
         s.rollup.edges = r.on();
         s.icons.tint = r.of(&["", "box", "#75F08A"]).into();
         s.icons.tint_strength = r.of(&[0.1, 0.5, 1.0]);
@@ -433,7 +433,7 @@ impl App {
                     ("look", "titleBar", json!("clear")), ("look", "titleBar", json!("band")), ("look", "align", json!("left")), ("look", "titleSize", json!(24.0)), ("look", "titleSize", json!(9.0)),
                     ("look", "radius", json!(20.0)), ("look", "titlesHover", json!(true)), ("look", "titleButtons", json!(true)), ("look", "titleButtons", json!(false)), ("look", "buttonsAlways", json!(false)),
                     ("look", "outline", json!("white")), ("look", "outlineW", json!(4.0)), ("look", "reset", json!(null)), ("rollup", "edges", json!(true)), ("rollup", "edges", json!(false)), ("rollup", "reveal", json!("click")),
-                    ("tabs", "style", json!("segments")), ("tabs", "style", json!("underline")), ("tabs", "hoverSwitch", json!(true)), ("tabs", "combine", json!(false)), ("tabs", "combine", json!(true)),
+                    ("tabs", "style", json!("segments")), ("tabs", "style", json!("windows")), ("tabs", "style", json!("underline")), ("tabs", "hoverSwitch", json!(true)), ("tabs", "combine", json!(false)), ("tabs", "combine", json!(true)),
                     ("az", "letterBar", json!(true)), ("az", "letterBar", json!(false)), ("az", "letterTags", json!(true)), ("search", "field", json!(false)), ("search", "field", json!(true)), ("search", "position", json!("top")),
                     ("search", "collapsed", json!(true)), ("search", "width", json!(5000.0)), ("search", "width", json!(0.0)), ("search", "hide", json!(true)), ("search", "hide", json!(false)), ("search", "results", json!(false)),
                     ("icons", "blend", json!(true)), ("icons", "blend", json!(false)), ("icons", "desktop", json!(true)), ("icons", "tint", json!("box")), ("select", "outline", json!("always")), ("select", "radius", json!(20.0)),

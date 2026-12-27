@@ -82,7 +82,7 @@ DESKTOP = [
     ([], ["look", "radius", 18], True), *[([], ["look", "outline", v], True) for v in ("none", "accent", "white", "black")], ([["default", "color", "#C04080"]], ["look", "outline", "box"], True), ([], ["look", "outlineW", 4], True), ([["look", "outline", "none"]], ["look", "outlineW", 4], False),
     ([], ["look", "titleBar", "solid"], True), ([], ["look", "titleBar", "clear"], True), ([], ["look", "band", 0.6], True), (NOBAND, ["look", "band", 0.6], False), ([], ["look", "align", "left"], True), ([], ["look", "titleSize", 20], True), ([], ["look", "titleFont", "Georgia"], True),
     *[([], ["look", "titleWeight", v], True) for v in ("light", "normal", "bold")], ([], ["look", "titleButtons", True], True), ([], ["look", "buttonsAlways", False], True), ([], ["look", "titlesHover", True], True), ([], ["look", "scrollHover", True], True),
-    ([], ["tabs", "style", "underline"], True), ([], ["tabs", "style", "segments"], True),
+    ([], ["tabs", "style", "underline"], True), ([], ["tabs", "style", "segments"], True), ([], ["tabs", "style", "windows"], True),
     ([], ["icons", "tint", "#3080FF"], True), ([["default", "color", "#C04080"]], ["icons", "tint", "box"], True), (TINT, ["icons", "tintStrength", 0.3], True), ([], ["icons", "tintStrength", 0.3], False), (TINT, ["icons", "desktop", True], True), ([], ["icons", "desktop", True], False),
     ([], ["icons", "blend", True], True), (BLEND, ["icons", "blendStrength", 0.3], True), ([], ["icons", "blendStrength", 0.3], False), (BLEND, ["icons", "desktop", True], True), (BLEND, ["icons", "blendBoxes", False], True), (BLEND, ["icons", "fullHover", True], True, OVER),
     (MICA, ["icons", "blend", True], True), (MICA + BLEND, ["icons", "blendStrength", 0.3], True),

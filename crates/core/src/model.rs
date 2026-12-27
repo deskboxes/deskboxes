@@ -2060,7 +2060,7 @@ mod right_click_tests {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabSettings {
-    /// "pills", "underline" or "segments".
+    /// "pills", "underline", "segments" or "windows" (Windows' own segmented control).
     pub style: String,
     /// Pointing at a tab for a moment opens it.
     pub hover_switch: bool,

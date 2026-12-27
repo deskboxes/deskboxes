@@ -1931,7 +1931,21 @@ impl App {
                 let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
                 track_bg = mix(header, track, track.a);
                 r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(1.0, f.h + 4.0), track)?;
+        // One bar, as Windows' segmented control: every tab is a part of it, right beside the next.
+        let bar = style == "windows";
+        let part = |t: Rect| t.inflate(crate::app::TAB_GAP / 2.0);
+        let part_rad = crate::app::title_radius(1.0, 28.0).min(4.0);
+        let part_edge = if light { rgba(0, 0, 0, 0.09) } else { rgba(255, 255, 255, 0.09) };
             }
+        if n > 1 && bar && !searched_here {
+            if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
+                let all = part(Rect::new(f.x, f.y, l.right() - f.x, f.h));
+                let track = if light { rgba(0, 0, 0, 0.03) } else { rgba(0, 0, 0, 0.10) };
+                track_bg = mix(header, track, track.a);
+                r::fill_round(dc, rf(all), part_rad, track)?;
+                r::stroke_round(dc, rf(all.inflate(-0.5)), part_rad - 0.5, part_edge, 1.0)?;
+            }
+        }
         }
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
@@ -1969,6 +1983,23 @@ impl App {
                             (true, false) => rgba(255, 255, 255, 0.13),
                             (false, true) => rgba(0, 0, 0, 0.08),
                             (false, false) => rgba(0, 0, 0, 0.30),
+                    "windows" => {
+                        // A tab's color is the line's: short under the others, as under an open app
+                        // in the taskbar.
+                        let line = if active { Some(tc.unwrap_or(tab_accent)) } else { tc.map(|c| Color { a: 0.65, ..c }) };
+                        let at = part(if active { slide(tr) } else { tr });
+                        if active {
+                            let fill = if light { rgba(255, 255, 255, 0.70) } else { rgba(255, 255, 255, 0.08) };
+                            r::fill_round(dc, rf(at), part_rad, fill)?;
+                            r::stroke_round(dc, rf(at.inflate(-0.5)), part_rad - 0.5, part_edge, 1.0)?;
+                            tab_bg = mix(tab_bg, fill, fill.a);
+                        }
+                        if let Some(c) = line {
+                            let w = if active { 16.0_f32 } else { 6.0 }.min(tr.w * 0.5);
+                            let pill = Rect::new(at.x + (at.w - w) / 2.0, at.bottom() - 4.0, w, 3.0);
+                            r::fill_round(dc, rf(pill), 1.5, readable(c, tab_bg, 3.0))?;
+                        }
+                    }
                         };
                         let f = if active {
                             Some(tc.map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).unwrap_or_else(|| {
@@ -2001,6 +2032,9 @@ impl App {
                     } else {
                         // Raise a colored tab's resting 30% fill to 52% at full hover.
                         tc.map(|color| Color { a: 0.22 / 0.70, ..color }).unwrap_or(hover_fill)
+                } else if bar {
+                    // (Within the bar, a little smaller than the part.)
+                    (part_rad - 1.0, if active { Color { a: 0.03, ..hover_fill } } else { hover_fill })
                     };
                     (rad, tint)
                 };
@@ -2019,7 +2053,7 @@ impl App {
                 let (ar, ag, ab) = accent();
                 r::fill_round(dc, rf(Rect::new(tr.right() - 7.0, tr.y + 3.0, 5.0, 5.0)), 2.5, rgba(ar, ag, ab, 1.0))?;
             }
-            let tf = if active { &self.title_tf_bold } else { &self.title_tf };
+            let tf = if active && !(bar && n > 1) { &self.title_tf_bold } else { &self.title_tf };
             let center = n > 1 || self.settings.look.align != "left";
             // A folder box's tab in a subfolder says which.
             let mut title = self.tab_label(b, i);
