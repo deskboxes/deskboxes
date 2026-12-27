@@ -7,11 +7,12 @@
 //! the network's last minute as lines, memory and disk under them. A double-click opens Task
 //! Manager.
 
-use super::gfx::{alpha, mix, polyline, Face};
-use super::{on, size_of, Look};
+use super::gfx::{alpha, polyline};
+use super::win::{self, Type, EDGE, HEADER};
+use super::{icons, on, size_of, Look};
 use crate::app::App;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
+use deskboxes_render::{self as r, Color, Dc, Paint};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
@@ -164,6 +165,15 @@ fn gb(b: u64) -> String {
     }
 }
 
+/// The same without the unit, before another in the same one.
+fn short(b: u64) -> String {
+    dec(b as f64 / (1u64 << 30) as f64)
+}
+
+fn pct(f: f32) -> String {
+    format!("{}%", (f * 100.0).round() as i32)
+}
+
 fn frac((used, total): (u64, u64)) -> f32 {
     if total == 0 {
         0.0
@@ -174,115 +184,109 @@ fn frac((used, total): (u64, u64)) -> f32 {
 
 impl App {
     /// The processor's, memory's, disk's and the network's colors: each its own if chosen, else
-    /// the accent, a violet, a teal and a soft text color that read on light and dark.
-    fn sys_colors(&self, w: &Widget, look: &Look) -> (Color, Color, Color, Color) {
-        let own = |k: &str, d: Color| super::gfx::hex(w.opt(k)).unwrap_or(d);
-        let mem = if look.light { rgba(0x8A, 0x3F, 0xC8, 1.0) } else { rgba(0xC6, 0x9C, 0xFF, 1.0) };
-        let disk = if look.light { rgba(0x0B, 0x7A, 0x75, 1.0) } else { rgba(0x5E, 0xD6, 0xCC, 1.0) };
-        let cpu = own("cpucolor", look.accent);
-        (cpu, own("memcolor", mem), own("diskcolor", disk), own("netcolor", cpu))
+    /// the accent.
+    fn sys_colors(&self, w: &Widget, look: &Look) -> [Color; 4] {
+        ["cpucolor", "memcolor", "diskcolor", "netcolor"].map(|k| super::gfx::hex(w.opt(k)).unwrap_or(look.accent))
     }
 
     pub(super) fn paint_system(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let l = self.lang;
-        let s = &self.wid.sys;
-        let p = 16.0;
-        let (c_cpu, c_mem, c_disk, c_net) = self.sys_colors(w, look);
+        use deskboxes_i18n::{t, S};
+        let (l, s, size) = (self.lang, &self.wid.sys, size_of(w));
+        let [c_cpu, c_mem, c_disk, c_net] = self.sys_colors(w, look);
         let cpu = s.cpu.back().copied().unwrap_or(0.0);
-        let pct = |f: f32| format!("{}%", (f * 100.0).round() as i32);
-        let net = on(w, "net", true);
-        let disk = on(w, "disk", true);
-        let drive = drive_of(w);
+        let (net, disk, drive) = (on(w, "net", true), on(w, "disk", true), drive_of(w));
         let space = s.disk(&drive);
-        let down = s.down.back().copied().unwrap_or(0.0);
-        let up = s.up.back().copied().unwrap_or(0.0);
-        let t_cpu = deskboxes_i18n::t(l, deskboxes_i18n::S::WProcessor);
-        let t_mem = deskboxes_i18n::t(l, deskboxes_i18n::S::WMemory);
-        match size_of(w) {
+        let load: Vec<f64> = s.cpu.iter().map(|v| f64::from(*v)).collect();
+        let last = |v: &VecDeque<f64>| rate(v.back().copied().unwrap_or(0.0));
+        let (down, up) = (format!("\u{2193} {}", last(&s.down)), format!("\u{2191} {}", last(&s.up)));
+        let disk_name = format!("{} {drive}", t(l, S::WDisk));
+        let free = gb(space.1.saturating_sub(space.0));
+        let at = win::content(rc);
+        let mut right = rc.w - EDGE;
+        if net && size == "m" {
+            right -= self.win_text(dc, &format!("{down}  {up}"), Type::Caption, right, HEADER / 2.0, 1.0, 180.0, look.fg2)? + 8.0;
+        }
+        self.win_header(dc, &icons::PULSE, self.widget_label("wSystem"), right, look)?;
+        match size {
             "s" => {
-                let rad = 29.0;
-                let cy = if net { 54.0 } else { 72.0 };
-                for (k, (f, c, name)) in [(cpu, c_cpu, deskboxes_i18n::t(l, deskboxes_i18n::S::WCPU)), (frac(s.mem), c_mem, t_mem)].into_iter().enumerate() {
-                    let cx = rc.w / 2.0 + if k == 0 { -38.0 } else { 38.0 };
-                    self.widget_ring(dc, cx, cy, rad, f, c, look)?;
-                    self.text(dc, &pct(f), Face::Display, 17.0, 600, cx, cy + 6.0, 0.5, 2.0 * rad, look.fg)?;
-                    self.text(dc, name, Face::Text, 12.0, 600, cx, cy + rad + 21.0, 0.5, 74.0, look.fg)?;
-                }
+                let h = at.h / 3.0;
+                let bar = |i: usize, name: &str, f: f32, c: Color| -> r::R<()> {
+                    let y = at.y + i as f32 * h;
+                    self.win_text(dc, name, Type::Caption, at.x, y + 11.0, 0.0, at.w - 44.0, look.fg2)?;
+                    self.win_text(dc, &pct(f), Type::Body, at.right(), y + 10.0, 1.0, 44.0, look.fg)?;
+                    self.win_bar(dc, at.x, y + 25.0, at.w, f, c, look)
+                };
+                bar(0, t(l, S::WProcessor), cpu, c_cpu)?;
+                bar(1, t(l, S::WMemory), frac(s.mem), c_mem)?;
                 if net {
-                    r::fill_rect(dc, r::rect(p, 117.0, rc.w - 2.0 * p, 1.0), look.line)?;
-                    for (x, arrow, v) in [(44.0, "\u{2193}", down), (120.0, "\u{2191}", up)] {
-                        self.text(dc, &format!("{arrow} {}", rate(v)), Face::Small, 10.5, 500, x, 139.0, 0.5, 75.0, look.fg2)?;
-                    }
+                    let cy = at.bottom() - 10.0;
+                    self.win_text(dc, &down, Type::Caption, at.x, cy, 0.0, at.w / 2.0, look.fg2)?;
+                    self.win_text(dc, &up, Type::Caption, at.right(), cy, 1.0, at.w / 2.0, look.fg2)?;
+                } else if disk {
+                    bar(2, &disk_name, frac(space), c_disk)?;
                 }
                 Ok(())
             }
             "m" => {
-                let x = 173.0;
-                let bw = rc.w - x - p;
-                self.text(dc, t_cpu, Face::Text, 13.0, 600, p, 28.0, 0.0, x - p, look.fg)?;
-                self.text(dc, &pct(cpu), Face::Display, 32.0, 600, p, 64.0, 0.0, x - p, c_cpu)?;
-                self.graph(dc, &s.cpu.iter().map(|v| *v as f64).collect::<Vec<_>>(), Some(1.0), Rect::new(p, 78.0, x - p - 24.0, 66.0), c_cpu, look)?;
-                let meter = |name: &str, val: String, f: f32, c: Color, y: f32| -> r::R<()> {
-                    self.text(dc, name, Face::Text, 12.5, 600, x, y, 0.0, bw - 45.0, look.fg)?;
-                    self.text(dc, &pct(f), Face::Display, 13.0, 600, x + bw, y, 1.0, 44.0, c)?;
-                    super::widget_bar(dc, Rect::new(x, y + 7.0, bw, 6.0), f, c, look)?;
-                    self.text(dc, &val, Face::Text, 11.5, 400, x, y + 29.0, 0.0, bw, look.fg2)?;
-                    Ok(())
-                };
-                let top = match (disk, net) {
-                    (true, true) => 28.0,
-                    (true, false) => 39.0,
-                    (false, true) => 48.0,
-                    _ => 69.0,
-                };
-                meter(t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, top)?;
+                let n = if disk { 3.0 } else { 2.0 };
+                let wide = (at.w - 4.0 * (n - 1.0)) / n;
+                let card = |i: usize| Rect::new(at.x + i as f32 * (wide + 4.0), at.y, wide, at.h);
+                let c = card(0);
+                self.sys_card(dc, c, t(l, S::WProcessor), cpu, look)?;
+                self.graph(dc, &load, Some(1.0), Rect::new(c.x + 8.0, c.y + 56.0, c.w - 16.0, c.h - 64.0), c_cpu)?;
+                self.sys_meter(dc, card(1), t(l, S::WMemory), frac(s.mem), &format!("{} / {}", short(s.mem.0), gb(s.mem.1)), c_mem, look)?;
                 if disk {
-                    let free = format!("{} {}", gb(space.1.saturating_sub(space.0)), deskboxes_i18n::t(l, deskboxes_i18n::S::WFree));
-                    meter(&format!("{} {drive}", deskboxes_i18n::t(l, deskboxes_i18n::S::WDisk)), free, frac(space), c_disk, top + if net { 56.0 } else { 65.0 })?;
-                }
-                if net {
-                    let y = if disk { 145.0 } else { 120.0 };
-                    for (offset, align, arrow, rate) in [(0.0, 0.0, "\u{2193}", rate(down)), (bw, 1.0, "\u{2191}", rate(up))] {
-                        self.text(dc, &format!("{arrow} {rate}"), Face::Small, 11.5, 600, x + offset, y, align, bw / 2.0, look.fg)?;
-                    }
+                    self.sys_meter(dc, card(2), &disk_name, frac(space), &format!("{free} {}", t(l, S::WFree)), c_disk, look)?;
                 }
                 Ok(())
             }
             _ => {
-                let iw = rc.w - 2.0 * p;
-                let mut y = 28.0;
-                self.text(dc, t_cpu, Face::Text, 14.0, 600, p, y, 0.0, iw / 2.0, look.fg)?;
-                self.text(dc, &pct(cpu), Face::Display, 24.0, 600, p + iw, y + 4.0, 1.0, iw / 2.0, c_cpu)?;
-                let gh = if net { 85.0 } else { 183.0 } + if disk { 0.0 } else { 38.0 };
-                self.graph(dc, &s.cpu.iter().map(|v| *v as f64).collect::<Vec<_>>(), Some(1.0), Rect::new(p, y + 10.0, iw, gh), c_cpu, look)?;
-                y += gh + 34.0;
+                let low = 88.0;
+                let chart = |y: f32, h: f32| Rect::new(at.x + 104.0, y + 12.0, at.w - 116.0, h - 24.0);
+                let high = (at.h - low - 4.0 - if net { low + 4.0 } else { 0.0 }).max(low);
+                self.sys_card(dc, Rect::new(at.x, at.y, at.w, high), t(l, S::WProcessor), cpu, look)?;
+                self.graph(dc, &load, Some(1.0), chart(at.y, high), c_cpu)?;
+                let mut y = at.y + high + 4.0;
                 if net {
-                    self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNetwork), Face::Text, 12.0, 400, p, y, 0.0, iw / 3.0, look.fg2)?;
-                    self.text(dc, &format!("\u{2193} {}   \u{2191} {}", rate(down), rate(up)), Face::Text, 12.0, 600, p + iw, y, 1.0, iw * 0.7, look.fg)?;
+                    self.win_card(dc, Rect::new(at.x, y, at.w, low), 0.0, look)?;
+                    for (i, (s, t, c)) in [(t(l, S::WNetwork), Type::Caption, look.fg2), (&down, Type::Body, look.fg), (&up, Type::Body, look.fg)].into_iter().enumerate() {
+                        self.win_text(dc, s, t, at.x + 12.0, y + 20.0 + 23.0 * i as f32, 0.0, 88.0, c)?;
+                    }
                     let hi = s.down.iter().chain(s.up.iter()).copied().fold(64_000.0f64, f64::max);
-                    let at = Rect::new(p, y + 10.0, iw, 72.0);
-                    self.graph(dc, &s.down.iter().copied().collect::<Vec<_>>(), Some(hi), at, c_net, look)?;
-                    self.graph(dc, &s.up.iter().copied().collect::<Vec<_>>(), Some(hi), at, mix(look.fg2, c_net, 0.25), look)?;
-                    y += 72.0 + 34.0;
+                    self.graph(dc, &s.down.iter().copied().collect::<Vec<_>>(), Some(hi), chart(y, low), c_net)?;
+                    self.graph(dc, &s.up.iter().copied().collect::<Vec<_>>(), Some(hi), chart(y, low), look.fg3)?;
+                    y += low + 4.0;
                 }
-                let bar = |dc: &Dc, name: &str, val: String, f: f32, c: Color, y: f32| -> r::R<()> {
-                    self.text(dc, name, Face::Text, 12.0, 400, p, y, 0.0, iw * 0.5, look.fg2)?;
-                    self.text(dc, &val, Face::Text, 12.0, 600, p + iw, y, 1.0, iw * 0.6, look.fg)?;
-                    super::widget_bar(dc, Rect::new(p, y + 7.0, iw, 6.0), f, c, look)
-                };
-                bar(dc, t_mem, format!("{} / {}", gb(s.mem.0), gb(s.mem.1)), frac(s.mem), c_mem, y)?;
+                let wide = if disk { (at.w - 4.0) / 2.0 } else { at.w };
+                self.sys_meter(dc, Rect::new(at.x, y, wide, low), t(l, S::WMemory), frac(s.mem), &format!("{} / {}", short(s.mem.0), gb(s.mem.1)), c_mem, look)?;
                 if disk {
-                    bar(dc, &format!("{} {drive}", deskboxes_i18n::t(l, deskboxes_i18n::S::WDisk)), format!("{} {} {}", gb(space.1.saturating_sub(space.0)), deskboxes_i18n::t(l, deskboxes_i18n::S::WFreeOf), gb(space.1)), frac(space), c_disk, y + 38.0)?;
+                    self.sys_meter(dc, Rect::new(at.x + wide + 4.0, y, wide, low), &disk_name, frac(space), &format!("{free} {} {}", t(l, S::WFreeOf), gb(space.1)), c_disk, look)?;
                 }
                 Ok(())
             }
         }
     }
 
+    /// A card with a name and how much of it is in use.
+    fn sys_card(&self, dc: &Dc, at: Rect, name: &str, f: f32, look: &Look) -> r::R<()> {
+        self.win_card(dc, at, 0.0, look)?;
+        let pad = if at.w > 110.0 { 12.0 } else { 8.0 };
+        self.win_text(dc, name, Type::Caption, at.x + pad, at.y + 16.0, 0.0, at.w - 2.0 * pad, look.fg2)?;
+        self.win_text(dc, &pct(f), Type::Subtitle, at.x + pad, at.y + 38.0, 0.0, at.w - 2.0 * pad, look.fg).map(|_| ())
+    }
+
+    /// The same with a bar, and what that is in numbers under it.
+    #[allow(clippy::too_many_arguments)]
+    fn sys_meter(&self, dc: &Dc, at: Rect, name: &str, f: f32, said: &str, c: Color, look: &Look) -> r::R<()> {
+        self.sys_card(dc, at, name, f, look)?;
+        let pad = if at.w > 110.0 { 12.0 } else { 8.0 };
+        self.win_bar(dc, at.x + pad, at.y + 58.0, at.w - 2.0 * pad, f, c, look)?;
+        self.win_text(dc, said, Type::Caption, at.x + pad, at.bottom() - 15.0, 0.0, at.w - 2.0 * pad, look.fg2).map(|_| ())
+    }
+
     /// The last minute as a line over a fading fill, the newest at the right; `hi` the top
     /// (else the highest).
-    fn graph(&self, dc: &Dc, v: &[f64], hi: Option<f64>, at: Rect, c: Color, look: &Look) -> r::R<()> {
-        r::fill_rect(dc, r::rect(at.x, at.bottom() - 0.5, at.w, 1.0), look.line)?;
+    fn graph(&self, dc: &Dc, v: &[f64], hi: Option<f64>, at: Rect, c: Color) -> r::R<()> {
         if v.len() < 2 || at.h < 4.0 {
             return Ok(());
         }
@@ -295,15 +299,11 @@ impl App {
         poly.push((at.right(), at.bottom()));
         poly.push((x0, at.bottom()));
         let g = polyline(f, &poly, true)?;
-        let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.42)), (1.0, alpha(c, 0.025))]);
+        let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.18)), (1.0, alpha(c, 0.0))]);
         super::gfx::fill(dc, &g, &br)?;
         let g = polyline(f, &pts, false)?;
         let sh = self.shapes()?;
-        super::gfx::stroke_c(dc, &g, c, 1.7, &sh.round)?;
-        if let Some(&(x, y)) = pts.last() {
-            dc.fill(r::Shape::Circle(x, y, 5.0), alpha(c, 0.22))?;
-            dc.fill(r::Shape::Circle(x, y, 2.6), c)?;
-        }
+        super::gfx::stroke_c(dc, &g, c, 1.5, &sh.round)?;
         Ok(())
     }
 

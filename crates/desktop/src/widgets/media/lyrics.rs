@@ -7,7 +7,8 @@
 //! it is sung is a guess.
 
 use super::super::data::{enc, post_widget, Got};
-use super::super::gfx::{alpha, faded, mix, Face};
+use super::super::gfx::{alpha, faded, Face};
+use super::super::icons;
 use super::super::{on, size_of, Look, Part};
 use super::super::motion::in_view;
 use super::super::notes::line_metrics;
@@ -932,12 +933,12 @@ impl App {
                 None if since >= 2.0 => "wLyricsLooking",
                 _ => return Ok(()),
             };
-            return self.text(dc, self.widget_label(key), Face::Text, 13.0, 500, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.5, 0.5, at.w, look.fg2).map(|_| ());
+            return self.text(dc, self.widget_label(key), Face::Text, 14.0, 400, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.9, 0.5, at.w, look.fg2).map(|_| ());
         };
         let Some(words) = words else { return Ok(()) };
         // Another version's words: said so under them.
         if loose {
-            self.text(dc, self.widget_label("wLyricsOther"), Face::Small, 11.0, 400, at.x + at.w / 2.0, at.bottom() - 2.0, 0.5, at.w, look.fg3)?;
+            self.text(dc, self.widget_label("wLyricsOther"), Face::Small, 12.0, 400, at.x + at.w / 2.0, at.bottom() - 2.0, 0.5, at.w, look.fg2)?;
         }
         let at = Self::lyric_view(words, at);
         let s = &self.wid.media.lyrics;
@@ -980,8 +981,8 @@ impl App {
         let hot = self.widget_hot(w.id, Part::Tool(0));
         let size = b.w * (0.8 + 0.2 * there);
         let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        r::fill_round(dc, r::rect(cx - size / 2.0, cy - size / 2.0, size, size), size / 2.0, alpha(mix(look.accent, look.fg, 0.15 * hot), there))?;
-        self.glyph(dc, if down { "\u{E74B}" } else { "\u{E74A}" }, 14.0, cx, cy, alpha(look.on_accent, there))
+        r::fill_round(dc, r::rect(cx - size / 2.0, cy - size / 2.0, size, size), 4.0, alpha(look.accent, there * (1.0 - 0.1 * hot)))?;
+        self.icon_sized(dc, if down { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP }, 16.0, cx, cy, alpha(look.on_accent, there))
     }
 }
 

@@ -2,8 +2,9 @@
 
 use super::{
     data::{self, post_widget, Got},
-    gfx::Face,
-    size_of, Look,
+    icons, size_of,
+    win::{self, Type, EDGE, HEADER},
+    Look,
 };
 use crate::app::App;
 use deskboxes_core::{cal, persist, Rect, Widget};
@@ -396,79 +397,86 @@ fn duration(ms: u64) -> String {
 
 impl App {
     pub(super) fn paint_screentime(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let small = size_of(w) == "s";
-        let medium = size_of(w) == "m";
-        let width = rc.w - 24.0;
+        let (small, medium) = (size_of(w) == "s", size_of(w) == "m");
+        // (The week beside today's time on the medium one, with its name in the header.)
+        let half = rc.w / 2.0 + 8.0;
         let heading = if small { "wScreenToday" } else { "wScreentime" };
-        self.widget_heading(dc, heading, "\u{E917}", if medium { rc.w / 2.0 } else { rc.w - 12.0 }, look)?;
+        self.win_header(dc, &icons::CLOCK, self.widget_label(heading), if medium { half - 8.0 } else { rc.w - EDGE }, look)?;
         let Some(snapshot) = &self.wid.screentime.snapshot else {
-            return self.widget_empty(dc, "\u{E917}", "wLoading", rc, look);
+            return self.widget_empty(dc, &icons::CLOCK, "wLoading", rc, look);
         };
         if snapshot.message == Some("wScreenUnavailable") {
-            return self.widget_empty(dc, "\u{E917}", "wScreenUnavailable", rc, look);
+            return self.widget_empty(dc, &icons::CLOCK, "wScreenUnavailable", rc, look);
         }
 
-        // Medium puts the week beside today's total. Large has room for a full-width plot.
-        let total_width = if medium { rc.w / 2.0 - 20.0 } else { width };
+        let at = win::content(rc);
         let total = duration(snapshot.today);
-        let size = if small { 21.0 } else { 26.0 };
-        let size = size * (total_width / self.text_width(&total, Face::Display, size, 600)).min(1.0);
-        let baseline = if small { 55.0 } else { 62.0 };
-        self.text(dc, &total, Face::Display, size, 600, 12.0, baseline, 0.0, total_width, look.fg)?;
-        if !small {
-            let today = self.widget_label("wScreenToday");
-            if medium {
-                self.text(dc, today, Face::Text, 12.0, 500, 12.0, 81.0, 0.0, total_width, look.fg2)?;
-            } else {
-                self.text(dc, today, Face::Text, 13.0, 500, rc.w - 12.0, baseline, 1.0, width * 0.4, look.fg2)?;
-            }
-            let at = if medium {
-                Rect::new(rc.w / 2.0 + 5.0, 13.0, rc.w / 2.0 - 17.0, 69.0)
-            } else {
-                Rect::new(12.0, rc.h - 84.0, width, 72.0)
-            };
-            self.screen_week(dc, at, &snapshot.days, look)?;
-        }
-        let mut start = if small { 63.0 } else if medium { 94.0 } else { 75.0 };
-        let end = if small || medium { rc.h - 8.0 } else { rc.h - 94.0 };
+        let room = if medium { half - at.x - 8.0 } else { at.w };
+        let big = if self.win_width(&total, Type::Title) <= room { Type::Title } else { Type::Subtitle };
+        let cy = at.y + 16.0;
+        let wide = self.win_text(dc, &total, big, at.x, cy, 0.0, room, look.fg)?;
+        let today = self.widget_label("wScreenToday");
+        // The programs from here on, down to there.
+        let (top, end, rows) = if small {
+            (at.y + 36.0, at.bottom(), 2)
+        } else if medium {
+            self.win_text(dc, today, Type::Caption, at.x, at.y + 42.0, 0.0, room, look.fg2)?;
+            self.win_text(dc, self.widget_label("wScreenWeek"), Type::Caption, half, HEADER / 2.0, 0.0, rc.w - EDGE - half, look.fg2)?;
+            self.screen_week(dc, Rect::new(half, at.y, rc.w - EDGE - half, 64.0), &snapshot.days, look)?;
+            (at.y + 76.0, at.bottom(), 3)
+        } else {
+            self.win_text(dc, today, Type::Caption, at.x + wide + 8.0, cy + 4.0, 0.0, at.w - wide - 8.0, look.fg2)?;
+            self.win_text(dc, self.widget_label("wScreenWeek"), Type::Caption, at.x, at.bottom() - 88.0, 0.0, at.w, look.fg2)?;
+            self.screen_week(dc, Rect::new(at.x, at.bottom() - 74.0, at.w, 74.0), &snapshot.days, look)?;
+            (at.y + 40.0, at.bottom() - 104.0, 5)
+        };
+        let step = (end - top) / rows as f32;
+        let mut y = top;
         if let Some(key) = snapshot.message.or(snapshot.top.is_empty().then_some("wScreenEmpty")) {
-            self.widget_copy_lines(dc, key, Rect::new(12.0, start, width, 30.0), look)?;
-            start += 32.0;
+            self.win_lines(dc, self.widget_label(key), at.x, y + 16.0, at.w, 2, look.fg2)?;
+            y += 36.0;
         }
-        let entries = if small { 2 } else if medium { 3 } else { 6 };
-        let step = ((end - start) / entries as f32).clamp(25.0, 37.0);
-        for (i, app) in snapshot.top.iter().take(entries).enumerate() {
-            let y = start + i as f32 * step;
-            if y + 22.0 > end {
+        for app in snapshot.top.iter().take(rows) {
+            if y + step > end + 1.0 {
                 break;
             }
             let spent = duration(app.millis);
-            let spent_width = self.text_width(&spent, Face::Text, 11.5, 500).ceil() + 1.0;
-            self.text(dc, &app.name, Face::Text, if small { 12.0 } else { 13.0 }, 500, 12.0, y + 12.0, 0.0, width - spent_width - 8.0, look.fg)?;
-            self.text(dc, &spent, Face::Text, 11.5, 500, rc.w - 12.0, y + 12.0, 1.0, spent_width, look.fg2)?;
-            super::widget_bar(dc, Rect::new(12.0, y + 17.0, width, 5.0), app.millis as f32 / snapshot.today.max(1) as f32, look.accent, look)?;
+            let spent_w = self.win_width(&spent, Type::Caption).ceil() + 1.0;
+            let (cy, part) = (y + step / 2.0, app.millis as f32 / snapshot.today.max(1) as f32);
+            if small {
+                self.win_text(dc, &app.name, Type::Caption, at.x, cy - 4.0, 0.0, at.w - spent_w - 8.0, look.fg)?;
+                self.win_text(dc, &spent, Type::Caption, at.right(), cy - 4.0, 1.0, spent_w, look.fg2)?;
+                self.win_bar(dc, at.x, cy + 9.0, at.w, part, look.accent, look)?;
+            } else {
+                // The name, its bar and the time beside each other.
+                let (x0, x1) = (at.x + 124.0, at.right() - 72.0);
+                self.win_text(dc, &app.name, Type::Body, at.x, cy, 0.0, x0 - at.x - 12.0, look.fg)?;
+                self.win_bar(dc, x0, cy, x1 - x0, part, look.accent, look)?;
+                self.win_text(dc, &spent, Type::Caption, at.right(), cy, 1.0, spent_w, look.fg2)?;
+            }
+            y += step;
         }
         Ok(())
     }
 
+    /// The last seven days, today's in the accent color.
     fn screen_week(&self, dc: &Dc, at: Rect, days: &[u64; 7], look: &Look) -> r::R<()> {
-        self.text(dc, self.widget_label("wScreenWeek"), Face::Text, 11.5, 500, at.x, at.y + 11.0, 0.0, at.w, look.fg2)?;
         let peak = days.iter().copied().max().unwrap_or(0).max(1);
         let slot = at.w / 7.0;
-        let width = (slot * 0.58).min(23.0);
+        let width = (slot * 0.6).min(24.0);
         let day = data::now_in("").day();
+        // (Two letters of each where three of one do not fit.)
+        let short = (0..7).any(|wd| self.win_width(&data::day_name(wd, true), Type::Caption) > slot - 2.0);
         for (i, &ms) in days.iter().enumerate() {
             let x = at.x + (i as f32 + 0.5) * slot;
-            let bar = Rect::new(x - width / 2.0, at.y + 18.0, width, at.h - 34.0);
-            let height = bar.h * (ms as f32 / peak as f32);
-            let color = if i == 6 { look.accent } else { super::gfx::alpha(look.accent, 0.58) };
-            r::fill_round(dc, super::rf(bar), 4.0, super::gfx::alpha(look.line, 0.55))?;
-            if height > 0.5 {
-                r::fill_round(dc, r::rect(bar.x, bar.bottom() - height, width, height), 4.0f32.min(height / 2.0), color)?;
-            }
+            // (A day without any still has a line to stand on.)
+            let height = ((at.h - 20.0) * (ms as f32 / peak as f32)).max(2.0);
+            let color = if i == 6 { look.accent } else { super::gfx::alpha(look.fg, 0.22) };
+            r::fill_round(dc, r::rect(x - width / 2.0, at.bottom() - 20.0 - height, width, height), 3.0f32.min(height / 2.0), color)?;
             let (y, m, d) = cal::date(day - 6 + i as i64);
             let name = data::day_name(cal::weekday(y, m, d), true);
-            self.text(dc, &name, Face::Small, 10.0, 500, x, at.bottom(), 0.5, slot, if i == 6 { look.accent } else { look.fg2 })?;
+            let name = if short { name.chars().take(2).collect() } else { name };
+            self.win_text(dc, &name, Type::Caption, x, at.bottom() - 7.0, 0.5, slot, if i == 6 { look.fg } else { look.fg2 })?;
         }
         Ok(())
     }

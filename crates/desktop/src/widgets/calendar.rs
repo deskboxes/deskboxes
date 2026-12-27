@@ -3,8 +3,9 @@
 //! picked day's events at the bottom. Events are kept in the settings (Settings › Widgets);
 //! public holidays come from `cal::holidays` (the Windows region's, or one chosen).
 
-use super::gfx::{alpha, mix, polyline, Face};
-use super::{data, on, size_of, Look, Part};
+use super::gfx::{alpha, mix, Face};
+use super::win::{self, Type, EDGE, HEADER};
+use super::{data, icons, on, size_of, Look, Part};
 use crate::app::{ease_out, App};
 use deskboxes_core::cal;
 use deskboxes_core::{Rect, Widget};
@@ -19,9 +20,9 @@ pub struct Item {
     pub off: bool,
 }
 
-const HEAD: f32 = 76.0;
+const HEAD: f32 = 72.0;
 const FOOT: f32 = 40.0;
-const PAD: f32 = 14.0;
+const PAD: f32 = 16.0;
 /// How quickly the calendar's spring settles (per second), and by when it has.
 const SPRING: f64 = 17.0;
 const SETTLED_S: f64 = 0.6;
@@ -32,11 +33,8 @@ const ZOOM_S: f32 = 0.38;
 const PICK_S: f32 = 0.28;
 /// What scrolls fades out this close to the body's edges.
 const FADE: f32 = 12.0;
-/// The arrows' centres from the right edge, and the "today" button's.
-/// (As far from that edge as the title's hover is from the left one.)
-const PREV_X: f32 = 57.0;
-const NEXT_X: f32 = 25.0;
-const TODAY_X: f32 = 91.0;
+/// How much of the header the buttons take.
+const BUTTONS: f32 = 128.0;
 
 /// A value going to another like a spring that does not swing (critically damped): a new place
 /// to go to on the way takes it there from where it is, as fast as it is going.
@@ -223,14 +221,14 @@ impl App {
             return vec![];
         }
         let ((y, m), _) = self.cal_view(w.id);
-        let tw = self.line(&self.cal_title(w.id), Face::Text, 17.0, 600, rc.w - 150.0).map(|l| l.w).unwrap_or(120.0);
+        let tw = self.win_width(&self.cal_title(w.id), Type::Strong);
         let mut v = vec![
-            (Rect::new(rc.right() - PREV_X - 16.0, 12.0, 32.0, 32.0), Part::Prev),
-            (Rect::new(rc.right() - NEXT_X - 16.0, 12.0, 32.0, 32.0), Part::Next),
-            (Rect::new(PAD - 4.0, 12.0, tw + 16.0, 32.0), Part::Title),
+            (win::head_button(rc, 1), Part::Prev),
+            (win::head_button(rc, 0), Part::Next),
+            (Self::cal_title_rect(tw), Part::Title),
         ];
         if self.cal_off_today(w.id) {
-            v.push((Rect::new(rc.right() - TODAY_X - 16.0, 12.0, 32.0, 32.0), Part::Today));
+            v.push((win::head_button(rc, 2), Part::Today));
         }
         if let Some((mode, base)) = self.wid.cal_pick.get(&w.id).copied() {
             for (i, r) in self.pick_cells(rc).into_iter().enumerate() {
@@ -360,21 +358,16 @@ impl App {
         self.wid.cal_pick.contains_key(&id) || (y, m) != (n.y, n.mo)
     }
 
+    /// Behind the title, `tw` wide.
+    fn cal_title_rect(tw: f32) -> Rect {
+        Rect::new(EDGE / 2.0, (HEADER - win::BUTTON) / 2.0, tw + EDGE, win::BUTTON)
+    }
+
     /// The months / years view's twelve cells: four across, three down.
     fn pick_cells(&self, rc: Rect) -> Vec<Rect> {
         let (top, bottom) = (rc.y + 54.0, rc.bottom() - FOOT - 6.0);
         let (cw, rh) = ((rc.w - 2.0 * PAD) / 4.0, (bottom - top) / 3.0);
         (0..12).map(|i| Rect::new(rc.x + PAD + (i % 4) as f32 * cw + 3.0, top + (i / 4) as f32 * rh + 3.0, cw - 6.0, rh - 6.0)).collect()
-    }
-
-    /// A chevron pointing up or down, drawn (the icon font's pair don't line up).
-    fn chevron(&self, dc: &Dc, cx: f32, cy: f32, up: bool, c: deskboxes_render::Color) -> r::R<()> {
-        let (hw, hh) = (5.0, 2.75);
-        let s = if up { -1.0 } else { 1.0 };
-        let pts = [(cx - hw, cy - s * hh), (cx, cy + s * hh), (cx + hw, cy - s * hh)];
-        let g = polyline(&self.gpu.factory, &pts, false)?;
-        let sh = self.shapes()?;
-        super::gfx::stroke_c(dc, &g, c, 1.4, &sh.round)
     }
 
     /// The months of a year, or a dozen years (the decade and one either side), to jump to:
@@ -393,7 +386,7 @@ impl App {
                 (y.to_string(), y == n.y, y == vy, (base..base + 10).contains(&y))
             };
             let pick = if mode == 1 { i as i32 + 1 } else { base - 1 + i as i32 };
-            let rad = 8.0;
+            let rad = 4.0;
             let mut tc = if ours { look.fg } else { look.fg3 };
             let hot = self.widget_hot(w.id, Part::Pick(pick));
             if now {
@@ -404,7 +397,7 @@ impl App {
             } else if hot > 0.0 {
                 r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, alpha(look.fg, 0.06 * hot))?;
             }
-            self.text(dc, &text, Face::Text, 15.0, if now { 700 } else { 500 }, cell.x + cell.w / 2.0, cell.y + cell.h / 2.0 + 5.5, 0.5, cell.w, tc)?;
+            self.win_text(dc, &text, Type::Body, cell.x + cell.w / 2.0, cell.y + cell.h / 2.0, 0.5, cell.w, tc)?;
         }
         Ok(())
     }
@@ -430,37 +423,28 @@ impl App {
         match size_of(w) {
             "s" => self.cal_tile(dc, rc, look, &n, true),
             "m" => {
-                self.cal_tile(dc, Rect::new(rc.x, rc.y, 150.0, rc.h), look, &n, false)?;
-                self.cal_agenda(dc, Rect::new(rc.x + 154.0, rc.y, rc.w - 154.0 - 16.0, rc.h), look, today)
+                self.cal_tile(dc, Rect::new(rc.x, rc.y, 148.0, rc.h), look, &n, false)?;
+                self.cal_agenda(dc, Rect::new(rc.x + 160.0, rc.y, rc.w - 160.0 - EDGE, rc.h), look, today)
             }
             _ => self.cal_month(dc, w, rc, look, today),
         }
     }
 
-    /// Today: the weekday in the accent color, the day large, the month (or today's first event).
+    /// Today: the weekday, the day large, the month (or today's first event).
     fn cal_tile(&self, dc: &Dc, rc: Rect, look: &Look, n: &data::Now, events: bool) -> r::R<()> {
-        // The date sits on its own leaf beside the agenda.
-        if !events && look.bg != super::Bg::None {
-            let leaf = rc.inflate(-10.0);
-            r::fill_round(dc, super::rf(leaf), 13.0, alpha(look.accent, 0.11))?;
-            r::stroke_round(dc, super::rf(leaf.inflate(-0.5)), 12.5, alpha(look.accent, 0.21), 1.0)?;
-        }
-        let x = rc.x + rc.w / 2.0;
-        let mw = rc.w - 32.0;
-        self.text(dc, &data::day_name(n.weekday(), false), Face::Text, 15.0, 600, x, rc.y + 38.0, 0.5, mw, look.accent)?;
-        self.text(dc, &n.d.to_string(), Face::Display, 70.0, 600, x, rc.y + 107.0, 0.5, mw + 6.0, look.fg)?;
-        let first = if events { self.day_items(n.day()).into_iter().next() } else { None };
-        match first {
+        self.win_header(dc, &icons::CALENDAR, &data::date_text(n, "dddd"), rc.right() - EDGE, look)?;
+        let (x, w) = (rc.x + EDGE, rc.w - 2.0 * EDGE);
+        // (Its digits stand a little in from where their line starts.)
+        self.win_text(dc, &n.d.to_string(), Type::Display, x - 3.0, rc.y + 82.0, 0.0, w + 6.0, look.fg)?;
+        let cy = rc.bottom() - EDGE - 10.0;
+        match if events { self.day_items(n.day()).into_iter().next() } else { None } {
             Some(it) => {
-                let c = if it.holiday { look.red } else { look.accent };
-                let x = rc.x + 18.0;
-                r::fill_round(dc, r::rect(x, rc.y + 128.0, 6.0, 6.0), 3.0, c)?;
+                r::fill_round(dc, r::rect(x, cy - 8.0, 3.0, 16.0), 1.5, if it.holiday { look.red } else { look.accent })?;
                 let t = if it.time.is_empty() { it.title } else { format!("{} {}", it.time, it.title) };
-                self.text(dc, &t, Face::Text, 12.5, 500, x + 11.0, rc.y + 135.0, 0.0, mw - 11.0, look.fg2)?;
+                self.win_text(dc, &t, Type::Body, x + 10.0, cy, 0.0, w - 10.0, look.fg)?;
             }
             None => {
-                let t = format!("{} {}", data::month_name(n.mo), n.y);
-                self.text(dc, &t, Face::Text, 13.0, 500, x, rc.y + 135.0, 0.5, mw, look.fg2)?;
+                self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Body, x, cy, 0.0, w, look.fg2)?;
             }
         }
         Ok(())
@@ -469,23 +453,22 @@ impl App {
     /// The next few things coming up.
     fn cal_agenda(&self, dc: &Dc, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let l = self.lang;
-        self.text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WComingUp), Face::Text, 14.0, 600, rc.x, rc.y + 30.0, 0.0, rc.w - 30.0, look.fg2)?;
+        self.win_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WComingUp), Type::Caption, rc.x, rc.y + HEADER / 2.0, 0.0, rc.w, look.fg2)?;
         let items = self.upcoming(today, 3);
         if items.is_empty() {
             let t = deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingInTheNextWeeks);
-            return self.text(dc, t, Face::Text, 13.0, 400, rc.x, rc.y + 86.0, 0.0, rc.w, look.fg3).map(|_| ());
+            return self.win_lines(dc, t, rc.x, rc.y + 82.0, rc.w, 3, look.fg2);
         }
-        let mut y = rc.y + 40.0;
+        let mut y = rc.y + HEADER - 6.0;
         for (z, it) in items {
-            let c = if it.holiday { look.red } else { look.accent };
-            r::fill_round(dc, r::rect(rc.x, y + 3.0, 3.0, 28.0), 1.5, c)?;
-            self.text(dc, &it.title, Face::Text, 13.5, 600, rc.x + 11.0, y + 16.0, 0.0, rc.w - 11.0, look.fg)?;
+            r::fill_round(dc, r::rect(rc.x, y + 3.0, 3.0, 30.0), 1.5, if it.holiday { look.red } else { look.accent })?;
+            self.win_text(dc, &it.title, Type::Body, rc.x + 12.0, y + 10.0, 0.0, rc.w - 12.0, look.fg)?;
             let mut when = self.when(z, today);
             if !it.time.is_empty() {
                 when = format!("{when} · {}", it.time);
             }
-            self.text(dc, &when, Face::Text, 12.0, 400, rc.x + 11.0, y + 31.0, 0.0, rc.w - 11.0, look.fg2)?;
-            y += 36.0;
+            self.win_text(dc, &when, Type::Caption, rc.x + 12.0, y + 27.0, 0.0, rc.w - 12.0, look.fg2)?;
+            y += 37.0;
         }
         Ok(())
     }
@@ -501,11 +484,8 @@ impl App {
         let pos = anim.map(|a| a.spring.now().0).unwrap_or(s.val as f64);
         let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32() / ZOOM_S)).filter(|z| z.2 < 1.0);
         // The title (opens the year's months), and the arrows to the months before and after.
-        let hot = self.widget_hot(w.id, Part::Title);
-        if hot > 0.0 {
-            let tw = self.line(&Self::cal_title_of(s.mode, s.val as i64), Face::Text, 17.0, 600, rc.w - 150.0).map(|l| l.w).unwrap_or(120.0);
-            r::fill_round(dc, r::rect(rc.x + PAD - 4.0, rc.y + 13.0, tw + 16.0, 30.0), 6.0, alpha(look.fg, 0.08 * hot))?;
-        }
+        let tw = self.win_width(&Self::cal_title_of(s.mode, s.val as i64), Type::Strong);
+        self.win_row(dc, Self::cal_title_rect(tw), self.widget_hot(w.id, Part::Title), false, look)?;
         match zoom {
             Some((m, p, t)) => {
                 // (The one before goes first, then the new one comes: never both at once.)
@@ -516,29 +496,16 @@ impl App {
             }
             None => self.cal_title_at(dc, rc, look, s.mode, pos, 1.0, 0.0)?,
         }
-        for (part, up, x) in [(Part::Prev, true, rc.right() - PREV_X), (Part::Next, false, rc.right() - NEXT_X)] {
-            let hot = self.widget_hot(w.id, part);
-            if hot > 0.0 {
-                r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08 * hot))?;
-            }
-            self.chevron(dc, x, rc.y + 28.0, up, mix(look.fg2, look.fg, hot))?;
+        for (i, part, icon) in [(1, Part::Prev, &icons::CHEVRON_UP), (0, Part::Next, &icons::CHEVRON_DOWN)] {
+            self.win_button(dc, win::head_button(rc, i), icon, self.widget_hot(w.id, part), false, look)?;
         }
         // Back to today: comes and goes.
         let te = if moves { ease_out(self.anim_t(w.id, "cal_today")) } else { 1.0 };
         let te = if s.off { te } else { 1.0 - te };
         if te > 0.0 {
-            let x = rc.right() - TODAY_X;
-            let at = Rect::new(x - 16.0, rc.y + 12.0, 32.0, 32.0);
-            self.coming_in(dc, at, te, 0.0, 0.0, || {
-                let k = 0.7 + 0.3 * te;
-                super::gfx::scaled(dc, x, rc.y + 28.0, k, k, || {
-                    let hot = self.widget_hot(w.id, Part::Today);
-                    if hot > 0.0 && s.off {
-                        r::fill_round(dc, r::rect(x - 15.0, rc.y + 13.0, 30.0, 30.0), 6.0, alpha(look.fg, 0.08 * hot))?;
-                    }
-                    self.glyph(dc, "\u{E8D1}", 14.0, x, rc.y + 28.0, look.fg2)
-                })
-            })?;
+            let at = win::head_button(rc, 2);
+            let hot = if s.off { self.widget_hot(w.id, Part::Today) } else { 0.0 };
+            self.coming_in(dc, at, te, 0.0, 0.0, || self.win_button(dc, at, &icons::TODAY, hot, false, look))?;
         }
         match zoom {
             None => self.cal_body(dc, w, rc, look, today, s.mode, pos)?,
@@ -600,7 +567,7 @@ impl App {
             let ta = smooth(near * 1.7 - 0.7) * a;
             if ta > 0.004 {
                 let t = Self::cal_title_of(mode, i as i64);
-                self.text(dc, &t, Face::Text, 17.0, 600, rc.x + PAD + 4.0, rc.y + 34.0 + d * 18.0 + dy, 0.0, rc.w - 150.0, alpha(look.fg, ta))?;
+                self.win_text(dc, &t, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0 + d * 18.0 + dy, 0.0, rc.w - PAD - BUTTONS, alpha(look.fg, ta))?;
             }
         }
         Ok(())
@@ -634,7 +601,7 @@ impl App {
         for i in 0..7u32 {
             let wd = if sunday_first { (i + 6) % 7 } else { i };
             let c = if red_days && wd == 6 { alpha(look.red, 0.85) } else { look.fg2 };
-            self.text(dc, &data::day_name(wd, true), Face::Text, 11.5, 600, x0 + (i as f32 + 0.5) * cw, rc.y + 64.0, 0.5, cw, c)?;
+            self.win_text(dc, &data::day_name(wd, true), Type::Caption, x0 + (i as f32 + 0.5) * cw, rc.y + 60.0, 0.5, cw, c)?;
         }
         // From month `k` on to the next, `f` of the way: that many rows down.
         let k = pos.floor() as i64;
@@ -661,7 +628,7 @@ impl App {
                 if weeks {
                     // (The ISO week of the row's Thursday.)
                     let thu = start + row * 7 + if sunday_first { 4 } else { 3 };
-                    self.text(dc, &cal::iso_week(thu).to_string(), Face::Small, 10.0, 400, x0 - 13.0, cy + 3.5, 0.5, 24.0, look.fg3)?;
+                    self.win_text(dc, &cal::iso_week(thu).to_string(), Type::Caption, x0 - 14.0, cy, 0.5, 24.0, look.fg3)?;
                 }
                 for col in 0..7 {
                     let z = start + row * 7 + col;
@@ -690,7 +657,7 @@ impl App {
                     if was_sel == Some(z) && sel != Some(z) && !is_today && pick < 1.0 {
                         disc(rad * (1.0 - 0.15 * pick), alpha(look.fg, 0.13 * (1.0 - ease_out(pick))))?;
                     }
-                    self.text(dc, &dd.to_string(), Face::Text, 14.0, if is_today { 700 } else { 400 }, cx, cy + 5.0, 0.5, cw, tc)?;
+                    self.text(dc, &dd.to_string(), Face::Text, 14.0, if is_today { 600 } else { 400 }, cx, cy + 5.0, 0.5, cw, tc)?;
                     // A dot for events (accent) and holidays (red).
                     let ev = items.iter().any(|it| !it.holiday);
                     let hol = items.iter().any(|it| it.holiday);
@@ -718,7 +685,6 @@ impl App {
     /// since when: its line goes up as the new one's comes.
     fn cal_foot(&self, dc: &Dc, rc: Rect, look: &Look, sel: Option<i64>, today: i64, was: Option<(Option<i64>, Instant)>) -> r::R<()> {
         let fy = rc.bottom() - FOOT;
-        r::fill_rect(dc, r::rect(rc.x + PAD, fy, rc.w - 2.0 * PAD, 1.0), look.line)?;
         let z = sel.unwrap_or(today);
         let was = was.map(|(old, t0)| (old.unwrap_or(today), t0.elapsed().as_secs_f32() / PICK_S)).filter(|(old, t)| *t < 1.0 && *old != z);
         let Some((old, t)) = was else { return self.cal_foot_line(dc, rc, look, z, today) };
@@ -731,12 +697,11 @@ impl App {
     fn cal_foot_line(&self, dc: &Dc, rc: Rect, look: &Look, z: i64, today: i64) -> r::R<()> {
         let fy = rc.bottom() - FOOT;
         let day = self.when(z, today);
-        let x = rc.x + PAD + 4.0;
-        let base = fy + 25.0;
-        let dw = self.text(dc, &day, Face::Text, 12.5, 600, x, base, 0.0, 120.0, look.fg2)?;
+        let (x, cy) = (rc.x + PAD, fy + 18.0);
+        let dw = self.win_text(dc, &day, Type::Caption, x, cy + 0.7, 0.0, 120.0, look.fg2)?;
         let items = self.day_items(z);
         let (t, c) = match items.first() {
-            None => (deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNoEvents).to_string(), look.fg3),
+            None => (deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNoEvents).to_string(), look.fg2),
             Some(it) => {
                 let mut t = if it.time.is_empty() { it.title.clone() } else { format!("{} {}", it.time, it.title) };
                 if items.len() > 1 {
@@ -745,7 +710,7 @@ impl App {
                 (t, if it.holiday { look.red } else { look.fg })
             }
         };
-        self.text(dc, &t, Face::Text, 12.5, 400, x + dw + 10.0, base, 0.0, rc.right() - PAD - (x + dw + 10.0), c)?;
+        self.win_text(dc, &t, Type::Body, x + dw + 12.0, cy, 0.0, rc.right() - PAD - (x + dw + 12.0), c)?;
         Ok(())
     }
 }

@@ -8,6 +8,7 @@ mod rain;
 mod type_style;
 pub(super) use type_style::GlassLetters;
 
+use super::icons;
 use super::gfx::{self, alpha, Face};
 use super::{bg_of, data, on, size_of, Bg, Look, Part};
 use crate::app::{ease_out, App};
@@ -270,20 +271,19 @@ impl App {
                 crate::draw::paint_private_bar(dc, bar, look.fg, masked)?;
             }
             if visible > 0.0 {
-                text.draw(place, Face::Text, 13.0, 600, p, baseline, 0.0, max_w, alpha(look.fg, visible))?;
+                text.draw(place, Face::Text, 14.0, 600, p, baseline, 0.0, max_w, alpha(look.fg, visible))?;
             }
             Ok(())
         };
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
-            let hot = self.widget_hot(w.id, Part::Setup);
-            return self.widget_empty_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), "", rc, look, |cx, cy| self.widget_mark(dc, "\u{E707}", cx, cy - 2.0 * hot, look));
+            return self.win_empty(dc, rc, &icons::LOCATION, deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), "", look);
         }
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };
             draw_place(30.0, rc.w - 50.0)?;
-            text.draw(t, Face::Text, 13.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
-            text.draw(t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 24.0, 0.5, rc.w - 24.0, look.fg3)?;
+            text.draw(t, Face::Text, 14.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
+            text.draw(t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 24.0, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
         };
         let today = wx.days.first();
@@ -307,8 +307,8 @@ impl App {
                 let size = 46.0 * (width / self.text_width(&temp, Face::Display, 46.0, 400).max(1.0)).min(1.0);
                 text.draw(&temp, Face::Display, size, 400, p - 2.0, 92.0, 0.0, width + 1.0, look.fg)?;
                 let available = rc.w - 2.0 * p;
-                let size = self.condition_size(cond, 12.5, available);
-                text.draw(cond, Face::Text, size, 500, p, 123.0, 0.0, available, look.fg)?;
+                let size = self.condition_size(cond, 14.0, available);
+                text.draw(cond, Face::Text, size, 400, p, 123.0, 0.0, available, look.fg)?;
                 self.hi_lo(&text, &hl, p, 145.0, look)
             })?;
             return Ok(());
@@ -319,8 +319,8 @@ impl App {
             let tw = text.draw(&deg(wx.temp), Face::Display, 42.0, 400, p - 2.0, 68.0, 0.0, 150.0, look.fg)?;
             let x = p + tw + 10.0;
             let available = (rc.w * 0.74 - x).max(1.0);
-            let size = self.condition_size(cond, 13.0, available);
-            text.draw(cond, Face::Text, size, 500, x, 48.0, 0.0, available, look.fg)?;
+            let size = self.condition_size(cond, 14.0, available);
+            text.draw(cond, Face::Text, size, 400, x, 48.0, 0.0, available, look.fg)?;
             self.hi_lo(&text, &hl, x, 66.0, look)?;
             if !illustrated {
                 self.weather_icon(dc, code, day, rc.w - p - 21.0, 45.0, 42.0, look)?;
@@ -333,8 +333,8 @@ impl App {
             let cw = (rc.w - 2.0 * p) / 3.0;
             let (x, y) = (p + (i % 3) as f32 * cw, 98.0 + (i / 3) as f32 * 36.0);
             self.coming_in(dc, Rect::new(x, y - 14.0, cw, 34.0), step(0.12 + i as f32 * 0.07), 0.0, 10.0, || {
-                text.draw(label, Face::Text, 11.0, 500, x, y, 0.0, cw - 8.0, look.fg2)?;
-                text.draw(value, Face::Text, 13.0, 600, x, y + 15.0, 0.0, cw - 8.0, look.fg).map(|_| ())
+                text.draw(label, Face::Text, 12.0, 400, x, y, 0.0, cw - 8.0, look.fg2)?;
+                text.draw(value, Face::Text, 14.0, 400, x, y + 17.0, 0.0, cw - 8.0, look.fg).map(|_| ())
             })?;
         }
         let daily = w.opt("detail") == "daily" && size_of(w) != "l";
@@ -368,25 +368,25 @@ impl App {
                 (lab, h.code, h.day, deg(h.temp), None)
             };
             self.coming_in(dc, Rect::new(cx - cw / 2.0, 80.0, cw, 84.0), e, 0.0, 10.0, || {
-                text.draw(&label, Face::Text, 12.0, 500, cx, 101.0, 0.5, cw, look.fg2)?;
+                text.draw(&label, Face::Text, 12.0, 400, cx, 101.0, 0.5, cw, look.fg2)?;
                 self.weather_icon(dc, code, day, cx, icon_y, 24.0, look)?;
                 match &t2 {
                     Some(lo) => {
-                        let a = self.text_width(&t, Face::Text, 13.0, 600);
+                        let a = self.text_width(&t, Face::Text, 14.0, 400);
                         let b = self.text_width(lo, Face::Text, 12.0, 400);
                         let k = ((cw - 3.0) / (a + 4.0 + b)).min(1.0);
                         let x = cx - (a + 4.0 + b) * k / 2.0;
-                        text.draw(&t, Face::Text, 13.0 * k, 600, x, 148.0, 0.0, cw, look.fg)?;
+                        text.draw(&t, Face::Text, 14.0 * k, 400, x, 148.0, 0.0, cw, look.fg)?;
                         text.draw(lo, Face::Text, 12.0 * k, 400, x + (a + 4.0) * k, 148.0, 0.0, cw, look.fg2)?;
                     }
                     None => {
-                        text.draw(&t, Face::Text, 13.0, 600, cx, temp_y, 0.5, cw, look.fg)?;
+                        text.draw(&t, Face::Text, 14.0, 400, cx, temp_y, 0.5, cw, look.fg)?;
                         if let Some(h) = wx.hours.get(i).filter(|h| wet && h.rain >= RAIN_FROM) {
                             // (A drop before it says what it is; the two in the middle.)
                             let s = format!("{}%", h.rain.round());
-                            let x = cx - (self.text_width(&s, Face::Small, 10.5, 600) + RAIN_MARK) / 2.0;
+                            let x = cx - (self.text_width(&s, Face::Small, 12.0, 400) + RAIN_MARK) / 2.0;
                             gfx::raindrop(dc, &self.gpu.factory, x + 3.0, 152.0, rain_mark(look))?;
-                            text.draw(&s, Face::Small, 10.5, 600, x + RAIN_MARK, 155.5, 0.0, cw, self.rain_ink(w, look))?;
+                            text.draw(&s, Face::Small, 12.0, 400, x + RAIN_MARK, 155.5, 0.0, cw, self.rain_ink(w, look))?;
                         }
                     }
                 }
@@ -397,7 +397,6 @@ impl App {
             return Ok(());
         }
         // The next days: each one's picture, chance of rain and range on the week's scale.
-        r::fill_rect(dc, r::rect(p, DAILY_TOP, rc.w - 2.0 * p, 1.0), alpha(look.line, step(0.3)))?;
         let days: Vec<&data::Day> = wx.days.iter().take(5).collect();
         let lo = days.iter().map(|d| d.min).fold(f32::MAX, f32::min);
         let hi = days.iter().map(|d| d.max).fold(f32::MIN, f32::max);
@@ -414,14 +413,14 @@ impl App {
             let (yy, mo, dd) = d.date;
             let n = data::Now { y: yy, mo, d: dd, ..Default::default() };
             let name = if i == 0 { deskboxes_i18n::t(l, deskboxes_i18n::S::WToday2).to_string() } else { data::day_name(n.weekday(), false) };
-            text.draw(&name, Face::Text, 13.0, 600, p, y + 21.0, 0.0, 70.0, look.fg)?;
+            text.draw(&name, Face::Text, 14.0, 400, p, y + 21.0, 0.0, 70.0, look.fg)?;
             self.weather_icon(dc, d.code, true, p + 86.0, y + 16.0, 22.0, look)?;
             if d.rain >= RAIN_FROM {
                 gfx::raindrop(dc, &self.gpu.factory, p + 103.5, y + 16.2, rain_mark(look))?;
-                text.draw(&format!("{}%", d.rain.round()), Face::Small, 11.0, 600, p + 100.5 + RAIN_MARK, y + 20.0, 0.0, 36.0, self.rain_ink(w, look))?;
+                text.draw(&format!("{}%", d.rain.round()), Face::Small, 12.0, 400, p + 100.5 + RAIN_MARK, y + 20.0, 0.0, 36.0, self.rain_ink(w, look))?;
             }
-            text.draw(&deg(d.min), Face::Text, 13.0, 400, bx0 - 10.0, y + 21.0, 1.0, 40.0, look.fg2)?;
-            text.draw(&deg(d.max), Face::Text, 13.0, 600, rc.w - p, y + 21.0, 1.0, 40.0, look.fg)?;
+            text.draw(&deg(d.min), Face::Text, 14.0, 400, bx0 - 10.0, y + 21.0, 1.0, 40.0, look.fg2)?;
+            text.draw(&deg(d.max), Face::Text, 14.0, 400, rc.w - p, y + 21.0, 1.0, 40.0, look.fg)?;
             // The range bar.
             let by = y + 15.0;
             r::fill_round(dc, r::rect(bx0, by, bx1 - bx0, 5.0), 2.5, alpha(look.fg, 0.12))?;
@@ -472,19 +471,19 @@ impl App {
     }
 
     fn condition_size(&self, cond: &str, preferred: f32, available: f32) -> f32 {
-        let width = self.text_width(cond, Face::Text, preferred, 500);
-        (preferred * (available - 1.0) / width.max(1.0)).clamp(10.5, preferred)
+        let width = self.text_width(cond, Face::Text, preferred, 400);
+        (preferred * (available - 1.0) / width.max(1.0)).clamp(12.0, preferred)
     }
 
     /// Today's high and low, each after an arrow.
     fn hi_lo(&self, text: &type_style::WeatherText<'_>, hl: &Option<(String, String)>, x: f32, y: f32, look: &Look) -> r::R<()> {
         let Some((hi, lo)) = hl else { return Ok(()) };
         let (a, g) = (9.0, 2.0);
-        let (wh, wl) = (self.text_width(hi, Face::Text, 12.0, 500), self.text_width(lo, Face::Text, 12.0, 500));
+        let (wh, wl) = (self.text_width(hi, Face::Text, 12.0, 400), self.text_width(lo, Face::Text, 12.0, 400));
         let mut cx = x;
         for (glyph, t, tw) in [("\u{E74A}", hi, wh), ("\u{E74B}", lo, wl)] {
             self.glyph(text.dc, glyph, a, cx + a / 2.0, y - 4.5, look.fg2)?;
-            text.draw(t, Face::Text, 12.0, 500, cx + a + g, y, 0.0, tw + 2.0, look.fg2)?;
+            text.draw(t, Face::Text, 12.0, 400, cx + a + g, y, 0.0, tw + 2.0, look.fg2)?;
             cx += a + g + tw + 10.0;
         }
         Ok(())

@@ -1741,8 +1741,8 @@ namespace dbx
                     std::wstring buttons;
                     {
                         Need need(!playback, NeedNot(L"wMediaControls", Str(L"wMediaControlsNone")));
-                        buttons += Card(L"&#xE768;", Str(L"wMediaButtonStyle"), L"", Combo(p + L"ButtonStyle", opt(L"buttonstyle"),
-                                        { { L"", Str(L"wMediaPill") }, { L"tiles", Str(L"wMediaTiles") }, { L"bare", Str(L"wMediaBare") } }));
+                        buttons += Card(L"&#xE768;", Str(L"wMediaButtonStyle"), L"", Combo(p + L"ButtonStyle", opt(L"buttonstyle") == L"bare" ? L"" : opt(L"buttonstyle"),
+                                        { { L"", Str(L"colorAuto") }, { L"pill", Str(L"wMediaPill") }, { L"tiles", Str(L"wMediaTiles") } }));
                         buttons += Card(L"&#xE740;", Str(L"wMediaButtonSize"), L"", NumSlider(p + L"ButtonScale",
                                         o.GetNamedNumber(L"buttonscale", 100), 80, 120, 5, L"%", o.GetNamedNumber(L"buttonscaleDef", 100)));
                     }

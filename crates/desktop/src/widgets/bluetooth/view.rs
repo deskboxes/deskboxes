@@ -1,8 +1,10 @@
 //! How the Bluetooth widget looks and moves. Small shows one device, the others all of them, as a list
 //! or as tiles (option "view"). A click connects or disconnects one that can be from here.
 
-use super::super::gfx::{alpha, faded_by, mix, polyline, Face};
+use super::super::gfx::{alpha, faded_by, mix, polyline};
+use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_ends, list_stops, Tween};
+use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON, TEXT};
 use super::super::{ease_in_out, rf, size_of, App, Look, Part};
 use super::{Device, Do, Power, Snapshot, State};
 use crate::scrollbar::{Bar, Track};
@@ -12,19 +14,15 @@ use deskboxes_render::{self as r, Color, Dc};
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
-/// Where the devices begin, and what is left free under them.
-const TOP: f32 = 40.0;
-const END: f32 = 8.0;
-/// A row of the list with the gap under it, and a tile's height and the gap around it.
-const ROW: (f32, f32) = (37.0, 2.0);
-const TILE: (f32, f32) = (54.0, 8.0);
+/// A tile's height, and the gap around it.
+const TILE: (f32, f32) = (48.0, 4.0);
 /// How long a device takes to its new place and color.
 pub(in crate::widgets) const MOVE_S: f32 = 0.36;
 /// A battery this low is marked, percent.
 const LOW: u8 = 15;
-/// How far its words roll, and what is seen of them: from above their line to below it.
-const ROLL: f32 = 13.0;
-const WORDS: (f32, f32) = (-13.0, 7.0);
+/// How far its words roll, and what is seen of them: around the middle of their line.
+const ROLL: f32 = 14.0;
+const WORDS: (f32, f32) = (-9.0, 9.0);
 
 /// A device as it is drawn: on its way to what it is now.
 pub(super) struct Mark {
@@ -99,27 +97,23 @@ fn key(d: &Device) -> u64 {
     h.finish()
 }
 
-fn glyph(kind: &str) -> &'static str {
+fn icon(kind: &str) -> &'static Icon {
     match kind {
-        "headphones" => "\u{E7F6}",
-        "speaker" => "\u{E7F5}",
-        "mouse" => "\u{E962}",
-        "keyboard" => "\u{E765}",
-        "gamepad" => "\u{E7FC}",
-        "phone" => "\u{E8EA}",
-        "pen" => "\u{EDC6}",
-        "watch" => "\u{E916}",
-        "computer" => "\u{E7F8}",
-        _ => "\u{E702}",
+        "headphones" => &icons::HEADPHONES,
+        "speaker" => &icons::SPEAKER_BOX,
+        "mouse" => &icons::MOUSE,
+        "keyboard" => &icons::KEYBOARD,
+        "gamepad" => &icons::GAMEPAD,
+        "phone" => &icons::PHONE,
+        "pen" => &icons::PEN,
+        "watch" => &icons::WATCH,
+        "computer" => &icons::LAPTOP,
+        _ => &icons::BLUETOOTH,
     }
 }
 
-/// Windows' battery signs, a tenth each.
-fn battery_glyph(percent: u8) -> char {
-    match (u32::from(percent) + 5) / 10 {
-        10.. => '\u{E83F}',
-        n => char::from_u32(0xE850 + n).unwrap_or('\u{E850}'),
-    }
+fn battery_icon(percent: u8) -> &'static Icon {
+    if percent <= LOW { &icons::BATTERY_LOW } else { icons::battery(percent) }
 }
 
 /// What the widget shows instead of devices.
@@ -145,6 +139,7 @@ impl State {
         // (Not at the first look: they are there.)
         let seconds = if self.now.known { seconds } else { 0.0 };
         let v = |b: bool| f32::from(u8::from(b));
+        self.lit.get_or_insert(Tween::new(v(s.power == Power::On), v(s.power == Power::On), now, 0.0)).retarget(v(s.power == Power::On), now, seconds);
         self.marks.retain(|m| m.here.to > 0.0 || m.here.phase(now) < 1.0);
         for m in &mut self.marks {
             if !s.devices.iter().any(|d| d.id == m.d.id) {
@@ -187,27 +182,24 @@ struct Plan {
     rows: usize,
     w: f32,
     room: f32,
+    /// From one row to the next.
+    step: f32,
 }
 
 impl Plan {
     fn new(w: &Widget, rc: Rect, n: usize) -> Plan {
         let tiles = w.opt("view") == "tiles";
         let columns = if tiles { n.clamp(1, 2) } else { 1 };
-        Plan { tiles, columns, rows: n.div_ceil(columns), w: rc.w, room: rc.h - TOP - END }
-    }
-
-    fn step(&self) -> f32 {
-        let (h, gap) = if self.tiles { TILE } else { ROW };
-        h + gap
+        Plan { tiles, columns, rows: n.div_ceil(columns), w: rc.w, room: win::content(rc).h, step: if tiles { TILE.0 + TILE.1 } else { win::row_h(rc) } }
     }
 
     fn at(&self, i: usize) -> Rect {
-        let y = TOP + (i / self.columns) as f32 * self.step();
+        let y = HEADER + (i / self.columns) as f32 * self.step;
         if !self.tiles {
-            return Rect::new(8.0, y, self.w - 16.0, ROW.0);
+            return Rect::new(4.0, y, self.w - 8.0, self.step);
         }
-        let w = (self.w - 24.0 - (self.columns - 1) as f32 * TILE.1) / self.columns as f32;
-        Rect::new(12.0 + (i % self.columns) as f32 * (w + TILE.1), y, w, TILE.0)
+        let w = (self.w - 2.0 * EDGE - (self.columns - 1) as f32 * TILE.1) / self.columns as f32;
+        Rect::new(EDGE + (i % self.columns) as f32 * (w + TILE.1), y, w, TILE.0)
     }
 
     /// On its way from one place to another.
@@ -217,28 +209,29 @@ impl Plan {
     }
 
     fn stops(&self) -> Vec<f32> {
-        let gap = if self.tiles { TILE.1 } else { ROW.1 };
-        list_stops(std::iter::repeat_n(self.step(), self.rows), self.room + gap)
+        list_stops(std::iter::repeat_n(self.step, self.rows), self.room + if self.tiles { TILE.1 } else { 0.0 })
     }
 
     fn view(&self) -> Rect {
-        Rect::new(0.0, TOP, self.w, self.room)
+        Rect::new(0.0, HEADER, self.w, self.room)
     }
 }
 
+/// The switch at the header's right.
 fn power_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - 36.0, 9.0, 26.0, 24.0)
+    Rect::new(rc.w - EDGE - 40.0, (HEADER - 20.0) / 2.0, 40.0, 20.0)
 }
 
 fn add_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - 62.0, 9.0, 26.0, 24.0)
+    Rect::new(power_rect(rc).x - 8.0 - BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
 /// The button under what is said instead of devices, and the room above it.
 fn empty_rects(rc: Rect, button: f32) -> (Rect, Rect) {
-    let h = (rc.h - TOP - END).min(150.0);
-    let y = TOP + ((rc.h - TOP - END - h) / 2.0).max(0.0);
-    (Rect::new(0.0, y, rc.w, h - 34.0), Rect::new((rc.w - button) / 2.0, y + h - 30.0, button, 28.0))
+    let at = win::content(rc);
+    let h = at.h.min(120.0);
+    let y = at.y + (at.h - h) / 2.0;
+    (Rect::new(0.0, y, rc.w, h - BUTTON - 4.0), Rect::new((rc.w - button) / 2.0, y + h - BUTTON, button, BUTTON))
 }
 
 impl App {
@@ -289,13 +282,13 @@ impl App {
         }
         let plan = self.bluetooth_plan(w, rc);
         let max = plan.stops().pop().unwrap_or(0.0);
-        Track::right(rc.w + super::super::corner_inset(w) - 2.0, TOP, plan.room, plan.room, max, self.scrolled(w.id, max))
+        Track::right(rc.w + super::super::corner_inset(w) - 2.0, HEADER, plan.room, plan.room, max, self.scrolled(w.id, max))
     }
 
     pub(in crate::widgets) fn bluetooth_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let (width, height) = super::super::inner_dims(w);
         let plan = self.bluetooth_plan(w, Rect::new(0.0, 0.0, width, height));
-        size_of(w) != "s" && self.wheel_rows(w.id, notches, &plan.stops(), plan.step())
+        size_of(w) != "s" && self.wheel_rows(w.id, notches, &plan.stops(), plan.step)
     }
 
     pub(in crate::widgets) fn bluetooth_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -304,7 +297,7 @@ impl App {
         if !s.known || s.power == Power::Missing {
             return parts;
         }
-        parts.push((power_rect(rc), Part::Tool(0)));
+        parts.push((power_rect(rc).inflate(6.0), Part::Tool(0)));
         let small = size_of(w) == "s";
         if !small {
             parts.push((add_rect(rc), Part::Tool(1)));
@@ -312,7 +305,7 @@ impl App {
         if let Some((_, button)) = empty(s) {
             parts.extend(button.map(|b| (empty_rects(rc, self.bluetooth_button(b)).1, Part::Setup)));
         } else if small {
-            parts.extend(self.bluetooth_one(w).filter(|d| d.can).map(|d| (Rect::new(8.0, TOP, rc.w - 16.0, rc.h - TOP - 8.0), Part::Device(key(d)))));
+            parts.extend(self.bluetooth_one(w).filter(|d| d.can).map(|d| (alone_rect(rc), Part::Device(key(d)))));
         } else {
             let plan = self.bluetooth_plan(w, rc);
             let off = self.scrolled(w.id, plan.stops().pop().unwrap_or(0.0));
@@ -324,7 +317,7 @@ impl App {
     }
 
     fn bluetooth_button(&self, text: &str) -> f32 {
-        self.text_width(self.widget_label(text), Face::Text, 11.5, 600) + 28.0
+        self.win_button_w(self.widget_label(text))
     }
 
     pub(in crate::widgets) fn bluetooth_click(&mut self, part: Part) {
@@ -352,33 +345,25 @@ impl App {
         let s = &self.wid.bluetooth.now;
         let small = size_of(w) == "s";
         let tools = s.known && s.power != Power::Missing;
-        let right = if !tools { 12.0 } else if small { 40.0 } else { 66.0 };
-        self.widget_heading(dc, "wBluetooth", "\u{E702}", rc.w - right, look)?;
-        for (at, part, glyph, lit) in [(power_rect(rc), Part::Tool(0), "\u{E7E8}", s.power == Power::On), (add_rect(rc), Part::Tool(1), "\u{E710}", false)] {
-            if !tools || small && part == Part::Tool(1) {
-                continue;
+        let right = if !tools { rc.w - EDGE } else if small { power_rect(rc).x } else { add_rect(rc).x };
+        self.win_header(dc, &icons::BLUETOOTH, self.widget_label("wBluetooth"), right - 4.0, look)?;
+        if tools {
+            let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(Instant::now()) } else { t.to });
+            self.win_switch(dc, power_rect(rc), lit, self.widget_hot(w.id, Part::Tool(0)), look)?;
+            if !small {
+                self.win_button(dc, add_rect(rc), &icons::ADD, self.widget_hot(w.id, Part::Tool(1)), false, look)?;
             }
-            let hot = self.widget_hot(w.id, part);
-            r::fill_round(dc, rf(at), 5.0, alpha(look.fg, 0.1 * hot))?;
-            self.glyph(dc, glyph, 13.0, at.x + at.w / 2.0, at.y + at.h / 2.0, if lit { look.accent } else { mix(look.fg2, look.fg, hot) })?;
         }
         if !s.known {
             return Ok(());
         }
-        let e = crate::app::ease_out(self.anim_t(w.id, "btview"));
-        self.coming_in(dc, Rect::new(0.0, TOP - 4.0, rc.w, rc.h - TOP + 4.0), e, 0.0, 6.0, || {
+        let e = win::fast_out(self.anim_t(w.id, "btview"));
+        self.coming_in(dc, Rect::new(0.0, HEADER, rc.w, rc.h - HEADER), e, 0.0, 6.0, || {
             if let Some((text, button)) = empty(s) {
-                let Some(b) = button else { return self.widget_empty(dc, "\u{E702}", text, rc, look) };
+                let Some(b) = button else { return self.widget_empty(dc, &icons::BLUETOOTH, text, rc, look) };
                 let (above, at) = empty_rects(rc, self.bluetooth_button(b));
-                self.widget_empty_in(dc, text, above, look, |cx, cy| {
-                    if above.h >= 94.0 {
-                        return self.widget_mark(dc, "\u{E702}", cx, cy, look);
-                    }
-                    // (Less room: a smaller one, clear of the text.)
-                    dc.fill(r::Shape::Circle(cx, cy, 16.0), alpha(look.accent, 0.13))?;
-                    self.glyph(dc, "\u{E702}", 17.0, cx, cy, look.accent)
-                })?;
-                return self.widget_button(dc, self.widget_label(b), at, self.widget_hot(w.id, Part::Setup), look);
+                self.win_empty(dc, above, &icons::BLUETOOTH, self.widget_label(text), "", look)?;
+                return self.win_text_button(dc, self.widget_label(b), at, self.widget_hot(w.id, Part::Setup), look);
             }
             let (now, moves) = (Instant::now(), self.moves(w));
             let v = |t: Tween| if moves { t.at(now) } else { t.to };
@@ -423,25 +408,31 @@ impl App {
         dc.stroke(r::Shape::Path(polyline(&self.gpu.factory, &pts, false)?), c, wide, Some(&self.shapes()?.round))
     }
 
-    /// What a device says under its name. When that changes, it rolls up and away as the next comes from
-    /// below (`e`: how far). `short`: where its battery has no place of its own, and there is no room for
-    /// how it connects.
-    fn paint_words(&self, dc: &Dc, m: &Mark, (x, y, align, room): (f32, f32, f32, f32), ink: Color, short: bool, e: f32) -> r::R<()> {
+    /// What a device says about itself, in the middle of the line `cy`. When that changes, it rolls up and
+    /// away as the next comes from below (`e`: how far).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_words(&self, dc: &Dc, m: &Mark, x: f32, cy: f32, align: f32, room: f32, ink: Color, e: f32) -> r::R<()> {
         let draw = |key: &'static str, off: f32| {
-            let s = self.widget_label(if short && key == "wBtWake" { "wBtNot" } else { key });
-            let s = match m.d.battery.filter(|_| short && key == "wBtConnected") {
-                Some(b) => format!("{s} · {b}%"),
-                None => s.to_string(),
-            };
-            self.text(dc, &s, Face::Text, 11.5, 400, x, y + off * ROLL, align, room, alpha(ink, ink.a * (1.0 - off * off))).map(|_| ())
+            let mut s = self.widget_label(key);
+            // (How it connects, where there is room to say it.)
+            if key == "wBtWake" && self.win_width(s, Type::Caption) > room {
+                s = self.widget_label("wBtNot");
+            }
+            self.win_text(dc, s, Type::Caption, x, cy + off * ROLL, align, room, alpha(ink, 1.0 - off * off)).map(|_| ())
         };
         if e >= 1.0 {
             return draw(says(&m.d), 0.0);
         }
-        faded_by(dc, Rect::new(x - align * room, y + WORDS.0, room, WORDS.1 - WORDS.0), 4.0, 4.0, || {
+        faded_by(dc, Rect::new(x - align * room, cy + WORDS.0, room, WORDS.1 - WORDS.0), 4.0, 4.0, || {
             draw(m.said.0, -e)?;
             draw(says(&m.d), 1.0 - e)
         })
+    }
+
+    /// Its icon, or the arc in its place while it connects.
+    fn device_mark(&self, dc: &Dc, m: &Mark, cx: f32, cy: f32, busy: f32, ink: Color, arc: Color) -> r::R<()> {
+        self.icon(dc, icon(m.d.kind), cx, cy, alpha(ink, (1.0 - 2.0 * busy).max(0.0)))?;
+        if busy > 0.5 { self.paint_turning(dc, (cx, cy, 8.0), m, 2.0, alpha(arc, 2.0 * busy - 1.0)) } else { Ok(()) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -451,36 +442,48 @@ impl App {
             return Ok(());
         }
         let hot = if m.d.can { self.widget_hot(w.id, Part::Device(key(&m.d))) } else { 0.0 };
-        let draw = || -> r::R<()> {
-            // (The ink turns over in the middle, as the tile under it does: never the same as it.)
-            let inked = ((on - 0.4) / 0.2).clamp(0.0, 1.0);
-            let (rad, lit) = if tile { (8.0, inked) } else { (6.0, 0.0) };
-            let face = if tile { mix(alpha(look.fg, 0.07 + 0.07 * hot), mix(look.accent, look.fg, 0.18 * hot), on) } else { alpha(look.line, look.line.a * hot) };
-            r::fill_round(dc, rf(at), rad, face)?;
-            // The icon, on a disc that lights up as it connects.
-            let (cy, r0) = (at.y + at.h / 2.0, 14.0);
-            let cx = at.x + if tile { 12.0 } else { 6.0 } + r0;
-            let disc = if tile { alpha(mix(look.fg, look.on_accent, on), 0.1 + 0.06 * on) } else { mix(alpha(look.fg, 0.09), look.accent, on) };
-            dc.fill(r::Shape::Circle(cx, cy, r0), disc)?;
-            self.glyph(dc, glyph(m.d.kind), 15.0, cx, cy, mix(look.fg2, look.on_accent, inked))?;
-            let ink = mix(look.accent, look.on_accent, lit);
-            if busy > 0.0 {
-                self.paint_turning(dc, (cx, cy, r0 + 2.0), m, 2.0, alpha(if tile { ink } else { look.accent }, busy))?;
+        let bad = if m.d.failed { look.down } else { look.fg2 };
+        let row = || -> r::R<()> {
+            self.win_row(dc, Rect::new(at.x, at.y + 1.0, at.w, at.h - 2.0), hot, false, look)?;
+            let cy = at.y + at.h / 2.0;
+            let ink = mix(look.fg2, look.fg, on);
+            self.device_mark(dc, m, ICON, cy, busy, ink, look.accent)?;
+            let mut right = at.right() + 4.0 - EDGE;
+            if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
+                let c = alpha(if b <= LOW { look.down } else { look.fg2 }, on);
+                let said = self.win_text(dc, &format!("{b}%"), Type::Caption, right, cy, 1.0, 40.0, c)?;
+                self.icon(dc, battery_icon(b), right - said - 14.0, cy, c)?;
+                right -= (said + 36.0) * on;
             }
-            let x = cx + r0 + 10.0;
-            let mut room = at.right() - 10.0 - x;
-            if let Some(b) = m.d.battery.filter(|_| !tile && m.d.connected) {
-                let c = if b <= LOW { look.down } else { look.fg2 };
-                let c = alpha(c, c.a * on);
-                let said = self.text(dc, &format!("{b}%"), Face::Text, 12.0, 600, at.right() - 10.0, cy + 4.0, 1.0, 40.0, c)?;
-                self.glyph(dc, &battery_glyph(b).to_string(), 16.0, at.right() - 10.0 - said - 13.0, cy, c)?;
-                room -= 62.0;
-            }
-            let name = mix(mix(look.fg2, look.fg, on), look.on_accent, lit);
-            self.text(dc, &m.d.name, Face::Text, 13.0, 600, x, cy - 2.0, 0.0, room, name)?;
-            let state = if m.d.failed { look.down } else { mix(look.fg2, look.on_accent, lit) };
-            self.paint_words(dc, m, (x, cy + 13.0, 0.0, room), state, tile, v(m.said.1))
+            // (Its name first: how it is, in what that leaves.)
+            let name = self.win_width(&m.d.name, Type::Body);
+            let words = self.win_width(self.widget_label(says(&m.d)), Type::Caption);
+            let room = (right - TEXT - 12.0 - words.min(110.0)).max(40.0);
+            self.win_text(dc, &m.d.name, Type::Body, TEXT, cy, 0.0, room, ink)?;
+            self.paint_words(dc, m, right, cy, 1.0, right - TEXT - 12.0 - name.min(room), bad, v(m.said.1))
         };
+        let square = || -> r::R<()> {
+            // (The ink turns over in the middle, as the tile under it does: never the same as it.)
+            let lit = ((on - 0.4) / 0.2).clamp(0.0, 1.0);
+            if on < 1.0 {
+                self.win_card(dc, at, hot, look)?;
+            }
+            // As a tile of Windows' Quick Settings that is on.
+            r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on * (1.0 - 0.1 * hot)))?;
+            let ink = mix(look.fg, look.on_accent, lit);
+            self.device_mark(dc, m, at.x + 20.0, at.y + at.h / 2.0, busy, ink, ink)?;
+            let (x, room) = (at.x + 38.0, at.right() - 8.0 - at.x - 38.0);
+            self.win_text(dc, &m.d.name, Type::Body, x, at.y + 16.0, 0.0, room, ink)?;
+            let mut end = room;
+            let soft = mix(bad, alpha(look.on_accent, 0.75), lit);
+            if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
+                let said = self.win_text(dc, &format!("{b}%"), Type::Caption, at.right() - 8.0, at.y + 34.0, 1.0, 40.0, alpha(soft, on))?;
+                self.icon(dc, battery_icon(b), at.right() - 8.0 - said - 13.0, at.y + 34.0, alpha(soft, on))?;
+                end -= (said + 28.0) * on;
+            }
+            self.paint_words(dc, m, x, at.y + 34.0, 0.0, end, soft, v(m.said.1))
+        };
+        let draw = || if tile { square() } else { row() };
         if here >= 1.0 {
             return draw();
         }
@@ -490,22 +493,25 @@ impl App {
         res
     }
 
-    /// Small: one device, its battery a ring around it.
+    /// Small: one device, how it is and how full its battery.
     fn paint_device_alone(&self, dc: &Dc, w: &Widget, rc: Rect, m: &Mark, v: &impl Fn(Tween) -> f32, look: &Look) -> r::R<()> {
         let (on, busy) = (v(m.on), v(m.busy));
         let hot = if m.d.can { self.widget_hot(w.id, Part::Device(key(&m.d))) } else { 0.0 };
-        let (cx, cy, rad) = (rc.w / 2.0, 78.0, 29.0);
-        let (known, low) = (m.d.battery.is_some(), m.d.battery.is_some_and(|b| b <= LOW));
-        let c = if low { look.down } else { look.accent };
-        self.widget_ring(dc, cx, cy, rad, if known { v(m.battery) * on * (1.0 - ease_in_out(busy)) } else { 0.0 }, mix(look.fg2, c, on), look)?;
-        if busy > 0.0 {
-            self.paint_turning(dc, (cx, cy, rad), m, 6.0, alpha(look.accent, busy))?;
-        }
-        dc.fill(r::Shape::Circle(cx, cy, 21.0), mix(alpha(look.fg, 0.09 + 0.07 * hot), mix(look.accent, look.fg, 0.18 * hot), on))?;
-        self.glyph(dc, glyph(m.d.kind), 21.0, cx, cy, mix(look.fg2, look.on_accent, ((on - 0.4) / 0.2).clamp(0.0, 1.0)))?;
-        self.text(dc, &m.d.name, Face::Text, 13.0, 600, cx, 128.0, 0.5, rc.w - 20.0, mix(look.fg2, look.fg, on))?;
-        self.paint_words(dc, m, (cx, 145.0, 0.5, rc.w - 16.0), if m.d.failed { look.down } else { look.fg2 }, true, v(m.said.1))
+        self.win_row(dc, alone_rect(rc), hot, false, look)?;
+        let (ink, room) = (mix(look.fg2, look.fg, on), rc.w - 2.0 * EDGE);
+        self.device_mark(dc, m, ICON, HEADER + 14.0, busy, ink, look.accent)?;
+        self.win_text(dc, &m.d.name, Type::Body, TEXT, HEADER + 14.0, 0.0, rc.w - EDGE - TEXT, ink)?;
+        self.paint_words(dc, m, EDGE, HEADER + 40.0, 0.0, room, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
+        let Some(b) = m.d.battery else { return Ok(()) };
+        let c = if b <= LOW { look.down } else { look.accent };
+        self.win_text(dc, &format!("{b}%"), Type::Subtitle, EDGE, HEADER + 70.0, 0.0, room, alpha(if b <= LOW { look.down } else { look.fg }, on))?;
+        self.win_bar(dc, EDGE, HEADER + 95.0, room, v(m.battery) * on, c, look)
     }
+}
+
+/// Small: all of it under the header is the one device's.
+fn alone_rect(rc: Rect) -> Rect {
+    Rect::new(4.0, HEADER - 4.0, rc.w - 8.0, rc.h - HEADER - 4.0)
 }
 
 #[cfg(test)]
@@ -566,18 +572,14 @@ mod tests {
         let rc = Rect::new(0.0, 0.0, 344.0, 164.0);
         let mut w = Widget { kind: "bluetooth".into(), ..Default::default() };
         // Three rows fit in the list, and four tiles.
-        assert_eq!((Plan::new(&w, rc, 3).stops(), Plan::new(&w, rc, 4).stops()), (vec![0.0], vec![0.0, 38.0]));
+        let end = |n: usize| *Plan::new(&w, rc, n).stops().last().unwrap();
+        assert!(end(3) == 0.0 && (end(4) - 100.0 / 3.0).abs() < 0.01);
         w.opts.insert("view".into(), "tiles".into());
         let p = Plan::new(&w, rc, 4);
-        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 332.0, 156.0));
+        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 328.0, 148.0));
         // One alone has all the width.
-        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 320.0);
+        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 312.0);
         let p = Plan::new(&w, rc, 7);
         assert_eq!(p.at(6).bottom() - p.stops().pop().unwrap(), p.view().bottom());
-    }
-
-    #[test]
-    fn a_battery_has_a_sign_for_each_tenth() {
-        assert_eq!([0, 4, 5, 50, 94, 95, 100].map(battery_glyph), ['\u{E850}', '\u{E850}', '\u{E851}', '\u{E855}', '\u{E859}', '\u{E83F}', '\u{E83F}']);
     }
 }

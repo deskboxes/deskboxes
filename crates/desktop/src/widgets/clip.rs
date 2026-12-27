@@ -4,8 +4,9 @@
 
 use super::{
     data::{post_widget, Got},
-    gfx::Face,
+    icons,
     motion::{in_view, list_ends, list_stops},
+    win::{self, Type, EDGE, HEADER, TEXT},
     Look, Part,
 };
 use crate::app::App;
@@ -710,16 +711,19 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
     }
 }
 
-const ROW: f32 = 28.0;
+/// Three fill the medium widget.
+const ROW: f32 = 100.0 / 3.0;
 /// Between two rows (in a row's height).
 const GAP: f32 = 2.0;
+/// Its pin, to the row's end.
+const PIN_W: f32 = 36.0;
 /// A row with a picture.
 const PICTURE_ROW: f32 = 48.0;
-const LIST_Y: f32 = 40.0;
+const LIST_Y: f32 = HEADER;
 
 /// The room for rows, between the heading and the message or the bottom.
 fn list_room(h: f32, message: bool) -> f32 {
-    h - LIST_Y - if message { 38.0 } else { 8.0 }
+    h - LIST_Y - if message { 40.0 } else { EDGE }
 }
 
 fn row_h(row: &Row) -> f32 {
@@ -737,7 +741,7 @@ fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
             break;
         }
         if y + h - GAP > LIST_Y {
-            v.push((i, Rect::new(12.0, y, rc.w - 24.0, h - GAP)));
+            v.push((i, Rect::new(4.0, y, rc.w - 8.0, h - GAP)));
         }
         y += h;
     }
@@ -760,12 +764,17 @@ fn list_view(rc: Rect, room: f32) -> Rect {
 
 /// The button that opens the history with a search field.
 fn find_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - 36.0, 9.0, 26.0, 24.0)
+    win::head_button(rc, 0)
 }
 
 /// The button that clears it, beside that one.
 fn clear_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - 61.0, 9.0, 25.0, 24.0)
+    win::head_button(rc, 1)
+}
+
+/// Where a row's button ends: in line with those of the header.
+fn rc_right(row: Rect) -> f32 {
+    row.right() + 4.0 - EDGE / 2.0 - 2.0
 }
 
 impl App {
@@ -852,8 +861,8 @@ impl App {
         for (i, at) in rows {
             let row = &s.rows[i];
             let Some(at) = in_view(at, view) else { continue };
-            parts.push((Rect::new(at.right() - 24.0, at.y, 24.0, at.h), Part::Clip(row.id, true)));
-            parts.push((Rect::new(at.x, at.y, at.w - 24.0, at.h), Part::Clip(row.id, false)));
+            parts.push((Rect::new(at.right() - PIN_W, at.y, PIN_W, at.h), Part::Clip(row.id, true)));
+            parts.push((Rect::new(at.x, at.y, at.w - PIN_W, at.h), Part::Clip(row.id, false)));
         }
         if !parts.is_empty() {
             parts.push((clear_rect(rc), Part::Tool(0)));
@@ -1000,56 +1009,57 @@ impl App {
 
     fn paint_clip_row(&self, dc: &Dc, w: &Widget, row: &Row, at: Rect, small: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
-        let over = self.widget_hot(w.id, Part::Clip(row.id, false));
-        if over > 0.0 || row.pinned {
-            let base = if row.pinned { super::gfx::alpha(look.accent, 0.1) } else { super::gfx::alpha(look.line, 0.0) };
-            r::fill_round(dc, super::rf(at), 6.0, super::gfx::mix(base, look.line, over))?;
-        }
-        let ink = if row.pinned { look.accent } else { look.fg2 };
+        self.win_row(dc, at, self.widget_hot(w.id, Part::Clip(row.id, false)), false, look)?;
         // A picture shows itself (the small widget has no room for its name too), a file its
         // icon; a text is what it says.
-        let pad = if row.is_picture() {
-            let w = if small { at.w - 34.0 } else { 64.0 };
-            self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), ink)?;
-            if small { at.w } else { 78.0 }
+        let right = at.right() - PIN_W;
+        let x = if row.is_picture() {
+            let w = if small { right - EDGE - 4.0 } else { 64.0 };
+            self.clip_mark(dc, row, Rect::new(EDGE, at.y + 3.0, w, at.h - 6.0), look.fg2)?;
+            if small { right } else { EDGE + 64.0 + 12.0 }
         } else if row.kind == Kind::Text {
-            8.0
+            EDGE
         } else {
-            self.clip_mark(dc, row, Rect::new(at.x + 4.0, mid - 10.0, 20.0, 20.0), ink)?;
-            31.0
+            self.clip_mark(dc, row, Rect::new(win::ICON - 10.0, mid - 10.0, 20.0, 20.0), look.fg2)?;
+            TEXT
         };
-        if pad < at.w {
-            self.text(dc, &self.clip_label(row), Face::Text, 12.5, 400, at.x + pad, mid + 4.5, 0.0, at.w - pad - 28.0, look.fg)?;
+        if x < right {
+            self.win_text(dc, &self.clip_label(row), Type::Body, x, mid, 0.0, right - x, look.fg)?;
         }
-        let ink = super::gfx::mix(if row.pinned { look.accent } else { look.fg3 }, look.fg, self.widget_hot(w.id, Part::Clip(row.id, true)));
-        self.glyph(dc, "\u{E718}", 13.0, at.right() - 12.0, mid, ink)?;
-        Ok(())
+        let hot = self.widget_hot(w.id, Part::Clip(row.id, true));
+        let (icon, ink) = if row.pinned { (&icons::PIN_ON, look.accent) } else { (&icons::PIN, super::gfx::mix(look.fg2, look.fg, hot)) };
+        let pin = Rect::new(rc_right(at) - 28.0, mid - 14.0, 28.0, 28.0);
+        self.win_row(dc, pin, hot, false, look)?;
+        self.icon(dc, icon, pin.x + 14.0, mid, ink)
     }
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let heading = if rc.w < 200.0 { "wClipboardShort" } else { "wClipboard" };
         let find = !self.clip_hidden() && !self.wid.clip.snapshot.rows.is_empty();
-        self.widget_heading(dc, heading, "\u{E77F}", rc.w - if find { 63.0 } else { 12.0 }, look)?;
+        // (Between its icon and the buttons the small one has no room for its name.)
+        let heading = match (rc.w < 200.0, find) {
+            (true, true) => "",
+            (true, false) => "wClipboardShort",
+            _ => "wClipboard",
+        };
+        self.win_header(dc, &icons::CLIPBOARD, self.widget_label(heading), if find { clear_rect(rc).x } else { rc.w - EDGE }, look)?;
         if find {
-            for (at, part, glyph) in [(clear_rect(rc), Part::Tool(0), "\u{E74D}"), (find_rect(rc), Part::Tool(1), "\u{E721}")] {
-                let hot = self.widget_hot(w.id, part);
-                r::fill_round(dc, super::rf(at), 5.0, super::gfx::alpha(look.fg, 0.1 * hot))?;
-                self.glyph(dc, glyph, 13.0, at.x + at.w / 2.0, at.y + at.h / 2.0, super::gfx::mix(look.fg2, look.fg, hot))?;
+            for (at, part, icon) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE), (find_rect(rc), Part::Tool(1), &icons::SEARCH)] {
+                self.win_button(dc, at, icon, self.widget_hot(w.id, part), false, look)?;
             }
         }
         if self.clip_hidden() {
-            return self.widget_empty(dc, "\u{ED1A}", "wClipPaused", rc, look);
+            return self.widget_empty(dc, &icons::EYE_OFF, "wClipPaused", rc, look);
         }
         let snapshot = &self.wid.clip.snapshot;
         if snapshot.rows.is_empty() {
-            return self.widget_empty(dc, "\u{E8C8}", snapshot.message.unwrap_or("wClipEmpty"), rc, look);
+            return self.widget_empty(dc, &icons::COPY, snapshot.message.unwrap_or("wClipEmpty"), rc, look);
         }
         let (room, max) = self.clip_room(rc.h);
         let off = self.scrolled(w.id, max);
         let ends = list_ends(placed(&snapshot.rows, off, rc, room).into_iter().map(|(_, r)| r), list_view(rc, room));
         super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || self.paint_clip_rows(dc, w, rc, off, room, look))?;
         if let Some(message) = snapshot.message {
-            self.widget_copy_lines(dc, message, Rect::new(12.0, rc.h - 34.0, rc.w - 24.0, 28.0), look)?;
+            self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }
         match self.clip_track(w, rc) {
             Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0),
@@ -1094,7 +1104,7 @@ mod tests {
                 assert!(whole(last) && !whole(stops[stops.len() - 2]));
                 // At each stop but the last the first row is whole.
                 for off in &stops[..stops.len() - 1] {
-                    assert_eq!(placed(&mixed, *off, rc, room)[0].1.y, view.y);
+                    assert!((placed(&mixed, *off, rc, room)[0].1.y - view.y).abs() < 0.01);
                 }
             }
         }

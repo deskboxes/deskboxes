@@ -537,13 +537,10 @@ pub fn widget_radius(w: &Widget) -> f32 {
 /// from a round corner: nothing at Windows' 8, more as the corners grow (14 at the most).
 pub(super) fn corner_inset(w: &Widget) -> f32 {
     // (Laid out as Windows' widgets are, with their margins: only the roundest corners reach in.)
-    if w.kind == "controls" {
-        return ((widget_radius(w) - 32.0) * 0.4).max(0.0);
-    }
-    if !matches!(w.kind.as_str(), "ai" | "bluetooth" | "clipboard" | "screentime" | "github") {
+    if !matches!(w.kind.as_str(), "ai" | "bluetooth" | "controls" | "clipboard" | "screentime" | "github" | "stocks" | "system") {
         return 0.0;
     }
-    (widget_radius(w) * 0.45 - 4.0).clamp(0.0, 14.0)
+    ((widget_radius(w) - 32.0) * 0.4).max(0.0)
 }
 
 /// Where such a widget lays itself out in `at` (its whole rect).
@@ -1112,7 +1109,7 @@ impl App {
 
     fn paint_kind_in(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         if self.widget_hidden(w) {
-            return self.widget_empty_in(dc, "wPrivateHidden", rc, look, |cx, cy| self.widget_mark(dc, "\u{ED1A}", cx, cy, look));
+            return self.win_empty(dc, rc, &icons::EYE_OFF, self.widget_label("wPrivateHidden"), "", look);
         }
         match w.kind.as_str() {
             "clock" if analog(w) => self.paint_analog(dc, w, rc, look),
@@ -2924,141 +2921,26 @@ impl App {
         deskboxes_i18n::widget_text(self.lang, key)
     }
 
-    /// Keep a trailing action clear, dropping the icon first on narrow tiles.
-    fn widget_heading(&self, dc: &Dc, key: &str, glyph: &str, right: f32, look: &Look) -> r::R<()> {
-        let title = self.widget_label(key);
-        let width = right - 12.0;
-        let size = if width >= 138.0 { 15.0 } else { 13.0 };
-        let icon = self.text_width(title, gfx::Face::Text, size, 600) + 24.0 <= width;
-        let x = if icon {
-            self.glyph(dc, glyph, 16.0, 20.0, 21.0, look.accent)?;
-            36.0
-        } else {
-            12.0
-        };
-        let size = if self.text_width(title, gfx::Face::Text, size, 600) > right - x { 11.5 } else { size };
-        self.text(dc, title, gfx::Face::Text, size, 600, x, 21.0 + size * 0.35, 0.0, right - x, look.fg).map(|_| ())
-    }
-
-    /// One turn acknowledges a manual refresh, independent of network latency.
-    fn widget_refresh(&self, dc: &Dc, id: u32, x: f32, y: f32, ink: Color) -> r::R<()> {
+    /// The button that asks for new data. One turn acknowledges it, independent of network latency.
+    fn widget_refresh(&self, dc: &Dc, id: u32, at: Rect, hot: f32, look: &Look) -> r::R<()> {
         let t = self.anim_t(id, "refresh");
-        let draw = || self.glyph(dc, "\u{E72C}", 14.0, x, y, ink);
         if t >= 1.0 {
-            return draw();
+            return self.win_button(dc, at, &icons::REFRESH, hot, false, look);
         }
+        self.win_row(dc, at, hot, false, look)?;
+        let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
         let (s, c) = (std::f32::consts::TAU * ease_in_out(t)).sin_cos();
         dc.moved(&windows_numerics::Matrix3x2 {
             M11: c, M12: s, M21: -s, M22: c,
             M31: x - c * x + s * y, M32: y - s * x - c * y,
-        }, draw)
+        }, || self.icon(dc, &icons::REFRESH, x, y, look.fg))
     }
 
-    fn widget_button_face(&self, dc: &Dc, at: Rect, hot: f32, look: &Look) -> r::R<()> {
-        let fill = gfx::alpha(look.accent, 0.12 + 0.13 * hot);
-        r::fill_round(dc, rf(at), 6.0, fill)?;
-        r::stroke_round(dc, rf(at.inflate(-0.5)), 5.5, mix(look.line, gfx::alpha(look.accent, 0.6), hot), 1.0)
+    /// Nothing to show: what is so (`widget_text`), in the middle under the header.
+    fn widget_empty(&self, dc: &Dc, icon: &icons::Icon, key: &str, rc: Rect, look: &Look) -> r::R<()> {
+        let at = win::content(rc);
+        self.win_empty(dc, Rect::new(0.0, at.y, rc.w, at.h), icon, self.widget_label(key), "", look)
     }
-
-    fn widget_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
-        self.widget_button_face(dc, at, hot, look)?;
-        self.text(dc, text, gfx::Face::Text, 11.5, 600, at.x + at.w / 2.0, at.y + at.h / 2.0 + 4.0, 0.5, at.w - 6.0, look.fg).map(|_| ())
-    }
-
-    /// The empty state uses the same accent as the live controls.
-    fn widget_mark(&self, dc: &Dc, glyph: &str, cx: f32, cy: f32, look: &Look) -> r::R<()> {
-        r::fill_round(dc, r::rect(cx - 22.0, cy - 22.0, 44.0, 44.0), 22.0, gfx::alpha(look.accent, 0.13))?;
-        self.glyph(dc, glyph, 22.0, cx, cy, look.accent)
-    }
-
-    fn widget_copy_lines(&self, dc: &Dc, key: &str, at: Rect, look: &Look) -> r::R<()> {
-        let mut line = String::new();
-        let mut y = at.y + 10.0;
-        for word in self.widget_label(key).split_whitespace() {
-            let extended = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if !line.is_empty() && self.text_width(&extended, gfx::Face::Text, 11.0, 400) > at.w {
-                self.text(dc, &line, gfx::Face::Text, 11.0, 400, at.x, y, 0.0, at.w, look.fg2)?;
-                line = word.to_string();
-                y += 14.0;
-                if y > at.bottom() {
-                    return Ok(());
-                }
-            } else {
-                line = extended;
-            }
-        }
-        if !line.is_empty() && y <= at.bottom() {
-            self.text(dc, &line, gfx::Face::Text, 11.0, 400, at.x, y, 0.0, at.w, look.fg2)?;
-        }
-        Ok(())
-    }
-
-    /// Nothing to show yet: an accent glyph and what to do, centered under the heading (as the
-    /// photo frame without pictures).
-    fn widget_empty(&self, dc: &Dc, glyph: &str, key: &str, rc: Rect, look: &Look) -> r::R<()> {
-        let at = Rect::new(0.0, 40.0, rc.w, rc.h - 40.0);
-        self.widget_empty_in(dc, key, at, look, |cx, cy| self.widget_mark(dc, glyph, cx, cy, look))
-    }
-
-    fn widget_empty_in(
-        &self, dc: &Dc, key: &str, at: Rect, look: &Look, draw_mark: impl FnOnce(f32, f32) -> r::R<()>,
-    ) -> r::R<()> {
-        self.widget_empty_text(dc, self.widget_label(key), "", at, look, draw_mark)
-    }
-
-    /// Every widget with nothing to show looks like this: its mark, what is so (`title`) and, where
-    /// there is something to do about it, that (`more`), in the middle of `at`. Long texts wrap.
-    fn widget_empty_text(
-        &self, dc: &Dc, title: &str, more: &str, at: Rect, look: &Look, draw_mark: impl FnOnce(f32, f32) -> r::R<()>,
-    ) -> r::R<()> {
-        let w = at.w - 24.0;
-        let wrapped = |text: &str, size: f32, weight: i32, most: usize| {
-            let mut lines: Vec<String> = Vec::new();
-            for word in text.split_whitespace() {
-                match lines.last_mut() {
-                    Some(l) if self.text_width(&format!("{l} {word}"), gfx::Face::Text, size, weight) <= w => {
-                        l.push(' ');
-                        l.push_str(word);
-                    }
-                    _ => lines.push(word.to_string()),
-                }
-            }
-            lines.truncate(most);
-            lines
-        };
-        let (size, step) = if at.w < 200.0 { (12.0, 15.5) } else { (13.5, 17.0) };
-        let (small, small_step) = (size - 0.5, step - 0.5);
-        let icon = if at.h < 94.0 { 30.0 } else { 54.0 };
-        let title = wrapped(title, size, 600, if at.h < 140.0 { 3 } else { 4 });
-        let high = icon + step * title.len() as f32;
-        // (What there is no room for is left out whole.)
-        let mut more = wrapped(more, small, 400, 3);
-        if high + small_step * more.len() as f32 > at.h - 8.0 {
-            more.clear();
-        }
-        let top = at.y + ((at.h - high - small_step * more.len() as f32) / 2.0).max(0.0);
-        let cx = at.x + at.w / 2.0;
-        draw_mark(cx, top + (icon - 10.0) / 2.0)?;
-        for (i, l) in title.iter().enumerate() {
-            self.text(dc, l, gfx::Face::Text, size, 600, cx, top + icon + 11.0 + i as f32 * step, 0.5, w, look.fg)?;
-        }
-        for (i, l) in more.iter().enumerate() {
-            self.text(dc, l, gfx::Face::Text, small, 400, cx, top + high + 12.0 + i as f32 * small_step, 0.5, w, look.fg2)?;
-        }
-        Ok(())
-    }
-}
-
-fn widget_bar(dc: &Dc, at: Rect, progress: f32, color: Color, look: &Look) -> r::R<()> {
-    r::fill_round(dc, rf(at), at.h / 2.0, mix(look.line, gfx::alpha(color, 0.19), 0.5))?;
-    let width = (at.w * progress.clamp(0.0, 1.0)).max(0.0);
-    if width > 0.0 {
-        let brush = r::Paint::linear(at.x, at.y, at.right(), at.y, &[
-            (0.0, gfx::alpha(color, 0.72)), (1.0, color),
-        ]);
-        gfx::fill_round_b(dc, Rect::new(at.x, at.y, width, at.h), (at.h / 2.0).min(width / 2.0), &brush)?;
-    }
-    Ok(())
 }
 
 #[cfg(all(debug_assertions, feature = "settings-art"))]

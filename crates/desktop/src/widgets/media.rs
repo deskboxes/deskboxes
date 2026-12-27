@@ -22,12 +22,13 @@ mod sung;
 pub(super) use style::{art_backdrop, button_scale, num_blur, strength, BLUR, BUTTON_SCALE, STRENGTH};
 
 use clock::{shown_after, Clock, Run};
-use super::gfx::{self, alpha, rf, round_clipped, Face};
+use super::icons;
+use super::gfx::{alpha, rf, round_clipped, Face};
 use super::{on, size_of, Look, Part};
 use crate::app::{ease_out, App};
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, Color, Dc};
+use deskboxes_render::{self as r, Dc};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -637,7 +638,7 @@ impl Lay {
 /// The large one with the song's words: the cover small beside the title, the words in the
 /// middle, the bar and the buttons under them.
 fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
-    const P: f32 = 14.0;
+    const P: f32 = super::win::EDGE;
     const COVER: f32 = 92.0;
     let art = on(w, "art", true);
     let artist = on(w, "artist", true) && !n.artist.is_empty();
@@ -648,7 +649,7 @@ fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
     let x = if art { COVER + 2.0 * P } else { P };
     let text_w = rc.w - x - P;
     // The lines beside the cover, in its middle (or, without it, at the top).
-    let (app_h, title_h, artist_h) = (if app { 17.0 } else { 0.0 }, 24.0, if artist { 19.0 } else { 0.0 });
+    let (app_h, title_h, artist_h) = (if app { 17.0 } else { 0.0 }, 24.0, if artist { 20.0 } else { 0.0 });
     let text_h = app_h + title_h + artist_h;
     let top = if art { P + (COVER - text_h) / 2.0 } else { P };
     let title_y = top + app_h + 18.0;
@@ -663,7 +664,7 @@ fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
         text_w,
         app: app.then_some((x, top + 12.0, text_w)),
         title_y,
-        artist_y: artist.then_some(title_y + 19.0),
+        artist_y: artist.then_some(title_y + 20.0),
         bar,
         times,
         ctl: (rc.w / 2.0, cy, radius * f32::from(button_scale(w)) / 100.0, 52.0),
@@ -683,14 +684,14 @@ fn lay(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
     let app = on(w, "appname", true) && !n.app.is_empty();
     let progress = on(w, "progress", true) && n.end > 0;
     let times = progress && show_times(w);
-    let (p, s) = (14.0, size_of(w));
+    let (p, s) = (super::win::EDGE, size_of(w));
     if words {
         return lay_words(w, rc, n);
     }
     let scale = f32::from(button_scale(w)) / 100.0;
     let (cover, x, mut cy, radius, gap) = match s {
         "s" => (Rect::new(if app { p } else { (rc.w - 42.0) / 2.0 }, p, 42.0, 42.0), p, 137.0, 15.0, 38.0),
-        "m" => (Rect::new(p, p, 136.0, rc.h - 2.0 * p), if art { 136.0 + 2.0 * p } else { p }, 132.0, 17.0, 43.0),
+        "m" => (Rect::new(p, p, 132.0, rc.h - 2.0 * p), if art { 132.0 + 2.0 * p } else { p }, 132.0, 17.0, 43.0),
         _ => (Rect::new(p, p, rc.w - 2.0 * p, 176.0), p, if art { rc.h - 33.0 } else { rc.h / 2.0 + 51.0 }, 20.0, 52.0),
     };
     if !progress {
@@ -717,7 +718,7 @@ fn lay(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
             (x, title_y - line - 2.0, text_w)
         }
     });
-    let inset = if s == "s" && times { if n.end >= 3_600_000 { 43.0 } else { 31.0 } } else { 0.0 };
+    let inset = if s == "s" && times { if n.end >= 3_600_000 { 50.0 } else { 34.0 } } else { 0.0 };
     Lay {
         art: art.then_some(cover),
         x,
@@ -729,7 +730,7 @@ fn lay(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
         times,
         ctl: (x + text_w / 2.0, cy, radius * scale, gap),
         words: None,
-        title: match s { "s" => 14.5, "m" => 17.0, _ => 21.0 },
+        title: match s { "s" => 14.0, "m" => 18.0, _ => 20.0 },
     }
 }
 
@@ -752,50 +753,6 @@ fn enabled(n: &Playing, part: Part) -> bool {
         Part::Play => n.can_toggle,
         Part::Next => n.can_next,
         _ => false,
-    }
-}
-
-fn draw_icon(dc: &Dc, factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory1, part: Part, playing: bool, at: (f32, f32), s: f32, scale: f32, color: Color) -> r::R<()> {
-    // (All of it on whole pixels: at this size a bar between two of them looks bent.)
-    let (x, y) = at;
-    let snap = |d: f32| (d * scale).round() / scale;
-    let some = |d: f32| snap(d).max(1.0 / scale);
-    // (As tall as it can be with its middle right at `y`.)
-    let high = |d: f32| {
-        let n = (d * scale).round().max(1.0);
-        let off = (y * scale - n / 2.0).fract().abs();
-        (if (0.25..0.75).contains(&off) { n + 1.0 } else { n }) / scale
-    };
-    let (tall, play) = (high(s * 1.12), high(s * 1.04));
-    let top = snap(y - tall / 2.0);
-    let bar = |left: f32, width: f32| r::fill_rect(dc, r::rect(left, top, width, tall), color);
-    // Its flat side at `flat`, its tip at `tip`, `h` tall.
-    let triangle = |flat: f32, tip: f32, h: f32| {
-        let top = snap(y - h / 2.0);
-        let path = gfx::polyline(factory, &[(flat, top), (tip, top + h / 2.0), (flat, top + h)], true)?;
-        gfx::fill_c(dc, &path, color)
-    };
-    let (thin, wide) = (some(s * 0.22), some(s * 0.94));
-    // (The bar and the triangle, in the middle together.)
-    let left = snap(x - (thin + wide) / 2.0);
-    match part {
-        Part::Play if playing => {
-            let (width, gap) = (some(s * 0.35), some(s * 0.30));
-            let left = snap(x - width - gap / 2.0);
-            bar(left, width)?;
-            bar(left + width + gap, width)
-        }
-        // (A little to the right: its weight is on the left.)
-        Part::Play => triangle(snap(x - 0.37 * s), snap(x - 0.37 * s) + play, play),
-        Part::Prev => {
-            bar(left, thin)?;
-            triangle(left + thin + wide, left + thin, tall)
-        }
-        Part::Next => {
-            bar(left + wide, thin)?;
-            triangle(left, left + wide, tall)
-        }
-        _ => Ok(()),
     }
 }
 
@@ -962,7 +919,7 @@ impl App {
     pub(super) fn paint_media(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let Some(n) = self.wid.media.now.as_ref() else {
-            return self.widget_empty_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), "", rc, look, |cx, cy| self.widget_mark(dc, "\u{E8D6}", cx, cy, look));
+            return self.win_empty(dc, rc, &icons::MUSIC, deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingPlaying), "", look);
         };
         let (open, turn) = (self.lyrics_open(w), self.media_transition(w, lyrics::VIEW));
         let ly = if turn < 1.0 { lay(w, rc, n, !open).towards(lay(w, rc, n, open), turn) } else { lay(w, rc, n, open) };
@@ -987,7 +944,7 @@ impl App {
                     r::draw_bitmap(dc, &art.cover, rf(style::position_art(&art.cover, a, fit)), opacity);
                     Ok(())
                 } else {
-                    self.glyph(dc, "\u{E8D6}", (a.h * 0.43).min(38.0), a.x + a.w / 2.0, a.y + a.h / 2.0, alpha(look.fg3, opacity))
+                    self.icon_sized(dc, &icons::MUSIC, if a.h > 60.0 { 40.0 } else { 20.0 }, a.x + a.w / 2.0, a.y + a.h / 2.0, alpha(look.fg3, opacity))
                 }
             };
             r::fill_round(dc, rf(a), radius, alpha(look.fg, 0.07))?;
@@ -1000,7 +957,7 @@ impl App {
             r::stroke_round(dc, rf(a.inflate(-0.5)), (radius - 0.5).max(0.0), alpha(look.fg, 0.14), 1.0)?;
         }
         let app = |ly: &Lay, n: &Playing, opacity: f32| match ly.app {
-            Some((x, y, width)) => self.text(dc, &n.app, Face::Small, 11.5, 600, x, y, 0.0, width, alpha(look.fg2, opacity)).map(|_| ()),
+            Some((x, y, width)) => self.text(dc, &n.app, Face::Small, 12.0, 400, x, y, 0.0, width, alpha(look.fg2, opacity)).map(|_| ()),
             None => Ok(()),
         };
         let t = self.media_transition(w, TRACK_CHANGE);
@@ -1038,13 +995,12 @@ impl App {
                 dc.fill(r::Shape::Circle(x, mid, knob), alpha(look.accent, hot))?;
             }
             if ly.times {
-                let y = if small { bar.bottom() + 1.5 } else { bar.bottom() + 13.0 };
+                let y = if small { bar.y + bar.h / 2.0 + 4.2 } else { bar.bottom() + 14.0 };
                 let width = if small { bar.x - ly.x - 3.0 } else { 65.0 };
-                let size = if small { 10.0 } else { 11.0 };
                 // (The small one's are beside the bar, the others' under its ends.)
                 let (x0, x1) = if small { (ly.x, ly.x + ly.text_w) } else { (bar.x, bar.right()) };
-                self.text(dc, &clock(pos), Face::Small, size, 400, x0, y, 0.0, width, look.fg2)?;
-                self.text(dc, &clock(n.end), Face::Small, size, 400, x1, y, 1.0, width, look.fg2)?;
+                self.text(dc, &clock(pos), Face::Small, 12.0, 400, x0, y, 0.0, width, look.fg2)?;
+                self.text(dc, &clock(n.end), Face::Small, 12.0, 400, x1, y, 1.0, width, look.fg2)?;
             }
         }
         self.paint_media_buttons(dc, w, &ly, n, look)
@@ -1052,9 +1008,9 @@ impl App {
 
     fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
         let title = if n.title.is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WUntitled) } else { &n.title };
-        self.text(dc, title, Face::Display, ly.title, 650, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
+        self.text(dc, title, if ly.title < 18.0 { Face::Text } else { Face::Display }, ly.title, 600, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
         if let Some(y) = ly.artist_y {
-            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 13.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
+            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
         }
         Ok(())
     }
@@ -1062,7 +1018,7 @@ impl App {
     fn paint_media_buttons(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, look: &Look) -> r::R<()> {
         let (cx, cy, radius, gap) = ly.ctl;
         let style = w.opt("buttonstyle");
-        let pill = !matches!(style, "tiles" | "bare");
+        let (pill, tiles) = (style == "pill", style == "tiles");
         if pill && !matches!(w.opt("controls"), "play" | "none") {
             let hw = gap + radius + 1.5;
             let h = radius + 2.0;
@@ -1074,24 +1030,30 @@ impl App {
             let play = part == Part::Play;
             let available = enabled(n, part);
             let hot = if available { self.widget_hot(w.id, part) } else { 0.0 };
-            let primary = play && available && style != "bare";
-            let rr = if play { radius + 0.7 * hot } else { radius * (0.83 + 0.06 * hot) };
-            let corner = if style == "tiles" { rr * 0.45 } else { rr };
-            let hw = if pill && play { (rr + 5.0).min(gap * 0.48) } else { rr };
-            let fill = gfx::mix(look.accent, look.fg, 0.18 * hot);
-            if primary || style == "tiles" || hot > 0.0 {
-                let bg = if primary { fill } else { alpha(look.fg, if style == "tiles" { 0.08 + 0.12 * hot } else { 0.20 * hot }) };
-                r::fill_round(dc, r::rect(x - hw, cy - rr, 2.0 * hw, 2.0 * rr), corner, bg)?;
-            }
-            let color = match (available, play, primary) {
-                (true, _, true) => style::on_fill(look.accent),
-                (true, true, false) => fill,
-                (true, false, false) => look.fg,
-                _ => alpha(look.fg, 0.33),
+            // (Only a style of its own gives play the accent color.)
+            let primary = play && available && (pill || tiles);
+            // Half as high and as wide as it is.
+            let hh = if pill && !play { radius * 0.83 } else { radius.max(if pill { 0.0 } else { 16.0 * f32::from(button_scale(w)) / 100.0 }) };
+            let hw = if pill && play { (radius + 5.0).min(gap * 0.48) } else { hh };
+            let back = if primary {
+                alpha(look.accent, 1.0 - 0.1 * hot)
+            } else {
+                alpha(look.fg, if tiles { 0.07 + 0.05 * hot } else { 0.09 * hot })
             };
-            // Keep the pixel-aligned pause bars steady as the button grows.
-            let icon = radius * if play { 0.61 } else { 0.83 * 0.62 };
-            draw_icon(dc, &self.gpu.factory, part, n.shows_playing(), (x, cy), icon, self.scale, color)?;
+            r::fill_round(dc, r::rect(x - hw, cy - hh, 2.0 * hw, 2.0 * hh), if pill { hh } else { 4.0 }, back)?;
+            let color = match (available, primary) {
+                (true, true) => style::on_fill(look.accent),
+                (true, false) => look.fg,
+                _ => alpha(look.fg, 0.36),
+            };
+            let icon = match part {
+                Part::Play if n.shows_playing() => &icons::PAUSE,
+                Part::Play => &icons::PLAY,
+                Part::Prev => &icons::PREVIOUS,
+                _ => &icons::NEXT,
+            };
+            let size = if size_of(w) == "l" { 20.0 } else { 16.0 } * f32::from(button_scale(w)) / 100.0;
+            self.icon_sized(dc, icon, size, x, cy, color)?;
         }
         Ok(())
     }

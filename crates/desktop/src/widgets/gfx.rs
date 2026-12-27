@@ -576,28 +576,6 @@ pub fn under(opacity: f32) -> f32 {
 }
 
 impl App {
-    /// A ring filled `f` of the way round from the top, clockwise.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn widget_ring(&self, dc: &Dc, cx: f32, cy: f32, rad: f32, f: f32, c: Color, look: &Look) -> r::R<()> {
-        r::stroke_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, alpha(c, 0.18), 6.0)?;
-        let f = f.clamp(0.0, 1.0);
-        if f <= 0.002 {
-            return Ok(());
-        }
-        let n = (f * 72.0).ceil().max(2.0) as usize;
-        let pts: Vec<(f32, f32)> = (0..=n)
-            .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2 + f * std::f32::consts::TAU * i as f32 / n as f32;
-                (cx + rad * a.cos(), cy + rad * a.sin())
-            })
-            .collect();
-        let g = polyline(&self.gpu.factory, &pts, false)?;
-        let sh = self.shapes()?;
-        dc.stroke(r::Shape::Path(g), Paint::linear(cx, cy - rad, cx, cy + rad, &[
-            (0.0, c), (1.0, mix(c, look.fg, 0.24)),
-        ]), 6.0, Some(&sh.round))
-    }
-
     /// A widget's glass, as a box's Mica is made: the blurred wallpaper under it, a luminosity
     /// layer that evens out bright and dark spots, the tint, a hairline edge. `rad` = half the
     /// width: a disc.

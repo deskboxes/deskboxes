@@ -4,12 +4,13 @@
 //! after another); a price that changes flashes green or red; an open market's line ends in a
 //! pulsing dot.
 
-use super::gfx::{alpha, polyline, Face};
+use super::gfx::{alpha, polyline};
 use super::sources::{self, StocksFrom};
-use super::{data, size_of, Look, Part, FLASH_S};
+use super::win::{self, Type, EDGE, HEADER};
+use super::{data, icons, size_of, Look, Part, FLASH_S};
 use crate::app::{ease_out, App};
 use deskboxes_core::{Rect, SourceSettings, Widget};
-use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
+use deskboxes_render::{self as r, Color, Dc, Paint, Shape};
 
 /// Its symbols: the user's, or the source's defaults.
 pub fn symbols(w: &Widget, src: &SourceSettings) -> Vec<String> {
@@ -66,12 +67,12 @@ fn title(q: &data::Quote) -> &str {
 /// How long a chart takes to draw itself (and its rows to come in).
 pub const DRAW_S: f32 = 1.1;
 /// A large widget's rows of the other symbols.
-const ROW_L: f32 = 44.0;
+const ROW_L: f32 = 36.0;
 
 /// Where a large widget's rows of the other symbols start: under the chart, low enough that
 /// the rows end at its bottom (three at most).
 fn rows_top(n: usize, h: f32) -> f32 {
-    h - 8.0 - n.saturating_sub(1).min(3) as f32 * ROW_L
+    h - 12.0 - n.saturating_sub(1).min(3) as f32 * ROW_L
 }
 
 /// The live dot's pulse: 0…1, again every 1.8 s.
@@ -137,7 +138,7 @@ impl App {
             "l" => {
                 let sel = self.picked(w, q.len());
                 let top = rows_top(q.len(), rc.h);
-                (0..q.len()).filter(|i| *i != sel).take(3).enumerate().map(|(k, i)| (Rect::new(0.0, top + k as f32 * ROW_L, rc.w, ROW_L), Part::Row(i))).collect()
+                (0..q.len()).filter(|i| *i != sel).take(3).enumerate().map(|(k, i)| (Rect::new(EDGE / 2.0, top + k as f32 * ROW_L, rc.w - EDGE, ROW_L), Part::Row(i))).collect()
             }
             _ => vec![],
         }
@@ -146,15 +147,20 @@ impl App {
     pub(super) fn paint_stocks(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
-        if let Some((t, t2)) = self.stocks_wants(w) {
-            let hot = self.widget_hot(w.id, Part::Setup);
-            return self.widget_empty_text(dc, t, t2, rc, look, |cx, cy| self.widget_mark(dc, "\u{E9D2}", cx, cy - 2.0 * hot, look));
-        }
-        let Some(qs) = got.filter(|q| !q.is_empty()) else {
-            let t = if err.is_some() { deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetPrices) } else { deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingPrices) };
-            return self.widget_empty_text(dc, t, "", rc, look, |cx, cy| self.widget_mark(dc, "\u{E9D2}", cx, cy, look));
+        let small = size_of(w) == "s";
+        let qs = got.filter(|q| !q.is_empty() && self.stocks_wants(w).is_none());
+        // (The small one is about one of them: that is its name.)
+        let name = qs.filter(|_| small).map_or(self.widget_label("wStocks"), |q| title(&q[self.picked(w, q.len())]));
+        self.win_header(dc, &icons::CHART, name, rc.w - EDGE, look)?;
+        let at = win::content(rc);
+        let Some(qs) = qs else {
+            let (t, t2) = match self.stocks_wants(w) {
+                Some(wants) => wants,
+                None if err.is_some() => (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetPrices), ""),
+                None => (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingPrices), ""),
+            };
+            return self.win_empty(dc, Rect::new(0.0, HEADER, rc.w, at.h), &icons::CHART, t, t2, look);
         };
-        let p = 16.0;
         let mv = self.moves(w);
         // How far the chart has drawn itself (and the rows come in, one after another).
         let t = if mv { self.anim_t(w.id, "chart") } else { 1.0 };
@@ -164,24 +170,16 @@ impl App {
         match size_of(w) {
             "s" => {
                 let q = &qs[self.picked(w, qs.len())];
-                self.text(dc, title(q), Face::Text, 14.0, 600, p, 30.0, 0.0, rc.w - 2.0 * p - 14.0, look.fg)?;
-                if !q.symbol.starts_with('^') {
-                    self.text(dc, &q.name, Face::Text, 12.0, 400, p, 47.0, 0.0, rc.w - 2.0 * p, look.fg2)?;
-                }
-                let pw = self.text_width(&price(q.price), Face::Display, 26.0, 600);
-                self.flash_behind(dc, q, Rect::new(p - 5.0, 84.0 - 21.0, pw + 10.0, 26.0), look)?;
-                self.text(dc, &price(q.price), Face::Display, 26.0, 600, p, 84.0, 0.0, rc.w - 2.0 * p, look.fg)?;
-                self.text(dc, &pct(q), Face::Text, 13.0, 600, p, 104.0, 0.0, rc.w - 2.0 * p, color(q))?;
-                self.spark(dc, q, Rect::new(p, 116.0, rc.w - 2.0 * p, 32.0), color(q), true, look, k, mv)
+                self.win_text(dc, if q.symbol.starts_with('^') { &q.currency } else { &q.name }, Type::Caption, at.x, at.y + 6.0, 0.0, at.w, look.fg2)?;
+                self.stock_price(dc, q, at.x, at.y + 32.0, at.w, look)?;
+                self.win_text(dc, &pct(q), Type::Caption, at.x, at.y + 58.0, 0.0, at.w, color(q))?;
+                self.spark(dc, q, Rect::new(at.x, at.y + 72.0, at.w, 26.0), color(q), true, look, k, mv)
             }
             "m" => {
-                let rh = (rc.h - 16.0) / 3.0;
+                let h = win::row_h(rc);
                 for (i, q) in qs.iter().take(3).enumerate() {
-                    let y = 8.0 + i as f32 * rh;
-                    if i > 0 {
-                        r::fill_rect(dc, r::rect(p, y, rc.w - 2.0 * p, 1.0), look.line)?;
-                    }
-                    self.row_in(dc, Rect::new(p, y, rc.w - 2.0 * p, rh), row_in(i), || self.quote_row(dc, q, Rect::new(p, y, rc.w - 2.0 * p, rh), look, k, mv))?;
+                    let row = Rect::new(EDGE / 2.0, at.y + i as f32 * h, rc.w - EDGE, h);
+                    self.row_in(dc, row, row_in(i), || self.quote_row(dc, q, row, look, k, mv))?;
                 }
                 Ok(())
             }
@@ -190,35 +188,41 @@ impl App {
                 let q = &qs[sel];
                 // (Another one picked: its name and price come in.)
                 let h = if mv { ease_out(self.anim_t(w.id, "head")) } else { 1.0 };
-                self.row_in(dc, Rect::new(0.0, 0.0, rc.w, 96.0), h, || {
-                    self.text(dc, title(q), Face::Text, 15.0, 600, p, 32.0, 0.0, rc.w - 2.0 * p - 30.0, look.fg)?;
-                    if !q.symbol.starts_with('^') {
-                        self.text(dc, &q.name, Face::Text, 12.0, 400, p, 49.0, 0.0, rc.w / 2.0, look.fg2)?;
-                    }
-                    let pw = self.text_width(&price(q.price), Face::Display, 30.0, 600);
-                    self.flash_behind(dc, q, Rect::new(p - 6.0, 86.0 - 24.0, pw + 12.0, 30.0), look)?;
-                    self.text(dc, &price(q.price), Face::Display, 30.0, 600, p, 86.0, 0.0, rc.w / 2.0, look.fg)?;
+                self.row_in(dc, Rect::new(0.0, at.y, rc.w, 60.0), h, || {
+                    self.quote_name(dc, q, at.x, at.y + 8.0, at.w, look)?;
+                    let pw = self.stock_price(dc, q, at.x, at.y + 38.0, at.w / 2.0, look)?;
                     let ch = format!("{}{}  {}", if q.change() >= 0.0 { "+" } else { "\u{2212}" }, price(q.change().abs()), pct(q));
-                    self.text(dc, &ch, Face::Text, 13.0, 600, p + pw + 10.0, 86.0, 0.0, rc.w - pw - 2.0 * p, color(q))?;
-                    self.text(dc, &q.currency, Face::Small, 11.0, 400, rc.w - p, 86.0, 1.0, 60.0, look.fg3)?;
-                    Ok(())
+                    self.win_text(dc, &ch, Type::Body, at.x + pw + 12.0, at.y + 42.0, 0.0, at.w - pw - 52.0, color(q))?;
+                    self.win_text(dc, &q.currency, Type::Caption, at.right(), at.y + 42.0, 1.0, 40.0, look.fg2).map(|_| ())
                 })?;
                 // (Fewer than three others: the chart takes their room.)
-                let top = rows_top(qs.len(), rc.h);
-                self.spark(dc, q, Rect::new(p, 104.0, rc.w - 2.0 * p, top - 118.0), color(q), true, look, k, mv)?;
+                let (top, y) = (rows_top(qs.len(), rc.h), at.y + 68.0);
+                self.spark(dc, q, Rect::new(at.x, y, at.w, top - 12.0 - y), color(q), true, look, k, mv)?;
                 for (n, (i, q)) in qs.iter().enumerate().filter(|(i, _)| *i != sel).take(3).enumerate() {
-                    let y = top + n as f32 * ROW_L;
-                    r::fill_rect(dc, r::rect(p, y, rc.w - 2.0 * p, 1.0), look.line)?;
-                    let hot = self.widget_hot(w.id, Part::Row(i));
-                    if hot > 0.0 {
-                        r::fill_round(dc, r::rect(p - 6.0, y + 3.0, rc.w - 2.0 * p + 12.0, ROW_L - 6.0), 6.0, alpha(look.fg, 0.06 * hot))?;
-                    }
-                    let row = Rect::new(p, y, rc.w - 2.0 * p, ROW_L);
+                    let row = Rect::new(EDGE / 2.0, top + n as f32 * ROW_L, rc.w - EDGE, ROW_L);
+                    self.win_row(dc, row, self.widget_hot(w.id, Part::Row(i)), false, look)?;
                     self.row_in(dc, row, row_in(n + 1), || self.quote_row(dc, q, row, look, k, mv))?;
                 }
                 Ok(())
             }
         }
+    }
+
+    /// The price as the widget's figure, in the middle of the line `cy`. Its width.
+    fn stock_price(&self, dc: &Dc, q: &data::Quote, x: f32, cy: f32, room: f32, look: &Look) -> r::R<f32> {
+        let said = price(q.price);
+        let size = if self.win_width(&said, Type::Title) <= room { Type::Title } else { Type::Subtitle };
+        self.flash_behind(dc, q, Rect::new(x - 4.0, cy - 16.0, self.win_width(&said, size) + 8.0, 32.0), look)?;
+        self.win_text(dc, &said, size, x, cy, 0.0, room, look.fg)
+    }
+
+    /// The symbol and, as far as there is room, whose it is.
+    fn quote_name(&self, dc: &Dc, q: &data::Quote, x: f32, cy: f32, room: f32, look: &Look) -> r::R<()> {
+        let w = self.win_text(dc, title(q), Type::Body, x, cy, 0.0, room, look.fg)? + 8.0;
+        if !q.symbol.starts_with('^') && room - w > 24.0 {
+            self.win_text(dc, &q.name, Type::Caption, x + w, cy + 0.7, 0.0, room - w, look.fg2)?;
+        }
+        Ok(())
     }
 
     /// What `f` draws, coming in (`e` 0…1): fading in, rising into place.
@@ -235,39 +239,21 @@ impl App {
         }
         let a = if t < 0.08 { t / 0.08 } else { 1.0 - ease_out((t - 0.08) / 0.92) };
         let c = if *up { look.up } else { look.down };
-        r::fill_round(dc, super::gfx::rf(at), 5.0, alpha(c, 0.3 * a))
+        r::fill_round(dc, super::gfx::rf(at), 4.0, alpha(c, 0.3 * a))
     }
 
-    /// A row: the symbol and name on the left, the day's line, the price over a pill with the
-    /// change on the right; the two lines of each side on the same baselines, the whole in the
-    /// row's middle.
+    /// A row: the symbol and name on the left, the day's line, the price and how it changed.
     #[allow(clippy::too_many_arguments)]
     fn quote_row(&self, dc: &Dc, q: &data::Quote, row: Rect, look: &Look, k: f32, mv: bool) -> r::R<()> {
-        let up = q.change() >= 0.0;
-        let c = if up { look.up } else { look.down };
-        let mid = row.y + row.h / 2.0;
-        // (The price's digits, 5 apart, then an 18 high pill: 33 high, its middle the row's.)
-        let (top_base, low_base, pill_y) = (mid - 6.5, mid + 11.4, mid - 1.5);
-        let index = q.symbol.starts_with('^');
-        self.text(dc, title(q), Face::Text, 13.5, 600, row.x, if index { mid + 4.8 } else { top_base }, 0.0, 110.0, look.fg)?;
-        if !index {
-            self.text(dc, &q.name, Face::Text, 11.5, 400, row.x, low_base, 0.0, 110.0, look.fg2)?;
-        }
-        self.spark(dc, q, Rect::new(row.x + 122.0, mid - 12.0, 76.0, 24.0), c, true, look, k, mv)?;
-        let rx = row.right();
-        let pr = price(q.price);
-        let pw = self.text_width(&pr, Face::Text, 13.5, 600);
-        self.flash_behind(dc, q, Rect::new(rx - pw - 5.0, top_base - 12.5, pw + 10.0, 16.0), look)?;
-        self.text(dc, &pr, Face::Text, 13.5, 600, rx, top_base, 1.0, 100.0, look.fg)?;
-        // (The change in white on green or red, as Windows' widgets show it.)
-        let t = pct(q);
-        let tw = self.text_width(&t, Face::Text, 11.0, 600);
-        let pill = Rect::new(rx - tw - 12.0, pill_y, tw + 12.0, 18.0);
-        let fill: Color = if look.light { c } else { alpha(c, 0.9) };
-        r::fill_round(dc, super::gfx::rf(pill), 5.0, fill)?;
-        let on = if look.light { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.85) };
-        self.text(dc, &t, Face::Text, 11.0, 600, pill.x + 6.0, low_base + 1.5, 0.0, tw + 2.0, on)?;
-        Ok(())
+        let c = if q.change() >= 0.0 { look.up } else { look.down };
+        let (x, right, mid) = (row.x + EDGE / 2.0, row.right() - EDGE / 2.0, row.y + row.h / 2.0);
+        self.quote_name(dc, q, x, mid, 122.0, look)?;
+        self.spark(dc, q, Rect::new(x + 130.0, mid - 9.0, 48.0, 18.0), c, false, look, k, mv)?;
+        self.win_text(dc, &pct(q), Type::Caption, right, mid + 0.7, 1.0, 56.0, c)?;
+        let said = price(q.price);
+        let pw = self.win_width(&said, Type::Body);
+        self.flash_behind(dc, q, Rect::new(right - 60.0 - pw - 4.0, mid - 10.0, pw + 8.0, 20.0), look)?;
+        self.win_text(dc, &said, Type::Body, right - 60.0, mid, 1.0, 72.0, look.fg).map(|_| ())
     }
 
     /// The day's prices as a line (filled under it), the close before as a dotted line. Drawn

@@ -120,6 +120,8 @@ pub(super) struct State {
     gen: u64,
     pub now: Snapshot,
     marks: Vec<view::Mark>,
+    /// Its switch, on its way over.
+    lit: Option<super::motion::Tween>,
 }
 
 impl State {

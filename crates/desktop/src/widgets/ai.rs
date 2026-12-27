@@ -2,8 +2,9 @@
 
 use super::{
     data::{post_widget, Got},
-    gfx::{self, Face},
-    on, size_of, Look, Part,
+    gfx,
+    win::{self, Type, EDGE, HEADER},
+    icons, on, size_of, Look, Part,
 };
 use crate::app::App;
 use deskboxes_core::{cal, Rect, Widget};
@@ -480,30 +481,20 @@ fn part(at: Rect, n: usize, i: usize, across: bool, gap: f32) -> Rect {
     }
 }
 
-/// Bar `i` of `n` one under the other in the middle of `at`: near each other however high it is.
-fn stacked(at: Rect, n: usize, i: usize) -> Rect {
-    let step = (at.h / n.max(1) as f32).min(56.0);
-    Rect::new(at.x, at.y + (at.h - step * n as f32) / 2.0 + step * i as f32, at.w, step)
-}
-
-/// Under the heading, between the margins.
-fn body_of(rc: Rect) -> Rect {
-    Rect::new(12.0, 42.0, rc.w - 24.0, rc.h - 50.0)
-}
-
+/// A limit with its bar, and when it resets under that.
+const CELL: f32 = 48.0;
 /// How wide the service's logo, name and plan are, left of its limits.
-const WHO: f32 = 98.0;
-/// A bar with its label, and with when it resets.
-const BAR: f32 = 22.0;
-const BAR_RESET: f32 = 38.0;
+const WHO: f32 = 96.0;
+/// The most a card is high.
+const CARD: f32 = 138.0;
 
-/// Where a service's own part and its limits go in its row.
-fn row_parts(row: Rect, whole: bool) -> (Rect, Rect) {
-    if whole {
-        // (Alone on the large one: over its rings.)
-        (Rect::new(row.x, row.y, row.w, 40.0), Rect::new(row.x, row.y + 44.0, row.w, row.h - 44.0))
+/// Where a service's own part and its limits go on its card: side by side, or on the `large` one
+/// under each other.
+fn row_parts(card: Rect, large: bool) -> (Rect, Rect) {
+    if large {
+        (Rect::new(card.x + 12.0, card.y + 4.0, card.w - 24.0, 40.0), Rect::new(card.x + 12.0, card.y + 48.0, card.w - 24.0, card.h - 56.0))
     } else {
-        (Rect::new(row.x, row.y, WHO, row.h), Rect::new(row.x + WHO + 12.0, row.y, row.w - WHO - 12.0, row.h))
+        (Rect::new(card.x + 8.0, card.y, WHO, card.h), Rect::new(card.x + WHO + 16.0, card.y, card.w - WHO - 28.0, card.h))
     }
 }
 
@@ -533,31 +524,32 @@ impl App {
 
     pub(super) fn paint_ai(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let services = self.ai_shown(w);
-        let right = rc.w - if services.is_empty() { 12.0 } else { 34.0 };
-        self.widget_heading(dc, "wAi", "\u{E945}", right, look)?;
+        let button = win::head_button(rc, 0);
+        self.win_header(dc, &icons::SPARKLE, self.widget_label("wAi"), button.x, look)?;
         let compact = size_of(w) == "s";
-        let body = Rect::new(0.0, 39.0, rc.w, rc.h - 39.0);
+        let under = Rect::new(0.0, HEADER, rc.w, rc.h - HEADER - EDGE);
         if services.is_empty() {
-            return self.paint_ai_none(dc, w, body, look);
+            return self.paint_ai_none(dc, w, under, look);
         }
 
         // The entire tile refreshes on click. Hint at that action on hover.
         let hot = self.widget_hot(w.id, Part::Tool(2));
         let show = hot.max(1.0 - super::ease_in_out(self.anim_t(w.id, "refresh")));
         if show > 0.0 {
-            self.widget_refresh(dc, w.id, rc.w - 20.0, 21.0, gfx::alpha(look.fg, show))?;
+            self.widget_refresh(dc, w.id, button, 0.0, &Look { fg: gfx::alpha(look.fg, show), ..look.clone() })?;
         }
 
         let now_ms = now_epoch_ms();
-        let (body, count) = (body_of(rc), services.len());
+        let (body, count) = (win::content(rc), services.len());
+        let large = size_of(w) == "l";
         // The limits any of them has, in this order: each kind has its column, the same for all.
         let mut kinds: Vec<u8> = services.iter().filter_map(|s| self.ai_result(*s)?.as_ref().ok()).flat_map(|u| u.limits.iter().map(|l| l.kind.rank())).collect();
         kinds.sort_unstable();
         kinds.dedup();
         for (i, service) in services.into_iter().enumerate() {
-            let row = part(body, count, i, false, if compact { 6.0 } else { 0.0 });
-            if i > 0 && !compact {
-                r::fill_rect(dc, r::rect(row.x, row.y, row.w, 1.0), look.line)?;
+            let mut row = part(body, count, i, false, 4.0);
+            if large && count > 1 {
+                row.h = row.h.min(CARD);
             }
             let usage = match self.ai_result(service) {
                 Some(Ok(usage)) => Ok(usage),
@@ -569,15 +561,16 @@ impl App {
                 None => Err("wLoading"),
             };
             if let (Err(key), 1) = (usage, count) {
-                return self.ai_empty(dc, key, "", Rect::new(0.0, 39.0, rc.w, rc.h - 39.0), look, &[service]);
+                return self.ai_empty(dc, key, "", under, look, &[service]);
             }
             if compact {
                 self.ai_small(dc, service, usage, now_ms, row, count == 1, look)?;
                 continue;
             }
-            let (large, alone) = (size_of(w) == "l", count == 1);
-            let (who, area) = row_parts(row, large && alone);
-            self.ai_who(dc, service, usage.ok(), now_ms, who, look)?;
+            let alone = count == 1;
+            self.win_card(dc, row, 0.0, look)?;
+            let (who, area) = row_parts(row, large);
+            self.ai_who(dc, service, usage.ok(), now_ms, who, large, look)?;
             let usage = match usage {
                 Ok(usage) => usage,
                 Err(key) => {
@@ -587,12 +580,11 @@ impl App {
             };
             for limit in &usage.limits {
                 let col = kinds.iter().position(|k| *k == limit.kind.rank()).unwrap_or(0);
+                // (One alone: its limits one under the other, as wide as there is room for.)
+                let cell = part(area, kinds.len(), col, !alone, if alone { 0.0 } else { 12.0 });
                 if large {
-                    let cell = part(area, kinds.len(), col, true, 10.0);
-                    self.ai_ring(dc, service, usage, limit, now_ms, cell, if alone { 64.0 } else { 37.0 }, look)?;
+                    self.ai_figure(dc, service, usage, limit, now_ms, cell, look)?;
                 } else {
-                    // (One alone: its bars one under the other, as wide as there is room for.)
-                    let cell = if alone { stacked(area, kinds.len(), col) } else { part(area, kinds.len(), col, true, 14.0) };
                     self.ai_bar(dc, service, usage, limit, now_ms, cell, look)?;
                 }
             }
@@ -615,22 +607,24 @@ impl App {
         }
     }
 
-    /// Whose limits: the logo, the name and under it the plan (or how old the numbers are).
-    fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
+    /// Whose limits: the logo, the name and the plan (or how old the numbers are), under it or, on
+    /// a `line`, at its end.
+    #[allow(clippy::too_many_arguments)]
+    fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, now_ms: u64, at: Rect, line: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
-        self.ai_mark(dc, service, (at.x + 14.0, mid), 12.0, look.fg)?;
-        let (x, w) = (at.x + 36.0, at.w - 36.0);
-        let under = usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms, w))).unwrap_or_default();
-        let y = if under.is_empty() { mid + 5.0 } else { mid - 2.0 };
-        self.text(dc, self.widget_label(service.name()), Face::Text, 13.5, 600, x, y, 0.0, w, look.fg)?;
-        self.text(dc, &under, Face::Text, 11.0, 400, x, mid + 13.0, 0.0, w, look.fg2).map(|_| ())
+        self.ai_mark(dc, service, (at.x + 10.0, mid), 9.0, look.fg)?;
+        let (x, w) = (at.x + 28.0, at.w - 28.0);
+        let room = if line { w / 2.0 } else { w };
+        let said = usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms, room))).unwrap_or_default();
+        let both = !line && !said.is_empty();
+        self.win_text(dc, self.widget_label(service.name()), Type::Body, x, if both { mid - 9.0 } else { mid }, 0.0, room, look.fg)?;
+        let (x, y, align) = if line { (at.right(), mid, 1.0) } else { (x, mid + 9.0, 0.0) };
+        self.win_text(dc, &said, Type::Caption, x, y, align, room, look.fg2).map(|_| ())
     }
 
     /// Why there are no numbers, where they would be.
     fn ai_says(&self, dc: &Dc, key: &str, at: Rect, look: &Look) -> r::R<()> {
-        let lines = (self.text_width(self.widget_label(key), Face::Text, 11.0, 400) / (at.w * 0.9)).ceil().max(1.0);
-        let y = at.y + ((at.h - 15.0 * lines) / 2.0).max(0.0);
-        self.widget_copy_lines(dc, key, Rect::new(at.x, y, at.w, at.bottom() - y), look)
+        self.win_lines(dc, self.widget_label(key), at.x, at.y + at.h / 2.0, at.w, (at.h / 16.0).floor().max(1.0) as usize, look.fg2)
     }
 
     fn ai_percent(&self, percent: Option<f64>) -> String {
@@ -641,58 +635,56 @@ impl App {
     fn ai_resets(&self, limit: &Limit, now_ms: u64, w: f32) -> String {
         let Some(t) = limit.reset else { return String::new() };
         let whole = self.ai_reset_caption(t, now_ms / 1_000);
-        if self.text_width(&whole, Face::Text, 10.5, 400) <= w { whole } else { self.ai_reset_when(t, now_ms / 1_000) }
+        if self.win_width(&whole, Type::Caption) <= w { whole } else { self.ai_reset_when(t, now_ms / 1_000) }
     }
 
     /// The limit's name, the short one where the whole does not fit in `w`.
-    fn ai_label(&self, limit: &Limit, size: f32, w: f32) -> String {
+    fn ai_label(&self, limit: &Limit, w: f32) -> String {
         let whole = self.ai_window_label(limit);
-        if self.text_width(&whole, Face::Text, size, 500) <= w { whole } else { self.ai_short_label(limit) }
+        if self.win_width(&whole, Type::Caption) <= w { whole } else { self.ai_short_label(limit) }
     }
 
-    /// One limit as a bar, in the middle of `at`.
+    /// One limit as a bar, in the middle of `at`: its name and how much is used over it, when it
+    /// resets under it.
     #[allow(clippy::too_many_arguments)]
     fn ai_bar(&self, dc: &Dc, service: Service, usage: &Usage, limit: &Limit, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
         // (All of them as high, with or without a reset time: the bars stay in line.)
         let any = usage.limits.iter().any(|l| l.reset.is_some());
-        let y = at.y + (at.h - if any { BAR_RESET } else { BAR }) / 2.0;
+        let y = at.y + (at.h - if any { CELL } else { 30.0 }) / 2.0;
         let percent = usage.percent(limit, now_ms);
         let value = self.ai_percent(percent);
-        let vw = self.text_width(&value, Face::Text, 13.0, 600).ceil() + 2.0;
-        self.text(dc, &self.ai_label(limit, 11.5, at.w - vw - 6.0), Face::Text, 11.5, 500, at.x, y + 11.0, 0.0, at.w - vw - 6.0, look.fg2)?;
-        self.text(dc, &value, Face::Text, 13.0, 600, at.right(), y + 11.0, 1.0, vw, if percent.is_some() { look.fg } else { look.fg2 })?;
+        let vw = self.win_width(&value, Type::Body).ceil() + 2.0;
+        self.win_text(dc, &self.ai_label(limit, at.w - vw - 6.0), Type::Caption, at.x, y + 9.0, 0.0, at.w - vw - 6.0, look.fg2)?;
+        self.win_text(dc, &value, Type::Body, at.right(), y + 8.0, 1.0, vw, if percent.is_some() { look.fg } else { look.fg2 })?;
         let p = percent.unwrap_or(0.0);
-        super::widget_bar(dc, Rect::new(at.x, y + 17.0, at.w, 5.0), p as f32 / 100.0, service.bar_color(p, look), look)?;
-        self.text(dc, &self.ai_resets(limit, now_ms, at.w), Face::Text, 10.5, 400, at.x, y + BAR_RESET - 1.0, 0.0, at.w, look.fg2).map(|_| ())
+        self.win_bar(dc, at.x, y + 24.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
+        self.win_text(dc, &self.ai_resets(limit, now_ms, at.w), Type::Caption, at.x, y + 39.0, 0.0, at.w, look.fg2).map(|_| ())
     }
 
-    /// One limit as a ring at most `most` in radius, its name and when it resets under it.
+    /// One limit in the large widget: its name, how much is used as a figure, the bar, when it resets.
     #[allow(clippy::too_many_arguments)]
-    fn ai_ring(&self, dc: &Dc, service: Service, usage: &Usage, limit: &Limit, now_ms: u64, at: Rect, most: f32, look: &Look) -> r::R<()> {
-        let under = if usage.limits.iter().any(|l| l.reset.is_some()) { 34.0 } else { 20.0 };
-        let radius = most.min(at.w / 2.0 - 3.0).min((at.h - under) / 2.0 - 4.0).max(8.0);
-        let (cx, cy) = (at.x + at.w / 2.0, at.y + (at.h - under) / 2.0);
+    fn ai_figure(&self, dc: &Dc, service: Service, usage: &Usage, limit: &Limit, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
+        let y = at.y + ((at.h - 82.0) / 2.0).max(0.0);
         let percent = usage.percent(limit, now_ms);
         let p = percent.unwrap_or(0.0);
-        self.widget_ring(dc, cx, cy, radius, p as f32 / 100.0, service.bar_color(p, look), look)?;
-        let size = (radius * 0.46).clamp(11.0, 24.0);
-        self.text(dc, &self.ai_percent(percent), Face::Display, size, 600, cx, cy + size * 0.36, 0.5, radius * 1.7, if percent.is_some() { look.fg } else { look.fg2 })?;
-        let y = cy + radius + 18.0;
-        self.text(dc, &self.ai_label(limit, 12.0, at.w), Face::Text, 12.0, 600, cx, y, 0.5, at.w, look.fg)?;
-        self.text(dc, &self.ai_resets(limit, now_ms, at.w), Face::Text, 10.5, 400, cx, y + 15.0, 0.5, at.w, look.fg2).map(|_| ())
+        self.win_text(dc, &self.ai_label(limit, at.w), Type::Caption, at.x, y + 8.0, 0.0, at.w, look.fg2)?;
+        self.win_text(dc, &self.ai_percent(percent), Type::Subtitle, at.x, y + 30.0, 0.0, at.w, if percent.is_some() { look.fg } else { look.fg2 })?;
+        self.win_bar(dc, at.x, y + 52.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
+        self.win_text(dc, &self.ai_resets(limit, now_ms, at.w), Type::Caption, at.x, y + 68.0, 0.0, at.w, look.fg2).map(|_| ())
     }
 
     fn ai_empty(&self, dc: &Dc, key: &str, more: &str, at: Rect, look: &Look, services: &[Service]) -> r::R<()> {
         let more = if more.is_empty() { "" } else { self.widget_label(more) };
-        self.widget_empty_text(dc, self.widget_label(key), more, at, look, |cx, cy| {
-            let radius = if at.h >= 120.0 { 15.0 } else { 10.0 };
-            let offset = if services.len() == 2 { radius + 5.0 } else { 0.0 };
-            for (i, &service) in services.iter().enumerate() {
-                let x = cx + offset * (2.0 * i as f32 - 1.0);
-                self.ai_mark(dc, service, (x, cy), radius, look.fg)?;
-            }
-            Ok(())
-        })
+        // (The logos in the place of an icon.)
+        let (cx, radius) = (at.x + at.w / 2.0, 9.0);
+        let words = self.win_wrap(self.widget_label(key), Type::Body, at.w - 2.0 * EDGE, 3).len() as f32 * 20.0;
+        let below = self.win_wrap(more, Type::Caption, at.w - 2.0 * EDGE, 2).len() as f32 * 16.0;
+        let top = at.y + ((at.h - 28.0 - words - if below > 0.0 { below + 4.0 } else { 0.0 }) / 2.0).max(0.0);
+        let offset = if services.len() == 2 { radius + 5.0 } else { 0.0 };
+        for (i, &service) in services.iter().enumerate() {
+            self.ai_mark(dc, service, (cx + offset * (2.0 * i as f32 - 1.0), top + 10.0), radius, look.fg)?;
+        }
+        self.win_empty(dc, at, &icons::NONE, self.widget_label(key), more, look)
     }
 
     /// The service's own logo, about `2 × radius` across, around (`x`, `y`).
@@ -720,7 +712,7 @@ impl App {
                 let local = super::data::local_epoch(time).unwrap_or(time);
                 let at = super::weather::clock_text((local / 60 % 1440) as u32);
                 let whole = self.widget_label("wAiAsOf").replace("{time}", &at);
-                if self.text_width(&whole, Face::Text, 11.0, 400) <= w { whole } else { at }
+                if self.win_width(&whole, Type::Caption) <= w { whole } else { at }
             }
             hours @ 1..=23 => self.widget_label("wAiHoursAgo").replace("{n}", &hours.to_string()),
             24..=47 => self.widget_label("wAiDayAgo").to_string(),
@@ -764,36 +756,38 @@ impl App {
         }
     }
 
-    /// The small tile's service. Alone: its name and a ring for each of two limits. One of two: how
-    /// much is used on one line with the name, the bar, then the limits' own numbers. That bar is
-    /// the fullest limit, as the Claude app's: what runs out first stops you, whichever it is.
+    /// The small tile's service. Alone: its two limits as bars. One of two: how much is used on one
+    /// line with the name, the bar, then the limits' own numbers. That bar is the fullest limit, as
+    /// the Claude app's: what runs out first stops you, whichever it is.
     #[allow(clippy::too_many_arguments)]
     fn ai_small(&self, dc: &Dc, service: Service, usage: Result<&Usage, &str>, now_ms: u64, at: Rect, alone: bool, look: &Look) -> r::R<()> {
-        let high = 46.0;
-        let y = if alone { at.y } else { at.y + (at.h - high) / 2.0 };
-        self.ai_mark(dc, service, (at.x + 7.0, y + 8.0), 7.0, look.fg)?;
+        // The shortest limit and the week.
+        let shown = |usage: &'_ Usage| -> Vec<Limit> {
+            let short = usage.limits.iter().filter(|l| l.kind.rank() == 0).min_by_key(|l| if let WindowKind::Hours(n) = l.kind { n } else { 5 });
+            short.into_iter().chain(usage.limits.iter().find(|l| l.kind == WindowKind::Week)).cloned().collect()
+        };
+        if let (true, Ok(usage)) = (alone, usage) {
+            let shown = shown(usage);
+            return shown.iter().enumerate().try_for_each(|(i, l)| self.ai_bar(dc, service, usage, l, now_ms, part(at, shown.len(), i, false, 4.0), look));
+        }
         let fullest = usage.ok().and_then(|u| u.limits.iter().filter_map(|l| u.percent(l, now_ms)).reduce(f64::max));
-        let value = if alone || usage.is_err() { String::new() } else { self.ai_percent(fullest) };
-        let vw = self.text_width(&value, Face::Text, 13.0, 600).ceil() + 2.0;
-        self.text(dc, self.widget_label(service.name()), Face::Text, 13.0, 600, at.x + 21.0, y + 12.5, 0.0, at.w - 25.0 - vw, look.fg)?;
-        let under = Rect::new(at.x, y + 18.0, at.w, if alone { at.h - 18.0 } else { high - 18.0 });
+        let value = if usage.is_err() { String::new() } else { self.ai_percent(fullest) };
+        let vw = self.win_width(&value, Type::Body).ceil() + 2.0;
+        self.ai_mark(dc, service, (at.x + 7.0, at.y + 9.0), 7.0, look.fg)?;
+        self.win_text(dc, self.widget_label(service.name()), Type::Body, at.x + 20.0, at.y + 9.0, 0.0, at.w - 24.0 - vw, look.fg)?;
         let usage = match usage {
             Ok(usage) => usage,
-            Err(key) => return self.ai_says(dc, key, under, look),
+            Err(key) => return self.ai_says(dc, key, Rect::new(at.x, at.y + 18.0, at.w, at.h - 18.0), look),
         };
-        // The shortest limit and the week.
-        let short = usage.limits.iter().filter(|l| l.kind.rank() == 0).min_by_key(|l| if let WindowKind::Hours(n) = l.kind { n } else { 5 });
-        let shown: Vec<&Limit> = short.into_iter().chain(usage.limits.iter().find(|l| l.kind == WindowKind::Week)).collect();
-        if alone {
-            return shown.iter().enumerate().try_for_each(|(i, l)| self.ai_ring(dc, service, usage, l, now_ms, part(under, shown.len(), i, true, 4.0).offset(0.0, 2.0), 24.0, look));
-        }
-        self.text(dc, &value, Face::Text, 13.0, 600, at.right(), y + 12.5, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
+        self.win_text(dc, &value, Type::Body, at.right(), at.y + 9.0, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
         let p = fullest.unwrap_or(0.0);
-        super::widget_bar(dc, Rect::new(at.x, y + 20.0, at.w, 5.0), p as f32 / 100.0, service.bar_color(p, look), look)?;
-        for (i, l) in shown.iter().enumerate() {
+        self.win_bar(dc, at.x, at.y + 24.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
+        // (The second as wide as it is, the first in what is left.)
+        let mut room = at.w;
+        for (i, l) in shown(usage).iter().enumerate().rev() {
             let text = format!("{} {}", self.ai_short_label(l), self.ai_percent(usage.percent(l, now_ms)));
             let (x, align) = if i == 0 { (at.x, 0.0) } else { (at.right(), 1.0) };
-            self.text(dc, &text, Face::Text, 11.0, 400, x, y + 40.0, align, at.w / 2.0, look.fg2)?;
+            room -= self.win_text(dc, &text, Type::Caption, x, at.y + 38.0, align, room, look.fg2)? + 4.0;
         }
         Ok(())
     }
@@ -807,24 +801,25 @@ mod tests {
     #[test]
     fn everything_has_its_own_room_in_every_size() {
         for (w, h) in [(164.0, 164.0), (344.0, 204.0), (344.0, 344.0)] {
-            for inset in [0.0, 5.0, 14.0] {
+            for inset in [0.0, 3.2] {
                 let rc = Rect::new(0.0, 0.0, w - 2.0 * inset, h - 2.0 * inset);
-                let body = body_of(rc);
+                let body = win::content(rc);
                 for count in [1, 2] {
-                    let rows: Vec<Rect> = (0..count).map(|i| part(body, count, i, false, 6.0)).collect();
-                    assert!(rows[0].y >= 42.0 && rows[count - 1].bottom() <= rc.h - 7.9);
+                    let rows: Vec<Rect> = (0..count).map(|i| part(body, count, i, false, 4.0)).collect();
+                    assert!(rows[0].y >= HEADER && rows[count - 1].bottom() <= rc.h - 15.9);
                     assert!(rows.windows(2).all(|r| r[0].bottom() < r[1].y));
                     if w < 200.0 {
-                        assert!(rows[0].h >= 38.0, "{inset} {count}: {:?}", rows[0]);
+                        assert!(rows[0].h >= 44.0, "{inset} {count}: {:?}", rows[0]);
                         continue;
                     }
                     for limits in 1..=3 {
-                        let alone = count == 1;
-                        let (who, area) = row_parts(rows[0], alone && h > 300.0);
+                        let (alone, large) = (count == 1, h > 300.0);
+                        let (who, area) = row_parts(rows[0], large);
                         assert!(area.y >= who.bottom() || area.x >= who.right());
-                        let cells: Vec<Rect> = (0..limits).map(|i| if alone && h < 300.0 { stacked(area, limits, i) } else { part(area, limits, i, true, 14.0) }).collect();
-                        assert!(cells.iter().all(|c| c.x >= area.x && c.right() <= rc.w - 11.9 && c.bottom() <= area.bottom() + 0.1));
-                        assert!(cells.iter().all(|c| c.w >= 50.0 && c.h >= BAR_RESET), "{w}x{h} {inset} {count} {limits}: {cells:?}");
+                        let cells: Vec<Rect> = (0..limits).map(|i| part(area, limits, i, !alone, if alone { 0.0 } else { 12.0 })).collect();
+                        assert!(cells.iter().all(|c| c.x >= area.x && c.right() <= rows[0].right() - 7.9 && c.bottom() <= rows[0].bottom() + 0.1));
+                        let high = if large { 72.0 } else { 44.0 };
+                        assert!(cells.iter().all(|c| c.w >= 50.0 && c.h >= high), "{w}x{h} {inset} {count} {limits}: {cells:?}");
                     }
                 }
             }

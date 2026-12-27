@@ -2,8 +2,9 @@
 
 use super::{
     data::{post_widget, Got},
-    gfx::Face,
-    size_of, Look, Part,
+    icons,
+    win::{self, Type, EDGE, HEADER},
+    Look, Part,
 };
 use crate::app::App;
 use deskboxes_core::{cal, Rect, Widget};
@@ -266,23 +267,24 @@ fn parse_calendar(body: &Value) -> Option<Calendar> {
     Some(Calendar { login: viewer["login"].as_str()?.to_string(), total: calendar["totalContributions"].as_u64()?, weeks })
 }
 
-// Leave room for the contribution grid even with the largest corner inset.
+/// From one week or day of the contributions to the next, and the line of text over them.
+const DAY: f32 = 6.0;
+const DAYS_Y: f32 = 20.0;
+
 fn contributions(rc: Rect) -> Rect {
-    let h = if rc.w < 200.0 { 56.0 } else { 76.0 };
-    Rect::new(12.0, rc.h - h, rc.w - 24.0, h)
+    let (at, h) = (win::content(rc), DAYS_Y + 7.0 * DAY);
+    Rect::new(at.x, at.bottom() - h, at.w, h)
 }
 
 fn notification_rows(rc: Rect) -> usize {
     if rc.w < 200.0 { 1 } else if rc.h < 250.0 { 2 } else { 5 }
 }
 
+/// The notification `index`: a line on the small one (under how many there are), two on the others.
 fn notification_rect(rc: Rect, index: usize) -> Rect {
-    let pitch = ((contributions(rc).y - 54.0) / notification_rows(rc) as f32).min(41.0);
-    Rect::new(12.0, 54.0 + index as f32 * pitch, rc.w - 24.0, pitch - 1.0)
-}
-
-fn refresh_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - 38.0, 8.0, 26.0, 26.0)
+    let top = HEADER + if rc.w < 200.0 { 14.0 } else { 0.0 };
+    let pitch = ((contributions(rc).y - top) / notification_rows(rc) as f32).min(42.0);
+    Rect::new(EDGE / 2.0, top + index as f32 * pitch, rc.w - EDGE, pitch)
 }
 
 impl App {
@@ -319,7 +321,7 @@ impl App {
         if let Some(Snapshot::Data { inbox: Some(inbox), .. }) = &self.wid.github.snapshot {
             parts.extend(inbox.latest.iter().take(notification_rows(rc)).enumerate().map(|(i, n)| (notification_rect(rc, i), Part::Notify(n.id))));
         }
-        parts.push((refresh_rect(rc), Part::Tool(0)));
+        parts.push((win::head_button(rc, 0), Part::Tool(0)));
         parts
     }
 
@@ -350,64 +352,73 @@ impl App {
     }
 
     pub(super) fn paint_github(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let refresh = refresh_rect(rc);
-        self.widget_heading(dc, "wGithub", "\u{E943}", refresh.x - 4.0, look)?;
+        let refresh = win::head_button(rc, 0);
         if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
-            let hot = self.widget_hot(w.id, Part::Setup);
-            let area = Rect::new(0.0, 40.0, rc.w, rc.h - 40.0);
-            return self.widget_empty_in(dc, "wGithubSetup", area, look, |cx, cy| self.widget_mark(dc, "\u{E192}", cx, cy - 2.0 * hot, look));
+            self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), rc.w - EDGE, look)?;
+            return self.widget_empty(dc, &icons::KEY, "wGithubSetup", rc, look);
         }
-        self.widget_button_face(dc, refresh, self.widget_hot(w.id, Part::Tool(0)), look)?;
-        self.widget_refresh(dc, w.id, refresh.x + 13.0, refresh.y + 13.0, look.fg)?;
+        self.widget_refresh(dc, w.id, refresh, self.widget_hot(w.id, Part::Tool(0)), look)?;
+        let small = rc.w < 200.0;
         let Some(Snapshot::Data { inbox, calendar }) = &self.wid.github.snapshot else {
-            return self.widget_copy_lines(dc, "wLoading", Rect::new(12.0, 42.0, rc.w - 24.0, 50.0), look);
+            self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), refresh.x, look)?;
+            return self.widget_empty(dc, &icons::CODE, "wLoading", rc, look);
         };
-        let status = match inbox {
-            Some(inbox) => format!("{} · {}", self.widget_label(if rc.w < 200.0 { "wUnreadShort" } else { "wGithubUnread" }), inbox.unread),
-            None => self.widget_label("wGithubNotificationsFailed").to_string(),
-        };
-        self.text(dc, &status, Face::Text, 11.5, 600, 12.0, 49.0, 0.0, rc.w - 24.0, look.fg2)?;
+        // How many are not read yet: in the header, or on the small one under it.
+        let mut right = refresh.x;
         if let Some(inbox) = inbox {
-            for (i, n) in inbox.latest.iter().take(notification_rows(rc)).enumerate() {
-                let at = notification_rect(rc, i);
-                let hot = self.widget_hot(w.id, Part::Notify(n.id));
-                if hot > 0.0 {
-                    r::fill_round(dc, super::rf(at), 5.0, super::gfx::alpha(look.line, hot))?;
-                }
-                let pad = if rc.w < 200.0 { 3.0 } else { 14.0 };
-                if pad > 3.0 {
-                    dc.fill(r::Shape::Circle(at.x + 4.0, at.y + 10.0, 3.0), look.accent)?;
-                }
-                self.text(dc, &n.title, Face::Text, 12.5, 600, at.x + pad, at.y + 14.0, 0.0, at.w - pad - 3.0, look.fg)?;
-                if at.h < 30.0 {
-                    continue;
-                }
-                let detail = format!("{} · {}", n.repo, self.widget_label(n.reason));
-                self.text(dc, &detail, Face::Text, 11.0, 400, at.x + pad, at.y + 28.0, 0.0, at.w - pad - 3.0, look.fg2)?;
+            let unread = format!("{} · {}", self.widget_label("wUnreadShort"), inbox.unread);
+            if small {
+                self.win_text(dc, &unread, Type::Caption, EDGE, HEADER + 6.0, 0.0, rc.w - 2.0 * EDGE, look.fg2)?;
+            } else {
+                right -= self.win_text(dc, &unread, Type::Caption, right - 4.0, HEADER / 2.0, 1.0, 140.0, look.fg2)? + 12.0;
             }
         }
+        self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), right, look)?;
         let at = contributions(rc);
-        let Some(calendar) = calendar else { return self.widget_copy_lines(dc, "wGithubCalendarFailed", at, look) };
+        let said = match inbox {
+            None => Some("wGithubNotificationsFailed"),
+            Some(inbox) if inbox.latest.is_empty() && !small => Some("wGithubNone"),
+            _ => None,
+        };
+        if let Some(key) = said {
+            self.win_lines(dc, self.widget_label(key), EDGE, (HEADER + at.y) / 2.0 - 4.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
+        }
+        for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(notification_rows(rc)).enumerate() {
+            let row = notification_rect(rc, i);
+            self.win_row(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), false, look)?;
+            let (x, width, mid) = (row.x + 8.0, row.w - 16.0, row.y + row.h / 2.0);
+            if small {
+                self.win_text(dc, &n.title, Type::Body, x, mid, 0.0, width, look.fg)?;
+                continue;
+            }
+            self.win_text(dc, &n.title, Type::Body, x, mid - 8.0, 0.0, width, look.fg)?;
+            let detail = format!("{} · {}", n.repo, self.widget_label(n.reason));
+            self.win_text(dc, &detail, Type::Caption, x, mid + 9.0, 0.0, width, look.fg2)?;
+        }
+        let Some(calendar) = calendar else {
+            return self.win_lines(dc, self.widget_label("wGithubCalendarFailed"), at.x, at.y + at.h / 2.0, at.w, 3, look.fg2);
+        };
         let mut title = format!("{} · {}", self.widget_label("wGithubContributions"), calendar.total);
-        if size_of(w) != "s" && !calendar.login.is_empty() {
+        if !small && !calendar.login.is_empty() {
             title.push_str(&format!(" · {}", calendar.login));
         }
-        self.text(dc, &title, Face::Text, 11.0, 500, at.x, at.y + 11.0, 0.0, at.w, look.fg2)?;
-        let max_cols = (at.w / if rc.w < 200.0 { 4.5 } else { 5.0 }) as usize;
-        let columns = &calendar.weeks[calendar.weeks.len().saturating_sub(max_cols)..];
-        let pitch = (at.w / columns.len().max(1) as f32).min((at.h - 24.0) / 7.0);
-        let size = pitch - 1.0;
+        self.win_text(dc, &title, Type::Caption, at.x, at.y + 8.0, 0.0, at.w, look.fg2)?;
+        // (On whole pixels: every square as sharp and as large as the next.)
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        let (pitch, gap) = (snap(DAY), snap(1.0).max(1.0 / self.scale));
+        let top = at.bottom() - 7.0 * pitch + gap;
+        let columns = &calendar.weeks[calendar.weeks.len().saturating_sub((at.w / pitch + 0.01) as usize)..];
         for (x, week) in columns.iter().enumerate() {
             for (y, count) in week.iter().enumerate() {
                 let Some(count) = count else { continue };
                 let fill = match count {
-                    0 => look.line,
+                    0 => super::gfx::alpha(look.fg, 0.09),
                     1..=2 => super::gfx::alpha(look.up, 0.36),
                     3..=5 => super::gfx::alpha(look.up, 0.58),
                     6..=9 => super::gfx::alpha(look.up, 0.79),
                     _ => look.up,
                 };
-                r::fill_round(dc, r::rect(at.x + x as f32 * pitch, at.y + 16.0 + y as f32 * pitch, size, size), 1.0, fill)?;
+                r::fill_round(dc, r::rect(at.x + x as f32 * pitch, top + y as f32 * pitch, pitch - gap, pitch - gap), 1.0, fill)?;
             }
         }
         Ok(())
@@ -421,11 +432,12 @@ mod tests {
     #[test]
     fn notification_targets_fit_above_the_calendar() {
         for (width, height, count) in [(164.0, 164.0, 1), (344.0, 224.0, 2), (344.0, 344.0, 5)] {
-            for inset in [0.0, 14.0] {
+            for inset in [0.0, 3.2] {
                 let rc = Rect::new(0.0, 0.0, width - 2.0 * inset, height - 2.0 * inset);
                 assert_eq!(notification_rows(rc), count);
                 let last = notification_rect(rc, count - 1);
-                assert!(last.h >= 24.0 && last.bottom() <= contributions(rc).y);
+                assert!(last.h >= if count == 1 { 17.0 } else { 36.0 }, "{last:?}");
+                assert!(last.bottom() <= contributions(rc).y + 0.01);
             }
         }
     }

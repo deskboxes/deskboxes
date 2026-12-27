@@ -33,8 +33,8 @@ impl App {
         };
         let size = size_of(w);
         let (mut big, datesz, labsz, pad) = match size {
-            "s" => (50.0, 14.0, 12.5, 14.0),
-            "l" => (136.0, 26.0, 18.0, 28.0),
+            "s" => (50.0, 14.0, 12.0, 14.0),
+            "l" => (136.0, 28.0, 20.0, 28.0),
             _ => (86.0, 18.0, 14.0, 22.0),
         };
         let weight = match w.opt("weight") {
@@ -95,10 +95,11 @@ impl App {
         let x = pad + (rc.w - 2.0 * pad) * align;
         let text_c = look.fg;
         let soft = look.fg2;
-        let detail = if look.bg == Bg::None && w.opt("accent").is_empty() { soft } else { look.accent };
+        // (In color once a color is chosen for it.)
+        let detail = if w.opt("accent").is_empty() { soft } else { look.accent };
         if !label.is_empty() {
             y += labsz * DIGIT_H;
-            self.text(dc, &label.to_uppercase(), Face::Text, labsz, 600, x, y, align, avail, detail)?;
+            self.text(dc, label, Face::Text, labsz, 400, x, y, align, avail, detail)?;
             y += gap1;
         }
         y += big * DIGIT_H;
@@ -111,7 +112,7 @@ impl App {
         }
         if !date.is_empty() {
             y += gap2 + datesz * DIGIT_H;
-            self.text(dc, &date, Face::Text, datesz, 500, x, y, align, avail, soft)?;
+            self.text(dc, &date, Face::Text, datesz, 400, x, y, align, avail, soft)?;
         }
         Ok(())
     }
@@ -195,14 +196,14 @@ impl App {
             }
         }
         // Another city's name over the middle, the day under it.
-        let small = (d * 0.056).max(10.5);
+        let small = (d * 0.056).max(12.0);
         if !w.opt("tz").is_empty() {
-            self.text(dc, &w.opt("place").to_uppercase(), Face::Text, small, 600, cx, cy - rad * 0.3, 0.5, rad * 1.1, look.fg2)?;
+            self.text(dc, w.opt("place"), Face::Text, small, 400, cx, cy - rad * 0.3, 0.5, rad * 1.1, look.fg2)?;
         }
         if on(w, "date", true) {
-            let s = format!("{} {}", data::day_name(n.weekday(), false), n.d).to_uppercase();
+            let s = format!("{} {}", data::day_name(n.weekday(), false), n.d);
             let baseline = cy + rad * 0.32 + small * DIGIT_H;
-            self.text(dc, &s, Face::Text, small, 600, cx, baseline, 0.5, rad, look.fg2)?;
+            self.text(dc, &s, Face::Text, small, 400, cx, baseline, 0.5, rad, look.fg2)?;
         }
         // The hands (a soft shadow under them on glass).
         let hours = ((n.h % 12) as f32 + n.mi as f32 / 60.0 + n.s as f32 / 3600.0) * 30.0;
