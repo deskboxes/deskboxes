@@ -46,7 +46,7 @@ pub(super) fn ink_color(ink: Ink, light: bool) -> Color {
 
 const PAD: f32 = EDGE;
 /// A note's text begins this far under its header.
-pub(super) const NOTE_TOP: f32 = 4.0;
+pub(super) const NOTE_TOP: f32 = 8.0;
 const CHANGE_S: f32 = 0.24;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -541,9 +541,22 @@ impl App {
         let paper = paper(w);
         let black = rgba(0, 0, 0, 1.0);
         let sh = self.shapes()?;
-        // A sticky note's header: a darker strip of its paper.
-        if let Some(p) = paper {
-            super::gfx::round_clipped(dc, &self.gpu.factory, rc, super::widget_radius(w), || r::fill_rect(dc, r::rect(0.0, 0.0, rc.w, HEAD_H), mix(p, black, 0.055)))?;
+        // Its header is a strip of its own, as a Sticky Notes window's title bar and the date over the
+        // calendar under Windows' clock: the title is not read as part of the note. (While it is
+        // written in, the same: `edit::Colors::head`.)
+        let strip = match paper {
+            Some(p) => Some((mix(p, black, 0.055), None)),
+            None if look.bg == super::Bg::None => None,
+            None => Some((alpha(look.fg, 0.05), Some(alpha(look.fg, 0.08)))),
+        };
+        if let Some((fill, line)) = strip {
+            super::gfx::round_clipped(dc, &self.gpu.factory, rc, super::widget_radius(w), || {
+                r::fill_rect(dc, r::rect(0.0, 0.0, rc.w, HEAD_H), fill)?;
+                match line {
+                    Some(line) => r::fill_rect(dc, r::rect(0.0, HEAD_H - 1.0, rc.w, 1.0), line),
+                    None => Ok(()),
+                }
+            })?;
         }
         // A sticky note's folded corner.
         if let Some(p) = paper {
