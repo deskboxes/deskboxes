@@ -937,6 +937,7 @@ impl App {
             ("clipboard", Part::Tool(1)) => "wClipFind",
             ("bluetooth", Part::Tool(0)) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
             ("bluetooth", Part::Tool(1)) => "wBtAdd",
+            ("bluetooth", Part::Device(k)) => self.wid.bluetooth.click_does(k)?,
             _ => return None,
         };
         Some(self.widget_label(key))

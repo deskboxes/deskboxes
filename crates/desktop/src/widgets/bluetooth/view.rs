@@ -22,6 +22,9 @@ const TILE: (f32, f32) = (54.0, 8.0);
 pub(in crate::widgets) const MOVE_S: f32 = 0.36;
 /// A battery this low is marked, percent.
 const LOW: u8 = 15;
+/// How far its words roll, and what is seen of them: from above their line to below it.
+const ROLL: f32 = 13.0;
+const WORDS: (f32, f32) = (-13.0, 7.0);
 
 /// A device as it is drawn: on its way to what it is now.
 pub(super) struct Mark {
@@ -35,7 +38,7 @@ pub(super) struct Mark {
     /// 0: gone.
     here: Tween,
     battery: Tween,
-    /// What it said before, and how far that has given way.
+    /// What it said before, and how far that has rolled away.
     said: (&'static str, Tween),
     /// The arc turns since then.
     turns: Instant,
@@ -130,6 +133,12 @@ fn empty(s: &Snapshot) -> Option<(&'static str, Option<&'static str>)> {
 }
 
 impl State {
+    /// What a click on a device does (`widget_text`).
+    pub(in crate::widgets) fn click_does(&self, k: u64) -> Option<&'static str> {
+        let d = self.now.devices.iter().find(|d| key(d) == k && d.busy.is_none())?;
+        Some(if d.connected { "wBtDisconnect" } else { "wBtConnect" })
+    }
+
     /// `s` is so now: what is drawn goes there from where it is, in `seconds`. Returns whether
     /// something else is shown than devices, or no longer.
     pub(super) fn moved(&mut self, s: &Snapshot, now: Instant, seconds: f32) -> bool {
@@ -414,26 +423,25 @@ impl App {
         dc.stroke(r::Shape::Path(polyline(&self.gpu.factory, &pts, false)?), c, wide, Some(&self.shapes()?.round))
     }
 
-    /// What a device says, the words before giving way to these, and to what a click does while it is
-    /// pointed at (`hot`; None: that is said elsewhere).
-    fn paint_said(&self, dc: &Dc, m: &Mark, (x, y, align, room): (f32, f32, f32, f32), (ink, act): (Color, Color), short: bool, hot: Option<f32>, v: &impl Fn(Tween) -> f32) -> r::R<()> {
-        let (words, click_in) = turn(hot.filter(|_| m.d.can).unwrap_or(0.0) * (1.0 - v(m.busy)));
-        let (gone, come) = if m.said.1.from == m.said.1.to { (0.0, 1.0) } else { turn(v(m.said.1)) };
-        let text = |key: &'static str, now: bool| {
-            // (A tile has no room for how.)
+    /// What a device says under its name. When that changes, it rolls up and away as the next comes from
+    /// below (`e`: how far). `short`: where its battery has no place of its own, and there is no room for
+    /// how it connects.
+    fn paint_words(&self, dc: &Dc, m: &Mark, (x, y, align, room): (f32, f32, f32, f32), ink: Color, short: bool, e: f32) -> r::R<()> {
+        let draw = |key: &'static str, off: f32| {
             let s = self.widget_label(if short && key == "wBtWake" { "wBtNot" } else { key });
-            match m.d.battery.filter(|_| short && now && key == "wBtConnected") {
+            let s = match m.d.battery.filter(|_| short && key == "wBtConnected") {
                 Some(b) => format!("{s} · {b}%"),
                 None => s.to_string(),
-            }
+            };
+            self.text(dc, &s, Face::Text, 11.5, 400, x, y + off * ROLL, align, room, alpha(ink, ink.a * (1.0 - off * off))).map(|_| ())
         };
-        let click = self.widget_label(if m.d.connected { "wBtDisconnect" } else { "wBtConnect" });
-        for (s, a, ink) in [(text(m.said.0, false), gone * words, ink), (text(says(&m.d), true), come * words, ink), (click.to_string(), click_in, act)] {
-            if a > 0.004 {
-                self.text(dc, &s, Face::Text, 11.5, 400, x, y, align, room, alpha(ink, ink.a * a))?;
-            }
+        if e >= 1.0 {
+            return draw(says(&m.d), 0.0);
         }
-        Ok(())
+        faded_by(dc, Rect::new(x - align * room, y + WORDS.0, room, WORDS.1 - WORDS.0), 4.0, 4.0, || {
+            draw(m.said.0, -e)?;
+            draw(says(&m.d), 1.0 - e)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -444,42 +452,34 @@ impl App {
         }
         let hot = if m.d.can { self.widget_hot(w.id, Part::Device(key(&m.d))) } else { 0.0 };
         let draw = || -> r::R<()> {
-            let (rad, lit) = if tile { (8.0, on) } else { (6.0, 0.0) };
-            let face = if tile { mix(alpha(look.fg, 0.07 + 0.05 * hot), mix(look.accent, look.fg, 0.12 * hot), on) } else { alpha(look.line, look.line.a * hot) };
+            // (The ink turns over in the middle, as the tile under it does: never the same as it.)
+            let inked = ((on - 0.4) / 0.2).clamp(0.0, 1.0);
+            let (rad, lit) = if tile { (8.0, inked) } else { (6.0, 0.0) };
+            let face = if tile { mix(alpha(look.fg, 0.07 + 0.07 * hot), mix(look.accent, look.fg, 0.18 * hot), on) } else { alpha(look.line, look.line.a * hot) };
             r::fill_round(dc, rf(at), rad, face)?;
             // The icon, on a disc that lights up as it connects.
             let (cy, r0) = (at.y + at.h / 2.0, 14.0);
             let cx = at.x + if tile { 12.0 } else { 6.0 } + r0;
             let disc = if tile { alpha(mix(look.fg, look.on_accent, on), 0.1 + 0.06 * on) } else { mix(alpha(look.fg, 0.09), look.accent, on) };
             dc.fill(r::Shape::Circle(cx, cy, r0), disc)?;
-            self.glyph(dc, glyph(m.d.kind), 15.0, cx, cy, mix(look.fg2, look.on_accent, on))?;
+            self.glyph(dc, glyph(m.d.kind), 15.0, cx, cy, mix(look.fg2, look.on_accent, inked))?;
             let ink = mix(look.accent, look.on_accent, lit);
             if busy > 0.0 {
                 self.paint_turning(dc, (cx, cy, r0 + 2.0), m, 2.0, alpha(if tile { ink } else { look.accent }, busy))?;
             }
             let x = cx + r0 + 10.0;
-            // Right: its battery, and pointed at, what a click does.
             let mut room = at.right() - 10.0 - x;
-            if !tile {
-                let level = m.d.battery.filter(|_| m.d.connected);
-                let (rest, act) = turn(hot * (1.0 - busy));
-                if let Some(b) = level {
-                    let c = if b <= LOW { look.down } else { look.fg2 };
-                    let c = alpha(c, c.a * rest * on);
-                    let said = self.text(dc, &format!("{b}%"), Face::Text, 12.0, 600, at.right() - 10.0, cy + 4.0, 1.0, 40.0, c)?;
-                    self.glyph(dc, &battery_glyph(b).to_string(), 16.0, at.right() - 10.0 - said - 13.0, cy, c)?;
-                    room -= 62.0;
-                }
-                if act > 0.0 {
-                    let click = self.widget_label(if m.d.connected { "wBtDisconnect" } else { "wBtConnect" });
-                    let wide = self.text(dc, click, Face::Text, 12.0, 600, at.right() - 10.0, cy + 4.0, 1.0, 90.0, alpha(look.accent, act))?;
-                    room = room.min(at.right() - 20.0 - wide - x);
-                }
+            if let Some(b) = m.d.battery.filter(|_| !tile && m.d.connected) {
+                let c = if b <= LOW { look.down } else { look.fg2 };
+                let c = alpha(c, c.a * on);
+                let said = self.text(dc, &format!("{b}%"), Face::Text, 12.0, 600, at.right() - 10.0, cy + 4.0, 1.0, 40.0, c)?;
+                self.glyph(dc, &battery_glyph(b).to_string(), 16.0, at.right() - 10.0 - said - 13.0, cy, c)?;
+                room -= 62.0;
             }
-            let name = mix(mix(look.fg2, look.fg, on.max(hot)), look.on_accent, lit);
+            let name = mix(mix(look.fg2, look.fg, on), look.on_accent, lit);
             self.text(dc, &m.d.name, Face::Text, 13.0, 600, x, cy - 2.0, 0.0, room, name)?;
             let state = if m.d.failed { look.down } else { mix(look.fg2, look.on_accent, lit) };
-            self.paint_said(dc, m, (x, cy + 13.0, 0.0, room), (state, ink), tile, tile.then_some(hot), v)
+            self.paint_words(dc, m, (x, cy + 13.0, 0.0, room), state, tile, v(m.said.1))
         };
         if here >= 1.0 {
             return draw();
@@ -501,10 +501,10 @@ impl App {
         if busy > 0.0 {
             self.paint_turning(dc, (cx, cy, rad), m, 6.0, alpha(look.accent, busy))?;
         }
-        dc.fill(r::Shape::Circle(cx, cy, 21.0), mix(alpha(look.fg, 0.09 + 0.05 * hot), mix(look.accent, look.fg, 0.12 * hot), on))?;
-        self.glyph(dc, glyph(m.d.kind), 21.0, cx, cy, mix(look.fg2, look.on_accent, on))?;
-        self.text(dc, &m.d.name, Face::Text, 13.0, 600, cx, 128.0, 0.5, rc.w - 20.0, mix(look.fg2, look.fg, on.max(hot)))?;
-        self.paint_said(dc, m, (cx, 145.0, 0.5, rc.w - 16.0), (if m.d.failed { look.down } else { look.fg2 }, look.accent), true, Some(hot), v)
+        dc.fill(r::Shape::Circle(cx, cy, 21.0), mix(alpha(look.fg, 0.09 + 0.07 * hot), mix(look.accent, look.fg, 0.18 * hot), on))?;
+        self.glyph(dc, glyph(m.d.kind), 21.0, cx, cy, mix(look.fg2, look.on_accent, ((on - 0.4) / 0.2).clamp(0.0, 1.0)))?;
+        self.text(dc, &m.d.name, Face::Text, 13.0, 600, cx, 128.0, 0.5, rc.w - 20.0, mix(look.fg2, look.fg, on))?;
+        self.paint_words(dc, m, (cx, 145.0, 0.5, rc.w - 16.0), if m.d.failed { look.down } else { look.fg2 }, true, v(m.said.1))
     }
 }
 

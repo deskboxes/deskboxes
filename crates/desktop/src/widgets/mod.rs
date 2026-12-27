@@ -57,6 +57,8 @@ pub const KINDS: [&str; 15] = ["bluetooth", "clock", "calendar", "weather", "pho
 
 /// How long pointing at a widget takes to show its button.
 const HOVER_S: f32 = 0.14;
+/// And one whose words roll to what a click does.
+const ROLL_S: f32 = 0.36;
 /// The gap kept between widgets, and from the screen's edges, when one snaps to them.
 const GAP: f32 = 16.0;
 

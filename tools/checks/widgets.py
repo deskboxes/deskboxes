@@ -177,6 +177,7 @@ def sheet(name, film, times, columns=4):
     w, h = one[0][1].size
     im = Image.new("RGB", (columns * (w + 4), -(-len(one) // columns) * (h + 4)))
     for i, (t, p) in enumerate(one):
+        p = p.copy()
         ImageDraw.Draw(p).text((w - 50, h - 14), f"{t:.2f} s", fill="yellow")
         im.paste(p, (i % columns * (w + 4), i // columns * (h + 4)))
     im.save(OUT / f"{name}.png")
@@ -242,6 +243,35 @@ def part_connect():
     assert not any(end), f"something moves after it is there: {end}"
     # (Half of the two widgets that move, at the most, from one picture to the next.)
     assert max(n for _, n in moved) < 40_000, f"a jump: {moved}"
+
+
+def part_hover():
+    """The pointer goes in and out of a device: another shade, as on the other widgets; its words and edges stay."""
+    places = {"list": ((24, 24, "m", {}), (66, 78, 210, 91)), "tile": ((24, 204, "m", {"view": "tiles"}), (78, 280, 210, 293)), "small": ((384, 24, "s", {}), (400, 156, 530, 170))}
+    ws = [widget(i + 1, x, y, size, "bluetooth", **o) for i, ((x, y, size, o), _) in enumerate(places.values())]
+    a = App(ws, env={"DBX_BLUETOOTH": str(bluetooth(DEVICES[:1]))})
+    try:
+        time.sleep(2)
+        for name, ((x, y, *_), words) in places.items():
+            wide, film, t0 = 164 if name == "small" else 344, [], time.time()
+            while (t := time.time() - t0) < 1.6:
+                a.mouse(0x200, x + 90, y + (60 if 0.2 < t < 0.6 or 1.0 < t < 1.1 else 142 if name != "small" else -12))
+                film.append((t, a.shot().crop((x, y, x + wide, y + 164))))
+            sheet(f"hover-{name}", film, [i * 0.1 for i in range(10)], 5)
+            v = [np.asarray(p).astype(int).max(axis=2) for _, p in film]
+            x0, y0, x1, y1 = (n - m for n, m in zip(words, (x, y, x, y)))
+            text = [np.abs(p[y0:y1, x0:x1] - np.median(p[y0:y1, x0:x1])) > 60 for p in v]
+            assert text[0].sum() > 40, f"{name}: no words there"
+            off = max(int((i ^ text[0]).sum()) for i in text)
+            assert off < text[0].sum() * 0.25, f"{name}: the words change, {off} of {text[0].sum()} pixels"
+            # What changes is in the same place in each picture, and a small step in brightness.
+            most = np.max([np.abs(p - v[0]) for p in v], axis=0)
+            assert 2 < most.max() < 60, f"{name}: the shade changes by {most.max()}"
+            if name == "tile":
+                ys, xs = np.where(most > 4)
+                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (12, 40, 331, 93), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
+    finally:
+        a.close()
 
 
 def part_words():

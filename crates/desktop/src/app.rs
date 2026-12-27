@@ -10014,6 +10014,8 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 app.on_key(VIRTUAL_KEY(w.0 as u16)).then_some(LRESULT(0))
             }
             WM_SETCURSOR if is_surface => Some(LRESULT(1)),
+            // (A test only says where its pointer is: Windows finds the real one elsewhere.)
+            WM_MOUSELEAVE if is_surface && app.args.watched => Some(LRESULT(0)),
             WM_MOUSELEAVE if is_surface => {
                 app.tracking_leave = false;
                 app.undo_bar_pointer(None);
