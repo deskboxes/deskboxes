@@ -689,6 +689,7 @@ impl App {
         let covered = self.wid.media.covered();
         let album = w.kind == "media" && bg != Bg::None && covered && media::art_backdrop(w);
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
+        let colored = own;
         let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
         // (A sky and an album's colors are painted over glass as it was.)
         let ground = if paper.is_some() || sky || album || self.weather_card_colors(w) { Ground::Glass } else { self.widget_ground(w) };
@@ -775,6 +776,11 @@ impl App {
             lk.up = readable(lk.up, surface, 4.0);
             lk.down = readable(lk.down, surface, 4.0);
             lk.red = lk.down;
+            // (A blue accent on a blue of its own would hardly show.)
+            if colored {
+                lk.accent = readable(lk.accent, surface, 3.0);
+                lk.on_accent = ink(lk.accent);
+            }
         }
         win::set_text(&mut lk);
         // Microsoft's weather card is as light as the theme, whatever it would stand on.
