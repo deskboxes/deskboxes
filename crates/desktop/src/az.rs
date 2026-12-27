@@ -231,7 +231,7 @@ impl App {
 
     /// The letter bar of an open A–Z box (in the box as it is laid out).
     fn az_bar(&self, b: &BoxModel) -> Option<Rect> {
-        (bar_h(b) > 0.0 && self.fully_open(b)).then(|| Rect::new(b.rect.x + PAD, b.rect.y + header_of(b), b.rect.w - 2.0 * PAD, AZ_BAR_H))
+        (bar_h(b) > 0.0 && self.fully_open(b) && b.rect.h >= header_of(b) + AZ_BAR_H).then(|| Rect::new(b.rect.x + PAD, b.rect.y + header_of(b), b.rect.w - 2.0 * PAD, AZ_BAR_H))
     }
 
     /// The bar's letters, the first icon having each, and the room each takes: evenly spaced,
