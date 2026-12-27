@@ -682,13 +682,24 @@ impl App {
                 (Color { a: 1.0, ..mix(side.tint, fill, fill.a) }, true, 1.0)
             }
         };
-        let light = if floating {
-            self.side_look().light
-        } else {
-            !sky && bg != Bg::None && opacity >= 0.35 && if own { gfx::lum(tint) > 0.6 } else { self.light }
-        };
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
+        // What its texts are on, with a veil of `tone` under the glass.
+        let surface = |tone: Color| if ground != Ground::Glass { tint } else {
+            crate::appearance::surface(|wall| mix(mix(wall, tone, 0.1 + 0.2 * opacity), tint, opacity), || self.wall_color_at(at()))
+        };
+        let light = if floating {
+            self.side_look().light
+        } else if sky || album || bg == Bg::None {
+            false
+        } else if opacity < 0.35 {
+            // (Glass this clear is as bright as what is behind it, whatever the theme.)
+            ink(surface(black)).r == 0.0
+        } else if own {
+            gfx::lum(tint) > 0.6
+        } else {
+            self.light
+        };
         let (ar, ag, ab) = accent_on(light);
         let acc = rgba(ar, ag, ab, 1.0);
         let on_accent = if gfx::lum(acc) > if light { 0.6 } else { 0.4 } { black } else { white };
@@ -735,10 +746,7 @@ impl App {
         // Shared or individually tinted glass can land on either a light or a dark
         // wallpaper. Keep quiet labels and calendar/stock colors legible there too.
         if bg != Bg::None && !sky && !album && paper.is_none() {
-            let tone = if light { white } else { black };
-            let surface = if ground != Ground::Glass { tint } else {
-                crate::appearance::surface(|wall| mix(mix(wall, tone, 0.1 + 0.2 * opacity), tint, opacity), || self.wall_color_at(at()))
-            };
+            let surface = surface(if light { white } else { black });
             lk.fg = readable(lk.fg, surface, 4.5);
             lk.fg2 = readable(lk.fg2, surface, 4.0);
             lk.fg3 = readable(lk.fg3, surface, 3.5);

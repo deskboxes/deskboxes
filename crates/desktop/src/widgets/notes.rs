@@ -497,6 +497,13 @@ impl App {
     }
 
     /// "Edited 5 min ago", when the note shows when it was last written in.
+    /// When it was edited, in as many words as fit in `room`: first "Edited" goes.
+    fn note_stamp_in(&self, w: &Widget, room: f32) -> Option<String> {
+        let whole = self.note_stamp(w)?;
+        let short = whole.strip_prefix(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WEdited)).map(|s| super::data::cap(s.trim()));
+        Some(if self.win_width(&whole, Type::Caption) <= room { whole } else { short.unwrap_or(whole) })
+    }
+
     fn note_stamp(&self, w: &Widget) -> Option<String> {
         if !on(w, "stamp", false) {
             return None;
@@ -566,7 +573,7 @@ impl App {
             // (As much of it as there is room for: less of it while its buttons are there.)
             let (title, less) = (self.note_title(w), self.note_title_rect(w, rc).w - 12.0);
             let whole = self.win_width(title, Type::Caption);
-            let more = rc.w - PAD - TEXT - self.note_stamp(w).map_or(0.0, |t| self.win_width(&t, Type::Caption).min(rc.w / 2.0 - PAD) + 8.0);
+            let more = rc.w - PAD - TEXT - self.note_stamp_in(w, rc.w / 2.0 - PAD).map_or(0.0, |t| self.win_width(&t, Type::Caption).min(rc.w / 2.0 - PAD) + 8.0);
             if whole > less && more > less && hovered < 1.0 {
                 self.win_text(dc, title, Type::Caption, TEXT + dx, HEAD_H / 2.0, 0.0, more, alpha(look.fg, reveal * (1.0 - hovered)))?;
                 self.win_text(dc, title, Type::Caption, TEXT + dx, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal * hovered))?;
@@ -584,7 +591,7 @@ impl App {
             }
         }
         if hovered < 1.0 {
-            if let Some(t) = self.note_stamp(w) {
+            if let Some(t) = self.note_stamp_in(w, rc.w / 2.0 - PAD) {
                 self.win_text(dc, &t, Type::Caption, rc.w - PAD, HEAD_H / 2.0, 1.0, rc.w / 2.0 - PAD, alpha(look.fg2, reveal * (1.0 - hovered)))?;
             }
         }

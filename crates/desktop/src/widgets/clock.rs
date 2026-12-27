@@ -95,11 +95,9 @@ impl App {
         let x = pad + (rc.w - 2.0 * pad) * align;
         let text_c = look.fg;
         let soft = look.fg2;
-        // (In color once a color is chosen for it.)
-        let detail = if w.opt("accent").is_empty() { soft } else { look.accent };
         if !label.is_empty() {
             y += labsz * DIGIT_H;
-            self.text(dc, label, Face::Text, labsz, 400, x, y, align, avail, detail)?;
+            self.text(dc, label, Face::Text, labsz, 400, x, y, align, avail, soft)?;
             y += gap1;
         }
         y += big * DIGIT_H;
@@ -108,7 +106,7 @@ impl App {
         let mw = self.text_width(&time, Face::Display, big, weight).min(avail);
         self.rolled_text(dc, mv, w.id, &time, big, weight, x0, y, avail, text_c)?;
         if !tail.is_empty() {
-            self.rolled_text(dc, mv, w.id | TAIL, &tail, big * 0.36, weight.min(600), x0 + mw + 3.0, y, avail, detail)?;
+            self.rolled_text(dc, mv, w.id | TAIL, &tail, big * 0.36, weight.min(600), x0 + mw + 3.0, y, avail, soft)?;
         }
         if !date.is_empty() {
             y += gap2 + datesz * DIGIT_H;

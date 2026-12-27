@@ -171,20 +171,25 @@ impl App {
         }
         let small = size == "s";
         let (width, height) = super::super::dims(w);
-        let place = self.text_width(w.opt("place"), Face::Text, 13.0, 600);
+        let place = self.text_width(w.opt("place"), Face::Text, 14.0, 600);
         let temp = self.text_width(&super::deg(wx.temp), Face::Display, if small { 46.0 } else { 42.0 }, 400);
         let right = if small {
             (16.0 + temp.min(96.0)).max(16.0 + place.min(118.0))
         } else {
             let cond = super::condition(self.lang, code);
-            let mut extent = self.text_width(cond, Face::Text, 13.0, 500).min(width * 0.74 - 26.0 - temp);
+            let mut extent = self.text_width(cond, Face::Text, 14.0, 400).min(width * 0.74 - 26.0 - temp);
             if let Some(d) = wx.days.first() {
-                let digits = |v| self.text_width(&super::deg(v), Face::Text, 12.0, 500);
+                let digits = |v| self.text_width(&super::deg(v), Face::Text, 12.0, 400);
                 extent = extent.max(32.0 + digits(d.max) + digits(d.min));
             }
             (26.0 + temp + extent).max(16.0 + place.min(width * 0.55))
         };
-        let ink = text_backing(look.fg, tint, look.fg2.a);
+        let mut ink = text_backing(look.fg, tint, look.fg2.a);
+        // (A text color of the user's own can be one no sky is dark or bright enough for: it stays a sky.)
+        if !w.opt("text").is_empty() {
+            let paper = if luminance(ink) > 0.5 { rgb(0xffffff) } else { rgb(0) };
+            ink = alpha(gfx::mix(paper, tint, 0.3), ink.a.min(0.8));
+        }
         let image = exposure_mask(ink, width as u32, height as u32, right.ceil() + 3.0);
         let mask = self.gpu.bitmap(&image)?;
         r::draw_bitmap(dc, &mask, rf(at), 1.0);

@@ -56,7 +56,7 @@ impl App {
                         code,
                         day: by_day,
                         text: text.into(),
-                        more: Default::default(),
+                        more: data::Details { feels: Some(temp - 1.0), humidity: Some(54.0), wind: Some(12.0), wind_from: Some(256.0), uv: Some(4.0), sunrise: Some(7 * 60 + 12), sunset: Some(18 * 60 + 5) },
                         hours: match num("weather", 0.0) as u8 {
                             0 => vec![hour(10, 21.0, 2), hour(11, 22.0, 1), hour(12, 23.0, 0), hour(13, 24.0, 0), hour(14, 24.0, 2), hour(15, 23.0, 3), hour(16, 21.0, 61), hour(17, 19.0, 3)],
                             1 => vec![hour(10, 17.0, 63), hour(11, 17.0, 63), hour(12, 18.0, 61), hour(13, 18.0, 61), hour(14, 19.0, 3), hour(15, 20.0, 2), hour(16, 20.0, 2), hour(17, 19.0, 1)],
