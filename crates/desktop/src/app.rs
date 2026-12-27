@@ -314,6 +314,8 @@ static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 pub fn set_art_accent(c: u32) {
     reset_accent();
     ACCENT.store(0x0100_0000 | c, std::sync::atomic::Ordering::Relaxed);
+    ACCENT_ON.iter().for_each(|a| a.store(0, std::sync::atomic::Ordering::Relaxed));
+    share_accent();
 }
 
 pub fn accent() -> (u8, u8, u8) {
@@ -364,6 +366,12 @@ static ACCENT_ON: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::Atomic
 fn reset_accent() {
     ACCENT.store(0, std::sync::atomic::Ordering::Relaxed);
     ACCENT_ON.iter().for_each(|a| a.store(0, std::sync::atomic::Ordering::Relaxed));
+    share_accent();
+}
+
+/// The palettes of the menus, search, the sidebar and Settings have Windows' accent unless told otherwise.
+fn share_accent() {
+    deskboxes_core::menulook::set_windows_accent(accent_on(false), accent_on(true));
 }
 
 static WIDGET_RADIUS_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4100_0000);
@@ -1792,6 +1800,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         types: paths.snapshot.with_file_name("icon-types.json"),
     });
     let light = reg::apps_use_light_theme();
+    share_accent();
     let mut app = App {
         args,
         paths,

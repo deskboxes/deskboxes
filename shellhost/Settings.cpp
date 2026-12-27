@@ -541,10 +541,12 @@ namespace dbx
             return label;
         }
 
-        // A palette's accents ([name, "#RRGGBB"]) as combo box items, each with its color.
+        // A palette's accents ([name, "#RRGGBB"]) as combo box items, each with its color; before them
+        // Windows' own, which it is until one is chosen.
         std::wstring AccentItems(JsonArray const& accents, const std::wstring& cur)
         {
-            std::wstring x;
+            std::wstring x = L"<ComboBoxItem Tag=\"\"" + Sel(cur.empty()) + L" AutomationProperties.Name=\"" + Str(L"winAccentAuto") +
+                             L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><FontIcon Glyph=\"&#xE790;\" FontSize=\"14\"/><TextBlock Text=\"" + Str(L"winAccentAuto") + L"\"/></StackPanel></ComboBoxItem>";
             for (auto const& v : accents)
             {
                 auto pair = v.GetArray();

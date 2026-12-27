@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The colors a menu has, in the order Settings lists them.
 pub const ROLES: &[&str] = &["bg", "text", "subtext", "icon", "hover", "hoverText", "pressed", "border", "separator", "check", "disabled"];
@@ -17,7 +18,7 @@ pub const ROLES: &[&str] = &["bg", "text", "subtext", "icon", "hover", "hoverTex
 pub struct MenuLook {
     /// The color preset: a palette's id (`PALETTES`, or "ctp-auto"); "windows" = Windows' own.
     pub palette: String,
-    /// The palette's accent, by name ("" = the palette's first).
+    /// The palette's accent, by name ("" = Windows' accent color).
     pub accent: String,
     /// "ctp-auto" while Windows is dark: "frappe", "macchiato" or "mocha".
     pub dark_flavor: String,
@@ -293,6 +294,30 @@ fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.005
 }
 
+/// Windows' accent color for dark and for light surfaces, as 0x01RRGGBB (0: not said yet).
+static WINDOWS_ACCENT: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// Tell the looks Windows' accent color (at the start, and when it changes).
+pub fn set_windows_accent(on_dark: (u8, u8, u8), on_light: (u8, u8, u8)) {
+    for (at, (r, g, b)) in WINDOWS_ACCENT.iter().zip([on_dark, on_light]) {
+        at.store(u32::from_be_bytes([1, r, g, b]), Ordering::Relaxed);
+    }
+}
+
+fn windows_accent(dark: bool) -> Option<String> {
+    let v = WINDOWS_ACCENT[usize::from(!dark)].load(Ordering::Relaxed);
+    (v != 0).then(|| format!("#{:06X}", v & 0xFF_FFFF))
+}
+
+/// `p`'s accent `name`; without one Windows', or the palette's first where that is not known.
+fn accent_or(p: &Palette, name: &str, windows: Option<String>) -> String {
+    match (p.accents.first(), windows) {
+        (None, _) => String::new(),
+        (_, Some(w)) if name.is_empty() => w,
+        (Some(first), _) => color_of(p, if name.is_empty() { first } else { name }),
+    }
+}
+
 impl MenuLook {
     /// The palette in use with Windows light or dark ("ctp-auto" and the plain colors resolved).
     pub fn palette_for(&self, dark: bool) -> &'static Palette {
@@ -316,15 +341,20 @@ impl MenuLook {
         palette(id).unwrap_or(&PALETTES[0])
     }
 
-    /// The accent's name in `p` (the palette's own when this one is not one of its accents).
+    /// The accent's name in `p` ("": Windows' accent color).
     pub fn accent_in(&self, p: &Palette) -> &'static str {
-        p.accents.iter().find(|a| **a == self.accent).or(p.accents.first()).copied().unwrap_or("")
+        p.accents.iter().find(|a| **a == self.accent).copied().unwrap_or("")
+    }
+
+    /// The accent on `p`: "#RRGGBB" ("": it has none).
+    fn accent_color(&self, p: &Palette) -> String {
+        accent_or(p, self.accent_in(p), windows_accent(p.dark))
     }
 
     /// Each role's color with Windows light or dark: "#RRGGBB", or "" for Windows' own.
     pub fn resolve(&self, dark: bool) -> Vec<(&'static str, String)> {
         let p = self.palette_for(dark);
-        let accent = self.accent_in(p);
+        let accent = self.accent_color(p);
         let mut v: Vec<(&'static str, String)> = ROLES
             .iter()
             .zip(p.roles.iter())
@@ -332,7 +362,7 @@ impl MenuLook {
                 if let Some(c) = self.colors.get(*role).filter(|c| is_hex(c)) {
                     return (*role, c.to_ascii_uppercase());
                 }
-                (*role, color_of(p, if *pick == "accent" { accent } else { pick }))
+                (*role, if *pick == "accent" { accent.clone() } else { color_of(p, pick) })
             })
             .collect();
         // The highlight and the dividers kept visible: several schemes give them a color hardly
@@ -471,7 +501,7 @@ impl MenuLook {
         // (Nothing: the host gives the icons Windows' accent color.)
         let p = self.palette_for(dark);
         let icon_accent = match self.icon_accent.as_str() {
-            "" if !p.accents.is_empty() => color_of(p, self.accent_in(p)),
+            "" if !p.accents.is_empty() => self.accent_color(p),
             "" => String::new(),
             a => a.to_string(),
         };
@@ -491,7 +521,7 @@ impl MenuLook {
         let accent = match self.colors.get("check").filter(|c| is_hex(c)) {
             Some(c) => c.to_ascii_uppercase(),
             None if p.accents.is_empty() => get("check"),
-            None => color_of(p, self.accent_in(p)),
+            None => self.accent_color(p),
         };
         let dark = if p.accents.is_empty() || self.colors.contains_key("bg") { luminance(&bg) < 0.5 } else { p.dark };
         let border = Some(get("border")).filter(|b| !b.is_empty()).unwrap_or_else(|| accent.clone());
@@ -806,6 +836,18 @@ mod tests {
         assert_eq!(l.wire(false).unwrap()["radius"], json!(3.0));
         l.apply("reset", &Value::Null);
         assert_eq!(l, MenuLook::default());
+    }
+
+    #[test]
+    fn an_accent_not_chosen_is_windows_own() {
+        let mut l = MenuLook::default();
+        l.set_palette("plain-red");
+        let p = l.palette_for(true);
+        assert_eq!(l.accent_in(p), "");
+        assert_eq!(accent_or(p, "", Some("#123456".into())), "#123456");
+        assert_eq!(accent_or(p, "", None), color_of(p, p.accents[0]));
+        assert_eq!(accent_or(p, p.accents[1], Some("#123456".into())), color_of(p, p.accents[1]));
+        assert_eq!(accent_or(&PALETTES[0], "", Some("#123456".into())), "");
     }
 
     #[test]
