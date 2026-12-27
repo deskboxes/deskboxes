@@ -16,6 +16,8 @@ use std::time::Instant;
 
 /// A tile's height, and the gap around it.
 const TILE: (f32, f32) = (48.0, 4.0);
+/// What a device's icon stands on in the list.
+const SQUARE: f32 = 28.0;
 /// How long a device takes to its new place and color.
 pub(in crate::widgets) const MOVE_S: f32 = 0.333;
 /// A battery this low is marked, percent.
@@ -434,6 +436,19 @@ impl App {
         if busy > 0.5 { self.paint_turning(dc, (cx, cy, 8.0), m, 2.0, alpha(arc, 2.0 * busy - 1.0)) } else { Ok(()) }
     }
 
+    /// The same on a square that lights up while it is connected, as a button of Windows' Quick Settings:
+    /// that is seen without reading.
+    fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, on: f32, busy: f32, look: &Look) -> r::R<()> {
+        let at = Rect::new(ICON - SQUARE / 2.0, cy - SQUARE / 2.0, SQUARE, SQUARE);
+        if on < 1.0 {
+            self.win_card(dc, at, 0.0, look)?;
+        }
+        r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on))?;
+        // (The ink turns over in the middle, as what is under it does.)
+        let ink = mix(look.fg2, look.on_accent, ((on - 0.4) / 0.2).clamp(0.0, 1.0));
+        self.device_mark(dc, m, ICON, cy, busy, ink, ink)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn paint_device(&self, dc: &Dc, w: &Widget, at: Rect, here: f32, m: &Mark, tile: bool, v: &impl Fn(Tween) -> f32, look: &Look) -> r::R<()> {
         let (on, busy) = (v(m.on), v(m.busy));
@@ -446,7 +461,7 @@ impl App {
             self.win_row(dc, Rect::new(at.x, at.y + 1.0, at.w, at.h - 2.0), hot, false, look)?;
             let cy = at.y + at.h / 2.0;
             let ink = mix(look.fg2, look.fg, on);
-            self.device_mark(dc, m, ICON, cy, busy, ink, look.accent)?;
+            self.device_square(dc, m, cy, on, busy, look)?;
             let mut right = at.right() + 4.0 - EDGE;
             if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
                 let c = alpha(if b <= LOW { look.down } else { look.fg2 }, on);
@@ -506,7 +521,7 @@ impl App {
         let hot = if m.d.can { self.widget_hot(w.id, Part::Device(key(&m.d))) } else { 0.0 };
         self.win_row(dc, alone_rect(rc), hot, false, look)?;
         let (ink, room) = (mix(look.fg2, look.fg, on), rc.w - 2.0 * EDGE);
-        self.device_mark(dc, m, ICON, HEADER + 14.0, busy, ink, look.accent)?;
+        self.device_square(dc, m, HEADER + 14.0, on, busy, look)?;
         self.win_text(dc, &m.d.name, Type::Body, TEXT, HEADER + 14.0, 0.0, rc.w - EDGE - TEXT, ink)?;
         self.paint_words(dc, m, EDGE, HEADER + 40.0, 0.0, room, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
         let Some(b) = m.d.battery else { return Ok(()) };
