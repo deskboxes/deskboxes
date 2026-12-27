@@ -7762,6 +7762,7 @@ namespace dbx
                 OnToggle(root, L"SearchHint", L"search", L"look.hint");
                 OnCombo(root, L"SearchScheme", [](std::wstring v) { Send(L"search", 0, L"look.scheme", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"SearchSchemeAccent", [](std::wstring v) { Send(L"search", 0, L"look.schemeAccent", JsonValue::CreateStringValue(v)); });
+                OnCombo(root, L"SearchMaterial", [](std::wstring v) { Send(L"search", 0, L"look.material", JsonValue::CreateStringValue(v)); });
                 SampleSlider(root, L"SearchOpacity", L"look.opacity", SampleUnit::Transparency);
                 SampleSlider(root, L"SearchRest", L"look.rest", SampleUnit::Percent);
                 OnToggle(root, L"SearchBlur", L"search", L"look.blur");
@@ -7780,7 +7781,6 @@ namespace dbx
                 OnToggle(root, L"RollDbl", L"rollup", L"doubleClick");
                 OnCombo(root, L"RollReveal", [](std::wstring v) { Send(L"rollup", 0, L"reveal", JsonValue::CreateStringValue(v)); });
             }
-                OnCombo(root, L"SearchMaterial", [](std::wstring v) { Send(L"search", 0, L"look.material", JsonValue::CreateStringValue(v)); });
             PaintColors();
         }
 

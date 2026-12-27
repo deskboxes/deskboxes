@@ -180,7 +180,13 @@ impl App {
         }
     }
 
-    /// The materials of the boxes on this screen's pages.
+    /// The wallpaper shows through it so much that light lettering needs a shadow. On a surface it
+    /// has none, as in Windows: there the shadow only made the letters look hard.
+    fn box_is_clear(&self, b: &BoxModel) -> bool {
+        self.box_made(b).is_none() && b.style.opacity < 0.6
+    }
+
+    /// The materials of the boxes on this screen's pages, and of the search field.
     pub fn box_materials(&self) -> Vec<r::Material> {
         let screen = deskboxes_core::screens::current(&self.layout);
         let mut all = vec![];
@@ -190,15 +196,15 @@ impl App {
             }
             all.extend(self.box_made(b).filter(|m| !all.contains(m)));
         }
+        if self.settings.search.field || self.settings.search.type_to_search {
+            all.extend(self.pill_look(self.light).made.filter(|m| !all.contains(m)));
+        }
         all
     }
 
     /// Where a box's color is looked up: in the middle of its title.
     fn title_spot(b: &BoxModel) -> Pt {
         Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 }
-        if self.settings.search.field || self.settings.search.type_to_search {
-            all.extend(self.pill_look(self.light).made.filter(|m| !all.contains(m)));
-        }
     }
 
     /// The tint and luminosity layers, also used to predict the surface under text. (Of a box made
@@ -1687,12 +1693,6 @@ impl App {
         }
     }
 
-    /// About the color `m` has around `p`. (Mica is as bright everywhere, only its hue is the
-    /// wallpaper's, faintly: that is not looked up for it.)
-    pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
-        if self.glass_plain || m.mica { m.plain() } else { m.over(self.wall_color_at(p)) }
-    }
-
     /// `material`, but fading in (`a` under 1): the wallpaper's copy meanwhile, as the compositor's
     /// can't be faded.
     pub fn material_fading(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material, a: f32) -> r::R<()> {
@@ -1707,6 +1707,12 @@ impl App {
         }
         r::pop_layer(dc);
         Ok(())
+    }
+
+    /// About the color `m` has around `p`. (Mica is as bright everywhere, only its hue is the
+    /// wallpaper's, faintly: that is not looked up for it.)
+    pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
+        if self.glass_plain || m.mica { m.plain() } else { m.over(self.wall_color_at(p)) }
     }
 
     /// The compositor can put glass behind the desktop's window: Explorer's wallpaper shows through
@@ -1925,18 +1931,12 @@ impl App {
             Some((f, t)) => Rect::new(f.x + (to.x - f.x) * t, to.y, f.w + (to.w - f.w) * t, to.h),
             None => to,
         };
-        let mut track_bg = header;
-        if n > 1 && style == "segments" && !searched_here {
-            if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
-                let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
-                track_bg = mix(header, track, track.a);
-                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(1.0, f.h + 4.0), track)?;
         // One bar, as Windows' segmented control: every tab is a part of it, right beside the next.
         let bar = style == "windows";
         let part = |t: Rect| t.inflate(crate::app::TAB_GAP / 2.0);
         let part_rad = crate::app::title_radius(1.0, 28.0).min(4.0);
         let part_edge = if light { rgba(0, 0, 0, 0.09) } else { rgba(255, 255, 255, 0.09) };
-            }
+        let mut track_bg = header;
         if n > 1 && bar && !searched_here {
             if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
                 let all = part(Rect::new(f.x, f.y, l.right() - f.x, f.h));
@@ -1946,7 +1946,14 @@ impl App {
                 r::stroke_round(dc, rf(all.inflate(-0.5)), part_rad - 0.5, part_edge, 1.0)?;
             }
         }
+        if n > 1 && style == "segments" && !searched_here {
+            if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
+                let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
+                track_bg = mix(header, track, track.a);
+                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(1.0, f.h + 4.0), track)?;
+            }
         }
+        let clear = self.box_is_clear(b) && look.title_bar != TitleBarStyle::Solid;
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
             if editing == Some(i) || searched_here {
@@ -1976,13 +1983,6 @@ impl App {
                             result?;
                         }
                     }
-                    _ => {
-                        let segs = style == "segments";
-                        let neutral = match (segs, light) {
-                            (true, true) => rgba(255, 255, 255, 0.85),
-                            (true, false) => rgba(255, 255, 255, 0.13),
-                            (false, true) => rgba(0, 0, 0, 0.08),
-                            (false, false) => rgba(0, 0, 0, 0.30),
                     "windows" => {
                         // A tab's color is the line's: short under the others, as under an open app
                         // in the taskbar.
@@ -2000,6 +2000,13 @@ impl App {
                             r::fill_round(dc, rf(pill), 1.5, readable(c, tab_bg, 3.0))?;
                         }
                     }
+                    _ => {
+                        let segs = style == "segments";
+                        let neutral = match (segs, light) {
+                            (true, true) => rgba(255, 255, 255, 0.85),
+                            (true, false) => rgba(255, 255, 255, 0.13),
+                            (false, true) => rgba(0, 0, 0, 0.08),
+                            (false, false) => rgba(0, 0, 0, 0.30),
                         };
                         let f = if active {
                             Some(tc.map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).unwrap_or_else(|| {
@@ -2025,6 +2032,9 @@ impl App {
             if hovered {
                 let (rad, tint) = if style == "underline" {
                     (btn_rad, hover_fill)
+                } else if bar {
+                    // (Within the bar, a little smaller than the part.)
+                    (part_rad - 1.0, if active { Color { a: 0.03, ..hover_fill } } else { hover_fill })
                 } else {
                     let rad = crate::app::title_radius(if style == "segments" { 3.0 } else { 2.0 }, tr.h);
                     let tint = if active {
@@ -2032,9 +2042,6 @@ impl App {
                     } else {
                         // Raise a colored tab's resting 30% fill to 52% at full hover.
                         tc.map(|color| Color { a: 0.22 / 0.70, ..color }).unwrap_or(hover_fill)
-                } else if bar {
-                    // (Within the bar, a little smaller than the part.)
-                    (part_rad - 1.0, if active { Color { a: 0.03, ..hover_fill } } else { hover_fill })
                     };
                     (rad, tint)
                 };
@@ -2069,7 +2076,7 @@ impl App {
             let pad = if compact { 1.0 } else { ((tr.w - whole) / 2.0).floor().clamp(3.0, 8.0) };
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), self.title_line_h, 1, center) {
                 let h = r::text_height(&l);
-                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && !(active && tc.is_some() && style != "underline"));
+                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && clear && !(active && tc.is_some() && style != "underline"));
                 if dragged {
                     c.a *= 0.45;
                 }
@@ -2205,7 +2212,7 @@ impl App {
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
         let a = ta.map(|(_, t)| t).unwrap_or(1.0) * fade;
-        let shadow = !light || self.blends_labels(b);
+        let shadow = (!light && self.box_is_clear(b)) || self.blends_labels(b);
         r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a))?;
         r::pop_clip(dc);
         let narrow = rect.w < b.rect.w - 0.5;
