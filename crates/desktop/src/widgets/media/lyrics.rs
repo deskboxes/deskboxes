@@ -244,7 +244,8 @@ fn read(lrc: &str) -> Vec<(i64, String)> {
             }
             rest = after.trim_start();
         }
-        out.extend(times.into_iter().map(|t| (t, rest.trim().to_string())));
+        let text = sung::written(rest.trim());
+        out.extend(times.into_iter().map(|t| (t, text.clone())));
     }
     out.sort_by_key(|l| l.0);
     // An empty line only says the one before is over. Kept where the next is far off.

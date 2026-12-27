@@ -72,8 +72,54 @@ impl Build {
 
     fn done(mut self) -> (String, Vec<Word>) {
         self.text.truncate(self.text.trim_end().len());
+        let gone = apart(&self.text);
+        if !gone.is_empty() {
+            self.text = without(&self.text, &gone);
+            for w in &mut self.words {
+                let before = |n: u32| gone.iter().filter(|g| **g < n).count() as u32;
+                (w.from, w.to) = (w.from - before(w.from), w.to - before(w.to));
+            }
+        }
         (self.text, self.words)
     }
+}
+
+/// The spaces around an apostrophe that a library timed as a word of its own ("Winter ' s", "don 't",
+/// "rock ' n ' roll"), as places in the text (UTF-16). A quotation's marks keep theirs.
+fn apart(text: &str) -> Vec<u32> {
+    let c: Vec<char> = text.chars().collect();
+    let mut gone = vec![];
+    for i in (0..c.len()).filter(|i| matches!(c[*i], '\'' | '\u{2019}' | '\u{FF07}')) {
+        let next = i + 1 + usize::from(c.get(i + 1) == Some(&' '));
+        let end = (next..c.len()).find(|j| !c[*j].is_alphabetic()).unwrap_or(c.len());
+        let tail: String = c[next.min(end)..end].iter().collect::<String>().to_lowercase();
+        let short = matches!(tail.as_str(), "s" | "t" | "re" | "ve" | "ll" | "d" | "m");
+        let and = tail == "n" && matches!(c.get(end + usize::from(c.get(end) == Some(&' '))), Some('\'' | '\u{2019}' | '\u{FF07}'));
+        let clipped = matches!(tail.as_str(), "til" | "cause" | "em" | "bout" | "round" | "cuz");
+        // (Behind a word only: a line can begin with one.)
+        let spaced = i > 1 && c[i - 1] == ' ' && c[i - 2].is_alphabetic();
+        if short && spaced {
+            gone.push(i - 1);
+        }
+        if (short && (spaced || i > 0 && c[i - 1].is_alphabetic()) || and || clipped) && next == i + 2 {
+            gone.push(i + 1);
+        }
+        if and && c.get(end) == Some(&' ') {
+            gone.push(end);
+        }
+    }
+    let at = |i: usize| c[..i].iter().map(|x| x.len_utf16() as u32).sum();
+    gone.into_iter().map(at).collect()
+}
+
+fn without(text: &str, gone: &[u32]) -> String {
+    let mut n = 0;
+    text.chars().filter(|c| { let at = n; n += c.len_utf16() as u32; !gone.contains(&at) }).collect()
+}
+
+/// A line of words as it is written, its apostrophes where they belong.
+pub fn written(text: &str) -> String {
+    without(text, &apart(text))
 }
 
 /// Lines in the order they are sung, with a pause where nothing is for a while. Each: when it
@@ -304,6 +350,18 @@ pub fn right_to_left(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apostrophes_have_no_room_around_them() {
+        for (from, to) in [("Winter ' s cityside", "Winter's cityside"), ("I don 't know", "I don't know"), ("we\u{2019} ll see", "we\u{2019}ll see"),
+            ("rock ' n ' roll", "rock 'n' roll"), ("' cause I said", "'cause I said"), ("She said 'so' twice", "She said 'so' twice"), ("a 'sweet' one", "a 'sweet' one"), ("it's fine", "it's fine")] {
+            assert_eq!(written(from), to);
+        }
+        let s = netease("[0,900](0,300,0)Winter (300,100,0)' (400,100,0)s (500,400,0)cityside", &|_| false);
+        assert_eq!(s.lines[0].1, "Winter's cityside");
+        let at: Vec<_> = s.sings[0].words.iter().map(|w| (w.from, w.to)).collect();
+        assert_eq!(at, [(0, 6), (6, 7), (7, 8), (9, 17)]);
+    }
 
     fn lines(s: &Sung) -> Vec<(i64, &str)> {
         s.lines.iter().map(|l| (l.0, l.1.as_str())).collect()
