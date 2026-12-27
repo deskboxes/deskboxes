@@ -2669,7 +2669,7 @@ impl App {
                     "anim": on(w, "anim", true),
                     "effects": on(w, "effects", true),
                     "weeks": on(w, "weeks", false),
-                    "redDays": on(w, "red", true),
+                    "redDays": on(w, "red", false),
                     "net": on(w, "net", true),
                     "disk": on(w, "disk", true),
                     "art": on(w, "art", true),

@@ -41,7 +41,7 @@ OPTIONS = {
                       (ANALOG, "h24", "1", NO), (ANALOG, "seconds", "0", ALL), (ANALOG, "date", "0", ALL), (ANALOG, "numbers", "1", ALL), (ANALOG, "marks", "hours", ALL), (ANALOG, "marks", "none", ALL),
                       (ANALOG, "weight", "bold", NO), (ANALOG, "align", "left", NO), (ANALOG, "accent", PINK, ALL), (ANALOG, "radius", "24", NO), (ANALOG, "text", RED, ALL), (ANALOG, "font", "Georgia", ALL),
                       ({**ANALOG, "date": "0"}, "font", "Georgia", NO), ({**ANALOG, "date": "0", "numbers": "1"}, "font", "Georgia", ALL), (ANALOG, "bg", "boxes", ALL), ({**ANALOG, **GLASS}, "color", "#204080", ALL), (ANALOG, "shadow", "0", ALL)],
-    "calendar": PANEL + [({}, "accent", PINK, ALL), ({}, "weeks", "1", L), ({}, "red", "0", ML)],
+    "calendar": PANEL + [({}, "accent", PINK, ALL), ({}, "weeks", "1", L), ({}, "red", "1", ML)],
     "weather": [({}, "look", "real", ALL), ({}, "look", "each", NO), ({"look": "each"}, "lookPartly", "real", ALL), ({"look": "each"}, "lookRain", "real", NO), ({}, "lookPartly", "real", NO),
                 ({}, "detail", "daily", ML), ({}, "detail", "details", ML), ({}, "sky", "0", ALL), ({}, "effects", "0", NO), ({}, "textstyle", "solid", NO),
                 (OWN, "color", "#204080", NO), (OWN, "opacity", "0.1", NO), (OWN, "blur", "5", NO), (GLASS, "material", "acrylic", NO)]

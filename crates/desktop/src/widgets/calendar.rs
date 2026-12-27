@@ -1,15 +1,16 @@
 //! The calendar: today as a tile (small), with what is coming up (medium), or a month (large):
 //! today in the accent color, Sundays and days off in red, a dot under days with events, the
-//! picked day's events at the bottom. Events are kept in the settings (Settings › Widgets);
+//! picked day's events at the bottom. The month is laid out as the one under Windows' clock (measured),
+//! a little closer together: the widget is as high as that without its foot. Events are kept in the settings (Settings › Widgets);
 //! public holidays come from `cal::holidays` (the Windows region's, or one chosen).
 
-use super::gfx::{alpha, mix, Face};
+use super::gfx::{alpha, mix};
 use super::win::{self, Type, EDGE, HEADER};
 use super::{data, icons, on, size_of, Look, Part};
 use crate::app::{ease_out, App};
 use deskboxes_core::cal;
 use deskboxes_core::{Rect, Widget};
-use deskboxes_render::{self as r, Dc};
+use deskboxes_render::{self as r, Color, Dc};
 use std::time::Instant;
 
 /// Something on a day.
@@ -23,6 +24,10 @@ pub struct Item {
 const HEAD: f32 = 72.0;
 const FOOT: f32 = 40.0;
 const PAD: f32 = 16.0;
+/// Beside the days: their circles all but fill their cells, and the first one is under the title.
+const SIDE: f32 = 3.0;
+/// How many rows of four months, or years, there are to see.
+const ROWS: i64 = 4;
 /// How long the calendar scrolls to another month: as the one under Windows' clock (measured: 250 ms,
 /// by the same curve).
 const SETTLED_S: f64 = 0.25;
@@ -34,8 +39,17 @@ const PICK_S: f32 = 0.167;
 /// The disc of a day in the medium one's week, its radius, and how high a card with an event is.
 const DAY: f32 = 14.0;
 const CARD: f32 = 44.0;
-/// How much of the header the buttons take.
-const BUTTONS: f32 = 128.0;
+
+/// Of the months (`mode` 1) or years (2) as one long strip of rows of four: the row that year (or
+/// decade) `val` starts in. The years stand as in Windows' calendar, 2018 first in its row.
+fn first_row(mode: u8, val: i64) -> i64 {
+    if mode == 1 { val * 3 } else { (val * 10 - 2).div_euclid(4) }
+}
+
+/// What is `i`th in that strip: a month counted from year 0, or a year.
+fn strip_at(mode: u8, i: i64) -> i64 {
+    if mode == 1 { i } else { i + 2 }
+}
 
 /// A place going to another, fast at first: a new one to go to on the way takes it there from where
 /// it is.
@@ -197,8 +211,8 @@ impl App {
 
     fn grid_geom(&self, w: &Widget, rc: Rect) -> (f32, f32, f32, f32) {
         let weeks = if on(w, "weeks", false) { 24.0 } else { 0.0 };
-        let x0 = rc.x + PAD + weeks;
-        let cw = (rc.w - 2.0 * PAD - weeks) / 7.0;
+        let x0 = rc.x + SIDE + weeks;
+        let cw = (rc.w - 2.0 * SIDE - weeks) / 7.0;
         let rh = (rc.h - HEAD - FOOT - 4.0) / 6.0;
         (x0, rc.y + HEAD, cw, rh)
     }
@@ -214,20 +228,18 @@ impl App {
             _ => return vec![],
         }
         let ((y, m), _) = self.cal_view(w.id);
-        let tw = self.win_width(&self.cal_title(w.id), Type::Strong);
-        let mut v = vec![
-            (win::head_button(rc, 1), Part::Prev),
-            (win::head_button(rc, 0), Part::Next),
-            (Self::cal_title_rect(tw), Part::Title),
-        ];
-        if self.cal_off_today(w.id) {
-            v.push((win::head_button(rc, 2), Part::Today));
+        let off = self.cal_off_today(w.id);
+        let mut v = vec![(Self::cal_button(rc, 1), Part::Prev), (Self::cal_button(rc, 0), Part::Next)];
+        if off {
+            v.push((Self::cal_button(rc, 2), Part::Today));
         }
-        if let Some((mode, base)) = self.wid.cal_pick.get(&w.id).copied() {
-            for (i, r) in self.pick_cells(rc).into_iter().enumerate() {
-                let val = if mode == 1 { i as i32 + 1 } else { base - 1 + i as i32 };
-                v.push((r, Part::Pick(val)));
-            }
+        let s = self.cal_shown(w.id);
+        if s.mode < 2 {
+            v.push((Self::cal_title_rect(rc, off), Part::Title));
+        }
+        if s.mode > 0 {
+            let first = first_row(s.mode, s.val as i64) * 4;
+            v.extend((0..ROWS * 4).map(|i| (Self::pick_cell(rc, (i / 4) as f32, i % 4), Part::Pick(strip_at(s.mode, first + i) as i32))));
             return v;
         }
         let (x0, top, cw, rh) = self.grid_geom(w, rc);
@@ -301,9 +313,9 @@ impl App {
             (Part::Title, Some((1, base))) => {
                 self.wid.cal_pick.insert(w.id, (2, base - base.rem_euclid(10)));
             }
-            (Part::Pick(v), Some((1, base))) => {
+            (Part::Pick(v), Some((1, _))) => {
                 self.wid.cal_pick.remove(&w.id);
-                self.wid.cal.insert(w.id, ((base, v.clamp(1, 12) as u32), None));
+                self.wid.cal.insert(w.id, (month_of(v as i64), None));
             }
             (Part::Pick(v), Some(_)) => {
                 self.wid.cal_pick.insert(w.id, (1, v));
@@ -328,11 +340,6 @@ impl App {
     }
 
     /// The calendar's title: the month and year, the year (its months), or the years shown.
-    fn cal_title(&self, id: u32) -> String {
-        let s = self.cal_shown(id);
-        Self::cal_title_of(s.mode, s.val as i64)
-    }
-
     fn cal_title_of(mode: u8, val: i64) -> String {
         match mode {
             0 => {
@@ -351,48 +358,57 @@ impl App {
         self.wid.cal_pick.contains_key(&id) || (y, m) != (n.y, n.mo)
     }
 
-    /// Behind the title, `tw` wide.
-    fn cal_title_rect(tw: f32) -> Rect {
-        Rect::new(EDGE / 2.0, (HEADER - win::BUTTON) / 2.0, tw + EDGE, win::BUTTON)
+    /// Its button `i` from the right: next, previous, today.
+    fn cal_button(rc: Rect, i: usize) -> Rect {
+        Rect::new(rc.w - 40.0 - 40.0 * i as f32, (HEADER - win::BUTTON) / 2.0, win::BUTTON, win::BUTTON)
     }
 
-    /// The months / years view's twelve cells: four across, three down.
-    fn pick_cells(&self, rc: Rect) -> Vec<Rect> {
-        let (top, bottom) = (rc.y + 54.0, rc.bottom() - FOOT - 6.0);
-        let (cw, rh) = ((rc.w - 2.0 * PAD) / 4.0, (bottom - top) / 3.0);
-        (0..12).map(|i| Rect::new(rc.x + PAD + (i % 4) as f32 * cw + 3.0, top + (i / 4) as f32 * rh + 3.0, cw - 6.0, rh - 6.0)).collect()
+    /// Behind the title: up to the buttons, as in Windows' own. (`off`: three of them.)
+    fn cal_title_rect(rc: Rect, off: bool) -> Rect {
+        Rect::new(EDGE / 2.0, (HEADER - win::BUTTON) / 2.0, Self::cal_button(rc, if off { 2 } else { 1 }).x - 4.0 - EDGE / 2.0, win::BUTTON)
     }
 
-    /// The months of a year, or a dozen years (the decade and one either side), to jump to:
-    /// `val` the year or the decade.
-    fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, val: i64) -> r::R<()> {
+    /// The cell of a month or year: `row` below the first one to see, the `col`th of four.
+    fn pick_cell(rc: Rect, row: f32, col: i64) -> Rect {
+        let body = Self::cal_body_rect(rc);
+        let (cw, rh) = ((body.w - 2.0 * SIDE) / 4.0, body.h / ROWS as f32);
+        Rect::new(body.x + SIDE + col as f32 * cw, body.y + row * rh, cw, rh)
+    }
+
+    /// The months of a year, or the years of a decade, and those after (and before) them, to jump to,
+    /// scrolled to year (or decade) `pos`: one long strip, as the days are.
+    #[allow(clippy::too_many_arguments)]
+    fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, pos: f64) -> r::R<()> {
         let n = data::now_in("");
-        let ((vy, vm), _) = self.cal_view(w.id);
-        for (i, cell) in self.pick_cells(rc).into_iter().enumerate() {
-            let base = if mode == 1 { val as i32 } else { val as i32 * 10 };
-            let (text, now, shown, ours) = if mode == 1 {
-                let m = i as u32 + 1;
-                let name: String = data::month_name(m).chars().take(3).collect();
-                (name, (base, m) == (n.y, n.mo), (base, m) == (vy, vm), true)
-            } else {
-                let y = base - 1 + i as i32;
-                (y.to_string(), y == n.y, y == vy, (base..base + 10).contains(&y))
-            };
-            let pick = if mode == 1 { i as i32 + 1 } else { base - 1 + i as i32 };
-            let rad = 4.0;
-            let mut tc = if ours { look.fg } else { look.fg2 };
-            let hot = self.widget_hot(w.id, Part::Pick(pick));
-            if now {
-                r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, look.accent)?;
-                tc = look.on_accent;
-            } else if shown {
-                r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, alpha(look.fg, 0.13))?;
-            } else if hot > 0.0 {
-                r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, alpha(look.fg, 0.06 * hot))?;
+        let now = if mode == 1 { n.y as i64 * 12 + n.mo as i64 - 1 } else { n.y as i64 };
+        let (k, f) = (pos.floor() as i64, pos - pos.floor());
+        let start = first_row(mode, k);
+        let down = (f * (first_row(mode, k + 1) - start) as f64) as f32;
+        let (sf, moving) = (smooth(f), f > 0.0005);
+        let rows = || {
+            let r0 = down.floor() as i64;
+            for row in r0..r0 + ROWS + i64::from(moving) {
+                for col in 0..4 {
+                    let at = strip_at(mode, (start + row) * 4 + col);
+                    let (text, of) = if mode == 1 { (data::month_name(month_of(at).1).chars().take(3).collect(), at.div_euclid(12)) } else { (at.to_string(), at.div_euclid(10)) };
+                    let cell = Self::pick_cell(rc, row as f32 - down, col);
+                    let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
+                    let rad = cell.h.min(cell.w) / 2.0 - 3.0;
+                    let ours = if of == k { 1.0 - sf } else if of == k + 1 { sf } else { 0.0 };
+                    let mut tc = mix(win::faint(look.light), look.fg, ours);
+                    let hot = self.widget_hot(w.id, Part::Pick(at as i32));
+                    if at == now {
+                        dc.fill(r::Shape::Circle(cx, cy, rad), look.accent)?;
+                        tc = look.on_accent;
+                    } else if hot > 0.0 {
+                        dc.fill(r::Shape::Circle(cx, cy, rad), alpha(win::subtle(look.light), hot))?;
+                    }
+                    self.win_text(dc, &text, Type::Body, cx, cy, 0.5, cell.w, tc)?;
+                }
             }
-            self.win_text(dc, &text, Type::Body, cell.x + cell.w / 2.0, cell.y + cell.h / 2.0, 0.5, cell.w, tc)?;
-        }
-        Ok(())
+            Ok(())
+        };
+        if moving { super::gfx::cut_off(dc, Self::cal_body_rect(rc), rows) } else { rows() }
     }
 
     pub(super) fn calendar_month(&mut self, id: u32, by: i32) {
@@ -471,22 +487,24 @@ impl App {
             Some((old, t0)) => (old, (t0.elapsed().as_secs_f32() / PICK_S).min(1.0)),
             None => (sel, 1.0),
         };
-        let red_days = on(w, "red", true);
+        let red_days = on(w, "red", false);
         for (at, z) in self.week_cells(rc, today) {
             let (y, m, d) = cal::date(z);
             let (cx, cy, wd) = (at.x + at.w / 2.0, at.y + 36.0, cal::weekday(y, m, d));
             let items = self.day_items(z);
             let red = red_days && (wd == 6 || items.iter().any(|it| it.off));
-            self.win_text(dc, &data::day_name(wd, true), Type::Caption, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { alpha(look.red, 0.85) } else { look.fg2 })?;
+            self.win_text(dc, &data::day_name(wd, true), Type::Label, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { look.red } else { look.fg })?;
             let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
-            let picked: f32 = if sel == Some(z) { 1.0 } else { 0.0 };
             if z == today {
                 disc(DAY, look.accent)?;
             } else {
-                disc(DAY, alpha(look.fg, (0.13 * picked).max(0.06 * self.widget_hot(w.id, Part::Day(z)))))?;
+                disc(DAY, alpha(win::subtle(look.light), self.widget_hot(w.id, Part::Day(z))))?;
             }
-            let ink = if z == today { look.on_accent } else if red { look.red } else { look.fg };
-            self.text(dc, &d.to_string(), Face::Text, 14.0, if z == today { 600 } else { 400 }, cx, cy + 5.0, 0.5, at.w, ink)?;
+            let mut ink = if z == today { look.on_accent } else if red { look.red } else { look.fg };
+            if sel == Some(z) {
+                ink = self.cal_ring(dc, cx, cy, DAY, z == today, look)?;
+            }
+            self.win_text(dc, &d.to_string(), Type::Body, cx, cy, 0.5, at.w, ink)?;
             // (What is on it: a dot, as in the month. Today's is on a card already.)
             if let Some(it) = items.iter().find(|it| !it.holiday).or(items.first()).filter(|_| z != today) {
                 r::fill_round(dc, r::rect(cx - 2.0, cy + DAY - 5.0, 4.0, 4.0), 2.0, if it.holiday { look.red } else { look.accent })?;
@@ -537,8 +555,10 @@ impl App {
         let pos = anim.map(|a| a.scroll.now()).unwrap_or(s.val as f64);
         let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32() / ZOOM_S)).filter(|z| z.2 < 1.0);
         // The title (opens the year's months), and the arrows to the months before and after.
-        let tw = self.win_width(&Self::cal_title_of(s.mode, s.val as i64), Type::Strong);
-        self.win_row(dc, Self::cal_title_rect(tw), self.widget_hot(w.id, Part::Title), false, look)?;
+        // (Farther out than the years there is nothing: that title is not a button.)
+        if s.mode < 2 {
+            self.win_row(dc, Self::cal_title_rect(rc, s.off), self.widget_hot(w.id, Part::Title), false, look)?;
+        }
         match zoom {
             Some((m, p, t)) => {
                 // (The one before goes first, then the new one comes: never both at once.)
@@ -549,14 +569,16 @@ impl App {
             }
             None => self.cal_title_at(dc, rc, look, s.mode, pos, 1.0, 0.0)?,
         }
-        for (i, part, icon) in [(1, Part::Prev, &icons::CHEVRON_UP), (0, Part::Next, &icons::CHEVRON_DOWN)] {
-            self.win_button(dc, win::head_button(rc, i), icon, self.widget_hot(w.id, part), false, look)?;
+        for (i, part, icon) in [(1, Part::Prev, &icons::CARET_UP), (0, Part::Next, &icons::CARET_DOWN)] {
+            let (at, hot) = (Self::cal_button(rc, i), self.widget_hot(w.id, part));
+            self.win_row(dc, at, hot, false, look)?;
+            self.icon(dc, icon, at.x + at.w / 2.0, at.y + at.h / 2.0, mix(win::strong(look.light), look.fg2, hot))?;
         }
         // Back to today: comes and goes.
         let te = if moves { ease_out(self.anim_t(w.id, "cal_today")) } else { 1.0 };
         let te = if s.off { te } else { 1.0 - te };
         if te > 0.0 {
-            let at = win::head_button(rc, 2);
+            let at = Self::cal_button(rc, 2);
             let hot = if s.off { self.widget_hot(w.id, Part::Today) } else { 0.0 };
             self.coming_in(dc, at, te, 0.0, 0.0, || self.win_button(dc, at, &icons::TODAY, hot, false, look))?;
         }
@@ -569,17 +591,16 @@ impl App {
                 let q = if out { e } else { 1.0 - e };
                 let ((fm, fp), (cm, cp)) = if out { ((m, p), (s.mode, pos)) } else { ((s.mode, pos), (m, p)) };
                 // The finer one's place among the coarser one's.
+                let first = first_row(cm, cp.round() as i64) * 4;
                 let cell = match (fm, cm) {
-                    (0, 1) => (fp.round() as i64).rem_euclid(12),
-                    (1, 2) => fp.round() as i64 - (cp.round() as i64 * 10 - 1),
+                    (0, 1) => fp.round() as i64 - first,
+                    (1, 2) => fp.round() as i64 - strip_at(2, first),
                     // (From the years straight back to today.)
                     _ => -1,
                 };
-                let body = self.cal_body_rect(rc);
-                let (ax, ay) = match self.pick_cells(rc).get(cell.max(0) as usize).filter(|_| cell >= 0) {
-                    Some(c) => (c.x + c.w / 2.0, c.y + c.h / 2.0),
-                    None => (body.x + body.w / 2.0, body.y + body.h / 2.0),
-                };
+                let body = Self::cal_body_rect(rc);
+                let c = if (0..ROWS * 4).contains(&cell) { Self::pick_cell(rc, (cell / 4) as f32, cell % 4) } else { body };
+                let (ax, ay) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
                 // (The one going is all but gone before the one coming shows.)
                 let (going, coming) = (1.0 - smooth((t / 0.3) as f64), smooth(((t - 0.14) / 0.42) as f64));
                 let (ca, fa) = if out { (coming, going) } else { (going, coming) };
@@ -603,8 +624,8 @@ impl App {
     }
 
     /// Between the title and the foot.
-    fn cal_body_rect(&self, rc: Rect) -> Rect {
-        Rect::new(rc.x, rc.y + 48.0, rc.w, rc.h - 48.0 - FOOT)
+    fn cal_body_rect(rc: Rect) -> Rect {
+        Rect::new(rc.x, rc.y + HEADER, rc.w, rc.h - HEADER - FOOT)
     }
 
     /// The title `pos` along its months (years, decades): between two, one goes as the other
@@ -620,7 +641,7 @@ impl App {
             let ta = smooth(near * 1.7 - 0.7) * a;
             if ta > 0.004 {
                 let t = Self::cal_title_of(mode, i as i64);
-                self.win_text(dc, &t, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0 + d * 18.0 + dy, 0.0, rc.w - PAD - BUTTONS, alpha(look.fg, ta))?;
+                self.win_text(dc, &t, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0 + d * 18.0 + dy, 0.0, Self::cal_button(rc, 2).x - 4.0 - PAD, if mode == 2 { let c = win::faint(look.light); alpha(c, ta) } else { alpha(look.fg, ta) })?;
             }
         }
         Ok(())
@@ -632,17 +653,7 @@ impl App {
         if mode == 0 {
             return self.cal_days(dc, w, rc, look, today, pos);
         }
-        let (k, f) = (pos.floor(), (pos - pos.floor()) as f32);
-        if f < 0.001 {
-            return self.cal_pick_view(dc, w, rc, look, mode, k as i64);
-        }
-        let body = self.cal_body_rect(rc);
-        super::gfx::cut_off(dc, body, || {
-            for i in 0..2 {
-                r::translated(dc, 0.0, (i as f32 - f) * body.h, || self.cal_pick_view(dc, w, rc, look, mode, k as i64 + i))?;
-            }
-            Ok(())
-        })
+        self.cal_pick_view(dc, w, rc, look, mode, pos)
     }
 
     /// The days, scrolled to month `pos`: the weeks from that month's first on, those of the month
@@ -650,11 +661,11 @@ impl App {
     fn cal_days(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, pos: f64) -> r::R<()> {
         let sunday_first = self.sunday_first();
         let (x0, top, cw, rh) = self.grid_geom(w, rc);
-        let red_days = on(w, "red", true);
+        let red_days = on(w, "red", false);
         for i in 0..7u32 {
             let wd = if sunday_first { (i + 6) % 7 } else { i };
-            let c = if red_days && wd == 6 { alpha(look.red, 0.85) } else { look.fg2 };
-            self.win_text(dc, &data::day_name(wd, true), Type::Caption, x0 + (i as f32 + 0.5) * cw, rc.y + 60.0, 0.5, cw, c)?;
+            let c = if red_days && wd == 6 { look.red } else { look.fg };
+            self.win_text(dc, &data::day_name(wd, true), Type::Label, x0 + (i as f32 + 0.5) * cw, rc.y + 60.0, 0.5, cw, c)?;
         }
         // From month `k` on to the next, `f` of the way: that many rows down.
         let k = pos.floor() as i64;
@@ -668,7 +679,7 @@ impl App {
         let sf = smooth(f);
         let sel = self.cal_view(w.id).1;
         let weeks = on(w, "weeks", false);
-        let rad = (cw.min(rh) / 2.0 - 2.5).max(8.0);
+        let rad = (cw.min(rh) / 2.0 - 1.0).max(8.0);
         let moving = f > 0.0005;
         let rows = || {
             let r0 = down.floor() as i64;
@@ -677,7 +688,7 @@ impl App {
                 if weeks {
                     // (The ISO week of the row's Thursday.)
                     let thu = start + row * 7 + if sunday_first { 4 } else { 3 };
-                    self.win_text(dc, &cal::iso_week(thu).to_string(), Type::Caption, x0 - 14.0, cy, 0.5, 24.0, look.fg3)?;
+                    self.win_text(dc, &cal::iso_week(thu).to_string(), Type::Caption, x0 - 10.0, cy, 0.5, 24.0, look.fg3)?;
                 }
                 for col in 0..7 {
                     let z = start + row * 7 + col;
@@ -690,20 +701,19 @@ impl App {
                     let off = cal::weekday(dy, dm, dd) == 6 || items.iter().any(|it| it.off);
                     let is_today = z == today;
                     let full = if red_days && off { look.red } else { look.fg };
-                    // (Days of the months around it as in WinUI's calendar: the second text color.)
-                    let mut tc = mix(look.fg2, full, ours);
+                    let mut tc = mix(win::faint(look.light), full, ours);
                     let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
                     let hot = self.widget_hot(w.id, Part::Day(z));
                     if is_today {
                         disc(rad, look.accent)?;
                         tc = look.on_accent;
-                    } else if sel == Some(z) {
-                        // (At once, as in Windows' own.)
-                        disc(rad, alpha(look.fg, 0.13))?;
                     } else if hot > 0.0 {
-                        disc(rad, alpha(look.fg, 0.06 * hot))?;
+                        disc(rad, alpha(win::subtle(look.light), hot))?;
                     }
-                    self.text(dc, &dd.to_string(), Face::Text, 14.0, if is_today { 600 } else { 400 }, cx, cy + 5.0, 0.5, cw, tc)?;
+                    if sel == Some(z) {
+                        tc = self.cal_ring(dc, cx, cy, rad, is_today, look)?;
+                    }
+                    self.win_text(dc, &dd.to_string(), Type::Body, cx, cy, 0.5, cw, tc)?;
                     // A dot for events (accent) and holidays (red).
                     let ev = items.iter().any(|it| !it.holiday);
                     let hol = items.iter().any(|it| it.holiday);
@@ -725,6 +735,14 @@ impl App {
         } else {
             rows()
         }
+    }
+
+    /// Around the day picked, as in WinUI's calendar: a line in the accent color (inside today's circle in
+    /// the color on that). The color of its number.
+    fn cal_ring(&self, dc: &Dc, cx: f32, cy: f32, rad: f32, today: bool, look: &Look) -> r::R<Color> {
+        let c = if today { look.on_accent } else { look.accent };
+        dc.stroke(r::Shape::Circle(cx, cy, rad - if today { 2.5 } else { 0.5 }), c, 1.0, None)?;
+        Ok(c)
     }
 
     /// The picked day (or today) at the bottom: what is on it. `was`: the day picked before that,
@@ -810,6 +828,18 @@ mod tests {
         assert_eq!(s.at(0.0), 400.0 - FAR);
         let s = Scroll::rest(400.0).toward(0.0, FAR, 0.0);
         assert_eq!(s.at(0.0), FAR);
+    }
+
+    #[test]
+    fn a_year_or_decade_shows_all_of_itself() {
+        for y in 1990..2060 {
+            assert_eq!(strip_at(1, first_row(1, y) * 4), y * 12);
+        }
+        for d in 190..210 {
+            let first = strip_at(2, first_row(2, d) * 4);
+            assert!((d * 10 - 3..=d * 10).contains(&first) && first + ROWS * 4 > d * 10 + 9, "{d}: {first}");
+        }
+        assert_eq!(strip_at(2, first_row(2, 202) * 4), 2018);
     }
 
     #[test]

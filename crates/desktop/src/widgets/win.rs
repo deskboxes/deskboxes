@@ -31,6 +31,8 @@ pub const BUTTON: f32 = 32.0;
 pub enum Type {
     /// 12 regular: the header, and what is said about something.
     Caption,
+    /// 12 semibold: what is over a column.
+    Label,
     /// 14 regular: nearly everything.
     Body,
     /// 14 semibold: the title of what is under it.
@@ -45,6 +47,7 @@ impl Type {
     fn font(self) -> (Face, f32, i32) {
         match self {
             Type::Caption => (Face::Small, 12.0, 400),
+            Type::Label => (Face::Small, 12.0, 600),
             Type::Body => (Face::Text, 14.0, 400),
             Type::Strong => (Face::Text, 14.0, 600),
             Type::Subtitle => (Face::Display, 20.0, 600),
@@ -70,6 +73,11 @@ fn on(light: bool, dark: (u8, f32), bright: (u8, f32)) -> Color {
 /// Text, second and third (`TextFillColorPrimary`, `Secondary`, `Tertiary`).
 pub fn text_colors(light: bool) -> [Color; 3] {
     [on(light, (255, 1.0), (0, 0.894)), on(light, (255, 0.773), (0, 0.62)), on(light, (255, 0.529), (0, 0.447))]
+}
+
+/// `TextFillColorDisabled`: also the days of the months around the one shown.
+pub fn faint(light: bool) -> Color {
+    on(light, (255, 0.365), (0, 0.361))
 }
 
 /// `ControlFillColorDefault`, `Secondary` and the line around it: a button at rest, pointed at.

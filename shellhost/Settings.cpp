@@ -1881,7 +1881,7 @@ namespace dbx
             else if (kind == L"calendar")
             {
                 Need need(!month, NeedPick(L"wSize", Str(L"wSizeL")));
-                x += Card(L"&#xE790;", Str(L"wRed"), L"", Toggle(p + L"Red", flag(L"redDays", true)));
+                x += Card(L"&#xE790;", Str(L"wRed"), L"", Toggle(p + L"Red", flag(L"redDays", false)));
             }
             else if (photos)
             {
