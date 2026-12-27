@@ -20,7 +20,7 @@ ICONS = {
     "MUSIC": "music_note_2_20_regular", "NEXT": "next_20_filled", "NOTE": "note_20_regular", "OPTIONS": "options_20_regular", "PAUSE": "pause_20_filled", "PEN": "pen_20_regular", "PHONE": "phone_20_regular",
     "PIN": "pin_20_regular", "PIN_ON": "pin_20_filled", "PLAY": "play_20_filled", "PREVIOUS": "previous_20_filled", "PULSE": "desktop_pulse_20_regular", "REFRESH": "arrow_clockwise_20_regular", "REPEAT": "arrow_repeat_all_16_regular",
     "SEARCH": "search_20_regular", "SPARKLE": "sparkle_20_regular", "SPEAKER_0": "speaker_0_20_regular", "SPEAKER_1": "speaker_1_20_regular", "SPEAKER_2": "speaker_2_20_regular", "SPEAKER_BOX": "speaker_box_20_regular",
-    "SPEAKER_MUTE": "speaker_mute_20_regular", "TASKS": "task_list_ltr_20_regular", "TODAY": "calendar_today_20_regular", "USB_STICK": "usb_stick_20_regular", "WARNING": "warning_20_regular", "WATCH": "smartwatch_20_regular", "BATTERY_LOW": "battery_warning_20_regular",
+    "SPEAKER_MUTE": "speaker_mute_20_regular", "TASKS": "task_list_ltr_20_regular", "USB_STICK": "usb_stick_20_regular", "WARNING": "warning_20_regular", "WATCH": "smartwatch_20_regular", "BATTERY_LOW": "battery_warning_20_regular",
 }
 # In the order of `Sky` in widgets/weather.rs.
 WEATHER = [f"weather_{n}_20_regular" for n in ("sunny", "partly_cloudy_day", "cloudy", "fog", "drizzle", "rain", "snow", "thunderstorm")]

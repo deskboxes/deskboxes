@@ -231,11 +231,11 @@ impl App {
         let off = self.cal_off_today(w.id);
         let mut v = vec![(Self::cal_button(rc, 1), Part::Prev), (Self::cal_button(rc, 0), Part::Next)];
         if off {
-            v.push((Self::cal_button(rc, 2), Part::Today));
+            v.push((self.cal_today_rect(rc), Part::Today));
         }
         let s = self.cal_shown(w.id);
         if s.mode < 2 {
-            v.push((Self::cal_title_rect(rc, off), Part::Title));
+            v.push((self.cal_title_rect(rc, off), Part::Title));
         }
         if s.mode > 0 {
             let first = first_row(s.mode, s.val as i64) * 4;
@@ -358,14 +358,25 @@ impl App {
         self.wid.cal_pick.contains_key(&id) || (y, m) != (n.y, n.mo)
     }
 
-    /// Its button `i` from the right: next, previous, today.
+    /// Its button `i` from the right: next, previous.
     fn cal_button(rc: Rect, i: usize) -> Rect {
         Rect::new(rc.w - 40.0 - 40.0 * i as f32, (HEADER - win::BUTTON) / 2.0, win::BUTTON, win::BUTTON)
     }
 
-    /// Behind the title: up to the buttons, as in Windows' own. (`off`: three of them.)
-    fn cal_title_rect(rc: Rect, off: bool) -> Rect {
-        Rect::new(EDGE / 2.0, (HEADER - win::BUTTON) / 2.0, Self::cal_button(rc, if off { 2 } else { 1 }).x - 4.0 - EDGE / 2.0, win::BUTTON)
+    /// The button back to today, before them: a word, as no icon this small says that.
+    fn cal_today_rect(&self, rc: Rect) -> Rect {
+        let (next, w) = (Self::cal_button(rc, 1), self.win_button_w(self.today_word()));
+        Rect::new(next.x - 4.0 - w, next.y, w, next.h)
+    }
+
+    fn today_word(&self) -> &'static str {
+        deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WToday)
+    }
+
+    /// Behind the title: up to the buttons, as in Windows' own. (`off`: the one back to today is there.)
+    fn cal_title_rect(&self, rc: Rect, off: bool) -> Rect {
+        let to = if off { self.cal_today_rect(rc) } else { Self::cal_button(rc, 1) };
+        Rect::new(EDGE / 2.0, (HEADER - win::BUTTON) / 2.0, to.x - 4.0 - EDGE / 2.0, win::BUTTON)
     }
 
     /// The cell of a month or year: `row` below the first one to see, the `col`th of four.
@@ -557,7 +568,7 @@ impl App {
         // The title (opens the year's months), and the arrows to the months before and after.
         // (Farther out than the years there is nothing: that title is not a button.)
         if s.mode < 2 {
-            self.win_row(dc, Self::cal_title_rect(rc, s.off), self.widget_hot(w.id, Part::Title), false, look)?;
+            self.win_row(dc, self.cal_title_rect(rc, s.off), self.widget_hot(w.id, Part::Title), false, look)?;
         }
         match zoom {
             Some((m, p, t)) => {
@@ -578,9 +589,12 @@ impl App {
         let te = if moves { ease_out(self.anim_t(w.id, "cal_today")) } else { 1.0 };
         let te = if s.off { te } else { 1.0 - te };
         if te > 0.0 {
-            let at = Self::cal_button(rc, 2);
+            let at = self.cal_today_rect(rc);
             let hot = if s.off { self.widget_hot(w.id, Part::Today) } else { 0.0 };
-            self.coming_in(dc, at, te, 0.0, 0.0, || self.win_button(dc, at, &icons::TODAY, hot, false, look))?;
+            self.coming_in(dc, at, te, 0.0, 0.0, || {
+                self.win_row(dc, at, hot, false, look)?;
+                self.win_text(dc, self.today_word(), Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w, mix(look.fg2, look.fg, hot)).map(|_| ())
+            })?;
         }
         match zoom {
             None => self.cal_body(dc, w, rc, look, today, s.mode, pos)?,
@@ -641,7 +655,7 @@ impl App {
             let ta = smooth(near * 1.7 - 0.7) * a;
             if ta > 0.004 {
                 let t = Self::cal_title_of(mode, i as i64);
-                self.win_text(dc, &t, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0 + d * 18.0 + dy, 0.0, Self::cal_button(rc, 2).x - 4.0 - PAD, if mode == 2 { let c = win::faint(look.light); alpha(c, ta) } else { alpha(look.fg, ta) })?;
+                self.win_text(dc, &t, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0 + d * 18.0 + dy, 0.0, self.cal_today_rect(rc).x - 4.0 - PAD, if mode == 2 { let c = win::faint(look.light); alpha(c, ta) } else { alpha(look.fg, ta) })?;
             }
         }
         Ok(())
