@@ -17,6 +17,7 @@
 #include <dwmapi.h>
 #include "AccentKeys.h"
 #include "NeutralKeys.h"
+#include "WeatherIcons.h"
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -458,6 +459,12 @@ namespace dbx
                         L"</Path.Fill></Path><Path Fill=\"White\" Data=\"F1 M12.546 13.909a.637 .637 0 0 0 0 1.272h3.636a.637 .637 0 1 0 0 -1.272zM8.462 9.23a.637 .637 0 0 0 -1.106 .631l1.272 2.224 -1.266 2.136a.636 .636 0 1 0 1.095 .649l1.454 -2.455a.64 .64 0 0 0 .005 -.64z\"/></Canvas></Canvas></Viewbox>";
         }
 
+        // A weather's icon (as `kWeathers`) as a card's. (Drawn with a margin, a glyph has none: larger by it.)
+        std::wstring WeatherIcon(size_t weather)
+        {
+            return L"<Path Width=\"20\" Height=\"20\" Margin=\"2,0,4,0\" VerticalAlignment=\"Center\" AutomationProperties.AccessibilityView=\"Raw\" Fill=\"{ThemeResource TextFillColorPrimaryBrush}\" Data=\"" + std::wstring(kWeatherIcons[weather]) + L"\"><Path.RenderTransform><ScaleTransform ScaleX=\"1.25\" ScaleY=\"1.25\" CenterX=\"10\" CenterY=\"10\"/></Path.RenderTransform></Path>";
+        }
+
         std::wstring Section(const std::wstring& title)
         {
             if (g.indexing) g.index.push_back({ g.indexPage, Unesc(title), L"", false, g.indexGroup, g.indexWidget });
@@ -715,6 +722,9 @@ namespace dbx
                    (showOpacity ? Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(prefix + L"Opacity", 1.0 - opacity, 1.0 - def.GetNamedNumber(L"opacity", 0.6))) : std::wstring{}) +
                    (showBlur ? blur() : std::wstring{});
         }
+
+        // The weathers that can each have a look of their own (`REAL` in widgets/weather.rs).
+        constexpr const wchar_t* kWeathers[] = { L"lookClear", L"lookPartly", L"lookCloudy", L"lookFog", L"lookDrizzle", L"lookRain", L"lookSnow", L"lookStorm" };
 
         // Windows' own Mica or Acrylic, or glass of the user's transparency and blur. `own`: whether there are
         // sliders for that here (else it is only listed while it is that).
@@ -1615,6 +1625,10 @@ namespace dbx
             const bool playback = media && opt(L"controls") != L"none";
             const bool progress = media && flag(L"progress", true);
             const bool month = kind == L"calendar" && size == L"l";
+            // Whether some weather is a realistic sky, and whether some is not.
+            const bool each = opt(L"look") == L"each";
+            const bool skies = opt(L"look") == L"real" || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k) == L"real"; }));
+            const bool plain = opt(L"look").empty() || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k).empty(); }));
             const bool disk = kind == L"system" && size != L"s";
             auto panelStyle = o.GetNamedObject(L"style", JsonObject());
             const double opacity = panelStyle.GetNamedNumber(L"opacity", 0.6);
@@ -1653,10 +1667,11 @@ namespace dbx
                     x += Card(L"&#xE9CA;", Str(L"wUnits"), L"", Combo(p + L"Units", opt(L"units"), { { L"", Fill(Str(L"wUnitsAuto"), L"{u}", u == L"f" ? L"&#x00B0;F" : L"&#x00B0;C") }, { L"c", Str(L"wUnitsC") }, { L"f", Str(L"wUnitsF") } }));
                     // (The large one always has the days, under the hours or the details.)
                     Need need(size == L"s", NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
+                    const std::wstring detail = o.GetNamedString(L"detail", L"hours").c_str();
                     if (size != L"l")
-                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", opt(L"detail"), { { L"", Str(L"wDetailHours") }, { L"daily", Str(L"wDetailDays") }, { L"details", Str(L"wDetailMore") } }));
+                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", detail, { { L"daily", Str(L"wDetailDays") }, { L"hours", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
                     else
-                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", opt(L"detail") == L"details" ? L"details" : L"", { { L"", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
+                        x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", detail == L"details" ? L"details" : L"hours", { { L"hours", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
                 }
                 else if (kind == L"photos")
                 {
@@ -1819,6 +1834,16 @@ namespace dbx
                     x += Card(L"&#xE8E3;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"left", Str(L"wAlignLeft") }, { L"", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
                 }
             }
+            else if (kind == L"weather")
+            {
+                const std::wstring look = opt(L"look");
+                auto head = Card(L"&#xE753;", Str(L"wWxLook"), L"", Combo(p + L"WxLook", look, { { L"", Str(L"colorAuto") }, { L"real", Str(L"wWxReal") }, { L"each", Str(L"wWxEach") } }));
+                std::wstring picks;
+                if (each || g.indexing)
+                    for (size_t i = 0; i < std::size(kWeathers); i++)
+                        picks += Card(WeatherIcon(i), Str((std::wstring(L"wWx_") + kWeathers[i]).c_str()), L"", Combo(p + kWeathers[i], opt(kWeathers[i]), { { L"", Str(L"colorAuto") }, { L"real", Str(L"wWxReal") } }));
+                x += picks.empty() ? std::move(head) : WithOptions(std::move(head), std::move(picks));
+            }
             else if (kind == L"calendar")
             {
                 Need need(!month, NeedPick(L"wSize", Str(L"wSizeL")));
@@ -1870,9 +1895,12 @@ namespace dbx
                 }
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
                 if (kind == L"weather")
+                {
+                    Need need(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
                     x += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
                               Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid",
                                     { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
+                }
                 const bool dialAccent = analog && (flag(L"seconds", true) || opt(L"marks") != L"none" || accentGlass);
                 // (The others have nothing in it.)
                 if (kind == L"calendar" || kind == L"clock" || kind == L"todo" || media)
@@ -1900,10 +1928,11 @@ namespace dbx
                     if (kind == L"weather")
                     {
                         surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
+                        Need real(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
                         surface += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
                     }
                     // (Its color shows where neither the sky nor the cover is over it.)
-                    std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
+                    std::wstring colorNeeds = kind == L"weather" && !plain && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
                     if (media)
                     {
                         const std::wstring mode = opt(L"artbackdrop");
@@ -6403,6 +6432,9 @@ namespace dbx
                                       P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" },
                                       P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
+            OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });
+            for (const wchar_t* k : kWeathers)
+                OnCombo(root, p + k, [id, key = std::wstring(L"opt.") + k](std::wstring v) { Send(L"widget", id, key.c_str(), JsonValue::CreateStringValue(v)); });
             for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
                 WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             // (Automatic until set: a reset makes them so again.)

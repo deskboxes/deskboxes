@@ -1,6 +1,7 @@
 //! Current conditions, hourly and daily forecasts, and their compact symbols.
-//! The atmospheric background is drawn in `scene`.
+//! Drawn as Microsoft's own weather widget (`card`), or over a sky that moves (`scene`, "Realistic").
 
+mod card;
 mod scene;
 mod snow;
 pub(super) use snow::SnowCache;
@@ -20,6 +21,29 @@ use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 
 pub(super) fn colors(w: &Widget) -> bool {
     on(w, "sky", true)
+}
+
+/// Which weathers have the realistic look where each is picked (option "look" = "each"), in `Sky`'s order.
+pub(super) const REAL: [&str; 8] = ["lookClear", "lookPartly", "lookCloudy", "lookFog", "lookDrizzle", "lookRain", "lookSnow", "lookStorm"];
+
+/// Whether weather `code` is shown as a realistic sky.
+fn real_for(w: &Widget, code: u32) -> bool {
+    match w.opt("look") {
+        "real" => true,
+        "each" => w.opt(REAL[sky(code) as usize]) == "real",
+        _ => false,
+    }
+}
+
+/// What a medium or large one shows besides now: "hours", "daily" or "details". Until it is chosen the
+/// days, as Microsoft's; under a realistic sky the hours.
+pub(super) fn detail(w: &Widget, real: bool) -> &'static str {
+    match w.opt("detail") {
+        "details" => "details",
+        "daily" => "daily",
+        "" if !real => "daily",
+        _ => "hours",
+    }
 }
 
 /// The weather's key (where and in what units) and its place, if it has one.
@@ -111,6 +135,19 @@ fn icon_of(code: u32, day: bool) -> Icon {
         71..=77 | 85 | 86 => Icon::Snow,
         95..=99 => Icon::Storm,
         _ => Icon::Cloudy,
+    }
+}
+
+/// White clouds in blue-gray, as Windows' are on light: there white is not seen. What has a color keeps it.
+fn on_light(bgra: &mut [u8]) {
+    for p in bgra.chunks_exact_mut(4).filter(|p| p[3] > 0) {
+        let (lo, hi) = (p[..3].iter().min().copied().unwrap_or(0), p[..3].iter().max().copied().unwrap_or(0));
+        // (Premultiplied: against its own opacity.)
+        let (pale, bright) = (1.0 - f32::from(hi - lo) / f32::from(hi.max(1)), f32::from(hi) / f32::from(p[3]));
+        let k = ((pale - 0.6) / 0.25).clamp(0.0, 1.0) * ((bright - 0.55) / 0.25).clamp(0.0, 1.0);
+        for (c, shade) in p.iter_mut().zip([0.87f32, 0.77, 0.68]) {
+            *c = (f32::from(*c) * (1.0 + (shade - 1.0) * k)).round() as u8;
+        }
     }
 }
 
@@ -229,8 +266,13 @@ impl App {
         }
     }
 
+    /// Whether it is a realistic sky now (none known yet: as it will be where that does not depend on it).
+    pub(super) fn weather_real(&self, w: &Widget) -> bool {
+        self.weather_of(w).0.map_or(w.opt("look") == "real", |wx| real_for(w, Self::sky_of(w, wx).0))
+    }
+
     pub(super) fn weather_has_scene(&self, w: &Widget) -> bool {
-        bg_of(w) != Bg::None && (colors(w) || on(w, "effects", true)) && self.weather_of(w).0.is_some()
+        self.weather_real(w) && bg_of(w) != Bg::None && (colors(w) || on(w, "effects", true)) && self.weather_of(w).0.is_some()
     }
 
     /// What the sky is (code, day). (A layout's "testSky" = "code,day" stands in, for trying
@@ -241,7 +283,7 @@ impl App {
 
     /// Whether the weather moves: its effects on, it on glass, a place chosen, motion allowed.
     pub(super) fn weather_lives(&self, w: &Widget) -> bool {
-        w.kind == "weather" && bg_of(w) != Bg::None && on(w, "effects", true) && self.moves(w) && self.weather_of(w).0.is_some()
+        w.kind == "weather" && bg_of(w) != Bg::None && on(w, "effects", true) && self.moves(w) && self.weather_of(w).0.is_some() && self.weather_real(w)
     }
 
     /// Whether its weather needs every frame of the display (rain, snow, a storm falling).
@@ -281,11 +323,19 @@ impl App {
         }
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };
+            if !self.weather_real(w) {
+                self.weather_place(dc, w, rc.w - super::win::EDGE - super::win::TEXT, look)?;
+                self.icon(dc, &icons::LOCATION, super::win::ICON, super::win::HEADER / 2.0, look.fg)?;
+                return self.win_empty(dc, Rect::new(0.0, 28.0, rc.w, rc.h - 28.0), &icons::NONE, t, t2, look);
+            }
             draw_place(30.0, rc.w - 50.0)?;
             text.draw(t, Face::Text, 14.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
             text.draw(t2, Face::Text, 12.0, 400, rc.w / 2.0, rc.h / 2.0 + 24.0, 0.5, rc.w - 24.0, look.fg2)?;
             return Ok(());
         };
+        if !real_for(w, Self::sky_of(w, wx).0) {
+            return self.paint_weather_card(dc, w, rc, wx, look);
+        }
         let today = wx.days.first();
         let hl = today.map(|d| (deg(d.max), deg(d.min)));
         let (code, day) = Self::sky_of(w, wx);
@@ -343,7 +393,6 @@ impl App {
         let wet = !daily && wx.hours.iter().take(cols).any(|h| h.rain >= RAIN_FROM);
         let (icon_y, temp_y) = if wet { (118.0, 143.0) } else { (121.0, 148.0) };
         let cw = (rc.w - 2.0 * p) / 6.0;
-        let h24 = data::h24();
         for i in 0..cols {
             let cx = p + (i as f32 + 0.5) * cw;
             let e = step(0.12 + i as f32 * 0.07);
@@ -360,10 +409,8 @@ impl App {
                 let Some(h) = wx.hours.get(i) else { break };
                 let lab = if i == 0 {
                     deskboxes_i18n::t(l, deskboxes_i18n::S::WNow).to_string()
-                } else if h24 {
-                    format!("{:02}", h.h)
                 } else {
-                    format!("{}{}", if h.h % 12 == 0 { 12 } else { h.h % 12 }, if h.h < 12 { "a" } else { "p" })
+                    card::hour_label(h.h)
                 };
                 (lab, h.code, h.day, deg(h.temp), None)
             };
@@ -441,7 +488,7 @@ impl App {
 
     /// A chance of rain: blue, but on a colored sky as the other quiet text.
     fn rain_ink(&self, w: &Widget, look: &Look) -> Color {
-        if look.bg != Bg::None && (on(w, "effects", true) || colors(w)) {
+        if self.weather_real(w) && look.bg != Bg::None && (on(w, "effects", true) || colors(w)) {
             look.fg2
         } else if look.light {
             rgba(0x00, 0x5F, 0xB8, 1.0)
@@ -490,19 +537,24 @@ impl App {
     }
 
     /// Compact forecast symbol, centered on (cx, cy), about `s` across: Meteocons
-    /// (res/weather/icons, tools/art/meteocons.py), the same on light and dark.
+    /// (res/weather/icons, tools/art/meteocons.py); on light its clouds are shaded (`on_light`).
     #[allow(clippy::too_many_arguments)]
-    fn weather_icon(&self, dc: &Dc, code: u32, day: bool, cx: f32, cy: f32, s: f32, _look: &Look) -> r::R<()> {
+    fn weather_icon(&self, dc: &Dc, code: u32, day: bool, cx: f32, cy: f32, s: f32, look: &Look) -> r::R<()> {
         let kind = icon_of(code, day);
         // (The pictures fill their square; the drawn symbols they replace filled about 85 %.)
         let s = s * 0.9;
         let px = (s * self.scale).round().clamp(8.0, 512.0) as u32;
         let mut cache = self.wid.weather_icons.borrow_mut();
-        let b = match cache.get(&(kind as u8, px)) {
+        let key = (kind as u8 | if look.light { 0x80 } else { 0 }, px);
+        let b = match cache.get(&key) {
             Some(b) => b.clone(),
             None => {
-                let b = self.gpu.bitmap(&data::decode_bytes(ICONS[kind as usize], (px, px))?)?;
-                cache.insert((kind as u8, px), b.clone());
+                let mut image = data::decode_bytes(ICONS[kind as usize], (px, px))?;
+                if look.light {
+                    on_light(&mut image.bgra);
+                }
+                let b = self.gpu.bitmap(&image)?;
+                cache.insert(key, b.clone());
                 b
             }
         };
@@ -520,6 +572,31 @@ mod tests {
         let line = crate::draw::private_bar(16.0, 22.0, 70, 118.0);
         assert_eq!((line.x, line.y, line.w, line.h), (16.0, 19.0, 118.0, 6.0));
         assert_eq!(crate::draw::private_bar(16.0, 22.0, 1, 118.0).w, 14.0);
+    }
+
+    #[test]
+    fn clouds_are_shaded_on_light_and_the_sun_is_not() {
+        // (White, half see-through white, the sun, a dark raindrop.)
+        let mut px = [255, 255, 255, 255, 128, 128, 128, 128, 20, 180, 250, 255, 120, 60, 20, 255];
+        on_light(&mut px);
+        assert_eq!((&px[..3], px[3]), (&[222, 196, 173][..], 255));
+        assert!(px[4] < 128 && px[7] == 128);
+        assert_eq!(&px[8..], &[20, 180, 250, 255, 120, 60, 20, 255]);
+    }
+
+    #[test]
+    fn each_weather_can_have_its_own_look() {
+        let w = |o: &[(&str, &str)]| Widget { kind: "weather".into(), opts: o.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() };
+        let codes = [0, 2, 3, 45, 51, 61, 71, 95];
+        assert!(codes.iter().all(|c| !real_for(&w(&[]), *c) && real_for(&w(&[("look", "real")]), *c)));
+        for (i, key) in REAL.iter().enumerate() {
+            let one = w(&[("look", "each"), (key, "real")]);
+            assert!(codes.iter().enumerate().all(|(j, c)| real_for(&one, *c) == (i == j)), "{key}");
+            // (Picked, but not asked for.)
+            assert!(!real_for(&w(&[(key, "real")]), codes[i]));
+        }
+        assert_eq!((detail(&w(&[]), false), detail(&w(&[]), true), detail(&w(&[("detail", "hours")]), false)), ("daily", "hours", "hours"));
+        assert_eq!((detail(&w(&[("detail", "daily")]), true), detail(&w(&[("detail", "details")]), false)), ("daily", "details"));
     }
 
     #[test]

@@ -426,9 +426,14 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   the layout of Microsoft's guide for Windows widgets (a header 48 high, 16 at the edges, text from 44 on), icons
   from Fluent System Icons (`widgets/icons.rs`, made by `tools/art/fluent_icons.py`; filled only for what is on or
   plays). `win_text` takes one of Windows' text sizes (`Type`), `win_card`, `win_bar`, `win_row`, `win_switch` and
-  `win_empty` draw what several widgets have. The accent color is for what is on or chosen, never for words. The
-  weather's sky, a song's cover and paper notes stay as they were.
+  `win_empty` draw what several widgets have. The accent color is for what is on or chosen, never for words. A
+  realistic weather's sky, a song's cover and paper notes stay as they were.
   `accent_on`: the shade of the accent color Windows' controls have on dark and on light.
+- **Weather, two looks** (`widgets/weather.rs`): as Microsoft's own widget (`weather/card.rs`, the default), or a sky
+  that moves (`weather/scene.rs`, option `look` = `real`). With `look` = `each` every kind of weather has its own
+  (`REAL`: `lookClear` to `lookStorm`), so one widget changes between the two with the weather. `weather_real` says
+  which it is now; without a sky the widget is an ordinary one, on Mica, Acrylic or its own glass, with a color of
+  the weather over it (`wash`). On light the white clouds of the weather's symbols are shaded (`on_light`).
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
   composition surface drawn when something changes). A thread reads the file with WIC, `Windows.Data.Pdf`, as text
   (its first 96 KB) or through the shell's thumbnail; a file only in the cloud is not read. Nothing stays after it

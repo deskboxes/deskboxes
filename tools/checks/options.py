@@ -25,7 +25,7 @@ ZOOM, RED, PINK = 0.7, "#E03030", "#FF40C0"
 HIGH = {"ai": 204, "controls": 204, "screentime": 224, "github": 224, "photos": 224}
 ALL, ML, S, L, NO = "sml", "ml", "s", "l", ""
 GLASS, OWN = {"bg": "glass"}, {"bg": "glass", "material": "custom", "opacity": "0.6", "blur": "60"}
-SHEER, ANALOG, STICKY = {**OWN, "opacity": "0.3"}, {"face": "analog"}, {"notestyle": "sticky"}
+SHEER, ANALOG, STICKY, REAL = {**OWN, "opacity": "0.3"}, {"face": "analog"}, {"notestyle": "sticky"}, {"look": "real"}
 
 # What every widget with a panel has: (what it is with, the option, its value, the sizes it changes).
 PANEL = [({}, "font", "Georgia", ALL), ({}, "text", RED, ALL), ({}, "bg", "none", ALL), ({}, "radius", "24", ALL), ({}, "shadow", "0", ALL),
@@ -40,9 +40,11 @@ OPTIONS = {
                       (ANALOG, "weight", "bold", NO), (ANALOG, "align", "left", NO), (ANALOG, "accent", PINK, ALL), (ANALOG, "radius", "24", NO), (ANALOG, "text", RED, ALL), (ANALOG, "font", "Georgia", ALL),
                       ({**ANALOG, "date": "0"}, "font", "Georgia", NO), ({**ANALOG, "date": "0", "numbers": "1"}, "font", "Georgia", ALL), (ANALOG, "bg", "boxes", ALL), ({**ANALOG, **GLASS}, "color", "#204080", ALL), (ANALOG, "shadow", "0", ALL)],
     "calendar": PANEL + [({}, "accent", PINK, ALL), ({}, "weeks", "1", L), ({}, "red", "0", L)],
-    "weather": [o for o in PANEL if o[1] not in ("material", "color", "opacity", "blur")]
-               + [({}, "units", "f", L), ({}, "detail", "daily", "m"), ({}, "detail", "details", ML), ({}, "sky", "0", ALL), ({}, "effects", "0", ALL), ({}, "textstyle", "solid", ALL), (GLASS, "color", "#204080", NO), (GLASS, "opacity", "0.1", ALL),
-                  ({"sky": "0", **GLASS}, "color", "#204080", ALL), ({"sky": "0", **GLASS}, "material", "acrylic", ALL), ({"sky": "0", **OWN}, "opacity", "0.1", ALL), ({"sky": "0", **SHEER}, "blur", "5", ALL)],
+    "weather": PANEL + [({}, "look", "real", ALL), ({}, "look", "each", NO), ({"look": "each"}, "lookPartly", "real", ALL), ({"look": "each"}, "lookRain", "real", NO), ({}, "lookPartly", "real", NO),
+                        ({}, "detail", "hours", "m"), ({}, "detail", "details", ML), ({}, "sky", "0", ALL), ({}, "effects", "0", NO), ({}, "textstyle", "solid", NO)]
+               + [({**REAL, **b}, *o) for b, *o in PANEL if o[0] not in ("material", "color", "opacity", "blur")]
+               + [(REAL, "units", "f", L), (REAL, "detail", "daily", "m"), (REAL, "detail", "details", ML), (REAL, "sky", "0", ALL), (REAL, "effects", "0", ALL), (REAL, "textstyle", "solid", ALL), ({**REAL, **GLASS}, "color", "#204080", NO), ({**REAL, **GLASS}, "opacity", "0.1", ALL),
+                  ({"sky": "0", **REAL, **GLASS}, "color", "#204080", ALL), ({"sky": "0", **REAL, **GLASS}, "material", "acrylic", ALL), ({"sky": "0", **REAL, **OWN}, "opacity", "0.1", ALL), ({"sky": "0", **REAL, **SHEER}, "blur", "5", ALL)],
     "photos": [({}, "frame", "print", "sm"), ({}, "frame", "glass", "sm"), ({}, "radius", "24", "sm"), ({"frame": "print"}, "radius", "24", "sm"), ({"frame": "glass"}, "radius", "24", "sm"), ({}, "fit", "fit", "sm"), ({}, "caption", "1", "sm"), ({}, "shadow", "0", "sm")],
     "stocks": PANEL,
     "notes": PANEL + [({}, "title", "Trip", ALL), ({}, "notestyle", "sticky", ALL), ({}, "notestyle", "lined", ALL), ({}, "paper", "blue", NO), *[(STICKY, "paper", c, ALL) for c in ("orange", "pink", "purple", "blue", "green")],
@@ -171,8 +173,8 @@ def check(light, kinds):
     # (The canvas is drawn at twice its size.)
     k, wrong = 2 * ZOOM * 1280 / 1280, []
     for kind in kinds:
-        # Without any option of its own it is as light or dark as the theme (but for the weather's sky and a photo).
-        if kind not in ("clock", "weather", "photos"):
+        # Without any option of its own it is as light or dark as the theme (but for a photo).
+        if kind not in ("clock", "photos"):
             for s, x, y, w, h in places(kind):
                 at = np.asarray(pics[repr((kind, []))].crop([round(v * k) for v in (x + 3, y + h // 2, x + 9, y + h - 12)])).astype(float).mean()
                 if (at > 128) != light:

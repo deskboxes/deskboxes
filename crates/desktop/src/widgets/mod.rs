@@ -664,9 +664,11 @@ impl App {
             }
             Bg::None => (auto, false, 0.0, 0.0),
         } };
-        let weather = w.kind == "weather" && bg != Bg::None && self.weather_of(w).0.is_some();
+        // (As Microsoft's it is a widget as any other.)
+        let real = w.kind == "weather" && self.weather_real(w);
+        let weather = real && bg != Bg::None && self.weather_of(w).0.is_some();
         // (Without a place there is no sky yet: glass, as every other empty widget.)
-        let sky = w.kind == "weather" && bg != Bg::None && weather::colors(w) && weather::key_of(w).is_some();
+        let sky = real && bg != Bg::None && weather::colors(w) && weather::key_of(w).is_some();
         let album = w.kind == "media" && bg != Bg::None && media::art_backdrop(w);
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
         let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
@@ -1052,6 +1054,9 @@ impl App {
                     self.paint_weather_scene(dc, w, at, rad, &look)?;
                 } else {
                     r::fill_round(dc, rf(at), rad, look.fill())?;
+                    if !self.weather_real(w) {
+                        self.paint_weather_wash(dc, w, at, rad, &look)?;
+                    }
                 }
                 self.glass_outline(dc, at, rad, &look)?;
             } else if w.kind == "media" {
@@ -2591,6 +2596,7 @@ impl App {
                     "date": on(w, "date", true),
                     "numbers": on(w, "numbers", false),
                     "sky": weather::colors(w),
+                    "detail": weather::detail(w, w.kind == "weather" && self.weather_real(w)),
                     "shuffle": on(w, "shuffle", true),
                     "sub": on(w, "sub", true),
                     "caption": on(w, "caption", false),
@@ -2790,6 +2796,15 @@ impl App {
                 } else {
                     self.widget_set_opts(id, &[(key, &s), ("material", Surface::Custom.name())]);
                 }
+            }
+            // (Each weather picked from what all of them had.)
+            "opt.look" if s == "each" => {
+                let was = self.widget_by_id(id).map(|w| (w.opt("look") == "real", weather::REAL.iter().any(|k| !w.opt(k).is_empty())));
+                let mut set = vec![("look", "each")];
+                if was == Some((true, false)) {
+                    set.extend(weather::REAL.map(|k| (k, "real")));
+                }
+                self.widget_set_opts(id, &set);
             }
             k if k.starts_with("opt.") => self.widget_set_opt(id, &k[4..], &s),
             _ => {}

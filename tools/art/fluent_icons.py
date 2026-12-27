@@ -2,8 +2,8 @@
 
     python tools/art/fluent_icons.py
 
-Writes crates/desktop/src/widgets/icons.rs. Add an icon here, never by hand there: its name in the
-code and its file (icons_regular.md and icons_filled.md in github.com/microsoft/fluentui-system-icons
+Writes crates/desktop/src/widgets/icons.rs, and shellhost/WeatherIcons.h for Settings (Windows' own
+icon font has no rain, snow or fog). Add an icon here, never by hand there: its name in the code and its file (icons_regular.md and icons_filled.md in github.com/microsoft/fluentui-system-icons
 list them). Outlined ("regular") for everything, "filled" only for what is on or plays."""
 import concurrent.futures as cf, re, urllib.request
 from pathlib import Path
@@ -22,6 +22,8 @@ ICONS = {
     "SEARCH": "search_20_regular", "SPARKLE": "sparkle_20_regular", "SPEAKER_0": "speaker_0_20_regular", "SPEAKER_1": "speaker_1_20_regular", "SPEAKER_2": "speaker_2_20_regular", "SPEAKER_BOX": "speaker_box_20_regular",
     "SPEAKER_MUTE": "speaker_mute_20_regular", "TASKS": "task_list_ltr_20_regular", "TODAY": "calendar_today_20_regular", "USB_STICK": "usb_stick_20_regular", "WARNING": "warning_20_regular", "WATCH": "smartwatch_20_regular", "BATTERY_LOW": "battery_warning_20_regular",
 }
+# In the order of `Sky` in widgets/weather.rs.
+WEATHER = [f"weather_{n}_20_regular" for n in ("sunny", "partly_cloudy_day", "cloudy", "fog", "drizzle", "rain", "snow", "thunderstorm")]
 BATTERY = [f"battery_{i}_20_regular" for i in range(11)]
 HEAD = '''//! Icons from Microsoft's Fluent System Icons (github.com/microsoft/fluentui-system-icons, MIT
 //! license), each at the size it was drawn for: the outlined ones, and the filled one of what is on.
@@ -108,7 +110,20 @@ def folder(f):
     return " ".join(w.capitalize() if w != "ltr" else "LTR" for w in words)
 
 
-def load(f):
+def apart(d):
+    """`d` with a space around every number, as XAML's reader wants it (an arc's two flags are one digit each)."""
+    out = []
+    for c, rest in re.findall(r"([a-zA-Z])([^a-zA-Z]*)", d):
+        number = r"[-+]?(?:\d+\.?\d*|\.\d+)"
+        if c in "aA":
+            n = [x for arc in re.findall(rf"({number})[\s,]*({number})[\s,]*({number})[\s,]*([01])[\s,]*([01])[\s,]*({number})[\s,]*({number})", rest) for x in arc]
+        else:
+            n = re.findall(number, rest)
+        out.append(" ".join([c, *n]))
+    return " ".join(out)
+
+
+def load(f, xaml=False):
     name = folder(f)
     for n in dict.fromkeys((name, name.replace("LTR", "Ltr"), name.replace(" LTR", ""))):
         try:
@@ -120,6 +135,8 @@ def load(f):
         raise SystemExit(f"not in the list: {f} ({name})")
     d, box = re.findall(r'<path d="([^"]+)"', s), re.search(r'viewBox="0 0 (\d+) (\d+)"', s)
     assert d and box[1] == box[2] and "evenodd" not in s, f
+    if xaml:
+        return "F1 " + " ".join(map(apart, d))
     return f'Icon {{ size: {box[1]}.0, d: "{" ".join(d)}" }}'
 
 
@@ -130,4 +147,7 @@ if __name__ == "__main__":
     out += "/// `battery_0_20_regular` to `battery_10_20_regular`\nconst BATTERY: [Icon; 11] = [\n" + "".join(f"    {made[f]},\n" for f in BATTERY) + "];\n"
     out += f"#[cfg(test)]\nconst ALL: [Icon; {len(ICONS)}] = [{', '.join(sorted(ICONS))}];\n"
     (ROOT / "crates/desktop/src/widgets/icons.rs").write_bytes((out + TAIL).replace("\n", "\r\n").encode())
-    print(len(made), "icons")
+    head = "// The weathers' icons in Settings, from Microsoft's Fluent System Icons (MIT license), 20 by 20.\n// Made by tools/art/fluent_icons.py.\n#pragma once\n\nconstexpr const wchar_t* kWeatherIcons[] = {\n"
+    rows = "".join(f'    L"{load(f, True)}", // {f}\n' for f in WEATHER)
+    (ROOT / "shellhost/WeatherIcons.h").write_bytes((head + rows + "};\n").replace("\n", "\r\n").encode())
+    print(len(made) + len(WEATHER), "icons")
