@@ -1,7 +1,8 @@
 //! Current conditions, hourly and daily forecasts, and their compact symbols.
-//! Drawn as Microsoft's own weather widget (`card`), or over a sky that moves (`scene`, "Realistic").
+//! Drawn as the card in Windows' own widget board (`card`, `art`), or over a sky that moves (`scene`, "Realistic").
 
-mod card;
+pub(in crate::widgets) mod art;
+pub(in crate::widgets) mod card;
 mod scene;
 mod snow;
 pub(super) use snow::SnowCache;
@@ -35,13 +36,11 @@ fn real_for(w: &Widget, code: u32) -> bool {
     }
 }
 
-/// What a medium or large one shows besides now: "hours", "daily" or "details". Until it is chosen the
-/// days, as Microsoft's; under a realistic sky the hours.
-pub(super) fn detail(w: &Widget, real: bool) -> &'static str {
+/// What a medium or large one shows besides now: "hours", "daily" or "details".
+pub(super) fn detail(w: &Widget) -> &'static str {
     match w.opt("detail") {
         "details" => "details",
         "daily" => "daily",
-        "" if !real => "daily",
         _ => "hours",
     }
 }
@@ -283,7 +282,9 @@ impl App {
 
     /// Whether the weather moves: its effects on, it on glass, a place chosen, motion allowed.
     pub(super) fn weather_lives(&self, w: &Widget) -> bool {
-        w.kind == "weather" && bg_of(w) != Bg::None && on(w, "effects", true) && self.moves(w) && self.weather_of(w).0.is_some() && self.weather_real(w)
+        w.kind == "weather" && bg_of(w) != Bg::None && on(w, "effects", true) && self.moves(w) && self.weather_of(w).0.is_some()
+            // (Microsoft's plays while it is pointed at.)
+            && (self.weather_real(w) || colors(w) && self.wid.hover.current.is_some_and(|(id, _)| id == w.id) && self.weather_art_moves(w))
     }
 
     /// Whether its weather needs every frame of the display (rain, snow, a storm falling).
@@ -291,7 +292,7 @@ impl App {
     /// second are enough, `CALM_MS` apart.
     pub(super) fn weather_rushes(&self, w: &Widget) -> bool {
         let Some(wx) = self.weather_of(w).0 else { return false };
-        matches!(sky(Self::sky_of(w, wx).0), Sky::Drizzle | Sky::Rain | Sky::Snow | Sky::Storm)
+        !self.weather_real(w) || matches!(sky(Self::sky_of(w, wx).0), Sky::Drizzle | Sky::Rain | Sky::Snow | Sky::Storm)
     }
 
     pub(super) fn weather_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -324,8 +325,7 @@ impl App {
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };
             if !self.weather_real(w) {
-                self.weather_place(dc, w, rc.w - super::win::EDGE - super::win::TEXT, look)?;
-                self.icon(dc, &icons::LOCATION, super::win::ICON, super::win::HEADER / 2.0, look.fg)?;
+                self.weather_place(dc, w, 20.0, (28.0, 14.0), rc.w - 40.0, look)?;
                 return self.win_empty(dc, Rect::new(0.0, 28.0, rc.w, rc.h - 28.0), &icons::NONE, t, t2, look);
             }
             draw_place(30.0, rc.w - 50.0)?;
@@ -595,8 +595,7 @@ mod tests {
             // (Picked, but not asked for.)
             assert!(!real_for(&w(&[(key, "real")]), codes[i]));
         }
-        assert_eq!((detail(&w(&[]), false), detail(&w(&[]), true), detail(&w(&[("detail", "hours")]), false)), ("daily", "hours", "hours"));
-        assert_eq!((detail(&w(&[("detail", "daily")]), true), detail(&w(&[("detail", "details")]), false)), ("daily", "details"));
+        assert_eq!((detail(&w(&[])), detail(&w(&[("detail", "daily")])), detail(&w(&[("detail", "details")]))), ("hours", "daily", "details"));
     }
 
     #[test]

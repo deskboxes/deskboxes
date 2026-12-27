@@ -353,6 +353,7 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
             code: hcode.get(i).and_then(|x| x.as_u64()).unwrap_or(0) as u32,
             day: hday.get(i).and_then(|x| x.as_u64()).unwrap_or(1) == 1,
             rain: hrain.get(i).map(f32of).unwrap_or(0.0),
+            symbol: String::new(),
         })
         .collect();
     let d = &v["daily"];
@@ -365,6 +366,7 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
                 max: dmax.get(i).map(f32of).unwrap_or(0.0),
                 min: dmin.get(i).map(f32of).unwrap_or(0.0),
                 rain: drain.get(i).map(f32of).unwrap_or(0.0),
+                symbol: String::new(),
             })
         })
         .collect();
@@ -380,7 +382,7 @@ fn open_meteo_parse(v: &Value) -> Result<Weather, String> {
         sunrise: clock(&d["sunrise"][0]),
         sunset: clock(&d["sunset"][0]),
     };
-    Ok(Weather { temp: f32of(&c["temperature_2m"]), code: c["weather_code"].as_u64().unwrap_or(0) as u32, day: c["is_day"].as_u64().unwrap_or(1) == 1, text: String::new(), more, hours, days })
+    Ok(Weather { temp: f32of(&c["temperature_2m"]), code: c["weather_code"].as_u64().unwrap_or(0) as u32, day: c["is_day"].as_u64().unwrap_or(1) == 1, text: String::new(), symbol: String::new(), more, hours, days })
 }
 
 /// A finite number, if it is one.
@@ -455,7 +457,7 @@ pub fn msn(v: &Value) -> Result<Weather, String> {
         .take(24)
         .filter_map(|h| {
             let s = h["symbol"].as_str().unwrap_or("");
-            Some(Hour { h: clock(&h["valid"])? / 60, temp: num(&h["temp"])?, code: msn_code(s, &words(h)), day: !s.starts_with('n'), rain: chance(h) })
+            Some(Hour { h: clock(&h["valid"])? / 60, temp: num(&h["temp"])?, code: msn_code(s, &words(h)), day: !s.starts_with('n'), rain: chance(h), symbol: s.to_string() })
         })
         .collect();
     let days: Vec<Day> = list
@@ -471,6 +473,7 @@ pub fn msn(v: &Value) -> Result<Weather, String> {
                 max: num(&d["tempHi"])?,
                 min: num(&d["tempLo"])?,
                 rain: chance(&d["day"]).max(chance(&d["night"])),
+                symbol: part["symbol"].as_str().or(d["symbol"].as_str()).unwrap_or("").to_string(),
             })
         })
         .collect();
@@ -488,7 +491,7 @@ pub fn msn(v: &Value) -> Result<Weather, String> {
         sunset: clock(&sun["sunset"]),
     };
     let text = words(c);
-    Ok(Weather { temp, code: msn_code(symbol, &text), day: !symbol.starts_with('n'), text, more, hours, days })
+    Ok(Weather { temp, code: msn_code(symbol, &text), day: !symbol.starts_with('n'), text, symbol: symbol.to_string(), more, hours, days })
 }
 
 /// MET Norway's symbol ("lightrainshowers_day") as a WMO weather code (what the widget draws).
@@ -576,7 +579,7 @@ pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, St
         .take(24)
         .map(|s| {
             let sy = s.sym.clone().unwrap_or_default();
-            Hour { h: hour_of(s.local) as u32, temp: deg(s.temp), code: met_code(&sy), day: met_day(&sy, hour_of(s.local)), rain: s.rain.unwrap_or(0.0) as f32 }
+            Hour { h: hour_of(s.local) as u32, temp: deg(s.temp), code: met_code(&sy), day: met_day(&sy, hour_of(s.local)), rain: s.rain.unwrap_or(0.0) as f32, symbol: String::new() }
         })
         .collect();
     // The days: their highs and lows from every step of the day (and the 6 hours after each),
@@ -594,7 +597,7 @@ pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, St
                 d.code = worst(&codes);
             }
             codes.clear();
-            days.push(Day { date, code: 0, max: f32::MIN, min: f32::MAX, rain: 0.0 });
+            days.push(Day { date, code: 0, max: f32::MIN, min: f32::MAX, rain: 0.0, symbol: String::new() });
         }
         let d = days.last_mut().unwrap();
         for t in [Some(s.temp), s.six.map(|x| x.0), s.six.map(|x| x.1)].into_iter().flatten() {
@@ -618,7 +621,7 @@ pub fn metno(v: &Value, off: &dyn Fn(i64) -> i64, f: bool) -> Result<Weather, St
         uv: ts.iter().take(24).filter_map(|t| num(&t["data"]["instant"]["details"]["ultraviolet_index_clear_sky"])).reduce(f32::max),
         ..Default::default()
     };
-    Ok(Weather { temp: deg(first.temp), code: met_code(&first_sym), day: met_day(&first_sym, hour_of(first.local)), text: String::new(), more, hours, days })
+    Ok(Weather { temp: deg(first.temp), code: met_code(&first_sym), day: met_day(&first_sym, hour_of(first.local)), text: String::new(), symbol: String::new(), more, hours, days })
 }
 
 /// The worst weather of a day's (its daytime's when it has any).

@@ -44,8 +44,8 @@ impl App {
         for w in &widgets {
             match w.kind.as_str() {
                 "weather" => {
-                    let hour = |h: u32, temp, code| data::Hour { h, temp, code, day: (7..19).contains(&h), rain: if code > 50 { 60.0 } else { 0.0 } };
-                    let day = |d, code, max, min| data::Day { date: (2026, 9, d), code, max, min, rain: 0.0 };
+                    let hour = |h: u32, temp, code| data::Hour { h, temp, code, day: (7..19).contains(&h), rain: if code > 50 { 60.0 } else { 0.0 }, symbol: String::new() };
+                    let day = |d, code, max, min| data::Day { date: (2026, 9, d), code, max, min, rain: 0.0, symbol: String::new() };
                     let (temp, code, by_day, text) = match num("weather", 0.0) as u8 {
                         0 => (21.0, 2, true, word("Partly sunny", "Częściowo słonecznie")),
                         1 => (17.0, 63, true, word("Rain", "Deszcz")),
@@ -56,6 +56,7 @@ impl App {
                         code,
                         day: by_day,
                         text: text.into(),
+                        symbol: String::new(),
                         more: data::Details { feels: Some(temp - 1.0), humidity: Some(54.0), wind: Some(12.0), wind_from: Some(256.0), uv: Some(4.0), sunrise: Some(7 * 60 + 12), sunset: Some(18 * 60 + 5) },
                         hours: match num("weather", 0.0) as u8 {
                             0 => vec![hour(10, 21.0, 2), hour(11, 22.0, 1), hour(12, 23.0, 0), hour(13, 24.0, 0), hour(14, 24.0, 2), hour(15, 23.0, 3), hour(16, 21.0, 61), hour(17, 19.0, 3)],

@@ -281,6 +281,8 @@ pub struct WidState {
     weather_moon: RefCell<Option<r::Bitmap>>,
     /// Forecast symbols (Windows 11's weather emoji), by kind and size in pixels.
     weather_icons: RefCell<HashMap<(u8, u32), r::Bitmap>>,
+    weather_art: std::cell::OnceCell<Option<std::rc::Rc<weather::art::Art>>>,
+    weather_played: RefCell<HashMap<u32, weather::art::Played>>,
     weather_drops: RefCell<[Option<r::Bitmap>; 3]>,
     weather_rivulets: RefCell<[Option<r::Bitmap>; 4]>,
     weather_wet_panes: RefCell<[[Option<r::Bitmap>; 3]; 2]>,
@@ -673,7 +675,7 @@ impl App {
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
         let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
         // (A sky and an album's colors are painted over glass as it was.)
-        let ground = if paper.is_some() || sky || album { Ground::Glass } else { self.widget_ground(w) };
+        let ground = if paper.is_some() || sky || album || self.weather_card_colors(w) { Ground::Glass } else { self.widget_ground(w) };
         let at = || Pt { x: w.rect.x + w.rect.w * 0.5, y: w.rect.y + w.rect.h * 0.5 };
         let (tint, own, opacity) = match ground {
             Ground::Glass => (tint, own, opacity),
@@ -759,6 +761,12 @@ impl App {
             lk.red = lk.down;
         }
         win::set_text(&mut lk);
+        // Microsoft's weather card is as light as the theme, whatever it would stand on.
+        if self.weather_card_colors(w) {
+            lk.light = self.light;
+            lk.fg = weather::card::text_color(self.light);
+            (lk.fg2, lk.fg3) = (gfx::alpha(lk.fg, 0.8), gfx::alpha(lk.fg, 0.6));
+        }
         // Its own text and accent colors, when chosen.
         if let Some(c) = gfx::hex(w.opt("text")) {
             (lk.fg, lk.fg2, lk.fg3, lk.line) = (c, gfx::alpha(c, 0.74), gfx::alpha(c, 0.5), gfx::alpha(c, 0.14));
@@ -1053,13 +1061,14 @@ impl App {
                 gfx::fill_c(dc, &g, paper)?;
                 gfx::masked(dc, &g, at, || self.glass_outline(dc, at, rad, &look))?;
             } else if w.kind == "weather" {
-                self.glass_backdrop(dc, at, rad, &look)?;
-                if self.weather_has_scene(w) {
-                    self.paint_weather_scene(dc, w, at, rad, &look)?;
+                if self.weather_card_colors(w) {
+                    self.paint_weather_art(dc, w, at, rad)?;
                 } else {
-                    r::fill_round(dc, rf(at), rad, look.fill())?;
-                    if !self.weather_real(w) {
-                        self.paint_weather_wash(dc, w, at, rad, &look)?;
+                    self.glass_backdrop(dc, at, rad, &look)?;
+                    if self.weather_has_scene(w) {
+                        self.paint_weather_scene(dc, w, at, rad, &look)?;
+                    } else {
+                        r::fill_round(dc, rf(at), rad, look.fill())?;
                     }
                 }
                 self.glass_outline(dc, at, rad, &look)?;
@@ -2229,6 +2238,9 @@ impl App {
         *s.weather_snow.get_mut() = Default::default();
         *s.weather_moon.get_mut() = None;
         s.weather_icons.get_mut().clear();
+        if let Some(Some(a)) = s.weather_art.get() {
+            a.forget_pictures();
+        }
         *s.weather_drops.get_mut() = Default::default();
         *s.weather_rivulets.get_mut() = Default::default();
         *s.weather_wet_panes.get_mut() = Default::default();
@@ -2600,7 +2612,8 @@ impl App {
                     "date": on(w, "date", true),
                     "numbers": on(w, "numbers", false),
                     "sky": weather::colors(w),
-                    "detail": weather::detail(w, w.kind == "weather" && self.weather_real(w)),
+                    "art": w.kind == "weather" && self.weather_art().is_some(),
+                    "detail": weather::detail(w),
                     "shuffle": on(w, "shuffle", true),
                     "sub": on(w, "sub", true),
                     "caption": on(w, "caption", false),

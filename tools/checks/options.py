@@ -40,8 +40,10 @@ OPTIONS = {
                       (ANALOG, "weight", "bold", NO), (ANALOG, "align", "left", NO), (ANALOG, "accent", PINK, ALL), (ANALOG, "radius", "24", NO), (ANALOG, "text", RED, ALL), (ANALOG, "font", "Georgia", ALL),
                       ({**ANALOG, "date": "0"}, "font", "Georgia", NO), ({**ANALOG, "date": "0", "numbers": "1"}, "font", "Georgia", ALL), (ANALOG, "bg", "boxes", ALL), ({**ANALOG, **GLASS}, "color", "#204080", ALL), (ANALOG, "shadow", "0", ALL)],
     "calendar": PANEL + [({}, "accent", PINK, ALL), ({}, "weeks", "1", L), ({}, "red", "0", L)],
-    "weather": PANEL + [({}, "look", "real", ALL), ({}, "look", "each", NO), ({"look": "each"}, "lookPartly", "real", ALL), ({"look": "each"}, "lookRain", "real", NO), ({}, "lookPartly", "real", NO),
-                        ({}, "detail", "hours", "m"), ({}, "detail", "details", ML), ({}, "sky", "0", ALL), ({}, "effects", "0", NO), ({}, "textstyle", "solid", NO)]
+    "weather": [({}, "look", "real", ALL), ({}, "look", "each", NO), ({"look": "each"}, "lookPartly", "real", ALL), ({"look": "each"}, "lookRain", "real", NO), ({}, "lookPartly", "real", NO),
+                ({}, "detail", "daily", ML), ({}, "detail", "details", ML), ({}, "sky", "0", ALL), ({}, "effects", "0", NO), ({}, "textstyle", "solid", NO),
+                (OWN, "color", "#204080", NO), (OWN, "opacity", "0.1", NO), (OWN, "blur", "5", NO), (GLASS, "material", "acrylic", NO)]
+               + [({"sky": "0", **b}, *o) for b, *o in PANEL]
                + [({**REAL, **b}, *o) for b, *o in PANEL if o[0] not in ("material", "color", "opacity", "blur")]
                + [(REAL, "units", "f", L), (REAL, "detail", "daily", "m"), (REAL, "detail", "details", ML), (REAL, "sky", "0", ALL), (REAL, "effects", "0", ALL), (REAL, "textstyle", "solid", ALL), ({**REAL, **GLASS}, "color", "#204080", NO), ({**REAL, **GLASS}, "opacity", "0.1", ALL),
                   ({"sky": "0", **REAL, **GLASS}, "color", "#204080", ALL), ({"sky": "0", **REAL, **GLASS}, "material", "acrylic", ALL), ({"sky": "0", **REAL, **OWN}, "opacity", "0.1", ALL), ({"sky": "0", **REAL, **SHEER}, "blur", "5", ALL)],

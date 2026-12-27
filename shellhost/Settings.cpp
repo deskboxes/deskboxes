@@ -1668,7 +1668,7 @@ namespace dbx
                     // (The large one always has the days, under the hours or the details.)
                     Need need(size == L"s", NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
                     const std::wstring detail = o.GetNamedString(L"detail", L"hours").c_str();
-                    if (size != L"l")
+                    if (size != L"l" || plain)
                         x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", detail, { { L"daily", Str(L"wDetailDays") }, { L"hours", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
                     else
                         x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", detail == L"details" ? L"details" : L"hours", { { L"hours", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
@@ -1928,11 +1928,12 @@ namespace dbx
                     if (kind == L"weather")
                     {
                         surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
-                        Need real(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
+                        // (The other look has a background that moves only with a folder of them.)
+                        Need real(!skies && !(flag(L"art", false) && flag(L"sky", true)), NeedPick(L"wWxLook", Str(L"wWxReal")));
                         surface += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
                     }
                     // (Its color shows where neither the sky nor the cover is over it.)
-                    std::wstring colorNeeds = kind == L"weather" && !plain && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
+                    std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
                     if (media)
                     {
                         const std::wstring mode = opt(L"artbackdrop");
@@ -1961,7 +1962,9 @@ namespace dbx
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
-                    const bool numbers = !flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom";
+                    // (Microsoft's weather card is one color, with nothing behind it.)
+                    const bool solid = kind == L"weather" && flag(L"sky", true) && !skies;
+                    const bool numbers = !solid && (!flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
                     surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
                                           true, numbers && flag(L"canBlur", true), colorNeeds, numbers);
                 }

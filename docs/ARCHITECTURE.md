@@ -429,11 +429,16 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   `win_empty` draw what several widgets have. The accent color is for what is on or chosen, never for words. A
   realistic weather's sky, a song's cover and paper notes stay as they were.
   `accent_on`: the shade of the accent color Windows' controls have on dark and on light.
-- **Weather, two looks** (`widgets/weather.rs`): as Microsoft's own widget (`weather/card.rs`, the default), or a sky
-  that moves (`weather/scene.rs`, option `look` = `real`). With `look` = `each` every kind of weather has its own
-  (`REAL`: `lookClear` to `lookStorm`), so one widget changes between the two with the weather. `weather_real` says
-  which it is now; without a sky the widget is an ordinary one, on Mica, Acrylic or its own glass, with a color of
-  the weather over it (`wash`). On light the white clouds of the weather's symbols are shaded (`on_light`).
+- **Weather, two looks** (`widgets/weather.rs`): the card of Windows' own widget board (`weather/card.rs`, the
+  default: its measures on 298 x 366 for the large size, with our corners), or a sky that moves (`weather/scene.rs`,
+  option `look` = `real`). With `look` = `each` every kind of weather has its own (`REAL`: `lookClear` to
+  `lookStorm`). `weather_real` says which it is now. In the weather's colors the card is one opaque color
+  (`weather_card_colors`); with "Weather colors" off it is an ordinary widget on its material.
+- **Weather backgrounds from a folder** (`weather/art.rs`): `%APPDATA%\Deskboxes\weather-art` (or `DBX_WEATHER_ART`),
+  made by `tools/art/weather_art.py` from Lottie and SVG files: a picture for each weather, day and theme, one sheet
+  of drops and flakes with their ways as straight lines over time, and icons by MSN's symbol (`Hour::symbol`). It
+  plays while the widget is pointed at. No such artwork is in the repository or the installer: without the folder
+  the card has a plain color and our own icons, and builds for Settings' pictures never read it.
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
   composition surface drawn when something changes). A thread reads the file with WIC, `Windows.Data.Pdf`, as text
   (its first 96 KB) or through the shell's thumbnail; a file only in the cloud is not read. Nothing stays after it

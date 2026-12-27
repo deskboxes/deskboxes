@@ -392,6 +392,8 @@ pub struct Hour {
     pub day: bool,
     /// How likely rain or snow is, %.
     pub rain: f32,
+    /// MSN's own name for it ("d3000"; "" from other sources).
+    pub symbol: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -401,6 +403,7 @@ pub struct Day {
     pub max: f32,
     pub min: f32,
     pub rain: f32,
+    pub symbol: String,
 }
 
 /// The rest of what a source says about now (None: it does not say).
@@ -428,6 +431,7 @@ pub struct Weather {
     pub day: bool,
     /// What the source calls it, in the user's language ("" = named by its code).
     pub text: String,
+    pub symbol: String,
     pub more: Details,
     pub hours: Vec<Hour>,
     pub days: Vec<Day>,

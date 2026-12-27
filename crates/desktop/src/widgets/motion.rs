@@ -230,6 +230,11 @@ impl App {
             }
         }
         self.invalidate_local();
+        // (A weather background that plays only while it is pointed at starts and stops with it.)
+        let plays = |id: u32| self.widget_by_id(id).is_some_and(|w| self.weather_card_colors(w) && self.moves(w) && self.weather_art_moves(w));
+        if leaving.into_iter().chain(next).any(|(id, _)| plays(id)) {
+            self.widget_tick();
+        }
     }
 
     pub(super) fn hover_alpha(&self, id: u32) -> f32 {
