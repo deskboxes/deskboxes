@@ -103,8 +103,9 @@ impl App {
         if st.files.len() < 2 || st.cur.is_none() {
             return vec![];
         }
-        let my = rc.h / 2.0 - 32.0;
-        vec![(Rect::new(rc.x, my, 36.0, 64.0), Part::Prev), (Rect::new(rc.right() - 36.0, my, 36.0, 64.0), Part::Next)]
+        // (As in Windows' Photos: all along each side, not only on its button.)
+        let side = (rc.w * 0.22).clamp(36.0, 64.0);
+        vec![(Rect::new(rc.x, rc.y, side, rc.h), Part::Prev), (Rect::new(rc.right() - side, rc.y, side, rc.h), Part::Next)]
     }
 
     pub(super) fn paint_photos(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32) -> r::R<()> {
@@ -270,12 +271,17 @@ impl App {
         if hov > 0.01 && st.files.len() > 1 {
             let my = at.y + at.h / 2.0;
             for (pt, icon, cx) in [(Part::Prev, &icons::CARET_LEFT, at.x + 18.0), (Part::Next, &icons::CARET_RIGHT, at.right() - 18.0)] {
+                // (Each while the pointer is on its side.)
                 let hot = self.widget_hot(w.id, pt);
-                let (fill, line, ink) = if self.light { (rgba(0xF9, 0xF9, 0xF9, 0.88), rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.45 + 0.17 * hot)) } else { (rgba(0x2C, 0x2C, 0x2C, 0.88), rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.54 + 0.25 * hot)) };
+                let hov = hov * hot;
+                if hov <= 0.01 {
+                    continue;
+                }
+                let (fill, line, ink) = if self.light { (rgba(0xF3, 0xF3, 0xF3, 1.0), rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.62)) } else { (rgba(0x2D, 0x2D, 0x2D, 1.0), rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.79)) };
                 let b = Rect::new((cx - 10.0).round(), (my - 23.0).round(), 20.0, 46.0);
                 r::fill_round(dc, rf(b), 4.0, gfx::alpha(fill, hov))?;
                 r::stroke_round(dc, rf(b.inflate(-0.5)), 3.5, gfx::alpha(line, hov), 1.0)?;
-                self.icon_sized(dc, icon, 12.0, b.x + 10.0, b.y + 23.0, gfx::alpha(ink, hov))?;
+                self.icon_sized(dc, icon, 15.0, b.x + 10.0, b.y + 23.0, gfx::alpha(ink, hov))?;
             }
         }
         Ok(())
