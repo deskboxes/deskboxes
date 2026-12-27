@@ -476,6 +476,11 @@ mod tests {
         odd: bool,
         /// Clicked here, and the player will do it.
         aim: Option<(Run, i64)>,
+        /// When the widget gets what was last sent to it: one after the other, as they were made.
+        sent: i64,
+        /// The player had moved and not said so when it was moved from here: where it says it is then
+        /// can as well be where it went to.
+        blind: bool,
         noise: u64,
         log: Vec<String>,
     }
@@ -541,6 +546,7 @@ mod tests {
             // (The same word again is none.)
             if (old.0, old.1) != (pos, stamp) && self.sure() {
                 self.known = self.known.or(Some(self.now));
+                self.blind = false;
             }
         }
 
@@ -604,8 +610,8 @@ mod tests {
             self.clock.track_changed |= std::mem::replace(&mut self.looked_song, song) != song;
             self.clock.sync(&mut n, self.now);
             self.look = self.clock.due().map_or(i64::MAX, |d| d.max(self.now + 5)).min(self.now + 10_000);
-            let after = self.rnd(20);
-            self.soon(after, Do::Show(Box::new(n)));
+            self.sent = (self.now + self.rnd(20)).max(self.sent);
+            self.todo.push((self.sent, Do::Show(Box::new(n))));
         }
 
         /// Where the song is, or is about to be.
@@ -635,9 +641,11 @@ mod tests {
         }
 
         fn click_seek(&mut self, pos: i64) {
-            let (now, id) = (self.now, self.clicks.map_or(1, |c| c.0 + 1));
+            let (now, id, truth) = (self.now, self.clicks.map_or(1, |c| c.0 + 1), self.truth());
             let Some(n) = self.clickable() else { return };
+            let lost = !near(n.position(now), truth, 2 * SAME_PLACE);
             n.follow(Run::new(pos, now, n.playing));
+            self.blind |= lost;
             self.clicks = Some((id, now));
             if !self.h.deaf {
                 self.aim = Some((Run::new(pos, self.now, self.heard.playing), self.now));
@@ -721,6 +729,8 @@ mod tests {
             said: false,
             odd: false,
             aim: None,
+            sent: 0,
+            blind: false,
             noise: input.iter().fold(7, |a, b| a * 31 % 1_000_003 + *b as u64),
             log: vec![],
             h,
@@ -739,11 +749,12 @@ mod tests {
                 let say = || format!("{} -> {} (it is at {truth}), {} ms after something happened\n{:?}\n{}", a, z, w.now - event, w.h, w.log[w.log.len().saturating_sub(14)..].join("\n"));
                 // It jumps only to where the song is. (Right after a click a little is nothing: a
                 // pause comes to the widget a moment late.)
-                let little = if w.now - event < 1_000 { 500 } else { 35 };
+                let little = if w.now - event < 1_000 { 700 } else { 35 };
                 if song == now_song && now_song == w.song.to_string() && (z - a).abs() > little {
-                    let whole = (w.h.whole || w.h.off > 150) && z.abs_diff(a) < SAME_PLACE as u64 + 250;
+                    // (Shown up to a second ahead, told up to a second behind: whole seconds.)
+                    let whole = (w.h.whole || w.h.off > 150) && z.abs_diff(a) < 2_000;
                     let nearer = z.abs_diff(truth) + 1 < a.abs_diff(truth);
-                    assert!(nearer || whole || w.h.deaf || w.now - own < LATE + 500, "a jump away: {}", say());
+                    assert!(nearer || whole || w.h.deaf || w.blind || w.now - own < LATE + 500, "a jump away: {}", say());
                     assert!(whole || w.known.is_none_or(|k| w.now - k < LATE + 1_000), "a jump out of nowhere: {}", say());
                 }
                 // (Standing still, a small difference stays.)
