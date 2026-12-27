@@ -124,7 +124,7 @@ and none is left afterwards. `$env:DBX_PICTURES` = a folder: seven pictures of s
 drags there, too. It also checks the ways back: Esc while a widget is moved or resized, the question before the
 clipboard history is cleared, Undo for cleared tasks, a deleted page and the search field's place, and that
 another language is shown at once. Its
-pictures `snap-list-*` show the widgets' lists scrolled: a row that partly fits is there, fading at the edge,
+pictures `snap-list-*` show the widgets' lists scrolled: a row that partly fits is there, cut off at the widget's edge,
 and the last one ends at the bottom.
 
 ```powershell
