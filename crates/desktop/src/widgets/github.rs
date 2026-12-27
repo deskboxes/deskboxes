@@ -280,11 +280,10 @@ fn notification_rows(rc: Rect) -> usize {
     if rc.w < 200.0 { 1 } else if rc.h < 250.0 { 2 } else { 5 }
 }
 
-/// The notification `index`: a line on the small one (under how many there are), two on the others.
+/// The card of notification `index`.
 fn notification_rect(rc: Rect, index: usize) -> Rect {
-    let top = HEADER + if rc.w < 200.0 { 14.0 } else { 0.0 };
-    let pitch = ((contributions(rc).y - top) / notification_rows(rc) as f32).min(42.0);
-    Rect::new(EDGE / 2.0, top + index as f32 * pitch, rc.w - EDGE, pitch)
+    let pitch = ((contributions(rc).y - HEADER) / notification_rows(rc) as f32).min(46.0);
+    Rect::new(EDGE, HEADER + index as f32 * pitch, rc.w - 2.0 * EDGE, pitch - 4.0)
 }
 
 impl App {
@@ -368,7 +367,10 @@ impl App {
         if let Some(inbox) = inbox {
             let unread = format!("{} · {}", self.widget_label("wUnreadShort"), inbox.unread);
             if small {
-                self.win_text(dc, &unread, Type::Caption, EDGE, HEADER + 6.0, 0.0, rc.w - 2.0 * EDGE, look.fg2)?;
+                // (Under the newest one's title on its card, or alone.)
+                if inbox.latest.is_empty() {
+                    self.win_text(dc, &unread, Type::Caption, EDGE, HEADER + 6.0, 0.0, rc.w - 2.0 * EDGE, look.fg2)?;
+                }
             } else {
                 right -= self.win_text(dc, &unread, Type::Caption, right - 4.0, HEADER / 2.0, 1.0, 140.0, look.fg2)? + 12.0;
             }
@@ -385,14 +387,19 @@ impl App {
         }
         for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(notification_rows(rc)).enumerate() {
             let row = notification_rect(rc, i);
-            self.win_row(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), false, look)?;
-            let (x, width, mid) = (row.x + 8.0, row.w - 16.0, row.y + row.h / 2.0);
-            if small {
-                self.win_text(dc, &n.title, Type::Body, x, mid, 0.0, width, look.fg)?;
+            self.win_card(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), look)?;
+            let pad = if small { 8.0 } else { 12.0 };
+            let (x, width, mid) = (row.x + pad, row.w - 2.0 * pad, row.y + row.h / 2.0);
+            // (The roundest corners leave the small one a card of one line.)
+            if row.h < 33.0 {
+                self.win_text(dc, &n.title, Type::Strong, x, mid, 0.0, width, look.fg)?;
                 continue;
             }
-            self.win_text(dc, &n.title, Type::Body, x, mid - 8.0, 0.0, width, look.fg)?;
-            let detail = format!("{} · {}", n.repo, self.widget_label(n.reason));
+            self.win_text(dc, &n.title, Type::Strong, x, mid - 8.0, 0.0, width, look.fg)?;
+            let detail = match inbox {
+                Some(inbox) if small => format!("{} · {}", self.widget_label("wUnreadShort"), inbox.unread),
+                _ => format!("{} · {}", n.repo, self.widget_label(n.reason)),
+            };
             self.win_text(dc, &detail, Type::Caption, x, mid + 9.0, 0.0, width, look.fg2)?;
         }
         let Some(calendar) = calendar else {

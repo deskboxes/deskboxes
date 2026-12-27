@@ -67,7 +67,7 @@ fn title(q: &data::Quote) -> &str {
 /// How long a chart takes to draw itself (and its rows to come in).
 pub const DRAW_S: f32 = 1.1;
 /// A large widget's rows of the other symbols.
-const ROW_L: f32 = 36.0;
+const ROW_L: f32 = 42.0;
 
 /// Where a large widget's rows of the other symbols start: under the chart, low enough that
 /// the rows end at its bottom (three at most).
@@ -217,7 +217,7 @@ impl App {
 
     /// The symbol and, as far as there is room, whose it is.
     fn quote_name(&self, dc: &Dc, q: &data::Quote, x: f32, cy: f32, room: f32, look: &Look) -> r::R<()> {
-        let w = self.win_text(dc, title(q), Type::Body, x, cy, 0.0, room, look.fg)? + 8.0;
+        let w = self.win_text(dc, title(q), Type::Strong, x, cy, 0.0, room, look.fg)? + 8.0;
         if !q.symbol.starts_with('^') && room - w > 24.0 {
             self.win_text(dc, &q.name, Type::Caption, x + w, cy + 0.7, 0.0, room - w, look.fg2)?;
         }
@@ -241,18 +241,23 @@ impl App {
         r::fill_round(dc, super::gfx::rf(at), 4.0, alpha(c, 0.3 * a))
     }
 
-    /// A row: the symbol and name on the left, the day's line, the price and how it changed.
+    /// A row: the symbol and name on the left (under each other where there is room), the day's line, the price and how it changed.
     #[allow(clippy::too_many_arguments)]
     fn quote_row(&self, dc: &Dc, q: &data::Quote, row: Rect, look: &Look, k: f32, mv: bool) -> r::R<()> {
         let c = if q.change() >= 0.0 { look.up } else { look.down };
         let (x, right, mid) = (row.x + EDGE / 2.0, row.right() - EDGE / 2.0, row.y + row.h / 2.0);
-        self.quote_name(dc, q, x, mid, 122.0, look)?;
-        self.spark(dc, q, Rect::new(x + 130.0, mid - 9.0, 48.0, 18.0), c, false, look, k, mv)?;
+        if row.h < ROW_L || q.symbol.starts_with('^') || q.name.is_empty() {
+            self.quote_name(dc, q, x, mid, 118.0, look)?;
+        } else {
+            self.win_text(dc, title(q), Type::Strong, x, mid - 8.0, 0.0, 118.0, look.fg)?;
+            self.win_text(dc, &q.name, Type::Caption, x, mid + 9.0, 0.0, 118.0, look.fg2)?;
+        }
+        self.spark(dc, q, Rect::new(x + 128.0, mid - 9.0, 52.0, 18.0), c, false, look, k, mv)?;
         self.win_text(dc, &pct(q), Type::Caption, right, mid + 0.7, 1.0, 56.0, c)?;
         let said = price(q.price);
-        let pw = self.win_width(&said, Type::Body);
+        let pw = self.win_width(&said, Type::Strong);
         self.flash_behind(dc, q, Rect::new(right - 60.0 - pw - 4.0, mid - 10.0, pw + 8.0, 20.0), look)?;
-        self.win_text(dc, &said, Type::Body, right - 60.0, mid, 1.0, 72.0, look.fg).map(|_| ())
+        self.win_text(dc, &said, Type::Strong, right - 60.0, mid, 1.0, 72.0, look.fg).map(|_| ())
     }
 
     /// The day's prices as a line (filled under it), the close before as a dotted line. Drawn

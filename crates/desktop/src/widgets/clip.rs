@@ -6,7 +6,7 @@ use super::{
     data::{post_widget, Got},
     icons,
     motion::{in_view, list_stops, to_edge},
-    win::{self, Type, EDGE, HEADER, TEXT},
+    win::{self, Type, EDGE, HEADER},
     Look, Part,
 };
 use crate::app::App;
@@ -711,14 +711,14 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
     }
 }
 
-/// Three fill the medium widget.
-const ROW: f32 = 100.0 / 3.0;
-/// Between two rows (in a row's height).
-const GAP: f32 = 2.0;
+/// Three fill the medium widget: cards, as in the clipboard history Windows shows on Win+V.
+const ROW: f32 = (100.0 + GAP) / 3.0;
+/// Between two of them (in a row's height).
+const GAP: f32 = 4.0;
 /// Its pin, to the row's end.
 const PIN_W: f32 = 36.0;
 /// A row with a picture.
-const PICTURE_ROW: f32 = 48.0;
+const PICTURE_ROW: f32 = 52.0;
 const LIST_Y: f32 = HEADER;
 
 /// The room for rows, between the heading and the message or the bottom.
@@ -741,7 +741,7 @@ fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
             break;
         }
         if y + h - GAP > LIST_Y {
-            v.push((i, Rect::new(4.0, y, rc.w - 8.0, h - GAP)));
+            v.push((i, Rect::new(EDGE, y, rc.w - 2.0 * EDGE, h - GAP)));
         }
         y += h;
     }
@@ -771,11 +771,6 @@ fn find_rect(rc: Rect) -> Rect {
 /// The button that clears it, beside that one.
 fn clear_rect(rc: Rect) -> Rect {
     win::head_button(rc, 1)
-}
-
-/// Where a row's button ends: in line with those of the header.
-fn rc_right(row: Rect) -> f32 {
-    row.right() + 4.0 - EDGE / 2.0 - 2.0
 }
 
 impl App {
@@ -1013,19 +1008,19 @@ impl App {
 
     fn paint_clip_row(&self, dc: &Dc, w: &Widget, row: &Row, at: Rect, small: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
-        self.win_row(dc, at, self.widget_hot(w.id, Part::Clip(row.id, false)), false, look)?;
+        self.win_card(dc, at, self.widget_hot(w.id, Part::Clip(row.id, false)), look)?;
         // A picture shows itself (the small widget has no room for its name too), a file its
         // icon; a text is what it says.
         let right = at.right() - PIN_W;
         let x = if row.is_picture() {
-            let w = if small { right - EDGE - 4.0 } else { 64.0 };
-            self.clip_mark(dc, row, Rect::new(EDGE, at.y + 3.0, w, at.h - 6.0), look.fg2)?;
-            if small { right } else { EDGE + 64.0 + 12.0 }
+            let w = if small { right - at.x - 4.0 } else { 64.0 };
+            self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), look.fg2)?;
+            if small { right } else { at.x + 4.0 + 64.0 + 12.0 }
         } else if row.kind == Kind::Text {
-            EDGE
+            at.x + 12.0
         } else {
-            self.clip_mark(dc, row, Rect::new(win::ICON - 10.0, mid - 10.0, 20.0, 20.0), look.fg2)?;
-            TEXT
+            self.clip_mark(dc, row, Rect::new(at.x + 8.0, mid - 10.0, 20.0, 20.0), look.fg2)?;
+            at.x + 38.0
         };
         if x < right {
             self.win_text(dc, &self.clip_label(row), Type::Body, x, mid, 0.0, right - x, look.fg)?;
@@ -1035,9 +1030,9 @@ impl App {
         let near = hot.max(self.widget_hot(w.id, Part::Clip(row.id, false)));
         let ink = super::gfx::mix(look.fg2, look.fg, hot);
         let (icon, ink) = if row.pinned { (&icons::PIN_ON, look.accent) } else { (&icons::PIN, super::gfx::alpha(ink, ink.a * near)) };
-        let pin = Rect::new(rc_right(at) - 28.0, mid - 14.0, 28.0, 28.0);
+        let pin = Rect::new(at.right() - 30.0, mid - 13.0, 26.0, 26.0);
         self.win_row(dc, pin, hot, false, look)?;
-        self.icon(dc, icon, pin.x + 14.0, mid, ink)
+        self.icon(dc, icon, pin.x + 13.0, mid, ink)
     }
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -1096,7 +1091,7 @@ mod tests {
                     assert!(!v.is_empty() && v.iter().zip(&v[1..]).all(|(a, b)| a.1.bottom() <= b.1.y));
                     // It begins with a row, no room is left empty while there is more, and what is
                     // pressed is in its room.
-                    assert!(v[0].1.y <= view.y + 2.0, "{height} {message} {off}");
+                    assert!(v[0].1.y <= view.y + GAP, "{height} {message} {off}");
                     let (i, r) = &v[v.len() - 1];
                     assert!(*i == 19 || r.bottom() + GAP >= view.bottom() - 0.01, "{height} {message} {off}");
                     assert!(v.iter().filter_map(|(_, r)| in_view(*r, view)).all(|r| r.y >= view.y && r.bottom() <= end));
