@@ -195,7 +195,7 @@ impl App {
         use deskboxes_core::model::Surface;
         match b.style.surface() {
             Surface::Custom => None,
-            s => Some(r::Material::new(s == Surface::Mica, self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)))),
+            s => Some(r::Material::new(s == Surface::Mica, self.light, App::box_color(b).map(|c| (c.r, c.g, c.b))).cleared(b.style.clear)),
         }
     }
 
@@ -1789,7 +1789,7 @@ impl App {
         let made = self.box_made(b);
         // (On its way from another tab's color: what is seen of it now, so the letters turn with it.)
         let surface = match (made, was) {
-            (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material::new(m.mica, self.light, from), Self::title_spot(b)), left),
+            (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material { clear: m.clear, ..r::Material::new(m.mica, self.light, from) }, Self::title_spot(b)), left),
             _ => self.box_surface(b, tone, tint),
         };
         let light = ink(surface).r == 0.0;
@@ -1827,7 +1827,7 @@ impl App {
                 r::fill_round(dc, rf(body), radius, Color { a: bk, ..m.plain() })?;
             }
             if let Some((from, left)) = was {
-                let from = r::Material::new(m.mica, self.light, from);
+                let from = r::Material { clear: m.clear, ..r::Material::new(m.mica, self.light, from) };
                 r::fill_round(dc, rf(body), radius, Color { a: left * bk, ..self.material_color(from, Self::title_spot(b)) })?;
             }
         }

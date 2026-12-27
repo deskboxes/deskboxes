@@ -1423,7 +1423,7 @@ impl App {
         };
         if let Some(mica) = mica {
             let own = lk.scheme.then(|| [lk.bg.r, lk.bg.g, lk.bg.b].map(|v| (v * 255.0).round() as u8).into());
-            let m = r::Material::new(mica, lk.light, own);
+            let m = r::Material::new(mica, lk.light, own).cleared(s.look("clear").parse().ok().filter(|c: &f32| c.is_finite()));
             // (`bg` and `opacity` for where it can't be one: over a box's title, in Settings.)
             lk = PillLook { made: Some(m), bg: m.plain(), opacity: if mica { 0.92 } else { 0.85 }, blur: true, ..lk };
         }

@@ -15,6 +15,11 @@ pub(crate) fn number_or<'de, D: Deserializer<'de>>(d: D, or: f32) -> Result<f32,
     Ok(Option::<f32>::deserialize(d)?.filter(|v| v.is_finite()).unwrap_or(or))
 }
 
+/// A share (0 to 1), if there is one.
+pub(crate) fn share<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    Ok(Option::<f32>::deserialize(d)?.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0)))
+}
+
 /// The settings in a file's contents, and whether all of it could be read: a part that cannot be
 /// (another type than this version has there) is left at its defaults, the others are kept.
 pub fn settings(b: &[u8]) -> Option<(Settings, bool)> {

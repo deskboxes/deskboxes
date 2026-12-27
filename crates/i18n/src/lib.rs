@@ -1162,6 +1162,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("preset_acrylic", s("Acrylic", "Akryl")),
         ("material", s("Material", "Materiał")),
         ("materialDesc", s("Mica shows a soft trace of the wallpaper. Acrylic lets more of it through.", "Mica pokazuje delikatny ślad tapety. Akryl przepuszcza jej więcej.")),
+        ("clearTaskbar", s("50% looks like the Windows taskbar", "50% wygląda jak pasek zadań Windows")),
         ("materialOwn", s("Custom", "Własny")),
         ("faceBox", s("Box settings", "Ustawienia pola")),
         ("faceGallery", s("Widgets", "Widżety")),

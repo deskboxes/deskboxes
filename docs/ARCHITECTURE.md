@@ -413,7 +413,9 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
 - **Mica and Acrylic of boxes, widgets and the search field** (`render/src/material.rs`) go by the recipe of WinUI. Acrylic has
   its numbers. Mica has weaker ones and a smaller blur (`strengths`, `blur`): Windows' are for whole windows, and a box in
   them was one flat color. The Settings windows do the same with WinUI's controllers (`WindowBackdrop` in
-  `shellhost/Settings.cpp`), a color preset as their tint. A widget's `Look::ground` says what it stands on: a material, glass of the user's own transparency and blur,
+  `shellhost/Settings.cpp`), a color preset as their tint.
+  How much shows is a slider (`clear`, 0 to 1, in a box's style, a widget's options and the search field's look): `Material::parts`
+  has what each material is at some of its steps. An Acrylic at half is the taskbar's, measured on a real one. A widget's `Look::ground` says what it stands on: a material, glass of the user's own transparency and blur,
   or a card (in a sidebar that is a material: Windows does not put one on another). `App::material` cuts a hole for
   the compositor (`glass.rs`), over a still wallpaper too, from what is behind the window. Until that is on screen,
   above the windows and without a GPU, a small copy of the wallpaper goes through the same steps

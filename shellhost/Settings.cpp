@@ -753,6 +753,15 @@ namespace dbx
             return Card(L"&#xE81E;", Str(L"material"), Str(L"materialDesc"), ComboOf(name, x));
         }
 
+        // How much of the wallpaper Mica or Acrylic lets through (`o`: which one it is, "clear", "clearDef").
+        // Glass of one's own has its cards from `StyleCards`.
+        std::wstring ClearCard(const std::wstring& name, JsonObject const& o)
+        {
+            std::wstring_view now = o.GetNamedString(L"material", L"");
+            if (now == L"custom") return {};
+            return Card(L"&#xE81E;", Str(L"transparency"), now == L"acrylic" ? Str(L"clearTaskbar") : L"", Percent(name, o.GetNamedNumber(L"clear", 0.5), o.GetNamedNumber(L"clearDef", 0.5)));
+        }
+
         // A font: the default, then a few of Windows' own, each shown in itself.
         std::wstring FontBox(const std::wstring& name, const std::wstring& font, const wchar_t* defaultLabel = L"fontDefault")
         {
@@ -1981,6 +1990,7 @@ namespace dbx
                     // (Microsoft's weather card is one color, with nothing behind it.)
                     const bool solid = kind == L"weather" && flag(L"sky", true) && !skies;
                     const bool numbers = !solid && (!flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
+                    if (!numbers && !solid) surface += ClearCard(p + L"Clear", o);
                     surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
                                           true, numbers && flag(L"canBlur", true), colorNeeds, numbers);
                 }
@@ -2083,6 +2093,7 @@ namespace dbx
             {
                 Need need(wd.GetNamedBoolean(L"matchBoxes", false), NeedOff(L"wMatchBoxes"));
                 x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
+                x += ClearCard(L"WidgetClear", wd);
             }
             // (It tints glass; Windows' materials are as they are.)
             bool anyGlass = wd.GetNamedString(L"material", L"") == L"custom";
@@ -2329,6 +2340,7 @@ namespace dbx
             std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
             const bool glass = def.GetNamedString(L"material", L"") == L"custom";
             x = MaterialCard(L"DefMaterial", def.GetNamedString(L"material", L"").c_str());
+            x += ClearCard(L"DefClear", def);
             x += StyleCards(L"Def", def, g.data.GetNamedObject(L"defaults", JsonObject()).GetNamedObject(L"style", JsonObject()), false, glass, L"", glass);
             x += Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(L"LookRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", Def(L"look", L"radius", 8)));
             x += Card(L"&#xE739;", Str(L"outline"), L"",
@@ -2872,6 +2884,7 @@ namespace dbx
             double opDef = lk.GetNamedNumber(L"opacityDef", 0.9);
             const bool glass = lk.GetNamedString(L"material", L"") == L"custom";
             x += MaterialCard(L"SearchMaterial", lk.GetNamedString(L"material", L"").c_str());
+            x += ClearCard(L"SearchClear", lk);
             if (glass) x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SearchOpacity", 1.0 - lk.GetNamedNumber(L"opacity", opDef), 1.0 - opDef, 0, 70));
             x += Card(L"&#xE7B3;", Str(L"searchRest"), Str(L"searchRestDesc"), Percent(L"SearchRest", lk.GetNamedNumber(L"rest", 1), 1, 20, 100));
             if (glass)
@@ -3647,6 +3660,7 @@ namespace dbx
             auto style = o.GetNamedObject(L"style", JsonObject());
             const bool glass = style.GetNamedString(L"material", L"") == L"custom";
             x += MaterialCard(p + L"Material", style.GetNamedString(L"material", L"").c_str());
+            x += ClearCard(p + L"Clear", style);
             x += StyleCards(p, style, g.data.GetNamedObject(L"default", JsonObject()), true, glass, L"", glass);
             if (multi)
             {
@@ -5072,6 +5086,7 @@ namespace dbx
             WireColor(root, prefix + L"Color", sc == L"default" ? ColorOwner([] { return g.data.GetNamedObject(L"default", JsonObject()); }) : ItemOwner(sc == L"widget", id, L"style"), L"color",
                       [sc, id](std::wstring v) { Send(sc.c_str(), id, L"color", JsonValue::CreateStringValue(v)); });
             OnSlider(root, prefix + L"Opacity", [sc, id](double v) { Send(sc.c_str(), id, L"opacity", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });
+            OnSlider(root, prefix + L"Clear", [sc, id](double v) { Send(sc.c_str(), id, L"clear", JsonValue::CreateNumberValue(v / 100.0)); });
             OnSlider(root, prefix + L"Blur", [sc, id](double v) { Send(sc.c_str(), id, L"blur", JsonValue::CreateNumberValue(v)); });
         }
 
@@ -6686,6 +6701,7 @@ namespace dbx
             WireColor(root, L"WidgetIconColor", [] { return g.data.GetNamedObject(L"widgets", JsonObject()); }, L"iconColor", [](std::wstring v) { Send(L"widget", 0, L"iconColor", JsonValue::CreateStringValue(v)); });
             OnToggle(root, L"WidgetAccentGlass", L"widget", L"accentGlass");
             OnCombo(root, L"WidgetMaterial", [](std::wstring v) { Send(L"widget", 0, L"defaultMaterial", JsonValue::CreateStringValue(v)); });
+            OnSlider(root, L"WidgetClear", [](double v) { Send(L"widget", 0, L"defaultClear", JsonValue::CreateNumberValue(v / 100.0)); });
             // The sidebar.
             OnToggle(root, L"SideOn", L"widget", L"sidebar.on");
             OnToggle(root, L"SidePinned", L"widget", L"sidebar.pinned");
@@ -7723,6 +7739,7 @@ namespace dbx
                     });
                 };
                 OnCombo(root, L"DefMaterial", [](std::wstring v) { Send(L"default", 0, L"material", JsonValue::CreateStringValue(v)); });
+                num(L"DefClear", L"clear", 100, true);
                 num(L"DefOpacity", L"opacity", 100, true);
                 num(L"DefBlur", L"blur", 1, true);
                 num(L"LookBand", L"band", 100);
@@ -7951,6 +7968,7 @@ namespace dbx
                 OnCombo(root, L"SearchStyle", [](std::wstring v) { Send(L"search", 0, L"look.style", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"SearchSchemeAccent", [](std::wstring v) { Send(L"search", 0, L"look.schemeAccent", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"SearchMaterial", [](std::wstring v) { Send(L"search", 0, L"look.material", JsonValue::CreateStringValue(v)); });
+                SampleSlider(root, L"SearchClear", L"look.clear", SampleUnit::Percent);
                 SampleSlider(root, L"SearchOpacity", L"look.opacity", SampleUnit::Transparency);
                 SampleSlider(root, L"SearchRest", L"look.rest", SampleUnit::Percent);
                 OnToggle(root, L"SearchBlur", L"search", L"look.blur");

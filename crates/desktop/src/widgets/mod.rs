@@ -585,6 +585,11 @@ fn own_surface(w: &Widget) -> Surface {
     Surface::named(w.opt("material")).unwrap_or_else(|| Surface::of_glass(num("opacity", 0.6), num("blur", 60.0)))
 }
 
+/// How much `w`'s own Mica or Acrylic lets through, if that was chosen.
+fn own_clear(w: &Widget) -> Option<f32> {
+    w.opt("clear").parse().ok().filter(|c: &f32| c.is_finite())
+}
+
 /// WinUI's `CardBackgroundFillColorDefault` and `CardStrokeColorDefault`.
 pub(super) fn card(light: bool) -> (Color, Color) {
     if light { (rgba(255, 255, 255, 0.7), rgba(0, 0, 0, 0.06)) } else { (rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.1)) }
@@ -861,14 +866,14 @@ impl App {
         if bg == Bg::Boxes && w.kind != "sidebar" && self.in_sidebar(w.id) && self.side_scheme().is_none() && matches!(self.side_look().ground, Ground::Made(_)) {
             return Ground::Card;
         }
-        let (surface, color) = match bg {
-            Bg::Boxes => (self.settings.widget_surface(), self.settings.widget_style().color.map(|c| (c.r, c.g, c.b))),
-            Bg::Glass => (own_surface(w), gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into())),
+        let (surface, color, clear) = match bg {
+            Bg::Boxes => (self.settings.widget_surface(), self.settings.widget_style().color.map(|c| (c.r, c.g, c.b)), self.settings.widget_style().clear),
+            Bg::Glass => (own_surface(w), gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into()), own_clear(w)),
             Bg::None => return Ground::Glass,
         };
         match surface {
             Surface::Custom => Ground::Glass,
-            s => Ground::Made(r::Material::new(s == Surface::Mica, self.light, color)),
+            s => Ground::Made(r::Material::new(s == Surface::Mica, self.light, color).cleared(clear)),
         }
     }
 
@@ -1782,7 +1787,7 @@ impl App {
             return;
         }
         let has = |n: &str| opts.iter().any(|(k, _)| *k == n);
-        let (shape, glass) = (has("face"), ["blur", "bg", "material", "color"].iter().any(|k| has(k)));
+        let (shape, glass) = (has("face"), ["blur", "bg", "material", "clear", "color"].iter().any(|k| has(k)));
         if let Some((_, value)) = opts.iter().find(|(k, _)| *k == "items") {
             self.tasks_changing(id, value);
         }
@@ -2633,8 +2638,10 @@ impl App {
                 let sidebar = self.in_sidebar(w.id).then(|| self.look(w));
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
                 let glass = if bg_of(w) == Bg::Glass { own_surface(w) } else { self.settings.widget_surface() };
+                let clear = if bg_of(w) == Bg::Glass { own_clear(w) } else { self.settings.widget_style().clear };
                 json!({
                     "material": glass.name(),
+                    "clear": clear.unwrap_or(glass.usual_clear()), "clearDef": glass.usual_clear(),
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
                     "inSidebar": sidebar.is_some(),
@@ -2703,6 +2710,7 @@ impl App {
             "matchBoxes": self.settings.widget_match_boxes,
             "iconColor": self.settings.widget_icons,
             "material": self.settings.widget_surface().name(),
+            "clear": self.settings.widget_style().clear.unwrap_or(self.settings.widget_surface().usual_clear()), "clearDef": self.settings.widget_surface().usual_clear(),
             "radius": self.settings.widget_radius(),
             "default": { "color": hex_of(self.settings.widget_style()), "opacity": self.settings.widget_style().opacity, "blur": self.settings.widget_style().blur },
             "focus": self.wid.focus.take(),
@@ -2750,10 +2758,17 @@ impl App {
                 self.send_settings(false, None);
             }
             // Every widget without glass of its own.
-            "defaultMaterial" => {
-                // (The numbers stay as they are, for when it is their turn again.)
-                let (Some(to), Some(d)) = (Surface::named(&s), self.settings.widget_defaults.as_mut()) else { return };
-                d.surface = to.name().into();
+            "defaultMaterial" | "defaultClear" => {
+                let made = self.settings.widget_surface();
+                let Some(d) = self.settings.widget_defaults.as_mut() else { return };
+                if key == "defaultClear" {
+                    d.style.clear = val.as_f64().map(|v| v.clamp(0.0, 1.0) as f32).filter(|v| (v - made.usual_clear()).abs() > 0.004);
+                } else {
+                    // (The numbers stay as they are, for when it is their turn again.)
+                    let Some(to) = Surface::named(&s) else { return };
+                    d.surface = to.name().into();
+                    d.style.clear = None;
+                }
                 self.save_settings_soon();
                 self.widget_redraw();
                 if self.multi_screen() {
@@ -2842,20 +2857,20 @@ impl App {
                 let st = self.settings.widget_style();
                 let (color, opacity, blur) = (hex_of(st), st.opacity.to_string(), st.blur.to_string());
                 match self.widget_by_id(id) {
-                    Some(w) if bg_of(w) == Bg::Glass => self.widget_set_opt(id, "material", to.name()),
+                    Some(w) if bg_of(w) == Bg::Glass => self.widget_set_opts(id, &[("material", to.name()), ("clear", "")]),
                     _ => self.widget_set_opts(id, &[("bg", "glass"), ("material", to.name()), ("color", &color), ("opacity", &opacity), ("blur", &blur)]),
                 }
             }
             // Start with the effective defaults when customizing a widget.
-            "color" | "opacity" | "blur" => {
+            "color" | "clear" | "opacity" | "blur" => {
                 if self.widget_by_id(id).map(bg_of) != Some(Bg::Glass) {
                     let st = self.settings.widget_style();
                     // (Its transparency or blur moved: glass of its own numbers.)
-                    let made = if key == "color" { self.settings.widget_surface() } else { Surface::Custom };
-                    let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("material", made.name().to_string()), ("bg", "glass".to_string())];
+                    let made = if matches!(key, "color" | "clear") { self.settings.widget_surface() } else { Surface::Custom };
+                    let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("clear", st.clear.map(|c| c.to_string()).unwrap_or_default()), ("material", made.name().to_string()), ("bg", "glass".to_string())];
                     let all: Vec<(&str, &str)> = own.iter().map(|(k, v)| (*k, if *k == key { s.as_str() } else { v.as_str() })).collect();
                     self.widget_set_opts(id, &all);
-                } else if key == "color" {
+                } else if matches!(key, "color" | "clear") {
                     self.widget_set_opt(id, key, &s);
                 } else {
                     self.widget_set_opts(id, &[(key, &s), ("material", Surface::Custom.name())]);

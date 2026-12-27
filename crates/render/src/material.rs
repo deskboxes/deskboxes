@@ -12,6 +12,10 @@ pub struct Material {
     pub mica: bool,
     pub light: bool,
     pub tint: (u8, u8, u8),
+    /// The tint was chosen, it is not Windows'.
+    pub own: bool,
+    /// How much of what is behind shows, in percent (0: only the tint).
+    pub clear: u8,
 }
 
 /// How much of a material's noise shows.
@@ -28,7 +32,43 @@ impl Material {
             (false, false) => (0x2C, 0x2C, 0x2C),
             (false, true) => (0xFC, 0xFC, 0xFC),
         });
-        Material { mica, light, tint }
+        Material { mica, light, tint, own: own.is_some(), clear: Material::usual(mica) }
+    }
+
+    /// How clear one is until that is chosen, in percent.
+    pub fn usual(mica: bool) -> u8 {
+        if mica { 50 } else { 65 }
+    }
+
+    /// As clear as chosen (0 to 1), if it was.
+    pub fn cleared(self, clear: Option<f32>) -> Material {
+        Material { clear: clear.map_or(self.clear, |c| (c.clamp(0.0, 1.0) * 100.0).round() as u8), ..self }
+    }
+
+    /// The gray of Windows' tint, how much of the tint's color it takes on and how much of its
+    /// brightness: what they are at some clearnesses, and between those on the line from one to the next.
+    /// (An Acrylic at 50 is the taskbar's: `AcrylicBackgroundFillColorBase`, compared with a real one.)
+    fn parts(&self) -> (f32, f32, f32) {
+        let t = |v: u8| f32::from(v);
+        let all: &[(f32, f32, f32, f32)] = &match (self.mica, self.light, self.own) {
+            // (Windows' own Mica takes on all of the brightness, and 0.8 and 0.5 of the color. Over
+            // a box's worth of wallpaper nothing was left to see of it.)
+            (true, false, false) => [(0.0, t(0x20), 1.0, 1.0), (50.0, t(0x20), 0.4, 0.8), (50.0, t(0x20), 0.4, 0.8), (100.0, t(0x20), 0.1, 0.4)],
+            (true, true, false) => [(0.0, t(0xF3), 1.0, 1.0), (50.0, t(0xF3), 0.25, 0.8), (50.0, t(0xF3), 0.25, 0.8), (100.0, t(0xF3), 0.0, 0.35)],
+            (false, false, false) => [(0.0, t(0x20), 1.0, 1.0), (50.0, t(0x20), 0.5, 0.96), (65.0, t(0x2C), 0.15, 0.96), (100.0, t(0x2C), 0.0, 0.5)],
+            (false, true, false) => [(0.0, t(0xF3), 1.0, 1.0), (50.0, t(0xF3), 0.0, 0.9), (65.0, t(0xF8), 0.0, 0.825), (100.0, t(0xF8), 0.0, 0.4)],
+            // (Windows' Acrylic has next to no color: one chosen has to show, not a gray with a hint of it.)
+            (true, false, true) => [(0.0, 0.0, 1.0, 1.0), (50.0, 0.0, 0.65, 0.75), (50.0, 0.0, 0.65, 0.75), (100.0, 0.0, 0.25, 0.35)],
+            (true, true, true) => [(0.0, 0.0, 1.0, 1.0), (50.0, 0.0, 0.6, 0.8), (50.0, 0.0, 0.6, 0.8), (100.0, 0.0, 0.2, 0.4)],
+            (false, false, true) => [(0.0, 0.0, 1.0, 1.0), (50.0, 0.0, 0.85, 0.83), (65.0, 0.0, 0.8, 0.78), (100.0, 0.0, 0.3, 0.35)],
+            (false, true, true) => [(0.0, 0.0, 1.0, 1.0), (50.0, 0.0, 0.85, 0.89), (65.0, 0.0, 0.8, 0.85), (100.0, 0.0, 0.3, 0.4)],
+        };
+        let at = f32::from(self.clear.min(100));
+        let i = all.iter().skip(1).position(|p| at <= p.0).unwrap_or(all.len() - 2);
+        let (a, b) = (all[i], all[i + 1]);
+        let k = if b.0 > a.0 { (at - a.0) / (b.0 - a.0) } else { 1.0 };
+        let on = |x: f32, y: f32| x + (y - x) * k;
+        (on(a.1, b.1), on(a.2, b.2), on(a.3, b.3))
     }
 
     /// How far what is behind is blurred (DIPs). Windows blurs Mica's by about 120, for windows that
@@ -39,28 +79,21 @@ impl Material {
 
     /// How much of the tint's color and of its brightness it takes on.
     pub(crate) fn strengths(&self) -> (f32, f32) {
-        match (self.mica, self.light) {
-            // (Windows' own Mica takes on all of the brightness, and 0.8 and 0.5 of the color. Over
-            // a box's worth of wallpaper nothing was left to see of it.)
-            (true, false) if self.tint == (0x20, 0x20, 0x20) => (0.4, 0.8),
-            (true, true) if self.tint == (0xF3, 0xF3, 0xF3) => (0.25, 0.8),
-            (true, false) => (0.65, 0.75),
-            (true, true) => (0.6, 0.8),
-            // (Windows' own have next to no color: one chosen has to show, not a gray with a hint of it.)
-            (false, true) if self.tint == (0xFC, 0xFC, 0xFC) => (0.0, 0.85),
-            (false, true) => (0.8, 0.85),
-            (false, false) if self.tint == (0x2C, 0x2C, 0x2C) => (0.15, 0.96),
-            (false, false) => (0.8, 0.78),
-        }
+        let (_, color, brightness) = self.parts();
+        (color, brightness)
     }
 
     pub(crate) fn color(&self) -> Color {
-        rgba(self.tint.0, self.tint.1, self.tint.2, 1.0)
+        if self.own {
+            return rgba(self.tint.0, self.tint.1, self.tint.2, 1.0);
+        }
+        let gray = self.parts().0 / 255.0;
+        Color { r: gray, g: gray, b: gray, a: 1.0 }
     }
 
     /// The plain color in its place, as Windows shows with its transparency effects off.
     pub fn plain(&self) -> Color {
-        if self.tint == (0xFC, 0xFC, 0xFC) { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { self.color() }
+        if !self.own && !self.mica && self.light { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { self.color() }
     }
 
     /// The color it has over `behind` (blurred already).
@@ -159,6 +192,27 @@ mod tests {
     }
 
     #[test]
+    fn clearer_shows_more() {
+        for (mica, light, own) in [(true, false), (true, true), (false, false), (false, true)].into_iter().flat_map(|(m, l)| [(m, l, None), (m, l, Some((0x7A, 0x1E, 0x1E)))]) {
+            let apart = |c: u8| {
+                let m = Material::new(mica, light, own).cleared(Some(f32::from(c) / 100.0));
+                let (a, b) = (m.over(rgba(200, 150, 40, 1.0)), m.over(rgba(20, 30, 90, 1.0)));
+                (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()
+            };
+            let all: Vec<f32> = (0..=20).map(|i| apart(i * 5)).collect();
+            assert!(all[0] < 0.02, "{mica} {light} {own:?}: {all:?}");
+            assert!(all.windows(2).all(|w| w[1] >= w[0] - 0.004), "{mica} {light} {own:?}: {all:?}");
+            assert!(all[20] > all[10] * 1.3, "{mica} {light} {own:?}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn half_clear_acrylic_is_the_taskbars() {
+        let m = Material::new(false, false, None).cleared(Some(0.5));
+        assert_eq!((m.color(), m.strengths()), (rgba(0x20, 0x20, 0x20, 1.0), (0.5, 0.96)));
+    }
+
+    #[test]
     fn mica_stays_light_or_dark() {
         for wall in [rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0), rgba(0, 0, 255, 1.0)] {
             assert!(bright(Material::new(true, true, None).over(wall)) > 0.7);
@@ -169,7 +223,7 @@ mod tests {
     #[test]
     fn acrylic_stays_light_or_dark() {
         for wall in [rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0), rgba(0, 0, 255, 1.0)] {
-            assert!(bright(Material::new(false, true, None).over(wall)) > 0.8);
+            assert!(bright(Material::new(false, true, None).over(wall)) > 0.78);
             assert!(bright(Material::new(false, false, None).over(wall)) < 0.25);
         }
     }

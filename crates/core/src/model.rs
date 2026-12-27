@@ -236,6 +236,9 @@ pub struct BoxStyle {
     /// was Windows' own (`surface`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_glass: bool,
+    /// How much of the wallpaper Mica or Acrylic lets through (0 to 1). None: as much as each does.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::tidy::share")]
+    pub clear: Option<f32>,
     /// Title text color; `None` = theme.
     pub title_color: Option<Rgba>,
     /// Color for the selected tab when the tab has no explicit color.
@@ -251,7 +254,7 @@ impl BoxStyle {
     /// Made of `s` from now on.
     pub fn set_surface(&mut self, s: Surface) {
         (self.opacity, self.blur) = material(s.name()).unwrap_or(GLASS);
-        (self.material, self.own_glass) = (Material::Mica, false);
+        (self.material, self.own_glass, self.clear) = (Material::Mica, false, None);
     }
 
     /// A transparency and blur of the user's own.
@@ -283,6 +286,7 @@ impl Default for BoxStyle {
             opacity: MICA.0,
             blur: MICA.1,
             own_glass: false,
+            clear: None,
             title_color: None,
             tab_accent: None,
         }
@@ -1793,6 +1797,7 @@ pub struct SearchSettings {
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
 /// - "material": `Surface`'s name; without one Mica, or Custom where "opacity" or "blur" is set;
+/// - of Mica and Acrylic: "clear" how much they let through (0–1);
 /// - of Custom: "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
 ///   "radius" its corners in DIPs (4, as Windows' text boxes; 20 makes a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
@@ -1800,7 +1805,7 @@ pub struct SearchSettings {
 /// - "size": "s", "m" (default), "l";
 ///   "hint" "on" (Ctrl+F shown in it).
 pub const SEARCH_LOOK_KEYS: &[&str] =
-    &["style", "scheme", "schemeAccent", "material", "opacity", "rest", "blur", "radius", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
+    &["style", "scheme", "schemeAccent", "material", "clear", "opacity", "rest", "blur", "radius", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
 
 /// The most its corners can be rounded: a pill at every size.
 pub const SEARCH_RADIUS_MAX: f32 = 20.0;
@@ -1857,6 +1862,10 @@ impl SearchSettings {
         // (A new scheme starts with its own accent.)
         if k == "scheme" {
             self.look.remove("schemeAccent");
+        }
+        // (Each material starts as clear as it is.)
+        if k == "material" {
+            self.look.remove("clear");
         }
         if v.is_empty() {
             self.look.remove(k);
@@ -1997,6 +2006,15 @@ impl Surface {
         }
     }
 
+    /// How much of the wallpaper it lets through until that is chosen (`Material::usual` in render).
+    pub fn usual_clear(self) -> f32 {
+        match self {
+            Surface::Mica => 0.5,
+            Surface::Acrylic => 0.65,
+            Surface::Custom => 0.0,
+        }
+    }
+
     /// Of glass saved before 0.3.0 beta 3, which knew the materials only as an opacity and a blur.
     pub fn of_glass(opacity: f32, blur: f32) -> Surface {
         Surface::named(material_of(opacity, blur)).unwrap_or(Surface::Custom)
@@ -2111,6 +2129,7 @@ impl Settings {
         self.default_style.opacity = p.opacity;
         self.default_style.blur = p.blur;
         self.default_style.own_glass = false;
+        self.default_style.clear = None;
         if original {
             self.use_original_palette();
         }
@@ -2195,6 +2214,7 @@ impl LookSettings {
                 && near(p.opacity, style.opacity)
                 && near(p.blur, style.blur)
                 && !style.own_glass
+                && style.clear.is_none()
         }).map(|p| p.id)
     }
 }
