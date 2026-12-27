@@ -402,11 +402,11 @@ impl App {
         if !small && !calendar.login.is_empty() {
             title.push_str(&format!(" · {}", calendar.login));
         }
-        self.win_text(dc, &title, Type::Caption, at.x, at.y + 8.0, 0.0, at.w, look.fg2)?;
         // (On whole pixels: every square as sharp and as large as the next.)
         let snap = |v: f32| (v * self.scale).round() / self.scale;
         let (pitch, gap) = (snap(DAY), snap(1.0).max(1.0 / self.scale));
         let top = at.bottom() - 7.0 * pitch + gap;
+        self.win_text(dc, &title, Type::Caption, at.x, top - (DAYS_Y - 8.0), 0.0, at.w, look.fg2)?;
         let columns = &calendar.weeks[calendar.weeks.len().saturating_sub((at.w / pitch + 0.01) as usize)..];
         for (x, week) in columns.iter().enumerate() {
             for (y, count) in week.iter().enumerate() {

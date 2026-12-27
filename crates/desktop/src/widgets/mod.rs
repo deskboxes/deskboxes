@@ -690,8 +690,10 @@ impl App {
         };
         let light = if floating {
             self.side_look().light
-        } else if sky || album || bg == Bg::None {
+        } else if sky || bg == Bg::None {
             false
+        } else if album {
+            opacity >= 0.35 && self.light
         } else if opacity < 0.35 {
             // (Glass this clear is as bright as what is behind it, whatever the theme.)
             ink(surface(black)).r == 0.0

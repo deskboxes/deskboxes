@@ -171,6 +171,12 @@ def check(light, kinds):
     # (The canvas is drawn at twice its size.)
     k, wrong = 2 * ZOOM * 1280 / 1280, []
     for kind in kinds:
+        # Without any option of its own it is as light or dark as the theme (but for the weather's sky and a photo).
+        if kind not in ("clock", "weather", "photos"):
+            for s, x, y, w, h in places(kind):
+                at = np.asarray(pics[repr((kind, []))].crop([round(v * k) for v in (x + 3, y + h // 2, x + 9, y + h - 12)])).astype(float).mean()
+                if (at > 128) != light:
+                    wrong.append(f"{kind}: {s.upper()} is {'light in the dark' if at > 128 else 'dark in the light'} theme")
         mine = [c for c in cases if c[0] == kind]
         cols, tw, th = 4, 640, 290
         sheet = Image.new("RGB", (cols * tw, -(-(len(mine) + 1) // cols) * th), (20, 20, 20))
