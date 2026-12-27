@@ -20,6 +20,7 @@
 #include "WeatherIcons.h"
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
+#include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Windows.Storage.Streams.h>
 
 namespace mux = winrt::Microsoft::UI::Xaml;
@@ -1087,10 +1088,9 @@ namespace dbx
                     for (auto role : kWindowRoles)
                         x += Card(L"&#xE790;", Str((std::wstring(L"winC_") + role).c_str()), L"", ColorField(std::wstring(L"WinColor_") + role, own.GetNamedString(role, L"").c_str(), swatches));
                 }
+                x += Card(L"&#xE81E;", Str(L"winBackdrop"), L"",
+                          Combo(L"WinBackdrop", w.GetNamedString(L"backdrop", L"").c_str(), { { L"", L"Mica" }, { L"micaAlt", L"Mica Alt" }, { L"acrylic", Str(L"winAcrylic") } }));
                 {
-                    Need need(painted, NeedPick(L"colorPalette", Str(L"winPaletteWindows")));
-                    x += Card(L"&#xE81E;", Str(L"winBackdrop"), L"",
-                              Combo(L"WinBackdrop", w.GetNamedString(L"backdrop", L"").c_str(), { { L"", L"Mica" }, { L"micaAlt", L"Mica Alt" }, { L"acrylic", Str(L"winAcrylic") } }));
                     std::vector<Swatch> v{ { L"", Mark(L"&#xE790;"), Str(L"winAccentAuto") } };
                     AddBright(v);
                     if (!painted) x += Card(L"&#xE790;", Str(L"winAccent"), L"", ColorField(L"WinAccent", w.GetNamedString(L"accent", L"").c_str(), v));
@@ -9175,6 +9175,85 @@ namespace dbx
         PerWindow<std::set<std::wstring>> g_lookKeys_;   // the keys in that root's resources
 #define g_lookKeys g_lookKeys_()
 
+        // Mica or Acrylic behind a window, letting more of the wallpaper through than Windows' own:
+        // that one takes on all of the tint's brightness, and showed as one flat color. In
+        // `color` where the window has colors of its own.
+        struct WindowBackdrop : mux::Media::SystemBackdropT<WindowBackdrop>
+        {
+            using Target = winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop;
+            using Color = winrt::Windows::UI::Color;
+            winrt::Microsoft::UI::Composition::SystemBackdrops::MicaController mica{ nullptr };
+            winrt::Microsoft::UI::Composition::SystemBackdrops::DesktopAcrylicController acrylic{ nullptr };
+            winrt::Microsoft::UI::Composition::SystemBackdrops::SystemBackdropConfiguration config;
+            std::wstring kind;
+            std::optional<Color> color;
+
+            WindowBackdrop(std::wstring const& k, std::optional<Color> c) : kind(k), color(c)
+            {
+                // (Not a flat color as soon as another window is in front, either.)
+                config.IsInputActive(true);
+                if (kind == L"acrylic") acrylic = winrt::Microsoft::UI::Composition::SystemBackdrops::DesktopAcrylicController();
+                else
+                {
+                    mica = winrt::Microsoft::UI::Composition::SystemBackdrops::MicaController();
+                    if (kind == L"micaAlt") mica.Kind(winrt::Microsoft::UI::Composition::SystemBackdrops::MicaKind::BaseAlt);
+                }
+            }
+
+            void Paint(Target const& target, mux::XamlRoot const& root)
+            {
+                using winrt::Microsoft::UI::Composition::SystemBackdrops::SystemBackdropTheme;
+                auto was = GetDefaultSystemBackdropConfiguration(target, root);
+                bool light = was && was.Theme() == SystemBackdropTheme::Light;
+                config.Theme(light ? SystemBackdropTheme::Light : SystemBackdropTheme::Dark);
+                bool alt = kind == L"micaAlt";
+                Color tint = color ? *color : light ? (alt ? Color{ 255, 0xDA, 0xDA, 0xDA } : Color{ 255, 0xF3, 0xF3, 0xF3 })
+                                                    : (alt ? Color{ 255, 0x0A, 0x0A, 0x0A } : Color{ 255, 0x20, 0x20, 0x20 });
+                auto set = [&](auto const& c, float much, float brightness)
+                {
+                    c.TintColor(tint);
+                    c.FallbackColor(tint);
+                    c.TintOpacity(much);
+                    c.LuminosityOpacity(brightness);
+                };
+                if (acrylic) set(acrylic, color ? 0.6f : 0.15f, 0.85f);
+                else set(mica, color ? 0.7f : light ? 0.25f : 0.4f, 0.82f);
+            }
+
+            void OnTargetConnected(Target const& target, mux::XamlRoot const& root)
+            {
+                Guarded(L"window backdrop connection", [&]
+                {
+                    SystemBackdropT::OnTargetConnected(target, root);
+                    Paint(target, root);
+                    if (acrylic) { acrylic.AddSystemBackdropTarget(target); acrylic.SetSystemBackdropConfiguration(config); }
+                    else { mica.AddSystemBackdropTarget(target); mica.SetSystemBackdropConfiguration(config); }
+                });
+            }
+
+            void OnDefaultSystemBackdropConfigurationChanged(Target const& target, mux::XamlRoot const& root)
+            {
+                Guarded(L"window backdrop theme", [&] { Paint(target, root); });
+            }
+
+            void OnTargetDisconnected(Target const& target)
+            {
+                Guarded(L"window backdrop removal", [&]
+                {
+                    if (acrylic) acrylic.RemoveSystemBackdropTarget(target);
+                    else mica.RemoveSystemBackdropTarget(target);
+                    SystemBackdropT::OnTargetDisconnected(target);
+                });
+            }
+        };
+
+        mux::Media::SystemBackdrop MakeBackdrop(std::wstring const& kind = L"", std::optional<winrt::Windows::UI::Color> color = std::nullopt)
+        {
+            namespace sb = winrt::Microsoft::UI::Composition::SystemBackdrops;
+            if (kind == L"acrylic" ? !sb::DesktopAcrylicController::IsSupported() : !sb::MicaController::IsSupported()) return mux::Media::MicaBackdrop();
+            return winrt::make<WindowBackdrop>(kind, color).as<mux::Media::SystemBackdrop>();
+        }
+
         // False when asked to change the look in place and the new one has other keys than the
         // one before: the window is to be built again.
         bool ApplyWindowLook(mux::FrameworkElement const& root, bool inPlace = false)
@@ -9225,22 +9304,17 @@ namespace dbx
                 tb.ButtonBackgroundColor(IReference<C>(winrt::Windows::UI::Colors::Transparent()));
                 tb.ButtonInactiveBackgroundColor(IReference<C>(winrt::Windows::UI::Colors::Transparent()));
             });
-            if (backdrop != g_backdrop)
+            std::wstring paint = pal ? pal.GetNamedString(L"bg", L"").c_str() : L"";
+            if (backdrop + paint != g_backdrop)
                 Guarded(L"settings look: backdrop", [&]
                 {
-                    g_backdrop = backdrop;
-                    if (backdrop == L"acrylic") g.window.SystemBackdrop(mux::Media::DesktopAcrylicBackdrop());
-                    else
-                    {
-                        mux::Media::MicaBackdrop m;
-                        if (backdrop == L"micaAlt") m.Kind(winrt::Microsoft::UI::Composition::SystemBackdrops::MicaKind::BaseAlt);
-                        g.window.SystemBackdrop(m);
-                    }
+                    g_backdrop = backdrop + paint;
+                    g.window.SystemBackdrop(MakeBackdrop(backdrop, IsHex(paint) ? std::optional(ArgbColor(paint.c_str())) : std::nullopt));
                 });
             if (pal)
                 Guarded(L"settings look: palette", [&]
                 {
-                    // Its background over the backdrop, and each of WinUI's grays (NeutralKeys.h)
+                    // (Its background is the backdrop's color.) Each of WinUI's grays (NeutralKeys.h)
                     // in its tone: ink (white on dark, black on light) becomes its text color,
                     // other grays fall between its background and its text as they fall between
                     // Windows' (#202020 or #F3F3F3) and the ink.
@@ -9290,9 +9364,7 @@ namespace dbx
                             auto o = own.find(k.base);
                             want.emplace_back(k.key, o != own.end() ? o->second : tone(v));
                         }
-                    if (auto panel = root.try_as<mux::Controls::Panel>()) panel.Background(mux::Media::SolidColorBrush(bg));
                 });
-            else if (auto panel = root.try_as<mux::Controls::Panel>()) panel.Background(nullptr);
             Guarded(L"settings look: outline", [&] { ApplyOutline(root, contrast); });
             if (IsHex(accent) && !contrast)
                 Guarded(L"settings look: accent", [&]
@@ -9897,7 +9969,7 @@ namespace dbx
         void MakeWindow()
         {
             g.window = mux::Window();
-            g.window.SystemBackdrop(mux::Media::MicaBackdrop());
+            g.window.SystemBackdrop(MakeBackdrop());
             g_backdrop.clear();
             g.window.ExtendsContentIntoTitleBar(true);
             auto aw = g.window.AppWindow();
@@ -10115,7 +10187,7 @@ namespace dbx
         if (!Guarded(L"color picker XAML", [&] { root = LoadXaml(x); })) { PickSend(gp.orig, true, true); gp.done = true; return; }
         root.RequestedTheme(DialogTheme());
         gp.window = mux::Window();
-        gp.window.SystemBackdrop(mux::Media::MicaBackdrop());
+        gp.window.SystemBackdrop(MakeBackdrop());
         gp.window.ExtendsContentIntoTitleBar(true);
         gp.window.Title(data.GetNamedString(L"title", L"Deskboxes"));
         gp.window.Content(root);
@@ -10274,7 +10346,7 @@ namespace dbx
         if (!Guarded(L"dialog XAML", [&] { root = LoadXaml(x); })) { DialogSend(false, L""); return; }
         root.RequestedTheme(DialogTheme());
         gd.window = mux::Window();
-        gd.window.SystemBackdrop(mux::Media::MicaBackdrop());
+        gd.window.SystemBackdrop(MakeBackdrop());
         gd.window.Title(data.GetNamedString(L"title", L"Deskboxes"));
         gd.window.Content(root);
         auto aw = gd.window.AppWindow();

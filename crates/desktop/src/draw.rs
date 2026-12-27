@@ -1663,8 +1663,8 @@ impl App {
         Ok(true)
     }
 
-    /// One of Windows' materials at `rr`, not what was drawn there so far: the compositor's own,
-    /// Mica from Windows' blurred wallpaper. Until that is on screen, or where it can't be had
+    /// One of Windows' materials at `rr`, not what was drawn there so far: the compositor's own.
+    /// Until that is on screen, or where it can't be had
     /// (above the windows, on a PC without a GPU), a copy of the wallpaper made the same way.
     pub fn material(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material) -> r::R<()> {
         if self.glass_plain {
@@ -1699,10 +1699,9 @@ impl App {
         Ok(())
     }
 
-    /// About the color `m` has around `p`. (Mica is as bright everywhere, only its hue is the
-    /// wallpaper's, faintly: that is not looked up for it.)
+    /// About the color `m` has around `p`.
     pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
-        if self.glass_plain || m.mica { m.plain() } else { m.over(self.wall_color_at(p)) }
+        if self.glass_plain { m.plain() } else { m.over(self.wall_color_at(p)) }
     }
 
     /// The compositor can put glass behind the desktop's window: Explorer's wallpaper shows through

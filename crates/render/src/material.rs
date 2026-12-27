@@ -1,8 +1,7 @@
 //! Windows' materials, Mica and Acrylic, by the recipe and with the numbers of WinUI (Microsoft,
 //! MIT license: `MicaController`, `SystemBackdropBrushFactory`, `AcrylicBrush`). What is behind is
 //! blurred, given the brightness of the tint, then its color; Acrylic has a little noise on top.
-//! Where the compositor can be had it makes them (`glass.rs`), Mica from Windows' own blurred
-//! wallpaper; else a copy of the wallpaper goes through the same steps here (`Gpu::material_copy`).
+//! Where the compositor can be had it makes them (`glass.rs`); else a copy of the wallpaper goes through the same steps here (`Gpu::material_copy`).
 
 use super::*;
 
@@ -32,17 +31,21 @@ impl Material {
         Material { mica, light, tint }
     }
 
-    /// How far what is behind is blurred (DIPs). Mica's was measured: Windows blurs the wallpaper
-    /// it gives us itself.
+    /// How far what is behind is blurred (DIPs). Windows blurs Mica's by about 120, for windows that
+    /// fill the screen: a box is so small that it was one flat color.
     pub fn blur(&self) -> f32 {
-        if self.mica { 120.0 } else { 30.0 }
+        if self.mica { 50.0 } else { 30.0 }
     }
 
     /// How much of the tint's color and of its brightness it takes on.
     pub(crate) fn strengths(&self) -> (f32, f32) {
         match (self.mica, self.light) {
-            (true, false) => (0.8, 1.0),
-            (true, true) => (0.5, 1.0),
+            // (Windows' own Mica takes on all of the brightness, and 0.8 and 0.5 of the color. Over
+            // a box's worth of wallpaper nothing was left to see of it.)
+            (true, false) if self.tint == (0x20, 0x20, 0x20) => (0.4, 0.8),
+            (true, true) if self.tint == (0xF3, 0xF3, 0xF3) => (0.25, 0.8),
+            (true, false) => (0.65, 0.75),
+            (true, true) => (0.6, 0.8),
             // (Windows' own have next to no color: one chosen has to show, not a gray with a hint of it.)
             (false, true) if self.tint == (0xFC, 0xFC, 0xFC) => (0.0, 0.85),
             (false, true) => (0.8, 0.85),
@@ -143,17 +146,23 @@ mod tests {
     }
 
     #[test]
-    fn mica_is_what_windows_makes() {
-        // Read from a window of Windows' own over a wallpaper, and what its blurred wallpaper was there.
-        let m = Material::new(true, false, None);
-        assert!(near(m.over(rgba(33, 26, 10, 1.0)), (33, 32, 29), 1.1), "{:?}", m.over(rgba(33, 26, 10, 1.0)));
-        // As bright as its tint, whatever is behind it.
-        for wall in [(255, 255, 255), (0, 0, 0), (255, 0, 0), (0, 40, 255)] {
+    fn mica_shows_what_is_behind_it() {
+        // Two places of one wallpaper are two colors, also in a color of one's own.
+        for own in [None, Some((0xA3, 0x2A, 0x6E)), Some((0xF7, 0xE1, 0xC5))] {
             for light in [true, false] {
-                let m = Material::new(true, light, None);
-                let at = m.over(rgba(wall.0, wall.1, wall.2, 1.0));
-                assert!((bright(at) - bright(m.color())).abs() < 0.01, "{wall:?} {light}: {at:?}");
+                let m = Material::new(true, light, own);
+                let (a, b) = (m.over(rgba(90, 60, 20, 1.0)), m.over(rgba(20, 30, 90, 1.0)));
+                let apart = (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) * 255.0;
+                assert!(apart > 12.0, "{m:?}: {apart}");
             }
+        }
+    }
+
+    #[test]
+    fn mica_stays_light_or_dark() {
+        for wall in [rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0), rgba(0, 0, 255, 1.0)] {
+            assert!(bright(Material::new(true, true, None).over(wall)) > 0.7);
+            assert!(bright(Material::new(true, false, None).over(wall)) < 0.35);
         }
     }
 

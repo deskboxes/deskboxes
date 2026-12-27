@@ -262,8 +262,7 @@ impl LiveGlass {
         let source = |name: &HSTRING| -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(name)?.cast() };
         let mica = material.is_some_and(|m| m.mica);
         let g = Graph::default();
-        // (Mica's is blurred by Windows.)
-        let mut fx = if mica { source(&behind)? } else { g.blur(source(&behind)?, sigma) };
+        let mut fx = g.blur(source(&behind)?, sigma);
         if let Some(m) = &material {
             fx = g.material(m, fx);
             if !mica {
@@ -271,8 +270,7 @@ impl LiveGlass {
             }
         }
         let b = self.comp.CreateEffectFactory(&fx.cast::<IGraphicsEffect>()?)?.CreateBrush()?;
-        let from = if mica { self.comp.TryCreateBlurredWallpaperBackdropBrush()? } else { self.comp.CreateBackdropBrush()? };
-        b.SetSourceParameter(&behind, &from)?;
+        b.SetSourceParameter(&behind, &self.comp.CreateBackdropBrush()?)?;
         if material.is_some() && !mica {
             b.SetSourceParameter(&noise, &self.noise()?)?;
         }

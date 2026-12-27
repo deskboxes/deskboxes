@@ -410,11 +410,12 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     `Clock` makes one steady run of that: a small difference is evened out (15 % slower or faster), the place it was
     moved away from is not believed at once, and what was clicked here shows until the player has done it. A made-up
     player (`fuzz_player`) checks that it never jumps but to where the song is.
-- **Mica and Acrylic of boxes, widgets and the search field** (`render/src/material.rs`) are Windows' own, by the recipe and with the
-  numbers of WinUI. A widget's `Look::ground` says what it stands on: a material, glass of the user's own transparency and blur,
+- **Mica and Acrylic of boxes, widgets and the search field** (`render/src/material.rs`) go by the recipe of WinUI. Acrylic has
+  its numbers. Mica has weaker ones and a smaller blur (`strengths`, `blur`): Windows' are for whole windows, and a box in
+  them was one flat color. The Settings windows do the same with WinUI's controllers (`WindowBackdrop` in
+  `shellhost/Settings.cpp`), a color preset as their tint. A widget's `Look::ground` says what it stands on: a material, glass of the user's own transparency and blur,
   or a card (in a sidebar that is a material: Windows does not put one on another). `App::material` cuts a hole for
-  the compositor (`glass.rs`), over a still wallpaper too: Mica from `TryCreateBlurredWallpaperBackdropBrush`,
-  Acrylic from what is behind the window. Compared with a real Mica window: no pixel differs. Until that is on screen,
+  the compositor (`glass.rs`), over a still wallpaper too, from what is behind the window. Until that is on screen,
   above the windows and without a GPU, a small copy of the wallpaper goes through the same steps
   (`Gpu::material_copy`). A plain color with Windows' transparency effects off or Energy saver on. The compositor has
   Direct2D's Color and Luminosity blends the wrong way round.

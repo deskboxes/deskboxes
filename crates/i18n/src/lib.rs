@@ -1161,7 +1161,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("preset_mica", s("Mica", "Mica")),
         ("preset_acrylic", s("Acrylic", "Akryl")),
         ("material", s("Material", "Materiał")),
-        ("materialDesc", s("Mica is calm and mostly solid. Acrylic is clear, with the wallpaper blurred behind.", "Mica jest spokojna i prawie kryjąca. Akryl jest przejrzysty, z rozmytą tapetą w tle.")),
+        ("materialDesc", s("Mica shows a soft trace of the wallpaper. Acrylic lets more of it through.", "Mica pokazuje delikatny ślad tapety. Akryl przepuszcza jej więcej.")),
         ("materialOwn", s("Custom", "Własny")),
         ("faceBox", s("Box settings", "Ustawienia pola")),
         ("faceGallery", s("Widgets", "Widżety")),
