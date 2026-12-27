@@ -307,6 +307,9 @@ pub struct WidState {
     pub cal: HashMap<u32, ((i32, u32), Option<i64>)>,
     /// A calendar showing months (1: of a year) or years (2: from a year) to jump to.
     pub cal_pick: HashMap<u32, (u8, i32)>,
+    /// The first row (week, or four months or years) a calendar shows, where that is not its month's
+    /// (year's, decade's) first.
+    pub cal_row: HashMap<u32, i64>,
     /// A calendar moving from what it showed.
     cal_anim: HashMap<u32, calendar::CalAnim>,
     /// The place search Settings asked for last (widget id, words) and what it found.
@@ -1613,7 +1616,7 @@ impl App {
         sum / 120
     }
 
-    /// The wheel over a widget: a calendar's months, a photo frame's pictures, a long note or
+    /// The wheel over a widget: a calendar's weeks, a photo frame's pictures, a long note or
     /// list. `scrolls`: it is in a sidebar that scrolls, so only what scrolls takes it.
     pub fn widget_wheel(&mut self, p: Pt, delta: i16, scrolls: bool) -> bool {
         if !self.over_widget_layer(p) || delta == 0 {
@@ -1628,7 +1631,7 @@ impl App {
             "calendar" if size_of(&w) == "l" && !scrolls => {
                 let by = self.wheel_steps(w.id, delta);
                 if by != 0 {
-                    self.calendar_month(w.id, by);
+                    self.calendar_scroll(w.id, by);
                 }
             }
             "controls" if self.controls_wheel(&w, notches) => {}
@@ -1733,6 +1736,7 @@ impl App {
         self.wid.shadows.borrow_mut().retain(|&(_, wid), _| wid != id);
         self.wid.cal.remove(&id);
         self.wid.cal_pick.remove(&id);
+        self.wid.cal_row.remove(&id);
         self.wid.cal_anim.remove(&id);
         self.wid.scroll.remove(&id);
         self.wid.note_lays.borrow_mut().remove(&id);
@@ -2338,6 +2342,7 @@ impl App {
         s.shown.get_mut().retain(|id, _| ids.contains(&(id & !clock::TAIL)));
         s.cal.retain(|id, _| ids.contains(id));
         s.cal_pick.retain(|id, _| ids.contains(id));
+        s.cal_row.retain(|id, _| ids.contains(id));
         s.cal_anim.retain(|id, _| ids.contains(id));
         s.scroll.retain(|id, _| ids.contains(id));
         s.feedback.retain(|id, _| ids.contains(id));

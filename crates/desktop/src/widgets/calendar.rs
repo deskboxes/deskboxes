@@ -31,10 +31,15 @@ const ROWS: i64 = 4;
 /// How long the calendar scrolls to another month: as the one under Windows' clock (measured: 250 ms,
 /// by the same curve).
 const SETTLED_S: f64 = 0.25;
-/// How far a scroll is shown, in months (years, decades): a jump further off starts this close.
-const FAR: f64 = 3.0;
-/// How long going out to the months or years (and back in) takes; a day picked; what is on it.
-const ZOOM_S: f32 = 0.25;
+/// Going out to the months or years, and back in, as WinUI's calendar does (its template's times and
+/// sizes): what was there goes first, smaller or larger, and then the other one comes the same way.
+const LEAVE_S: f32 = 0.15;
+const ZOOM_S: f32 = 0.5;
+const SMALLER: f32 = 0.84;
+const LARGER: f32 = 1.29;
+/// How long its new title takes to come meanwhile.
+const TITLE_S: f32 = 0.1;
+/// How long a day picked takes; what is on it.
 const PICK_S: f32 = 0.167;
 /// The disc of a day in the medium one's week, its radius, and how high a card with an event is.
 const DAY: f32 = 14.0;
@@ -81,11 +86,12 @@ impl Scroll {
 }
 
 /// What a calendar shows: its days (0), a year's months (1) or a decade's years (2), and which
-/// month, year or decade; the picked day; whether that is not today's month.
+/// month, year or decade; its first row (`cal_row`); the picked day; whether that is not today's month.
 #[derive(Clone, Copy, PartialEq)]
 struct Shown {
     mode: u8,
-    val: i32,
+    val: i64,
+    row: i64,
     sel: Option<i64>,
     off: bool,
 }
@@ -93,7 +99,7 @@ struct Shown {
 /// A calendar moving from what it showed to what it shows.
 pub struct CalAnim {
     mode: u8,
-    /// The month, year or decade it scrolls to (and where it is on the way).
+    /// The first row it scrolls to (and where it is on the way).
     scroll: Scroll,
     /// Going out or in: what was shown (and where that was scrolled to), since.
     zoom: Option<(u8, f64, Instant)>,
@@ -119,17 +125,6 @@ impl CalAnim {
 /// Month `i` (counted from year 0).
 fn month_of(i: i64) -> (i32, u32) {
     (i.div_euclid(12) as i32, i.rem_euclid(12) as u32 + 1)
-}
-
-/// Slow, fast, slow: 0 → 1.
-fn smooth(t: f64) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    (t * t * (3.0 - 2.0 * t)) as f32
-}
-
-/// Fast, then slow.
-fn ease_out_quart(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }
 
 /// An event's time ("18:00") as the user's clock shows it: "6:00 PM" on a 12-hour one.
@@ -221,13 +216,44 @@ impl App {
         data::first_weekday() == 6
     }
 
+    /// The first day of week `row`. (The days are one long strip of weeks, as the months and the years
+    /// are of rows of four.)
+    fn week_start(&self, row: i64) -> i64 {
+        cal::grid_start(2000, 1, self.sunday_first()) + row * 7
+    }
+
+    fn week_of(&self, z: i64) -> i64 {
+        (z - self.week_start(0)).div_euclid(7)
+    }
+
+    /// The row a month (year, decade) starts in.
+    fn cal_first(&self, mode: u8, val: i64) -> i64 {
+        if mode == 0 {
+            let (y, m) = month_of(val);
+            return self.week_of(cal::days(y, m, 1));
+        }
+        first_row(mode, val)
+    }
+
+    /// The month (year, decade) shown when `row` is the first one to see: that of the third week, of the
+    /// second row of months or years. (Windows' own changes there too.)
+    fn cal_scope(&self, mode: u8, row: i64) -> i64 {
+        match mode {
+            0 => {
+                let (y, m, _) = cal::date(self.week_start(row + 2));
+                y as i64 * 12 + m as i64 - 1
+            }
+            1 => strip_at(1, (row + 1) * 4).div_euclid(12),
+            _ => strip_at(2, (row + 1) * 4).div_euclid(10),
+        }
+    }
+
     pub(super) fn calendar_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         match size_of(w) {
             "l" => {}
             "m" => return self.week_cells(rc, data::now_in("").day()).into_iter().map(|(at, z)| (at, Part::Day(z))).collect(),
             _ => return vec![],
         }
-        let ((y, m), _) = self.cal_view(w.id);
         let off = self.cal_off_today(w.id);
         let mut v = vec![(Self::cal_button(rc, 1), Part::Prev), (Self::cal_button(rc, 0), Part::Next)];
         if off {
@@ -238,12 +264,12 @@ impl App {
             v.push((self.cal_title_rect(rc, off), Part::Title));
         }
         if s.mode > 0 {
-            let first = first_row(s.mode, s.val as i64) * 4;
+            let first = s.row * 4;
             v.extend((0..ROWS * 4).map(|i| (Self::pick_cell(rc, (i / 4) as f32, i % 4), Part::Pick(strip_at(s.mode, first + i) as i32))));
             return v;
         }
         let (x0, top, cw, rh) = self.grid_geom(w, rc);
-        let start = cal::grid_start(y, m, self.sunday_first());
+        let start = self.week_start(s.row);
         for i in 0..42 {
             let (col, row) = ((i % 7) as f32, (i / 7) as f32);
             v.push((Rect::new(x0 + col * cw, top + row * rh, cw, rh), Part::Day(start + i)));
@@ -254,11 +280,12 @@ impl App {
     fn cal_shown(&self, id: u32) -> Shown {
         let ((y, m), sel) = self.cal_view(id);
         let (mode, val) = match self.wid.cal_pick.get(&id) {
-            Some((1, base)) => (1, *base),
-            Some((_, base)) => (2, base.div_euclid(10)),
-            None => (0, y * 12 + m as i32 - 1),
+            Some((1, base)) => (1, *base as i64),
+            Some((_, base)) => (2, base.div_euclid(10) as i64),
+            None => (0, y as i64 * 12 + m as i64 - 1),
         };
-        Shown { mode, val, sel, off: self.cal_off_today(id) }
+        let row = self.wid.cal_row.get(&id).copied().unwrap_or_else(|| self.cal_first(mode, val));
+        Shown { mode, val, row, sel, off: self.cal_off_today(id) }
     }
 
     /// The calendar shows something else than `was`: it goes there.
@@ -269,16 +296,18 @@ impl App {
             self.wid.cal_anim.remove(&id);
         } else if now != was {
             let t = Instant::now();
-            let mut a = self.wid.cal_anim.remove(&id).filter(|a| a.mode == was.mode && a.scroll.to == was.val as f64).unwrap_or(CalAnim {
+            let mut a = self.wid.cal_anim.remove(&id).filter(|a| a.mode == was.mode && a.scroll.to == was.row as f64).unwrap_or(CalAnim {
                 mode: was.mode,
-                scroll: Scroll::rest(was.val as f64),
+                scroll: Scroll::rest(was.row as f64),
                 zoom: None,
                 sel: None,
             });
             if now.mode != was.mode {
-                a = CalAnim { mode: now.mode, scroll: Scroll::rest(now.val as f64), zoom: Some((was.mode, a.scroll.now(), t)), ..a };
-            } else if now.val != was.val {
-                a.scroll = a.scroll.toward(now.val as f64, FAR, a.scroll.t0.elapsed().as_secs_f64());
+                a = CalAnim { mode: now.mode, scroll: Scroll::rest(now.row as f64), zoom: Some((was.mode, a.scroll.now(), t)), ..a };
+            } else if now.row != was.row {
+                // (No more than a quarter of a year, or two pages of months or years, is scrolled through.)
+                let far = if now.mode == 0 { 13.0 } else { 8.0 };
+                a.scroll = a.scroll.toward(now.row as f64, far, a.scroll.t0.elapsed().as_secs_f64());
             }
             if now.sel != was.sel {
                 a.sel = Some((was.sel, t));
@@ -297,6 +326,7 @@ impl App {
     pub(super) fn calendar_click(&mut self, w: &Widget, part: Part) {
         let was = self.cal_shown(w.id);
         let (ym, sel) = self.cal_view(w.id);
+        let row = self.wid.cal_row.remove(&w.id);
         match (part, self.wid.cal_pick.get(&w.id).copied()) {
             // The months of a year, or a dozen years: the arrows step a year, or ten.
             (Part::Prev | Part::Next, Some((mode, base))) => {
@@ -304,8 +334,10 @@ impl App {
                 let step = if mode == 1 { 1 } else { 10 };
                 self.wid.cal_pick.insert(w.id, (mode, (base + by * step).clamp(1610, 9980)));
             }
-            (Part::Prev, None) => return self.calendar_month(w.id, -1),
-            (Part::Next, None) => return self.calendar_month(w.id, 1),
+            (Part::Prev | Part::Next, None) => {
+                let (y, m) = cal::add_months(ym.0, ym.1, if part == Part::Next { 1 } else { -1 });
+                self.wid.cal.insert(w.id, ((y.clamp(1610, 9980), m), sel));
+            }
             // The title: the year's months; again, the years around it.
             (Part::Title, None) => {
                 self.wid.cal_pick.insert(w.id, (1, ym.0));
@@ -324,6 +356,9 @@ impl App {
             (Part::Day(z), None) => {
                 // (A day of the month before or after: that month.)
                 let (y, m, _) = cal::date(z);
+                if let Some(row) = row.filter(|_| (y, m) == ym) {
+                    self.wid.cal_row.insert(w.id, row);
+                }
                 self.wid.cal.insert(w.id, ((y, m), if sel == Some(z) { None } else { Some(z) }));
             }
             _ => return,
@@ -336,6 +371,7 @@ impl App {
         let was = self.cal_shown(id);
         self.wid.cal.remove(&id);
         self.wid.cal_pick.remove(&id);
+        self.wid.cal_row.remove(&id);
         self.calendar_moved(id, was);
     }
 
@@ -351,11 +387,11 @@ impl App {
         }
     }
 
-    /// Showing something other than this month (the "today" button brings it back).
+    /// Showing something other than this month (the "today" button brings it back), or not today.
     fn cal_off_today(&self, id: u32) -> bool {
         let n = data::now_in("");
         let ((y, m), _) = self.cal_view(id);
-        self.wid.cal_pick.contains_key(&id) || (y, m) != (n.y, n.mo)
+        self.wid.cal_pick.contains_key(&id) || (y, m) != (n.y, n.mo) || self.wid.cal_row.get(&id).is_some_and(|row| !(*row..row + 6).contains(&self.week_of(n.day())))
     }
 
     /// Its button `i` from the right: next, previous.
@@ -387,29 +423,25 @@ impl App {
     }
 
     /// The months of a year, or the years of a decade, and those after (and before) them, to jump to,
-    /// scrolled to year (or decade) `pos`: one long strip, as the days are.
+    /// from row `pos` on. `shown`: the year (or decade) in full color; all of them as they scroll.
     #[allow(clippy::too_many_arguments)]
-    fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, pos: f64) -> r::R<()> {
+    fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, pos: f64, shown: Option<i64>) -> r::R<()> {
         let n = data::now_in("");
         let now = if mode == 1 { n.y as i64 * 12 + n.mo as i64 - 1 } else { n.y as i64 };
-        let (k, f) = (pos.floor() as i64, pos - pos.floor());
-        let start = first_row(mode, k);
-        let down = (f * (first_row(mode, k + 1) - start) as f64) as f32;
-        let (sf, moving) = (smooth(f), f > 0.0005);
+        let (start, down) = (pos.floor() as i64, (pos - pos.floor()) as f32);
+        let moving = down > 0.0005;
         let rows = || {
-            let r0 = down.floor() as i64;
-            for row in r0..r0 + ROWS + i64::from(moving) {
+            for row in 0..ROWS + i64::from(moving) {
                 for col in 0..4 {
                     let at = strip_at(mode, (start + row) * 4 + col);
                     let (text, of) = if mode == 1 { (data::month_name(month_of(at).1).chars().take(3).collect(), at.div_euclid(12)) } else { (at.to_string(), at.div_euclid(10)) };
                     let cell = Self::pick_cell(rc, row as f32 - down, col);
                     let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
                     let rad = cell.h.min(cell.w) / 2.0 - 3.0;
-                    let ours = if of == k { 1.0 - sf } else if of == k + 1 { sf } else { 0.0 };
-                    let mut tc = mix(win::faint(look.light), look.fg, ours);
+                    let mut tc = if shown.is_none_or(|k| k == of) { look.fg } else { win::faint(look.light) };
                     let hot = self.widget_hot(w.id, Part::Pick(at as i32));
                     if at == now {
-                        dc.fill(r::Shape::Circle(cx, cy, rad), look.accent)?;
+                        dc.fill(r::Shape::Circle(cx, cy, rad), alpha(look.accent, 1.0 - 0.1 * hot))?;
                         tc = look.on_accent;
                     } else if hot > 0.0 {
                         dc.fill(r::Shape::Circle(cx, cy, rad), alpha(win::subtle(look.light), hot))?;
@@ -422,17 +454,24 @@ impl App {
         if moving { super::gfx::cut_off(dc, Self::cal_body_rect(rc), rows) } else { rows() }
     }
 
-    pub(super) fn calendar_month(&mut self, id: u32, by: i32) {
+    /// The wheel: `by` weeks (rows of months, of years) on.
+    pub(super) fn calendar_scroll(&mut self, id: u32, by: i32) {
         let was = self.cal_shown(id);
-        // (In the months or years: the next year, or ten.)
-        if let Some((mode, base)) = self.wid.cal_pick.get(&id).copied() {
-            let step = if mode == 1 { 1 } else { 10 };
-            self.wid.cal_pick.insert(id, (mode, (base + by * step).clamp(1610, 9980)));
+        let row = was.row + by as i64;
+        let val = self.cal_scope(was.mode, row);
+        let year = match was.mode { 0 => val.div_euclid(12), 1 => val, _ => val * 10 };
+        if !(1610..=9980).contains(&year) {
+            return;
+        }
+        if was.mode == 0 {
+            self.wid.cal.insert(id, (month_of(val), was.sel));
         } else {
-            let ((y, m), _) = self.cal_view(id);
-            let (y, m) = cal::add_months(y, m, by);
-            let y = y.clamp(1610, 9980);
-            self.wid.cal.insert(id, ((y, m), None));
+            self.wid.cal_pick.insert(id, (was.mode, year as i32));
+        }
+        if row == self.cal_first(was.mode, val) {
+            self.wid.cal_row.remove(&id);
+        } else {
+            self.wid.cal_row.insert(id, row);
         }
         self.calendar_moved(id, was);
     }
@@ -507,7 +546,7 @@ impl App {
             self.win_text(dc, &data::day_name(wd, true), Type::Label, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { look.red } else { look.fg })?;
             let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
             if z == today {
-                disc(DAY, look.accent)?;
+                disc(DAY, alpha(look.accent, 1.0 - 0.1 * self.widget_hot(w.id, Part::Day(z))))?;
             } else {
                 disc(DAY, alpha(win::subtle(look.light), self.widget_hot(w.id, Part::Day(z))))?;
             }
@@ -556,30 +595,27 @@ impl App {
     }
 
     /// The large one: the title and its arrows, the days (or months, or years), and what is on
-    /// the picked day. Its days are one long strip of weeks and its title one of months: another
-    /// month scrolls both there. Out to the months (or years), the days shrink into their month's
-    /// place as the months come in around it; in, the other way round.
+    /// the picked day. Its days are one long strip of weeks: the wheel goes along it week by week, the
+    /// arrows a month at a time.
     fn cal_month(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let s = self.cal_shown(w.id);
         let moves = self.moves(w);
-        let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.scroll.to == s.val as f64);
-        let pos = anim.map(|a| a.scroll.now()).unwrap_or(s.val as f64);
-        let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32() / ZOOM_S)).filter(|z| z.2 < 1.0);
+        let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.scroll.to == s.row as f64);
+        let pos = anim.map(|a| a.scroll.now()).unwrap_or(s.row as f64);
+        let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32())).filter(|z| z.2 < ZOOM_S);
+        // (Scrolling, nothing is dimmed: what does not belong to the month is once it has stopped.)
+        let still = (pos - s.row as f64).abs() < 0.012;
+        let (pos, shown) = if still { (s.row as f64, Some(s.val)) } else { (pos, None) };
         // The title (opens the year's months), and the arrows to the months before and after.
         // (Farther out than the years there is nothing: that title is not a button.)
         if s.mode < 2 {
             self.win_row(dc, self.cal_title_rect(rc, s.off), self.widget_hot(w.id, Part::Title), false, look)?;
         }
-        match zoom {
-            Some((m, p, t)) => {
-                // (The one before goes first, then the new one comes: never both at once.)
-                let up = if s.mode > m { -1.0 } else { 1.0 };
-                let (a, b) = (1.0 - smooth((t / 0.26) as f64), ease_out((t - 0.26) / 0.5));
-                self.cal_title_at(dc, rc, look, m, p, a, up * 5.0 * (1.0 - a))?;
-                self.cal_title_at(dc, rc, look, s.mode, pos, b, -up * 5.0 * (1.0 - b))?;
-            }
-            None => self.cal_title_at(dc, rc, look, s.mode, pos, 1.0, 0.0)?,
-        }
+        // (The new one at once as it scrolls, as in Windows.)
+        let title = Self::cal_title_of(s.mode, self.cal_scope(s.mode, pos.round() as i64));
+        let ink = if s.mode == 2 { win::faint(look.light) } else { look.fg };
+        let come = zoom.map_or(1.0, |z| (z.2 / TITLE_S).min(1.0));
+        self.win_text(dc, &title, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0, 0.0, self.cal_today_rect(rc).x - 4.0 - PAD, alpha(ink, come))?;
         for (i, part, icon) in [(1, Part::Prev, &icons::CARET_UP), (0, Part::Next, &icons::CARET_DOWN)] {
             let (at, hot) = (Self::cal_button(rc, i), self.widget_hot(w.id, part));
             self.win_row(dc, at, hot, false, look)?;
@@ -597,38 +633,23 @@ impl App {
             })?;
         }
         match zoom {
-            None => self.cal_body(dc, w, rc, look, today, s.mode, pos)?,
+            None => self.cal_body(dc, w, rc, look, today, s.mode, pos, shown)?,
             Some((m, p, t)) => {
-                let e = ease_out_quart(t);
-                // `q`: 0 the finer one (its days, a year's months), 1 the coarser one.
-                let out = s.mode > m;
-                let q = if out { e } else { 1.0 - e };
-                let ((fm, fp), (cm, cp)) = if out { ((m, p), (s.mode, pos)) } else { ((s.mode, pos), (m, p)) };
-                // The finer one's place among the coarser one's.
-                let first = first_row(cm, cp.round() as i64) * 4;
-                let cell = match (fm, cm) {
-                    (0, 1) => fp.round() as i64 - first,
-                    (1, 2) => fp.round() as i64 - strip_at(2, first),
-                    // (From the years straight back to today.)
-                    _ => -1,
-                };
-                let body = Self::cal_body_rect(rc);
-                let c = if (0..ROWS * 4).contains(&cell) { Self::pick_cell(rc, (cell / 4) as f32, cell % 4) } else { body };
-                let (ax, ay) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
-                // (The one going is all but gone before the one coming shows.)
-                let (going, coming) = (1.0 - smooth((t / 0.3) as f64), smooth(((t - 0.14) / 0.42) as f64));
-                let (ca, fa) = if out { (coming, going) } else { (going, coming) };
-                if ca > 0.003 {
-                    let k = 1.0 + 0.55 * (1.0 - q);
-                    r::push_layer(dc, super::gfx::rf(body), ca)?;
-                    let res = super::gfx::scaled(dc, ax, ay, k, k, || self.cal_body(dc, w, rc, look, today, cm, cp));
-                    r::pop_layer(dc);
-                    res?;
-                }
-                if fa > 0.003 {
-                    let k = 1.0 - 0.5 * q;
-                    r::push_layer(dc, super::gfx::rf(body), fa)?;
-                    let res = super::gfx::scaled(dc, ax, ay, k, k, || self.cal_body(dc, w, rc, look, today, fm, fp));
+                // (Out: the finer one goes smaller, the coarser one comes from larger. In: the other way.)
+                let (to, from) = if s.mode > m { (SMALLER, LARGER) } else { (LARGER, SMALLER) };
+                let leaving = t < LEAVE_S;
+                let e = win::fast_out(if leaving { t / LEAVE_S } else { (t - LEAVE_S) / (ZOOM_S - LEAVE_S) });
+                let (a, k) = if leaving { (1.0 - e, 1.0 + (to - 1.0) * e) } else { (e, from + (1.0 - from) * e) };
+                if a > 0.003 {
+                    let body = Self::cal_body_rect(rc);
+                    r::push_layer(dc, super::gfx::rf(body), a)?;
+                    let res = super::gfx::scaled(dc, body.x + body.w / 2.0, body.y + body.h / 2.0, k, k, || {
+                        if leaving {
+                            self.cal_body(dc, w, rc, look, today, m, p, Some(self.cal_scope(m, p.round() as i64)))
+                        } else {
+                            self.cal_body(dc, w, rc, look, today, s.mode, pos, shown)
+                        }
+                    });
                     r::pop_layer(dc);
                     res?;
                 }
@@ -642,37 +663,19 @@ impl App {
         Rect::new(rc.x, rc.y + HEADER, rc.w, rc.h - HEADER - FOOT)
     }
 
-    /// The title `pos` along its months (years, decades): between two, one goes as the other
-    /// comes, the way the days go.
+    /// What is under the title, from row `pos` on: the days, the months or the years. `shown`: the month
+    /// (year, decade) in full color, or all of it.
     #[allow(clippy::too_many_arguments)]
-    fn cal_title_at(&self, dc: &Dc, rc: Rect, look: &Look, mode: u8, pos: f64, a: f32, dy: f32) -> r::R<()> {
-        let k = pos.floor();
-        let f = pos - k;
-        for i in [k, k + 1.0] {
-            let d = (i - pos) as f32;
-            let near = if i == k { 1.0 - f } else { f };
-            // (Each only in its own half of the way, so they are not read through each other.)
-            let ta = smooth(near * 1.7 - 0.7) * a;
-            if ta > 0.004 {
-                let t = Self::cal_title_of(mode, i as i64);
-                self.win_text(dc, &t, Type::Strong, rc.x + PAD, rc.y + HEADER / 2.0 + d * 18.0 + dy, 0.0, self.cal_today_rect(rc).x - 4.0 - PAD, if mode == 2 { let c = win::faint(look.light); alpha(c, ta) } else { alpha(look.fg, ta) })?;
-            }
-        }
-        Ok(())
-    }
-
-    /// What is under the title, scrolled to `pos`: the days, a year's months or a decade's years.
-    #[allow(clippy::too_many_arguments)]
-    fn cal_body(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, mode: u8, pos: f64) -> r::R<()> {
+    fn cal_body(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, mode: u8, pos: f64, shown: Option<i64>) -> r::R<()> {
         if mode == 0 {
-            return self.cal_days(dc, w, rc, look, today, pos);
+            return self.cal_days(dc, w, rc, look, today, pos, shown);
         }
-        self.cal_pick_view(dc, w, rc, look, mode, pos)
+        self.cal_pick_view(dc, w, rc, look, mode, pos, shown)
     }
 
-    /// The days, scrolled to month `pos`: the weeks from that month's first on, those of the month
-    /// shown in full color.
-    fn cal_days(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, pos: f64) -> r::R<()> {
+    /// The days, from week `pos` on, those of the month `shown` in full color.
+    #[allow(clippy::too_many_arguments)]
+    fn cal_days(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, pos: f64, shown: Option<i64>) -> r::R<()> {
         let sunday_first = self.sunday_first();
         let (x0, top, cw, rh) = self.grid_geom(w, rc);
         let red_days = on(w, "red", false);
@@ -681,23 +684,13 @@ impl App {
             let c = if red_days && wd == 6 { look.red } else { look.fg };
             self.win_text(dc, &data::day_name(wd, true), Type::Label, x0 + (i as f32 + 0.5) * cw, rc.y + 60.0, 0.5, cw, c)?;
         }
-        // From month `k` on to the next, `f` of the way: that many rows down.
-        let k = pos.floor() as i64;
-        let f = pos - pos.floor();
-        let first = |i: i64| {
-            let (y, m) = month_of(i);
-            cal::grid_start(y, m, sunday_first)
-        };
-        let start = first(k);
-        let down = (f * ((first(k + 1) - start) / 7) as f64) as f32;
-        let sf = smooth(f);
+        let (start, down) = (self.week_start(pos.floor() as i64), (pos - pos.floor()) as f32);
         let sel = self.cal_view(w.id).1;
         let weeks = on(w, "weeks", false);
         let rad = (cw.min(rh) / 2.0 - 1.0).max(8.0);
-        let moving = f > 0.0005;
+        let moving = down > 0.0005;
         let rows = || {
-            let r0 = down.floor() as i64;
-            for row in r0..r0 + if moving { 7 } else { 6 } {
+            for row in 0..if moving { 7 } else { 6 } {
                 let cy = top + (row as f32 - down + 0.5) * rh;
                 if weeks {
                     // (The ISO week of the row's Thursday.)
@@ -708,18 +701,17 @@ impl App {
                     let z = start + row * 7 + col;
                     let (dy, dm, dd) = cal::date(z);
                     let cx = x0 + (col as f32 + 0.5) * cw;
-                    // How much its month is the one shown.
                     let month = dy as i64 * 12 + dm as i64 - 1;
-                    let ours = if month == k { 1.0 - sf } else if month == k + 1 { sf } else { 0.0 };
+                    let ours = shown.is_none_or(|k| k == month);
                     let items = self.day_items(z);
                     let off = cal::weekday(dy, dm, dd) == 6 || items.iter().any(|it| it.off);
                     let is_today = z == today;
                     let full = if red_days && off { look.red } else { look.fg };
-                    let mut tc = mix(win::faint(look.light), full, ours);
+                    let mut tc = if ours { full } else { win::faint(look.light) };
                     let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
                     let hot = self.widget_hot(w.id, Part::Day(z));
                     if is_today {
-                        disc(rad, look.accent)?;
+                        disc(rad, alpha(look.accent, 1.0 - 0.1 * hot))?;
                         tc = look.on_accent;
                     } else if hot > 0.0 {
                         disc(rad, alpha(win::subtle(look.light), hot))?;
@@ -734,7 +726,7 @@ impl App {
                     let dots: Vec<_> = [(ev, look.accent), (hol, look.red)].into_iter().filter(|d| d.0).map(|d| d.1).collect();
                     let mut dx = cx - (dots.len() as f32 - 1.0) * 3.5;
                     for c in dots {
-                        let c = if is_today { look.on_accent } else { alpha(c, 0.5 + 0.5 * ours) };
+                        let c = if is_today { look.on_accent } else { alpha(c, if ours { 1.0 } else { 0.5 }) };
                         r::fill_round(dc, r::rect(dx - 2.0, cy + rad - 6.5, 4.0, 4.0), 2.0, c)?;
                         dx += 7.0;
                     }
@@ -794,6 +786,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FAR: f64 = 13.0;
 
     #[test]
     fn calendar_frames_last_until_the_last_transition_finishes() {
