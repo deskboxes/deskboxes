@@ -437,11 +437,13 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   option `look` = `real`). With `look` = `each` every kind of weather has its own (`REAL`: `lookClear` to
   `lookStorm`). `weather_real` says which it is now. In the weather's colors the card is one opaque color
   (`weather_card_colors`); with "Weather colors" off it is an ordinary widget on its material.
-- **Weather backgrounds from a folder** (`weather/art.rs`): `%APPDATA%\Deskboxes\weather-art` (or `DBX_WEATHER_ART`),
-  made by `tools/art/weather_art.py` from Lottie and SVG files: a picture for each weather, day and theme, one sheet
-  of drops and flakes with their ways as straight lines over time, and icons by MSN's symbol (`Hour::symbol`). It
-  plays while the widget is pointed at. No such artwork is in the repository or the installer: without the folder
-  the card has a plain color and our own icons, and builds for Settings' pictures never read it.
+- **Weather backgrounds and icons** (`weather/art.rs`): a picture for each weather, day and theme, one sheet of
+  drops, flakes and lightning with their ways as straight lines over time, and icons by MSN's symbol
+  (`Hour::symbol`). It plays while the widget is pointed at. Our own set is in the exe (`res/weather/card`, table
+  `weather/set.rs`), computed by `tools/art/weather_set.py` and `weather_icons.py`: change those, not the files. A
+  folder in the same form goes before it: `%APPDATA%\Deskboxes\weather-art` (or `DBX_WEATHER_ART`), made by
+  `tools/art/weather_art.py` from Lottie and SVG files. Artwork that is not ours never goes into the repository or
+  the installer, and builds for Settings' pictures read only our own.
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
   composition surface drawn when something changes). A thread reads the file with WIC, `Windows.Data.Pdf`, as text
   (its first 96 KB) or through the shell's thumbnail; a file only in the cloud is not read. Nothing stays after it

@@ -1,10 +1,10 @@
-//! Backgrounds and icons for the weather from a folder on this PC: a still picture with drops,
-//! flakes or lightning over it, each a small picture moving along straight lines. The folder is
-//! made by tools/art/weather_art.py (%APPDATA%\Deskboxes\weather-art); none comes with Deskboxes,
-//! and without one the widget has its own icons on a plain color.
+//! Backgrounds and icons for the weather: a still picture with drops, flakes or lightning over it,
+//! each a small picture moving along straight lines. Deskboxes' own come with it (`set.rs`, made by
+//! tools/art/weather_set.py); a folder on this PC (%APPDATA%\Deskboxes\weather-art, made by
+//! tools/art/weather_art.py) goes before them.
 
 use super::super::data;
-use super::{sky, Sky};
+use super::{set, sky, Sky};
 use crate::app::App;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc};
@@ -39,7 +39,8 @@ struct Scene {
 }
 
 pub(in crate::widgets) struct Art {
-    dir: PathBuf,
+    /// The folder it is from; none: our own.
+    dir: Option<PathBuf>,
     /// On the sheet: x, y, width, height, and where that is from the middle.
     sprites: Vec<[f32; 6]>,
     scenes: HashMap<String, Scene>,
@@ -60,10 +61,11 @@ fn numbers<const N: usize>(v: &Value) -> Option<[f32; N]> {
     (a.len() >= N && out.iter().all(|x| x.is_finite())).then_some(out)
 }
 
-fn read_scene(v: &Value, sprites: usize) -> Option<Scene> {
+/// `falls`: what falls in more than one scene, by the name a scene gives instead of a list.
+fn read_scene(v: &Value, falls: &Value, sprites: usize) -> Option<Scene> {
     let [x, y] = numbers(&v["back"])?;
     let (from, to) = (v["from"].as_f64()? as f32, v["to"].as_f64()? as f32);
-    let drops = v["drops"].as_array()?.iter().filter_map(|d| {
+    let drops = v["drops"].as_str().map_or(&v["drops"], |name| &falls[name]).as_array()?.iter().filter_map(|d| {
         let drop = Drop {
             sprite: d[0].as_u64()? as usize,
             from: d[1].as_f64()? as f32,
@@ -88,18 +90,30 @@ fn at<const N: usize>(keys: &[[f32; N]], t: f32) -> [f32; N] {
 }
 
 impl Art {
-    /// (Pictures made for Deskboxes itself never use it: DBX_WEATHER_ART names a folder to try.)
+    /// (Pictures made for Deskboxes itself show its own: DBX_WEATHER_ART names a folder to try.)
     pub fn load() -> Option<Art> {
         let dir = match std::env::var_os("DBX_WEATHER_ART") {
-            Some(d) => PathBuf::from(d),
-            None if cfg!(feature = "settings-art") => return None,
-            None => PathBuf::from(std::env::var_os("APPDATA")?).join("Deskboxes/weather-art"),
+            Some(d) => Some(PathBuf::from(d)),
+            None if cfg!(feature = "settings-art") => None,
+            None => std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Deskboxes/weather-art")),
         };
-        let v: Value = serde_json::from_slice(&std::fs::read(dir.join("scenes.json")).ok()?).ok()?;
+        dir.and_then(|d| Self::read(&std::fs::read(d.join("scenes.json")).ok()?, Some(d))).or_else(|| Self::read(set::SCENES, None))
+    }
+
+    fn read(scenes: &[u8], dir: Option<PathBuf>) -> Option<Art> {
+        let v: Value = serde_json::from_slice(scenes).ok()?;
         let sprites: Vec<[f32; 6]> = v["sprites"].as_array()?.iter().map(numbers).collect::<Option<_>>()?;
-        let scenes: HashMap<_, _> = v["scenes"].as_object()?.iter().filter_map(|(k, s)| Some((k.clone(), read_scene(s, sprites.len())?))).collect();
-        log::info!("weather art: {} backgrounds in {}", scenes.len(), dir.display());
+        let scenes: HashMap<_, _> = v["scenes"].as_object()?.iter().filter_map(|(k, s)| Some((k.clone(), read_scene(s, &v["falls"], sprites.len())?))).collect();
+        log::info!("weather art: {} backgrounds, {}", scenes.len(), dir.as_ref().map_or("our own".into(), |d| d.display().to_string()));
         (!scenes.is_empty()).then(|| Art { dir, sprites, scenes, kept: RefCell::default() })
+    }
+
+    /// The file of a picture, by its name in a folder.
+    fn bytes(&self, name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+        match &self.dir {
+            Some(d) => std::fs::read(d.join(name)).ok().map(Into::into),
+            None => set::PICTURES.iter().find(|(n, _)| *n == name).map(|(_, b)| (*b).into()),
+        }
     }
 
     fn picture(&self, app: &App, name: &str, px: (u32, u32)) -> Option<r::Bitmap> {
@@ -110,7 +124,7 @@ impl Art {
         }
         kept.entry((name.to_string(), px.0))
             .or_insert_with(|| {
-                let bytes = std::fs::read(self.dir.join(name)).ok()?;
+                let bytes = self.bytes(name)?;
                 app.gpu.bitmap(&data::decode_bytes(&bytes, px).ok()?).ok()
             })
             .clone()
@@ -377,8 +391,38 @@ mod tests {
     #[test]
     fn a_damaged_folder_is_none() {
         let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-        assert!(read_scene(&v(r#"{"back":[0,0],"from":5,"to":5,"drops":[]}"#), 1).is_none());
-        let s = read_scene(&v(r##"{"fill":"#102030","back":[0,-1],"from":0,"to":60,"drops":[[0,0,9,[[0,1,2]],[[0,50]]],[7,0,9,[[0,1,2]],[[0,50]]],[0,0,9,[],[]],["x"]]}"##), 1).unwrap();
+        assert!(read_scene(&v(r#"{"back":[0,0],"from":5,"to":5,"drops":[]}"#), &Value::Null, 1).is_none());
+        let s = read_scene(&v(r##"{"fill":"#102030","back":[0,-1],"from":0,"to":60,"drops":[[0,0,9,[[0,1,2]],[[0,50]]],[7,0,9,[[0,1,2]],[[0,50]]],[0,0,9,[],[]],["x"]]}"##), &Value::Null, 1).unwrap();
         assert_eq!(s.drops.len(), 1);
+        // By name; a name that is not there: nothing to show.
+        let (falls, named) = (v(r#"{"rain":[[0,0,9,[[0,1,2]],[[0,50]]]]}"#), |n: &str| v(&format!(r#"{{"back":[0,0],"from":0,"to":60,"drops":"{n}"}}"#)));
+        assert_eq!(read_scene(&named("rain"), &falls, 1).unwrap().drops.len(), 1);
+        assert!(read_scene(&named("hail"), &falls, 1).is_none());
+    }
+
+    #[test]
+    fn our_own_set_has_every_weather() {
+        let art = Art::read(set::SCENES, None).unwrap();
+        for code in CODES {
+            for (day, dark) in [(true, true), (true, false), (false, true), (false, false)] {
+                let s = symbol_of(code, day);
+                let name = scene_name(&s, code, day, dark);
+                assert!(art.scenes.contains_key(&name), "{name}");
+                assert!(art.bytes(&format!("scenes/{}.png", name.replace('/', "-"))).is_some(), "{name}");
+                assert!(art.bytes(&format!("icons/{}.png", icon_file(&s).unwrap())).is_some(), "{s}");
+            }
+        }
+        // (Symbols only MSN gives, too.)
+        for a in "dn".chars() {
+            for n in 0..1000 {
+                if let Some(f) = icon_file(&format!("{a}{n:03}0")) {
+                    assert!(art.bytes(&format!("icons/{f}.png")).is_some(), "{f}");
+                }
+            }
+        }
+        for f in ["WindyV2", "sprites"] {
+            assert!(art.bytes(&if f == "sprites" { "sprites.png".to_string() } else { format!("icons/{f}.png") }).is_some());
+        }
+        assert!(art.scenes["daydark/rain"].drops.len() > 20 && art.scenes["daydark/sunny"].drops.is_empty());
     }
 }

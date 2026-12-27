@@ -4,6 +4,7 @@
 pub(in crate::widgets) mod art;
 pub(in crate::widgets) mod card;
 mod scene;
+mod set;
 mod snow;
 pub(super) use snow::SnowCache;
 mod rain;
