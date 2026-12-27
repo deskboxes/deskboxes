@@ -44,7 +44,7 @@ const SLIDE_S: f32 = 0.24;
 /// The tab of a rolled-up one: how far it shows from the edge, how tall, how round.
 const TAB_W: f32 = 22.0;
 const TAB_H: f32 = 84.0;
-const TAB_R: f32 = 8.0;
+const TAB_R: f32 = 12.0;
 /// How far from the screen's edge a widget carried there opens it.
 const REACH: f32 = 14.0;
 /// A widget making way, or going into its place.
@@ -860,7 +860,7 @@ impl App {
     /// Its outline (Settings › Widgets › Sidebar): "" a faint line (as the widgets'), "none",
     /// "accent" (its scheme's outline color, else Windows' accent), "white", "black", "custom"
     /// (`outlineColor`); `outlineW` wide.
-    fn side_outline(&self) -> Option<(r::Color, f32)> {
+    fn side_outline(&self, handle: Option<bool>) -> Option<(r::Color, f32)> {
         let lk = &self.layout.sidebar.look;
         let w = lk.get("outlineW").and_then(|v| v.parse::<f32>().ok()).map(|w| w.clamp(0.5, 4.0)).unwrap_or(1.0);
         let accent = || {
@@ -876,17 +876,21 @@ impl App {
             "white" => r::rgba(255, 255, 255, 0.6),
             "black" => r::rgba(0, 0, 0, 0.5),
             "custom" => lk.get("outlineColor").and_then(|c| gfx::hex(c)).unwrap_or_else(accent),
-            // (As around the boxes and the widgets.)
-            _ => r::rgba(0x75, 0x75, 0x75, 0.4),
+            // (As around the boxes and the widgets; its handle, on a light or a dark one, has a softer one.)
+            _ => match handle {
+                Some(true) => r::rgba(0, 0, 0, 0.10),
+                Some(false) => r::rgba(255, 255, 255, 0.12),
+                None => r::rgba(0x75, 0x75, 0x75, 0.4),
+            },
         };
         Some((c, w))
     }
 
     /// Its glass with its outline.
-    fn side_glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> r::R<()> {
+    fn side_glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look, handle: bool) -> r::R<()> {
         self.glass_backdrop(dc, rc, rad, look)?;
         r::fill_round(dc, rf(rc), rad, look.fill())?;
-        match self.side_outline() {
+        match self.side_outline(handle.then_some(look.light)) {
             Some((c, w)) => r::stroke_round(dc, rf(rc.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w),
             None => Ok(()),
         }
@@ -923,7 +927,7 @@ impl App {
         if self.layout.sidebar.look.get("shadow").map(|s| s.as_str()) != Some("off") {
             gfx::card_shadow(dc, panel, rad, 0.7)?;
         }
-        self.side_glass(dc, panel, rad, &look)?;
+        self.side_glass(dc, panel, rad, &look, false)?;
         r::push_clip(dc, rf(panel.inflate(-1.0)));
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.sidebar.widgets.iter().filter(|w| Some(w.id) != held) {
@@ -956,27 +960,35 @@ impl App {
             _ => 0.0,
         };
         // Showing from the edge: its width, more pointed at, less as it slides away.
-        let shown = TAB_W * (1.0 - out.clamp(0.0, 1.0));
+        let shown = (TAB_W + 6.0 * hot) * (1.0 - out.clamp(0.0, 1.0));
         if shown < 0.5 {
             return Ok(());
         }
+        let grow_y = 4.0 * hot;
         let full = TAB_W + TAB_R + 6.0;
         let x = if left { h.x + shown - full } else { h.right() - shown };
-        let tab = Rect::new(x, h.y, full, h.h);
+        let tab = Rect::new(x, h.y - grow_y, full, h.h + 2.0 * grow_y);
         let w = self.work;
         let layer = a < 0.998;
         if layer {
             r::push_layer(dc, rf(tab.inflate(30.0)), a)?;
         }
         r::push_clip(dc, rf(w));
-        let look = self.side_look();
-        gfx::card_shadow(dc, tab, TAB_R, 0.55)?;
-        self.side_glass(dc, tab, TAB_R, &look)?;
-        // (Pointed at: a shade lighter, as any button of Windows'.)
-        r::fill_round(dc, rf(tab), TAB_R, gfx::alpha(super::win::subtle(look.light), hot))?;
+        let mut look = self.side_look();
+        if hot > 0.0 {
+            look.opacity = (look.opacity + 0.12 * hot).min(1.0);
+        }
+        gfx::card_shadow(dc, tab, TAB_R, 0.55 + 0.25 * hot)?;
+        self.side_glass(dc, tab, TAB_R, &look, true)?;
         // The arrow, in the middle of the part that shows, pointing away from the edge.
         let vis = if left { Rect::new(w.x, tab.y, (tab.right() - w.x).max(0.0), tab.h) } else { Rect::new(tab.x, tab.y, (w.right() - tab.x).max(0.0), tab.h) };
-        let res = self.glyph(dc, if left { "\u{E76C}" } else { "\u{E76B}" }, 12.0, vis.x + vis.w / 2.0, vis.y + vis.h / 2.0, look.fg);
+        let nudge = 1.5 * hot;
+        let (cx, cy) = (vis.x + vis.w / 2.0 + if left { nudge } else { -nudge }, vis.y + vis.h / 2.0);
+        let (hw, hh) = (3.5, 7.5);
+        let pts = if left { [(cx - hw, cy - hh), (cx + hw, cy), (cx - hw, cy + hh)] } else { [(cx + hw, cy - hh), (cx - hw, cy), (cx + hw, cy + hh)] };
+        let g = gfx::polyline(&self.gpu.factory, &pts, false)?;
+        let fg = r::Color { a: look.fg.a * (0.78 + 0.22 * hot), ..look.fg };
+        let res = self.shapes().and_then(|sh| gfx::stroke_c(dc, &g, fg, 2.2, &sh.round));
         r::pop_clip(dc);
         if layer {
             r::pop_layer(dc);
@@ -1152,7 +1164,7 @@ impl App {
                           "accents": self.side_scheme_accents(), "schemeOk": self.side_scheme().is_some(),
                           "margin": num("margin", MARGIN as f64), "gap": num("gap", GAP as f64), "marginDef": MARGIN as f64, "gapDef": GAP as f64, "outlineWDef": 1.0,
                           "outline": look("outline"), "outlineColor": look("outlineColor"), "outlineW": num("outlineW", 1.0),
-                          "outlineRgb": self.side_outline().map(|(c, _)| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8)).unwrap_or_default() } })
+                          "outlineRgb": self.side_outline(None).map(|(c, _)| format!("#{:02X}{:02X}{:02X}", (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8)).unwrap_or_default() } })
     }
 
     /// The accent of the sidebar's own preset, by name (its first unless one was chosen).
