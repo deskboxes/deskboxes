@@ -37,7 +37,7 @@ WORDS = {
     "Tokyo": "Tokio",
     "# Cabin weekend\n- Warm jackets\n- Board games\n[ ] Book the train": "# Weekend w domku\n- Ciepłe kurtki\n- Gry planszowe\n[ ] Kupić bilety",
     "Water the plants": "Podlać kwiaty",
-    "Call Ola": "Zadzwonić do Oli",
+    "Buy coffee": "Kupić kawę",
     "Pack for the hike": "Spakować plecak",
 }
 
@@ -53,7 +53,7 @@ KINDS = {
     "photos": (("midnight", "grass"), BLUE, [(medium(224), {"fit": "cover"})]),
     "stocks": (("night", "sea"), MINT, [(medium(), {"symbols": "NOVA,ALPN,LUMN"})]),
     "notes": (("forest", "green"), MINT, [(medium(), {"note": "# Cabin weekend\n- Warm jackets\n- Board games\n[ ] Book the train"})]),
-    "todo": (("maples", "sunbeam"), AMBER, [(medium(), {"items": "1\tWater the plants\n0\tCall Ola\n0\tPack for the hike"})]),
+    "todo": (("maples", "sunbeam"), AMBER, [(medium(), {"items": "1\tWater the plants\n0\tBuy coffee\n0\tPack for the hike"})]),
     "system": (("aurora", "gypsum"), MINT, [(medium(), {})]),
     "media": (("violet", "lavender"), ROSE, [(medium(), {})]),
     "ai": (("horizon", "silk"), BLUE, [(medium(204), {})]),
@@ -97,7 +97,7 @@ def turn(f, *steps):
 
 
 NOTE = KINDS["notes"][2][0][1]["note"]
-TODO = ["Water the plants", "Call Ola", "Pack for the hike"]
+TODO = ["Water the plants", "Buy coffee", "Pack for the hike"]
 
 
 def story(kind, light, f):
