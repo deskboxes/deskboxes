@@ -1,9 +1,9 @@
 //! How the Bluetooth widget looks and moves. Small shows one device, the others all of them, as a list
 //! or as tiles (option "view"). A click connects or disconnects one that can be from here.
 
-use super::super::gfx::{alpha, faded_by, mix, polyline};
+use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline};
 use super::super::icons::{self, Icon};
-use super::super::motion::{in_view, list_ends, list_stops, Tween};
+use super::super::motion::{in_view, list_stops, to_edge, Tween};
 use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON, TEXT};
 use super::super::{ease_in_out, rf, size_of, App, Look, Part};
 use super::{Device, Do, Power, Snapshot, State};
@@ -17,7 +17,7 @@ use std::time::Instant;
 /// A tile's height, and the gap around it.
 const TILE: (f32, f32) = (48.0, 4.0);
 /// How long a device takes to its new place and color.
-pub(in crate::widgets) const MOVE_S: f32 = 0.36;
+pub(in crate::widgets) const MOVE_S: f32 = 0.333;
 /// A battery this low is marked, percent.
 const LOW: u8 = 15;
 /// How far its words roll, and what is seen of them: around the middle of their line.
@@ -310,7 +310,7 @@ impl App {
             let plan = self.bluetooth_plan(w, rc);
             let off = self.scrolled(w.id, plan.stops().pop().unwrap_or(0.0));
             for (i, d) in s.devices.iter().enumerate().filter(|(_, d)| d.can) {
-                parts.extend(in_view(plan.at(i).offset(0.0, -off), plan.view()).map(|at| (at, Part::Device(key(d)))));
+                parts.extend(in_view(plan.at(i).offset(0.0, -off), to_edge(plan.view(), rc.h)).map(|at| (at, Part::Device(key(d)))));
             }
         }
         parts
@@ -374,8 +374,7 @@ impl App {
             let plan = self.bluetooth_plan(w, rc);
             let max = plan.stops().pop().unwrap_or(0.0);
             let off = self.scrolled(w.id, max);
-            let ends = list_ends((0..s.devices.len()).map(|i| plan.at(i).offset(0.0, -off)), plan.view());
-            faded_by(dc, ends.view, ends.top, ends.bottom, || {
+            cut_off(dc, to_edge(plan.view(), rc.h), || {
                 // (One that goes away is under those that take its place.)
                 let mut all: Vec<_> = self.wid.bluetooth.marks.iter().collect();
                 all.sort_by(|a, b| (a.here.to + a.on.to).total_cmp(&(b.here.to + b.on.to)));
@@ -512,7 +511,9 @@ impl App {
         self.paint_words(dc, m, EDGE, HEADER + 40.0, 0.0, room, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
         let Some(b) = m.d.battery else { return Ok(()) };
         let c = if b <= LOW { look.down } else { look.accent };
-        self.win_text(dc, &format!("{b}%"), Type::Subtitle, EDGE, HEADER + 70.0, 0.0, room, alpha(if b <= LOW { look.down } else { look.fg }, on))?;
+        let ink = alpha(if b <= LOW { look.down } else { look.fg }, on);
+        self.icon(dc, battery_icon(b), ICON, HEADER + 70.0, ink)?;
+        self.win_text(dc, &format!("{b}%"), Type::Subtitle, TEXT, HEADER + 70.0, 0.0, rc.w - EDGE - TEXT, ink)?;
         self.win_bar(dc, EDGE, HEADER + 95.0, room, v(m.battery) * on, c, look)
     }
 }

@@ -11,7 +11,7 @@
 
 use std::rc::Rc;
 use std::time::Instant;
-use super::motion::{in_view, Tween};
+use super::motion::{in_view, to_edge, Tween};
 use super::edit::EditWhat;
 use super::notefmt::{parse, toggle_line, Ink, Parsed};
 use super::weather::clock_text;
@@ -609,7 +609,7 @@ impl App {
             }
             Ok(())
         };
-        let Some((nl, view, top, max)) = self.note_view(w, rc) else {
+        let Some((nl, view, top, _)) = self.note_view(w, rc) else {
             if lined {
                 let size = note_size(w);
                 rules(HEAD_H + NOTE_TOP, size, (size * 1.75).round(), rc.h - 4.0)?;
@@ -618,8 +618,8 @@ impl App {
             // (Where the first words will be.)
             return self.win_text(dc, t, Type::Body, PAD, HEAD_H + NOTE_TOP + 10.0, 0.0, rc.w - 2.0 * PAD, look.fg2).map(|_| ());
         };
-        let off = view.y + NOTE_TOP - top;
-        super::gfx::faded(dc, view, 18.0, off > 0.5, off < max - 0.5, || {
+        let view = to_edge(view, rc.h);
+        super::gfx::cut_off(dc, view, || {
             if lined {
                 rules(top, nl.size, nl.pitch, view.bottom())?;
             }
@@ -845,7 +845,7 @@ impl App {
     /// The rows in view as drawn now, the first and last maybe in part: (row's top, the task's
     /// index or None for "Add a task").
     fn todo_rows(&self, w: &Widget) -> Vec<(f32, Option<usize>)> {
-        let (rh, view) = (row_h(w), self.todo_view(w));
+        let (rh, view) = (row_h(w), to_edge(self.todo_view(w), super::dims(w).1));
         let off = self.scrolled(w.id, self.todo_max(w.id));
         let drag = self.todo_dragged(w.id).map(|d| (d.slot, d.gap.at(Instant::now())));
         let all = self.todo_order(w.id).into_iter().map(Some).chain(self.todo_adds(w.id).then_some(None));
@@ -860,7 +860,7 @@ impl App {
         let rh = row_h(w);
         let mut v = vec![];
         let rows = self.todo_rows(w);
-        let view = super::motion::list_ends(rows.iter().map(|(y, _)| Rect::new(0.0, *y, rc.w, rh)), self.todo_view(w)).view;
+        let view = to_edge(self.todo_view(w), super::dims(w).1);
         for (y, i) in rows {
             match i {
                 Some(i) => {
@@ -931,8 +931,7 @@ impl App {
             .map(|(y, i)| (*y, *i, false))
             .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(HEADER, lowest.max(HEADER)), Some(t.from), true)))
             .collect();
-        let ends = super::motion::list_ends(rows.iter().map(|(y, _)| Rect::new(0.0, *y, rc.w, rh)), view);
-        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
+        super::gfx::cut_off(dc, to_edge(view, super::dims(w).1), || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(4.0, y + 1.0, rc.w - 8.0, rh - 2.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };

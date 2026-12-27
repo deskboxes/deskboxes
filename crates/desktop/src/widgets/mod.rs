@@ -569,7 +569,7 @@ pub(super) fn card(light: bool) -> (Color, Color) {
 }
 
 /// How long a new (or resized) widget takes to come in.
-const APPEAR_S: f32 = 0.42;
+const APPEAR_S: f32 = 0.333;
 
 /// Past its end and back (a spring settling): 0 → 1 with a slight overshoot.
 pub fn ease_out_back(t: f32) -> f32 {
@@ -1513,7 +1513,7 @@ impl App {
                     if let Part::Row(i) = part {
                         self.widget_set_opt(w.id, "pick", &i.to_string());
                         self.anim_start(w.id, "chart", stocks::DRAW_S);
-                        self.anim_start(w.id, "head", 0.35);
+                        self.anim_start(w.id, "head", 0.333);
                     }
                 }
                 _ => {}

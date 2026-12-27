@@ -12,7 +12,7 @@ use deskboxes_render::{self as r, rgba, Dc};
 const DIGIT_H: f32 = 0.71;
 
 /// How long changed digits take to roll in.
-pub const ROLL_S: f32 = 0.45;
+pub const ROLL_S: f32 = 0.333;
 /// Marks the seconds' (and AM/PM's) roll apart from the time's, by widget.
 pub const TAIL: u32 = 1 << 31;
 /// How long the seconds hand takes to spring to its next second.

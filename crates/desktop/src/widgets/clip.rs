@@ -5,7 +5,7 @@
 use super::{
     data::{post_widget, Got},
     icons,
-    motion::{in_view, list_ends, list_stops},
+    motion::{in_view, list_stops, to_edge},
     win::{self, Type, EDGE, HEADER, TEXT},
     Look, Part,
 };
@@ -737,7 +737,7 @@ fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
     let mut v = vec![];
     for (i, row) in rows.iter().enumerate() {
         let h = row_h(row);
-        if y >= LIST_Y + room {
+        if y >= list_view(rc, room).bottom() {
             break;
         }
         if y + h - GAP > LIST_Y {
@@ -757,9 +757,10 @@ fn furthest(rows: &[Row], room: f32) -> f32 {
     stops(rows, room).pop().unwrap_or_default()
 }
 
-/// Where the rows show.
+/// Where the rows show: to the widget's edge, or to the message under them.
 fn list_view(rc: Rect, room: f32) -> Rect {
-    Rect::new(0.0, LIST_Y, rc.w, room)
+    let view = Rect::new(0.0, LIST_Y, rc.w, room);
+    if view.bottom() + EDGE + 0.5 < rc.h { view } else { to_edge(view, rc.h) }
 }
 
 /// The button that opens the history with a search field.
@@ -858,7 +859,7 @@ impl App {
         let (room, max) = self.clip_room(rc.h);
         let mut parts = Vec::new();
         let rows = placed(&s.rows, self.scrolled(w.id, max), rc, room);
-        let view = list_ends(rows.iter().map(|(_, r)| *r), list_view(rc, room)).view;
+        let view = list_view(rc, room);
         for (i, at) in rows {
             let row = &s.rows[i];
             let Some(at) = in_view(at, view) else { continue };
@@ -866,7 +867,9 @@ impl App {
             parts.push((Rect::new(at.x, at.y, at.w - PIN_W, at.h), Part::Clip(row.id, false)));
         }
         if !parts.is_empty() {
-            parts.push((clear_rect(rc), Part::Tool(0)));
+            if rc.w >= 200.0 {
+                parts.push((clear_rect(rc), Part::Tool(0)));
+            }
             parts.push((find_rect(rc), Part::Tool(1)));
         }
         parts
@@ -1028,7 +1031,10 @@ impl App {
             self.win_text(dc, &self.clip_label(row), Type::Body, x, mid, 0.0, right - x, look.fg)?;
         }
         let hot = self.widget_hot(w.id, Part::Clip(row.id, true));
-        let (icon, ink) = if row.pinned { (&icons::PIN_ON, look.accent) } else { (&icons::PIN, super::gfx::mix(look.fg2, look.fg, hot)) };
+        // (Only a pinned one keeps its pin: the others show theirs while they are pointed at.)
+        let near = hot.max(self.widget_hot(w.id, Part::Clip(row.id, false)));
+        let ink = super::gfx::mix(look.fg2, look.fg, hot);
+        let (icon, ink) = if row.pinned { (&icons::PIN_ON, look.accent) } else { (&icons::PIN, super::gfx::alpha(ink, ink.a * near)) };
         let pin = Rect::new(rc_right(at) - 28.0, mid - 14.0, 28.0, 28.0);
         self.win_row(dc, pin, hot, false, look)?;
         self.icon(dc, icon, pin.x + 14.0, mid, ink)
@@ -1036,15 +1042,12 @@ impl App {
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let find = !self.clip_hidden() && !self.wid.clip.snapshot.rows.is_empty();
-        // (Between its icon and the buttons the small one has no room for its name.)
-        let heading = match (rc.w < 200.0, find) {
-            (true, true) => "",
-            (true, false) => "wClipboardShort",
-            _ => "wClipboard",
-        };
-        self.win_header(dc, &icons::CLIPBOARD, self.widget_label(heading), if find { clear_rect(rc).x } else { rc.w - EDGE }, look)?;
+        // (The small one has its name instead of the button that clears it: that is in its settings too.)
+        let small = rc.w < 200.0;
+        let buttons = if !find { rc.w - EDGE } else if small { find_rect(rc).x } else { clear_rect(rc).x };
+        self.win_header(dc, &icons::CLIPBOARD, self.widget_label(if small { "wClipboardShort" } else { "wClipboard" }), buttons, look)?;
         if find {
-            for (at, part, icon) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE), (find_rect(rc), Part::Tool(1), &icons::SEARCH)] {
+            for (at, part, icon) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE), (find_rect(rc), Part::Tool(1), &icons::SEARCH)].into_iter().skip(usize::from(small)) {
                 self.win_button(dc, at, icon, self.widget_hot(w.id, part), false, look)?;
             }
         }
@@ -1057,8 +1060,7 @@ impl App {
         }
         let (room, max) = self.clip_room(rc.h);
         let off = self.scrolled(w.id, max);
-        let ends = list_ends(placed(&snapshot.rows, off, rc, room).into_iter().map(|(_, r)| r), list_view(rc, room));
-        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || self.paint_clip_rows(dc, w, rc, off, room, look))?;
+        super::gfx::cut_off(dc, list_view(rc, room), || self.paint_clip_rows(dc, w, rc, off, room, look))?;
         if let Some(message) = snapshot.message {
             self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }
@@ -1086,7 +1088,7 @@ mod tests {
             let rc = Rect::new(0.0, 0.0, 164.0, height);
             for message in [false, true] {
                 let room = list_room(height, message);
-                let end = height - if message { 34.0 } else { 8.0 };
+                let end = height - if message { 34.0 } else { 1.0 };
                 let (last, view) = (furthest(&mixed, room), list_view(rc, room));
                 assert!(view.bottom() <= end, "{height} {message}");
                 for off in 0..=last as i32 {
@@ -1095,12 +1097,13 @@ mod tests {
                     // It begins with a row, no room is left empty while there is more, and what is
                     // pressed is in its room.
                     assert!(v[0].1.y <= view.y + 2.0, "{height} {message} {off}");
-                    assert!(v[v.len() - 1].1.bottom() + GAP >= view.bottom() - 0.01, "{height} {message} {off}");
+                    let (i, r) = &v[v.len() - 1];
+                    assert!(*i == 19 || r.bottom() + GAP >= view.bottom() - 0.01, "{height} {message} {off}");
                     assert!(v.iter().filter_map(|(_, r)| in_view(*r, view)).all(|r| r.y >= view.y && r.bottom() <= end));
                 }
-                // Scrolled to its end, the last one is there, whole, at the bottom; a stop before,
+                // Scrolled to its end, the last one is there, whole, with the room under it; a stop before,
                 // it is not.
-                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && (r.bottom() - view.bottom()).abs() < 0.01);
+                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && (r.bottom() - LIST_Y - room).abs() < 0.01);
                 let stops = stops(&mixed, room);
                 assert!(whole(last) && !whole(stops[stops.len() - 2]));
                 // At each stop but the last the first row is whole.

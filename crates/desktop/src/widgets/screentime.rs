@@ -400,8 +400,7 @@ impl App {
         let (small, medium) = (size_of(w) == "s", size_of(w) == "m");
         // (The week beside today's time on the medium one, with its name in the header.)
         let half = rc.w / 2.0 + 8.0;
-        let heading = if small { "wScreenToday" } else { "wScreentime" };
-        self.win_header(dc, &icons::CLOCK, self.widget_label(heading), if medium { half - 8.0 } else { rc.w - EDGE }, look)?;
+        self.win_header(dc, &icons::CLOCK, self.widget_label("wScreentime"), if medium { half - 8.0 } else { rc.w - EDGE }, look)?;
         let Some(snapshot) = &self.wid.screentime.snapshot else {
             return self.widget_empty(dc, &icons::CLOCK, "wLoading", rc, look);
         };
@@ -412,12 +411,16 @@ impl App {
         let at = win::content(rc);
         let total = duration(snapshot.today);
         let room = if medium { half - at.x - 8.0 } else { at.w };
-        let big = if self.win_width(&total, Type::Title) <= room { Type::Title } else { Type::Subtitle };
+        let big = if !small && self.win_width(&total, Type::Title) <= room { Type::Title } else { Type::Subtitle };
         let cy = at.y + 16.0;
         let wide = self.win_text(dc, &total, big, at.x, cy, 0.0, room, look.fg)?;
         let today = self.widget_label("wScreenToday");
         // The programs from here on, down to there.
         let (top, end, rows) = if small {
+            let left = at.w - wide - 6.0;
+            if self.win_width(today, Type::Caption) <= left {
+                self.win_text(dc, today, Type::Caption, at.right(), cy + 2.0, 1.0, left, look.fg2)?;
+            }
             (at.y + 36.0, at.bottom(), 2)
         } else if medium {
             self.win_text(dc, today, Type::Caption, at.x, at.y + 42.0, 0.0, room, look.fg2)?;

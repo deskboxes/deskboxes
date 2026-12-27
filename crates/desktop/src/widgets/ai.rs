@@ -515,7 +515,7 @@ impl App {
             self.widget_customize(w.id);
         } else if part == Part::Tool(2) {
             if self.moves(w) {
-                self.anim_start(w.id, "refresh", 0.4);
+                self.anim_start(w.id, "refresh", 0.333);
             }
             self.wid.ai.refresh(w);
             self.widget_tick();
@@ -635,7 +635,9 @@ impl App {
     fn ai_resets(&self, limit: &Limit, now_ms: u64, w: f32) -> String {
         let Some(t) = limit.reset else { return String::new() };
         let whole = self.ai_reset_caption(t, now_ms / 1_000);
-        if self.win_width(&whole, Type::Caption) <= w { whole } else { self.ai_reset_when(t, now_ms / 1_000) }
+        // (Too long: the day without its time, never a time that does not say what happens then.)
+        let day = whole.rsplit_once(' ').map_or("", |(a, b)| if b.contains(':') { a } else { a.rsplit_once(' ').map_or(a, |x| x.0) });
+        if self.win_width(&whole, Type::Caption) <= w || day == self.widget_label("wResetsOn") { whole } else { day.to_string() }
     }
 
     /// The limit's name, the short one where the whole does not fit in `w`.
@@ -770,21 +772,28 @@ impl App {
             let shown = shown(usage);
             return shown.iter().enumerate().try_for_each(|(i, l)| self.ai_bar(dc, service, usage, l, now_ms, part(at, shown.len(), i, false, 4.0), look));
         }
-        let fullest = usage.ok().and_then(|u| u.limits.iter().filter_map(|l| u.percent(l, now_ms)).reduce(f64::max));
-        let value = if usage.is_err() { String::new() } else { self.ai_percent(fullest) };
-        let vw = self.win_width(&value, Type::Body).ceil() + 2.0;
+        let most = usage.ok().and_then(|u| u.limits.iter().filter_map(|l| Some((l, u.percent(l, now_ms)?))).reduce(|a, b| if b.1 > a.1 { b } else { a }));
+        let fullest = most.map(|m| m.1);
+        // (Which one it is with it: a bare number does not say of what.)
+        let value = match most {
+            _ if usage.is_err() => String::new(),
+            Some((l, p)) => format!("{} {}", self.ai_short_label(l), self.ai_percent(Some(p))),
+            None => self.ai_percent(None),
+        };
+        let vw = self.win_width(&value, Type::Caption).ceil() + 2.0;
         self.ai_mark(dc, service, (at.x + 7.0, at.y + 9.0), 7.0, look.fg)?;
         self.win_text(dc, self.widget_label(service.name()), Type::Body, at.x + 20.0, at.y + 9.0, 0.0, at.w - 24.0 - vw, look.fg)?;
         let usage = match usage {
             Ok(usage) => usage,
             Err(key) => return self.ai_says(dc, key, Rect::new(at.x, at.y + 18.0, at.w, at.h - 18.0), look),
         };
-        self.win_text(dc, &value, Type::Body, at.right(), at.y + 9.0, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
+        self.win_text(dc, &value, Type::Caption, at.right(), at.y + 9.7, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
         let p = fullest.unwrap_or(0.0);
         self.win_bar(dc, at.x, at.y + 24.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
-        // (The second as wide as it is, the first in what is left.)
+        // (The others, each once: the second as wide as it is, the first in what is left.)
         let mut room = at.w;
-        for (i, l) in shown(usage).iter().enumerate().rev() {
+        let others: Vec<Limit> = shown(usage).into_iter().filter(|l| most.is_none_or(|m| m.0.kind != l.kind)).collect();
+        for (i, l) in others.iter().enumerate().rev() {
             let text = format!("{} {}", self.ai_short_label(l), self.ai_percent(usage.percent(l, now_ms)));
             let (x, align) = if i == 0 { (at.x, 0.0) } else { (at.right(), 1.0) };
             room -= self.win_text(dc, &text, Type::Caption, x, at.y + 38.0, align, room, look.fg2)? + 4.0;

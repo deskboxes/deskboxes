@@ -29,10 +29,8 @@ const SETTLED_S: f64 = 0.6;
 /// How far a scroll is shown, in months (years, decades): a jump further off starts this close.
 const FAR: f64 = 3.0;
 /// How long going out to the months or years (and back in) takes; a day picked; what is on it.
-const ZOOM_S: f32 = 0.38;
-const PICK_S: f32 = 0.28;
-/// What scrolls fades out this close to the body's edges.
-const FADE: f32 = 12.0;
+const ZOOM_S: f32 = 0.333;
+const PICK_S: f32 = 0.25;
 /// How much of the header the buttons take.
 const BUTTONS: f32 = 128.0;
 
@@ -387,7 +385,7 @@ impl App {
             };
             let pick = if mode == 1 { i as i32 + 1 } else { base - 1 + i as i32 };
             let rad = 4.0;
-            let mut tc = if ours { look.fg } else { look.fg3 };
+            let mut tc = if ours { look.fg } else { look.fg2 };
             let hot = self.widget_hot(w.id, Part::Pick(pick));
             if now {
                 r::fill_round(dc, r::rect(cell.x, cell.y, cell.w, cell.h), rad, look.accent)?;
@@ -584,7 +582,7 @@ impl App {
             return self.cal_pick_view(dc, w, rc, look, mode, k as i64);
         }
         let body = self.cal_body_rect(rc);
-        super::gfx::faded(dc, body, FADE, true, true, || {
+        super::gfx::cut_off(dc, body, || {
             for i in 0..2 {
                 r::translated(dc, 0.0, (i as f32 - f) * body.h, || self.cal_pick_view(dc, w, rc, look, mode, k as i64 + i))?;
             }
@@ -641,7 +639,8 @@ impl App {
                     let off = cal::weekday(dy, dm, dd) == 6 || items.iter().any(|it| it.off);
                     let is_today = z == today;
                     let full = if red_days && off { look.red } else { look.fg };
-                    let mut tc = mix(alpha(look.fg3, 0.75), full, ours);
+                    // (Days of the months around it as in WinUI's calendar: the second text color.)
+                    let mut tc = mix(look.fg2, full, ours);
                     let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
                     let hot = self.widget_hot(w.id, Part::Day(z));
                     if is_today {
@@ -675,7 +674,7 @@ impl App {
         if moving {
             // (The fade is past the first and last rows as they rest.)
             let grid = Rect::new(rc.x, top - 4.0, rc.w, 6.0 * rh + 8.0);
-            super::gfx::faded(dc, grid, FADE, true, true, rows)
+            super::gfx::cut_off(dc, grid, rows)
         } else {
             rows()
         }

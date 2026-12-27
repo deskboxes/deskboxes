@@ -429,6 +429,9 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   `win_empty` draw what several widgets have. The accent color is for what is on or chosen, never for words. A
   realistic weather's sky, a song's cover and paper notes stay as they were.
   `accent_on`: the shade of the accent color Windows' controls have on dark and on light.
+- **Lists in widgets** (`to_edge` in `widgets/motion.rs`, `gfx::cut_off`): a list rests 16 above the bottom, but is drawn
+  down to the widget's edge and cut off there, as Windows' lists are: no fade. At its end the last row has the room
+  under it. (`gfx::faded` is only for pictures of the sky and for words that change.)
 - **Weather, two looks** (`widgets/weather.rs`): the card of Windows' own widget board (`weather/card.rs`, the
   default: its measures on 298 x 366 for the large size, with our corners), or a sky that moves (`weather/scene.rs`,
   option `look` = `real`). With `look` = `each` every kind of weather has its own (`REAL`: `lookClear` to

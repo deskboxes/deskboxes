@@ -75,6 +75,8 @@ fn rows_top(n: usize, h: f32) -> f32 {
     h - 12.0 - n.saturating_sub(1).min(3) as f32 * ROW_L
 }
 
+/// How large the glow around the dot is, in dots.
+const GLOW: f32 = 2.4;
 /// The live dot's pulse: 0…1, again every 1.8 s.
 fn pulse_phase() -> f32 {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -147,11 +149,8 @@ impl App {
     pub(super) fn paint_stocks(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
-        let small = size_of(w) == "s";
         let qs = got.filter(|q| !q.is_empty() && self.stocks_wants(w).is_none());
-        // (The small one is about one of them: that is its name.)
-        let name = qs.filter(|_| small).map_or(self.widget_label("wStocks"), |q| title(&q[self.picked(w, q.len())]));
-        self.win_header(dc, &icons::CHART, name, rc.w - EDGE, look)?;
+        self.win_header(dc, &icons::CHART, self.widget_label("wStocks"), rc.w - EDGE, look)?;
         let at = win::content(rc);
         let Some(qs) = qs else {
             let (t, t2) = match self.stocks_wants(w) {
@@ -170,7 +169,7 @@ impl App {
         match size_of(w) {
             "s" => {
                 let q = &qs[self.picked(w, qs.len())];
-                self.win_text(dc, if q.symbol.starts_with('^') { &q.currency } else { &q.name }, Type::Caption, at.x, at.y + 6.0, 0.0, at.w, look.fg2)?;
+                self.quote_name(dc, q, at.x, at.y + 6.0, at.w, look)?;
                 self.stock_price(dc, q, at.x, at.y + 32.0, at.w, look)?;
                 self.win_text(dc, &pct(q), Type::Caption, at.x, at.y + 58.0, 0.0, at.w, color(q))?;
                 self.spark(dc, q, Rect::new(at.x, at.y + 72.0, at.w, 26.0), color(q), true, look, k, mv)
@@ -265,6 +264,9 @@ impl App {
         if s.len() < 2 || k <= 0.0 {
             return Ok(());
         }
+        // (The glow of the dot at its end stays inside too.)
+        let dot = if area { 3.0 } else { 2.2 };
+        let at = Rect::new(at.x, at.y, at.w - dot * GLOW, at.h);
         let prev = q.prev as f32;
         let lo = s.iter().copied().fold(prev, f32::min);
         let hi = s.iter().copied().fold(prev, f32::max);
@@ -300,14 +302,13 @@ impl App {
             w[0].1 + (w[1].1 - w[0].1) * u
         });
         let hy = hy.unwrap_or(end.1);
-        let dot = if area { 3.0 } else { 2.2 };
         if k < 1.0 {
-            fill_circle(dc, head_x, hy, dot * 2.4, alpha(c, 0.25))?;
+            fill_circle(dc, head_x, hy, dot * GLOW, alpha(c, 0.25))?;
             fill_circle(dc, head_x, hy, dot, c)?;
         } else if q.live {
             if mv {
                 let ph = pulse_phase();
-                fill_circle(dc, end.0, end.1, dot + dot * 3.2 * ease_out(ph), alpha(c, 0.42 * (1.0 - ph)))?;
+                fill_circle(dc, end.0, end.1, dot + dot * (GLOW - 1.0) * ease_out(ph), alpha(c, 0.42 * (1.0 - ph)))?;
             }
             fill_circle(dc, end.0, end.1, dot, c)?;
         } else if area {

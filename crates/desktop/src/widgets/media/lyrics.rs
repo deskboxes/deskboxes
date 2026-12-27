@@ -7,7 +7,7 @@
 //! it is sung is a guess.
 
 use super::super::data::{enc, post_widget, Got};
-use super::super::gfx::{alpha, faded, Face};
+use super::super::gfx::{alpha, cut_off, Face};
 use super::super::icons;
 use super::super::{on, size_of, Look, Part};
 use super::super::motion::in_view;
@@ -972,10 +972,8 @@ impl App {
                 None => r::draw_text(dc, &back, at.x, y, alpha(look.fg, DIM_BACK + (0.8 - DIM_BACK) * lit)),
             }
         };
-        // (Faded where there is more to see.)
         let rows = self.lyric_rows(words, at, w);
-        let (above, below) = (rows.iter().any(|r| r.1 < at.y + 1.0), rows.iter().any(|r| r.1 + r.2 > at.bottom() - 1.0));
-        faded(dc, at, 22.0, above, below, || rows.iter().try_for_each(|(i, y, _)| draw(*i, *y)))?;
+        cut_off(dc, at, || rows.iter().try_for_each(|(i, y, _)| draw(*i, *y)))?;
         // Turned away from the song: the button back, its arrow to where that is.
         let Some((b, there, down)) = self.lyric_back(w, at) else { return Ok(()) };
         let hot = self.widget_hot(w.id, Part::Tool(0));

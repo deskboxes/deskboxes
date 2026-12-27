@@ -110,38 +110,11 @@ pub(super) fn list_stops(rows: impl Iterator<Item = f32> + Clone, room: f32) -> 
     v
 }
 
-/// Where a list shows, and how it ends there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Ends {
-    pub view: Rect,
-    /// The fade over a row cut off at the top, and at the bottom (0: the rows end with the view).
-    pub top: f32,
-    pub bottom: f32,
+/// Where a list that rests in `view` is drawn, in a widget `h` high: on down to its edge, and cut off
+/// there, as Windows' lists are. (At its end the last row has the room under it.)
+pub(super) fn to_edge(view: Rect, h: f32) -> Rect {
+    Rect::new(view.x, view.y, view.w, (h - 1.0 - view.y).max(view.h))
 }
-
-/// How a list whose rows are drawn at `rows` ends in `view`: a row that only partly fits is there,
-/// as much of it as fits, fading at the edge. Not a sliver of one with nothing to see in it.
-pub(super) fn list_ends(rows: impl Iterator<Item = Rect>, view: Rect) -> Ends {
-    // (`seen` of a row with `hidden` more: how far the edge moves in over a sliver, and the fade.)
-    let end = |hidden: f32, seen: f32| {
-        if hidden <= 0.5 || seen <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let gone = seen * (1.0 - ((seen / (seen + hidden) - SLIVER) / 0.1).clamp(0.0, 1.0));
-        (gone, if gone >= seen { 0.0 } else { hidden.min((seen - gone) / 2.0).min(14.0) })
-    };
-    let ((mut ti, mut t), (mut bi, mut b)) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
-    for r in rows {
-        let (i, f) = end(view.y - r.y, r.bottom() - view.y);
-        (ti, t) = (ti.max(i), t.max(f));
-        let (i, f) = end(r.bottom() - view.bottom(), view.bottom() - r.y);
-        (bi, b) = (bi.max(i), b.max(f));
-    }
-    Ends { view: Rect::new(view.x, view.y + ti, view.w, (view.h - ti - bi).max(0.0)), top: t, bottom: b }
-}
-
-/// This much of a row at an edge has nothing to see in it: rows begin and end with some room.
-const SLIVER: f32 = 0.36;
 
 /// What scrolls in a widget (its list, its text): one `Glide` each, in DIPs.
 impl App {
@@ -311,30 +284,10 @@ mod list_tests {
     }
 
     #[test]
-    fn a_row_that_partly_fits_is_there() {
-        let view = Rect::new(0.0, 40.0, 100.0, 116.0);
-        let rows = |off: f32| [28.0f32, 28.0, 28.0, 48.0].into_iter().scan(40.0 - off, |y, h| { let r = Rect::new(0.0, *y, 100.0, h - 2.0); *y += h; Some(r) });
-        // The picture at the bottom has 32 of its 46: all of the view is used, its edge fades.
-        let e = list_ends(rows(0.0), view);
-        assert_eq!((e.view, e.top), (view, 0.0));
-        assert!(e.bottom > 5.0);
-        // At the end it is whole, and the row cut off at the top fades there.
-        let e = list_ends(rows(14.0), view);
-        assert_eq!(e.bottom, 0.0);
-        // Nearly half of a line of text is there.
-        let e = list_ends([Rect::new(0.0, 144.0, 100.0, 26.0)].into_iter(), view);
-        assert!(e.view == view && e.bottom > 0.0);
-        // A sliver is no row; the room it had is left out, and nothing fades.
-        let e = list_ends([Rect::new(0.0, 146.0, 100.0, 34.0)].into_iter(), view);
-        assert_eq!((e.view.bottom(), e.bottom), (146.0, 0.0));
-        // Nothing jumps as it scrolls: a DIP further, the edge and the fade move a few at most.
-        let mut was = list_ends(rows(0.0), view);
-        for k in 1..=720 {
-            let e = list_ends(rows(k as f32 / 10.0), view);
-            for (a, b) in [(e.view.y, was.view.y), (e.view.bottom(), was.view.bottom()), (e.top, was.top), (e.bottom, was.bottom)] {
-                assert!((a - b).abs() < 6.0, "{k}: {a} {b}");
-            }
-            was = e;
-        }
+    fn a_list_is_cut_off_at_the_widgets_edge() {
+        let view = Rect::new(0.0, 48.0, 100.0, 100.0);
+        assert_eq!(to_edge(view, 164.0), Rect::new(0.0, 48.0, 100.0, 115.0));
+        // (Something stands under it: it ends where it did.)
+        assert_eq!(to_edge(view, 120.0), view);
     }
 }

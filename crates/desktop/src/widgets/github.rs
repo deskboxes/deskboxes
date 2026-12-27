@@ -330,7 +330,7 @@ impl App {
             Part::Setup => self.widget_customize(w.id),
             Part::Tool(0) => {
                 if self.moves(w) {
-                    self.anim_start(w.id, "refresh", 0.4);
+                    self.anim_start(w.id, "refresh", 0.333);
                 }
                 self.wid.github.next = None;
                 self.widget_tick();
@@ -404,7 +404,10 @@ impl App {
         }
         // (On whole pixels: every square as sharp and as large as the next.)
         let snap = |v: f32| (v * self.scale).round() / self.scale;
-        let (pitch, gap) = (snap(DAY), snap(1.0).max(1.0 / self.scale));
+        let gap = snap(1.0).max(1.0 / self.scale);
+        // (Smaller than meant after that, a year ends before the widget does: a pixel more, then.)
+        let short = snap(DAY) * calendar.weeks.len() as f32 + 1.0 / self.scale < at.w;
+        let pitch = snap(DAY) + if short { 1.0 / self.scale } else { 0.0 };
         let top = at.bottom() - 7.0 * pitch + gap;
         self.win_text(dc, &title, Type::Caption, at.x, top - (DAYS_Y - 8.0), 0.0, at.w, look.fg2)?;
         let columns = &calendar.weeks[calendar.weeks.len().saturating_sub((at.w / pitch + 0.01) as usize)..];

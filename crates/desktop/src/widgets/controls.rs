@@ -6,7 +6,7 @@ pub(super) mod sound;
 use super::{
     data::{post_widget, Got},
     icons,
-    motion::{in_view, list_ends, list_stops},
+    motion::{in_view, list_stops, to_edge},
     win::{self, BUTTON, EDGE, HEADER, ICON, TEXT},
     Look, Part,
 };
@@ -930,7 +930,7 @@ impl App {
         } else {
             parts.push((back_rect(), Part::Tool(2)));
         }
-        let (view, off) = (plan.view(), self.control_off(w.id, &plan));
+        let (view, off) = (to_edge(plan.view(), plan.rc.h), self.control_off(w.id, &plan));
         for (i, (item, _)) in plan.items.iter().enumerate() {
             let row = plan.item(i).offset(0.0, -off);
             let (at, part) = match *item {
@@ -1065,9 +1065,8 @@ impl App {
     }
 
     fn paint_items(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
-        let (view, off) = (plan.view(), self.control_off(w.id, plan));
-        let ends = list_ends((0..plan.items.len()).map(|i| plan.item(i).offset(0.0, -off)), view);
-        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || {
+        let (view, off) = (to_edge(plan.view(), plan.rc.h), self.control_off(w.id, plan));
+        super::gfx::cut_off(dc, view, || {
             for (i, (item, _)) in plan.items.iter().enumerate() {
                 let row = plan.item(i).offset(0.0, -off);
                 if in_view(row, view).is_some() {

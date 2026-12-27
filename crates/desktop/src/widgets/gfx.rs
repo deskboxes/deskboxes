@@ -492,6 +492,14 @@ pub fn round_clipped(dc: &Dc, f: &ID2D1Factory1, rc: Rect, rad: f32, draw: impl 
     masked(dc, &g, rc, draw)
 }
 
+/// What `draw` draws, cut off at `rc`'s edges.
+pub fn cut_off(dc: &Dc, rc: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
+    deskboxes_render::push_clip(dc, rf(rc));
+    let res = draw();
+    deskboxes_render::pop_clip(dc);
+    res
+}
+
 /// What `draw` draws, kept inside `rc` and faded out over `fade` at its top (when `top`) and
 /// its bottom (when `bottom`): more is there, scrolled out of view.
 pub fn faded(dc: &Dc, rc: Rect, fade: f32, top: bool, bottom: bool, draw: impl FnOnce() -> R<()>) -> R<()> {
@@ -501,10 +509,7 @@ pub fn faded(dc: &Dc, rc: Rect, fade: f32, top: bool, bottom: bool, draw: impl F
 /// `faded`, with a length of its own at each end (0: a plain edge).
 pub fn faded_by(dc: &Dc, rc: Rect, top: f32, bottom: f32, draw: impl FnOnce() -> R<()>) -> R<()> {
     if top <= 0.0 && bottom <= 0.0 {
-        deskboxes_render::push_clip(dc, rf(rc));
-        let res = draw();
-        deskboxes_render::pop_clip(dc);
-        return res;
+        return cut_off(dc, rc, draw);
     }
     let k = |fade: f32| (fade / rc.h.max(1.0)).clamp(0.0, 0.5);
     let on = rgba(0, 0, 0, 1.0);

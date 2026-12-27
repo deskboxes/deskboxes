@@ -874,10 +874,10 @@ impl App {
             self.for_each_screen(|app| {
                 for w in app.shown_widgets().filter(|w| w.kind == "media" && app.moves(w)) {
                     if track_motion {
-                        app.reply_animation(w.id, TRACK_CHANGE, 0.30);
+                        app.reply_animation(w.id, TRACK_CHANGE, 0.25);
                     }
                     if art_motion {
-                        app.reply_animation(w.id, ART_CHANGE, 0.48);
+                        app.reply_animation(w.id, ART_CHANGE, 0.333);
                     }
                 }
             });
