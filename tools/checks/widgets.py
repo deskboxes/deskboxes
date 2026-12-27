@@ -1,0 +1,297 @@
+"""Widgets as they look and move, in the app itself, on a desktop nobody sees.
+
+    cargo build -p deskboxes
+    python tools/checks/widgets.py [part ...]
+
+Pictures go to %TEMP%\\deskboxes-widgets: look at them yourself, the motion too."""
+import ctypes as ct, json, os, shutil, subprocess, sys, tempfile, time
+from ctypes import wintypes as wt
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+sys.stdout.reconfigure(encoding="utf8")
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = os.environ.get("DBX_CONFIG", "Debug")
+EXE = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / CONFIG.lower() / "deskboxes.exe"
+HOST = ROOT / "out" / CONFIG / "shellhost" / "deskboxes-shellhost.exe"
+OUT = Path(tempfile.gettempdir()) / "deskboxes-widgets"
+OUT.mkdir(exist_ok=True)
+k, u, g = (ct.WinDLL(n, use_last_error=True) for n in ("kernel32", "user32", "gdi32"))
+for f in (u.CreateDesktopW, u.GetWindow, u.GetDC, g.CreateCompatibleDC, g.CreateDIBSection, g.SelectObject, k.OpenProcess):
+    f.restype = wt.HANDLE
+u.SetThreadDesktop.argtypes = [wt.HANDLE]
+u.PostMessageW.argtypes = u.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+u.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+g.SelectObject.argtypes = [wt.HDC, wt.HANDLE]
+g.CreateDIBSection.argtypes = [wt.HDC, ct.c_void_p, wt.UINT, ct.c_void_p, wt.HANDLE, wt.DWORD]
+u.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
+DESK = f"DeskboxesWidgets{os.getpid()}"
+desk = u.CreateDesktopW(DESK, None, None, 0, 0x1FF, None)
+assert desk, ct.get_last_error()
+assert u.SetThreadDesktop(desk), ct.get_last_error()
+EACH = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+
+class Startup(ct.Structure):
+    _fields_ = [("cb", wt.DWORD), ("reserved", wt.LPWSTR), ("desk", wt.LPWSTR), ("title", wt.LPWSTR), ("rest", wt.DWORD * 8), ("show", wt.WORD), ("res", wt.WORD), ("lpRes", wt.LPVOID), ("handles", wt.HANDLE * 3)]
+
+
+class Process(ct.Structure):
+    _fields_ = [("hp", wt.HANDLE), ("ht", wt.HANDLE), ("pid", wt.DWORD), ("tid", wt.DWORD)]
+
+
+def run(args, env=None):
+    """Start a program on that desktop: (process handle, pid)."""
+    block = ct.create_unicode_buffer("\0".join(f"{a}={b}" for a, b in sorted((env or os.environ).items())) + "\0")
+    si, pi = Startup(), Process()
+    si.cb, si.desk = ct.sizeof(si), DESK
+    assert k.CreateProcessW(None, ct.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args])), None, None, False, 0x08000400, block, None, ct.byref(si), ct.byref(pi)), ct.get_last_error()
+    k.CloseHandle(wt.HANDLE(pi.ht))
+    return wt.HANDLE(pi.hp), pi.dwPid if hasattr(pi, "dwPid") else pi.pid
+
+
+def text_of(f, h):
+    b = ct.create_unicode_buffer(256)
+    f(h, b, 256)
+    return b.value
+
+
+def lp(x, y):
+    return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
+
+
+class App:
+    """The app on a page of `widgets`."""
+
+    def __init__(self, widgets, settings=None, light=False, env=None):
+        self.prof = Path(tempfile.mkdtemp(prefix="dbx-widgets-"))
+        (self.prof / "files").mkdir()
+        (self.prof / "files/a.txt").write_text("x")
+        s = {"language": "en", "update": {"auto": False}, "setup_offered": True, "welcomed": True, **(settings or {})}
+        (self.prof / "settings.json").write_text(json.dumps(s), encoding="utf8")
+        (self.prof / "layouts").mkdir()
+        m = {"boxes": [], "widgets": list(widgets), "loose": {}, "next_id": 100}
+        (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
+        env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
+        self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched"], env)
+        self.hwnd = self.wait(lambda: next(iter(self.windows()), None), "its window")
+
+    def windows(self):
+        """Its test window."""
+        got = []
+
+        def each(h, _):
+            pid = wt.DWORD()
+            u.GetWindowThreadProcessId(h, ct.byref(pid))
+            if pid.value == self.pid and "fixture" in text_of(u.GetWindowTextW, h) and u.IsWindowVisible(h):
+                got.append(h)
+            return True
+
+        u.EnumWindows(EACH(each), 0)
+        return got
+
+    def wait(self, f, what, s=15.0):
+        end = time.time() + s
+        while time.time() < end:
+            if r := f():
+                return r
+            time.sleep(0.05)
+        raise AssertionError(f"not in {s:.0f} s: {what}\n{self.log()[-3000:]}")
+
+    def log(self):
+        return "".join(p.read_text(encoding="utf8", errors="replace") for p in sorted(self.prof.rglob("deskboxes*.log")))
+
+    def shot(self, name=None):
+        """The window as it is on screen."""
+        r = wt.RECT()
+        u.GetClientRect(self.hwnd, ct.byref(r))
+        w, h = r.right, r.bottom
+        s = wt.HDC(u.GetDC(None))
+        m = wt.HDC(g.CreateCompatibleDC(s))
+        info = (ct.c_uint32 * 10)(40, w, 2 ** 32 - h, 1 | 32 << 16, 0, 0, 0, 0, 0, 0)
+        bits = ct.c_void_p()
+        b = wt.HANDLE(g.CreateDIBSection(s, info, 0, ct.byref(bits), None, 0))
+        old = g.SelectObject(m, b)
+        assert u.PrintWindow(self.hwnd, m, 3), ct.get_last_error()   # client, all it renders
+        g.GdiFlush()
+        img = Image.frombuffer("RGB", (w, h), ct.string_at(bits, w * h * 4), "raw", "BGRX", 0, 1).copy()
+        g.SelectObject(m, wt.HANDLE(old))
+        g.DeleteObject(b), g.DeleteDC(m), u.ReleaseDC(None, s)
+        if name:
+            img.save(OUT / f"{name}.png")
+        return img
+
+    def mouse(self, m, x, y, keys=0):
+        u.PostMessageW(self.hwnd, m, keys, lp(x, y))
+
+    def film(self, seconds, area):
+        """`area` (x, y, right, bottom) as often as it can be photographed: [(when, picture)]."""
+        t0, got = time.time(), []
+        while time.time() - t0 < seconds:
+            got.append((time.time() - t0, self.shot().crop(area)))
+        return got
+
+    def core(self):
+        """The app's own hidden window (it ends the app when closed)."""
+        got = []
+
+        def each(h, _):
+            pid = wt.DWORD()
+            u.GetWindowThreadProcessId(h, ct.byref(pid))
+            if pid.value == self.pid and text_of(u.GetClassNameW, h) == "DeskboxesCore":
+                got.append(h)
+            return True
+
+        u.EnumWindows(EACH(each), 0)
+        return got[0]
+
+    def close(self):
+        if sys.exc_info()[0]:
+            # (Failed already: that is what is told. What it left stays to be looked at.)
+            k.TerminateProcess(self.h, 1)
+            print(f"   (its files: {self.prof})")
+            return
+        u.PostMessageW(self.core(), 0x10, 0, 0)
+        if k.WaitForSingleObject(self.h, 10000):
+            k.TerminateProcess(self.h, 1)
+            raise AssertionError("did not end when closed")
+        code = wt.DWORD()
+        k.GetExitCodeProcess(self.h, ct.byref(code))
+        k.CloseHandle(self.h)
+        log = self.log()
+        shutil.rmtree(self.prof, ignore_errors=True)
+        assert not code.value, f"exit {code.value:#x}"
+        assert "panic" not in log.lower(), log[-2000:]
+
+
+def widget(id, x, y, size, kind, **o):
+    w, h = {"s": (164, 164), "m": (344, 164), "l": (344, 344)}[size]
+    return {"id": id, "kind": kind, "rect": {"x": x, "y": y, "w": w, "h": h}, "size": size, "opts": o}
+
+
+def sheet(name, film, times, columns=4):
+    """The pictures nearest to these times, in one file."""
+    one = [min(film, key=lambda f: abs(f[0] - t)) for t in times]
+    w, h = one[0][1].size
+    im = Image.new("RGB", (columns * (w + 4), -(-len(one) // columns) * (h + 4)))
+    for i, (t, p) in enumerate(one):
+        ImageDraw.Draw(p).text((w - 50, h - 14), f"{t:.2f} s", fill="yellow")
+        im.paste(p, (i % columns * (w + 4), i // columns * (h + 4)))
+    im.save(OUT / f"{name}.png")
+
+
+DEVICES = [
+    {"id": "1", "name": "WH-1000XM5", "kind": "headphones", "connected": True, "battery": 80, "can": True},
+    {"id": "2", "name": "MX Master 3S", "kind": "mouse", "connected": True, "battery": 10},
+    {"id": "3", "name": "Living room speaker with a long name", "kind": "speaker", "connected": False, "can": True},
+    {"id": "4", "name": "Xbox Controller", "kind": "gamepad", "connected": False},
+    {"id": "5", "name": "Keychron K3", "kind": "keyboard", "connected": True, "battery": 55},
+    {"id": "6", "name": "Galaxy Watch", "kind": "watch", "connected": False},
+]
+
+
+def bluetooth(devices=DEVICES, power="on"):
+    """Made-up devices (`DBX_BLUETOOTH`), read again when this changes."""
+    f = OUT / f"bluetooth-{os.getpid()}.json"
+    f.write_text(json.dumps({"power": power, "devices": sorted(devices, key=lambda d: (not d["connected"], d["name"].lower()))}), encoding="utf8")
+    return f
+
+
+def part_bluetooth():
+    """The Bluetooth widget in all sizes, as a list and as tiles, light and dark, English and Polish."""
+    for lang, light in (("en", False), ("pl", True)):
+        ws = [widget(1, 24, 24, "l", "bluetooth"), widget(2, 384, 24, "l", "bluetooth", view="tiles"), widget(3, 744, 24, "m", "bluetooth"), widget(4, 744, 204, "m", "bluetooth", view="tiles"),
+              widget(5, 1104, 24, "s", "bluetooth"), widget(6, 1284, 24, "s", "bluetooth", device="2"), widget(7, 1104, 204, "s", "bluetooth", device="3")]
+        a = App(ws, settings={"language": lang}, light=light, env={"DBX_BLUETOOTH": str(bluetooth())})
+        try:
+            time.sleep(2)
+            shots = [a.shot()]
+            for power, devices in (("off", DEVICES), ("on", []), ("", []), ("on", DEVICES[:1])):
+                bluetooth(devices, power)
+                time.sleep(0.9)
+                shots.append(a.shot())
+            im = Image.new("RGB", (1472, 384 * len(shots)))
+            for i, s in enumerate(shots):
+                im.paste(s.crop((0, 0, 1472, 384)), (0, i * 384))
+            im.save(OUT / f"bluetooth-{lang}.png")
+        finally:
+            a.close()
+
+
+def part_connect():
+    """A device is clicked: it turns until it is connected, then goes to the top, with nothing skipped."""
+    ds = [DEVICES[0], DEVICES[1], {"id": "3", "name": "AirPods Pro", "kind": "headphones", "connected": False, "can": True}]
+    a = App([widget(1, 24, 24, "m", "bluetooth"), widget(2, 24, 204, "m", "bluetooth", view="tiles"), widget(3, 384, 24, "s", "bluetooth", device="3")], env={"DBX_BLUETOOTH": str(bluetooth(ds))})
+    try:
+        time.sleep(2)
+        a.mouse(0x200, 120, 160)
+        time.sleep(0.3)
+        a.mouse(0x201, 120, 160, 1)
+        a.mouse(0x202, 120, 160)
+        film = a.film(2.2, (24, 24, 560, 370))
+    finally:
+        a.close()
+    sheet("connect", film, [0, 0.05, 0.1, 0.15, 0.2, 0.4, 0.8, 1, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.6])
+    v = [(t, np.asarray(p).astype(int)) for t, p in film]
+    moved = [(t, int((np.abs(q - p).max(axis=2) > 8).sum())) for (_, p), (t, q) in zip(v, v[1:])]
+    busy = [n for t, n in moved if 0.3 < t < 0.95]
+    assert sum(n > 0 for n in busy) > len(busy) * 0.8, f"the arc stands still: {busy}"
+    end = [n for t, n in moved if t > 1.7]
+    assert not any(end), f"something moves after it is there: {end}"
+    # (Half of the two widgets that move, at the most, from one picture to the next.)
+    assert max(n for _, n in moved) < 40_000, f"a jump: {moved}"
+
+
+def part_words():
+    """The light on a song's words never goes back, also where a word is timed in parts."""
+    d = OUT / "words"
+    d.mkdir(exist_ok=True)
+    Image.new("RGB", (640, 640), (90, 20, 30)).save(d / "cover.png")
+    (d / "song.json").write_text(json.dumps({"title": "Made Up", "artist": "Nobody", "app": "Player", "pos": 59000, "end": 214000, "playing": True}))
+    lines = list(zip(range(60, 100, 5), "one two three four five six seven eight".split()))
+    synced = "\n".join(f"[01:{s - 60:02}.00]Nowhere without number {n}" for s, n in lines)
+    (d / "answer.json").write_text(json.dumps({"trackName": "Made Up", "artistName": "Nobody", "duration": 214, "plainLyrics": "", "syncedLyrics": synced}))
+    span = lambda t, a, b: f'<span begin="{a:.2f}" end="{b:.2f}">{t}</span>'
+
+    def line(s, n):
+        main = [("No", 0, 0.4), ("where ", 0.4, 0.9), ("with", 0.9, 1.3), ("out ", 1.3, 1.8), ("num", 1.8, 2.1), ("ber ", 2.1, 2.4), (n, 2.4, 2.8)]
+        back = [("(Les ", 0.5, 1), ("yeux ", 1, 1.6), ("sans ", 1.6, 2.2), ("vis", 2.2, 3), ("age)", 3, 4)]
+        words = lambda v: "".join(span(t.strip(), s + a, s + b) + " " * t.endswith(" ") for t, a, b in v)
+        return f'<p begin="{s}" end="{s + 4}">{words(main)}<span ttm:role="x-bg">{words(back)}</span></p>'
+
+    (d / "words.ttml").write_text("<tt><body><div>" + "".join(line(*x) for x in lines) + "</div></body></tt>")
+    a = App([widget(1, 24, 24, "l", "media", lyrics="1")], env={"DBX_MEDIA_SAMPLE": str(d)})
+    try:
+        a.wait(lambda: "word by word" in a.log(), "its words")
+        film = a.film(9, (24, 130, 368, 280))
+    finally:
+        a.close()
+    sheet("words", film, [3, 3.4, 3.8, 4.2, 4.6, 5])
+    v = [(t, np.asarray(p).astype(int).max(axis=2)) for t, p in film if t > 1.6]
+    back, lit = [], 0
+    for (_, p), (t, q) in zip(v, v[1:]):
+        down = np.clip(p - q, 0, None)
+        # (More than that: the lines scroll.)
+        if (p != q).any() and down.sum() <= 4000:
+            lit += 1
+            # (A line that was sung dims a little at a time, all of it.)
+            back += [(round(t, 2), int(down.max()), int(down.sum()))] if down.max() > 12 else []
+    assert lit > 100, f"only {lit} pictures of it"
+    assert not back, f"the light went back (when, how much, in all): {back}"
+
+
+PARTS = {n.replace("part_", ""): f for n, f in globals().items() if n.startswith("part_") and callable(f)}
+
+if __name__ == "__main__":
+    bad = 0
+    for n in sys.argv[1:] or list(PARTS):
+        t = time.time()
+        try:
+            PARTS[n]()
+            print(f"ok   {n}: {PARTS[n].__doc__} ({time.time() - t:.1f} s)")
+        except AssertionError as e:
+            bad += 1
+            print(f"FAIL {n}: {PARTS[n].__doc__}\n     {e}")
+    sys.exit(bool(bad))

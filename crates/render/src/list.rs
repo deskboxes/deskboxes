@@ -412,7 +412,7 @@ enum What {
     Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32 },
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>> },
     /// Recorded drawing over soft dark shadows of itself.
-    Shadowed(ID2D1CommandList, bool),
+    Shadowed(ID2D1CommandList),
     /// What is behind the window shows here, blurred by this much (DIPs; none: as it is).
     Glass { r: RectF, rad: f32, blur: f32, mask: Option<(Bitmap, f32)> },
     Clip(RectF),
@@ -665,10 +665,9 @@ impl Dc {
         self.draw(What::Text { l: l.clone(), x, y, paint, clear_type, recolored })
     }
 
-    /// Recorded drawing (`Gpu::recorded`) over soft dark shadows of itself (`contents` false: only the
-    /// shadows).
-    pub fn shadowed(&self, cl: &ID2D1CommandList, contents: bool) -> R<()> {
-        self.draw(What::Shadowed(cl.clone(), contents))
+    /// Recorded drawing (`Gpu::recorded`) over soft dark shadows of itself.
+    pub fn shadowed(&self, cl: &ID2D1CommandList) -> R<()> {
+        self.draw(What::Shadowed(cl.clone()))
     }
 
     /// What is behind the window shows in `r` (rounded by `rad`), not what was drawn there so far:
@@ -738,7 +737,7 @@ impl What {
                     None => h,
                 }
             }
-            What::Shadowed(cl, all) => h.u(5).u(cl.as_raw() as u64).u(*all as u64),
+            What::Shadowed(cl) => h.u(5).u(cl.as_raw() as u64),
             // (The blur is not drawn here: the same hole.)
             What::Glass { mask: Some(_), r, .. } => h.u(12).rect(*r),
             What::Glass { r, rad, .. } => h.u(10).rect(*r).f(*rad),
@@ -766,7 +765,7 @@ impl What {
                 let i = ink(l);
                 RectF { left: i.left + x - 1.0, top: i.top + y - 1.0, right: i.right + x + 1.0, bottom: i.bottom + y + 1.0 }
             }
-            What::Shadowed(cl, _) => {
+            What::Shadowed(cl) => {
                 let r = shadowed_extent(cl);
                 if empty(&r) { NOWHERE } else { grown(&r, SHADOW_REACH) }
             }
@@ -872,7 +871,7 @@ impl What {
                     }
                     res?;
                 }
-                What::Shadowed(cl, contents) => {
+                What::Shadowed(cl) => {
                     let shadow = |sigma: f32, a: f32| -> R<ID2D1Image> {
                         let fx = dc.CreateEffect(&CLSID_D2D1Shadow)?;
                         fx.SetInput(0, cl, true);
@@ -884,9 +883,7 @@ impl What {
                     let (wide, near) = (shadow(7.0, 0.28)?, shadow(1.6, 0.55)?);
                     dc.DrawImage(&wide, Some(&Vector2 { X: 0.0, Y: 1.5 }), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                     dc.DrawImage(&near, Some(&Vector2 { X: 0.0, Y: 1.0 }), None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-                    if *contents {
-                        dc.DrawImage(cl, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
-                    }
+                    dc.DrawImage(cl, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                 }
                 What::Glass { mask: Some(_), .. } => {}
                 What::Glass { r, rad, .. } => {

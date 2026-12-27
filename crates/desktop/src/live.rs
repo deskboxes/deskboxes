@@ -93,19 +93,6 @@ unsafe fn class(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n])
 }
 
-/// `h` is a window of a Deskboxes (this one, a test's, the one being replaced), or is in one: WinUI's
-/// in the layer that draws widgets is as large as the screen, and the widget host's.
-unsafe fn ours(h: HWND) -> bool {
-    let mut at = h;
-    while !at.is_invalid() {
-        if class(at).starts_with("Deskboxes") {
-            return true;
-        }
-        at = GetAncestor(at, GA_PARENT);
-    }
-    false
-}
-
 unsafe fn pid_of(h: HWND) -> u32 {
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, Some(&mut pid));
@@ -139,7 +126,8 @@ fn find(ms: &[RECT]) -> Vec<Found> {
         let mut rect = RECT::default();
         if IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut rect).is_ok() && k.ms.iter().any(|m| covers(&rect, m) >= COVERS) {
             let pid = pid_of(h);
-            if pid != k.explorer && pid != std::process::id() && !ours(h) {
+            // (Another Deskboxes is not one: a test's, or the one being replaced.)
+            if pid != k.explorer && pid != std::process::id() && !class(h).starts_with("Deskboxes") {
                 k.found.push(Found { hwnd: h.0 as isize, pid, rect });
             }
         }
@@ -191,7 +179,7 @@ unsafe extern "system" fn on_parent(_: HWINEVENTHOOK, _: u32, h: HWND, object: i
         return;
     }
     let root = GetAncestor(h, GA_ROOT);
-    if known(h) || ((root == hide::progman() || (root != h && class(root) == "WorkerW")) && !ours(h)) {
+    if known(h) || root == hide::progman() || (root != h && class(root) == "WorkerW") {
         tell();
     }
 }
@@ -440,11 +428,9 @@ impl App {
                         continue;
                     }
                     let _ = SetWindowPos(h, Some(HWND_TOP), p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-                    self.wui_raise();
                 } else if self.live_over(host, view, h) {
                     log::info!("a live wallpaper or Explorer's icon view came over the desktop: back under it");
                     let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    self.wui_raise();
                 }
             }
         }

@@ -87,6 +87,14 @@ One-command fixture session (window mode, your own desktop untouched):
 .\target\debug\fixture-gen.exe remove $env:TEMP\dbx-try
 ```
 
+Widgets in motion (`tools/checks/widgets.py`): the Bluetooth widget in all sizes, a device that connects, and
+the light on a song's words, photographed as often as it goes on a desktop nobody sees. Look at the pictures in
+`%TEMP%\deskboxes-widgets`.
+
+```powershell
+python tools\checks\widgets.py
+```
+
 Settings that can get in each other's way (`tools/checks/combos.rs`): about 30,000 made-up desktops a
 minute, each with its own settings, screen, boxes, icons, widgets and search. Checked: where titles, tabs,
 icons, names, the search and the sidebar are, what a click on an icon is on, that all of it can be drawn, and
@@ -120,35 +128,6 @@ and the last one ends at the bottom.
 
 ```powershell
 python tools\checks\combos.py snap 9000 4
-```
-
-Widgets drawn with WinUI (`tools/checks/winui.py`): the app itself with a widget no gallery has. Live and as a
-picture they look the same, their contents are there in every frame of a drag and a page slide, a box over one
-gets its own part, and a widget process that is ended or stops answering is replaced. Runs on a desktop nobody
-sees. With `--seen` it opens a window at the top left and uses the real mouse and keyboard for a minute.
-
-```powershell
-cargo build -p deskboxes
-```
-
-```powershell
-.\build.ps1 -Only shellhost
-```
-
-```powershell
-python tools\checks\winui.py
-```
-
-```powershell
-python tools\checks\winui.py --seen
-```
-
-On your own desktop, with made-up files and the installed Deskboxes ended meanwhile (read "Safety first"):
-clicks, a drag, Win+D, a program behind the icons, memory and processor time at rest; with `--explorer` also an
-Explorer restart.
-
-```powershell
-python tools\checks\winui_desktop.py
 ```
 
 Fuzzing (`tools\fuzz.ps1`): what Deskboxes reads from outside, changed at random millions of times — layout,

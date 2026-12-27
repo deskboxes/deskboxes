@@ -24,6 +24,7 @@ impl App {
         self.wid.anims.borrow_mut().clear();
         self.wid.ai = ai::State::sample([num("a", 42.0), num("b", 28.0), num("c", 17.0), num("d", 61.0)]);
         self.wid.controls = controls::State::sample(num("volume", 64.0) as u8, num("brightness", 38.0) as u8);
+        self.wid.bluetooth = bluetooth::State::sample([word("Headphones", "Słuchawki"), word("Mouse", "Mysz"), word("Desk speaker", "Głośnik")], num("asked", -1.0), num("there", -1.0));
         self.wid.screentime = screentime::State::sample(num("grown", 1.0));
         self.wid.github = github::State::sample(num("grown", 1.0), [word("Snap boxes to the grid", "Przyciąganie pól do siatki"), word("Release 2.4", "Wydanie 2.4")]);
         self.wid.clip = clip::State::sample(&path("picture"), num("copied", 0.0) > 0.0, [word("Trail map and packing list for Saturday", "Mapa szlaku i lista rzeczy na sobotę"), word("Platform 4, 9:42", "Peron 4, 9:42")]);
@@ -40,14 +41,6 @@ impl App {
         sys.art_disk();
         sys.at = Some(Instant::now());
         let widgets = self.layout.widgets.clone();
-        // What WinUI draws, drawn by it before (gallery.py, `winui`).
-        if let Ok(png) = std::fs::read(path("ui")) {
-            for w in widgets.iter().filter(|w| wui::in_winui(&w.kind)) {
-                let (dw, dh) = dims(w);
-                let img = data::decode_bytes(&png, ((dw * self.scale).round() as u32, (dh * self.scale).round() as u32))?;
-                self.wui_keep_picture(w.id, img, size_of(w));
-            }
-        }
         for w in &widgets {
             match w.kind.as_str() {
                 "weather" => {

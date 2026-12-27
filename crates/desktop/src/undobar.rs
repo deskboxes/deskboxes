@@ -233,13 +233,6 @@ impl App {
         Spot { card, button: Rect::new(card.right() - 8.0 - bw, card.y + 8.0, bw, H - 16.0) }
     }
 
-    /// Its card, as long as any of it is there.
-    pub fn undo_bar_card(&self) -> Option<Rect> {
-        let b = self.undo_bar.as_ref()?;
-        let (text, button) = self.undo_bar_texts(b.what)?;
-        Some(self.undo_bar_spot(&text, &button).card)
-    }
-
     /// Where it is, while it can be clicked.
     fn undo_bar_live(&self) -> Option<Spot> {
         let b = self.undo_bar.as_ref().filter(|b| b.going.is_none() && self.settings.show_icons)?;

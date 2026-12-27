@@ -15,7 +15,7 @@
 mod view;
 
 use super::data::{post_widget, Got};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -79,18 +79,6 @@ pub(crate) struct Snapshot {
     /// The devices are known (the first look is done).
     pub known: bool,
     pub devices: Vec<Device>,
-}
-
-impl Snapshot {
-    /// As the widget host takes it.
-    pub fn json(&self) -> Value {
-        let devices: Vec<Value> = self
-            .devices
-            .iter()
-            .map(|d| json!({ "id": d.id, "name": d.name, "kind": d.kind, "connected": d.connected, "battery": d.battery, "can": d.can, "busy": d.busy.map(|on| if on { "on" } else { "off" }), "failed": d.failed }))
-            .collect();
-        json!({ "power": match self.power { Power::Missing => "", Power::Off => "off", Power::On => "on" }, "known": self.known, "devices": devices })
-    }
 }
 
 /// What the widget asks for.
@@ -167,7 +155,7 @@ impl State {
     }
 }
 
-/// Tests: the devices in a file (`Snapshot::json`), read again as it changes. What is asked for is
+/// Tests: the devices in a file (tools/checks/widgets.py), read again as it changes. What is asked for is
 /// done after a second.
 #[cfg(debug_assertions)]
 fn made_up(gen: u64, file: std::path::PathBuf) -> Sender<Told> {
@@ -648,6 +636,9 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "settings-art"))]
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/art/samples/bluetooth.rs"));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,12 +668,6 @@ mod tests {
         assert_eq!([own_name("Ann's AirPods - Find My"), own_name("Find My"), own_name("Mouse")], ["Ann's AirPods", "Find My", "Mouse"]);
         assert_eq!([kind_classic(4, 6), kind_classic(4, 1), kind_classic(4, 5), kind_classic(5, 0x20), kind_classic(5, 0x10), kind_classic(5, 2), kind_classic(2, 3)], ["headphones", "headphones", "speaker", "mouse", "keyboard", "gamepad", "phone"]);
         assert_eq!([kind_le(962), kind_le(961), kind_le(964), kind_le(0x0941), kind_le(192), kind_le(0)], ["mouse", "keyboard", "gamepad", "headphones", "watch", ""]);
-    }
-
-    #[test]
-    fn what_the_widget_is_told() {
-        let s = Snapshot { power: Power::On, known: true, devices: vec![Device { id: "x".into(), name: "Buds".into(), kind: "headphones", connected: true, battery: Some(80), can: true, busy: Some(false), failed: false }] };
-        assert_eq!(s.json(), json!({ "power": "on", "known": true, "devices": [{ "id": "x", "name": "Buds", "kind": "headphones", "connected": true, "battery": 80, "can": true, "busy": "off", "failed": false }] }));
     }
 
     /// The devices of this PC (names left out): `cargo test -p deskboxes bluetooth_here -- --ignored --nocapture`.

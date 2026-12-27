@@ -366,7 +366,7 @@ impl App {
     }
 
     /// Something is being looked for: words, a `pdf:`, or a type filter.
-    pub(crate) fn searching(&self) -> bool {
+    fn searching(&self) -> bool {
         !self.search.ed.text.iter().all(|c| c.is_whitespace()) || self.search.filter.is_some()
     }
 

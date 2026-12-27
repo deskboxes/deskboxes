@@ -9,11 +9,7 @@ encoded by Windows (encode.cpp, built with Visual Studio), so FFmpeg is not need
 """
 
 import json
-import os
-import re
-import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
@@ -61,11 +57,11 @@ KINDS = {
     "system": (("aurora", "gypsum"), MINT, [(medium(), {})]),
     "media": (("violet", "lavender"), ROSE, [(medium(), {})]),
     "ai": (("horizon", "silk"), BLUE, [(medium(204), {})]),
+    "bluetooth": (("dusk", "mist"), BLUE, [(medium(), {})]),
     "controls": (("milkyway", "meadow"), LILAC, [(medium(204), {})]),
     "clipboard": (("terraces", "sand"), BLUE, [(medium(), {})]),
     "screentime": (("ridge", "peaks"), BLUE, [(medium(224), {})]),
     "github": (("stars", "tide"), LILAC, [(medium(224), {})]),
-    "bluetooth": (("dusk", "mist"), BLUE, [(medium(), {})]),
 }
 # What a widget that shows a picture shows.
 PICTURES = {"photos": ("pool", "lupines"), "media": ("sakura", "petals"), "clipboard": ("reflection", "cascade")}
@@ -75,47 +71,8 @@ def photo(name):
     return str(p.ART / "nature" / (name + ".jpg"))
 
 
-# What is on the card of a widget that WinUI draws comes from the widget host itself.
-WINUI = ["bluetooth"]
-HOST = p.ROOT / "out" / os.environ.get("DBX_CONFIG", "Debug") / "shellhost/deskboxes-shellhost.exe"
-SHOWN = {}
-
-
-def winui(kind, light, shows, wait=600):
-    """The picture of what is on the card while the widget shows `shows`, made once."""
-    accent, at = KINDS[kind][1][int(light)], KINDS[kind][2][0][0]
-    key = json.dumps([kind, light, p.LANG, shows, wait], sort_keys=True)
-    if key not in SHOWN:
-        out = p.OUT / f"ui_{kind}{p.ending(light)}_{len(SHOWN)}.png"
-        SHOWN[key] = out
-        texts, data = p.OUT / f"texts_{p.LANG}.json", out.with_suffix(".json")
-        if not texts.exists() or len(SHOWN) == 1:
-            source = (p.ROOT / "crates/i18n/src/lib.rs").read_text(encoding="utf8")
-            found = re.findall(r'\("(w[A-Z]\w*)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)', source)
-            texts.write_text(json.dumps({k: pl if p.LANG == "pl" else en for k, en, pl in found}, ensure_ascii=False), encoding="utf8")
-        data.write_text(json.dumps(shows, ensure_ascii=False), encoding="utf8")
-        # (A picture's canvas is drawn at 1280 x 720.)
-        run = [HOST, "--widget-picture", kind, "--size", at["size"], "--scale", str(at["zoom"] * 2), "--accent", f"#FF{accent:06X}", "--texts", texts, "--data", data, "--wait", str(wait), "--out", out]
-        subprocess.run([str(a) for a in run + (["--light"] if light else [])], check=True, timeout=60)
-    return str(SHOWN[key])
-
-
-def devices(speaker, **more):
-    """The Bluetooth widget's: headphones, a mouse, and a speaker that is `speaker`."""
-    tr = lambda en, pl: pl if p.LANG == "pl" else en
-    v = [
-        {"id": "2", "name": tr("Headphones", "Słuchawki"), "kind": "headphones", "connected": True, "battery": 80, "can": True},
-        {"id": "3", "name": tr("Mouse", "Mysz"), "kind": "mouse", "connected": True, "battery": 60},
-    ]
-    one = {"id": "1", "name": tr("Desk speaker", "Głośnik"), "kind": "speaker", "connected": speaker, "can": True, **more}
-    return {"power": "on", "known": True, "devices": [one, *v] if speaker else [*v, one]}
-
-
 def scene(kind, light, t=0.0, opts=None, picture=None, **more):
-    """`opts`: more of the first widget's options; `s`: its state (widgets.rs); `shows`: what a WinUI
-    widget shows."""
-    if kind in WINUI:
-        more = {"ui": winui(kind, light, more.pop("shows", None) or devices(False), more.pop("wait", 600)), **more}
+    """`opts`: more of the first widget's options; `s`: its state (widgets.rs)."""
     walls, accent, places = KINDS[kind]
     widgets = []
     for i, (at, own) in enumerate(places):
@@ -201,10 +158,10 @@ def story(kind, light, f):
             grown = 1 - at(f, 10, 16) if f < 30 else at(f, 30, 76)
         return [({"s": {"grown": grown}}, 1.0)]
     if kind == "bluetooth":
-        # The speaker is pointed at, clicked, connects and goes to the top; then back.
-        busy = {"shows": devices(False, busy="on"), "wait": 400 + (max(0, f - 62) // 3 % 14) * 100}
-        still = {"shows": devices(False)}
-        return turn(f, (0, still, 0), (40, {"shows": devices(False, over=True)}, 5), (62, busy, 1), (96, {"shows": devices(True)}, 8), (150, still, 12))
+        # The speaker is clicked, connects and goes to the top; then back.
+        asked = {"s": {"asked": (f - 60) / p.FPS}}
+        there = {"s": {"asked": 1.2 + (f - 96) / p.FPS, "there": (f - 96) / p.FPS}}
+        return turn(f, (0, {}, 0), (60, asked, 0.01), (96, there, 0.01), (150, {}, 12))
     raise ValueError(kind)
 
 
@@ -212,8 +169,8 @@ def story(kind, light, f):
 # clicks, frame it leaves); the places on the 640 x 360 of the picture.
 POINTERS = {
     "todo": ((130, 300), [(34, (85, 200), [41], 56), (79, (85, 255), [87], 104)]),
+    "bluetooth": ((560, 330), [(40, (330, 236), [60], 84)]),
     "media": ((560, 320), [(48, (510, 259), [56], 74)]),
-    "bluetooth": ((560, 330), [(40, (330, 262), [60], 84)]),
 }
 
 

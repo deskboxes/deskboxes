@@ -14,7 +14,6 @@ Dev/test machine: Windows 11 Pro 26H2, build **26300.9974**, 2560×1440 primary 
 | `deskboxes.exe` | Rust | Core: model, desktop surfaces, rendering, enumeration, watchers, icons, input, selection, drag and drop, persistence, IPC client. |
 | `deskboxes-watchdog.exe` | Rust (tiny, `windows` only) | Watches the core, restarts it, restores native icons on crash, hang or abnormal exit. Starts it, but for sign-in, where the core starts first. |
 | `deskboxes-shellhost.exe` | C++/WinRT + WinUI 3 (Windows App SDK 2.7, self-contained) | Context-menu host (classic + modern enumeration, the WinUI menu, "Show more options", invocation), plus the settings window. |
-| `deskboxes-shellhost.exe --widgets` | the same program, started a second time | The controls and text on the widgets that WinUI draws (§18). Runs only while there is such a widget. |
 
 **Why the menu runs in another process:** querying context menus loads third-party shell extensions (archivers,
 antivirus, cloud clients) into the calling process. In the shell host, a hang or crash costs one menu. The core
@@ -712,71 +711,3 @@ returns 0, so the watchdog exits too. Setup closes whatever is left, keeps the a
 Start menu choices (`--update`), replaces the files and starts Deskboxes only with `--launch`.
 The next start sees the pending version is not newer and deletes it. Only a copy whose folder
 is the registered `InstallLocation` does any of this.
-
----
-
-## 18. Widgets drawn with WinUI (`shellhost/widgets`, `crates/desktop/src/widgets/wui.rs`)
-
-Some widgets have real Windows controls on them, drawn by a process of their own. The core stays in charge:
-it has the layout, the data, dragging, undo and privacy mode, and it draws every widget's card (glass,
-outline, shadow, and scenes such as the weather).
-
-**Live or a picture.** What is on the card is drawn in one of two ways:
-
-| | When | Who draws it |
-| --- | --- | --- |
-| Live | the widget is at rest, with nothing over it that moves | WinUI, on a layer over the core's surface |
-| Picture | it is dragged, resized or fading, a page slides, something is dragged, the sidebar or another widget is over it, or WinUI is not there | the core, from the last picture WinUI made of it |
-
-So what moves is always drawn by one program. A widget process that is slow, hung or gone leaves pictures
-behind, not empty cards. `wui_before_frame` decides before each frame. A widget going live keeps its picture
-until WinUI says it is on screen (`placed`). The pictures are kept in `widget-pictures.bin` for the next start,
-except the clipboard's.
-
-**The layer.** One window per screen, a sibling of the core's surface in Explorer's window and just above it.
-Its window region is the live widgets, less the boxes and the search field over them, so everywhere else the
-pointer reaches the core. In a test's own window (`--window`) the layer is a child of that window, and the
-surface is drawn under its children.
-
-- WinUI takes no window that is another program's child. The layer is made on its own and moved to the desktop
-  once WinUI is in it.
-- Its clear background is set after its content. Before that, WinUI crashes.
-- WinUI's own window in it is as large as the screen: `live.rs` leaves out what is in a Deskboxes window, or it
-  would take it for a live wallpaper.
-- Text does not follow Windows' text size, as the core's does not: a widget has one size.
-- When Explorer ends, the layer is gone without a message. The core tells of the new place (`layers`).
-
-**The pointer.** A control on a widget takes its own clicks. What the widget's background gets is posted to the
-core's surface as the window message it would have had there: presses, moves with the button down, right-clicks,
-the wheel. The core's own code does the rest. Its place comes from the event, not from the cursor, so a finger
-works too, and one held on a widget is a right-click. When files are dragged over a widget, the layer goes out
-of the way and the core's surface takes them.
-
-- A button held and moved 4 DIPs drags the widget and is not clicked. Text, sliders, switches and scroll bars
-  keep their drags.
-- After a click the keyboard goes back to the core's surface, unless a text is being typed or a menu is open.
-- While the boxes are above the windows, no widget is live on the desktop behind them.
-
-**Messages** (a pipe of its own, framed as in §11):
-
-| Direction | Type | Fields |
-|---|---|---|
-| core→host | `hello` | `core`: its window |
-| core→host | `layers` | `list`: per screen `parent`, `surface`, `x`, `y`, `w`, `h` (px), `scale` |
-| core→host | `widget` / `gone` | `w`: what a widget is (kind, size, options, colors) / its id. Not sent for what privacy mode hides |
-| core→host | `place` | `screen`, `rev`, `on`: the live ones and where, `cut`: what lies over them (px) |
-| core→host | `data` | `kind`, `value`: what a service knows |
-| core→host | `pictures` | send all pictures again (another graphics device) |
-| host→core | `ready`, `layer` | `layer`: `screen`, `window` |
-| host→core | `placed` | `rev`: that `place` is on screen |
-| host→core | `picture` | `id`, `size`, `w`, `h`, `px` (premultiplied BGRA, base64) |
-| host→core | `hover`, `files` | the widget pointed at (0: none); files are dragged over one |
-| host→core | `act` | `act: "opt"`: an option set in the widget; `"do"`: something asked for (connect a device); `key`, `value` |
-
-**When it fails.** Ended by itself, it is started again at once, at most five times a minute. It counts as hung
-when Windows says so twice in a row, 3 s apart, or when a `place` is not on screen after 5 s, and is replaced.
-Betas count both (`crashes-widgets`). Nothing looks at it while no widget is live.
-
-**A new kind** has a `View` (`shellhost/widgets/View.h`), its name in `MakeView` and in `WINUI_KINDS`, and its data
-in the core, told by `wui_data`. Its controls stay 6 DIPs and more off the edges, which resize it. Kind `sample` is for tests only.
-`deskboxes-shellhost.exe --widget-picture KIND --out FILE` makes its picture for the gallery (`tools/art/gallery.py`, `WINUI`).

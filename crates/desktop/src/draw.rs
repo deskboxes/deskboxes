@@ -547,12 +547,6 @@ impl App {
             self.uia_due = false;
             crate::uia::update(self);
         }
-        // (Nor is WinUI told of what changes with every frame.)
-        self.wid.wui.due |= full || self.moved.other;
-        if self.wid.wui.due && !self.moved.other && matches!(self.drag, Drag::None) {
-            self.wid.wui.due = false;
-            self.wui_sync();
-        }
         if self.args.stats_out.is_some() && self.frame_times.len() < 100_000 {
             self.frame_times.push(t.elapsed().as_secs_f32() * 1000.0);
             if let Some((at, _)) = self.input_at.take() {
@@ -618,8 +612,6 @@ impl App {
         self.step_roll_anim();
         self.vanish_animating();
         let begun = self.motion();
-        // (Which widgets WinUI shows in this frame, and which are drawn from its last picture.)
-        let full = self.wui_before_frame() || full;
         let parts = if full { None } else { self.widget_parts(damage, &begun) };
         if parts.as_ref().is_some_and(|p| p.is_empty()) {
             self.moved = self.motion();
@@ -939,10 +931,7 @@ impl App {
                 self.paint_item(dc, k, self.grid.cell_rect(*c), &dt, true, true, self.search_loose_alpha(k), fx, &desk)?;
             }
         }
-        self.wid.wui.still.set(true);
-        let r = self.paint_widgets(dc);
-        self.wid.wui.still.set(false);
-        r
+        self.paint_widgets(dc)
     }
 
     /// The accent badge with how many icons are dragged, its top-left at `at`.

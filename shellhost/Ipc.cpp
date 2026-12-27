@@ -8,7 +8,6 @@
 
 #include "pch.h"
 #include "Ipc.h"
-#include "Pipe.h"
 #include "Log.h"
 #include "MenuModel.h"
 #include "MenuView.h"
@@ -23,7 +22,8 @@ namespace dbx
 {
     namespace
     {
-        Pipe g_pipe;
+        HANDLE g_pipe = INVALID_HANDLE_VALUE;
+        std::mutex g_writeLock;
         winrt::Microsoft::UI::Dispatching::DispatcherQueue g_ui{ nullptr };
         std::shared_ptr<BuiltMenu> g_prefetched;   // last prefetch result (the shell's part)
         std::wstring g_prefetchKey;
@@ -65,6 +65,7 @@ namespace dbx
 
         HPOWERNOTIFY g_powerSleep = nullptr;
         HPOWERNOTIFY g_powerScreens = nullptr;
+        HANDLE g_writeEv = nullptr;
 
         // Nothing is begun any more once this was asked (messages of the core's may still wait in
         // the queue, and menus and windows made as WinUI ends crash it).
@@ -78,7 +79,57 @@ namespace dbx
             winrt::Microsoft::UI::Xaml::Application::Current().Exit();
         }
 
-        bool Send(JsonObject const& o) { return g_pipe.Write(o); }
+        bool IoWait(BOOL ok, OVERLAPPED& ov, DWORD& n)
+        {
+            if (!ok && GetLastError() != ERROR_IO_PENDING) return false;
+            return GetOverlappedResult(g_pipe, &ov, &n, TRUE) != FALSE;
+        }
+
+        bool ReadExact(HANDLE ev, void* buf, DWORD size)
+        {
+            BYTE* p = static_cast<BYTE*>(buf);
+            OVERLAPPED ov{}; ov.hEvent = ev;
+            if (!ev) return false;
+            bool ok = true;
+            while (size && ok)
+            {
+                DWORD n = 0; ResetEvent(ev);
+                ok = IoWait(ReadFile(g_pipe, p, size, nullptr, &ov), ov, n) && n > 0;
+                p += n; size -= n;
+            }
+            return ok;
+        }
+
+        bool Send(JsonObject const& o)
+        {
+            o.SetNamedValue(L"v", JsonValue::CreateNumberValue(1));
+            std::string body = WideToUtf8(o.Stringify().c_str());
+            if (body.empty() || body.size() > (16u << 20)) return false;
+            uint32_t len = (uint32_t)body.size();
+            std::string frame;
+            frame.resize(4 + body.size());
+            memcpy(frame.data(), &len, 4);
+            memcpy(frame.data() + 4, body.data(), body.size());
+            std::lock_guard lock(g_writeLock);
+            if (g_pipe == INVALID_HANDLE_VALUE) return false;
+            if (!g_writeEv) g_writeEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!g_writeEv) return false;
+            OVERLAPPED ov{}; ov.hEvent = g_writeEv;
+            ResetEvent(g_writeEv);
+            DWORD n = 0;
+            bool ok = IoWait(WriteFile(g_pipe, frame.data(), (DWORD)frame.size(), nullptr, &ov), ov, n) && n == (DWORD)frame.size();
+            DWORD err = ok ? 0 : GetLastError();
+            if (!ok) Log(L"pipe write failed (%lu)", err);
+            return ok;
+        }
+
+        JsonObject Msg(const wchar_t* type, double id)
+        {
+            JsonObject o;
+            o.SetNamedValue(L"t", JsonValue::CreateStringValue(type));
+            o.SetNamedValue(L"id", JsonValue::CreateNumberValue(id));
+            return o;
+        }
 
         // A "show" is over: the menu closed, or did not open (`error`).
         void SendClosed(double id, const std::wstring& invoked, const wchar_t* error = nullptr)
@@ -87,6 +138,31 @@ namespace dbx
             c.SetNamedValue(L"invoked", invoked.empty() ? JsonValue::CreateNullValue() : JsonValue::CreateStringValue(invoked));
             if (error) c.SetNamedValue(L"error", JsonValue::CreateStringValue(error));
             Send(c);
+        }
+
+        JsonValue Field(JsonObject const& o, const wchar_t* key, JsonValueType type)
+        {
+            if (!o.HasKey(key)) return nullptr;
+            auto value = o.GetNamedValue(key);
+            return value.ValueType() == type ? value : nullptr;
+        }
+
+        std::wstring Str(JsonObject const& o, const wchar_t* k)
+        {
+            auto v = Field(o, k, JsonValueType::String);
+            return v ? std::wstring(v.GetString().c_str()) : std::wstring();
+        }
+
+        bool Bool(JsonObject const& o, const wchar_t* k, bool fallback = false)
+        {
+            auto v = Field(o, k, JsonValueType::Boolean);
+            return v ? v.GetBoolean() : fallback;
+        }
+
+        double Number(JsonObject const& o, const wchar_t* k)
+        {
+            auto v = Field(o, k, JsonValueType::Number);
+            return v ? v.GetNumber() : 0;
         }
 
         std::vector<MenuEntry> Entries(JsonArray const& a)
@@ -609,11 +685,28 @@ namespace dbx
         void ReaderThread()
         {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            if (g_pipe.Connect())
+            HANDLE readEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            bool connected = false;
+            if (readEv)
             {
-                std::string body;
-                while (g_pipe.Read(body))
+                OVERLAPPED ov{}; ov.hEvent = readEv;
+                DWORD n = 0;
+                BOOL c = ConnectNamedPipe(g_pipe, &ov);
+                connected = c || GetLastError() == ERROR_PIPE_CONNECTED || (GetLastError() == ERROR_IO_PENDING && GetOverlappedResultEx(g_pipe, &ov, &n, 60000, FALSE));
+                // (No core within a minute, twice what it tries for: it ended while this started.)
+                if (!connected && CancelIoEx(g_pipe, &ov)) GetOverlappedResult(g_pipe, &ov, &n, TRUE);
+            }
+            if (!connected) Log(L"pipe connect failed (%lu)", GetLastError());
+            else
+            {
+                Log(L"pipe: core connected");
+                for (;;)
                 {
+                    uint32_t len = 0;
+                    if (!ReadExact(readEv, &len, 4)) break;
+                    if (len == 0 || len > (16u << 20)) { Log(L"pipe: bad frame length %u", len); break; }
+                    std::string body(len, '\0');
+                    if (!ReadExact(readEv, body.data(), len)) break;
                     double at = NowMs();
                     std::wstring text = Utf8ToWide(body);
                     JsonObject o{ nullptr };
@@ -672,11 +765,25 @@ namespace dbx
                     if (!queued && isShow) --g_showsWaiting;
                 }
             }
+            if (readEv) CloseHandle(readEv);
             Log(L"pipe: core disconnected; host exits");
             g_ui.TryEnqueue([] { EndHost(); });
             winrt::uninit_apartment();
         }
 
+        std::wstring CurrentUserSid()
+        {
+            HANDLE tok = nullptr; std::wstring s;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return s;
+            BYTE buf[256]; DWORD sz = 0;
+            if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &sz))
+            {
+                LPWSTR str = nullptr;
+                if (ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf)->User.Sid, &str)) { s = str; LocalFree(str); }
+            }
+            CloseHandle(tok);
+            return s;
+        }
     }
 
     void ScheduleRecycleAfterWindow()
@@ -708,7 +815,23 @@ namespace dbx
     bool StartPipeServer(const std::wstring& pipeName)
     {
         g_ui = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
-        if (!g_pipe.Listen(pipeName)) return false;
+        // Only the current user (and nobody else, not even administrators) may connect.
+        std::wstring sid = CurrentUserSid();
+        std::wstring sddl = L"D:P(A;;GA;;;" + sid + L")";
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (sid.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr))
+        {
+            Log(L"pipe: cannot build security descriptor (%lu)", GetLastError());
+            return false;
+        }
+        SECURITY_ATTRIBUTES sa{ sizeof(sa), sd, FALSE };
+        std::wstring path = L"\\\\.\\pipe\\" + pipeName;
+        g_pipe = CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                  PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                  1, 64 * 1024, 64 * 1024, 0, &sa);
+        LocalFree(sd);
+        if (g_pipe == INVALID_HANDLE_VALUE) { Log(L"pipe: CreateNamedPipe(%s) failed (%lu)", path.c_str(), GetLastError()); return false; }
+        Log(L"pipe: listening on %s", path.c_str());
         // The package scan meanwhile, on a thread of its own (it reads every package's manifest).
         StartPackagedScan(
             [] { g_said[1] = true; PrewarmSoon(); },
