@@ -588,15 +588,17 @@ fn clock(ms: i64) -> String {
     }
 }
 
-/// The cover's corners: its own, else a little less round than the widget's (inside it, the
-/// same radius looks rounder).
+/// The cover's corners: its own, else less round than the widget's around it.
 pub fn cover_radius(w: &Widget) -> f32 {
     w.opt("artradius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| cover_radius_auto(w))
 }
 
 /// The cover's corners until they are set.
 pub fn cover_radius_auto(w: &Widget) -> f32 {
-    (super::widget_radius(w) - 2.0).max(2.0)
+    // (Two rounded corners one in the other run side by side where the inner radius is the outer one less
+    // the room between them. With this much room that leaves nearly square covers in most widgets: about
+    // two thirds of the outer one looks right for all of them. Windows has 4 in 8.)
+    (super::widget_radius(w) * 0.64).round().max(2.0)
 }
 
 /// Where a Now playing widget's pieces go.
