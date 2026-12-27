@@ -1471,6 +1471,7 @@ impl App {
         r::draw_text(dc, &g, snap(x), snap(y), color)
     }
 
+            // (Quiet, all of it fades, not only its letters.)
     /// The pill at the bottom of the desktop.
     pub fn paint_search(&self, dc: &Dc) -> r::R<()> {
         if !self.pill_shown() {
@@ -1501,8 +1502,8 @@ impl App {
         let bg_a = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * (0.65 + 0.35 * a) * if frosted { 0.95 } else { 1.0 } };
         match lk.made {
             Some(m) => {
-                self.material(dc, p, rad, m)?;
-                r::fill_round(dc, rf(p), rad, lk.more_color(1.0))?;
+                self.material_fading(dc, p, rad, m, a)?;
+                r::fill_round(dc, rf(p), rad, lk.more_color(a))?;
             }
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,
         }
