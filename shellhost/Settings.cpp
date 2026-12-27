@@ -1849,11 +1849,11 @@ namespace dbx
             else if (kind == L"system")
             {
                 x += Card(L"&#xE950;", Str(L"wCpuColor"), Str(L"wAutoAccent"), PaletteBox(p + L"CpuColor", opt(L"cpucolor")));
-                x += Card(L"&#xE964;", Str(L"wMemColor"), L"", PaletteBox(p + L"MemColor", opt(L"memcolor")));
+                x += Card(L"&#xE964;", Str(L"wMemColor"), Str(L"wAutoAccent"), PaletteBox(p + L"MemColor", opt(L"memcolor")));
                 {
                     Need need(!disk, NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
                     Need need1(!flag(L"disk", true), NeedOn(L"wShowDisk"));
-                    x += Card(L"&#xEDA2;", Str(L"wDiskColor"), L"", PaletteBox(p + L"DiskColor", opt(L"diskcolor")));
+                    x += Card(L"&#xEDA2;", Str(L"wDiskColor"), Str(L"wAutoAccent"), PaletteBox(p + L"DiskColor", opt(L"diskcolor")));
                 }
                 {
                     Need need(size != L"l", NeedPick(L"wSize", Str(L"wSizeL")));

@@ -184,9 +184,11 @@ fn frac((used, total): (u64, u64)) -> f32 {
 
 impl App {
     /// The processor's, memory's, disk's and the network's colors: each its own if chosen, else
-    /// the accent.
+    /// the accent, the network's the processor's.
     fn sys_colors(&self, w: &Widget, look: &Look) -> [Color; 4] {
-        ["cpucolor", "memcolor", "diskcolor", "netcolor"].map(|k| super::gfx::hex(w.opt(k)).unwrap_or(look.accent))
+        let own = |k: &str, or: Color| super::gfx::hex(w.opt(k)).unwrap_or(or);
+        let cpu = own("cpucolor", look.accent);
+        [cpu, own("memcolor", look.accent), own("diskcolor", look.accent), own("netcolor", cpu)]
     }
 
     pub(super) fn paint_system(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -209,7 +211,7 @@ impl App {
         self.win_header(dc, &icons::PULSE, self.widget_label("wSystem"), right, look)?;
         match size {
             "s" => {
-                let h = at.h / 3.0;
+                let h = at.h / if net { 3.0 } else { 2.0 };
                 let bar = |i: usize, name: &str, f: f32, c: Color| -> r::R<()> {
                     let y = at.y + i as f32 * h;
                     self.win_text(dc, name, Type::Caption, at.x, y + 11.0, 0.0, at.w - 44.0, look.fg2)?;
@@ -222,8 +224,6 @@ impl App {
                     let cy = at.bottom() - 10.0;
                     self.win_text(dc, &down, Type::Caption, at.x, cy, 0.0, at.w / 2.0, look.fg2)?;
                     self.win_text(dc, &up, Type::Caption, at.right(), cy, 1.0, at.w / 2.0, look.fg2)?;
-                } else if disk {
-                    bar(2, &disk_name, frac(space), c_disk)?;
                 }
                 Ok(())
             }
