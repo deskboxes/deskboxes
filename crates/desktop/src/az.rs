@@ -10,7 +10,7 @@
 //! The icons keep the box's full width and even grid. Only the display is sorted: the box's own
 //! order is kept for when A–Z is turned off.
 
-use crate::app::{accent_on, ease_out, header_h, App, PAD};
+use crate::app::{accent_on, ease_out, header_of, App, PAD};
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -231,7 +231,7 @@ impl App {
 
     /// The letter bar of an open A–Z box (in the box as it is laid out).
     fn az_bar(&self, b: &BoxModel) -> Option<Rect> {
-        (bar_h(b) > 0.0 && self.fully_open(b)).then(|| Rect::new(b.rect.x + PAD, b.rect.y + header_h(), b.rect.w - 2.0 * PAD, AZ_BAR_H))
+        (bar_h(b) > 0.0 && self.fully_open(b)).then(|| Rect::new(b.rect.x + PAD, b.rect.y + header_of(b), b.rect.w - 2.0 * PAD, AZ_BAR_H))
     }
 
     /// The bar's letters, the first icon having each, and the room each takes: evenly spaced,
@@ -244,7 +244,7 @@ impl App {
         }
         let n = letters.len() as f32;
         let step = (bar.w / n).min(STEP);
-        let left = if self.settings.look.align == "left" { bar.x + 2.0 } else { bar.x + (bar.w - step * n) / 2.0 };
+        let left = if self.look_of(b).align == "left" { bar.x + 2.0 } else { bar.x + (bar.w - step * n) / 2.0 };
         letters.into_iter().enumerate().map(|(i, (c, ix))| (c, ix, Rect::new(left + i as f32 * step, bar.y, step, bar.h))).collect()
     }
 
@@ -364,7 +364,7 @@ impl App {
         // You are here: a short accent line under the letter.
         if let Some(x) = self.az_ind_x(b) {
             let w = 10.0;
-            let y = b.rect.y + header_h() + AZ_BAR_H - 3.0 + dy;
+            let y = b.rect.y + header_of(b) + AZ_BAR_H - 3.0 + dy;
             r::fill_round(dc, rf(Rect::new(x - w / 2.0, y, w, 2.0)), 1.0, rgba(ar, ag, ab, alpha))?;
         }
         Ok(())

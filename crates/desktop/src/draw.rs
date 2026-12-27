@@ -4,7 +4,7 @@
 //! (a clock's second, a raindrop) or icons pointed at, just their parts of the list are made again
 //! (`App::widget_parts`).
 
-use crate::app::{ease_out, header_h, radius, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
+use crate::app::{ease_out, header_h, header_of, radius, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
@@ -204,7 +204,7 @@ impl App {
 
     /// Where a box's color is looked up: in the middle of its title.
     fn title_spot(b: &BoxModel) -> Pt {
-        Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 }
+        Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_of(b) * 0.5 }
     }
 
     /// The tint and luminosity layers, also used to predict the surface under text. (Of a box made
@@ -999,7 +999,7 @@ impl App {
                 self.paint_drop_mark(dc, hr, &th)?;
             }
         } else if let Some(b) = self.drop_box(cur).and_then(|id| self.box_by_id(id)) {
-            r::stroke_round(dc, rf(b.rect), radius(), rgba(ar, ag, ab, 0.9), 2.0)?;
+            r::stroke_round(dc, rf(b.rect), radius_of(b), rgba(ar, ag, ab, 0.9), 2.0)?;
             // Where our icons go: a box's own order (a folder box's, for its own icons).
             let ours = match &self.drag {
                 Drag::Items { keys, .. } => !b.is_folder() || self.folder_box_owns(b, keys),
@@ -1241,7 +1241,7 @@ impl App {
             }
             Drag::Tab { id, tab, cur, .. } => {
                 if let Some(b) = self.box_by_id(*id) {
-                    let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_h() + 32.0);
+                    let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_of(b) + 32.0);
                     if own.contains(*cur) {
                         // Reordering: a marker where the tab goes.
                         let (ar, ag, ab) = accent_on(self.box_is_light(b));
@@ -1251,7 +1251,7 @@ impl App {
                             Some(r) => r.x - TAB_GAP / 2.0,
                             None => others.last().map(|r| r.right() + TAB_GAP / 2.0).unwrap_or(self.title_area(b).x),
                         };
-                        r::fill_round(dc, rf(Rect::new(x - 1.5, b.rect.y + 5.0, 3.0, header_h() - 10.0)), 1.5, rgba(ar, ag, ab, 1.0))?;
+                        r::fill_round(dc, rf(Rect::new(x - 1.5, b.rect.y + 5.0, 3.0, header_of(b) - 10.0)), 1.5, rgba(ar, ag, ab, 1.0))?;
                     } else {
                         if let Some(t) = self.header_target(*id, *cur).and_then(|d| self.box_by_id(d)) {
                             self.paint_header_target(dc, t)?;
@@ -1761,7 +1761,10 @@ impl App {
         let open = self.fully_open(b);
         // Sides touching the screen edge get square corners: draw past the edge there.
         let d = self.dock(b);
-        let ext = radius() + 2.0;
+        let radius = radius_of(b);
+        let look = self.look_of(b);
+        let look = look.as_ref();
+        let ext = radius + 2.0;
         let mut body = rect;
         if d.top {
             body.y -= ext;
@@ -1804,37 +1807,36 @@ impl App {
         } else if self.glass_live() && blend > 0.0 {
             let from = if st.material == Material::Mica { st.blur as f32 } else { 0.0 };
             let blur = from * bk + crate::iconfx::BLEND_BLUR as f32 * (1.0 - bk);
-            self.frost(dc, body, radius(), blur.round() as i32)?;
+            self.frost(dc, body, radius, blur.round() as i32)?;
         } else {
             let glass = (frost > 0.0).then(|| self.blend_backdrop(frost)).flatten();
             if st.material == Material::Mica && (frost < 0.99 || glass.is_none()) {
-                self.frost(dc, body, radius(), st.blur as i32)?;
+                self.frost(dc, body, radius, st.blur as i32)?;
             }
             if let Some(paint) = glass {
-                dc.fill(r::Shape::Round(rf(body), radius()), paint)?;
+                dc.fill(r::Shape::Round(rf(body), radius), paint)?;
             }
         }
         if made.is_none() || blend > 0.0 {
-            r::fill_round(dc, rf(body), radius(), tone)?;
-            r::fill_round(dc, rf(body), radius(), tint)?;
+            r::fill_round(dc, rf(body), radius, tone)?;
+            r::fill_round(dc, rf(body), radius, tint)?;
         }
         if let Some(m) = made {
             let copy = Behind::Made(m);
             if blend <= 0.0 {
-                self.material(dc, body, radius(), m)?;
+                self.material(dc, body, radius, m)?;
             } else if let Some(bd) = self.backdrops.get(&copy) {
                 // On its way to or from the wallpaper: as much of the material as is left of it.
-                dc.fill(r::Shape::Round(rf(body), radius()), r::backdrop_paint(bd, self.behind_down(copy) as f32 / self.scale, self.mon_offset(), bk))?;
+                dc.fill(r::Shape::Round(rf(body), radius), r::backdrop_paint(bd, self.behind_down(copy) as f32 / self.scale, self.mon_offset(), bk))?;
             } else {
-                r::fill_round(dc, rf(body), radius(), Color { a: bk, ..m.plain() })?;
+                r::fill_round(dc, rf(body), radius, Color { a: bk, ..m.plain() })?;
             }
             if let Some((from, left)) = was {
                 let from = r::Material::new(m.mica, self.light, from);
-                r::fill_round(dc, rf(body), radius(), Color { a: left * bk, ..self.material_color(from, Self::title_spot(b)) })?;
+                r::fill_round(dc, rf(body), radius, Color { a: left * bk, ..self.material_color(from, Self::title_spot(b)) })?;
             }
         }
         // The title bar: a darker band (or an opaque one) across the top, clipped to the box.
-        let look = &self.settings.look;
         // Titles only when pointed at: the whole title bar fades in and out (always shown on a
         // box that is rolled up, being renamed or searched).
         let shown_title = if look.titles_on_hover && open && self.box_edit.is_none() && self.search.scope != Some(b.id) {
@@ -1845,7 +1847,7 @@ impl App {
         let light_titles = self.blends_surface(b);
         let hdr_a = shown_title * (1.0 - 0.42 * blend);
         let header_layer = hdr_a < 0.999;
-        let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_h() - body.y + 1.0));
+        let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_of(b) - body.y + 1.0));
         let band = match look.title_bar {
             TitleBarStyle::Band => Some(rgba(0, 0, 0, if light && !light_titles { look.band * 0.45 } else { look.band * (1.0 - 0.48 * blend) })),
             TitleBarStyle::Solid => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
@@ -1857,12 +1859,12 @@ impl App {
             if header_layer {
                 r::push_layer(dc, header_bounds, hdr_a)?;
             }
-            let top = Rect::new(body.x, body.y, body.w, (rect.y + header_h() - body.y).min(body.h));
+            let top = Rect::new(body.x, body.y, body.w, (rect.y + header_of(b) - body.y).min(body.h));
             r::push_clip(dc, rf(top));
-            r::fill_round(dc, rf(body), radius(), c)?;
+            r::fill_round(dc, rf(body), radius, c)?;
             if look.title_bar == TitleBarStyle::Solid {
                 header = mix(header, tint, 0.55 * bk * hdr_a);
-                r::fill_round(dc, rf(body), radius(), Color { a: 0.55 * bk, ..tint })?;
+                r::fill_round(dc, rf(body), radius, Color { a: 0.55 * bk, ..tint })?;
             }
             r::pop_clip(dc);
             if header_layer {
@@ -1889,7 +1891,7 @@ impl App {
             _ => Some(faint),
         };
         if let Some(c) = border {
-            r::stroke_round(dc, rf(body.inflate(-ow / 2.0)), (radius() - ow / 2.0 + 0.5).max(0.0), c, ow)?;
+            r::stroke_round(dc, rf(body.inflate(-ow / 2.0)), (radius - ow / 2.0 + 0.5).max(0.0), c, ow)?;
         }
         if header_layer {
             r::push_layer(dc, header_bounds, hdr_a)?;
@@ -1918,8 +1920,9 @@ impl App {
             let c = glyph_color(opacity);
             Color { a: c.a * bt, ..c }
         };
-        let btn_rad = crate::app::title_radius(3.0, hl.add.h);
-        let style = self.settings.tabs.style.as_str();
+        let btn_rad = crate::app::title_radius(b, 3.0, hl.add.h);
+        let style = self.tab_style_of(b);
+        let (title_tf, title_tf_bold, title_line_h) = self.title_fonts(b);
         // A search field over the title hides it.
         let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
         let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(|| accent_on(light));
@@ -1934,7 +1937,7 @@ impl App {
         // One bar, as Windows' segmented control: every tab is a part of it, right beside the next.
         let bar = style == "windows";
         let part = |t: Rect| t.inflate(crate::app::TAB_GAP / 2.0);
-        let part_rad = crate::app::title_radius(1.0, 28.0).min(4.0);
+        let part_rad = crate::app::title_radius(b, 1.0, 28.0).min(4.0);
         let part_edge = if light { rgba(0, 0, 0, 0.09) } else { rgba(255, 255, 255, 0.09) };
         let mut track_bg = header;
         if n > 1 && bar && !searched_here {
@@ -1950,7 +1953,7 @@ impl App {
             if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
                 let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
                 track_bg = mix(header, track, track.a);
-                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(1.0, f.h + 4.0), track)?;
+                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(b, 1.0, f.h + 4.0), track)?;
             }
         }
         let clear = self.box_is_clear(b) && look.title_bar != TitleBarStyle::Solid;
@@ -2018,7 +2021,7 @@ impl App {
                         } else {
                             None
                         };
-                        let rad = crate::app::title_radius(if segs { 3.0 } else { 2.0 }, tr.h);
+                        let rad = crate::app::title_radius(b, if segs { 3.0 } else { 2.0 }, tr.h);
                         if let Some(c) = f {
                             r::fill_round(dc, rf(if active { slide(tr) } else { tr }), rad, c)?;
                             tab_bg = mix(tab_bg, c, c.a);
@@ -2036,7 +2039,7 @@ impl App {
                     // (Within the bar, a little smaller than the part.)
                     (part_rad - 1.0, if active { Color { a: 0.03, ..hover_fill } } else { hover_fill })
                 } else {
-                    let rad = crate::app::title_radius(if style == "segments" { 3.0 } else { 2.0 }, tr.h);
+                    let rad = crate::app::title_radius(b, if style == "segments" { 3.0 } else { 2.0 }, tr.h);
                     let tint = if active {
                         rgba(255, 255, 255, if light { 0.18 } else { 0.10 })
                     } else {
@@ -2048,7 +2051,7 @@ impl App {
                 let veil = tab_hover(c, tab_bg, tint, floor);
                 r::fill_round(dc, rf(tr), rad, Color { a: veil.a * hf, ..veil })?;
             }
-            if tr.w < self.settings.look.title_size + 2.0 {
+            if tr.w < look.title_size + 2.0 {
                 // Very crowded tabs still have a distinct, clickable mark.
                 let d = (tr.w * 0.5).min(if active { 6.0 } else { 3.0 });
                 if d >= 1.0 {
@@ -2060,21 +2063,21 @@ impl App {
                 let (ar, ag, ab) = accent_on(light);
                 r::fill_round(dc, rf(Rect::new(tr.right() - 7.0, tr.y + 3.0, 5.0, 5.0)), 2.5, rgba(ar, ag, ab, 1.0))?;
             }
-            let tf = if active && !(bar && n > 1) { &self.title_tf_bold } else { &self.title_tf };
-            let center = n > 1 || self.settings.look.align != "left";
+            let tf = if active && !(bar && n > 1) { &title_tf_bold } else { &title_tf };
+            let center = n > 1 || look.align != "left";
             // A folder box's tab in a subfolder says which.
             let mut title = self.tab_label(b, i);
             // Below the width of a letter and an ellipsis, keep the initial.
-            let compact = tr.w < self.settings.look.title_size * 2.0 + 6.0;
+            let compact = tr.w < look.title_size * 2.0 + 6.0;
             if compact {
                 if let Some((end, _)) = title.char_indices().nth(1) {
                     title.truncate(end);
                 }
             }
             // (Less room around it before any of it is cut.)
-            let whole = self.gpu.label(tf, &title, 10_000.0, self.title_line_h, 1, false).map_or(0.0, |l| r::text_width(&l).ceil());
+            let whole = self.gpu.label(tf, &title, 10_000.0, title_line_h, 1, false).map_or(0.0, |l| r::text_width(&l).ceil());
             let pad = if compact { 1.0 } else { ((tr.w - whole) / 2.0).floor().clamp(3.0, 8.0) };
-            if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), self.title_line_h, 1, center) {
+            if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), title_line_h, 1, center) {
                 let h = r::text_height(&l);
                 let shadow = light_titles || (c.r + c.g + c.b > 1.5 && clear && !(active && tc.is_some() && style != "underline"));
                 if dragged {
@@ -2169,7 +2172,7 @@ impl App {
                 r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, if e > 0.5 { search_ink } else { button(0.6 + 0.35 * hv) })?;
             }
             if e > 0.05 {
-                if let Ok(l) = self.gpu.label(&self.title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0).round(), self.title_line_h, 1, false) {
+                if let Ok(l) = self.gpu.label(&title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0).round(), title_line_h, 1, false) {
                     r::push_clip(dc, rf(a));
                     r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: 0.72 * e * bt, ..search_ink })?;
                     r::pop_clip(dc);
@@ -2207,7 +2210,7 @@ impl App {
         let m = self.metrics(Some(b));
         // Details: the rows scroll under the column names, not through them.
         let head = if m.view == deskboxes_core::model::View::Details { crate::views::DETAILS_HEAD } else { 0.0 };
-        let top = header_h() + crate::az::bar_h(b) + head;
+        let top = header_of(b) + crate::az::bar_h(b) + head;
         let vis = Rect::new(rect.x, rect.y + top, rect.w, (rect.bottom() - rect.y - top - 2.0).max(0.0));
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
@@ -2241,7 +2244,7 @@ impl App {
             r?;
         }
         // Scroll indicator.
-        let a = if self.settings.look.scroll_on_hover { self.pointer_on(b.id) } else { 1.0 };
+        let a = if look.scroll_on_hover { self.pointer_on(b.id) } else { 1.0 };
         if a > 0.01 {
             self.paint_bar(dc, crate::scrollbar::Bar::Box(b.id), th.text, a, 0.0)?;
         }
@@ -2285,13 +2288,14 @@ impl App {
     /// A box's title while something dropped there would become a tab: accent, "+ Add as a tab".
     fn paint_header_target(&self, dc: &Dc, b: &BoxModel) -> r::R<()> {
         let r0 = self.shown_rect(b);
-        let hr = Rect::new(r0.x, r0.y, r0.w, header_h());
+        let hr = Rect::new(r0.x, r0.y, r0.w, header_of(b));
         let (ar, ag, ab) = accent();
-        r::fill_round(dc, rf(hr), radius(), rgba(ar, ag, ab, 0.92))?;
+        r::fill_round(dc, rf(hr), radius_of(b), rgba(ar, ag, ab, 0.92))?;
+        let (_, title_tf_bold, line) = self.title_fonts(b);
         let text = format!("+  {}", deskboxes_i18n::t(self.lang, deskboxes_i18n::S::AddAsTab));
-        if let Ok(l) = self.gpu.label(&self.title_tf_bold, &text, hr.w - 16.0, self.title_line_h, 1, true) {
+        if let Ok(l) = self.gpu.label(&title_tf_bold, &text, hr.w - 16.0, line, 1, true) {
             let h = r::text_height(&l);
-            r::draw_text(dc, &l, hr.x + 8.0, hr.y + (header_h() - h) / 2.0, rgba(255, 255, 255, 1.0))?;
+            r::draw_text(dc, &l, hr.x + 8.0, hr.y + (header_of(b) - h) / 2.0, rgba(255, 255, 255, 1.0))?;
         }
         Ok(())
     }

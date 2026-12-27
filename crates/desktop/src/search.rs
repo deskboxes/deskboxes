@@ -1528,7 +1528,7 @@ impl App {
             return Ok(());
         }
         let lk = self.pill_look(light);
-        let rad = crate::app::title_radius(3.0, f.h);
+        let rad = crate::app::title_radius(b, 3.0, f.h);
         let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity };
         r::fill_round(dc, rf(f), rad, Color { a: opacity, ..lk.bg })?;
         let lk = lk.on_glass(self, f, opacity);

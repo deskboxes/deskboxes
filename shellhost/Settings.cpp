@@ -2232,6 +2232,55 @@ namespace dbx
             return PreviewBack(L"look", L"MinHeight=\"180\" AutomationProperties.AccessibilityView=\"Raw\"", x + L"</Grid>");
         }
 
+        // The outlines there are, the one now chosen picked. (A look's own color, as Catppuccin's: shown as itself.)
+        std::wstring OutlineBox(const std::wstring& name, const std::wstring& now)
+        {
+            std::wstring items;
+            for (auto const& [tag, text] : std::initializer_list<std::pair<const wchar_t*, std::wstring>>{ { L"", Str(L"outlineFaint") }, { L"none", Str(L"outlineNone") }, { L"accent", Str(L"outlineAccent") }, { L"box", Str(L"outlineBox") }, { L"white", Str(L"outlineWhite") }, { L"black", Str(L"outlineBlack") } })
+                items += Opt(tag, text, now == tag);
+            if (now.size() == 7 && now[0] == L'#') items += Opt(now, Esc(now), true);
+            return ComboOf(name, items);
+        }
+
+        // What a box has as all boxes do until it is changed here: its border, corners, title and tabs.
+        std::wstring BoxLookCards(JsonObject const& lk, bool multi)
+        {
+            auto all = g.data.GetNamedObject(L"look", JsonObject());
+            auto def = [&](const wchar_t* key, double d) { return all.GetNamedNumber(key, d); };
+            Appearance layout;
+            auto& x = layout.rows;
+            layout.Customize(L"BsLookSurface", L"&#xE71A;", L"bsBorderGroup");
+            std::wstring ol = lk.GetNamedString(L"outline", L"").c_str(), bar = lk.GetNamedString(L"titleBar", L"band").c_str();
+            x += Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(L"BsRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", def(L"radius", 8)));
+            x += Card(L"&#xE739;", Str(L"outline"), L"", OutlineBox(L"BsOutline", ol));
+            {
+                Need need(ol == L"none", NeedNot(L"outline", Str(L"outlineNone")));
+                x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", NumSlider(L"BsOutlineW", lk.GetNamedNumber(L"outlineW", 1.0), 0.5, 4, 0.5, L"px", def(L"outlineW", 1)));
+            }
+            layout.Customize(L"BsLookTitles", L"&#xE8E9;", L"boxTitleGroup");
+            x += Card(L"&#xE737;", Str(L"titleBar"), Str(L"titleBarDesc"),
+                      Combo(L"BsBar", bar, { { L"band", Str(L"barBand") }, { L"solid", Str(L"barSolid") }, { L"clear", Str(L"barClear") } }));
+            {
+                Need need(bar != L"band", NeedPick(L"titleBar", Str(L"barBand")));
+                x += Card(L"&#xE706;", Str(L"bandStrength"), L"", Percent(L"BsBand", lk.GetNamedNumber(L"band", 0.22), def(L"band", 0.22), 0, 60, 1));
+            }
+            if (!multi)
+                x += Card(L"&#xE8E3;", Str(L"titleAlign"), L"", Combo(L"BsAlign", lk.GetNamedString(L"align", L"center").c_str(), { { L"center", Str(L"alignCenter") }, { L"left", Str(L"alignLeft") } }));
+            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"), NumSlider(L"BsTitleSize", lk.GetNamedNumber(L"titleSize", 13), 10, 22, 1, L"px", def(L"titleSize", 13)));
+            x += Card(L"&#xE8D2;", Str(L"titleFont"), L"", FontBox(L"BsTitleFont", lk.GetNamedString(L"titleFont", L"").c_str()));
+            x += Card(L"&#xE8DD;", Str(L"titleWeight"), L"",
+                      Combo(L"BsTitleWeight", lk.GetNamedString(L"titleWeight", L"semibold").c_str(), { { L"light", Str(L"weightLight") }, { L"normal", Str(L"weightNormal") }, { L"semibold", Str(L"weightSemibold") }, { L"bold", Str(L"weightBold") } }));
+            if (multi)
+                x += Card(L"&#xE8F1;", Str(L"tabStyle"), L"",
+                          Combo(L"BsTabStyle", lk.GetNamedString(L"tabStyle", L"pills").c_str(), { { L"pills", Str(L"tabPills") }, { L"underline", Str(L"tabUnderline") }, { L"segments", Str(L"tabSegments") }, { L"windows", Str(L"tabWindows") } }));
+            layout.Customize(L"BsLookControls", L"&#xE712;", L"boxControlsGroup");
+            x += Card(L"&#xE712;", Str(L"titleButtons"), Str(L"titleButtonsDesc"), Toggle(L"BsTitleButtons", lk.GetNamedBoolean(L"titleButtons", false)));
+            x += Card(L"&#xE710;", Str(L"buttonsAlways"), Str(L"buttonsAlwaysDesc"), Toggle(L"BsButtonsAlways", lk.GetNamedBoolean(L"buttonsAlways", true)));
+            x += Card(L"&#xE7B3;", Str(L"titlesHover"), Str(L"titlesHoverDesc"), Toggle(L"BsTitlesHover", lk.GetNamedBoolean(L"titlesHover", false)));
+            x += Card(L"&#xE8CB;", Str(L"scrollHover"), L"", Toggle(L"BsScrollHover", lk.GetNamedBoolean(L"scrollHover", false)));
+            return layout.Finish() + Card(L"&#xE777;", Str(L"bsLookReset"), Str(L"bsLookResetDesc"), Btn(L"BsLookReset", Str(L"boxResetButton"), lk.GetNamedBoolean(L"own", false)));
+        }
+
         std::wstring PageLook()
         {
             auto lk = g.data.GetNamedObject(L"look", JsonObject()), def = g.data.GetNamedObject(L"default", JsonObject());
@@ -2252,17 +2301,9 @@ namespace dbx
             const bool glass = def.GetNamedString(L"material", L"") == L"custom";
             x = MaterialCard(L"DefMaterial", def.GetNamedString(L"material", L"").c_str());
             x += StyleCards(L"Def", def, g.data.GetNamedObject(L"defaults", JsonObject()).GetNamedObject(L"style", JsonObject()), false, glass, L"", glass);
-            x += Card(L"&#xE71A;", Str(L"corners"), Str(L"cornersDesc"), NumSlider(L"LookRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", Def(L"look", L"radius", 8)));
+            x += Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(L"LookRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", Def(L"look", L"radius", 8)));
             x += Card(L"&#xE739;", Str(L"outline"), L"",
-                      [&]
-                      {
-                          std::wstring items;
-                          for (auto const& [tag, text] : std::initializer_list<std::pair<const wchar_t*, std::wstring>>{ { L"", Str(L"outlineFaint") }, { L"none", Str(L"outlineNone") }, { L"accent", Str(L"outlineAccent") }, { L"box", Str(L"outlineBox") }, { L"white", Str(L"outlineWhite") }, { L"black", Str(L"outlineBlack") } })
-                              items += Opt(tag, text, ol == tag);
-                          // (A look's own color, as Catppuccin's: shown as itself.)
-                          if (ol.size() == 7 && ol[0] == L'#') items += Opt(ol, Esc(ol), true);
-                          return ComboOf(L"LookOutline", items);
-                      }());
+                      OutlineBox(L"LookOutline", ol));
             {
                 Need need(ol == L"none", NeedNot(L"outline", Str(L"outlineNone")));
                 x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", NumSlider(L"LookOutlineW", lk.GetNamedNumber(L"outlineW", 1.0), 0.5, 4, 0.5, L"px", Def(L"look", L"outlineW", 1)));
@@ -3564,6 +3605,7 @@ namespace dbx
             auto blending = Card(L"&#xE81E;", Str(L"blend"), Str(multi ? L"bsBlendGroup" : L"bsBlendDesc"),
                       Combo(L"Blend" + n, o.GetNamedString(L"blend", L"").c_str(), { { L"", Str(L"blendAll") }, { L"on", Str(L"blendOn") }, { L"off", Str(L"blendOff") } }));
             if (!multi) x += blending;
+            x += BoxLookCards(o.GetNamedObject(L"look", JsonObject()), multi);
             x += Card(L"&#xE8C8;", Str(L"bsCopyLook"), Str(L"bsCopyLookDesc"),
                       Buttons(Btn(L"BsCopy", Str(L"bsCopy")) + Btn(L"BsPaste", Str(L"bsPaste"), g.data.GetNamedBoolean(L"styleClip", false))));
 
@@ -6736,6 +6778,30 @@ namespace dbx
             }));
         }
 
+        void RememberGroups(mux::FrameworkElement const& root, std::initializer_list<const wchar_t*> names);
+
+        void WireBoxLook(mux::FrameworkElement const& root, double id)
+        {
+            // (Moving a slider sends no new data back, so Reset is turned on here.)
+            auto back = winrt::make_weak(Find<muxc::Button>(root, L"BsLookReset"));
+            auto send = [id, back](const wchar_t* key, IJsonValue const& v)
+            {
+                if (auto b = back.get()) b.IsEnabled(true);
+                Send(L"box", id, (std::wstring(L"look.") + key).c_str(), v);
+            };
+            auto num = [&](const wchar_t* name, const wchar_t* key, double per) { OnSlider(root, name, [=](double v) { send(key, JsonValue::CreateNumberValue(v / per)); }); };
+            num(L"BsRadius", L"radius", 1);
+            num(L"BsOutlineW", L"outlineW", 1);
+            num(L"BsBand", L"band", 100);
+            num(L"BsTitleSize", L"titleSize", 1);
+            for (auto const& [name, key] : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{ { L"BsOutline", L"outline" }, { L"BsTabStyle", L"tabStyle" }, { L"BsBar", L"titleBar" }, { L"BsAlign", L"align" }, { L"BsTitleFont", L"titleFont" }, { L"BsTitleWeight", L"titleWeight" } })
+                OnCombo(root, name, [=](std::wstring v) { if (!g.wiring) send(key, JsonValue::CreateStringValue(v)); });
+            for (auto const& [name, key] : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{ { L"BsTitleButtons", L"look.titleButtons" }, { L"BsButtonsAlways", L"look.buttonsAlways" }, { L"BsTitlesHover", L"look.titlesHover" }, { L"BsScrollHover", L"look.scrollHover" } })
+                OnToggle(root, name, L"box", key, id);
+            if (auto b = Find<muxc::Button>(root, L"BsLookReset")) b.Click(Here([id](auto&&, auto&&) { Send(L"box", id, L"look.reset", JsonValue::CreateBooleanValue(true), false); }));
+            RememberGroups(root, { L"BsLookSurface", L"BsLookTitles", L"BsLookControls" });
+        }
+
         // One box's options (in its group on the Boxes page).
         void WireBoxCards(mux::FrameworkElement const& root, double id)
         {
@@ -6985,6 +7051,7 @@ namespace dbx
                     }));
             WireColor(root, L"Tint" + n, ItemOwner(false, id), L"tint", [id](std::wstring v) { Send(L"box", id, L"tint", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"Blend" + n, [id](std::wstring v) { Send(L"box", id, L"blend", JsonValue::CreateStringValue(v)); });
+            WireBoxLook(root, id);
             if (auto b = Find<muxc::Primitives::ButtonBase>(root, L"BsAll")) b.Click(Here([](auto&&, auto&&) { OpenFace(L"boxes"); }));
         }
 
@@ -9483,6 +9550,7 @@ namespace dbx
                 if (g.index.empty()) BuildIndex();
                 for (auto const& e : g.index)
                     if (e.page == g.page) ExpandForSearch(e.group);
+                for (auto name : { L"BsLookSurface", L"BsLookTitles", L"BsLookControls" }) g.lookGroups.insert(name);
             }
             // The first box or widget in the fixture.
             if (g.page == L"boxsettings")

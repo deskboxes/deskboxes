@@ -8,7 +8,7 @@
 //! a folder box as layout: dropping one there moves the file into the folder, as dropping it on
 //! the folder's icon would.
 
-use crate::app::{header_h, App};
+use crate::app::{header_h, header_of, App};
 use crate::worker::Req;
 use deskboxes_core::*;
 use std::collections::{HashMap, HashSet};
@@ -275,7 +275,7 @@ impl App {
         if !all_here {
             return false;
         }
-        if p.y < b.rect.y + header_h() {
+        if p.y < b.rect.y + header_of(b) {
             return true;
         }
         // Where they made room while dragged: the cell under the pointer.

@@ -95,7 +95,11 @@ DESKTOP = [
     ([], ["app", "privacyNames", False], True, {"privacy": True}), ([], ["app", "privacyTitles", False], True, {"privacy": True}), ([], ["app", "privacyNames", False], False), ([], ["app", "privacyTitles", False], False),
     # One box: its own look, whatever the others have.
     ([], ["box", "material", "mica", TWO], True), ([], ["box", "material", "acrylic", TWO], True), ([], ["box", "color", "#204080", TWO], True), ([], ["box", "opacity", 0.1, TWO], True), ([["box", "opacity", 0.2, TWO]], ["box", "blur", 5, TWO], True), ([], ["box", "tint", "#3080FF", TWO], True), (TINT, ["box", "tint", "off", TWO], True),
-    ([], ["box", "blend", "on", TWO], True), (BLEND, ["box", "blend", "off", TWO], True), ([], ["box", "tabColor", "#C04080", 201], True), ([], ["box", "az", True, 203], True), ([["box", "az", True, 203]], ["az", "letterBar", False], True), ([], ["az", "letterBar", False], False),
+    ([], ["box", "blend", "on", TWO], True), (BLEND, ["box", "blend", "off", TWO], True),
+    *[([], ["box", "look." + k, v, TWO], True) for k, v in (("radius", 20), ("radius", 0), ("outline", "none"), ("outline", "accent"), ("outline", "white"), ("outline", "black"), ("outlineW", 4), ("titleBar", "solid"), ("titleBar", "clear"), ("band", 0.6), ("titleSize", 22), ("titleFont", "Georgia"), ("titleWeight", "light"))],
+    ([["box", "look.outline", "none", TWO]], ["box", "look.outlineW", 4, TWO], False), ([["box", "look.titleBar", "clear", TWO]], ["box", "look.band", 0.6, TWO], False), ([["box", "color", "#C04080", TWO]], ["box", "look.outline", "box", TWO], True),
+    ([["box", "look.radius", 20, TWO]], ["box", "look.reset", True, TWO], True), ([], ["box", "look.reset", True, TWO], False), ([["look", "radius", 20]], ["box", "look.radius", 8, TWO], True),
+    ([], ["box", "tabColor", "#C04080", 201], True), ([], ["box", "az", True, 203], True), ([["box", "az", True, 203]], ["az", "letterBar", False], True), ([], ["az", "letterBar", False], False),
 ]
 
 

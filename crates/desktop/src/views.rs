@@ -572,7 +572,7 @@ impl App {
     /// The column names over a Details box's rows, `dy` below where the box is laid out.
     pub fn paint_details_head(&self, dc: &deskboxes_render::Dc, b: &BoxModel, m: &Metrics, text: deskboxes_render::Color, dy: f32, a: f32) -> deskboxes_render::R<()> {
         use deskboxes_i18n::{t, S};
-        let y = b.rect.y + crate::app::header_h() + crate::az::bar_h(b) + dy;
+        let y = b.rect.y + crate::app::header_of(b) + crate::az::bar_h(b) + dy;
         let x0 = b.rect.x + (b.rect.w - m.cell_w) / 2.0;
         let c = deskboxes_render::Color { a: text.a * 0.62 * a, ..text };
         let ty = y + (DETAILS_HEAD - self.line_h) / 2.0 - 1.0;

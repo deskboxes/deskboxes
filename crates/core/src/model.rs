@@ -439,6 +439,116 @@ pub struct BoxSettings {
     /// Icon size in DIPs for the icons view; 0 = the desktop's size.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub icon_size: u32,
+    /// Its own outline, corners, title and tabs, where they are not as all boxes'.
+    #[serde(default, skip_serializing_if = "BoxLook::is_none")]
+    pub look: BoxLook,
+}
+
+/// What of a box's look is its own (`None`: as all boxes', `LookSettings` and `TabSettings::style`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BoxLook {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_bar: Option<TitleBarStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_weight: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline_w: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_buttons: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buttons_always: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub titles_hover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_hover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_style: Option<String>,
+}
+
+impl BoxLook {
+    pub fn is_none(&self) -> bool {
+        *self == BoxLook::default()
+    }
+
+    /// All of a box's look: its own over all boxes' (`all`).
+    pub fn over<'a>(&self, all: &'a LookSettings) -> std::borrow::Cow<'a, LookSettings> {
+        if self.is_none() {
+            return std::borrow::Cow::Borrowed(all);
+        }
+        let mut l = all.clone();
+        fn put<T: Clone>(to: &mut T, own: &Option<T>) {
+            if let Some(v) = own {
+                *to = v.clone();
+            }
+        }
+        put(&mut l.title_bar, &self.title_bar);
+        put(&mut l.band, &self.band);
+        put(&mut l.align, &self.align);
+        put(&mut l.title_size, &self.title_size);
+        put(&mut l.title_font, &self.title_font);
+        put(&mut l.title_weight, &self.title_weight);
+        put(&mut l.radius, &self.radius);
+        put(&mut l.outline, &self.outline);
+        put(&mut l.outline_w, &self.outline_w);
+        put(&mut l.title_buttons, &self.title_buttons);
+        put(&mut l.buttons_always, &self.buttons_always);
+        put(&mut l.titles_on_hover, &self.titles_hover);
+        put(&mut l.scroll_on_hover, &self.scroll_hover);
+        std::borrow::Cow::Owned(l)
+    }
+
+    /// Option `key` as Settings sends it (its names in `LookSettings`' JSON); what all boxes have is
+    /// no longer the box's own. False: there is no such option.
+    pub fn set(&mut self, key: &str, v: &serde_json::Value, all: &LookSettings, tabs: &str) -> bool {
+        let num = |lo: f32, hi: f32, all: f32| v.as_f64().map(|x| (x as f32).clamp(lo, hi)).filter(|x| (x - all).abs() > 1e-4);
+        let word = |all: &str| v.as_str().filter(|x| *x != all).map(str::to_string);
+        let on = |all: bool| v.as_bool().filter(|x| *x != all);
+        match key {
+            "titleBar" => {
+                let named = match v.as_str() {
+                    Some("band") => Some(TitleBarStyle::Band),
+                    Some("solid") => Some(TitleBarStyle::Solid),
+                    Some("clear") => Some(TitleBarStyle::Clear),
+                    _ => None,
+                };
+                self.title_bar = named.filter(|x| *x != all.title_bar);
+            }
+            "band" => self.band = num(0.0, 1.0, all.band),
+            "align" => self.align = word(&all.align),
+            "titleSize" => self.title_size = num(9.0, 24.0, all.title_size),
+            "titleFont" => self.title_font = word(&all.title_font),
+            "titleWeight" => self.title_weight = word(&all.title_weight),
+            "radius" => self.radius = num(0.0, 20.0, all.radius),
+            "outline" => self.outline = word(&all.outline),
+            "outlineW" => self.outline_w = num(0.5, 4.0, all.outline_w),
+            "titleButtons" => self.title_buttons = on(all.title_buttons),
+            "buttonsAlways" => self.buttons_always = on(all.buttons_always),
+            "titlesHover" => self.titles_hover = on(all.titles_on_hover),
+            "scrollHover" => self.scroll_hover = on(all.scroll_on_hover),
+            "tabStyle" => self.tab_style = word(tabs),
+            "reset" => *self = BoxLook::default(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// How high the title bar is with titles of `size` (DIPs).
+pub fn title_height(size: f32) -> f32 {
+    (size.clamp(9.0, 24.0) * 2.3).round().clamp(24.0, 52.0)
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -518,6 +628,7 @@ impl BoxModel {
     pub fn apply_style_to_all(&mut self, style: &BoxStyle) {
         for s in self.all_settings_mut() {
             s.style = style.clone();
+            s.look = BoxLook::default();
         }
         for t in &mut self.tabs {
             t.box_color = None;
@@ -772,7 +883,7 @@ impl RollCtx {
         if !b.rolls_up(self.edges && (top || bottom)) {
             return b.rect;
         }
-        let h = self.header.min(b.rect.h);
+        let h = b.look.title_size.map_or(self.header, title_height).min(b.rect.h);
         if bottom && !top {
             Rect::new(b.rect.x, b.rect.bottom() - h, b.rect.w, h)
         } else {
@@ -2200,5 +2311,39 @@ mod look_preset_tests {
         assert_eq!(look.radius, 17.0);
         assert_eq!(look.title_weight, "bold");
         assert_eq!(serde_json::to_value(look).unwrap()["title_bar"], "clear");
+    }
+}
+
+#[cfg(test)]
+mod box_look_tests {
+    use super::*;
+
+    #[test]
+    fn a_box_has_its_own_look_only_where_it_differs() {
+        let (all, mut own) = (LookSettings::default(), BoxLook::default());
+        assert!(matches!(own.over(&all), std::borrow::Cow::Borrowed(_)));
+        assert!(own.set("radius", &serde_json::json!(16), &all, "pills") && own.set("outline", &serde_json::json!("accent"), &all, "pills"));
+        assert!(own.set("tabStyle", &serde_json::json!("windows"), &all, "pills") && !own.set("nothing", &serde_json::json!(1), &all, "pills"));
+        let l = own.over(&all);
+        assert_eq!((l.radius, l.outline.as_str(), l.band), (16.0, "accent", all.band));
+        // Put back to what all boxes have: it follows them again.
+        own.set("radius", &serde_json::json!(8), &all, "pills");
+        assert_eq!(own.over(&LookSettings { radius: 3.0, ..all.clone() }).radius, 3.0);
+        own.set("reset", &serde_json::json!(true), &all, "pills");
+        assert!(own.is_none());
+        // Out of range, and of the wrong kind.
+        own.set("titleSize", &serde_json::json!(900), &all, "pills");
+        own.set("titleBar", &serde_json::json!("sideways"), &all, "pills");
+        assert_eq!((own.title_size, own.title_bar), (Some(24.0), None));
+    }
+
+    #[test]
+    fn a_box_without_its_own_look_is_saved_as_before() {
+        let mut s = BoxSettings::default();
+        assert!(serde_json::to_value(&s).unwrap().get("look").is_none());
+        s.look.outline_w = Some(2.0);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["look"], serde_json::json!({ "outlineW": 2.0 }));
+        assert_eq!(serde_json::from_value::<BoxSettings>(v).unwrap(), s);
     }
 }

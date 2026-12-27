@@ -406,9 +406,10 @@ impl App {
             // Frames only when the box left or entered shows it (its icons or itself blend and
             // come back on hover); else the new state holds at once.
             let s = &self.settings.icons;
-            let look = &self.settings.look;
-            let shows = look.titles_on_hover || look.scroll_on_hover
-                || (s.full_on_hover && [on, self.blend_motion.hovered].into_iter().flatten().any(|id| self.box_by_id(id).is_some_and(|b| self.blends(Some(b)))));
+            let shows = [on, self.blend_motion.hovered].into_iter().flatten().filter_map(|id| self.box_by_id(id)).any(|b| {
+                let look = self.look_of(b);
+                look.titles_on_hover || look.scroll_on_hover || (s.full_on_hover && self.blends(Some(b)))
+            });
             self.blend_motion.hovered = on;
             if shows {
                 self.invalidate();

@@ -236,15 +236,14 @@ fn roll_stack<'a>(boxes: &'a [BoxModel], newest: Option<u32>, lifted: impl Fn(&B
 }
 
 /// Height of the box from the title through the rows revealed so far.
-fn roll_height(height: f32, open: f32) -> f32 {
-    let title = header_h();
+fn roll_height(title: f32, height: f32, open: f32) -> f32 {
     title + (height - title).max(0.0) * open
 }
 
 /// Cells are laid out relative to the original top even when the box opens upward.
 /// The painter moves them with the title. Prepare one extra row before it enters the clip.
-fn roll_prep_bottom(bounds: Rect, height: f32, open: f32, row_h: f32) -> f32 {
-    (bounds.y + roll_height(height, open) + row_h).min(bounds.bottom())
+fn roll_prep_bottom(title: f32, bounds: Rect, height: f32, open: f32, row_h: f32) -> f32 {
+    (bounds.y + roll_height(title, height, open) + row_h).min(bounds.bottom())
 }
 
 /// A tab opening: the highlight slides over and the icons fade in, s.
@@ -274,7 +273,15 @@ static RADIUS_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 pub fn header_h() -> f32 {
     f32::from_bits(HEADER_BITS.load(std::sync::atomic::Ordering::Relaxed))
 }
-/// A box's corner radius.
+/// The same of box `b`, which can have a title size of its own.
+pub fn header_of(b: &BoxModel) -> f32 {
+    b.look.title_size.map_or_else(header_h, deskboxes_core::model::title_height)
+}
+/// The corner radius of box `b`.
+pub fn radius_of(b: &BoxModel) -> f32 {
+    b.look.radius.unwrap_or_else(radius).clamp(0.0, 20.0)
+}
+/// All boxes' corner radius.
 pub fn radius() -> f32 {
     f32::from_bits(RADIUS_BITS.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -283,8 +290,8 @@ pub fn radius() -> f32 {
 const TITLE_GAP: f32 = 4.0;
 /// The corner radius of something `h` tall in a box's title, inset from the box's corners: they
 /// follow the box's, up to fully round.
-pub fn title_radius(inset: f32, h: f32) -> f32 {
-    (radius() - inset).clamp(0.0, (h / 2.0).max(0.0))
+pub fn title_radius(b: &BoxModel, inset: f32, h: f32) -> f32 {
+    (radius_of(b) - inset).clamp(0.0, (h / 2.0).max(0.0))
 }
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -356,7 +363,7 @@ pub(crate) fn widget_default_radius() -> f32 {
 pub(crate) fn set_look_metrics(settings: &Settings) {
     WIDGET_RADIUS_BITS.store(settings.widget_radius().clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
     let l = &settings.look;
-    let h = (l.title_size.clamp(9.0, 24.0) * 2.3).round().clamp(24.0, 52.0);
+    let h = deskboxes_core::model::title_height(l.title_size);
     HEADER_BITS.store(h.to_bits(), std::sync::atomic::Ordering::Relaxed);
     RADIUS_BITS.store(l.radius.clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
@@ -793,6 +800,9 @@ pub struct App {
     pub line_h: f32,
     /// Line height of box titles (their text size follows the settings).
     pub title_line_h: f32,
+    /// The formats of boxes whose titles are not as all boxes' (`title_fonts`).
+    #[allow(clippy::type_complexity)]
+    pub title_fonts_own: std::cell::RefCell<std::collections::HashMap<(String, u32, i32), (windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, windows::Win32::Graphics::DirectWrite::IDWriteTextFormat)>>,
     pub wall: Option<Bitmap>,
     pub backdrops: HashMap<Behind, Bitmap>,
     pub backdrop_down: u32,
@@ -1104,7 +1114,7 @@ pub struct App {
     pub title_btn_hover: Option<(u32, u8)>,
     /// "Copy box style": the style to paste onto another box.
     /// A box's look, copied to paste onto other boxes: style, icon tint, blending.
-    pub style_clip: Option<(BoxStyle, String, String)>,
+    pub style_clip: Option<(BoxStyle, String, String, deskboxes_core::model::BoxLook)>,
     /// The letter bar's accent line gliding to another letter: box, where it was, since.
     pub az_ind: Option<(u32, f32, Instant)>,
     pub az_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
@@ -1846,6 +1856,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         font,
         line_h,
         title_line_h,
+        title_fonts_own: Default::default(),
         wall: None,
         backdrops: HashMap::new(),
         glass_up: false,
@@ -2522,7 +2533,7 @@ impl App {
     /// Where a box's icons are: under its title (and an A–Z box's letter bar).
     pub fn content_rect(b: &BoxModel) -> Rect {
         let head = if b.view() == View::Details { crate::views::DETAILS_HEAD } else { 0.0 };
-        let top = header_h() + crate::az::bar_h(b) + head;
+        let top = header_of(b) + crate::az::bar_h(b) + head;
         Rect::new(b.rect.x, b.rect.y + top, b.rect.w, (b.rect.h - top).max(0.0))
     }
 
@@ -2857,7 +2868,7 @@ impl App {
             let bottom = if open >= 0.999 {
                 c.bottom()
             } else {
-                roll_prep_bottom(b.rect, self.sized_rect(b).h, open, self.metrics(Some(b)).cell_h)
+                roll_prep_bottom(header_of(b), b.rect, self.sized_rect(b).h, open, self.metrics(Some(b)).cell_h)
             };
             if bottom > c.y {
                 v.extend(self.box_cells_in(b, c.y, bottom).into_iter().map(|(_, k, r)| (k, r, Some(b.id))));
@@ -3095,7 +3106,7 @@ impl App {
     /// keeps its title at the bottom when rolled up and opens upward.
     pub fn shown_rect(&self, b: &BoxModel) -> Rect {
         let br = self.sized_rect(b);
-        let h = roll_height(br.h, self.openness(b));
+        let h = roll_height(header_of(b), br.h, self.openness(b));
         let d = self.dock(b);
         let o = self.snap_offset(b.id);
         // Keep the bottom anchored even if roll-up is disabled mid-animation.
@@ -3373,6 +3384,43 @@ impl App {
         self.invalidate();
     }
 
+    /// Box `b`'s outline, corners and title: its own where it has them, else all boxes'.
+    pub fn look_of(&self, b: &BoxModel) -> std::borrow::Cow<'_, deskboxes_core::model::LookSettings> {
+        b.look.over(&self.settings.look)
+    }
+
+    /// Its tab style.
+    pub fn tab_style_of<'a>(&'a self, b: &'a BoxModel) -> &'a str {
+        b.look.tab_style.as_deref().unwrap_or(&self.settings.tabs.style)
+    }
+
+    /// The text formats of its titles (of the other tabs and of the open one), and a line's height.
+    #[allow(clippy::type_complexity)]
+    pub fn title_fonts(&self, b: &BoxModel) -> (windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, f32) {
+        let own = &b.look;
+        let shared = || (self.title_tf.clone(), self.title_tf_bold.clone(), self.title_line_h);
+        if own.title_size.is_none() && own.title_font.is_none() && own.title_weight.is_none() {
+            return shared();
+        }
+        let look = self.look_of(b);
+        let (sz, w) = (look.title_size.clamp(9.0, 24.0), title_weight(&look.title_weight));
+        let fam = if look.title_font.is_empty() { self.font.0.clone() } else { look.title_font.clone() };
+        let line = (sz * 1.4).ceil();
+        let mut kept = self.title_fonts_own.borrow_mut();
+        // (Kept for good: a layout is found by its format's address, which must not be used again.)
+        let key = (fam, sz.to_bits(), w);
+        if let Some((a, b)) = kept.get(&key) {
+            return (a.clone(), b.clone(), line);
+        }
+        match (self.gpu.text_format_weight(&key.0, sz, if w >= 600 { 400 } else { (w - 100).max(300) }), self.gpu.text_format_weight(&key.0, sz, w)) {
+            (Ok(a), Ok(b)) => {
+                kept.insert(key, (a.clone(), b.clone()));
+                (a, b, line)
+            }
+            _ => shared(),
+        }
+    }
+
     /// Header text widths depend on the font: tabs are measured again on the next frame.
     fn labels_title_changed(&mut self) {
         self.invalidate();
@@ -3381,7 +3429,7 @@ impl App {
     /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons),
     /// left of +. (The magnifier is left of them all: opening into its field, it covers none.)
     pub fn title_btn_rects(&self, b: &BoxModel) -> Option<[Rect; 2]> {
-        if !self.settings.look.title_buttons {
+        if !self.look_of(b).title_buttons {
             return None;
         }
         let a = self.header_add_rect(b);
@@ -3415,9 +3463,6 @@ impl App {
 
     /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
     pub fn title_btn_at(&self, p: Pt) -> Option<(u32, u8)> {
-        if !self.settings.look.title_buttons {
-            return None;
-        }
         let (b, _) = self.box_at(p, 1.0, None)?;
         if self.hover_hdr.is_some_and(|h| h.0 == b.id) || self.hdr_kept(b) > 0.5 {
             let i = self.title_btn_rects(b)?.iter().position(|r| r.inflate(1.0).contains(p))?;
@@ -3897,20 +3942,22 @@ impl App {
         if n <= 1 {
             // Keep a short title centered on the box. Slide a longer one just far
             // enough to clear the controls, then trim it to the remaining space.
-            let mut title = Rect::new(area.x + lead, r.y, room, header_h());
-            if n == 1 && self.settings.look.align != "left" {
-                let w = self.gpu.label(&self.title_tf_bold, &self.tab_label(b, 0), 10_000.0, self.title_line_h, 1, true)
+            let mut title = Rect::new(area.x + lead, r.y, room, header_of(b));
+            if n == 1 && self.look_of(b).align != "left" {
+                let (_, bold, line) = self.title_fonts(b);
+                let w = self.gpu.label(&bold, &self.tab_label(b, 0), 10_000.0, line, 1, true)
                     .map(|l| deskboxes_render::text_width(&l).ceil() + 18.0).unwrap_or(room).min(room);
                 title.x = (r.x + (r.w - w) / 2.0).clamp(title.x, title.x + (room - w));
                 title.w = w;
             }
             return HeaderLayout { tabs: vec![title], add };
         }
+        let (_, bold, line) = self.title_fonts(b);
         let mut ws: Vec<f32> = (0..b.tabs.len())
             .map(|i| {
                 let w = self
                     .gpu
-                    .label(&self.title_tf_bold, &self.tab_label(b, i), 10_000.0, self.title_line_h, 1, false)
+                    .label(&bold, &self.tab_label(b, i), 10_000.0, line, 1, false)
                     .map(|l| deskboxes_render::text_width(&l))
                     .unwrap_or(60.0);
                 (w.min(180.0) + TAB_PAD).max(48.0)
@@ -3960,13 +4007,13 @@ impl App {
     pub fn title_area(&self, b: &BoxModel) -> Rect {
         let r = self.shown_rect(b);
         let d = self.dock(b);
-        let look = &self.settings.look;
+        let look = self.look_of(b);
         let ow = if look.outline == "none" { 0.0 } else { look.outline_w.clamp(0.5, 4.0).ceil() };
         let side = |docked: bool| TITLE_GAP + if docked { 0.0 } else { ow };
         let (l, t, rt) = (side(d.left), side(d.top), side(d.right));
         let o = self.openness(b);
         let bot = TITLE_GAP + if d.bottom { 0.0 } else { ow * (1.0 - o) };
-        Rect::new(r.x + l, r.y + t, (r.w - l - rt).max(20.0), (header_h() - t - bot).max(8.0))
+        Rect::new(r.x + l, r.y + t, (r.w - l - rt).max(20.0), (header_of(b) - t - bot).max(8.0))
     }
 
     /// Where the buttons in a box's title begin (the leftmost one shown).
@@ -3980,7 +4027,7 @@ impl App {
     /// when pointed at; something carried over a title leaves its tabs the whole of it.
     pub fn hdr_kept(&self, b: &BoxModel) -> f32 {
         let carried = self.drop_at.is_some() || self.own_drag.is_some() || matches!(self.drag, Drag::Items { .. });
-        if self.settings.look.buttons_always && !carried {
+        if self.look_of(b).buttons_always && !carried {
             self.openness(b)
         } else {
             0.0
@@ -4026,7 +4073,7 @@ impl App {
     /// Another box whose title is under `p` (for combining boxes and moving tabs).
     pub fn header_target(&self, except: u32, p: Pt) -> Option<u32> {
         let (b, r) = self.box_at(p, 2.0, Some(except))?;
-        (!self.locks(b).tabs && Rect::new(r.x, r.y, r.w, header_h()).inflate(2.0).contains(p)).then_some(b.id)
+        (!self.locks(b).tabs && Rect::new(r.x, r.y, r.w, header_of(b)).inflate(2.0).contains(p)).then_some(b.id)
     }
 
     /// The pointer is on tab `t` of a box: open it after `ms` if it stays there.
@@ -4308,7 +4355,7 @@ impl App {
     /// is under the pointer, or tear off into a new box there.
     fn drop_tab(&mut self, id: u32, tab: usize, cur: Pt) {
         let Some(b) = self.box_by_id(id) else { return };
-        let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_h() + 32.0);
+        let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_of(b) + 32.0);
         if own.contains(cur) {
             let to = self.tab_insert_index(b, tab, cur.x);
             self.change_layout(|l, _| {
@@ -4346,7 +4393,7 @@ impl App {
             if (l || t || rr || bb) && open && !lk.size {
                 return Hit::Edge { id: b.id, l, t, r: rr, b: bb };
             }
-            if p.y < r.y + header_h() {
+            if p.y < r.y + header_of(b) {
                 let hl = self.header_layout(b);
                 // (Something dragged over the title: no buttons there, its tabs fill it.)
                 let dragging = self.drop_at.is_some() || self.own_drag.is_some() || matches!(self.drag, Drag::Items { .. });
@@ -5312,6 +5359,16 @@ impl App {
         }
     }
 
+    /// A box's look as its settings show it, and whether some of it is its own.
+    fn box_look_json(&self, b: &BoxModel) -> serde_json::Value {
+        let l = self.look_of(b);
+        json!({
+            "titleBar": l.title_bar, "band": l.band, "align": l.align, "titleSize": l.title_size, "titleFont": l.title_font, "titleWeight": l.title_weight,
+            "radius": l.radius, "outline": l.outline, "outlineW": l.outline_w, "titleButtons": l.title_buttons, "buttonsAlways": l.buttons_always,
+            "titlesHover": l.titles_on_hover, "scrollHover": l.scroll_on_hover, "tabStyle": self.tab_style_of(b), "own": !b.look.is_none(),
+        })
+    }
+
     /// Desktop › Search and Appearance › Search bar share these settings and preview colors.
     fn search_json(&self) -> serde_json::Value {
         let s = &self.settings.search;
@@ -5461,11 +5518,11 @@ impl App {
                 let members: Vec<Value> = b.tabs.iter().enumerate().map(|(i, tab)| {
                     let settings = b.settings_for(i);
                     let custom = settings.style != self.settings.default_style || tab.background_override().is_some()
-                        || !settings.tint.is_empty() || !blend.is_empty() || tab.color.is_some();
+                        || !settings.tint.is_empty() || !settings.look.is_none() || !blend.is_empty() || tab.color.is_some();
                     json!({ "id": tab.id, "title": tab.title, "folderPath": b.tab_now(i), "customStyle": custom,
                         "color": tab.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })
                 }).collect();
-                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "az": b.az, "tint": b.tint, "blend": blend, "stayVisible": b.stays_visible(),
+                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "look": self.box_look_json(b), "az": b.az, "tint": b.tint, "blend": blend, "stayVisible": b.stays_visible(),
                         // (At an edge where boxes roll up by themselves: whether this one is kept open.)
                         "atEdge": self.auto_edge(b), "keepOpen": b.keep_open(),
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
@@ -6438,6 +6495,23 @@ impl App {
             ("box", "remove") => self.change_layout(|l, g| {
                 layout::delete_box(l, id, g);
             }),
+            ("box", k) if k.starts_with("look.") => {
+                let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.style.clone());
+                let put = |l: &mut MonitorLayout| {
+                    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                        b.settings_for_mut(tab_index).look.set(&k[5..], val, &all, &tabs);
+                    }
+                };
+                self.labels_title_changed();
+                if matches!(k, "look.radius" | "look.outlineW" | "look.band" | "look.titleSize") {
+                    // A slider: the window already shows this value (no refresh mid-drag).
+                    put(&mut self.layout);
+                    self.settings_sent = self.settings_sig();
+                    self.layout_changed();
+                } else {
+                    self.change_layout(|l, _| put(l));
+                }
+            }
             ("box", _) => {
                 if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
                     let st = &mut b.settings_for_mut(tab_index).style;
@@ -7196,16 +7270,17 @@ impl App {
             }
             "dbx.copystyle" => {
                 if let Some(b) = box_id.and_then(|id| self.box_by_id(id)) {
-                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), b.blending().to_owned()));
+                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), b.blending().to_owned(), b.look.clone()));
                 }
             }
             "dbx.pastestyle" => {
-                if let (Some(id), Some((st, tint, blend))) = (box_id, self.style_clip.clone()) {
+                if let (Some(id), Some((st, tint, blend, look))) = (box_id, self.style_clip.clone()) {
                     self.change_layout(|l, _| {
                         if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
                             b.set_background(b.active_tab, st.color);
                             b.style = st;
                             b.tint = tint;
+                            b.look = look;
                             b.set_blending(&blend);
                         }
                     });
@@ -8039,7 +8114,8 @@ impl App {
         let be = self.box_edit.as_ref()?;
         let b = self.box_by_id(be.id)?;
         let field = self.title_field(b, be.tab);
-        let l = self.gpu.label(&self.title_tf_bold, &be.ed.string(), 10_000.0, self.title_line_h, 0, false).ok()?;
+        let (_, bold, line) = self.title_fonts(b);
+        let l = self.gpu.label(&bold, &be.ed.string(), 10_000.0, line, 0, false).ok()?;
         let w = deskboxes_render::text_width(&l);
         let inner = field.w - 16.0;
         let x = if w <= inner {
@@ -8558,7 +8634,7 @@ impl App {
                     None => (true, m.cell_h, header_h()),
                 };
                 let cell_w = col.unwrap_or(if m.row() { self.grid.cell_w } else { m.cell_w });
-                let (minw, minh) = (cell_w + 2.0 * PAD, header_h() + 40.0);
+                let (minw, minh) = (cell_w + 2.0 * PAD, self.box_by_id(id).map_or_else(header_h, header_of) + 40.0);
                 if l {
                     let x = (orig.x + dx).min(orig.right() - minw);
                     n.w = orig.right() - x;
@@ -8959,7 +9035,7 @@ impl App {
                 // The slot under the pointer, as an index into the tab's full list (items not on
                 // disk right now keep their places).
                 let index = self.box_by_id(id).and_then(|b| {
-                    let header = cur.y < b.rect.y + header_h();
+                    let header = cur.y < b.rect.y + header_of(b);
                     let (i, _) = self.box_drop_slot(b, cur);
                     let tab = b.active()?;
                     (!header).then(|| {
@@ -11241,12 +11317,12 @@ mod roll_prep_tests {
             let b = Rect::new(0.0, y, 360.0, header_h() + 8.0 * row);
             for step in 1..=100 {
                 let open = step as f32 / 100.0;
-                let visible_end = b.y + roll_height(b.h, open);
-                let end = roll_prep_bottom(b, b.h, open, row);
+                let visible_end = b.y + roll_height(header_h(), b.h, open);
+                let end = roll_prep_bottom(header_h(), b, b.h, open, row);
                 assert!(end >= visible_end && end <= b.bottom());
                 assert!((end - (visible_end + row).min(b.bottom())).abs() < 0.001);
             }
-            assert!(roll_prep_bottom(b, b.h, 0.02, row) < b.y + header_h() + 2.0 * row);
+            assert!(roll_prep_bottom(header_h(), b, b.h, 0.02, row) < b.y + header_h() + 2.0 * row);
         }
     }
 }

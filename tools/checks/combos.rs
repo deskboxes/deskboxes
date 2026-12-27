@@ -129,6 +129,18 @@ impl App {
                 b.az = r.n(3) == 0;
                 b.active_tab = r.n(b.tabs.len());
                 b.tint = r.of(&["", "off", "box", "#C9A8FF"]).into();
+                let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.style.clone());
+                for (key, values) in [
+                    ("radius", vec![json!(0), json!(8), json!(20)]), ("outline", vec![json!(""), json!("none"), json!("accent"), json!("box"), json!("white")]), ("outlineW", vec![json!(0.5), json!(4)]),
+                    ("titleBar", vec![json!("band"), json!("solid"), json!("clear")]), ("titleSize", vec![json!(10), json!(13), json!(22)]), ("titleFont", vec![json!(""), json!("Georgia")]), ("titleWeight", vec![json!("light"), json!("bold")]),
+                    ("align", vec![json!("left"), json!("center")]), ("titleButtons", vec![json!(true), json!(false)]), ("buttonsAlways", vec![json!(true), json!(false)]), ("titlesHover", vec![json!(true), json!(false)]),
+                    ("scrollHover", vec![json!(true), json!(false)]), ("tabStyle", vec![json!("pills"), json!("underline"), json!("segments"), json!("windows")]),
+                ] {
+                    if r.of(&[true, false, false]) {
+                        let i = r.of(&[0usize, 1, 2, 3, 4]) % values.len();
+                        b.look.set(key, &values[i], &all, &tabs);
+                    }
+                }
                 b.set_blending(r.of(&["", "on", "off"]));
             }
             let mine: Vec<ItemKey> = keys.iter().enumerate().filter(|(k, _)| k % 6 == i).map(|(_, k)| k.clone()).collect();
@@ -483,7 +495,7 @@ impl App {
                     return Some(format!("a box is there twice or shows no tab: {} {}/{}", b.id, b.active_tab, b.tabs.len()));
                 }
                 let r = b.rect;
-                if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) || r.x < -1.0 || r.y < -1.0 || r.right() > self.size_dip.0 + 1.0 || r.bottom() > self.size_dip.1 + 1.0 || r.w < 40.0 || r.h < header_h() {
+                if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) || r.x < -1.0 || r.y < -1.0 || r.right() > self.size_dip.0 + 1.0 || r.bottom() > self.size_dip.1 + 1.0 || r.w < 40.0 || r.h < header_h().min(crate::app::header_of(b)) {
                     return Some(format!("a box is off the screen or too small: {r:?} on {:?}", self.size_dip));
                 }
                 for (t, k) in b.tabs.iter().filter(|_| !b.is_folder()).flat_map(|t| t.items.iter().map(move |k| (t.id, k))) {
@@ -605,10 +617,10 @@ impl App {
         // Boxes: their title, tabs and buttons.
         for b in &self.layout.boxes {
             let (shown, hl) = (self.shown_rect(b), self.header_layout(b));
-            if !sane(shown) || shown.h < header_h() - 0.5 {
+            if !sane(shown) || shown.h < crate::app::header_of(b).min(b.rect.h) - 0.5 {
                 bad.push(("a box is not tall enough for its title", format!("{shown:?}")));
             }
-            let head = Rect::new(shown.x, shown.y, shown.w, header_h());
+            let head = Rect::new(shown.x, shown.y, shown.w, crate::app::header_of(b));
             for (i, t) in hl.tabs.iter().enumerate() {
                 if !sane(*t) || !fits(*t, head, 1.0) {
                     bad.push(("a title or tab sticks out of its box", format!("tab {i} {t:?} of {} in {head:?}", hl.tabs.len())));
@@ -616,7 +628,7 @@ impl App {
                 if hl.tabs.get(i + 1).is_some_and(|n| n.x < t.right() - 0.5) {
                     bad.push(("tabs overlap", format!("{t:?} {:?}", hl.tabs[i + 1])));
                 }
-                if b.tabs.len() > 1 && self.settings.look.buttons_always && self.fully_open(b) {
+                if b.tabs.len() > 1 && self.look_of(b).buttons_always && self.fully_open(b) {
                     for x in self.title_btn_rects(b).into_iter().flatten().chain([hl.add]) {
                         if t.w > 1.0 && t.right() > x.x + 1.0 && t.x < x.right() - 1.0 {
                             bad.push(("a tab lies under a title button", format!("{t:?} {x:?} in {head:?}")));
@@ -724,7 +736,7 @@ impl App {
         // Text on the boxes: against what is behind it, wallpaper and all.
         for b in &self.layout.boxes {
             let look = self.box_look(b);
-            let at = Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 };
+            let at = Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + crate::app::header_of(b) * 0.5 };
             let wall = self.wall_color_at(at);
             let lum = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
             let mix = |a: f32, b: f32| lum(a + (b - a) * look.a);

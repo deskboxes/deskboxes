@@ -2,7 +2,7 @@
 //! the same way (`deskboxes_core::snap`), ease onto a line instead of jumping, and show the lines
 //! they are on. Nothing has snapping of its own.
 
-use crate::app::{accent, ease_out, header_h, App, Drag};
+use crate::app::{accent, ease_out, header_of, App, Drag};
 use deskboxes_core::snap::{Guide, Scene};
 use deskboxes_core::*;
 use deskboxes_render::{self as r, Dc};
@@ -168,7 +168,7 @@ impl App {
             return b.rect;
         }
         let d = self.dock(b);
-        let h = header_h().min(b.rect.h);
+        let h = header_of(b).min(b.rect.h);
         let y = if d.bottom && !d.top { b.rect.bottom() - h } else { b.rect.y };
         Rect::new(b.rect.x, y, b.rect.w, h)
     }
