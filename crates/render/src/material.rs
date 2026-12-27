@@ -43,11 +43,11 @@ impl Material {
         match (self.mica, self.light) {
             (true, false) => (0.8, 1.0),
             (true, true) => (0.5, 1.0),
-            // (A light Acrylic has no color of its own: one chosen has to show.)
+            // (Windows' own have next to no color: one chosen has to show, not a gray with a hint of it.)
             (false, true) if self.tint == (0xFC, 0xFC, 0xFC) => (0.0, 0.85),
-            (false, true) => (0.5, 0.85),
+            (false, true) => (0.8, 0.85),
             (false, false) if self.tint == (0x2C, 0x2C, 0x2C) => (0.15, 0.96),
-            (false, false) => (0.5, 0.96),
+            (false, false) => (0.8, 0.78),
         }
     }
 
