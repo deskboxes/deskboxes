@@ -12,13 +12,15 @@ pub fn glass_alpha(opacity: f32) -> f32 {
     opacity * (2.0 - opacity)
 }
 
-fn luminance(c: Color) -> f32 {
+pub fn luminance(c: Color) -> f32 {
     let channel = |s: f32| if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
     0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
 }
 
+/// Black or white letters for `bg`: white as long as it stands out three times (WCAG's least for
+/// controls), as Windows has them on its middle colors. By the numbers alone black would win from 0.18 on.
 pub fn ink(bg: Color) -> Color {
-    if luminance(bg) > 0.179 { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) }
+    if luminance(bg) > 0.30 { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) }
 }
 
 /// Use the harder backdrop for the preferred ink. Only sample the wallpaper
@@ -47,8 +49,10 @@ pub fn tab_hover(text: Color, bg: Color, veil: Color, floor: f32) -> Color {
     if fits(text, mix(bg, veil, veil.a), floor) {
         return veil;
     }
-    let tone = if luminance(text) > luminance(bg) { 0 } else { 255 };
-    rgba(tone, tone, tone, veil.a)
+    // (No more than it takes: a tab with a color of its own keeps it.)
+    let tone = if luminance(text) > luminance(bg) { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) };
+    let shaded = |i: i32| Color { a: veil.a, ..mix(veil, tone, i as f32 / 8.0) };
+    (1..=8).map(shaded).find(|v| fits(text, mix(bg, *v, v.a), floor)).unwrap_or(shaded(8))
 }
 
 /// A faded color made only as opaque as it has to be to read on `bg`; the same where that is not enough.
@@ -81,6 +85,17 @@ pub fn readable(fg: Color, bg: Color, floor: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colors a box is offered: white letters on all but the bright ones, as in Windows.
+    #[test]
+    fn letters_stay_white_on_middle_colors() {
+        for (r, g, b) in [(0x9A, 0x78, 0x00), (0x00, 0x78, 0xD4), (0xE0, 0x2A, 0x08), (0x20, 0x20, 0x20)] {
+            assert_eq!(ink(rgba(r, g, b, 1.0)).r, 1.0);
+        }
+        for (r, g, b) in [(0xFF, 0xD5, 0x1E), (0xF3, 0xF3, 0xF3), (0xF5, 0xC2, 0xE7)] {
+            assert_eq!(ink(rgba(r, g, b, 1.0)).r, 0.0);
+        }
+    }
 
     #[test]
     fn an_accent_on_its_own_color_goes_toward_the_texts() {
@@ -130,9 +145,10 @@ mod tests {
             let bg = rgba(v, v, v, 1.0);
             for fg in [rgba(76, 79, 105, 0.62), rgba(205, 214, 244, 0.6)] {
                 let c = readable(fg, bg, 4.5);
+                // (White on a middle gray: three times.)
                 let a = luminance(mix(bg, c, c.a)) + 0.05;
                 let b = luminance(bg) + 0.05;
-                assert!(a.max(b) / a.min(b) >= 4.5);
+                assert!(a.max(b) / a.min(b) >= if (0.18..0.31).contains(&luminance(bg)) { 2.99 } else { 4.5 });
             }
         }
     }

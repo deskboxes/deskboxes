@@ -1831,6 +1831,8 @@ impl App {
             _ => self.box_surface(b, tone, tint),
         };
         let light = ink(surface).r == 0.0;
+        // White letters have a shadow, as on the desktop, wherever one can be seen: not on plain dark Mica.
+        let shaded = !light && (self.box_is_clear(b) || crate::appearance::luminance(surface) > 0.03);
         // A soft copy aligned to the monitor replaces the normal material as the
         // box blends away. Keep live wallpapers on the compositor's glass path.
         if made.is_some() && blend <= 0.0 {
@@ -2137,7 +2139,7 @@ impl App {
             let pad = if compact { 1.0 } else { ((tr.w - whole) / 2.0).floor().clamp(3.0, 8.0) };
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), title_line_h, 1, center) {
                 let h = r::text_height(&l);
-                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && clear);
+                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && (clear || shaded));
                 if dragged {
                     c.a *= 0.45;
                 }
@@ -2251,7 +2253,7 @@ impl App {
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
         let a = grown * fade;
-        let shadow = (!light && self.box_is_clear(b)) || self.light_letters(b);
+        let shadow = shaded || self.light_letters(b);
         r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a))?;
         r::pop_clip(dc);
         let narrow = rect.w < b.rect.w - 0.5;
