@@ -7,7 +7,7 @@
 //! it is sung is a guess.
 
 use super::super::data::{enc, post_widget, Got};
-use super::super::gfx::{alpha, cut_off, Face};
+use super::super::gfx::{alpha, faded, Face, FADE};
 use super::super::{icons, win};
 use super::super::{on, size_of, Look, Part};
 use super::super::motion::in_view;
@@ -978,7 +978,10 @@ impl App {
             }
         };
         let rows = self.lyric_rows(words, at, w);
-        cut_off(dc, at, || rows.iter().try_for_each(|(i, y, _)| draw(*i, *y)))?;
+        // (Those cut off at an end fade out there.)
+        let most = self.lyric_sheet(words, at.w, w).furthest(at.h);
+        let off = self.scrolled(w.id, most);
+        faded(dc, at, FADE, off > 0.5, off < most - 0.5, || rows.iter().try_for_each(|(i, y, _)| draw(*i, *y)))?;
         // Turned away from the song: the button back, its arrow to where that is.
         let Some((b, there, down)) = self.lyric_back(w, at) else { return Ok(()) };
         let hot = self.widget_hot(w.id, Part::Tool(0));

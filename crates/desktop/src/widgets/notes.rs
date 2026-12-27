@@ -600,7 +600,7 @@ impl App {
             }
             Ok(())
         };
-        let Some((nl, view, top, _)) = self.note_view(w, rc) else {
+        let Some((nl, view, top, max)) = self.note_view(w, rc) else {
             if lined {
                 let size = note_size(w);
                 rules(HEAD_H + NOTE_TOP, size, (size * 1.75).round(), rc.h - 4.0)?;
@@ -610,7 +610,8 @@ impl App {
             return self.win_text(dc, t, Type::Body, PAD, HEAD_H + NOTE_TOP + 10.0, 0.0, rc.w - 2.0 * PAD, look.fg2).map(|_| ());
         };
         let view = to_edge(view, rc.h);
-        super::gfx::cut_off(dc, view, || {
+        let off = self.scrolled(w.id, max);
+        super::gfx::faded(dc, view, super::gfx::FADE, off > 0.5, off < max - 0.5, || {
             if lined {
                 rules(top, nl.size, nl.pitch, view.bottom())?;
             }
@@ -922,7 +923,7 @@ impl App {
             .map(|(y, i)| (*y, *i, false))
             .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(HEADER, lowest.max(HEADER)), Some(t.from), true)))
             .collect();
-        super::gfx::cut_off(dc, to_edge(view, super::dims(w).1), || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
+        super::gfx::faded(dc, to_edge(view, super::dims(w).1), super::gfx::FADE, off > 0.5, off < max - 0.5, || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(4.0, y + 1.0, rc.w - 8.0, rh - 2.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };

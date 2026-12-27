@@ -1058,7 +1058,7 @@ impl App {
         }
         let (room, max) = self.clip_room(rc.h);
         let off = self.scrolled(w.id, max);
-        super::gfx::cut_off(dc, list_view(rc, room), || self.paint_clip_rows(dc, w, rc, off, room, look))?;
+        super::gfx::faded(dc, list_view(rc, room), super::gfx::FADE, off > 0.5, off < max - 0.5, || self.paint_clip_rows(dc, w, rc, off, room, look))?;
         if let Some(message) = snapshot.message {
             self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }

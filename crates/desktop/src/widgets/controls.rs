@@ -1067,7 +1067,8 @@ impl App {
 
     fn paint_items(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
         let (view, off) = (to_edge(plan.view(), plan.rc.h), self.control_off(w.id, plan));
-        super::gfx::cut_off(dc, view, || {
+        let max = plan.stops().pop().unwrap_or(0.0);
+        super::gfx::faded(dc, view, super::gfx::FADE, off > 0.5, off < max - 0.5, || {
             for (i, (item, _)) in plan.items.iter().enumerate() {
                 let row = plan.item(i).offset(0.0, -off);
                 if in_view(row, view).is_some() {

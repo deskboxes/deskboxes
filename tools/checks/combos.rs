@@ -623,12 +623,12 @@ impl App {
                 bad.push(("a box is not tall enough for its title", format!("{shown:?}")));
             }
             let head = Rect::new(shown.x, shown.y, shown.w, crate::app::header_of(b));
-            for (i, t) in hl.tabs.iter().enumerate() {
+            // (Not while they are on their way to another order: they pass each other then.)
+            for (i, t) in hl.tabs.iter().enumerate().filter(|_| !self.tabs_gliding(b.id)) {
                 if !sane(*t) || !fits(*t, head, 1.0) {
                     bad.push(("a title or tab sticks out of its box", format!("tab {i} {t:?} of {} in {head:?}", hl.tabs.len())));
                 }
-                // (Put in another order, they pass each other on the way.)
-                if !self.tabs_gliding(b.id) && hl.tabs.get(i + 1).is_some_and(|n| n.x < t.right() - 0.5) {
+                if hl.tabs.get(i + 1).is_some_and(|n| n.x < t.right() - 0.5) {
                     bad.push(("tabs overlap", format!("{t:?} {:?}", hl.tabs[i + 1])));
                 }
                 if b.tabs.len() > 1 && self.look_of(b).buttons_always && self.fully_open(b) {
