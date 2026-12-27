@@ -196,6 +196,9 @@ impl App {
     /// Where a box's color is looked up: in the middle of its title.
     fn title_spot(b: &BoxModel) -> Pt {
         Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + header_h() * 0.5 }
+        if self.settings.search.field || self.settings.search.type_to_search {
+            all.extend(self.pill_look(self.light).made.filter(|m| !all.contains(m)));
+        }
     }
 
     /// The tint and luminosity layers, also used to predict the surface under text. (Of a box made
@@ -1688,6 +1691,22 @@ impl App {
     /// wallpaper's, faintly: that is not looked up for it.)
     pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
         if self.glass_plain || m.mica { m.plain() } else { m.over(self.wall_color_at(p)) }
+    }
+
+    /// `material`, but fading in (`a` under 1): the wallpaper's copy meanwhile, as the compositor's
+    /// can't be faded.
+    pub fn material_fading(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material, a: f32) -> r::R<()> {
+        if a >= 0.999 {
+            return self.material(dc, rr, rad, m);
+        }
+        let k = Behind::Made(m);
+        r::push_layer(dc, rf(rr), a)?;
+        match self.backdrops.get(&k) {
+            Some(b) if !self.glass_plain => r::fill_with_backdrop(dc, b, self.behind_down(k) as f32 / self.scale, self.mon_offset(), rf(rr), rad)?,
+            _ => r::fill_round(dc, rf(rr), rad, m.plain())?,
+        }
+        r::pop_layer(dc);
+        Ok(())
     }
 
     /// The compositor can put glass behind the desktop's window: Explorer's wallpaper shows through

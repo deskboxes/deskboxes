@@ -5339,7 +5339,7 @@ impl App {
                 "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
                 "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
                 "rest": num("rest", 0.62, 0.2, 1.0), "round": num("round", 1.0, 0.0, 1.0),
-                "blur": s.look("blur") != "off", "shadow": s.look("shadow") != "off",
+                "material": s.surface().name(), "blur": lk.blur, "shadow": s.look("shadow") != "off",
                 "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
                 "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
                 "size": if s.look("size").is_empty() { "m" } else { s.look("size") },
@@ -6013,6 +6013,7 @@ impl App {
                     }
                     k if k.starts_with("look.") => {
                         self.settings.search.set_look(&k[5..], val);
+                        self.ensure_backdrops();
                         self.invalidate();
                     }
                     _ => self.settings.search.type_to_search = on,

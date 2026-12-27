@@ -1568,18 +1568,25 @@ pub struct SearchSettings {
 /// The keys of `SearchSettings::look`:
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
-/// - "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
+/// - "material": `Surface`'s name; without one Acrylic, or Custom where "opacity" or "blur" is set;
+/// - of Custom: "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
 ///   "round" its corners (0 square – 1 a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
 ///   "outlineW" its width;
 /// - "size": "s", "m" (default), "l";
 ///   "hint" "on" (Ctrl+F shown in it).
 pub const SEARCH_LOOK_KEYS: &[&str] =
-    &["scheme", "schemeAccent", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
+    &["scheme", "schemeAccent", "material", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
 
 impl SearchSettings {
     pub fn position_locked(&self, lock_all: bool) -> bool {
         self.locked || lock_all
+    }
+
+    /// What it is made of: Acrylic, as what floats over the desktop is in Windows, unless its
+    /// transparency or blur was set before there was a choice (0.3.0 beta 4).
+    pub fn surface(&self) -> Surface {
+        Surface::named(self.look("material")).unwrap_or(if self.look("opacity").is_empty() && self.look("blur").is_empty() { Surface::Acrylic } else { Surface::Custom })
     }
 
     /// A look setting, or "" when it is the default.

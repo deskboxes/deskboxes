@@ -273,6 +273,8 @@ pub(crate) struct PillLook {
     pub on_accent: Color,
     /// The scheme's own outline color, if it has one.
     pub border: Option<Color>,
+    /// One of Windows' materials, in place of `bg` at `opacity` over the blurred wallpaper.
+    pub made: Option<r::Material>,
     pub opacity: f32,
     /// How much it shows at rest.
     pub rest: f32,
@@ -295,6 +297,7 @@ impl PillLook {
             accent: rgba(ar, ag, ab, 1.0),
             on_accent: if light { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 1.0) },
             border: None,
+            made: None,
             opacity: if light { 0.92 } else { 0.88 },
             rest: IDLE_ALPHA,
             round: 1.0,
@@ -306,11 +309,20 @@ impl PillLook {
 
     /// Account for the wallpaper at low opacity, including a nearly transparent
     /// field over wallpaper of the opposite tone.
-    fn on_glass(mut self, app: &App, rect: Rect, opacity: f32) -> Self {
+    fn on_glass(self, app: &App, rect: Rect, opacity: f32) -> Self {
         let surface = crate::appearance::surface(
             |wall| mix(wall, self.bg, opacity),
             || app.wall_color_at(Pt { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }),
         );
+        self.on(surface)
+    }
+
+    /// The same on its material.
+    fn on_material(self, app: &App, rect: Rect, m: r::Material) -> Self {
+        self.on(app.material_color(m, Pt { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 }))
+    }
+
+    fn on(mut self, surface: Color) -> Self {
         self.bg = surface;
         self.fg = readable(self.fg, surface, 4.5);
         self
@@ -1351,9 +1363,20 @@ impl App {
         }
         lk.on_accent = ink(lk.accent);
         lk.opacity = s.look_num("opacity", lk.opacity, 0.3, 1.0);
+        lk.blur = s.look("blur") != "off";
+        let mica = match s.surface() {
+            Surface::Mica => Some(true),
+            Surface::Acrylic => Some(false),
+            Surface::Custom => None,
+        };
+        if let Some(mica) = mica {
+            let own = lk.scheme.then(|| [lk.bg.r, lk.bg.g, lk.bg.b].map(|v| (v * 255.0).round() as u8).into());
+            let m = r::Material::new(mica, lk.light, own);
+            // (`bg` and `opacity` for where it can't be one: over a box's title, in Settings.)
+            lk = PillLook { made: Some(m), bg: m.plain(), opacity: if mica { 1.0 } else { 0.85 }, blur: !mica, ..lk };
+        }
         lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
         lk.round = s.look_num("round", 1.0, 0.0, 1.0);
-        lk.blur = s.look("blur") != "off";
         lk.shadow = s.look("shadow") != "off";
         let w = s.look_num("outlineW", 1.0, 0.5, 4.0);
         let accent = lk.border.unwrap_or(lk.accent);
@@ -1416,7 +1439,7 @@ impl App {
             }
         }
         // Frosted like the boxes when their blurred wallpaper is at hand.
-        let frosted = lk.blur && {
+        let frosted = lk.made.is_none() && lk.blur && {
             r::push_clip(dc, rf(p));
             let f = self.frost(dc, p, rad, self.settings.default_style.blur as i32)?;
             r::pop_clip(dc);
@@ -1425,11 +1448,17 @@ impl App {
         // Idle fades the lettering and outline. Fading the scheme itself a second
         // time turned light fields gray on dark wallpapers and vice versa.
         let bg_a = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * (0.65 + 0.35 * a) * if frosted { 0.95 } else { 1.0 } };
-        r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?;
+        match lk.made {
+            Some(m) => self.material(dc, p, rad, m)?,
+            None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,
+        }
         if let Some((c, w)) = lk.outline {
             r::stroke_round(dc, rf(p.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
         }
-        let lk = lk.on_glass(self, p, bg_a);
+        let lk = match lk.made {
+            Some(m) => lk.on_material(self, p, m),
+            None => lk.on_glass(self, p, bg_a),
+        };
         let fg = lk.text(a);
         if global && s.focused {
             r::push_clip(dc, rf(Rect::new(p.x, p.bottom() - 2.0, p.w, 2.0)));
@@ -1977,18 +2006,24 @@ impl App {
                 r::fill_round(dc, rf(f.offset(0.0, spread * 0.5).inflate(spread)), pr + spread, rgba(0, 0, 0, alpha * a))?;
             }
         }
-        let frosted = lk.blur && {
+        let frosted = lk.made.is_none() && lk.blur && {
             r::push_clip(dc, rf(f));
             let fr = self.frost(dc, f, pr, self.settings.default_style.blur as i32)?;
             r::pop_clip(dc);
             fr
         };
         let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * if frosted { 0.86 } else { 1.0 } };
-        r::fill_round(dc, rf(f), pr, Color { a: opacity * a, ..lk.bg })?;
+        match lk.made {
+            Some(m) => self.material_fading(dc, f, pr, m, a)?,
+            None => r::fill_round(dc, rf(f), pr, Color { a: opacity * a, ..lk.bg })?,
+        }
         if let Some((c, w)) = lk.outline {
             r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (pr - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
         }
-        let lk = lk.on_glass(self, f, opacity);
+        let lk = match lk.made {
+            Some(m) => lk.on_material(self, f, m),
+            None => lk.on_glass(self, f, opacity),
+        };
         let fg = lk.text(a);
         let accent = |al: f32| Color { a: al * a, ..lk.accent };
         let soft = |al: f32| lk.soft(al * a);

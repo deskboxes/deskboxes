@@ -2798,8 +2798,11 @@ namespace dbx
             x += Card(L"&#xE765;", Str(L"searchHint"), Str(L"searchHintDesc"), Toggle(L"SearchHint", lk.GetNamedBoolean(L"hint", false)));
             layout.Customize(L"SearchSurfaceGrp", L"&#xE81E;", L"menuSecSurface");
             double opDef = lk.GetNamedNumber(L"opacityDef", 0.9);
-            x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SearchOpacity", 1.0 - lk.GetNamedNumber(L"opacity", opDef), 1.0 - opDef, 0, 70));
+            const bool glass = lk.GetNamedString(L"material", L"") == L"custom";
+            x += MaterialCard(L"SearchMaterial", lk.GetNamedString(L"material", L"").c_str());
+            if (glass) x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SearchOpacity", 1.0 - lk.GetNamedNumber(L"opacity", opDef), 1.0 - opDef, 0, 70));
             x += Card(L"&#xE7B3;", Str(L"searchRest"), Str(L"searchRestDesc"), Percent(L"SearchRest", lk.GetNamedNumber(L"rest", 0.62), 0.62, 20, 100));
+            if (glass)
             {
                 Need clear(lk.GetNamedNumber(L"opacity", opDef) >= 1, NeedAbove(L"transparency"));
                 x += Card(L"&#xE8B9;", Str(L"blur"), L"", Toggle(L"SearchBlur", lk.GetNamedBoolean(L"blur", true)));
@@ -7759,6 +7762,7 @@ namespace dbx
                 OnToggle(root, L"RollDbl", L"rollup", L"doubleClick");
                 OnCombo(root, L"RollReveal", [](std::wstring v) { Send(L"rollup", 0, L"reveal", JsonValue::CreateStringValue(v)); });
             }
+                OnCombo(root, L"SearchMaterial", [](std::wstring v) { Send(L"search", 0, L"look.material", JsonValue::CreateStringValue(v)); });
             PaintColors();
         }
 

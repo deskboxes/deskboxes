@@ -410,7 +410,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     `Clock` makes one steady run of that: a small difference is evened out (15 % slower or faster), the place it was
     moved away from is not believed at once, and what was clicked here shows until the player has done it. A made-up
     player (`fuzz_player`) checks that it never jumps but to where the song is.
-- **Mica and Acrylic of boxes and widgets** (`render/src/material.rs`) are Windows' own, by the recipe and with the
+- **Mica and Acrylic of boxes, widgets and the search field** (`render/src/material.rs`) are Windows' own, by the recipe and with the
   numbers of WinUI. A widget's `Look::ground` says what it stands on: a material, glass of the user's own transparency and blur,
   or a card (in a sidebar that is a material: Windows does not put one on another). `App::material` cuts a hole for
   the compositor (`glass.rs`), over a still wallpaper too: Mica from `TryCreateBlurredWallpaperBackdropBrush`,
