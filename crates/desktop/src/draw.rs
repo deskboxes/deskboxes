@@ -5,7 +5,7 @@
 //! (`App::widget_parts`).
 
 use crate::widgets::gfx;
-use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
+use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S, TIP_OUT_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
@@ -1306,6 +1306,7 @@ impl App {
         let (Drag::Rubber { start, cur, .. } | Drag::RightRubber { start, cur, .. }) = &self.drag else { return Ok(()) };
         let band = Rect::from_points(*start, *cur);
         // A band started in a box stays inside it (it selects only that box's icons).
+        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
         let scope = match &self.drag {
             Drag::Rubber { scope: Some(id), .. } | Drag::RightRubber { scope: Some(id), .. } => self.box_by_id(*id),
             _ => None,
@@ -1334,22 +1335,29 @@ impl App {
         let name = if self.hides_titles() { "\u{2022}\u{2022}\u{2022}\u{2022}".to_string() } else { path.trim_end_matches('\\').rsplit('\\').next().unwrap_or(&path).to_string() };
         let copy = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0 as i32) } < 0;
         let s = deskboxes_i18n::t(self.lang, if copy { deskboxes_i18n::S::DropCopyTo } else { deskboxes_i18n::S::DropMoveTo }).replace("%1", &name);
-        let shown = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap_or_else(Instant::now);
-        self.paint_tip_card(dc, &s, "", Pt { x: cur.x + 14.0, y: cur.y + 22.0 }, shown)
+        self.paint_tip_card(dc, &s, "", Pt { x: cur.x + 14.0, y: cur.y + 22.0 }, 1.0)
     }
 
     /// An icon's tooltip as Windows 11 draws one: a small rounded card under the pointer with the
     /// full name, then Explorer's own text (type, size, date ...), fading in.
     fn paint_tip(&self, dc: &Dc) -> r::R<()> {
         if let Some((text, at, t0)) = &self.btn_tip {
-            self.paint_tip_card(dc, text, "", *at, *t0)?;
+            self.paint_tip_card(dc, text, "", *at, shown(*t0))?;
         }
-        let Some((_, name, text, at, t0)) = &self.tip else { return Ok(()) };
-        self.paint_tip_card(dc, name, text, *at, *t0)
+        if let Some((_, name, text, at, t0)) = &self.tip {
+            self.paint_tip_card(dc, name, text, *at, shown(*t0))?;
+        }
+        // (The last one, on its way out, unless another is there already.)
+        if let (Some((name, text, at, a, t0)), None, None) = (&self.tip_out, &self.tip, &self.btn_tip) {
+            let left = a * (1.0 - t0.elapsed().as_secs_f32() / TIP_OUT_S);
+            if left > 0.0 {
+                self.paint_tip_card(dc, name, text, *at, left)?;
+            }
+        }
+        Ok(())
     }
 
-    fn paint_tip_card(&self, dc: &Dc, name: &str, text: &str, at: Pt, t0: Instant) -> r::R<()> {
-        let a = ease_out(t0.elapsed().as_secs_f32() / TIP_FADE_S);
+    fn paint_tip_card(&self, dc: &Dc, name: &str, text: &str, at: Pt, a: f32) -> r::R<()> {
         let maxw = 380.0;
         let n = self.gpu.label(&self.tip_tf, name, maxw, 16.0, 0, false)?;
         let body = (!text.is_empty()).then(|| self.gpu.label(&self.tip_tf, text, maxw, 16.0, 0, false)).transpose()?;

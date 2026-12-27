@@ -174,7 +174,9 @@ pub(crate) const HDR_ROOM_S: f32 = 0.16;
 /// A new tab growing in, s.
 const TAB_GROW_S: f32 = 0.18;
 /// Tooltip fade-in, s.
-pub const TIP_FADE_S: f32 = 0.12;
+/// (WinUI's `FadeInThemeAnimation`; gone again in less.)
+pub const TIP_FADE_S: f32 = 0.25;
+pub const TIP_OUT_S: f32 = 0.12;
 /// The private shapes settle over 225 ms. Real content is gone after 90 ms.
 const PRIVACY_S: f32 = 0.225;
 const PRIVATE_AT: f32 = 0.4;
@@ -963,6 +965,8 @@ pub struct App {
     /// A box being resized gliding to its new (snapped) size: box, the rect it was drawn at
     /// when the size changed, since.
     pub size_glide: Option<(u32, Rect, Instant)>,
+    /// The tooltip fading out: its two texts, its place, how much of it had shown, since when.
+    pub tip_out: Option<(String, String, Pt, f32, Instant)>,
     /// The box title under the pointer: (box, tab, on the + button).
     /// Set with `set_hover_hdr`.
     pub hover_hdr: Option<(u32, Option<usize>, bool)>,
@@ -1952,6 +1956,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         hdr_rooms: HashMap::new(),
         pending_tab: None,
         settings_page: None,
+        tip_out: None,
         pending_drop: None,
         right_menu: None,
         right_drag: false,
@@ -3710,8 +3715,8 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.msg_hwnd), T_TIP);
         }
-        if self.tip.take().is_some() {
-            self.invalidate();
+        if self.tip.is_some() {
+            self.close_tips(true, false);
         }
     }
 
@@ -3721,7 +3726,19 @@ impl App {
             let _ = KillTimer(Some(self.msg_hwnd), T_BTNTIP);
         }
         // Title-button tooltips too (a click, the wheel): until the pointer moves to another one.
-        if self.tip.take().is_some() | self.btn_tip.take().is_some() {
+        self.close_tips(true, true);
+    }
+
+    /// The tooltip shown fades out: an icon's, a button's.
+    fn close_tips(&mut self, icon: bool, button: bool) {
+        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
+        let was = if let Some((text, at, t0)) = self.btn_tip.take_if(|_| button) {
+            Some((text, String::new(), at, shown(t0)))
+        } else {
+            self.tip.take_if(|_| icon).map(|(_, name, text, at, t0)| (name, text, at, shown(t0)))
+        };
+        if let Some((name, text, at, a)) = was {
+            self.tip_out = Some((name, text, at, a, Instant::now()));
             self.invalidate();
         }
     }
@@ -4216,7 +4233,7 @@ impl App {
             return;
         }
         self.hdr_btn = btn.map(|(id, k)| (id, k, Instant::now()));
-        self.btn_tip = None;
+        self.close_tips(false, true);
         unsafe {
             let _ = KillTimer(Some(self.msg_hwnd), T_BTNTIP);
             if btn.is_some() {
@@ -4304,9 +4321,7 @@ impl App {
 
     /// The pointer came on something with a tooltip (`on`), or left it.
     pub(crate) fn tip_later(&mut self, on: bool) {
-        if self.btn_tip.take().is_some() {
-            self.invalidate();
-        }
+        self.close_tips(false, true);
         unsafe {
             if on {
                 SetTimer(Some(self.msg_hwnd), T_BTNTIP, GetDoubleClickTime().clamp(200, 1500) + 300, None);
@@ -4379,6 +4394,7 @@ impl App {
             crate::anim::set(true);
             if folder.is_some() {
                 self.folder_moved(id);
+            || self.tip_out.as_ref().is_some_and(|t| busy(t.4, TIP_OUT_S))
             } else {
                 self.begin_rename(RenameTarget::Box { id, tab });
             }
@@ -8519,8 +8535,8 @@ impl App {
         let ft = if matches!(self.drag, Drag::None) { self.folder_title_at(p) } else { None };
         if ft != self.folder_title_hover {
             self.folder_title_hover = ft;
-            if self.hdr_btn.is_none() && self.btn_tip.take().is_some() {
-                self.invalidate();
+            if self.hdr_btn.is_none() {
+                self.close_tips(false, true);
             }
             if ft.is_some() {
                 unsafe {
