@@ -58,7 +58,7 @@ foreach ($k in $cases.Keys) {
     Stop-Hosts
     $args_ = @('--show-menu', '--at', $X, $Y) + $(if ($Keyboard) { @('--keyboard') } else { @() }) + $cases[$k]
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    if ($elevated) { & $runAs --no-wait -- $Host_ @args_ | Out-Null } else { Start-Process $Host_ -ArgumentList $args_ | Out-Null }
+    if ($elevated) { & $runAs --no-wait -- $Host_ @args_ | Out-Null } else { Start-Process $Host_ -ArgumentList ($args_ | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }) | Out-Null }
     $p = $null
     while (-not $p -and $sw.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 30; $p = Our-Hosts | Select-Object -First 1 }
     if (-not $p) { Write-Warning "[$k] host did not start"; continue }
