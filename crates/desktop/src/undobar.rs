@@ -3,7 +3,7 @@
 //! left, and the pointer on it holds that. It is a part of the frame of its own (`PART`): while it
 //! moves only it is made again.
 
-use crate::app::{accent, ease_out, undo_names, App};
+use crate::app::{accent_on, ease_out, undo_names, App};
 use crate::widgets::gfx;
 use deskboxes_core::{Pt, Rect};
 use deskboxes_i18n::{t, S};
@@ -346,8 +346,8 @@ impl App {
         r::fill_round(dc, gfx::rf(card), RADIUS, bg)?;
         // The time left, along the bottom inside the card's corners.
         if animates {
-            let (ar, ag, ab) = accent();
-            let line = if light { rgba(ar, ag, ab, 1.0) } else { gfx::mix(rgba(ar, ag, ab, 1.0), rgba(255, 255, 255, 1.0), 0.3) };
+            let (ar, ag, ab) = accent_on(light);
+            let line = rgba(ar, ag, ab, 1.0);
             let y = card.bottom() - LINE;
             gfx::round_clipped(dc, &self.gpu.factory, card, RADIUS, || {
                 r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w, LINE)), Color { a: 0.08, ..fg })?;

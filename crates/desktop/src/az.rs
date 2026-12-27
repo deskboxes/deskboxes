@@ -10,7 +10,7 @@
 //! The icons keep the box's full width and even grid. Only the display is sorted: the box's own
 //! order is kept for when A–Z is turned off.
 
-use crate::app::{accent, ease_out, header_h, App, PAD};
+use crate::app::{accent_on, ease_out, header_h, App, PAD};
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -341,7 +341,7 @@ impl App {
         let hover = (self.shown_rect(b).contains(hover) && self.az_bar_at(hover) == Some(b.id)).then_some(hover.x);
         let cur = self.az_current(b.id);
         let dense = letters[0].2.w < DENSE_STEP;
-        let (ar, ag, ab) = accent();
+        let (ar, ag, ab) = accent_on(text.r < 0.5);
         for (i, (c, _, rct)) in letters.iter().enumerate() {
             let rct = rct.offset(0.0, dy);
             let cx = rct.x + rct.w / 2.0;

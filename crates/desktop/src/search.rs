@@ -288,7 +288,7 @@ pub(crate) struct PillLook {
 impl PillLook {
     /// Windows' colors, as it always looked.
     fn windows(light: bool) -> PillLook {
-        let (ar, ag, ab) = crate::app::accent();
+        let (ar, ag, ab) = crate::app::accent_on(light);
         PillLook {
             light,
             scheme: false,
@@ -1339,7 +1339,7 @@ impl App {
     /// How the field and its list look now (`light`: the desktop's theme where it is Windows').
     pub(crate) fn pill_look(&self, light: bool) -> PillLook {
         let s = &self.settings.search;
-        let (ar, ag, ab) = crate::app::accent();
+        let (ar, ag, ab) = crate::app::accent_on(light);
         let mut lk = match self.search_scheme() {
             Some(c) => {
                 let bg = hex(&c.bg).unwrap_or(rgba(0x2B, 0x2B, 0x2B, 1.0));

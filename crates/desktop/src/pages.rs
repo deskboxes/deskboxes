@@ -411,7 +411,7 @@ impl App {
             let n = pg::count(&self.layout);
             let i = pg::current_index(&self.layout) as f32;
             let dy = rect.y + 36.0;
-            let (ar, ag, ab) = crate::app::accent();
+            let (ar, ag, ab) = crate::app::accent_on(light);
             if n > MAX_DOTS {
                 if let Some(dtf) = &self.pages.dot_tf {
                     let c = self.gpu.label(dtf, &format!("{} / {n}", i as usize + 1), 100.0, 14.0, 1, true)?;

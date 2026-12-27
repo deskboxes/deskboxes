@@ -116,7 +116,7 @@ fn scaled_about_center(x: Rect, s: f32) -> Rect {
     Rect::new(x.x + (x.w - w) / 2.0, x.y + (x.h - h) / 2.0, w, h)
 }
 
-use crate::app::accent;
+use crate::app::{accent, accent_on};
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -1238,7 +1238,7 @@ impl App {
                     let own = Rect::new(b.rect.x, b.rect.y - 16.0, b.rect.w, header_h() + 32.0);
                     if own.contains(*cur) {
                         // Reordering: a marker where the tab goes.
-                        let (ar, ag, ab) = accent();
+                        let (ar, ag, ab) = accent_on(self.box_is_light(b));
                         let others: Vec<Rect> = self.header_layout(b).tabs.iter().enumerate().filter(|(i, _)| i != tab).map(|(_, r)| *r).collect();
                         let to = self.tab_insert_index(b, *tab, cur.x);
                         let x = match others.get(to) {
@@ -1550,7 +1550,7 @@ impl App {
         }
         if let Some(l) = lay.filter(|_| self.search.dim_t.is_some()) {
             let color = if th.mark.gray {
-                let (r, g, b) = accent();
+                let (r, g, b) = accent_on(text_c.r < 0.5);
                 rgba(r, g, b, 1.0)
             } else {
                 th.mark.sel_line
@@ -1916,7 +1916,7 @@ impl App {
         let style = self.settings.tabs.style.as_str();
         // A search field over the title hides it.
         let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
-        let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(accent);
+        let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(|| accent_on(light));
         let tab_accent = softened(rgba(ar, ag, ab, 1.0));
         let hover_fill = if light { rgba(0, 0, 0, 0.06) } else { rgba(255, 255, 255, 0.07) };
         // A tab just opened: its highlight slides over from the previous one, its icons fade in.
@@ -2050,7 +2050,7 @@ impl App {
                 continue;
             }
             if !active && n > 1 && self.tab_has_matches(tab) {
-                let (ar, ag, ab) = accent();
+                let (ar, ag, ab) = accent_on(light);
                 r::fill_round(dc, rf(Rect::new(tr.right() - 7.0, tr.y + 3.0, 5.0, 5.0)), 2.5, rgba(ar, ag, ab, 1.0))?;
             }
             let tf = if active && !(bar && n > 1) { &self.title_tf_bold } else { &self.title_tf };
@@ -2300,7 +2300,7 @@ impl App {
             (rgba(0x20, 0x20, 0x20, 0.88), rgba(255, 255, 255, 1.0))
         };
         r::fill_round(dc, rf(g), radius(), bg)?;
-        let (ar, ag, ab) = accent();
+        let (ar, ag, ab) = accent_on(light);
         r::stroke_round(dc, rf(g.inflate(-0.5)), radius(), rgba(ar, ag, ab, 0.9), 1.0)?;
         if let Ok(l) = self.gpu.label(&self.title_tf_bold, title, w - 16.0, self.title_line_h, 1, true) {
             let h = r::text_height(&l);
@@ -2327,7 +2327,7 @@ impl App {
         let a = |c: Color| Color { a: c.a * fade, ..c };
         r::fill_round(dc, rf(field), 4.0, a(bg))?;
         r::stroke_round(dc, rf(field.inflate(-0.5)), 4.0, a(edge), 1.0)?;
-        let (ar, ag, ab) = accent();
+        let (ar, ag, ab) = accent_on(light);
         r::push_clip(dc, rf(Rect::new(field.x, field.bottom() - 2.0, field.w, 2.0)));
         r::fill_round(dc, rf(field), 4.0, rgba(ar, ag, ab, fade))?;
         r::pop_clip(dc);
