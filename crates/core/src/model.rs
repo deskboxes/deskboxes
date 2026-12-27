@@ -1786,7 +1786,7 @@ pub struct SearchSettings {
 /// The keys of `SearchSettings::look`:
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
-/// - "material": `Surface`'s name; without one Acrylic, or Custom where "opacity" or "blur" is set;
+/// - "material": `Surface`'s name; without one Mica, or Custom where "opacity" or "blur" is set;
 /// - of Custom: "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
 ///   "radius" its corners in DIPs (4, as Windows' text boxes; 20 makes a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
@@ -1804,10 +1804,10 @@ impl SearchSettings {
         self.locked || lock_all
     }
 
-    /// What it is made of: Acrylic, as what floats over the desktop is in Windows, unless its
+    /// What it is made of: Mica, as everything here is until it is changed, unless its
     /// transparency or blur was set before there was a choice (0.3.0 beta 4).
     pub fn surface(&self) -> Surface {
-        Surface::named(self.look("material")).unwrap_or(if self.look("opacity").is_empty() && self.look("blur").is_empty() { Surface::Acrylic } else { Surface::Custom })
+        Surface::named(self.look("material")).unwrap_or(if self.look("opacity").is_empty() && self.look("blur").is_empty() { Surface::Mica } else { Surface::Custom })
     }
 
     /// Its corners until 0.3.0 beta 4 were a part of its height ("round", 0 to 1): the same in DIPs.
@@ -1888,6 +1888,7 @@ mod search_settings_tests {
         let mut search: SearchSettings = serde_json::from_str("{}").unwrap();
         assert!(!search.position_locked(false));
         assert!(search.position_locked(true));
+        assert_eq!(search.surface(), Surface::Mica);
 
         search.locked = true;
         let restored: SearchSettings = serde_json::from_value(serde_json::to_value(search).unwrap()).unwrap();
