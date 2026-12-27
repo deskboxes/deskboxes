@@ -816,6 +816,7 @@ impl App {
             "clipboard" => self.clip_track(w, rc)?,
             "bluetooth" => self.bluetooth_track(w, rc)?,
             "controls" => self.controls_track(w, rc)?,
+            "notes" | "todo" => self.notes_track(w, rc)?,
             _ => return None,
         };
         Some(Track { zone: t.zone.offset(at.x, at.y), y: t.y + at.y, edge: t.edge + at.x, ..t })

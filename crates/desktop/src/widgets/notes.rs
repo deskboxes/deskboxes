@@ -23,6 +23,7 @@ use super::win::{self, Type, BUTTON, EDGE, HEADER, ICON, TEXT};
 use super::{ease_out_back, icons, on, size_of, Look, Part};
 use deskboxes_core::Pt;
 use crate::app::App;
+use crate::scrollbar::{Bar, Track};
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Recolored, TextLayout};
 use windows::core::{HSTRING, PCWSTR};
@@ -444,6 +445,22 @@ impl App {
         Some((nl, view, view.y + NOTE_TOP - off, max))
     }
 
+    /// The scroll bar of a note or a list of tasks, where there is more than fits.
+    pub(super) fn notes_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
+        if self.widget_hidden(w) || self.editing(w.id) == Some(EditWhat::Note) {
+            return None;
+        }
+        let (view, max) = if w.kind == "todo" { (self.todo_view(w), self.todo_max(w.id)) } else { self.note_view(w, rc).map(|v| (v.1, v.3))? };
+        Track::right(rc.w - 2.0, view.y, view.h, view.h, max, self.scrolled(w.id, max))
+    }
+
+    fn paint_notes_bar(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        match self.notes_track(w, rc) {
+            Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            None => Ok(()),
+        }
+    }
+
     /// Measure each checkbox and its lines once per text layout, in a single pass.
     fn note_boxes(layout: &TextLayout, parsed: &Parsed, size: f32) -> Vec<NoteBox> {
         if parsed.checks.is_empty() {
@@ -634,7 +651,8 @@ impl App {
                 }
             }
             Ok(())
-        })
+        })?;
+        self.paint_notes_bar(dc, w, rc, look)
     }
 
     /// A note's title and header buttons, its check boxes, then the rest of it (a click there
@@ -978,7 +996,7 @@ impl App {
             }
             Ok(())
         }))?;
-        Ok(())
+        self.paint_notes_bar(dc, w, rc, look)
     }
 
     pub(super) fn todo_click(&mut self, w: &Widget, part: Part) {

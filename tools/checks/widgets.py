@@ -372,6 +372,62 @@ def part_hover():
         a.close()
 
 
+def part_pointed():
+    """Pointing at a button of Calendar, To do and Now playing shades that button and nothing else."""
+    d = OUT / "pointed"
+    d.mkdir(exist_ok=True)
+    Image.linear_gradient("L").resize((640, 640)).convert("RGB").save(d / "cover.png")
+    (d / "song.json").write_text(json.dumps({"title": "Made Up", "artist": "Nobody", "app": "Player", "pos": 59000, "end": 214000, "playing": False}))
+    tasks = "\n".join(f"{int(i == 0)}\tTask {i}" for i in range(8))
+    ws = [widget(1, 24, 24, "l", "calendar"), widget(2, 384, 24, "m", "todo", items=tasks), widget(3, 384, 204, "m", "media"), widget(4, 744, 24, "s", "media"), widget(5, 744, 204, "l", "media", lyrics="0"), widget(6, 384, 384, "m", "notes", note="# Trip\n" + "\n".join(f"Line {i}" for i in range(20)))]
+    # (Where the pointer is, and what may change: x, y, right, bottom.)
+    spots = {
+        "next month": ((344, 48), (328, 32, 361, 65)),
+        "month": ((60, 48), (30, 30, 190, 66)),
+        "add a task": ((704, 48), (688, 32, 721, 65)),
+        "a task": ((560, 130), (386, 106, 728, 142)),
+        "play": ((630, 336), (612, 318, 649, 355)),
+        "play small": ((826, 161), (808, 143, 845, 180)),
+        "play large": ((916, 515), (894, 493, 939, 538)),
+    }
+    im = Image.new("RGB", (1112 * 2, 572 * ((len(spots) + 1) // 2)))
+    a = App(ws, env={"DBX_MEDIA_SAMPLE": str(d)})
+    try:
+        time.sleep(2.5)
+        for i, (name, (at, may)) in enumerate(spots.items()):
+            a.mouse(0x200, at[0], 575)
+            time.sleep(0.5)
+            before = a.shot().crop((0, 0, 1112, 572))
+            a.mouse(0x200, *at)
+            time.sleep(0.5)
+            after = a.shot().crop((0, 0, 1112, 572))
+            im.paste(after, (1112 * (i % 2), 572 * (i // 2)))
+            diff = np.abs(np.asarray(before).astype(int) - np.asarray(after)).max(axis=2)
+            # (The second its clock changes, the calendar does not; a paused song stands still.)
+            ys, xs = np.where(diff > 3)
+            assert len(xs), f"{name}: nothing shows that it is pointed at"
+            got = tuple(int(v) for v in (xs.min(), ys.min(), xs.max(), ys.max()))
+            assert got[0] >= may[0] and got[1] >= may[1] and got[2] <= may[2] and got[3] <= may[3], f"{name}: {got} changes, not {may}"
+            # (A task shows the cross that deletes it, too.)
+            assert name == "a task" or diff.max() < 60, f"{name}: changes by {diff.max()}"
+        # Turning the wheel moves a list and a note a little in each picture, never at once.
+        for name, (x, y) in {"to do": (560, 130), "note": (560, 480)}.items():
+            a.mouse(0x200, x, y)
+            time.sleep(0.4)
+            p = wt.POINT(x, y)
+            u.ClientToScreen(a.hwnd, ct.byref(p))
+            u.PostMessageW(a.hwnd, 0x20A, (-120 & 0xFFFF) << 16, lp(p.x, p.y))
+            film = a.film(0.7, (384, y // 180 * 180 + 72, 700, y // 180 * 180 + 180))
+            v = [np.asarray(q).astype(int).max(axis=2) for _, q in film]
+            steps = sum(bool((np.abs(b - c) > 8).any()) for b, c in zip(v, v[1:]))
+            sheet("scroll-" + name.replace(" ", ""), film, [0, 0.03, 0.06, 0.1, 0.15, 0.2, 0.3, 0.6])
+            assert steps >= 4, f"{name}: there in {steps} steps"
+            assert (v[-1] == v[-2]).all(), f"{name}: still moving"
+    finally:
+        im.save(OUT / "pointed.png")
+        a.close()
+
+
 def part_words():
     """The light on a song's words never goes back, also where a word is timed in parts."""
     d = OUT / "words"

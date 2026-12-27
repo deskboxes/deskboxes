@@ -217,8 +217,8 @@ impl App {
             }
             seg(dc, x0, y0, x1, y1, c, wd, st)
         };
-        hand(hours, rad * 0.5, rad * 0.07, d * 0.036, fg)?;
-        hand(mins, rad * 0.76, rad * 0.07, d * 0.024, fg)?;
+        hand(hours, rad * 0.5, 0.0, d * 0.036, fg)?;
+        hand(mins, rad * 0.76, 0.0, d * 0.024, fg)?;
         r::fill_round(dc, r::rect(cx - d * 0.034, cy - d * 0.034, d * 0.068, d * 0.068), d * 0.034, fg)?;
         if on(w, "seconds", true) {
             // (Each second it springs on, overshoots a little and settles, as a station clock's.)

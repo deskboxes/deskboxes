@@ -477,8 +477,16 @@ impl App {
             let mut end = room;
             let soft = mix(bad, alpha(look.on_accent, 0.75), lit);
             if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
-                let said = self.win_text(dc, &format!("{b}%"), Type::Caption, at.right() - 8.0, at.y + 34.0, 1.0, 40.0, alpha(soft, on))?;
-                self.icon(dc, battery_icon(b), at.right() - 8.0 - said - 13.0, at.y + 34.0, alpha(soft, on))?;
+                let (percent, cy) = (format!("{b}%"), at.y + 34.0);
+                let said = self.win_width(&percent, Type::Caption);
+                if self.win_width(self.widget_label(says(&m.d)), Type::Caption) > room - said - 28.0 {
+                    // (No room for both: that it is connected, its color says.)
+                    self.icon(dc, battery_icon(b), x + 10.0, cy, alpha(soft, on))?;
+                    self.win_text(dc, &percent, Type::Caption, x + 24.0, cy, 0.0, room - 24.0, alpha(soft, on))?;
+                    return self.paint_words(dc, m, x, cy, 0.0, room, alpha(soft, 1.0 - on), v(m.said.1));
+                }
+                self.win_text(dc, &percent, Type::Caption, at.right() - 8.0, cy, 1.0, 40.0, alpha(soft, on))?;
+                self.icon(dc, battery_icon(b), at.right() - 8.0 - said - 13.0, cy, alpha(soft, on))?;
                 end -= (said + 28.0) * on;
             }
             self.paint_words(dc, m, x, at.y + 34.0, 0.0, end, soft, v(m.said.1))

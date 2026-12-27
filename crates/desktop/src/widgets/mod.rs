@@ -1167,11 +1167,11 @@ impl App {
             "clipboard" => format!("{}|{at}|{}", self.clip_hidden(), self.clip_sig(w.id)),
             "bluetooth" | "controls" => format!("{at}|{:.2}", self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "weather" => format!("{}|{}", n.day(), self.hides_place()),
-            "todo" => format!("{}|{at}|{:?}", n.day(), self.editing(w.id)),
+            "todo" => format!("{}|{at}|{:?}|{:.2}", n.day(), self.editing(w.id), self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "notes" => {
                 let stamp = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
                 let hovered = self.wid.hover.current.is_some_and(|(h, _)| h == w.id);
-                format!("{}|{stamp}|{:?}|{at}|{hovered}", n.day(), self.editing(w.id))
+                format!("{}|{stamp}|{:?}|{at}|{hovered}|{:.2}", n.day(), self.editing(w.id), self.bar_hot(crate::scrollbar::Bar::Widget(w.id)))
             }
             _ => format!("{}", n.day()),
         };
