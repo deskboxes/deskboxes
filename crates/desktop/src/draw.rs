@@ -2011,7 +2011,9 @@ impl App {
                     title.truncate(end);
                 }
             }
-            let pad = if compact { 1.0 } else if tr.w < 40.0 { 3.0 } else { 8.0 };
+            // (Less room around it before any of it is cut.)
+            let whole = self.gpu.label(tf, &title, 10_000.0, self.title_line_h, 1, false).map_or(0.0, |l| r::text_width(&l).ceil());
+            let pad = if compact { 1.0 } else { ((tr.w - whole) / 2.0).floor().clamp(3.0, 8.0) };
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), self.title_line_h, 1, center) {
                 let h = r::text_height(&l);
                 let shadow = light_titles || (c.r + c.g + c.b > 1.5 && !(active && tc.is_some() && style != "underline"));

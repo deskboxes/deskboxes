@@ -509,15 +509,21 @@ pub struct HeaderLayout {
     pub add: Rect,
 }
 
+/// The room around a tab's title that goes before the title is cut (of `TAB_PAD`).
+const TAB_SPARE: f32 = 18.0;
+/// The room around a tab's title.
+const TAB_PAD: f32 = 24.0;
+
 fn fit_tab_widths(widths: &mut [f32], available: f32) {
     let count = widths.len() as f32;
     let total: f32 = widths.iter().sum();
+    let snug = total - TAB_SPARE * count;
     let min = 28.0_f32.min(available / count);
     for w in widths {
-        if available >= total {
+        if available >= snug {
             *w += (available - total) / count;
         } else {
-            *w = min + (*w - min) * (available - count * min) / (total - count * min);
+            *w = min + (*w - TAB_SPARE - min) * (available - count * min) / (snug - count * min);
         }
     }
 }
@@ -530,6 +536,13 @@ fn tabs_share_only_the_space_left_of_the_buttons() {
         fit_tab_widths(&mut widths, room as f32);
         assert!(widths.iter().all(|w| *w > 0.0));
         assert!((widths.iter().sum::<f32>() - room as f32).abs() < 0.001);
+    }
+    // Titles 37, 44 and 41 wide: whole as long as there is room for them and a little around them.
+    let titles = [37.0, 44.0, 41.0];
+    for room in 140..=200 {
+        let mut widths = titles.map(|t: f32| (t + TAB_PAD).max(48.0));
+        fit_tab_widths(&mut widths, room as f32);
+        assert!(widths.iter().zip(titles).all(|(w, t)| *w >= t + 5.9), "{room}: {widths:?}");
     }
 }
 
@@ -3895,7 +3908,7 @@ impl App {
                     .label(&self.title_tf_bold, &self.tab_label(b, i), 10_000.0, self.title_line_h, 1, false)
                     .map(|l| deskboxes_render::text_width(&l))
                     .unwrap_or(60.0);
-                (w.min(180.0) + 24.0).max(48.0)
+                (w.min(180.0) + TAB_PAD).max(48.0)
             })
             .collect();
         // Never let minimum widths push the last tabs under the buttons. Reserve
@@ -5714,7 +5727,7 @@ impl App {
         self.send_settings(false, None);
     }
 
-    fn apply_setting(&mut self, v: &Value) {
+    pub(crate) fn apply_setting(&mut self, v: &Value) {
         let (scope, key, val) = (v["scope"].as_str().unwrap_or(""), v["key"].as_str().unwrap_or(""), &v["value"]);
         let id = v["box"].as_f64().unwrap_or(0.0) as u32;
         if scope == "pick" {

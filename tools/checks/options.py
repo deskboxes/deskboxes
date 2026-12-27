@@ -1,7 +1,8 @@
-"""Every option of every widget, drawn by the app: what Settings offers changes the widget, what it grays out does not.
+"""Every option of every widget and of the desktop, drawn by the app: what Settings offers changes something, what it
+grays out does not.
 
     cargo build -p deskboxes --features settings-art
-    python tools/checks/options.py [dark | light] [KIND ...]
+    python tools/checks/options.py [dark | light] [desktop | KIND ...]
 
 Uses the made-up data of the widget gallery (tools/art). Pictures in %TEMP%\\deskboxes-options: one sheet for each widget,
 every option in all three sizes. Look at them yourself: here only whether something changes is known, not how it looks."""
@@ -65,6 +66,79 @@ OPTIONS = {
 }
 
 
+# The desktop's: (settings before, the setting changed, whether that shows). Each as the Settings window sends it.
+MICA, NOBAND, TWO = [["default", "material", "mica"]], [["look", "titleBar", "clear"]], 202
+TINT, BLEND = [["icons", "tint", "#3080FF"]], [["icons", "blend", True]]
+EDGE, LIT = [["search", "look.outline", "custom"], ["search", "look.outlineColor", "#FF40C0"]], [["select", "outline", "always"]]
+OVER = {"pointer": [100, 100]}
+DESKTOP = [
+    *[([], ["look", "preset", v], v != "classic") for v in ("classic", "mica", "acrylic", "frosted", "ink", "paper")],
+    ([], ["default", "material", "mica"], True), ([], ["default", "material", "acrylic"], True), (MICA, ["default", "material", "custom"], True), ([], ["default", "opacity", 0.1], True), ([["default", "opacity", 0.2]], ["default", "blur", 5], True),
+    ([], ["default", "color", "#204080"], True), (MICA, ["default", "color", "#204080"], True), ([], ["default", "theme", {"color": "#1E1E2E", "title": "#F5C2E7", "accent": "#A6E3A1"}], True),
+    ([], ["look", "radius", 18], True), *[([], ["look", "outline", v], True) for v in ("none", "accent", "white", "black")], ([["default", "color", "#C04080"]], ["look", "outline", "box"], True), ([], ["look", "outlineW", 4], True), ([["look", "outline", "none"]], ["look", "outlineW", 4], False),
+    ([], ["look", "titleBar", "solid"], True), ([], ["look", "titleBar", "clear"], True), ([], ["look", "band", 0.6], True), (NOBAND, ["look", "band", 0.6], False), ([], ["look", "align", "left"], True), ([], ["look", "titleSize", 20], True), ([], ["look", "titleFont", "Georgia"], True),
+    *[([], ["look", "titleWeight", v], True) for v in ("light", "normal", "bold")], ([], ["look", "titleButtons", True], True), ([], ["look", "buttonsAlways", False], True), ([], ["look", "titlesHover", True], True), ([], ["look", "scrollHover", True], True),
+    ([], ["tabs", "style", "underline"], True), ([], ["tabs", "style", "segments"], True),
+    ([], ["icons", "tint", "#3080FF"], True), ([["default", "color", "#C04080"]], ["icons", "tint", "box"], True), (TINT, ["icons", "tintStrength", 0.3], True), ([], ["icons", "tintStrength", 0.3], False), (TINT, ["icons", "desktop", True], True), ([], ["icons", "desktop", True], False),
+    ([], ["icons", "blend", True], True), (BLEND, ["icons", "blendStrength", 0.3], True), ([], ["icons", "blendStrength", 0.3], False), (BLEND, ["icons", "desktop", True], True), (BLEND, ["icons", "blendBoxes", False], True), (BLEND, ["icons", "fullHover", True], True, OVER),
+    (MICA, ["icons", "blend", True], True), (MICA + BLEND, ["icons", "blendStrength", 0.3], True),
+    *[([], ["select", "preset", v], v != "modern") for v in ("classic", "modern", "accent", "outline", "lift")], ([], ["select", "color", "#3080FF"], True), ([], ["select", "hoverColor", "#FF40C0"], True), ([], ["select", "color", "box"], True, {"set": [["default", "color", "#C04080"]]}),
+    ([], ["select", "radius", 18], True), ([], ["select", "hover", 0.6], True), ([], ["select", "strength", 0.8], True), ([], ["select", "outline", "selected"], True), ([], ["select", "outline", "always"], True), (LIT, ["select", "outlineW", 4], True), ([], ["select", "outlineW", 4], False), ([], ["select", "brighten", False], True, {"item_hover": "Report"}),
+    ([], ["search", "position", "top"], True), ([], ["search", "collapsed", True], True), ([], ["search", "width", 400], True), ([["search", "collapsed", True]], ["search", "look.round", 0], True), ([], ["search", "look.size", "s"], True), ([], ["search", "look.size", "l"], True), *[([["search", "look.size", v]], ["search", "look.hint", True], True) for v in "sml"],
+    ([], ["search", "look.opacity", 0.4], True), ([], ["search", "look.rest", 0.2], True), ([], ["search", "look.rest", 1.0], True), ([["search", "look.opacity", 0.4]], ["search", "look.blur", False], True), ([], ["search", "look.round", 0], True), ([], ["search", "look.shadow", False], True),
+    *[([], ["search", "look.outline", v], True) for v in ("none", "accent", "white", "black")], (EDGE[:1], EDGE[1], True), (EDGE, ["search", "look.outlineW", 4], True), ([["search", "look.outline", "none"]], ["search", "look.outlineW", 4], False),
+    ([], ["app", "privacyNames", False], True, {"privacy": True}), ([], ["app", "privacyTitles", False], True, {"privacy": True}), ([], ["app", "privacyNames", False], False), ([], ["app", "privacyTitles", False], False),
+    # One box: its own look, whatever the others have.
+    ([], ["box", "material", "mica", TWO], True), ([], ["box", "material", "acrylic", TWO], True), ([], ["box", "color", "#204080", TWO], True), ([], ["box", "opacity", 0.1, TWO], True), ([["box", "opacity", 0.2, TWO]], ["box", "blur", 5, TWO], True), ([], ["box", "tint", "#3080FF", TWO], True), (TINT, ["box", "tint", "off", TWO], True),
+    ([], ["box", "blend", "on", TWO], True), (BLEND, ["box", "blend", "off", TWO], True), ([], ["box", "tabColor", "#C04080", 201], True), ([], ["box", "az", True, 203], True), ([["box", "az", True, 203]], ["az", "letterBar", False], True), ([], ["az", "letterBar", False], False),
+]
+
+
+def desk(light, sets, more):
+    """Two boxes with icons, one with tabs and one that scrolls, icons beside them, and the search field."""
+    tabs = lambda id, title, items: {"id": id, "title": title, "items": items.split()}
+    box = lambda id, x, y, w, h, *t: dict(id=id, rect=dict(x=x, y=y, w=w, h=h), style={}, active_tab=0, tabs=list(t))
+    a = box(201, 24, 24, 264, 176, tabs(211, "Work", "Report Budget Pitch Meeting"), tabs(212, "Games", "Xbox"), tabs(213, "Media", "Music"))
+    b = box(202, 312, 24, 264, 176, tabs(221, "Studio", p.CREATE))
+    c = box(203, 600, 24, 200, 176, tabs(231, "Library", p.AZ))
+    return dict(wall=g.photo("lagoon" if light else "ridge"), boxes=[a, b, c], widgets=[], zoom=0.75, accent=g.BLUE[int(light)], query="", loose={"Discord": {"col": 1, "row": 3}, "Code": {"col": 2, "row": 3}}, **{"item_hover": "Budget", "item_selected": "Report", **more, "set": sets + more.get("set", [])})
+
+
+def desktop(light):
+    frames, cases = {}, []
+    for before, change, shows, *more in DESKTOP:
+        more = more[0] if more else {}
+        keep = more.get("set", []) + before
+        extra = {k: v for k, v in more.items() if k != "set"}
+        a, b = (repr((s, extra)) for s in (keep, keep + [change]))
+        frames.setdefault(a, desk(light, keep, extra))
+        frames.setdefault(b, desk(light, keep + [change], extra))
+        cases.append((before, change, shows, a, b))
+    pics = {}
+    p.render(light, frames, lambda k, im: pics.__setitem__(k, im.convert("RGB")))
+    cols, tw, th, wrong = 4, 640, 386, []
+    sheet = Image.new("RGB", (cols * tw, -(-(len(cases) + 1) // cols) * th), (20, 20, 20))
+    draw = ImageDraw.Draw(sheet)
+
+    def put(i, im, text, bad=False):
+        sheet.paste(im.resize((tw - 6, 357)), (i % cols * tw, i // cols * th + 26))
+        draw.text((i % cols * tw + 6, i // cols * th + 6), text, fill=(255, 90, 90) if bad else (255, 255, 255), font_size=15)
+
+    put(0, pics[repr(([], {}))], "as it comes")
+    for i, (before, change, shows, a, b) in enumerate(cases, 1):
+        d = np.abs(np.asarray(pics[a]).astype(int) - np.asarray(pics[b])).max(axis=2)
+        changed = int((d > 2).sum()) > 12
+        name = " + ".join(f"{s[0]}.{s[1]}={s[2]}" for s in before + [change])
+        put(i, pics[b], name, changed != shows)
+        if changed != shows:
+            wrong.append(f"{name}: {'changes though it is grayed out' if changed else 'changes nothing'}")
+    sheet.save(OUT / f"desktop-{'light' if light else 'dark'}.png")
+    print(f"{'light' if light else 'dark'}: {len(cases)} settings of boxes, icons, selection, search and privacy tried, {len(wrong)} not as Settings says")
+    for w in wrong:
+        print("  " + w)
+    return len(wrong)
+
+
 def places(kind):
     """The three sizes beside each other (a large photo or digital clock has no room there)."""
     sizes, x, got = "sm" if kind == "photos" else "sml", 15, []
@@ -125,5 +199,6 @@ def check(light, kinds):
 if __name__ == "__main__":
     args = sys.argv[1:]
     themes = [t == "light" for t in ("dark", "light") if t in args] or [False, True]
-    kinds = [a for a in args if a not in ("dark", "light")] or list(OPTIONS)
-    sys.exit(bool(sum(check(light, kinds) for light in themes)))
+    kinds = [a for a in args if a not in ("dark", "light")] or ["desktop", *OPTIONS]
+    of = [k for k in kinds if k != "desktop"]
+    sys.exit(bool(sum((desktop(t) if "desktop" in kinds else 0) + (check(t, of) if of else 0) for t in themes)))

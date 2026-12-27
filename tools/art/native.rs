@@ -138,6 +138,18 @@ impl App {
                 self.az_at = Some((201, to.chars().next().unwrap()));
             }
             self.settings.icons.blend_strength = f["strength"].as_f64().unwrap_or(0.8) as f32;
+            // (tools/checks/options.py: icons beside the boxes, the pointer, and settings as the
+            // Settings window sends them, put back after this frame.)
+            self.layout.loose = if f["loose"].is_object() { serde_json::from_value(f["loose"].clone())? } else { Default::default() };
+            let away = Pt { x: -1.0, y: -1.0 };
+            self.blend_pointer(f["pointer"].as_array().map_or(away, |p| Pt { x: p[0].as_f64().unwrap_or(0.) as f32, y: p[1].as_f64().unwrap_or(0.) as f32 }));
+            let kept = f["set"].is_array().then(|| self.settings.clone());
+            for s in f["set"].as_array().into_iter().flatten() {
+                self.apply_setting(&serde_json::json!({ "scope": s[0], "key": s[1], "value": s[2], "box": s[3] }));
+            }
+            if f["item_selected"].is_string() {
+                self.settings.select.anim = "none".into();
+            }
             if let Some(t) = f["open"].as_f64() {
                 self.open_t.insert(201, t as f32);
             }
@@ -205,6 +217,10 @@ impl App {
             }
             let pixels = list.pixels(&self.gpu, self.scale, 1280, 720)?;
             std::fs::write(dir.join(format!("{i}.bgra")), pixels)?;
+            if let Some(s) = kept {
+                self.settings = s;
+                self.apply_look();
+            }
         }
         std::fs::write(dir.join("targets.json"), serde_json::to_vec(&targets)?)?;
         Ok(())

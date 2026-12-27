@@ -390,19 +390,24 @@ impl App {
         } else if s.width > 0.0 {
             s.width.clamp(PILL_MIN_W, self.pill_max_w())
         } else {
-            PILL_IDLE_W
+            self.pill_usual_w()
         }
     }
 
     /// For Settings › Search: its width at rest, the widest it can be, and the usual width.
     pub(crate) fn pill_rest_w(&self) -> f32 {
-        if self.settings.search.collapsed { PILL_IDLE_W } else { self.pill_idle_w() }
+        if self.settings.search.collapsed { self.pill_usual_w() } else { self.pill_idle_w() }
     }
     pub(crate) fn pill_max_w_now(&self) -> f32 {
         self.pill_max_w()
     }
+    /// Its width until it is given one: with room for the shortcut at its end where that is on.
     pub(crate) fn pill_usual_w(&self) -> f32 {
-        PILL_IDLE_W
+        match (self.settings.search.look("hint") == "on", self.settings.search.look("size")) {
+            (false, _) => PILL_IDLE_W,
+            (_, "l") => 290.0,
+            _ => 250.0,
+        }
     }
 
     /// The scheme chosen for it has colors (the window's or the menus' may be Windows' own).
@@ -602,7 +607,8 @@ impl App {
             // Steps of 20, and the usual width.
             let raw = if self.snapping() && !collapse {
                 let step = (raw / 20.0).round() * 20.0;
-                if (raw - PILL_IDLE_W).abs() <= 6.0 { PILL_IDLE_W } else if (raw - step).abs() <= 4.0 { step } else { raw }
+                let usual = self.pill_usual_w();
+                if (raw - usual).abs() <= 6.0 { usual } else if (raw - step).abs() <= 4.0 { step } else { raw }
             } else {
                 raw
             };

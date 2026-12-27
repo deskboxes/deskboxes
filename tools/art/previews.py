@@ -112,6 +112,7 @@ def icons(frames):
         for group in scene["boxes"]:
             for tab in group["tabs"]:
                 names.update(tab["items"])
+        names.update(scene.get("loose", {}))
     assert "Camera" not in names, "Omit the legacy Camera icon"
     return {name: str(sources[name]) for name in sorted(names)}
 
