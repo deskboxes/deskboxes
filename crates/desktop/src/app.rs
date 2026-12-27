@@ -104,6 +104,11 @@ pub enum Behind {
 /// Whether Windows shows plain colors in place of its materials: its transparency effects are off
 /// (Settings › Personalization › Colors), or Energy saver is on.
 fn plain_glass() -> bool {
+    // (Tests: as if so, while this file is there.)
+    #[cfg(debug_assertions)]
+    if let Some(f) = std::env::var_os("DBX_PLAIN_GLASS") {
+        return std::path::Path::new(&f).exists();
+    }
     let mut ps = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
     let saving = unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut ps) }.is_ok() && ps.SystemStatusFlag == 1;
     saving || reg::get_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency") == Some(0)

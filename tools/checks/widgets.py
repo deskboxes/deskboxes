@@ -354,6 +354,37 @@ def part_boxes():
     im.save(OUT / "boxes.png")
 
 
+def part_plain():
+    """Energy saver comes on and goes: Mica and Acrylic turn into plain colors, as in Windows, and back."""
+    looks = {"Mica": (0.8, 80), "Acrylic": (0.3, 30)}
+    style = lambda o, b: {"material": "Mica", "color": None, "opacity": o, "blur": b, "title_color": None, "tab_accent": None}
+    bs = [{"id": i + 1, "rect": {"x": 24 + 360 * i, "y": 24, "w": 344, "h": 164}, "style": style(*v), "tabs": [{"id": i + 50, "title": n, "items": []}], "active_tab": 0} for i, (n, v) in enumerate(looks.items())]
+    ws = [widget(11, 24, 204, "m", "notes", note=" ", bg="glass", material="mica"), widget(12, 384, 204, "m", "notes", note=" ", bg="glass", material="acrylic")]
+    saver = OUT / f"saver-{os.getpid()}"
+    im = Image.new("RGB", (752, 3 * 392))
+    a = App(ws, boxes=bs, env={"DBX_PLAIN_GLASS": str(saver)})
+    try:
+        time.sleep(2)
+        shots = []
+        for i in range(3):
+            shots.append(a.shot().crop((0, 0, 752, 392)))
+            im.paste(shots[-1], (0, 392 * i))
+            saver.unlink() if saver.exists() else saver.touch()
+            u.SendMessageW(a.core(), 0x218, 0x8013, 0)   # (Windows takes this one only so.)
+            time.sleep(0.7)
+    finally:
+        saver.unlink(missing_ok=True)
+        a.close()
+    im.save(OUT / "plain.png")
+    at = lambda p, x, y: np.asarray(p.crop((x + 60, y + 70, x + 320, y + 150))).astype(float)
+    for x, plain in ((24, 0x20), (384, 0x2C)):
+        for y in (24, 204):
+            got = at(shots[1], x, y)
+            assert got.std() < 0.5 and abs(got.mean() - plain) < 1.5, f"not the plain color: {got.mean():.1f}, not {plain}"
+            assert np.abs(at(shots[0], x, y) - at(shots[2], x, y)).max() < 3, "not as it was once Energy saver is off"
+    assert at(shots[0], 384, 24).std() > 0.5, "Acrylic shows nothing of the wallpaper"
+
+
 def part_connect():
     """A device is clicked: it turns until it is connected, then goes to the top, with nothing skipped."""
     ds = [DEVICES[0], DEVICES[1], {"id": "3", "name": "AirPods Pro", "kind": "headphones", "connected": False, "can": True}]
