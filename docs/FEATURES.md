@@ -37,7 +37,7 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop â
 | Widget | What it shows |
 | --- | --- |
 | Clock | Digital or analog, with the date, seconds and any city's time |
-| Calendar | Today, what's coming up or the whole month, with your events (once, or every week, month or year), public holidays and week numbers |
+| Calendar | Today, the week with what's coming up, or the whole month, with your events (once, or every week, month or year), public holidays and week numbers |
 | Weather | Now, the next days and the next hours, or wind, humidity, UV and sun times, in the style of Windows' own widget or as a realistic sky with moving rain, snow and sunshine, for all weather or only for some |
 | Photos | A slideshow from a folder |
 | Stocks | Up to 8 symbols with the day's chart |

@@ -31,6 +31,9 @@ const FAR: f64 = 3.0;
 /// How long going out to the months or years (and back in) takes; a day picked; what is on it.
 const ZOOM_S: f32 = 0.333;
 const PICK_S: f32 = 0.25;
+/// The disc of a day in the medium one's week, its radius, and how high a card with an event is.
+const DAY: f32 = 14.0;
+const CARD: f32 = 44.0;
 /// How much of the header the buttons take.
 const BUTTONS: f32 = 128.0;
 
@@ -215,8 +218,10 @@ impl App {
     }
 
     pub(super) fn calendar_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        if size_of(w) != "l" {
-            return vec![];
+        match size_of(w) {
+            "l" => {}
+            "m" => return self.week_cells(rc, data::now_in("").day()).into_iter().map(|(at, z)| (at, Part::Day(z))).collect(),
+            _ => return vec![],
         }
         let ((y, m), _) = self.cal_view(w.id);
         let tw = self.win_width(&self.cal_title(w.id), Type::Strong);
@@ -419,58 +424,115 @@ impl App {
         let n = data::now_in("");
         let today = n.day();
         match size_of(w) {
-            "s" => self.cal_tile(dc, rc, look, &n, true),
-            "m" => {
-                // (On a card of its own, beside what is coming up.)
-                let day = Rect::new(rc.x + EDGE, rc.y + EDGE, 124.0, rc.h - 2.0 * EDGE);
-                // (As round as the widget, less what is between them.)
-                self.win_card_round(dc, day, (super::widget_radius(w) - EDGE).max(4.0), 0.0, look)?;
-                self.cal_tile(dc, day, look, &n, false)?;
-                self.cal_agenda(dc, Rect::new(rc.x + 156.0, rc.y, rc.w - 156.0 - EDGE, rc.h), look, today)
-            }
+            "s" => self.cal_tile(dc, rc, look, &n),
+            "m" => self.cal_week(dc, w, rc, look, &n),
             _ => self.cal_month(dc, w, rc, look, today),
         }
     }
 
-    /// Today in the middle of `at`: the weekday, the day large, the month (or today's first event).
-    fn cal_tile(&self, dc: &Dc, at: Rect, look: &Look, n: &data::Now, events: bool) -> r::R<()> {
-        let (cx, w, cy) = (at.x + at.w / 2.0, at.w - 20.0, at.bottom() - 22.0);
-        self.win_text(dc, &data::date_text(n, "dddd"), Type::Body, cx, at.y + 22.0, 0.5, w, look.fg)?;
-        self.win_text(dc, &n.d.to_string(), Type::Display, cx, at.y + at.h / 2.0, 0.5, w, look.fg)?;
-        match if events { self.day_items(n.day()).into_iter().next() } else { None } {
-            Some(it) => {
-                let t = if it.time.is_empty() { it.title } else { format!("{} {}", it.time, it.title) };
-                let tw = self.win_width(&t, Type::Caption).min(w - 9.0);
-                let x = cx - (tw + 9.0) / 2.0;
-                r::fill_round(dc, r::rect(x, cy - 6.0, 3.0, 12.0), 1.5, if it.holiday { look.red } else { look.accent })?;
-                self.win_text(dc, &t, Type::Caption, x + 9.0, cy, 0.0, tw + 1.0, look.fg2)?;
-            }
-            None => {
-                self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Caption, cx, cy, 0.5, w, look.fg2)?;
-            }
+    /// The small one: the weekday, the day large, and today's first event on a card (or the month).
+    fn cal_tile(&self, dc: &Dc, rc: Rect, look: &Look, n: &data::Now) -> r::R<()> {
+        let (cx, w) = (rc.x + rc.w / 2.0, rc.w - 2.0 * EDGE);
+        self.win_text(dc, &data::date_text(n, "dddd"), Type::Body, cx, rc.y + 24.0, 0.5, w, look.fg)?;
+        let card = Rect::new(rc.x + EDGE, rc.bottom() - EDGE - CARD, w, CARD);
+        let first = self.day_items(n.day()).into_iter().next();
+        let under = if first.is_some() { card.y } else { rc.bottom() - 34.0 };
+        self.win_text(dc, &n.d.to_string(), Type::Display, cx, (rc.y + 34.0 + under) / 2.0, 0.5, w, look.fg)?;
+        match first {
+            Some(it) => self.cal_card(dc, card, &it, &it.time, look),
+            None => self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Caption, cx, rc.bottom() - 24.0, 0.5, w, look.fg2).map(|_| ()),
         }
-        Ok(())
     }
 
-    /// The next few things coming up.
-    fn cal_agenda(&self, dc: &Dc, rc: Rect, look: &Look, today: i64) -> r::R<()> {
-        let l = self.lang;
-        self.win_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WComingUp), Type::Caption, rc.x, rc.y + HEADER / 2.0, 0.0, rc.w, look.fg2)?;
-        let items = self.upcoming(today, 3);
-        if items.is_empty() {
-            let t = deskboxes_i18n::t(l, deskboxes_i18n::S::WNothingInTheNextWeeks);
-            return self.win_lines(dc, t, rc.x, rc.y + 82.0, rc.w, 3, look.fg2);
+    /// Something on a day, as in the agenda Windows shows under its clock: a card with the accent's
+    /// line, its name, and under that when it is.
+    fn cal_card(&self, dc: &Dc, at: Rect, it: &Item, when: &str, look: &Look) -> r::R<()> {
+        self.win_card(dc, at, 0.0, look)?;
+        r::fill_round(dc, r::rect(at.x + 8.0, at.y + 8.0, 3.0, at.h - 16.0), 1.5, if it.holiday { look.red } else { look.accent })?;
+        let (x, w, mid) = (at.x + 20.0, at.w - 28.0, at.y + at.h / 2.0);
+        if when.is_empty() {
+            return self.win_text(dc, &it.title, Type::Strong, x, mid, 0.0, w, look.fg).map(|_| ());
         }
-        let mut y = rc.y + HEADER - 6.0;
-        for (z, it) in items {
-            r::fill_round(dc, r::rect(rc.x, y + 3.0, 3.0, 30.0), 1.5, if it.holiday { look.red } else { look.accent })?;
-            self.win_text(dc, &it.title, Type::Body, rc.x + 12.0, y + 10.0, 0.0, rc.w - 12.0, look.fg)?;
-            let mut when = self.when(z, today);
-            if !it.time.is_empty() {
-                when = format!("{when} · {}", it.time);
+        self.win_text(dc, &it.title, Type::Strong, x, mid - 8.0, 0.0, w, look.fg)?;
+        self.win_text(dc, when, Type::Caption, x, mid + 9.0, 0.0, w, look.fg2).map(|_| ())
+    }
+
+    /// The days of the medium one: the week today is in.
+    fn week_cells(&self, rc: Rect, today: i64) -> Vec<(Rect, i64)> {
+        let (y, m, d) = cal::date(today);
+        let from = today - i64::from((cal::weekday(y, m, d) + u32::from(self.sunday_first())) % 7);
+        let cw = (rc.w - 2.0 * EDGE) / 7.0;
+        (0..7).map(|i| (Rect::new(rc.x + EDGE + i as f32 * cw, rc.y + HEADER - 4.0, cw, 54.0), from + i)).collect()
+    }
+
+    /// The day picked in the medium one's week.
+    fn week_pick(&self, w: &Widget, today: i64) -> Option<i64> {
+        self.cal_view(w.id).1.filter(|z| self.week_cells(Rect::new(0.0, 0.0, 344.0, 164.0), today).iter().any(|c| c.1 == *z))
+    }
+
+    /// The medium one: the date, the week with today marked, and what is coming up next, or what is on
+    /// the day picked in it.
+    fn cal_week(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, n: &data::Now) -> r::R<()> {
+        let today = n.day();
+        // (No icon before it, as over the calendar under Windows' clock: it is the date itself.)
+        self.win_text(dc, &data::long_date(n), Type::Body, rc.x + EDGE, rc.y + HEADER / 2.0, 0.0, rc.w - 2.0 * EDGE, look.fg)?;
+        let sel = self.week_pick(w, today);
+        let (was, pick) = match self.wid.cal_anim.get(&w.id).and_then(|a| a.sel).filter(|_| self.moves(w)) {
+            Some((old, t0)) => (old, (t0.elapsed().as_secs_f32() / PICK_S).min(1.0)),
+            None => (sel, 1.0),
+        };
+        let red_days = on(w, "red", true);
+        for (at, z) in self.week_cells(rc, today) {
+            let (y, m, d) = cal::date(z);
+            let (cx, cy, wd) = (at.x + at.w / 2.0, at.y + 36.0, cal::weekday(y, m, d));
+            let items = self.day_items(z);
+            let red = red_days && (wd == 6 || items.iter().any(|it| it.off));
+            self.win_text(dc, &data::day_name(wd, true), Type::Caption, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { alpha(look.red, 0.85) } else { look.fg2 })?;
+            let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
+            let picked = if sel == Some(z) { ease_out(pick) } else if was == Some(z) { 1.0 - ease_out(pick) } else { 0.0 };
+            if z == today {
+                disc(DAY, look.accent)?;
+            } else {
+                disc(DAY, alpha(look.fg, (0.13 * picked).max(0.06 * self.widget_hot(w.id, Part::Day(z)))))?;
             }
-            self.win_text(dc, &when, Type::Caption, rc.x + 12.0, y + 27.0, 0.0, rc.w - 12.0, look.fg2)?;
-            y += 37.0;
+            let ink = if z == today { look.on_accent } else if red { look.red } else { look.fg };
+            self.text(dc, &d.to_string(), Face::Text, 14.0, if z == today { 600 } else { 400 }, cx, cy + 5.0, 0.5, at.w, ink)?;
+            // (What is on it: a dot, as in the month. Today's is on a card already.)
+            if let Some(it) = items.iter().find(|it| !it.holiday).or(items.first()).filter(|_| z != today) {
+                r::fill_round(dc, r::rect(cx - 2.0, cy + DAY - 5.0, 4.0, 4.0), 2.0, if it.holiday { look.red } else { look.accent })?;
+            }
+        }
+        let at = Rect::new(rc.x + EDGE, rc.bottom() - EDGE - CARD, rc.w - 2.0 * EDGE, CARD);
+        if pick >= 1.0 || was == sel {
+            return self.cal_cards(dc, at, look, sel, today);
+        }
+        // (The ones before go up as the picked day's come.)
+        let was = was.filter(|z| (today - 6..today + 7).contains(z));
+        self.coming_in(dc, at, 1.0 - ease_out(pick / 0.34), 0.0, -8.0, || self.cal_cards(dc, at, look, was, today))?;
+        self.coming_in(dc, at, ease_out((pick - 0.3) / 0.7), 0.0, 9.0, || self.cal_cards(dc, at, look, sel, today))
+    }
+
+    /// Two cards beside each other, or one as wide: what is next, or what is on day `sel`.
+    fn cal_cards(&self, dc: &Dc, at: Rect, look: &Look, sel: Option<i64>, today: i64) -> r::R<()> {
+        use deskboxes_i18n::{t, S};
+        let mut items = match sel {
+            Some(z) => self.day_items(z).into_iter().map(|it| (z, it)).collect(),
+            None => self.upcoming(today, 2),
+        };
+        let more = items.len().saturating_sub(2);
+        items.truncate(2);
+        if items.is_empty() {
+            self.win_card(dc, at, 0.0, look)?;
+            let said = if sel.is_some() { S::WNoEvents } else { S::WNoUpcomingEvents };
+            return self.win_text(dc, t(self.lang, said), Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w - 16.0, look.fg2).map(|_| ());
+        }
+        let wide = if items.len() == 1 { at.w } else { (at.w - 4.0) / 2.0 };
+        for (i, (z, it)) in items.iter().enumerate() {
+            // (A picked day is marked above: only the time.)
+            let day = if sel.is_some() { String::new() } else { self.when(*z, today) };
+            let more = if i == 1 && more > 0 { format!("+{more}") } else { String::new() };
+            let when = [(day, ""), (it.time.clone(), " · "), (more, "  ")].into_iter().filter(|p| !p.0.is_empty()).fold(String::new(), |all, (s, gap)| if all.is_empty() { s } else { all + gap + &s });
+            self.cal_card(dc, Rect::new(at.x + i as f32 * (wide + 4.0), at.y, wide, at.h), it, &when, look)?;
         }
         Ok(())
     }
