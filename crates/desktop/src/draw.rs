@@ -1974,15 +1974,32 @@ impl App {
             }
         }
         if page && !flat && body.bottom() > edge_y + 0.5 {
-            // One line between title and page, over the open tab.
+            // One line between title and page, over the open tab. (Not under the others with a color: they
+            // stand on the page, as in Windows Terminal.)
             let (x0, x1, y) = (body.x, body.right(), edge_y - 0.5);
-            match open_tab.filter(|_| joined >= 1.0) {
+            let edge = match open_tab.filter(|_| joined >= 1.0) {
                 Some(t) => {
                     let at = Rect::new(t.x - 0.5, t.y - 0.5, t.w + 1.0, y - t.y + 0.5);
-                    dc.stroke(r::Shape::Path(gfx::page_edge(fac, x0, x1, at, shape_top + 0.5, (foot - 0.5).max(0.0))?), card_edge, 1.0, None)?;
+                    Some(gfx::page_edge(fac, x0, x1, at, shape_top + 0.5, (foot - 0.5).max(0.0))?)
                 }
-                None => r::fill_rect(dc, rf(Rect::new(x0, y - 0.5, x1 - x0, 1.0)), card_edge)?,
+                None => None,
+            };
+            let line = |clip: Rect| -> r::R<()> {
+                r::push_clip(dc, rf(clip));
+                let res = match &edge {
+                    Some(p) => dc.stroke(r::Shape::Path(p.clone()), card_edge, 1.0, None),
+                    None => r::fill_rect(dc, rf(Rect::new(x0, y - 0.5, x1 - x0, 1.0)), card_edge),
+                };
+                r::pop_clip(dc);
+                res
+            };
+            line(Rect::new(x0, body.y, x1 - x0, edge_y - 1.0 - body.y))?;
+            let mut x = x0;
+            for t in (0..n).filter(|i| *i != b.active_tab && !line_tabs && tab_color(*i).is_some()).filter_map(|i| hl.tabs.get(i)).filter(|t| t.w > 4.0) {
+                line(Rect::new(x, edge_y - 1.0, (t.x + 1.0 - x).max(0.0), 1.0))?;
+                x = t.right() - 1.0;
             }
+            line(Rect::new(x, edge_y - 1.0, (x1 - x).max(0.0), 1.0))?;
         }
         if header_layer {
             r::pop_layer(dc);
@@ -2059,9 +2076,10 @@ impl App {
             if let Some(c) = open_color.filter(|_| filled) {
                 tab_bg = mix(tab_bg, c, c.a);
             }
-            // (Down to the page's line, not over it. Two colors beside each other: a little apart.)
+            // (Down to the page's line, not over it; one with a color down to the page. Two colors beside each
+            // other: a little apart.)
             let shape = |apart: f32| {
-                let to = if page && joined >= 1.0 { edge_y - 1.0 } else if joined >= 1.0 { edge_y } else { tr.bottom() };
+                let to = if page && joined >= 1.0 && tc.is_none() { edge_y - 1.0 } else if joined >= 1.0 { edge_y } else { tr.bottom() };
                 let at = Rect::new(tr.x + apart, tr.y, (tr.w - 2.0 * apart).max(0.0), to - tr.y);
                 gfx::tab_beside(fac, at, shape_top, shape_bottom, open_tab.map(|t| (t, shape_top, shape_bottom, foot)))
             };
