@@ -65,14 +65,14 @@ def lp(x, y):
 class App:
     """The app on a page of `widgets`."""
 
-    def __init__(self, widgets, settings=None, light=False, env=None, args=()):
+    def __init__(self, widgets, settings=None, light=False, env=None, args=(), boxes=()):
         self.prof = Path(tempfile.mkdtemp(prefix="dbx-widgets-"))
         (self.prof / "files").mkdir()
         (self.prof / "files/a.txt").write_text("x")
         s = {"language": "en", "update": {"auto": False}, "setup_offered": True, "welcomed": True, **(settings or {})}
         (self.prof / "settings.json").write_text(json.dumps(s), encoding="utf8")
         (self.prof / "layouts").mkdir()
-        m = {"boxes": [], "widgets": list(widgets), "loose": {}, "next_id": 100}
+        m = {"boxes": list(boxes), "widgets": list(widgets), "loose": {}, "next_id": 100}
         (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
         env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
         self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched", *args], env)
@@ -317,6 +317,41 @@ def part_glass():
         finally:
             a.close()
     im.save(OUT / "glass.png")
+
+
+def part_boxes():
+    """A box of Mica or Acrylic is made of the same as a widget; one that blends in is so again where the pointer is."""
+    looks = {"Mica": (0.8, 80), "Acrylic": (0.3, 30), "Custom": (0.6, 60)}
+
+    def box(id, x, y, look, blend=""):
+        o, b = looks[look]
+        style = {"material": "Mica", "color": None, "opacity": o, "blur": b, "title_color": None, "tab_accent": None}
+        return {"id": id, "rect": {"x": x, "y": y, "w": 344, "h": 164}, "style": style, "tabs": [{"id": id + 50, "title": look, "items": []}], "active_tab": 0, "blend": blend}
+
+    bs = [box(1, 24, 24, "Mica"), box(2, 384, 24, "Acrylic"), box(3, 744, 24, "Custom"), box(4, 24, 384, "Mica", "on"), box(5, 384, 384, "Acrylic", "on")]
+    ws = [widget(11, 24, 204, "m", "notes", note=" ", bg="glass", material="mica"), widget(12, 384, 204, "m", "notes", note=" ", bg="glass", material="acrylic")]
+    im = Image.new("RGB", (1112, 2 * 572))
+    for i, light in enumerate((False, True)):
+        a = App(ws, light=light, boxes=bs)
+        try:
+            time.sleep(2)
+            shot = a.shot().crop((0, 0, 1112, 572))
+            a.mouse(0x200, 180, 500)
+            time.sleep(0.8)
+            on = a.shot().crop((0, 0, 1112, 572))
+            im.paste(on, (0, i * 572))
+        finally:
+            a.close()
+        # (Without a title, a line or a word in it.)
+        color = lambda p, x, y: np.asarray(p.crop((x + 100, y + 100, x + 300, y + 150))).astype(float).mean(axis=(0, 1))
+        off = lambda p, q: float(np.abs(p - q).max())
+        assert off(color(on, 24, 24), color(on, 24, 204)) < 3, "Mica is another in a box than in a widget"
+        assert off(color(on, 24, 24), color(on, 24, 384)) < 3, "the box pointed at is not Mica"
+        assert off(color(shot, 24, 24), color(shot, 24, 384)) > 3, "the box does not blend in"
+        assert off(color(on, 744, 24), color(on, 24, 24)) > 3, "Custom looks as Mica"
+        flat = lambda x: np.asarray(on.crop((x + 40, 74, x + 300, 174))).astype(float).std(axis=(0, 1)).max()
+        assert flat(24) < 2, "shapes of the wallpaper show through Mica"
+    im.save(OUT / "boxes.png")
 
 
 def part_connect():

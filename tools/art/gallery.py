@@ -77,7 +77,7 @@ def scene(kind, light, t=0.0, opts=None, picture=None, **more):
     widgets = []
     for i, (at, own) in enumerate(places):
         rect = {k: at[k] for k in "xywh"}
-        widgets.append({"id": 301 + i, "kind": kind, "rect": rect, "size": at["size"], "opts": {k: words(v) for k, v in {"bg": "glass", "blur": "40", **own, **((opts or {}) if i == 0 else {})}.items()}, "locked": False})
+        widgets.append({"id": 301 + i, "kind": kind, "rect": rect, "size": at["size"], "opts": {k: words(v) for k, v in {"bg": "glass", "material": "mica", **own, **((opts or {}) if i == 0 else {})}.items()}, "locked": False})
     if kind in PICTURES:
         picture = photo(picture or PICTURES[kind][int(light)])
     return dict(wall=photo(walls[int(light)]), boxes=[], widgets=widgets, zoom=places[0][0]["zoom"], accent=accent[int(light)], gallery=True, t=t, picture=picture or "", **more)
@@ -168,16 +168,16 @@ def story(kind, light, f):
 # Where a clip has a pointer (`previews.follow`): at rest, then (frame it arrives, place, frames it
 # clicks, frame it leaves); the places on the 640 x 360 of the picture.
 POINTERS = {
-    "todo": ((130, 300), [(34, (85, 200), [41], 56), (79, (85, 255), [87], 104)]),
-    "bluetooth": ((560, 330), [(40, (330, 236), [60], 84)]),
-    "media": ((560, 320), [(48, (510, 259), [56], 74)]),
+    "todo": ((130, 300), [(34, (83, 206), [41], 56), (79, (83, 259), [87], 104)]),
+    "bluetooth": ((560, 330), [(40, (330, 259), [60], 84)]),
+    "media": ((560, 320), [(48, (507, 260), [56], 74)]),
 }
 
 
 def drag(im, f):
     """The pointer that moves the sliders of Quick controls."""
-    x = lambda percent: 94 + 452 * percent / 100
-    place = p.path(f, [(0, x(64) + 60, 175), (24, x(64), 130), (32, x(64), 130), (58, x(30), 130), (66, x(30), 130), (80, x(38), 216), (88, x(38), 216), (114, x(85), 216), (122, x(85), 216), (140, x(85) + 40, 262)])
+    x, sound, light = lambda percent: 153 + 322 * percent / 100, 133, 203
+    place = p.path(f, [(0, x(64) + 60, 175), (24, x(64), sound), (32, x(64), sound), (58, x(30), sound), (66, x(30), sound), (80, x(38), light), (88, x(38), light), (114, x(85), light), (122, x(85), light), (140, x(85) + 40, 262)])
     held = 27 <= f < 63 or 84 <= f < 119
     return p.mix(im, p.cursor(im, place, held=held), p.at(f, 10, 6) - p.at(f, 124, 8))
 

@@ -88,8 +88,8 @@ One-command fixture session (window mode, your own desktop untouched):
 ```
 
 Widgets in motion (`tools/checks/widgets.py`): the Bluetooth widget in all sizes, a device that connects,
-Quick controls in all sizes and as it is used, Mica and Acrylic from the compositor, and the light on a song's
-words, photographed as often as it goes on a desktop nobody sees. Look at the pictures in
+Quick controls in all sizes and as it is used, Mica and Acrylic of boxes and widgets, what changes where the pointer
+is, long lists as they scroll, and the light on a song's words, photographed as often as it goes on a desktop nobody sees. Look at the pictures in
 `%TEMP%\deskboxes-widgets`.
 
 ```powershell
@@ -591,12 +591,16 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      number). Small and medium have no such switch, and no option changes a widget's size. Off: nothing is asked.
      Word by word: each word fills as it is sung, on a widget without a background too; skip far in the song: the
      words scroll all the way and the button stays on pause; click a line: the song goes on from there.
-109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme. A widget that is Mica looks as
-     Windows' Settings does beside it; it is a plain color with Windows' transparency effects off (at once) and
+109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme. A box or widget that is Mica
+     looks as Windows' Settings does beside it; it is a plain color with Windows' transparency effects off (at once) and
      with Energy saver on. Over a live wallpaper Acrylic moves with it, and Mica stays. In the sidebar the widgets
-     are cards. In a widget's settings Transparency and Background blur show only for Custom.
+     are cards. In the settings of a widget, of a box and of all boxes, Transparency and
+     Background blur show only for Custom. A box that blends into the wallpaper is its material again when pointed at.
 110. Quick controls in each size, with two sound outputs or more: the row with the output's name opens the list, the
      arrow closes it (large: the list always shows); another one chosen plays at once and has the line before it, in
      Windows' sound settings too; unplug a headset with the list open. The speaker mutes, its waves follow the
      volume. A USB drive plugged in has a row with a button to eject it. The moon turns Windows, the taskbar and Deskboxes
      dark and light, and is lit in dark mode.
+111. Every widget in its three sizes, in both languages and themes, beside Windows' own widgets board (Win+W): no title
+     or number cut off that has room, text no smaller than Windows' smallest, rows of a list lined up with the header.
+     Now playing's buttons have no pill until **Playback button style** is Grouped or Individual buttons.

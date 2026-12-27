@@ -1368,7 +1368,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("boxOriginal", s("Style colors", "Kolory stylu")),
         ("colorPalette", s("Color palette", "Paleta kolorów")),
         ("boxTitleGroup", s("Title bar and text", "Pasek tytułu i tekst")),
-        ("boxSurfaceGroup", s("Transparency, blur and borders", "Przezroczystość, rozmycie i obramowanie")),
+        ("boxSurfaceGroup", s("Background and border", "Tło i obramowanie")),
         ("boxControlsGroup", s("Buttons and visibility", "Przyciski i widoczność")),
         ("boxReset", s("Reset default box looks", "Przywróć domyślny wygląd pól")),
         ("boxResetDesc", s("Restore the original defaults, tab style and title bar settings", "Przywróć początkowe ustawienia wyglądu pól, kart i paska tytułu")),

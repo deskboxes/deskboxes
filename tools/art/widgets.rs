@@ -23,7 +23,7 @@ impl App {
         self.wid.shown.borrow_mut().clear();
         self.wid.anims.borrow_mut().clear();
         self.wid.ai = ai::State::sample([num("a", 42.0), num("b", 28.0), num("c", 17.0), num("d", 61.0)]);
-        self.wid.controls = controls::State::sample(num("volume", 64.0) as u8, num("brightness", 38.0) as u8);
+        self.wid.controls = controls::State::sample(num("volume", 64.0) as u8, num("brightness", 38.0) as u8, [word("Headphones", "Słuchawki"), word("Desk speaker", "Głośnik")]);
         self.wid.bluetooth = bluetooth::State::sample([word("Headphones", "Słuchawki"), word("Mouse", "Mysz"), word("Desk speaker", "Głośnik")], num("asked", -1.0), num("there", -1.0));
         self.wid.screentime = screentime::State::sample(num("grown", 1.0));
         self.wid.github = github::State::sample(num("grown", 1.0), [word("Snap boxes to the grid", "Przyciąganie pól do siatki"), word("Release 2.4", "Wydanie 2.4")]);

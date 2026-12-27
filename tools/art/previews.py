@@ -372,7 +372,7 @@ def scenes(light):
                     "kind": kind,
                     "rect": {"x": x, "y": y, "w": 164, "h": 164},
                     "size": "s",
-                    "opts": {"bg": "glass"},
+                    "opts": {"bg": "glass", "material": "mica"},
                     "locked": False,
                 }
             )
