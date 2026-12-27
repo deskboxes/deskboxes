@@ -307,15 +307,16 @@ impl App {
         Ok(())
     }
 
-    /// An item of WinUI's SelectorBar, `at` its whole place: its name, and the line under the chosen
-    /// one, grown by `part`.
-    pub(crate) fn win_selector(&self, dc: &Dc, text: &str, at: Rect, hot: bool, chosen: bool, part: f32, look: &Look) -> r::R<()> {
-        self.win_text(dc, text, Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w, if hot { look.fg2 } else { look.fg })?;
+    /// A filter of Windows Search: a pill, `at` its place; the chosen one in the accent color, coming in by `part`.
+    pub(crate) fn win_pill(&self, dc: &Dc, text: &str, at: Rect, hot: bool, chosen: bool, part: f32, look: &Look) -> r::R<()> {
+        let (light, rad, hot) = (look.light, at.h / 2.0, f32::from(hot));
+        r::fill_round(dc, super::rf(at), rad, control(light, hot))?;
+        r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, on(light, (255, 0.071), (0, 0.078)), 1.0)?;
         if chosen {
-            let w = 4.0 + 12.0 * part;
-            r::fill_round(dc, r::rect(at.x + (at.w - w) / 2.0, at.bottom() - 3.0, w, 3.0), 1.5, look.accent)?;
+            r::fill_round(dc, super::rf(at), rad, alpha(look.accent, (1.0 - 0.1 * hot) * part))?;
         }
-        Ok(())
+        let ink = if chosen && part > 0.5 { look.on_accent } else { look.fg };
+        self.win_text(dc, text, Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w, ink).map(|_| ())
     }
 
     /// How wide a button with `text` on it is.

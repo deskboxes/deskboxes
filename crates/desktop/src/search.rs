@@ -74,7 +74,10 @@ const PANEL_TEXT: f32 = 17.0;
 const PANEL_END: f32 = 13.0;
 const PANEL_ROW: f32 = 5.0;
 const HEAD_H: f32 = 32.0;
-const CHIPS_H: f32 = 47.0;
+const CHIPS_H: f32 = 42.0;
+/// A filter's height, and the room between two.
+const CHIP_H: f32 = 28.0;
+const CHIP_GAP: f32 = 4.0;
 const ROW_H: f32 = 40.0;
 /// The buttons under the list, and the room around them.
 const FOOT_H: f32 = 60.0;
@@ -1680,16 +1683,16 @@ impl App {
         y += HEAD_H;
         let mut chips = vec![];
         if chips_on {
-            let mut cx = x + PANEL_ROW;
+            let mut cx = x + PANEL_END;
             let all = std::iter::once((None, 0)).chain(self.search.chips.iter().map(|(c, n)| (Some(*c), *n)));
             for (cat, n) in all {
                 let text = self.chip_text(cat, n);
                 let cw = (self.win_width(&text, Type::Body) + 24.0).ceil();
-                if cx + cw > frame.right() - PANEL_ROW {
+                if cx + cw > frame.right() - PANEL_END {
                     break;
                 }
-                chips.push((cat, text, Rect::new(cx, y, cw, CHIPS_H)));
-                cx += cw;
+                chips.push((cat, text, Rect::new(cx, y + 6.0, cw, CHIP_H)));
+                cx += cw + CHIP_GAP;
             }
         }
         y += under_head;
@@ -2077,7 +2080,7 @@ impl App {
         // Type filters.
         let grown = crate::widgets::win::fast_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);
         for (cat, text, cr) in &pl.chips {
-            self.win_selector(dc, text, o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat, grown, look)?;
+            self.win_pill(dc, text, o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat, grown, look)?;
         }
         // The list.
         if let Some(lr) = pl.list.map(o) {
