@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "deskboxes"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-core",
  "deskboxes-fuzz",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-core"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-fuzz",
  "serde",
@@ -32,18 +32,18 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-fuzz"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "deskboxes-i18n"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 
 [[package]]
 name = "deskboxes-ipc"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "log",
  "serde_json",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-menuext"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-i18n",
  "deskboxes-shell",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-render"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-core",
  "log",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-setup"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-fuzz",
  "deskboxes-i18n",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-shell"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-core",
  "deskboxes-fuzz",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "deskboxes-watchdog"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "deskboxes-fuzz",
  "deskboxes-shell",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "fixture-gen"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "serde_json",
  "windows",
@@ -136,7 +136,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "menu-command"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "windows",
  "windows-core",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "run-as-user"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "windows",
 ]
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "spike-desktop-layer"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "windows",
  "windows-core",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "spike-explorer-command"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "windows",
  "windows-core",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "spike-hide-icons"
-version = "0.3.0-beta.3"
+version = "0.3.0-beta.4"
 dependencies = [
  "windows",
  "windows-core",
