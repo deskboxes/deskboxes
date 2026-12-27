@@ -2126,7 +2126,7 @@ impl App {
                 c.a *= visible;
                 let shade = crate::iconfx::blend_shadow(tab_bg, fade);
                 if shadow {
-                    r::draw_text(dc, &l, x, y + 1.0, Color { a: 0.45 * c.a * shade.a, ..shade })?;
+                    r::draw_text_shadow(dc, &l, x, y + 1.0, Color { a: 0.45 * c.a * shade.a, ..shade })?;
                 }
                 if light_titles && light {
                     r::draw_text_soft_color(dc, &l, x, y, c, shade)?;

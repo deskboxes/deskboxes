@@ -410,7 +410,7 @@ enum What {
     Stroke(Shape, Paint, f32, Option<ID2D1StrokeStyle>),
     Masked { mask: Bitmap, dst: RectF, src: Option<RectF>, paint: Paint },
     Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32 },
-    Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>> },
+    Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>>, shadow: bool },
     /// Recorded drawing over soft dark shadows of itself.
     Shadowed(ID2D1CommandList),
     /// What is behind the window shows here, blurred by this much (DIPs; none: as it is), or as a
@@ -663,7 +663,16 @@ impl Dc {
         if paint.clear() && recolored.is_none() {
             return Ok(());
         }
-        self.draw(What::Text { l: l.clone(), x, y, paint, clear_type, recolored })
+        self.draw(What::Text { l: l.clone(), x, y, paint, clear_type, recolored, shadow: false })
+    }
+
+    /// Text in `c` alone, its emoji too: a shadow under the text itself, where those have their own colors.
+    pub fn text_shadow(&self, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+        let paint = Paint::from(c);
+        if paint.clear() {
+            return Ok(());
+        }
+        self.draw(What::Text { l: l.clone(), x, y, paint, clear_type: false, recolored: None, shadow: true })
     }
 
     /// Recorded drawing (`Gpu::recorded`) over soft dark shadows of itself.
@@ -735,8 +744,8 @@ impl What {
                     None => h,
                 }
             }
-            What::Text { l, x, y, paint, clear_type, recolored } => {
-                let h = paint.hash(h.u(4).u(l.as_raw() as u64).f(*x).f(*y)).u(*clear_type as u64);
+            What::Text { l, x, y, paint, clear_type, recolored, shadow } => {
+                let h = paint.hash(h.u(4).u(l.as_raw() as u64).f(*x).f(*y)).u(*clear_type as u64 | (*shadow as u64) << 1);
                 match recolored {
                     Some(r) => r.groups.iter().fold(h, |h, (color, ranges)| {
                         ranges.iter().fold(h.color(*color), |h, (a, n)| h.u(*a as u64).u(*n as u64))
@@ -837,7 +846,7 @@ impl What {
                     };
                     dc.DrawBitmap(b, Some(dst), *alpha, mode, src.as_ref().map(|s| s as *const _), None);
                 }
-                What::Text { l, x, y, paint, clear_type, recolored } => {
+                What::Text { l, x, y, paint, clear_type, recolored, shadow } => {
                     let mode = |ct: bool| if ct { D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE };
                     let mut found = None;
                     match st {
@@ -863,7 +872,7 @@ impl What {
                             }
                         }
                         let b = paint.brush(dc)?;
-                        dc.DrawTextLayout(Vector2 { X: *x, Y: *y }, l, &b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                        dc.DrawTextLayout(Vector2 { X: *x, Y: *y }, l, &b, if *shadow { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT });
                         Ok(())
                     })();
                     if tinted {

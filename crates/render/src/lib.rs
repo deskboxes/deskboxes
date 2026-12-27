@@ -1006,6 +1006,11 @@ pub fn draw_text(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
     dc.text(l, x, y, c, false, None)
 }
 
+/// A shadow under text that `draw_text` then draws: emoji have no colors of their own in it.
+pub fn draw_text_shadow(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
+    dc.text_shadow(l, x, y, c)
+}
+
 /// Text with ClearType (colored subpixel edges), as Explorer draws desktop labels. Only over
 /// opaque pixels (the wallpaper or a box we drew): ClearType needs to know the background.
 pub fn draw_text_cleartype(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
@@ -1018,8 +1023,8 @@ pub fn draw_text_shadowed(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> 
 }
 
 pub fn draw_text_with_shadow(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color, shadow: Color) -> R<()> {
-    draw_text(dc, l, x + 1.0, y + 1.0, Color { a: 0.75 * shadow.a, ..shadow })?;
-    draw_text(dc, l, x, y + 0.5, Color { a: 0.35 * shadow.a, ..shadow })?;
+    draw_text_shadow(dc, l, x + 1.0, y + 1.0, Color { a: 0.75 * shadow.a, ..shadow })?;
+    draw_text_shadow(dc, l, x, y + 0.5, Color { a: 0.35 * shadow.a, ..shadow })?;
     draw_text(dc, l, x, y, c)
 }
 
@@ -1032,7 +1037,7 @@ pub fn draw_text_soft_color(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color, s
     for (rad, a) in [(2.6f32, 0.028f32), (1.7, 0.05), (0.8, 0.08)] {
         for k in 0..8 {
             let t = k as f32 * std::f32::consts::FRAC_PI_4;
-            draw_text(dc, l, x + rad * t.cos(), y + 0.8 + rad * t.sin(), Color { a: a * c.a * shadow.a, ..shadow })?;
+            draw_text_shadow(dc, l, x + rad * t.cos(), y + 0.8 + rad * t.sin(), Color { a: a * c.a * shadow.a, ..shadow })?;
         }
     }
     draw_text(dc, l, x, y, c)
