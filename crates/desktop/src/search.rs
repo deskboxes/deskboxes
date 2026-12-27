@@ -18,6 +18,7 @@ mod motion;
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::moving::Moved;
 use crate::textedit::TextEdit;
+use crate::widgets::win::{BoxLine, Type};
 use crate::appearance::{glass_alpha, ink, mix, readable};
 use deskboxes_core::find::{Folded, Query, Scratch};
 use deskboxes_core::*;
@@ -38,9 +39,12 @@ const PILL_ANIM_S: f32 = 0.16;
 const PILL_FADE_S: f32 = 0.12;
 /// Non-matching icons fading out, s.
 const DIM_S: f32 = 0.15;
-/// Its height at the usual size (Settings › Search › Size: 30, 34, 42).
-const PILL_H: f32 = 34.0;
-const PILL_IDLE_W: f32 = 210.0;
+/// Its height at the usual size, a text box's of Windows (Settings › Search › Size: 28, 32, 40).
+const PILL_H: f32 = 32.0;
+const PILL_IDLE_W: f32 = 220.0;
+/// The button at its end (the magnifier), and the room beside that.
+const PILL_BTN: f32 = 32.0;
+const PILL_BTN_EDGE: f32 = 4.0;
 /// Narrowest the pill can be dragged; dragged narrower than `PILL_COLLAPSE_W`, it becomes a
 /// round magnifier (and wider again, a field).
 const PILL_MIN_W: f32 = 120.0;
@@ -52,18 +56,30 @@ const PILL_EDGE: f32 = 5.0;
 const PILL_PRESS: i8 = 2;
 /// How strongly non-matches show while searching.
 const DIM_ALPHA: f32 = 0.22;
-/// The quiet pill's opacity.
-const IDLE_ALPHA: f32 = 0.62;
+/// How much the quiet field shows.
+const IDLE_ALPHA: f32 = 1.0;
 /// The panel sliding out of the field (and back), s; "Hide the others" fading, s.
-const PANEL_S: f32 = 0.16;
+const PANEL_S: f32 = 0.25;
 const HIDE_S: f32 = 0.16;
+/// The line under a chosen filter growing, s.
+const FILTER_S: f32 = 0.25;
 const PANEL_GAP: f32 = 8.0;
-const PANEL_PAD: f32 = 8.0;
-const PANEL_R: f32 = 12.0;
+// The list of what was found, as a flyout of WinUI's with its controls in it, line in and all.
+/// Its corners (`OverlayCornerRadius`), the most they are rounded, and the room above its head.
+const PANEL_R: f32 = 8.0;
+const PANEL_R_MAX: f32 = 16.0;
+const PANEL_TOP: f32 = 13.0;
+/// From its sides to its text, to what ends it at the right, and to a row's background.
+const PANEL_TEXT: f32 = 17.0;
+const PANEL_END: f32 = 13.0;
+const PANEL_ROW: f32 = 5.0;
 const HEAD_H: f32 = 32.0;
-const CHIPS_H: f32 = 34.0;
+const CHIPS_H: f32 = 47.0;
 const ROW_H: f32 = 40.0;
-const FOOT_H: f32 = 42.0;
+/// The buttons under the list, and the room around them.
+const FOOT_H: f32 = 60.0;
+const FOOT_TOP: f32 = 12.0;
+const FOOT_BTN: f32 = 32.0;
 const MAX_ROWS: usize = 7;
 
 /// The type filters: the sorting rules' category and its name.
@@ -192,6 +208,8 @@ pub struct Search {
     pub pick_cur: usize,
     /// "Hide the others" turned on or off; since when (fading).
     pub hide_t: Instant,
+    /// The type filter was changed (the line under it grows).
+    pub filter_t: Instant,
     /// Filtering applied to the current match set, before the next edit.
     hiding: bool,
     motion: Option<motion::Motion>,
@@ -251,6 +269,7 @@ impl Default for Search {
             picking: false,
             pick_cur: 0,
             hide_t: past,
+            filter_t: past,
             hiding: false,
             motion: None,
             query: Query::default(),
@@ -278,11 +297,13 @@ pub(crate) struct PillLook {
     pub opacity: f32,
     /// How much it shows at rest.
     pub rest: f32,
-    /// Its corners: 0 square, 1 round ends.
-    pub round: f32,
+    /// Its corners, DIPs.
+    pub radius: f32,
     pub blur: bool,
     pub shadow: bool,
     pub outline: Option<(Color, f32)>,
+    /// `outline` is what Windows' own have.
+    pub usual_line: bool,
 }
 
 impl PillLook {
@@ -300,10 +321,11 @@ impl PillLook {
             made: None,
             opacity: if light { 0.92 } else { 0.88 },
             rest: IDLE_ALPHA,
-            round: 1.0,
+            radius: 4.0,
             blur: true,
             shadow: true,
             outline: None,
+            usual_line: true,
         }
     }
 
@@ -328,14 +350,18 @@ impl PillLook {
         self
     }
 
-    /// Its text color at alpha `a`.
-    fn text(&self, a: f32) -> Color {
-        Color { a: self.fg.a * a, ..self.fg }
+    /// Its colors for WinUI's controls: Windows' own, unless a scheme or what is behind it takes others.
+    fn controls(&self) -> crate::widgets::Look {
+        let dark_text = self.fg.r + self.fg.g + self.fg.b < 1.5;
+        crate::widgets::controls_look(dark_text, self.bg, self.fg, self.accent, self.on_accent, self.scheme || dark_text != self.light)
     }
 
-    /// A faint fill of the text's color (hover, chips, secondary buttons).
-    fn soft(&self, a: f32) -> Color {
-        Color { a: a * if self.light { 1.0 } else { 1.1 }, ..self.fg }
+    fn line(&self) -> BoxLine {
+        match self.outline {
+            Some((_, w)) if self.usual_line => BoxLine::Usual(w),
+            Some((c, w)) => BoxLine::Own(c, w),
+            None => BoxLine::None,
+        }
     }
 }
 
@@ -353,6 +379,15 @@ fn rf(x: Rect) -> RectF {
         right: x.right(),
         bottom: x.bottom(),
     }
+}
+
+/// The shadow of a flyout, `size` wide: in steps too small to be seen one by one.
+fn soft_shadow(dc: &Dc, at: Rect, rad: f32, size: usize, a: f32) -> r::R<()> {
+    for i in 1..=size {
+        let (spread, k) = (i as f32, 1.0 - i as f32 / (size + 1) as f32);
+        r::fill_round(dc, rf(at.offset(0.0, spread * 0.4).inflate(spread)), rad + spread, rgba(0, 0, 0, 0.36 / size as f32 * k * a))?;
+    }
+    Ok(())
 }
 
 /// From `from` to 1 over `s` seconds since `t0` (`on`), or back to 0.
@@ -417,8 +452,8 @@ impl App {
     pub(crate) fn pill_usual_w(&self) -> f32 {
         match (self.settings.search.look("hint") == "on", self.settings.search.look("size")) {
             (false, _) => PILL_IDLE_W,
-            (_, "l") => 290.0,
-            _ => 250.0,
+            (_, "l") => 300.0,
+            _ => 270.0,
         }
     }
 
@@ -438,8 +473,8 @@ impl App {
     /// Its height (Settings › Search › Size).
     pub(crate) fn pill_h(&self) -> f32 {
         match self.settings.search.look("size") {
-            "s" => 30.0,
-            "l" => 42.0,
+            "s" => 28.0,
+            "l" => 40.0,
             _ => PILL_H,
         }
     }
@@ -453,9 +488,15 @@ impl App {
         }
     }
 
-    /// Where its words start: past the magnifier.
+    /// Where its words start.
     fn pill_text_x(&self) -> f32 {
-        self.pill_h() + 4.0
+        11.0
+    }
+
+    /// The magnifier's place at its end.
+    fn pill_glyph_rect(&self) -> Rect {
+        let p = self.pill_rect();
+        Rect::new(p.right() - PILL_BTN_EDGE - PILL_BTN, p.y + 2.0, PILL_BTN, p.h - 4.0)
     }
 
     fn pill_max_w(&self) -> f32 {
@@ -702,9 +743,8 @@ impl App {
     }
 
     pub(crate) fn pill_clear_rect(&self) -> Rect {
-        let p = self.pill_rect();
-        let h = (p.h - 10.0).max(20.0);
-        Rect::new(p.right() - 6.0 - h.max(26.0), p.y + (p.h - h) / 2.0, h.max(26.0), h)
+        // (Before the magnifier, as in WinUI's AutoSuggestBox.)
+        self.pill_glyph_rect().offset(-PILL_BTN, 0.0)
     }
 
     /// The magnifier in a box's title (left of the other buttons); while the pointer is on it, it opens into a
@@ -1317,7 +1357,7 @@ impl App {
         let x = p.x + self.pill_text_x();
         let text = if self.search.scope.is_none() { self.search_query() } else { String::new() };
         let l = self.gpu.label(self.pill_tf(), &text, 10_000.0, 20.0, 1, false).ok()?;
-        let room = p.right() - x - 80.0;
+        let room = p.right() - x - 2.0 * PILL_BTN - 72.0;
         let w = r::text_width(&l);
         let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
         let x = if w > room { x - (cx - room + 4.0).max(0.0) } else { x };
@@ -1382,7 +1422,8 @@ impl App {
             lk = PillLook { made: Some(m), bg: m.plain(), opacity: if mica { 1.0 } else { 0.85 }, blur: !mica, ..lk };
         }
         lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
-        lk.round = s.look_num("round", 1.0, 0.0, 1.0);
+        lk.radius = s.look_num("radius", lk.radius, 0.0, SEARCH_RADIUS_MAX);
+        lk.usual_line = s.look("outline").is_empty();
         lk.shadow = s.look("shadow") != "off";
         let w = s.look_num("outlineW", 1.0, 0.5, 4.0);
         let accent = lk.border.unwrap_or(lk.accent);
@@ -1397,12 +1438,11 @@ impl App {
         lk
     }
 
-    fn draw_query(&self, dc: &Dc, l: &r::TextLayout, x: f32, y: f32, h: f32, fg: Color, caret: bool) -> r::R<()> {
-        let (ar, ag, ab) = crate::app::accent();
+    fn draw_query(&self, dc: &Dc, l: &r::TextLayout, x: f32, y: f32, h: f32, fg: Color, accent: Color, caret: bool) -> r::R<()> {
         let (a, b) = self.search.ed.sel();
         if a != b {
             let (x0, x1) = (r::caret_x(l, self.search.ed.utf16_pos(a)), r::caret_x(l, self.search.ed.utf16_pos(b)));
-            r::fill_rect(dc, rf(Rect::new(x + x0, y, x1 - x0, h)), rgba(ar, ag, ab, 0.6))?;
+            r::fill_rect(dc, rf(Rect::new(x + x0, y, x1 - x0, h)), Color { a: 0.6, ..accent })?;
         }
         r::draw_text(dc, l, x, y, fg)?;
         if caret && self.search.caret_on {
@@ -1438,11 +1478,9 @@ impl App {
         let ft = ease_out(s.hover_t.elapsed().as_secs_f32() / PILL_FADE_S);
         let a = if awake { lk.rest + (1.0 - lk.rest) * ft } else { 1.0 + (lk.rest - 1.0) * ft };
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
-        let rad = p.h / 2.0 * lk.round.max(0.12);
+        let rad = lk.radius.min(p.h / 2.0);
         if lk.shadow {
-            for (spread, alpha) in [(1.0, 0.10), (3.0, 0.05), (6.0, 0.03)] {
-                r::fill_round(dc, rf(p.offset(0.0, spread * 0.5).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;
-            }
+            soft_shadow(dc, p, rad, 6, a)?;
         }
         // Frosted like the boxes when their blurred wallpaper is at hand.
         let frosted = lk.made.is_none() && lk.blur && {
@@ -1458,71 +1496,68 @@ impl App {
             Some(m) => self.material(dc, p, rad, m)?,
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,
         }
-        if let Some((c, w)) = lk.outline {
-            r::stroke_round(dc, rf(p.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
-        }
         let lk = match lk.made {
             Some(m) => lk.on_material(self, p, m),
             None => lk.on_glass(self, p, bg_a),
         };
-        let fg = lk.text(a);
-        if global && s.focused {
-            r::push_clip(dc, rf(Rect::new(p.x, p.bottom() - 2.0, p.w, 2.0)));
-            r::fill_round(dc, rf(p), rad, lk.accent)?;
-            r::pop_clip(dc);
+        if a < 0.999 {
+            r::push_layer(dc, rf(p.inflate(1.0)), a)?;
         }
-        let collapsed = p.w <= p.h + 0.5;
-        // The magnifier: in the middle of a round one, else in the middle of its own square.
-        let idle_text = |alpha| {
-            let c = lk.text(alpha * a);
-            readable(c, lk.bg, (1.0 + 4.5 * a).max(3.5))
-        };
-        self.glyph_centered(dc, "\u{E721}", Pt { x: if collapsed { p.x + p.w / 2.0 } else { p.x + p.h / 2.0 + 2.0 }, y: p.y + p.h / 2.0 }, idle_text(0.8))?;
-        if collapsed {
-            return Ok(());
+        let res = self.paint_field(dc, p, rad, if s.hover { ft } else { 1.0 - ft }, &lk);
+        if a < 0.999 {
+            r::pop_layer(dc);
         }
+        res
+    }
+
+    /// The field on its material: WinUI's AutoSuggestBox (`p`; `hot`: how far it is pointed at).
+    fn paint_field(&self, dc: &Dc, p: Rect, rad: f32, hot: f32, lk: &PillLook) -> r::R<()> {
+        let s = &self.search;
+        let global = s.scope.is_none();
+        let typing = global && s.focused;
+        let look = lk.controls();
+        self.win_text_box(dc, p, rad, hot, typing, lk.scheme, lk.line(), &look)?;
+        // The magnifier: in the middle of a field that is only that, else at its end.
+        if p.w <= p.h + 0.5 {
+            return self.glyph(dc, "\u{E721}", 14.0, p.x + p.w / 2.0, p.y + p.h / 2.0, look.fg);
+        }
+        let g = self.pill_glyph_rect();
+        self.glyph_centered(dc, "\u{E721}", Pt { x: g.x + g.w / 2.0, y: p.y + p.h / 2.0 }, look.fg2)?;
         let tx = p.x + self.pill_text_x();
-        let clear_w = if global && self.searching() { self.pill_clear_rect().w + 8.0 } else { 12.0 };
-        r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (p.right() - clear_w - (tx - 4.0)).max(0.0), p.h)));
-        if global && self.searching() {
+        let searching = global && self.searching();
+        let end = if searching { self.pill_clear_rect().x - 4.0 } else { g.x };
+        r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (end - (tx - 4.0)).max(0.0), p.h)));
+        if searching {
             // The query, then how many were found.
             let n = s.matches.len();
             let count = if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", s.cur + 1, n) };
-            let cl = self.gpu.label(&self.tip_tf, &count, 200.0, 20.0, 1, false)?;
-            let cw = r::text_width(&cl);
+            let cw = self.win_width(&count, Type::Caption);
             if let Some((l, x)) = self.pill_text_layout() {
                 let h = r::text_height(&l);
-                r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (p.right() - clear_w - cw - 12.0 - (tx - 4.0)).max(0.0), p.h)));
-                self.draw_query(dc, &l, x, p.y + (p.h - h) / 2.0, h, fg, s.focused)?;
+                r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (end - cw - 8.0 - (tx - 4.0)).max(0.0), p.h)));
+                self.draw_query(dc, &l, x, p.y + (p.h - h) / 2.0, h, look.fg, look.accent, s.focused)?;
                 r::pop_clip(dc);
             }
-            r::draw_text(dc, &cl, p.right() - clear_w - cw - 4.0, p.y + (p.h - r::text_height(&cl)) / 2.0, lk.text(0.6 * a))?;
+            self.win_text(dc, &count, Type::Caption, end, p.y + p.h / 2.0, 1.0, 120.0, look.fg2)?;
         } else {
-            let ph = self.gpu.label(self.pill_tf(), t(self.lang, S::SearchDesktop), (p.right() - clear_w - tx).max(1.0).floor(), 20.0, 1, false)?;
+            let ph = self.gpu.label(self.pill_tf(), t(self.lang, S::SearchDesktop), (end - tx).max(1.0).floor(), 20.0, 1, false)?;
             let y = p.y + (p.h - r::text_height(&ph)) / 2.0;
-            r::draw_text(dc, &ph, tx, y, idle_text(0.72))?;
-            if global && s.focused && s.caret_on {
-                r::fill_rect(dc, rf(Rect::new((tx * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), fg)?;
+            r::draw_text(dc, &ph, tx, y, look.fg2)?;
+            if typing && s.caret_on {
+                r::fill_rect(dc, rf(Rect::new((tx * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
             }
-            // Settings › Search › Show the shortcut: Ctrl+F at its end, where there is room.
-            if self.settings.search.look("hint") == "on" {
-                let hl = self.gpu.label(&self.tip_tf, "Ctrl+F", 120.0, 20.0, 1, false)?;
-                let hw = r::text_width(&hl);
-                let hx = p.right() - p.h / 2.0 - 4.0 - hw;
-                if hx > tx + r::text_width(&ph) + 12.0 {
-                    let key = Rect::new(hx - 6.0, p.y + (p.h - 20.0) / 2.0, hw + 12.0, 20.0);
-                    r::stroke_round(dc, rf(key.inflate(-0.5)), 5.0, lk.text(0.22 * a), 1.0)?;
-                    r::draw_text(dc, &hl, hx, p.y + (p.h - r::text_height(&hl)) / 2.0, idle_text(0.55))?;
-                }
+            // Settings › Search › Show the shortcut: Ctrl+F before the magnifier, where there is room.
+            if self.settings.search.look("hint") == "on" && end - self.win_width("Ctrl+F", Type::Caption) > tx + r::text_width(&ph) + 8.0 {
+                self.win_text(dc, "Ctrl+F", Type::Caption, end, p.y + p.h / 2.0, 1.0, 80.0, look.fg3)?;
             }
         }
         r::pop_clip(dc);
-        if global && self.searching() {
+        if searching {
             let c = self.pill_clear_rect();
             if s.hover_x {
-                r::fill_round(dc, rf(c), 4.0, lk.soft(0.08))?;
+                r::fill_round(dc, rf(c.inflate(-1.0)), 4.0_f32.min(rad), crate::widgets::win::subtle(look.light))?;
             }
-            self.glyph_centered(dc, "\u{E711}", Pt { x: c.x + c.w / 2.0, y: c.y + c.h / 2.0 }, lk.text(0.75 * a))?;
+            self.glyph_centered(dc, "\u{E711}", Pt { x: c.x + c.w / 2.0, y: p.y + p.h / 2.0 }, look.fg2)?;
         }
         Ok(())
     }
@@ -1535,50 +1570,38 @@ impl App {
         }
         let lk = self.pill_look(light);
         let rad = crate::app::control_radius(b);
-        let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity };
-        r::fill_round(dc, rf(f), rad, Color { a: opacity, ..lk.bg })?;
-        let lk = lk.on_glass(self, f, opacity);
-        let fg = lk.fg;
-        if let Some((c, w)) = lk.outline {
-            r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
+        if lk.scheme {
+            r::fill_round(dc, rf(f), rad, Color { a: glass_alpha(lk.opacity), ..lk.bg })?;
         }
-        if self.search.focused {
-            r::push_clip(dc, rf(Rect::new(f.x, f.bottom() - 2.0, f.w, 2.0)));
-            r::fill_round(dc, rf(f), rad, lk.accent)?;
-            r::pop_clip(dc);
-        }
-        self.glyph_centered(dc, "\u{E721}", Pt { x: f.x + 14.0, y: f.y + f.h / 2.0 }, lk.text(0.7))?;
-        let x0 = f.x + 26.0;
-        let room = f.right() - 30.0 - x0;
-        r::push_clip(dc, rf(Rect::new(x0, f.y, room.max(0.0), f.h)));
+        let lk = if lk.scheme { lk.on_glass(self, f, glass_alpha(lk.opacity)) } else { PillLook { fg: if light { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) }, light, ..lk } };
+        let look = lk.controls();
+        self.win_text_box(dc, f, rad, 0.0, self.search.focused, lk.scheme, lk.line(), &look)?;
+        let (x0, mid) = (f.x + 11.0, f.y + f.h / 2.0);
+        let end = f.right() - 32.0;
+        r::push_clip(dc, rf(Rect::new(x0 - 4.0, f.y, (end - x0 + 4.0).max(0.0), f.h)));
         if self.searching() {
             let n = self.search.matches.len();
             let count = if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", self.search.cur + 1, n) };
-            let cl = self.gpu.label(&self.tip_tf, &count, 200.0, 20.0, 1, false)?;
-            let cw = r::text_width(&cl);
+            let cw = self.win_width(&count, Type::Caption);
             let l = self.gpu.label(&self.search_tf, &self.search_query(), 10_000.0, 20.0, 1, false)?;
             let h = r::text_height(&l);
-            let tr = room - cw - 8.0;
+            let tr = end - x0 - cw - 8.0;
             let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
             let x = x0 - (cx - tr + 4.0).max(0.0);
-            r::push_clip(dc, rf(Rect::new(x0, f.y, tr.max(0.0), f.h)));
-            self.draw_query(dc, &l, x, f.y + (f.h - h) / 2.0, h, fg, self.search.focused)?;
+            r::push_clip(dc, rf(Rect::new(x0 - 4.0, f.y, (tr + 4.0).max(0.0), f.h)));
+            self.draw_query(dc, &l, x, f.y + (f.h - h) / 2.0, h, look.fg, look.accent, self.search.focused)?;
             r::pop_clip(dc);
-            r::draw_text(dc, &cl, x0 + room - cw, f.y + (f.h - r::text_height(&cl)) / 2.0, Color { a: fg.a * 0.6, ..fg })?;
+            self.win_text(dc, &count, Type::Caption, end, mid, 1.0, 120.0, look.fg2)?;
         } else {
-            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchBox), room, 20.0, 1, false)?;
+            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchBox), (end - x0).max(1.0), 20.0, 1, false)?;
             let y = f.y + (f.h - r::text_height(&ph)) / 2.0;
-            r::draw_text(dc, &ph, x0, y, Color { a: fg.a * 0.6, ..fg })?;
+            r::draw_text(dc, &ph, x0, y, look.fg2)?;
             if self.search.focused && self.search.caret_on {
-                r::fill_rect(dc, rf(Rect::new((x0 * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), fg)?;
+                r::fill_rect(dc, rf(Rect::new((x0 * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
             }
         }
         r::pop_clip(dc);
-        let c = Rect::new(f.right() - 26.0, f.y, 24.0, f.h);
-        if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E711}", c.w, c.h, 1, true) {
-            r::draw_text(dc, &g, c.x, c.y + (c.h - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.7, ..fg })?;
-        }
-        Ok(())
+        self.glyph_centered(dc, "\u{E711}", Pt { x: f.right() - 16.0, y: mid }, look.fg2)
     }
 }
 
@@ -1632,16 +1655,12 @@ impl App {
             .collect()
     }
 
-    fn text_w(&self, s: &str) -> f32 {
-        self.gpu.label(&self.tip_tf, s, 2000.0, 20.0, 1, false).map(|l| r::text_width(&l)).unwrap_or(s.chars().count() as f32 * 7.0)
-    }
-
     fn chip_text(&self, cat: Option<&'static str>, n: usize) -> String {
         match cat {
             None => t(self.lang, S::ChipAll).to_string(),
             Some(c) => {
                 let name = CHIPS.iter().find(|(id, _)| *id == c).map(|(_, s)| t(self.lang, *s)).unwrap_or(c);
-                format!("{name}  {n}")
+                format!("{name} {n}")
             }
         }
     }
@@ -1656,55 +1675,56 @@ impl App {
         let pill = self.pill_rect();
         let w = self.pill_wide_w().max(300.0).min(self.pill_max_w());
         let x = (pill.x + pill.w / 2.0 - w / 2.0).clamp(self.work.x + 8.0, (self.work.right() - 8.0 - w).max(self.work.x + 8.0)).round();
-        let (ix, iw) = (x + PANEL_PAD, w - 2.0 * PANEL_PAD);
         let picking = self.search.picking;
         let count = if picking { self.move_targets().len() } else { self.search.matches.len() };
         let chips_on = s.results && !picking && !self.search.chips.is_empty();
         let here = s.results && !picking && !self.movable_matches().is_empty();
         let foot = s.results && (picking || here);
-        let fixed = PANEL_PAD + HEAD_H + if chips_on { CHIPS_H } else { 0.0 } + if foot { FOOT_H } else { 0.0 } + PANEL_PAD;
+        // (Without filters or buttons, some room in their place.)
+        let under_head = if chips_on { CHIPS_H } else if s.results { 4.0 } else { 0.0 };
+        let fixed = PANEL_TOP + HEAD_H + under_head + if foot { FOOT_H } else if s.results { PANEL_ROW } else { PANEL_TOP };
         let room = if top { self.work.bottom() - 8.0 - (pill.bottom() + PANEL_GAP) } else { pill.y - PANEL_GAP - (self.work.y + 8.0) };
-        let rows = if s.results { count.max(1).min(MAX_ROWS).min(((room - fixed) / ROW_H).floor().max(1.0) as usize) } else { 0 };
+        let rows = if s.results { count.min(MAX_ROWS).min(((room - fixed) / ROW_H).floor().max(1.0) as usize) } else { 0 };
         let h = fixed + rows as f32 * ROW_H;
         // (On a small screen there can be no room for one row on that side: kept on the screen.)
         let y = if top { pill.bottom() + PANEL_GAP } else { pill.y - PANEL_GAP - h };
         let y = y.min(self.work.bottom() - 4.0 - h).max(self.work.y + 4.0);
         let frame = Rect::new(x, y, w, h);
-        let mut y = frame.y + PANEL_PAD;
+        let mut y = frame.y + PANEL_TOP;
         let toggle = (s.hide_toggle && !picking).then(|| {
-            let tw = self.text_w(t(self.lang, S::SearchHideOthers)) + 12.0 + 36.0 + 12.0;
-            Rect::new(ix + iw - tw, y + 3.0, tw, HEAD_H - 6.0)
+            let tw = (self.win_width(t(self.lang, S::SearchHideOthers), Type::Body) + 12.0 + 40.0).ceil();
+            Rect::new(frame.right() - PANEL_END - tw, y, tw, HEAD_H)
         });
         y += HEAD_H;
         let mut chips = vec![];
         if chips_on {
-            let mut cx = ix;
+            let mut cx = x + PANEL_ROW;
             let all = std::iter::once((None, 0)).chain(self.search.chips.iter().map(|(c, n)| (Some(*c), *n)));
             for (cat, n) in all {
                 let text = self.chip_text(cat, n);
-                let cw = (self.text_w(&text) + 22.0).ceil();
-                if cx + cw > ix + iw {
+                let cw = (self.win_width(&text, Type::Body) + 24.0).ceil();
+                if cx + cw > frame.right() - PANEL_ROW {
                     break;
                 }
-                chips.push((cat, text, Rect::new(cx, y + 4.0, cw, 26.0)));
-                cx += cw + 6.0;
+                chips.push((cat, text, Rect::new(cx, y, cw, CHIPS_H)));
+                cx += cw;
             }
-            y += CHIPS_H;
         }
-        let list = (rows > 0).then(|| Rect::new(ix, y, iw, rows as f32 * ROW_H));
+        y += under_head;
+        let list = (rows > 0).then(|| Rect::new(x + 1.0, y, w - 2.0, rows as f32 * ROW_H));
         y += rows as f32 * ROW_H;
         let (mut make, mut mv, mut cancel) = (None, None, None);
         if foot {
-            let by = y + 6.0;
+            let by = y + FOOT_TOP;
+            let wide = |s| self.win_button_w(t(self.lang, s)).ceil();
             if picking {
-                let cw = self.text_w(t(self.lang, S::Cancel)) + 28.0;
-                cancel = Some(Rect::new(ix + iw - cw, by, cw, 30.0));
+                let cw = wide(S::Cancel);
+                cancel = Some(Rect::new(frame.right() - PANEL_TEXT - cw, by, cw, FOOT_BTN));
             } else {
-                let mw = self.text_w(t(self.lang, S::SearchMakeBox)) + 28.0;
-                make = Some(Rect::new(ix, by, mw, 30.0));
+                let mw = wide(S::SearchMakeBox);
+                make = Some(Rect::new(x + PANEL_TEXT, by, mw, FOOT_BTN));
                 if !self.move_targets().is_empty() {
-                    let vw = self.text_w(t(self.lang, S::SearchMoveToBox)) + 28.0;
-                    mv = Some(Rect::new(ix + mw + 8.0, by, vw, 30.0));
+                    mv = Some(Rect::new(x + PANEL_TEXT + mw + 8.0, by, wide(S::SearchMoveToBox), FOOT_BTN));
                 }
             }
         }
@@ -1756,6 +1776,8 @@ impl App {
             Some(PanelCtl::Chip(c)) => {
                 if self.search.filter != c {
                     self.search.filter = c;
+                    self.search.filter_t = Instant::now();
+                    crate::anim::set(true);
                     self.update_search();
                 }
             }
@@ -1999,18 +2021,18 @@ impl App {
             return Ok(());
         }
         let Some(pl) = self.panel_layout() else { return Ok(()) };
-        // Sliding out of the field.
-        let dy = (1.0 - a) * 12.0 * if self.search_on_top() { -1.0 } else { 1.0 };
+        // Sliding out of the field, as a flyout of Windows' does: quick at first, then coming to rest.
+        let gone = (self.search.panel_t.elapsed().as_secs_f32() / PANEL_S).min(1.0);
+        let way = if self.search.panel { 1.0 - crate::widgets::win::fast_out(gone) } else { crate::widgets::win::fast_out(gone) };
+        let dy = way * 24.0 * if self.search_on_top() { -1.0 } else { 1.0 };
         let o = |x: Rect| x.offset(0.0, dy);
         // (In the field's look: Settings › Search › Look.)
         let lk = self.pill_look(self.light);
         let f = o(pl.frame);
-        // (Its corners follow the field's: square field, square panel.)
-        let pr = PANEL_R * lk.round.max(0.34);
+        // (Its corners go with the field's, twice as round, as Windows' flyouts and controls are.)
+        let pr = (PANEL_R * lk.radius / 4.0).min(PANEL_R_MAX);
         if lk.shadow {
-            for (spread, alpha) in [(1.0, 0.12), (4.0, 0.06), (10.0, 0.04)] {
-                r::fill_round(dc, rf(f.offset(0.0, spread * 0.5).inflate(spread)), pr + spread, rgba(0, 0, 0, alpha * a))?;
-            }
+            soft_shadow(dc, f, pr, 14, a)?;
         }
         let frosted = lk.made.is_none() && lk.blur && {
             r::push_clip(dc, rf(f));
@@ -2023,20 +2045,33 @@ impl App {
             Some(m) => self.material_fading(dc, f, pr, m, a)?,
             None => r::fill_round(dc, rf(f), pr, Color { a: opacity * a, ..lk.bg })?,
         }
-        if let Some((c, w)) = lk.outline {
-            r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (pr - w / 2.0).max(0.0), Color { a: c.a * a, ..c }, w)?;
-        }
         let lk = match lk.made {
             Some(m) => lk.on_material(self, f, m),
             None => lk.on_glass(self, f, opacity),
         };
-        let fg = lk.text(a);
-        let accent = |al: f32| Color { a: al * a, ..lk.accent };
-        let soft = |al: f32| lk.soft(al * a);
-        let on_accent = Color { a, ..lk.on_accent };
+        let look = lk.controls();
+        // What is on it fades with it.
+        if a < 0.999 {
+            r::push_layer(dc, rf(f), a)?;
+        }
+        let res = self.paint_results(dc, &pl, f, dy, pr, &lk, &look);
+        if a < 0.999 {
+            r::pop_layer(dc);
+        }
+        res
+    }
+
+    /// What is on the panel (`f`, drawn `dy` lower than it is laid out): WinUI's controls.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_results(&self, dc: &Dc, pl: &Panel, f: Rect, dy: f32, pr: f32, lk: &PillLook, look: &crate::widgets::Look) -> r::R<()> {
+        let o = |x: Rect| x.offset(0.0, dy);
+        // (`SurfaceStrokeColorFlyout`, or the field's own.)
+        let line = lk.outline.map(|(c, w)| if lk.usual_line { (rgba(0, 0, 0, if look.light { 0.059 } else { 0.2 }), w) } else { (c, w) });
+        if let Some((c, w)) = line {
+            r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (pr - w / 2.0).max(0.0), c, w)?;
+        }
         let hov = self.search.hover_ctl;
-        let (ix, iw) = (f.x + PANEL_PAD, f.w - 2.0 * PANEL_PAD);
-        let head_y = f.y + PANEL_PAD;
+        let hot = |c: PanelCtl| if hov == Some(c) { 1.0 } else { 0.0 };
         // How many were found (or what the list is for now).
         let head = if self.search.picking {
             t(self.lang, S::SearchPickBox).replace("{n}", &self.movable_matches().len().to_string())
@@ -2045,39 +2080,19 @@ impl App {
         } else {
             t(self.lang, S::SearchFound).replace("{n}", &pl.count.to_string())
         };
-        let head_w = pl.toggle.map_or(iw, |r| r.x - ix - 8.0);
-        let hl = self.gpu.label(&self.tip_tf_bold, &head, head_w.max(1.0), 20.0, 1, false)?;
-        r::draw_text(dc, &hl, ix + 6.0, head_y + (HEAD_H - r::text_height(&hl)) / 2.0, Color { a: fg.a * 0.85, ..fg })?;
+        let head_end = pl.toggle.map_or(f.right() - PANEL_TEXT, |r| r.x - 12.0);
+        self.win_text(dc, &head, Type::Strong, f.x + PANEL_TEXT, f.y + PANEL_TOP + HEAD_H / 2.0, 0.0, head_end - f.x - PANEL_TEXT, look.fg)?;
         // "Hide the others": a label and a switch.
         if let Some(tr) = pl.toggle.map(o) {
-            if hov == Some(PanelCtl::Toggle) {
-                r::fill_round(dc, rf(tr), 6.0, soft(0.06))?;
-            }
-            let k = eased(self.settings.search.hide, self.search.hide_t, HIDE_S);
-            let ll = self.gpu.label(&self.tip_tf, t(self.lang, S::SearchHideOthers), tr.w, 20.0, 1, false)?;
-            r::draw_text(dc, &ll, tr.x + 8.0, tr.y + (tr.h - r::text_height(&ll)) / 2.0, fg)?;
-            let track = Rect::new(tr.right() - 8.0 - 36.0, tr.y + (tr.h - 18.0) / 2.0, 36.0, 18.0);
-            if k > 0.01 {
-                r::fill_round(dc, rf(track), 9.0, accent(k))?;
-            }
-            r::stroke_round(dc, rf(track.inflate(-0.5)), 9.0, Color { a: fg.a * 0.6 * (1.0 - k), ..fg }, 1.0)?;
-            let kx = track.x + 9.0 + k * 18.0;
-            let knob = Rect::new(kx - 5.0, track.y + 4.0, 10.0, 10.0);
-            let kc = if k > 0.5 { on_accent } else { Color { a: fg.a * 0.8, ..fg } };
-            r::fill_round(dc, rf(knob), 5.0, kc)?;
+            let mid = tr.y + tr.h / 2.0;
+            self.win_text(dc, t(self.lang, S::SearchHideOthers), Type::Body, tr.right() - 52.0, mid, 1.0, tr.w, look.fg)?;
+            let lit = eased(self.settings.search.hide, self.search.hide_t, HIDE_S);
+            self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, hot(PanelCtl::Toggle), look)?;
         }
         // Type filters.
+        let grown = crate::widgets::win::fast_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);
         for (cat, text, cr) in &pl.chips {
-            let cr = o(*cr);
-            let sel = self.search.filter == *cat;
-            if sel {
-                r::fill_round(dc, rf(cr), 13.0, accent(0.95))?;
-            } else {
-                r::fill_round(dc, rf(cr), 13.0, soft(if hov == Some(PanelCtl::Chip(*cat)) { 0.12 } else { 0.06 }))?;
-                r::stroke_round(dc, rf(cr.inflate(-0.5)), 13.0, soft(0.10), 1.0)?;
-            }
-            let l = self.gpu.label(&self.tip_tf, text, cr.w, 20.0, 1, false)?;
-            r::draw_text(dc, &l, cr.x + (cr.w - r::text_width(&l)) / 2.0, cr.y + (cr.h - r::text_height(&l)) / 2.0, if sel { on_accent } else { fg })?;
+            self.win_selector(dc, text, o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat, grown, look)?;
         }
         // The list.
         if let Some(lr) = pl.list.map(o) {
@@ -2085,35 +2100,17 @@ impl App {
             let scroll = self.search_scroll_shown();
             let first = (scroll / ROW_H).floor() as usize;
             let targets = if self.search.picking { self.move_targets() } else { vec![] };
-            if pl.count == 0 && !self.search.picking {
-                let l = self.gpu.label(&self.tip_tf, t(self.lang, S::NoResults), iw, 20.0, 1, false)?;
-                r::draw_text(dc, &l, lr.x + 12.0, lr.y + (ROW_H - r::text_height(&l)) / 2.0, Color { a: fg.a * 0.6, ..fg })?;
-            }
+            let mid = |row: &Rect| row.y + ROW_H / 2.0;
             for i in first..pl.count.min(first + pl.rows + 1) {
-                let row = Rect::new(lr.x, lr.y + i as f32 * ROW_H - scroll, lr.w, ROW_H);
-                let selected = if self.search.picking { i == self.search.pick_cur } else { i == self.search.cur };
-                let row_bg = mix(lk.bg, lk.accent, if selected { 0.22 } else { 0.0 });
-                let fg = if lk.scheme { Color { a, ..readable(lk.fg, row_bg, 4.5) } } else { fg };
-                let secondary = readable(Color { a: 0.6, ..fg }, row_bg, 3.5);
-                let secondary = Color { a: secondary.a * a, ..secondary };
-                if selected {
-                    r::fill_round(dc, rf(row.inflate(-1.0)), 6.0, accent(0.22))?;
-                    r::fill_round(dc, rf(Rect::new(row.x + 1.0, row.y + 12.0, 3.0, ROW_H - 24.0)), 1.5, accent(1.0))?;
-                } else if hov == Some(PanelCtl::Row(i)) {
-                    r::fill_round(dc, rf(row.inflate(-1.0)), 6.0, soft(0.07))?;
-                }
-                let tx = row.x + 44.0;
+                let row = Rect::new(f.x + PANEL_ROW, lr.y + i as f32 * ROW_H - scroll, f.w - 2.0 * PANEL_ROW, ROW_H);
+                let chosen = if self.search.picking { i == self.search.pick_cur } else { i == self.search.cur };
+                self.win_row(dc, Rect::new(row.x, row.y + 2.0, row.w, ROW_H - 4.0), hot(PanelCtl::Row(i)), chosen, look)?;
+                let (tx, end) = (f.x + 53.0, f.right() - PANEL_END);
                 if self.search.picking {
                     let Some(tab) = targets.get(i).and_then(|(id, ix)| self.box_by_id(*id)?.tabs.get(*ix)) else { continue };
-                    if let Ok(g) = self.gpu.label(&self.glyph_tf, "\u{E8A9}", 24.0, 24.0, 1, true) {
-                        r::draw_text(dc, &g, row.x + 12.0, row.y + (ROW_H - r::text_height(&g)) / 2.0, Color { a: fg.a * 0.8, ..fg })?;
-                    }
-                    let n = tab.items.len();
-                    let cl = self.gpu.label(&self.tip_tf, &n.to_string(), 80.0, 20.0, 1, false)?;
-                    let cw = r::text_width(&cl);
-                    r::draw_text(dc, &cl, row.right() - 12.0 - cw, row.y + (ROW_H - r::text_height(&cl)) / 2.0, secondary)?;
-                    let nl = self.gpu.label(&self.search_tf, &tab.title, (row.right() - 24.0 - cw - tx).max(20.0), 20.0, 1, false)?;
-                    r::draw_text(dc, &nl, tx, row.y + (ROW_H - r::text_height(&nl)) / 2.0, fg)?;
+                    self.glyph(dc, "\u{E8A9}", 16.0, f.x + 29.0, mid(&row), look.fg)?;
+                    let cw = self.win_text(dc, &tab.items.len().to_string(), Type::Caption, end, mid(&row), 1.0, 80.0, look.fg2)?;
+                    self.win_text(dc, &tab.title, Type::Body, tx, mid(&row), 0.0, (end - cw - 12.0 - tx).max(20.0), look.fg)?;
                     continue;
                 }
                 let Some(k) = self.search.matches.get(i) else { continue };
@@ -2122,39 +2119,30 @@ impl App {
                     let sz = unsafe { bmp.GetSize() };
                     let sc = 24.0 / sz.width.max(sz.height).max(1.0);
                     let (bw, bh) = (sz.width * sc, sz.height * sc);
-                    let d = Rect::new(row.x + 10.0 + (24.0 - bw) / 2.0, row.y + (ROW_H - bh) / 2.0, bw, bh);
-                    r::draw_bitmap(dc, bmp, rf(d), a);
+                    r::draw_bitmap(dc, bmp, rf(Rect::new(f.x + 29.0 - bw / 2.0, row.y + (ROW_H - bh) / 2.0, bw, bh)), 1.0);
                 }
                 let place = self.place_of(k);
-                let pw = if place.is_empty() { 0.0 } else { self.text_w(&place).min(lr.w * 0.42) };
-                if pw > 0.0 {
-                    let pll = self.gpu.label(&self.tip_tf, &place, pw + 1.0, 20.0, 1, false)?;
-                    r::draw_text(dc, &pll, row.right() - 12.0 - r::text_width(&pll), row.y + (ROW_H - r::text_height(&pll)) / 2.0, secondary)?;
-                }
-                let nl = self.gpu.label(&self.search_tf, &it.display_name, (row.right() - 24.0 - pw - tx).max(20.0), 20.0, 1, false)?;
+                let pw = self.win_text(dc, &place, Type::Caption, end, mid(&row), 1.0, f.w * 0.4, look.fg2)?;
+                let nl = self.gpu.label(&self.search_tf, &it.display_name, (end - pw - 12.0 - tx).max(20.0).floor(), 20.0, 1, false)?;
                 let ty = row.y + (ROW_H - r::text_height(&nl)) / 2.0;
-                self.paint_search_hits(dc, k, &nl, tx, ty, fg, lk.accent)?;
-                r::draw_text(dc, &nl, tx, ty, fg)?;
+                self.paint_search_hits(dc, k, &nl, tx, ty, look.fg, lk.accent)?;
+                r::draw_text(dc, &nl, tx, ty, look.fg)?;
             }
             r::pop_clip(dc);
             // More than fits: a thin bar showing where the list is.
             if pl.count > pl.rows {
                 let dy = lr.y - pl.list.map(|l| l.y).unwrap_or(lr.y);
-                self.paint_bar(dc, crate::scrollbar::Bar::Results, soft(1.0), 1.0, dy)?;
+                self.paint_bar(dc, crate::scrollbar::Bar::Results, look.fg, 1.0, dy)?;
             }
         }
         // Buttons.
-        for (br, ctl, s, strong) in [(pl.make, PanelCtl::Make, S::SearchMakeBox, true), (pl.mv, PanelCtl::Move, S::SearchMoveToBox, false), (pl.cancel, PanelCtl::Cancel, S::Cancel, false)] {
-            let Some(br) = br.map(o) else { continue };
-            let h = hov == Some(ctl);
-            if strong {
-                r::fill_round(dc, rf(br), 6.0, accent(if h { 0.85 } else { 1.0 }))?;
+        for (at, ctl, s) in [(pl.make, PanelCtl::Make, S::SearchMakeBox), (pl.mv, PanelCtl::Move, S::SearchMoveToBox), (pl.cancel, PanelCtl::Cancel, S::Cancel)] {
+            let Some(at) = at.map(o) else { continue };
+            if ctl == PanelCtl::Make {
+                self.win_accent_button(dc, t(self.lang, s), at, hot(ctl), look)?;
             } else {
-                r::fill_round(dc, rf(br), 6.0, soft(if h { 0.12 } else { 0.07 }))?;
-                r::stroke_round(dc, rf(br.inflate(-0.5)), 6.0, soft(0.10), 1.0)?;
+                self.win_text_button(dc, t(self.lang, s), at, hot(ctl), look)?;
             }
-            let l = self.gpu.label(&self.tip_tf, t(self.lang, s), br.w, 20.0, 1, false)?;
-            r::draw_text(dc, &l, br.x + (br.w - r::text_width(&l)) / 2.0, br.y + (br.h - r::text_height(&l)) / 2.0, if strong { on_accent } else { fg })?;
         }
         Ok(())
     }

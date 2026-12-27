@@ -73,7 +73,7 @@ pub fn text_colors(light: bool) -> [Color; 3] {
 }
 
 /// `ControlFillColorDefault`, `Secondary` and the line around it: a button at rest, pointed at.
-fn control(light: bool, hot: f32) -> Color {
+pub fn control(light: bool, hot: f32) -> Color {
     let (rest, over) = if light { (rgba(255, 255, 255, 0.7), rgba(249, 249, 249, 0.5)) } else { (rgba(255, 255, 255, 0.059), rgba(255, 255, 255, 0.082)) };
     mix(rest, over, hot)
 }
@@ -84,8 +84,16 @@ pub fn strong(light: bool) -> Color {
 }
 
 /// `SubtleFillColorSecondary`: a row or an icon button pointed at.
-fn subtle(light: bool) -> Color {
+pub fn subtle(light: bool) -> Color {
     on(light, (255, 0.059), (0, 0.035))
+}
+
+/// The line around a text box: Windows' (as wide as said), one of the user's own (its width), or none.
+#[derive(Clone, Copy)]
+pub enum BoxLine {
+    Usual(f32),
+    Own(Color, f32),
+    None,
 }
 
 /// A slider's round thumb, and the dot in it as it is: at rest, pointed at, held (`SliderInnerThumb`).
@@ -125,19 +133,19 @@ impl App {
     /// `s` in one of Windows' sizes, in the middle of the line `cy`: from `x` on (`align` 0), or up
     /// to it (1). Its width.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn win_text(&self, dc: &Dc, s: &str, t: Type, x: f32, cy: f32, align: f32, max_w: f32, c: Color) -> r::R<f32> {
+    pub(crate) fn win_text(&self, dc: &Dc, s: &str, t: Type, x: f32, cy: f32, align: f32, max_w: f32, c: Color) -> r::R<f32> {
         let (face, size, weight) = t.font();
         self.text(dc, s, face, size, weight, x, cy + size * 0.35, align, max_w, c)
     }
 
-    pub(super) fn win_width(&self, s: &str, t: Type) -> f32 {
+    pub(crate) fn win_width(&self, s: &str, t: Type) -> f32 {
         let (face, size, weight) = t.font();
         self.text_width(s, face, size, weight)
     }
 
     /// `s` small, over up to `most` lines `width` wide, all of them in the middle of `cy`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn win_lines(&self, dc: &Dc, s: &str, x: f32, cy: f32, width: f32, most: usize, c: Color) -> r::R<()> {
+    pub(crate) fn win_lines(&self, dc: &Dc, s: &str, x: f32, cy: f32, width: f32, most: usize, c: Color) -> r::R<()> {
         let lines = self.win_wrap(s, Type::Caption, width, most);
         let top = cy - (lines.len() as f32 - 1.0) * 8.0;
         for (i, l) in lines.iter().enumerate() {
@@ -147,7 +155,7 @@ impl App {
     }
 
     /// `s` in lines of at most `width`, `most` of them.
-    pub(super) fn win_wrap(&self, s: &str, t: Type, width: f32, most: usize) -> Vec<String> {
+    pub(crate) fn win_wrap(&self, s: &str, t: Type, width: f32, most: usize) -> Vec<String> {
         let mut lines: Vec<String> = vec![];
         for word in s.split_whitespace() {
             match lines.last_mut() {
@@ -168,7 +176,7 @@ impl App {
 
     /// What a widget says in place of its contents, in the middle of `at`: an icon, what is so and,
     /// where there is something to do about it, that.
-    pub(super) fn win_empty(&self, dc: &Dc, at: Rect, icon: &Icon, title: &str, more: &str, look: &Look) -> r::R<()> {
+    pub(crate) fn win_empty(&self, dc: &Dc, at: Rect, icon: &Icon, title: &str, more: &str, look: &Look) -> r::R<()> {
         let width = at.w - 2.0 * EDGE;
         let title = self.win_wrap(title, Type::Body, width, 3);
         let mut more = self.win_wrap(more, Type::Caption, width, 2);
@@ -192,12 +200,12 @@ impl App {
     }
 
     /// Something that belongs together, on a card.
-    pub(super) fn win_card(&self, dc: &Dc, at: Rect, hot: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_card(&self, dc: &Dc, at: Rect, hot: f32, look: &Look) -> r::R<()> {
         self.win_card_round(dc, at, 4.0, hot, look)
     }
 
     /// The same with corners of its own.
-    pub(super) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
         let (fill, line) = super::card(look.light);
         r::fill_round(dc, super::rf(at), rad, fill)?;
         if hot > 0.0 {
@@ -208,7 +216,7 @@ impl App {
 
     /// How far something is, along the line `cy`: WinUI's ProgressBar.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn win_bar(&self, dc: &Dc, x: f32, cy: f32, w: f32, part: f32, c: Color, look: &Look) -> r::R<()> {
+    pub(crate) fn win_bar(&self, dc: &Dc, x: f32, cy: f32, w: f32, part: f32, c: Color, look: &Look) -> r::R<()> {
         let (snap, wide) = (|v: f32| (v * self.scale).round() / self.scale, w * part.clamp(0.0, 1.0));
         let y = snap(cy - 0.5);
         if w - wide > 0.5 {
@@ -222,7 +230,7 @@ impl App {
     }
 
     /// WinUI's switch, 40 by 20. `lit`: how far it is on.
-    pub(super) fn win_switch(&self, dc: &Dc, at: Rect, lit: f32, hot: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_switch(&self, dc: &Dc, at: Rect, lit: f32, hot: f32, look: &Look) -> r::R<()> {
         let rad = at.h / 2.0;
         r::fill_round(dc, super::rf(at), rad, alpha(on(look.light, (0, 0.1), (0, 0.024)), 1.0 - lit))?;
         r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, alpha(strong(look.light), 1.0 - lit), 1.0)?;
@@ -232,7 +240,7 @@ impl App {
     }
 
     /// WinUI's button with words on it.
-    pub(super) fn win_text_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_text_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
         let light = look.light;
         r::fill_round(dc, super::rf(at), 4.0, control(light, hot))?;
         let (near, far) = (on(light, (255, 0.094), (0, 0.161)), on(light, (255, 0.071), (0, 0.059)));
@@ -241,13 +249,63 @@ impl App {
         self.win_text(dc, text, Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w - 16.0, look.fg).map(|_| ())
     }
 
+    /// The same for what is most likely wanted: filled with the accent color (`AccentButtonStyle`).
+    pub(crate) fn win_accent_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
+        r::fill_round(dc, super::rf(at), 4.0, alpha(look.accent, 1.0 - 0.1 * hot))?;
+        let (near, far) = (rgba(0, 0, 0, if look.light { 0.4 } else { 0.137 }), rgba(255, 255, 255, 0.078));
+        dc.stroke(Shape::Round(super::rf(at.inflate(-0.5)), 3.5), Paint::linear(at.x, at.bottom(), at.x, at.bottom() - 3.0, &[(0.33, near), (1.0, far)]), 1.0, None)?;
+        self.win_text(dc, text, Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w - 16.0, look.on_accent).map(|_| ())
+    }
+
+    /// WinUI's text box, without its text: `ControlFillColorDefault` (typed into:
+    /// `ControlFillColorInputActive`), a line around it that is strong at its bottom, and the accent
+    /// color there while it is typed into. `line`: another line in place of the usual one.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn win_text_box(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, focused: bool, own: bool, line: BoxLine, look: &Look) -> r::R<()> {
+        let light = look.light;
+        let fill = match (focused, own) {
+            (false, _) => control(light, hot),
+            // (In a color scheme, a shade of its color.)
+            (true, true) => on(light, (0, 0.3), (255, 0.6)),
+            (true, false) => on(light, (0x1E, 0.7), (255, 1.0)),
+        };
+        r::fill_round(dc, super::rf(at), rad, fill)?;
+        match line {
+            BoxLine::None => {}
+            BoxLine::Own(c, w) => r::stroke_round(dc, super::rf(at.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?,
+            BoxLine::Usual(w) => {
+                let (side, bottom) = (on(light, (255, 0.071), (0, 0.059)), on(light, (255, 0.545), (0, 0.447)));
+                let edge = Paint::linear(at.x, at.bottom(), at.x, at.bottom() - w - 1.0, &[(0.5, if focused { side } else { bottom }), (1.0, side)]);
+                dc.stroke(Shape::Round(super::rf(at.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0)), edge, w, None)?;
+            }
+        }
+        if focused {
+            r::push_clip(dc, r::rect(at.x, at.bottom() - 2.0, at.w, 2.0));
+            let line = r::fill_round(dc, super::rf(at), rad, look.accent);
+            r::pop_clip(dc);
+            line?;
+        }
+        Ok(())
+    }
+
+    /// An item of WinUI's SelectorBar, `at` its whole place: its name, and the line under the chosen
+    /// one, grown by `part`.
+    pub(crate) fn win_selector(&self, dc: &Dc, text: &str, at: Rect, hot: bool, chosen: bool, part: f32, look: &Look) -> r::R<()> {
+        self.win_text(dc, text, Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w, if hot { look.fg2 } else { look.fg })?;
+        if chosen {
+            let w = 4.0 + 12.0 * part;
+            r::fill_round(dc, r::rect(at.x + (at.w - w) / 2.0, at.bottom() - 3.0, w, 3.0), 1.5, look.accent)?;
+        }
+        Ok(())
+    }
+
     /// How wide a button with `text` on it is.
-    pub(super) fn win_button_w(&self, text: &str) -> f32 {
+    pub(crate) fn win_button_w(&self, text: &str) -> f32 {
         self.win_width(text, Type::Body) + 24.0
     }
 
     /// A widget's icon and its name, up to `right`.
-    pub(super) fn win_header(&self, dc: &Dc, icon: &Icon, title: &str, right: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_header(&self, dc: &Dc, icon: &Icon, title: &str, right: f32, look: &Look) -> r::R<()> {
         self.icon(dc, icon, ICON, HEADER / 2.0, look.fg)?;
         self.win_text(dc, title, Type::Caption, TEXT, HEADER / 2.0, 0.0, right - TEXT, look.fg).map(|_| ())
     }
@@ -262,7 +320,7 @@ impl App {
     }
 
     /// What is behind a row pointed at, and one that is chosen (with the accent's line before it).
-    pub(super) fn win_row(&self, dc: &Dc, row: Rect, hot: f32, chosen: bool, look: &Look) -> r::R<()> {
+    pub(crate) fn win_row(&self, dc: &Dc, row: Rect, hot: f32, chosen: bool, look: &Look) -> r::R<()> {
         let k = if chosen { 1.0 } else { hot };
         r::fill_round(dc, super::rf(row), 4.0, alpha(subtle(look.light), k))?;
         if chosen {
@@ -273,7 +331,7 @@ impl App {
 
     /// A slider along the middle of `at`. `hot`: how far it is pointed at; `held`: how far it is
     /// held.
-    pub(super) fn win_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, held: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, held: f32, look: &Look) -> r::R<()> {
         let (cy, x) = (at.y + at.h / 2.0, thumb_x(at, value));
         // (The accent color a little fainter as it is pointed at and held.)
         let accent = alpha(look.accent, 1.0 - 0.1 * hot.max(held) - 0.1 * held);

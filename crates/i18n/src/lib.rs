@@ -2255,7 +2255,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("searchPosition", s("Where the field is", "Położenie pola")),
         ("searchPositionDesc", s("Drag the field to place it anywhere. Drag either end to change its width", "Przeciągnij pole, aby zmienić jego położenie. Przeciągnij jeden z końców, aby zmienić szerokość")),
         ("searchIcon", s("Only the magnifier", "Tylko lupa")),
-        ("searchIconDesc", s("At rest the field is a small round button; it opens when you click it or type. Dragging its end narrower does the same", "W spoczynku pole jest małym okrągłym przyciskiem; otwiera się po kliknięciu lub pisaniu. To samo daje zwężenie go przeciągnięciem")),
+        ("searchIconDesc", s("At rest the field is a small button; it opens when you click it or type. Dragging its end narrower does the same", "W spoczynku pole jest małym przyciskiem; otwiera się po kliknięciu lub pisaniu. To samo daje zwężenie go przeciągnięciem")),
         ("searchReset", s("Put the field back", "Przywróć pole")),
         ("searchResetDesc", s("Where it was before you dragged it, as wide as at first", "Tam, gdzie było przed przeciągnięciem, w pierwotnej szerokości")),
         ("searchResetBtn", s("Put back", "Przywróć")),

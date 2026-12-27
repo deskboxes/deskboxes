@@ -2339,31 +2339,22 @@ impl App {
         let (Some((field, l, x)), Some(be)) = (self.box_edit_layout(), self.box_edit.as_ref()) else {
             return Ok(());
         };
-        let fade = crate::app::ease_out(be.since.elapsed().as_secs_f32() / crate::app::EDIT_FADE_S);
-        let (bg, fg, edge) = if light {
-            (rgba(255, 255, 255, 0.97), rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.10))
-        } else {
-            (rgba(30, 30, 30, 0.96), rgba(255, 255, 255, 1.0), rgba(255, 255, 255, 0.10))
-        };
-        let a = |c: Color| Color { a: c.a * fade, ..c };
-        r::fill_round(dc, rf(field), 4.0, a(bg))?;
-        r::stroke_round(dc, rf(field.inflate(-0.5)), 4.0, a(edge), 1.0)?;
         let (ar, ag, ab) = accent_on(light);
-        r::push_clip(dc, rf(Rect::new(field.x, field.bottom() - 2.0, field.w, 2.0)));
-        r::fill_round(dc, rf(field), 4.0, rgba(ar, ag, ab, fade))?;
-        r::pop_clip(dc);
+        let fg = if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) };
+        let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
+        self.win_text_box(dc, field, 4.0, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
         r::push_clip(dc, rf(Rect::new(field.x + 4.0, field.y, field.w - 8.0, field.h)));
         let h = r::text_height(&l);
         let y = (field.y + (field.h - 2.0 - h) / 2.0).round();
         let (s0, s1) = be.ed.sel();
         if s0 != s1 {
             let (x0, x1) = (r::caret_x(&l, be.ed.utf16_pos(s0)), r::caret_x(&l, be.ed.utf16_pos(s1)));
-            r::fill_rect(dc, rf(Rect::new(x + x0, y, x1 - x0, h)), rgba(ar, ag, ab, if light { 0.45 } else { 0.7 } * fade))?;
+            r::fill_rect(dc, rf(Rect::new(x + x0, y, x1 - x0, h)), rgba(ar, ag, ab, if light { 0.45 } else { 0.7 }))?;
         }
-        r::draw_text(dc, &l, x, y, a(fg))?;
+        r::draw_text(dc, &l, x, y, fg)?;
         if be.caret_on {
             let cx = x + r::caret_x(&l, be.ed.utf16_pos(be.ed.caret));
-            r::fill_rect(dc, rf(Rect::new((cx * self.scale).round() / self.scale, y, 1.0, h)), a(fg))?;
+            r::fill_rect(dc, rf(Rect::new((cx * self.scale).round() / self.scale, y, 1.0, h)), fg)?;
         }
         r::pop_clip(dc);
         Ok(())

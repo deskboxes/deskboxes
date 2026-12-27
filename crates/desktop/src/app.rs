@@ -249,8 +249,6 @@ fn roll_prep_bottom(title: f32, bounds: Rect, height: f32, open: f32, row_h: f32
 /// A tab opening: its icons fade in, and the line under it grows, s.
 pub const TAB_ANIM_S: f32 = 0.16;
 /// The box background crossfading to another tab's color, s.
-/// A name field fading in.
-pub const EDIT_FADE_S: f32 = 0.12;
 pub const TAB_COLOR_S: f32 = 0.22;
 /// A hover prefetch: once the pointer has stood on an item this long (ms), or been on it so long at
 /// all. (One only passing over builds nothing: each is a tenth of a second of the shell's work.)
@@ -608,7 +606,6 @@ pub struct BoxEdit {
     pub id: u32,
     pub tab: usize,
     /// When the field appeared (it fades in).
-    pub since: Instant,
     pub ed: TextEdit,
     pub caret_on: bool,
     /// Mouse button held in the field: drag selects.
@@ -1733,9 +1730,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let title_line_h = (settings.look.title_size * 1.4).ceil();
     let tip_tf = gpu.text_format("Segoe UI", 12.0, false).expect("text format");
     let tip_tf_bold = gpu.text_format("Segoe UI", 12.0, true).expect("text format");
-    let search_tf = gpu.text_format("Segoe UI", 13.0, false).expect("text format");
-    let search_tf_small = gpu.text_format("Segoe UI", 12.0, false).expect("text format");
-    let search_tf_large = gpu.text_format("Segoe UI", 15.0, false).expect("text format");
+    let search_tf = gpu.text_format("Segoe UI Variable Text", 14.0, false).expect("text format");
+    let search_tf_small = gpu.text_format("Segoe UI Variable Small", 12.0, false).expect("text format");
+    let search_tf_large = gpu.text_format("Segoe UI Variable Text", 16.0, false).expect("text format");
     let az_tf = gpu.text_format("Segoe UI", 10.5, true).expect("text format");
     let az_bar_tf = gpu.text_format("Segoe UI", 11.5, false).expect("text format");
     let az_bar_on_tf = gpu.text_format("Segoe UI", 11.5, true).expect("text format");
@@ -3380,7 +3377,6 @@ impl App {
             || self.scroll_animating()
             || self.bars_animating()
             || !self.vanishing.is_empty()
-            || self.box_edit.as_ref().map(|e| e.since.elapsed().as_secs_f32() < EDIT_FADE_S).unwrap_or(false)
             || self.widgets_moving_together()
     }
 
@@ -5462,7 +5458,7 @@ impl App {
                 "outlineAlpha": lk.outline.map_or(0.0, |(c, _)| c.a),
                 "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
                 "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
-                "rest": num("rest", 0.62, 0.2, 1.0), "round": num("round", 1.0, 0.0, 1.0),
+                "rest": num("rest", 1.0, 0.2, 1.0), "radius": lk.radius, "usualLine": lk.usual_line,
                 "material": s.surface().name(), "blur": lk.blur, "shadow": s.look("shadow") != "off",
                 "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
                 "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
@@ -8055,7 +8051,6 @@ impl App {
             self.box_edit = Some(BoxEdit {
                 id,
                 tab,
-                since: Instant::now(),
                 ed: TextEdit::new(&title),
                 caret_on: true,
                 selecting: false,

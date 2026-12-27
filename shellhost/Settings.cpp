@@ -2824,10 +2824,10 @@ namespace dbx
             Appearance layout;
             auto& x = layout.rows;
             std::wstring sample = L"<Viewbox StretchDirection=\"DownOnly\" Margin=\"12\"><Grid>" + Frost(L"SearchFrost", L"8") + LR"(<Border x:Name="SearchSample">
-                <Grid Padding="8,0" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <FontIcon x:Name="SearchSampleIcon" Glyph="&#xE721;" FontSize="16"/>
-                <TextBlock x:Name="SearchSampleText" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text=")" + Str(L"pageSearch") +
-                LR"("/><TextBlock x:Name="SearchSampleHint" Grid.Column="2" VerticalAlignment="Center" Text="Ctrl+F"/></Grid></Border></Grid></Viewbox>)";
+                <Grid><Border x:Name="SearchSampleFill"/><Border x:Name="SearchSampleLine" VerticalAlignment="Stretch"/><Grid x:Name="SearchSampleRow" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <FontIcon x:Name="SearchSampleIcon" Grid.Column="2" Glyph="&#xE721;" FontSize="12"/>
+                <TextBlock x:Name="SearchSampleText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text=")" + Str(L"scSearch") +
+                LR"("/><TextBlock x:Name="SearchSampleHint" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Text="Ctrl+F"/></Grid></Grid></Border></Grid></Viewbox>)";
             x = PreviewBack(L"search", L"MinHeight=\"168\" AutomationProperties.AccessibilityView=\"Raw\"", sample);
             std::wstring id = lk.GetNamedString(L"scheme", L"").c_str();
             {
@@ -2846,7 +2846,7 @@ namespace dbx
             x += Card(L"&#xE71E;", Str(L"searchIcon"), Str(L"searchIconDesc"), Toggle(L"SearchCollapsed", collapsed));
             {
                 Need need(collapsed, NeedOff(L"searchIcon"));
-                double def = se.GetNamedNumber(L"widthDef", 210), mx = (std::max)(def, std::floor(se.GetNamedNumber(L"widthMax", 800) / 10.0) * 10.0);
+                double def = se.GetNamedNumber(L"widthDef", 220), mx = (std::max)(def, std::floor(se.GetNamedNumber(L"widthMax", 800) / 10.0) * 10.0);
                 x += Card(L"&#xE7A8;", Str(L"searchWidth"), Str(L"searchWidthDesc"), NumSlider(L"SearchWidth", se.GetNamedNumber(L"width", def), 120, mx, 10, L"px", def));
             }
             x += Card(L"&#xE765;", Str(L"searchHint"), Str(L"searchHintDesc"), Toggle(L"SearchHint", lk.GetNamedBoolean(L"hint", false)));
@@ -2855,14 +2855,14 @@ namespace dbx
             const bool glass = lk.GetNamedString(L"material", L"") == L"custom";
             x += MaterialCard(L"SearchMaterial", lk.GetNamedString(L"material", L"").c_str());
             if (glass) x += Card(L"&#xE81E;", Str(L"transparency"), L"", Percent(L"SearchOpacity", 1.0 - lk.GetNamedNumber(L"opacity", opDef), 1.0 - opDef, 0, 70));
-            x += Card(L"&#xE7B3;", Str(L"searchRest"), Str(L"searchRestDesc"), Percent(L"SearchRest", lk.GetNamedNumber(L"rest", 0.62), 0.62, 20, 100));
+            x += Card(L"&#xE7B3;", Str(L"searchRest"), Str(L"searchRestDesc"), Percent(L"SearchRest", lk.GetNamedNumber(L"rest", 1), 1, 20, 100));
             if (glass)
             {
                 Need clear(lk.GetNamedNumber(L"opacity", opDef) >= 1, NeedAbove(L"transparency"));
                 x += Card(L"&#xE8B9;", Str(L"blur"), L"", Toggle(L"SearchBlur", lk.GetNamedBoolean(L"blur", true)));
             }
             layout.Customize(L"SearchShapeGrp", L"&#xE71A;", L"menuSecShape");
-            x += Card(L"&#xE71A;", Str(L"searchRound"), L"", Percent(L"SearchRound", lk.GetNamedNumber(L"round", 1), 1));
+            x += Card(L"&#xE71A;", Str(L"searchRound"), L"", NumSlider(L"SearchRound", lk.GetNamedNumber(L"radius", 4), 0, 20, 1, L"px", 4));
             x += Card(L"&#xE81E;", Str(L"wSideShadow"), L"", Toggle(L"SearchShadow", lk.GetNamedBoolean(L"shadow", true)));
             std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
             x += Card(L"&#xE739;", Str(L"outline"), L"",
@@ -4775,7 +4775,7 @@ namespace dbx
                 auto se = g.data.GetNamedObject(L"search", JsonObject());
                 auto lk = se.GetNamedObject(L"look", JsonObject());
                 bool collapsed = se.GetNamedBoolean(L"collapsed", false);
-                double h = lk.GetNamedNumber(L"height", 34), w = collapsed ? h : se.GetNamedNumber(L"width", 210);
+                double h = lk.GetNamedNumber(L"height", 32), w = collapsed ? h : se.GetNamedNumber(L"width", 220);
                 auto brush = [&](const wchar_t* key, const wchar_t* fallback, double opacity)
                 {
                     std::wstring hex = lk.GetNamedString(key, fallback).c_str();
@@ -4785,8 +4785,8 @@ namespace dbx
                 };
                 sample.Width(w);
                 sample.Height(h);
-                sample.Opacity(lk.GetNamedNumber(L"rest", 0.62));
-                sample.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(h * 0.5 * lk.GetNamedNumber(L"round", 1)));
+                sample.Opacity(lk.GetNamedNumber(L"rest", 1));
+                sample.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::min(h * 0.5, lk.GetNamedNumber(L"radius", 4))));
                 sample.Background(brush(L"background", L"#202020", lk.GetNamedNumber(L"opacity", 0.9)));
                 sample.BorderBrush(brush(L"outlineRgb", L"#FFFFFF", lk.GetNamedNumber(L"outlineAlpha", 0.11)));
                 sample.BorderThickness(mux::ThicknessHelper::FromUniformLength(lk.GetNamedString(L"outline", L"") == L"none" ? 0 : lk.GetNamedNumber(L"outlineW", 1)));
@@ -4800,16 +4800,34 @@ namespace dbx
                 auto ink = brush(L"foreground", L"#FFFFFF", 1);
                 auto icon = Find<muxc::FontIcon>(root, L"SearchSampleIcon");
                 icon.Foreground(ink);
-                auto grid = sample.Child().as<muxc::Grid>();
-                grid.Padding(mux::ThicknessHelper::FromLengths(collapsed ? 0 : 8, 0, collapsed ? 0 : 8, 0));
+                // (WinUI's text box on its material: a fill a little lighter, a line that is strong at the bottom.)
+                auto fore = ArgbColor(IsHex(std::wstring(lk.GetNamedString(L"foreground", L"").c_str())) ? std::wstring(lk.GetNamedString(L"foreground", L"").c_str()) : std::wstring(L"#FFFFFF"));
+                const bool light = fore.R + fore.G + fore.B < 384;
+                if (auto fill = Find<muxc::Border>(root, L"SearchSampleFill"))
+                {
+                    fill.Background(mux::Media::SolidColorBrush(ArgbColor(light ? L"#B3FFFFFF" : L"#0FFFFFFF")));
+                    fill.CornerRadius(sample.CornerRadius());
+                }
+                if (auto line = Find<muxc::Border>(root, L"SearchSampleLine"))
+                {
+                    line.BorderBrush(mux::Media::SolidColorBrush(ArgbColor(light ? L"#72000000" : L"#8BFFFFFF")));
+                    line.BorderThickness({ 0, 0, 0, lk.GetNamedBoolean(L"usualLine", true) ? 1.0 : 0.0 });
+                    line.CornerRadius(sample.CornerRadius());
+                }
+                auto row = Find<muxc::Grid>(root, L"SearchSampleRow");
+                row.Padding(mux::ThicknessHelper::FromLengths(collapsed ? 0 : 10, 0, collapsed ? 0 : 13, 0));
+                muxc::Grid::SetColumn(icon, collapsed ? 0 : 2);
                 muxc::Grid::SetColumnSpan(icon, collapsed ? 3 : 1);
+                icon.HorizontalAlignment(mux::HorizontalAlignment::Center);
+                icon.FontSize(collapsed ? 14 : 12);
                 for (auto key : { L"SearchSampleText", L"SearchSampleHint" })
                 {
                     auto t = Find<muxc::TextBlock>(root, key);
                     bool hint = std::wstring_view(key) == L"SearchSampleHint";
-                    t.Visibility(!collapsed && (!hint || (lk.GetNamedBoolean(L"hint", false) && w >= 180)) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-                    t.FontSize((h < 34 ? 12 : h > 34 ? 16 : 14) - (hint ? 1 : 0));
+                    t.Visibility(!collapsed && (!hint || (lk.GetNamedBoolean(L"hint", false) && w >= 220)) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+                    if (!hint) t.FontSize(h < 32 ? 12 : h > 32 ? 16 : 14);
                     t.Foreground(ink);
+                    t.Opacity(hint ? 0.55 : 0.77);
                 }
             }
             if (g.page != L"icons" && g.page != L"blend") return;
@@ -7889,7 +7907,7 @@ namespace dbx
                 SampleSlider(root, L"SearchOpacity", L"look.opacity", SampleUnit::Transparency);
                 SampleSlider(root, L"SearchRest", L"look.rest", SampleUnit::Percent);
                 OnToggle(root, L"SearchBlur", L"search", L"look.blur");
-                SampleSlider(root, L"SearchRound", L"look.round", SampleUnit::Percent);
+                SampleSlider(root, L"SearchRound", L"look.radius", SampleUnit::Pixels);
                 OnToggle(root, L"SearchShadow", L"search", L"look.shadow");
                 OnCombo(root, L"SearchOutline", [](std::wstring v) { Send(L"search", 0, L"look.outline", JsonValue::CreateStringValue(v)); });
                 WireColor(root, L"SearchOutlineColor", [] { return g.data.GetNamedObject(L"search", JsonObject()).GetNamedObject(L"look", JsonObject()); }, L"outlineColor",

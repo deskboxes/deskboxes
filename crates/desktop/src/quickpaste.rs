@@ -6,6 +6,7 @@ use crate::app::{ctrl_down, key_down, App};
 use crate::glide::Glide;
 use crate::panes::{fitted, point, work_at, Kind, PaneWin};
 use crate::textedit::TextEdit;
+use crate::widgets::win::BoxLine;
 use crate::widgets::clip::Row;
 use crate::widgets::gfx::{alpha, mix, Face};
 use crate::scrollbar::{paint_thumb, PaneBar, Track};
@@ -331,44 +332,40 @@ impl App {
         crate::glide::drawn("quick", top);
         let res = q.win.draw(&self.gpu, |dc| {
             // The search field.
-            let field = Rect::new(10.0, 10.0, W - 20.0, 34.0);
-            r::fill_round(dc, r::rect(field.x, field.y, field.w, field.h), 6.0, alpha(look.fg, 0.07))?;
-            r::fill_round(dc, r::rect(field.x + 1.0, field.bottom() - 2.0, field.w - 2.0, 2.0), 1.0, look.accent)?;
-            self.glyph(dc, "\u{E721}", 14.0, field.x + 17.0, field.y + 17.0, look.fg2)?;
-            let (x, base) = (field.x + 34.0, field.y + 22.0);
+            let field = Rect::new(10.0, 10.0, W - 20.0, 32.0);
+            self.win_text_box(dc, field, 4.0, 0.0, true, false, BoxLine::Usual(1.0), &look)?;
+            self.glyph(dc, "\u{E721}", 12.0, field.right() - 20.0, field.y + 16.0, look.fg2)?;
+            let (x, base) = (field.x + 11.0, field.y + 21.0);
             let text = ed.string();
             if text.is_empty() {
-                self.text(dc, label("wClipFind"), Face::Text, 14.0, 400, x, base, 0.0, field.w - 46.0, look.fg3)?;
+                self.text(dc, label("wClipFind"), Face::Text, 14.0, 400, x, base, 0.0, field.w - 50.0, look.fg2)?;
             }
             // (What was typed last stays in view.)
             let before: String = ed.text[..ed.caret].iter().collect();
             let caret = self.text_width(&before.replace(' ', "\u{A0}"), Face::Text, 14.0, 400);
-            let shift = (caret - (field.w - 50.0)).max(0.0);
-            r::push_clip(dc, r::rect(x, field.y, field.w - 42.0, field.h));
+            let shift = (caret - (field.w - 54.0)).max(0.0);
+            r::push_clip(dc, r::rect(x - 1.0, field.y, field.w - 48.0, field.h));
             let (a, b) = ed.sel();
             if a != b {
                 let at = |i: usize| self.text_width(&ed.text[..i].iter().collect::<String>().replace(' ', "\u{A0}"), Face::Text, 14.0, 400);
-                r::fill_rect(dc, r::rect(x + at(a) - shift, field.y + 8.0, at(b) - at(a), 18.0), alpha(look.accent, 0.4))?;
+                r::fill_rect(dc, r::rect(x + at(a) - shift, field.y + 7.0, at(b) - at(a), 18.0), alpha(look.accent, 0.4))?;
             }
             self.text(dc, &text, Face::Text, 14.0, 400, x - shift, base, 0.0, 10_000.0, look.fg)?;
-            r::fill_rect(dc, r::rect(x + caret - shift, field.y + 8.0, 1.0, 18.0), look.fg)?;
+            r::fill_rect(dc, r::rect(x + caret - shift, field.y + 7.0, 1.0, 18.0), look.fg)?;
             r::pop_clip(dc);
             if rows.is_empty() {
                 let k = if text.is_empty() { "wClipEmpty" } else { "wClipNone" };
-                self.text(dc, label(k), Face::Text, 13.0, 400, W / 2.0, HEAD + 60.0, 0.5, W - 40.0, look.fg2)?;
+                self.text(dc, label(k), Face::Text, 14.0, 400, W / 2.0, HEAD + 60.0, 0.5, W - 40.0, look.fg2)?;
             }
             r::push_clip(dc, r::rect(0.0, HEAD, W, ROWS as f32 * ROW));
             for (i, row) in rows.iter().enumerate().skip((top / ROW) as usize).take(ROWS + 1) {
                 let at = Rect::new(6.0, HEAD + i as f32 * ROW - top, W - 12.0, ROW - 2.0);
-                if i == cur {
-                    r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 6.0, alpha(look.fg, 0.08))?;
-                    r::fill_round(dc, r::rect(at.x, at.y + 12.0, 3.0, at.h - 24.0), 1.5, look.accent)?;
-                }
+                self.win_row(dc, at, 0.0, i == cur, &look)?;
                 // (The names start in one line, after pictures and icons alike; a text has neither.)
                 let mark = if row.is_picture() { Rect::new(at.x + 10.0, at.y + 4.0, 52.0, 34.0) } else { Rect::new(at.x + 24.0, at.y + 9.0, 24.0, 24.0) };
                 self.clip_mark(dc, row, mark, look.fg2)?;
                 let name = if row.is_text() { 14.0 } else { 72.0 };
-                self.text(dc, &self.clip_label(row), Face::Text, 13.0, 400, at.x + name, at.y + 26.0, 0.0, at.w - 40.0 - name, look.fg)?;
+                self.text(dc, &self.clip_label(row), Face::Text, 14.0, 400, at.x + name, at.y + 26.0, 0.0, at.w - 40.0 - name, look.fg)?;
                 if row.pinned || i == cur {
                     let ink = if row.pinned { look.accent } else { mix(look.fg3, look.fg2, 0.5) };
                     self.glyph(dc, "\u{E718}", 14.0, at.right() - 20.0, at.y + at.h / 2.0, ink)?;
@@ -380,7 +377,7 @@ impl App {
             }
             let y = HEAD + ROWS as f32 * ROW;
             r::fill_rect(dc, r::rect(0.0, y, W, 1.0), look.line)?;
-            self.text(dc, label("wClipKeys"), Face::Small, 11.5, 400, W / 2.0, y + 20.0, 0.5, W - 20.0, look.fg2).map(|_| ())
+            self.text(dc, label("wClipKeys"), Face::Small, 12.0, 400, W / 2.0, y + 20.0, 0.5, W - 20.0, look.fg2).map(|_| ())
         });
         if let Err(e) = res {
             log::warn!("quick paste not drawn: {e}");

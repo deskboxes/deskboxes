@@ -31,7 +31,7 @@ mod sources;
 mod stocks;
 mod system;
 mod weather;
-mod win;
+pub(crate) mod win;
 
 pub(crate) use edit::widget_edit_frame;
 pub(crate) use weather::clock_text;
@@ -116,6 +116,13 @@ impl Look {
     pub fn fill(&self) -> Color {
         Color { a: if self.ground == Ground::Glass { self.opacity.clamp(0.0, 1.0) } else { 0.0 }, ..self.tint }
     }
+}
+
+/// WinUI's colors for its controls outside of a widget (the search): `fg` its text there; `own`:
+/// that is no color of Windows', so the paler shades are made of it.
+pub(crate) fn controls_look(light: bool, bg: Color, fg: Color, accent: Color, on_accent: Color, own: bool) -> Look {
+    let [a, b, c] = if own { [fg, Color { a: 0.77 * fg.a, ..fg }, Color { a: 0.55 * fg.a, ..fg }] } else { win::text_colors(light) };
+    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).

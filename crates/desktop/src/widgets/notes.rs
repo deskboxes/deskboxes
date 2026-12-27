@@ -88,7 +88,6 @@ impl Meter {
 pub(super) struct Feedback {
     meter: Option<Meter>,
     checks: std::collections::HashMap<usize, Tween>,
-    edited: Option<EditWhat>,
 }
 
 impl Feedback {
@@ -98,7 +97,6 @@ impl Feedback {
         }
         if before.total != after.total {
             self.checks.clear();
-            self.edited = None;
         }
         let previous = self.meter.filter(|m| m.after == before);
         let start = previous.map_or(before.progress(), |m| m.fill.at(now));
@@ -138,22 +136,10 @@ impl App {
         }
     }
 
+    /// A note was written: its check boxes are others now.
     fn finish_edit(&mut self, id: u32, what: EditWhat) {
-        if self.widget_by_id(id).is_some_and(|w| self.moves(w)) {
-            let feedback = self.wid.feedback.entry(id).or_default();
-            if what == EditWhat::Note {
-                feedback.checks.clear();
-            }
-            feedback.edited = Some(what);
-            self.anim_start(id, "edit", CHANGE_S);
-        }
-    }
-
-    fn edit_glow(&self, id: u32, what: EditWhat) -> f32 {
-        if self.wid.feedback.get(&id).and_then(|f| f.edited) == Some(what) {
-            1.0 - crate::app::ease_out(self.anim_t(id, "edit"))
-        } else {
-            0.0
+        if let Some(feedback) = self.wid.feedback.get_mut(&id).filter(|_| what == EditWhat::Note) {
+            feedback.checks.clear();
         }
     }
 
@@ -569,18 +555,13 @@ impl App {
         let reveal = self.paint_editor_exit(dc, w)?;
         let editing = self.editing(w.id);
         let hovered = self.hover_alpha(w.id);
-        let saved = self.edit_glow(w.id, EditWhat::Note);
-        if saved > 0.0 {
-            r::fill_rect(dc, r::rect(PAD, HEAD_H - 1.0, rc.w - 2.0 * PAD, 1.0), alpha(look.accent, saved))?;
-        }
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
         self.icon(dc, &icons::NOTE, ICON, HEAD_H / 2.0, alpha(look.fg, reveal))?;
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
-            let renamed = self.edit_glow(w.id, EditWhat::Title);
-            if hot + renamed > 0.0 {
-                r::fill_round(dc, super::gfx::rf(self.note_title_rect(w, rc)), 4.0, mix(alpha(look.fg, 0.06 * hot * reveal), alpha(look.accent, 0.22 * reveal), renamed))?;
+            if hot > 0.0 {
+                r::fill_round(dc, super::gfx::rf(self.note_title_rect(w, rc)), 4.0, alpha(look.fg, 0.06 * hot * reveal))?;
             }
             // (As much of it as there is room for: less of it while its buttons are there.)
             let (title, less) = (self.note_title(w), self.note_title_rect(w, rc).w - 12.0);
@@ -945,15 +926,13 @@ impl App {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(4.0, y + 1.0, rc.w - 8.0, rh - 2.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };
-            let saved = self.edit_glow(w.id, EditWhat::Task(*i));
             if *held {
                 // Lifted: a card of the list's own glass, a little lighter, with a hairline.
                 let base = Color { a: 0.97, ..look.tint };
                 r::fill_round(dc, super::gfx::rf(row), 4.0, if look.light { mix(base, rgba(255, 255, 255, 0.97), 0.7) } else { mix(base, rgba(255, 255, 255, 0.97), 0.1) })?;
                 r::stroke_round(dc, super::gfx::rf(row.inflate(-0.5)), 3.5, rgba(0x75, 0x75, 0x75, 0.4), 1.0)?;
-            } else if hot + saved > 0.0 {
+            } else if hot > 0.0 {
                 self.win_row(dc, row, hot, false, look)?;
-                r::fill_round(dc, super::gfx::rf(row), 4.0, alpha(look.accent, 0.18 * saved))?;
             }
             let cx = ICON;
             match i {

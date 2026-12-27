@@ -88,8 +88,8 @@ const CLOSE_S: f32 = 0.215;
 
 // Give the toolbar and the returning title separate turns on the same baseline.
 fn exit_phases(t: f32) -> (f32, f32, f32) {
-    let remaining = 1.0 - focus_extent(t);
-    let slide = focus_extent((t * 2.0).min(1.0));
+    let remaining = 1.0 - smooth(t);
+    let slide = smooth((t * 2.0).min(1.0));
     let title = crate::app::ease_out(t * 2.0 - 1.0);
     (remaining, slide, title)
 }
@@ -99,7 +99,6 @@ pub(super) struct EditExit {
     pub(super) id: u32,
     field: Rect,
     colors: Colors,
-    line_width: f32,
     scale: f32,
     tools: Vec<ToolPaint>,
 }
@@ -122,7 +121,7 @@ fn tool_entry(phase: f32, index: usize, count: usize) -> (f32, f32) {
     (18.0 * (1.0 - crate::app::ease_out(t)), (t * 1.6).min(1.0))
 }
 
-fn focus_extent(phase: f32) -> f32 {
+fn smooth(phase: f32) -> f32 {
     phase * phase * (3.0 - 2.0 * phase)
 }
 
@@ -132,8 +131,6 @@ struct EditorPaint {
     colors: Colors,
     brush: HBRUSH,
     monitor: isize,
-    focus: Focus,
-    painted_width: i32,
     /// A note's text, scrolled by the wheel (px), a notch's way and the time it takes.
     scroll: crate::glide::Glide,
     /// It was on its way in the last frame (one more puts it right there).
@@ -170,37 +167,6 @@ unsafe fn scroll_text(edit: HWND, y: f32) {
     let to = POINT { x: 0, y: y.round() as i32 };
     SendMessageW(edit, EM_SETSCROLLPOS, None, Some(LPARAM(&to as *const _ as isize)));
     crate::glide::drawn("editor", to.y as f32);
-}
-
-#[derive(Clone, Copy, Default)]
-enum Focus {
-    #[default]
-    Pending,
-    Opening(Instant),
-    Done,
-}
-
-impl Focus {
-    fn moving(self) -> bool {
-        !matches!(self, Self::Done)
-    }
-
-    /// Advance only when painting the strip, so its final frame cannot be
-    /// consumed by a toolbar-only update. Return the inset at each end.
-    fn inset(&mut self, now: Instant, motion: bool, width: i32) -> i32 {
-        let start = match *self {
-            Self::Pending => now,
-            Self::Opening(start) => start,
-            Self::Done => return 0,
-        };
-        let phase = now.saturating_duration_since(start).as_secs_f32() / OPEN_S;
-        if !motion || phase >= 1.0 {
-            *self = Self::Done;
-            return 0;
-        }
-        *self = Self::Opening(start);
-        (width as f32 * 0.5 * (1.0 - focus_extent(phase))).round() as i32
-    }
 }
 
 struct ButtonMotion {
@@ -287,13 +253,6 @@ pub(crate) fn widget_edit_frame() {
                     e.scrolling = scrolls;
                 }
             });
-        }
-        // Toolbar hover never owns the bottom edge of the editor.
-        if state.focus.moving() {
-            let mut r = RECT::default();
-            let _ = GetClientRect(state.frame, &mut r);
-            r.top = r.bottom - state.colors.line;
-            let _ = InvalidateRect(Some(state.frame), Some(&r), false);
         }
         if BAR.with(|bar| bar.borrow().is_some()) {
             bar_redraw(state.frame, false);
@@ -424,8 +383,9 @@ impl App {
             }
             OLD_PROC.with(|o| o.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize)));
             let monitor = crate::anim::monitor_of(frame);
-            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, focus: Focus::Pending, painted_width: 0, scroll: Default::default(), scrolling: false, notch: 48.0 * s, scroll_s: self.scroll_s() }));
-            let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUND;
+            EDITOR.with(|c| *c.borrow_mut() = Some(EditorPaint { frame, colors, brush, monitor, scroll: Default::default(), scrolling: false, notch: 48.0 * s, scroll_s: self.scroll_s() }));
+            // (A text box has 4 px corners, a whole widget 8.)
+            let corner = if multi { windows::Win32::Graphics::Dwm::DWMWCP_ROUND } else { windows::Win32::Graphics::Dwm::DWMWCP_ROUNDSMALL };
             let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(frame, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
             self.wid.edit = Some(WEdit { frame, edit, id: w.id, what, field, font, brush });
             let _ = ShowWindow(frame, SW_SHOWNOACTIVATE);
@@ -463,10 +423,10 @@ impl App {
         let e = self.wid.edit.take()?;
         let text = Self::widget_edit_text(&e);
         let state = EDITOR.with(|v| *v.borrow());
-        let exit = state.filter(|s| animate && s.colors.motion && self.widget_by_id(e.id).is_some_and(|w| self.moves(w)))
+        // (Only what was over a note gives way to its title: a text box of one line is gone at once.)
+        let exit = state.filter(|s| animate && e.what == EditWhat::Note && s.colors.motion && self.widget_by_id(e.id).is_some_and(|w| self.moves(w)))
             .map(|s| EditExit {
                 id: e.id, field: e.field, colors: s.colors, scale: self.scale,
-                line_width: s.painted_width as f32 / self.scale,
                 tools: BAR.with(|v| v.borrow_mut().as_mut().map(|b| std::mem::take(&mut b.painted)).unwrap_or_default()),
             });
         unsafe {
@@ -518,12 +478,8 @@ impl App {
         let field = e.field;
         let (remaining, slide, title) = exit_phases(t);
         render::fill_round(dc, rf(field), 8.0, alpha(rgb(e.colors.bg), remaining))?;
-        let width = e.line_width.min(field.w - 10.0) * remaining;
         let h = e.colors.line as f32 / e.scale;
-        if width > 0.0 {
-            let line = render::rect(field.x + (field.w - width) * 0.5, field.bottom() - h, width, h);
-            render::fill_round(dc, line, h * 0.5, alpha(rgb(e.colors.accent), 1.0 - t * t))?;
-        }
+        super::gfx::round_clipped(dc, &self.gpu.factory, field, 8.0, || render::fill_rect(dc, render::rect(field.x, field.bottom() - h, field.w, h), alpha(rgb(e.colors.accent), remaining)))?;
         if e.tools.is_empty() {
             return Ok(1.0);
         }
@@ -1144,7 +1100,7 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(h, &mut ps);
-                if let Some(EditorPaint { colors: c, brush, monitor, mut focus, scroll, scrolling, .. }) = state {
+                if let Some(EditorPaint { colors: c, brush, monitor, scroll, scrolling, .. }) = state {
                     let mut r = RECT::default();
                     let _ = GetClientRect(h, &mut r);
                     // The toolbar, field background and focus strip own disjoint pixels.
@@ -1154,24 +1110,14 @@ extern "system" fn frame_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                     if ps.rcPaint.bottom > head && ps.rcPaint.top < strip.top {
                         FillRect(dc, &RECT { top: head, bottom: strip.top, ..r }, brush);
                     }
+                    // (The accent color is there at once, as in WinUI's text box.)
                     if ps.rcPaint.bottom > strip.top {
-                        let inset = focus.inset(Instant::now(), c.motion, r.right);
-                        EDITOR.with(|v| {
-                            if let Some(editor) = v.borrow_mut().as_mut() {
-                                editor.focus = focus;
-                                editor.painted_width = r.right - 2 * inset;
-                            }
-                        });
-                        if inset > 0 {
-                            FillRect(dc, &RECT { right: inset, ..strip }, brush);
-                            FillRect(dc, &RECT { left: r.right - inset, ..strip }, brush);
-                        }
                         let line = CreateSolidBrush(COLORREF(c.accent));
-                        FillRect(dc, &RECT { left: inset, right: r.right - inset, ..strip }, line);
+                        FillRect(dc, &strip, line);
                         let _ = DeleteObject(line.into());
                     }
                     let moving = paint_bar(dc, h, &c);
-                    crate::anim::editor_frames(if moving || focus.moving() || scrolling || scroll.moving() { monitor } else { 0 });
+                    crate::anim::editor_frames(if moving || scrolling || scroll.moving() { monitor } else { 0 });
                 }
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
@@ -1524,27 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_stays_complete_across_toolbar_repaints() {
-        use std::time::Duration;
-        let start = Instant::now();
-        for width in [164, 299, 344, 524] {
-            let mut focus = Focus::Pending;
-            assert!(focus.inset(start, true, width) > 0);
-            let mid = focus.inset(start + Duration::from_millis(120), true, width);
-            assert!(mid > 0 && mid < width / 2);
-            assert!(focus.moving());
-            for ms in [260, 310, 460, 700] {
-                assert_eq!(focus.inset(start + Duration::from_millis(ms), true, width), 0);
-                assert!(!focus.moving());
-            }
-            let mut reduced = Focus::Pending;
-            assert_eq!(reduced.inset(start, false, width), 0);
-            assert!(!reduced.moving());
-        }
-    }
-
-    #[test]
-    fn closing_contracts_from_the_visible_line_and_clears_tools_before_title() {
+    fn closing_clears_the_tools_before_the_title_comes() {
         assert_eq!(exit_phases(0.0), (1.0, 0.0, 0.0));
         assert_eq!(exit_phases(1.0), (0.0, 1.0, 1.0));
         for hz in [60, 120, 144, 165, 240] {
@@ -1561,19 +1487,19 @@ mod tests {
     }
 
     #[test]
-    fn focus_uses_elapsed_time_at_each_display_rate() {
+    fn motion_uses_elapsed_time_at_each_display_rate() {
         for hz in [60, 120, 144, 165, 240] {
             let frames = (OPEN_S * hz as f32).ceil() as usize;
             let mut last = 0.0;
             for i in 1..=frames {
                 let phase = (i as f32 / hz as f32 / OPEN_S).min(1.0);
-                let current = focus_extent(phase);
+                let current = smooth(phase);
                 assert!(current > last && current <= 1.0);
                 last = current;
             }
             assert_eq!(last, 1.0);
         }
-        assert_eq!(focus_extent(0.5), 0.5);
+        assert_eq!(smooth(0.5), 0.5);
     }
 
     #[test]

@@ -1788,13 +1788,16 @@ pub struct SearchSettings {
 ///   preset's id; "schemeAccent" its accent's name;
 /// - "material": `Surface`'s name; without one Acrylic, or Custom where "opacity" or "blur" is set;
 /// - of Custom: "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
-///   "round" its corners (0 square – 1 a pill), "shadow" "off";
+///   "radius" its corners in DIPs (4, as Windows' text boxes; 20 makes a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
 ///   "outlineW" its width;
 /// - "size": "s", "m" (default), "l";
 ///   "hint" "on" (Ctrl+F shown in it).
 pub const SEARCH_LOOK_KEYS: &[&str] =
-    &["scheme", "schemeAccent", "material", "opacity", "rest", "blur", "round", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
+    &["scheme", "schemeAccent", "material", "opacity", "rest", "blur", "radius", "shadow", "outline", "outlineColor", "outlineW", "size", "hint"];
+
+/// The most its corners can be rounded: a pill at every size.
+pub const SEARCH_RADIUS_MAX: f32 = 20.0;
 
 impl SearchSettings {
     pub fn position_locked(&self, lock_all: bool) -> bool {
@@ -1805,6 +1808,18 @@ impl SearchSettings {
     /// transparency or blur was set before there was a choice (0.3.0 beta 4).
     pub fn surface(&self) -> Surface {
         Surface::named(self.look("material")).unwrap_or(if self.look("opacity").is_empty() && self.look("blur").is_empty() { Surface::Acrylic } else { Surface::Custom })
+    }
+
+    /// Its corners until 0.3.0 beta 4 were a part of its height ("round", 0 to 1): the same in DIPs.
+    /// (Never set, it was a pill: it is a text box of Windows' now.)
+    pub fn windows_look(&mut self) {
+        let Some(part) = self.look.remove("round").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()) else { return };
+        let half = match self.look("size") {
+            "s" => 15.0,
+            "l" => 21.0,
+            _ => 17.0,
+        };
+        self.look.entry("radius".into()).or_insert_with(|| (half * part.clamp(0.12, 1.0)).round().min(SEARCH_RADIUS_MAX).to_string());
     }
 
     /// A look setting, or "" when it is the default.
@@ -2014,6 +2029,7 @@ impl Settings {
     /// Settings from before boxes had Windows' look: title, tabs, corners and border become
     /// Windows', colors and the title's font stay.
     pub fn windows_look(&mut self) {
+        self.search.windows_look();
         if self.look_v >= 1 {
             return;
         }
@@ -2515,6 +2531,12 @@ mod windows_look_tests {
         assert_eq!((s.look.title_bar, s.look.align.as_str(), s.look.title_size, s.look.radius, s.look.outline.as_str()), (TitleBarStyle::Page, "left", 12.0, 8.0, ""));
         assert_eq!((s.look.title_font.as_str(), s.look.title_buttons, s.tabs.style.as_str(), s.tabs.hover_switch), ("Georgia", true, "windows", true));
         assert_eq!((s.default_style.color.map(|c| c.r), s.default_style.opacity), (Some(9), 0.6));
+        // The search field's rounding is in DIPs now; one never touched is a text box of Windows'.
+        for (look, radius) in [(r#"{"round":"0.75"}"#, "13"), (r#"{"round":"1","size":"l"}"#, "20"), (r#"{"round":"0"}"#, "2"), ("{}", ""), (r#"{"radius":"9"}"#, "9")] {
+            let mut s: Settings = serde_json::from_str(&format!(r#"{{"look_v":1,"search":{{"look":{look}}}}}"#)).unwrap();
+            s.windows_look();
+            assert_eq!((s.search.look("radius"), s.search.look("round")), (radius, ""));
+        }
         // Only once: what is chosen from then on stays.
         s.look.radius = 3.0;
         let mut again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
