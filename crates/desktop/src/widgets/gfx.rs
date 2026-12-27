@@ -580,19 +580,6 @@ pub fn tab_beside(f: &ID2D1Factory1, rc: Rect, top: f32, bottom: f32, open: Opti
     })
 }
 
-/// The line between the title and the page: straight, and over the open tab (`tab_shape`).
-pub fn page_edge(f: &ID2D1Factory1, x0: f32, x1: f32, rc: Rect, top: f32, foot: f32) -> R<Path> {
-    let (l, t, r, b) = (rc.x, rc.y, rc.right(), rc.bottom());
-    let top = top.min(rc.w / 2.0).min(rc.h / 2.0).max(0.01);
-    let foot = foot.max(0.01);
-    let arc = |r: f32, clockwise: bool, x: f32, y: f32| Step::Arc { r: (r, r), turn: 0.0, large: false, clockwise, to: (x, y) };
-    let s = [
-        Step::Move(x0, b), Step::Line((l - foot).max(x0), b), arc(foot, false, l, b - foot), Step::Line(l, t + top), arc(top, true, l + top, t),
-        Step::Line(r - top, t), arc(top, true, r, t + top), Step::Line(r, b - foot), arc(foot, false, (r + foot).min(x1), b), Step::Line(x1, b),
-    ];
-    steps_path(f, Hash::new(9).rect(rf(rc)).f(x0).f(x1).f(top).f(foot).done(), rf(Rect::new(x0, t, x1 - x0, rc.h)), &s, true)
-}
-
 /// `rc` with round corners, and a tab-shaped hole in it (a title bar darker than its open tab).
 pub fn with_hole(f: &ID2D1Factory1, rc: Rect, rad: f32, hole: Option<(Rect, f32, f32, f32)>) -> R<Path> {
     let (tab, top, bottom, foot) = hole.unwrap_or((Rect::new(rc.x, rc.y, 0.0, 0.0), 0.0, 0.0, 0.0));
