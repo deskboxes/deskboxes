@@ -1,7 +1,8 @@
 //! Rendering (docs/ARCHITECTURE.md §4): one D3D11 device, a Direct2D device, a DirectComposition
 //! desktop device; one composition surface per window, see-through where nothing is drawn. Glass over
 //! a still wallpaper is a blurred copy of it (drawn once, then next to nothing); over a moving one
-//! the compositor blurs what is behind the window (`glass.rs`).
+//! the compositor blurs what is behind the window (`glass.rs`). Mica and Acrylic (`material.rs`) are
+//! the compositor's over both.
 
 use deskboxes_core::snapshot::IconImage;
 use windows::core::{w, Interface, HSTRING, PCWSTR};
@@ -24,10 +25,12 @@ pub use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout as TextLayout;
 
 mod glass;
 mod list;
+mod material;
 mod pane;
 pub use pane::Pane;
 pub use glass::{after_commit, LiveGlass};
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
+pub use material::Material;
 
 pub type R<T> = windows::core::Result<T>;
 

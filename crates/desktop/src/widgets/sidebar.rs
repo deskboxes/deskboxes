@@ -810,6 +810,7 @@ impl App {
             lk.bg = Bg::Boxes;
         }
         if let Some(c) = self.side_scheme() {
+            lk.ground = super::Ground::Glass;
             lk.tint = gfx::hex(&c.bg).unwrap_or(lk.tint);
             // "scheme" is not a shared widget background. Read its own sliders.
             lk.opacity = self.scheme_opacity();
@@ -884,7 +885,7 @@ impl App {
     /// Its glass with its outline.
     fn side_glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> r::R<()> {
         self.glass_backdrop(dc, rc, rad, look)?;
-        r::fill_round(dc, rf(rc), rad, r::Color { a: look.opacity.clamp(0.0, 1.0), ..look.tint })?;
+        r::fill_round(dc, rf(rc), rad, look.fill())?;
         match self.side_outline(look.light) {
             Some((c, w)) => r::stroke_round(dc, rf(rc.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w),
             None => Ok(()),

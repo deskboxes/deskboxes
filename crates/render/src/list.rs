@@ -413,8 +413,9 @@ enum What {
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>> },
     /// Recorded drawing over soft dark shadows of itself.
     Shadowed(ID2D1CommandList),
-    /// What is behind the window shows here, blurred by this much (DIPs; none: as it is).
-    Glass { r: RectF, rad: f32, blur: f32, mask: Option<(Bitmap, f32)> },
+    /// What is behind the window shows here, blurred by this much (DIPs; none: as it is), or as a
+    /// material.
+    Glass { r: RectF, rad: f32, blur: f32, material: Option<Material>, mask: Option<(Bitmap, f32)> },
     Clip(RectF),
     Layer(Box<Layer>),
     EndClip,
@@ -673,13 +674,19 @@ impl Dc {
     /// What is behind the window shows in `r` (rounded by `rad`), not what was drawn there so far:
     /// as it is, or blurred by `blur` DIPs where that can be had (`LiveGlass`).
     pub fn glass(&self, r: RectF, rad: f32, blur: f32) -> R<()> {
-        self.draw(What::Glass { r, rad, blur, mask: None })
+        self.draw(What::Glass { r, rad, blur, material: None, mask: None })
+    }
+
+    /// `m` in `r` (rounded by `rad`), made by the compositor (`LiveGlass`), not what was drawn there
+    /// so far.
+    pub fn material(&self, r: RectF, rad: f32, m: Material) -> R<()> {
+        self.draw(What::Glass { r, rad, blur: m.blur(), material: Some(m), mask: None })
     }
 
     /// Blur the moving wallpaper through an icon's alpha channel. The desktop
     /// surface here is already transparent, so never cut a rectangular hole.
     pub fn icon_glass(&self, icon: &Bitmap, r: RectF, blur: f32, opacity: f32) -> R<()> {
-        self.draw(What::Glass { r, rad: 0.0, blur, mask: Some((icon.clone(), unit(opacity))) })
+        self.draw(What::Glass { r, rad: 0.0, blur, material: None, mask: Some((icon.clone(), unit(opacity))) })
     }
 
     pub fn push_clip(&self, r: RectF) {
@@ -978,6 +985,8 @@ pub struct Glass {
     pub clip: RectF,
     pub rad: f32,
     pub blur: f32,
+    /// Made of this, not only blurred.
+    pub material: Option<Material>,
     pub opacity: f32,
 }
 
@@ -1287,9 +1296,9 @@ impl List {
                 What::EndClip | What::EndLayer => {
                     around.pop();
                 }
-                What::Glass { r, rad, blur, mask } if *blur > 0.0 => {
+                What::Glass { r, rad, blur, material, mask } if *blur > 0.0 => {
                     let opacity = alpha * mask.as_ref().map_or(1.0, |(_, a)| *a);
-                    let g = Glass { r: through(&op.xf, r), clip, rad: rad * op.xf.M11.abs(), blur: *blur, opacity, mask: mask.as_ref().map(|(b, _)| b.clone()) };
+                    let g = Glass { r: through(&op.xf, r), clip, rad: rad * op.xf.M11.abs(), blur: *blur, material: *material, opacity, mask: mask.as_ref().map(|(b, _)| b.clone()) };
                     // A fully revealed icon still owns its slot. Dropping it
                     // would shift and rebind all later icons on every hover.
                     if !empty(&meet(&g.r, &clip)) && alpha > 0.0 {
@@ -1800,6 +1809,11 @@ impl Surface {
         Ok(())
     }
 
+    /// Whether the compositor puts glass behind what it shows.
+    pub fn has_glass(&self) -> bool {
+        self.live.borrow().is_some()
+    }
+
     /// What the surface shows is not known any more: the next frame draws all of it.
     pub fn forget(&self) {
         self.whole.set(None);
@@ -1993,7 +2007,7 @@ mod tests {
     fn shared_blur_keeps_icon_alpha_and_clear_gaps() {
         let gpu = warp();
         let mask = gpu.offscreen(8, 8, |dc| dc.fill(Shape::Rect(rect(2.0, 0.0, 4.0, 8.0)), c(120, 0, 0, 0.5))).unwrap();
-        let pane = |x| Glass { mask: Some(mask.clone()), r: rect(x, 0.0, 8.0, 8.0), clip: rect(1.0, 0.0, 40.0, 10.0), rad: 0.0, blur: 5.0, opacity: 0.8 };
+        let pane = |x| Glass { mask: Some(mask.clone()), r: rect(x, 0.0, 8.0, 8.0), clip: rect(1.0, 0.0, 40.0, 10.0), rad: 0.0, blur: 5.0, material: None, opacity: 0.8 };
         let mut cache = vec![];
         let mut icons = vec![pane(0.0), pane(12.0), pane(24.0)];
         batch_icons(&gpu, &mut icons, 1.0, &mut cache);
@@ -2028,7 +2042,7 @@ mod tests {
         let original: Vec<_> = (0..126).map(|i| Glass {
             mask: Some(gpu.offscreen(8, 8, |_| Ok(())).unwrap()),
             r: rect((i % 14) as f32 * 36.0, (i / 14) as f32 * 36.0, 32.0, 32.0),
-            clip: rect(0.0, 0.0, 600.0, 600.0), rad: 0.0, blur: 5.0, opacity: 0.8,
+            clip: rect(0.0, 0.0, 600.0, 600.0), rad: 0.0, blur: 5.0, material: None, opacity: 0.8,
         }).collect();
         let mut cache = vec![];
         batch_icons(&gpu, &mut original.clone(), 1.0, &mut cache);

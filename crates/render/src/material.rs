@@ -1,0 +1,187 @@
+//! Windows' materials, Mica and Acrylic, by the recipe and with the numbers of WinUI (Microsoft,
+//! MIT license: `MicaController`, `SystemBackdropBrushFactory`, `AcrylicBrush`). What is behind is
+//! blurred, given the brightness of the tint, then its color; Acrylic has a little noise on top.
+//! Where the compositor can be had it makes them (`glass.rs`), Mica from Windows' own blurred
+//! wallpaper; else a copy of the wallpaper goes through the same steps here (`Gpu::material_copy`).
+
+use super::*;
+
+/// Mica or Acrylic, on dark or light, in a color.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Material {
+    /// Else Acrylic.
+    pub mica: bool,
+    pub light: bool,
+    pub tint: (u8, u8, u8),
+}
+
+/// How much of a material's noise shows.
+pub(crate) const NOISE: f32 = 0.02;
+
+impl Material {
+    /// `own`: a color in place of Windows'. (Dark and light have other strengths: whichever its
+    /// color is.)
+    pub fn new(mica: bool, light: bool, own: Option<(u8, u8, u8)>) -> Material {
+        let light = own.map_or(light, |(r, g, b)| bright(rgba(r, g, b, 1.0)) > 0.55);
+        let tint = own.unwrap_or(match (mica, light) {
+            (true, false) => (0x20, 0x20, 0x20),
+            (true, true) => (0xF3, 0xF3, 0xF3),
+            (false, false) => (0x2C, 0x2C, 0x2C),
+            (false, true) => (0xFC, 0xFC, 0xFC),
+        });
+        Material { mica, light, tint }
+    }
+
+    /// How far what is behind is blurred (DIPs). Mica's was measured: Windows blurs the wallpaper
+    /// it gives us itself.
+    pub fn blur(&self) -> f32 {
+        if self.mica { 120.0 } else { 30.0 }
+    }
+
+    /// How much of the tint's color and of its brightness it takes on.
+    pub(crate) fn strengths(&self) -> (f32, f32) {
+        match (self.mica, self.light) {
+            (true, false) => (0.8, 1.0),
+            (true, true) => (0.5, 1.0),
+            // (A light Acrylic has no color of its own: one chosen has to show.)
+            (false, true) if self.tint == (0xFC, 0xFC, 0xFC) => (0.0, 0.85),
+            (false, true) => (0.5, 0.85),
+            (false, false) if self.tint == (0x2C, 0x2C, 0x2C) => (0.15, 0.96),
+            (false, false) => (0.5, 0.96),
+        }
+    }
+
+    pub(crate) fn color(&self) -> Color {
+        rgba(self.tint.0, self.tint.1, self.tint.2, 1.0)
+    }
+
+    /// The plain color in its place, as Windows shows with its transparency effects off.
+    pub fn plain(&self) -> Color {
+        if self.tint == (0xFC, 0xFC, 0xFC) { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { self.color() }
+    }
+
+    /// The color it has over `behind` (blurred already).
+    pub fn over(&self, behind: Color) -> Color {
+        let (color, brightness) = self.strengths();
+        let tint = self.color();
+        let lit = blend(behind, with_brightness(behind, bright(tint)), brightness);
+        let c = blend(lit, with_brightness(tint, bright(lit)), color);
+        if self.mica { c } else { blend(c, rgba(128, 128, 128, 1.0), NOISE) }
+    }
+}
+
+/// A color's brightness as the blends of PDF (and of Direct2D) have it.
+fn bright(c: Color) -> f32 {
+    0.3 * c.r + 0.59 * c.g + 0.11 * c.b
+}
+
+fn blend(a: Color, b: Color, t: f32) -> Color {
+    Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 }
+}
+
+/// `c` as bright as `to`, its hue kept.
+fn with_brightness(c: Color, to: f32) -> Color {
+    let d = to - bright(c);
+    let c = Color { r: c.r + d, g: c.g + d, b: c.b + d, a: 1.0 };
+    let (l, lo, hi) = (bright(c), c.r.min(c.g).min(c.b), c.r.max(c.g).max(c.b));
+    let gray = rgba(0, 0, 0, 1.0);
+    let gray = Color { r: l, g: l, b: l, ..gray };
+    let c = if lo < 0.0 { blend(gray, c, l / (l - lo).max(1e-6)) } else { c };
+    if hi > 1.0 { blend(gray, c, (1.0 - l) / (hi - l).max(1e-6)) } else { c }
+}
+
+/// The two blends in the compositor, by Direct2D's numbers for them: `D2D1_BLEND_MODE_LUMINOSITY` and
+/// `_COLOR`. Each does what the other's name says there (WinUI's source notes it), not in Direct2D.
+pub(crate) const COMP_BLEND_COLOR: u32 = 23;
+pub(crate) const COMP_BLEND_BRIGHTNESS: u32 = 22;
+
+/// A square of gray noise, the same every time (`side` px, BGRA).
+pub(crate) fn noise(side: usize) -> Vec<u8> {
+    let mut x = 0x2545_F491u32;
+    (0..side * side)
+        .flat_map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let v = (x >> 24) as u8;
+            [v, v, v, 255]
+        })
+        .collect()
+}
+
+impl Gpu {
+    /// `base` (what is behind, as small as it may be) blurred by `sigma` of its pixels and made `m`.
+    /// (Worked out here: a picture of a few thousand pixels, and one way to do it less to keep right.)
+    pub fn material_copy(&self, base: &Bitmap, m: &Material, sigma: f32) -> R<Bitmap> {
+        let size = unsafe { base.GetPixelSize() };
+        let blurred = self.blurred_bitmap(base, sigma)?;
+        let mut bgra = self.render_pixels(size.width, size.height, 1.0, (0.0, 0.0), |dc| {
+            dc.bitmap(&blurred, rect(0.0, 0.0, size.width as f32, size.height as f32), None, 1.0);
+            Ok(())
+        })?;
+        // (Neighbors are often alike.)
+        let mut last = ([0u8; 3], [0u8; 3]);
+        for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+            let from = [px[0], px[1], px[2]];
+            if i == 0 || from != last.0 {
+                let c = m.over(rgba(px[2], px[1], px[0], 1.0));
+                last = (from, [c.b, c.g, c.r].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+            }
+            px[..3].copy_from_slice(&last.1);
+            px[3] = 255;
+        }
+        self.bitmap(&IconImage { w: size.width, h: size.height, bgra })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: Color, b: (u8, u8, u8), by: f32) -> bool {
+        [(a.r, b.0), (a.g, b.1), (a.b, b.2)].iter().all(|(x, y)| (x * 255.0 - f32::from(*y)).abs() <= by)
+    }
+
+    #[test]
+    fn mica_is_what_windows_makes() {
+        // Read from a window of Windows' own over a wallpaper, and what its blurred wallpaper was there.
+        let m = Material::new(true, false, None);
+        assert!(near(m.over(rgba(33, 26, 10, 1.0)), (33, 32, 29), 1.1), "{:?}", m.over(rgba(33, 26, 10, 1.0)));
+        // As bright as its tint, whatever is behind it.
+        for wall in [(255, 255, 255), (0, 0, 0), (255, 0, 0), (0, 40, 255)] {
+            for light in [true, false] {
+                let m = Material::new(true, light, None);
+                let at = m.over(rgba(wall.0, wall.1, wall.2, 1.0));
+                assert!((bright(at) - bright(m.color())).abs() < 0.01, "{wall:?} {light}: {at:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn acrylic_stays_light_or_dark() {
+        for wall in [rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0), rgba(0, 0, 255, 1.0)] {
+            assert!(bright(Material::new(false, true, None).over(wall)) > 0.8);
+            assert!(bright(Material::new(false, false, None).over(wall)) < 0.25);
+        }
+    }
+
+    #[test]
+    fn a_color_of_ones_own_says_whether_it_is_light() {
+        assert!(Material::new(true, false, Some((0xF7, 0xF1, 0xE5))).light);
+        assert!(!Material::new(true, true, Some((0x15, 0x16, 0x1B))).light);
+    }
+
+    #[test]
+    fn the_copy_goes_through_the_same_steps() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let gpu = Gpu::new().unwrap();
+        let behind = rgba(120, 60, 200, 1.0);
+        let base = gpu.offscreen(16, 16, |dc| unsafe { dc.d2d().Clear(Some(&behind)); Ok(()) }).unwrap();
+        for m in [Material::new(true, false, None), Material::new(true, true, None), Material::new(false, false, None), Material::new(false, true, None), Material::new(true, false, Some((40, 20, 70)))] {
+            let copy = gpu.material_copy(&base, &m, 2.0).unwrap();
+            let px = gpu.render_pixels(16, 16, 1.0, (0.0, 0.0), |dc| { dc.bitmap(&copy, rect(0.0, 0.0, 16.0, 16.0), None, 1.0); Ok(()) }).unwrap();
+            let at = &px[(8 * 16 + 8) * 4..][..4];
+            assert!(near(m.over(behind), (at[2], at[1], at[0]), 1.1) && at[3] == 255, "{m:?}: {at:?}, not {:?}", m.over(behind));
+        }
+    }
+}

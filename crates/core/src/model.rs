@@ -1697,16 +1697,57 @@ impl Default for LookSettings {
     }
 }
 
+/// What a widget's glass is made of: one of Windows' two materials, or the user's own transparency
+/// and blur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Mica,
+    Acrylic,
+    Custom,
+}
+
+impl Surface {
+    pub fn named(name: &str) -> Option<Surface> {
+        [Surface::Mica, Surface::Acrylic, Surface::Custom].into_iter().find(|s| s.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Surface::Mica => "mica",
+            Surface::Acrylic => "acrylic",
+            Surface::Custom => "custom",
+        }
+    }
+
+    /// Of glass saved before 0.3.0 beta 3, which knew the materials only as an opacity and a blur.
+    pub fn of_glass(opacity: f32, blur: f32) -> Surface {
+        Surface::named(material_of(opacity, blur)).unwrap_or(Surface::Custom)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WidgetDefaults {
     pub style: BoxStyle,
     pub radius: f32,
+    /// `Surface`'s name ("": not chosen yet).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub surface: String,
+}
+
+impl WidgetDefaults {
+    /// (Not chosen, and the glass as it came: Mica, which it is on a new installation.)
+    fn surface(&self) -> Surface {
+        Surface::named(&self.surface).unwrap_or_else(|| {
+            let (st, new) = (&self.style, BoxStyle::default());
+            if (st.opacity, st.blur, st.material) == (new.opacity, new.blur, new.material) { Surface::Mica } else { Surface::of_glass(st.opacity, st.blur) }
+        })
+    }
 }
 
 impl Settings {
     pub fn init_widget_defaults(&mut self) {
         if self.widget_defaults.is_none() {
-            self.widget_defaults = Some(WidgetDefaults { style: self.default_style.clone(), radius: self.look.radius });
+            self.widget_defaults = Some(WidgetDefaults { style: self.default_style.clone(), radius: self.look.radius, surface: String::new() });
             // Recognize the original Paper and Night colors on existing installations.
             if self.default_style.title_color.is_none() {
                 match self.default_style.color.map(|c| (c.r, c.g, c.b)) {
@@ -1722,6 +1763,14 @@ impl Settings {
         match &self.widget_defaults {
             Some(d) if !self.widget_match_boxes => &d.style,
             _ => &self.default_style,
+        }
+    }
+
+    /// What the glass widgets share is made of. (As the boxes': theirs is not one of Windows'.)
+    pub fn widget_surface(&self) -> Surface {
+        match &self.widget_defaults {
+            Some(d) if !self.widget_match_boxes => d.surface(),
+            _ => Surface::Custom,
         }
     }
 
@@ -2048,6 +2097,27 @@ mod look_preset_tests {
         assert_eq!(s.default_style, BoxStyle::default());
         s.look.radius += 3.0;
         assert_eq!(s.look.preset(&s.default_style), None);
+    }
+
+    #[test]
+    fn widgets_are_mica_until_their_glass_is_changed() {
+        let mut s = Settings::default();
+        s.init_widget_defaults();
+        assert_eq!(s.widget_surface(), Surface::Mica);
+        let d = |s: &mut Settings, f: &dyn Fn(&mut WidgetDefaults)| f(s.widget_defaults.as_mut().unwrap());
+        // Glass of one's own from before stays; the two that were only numbers are real now.
+        d(&mut s, &|d| d.style.opacity = 0.75);
+        assert_eq!(s.widget_surface(), Surface::Custom);
+        d(&mut s, &|d| (d.style.opacity, d.style.blur) = ACRYLIC);
+        assert_eq!(s.widget_surface(), Surface::Acrylic);
+        // Chosen: that, whatever the numbers.
+        d(&mut s, &|d| (d.surface, d.style.opacity, d.style.blur) = ("custom".into(), 0.6, 60.0));
+        assert_eq!(s.widget_surface(), Surface::Custom);
+        let kept: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(kept.widget_surface(), Surface::Custom);
+        s.widget_match_boxes = true;
+        d(&mut s, &|d| d.surface = "mica".into());
+        assert_eq!(s.widget_surface(), Surface::Custom);
     }
 
     #[test]

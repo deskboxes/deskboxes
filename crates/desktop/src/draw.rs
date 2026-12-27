@@ -4,7 +4,7 @@
 //! (a clock's second, a raindrop) or icons pointed at, just their parts of the list are made again
 //! (`App::widget_parts`).
 
-use crate::app::{ease_out, header_h, radius, App, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
+use crate::app::{ease_out, header_h, radius, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
@@ -665,7 +665,7 @@ impl App {
         }
         let t_paint = t.elapsed().as_secs_f64() * 1000.0;
         *self.paint_memo.borrow_mut() = None;
-        match surf.glass(&self.gpu, self.glass_live()) {
+        match surf.glass(&self.gpu, self.glass_can()) {
             Err(e) => {
                 log::warn!("live glass: {e}; a copy of the wallpaper is used");
                 if !self.live.no_glass {
@@ -674,7 +674,7 @@ impl App {
                     crate::anim::request_frame();
                 }
             }
-            Ok(()) if self.glass_live() && !self.glass_up && !self.glass_asked => {
+            Ok(()) if surf.has_glass() && !self.glass_up && !self.glass_asked => {
                 // Told when the compositor shows it (see `glass_up`).
                 let to = self.msg_hwnd.0 as isize;
                 let told = r::after_commit(move || unsafe {
@@ -1601,7 +1601,7 @@ impl App {
         if self.glass_live() {
             return None;
         }
-        let b = self.backdrops.get(&crate::iconfx::BLEND_BLUR)?;
+        let b = self.backdrops.get(&Behind::Blur(crate::iconfx::BLEND_BLUR))?;
         Some(r::backdrop_paint(b, self.backdrop_down as f32 / self.scale, self.mon_offset(), alpha))
     }
 
@@ -1617,7 +1617,8 @@ impl App {
             return Ok(true);
         }
         // (This level's copy not made yet: the closest one there is, rather than none at all.)
-        let bd = self.backdrops.get(&blur).or_else(|| self.backdrops.iter().min_by_key(|(k, _)| (**k - blur).abs()).map(|(_, b)| b));
+        let nearest = || self.backdrops.iter().filter_map(|(k, b)| if let Behind::Blur(k) = k { Some(((k - blur).abs(), b)) } else { None }).min_by_key(|(off, _)| *off).map(|(_, b)| b);
+        let bd = self.backdrops.get(&Behind::Blur(blur)).or_else(nearest);
         if self.glass_live() {
             dc.glass(rf(rr), rad, blur as f32)?;
             // Not on screen yet (see `glass_up`): the wallpaper's blurred copy over it meanwhile.
@@ -1629,6 +1630,38 @@ impl App {
         let Some(bd) = bd else { return Ok(false) };
         r::fill_with_backdrop(dc, bd, self.backdrop_down as f32 / self.scale, self.mon_offset(), rf(rr), rad)?;
         Ok(true)
+    }
+
+    /// One of Windows' materials at `rr`, not what was drawn there so far: the compositor's own,
+    /// Mica from Windows' blurred wallpaper. Until that is on screen, or where it can't be had
+    /// (above the windows, on a PC without a GPU), a copy of the wallpaper made the same way.
+    pub fn material(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material) -> r::R<()> {
+        if self.glass_plain {
+            return r::fill_round(dc, rf(rr), rad, m.plain());
+        }
+        if self.glass_can() {
+            dc.material(rf(rr), rad, m)?;
+            if self.glass_up {
+                return Ok(());
+            }
+        }
+        let k = Behind::Made(m);
+        match self.backdrops.get(&k) {
+            Some(b) => r::fill_with_backdrop(dc, b, self.behind_down(k) as f32 / self.scale, self.mon_offset(), rf(rr), rad),
+            None => r::fill_round(dc, rf(rr), rad, m.plain()),
+        }
+    }
+
+    /// About the color `m` has around `p`. (Mica is as bright everywhere, only its hue is the
+    /// wallpaper's, faintly: that is not looked up for it.)
+    pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
+        if self.glass_plain || m.mica { m.plain() } else { m.over(self.wall_color_at(p)) }
+    }
+
+    /// The compositor can put glass behind the desktop's window: Explorer's wallpaper shows through
+    /// it. (Above the windows it is another window.)
+    pub fn glass_can(&self) -> bool {
+        self.over_wallpaper && !self.live.no_glass && !self.is_above()
     }
 
     /// The glass is what is behind the window, blurred by the compositor: the wallpaper moves. (Not

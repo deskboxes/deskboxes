@@ -161,7 +161,7 @@ pub struct ScreenRt {
     pub grid: Grid,
     pub cell_px: (u32, u32),
     pub wall: Option<Bitmap>,
-    pub backdrops: HashMap<i32, Bitmap>,
+    pub backdrops: HashMap<crate::app::Behind, Bitmap>,
     pub backdrop_down: u32,
     pub wall_src: Option<(Option<(Bitmap, (u32, u32))>, deskboxes_render::Color, i32, u32, u32)>,
     pub wall_sig: String,

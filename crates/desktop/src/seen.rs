@@ -8,31 +8,37 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgn, MonitorFromWindow, HRGN, MONITOR_DEFAULTTONEAREST, RGN_ERROR};
 use windows::Win32::System::Power::{GetSystemPowerStatus, RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY, POWERBROADCAST_SETTING, SYSTEM_POWER_STATUS};
-use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
-static POWER_NOTIFY: AtomicIsize = AtomicIsize::new(0);
+/// (The display, and Energy saver.)
+static POWER_NOTIFY: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 
-/// Tell `hwnd` (WM_POWERBROADCAST, `display_setting`) when the display goes off and on again.
+/// Tell `hwnd` (WM_POWERBROADCAST) when the display goes off and on again (`display_setting`), and
+/// Energy saver.
 pub fn watch_display(hwnd: HWND) {
-    match unsafe { RegisterPowerSettingNotification(hwnd.into(), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) } {
-        Ok(h) => {
-            let prev = POWER_NOTIFY.swap(h.0 as isize, Ordering::SeqCst);
-            if prev != 0 {
-                let _ = unsafe { UnregisterPowerSettingNotification(HPOWERNOTIFY(prev as _)) };
+    for (kept, what) in POWER_NOTIFY.iter().zip([&GUID_CONSOLE_DISPLAY_STATE, &GUID_POWER_SAVING_STATUS]) {
+        match unsafe { RegisterPowerSettingNotification(hwnd.into(), what, DEVICE_NOTIFY_WINDOW_HANDLE) } {
+            Ok(h) => {
+                let prev = kept.swap(h.0 as isize, Ordering::SeqCst);
+                if prev != 0 {
+                    let _ = unsafe { UnregisterPowerSettingNotification(HPOWERNOTIFY(prev as _)) };
+                }
             }
+            Err(e) => log::warn!("power state: {e}"),
         }
-        Err(e) => log::warn!("display state: {e}"),
     }
 }
 
 /// Stop receiving display-power notifications (called on shutdown).
 pub fn unwatch_display() {
-    let prev = POWER_NOTIFY.swap(0, Ordering::SeqCst);
-    if prev != 0 {
-        let _ = unsafe { UnregisterPowerSettingNotification(HPOWERNOTIFY(prev as _)) };
+    for kept in &POWER_NOTIFY {
+        let prev = kept.swap(0, Ordering::SeqCst);
+        if prev != 0 {
+            let _ = unsafe { UnregisterPowerSettingNotification(HPOWERNOTIFY(prev as _)) };
+        }
     }
 }
 

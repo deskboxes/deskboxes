@@ -2,7 +2,7 @@
 //! Direct2D geometry, the glass a widget can sit on (made as a box's), and the soft shadow that
 //! keeps a widget without a background readable on any wallpaper.
 
-use super::Look;
+use super::{Ground, Look};
 use crate::app::App;
 use deskboxes_core::Rect;
 use deskboxes_render::{self as r, rgba, Color, Dc, Hash, Layer, Paint, Path, RectF, Shape, TextLayout};
@@ -603,6 +603,9 @@ impl App {
     /// width: a disc.
     pub(super) fn glass(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
         self.glass_backdrop(dc, rc, rad, look)?;
+        if look.ground != Ground::Glass {
+            return self.glass_outline(dc, rc, rad, look);
+        }
         if self.settings.widget_accent_glass {
             // Light catches the upper corner. Keep opacity constant across the pane so the
             // wallpaper and the user's blur setting still do the work underneath.
@@ -615,10 +618,16 @@ impl App {
         } else {
             r::fill_round(dc, rf(rc), rad, Color { a: look.opacity.clamp(0.0, 1.0), ..look.tint })?;
         }
-        self.glass_outline(dc, rc, rad, look.light)
+        self.glass_outline(dc, rc, rad, look)
     }
 
+    /// What is under a widget's tint (`Look::fill`): all of it where that is a material or a card.
     pub(super) fn glass_backdrop(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
+        match look.ground {
+            Ground::Made(m) => return self.material(dc, rc, rad, m),
+            Ground::Card => return r::fill_round(dc, rf(rc), rad, super::card(look.light).0),
+            Ground::Glass => {}
+        }
         if let Some(panel) = look.panel {
             return r::fill_round(dc, rf(rc), rad, Color { a: under(look.opacity), ..panel });
         }
@@ -644,7 +653,17 @@ impl App {
         r::translated(dc, at.0, at.1, || dc.shadowed(&cl))
     }
 
-    pub(super) fn glass_outline(&self, dc: &Dc, rc: Rect, rad: f32, light: bool) -> R<()> {
+    pub(super) fn glass_outline(&self, dc: &Dc, rc: Rect, rad: f32, look: &Look) -> R<()> {
+        let light = look.light;
+        let line = match look.ground {
+            // (WinUI's `SurfaceStrokeColorDefault`, around its windows and flyouts.)
+            Ground::Made(_) => Some(rgba(0x75, 0x75, 0x75, 0.4)),
+            Ground::Card => Some(super::card(light).1),
+            Ground::Glass => None,
+        };
+        if let Some(c) = line {
+            return r::stroke_round(dc, rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0), c, 1.0);
+        }
         if !self.settings.widget_accent_glass {
             let edge = if light { rgba(0, 0, 0, 0.10) } else { rgba(255, 255, 255, 0.12) };
             return r::stroke_round(dc, rf(rc.inflate(-0.5)), (rad - 0.5).max(0.0), edge, 1.0);

@@ -180,7 +180,7 @@ impl App {
                 self.coming_in(dc, at, t, 0.0, 0.0, || draw(self.wid.media.art.as_ref()))
             }))?;
         }
-        self.glass_outline(dc, at, rad, look.light)
+        self.glass_outline(dc, at, rad, look)
     }
 
     fn paint_media_backdrop(&self, dc: &Dc, at: Rect, look: &Look, art: Option<&Artwork>, strength: f32, mode: Backdrop, blur: u8) -> r::R<()> {

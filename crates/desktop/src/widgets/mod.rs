@@ -38,8 +38,8 @@ pub use sidebar::T_SIDEBAR;
 
 use crate::appearance::{ink, readable};
 use crate::moving::Moved;
-use crate::app::{accent, ease_out, widget_default_radius, App, Drag, Hit};
-use deskboxes_core::model::{material, material_of};
+use crate::app::{accent_on, ease_out, widget_default_radius, App, Drag, Hit};
+use deskboxes_core::model::Surface;
 use deskboxes_core::pages as pg;
 use deskboxes_core::*;
 use deskboxes_i18n::Lang;
@@ -71,10 +71,23 @@ pub enum Bg {
     None,
 }
 
+/// What fills a widget that has a background.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ground {
+    /// Glass of the user's own: `tint` over what is behind it, as `opacity` and `blur` say.
+    Glass,
+    /// Mica or Acrylic. (`tint` is about the color it has here, `opacity` 1.)
+    Made(r::Material),
+    /// In a sidebar that is Mica or Acrylic: a card on it, as Windows does not put one material on
+    /// another.
+    Card,
+}
+
 /// A widget's colors on what it sits on.
 #[derive(Clone, Debug)]
 pub struct Look {
     pub bg: Bg,
+    pub ground: Ground,
     pub tint: Color,
     /// Inherited cards sit on the panel, not on a fresh copy of the wallpaper.
     pub panel: Option<Color>,
@@ -94,6 +107,13 @@ pub struct Look {
     pub down: Color,
     /// Sundays and days off in the calendar.
     pub red: Color,
+}
+
+impl Look {
+    /// What its glass is filled with, over what `glass_backdrop` drew (nothing where that is all).
+    pub fn fill(&self) -> Color {
+        Color { a: if self.ground == Ground::Glass { self.opacity.clamp(0.0, 1.0) } else { 0.0 }, ..self.tint }
+    }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
@@ -532,6 +552,17 @@ pub(super) fn inner_dims(w: &Widget) -> (f32, f32) {
     (dw - 2.0 * e, dh - 2.0 * e)
 }
 
+/// What `w`'s own glass is made of. (Before there were the materials it was only numbers.)
+fn own_surface(w: &Widget) -> Surface {
+    let num = |k: &str, or: f32| w.opt(k).parse().unwrap_or(or);
+    Surface::named(w.opt("material")).unwrap_or_else(|| Surface::of_glass(num("opacity", 0.6), num("blur", 60.0)))
+}
+
+/// WinUI's `CardBackgroundFillColorDefault` and `CardStrokeColorDefault`.
+pub(super) fn card(light: bool) -> (Color, Color) {
+    if light { (rgba(255, 255, 255, 0.7), rgba(0, 0, 0, 0.06)) } else { (rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.1)) }
+}
+
 /// How long a new (or resized) widget takes to come in.
 const APPEAR_S: f32 = 0.42;
 
@@ -636,19 +667,33 @@ impl App {
         let album = w.kind == "media" && bg != Bg::None && media::art_backdrop(w);
         let (tint, own) = if sky { (self.weather_pane(w), false) } else if album { (auto, false) } else { (tint, own) };
         let floating = w.kind != "sidebar" && bg == Bg::None && self.in_sidebar(w.id);
+        // (A sky and an album's colors are painted over glass as it was.)
+        let ground = if paper.is_some() || sky || album { Ground::Glass } else { self.widget_ground(w) };
+        let at = || Pt { x: w.rect.x + w.rect.w * 0.5, y: w.rect.y + w.rect.h * 0.5 };
+        let (tint, own, opacity) = match ground {
+            Ground::Glass => (tint, own, opacity),
+            Ground::Made(m) => (self.material_color(m, at()), true, 1.0),
+            Ground::Card => {
+                let side = self.side_look();
+                let (fill, _) = card(side.light);
+                (Color { a: 1.0, ..mix(side.tint, fill, fill.a) }, true, 1.0)
+            }
+        };
         let light = if floating {
             self.side_look().light
         } else {
             !sky && bg != Bg::None && opacity >= 0.35 && if own { gfx::lum(tint) > 0.6 } else { self.light }
         };
-        let (ar, ag, ab) = accent();
-        let acc = rgba(ar, ag, ab, 1.0);
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
+        let (ar, ag, ab) = accent_on(light);
+        let acc = rgba(ar, ag, ab, 1.0);
+        let on_accent = if gfx::lum(acc) > if light { 0.6 } else { 0.4 } { black } else { white };
         let (up, down) = status_colors(light);
         let mut lk = if light {
             Look {
                 bg,
+                ground,
                 tint,
                 panel: None,
                 opacity,
@@ -658,16 +703,16 @@ impl App {
                 fg2: rgba(0, 0, 0, 0.6),
                 fg3: rgba(0, 0, 0, 0.38),
                 line: rgba(0, 0, 0, 0.09),
-                accent: mix(acc, black, 0.12),
-                on_accent: if gfx::lum(acc) > 0.6 { black } else { white },
+                accent: acc,
+                on_accent,
                 up,
                 down,
                 red: down,
             }
         } else {
-            let a = mix(acc, white, if bg == Bg::None { 0.5 } else { 0.38 });
             Look {
                 bg,
+                ground,
                 tint,
                 panel: None,
                 opacity,
@@ -677,8 +722,8 @@ impl App {
                 fg2: rgba(255, 255, 255, 0.74),
                 fg3: rgba(255, 255, 255, 0.5),
                 line: rgba(255, 255, 255, 0.14),
-                accent: a,
-                on_accent: if gfx::lum(a) > 0.6 { black } else { white },
+                accent: acc,
+                on_accent,
                 up,
                 down,
                 red: down,
@@ -688,10 +733,9 @@ impl App {
         // wallpaper. Keep quiet labels and calendar/stock colors legible there too.
         if bg != Bg::None && !sky && !album && paper.is_none() {
             let tone = if light { white } else { black };
-            let surface = crate::appearance::surface(
-                |wall| mix(mix(wall, tone, 0.1 + 0.2 * opacity), tint, opacity),
-                || self.wall_color_at(Pt { x: w.rect.x + w.rect.w * 0.5, y: w.rect.y + w.rect.h * 0.5 }),
-            );
+            let surface = if ground != Ground::Glass { tint } else {
+                crate::appearance::surface(|wall| mix(mix(wall, tone, 0.1 + 0.2 * opacity), tint, opacity), || self.wall_color_at(at()))
+            };
             lk.fg = readable(lk.fg, surface, 4.5);
             lk.fg2 = readable(lk.fg2, surface, 4.0);
             lk.fg3 = readable(lk.fg3, surface, 3.5);
@@ -721,6 +765,8 @@ impl App {
                     if let Some(base) = gfx::hex(&c.bg) {
                         lk.tint = gfx::hex(&c.card).unwrap_or_else(|| mix(base, white, if c.dark { 0.05 } else { 0.7 }));
                         lk.panel = Some(base);
+                        lk.ground = Ground::Glass;
+                        lk.opacity = if ground == Ground::Glass { opacity } else { 0.9 };
                         lk.light = !c.dark;
                     }
                 }
@@ -739,16 +785,53 @@ impl App {
         lk
     }
 
-    /// Include neighboring pages during slides, but only on the monitor that can show them.
-    pub fn widget_blurs(&self) -> Vec<i32> {
+    /// What `w` stands on, by its background's settings.
+    fn widget_ground(&self, w: &Widget) -> Ground {
+        let bg = bg_of(w);
+        if bg == Bg::Boxes && w.kind != "sidebar" && self.in_sidebar(w.id) && self.side_scheme().is_none() && matches!(self.side_look().ground, Ground::Made(_)) {
+            return Ground::Card;
+        }
+        let (surface, color) = match bg {
+            Bg::Boxes => (self.settings.widget_surface(), self.settings.widget_style().color.map(|c| (c.r, c.g, c.b))),
+            Bg::Glass => (own_surface(w), gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into())),
+            Bg::None => return Ground::Glass,
+        };
+        match surface {
+            Surface::Custom => Ground::Glass,
+            s => Ground::Made(r::Material::new(s == Surface::Mica, self.light, color)),
+        }
+    }
+
+    /// This screen's widgets, those of its pages beside too.
+    fn widgets_here(&self) -> impl Iterator<Item = &Widget> + '_ {
         let screen = deskboxes_core::screens::current(&self.layout);
         let parked = self.layout.parked.iter()
-            .filter(|(id, _)| !self.multi_screen() || deskboxes_core::screens::screen_of(&self.layout, **id) == screen)
+            .filter(move |(id, _)| !self.multi_screen() || deskboxes_core::screens::screen_of(&self.layout, **id) == screen)
             .flat_map(|(_, p)| p.widgets.iter());
         let sidebar = &self.layout.sidebar;
         let here = sidebar.on && (!self.multi_screen() || self.side_screen() == self.cur);
-        let side = sidebar.widgets.iter().filter(|_| here);
-        let mut all = self.layout.widgets.iter().chain(side).chain(parked).peekable();
+        self.layout.widgets.iter().chain(sidebar.widgets.iter().filter(move |_| here)).chain(parked)
+    }
+
+    /// The materials of `widgets_here`, and of the sidebar.
+    pub fn widget_materials(&self) -> Vec<r::Material> {
+        let side = Widget { kind: "sidebar".into(), opts: self.layout.sidebar.look.clone(), ..Default::default() };
+        let mut all: Vec<r::Material> = vec![];
+        for w in self.widgets_here().chain(self.layout.sidebar.on.then_some(&side)) {
+            if let Ground::Made(m) = self.widget_ground(w) {
+                if !all.contains(&m) {
+                    all.push(m);
+                }
+            }
+        }
+        all
+    }
+
+    /// Include neighboring pages during slides, but only on the monitor that can show them.
+    pub fn widget_blurs(&self) -> Vec<i32> {
+        let sidebar = &self.layout.sidebar;
+        let here = sidebar.on && (!self.multi_screen() || self.side_screen() == self.cur);
+        let mut all = self.widgets_here().peekable();
         if !here && all.peek().is_none() { return Vec::new(); }
         let blur = sidebar.look.get("blur").and_then(|b| b.parse::<f32>().ok())
             .filter(|_| here && matches!(sidebar.look.get("bg").map(String::as_str), Some("glass" | "scheme")));
@@ -944,19 +1027,19 @@ impl App {
             }
         } else {
             // (The same moving and at rest.)
-            gfx::card_shadow(dc, at, rad, if shadow { REST_SHADOW } else { 0.0 })?;
+            gfx::card_shadow(dc, at, rad, if shadow && look.ground != Ground::Card { REST_SHADOW } else { 0.0 })?;
             if let Some(paper) = notes::paper(w) {
                 let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;
                 gfx::fill_c(dc, &g, paper)?;
-                gfx::masked(dc, &g, at, || self.glass_outline(dc, at, rad, look.light))?;
+                gfx::masked(dc, &g, at, || self.glass_outline(dc, at, rad, &look))?;
             } else if w.kind == "weather" {
                 self.glass_backdrop(dc, at, rad, &look)?;
                 if self.weather_has_scene(w) {
                     self.paint_weather_scene(dc, w, at, rad, &look)?;
                 } else {
-                    r::fill_round(dc, rf(at), rad, gfx::alpha(look.tint, look.opacity))?;
+                    r::fill_round(dc, rf(at), rad, look.fill())?;
                 }
-                self.glass_outline(dc, at, rad, look.light)?;
+                self.glass_outline(dc, at, rad, &look)?;
             } else if w.kind == "media" {
                 self.paint_media_surface(dc, w, at, rad, &look)?;
             } else {
@@ -1624,7 +1707,7 @@ impl App {
             return;
         }
         let has = |n: &str| opts.iter().any(|(k, _)| *k == n);
-        let (shape, glass) = (has("face"), has("blur") || has("bg"));
+        let (shape, glass) = (has("face"), ["blur", "bg", "material", "color"].iter().any(|k| has(k)));
         if let Some((_, value)) = opts.iter().find(|(k, _)| *k == "items") {
             self.tasks_changing(id, value);
         }
@@ -2472,9 +2555,9 @@ impl App {
                 // or use dark lettering that has no floating text shadow.
                 let sidebar = self.in_sidebar(w.id).then(|| self.look(w));
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
-                let glass = material_of(style["opacity"].as_f64().unwrap_or(0.0) as f32, style["blur"].as_f64().unwrap_or(0.0) as f32);
+                let glass = if bg_of(w) == Bg::Glass { own_surface(w) } else { self.settings.widget_surface() };
                 json!({
-                    "material": glass,
+                    "material": glass.name(),
                     "id": w.id, "kind": w.kind, "size": size_of(w), "locked": w.locked, "background": bg_of(w) != Bg::None,
                     "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
                     "inSidebar": sidebar.is_some(),
@@ -2539,7 +2622,7 @@ impl App {
             "sidebar": self.side_json(),
             "accentGlass": self.settings.widget_accent_glass,
             "matchBoxes": self.settings.widget_match_boxes,
-            "material": material_of(self.settings.widget_style().opacity, self.settings.widget_style().blur),
+            "material": self.settings.widget_surface().name(),
             "radius": self.settings.widget_radius(),
             "default": { "color": hex_of(self.settings.widget_style()), "opacity": self.settings.widget_style().opacity, "blur": self.settings.widget_style().blur },
             "focus": self.wid.focus.take(),
@@ -2583,8 +2666,9 @@ impl App {
             }
             // Every widget without glass of its own.
             "defaultMaterial" => {
-                let (Some((opacity, blur)), Some(d)) = (material(&s), self.settings.widget_defaults.as_mut()) else { return };
-                (d.style.opacity, d.style.blur) = (opacity, blur);
+                // (The numbers stay as they are, for when it is their turn again.)
+                let (Some(to), Some(d)) = (Surface::named(&s), self.settings.widget_defaults.as_mut()) else { return };
+                d.surface = to.name().into();
                 self.save_settings_soon();
                 self.widget_redraw();
                 if self.multi_screen() {
@@ -2668,23 +2752,28 @@ impl App {
                 self.widget_set_opt(id, "bg", if s != "1" { "none" } else if own { "glass" } else { "boxes" });
             }
             "material" => {
-                let Some((opacity, blur)) = material(&s) else { return };
-                // (Its color stays: its own, or the one the shared glass gave it.)
-                let color = match self.widget_by_id(id) {
-                    Some(w) if bg_of(w) == Bg::Glass => w.opt("color").to_string(),
-                    _ => hex_of(self.settings.widget_style()),
-                };
-                self.widget_set_opts(id, &[("bg", "glass"), ("color", &color), ("opacity", &opacity.to_string()), ("blur", &blur.to_string())]);
+                let Some(to) = Surface::named(&s) else { return };
+                // (Its color and its numbers stay: its own, or those of the shared glass.)
+                let st = self.settings.widget_style();
+                let (color, opacity, blur) = (hex_of(st), st.opacity.to_string(), st.blur.to_string());
+                match self.widget_by_id(id) {
+                    Some(w) if bg_of(w) == Bg::Glass => self.widget_set_opt(id, "material", to.name()),
+                    _ => self.widget_set_opts(id, &[("bg", "glass"), ("material", to.name()), ("color", &color), ("opacity", &opacity), ("blur", &blur)]),
+                }
             }
             // Start with the effective defaults when customizing a widget.
             "color" | "opacity" | "blur" => {
                 if self.widget_by_id(id).map(bg_of) != Some(Bg::Glass) {
                     let st = self.settings.widget_style();
-                    let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("bg", "glass".to_string())];
+                    // (Its transparency or blur moved: glass of its own numbers.)
+                    let made = if key == "color" { self.settings.widget_surface() } else { Surface::Custom };
+                    let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("material", made.name().to_string()), ("bg", "glass".to_string())];
                     let all: Vec<(&str, &str)> = own.iter().map(|(k, v)| (*k, if *k == key { s.as_str() } else { v.as_str() })).collect();
                     self.widget_set_opts(id, &all);
-                } else {
+                } else if key == "color" {
                     self.widget_set_opt(id, key, &s);
+                } else {
+                    self.widget_set_opts(id, &[(key, &s), ("material", Surface::Custom.name())]);
                 }
             }
             k if k.starts_with("opt.") => self.widget_set_opt(id, &k[4..], &s),

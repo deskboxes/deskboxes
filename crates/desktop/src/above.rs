@@ -11,8 +11,9 @@
 //! so outside them the drag reaches the app below (a file dropped into it), or the desktop where
 //! no window is; over a box, the box takes it. Back to the whole screen when the drag ends.
 
-use crate::app::{ease_out, App};
+use crate::app::{ease_out, App, Behind};
 use deskboxes_core::*;
+use deskboxes_render as r;
 use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::*;
@@ -507,17 +508,19 @@ impl App {
         }) else {
             return;
         };
+        // (Mica shows the wallpaper, whatever is in front of it.)
+        let made: Vec<Behind> = self.widget_materials().into_iter().map(Behind::Made).collect();
         let mut blurs: Vec<i32> = self.layout.boxes.iter().map(|b| b.style.blur as i32).collect();
         blurs.push(self.settings.default_style.blur as i32);
         blurs.sort();
         blurs.dedup();
-        let mut fresh = std::collections::HashMap::new();
-        if blurs.iter().any(|b| *b >= 1) {
+        let mut fresh: std::collections::HashMap<Behind, r::Bitmap> = self.backdrops.iter().filter(|(k, _)| matches!(k, Behind::Made(m) if m.mica)).map(|(k, b)| (*k, b.clone())).collect();
+        if blurs.iter().any(|b| *b >= 1) || !made.is_empty() {
             let black = deskboxes_render::rgba(0, 0, 0, 1.0);
             if let Ok(base) = self.gpu.wallpaper_base(Some((&behind, (mw, mh))), black, 2, mw, mh, self.backdrop_down) {
-                for b in blurs.into_iter().filter(|b| *b >= 1) {
-                    if let Ok(bm) = self.gpu.blurred_bitmap(&base, b as f32 * self.scale / self.backdrop_down as f32) {
-                        fresh.insert(b, bm);
+                for k in blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).chain(made) {
+                    if let (false, Ok(bm)) = (fresh.contains_key(&k), self.make_behind(&base, k)) {
+                        fresh.insert(k, bm);
                     }
                 }
             }

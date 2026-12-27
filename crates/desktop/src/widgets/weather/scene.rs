@@ -305,7 +305,7 @@ impl App {
                 };
                 dc.fill(Shape::Rect(rf(at)), brush)?;
             } else {
-                dc.fill(Shape::Rect(rf(at)), Color { a: opacity, ..look.tint })?;
+                dc.fill(Shape::Rect(rf(at)), look.fill())?;
             }
             if effects {
                 let t = if self.moves(w) && !self.effects_paused(w.id) { fx_time() } else { 0.0 };

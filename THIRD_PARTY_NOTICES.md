@@ -97,6 +97,17 @@ IContextMenu, IExplorerCommand, IFileOperation, IDesktopWallpaper, IFolderView2)
 drop, UI Automation (test tools only), and the Compression API (`cabinet.dll`, installer).
 
 
+## WinUI and Fluent System Icons
+
+Mica, Acrylic and the controls of the desktop widgets (`crates/render/src/material.rs`,
+`crates/desktop/src/widgets/win.rs`) are written after WinUI's source
+([microsoft-ui-xaml](https://github.com/microsoft/microsoft-ui-xaml)): its recipe for the materials,
+and the sizes, colors, states and timing of its controls. The icons in
+`crates/desktop/src/widgets/icons.rs` are from
+[Fluent System Icons](https://github.com/microsoft/fluentui-system-icons). Both are under the MIT
+License, Copyright (c) Microsoft Corporation (the icons: Copyright (c) 2020 Microsoft Corporation).
+Its text is under Welcome hero above.
+
 ## Lucent
 
 Parts of the desktop widgets adapt code from [Lucent](https://github.com/Ayoub-Yone/Lucent).

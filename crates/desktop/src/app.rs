@@ -93,6 +93,21 @@ pub const T_GLASS: usize = 48;
 pub const T_WALL_PRE: usize = 49;
 /// How much smaller than the screen the wallpaper is blurred for the glass over it.
 pub const BACKDROP_DOWN: u32 = 4;
+
+/// A small copy of what is behind the boxes: blurred by this much (DIPs), or made a material.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Behind {
+    Blur(i32),
+    Made(deskboxes_render::Material),
+}
+
+/// Whether Windows shows plain colors in place of its materials: its transparency effects are off
+/// (Settings › Personalization › Colors), or Energy saver is on.
+fn plain_glass() -> bool {
+    let mut ps = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    let saving = unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut ps) }.is_ok() && ps.SystemStatusFlag == 1;
+    saving || reg::get_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency") == Some(0)
+}
 /// What Settings was sent is refreshed after changes made in it.
 const T_SETTINGS_SYNC: usize = 64;
 /// Started at sign-in at above-normal priority; drop back to normal once up.
@@ -273,6 +288,7 @@ static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// The accent color of the gallery's pictures (tools/art/widgets.rs).
 #[cfg(all(debug_assertions, feature = "settings-art"))]
 pub fn set_art_accent(c: u32) {
+    reset_accent();
     ACCENT.store(0x0100_0000 | c, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -293,8 +309,37 @@ pub fn accent() -> (u8, u8, u8) {
     c
 }
 
+/// The accent color as Windows' own controls show it: a lighter one on dark, a darker one on light
+/// (WinUI's `AccentFillColorDefault`: the second lighter and the first darker of the seven shades
+/// Windows makes of it).
+pub fn accent_on(light: bool) -> (u8, u8, u8) {
+    let of = |v: u32| ((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let kept = &ACCENT_ON[usize::from(light)];
+    let v = kept.load(std::sync::atomic::Ordering::Relaxed);
+    if v != 0 {
+        return of(v);
+    }
+    let base = accent();
+    let shade = reg::get_binary(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentPalette").and_then(|p| {
+        let at = |i: usize| p.get(i * 4..i * 4 + 3).map(|c| (c[0], c[1], c[2]));
+        // (Of another accent than the one in use: not its shades. The same one can be written a step
+        // or two apart in the two places.)
+        let same = |c: &(u8, u8, u8)| [(c.0, base.0), (c.1, base.1), (c.2, base.2)].iter().all(|(a, b)| a.abs_diff(*b) <= 6);
+        at(3).filter(same).and_then(|_| at(if light { 4 } else { 1 }))
+    });
+    let c = shade.unwrap_or_else(|| {
+        let toward = |x: u8| if light { (f32::from(x) * 0.88) as u8 } else { (f32::from(x) + (255.0 - f32::from(x)) * 0.38) as u8 };
+        (toward(base.0), toward(base.1), toward(base.2))
+    });
+    kept.store(0x0100_0000 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32, std::sync::atomic::Ordering::Relaxed);
+    c
+}
+
+static ACCENT_ON: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+
 fn reset_accent() {
     ACCENT.store(0, std::sync::atomic::Ordering::Relaxed);
+    ACCENT_ON.iter().for_each(|a| a.store(0, std::sync::atomic::Ordering::Relaxed));
 }
 
 static WIDGET_RADIUS_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4100_0000);
@@ -731,7 +776,7 @@ pub struct App {
     /// Line height of box titles (their text size follows the settings).
     pub title_line_h: f32,
     pub wall: Option<Bitmap>,
-    pub backdrops: HashMap<i32, Bitmap>,
+    pub backdrops: HashMap<Behind, Bitmap>,
     pub backdrop_down: u32,
     /// Explorer's wallpaper shows through the windows: not drawn here (`wall` stays empty).
     pub over_wallpaper: bool,
@@ -743,6 +788,8 @@ pub struct App {
     /// it there when the thread's messages are handled, which a start puts off), the glass is the
     /// wallpaper's blurred copy over the hole, not the wallpaper sharp through it (`frost`).
     pub glass_up: bool,
+    /// Windows shows plain colors in place of its materials (`plain_glass`).
+    pub glass_plain: bool,
     /// To be told when it is (`draw_screen_only`).
     pub glass_asked: bool,
     /// How many times the compositor was asked about the glass without an answer (`glass_late`).
@@ -798,7 +845,7 @@ pub struct App {
     pub above_off: (i32, i32),
     /// A folder picker asked for (folder boxes).
     pub pick_req: Option<crate::folderbox::PickReq>,
-    pub saved_backdrops: Option<HashMap<i32, Bitmap>>,
+    pub saved_backdrops: Option<HashMap<Behind, Bitmap>>,
     /// Windows' drag and drop over our surface: where, the icon that would take it, the box slot.
     pub drop_at: Option<Pt>,
     pub drop_hl: Option<ItemKey>,
@@ -1784,6 +1831,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         wall: None,
         backdrops: HashMap::new(),
         glass_up: false,
+        glass_plain: plain_glass(),
         glass_asked: false,
         glass_late_n: 0,
         wall_pending: None,
@@ -1988,7 +2036,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     }
     // Over a live wallpaper the glass shows a frame or two after the window: asked about again if
     // the compositor does not say so (`glass_late`).
-    if app.glass_live() && !app.glass_up {
+    if app.glass_can() && !app.glass_up {
         let _ = SetTimer(Some(app.msg_hwnd), T_GLASS, 1500, None);
     }
     app.stats.first_paint_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -2280,30 +2328,50 @@ impl App {
         }
         blurs.push(self.settings.default_style.blur as i32);
         blurs.extend(self.widget_blurs());
-        blurs.retain(|b| *b >= 1);
-        blurs.sort();
-        blurs.dedup();
-        self.backdrops.retain(|k, _| blurs.contains(k));
+        let mut want: Vec<Behind> = blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).collect();
+        want.extend(self.widget_materials().into_iter().map(Behind::Made));
+        self.backdrops.retain(|k, _| want.contains(k));
         let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
-        blurs.retain(|b| !self.backdrops.contains_key(b));
-        if blurs.is_empty() { return; }
-        let base = match self.gpu.wallpaper_base(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, self.backdrop_down) {
-            Ok(b) => b,
-            Err(e) => { log::warn!("wallpaper base: {e}"); return; }
-        };
+        let mut seen = std::collections::HashSet::new();
+        want.retain(|k| !self.backdrops.contains_key(k) && seen.insert(*k));
         let mut made = false;
-        for b in blurs {
-            match self.gpu.blurred_bitmap(&base, b as f32 * self.scale / self.backdrop_down as f32) {
+        // (Each size of the wallpaper is made once.)
+        let mut base: Option<(u32, Bitmap)> = None;
+        want.sort_by_key(|k| self.behind_down(*k));
+        for k in &want {
+            let down = self.behind_down(*k);
+            if base.as_ref().is_none_or(|(d, _)| *d != down) {
+                match self.gpu.wallpaper_base(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, down) {
+                    Ok(b) => base = Some((down, b)),
+                    Err(e) => { log::warn!("wallpaper base: {e}"); return; }
+                }
+            }
+            let Some((_, from)) = &base else { return };
+            match self.make_behind(from, *k) {
                 Ok(bm) => {
-                    self.backdrops.insert(b, bm);
+                    self.backdrops.insert(*k, bm);
                     made = true;
                 }
-                Err(e) => log::warn!("backdrop blur {b}: {e}"),
+                Err(e) => log::warn!("backdrop {k:?}: {e}"),
             }
         }
         drop(base);
         if made {
             self.gpu.trim();
+        }
+    }
+
+    /// How much smaller than on the screen the copy `k` is. (Mica's shows no detail at all.)
+    pub fn behind_down(&self, k: Behind) -> u32 {
+        self.backdrop_down * if matches!(k, Behind::Made(m) if m.mica) { 4 } else { 1 }
+    }
+
+    /// The copy `k`, from what is behind as small as it is to be.
+    pub fn make_behind(&self, base: &Bitmap, k: Behind) -> deskboxes_render::R<Bitmap> {
+        let per = self.scale / self.behind_down(k) as f32;
+        match k {
+            Behind::Blur(b) => self.gpu.blurred_bitmap(base, b as f32 * per),
+            Behind::Made(m) => self.gpu.material_copy(base, &m, m.blur() * per),
         }
     }
 
@@ -10396,6 +10464,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             }
             WM_SETTINGCHANGE => {
                 reset_accent();
+                app.glass_plain = plain_glass();
                 crate::widgets::data::reset_locale();
                 app.live_soon(500);
                 app.invalidate();
@@ -10429,6 +10498,11 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 None
             }
             WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => {
+                // (Energy saver on or off: Windows' materials are plain colors while it is on.)
+                let plain = plain_glass();
+                if std::mem::replace(&mut app.glass_plain, plain) != plain {
+                    app.invalidate();
+                }
                 if let Some(off) = crate::seen::display_setting(l) {
                     crate::anim::on_display_power(off);
                     if off {

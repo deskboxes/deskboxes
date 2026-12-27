@@ -21,46 +21,90 @@ use windows::Win32::System::WinRT::{DispatcherQueueOptions, DQTAT_COM_NONE, DQTY
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 
-/// A Gaussian blur, as the compositor takes one.
-#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
-struct Blur {
-    src: IGraphicsEffectSource,
-    sigma: f32,
+enum Prop {
+    Float(f32),
+    Number(u32),
+    Color([f32; 4]),
 }
 
-impl IGraphicsEffect_Impl for Blur_Impl {
+/// One of Direct2D's effects, as the compositor takes one.
+#[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+struct Effect {
+    /// (No two in a graph may have the same.)
+    name: HSTRING,
+    id: GUID,
+    props: Vec<Prop>,
+    from: Vec<IGraphicsEffectSource>,
+}
+
+/// The effects of one brush, one made from the others.
+#[derive(Default)]
+struct Graph(std::cell::Cell<u32>);
+
+impl Graph {
+    fn effect(&self, id: GUID, props: Vec<Prop>, from: Vec<IGraphicsEffectSource>) -> IGraphicsEffectSource {
+        self.0.set(self.0.get() + 1);
+        Effect { name: format!("e{}", self.0.get()).into(), id, props, from }.into()
+    }
+
+    fn blur(&self, of: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffectSource {
+        self.effect(CLSID_D2D1GaussianBlur, vec![Prop::Float(sigma), Prop::Number(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32), Prop::Number(D2D1_BORDER_MODE_HARD.0 as u32)], vec![of])
+    }
+
+    /// `m` over `behind`, blurred already (`material.rs` says how).
+    fn material(&self, m: &Material, behind: IGraphicsEffectSource) -> IGraphicsEffectSource {
+        let c = m.color();
+        let tint = |a: f32| {
+            let flood = self.effect(CLSID_D2D1Flood, vec![Prop::Color([c.r, c.g, c.b, 1.0])], vec![]);
+            self.effect(CLSID_D2D1Opacity, vec![Prop::Float(a)], vec![flood])
+        };
+        let on = |mode: u32, under, over| self.effect(CLSID_D2D1Blend, vec![Prop::Number(mode)], vec![under, over]);
+        let (color, brightness) = m.strengths();
+        on(material::COMP_BLEND_COLOR, on(material::COMP_BLEND_BRIGHTNESS, behind, tint(brightness)), tint(color))
+    }
+
+    /// `noise`, side by side without end, faintly over `under`.
+    fn noisy(&self, under: IGraphicsEffectSource, noise: IGraphicsEffectSource) -> IGraphicsEffectSource {
+        let wrap = || Prop::Number(D2D1_BORDER_EDGE_MODE_WRAP.0 as u32);
+        let all = self.effect(CLSID_D2D1Border, vec![wrap(), wrap()], vec![noise]);
+        let faint = self.effect(CLSID_D2D1Opacity, vec![Prop::Float(material::NOISE)], vec![all]);
+        self.effect(CLSID_D2D1Composite, vec![Prop::Number(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32)], vec![under, faint])
+    }
+}
+
+impl IGraphicsEffect_Impl for Effect_Impl {
     fn Name(&self) -> R<HSTRING> {
-        Ok("blur".into())
+        Ok(self.name.clone())
     }
     fn SetName(&self, _: &HSTRING) -> R<()> {
         Ok(())
     }
 }
 
-impl IGraphicsEffectSource_Impl for Blur_Impl {}
+impl IGraphicsEffectSource_Impl for Effect_Impl {}
 
-impl IGraphicsEffectD2D1Interop_Impl for Blur_Impl {
+impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
     fn GetEffectId(&self) -> R<GUID> {
-        Ok(CLSID_D2D1GaussianBlur)
+        Ok(self.id)
     }
     fn GetNamedPropertyMapping(&self, _: &PCWSTR, _: *mut u32, _: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING) -> R<()> {
         Err(E_INVALIDARG.into())
     }
     fn GetPropertyCount(&self) -> R<u32> {
-        Ok(3)
+        Ok(self.props.len() as u32)
     }
     fn GetProperty(&self, i: u32) -> R<IPropertyValue> {
-        match i {
-            0 => PropertyValue::CreateSingle(self.sigma)?.cast(),
-            1 => PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?.cast(),
-            _ => PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32)?.cast(),
+        match self.props.get(i as usize).ok_or(E_BOUNDS)? {
+            Prop::Float(v) => PropertyValue::CreateSingle(*v)?.cast(),
+            Prop::Number(v) => PropertyValue::CreateUInt32(*v)?.cast(),
+            Prop::Color(v) => PropertyValue::CreateSingleArray(v)?.cast(),
         }
     }
-    fn GetSource(&self, _: u32) -> R<IGraphicsEffectSource> {
-        Ok(self.src.clone())
+    fn GetSource(&self, i: u32) -> R<IGraphicsEffectSource> {
+        Ok(self.from.get(i as usize).ok_or(E_BOUNDS)?.clone())
     }
     fn GetSourceCount(&self) -> R<u32> {
-        Ok(1)
+        Ok(self.from.len() as u32)
     }
 }
 
@@ -145,7 +189,7 @@ fn cut(g: &Glass, within: &RectF, scale: f32) -> (RectF, [f32; 4]) {
 /// Which of the panes showing `have` to use for each of `want`, in its order: one already showing
 /// that very glass, else one nothing else wants, else (None) a new one. None: each as it is.
 fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
-    let same = |a: &Glass, b: &Glass| a.r == b.r && a.clip == b.clip && a.rad == b.rad && a.blur == b.blur && a.mask == b.mask;
+    let same = |a: &Glass, b: &Glass| a.r == b.r && a.clip == b.clip && a.rad == b.rad && a.blur == b.blur && a.material == b.material && a.mask == b.mask;
     let mut free = vec![true; have.len()];
     let take = |at: Option<usize>, free: &mut Vec<bool>| {
         if let Some(at) = at {
@@ -170,6 +214,13 @@ fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
     (have.len() != want.len() || pick.iter().enumerate().any(|(a, b)| Some(a) != *b)).then_some(pick)
 }
 
+/// What a pane's brush shows: a blur (px), or a material at a scale.
+type Made = (f32, Option<Material>);
+
+fn made(g: &Glass, scale: f32) -> Made {
+    (g.blur * scale, g.material)
+}
+
 /// The blurred panes behind a window's surface.
 pub struct LiveGlass {
     comp: Compositor,
@@ -180,8 +231,10 @@ pub struct LiveGlass {
     graphics: Option<CompositionGraphicsDevice>,
     masks: RefCell<std::collections::HashMap<usize, (Bitmap, CompositionSurfaceBrush)>>,
     pub(crate) icon_batches: RefCell<Vec<list::IconBatch>>,
-    /// A blur for each strength in use (px).
-    brushes: RefCell<Vec<(f32, CompositionEffectBrush)>>,
+    /// A brush for each strength of blur (px) and each material in use.
+    brushes: RefCell<Vec<(Made, CompositionEffectBrush)>>,
+    /// Acrylic's noise.
+    noise: RefCell<Option<CompositionSurfaceBrush>>,
     /// (The scale and the window, in DIPs, they were placed for.)
     panes: RefCell<(f32, RectF, Vec<Pane>)>,
 }
@@ -197,18 +250,67 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), noise: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
-    fn brush(&self, sigma: f32) -> R<CompositionEffectBrush> {
-        if let Some((_, b)) = self.brushes.borrow().iter().find(|b| b.0 == sigma) {
+    fn brush(&self, of: Made) -> R<CompositionEffectBrush> {
+        if let Some((_, b)) = self.brushes.borrow().iter().find(|b| b.0 == of) {
             return Ok(b.clone());
         }
-        let name = HSTRING::from("behind");
-        let fx: IGraphicsEffect = Blur { src: CompositionEffectSourceParameter::Create(&name)?.cast()?, sigma }.into();
-        let b = self.comp.CreateEffectFactory(&fx)?.CreateBrush()?;
-        b.SetSourceParameter(&name, &self.comp.CreateBackdropBrush()?)?;
-        self.brushes.borrow_mut().push((sigma, b.clone()));
+        let (sigma, material) = of;
+        let (behind, noise) = (HSTRING::from("behind"), HSTRING::from("noise"));
+        let source = |name: &HSTRING| -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(name)?.cast() };
+        let mica = material.is_some_and(|m| m.mica);
+        let g = Graph::default();
+        // (Mica's is blurred by Windows.)
+        let mut fx = if mica { source(&behind)? } else { g.blur(source(&behind)?, sigma) };
+        if let Some(m) = &material {
+            fx = g.material(m, fx);
+            if !mica {
+                fx = g.noisy(fx, source(&noise)?);
+            }
+        }
+        let b = self.comp.CreateEffectFactory(&fx.cast::<IGraphicsEffect>()?)?.CreateBrush()?;
+        let from = if mica { self.comp.TryCreateBlurredWallpaperBackdropBrush()? } else { self.comp.CreateBackdropBrush()? };
+        b.SetSourceParameter(&behind, &from)?;
+        if material.is_some() && !mica {
+            b.SetSourceParameter(&noise, &self.noise()?)?;
+        }
+        self.brushes.borrow_mut().push((of, b.clone()));
+        Ok(b)
+    }
+
+    fn noise(&self) -> R<CompositionSurfaceBrush> {
+        if let Some(b) = &*self.noise.borrow() {
+            return Ok(b.clone());
+        }
+        const SIDE: u32 = 256;
+        let device = self.graphics.as_ref().ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
+        let surface = device.CreateDrawingSurface(
+            windows::Foundation::Size { Width: SIDE as f32, Height: SIDE as f32 },
+            DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied,
+        )?;
+        let draw = surface.cast::<ICompositionDrawingSurfaceInterop>()?;
+        unsafe {
+            let mut off = POINT::default();
+            let dc: ID2D1DeviceContext = draw.BeginDraw(None, &mut off)?;
+            let px = material::noise(SIDE as usize);
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let made = <&ID2D1RenderTarget>::from(&dc).CreateBitmap(D2D_SIZE_U { width: SIDE, height: SIDE }, Some(px.as_ptr().cast()), SIDE * 4, &props);
+            if let Ok(b) = &made {
+                let to = rect(off.x as f32, off.y as f32, SIDE as f32, SIDE as f32);
+                dc.DrawBitmap(b, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            }
+            draw.EndDraw()?;
+            made?;
+        }
+        let b = self.comp.CreateSurfaceBrushWithSurface(&surface)?;
+        b.SetStretch(CompositionStretch::None)?;
+        *self.noise.borrow_mut() = Some(b.clone());
         Ok(b)
     }
 
@@ -263,7 +365,7 @@ impl LiveGlass {
     fn apply(&self, sprite: &SpriteVisual, clip: &Round, g: &Glass, scale: f32, within: RectF, rebrush: bool) -> R<()> {
         let v2 = |x: f32, y: f32| Vector2 { X: x, Y: y };
         if rebrush {
-            let blur = self.brush(g.blur * scale)?;
+            let blur = self.brush(made(g, scale))?;
             if let Some(icon) = &g.mask {
                 // A failed mask must never expose a rectangular patch, or
                 // disable the normal glass behind every box on this monitor.
@@ -359,7 +461,7 @@ impl LiveGlass {
             // Hover and desktop focus often change only opacity. Leave
             // the surface, placement and clip alone throughout the fade.
             if !rescaled && x.at.r == g.r && x.at.clip == g.clip && x.at.rad == g.rad
-                && x.at.blur == g.blur && x.at.mask == g.mask
+                && x.at.blur == g.blur && x.at.material == g.material && x.at.mask == g.mask
             {
                 if x.at.opacity != g.opacity {
                     x.sprite.SetOpacity(g.opacity)?;
@@ -369,7 +471,7 @@ impl LiveGlass {
             }
             let mask_changed = x.at.mask != g.mask;
             prune_masks |= mask_changed;
-            let rebrush = x.at.blur != g.blur || scale_changed || mask_changed;
+            let rebrush = made(&x.at, 1.0) != made(g, 1.0) || scale_changed || mask_changed;
             self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
             x.at = g.clone();
         }
@@ -379,10 +481,10 @@ impl LiveGlass {
         }
         *cur_scale = scale;
         *cur_within = within;
-        // (Blurs no pane has any more.)
+        // (What no pane has any more.)
         let mut b = self.brushes.borrow_mut();
         if !b.is_empty() {
-            b.retain(|(s, _)| panes.iter().any(|x| x.at.blur * scale == *s));
+            b.retain(|(of, _)| panes.iter().any(|x| made(&x.at, scale) == *of));
         }
         Ok(())
     }
@@ -401,7 +503,7 @@ mod tests {
 
     #[test]
     fn corners_are_round_but_where_cut_off() {
-        let g = |clip: RectF| Glass { mask: None, r: rect(10.0, 20.0, 100.0, 60.0), clip, rad: 8.0, blur: 10.0, opacity: 1.0 };
+        let g = |clip: RectF| Glass { mask: None, material: None, r: rect(10.0, 20.0, 100.0, 60.0), clip, rad: 8.0, blur: 10.0, opacity: 1.0 };
         let all = rect(0.0, 0.0, 500.0, 500.0);
         assert_eq!(cut(&g(all), &all, 2.0), (rect(10.0, 20.0, 100.0, 60.0), [16.0; 4]));
         // Cut off at the left and the bottom.
@@ -414,7 +516,7 @@ mod tests {
     #[test]
     fn panes_keep_the_glass_they_show() {
         let all = rect(0.0, 0.0, 2000.0, 2000.0);
-        let g = |x: f32| Glass { mask: None, r: rect(x, 0.0, 100.0, 60.0), clip: all, rad: 8.0, blur: 10.0, opacity: 1.0 };
+        let g = |x: f32| Glass { mask: None, material: None, r: rect(x, 0.0, 100.0, 60.0), clip: all, rad: 8.0, blur: 10.0, opacity: 1.0 };
         let order = |have: &[f32], want: &[f32]| {
             let (have, want): (Vec<_>, Vec<_>) = (have.iter().map(|x| g(*x)).collect(), want.iter().map(|x| g(*x)).collect());
             same_first(&have.iter().collect::<Vec<_>>(), &want)
@@ -438,7 +540,7 @@ mod tests {
     #[test]
     fn panes_stay_in_their_window() {
         // A box docked at the top of the screen: drawn from 10 above it.
-        let g = Glass { mask: None, r: rect(11.0, -10.0, 552.0, 48.0), clip: rect(-1e6, -1e6, 2e6, 2e6), rad: 8.0, blur: 15.0, opacity: 1.0 };
+        let g = Glass { mask: None, material: None, r: rect(11.0, -10.0, 552.0, 48.0), clip: rect(-1e6, -1e6, 2e6, 2e6), rad: 8.0, blur: 15.0, opacity: 1.0 };
         let (m, rad) = cut(&g, &rect(0.0, 0.0, 2560.0, 1440.0), 1.0);
         assert_eq!(m, rect(11.0, 0.0, 552.0, 38.0));
         assert_eq!(rad, [0.0, 0.0, 8.0, 8.0]);
