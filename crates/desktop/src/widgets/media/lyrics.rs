@@ -1,5 +1,5 @@
-//! The words of the song that plays, line by line as it goes (a Now playing widget's "Lyrics", off
-//! until turned on; the large one only, the others have no room). LRCLIB (lrclib.net), a free library
+//! The words of the song that plays, line by line as it goes (a Now playing widget's "Lyrics", on in
+//! new ones (`new_widget`); the large one only, the others have no room). LRCLIB (lrclib.net), a free library
 //! anyone can read, says when each line of this very recording is sung; lrc.red and NetEase Cloud
 //! Music when each word is ("Word by word", `sung.rs`), and the lines when LRCLIB has none or a bad
 //! file. Asked once per song by its title, artist and length, and kept in memory only. Words timed
@@ -1067,6 +1067,15 @@ mod tests {
             }
         }
         assert!(was.iter().all(|s| *s == 1.0));
+    }
+
+    /// Lyrics come with a new Now playing widget as soon as it is large; one from before asks nobody.
+    #[test]
+    fn a_new_widget_has_them_and_an_old_one_as_it_was_set() {
+        let new = |size: &str| Widget { size: size.into(), ..super::super::super::new_widget("media") };
+        assert!(wanted(&new("l")) && !wanted(&new("m")) && !wanted(&new("s")));
+        assert!(!wanted(&Widget { kind: "media".into(), size: "l".into(), ..Default::default() }));
+        assert!(super::super::super::new_widget("todo").opts.is_empty());
     }
 
     #[test]

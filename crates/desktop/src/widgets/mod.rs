@@ -57,8 +57,6 @@ pub const KINDS: [&str; 15] = ["bluetooth", "clock", "calendar", "weather", "pho
 
 /// How long pointing at a widget takes to show its button.
 const HOVER_S: f32 = 0.14;
-/// And one whose words roll to what a click does.
-const ROLL_S: f32 = 0.36;
 /// The gap kept between widgets, and from the screen's edges, when one snaps to them.
 const GAP: f32 = 16.0;
 
@@ -474,6 +472,16 @@ pub fn dims(w: &Widget) -> (f32, f32) {
         (_, "l") => (344.0, 344.0),
         _ => (344.0, 164.0),
     }
+}
+
+/// One that was just added. Lyrics are on for Now playing (the large one shows them). Not a default of
+/// the option: widgets from before send no song's name to a lyrics library until that is turned on.
+pub(super) fn new_widget(kind: &str) -> Widget {
+    let mut w = Widget { kind: kind.into(), ..Default::default() };
+    if kind == "media" {
+        w.opts.insert("lyrics".into(), "1".into());
+    }
+    w
 }
 
 /// Every widget of a saved layout at its kind's and size's own dimensions (kept by a version that
@@ -1524,7 +1532,7 @@ impl App {
         if !KINDS.contains(&kind) {
             return;
         }
-        let mut w = Widget { kind: kind.into(), ..Default::default() };
+        let mut w = new_widget(kind);
         let (dw, dh) = dims(&w);
         let room = self.room();
         let p = at.unwrap_or(Pt { x: room.right() - GAP - dw, y: room.y + GAP });

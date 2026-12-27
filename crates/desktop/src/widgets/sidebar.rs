@@ -1065,7 +1065,7 @@ impl App {
                 self.change_layout(|l, _| {
                     nid = layout::alloc_id(l);
                     l.sidebar.on = true;
-                    l.sidebar.widgets.push(Widget { id: nid, kind: kind.clone(), ..Default::default() });
+                    l.sidebar.widgets.push(Widget { id: nid, ..super::new_widget(&kind) });
                 });
                 log::info!("widget {nid} ({kind}) added to the sidebar");
                 if !was_on {
