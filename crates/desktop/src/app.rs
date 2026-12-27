@@ -5550,11 +5550,7 @@ impl App {
         };
         // (`rect`, `folder`, `fill`, `light`, `active`, `tabs`: Home's map of the desktop.)
         let hex = |c: deskboxes_render::Color| format!("#{:02X}{:02X}{:02X}{:02X}", (c.a * 255.0).round() as u8, (c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8);
-        let boxes: Vec<Value> = self
-            .layout
-            .boxes
-            .iter()
-            .map(|b| {
+        let of_box = |b: &BoxModel| {
                 let visible = BoxStyle { color: Self::box_color(b), ..b.style.clone() };
                 let blend = b.blending();
                 let members: Vec<Value> = b.tabs.iter().enumerate().map(|(i, tab)| {
@@ -5574,6 +5570,21 @@ impl App {
                         "locks": b.locks(),
                         "view": crate::views::preset_of(b), "folderPath": b.folder_now(), "inSub": b.is_folder() && b.tab_in_sub(b.active_tab),
                         "cats": self.box_cats(b), "tabId": b.tabs.get(b.active_tab).map(|t| t.id).unwrap_or(0), "newHere": b.tabs.get(b.active_tab).map(|t| self.layout.new_items_to == Some(t.id)).unwrap_or(false) })
+        };
+        let boxes: Vec<Value> = self
+            .layout
+            .boxes
+            .iter()
+            .map(|b| {
+                let mut v = of_box(b);
+                // Its other tabs, each as if it was the open one: every box in a group has settings, and a
+                // window for them, of its own.
+                v["others"] = (0..b.tabs.len()).filter(|i| *i != b.active_tab).map(|i| {
+                    let mut other = b.clone();
+                    other.active_tab = i;
+                    of_box(&other)
+                }).collect();
+                v
             })
             .collect();
         let every = || self.layout.boxes.iter().chain(self.layout.parked.values().flat_map(|c| &c.boxes));
@@ -5860,8 +5871,8 @@ impl App {
         if scope == "sources" {
             return self.apply_sources_setting(key, val);
         }
-        // A queued slider/color event can arrive after switching tabs. Bind it
-        // to the box shown when the setting was sent, never to its neighbor.
+        // It is for the box whose window sent it, never for its neighbor in the group; that box is
+        // shown then, so what changes is seen.
         let target = v["tabId"].as_f64().map(|n| n as u32);
         let mut tab_index = 0;
         if matches!(scope, "box" | "cmd") && id != 0 {
@@ -5869,13 +5880,11 @@ impl App {
             tab_index = match target {
                 Some(tab) => {
                     let Some(i) = b.tabs.iter().position(|t| t.id == tab) else { return };
-                    if i != b.active_tab && scope == "cmd" && key != "dbx.boxsettings" {
-                        return;
-                    }
                     i
                 }
                 None => b.active_tab,
             };
+            self.set_active_tab(id, tab_index);
         }
         // A command from a window face (Box settings, the gallery, setup): what the same entry of
         // a menu did, for the box given (as if its title was right-clicked).

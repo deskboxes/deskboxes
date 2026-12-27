@@ -84,6 +84,7 @@ namespace dbx
             } setup;
             long long faceWidget = 0;
             long long faceBox = 0;           // the box Box settings shows (round 35)
+            long long faceTab = 0;           // and which of its tabs: each has settings of its own
             std::wstring mapXaml;            // Home's map of the boxes as shown (see PutMap)
             std::wstring mapWall;            // and its wallpaper ("path|position|mtime|size"), read into
             mux::Media::ImageBrush mapBrush{ nullptr };  // this
@@ -3524,7 +3525,16 @@ namespace dbx
         // box or widget settings, the gallery and setup ("welcome"). A face is a page shown
         // without the navigation, in a window sized for it; everything else (cards, wiring,
         // refreshing in place) is a page's.
-        // What a face's window is for: a widget's settings are another window than another widget's.
+        // The open tab of box `id` in `data` (0: no such box).
+        long long OpenTab(JsonObject const& data, long long id)
+        {
+            for (auto const& b : data.GetNamedArray(L"boxes", JsonArray()))
+                if (b.ValueType() == JsonValueType::Object && (long long)b.GetObject().GetNamedNumber(L"id", 0) == id)
+                    return (long long)b.GetObject().GetNamedNumber(L"tabId", 0);
+            return 0;
+        }
+        // What a face's window is for: a widget's settings are another window than another widget's, and
+        // a box's than another box's, also in one group (`id`: its tab's).
         std::wstring FaceKey(const std::wstring& tag, long long id)
         {
             return tag == L"boxsettings" || tag == L"widgetsettings" ? tag + L":" + std::to_wstring(id) : tag;
@@ -3547,11 +3557,17 @@ namespace dbx
             return L"<StackPanel Orientation=\"Horizontal\" Spacing=\"8\">" + inside + L"</StackPanel>";
         }
 
-        // The box Box settings is for (null: it is gone).
+        // The box Box settings is for (null: it is gone): found by its tab, wherever that is now.
         JsonObject FaceBoxData()
         {
+            auto is = [](JsonObject const& o) { return (long long)o.GetNamedNumber(L"tabId", 0) == g.faceTab; };
             for (auto const& b : g.data.GetNamedArray(L"boxes", JsonArray()))
-                if (b.ValueType() == JsonValueType::Object && (long long)b.GetObject().GetNamedNumber(L"id", 0) == g.faceBox) return b.GetObject();
+            {
+                if (b.ValueType() != JsonValueType::Object) continue;
+                if (is(b.GetObject())) return b.GetObject();
+                for (auto const& other : b.GetObject().GetNamedArray(L"others", JsonArray()))
+                    if (other.ValueType() == JsonValueType::Object && is(other.GetObject())) return other.GetObject();
+            }
             return nullptr;
         }
 
@@ -7000,7 +7016,7 @@ namespace dbx
         {
             if (!g.window) return;
             // Each has a window of its own (opened, or brought to the front): this one is left as it is.
-            State* to = IsFace(tag) ? FaceState(FaceKey(tag, box)) : SettingsState();
+            State* to = IsFace(tag) ? FaceState(FaceKey(tag, tag == L"boxsettings" ? OpenTab(g.data, box) : box)) : SettingsState();
             if (to != g_cur)
             {
                 JsonObject d;
@@ -9631,7 +9647,7 @@ namespace dbx
             // The first box or widget in the fixture.
             if (g.page == L"boxsettings")
                 for (auto const& b : g.data.GetNamedArray(L"boxes", JsonArray()))
-                    if (b.ValueType() == JsonValueType::Object) { g.faceBox = (long long)b.GetObject().GetNamedNumber(L"id", 0); break; }
+                    if (b.ValueType() == JsonValueType::Object) { g.faceBox = (long long)b.GetObject().GetNamedNumber(L"id", 0); g.faceTab = OpenTab(g.data, g.faceBox); break; }
             if (g.page == L"widgetsettings")
             {
                 auto list = g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedArray(L"list", JsonArray());
@@ -10329,7 +10345,7 @@ namespace dbx
                           !(wd.HasKey(L"eventDate") && wd.GetNamedValue(L"eventDate").ValueType() == JsonValueType::String);
             if (widget) to = FaceState(FaceKey(L"widgetsettings", (long long)wd.GetNamedNumber(L"focus")));
             else if (page == L"setup") to = FaceState(FaceKey(L"welcome", 0));
-            else if (IsFace(page) || (page.empty() && box)) to = FaceState(FaceKey(page.empty() ? L"boxsettings" : page, box ? (long long)data.GetNamedNumber(L"focusBox") : 0));
+            else if (IsFace(page) || (page.empty() && box)) to = FaceState(FaceKey(page.empty() ? L"boxsettings" : page, box ? OpenTab(data, (long long)data.GetNamedNumber(L"focusBox")) : 0));
         }
         // (By number: a window's data can close it.)
         for (size_t i = 0; i < g_states.size(); i++)
@@ -10453,13 +10469,13 @@ namespace dbx
             if (boxFace)
             {
                 if (data.HasKey(L"focusBox") && data.GetNamedValue(L"focusBox").ValueType() == JsonValueType::Number)
-                    g.faceBox = (long long)data.GetNamedNumber(L"focusBox");
+                    g.faceTab = OpenTab(data, g.faceBox = (long long)data.GetNamedNumber(L"focusBox"));
                 if (!FaceBoxData()) g.page = L"home";
             }
             else if (data.HasKey(L"focusBox") && data.GetNamedValue(L"focusBox").ValueType() == JsonValueType::Number)
             {
                 // (A box's settings are its own window face now.)
-                g.faceBox = (long long)data.GetNamedNumber(L"focusBox");
+                g.faceTab = OpenTab(data, g.faceBox = (long long)data.GetNamedNumber(L"focusBox"));
                 g.page = FaceBoxData() ? L"boxsettings" : L"boxes";
             }
             // A widget opens its editor. Events and data sources are shared on Widgets.
@@ -10493,6 +10509,14 @@ namespace dbx
             CloseWindow(g.window);
             return;
         }
+        // Its tab was taken out of the group, or put in another: that box's controls from now on.
+        if (g.page == L"boxsettings")
+            if (auto b = FaceBoxData())
+                if (long long id = (long long)b.GetNamedNumber(L"id", 0); id != g.faceBox)
+                {
+                    g.faceBox = id;
+                    g.builtPage.clear();
+                }
         // A box gone while its settings show (removed there, or on the desktop): nothing left to set.
         if (!open && g.page == L"boxsettings" && !FaceBoxData())
         {
