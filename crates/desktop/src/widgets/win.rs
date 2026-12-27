@@ -193,12 +193,17 @@ impl App {
 
     /// Something that belongs together, on a card.
     pub(super) fn win_card(&self, dc: &Dc, at: Rect, hot: f32, look: &Look) -> r::R<()> {
+        self.win_card_round(dc, at, 4.0, hot, look)
+    }
+
+    /// The same with corners of its own.
+    pub(super) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
         let (fill, line) = super::card(look.light);
-        r::fill_round(dc, super::rf(at), 4.0, fill)?;
+        r::fill_round(dc, super::rf(at), rad, fill)?;
         if hot > 0.0 {
-            r::fill_round(dc, super::rf(at), 4.0, alpha(subtle(look.light), hot))?;
+            r::fill_round(dc, super::rf(at), rad, alpha(subtle(look.light), hot))?;
         }
-        r::stroke_round(dc, super::rf(at.inflate(-0.5)), 3.5, line, 1.0)
+        r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, line, 1.0)
     }
 
     /// How far something is, along the line `cy`: WinUI's ProgressBar.

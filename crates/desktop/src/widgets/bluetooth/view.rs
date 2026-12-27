@@ -350,7 +350,7 @@ impl App {
         let small = size_of(w) == "s";
         let tools = s.known && s.power != Power::Missing;
         let right = if !tools { rc.w - EDGE } else if small { power_rect(rc).x } else { add_rect(rc).x };
-        self.win_header(dc, &icons::BLUETOOTH, self.widget_label("wBluetooth"), right - 4.0, look)?;
+        self.win_header(dc, &icons::BLUETOOTH, self.widget_label("wBluetooth"), right - 2.0, look)?;
         if tools {
             let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(Instant::now()) } else { t.to });
             self.win_switch(dc, power_rect(rc), lit, self.widget_hot(w.id, Part::Tool(0)), look)?;

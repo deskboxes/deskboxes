@@ -423,7 +423,8 @@ impl App {
             "m" => {
                 // (On a card of its own, beside what is coming up.)
                 let day = Rect::new(rc.x + EDGE, rc.y + EDGE, 124.0, rc.h - 2.0 * EDGE);
-                self.win_card(dc, day, 0.0, look)?;
+                // (As round as the widget, less what is between them.)
+                self.win_card_round(dc, day, (super::widget_radius(w) - EDGE).max(4.0), 0.0, look)?;
                 self.cal_tile(dc, day, look, &n, false)?;
                 self.cal_agenda(dc, Rect::new(rc.x + 156.0, rc.y, rc.w - 156.0 - EDGE, rc.h), look, today)
             }
