@@ -618,7 +618,7 @@ fn on(w: &Widget, k: &str, default: bool) -> bool {
 }
 
 impl App {
-    fn shapes(&self) -> r::R<std::cell::Ref<'_, gfx::Shapes>> {
+    pub(crate) fn shapes(&self) -> r::R<std::cell::Ref<'_, gfx::Shapes>> {
         if self.wid.shapes.borrow().is_none() {
             let made = gfx::Shapes::new(&self.gpu.factory)?;
             *self.wid.shapes.borrow_mut() = Some(made);

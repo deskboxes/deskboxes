@@ -5,7 +5,7 @@
 //! (`App::widget_parts`).
 
 use crate::widgets::gfx;
-use crate::app::{ease_out, header_h, header_of, radius, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
+use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
@@ -987,13 +987,14 @@ impl App {
 
     /// The accent badge with how many icons are dragged, its top-left at `at`.
     fn paint_drag_count(&self, dc: &Dc, n: usize, at: Pt) -> r::R<()> {
-        let (ar, ag, ab) = accent();
+        // (WinUI's InfoBadge.)
+        let (ar, ag, ab) = accent_on(self.light);
+        let back = rgba(ar, ag, ab, 1.0);
         if let Ok(l) = self.gpu.label(&self.az_tf, &n.to_string(), 60.0, 16.0, 1, false) {
             let w = (r::text_width(&l) + 10.0).max(18.0);
             let bx = Rect::new(at.x.round(), at.y.round(), w, 18.0);
-            r::fill_round(dc, rf(bx.offset(0.0, 1.0)), 9.0, rgba(0, 0, 0, 0.3))?;
-            r::fill_round(dc, rf(bx), 9.0, rgba(ar, ag, ab, 1.0))?;
-            r::draw_text(dc, &l, bx.x + (w - r::text_width(&l)) / 2.0, bx.y + (18.0 - r::text_height(&l)) / 2.0, rgba(255, 255, 255, 1.0))?;
+            r::fill_round(dc, rf(bx), 9.0, back)?;
+            r::draw_text(dc, &l, bx.x + (w - r::text_width(&l)) / 2.0, bx.y + (18.0 - r::text_height(&l)) / 2.0, ink(back))?;
         }
         Ok(())
     }
@@ -1001,7 +1002,7 @@ impl App {
     /// Where a drag would land: the icon taking it highlighted (a folder, the Recycle Bin, a
     /// program), as Explorer does; else the box outlined, with a marker where our icons go.
     fn paint_drop_feedback(&self, dc: &Dc, cells: &[(ItemKey, Rect, Option<u32>)], cur: Pt, onto: Option<ItemKey>, own: bool) -> r::R<()> {
-        let (ar, ag, ab) = accent();
+        let (ar, ag, ab) = accent_on(self.light);
         if let Some(t) = onto {
             if let Some((_, cell, bx)) = cells.iter().find(|(k, _, _)| *k == t) {
                 let hr = self.hit_rect(&t, *cell, &self.metrics_of(*bx));
@@ -1331,13 +1332,8 @@ impl App {
 
     fn paint_tip_card(&self, dc: &Dc, name: &str, text: &str, at: Pt, t0: Instant) -> r::R<()> {
         let a = ease_out(t0.elapsed().as_secs_f32() / TIP_FADE_S);
-        let (bg, fg, edge) = if self.light {
-            (rgba(0xF9, 0xF9, 0xF9, 0.98 * a), rgba(0, 0, 0, 0.9 * a), rgba(0, 0, 0, 0.07 * a))
-        } else {
-            (rgba(0x2C, 0x2C, 0x2C, 0.98 * a), rgba(255, 255, 255, a), rgba(255, 255, 255, 0.09 * a))
-        };
         let maxw = 380.0;
-        let n = self.gpu.label(&self.tip_tf_bold, name, maxw, 16.0, 0, false)?;
+        let n = self.gpu.label(&self.tip_tf, name, maxw, 16.0, 0, false)?;
         let body = (!text.is_empty()).then(|| self.gpu.label(&self.tip_tf, text, maxw, 16.0, 0, false)).transpose()?;
         let w = r::text_width(&n).max(body.as_ref().map(r::text_width).unwrap_or(0.0)).ceil() + 18.0;
         let h = r::text_height(&n) + body.as_ref().map(|b| r::text_height(b) + 3.0).unwrap_or(0.0) + 14.0;
@@ -1351,16 +1347,18 @@ impl App {
             y = at.y - h - 6.0;
         }
         let card = Rect::new(x.round(), y.round(), w, h);
-        // A soft shadow, then the card.
-        for (i, s) in [(1.0, 0.10), (2.5, 0.05), (4.5, 0.03)].iter().enumerate() {
-            let _ = i;
-            r::fill_round(dc, rf(card.offset(0.0, s.0 * 0.6).inflate(s.0)), 4.0 + s.0, rgba(0, 0, 0, s.1 * a))?;
+        // (WinUI's tooltip: a flyout with 4 px corners.)
+        let layer = a < 0.998;
+        if layer {
+            r::push_layer(dc, rf(card.inflate(10.0)), a)?;
         }
-        r::fill_round(dc, rf(card), 4.0, bg)?;
-        r::stroke_round(dc, rf(card.inflate(-0.5)), 4.0, edge, 1.0)?;
-        r::draw_text(dc, &n, card.x + 9.0, card.y + 6.0, fg)?;
+        let look = crate::widgets::win::flyout(dc, card, 4.0, self.light)?;
+        r::draw_text(dc, &n, card.x + 9.0, card.y + 6.0, look.fg)?;
         if let Some(b) = &body {
-            r::draw_text(dc, b, card.x + 9.0, card.y + 6.0 + r::text_height(&n) + 3.0, Color { a: fg.a * 0.85, ..fg })?;
+            r::draw_text(dc, b, card.x + 9.0, card.y + 6.0 + r::text_height(&n) + 3.0, look.fg2)?;
+        }
+        if layer {
+            r::pop_layer(dc);
         }
         Ok(())
     }
@@ -1807,14 +1805,14 @@ impl App {
                 let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
                 tint = Color { r: f.r + (tint.r - f.r) * t, g: f.g + (tint.g - f.g) * t, b: f.b + (tint.b - f.b) * t, a: tint.a };
             }
+        }
+        let made = self.box_made(b);
         // (On its way from another tab's color: what is seen of it now, so the letters turn with it.)
         let surface = match (made, was) {
             (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material::new(m.mica, self.light, from), Self::title_spot(b)), left),
             _ => self.box_surface(b, tone, tint),
         };
         let light = ink(surface).r == 0.0;
-        }
-        let made = self.box_made(b);
         // A soft copy aligned to the monitor replaces the normal material as the
         // box blends away. Keep live wallpapers on the compositor's glass path.
         if made.is_some() && blend <= 0.0 {
@@ -2088,10 +2086,6 @@ impl App {
                 }
                 continue;
             }
-            if !active && n > 1 && self.tab_has_matches(tab) {
-                let (ar, ag, ab) = accent_on(light);
-                r::fill_round(dc, rf(Rect::new(tr.right() - 7.0, tr.y + 3.0, 5.0, 5.0)), 2.5, rgba(ar, ag, ab, 1.0))?;
-            }
             let tf = if active { &title_tf_bold } else { &title_tf };
             let center = n > 1 || look.align != "left";
             // A folder box's tab in a subfolder says which.
@@ -2114,6 +2108,12 @@ impl App {
                 }
                 let (visible, masked) = self.privacy_opacity(self.settings.privacy.titles);
                 let (x, y) = (tr.x + pad, mid - h / 2.0);
+                // Something found in it: WinUI's InfoBadge, a dot at the end of its name.
+                if !active && n > 1 && self.tab_has_matches(tab) {
+                    let (ar, ag, ab) = accent_on(ink(tab_bg).r == 0.0);
+                    let end = tr.x + (tr.w + r::text_width(&l).min(tr.w - 2.0 * pad)) / 2.0;
+                    r::fill_round(dc, rf(Rect::new((end + 1.0).min(tr.right() - 5.0), mid - 9.0, 4.0, 4.0)), 2.0, rgba(ar, ag, ab, 1.0))?;
+                }
                 if masked > 0.0 {
                     // Privacy mode: the title as a dash per word, where its words would be.
                     let tw = r::text_width(&l).min(tr.w - 2.0 * pad);
@@ -2175,29 +2175,14 @@ impl App {
                 self.title_glyph(dc, glyph, *g, button(1.0))?;
             }
         }
-        // The magnifier: search this box. On hover it opens into a small field saying "Search".
+        // The magnifier: search this box.
         if bt > 0.01 && editing.is_none() && !searched_here && self.title_search_rect(b).w > 0.0 {
             let a = self.header_search_rect(b);
-            let e = if a.w > crate::app::TITLE_BTN.0 { self.search_expand(b.id) } else { 0.0 };
-            let search_ink = if light { rgba(0, 0, 0, bt) } else { rgba(255, 255, 255, bt) };
             let hv = self.btn_hover(b.id, 1);
-            if e > 0.01 {
-                let ea = e * bt;
-                let (bg, edge) = if light { (rgba(0xFB, 0xFB, 0xFB, 0.96 * ea), rgba(0, 0, 0, 0.10 * ea)) } else { (rgba(0x2A, 0x2A, 0x2A, 0.96 * ea), rgba(255, 255, 255, 0.12 * ea)) };
-                r::fill_round(dc, rf(a), btn_rad, bg)?;
-                r::stroke_round(dc, rf(a.inflate(-0.5)), btn_rad, edge, 1.0)?;
-            } else if hv > 0.0 {
+            if hv > 0.0 {
                 r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
             }
-            let g = Rect::new(a.x, a.y, crate::app::TITLE_BTN.0.min(a.w), a.h);
-            self.title_glyph(dc, "\u{E721}", g, if e > 0.5 { search_ink } else { button(1.0) })?;
-            if e > 0.05 {
-                if let Ok(l) = self.gpu.label(&title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 38.0).max(1.0).round(), title_line_h, 1, false) {
-                    r::push_clip(dc, rf(a));
-                    r::draw_text(dc, &l, a.x + 32.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: 0.72 * e * bt, ..search_ink })?;
-                    r::pop_clip(dc);
-                }
-            }
+            self.title_glyph(dc, "\u{E721}", a, button(1.0))?;
         }
         if searched_here {
             self.paint_box_search(dc, b, light)?;
@@ -2305,37 +2290,26 @@ impl App {
     fn paint_header_target(&self, dc: &Dc, b: &BoxModel) -> r::R<()> {
         let r0 = self.shown_rect(b);
         let hr = Rect::new(r0.x, r0.y, r0.w, header_of(b));
-        let (ar, ag, ab) = accent();
-        r::fill_round(dc, rf(hr), radius_of(b), rgba(ar, ag, ab, 0.92))?;
+        let (ar, ag, ab) = accent_on(self.box_is_light(b));
+        let back = rgba(ar, ag, ab, 1.0);
+        r::fill_round(dc, rf(hr), radius_of(b), back)?;
         let (_, title_tf_bold, line) = self.title_fonts(b);
         let text = format!("+  {}", deskboxes_i18n::t(self.lang, deskboxes_i18n::S::AddAsTab));
         if let Ok(l) = self.gpu.label(&title_tf_bold, &text, hr.w - 16.0, line, 1, true) {
             let h = r::text_height(&l);
-            r::draw_text(dc, &l, hr.x + 8.0, hr.y + (header_of(b) - h) / 2.0, rgba(255, 255, 255, 1.0))?;
+            r::draw_text(dc, &l, hr.x + 8.0, hr.y + (header_of(b) - h) / 2.0, ink(back))?;
         }
         Ok(())
     }
 
     /// A tab carried away from its box: a small box-like card under the pointer.
     fn paint_tab_ghost(&self, dc: &Dc, b: &BoxModel, title: &str, at: Pt) -> r::R<()> {
-        let w = b.rect.w.min(220.0);
-        let g = Rect::new(at.x - w / 2.0, at.y - header_h() / 2.0, w, header_h() + 44.0);
+        // (As a tab torn off in Windows' apps: the tab, on a piece of its page.)
         let light = self.box_is_light(b);
-        let (bg, fg) = if light {
-            (rgba(0xF3, 0xF3, 0xF3, 0.88), rgba(0, 0, 0, 0.9))
-        } else {
-            (rgba(0x20, 0x20, 0x20, 0.88), rgba(255, 255, 255, 1.0))
-        };
-        r::fill_round(dc, rf(g), radius(), bg)?;
-        let (ar, ag, ab) = accent_on(light);
-        r::stroke_round(dc, rf(g.inflate(-0.5)), radius(), rgba(ar, ag, ab, 0.9), 1.0)?;
-        if let Ok(l) = self.gpu.label(&self.title_tf_bold, title, w - 16.0, self.title_line_h, 1, true) {
-            let h = r::text_height(&l);
-            r::draw_text(dc, &l, g.x + 8.0, g.y + (header_h() - h) / 2.0, fg)?;
-        }
-        let sep = if light { rgba(0, 0, 0, 0.08) } else { rgba(255, 255, 255, 0.08) };
-        r::fill_rect(dc, rf(Rect::new(g.x + 10.0, g.y + header_h() - 1.0, g.w - 20.0, 1.0)), sep)?;
-        Ok(())
+        let Ok(l) = self.gpu.label(&self.title_tf_bold, title, 180.0, self.title_line_h, 1, false) else { return Ok(()) };
+        let g = Rect::new(at.x - 40.0, at.y - 16.0, r::text_width(&l) + 24.0, 32.0);
+        let look = crate::widgets::win::flyout(dc, g, 8.0, light)?;
+        r::draw_text(dc, &l, g.x + 12.0, g.y + (g.h - r::text_height(&l)) / 2.0, look.fg)
     }
 
     /// A 12 px icon in the middle of `r` (a title button), by its ink: on whole pixels, so that its thin

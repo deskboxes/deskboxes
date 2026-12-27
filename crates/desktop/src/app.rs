@@ -167,8 +167,6 @@ pub fn undo_names(what: &str) -> Option<(S, S, S)> {
 pub const LAYOUT_NAME: &str = "desktop";
 /// Hover highlights fading in, s.
 pub const HOVER_FADE_S: f32 = deskboxes_core::select::FADE_IN_S;
-/// The search button opening into a field (and closing), s.
-pub const SEARCH_EXPAND_S: f32 = 0.14;
 /// A box gliding to where it was scrolled, s.
 pub const SCROLL_S: f32 = 0.16;
 /// A title's tabs making room for its buttons (and taking it back), s.
@@ -943,7 +941,6 @@ pub struct App {
     /// The title button under the pointer: box, 1 = search, 2 = +, since.
     pub hdr_btn: Option<(u32, u8, Instant)>,
     /// The search button closing again: box, how far open it was, since.
-    pub search_btn_out: Option<(u32, f32, Instant)>,
     /// When the pointer last moved onto another part of a title (hover highlights fade in).
     pub hdr_hover_t0: Instant,
     /// A tab just added, growing in: box, tab, since.
@@ -1075,7 +1072,6 @@ pub struct App {
     /// The tooltip of the icon under the pointer: (icon, full name, Explorer's text, where, since).
     pub tip: Option<(ItemKey, String, String, Pt, Instant)>,
     pub tip_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    pub tip_tf_bold: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     /// Segoe Fluent Icons, for small glyphs drawn in box titles (the lock).
     pub glyph_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     /// The search pill / box search field.
@@ -1729,8 +1725,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let title_tf = gpu.text_format_weight(&title_fam, settings.look.title_size, if tw >= 600 { 400 } else { (tw - 100).max(300) }).expect("text format");
     let title_tf_bold = gpu.text_format_weight(&title_fam, settings.look.title_size, tw).expect("text format");
     let title_line_h = (settings.look.title_size * 1.4).ceil();
-    let tip_tf = gpu.text_format("Segoe UI", 12.0, false).expect("text format");
-    let tip_tf_bold = gpu.text_format("Segoe UI", 12.0, true).expect("text format");
+    let tip_tf = gpu.text_format("Segoe UI Variable Small", 12.0, false).expect("text format");
     let search_tf = gpu.text_format("Segoe UI Variable Text", 14.0, false).expect("text format");
     let search_tf_small = gpu.text_format("Segoe UI Variable Small", 12.0, false).expect("text format");
     let search_tf_large = gpu.text_format("Segoe UI Variable Text", 16.0, false).expect("text format");
@@ -1937,7 +1932,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         scroll_from: HashMap::new(),
         bars: Default::default(),
         hdr_btn: None,
-        search_btn_out: None,
         hdr_hover_t0: Instant::now(),
         tab_grow: None,
         btn_tip: None,
@@ -2006,7 +2000,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         anim_roll: false,
         tip: None,
         tip_tf,
-        tip_tf_bold,
         glyph_tf,
         search: Default::default(),
         color_pick: None,
@@ -4203,8 +4196,7 @@ impl App {
         }
     }
 
-    /// The title button under the pointer (search or +): hover, the search field opening, and
-    /// a tooltip after a rest.
+    /// The title button under the pointer (search or +): hover, and a tooltip after a rest.
     fn update_hdr_btn(&mut self, p: Pt, hh: Option<(u32, Option<usize>, bool)>) {
         let btn = match hh {
             Some((id, _, true)) => Some((id, 2u8)),
@@ -4213,15 +4205,6 @@ impl App {
         };
         if btn == self.hdr_btn.map(|(id, k, _)| (id, k)) {
             return;
-        }
-        if let Some((id, 1, _)) = self.hdr_btn {
-            let e = self.search_expand(id);
-            self.search_btn_out = Some((id, e, Instant::now()));
-        }
-        if let Some((id, 1)) = btn {
-            if self.search_btn_out.map(|(o, _, _)| o == id).unwrap_or(false) {
-                self.search_btn_out = None;
-            }
         }
         self.hdr_btn = btn.map(|(id, k)| (id, k, Instant::now()));
         self.btn_tip = None;
@@ -4350,19 +4333,6 @@ impl App {
         self.invalidate();
     }
 
-    /// How far a box's search button has opened into a field (0..1, eased).
-    pub fn search_expand(&self, id: u32) -> f32 {
-        let opening = match self.hdr_btn {
-            Some((h, 1, t0)) if h == id => ease_out(t0.elapsed().as_secs_f32() / SEARCH_EXPAND_S),
-            _ => 0.0,
-        };
-        let closing = match self.search_btn_out {
-            Some((h, from, t0)) if h == id => from * (1.0 - ease_out(t0.elapsed().as_secs_f32() / SEARCH_EXPAND_S)),
-            _ => 0.0,
-        };
-        opening.max(closing)
-    }
-
     /// A title button's hover highlight (0..1, fading in).
     pub fn btn_hover(&self, id: u32, k: u8) -> f32 {
         match self.hdr_btn {
@@ -4373,8 +4343,7 @@ impl App {
 
     pub fn header_animating(&self) -> bool {
         let busy = |t0: Instant, s: f32| t0.elapsed().as_secs_f32() < s;
-        self.hdr_btn.map(|(_, _, t0)| busy(t0, SEARCH_EXPAND_S)).unwrap_or(false)
-            || self.search_btn_out.map(|(_, _, t0)| busy(t0, SEARCH_EXPAND_S)).unwrap_or(false)
+        self.hdr_btn.map(|(_, _, t0)| busy(t0, HOVER_FADE_S)).unwrap_or(false)
             || busy(self.hdr_hover_t0, HOVER_FADE_S)
             || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
             || self.tab_grow.map(|(_, _, t0)| busy(t0, TAB_GROW_S)).unwrap_or(false)

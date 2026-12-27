@@ -8,7 +8,7 @@ use crate::app::{ease_out, App, Drag, Hit};
 use deskboxes_core::pages as pg;
 use deskboxes_core::*;
 use deskboxes_i18n::{t, S};
-use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
+use deskboxes_render::{self as r, Color, Dc, RectF};
 use std::collections::HashMap;
 use std::time::Instant;
 use windows::core::BOOL;
@@ -219,15 +219,16 @@ fn button_held() -> bool {
 
 /// Dots shown for up to this many pages (more: "3 / 20").
 const MAX_DOTS: usize = 12;
-const DOT: f32 = 6.0;
-const DOT_STEP: f32 = 14.0;
-const DOT_ON_W: f32 = 18.0;
+/// WinUI's PipsPager: the page shown has a dot of 6, the others of 4.
+const DOT: f32 = 4.0;
+const DOT_ON: f32 = 6.0;
+const DOT_STEP: f32 = 12.0;
 
 fn dots_width(n: usize) -> f32 {
     if n > MAX_DOTS {
         44.0
     } else {
-        (n.max(1) - 1) as f32 * DOT_STEP + DOT_ON_W
+        (n.max(1) - 1) as f32 * DOT_STEP + DOT_ON
     }
 }
 
@@ -293,8 +294,8 @@ impl App {
             self.pages.shown = Some(self.layout.page);
         }
         if self.pages.pill.is_some() && self.pages.tf.is_none() {
-            self.pages.tf = self.gpu.text_format_weight("Segoe UI Variable Display", 15.0, 600).or_else(|_| self.gpu.text_format("Segoe UI", 15.0, true)).ok();
-            self.pages.dot_tf = self.gpu.text_format("Segoe UI", 11.0, false).ok();
+            self.pages.tf = self.gpu.text_format_weight("Segoe UI Variable Text", 14.0, 600).or_else(|_| self.gpu.text_format("Segoe UI", 14.0, true)).ok();
+            self.pages.dot_tf = self.gpu.text_format("Segoe UI Variable Small", 12.0, false).ok();
             *self.pages.title_layout.borrow_mut() = None;
         }
     }
@@ -347,7 +348,7 @@ impl App {
         Some(Rect::new(((cx - w / 2.0) * self.scale).round() / self.scale, (y * self.scale).round() / self.scale, w, PILL_H))
     }
 
-    /// The page's name at the top centre: Fluent glass like the search pill, the name (sliding
+    /// The page's name at the top centre: a flyout, the name (sliding
     /// past the one before it) and a dot per page, the page's own one gliding to it.
     pub fn paint_page_pill(&self, dc: &Dc) -> r::R<()> {
         let (Some(p), Some(tf), Some(rect)) = (self.pages.pill.as_ref(), self.pages.tf.as_ref(), self.page_pill_rect()) else { return Ok(()) };
@@ -355,37 +356,14 @@ impl App {
         if a <= 0.002 {
             return Ok(());
         }
-        let light = self.light;
-        let (bg, fg, edge) = if light {
-            (rgba(0xF9, 0xF9, 0xF9, 0.9 * a), rgba(0, 0, 0, 0.9 * a), rgba(0, 0, 0, 0.09 * a))
-        } else {
-            (rgba(0x2B, 0x2B, 0x2B, 0.86 * a), rgba(255, 255, 255, a), rgba(255, 255, 255, 0.12 * a))
-        };
-        let s = 0.96 + 0.04 * a;
-        let rad = 14.0;
-        r::scaled(dc, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, s, || {
-            for (spread, alpha) in [(1.0, 0.12), (3.0, 0.06), (7.0, 0.035)] {
-                r::fill_round(dc, rf(rect.offset(0.0, spread * 0.6).inflate(spread)), rad + spread, rgba(0, 0, 0, alpha * a))?;
-            }
-            let mut frosted = false;
-            let blur = self.settings.default_style.blur as i32;
-            if !self.is_above() {
-                // (Not faded in a layer once it is all there, nor with live/transparent glass:
-                // a hole drawn in a layer cannot punch through what lies under the layer.)
-                let hole = self.glass_live() || (self.over_wallpaper && blur < 1);
-                if a >= 0.998 || !hole {
-                    let layer = a < 0.998;
-                    if layer {
-                        r::push_layer(dc, rf(rect), a)?;
-                    }
-                    frosted = self.frost(dc, rect, rad, blur)?;
-                    if layer {
-                        r::pop_layer(dc);
-                    }
-                }
-            }
-            r::fill_round(dc, rf(rect), rad, if frosted { Color { a: bg.a * 0.8, ..bg } } else { bg })?;
-            r::stroke_round(dc, rf(rect.inflate(-0.5)), rad - 0.5, edge, 1.0)?;
+        let (light, rad) = (self.light, 8.0);
+        let layer = a < 0.998;
+        if layer {
+            r::push_layer(dc, rf(rect.inflate(20.0)), a)?;
+        }
+        let res = (|| {
+            let look = crate::widgets::win::flyout(dc, rect, rad, light)?;
+            let fg = look.fg;
             // The name (the one before it sliding out the other way).
             let name_y = rect.y + 8.0;
             let title = self.page_title(self.layout.page);
@@ -407,15 +385,14 @@ impl App {
                 _ => r::draw_text(dc, &l, nx(&l), name_y, fg)?,
             }
             r::pop_clip(dc);
-            // A dot per page.
+            // A dot per page, the one of the page shown larger.
             let n = pg::count(&self.layout);
             let i = pg::current_index(&self.layout) as f32;
-            let dy = rect.y + 36.0;
-            let (ar, ag, ab) = crate::app::accent_on(light);
+            let dy = rect.y + 38.0;
             if n > MAX_DOTS {
                 if let Some(dtf) = &self.pages.dot_tf {
                     let c = self.gpu.label(dtf, &format!("{} / {n}", i as usize + 1), 100.0, 14.0, 1, true)?;
-                    r::draw_text(dc, &c, rect.x + (rect.w - r::text_width(&c)) / 2.0, dy - 4.0, Color { a: fg.a * 0.6, ..fg })?;
+                    r::draw_text(dc, &c, rect.x + (rect.w - r::text_width(&c)) / 2.0, dy - 9.0, look.fg2)?;
                 }
                 return Ok(());
             }
@@ -423,18 +400,17 @@ impl App {
                 Some((from, t0)) => lerp(from, i, ease_out(t0.elapsed().as_secs_f32() / DOT_S)),
                 None => i,
             };
-            let x0 = rect.x + (rect.w - dots_width(n)) / 2.0 + (DOT_ON_W - DOT) / 2.0;
             for k in 0..n {
-                let near = (k as f32 - pos).abs().min(1.0);
-                let da = fg.a * 0.36 * near;
-                if da > 0.004 {
-                    r::fill_round(dc, rf(Rect::new(x0 + k as f32 * DOT_STEP, dy, DOT, DOT)), DOT / 2.0, Color { a: da, ..fg })?;
-                }
+                let d = lerp(DOT_ON, DOT, (k as f32 - pos).abs().min(1.0));
+                let x = rect.x + rect.w / 2.0 + (k as f32 - (n as f32 - 1.0) / 2.0) * DOT_STEP;
+                r::fill_round(dc, rf(Rect::new(x - d / 2.0, dy - d / 2.0, d, d)), d / 2.0, crate::widgets::win::strong(light))?;
             }
-            let cx = x0 + pos * DOT_STEP + DOT / 2.0;
-            r::fill_round(dc, rf(Rect::new(cx - DOT_ON_W / 2.0, dy, DOT_ON_W, DOT)), DOT / 2.0, rgba(ar, ag, ab, a))?;
             Ok(())
-        })
+        })();
+        if layer {
+            r::pop_layer(dc);
+        }
+        res
     }
 
     /// The page under the pointer in the pill's dots.
@@ -444,7 +420,7 @@ impl App {
         if n > MAX_DOTS || !rect.contains(p) || p.y < rect.y + 28.0 {
             return None;
         }
-        let x0 = rect.x + (rect.w - dots_width(n)) / 2.0 + (DOT_ON_W - DOT) / 2.0 + DOT / 2.0;
+        let x0 = rect.x + rect.w / 2.0 - (n as f32 - 1.0) / 2.0 * DOT_STEP;
         let k = ((p.x - x0) / DOT_STEP).round();
         (k >= 0.0 && (k as usize) < n && (p.x - (x0 + k * DOT_STEP)).abs() <= DOT_STEP / 2.0).then(|| pg::id_at(&self.layout, k as usize)).flatten()
     }
@@ -455,23 +431,14 @@ impl App {
         let Some((dir, since)) = self.pages.edge else { return Ok(()) };
         let k = (since.elapsed().as_secs_f32() / EDGE_HOLD_S).min(1.0);
         let e = ease_out((since.elapsed().as_secs_f32() / 0.15).min(1.0));
-        let (ar, ag, ab) = crate::app::accent();
-        let w = 56.0;
         let x_edge = if dir < 0.0 { self.work.x } else { self.work.right() };
-        let steps = 14;
-        for s in 0..steps {
-            let f = s as f32 / steps as f32;
-            let a = (1.0 - f) * (1.0 - f) * (0.16 + 0.22 * k) * e;
-            let sw = w / steps as f32;
-            let x = if dir < 0.0 { x_edge + f * w } else { x_edge - (f * w) - sw };
-            r::fill_rect(dc, rf(Rect::new(x, self.work.y, sw + 0.5, self.work.h)), rgba(ar, ag, ab, a))?;
-        }
-        // The arrow (or +) in a circle that fills as the hold goes on.
-        let c = Pt { x: if dir < 0.0 { x_edge + 30.0 } else { x_edge - 30.0 }, y: self.work.y + self.work.h / 2.0 };
+        // The arrow (or +) on a round button, a ring around it filling as the hold goes on.
+        let c = Pt { x: if dir < 0.0 { x_edge + 36.0 } else { x_edge - 36.0 }, y: self.work.y + self.work.h / 2.0 };
         let d = 40.0;
         let circle = Rect::new(c.x - d / 2.0, c.y - d / 2.0, d, d);
-        r::fill_round(dc, rf(circle.offset(0.0, 1.5).inflate(1.5)), d / 2.0 + 1.5, rgba(0, 0, 0, 0.18 * e))?;
-        r::fill_round(dc, rf(circle), d / 2.0, rgba(ar, ag, ab, (0.55 + 0.45 * k) * e))?;
+        r::push_layer(dc, rf(circle.inflate(20.0)), e)?;
+        let look = crate::widgets::win::flyout(dc, circle, d / 2.0, self.light)?;
+        crate::widgets::gfx::ring(dc, &self.gpu.factory, (c.x, c.y), d / 2.0 - 2.5, k, look.accent, &self.shapes()?.round)?;
         let last = pg::current_index(&self.layout) + 1 >= pg::count(&self.layout);
         let glyph = if dir < 0.0 {
             "\u{E76B}"
@@ -480,10 +447,9 @@ impl App {
         } else {
             "\u{E76C}"
         };
-        if let Ok(g) = self.gpu.label(&self.glyph_tf, glyph, d, d, 1, true) {
-            r::scaled(dc, c.x, c.y, 1.25, || r::draw_text(dc, &g, c.x - d / 2.0, c.y - r::text_height(&g) / 2.0, rgba(255, 255, 255, e)))?;
-        }
-        Ok(())
+        let res = self.glyph(dc, glyph, 14.0, c.x, c.y, look.fg);
+        r::pop_layer(dc);
+        res
     }
 
     // ------------------------------------------------------------------ switching

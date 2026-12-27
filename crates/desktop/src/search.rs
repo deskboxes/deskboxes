@@ -388,15 +388,6 @@ fn rf(x: Rect) -> RectF {
     }
 }
 
-/// The shadow of a flyout, `size` wide: in steps too small to be seen one by one.
-fn soft_shadow(dc: &Dc, at: Rect, rad: f32, size: usize, a: f32) -> r::R<()> {
-    for i in 1..=size {
-        let (spread, k) = (i as f32, 1.0 - i as f32 / (size + 1) as f32);
-        r::fill_round(dc, rf(at.offset(0.0, spread * 0.4).inflate(spread)), rad + spread, rgba(0, 0, 0, 0.36 / size as f32 * k * a))?;
-    }
-    Ok(())
-}
-
 /// From `from` to 1 over `s` seconds since `t0` (`on`), or back to 0.
 fn eased(on: bool, t0: Instant, s: f32) -> f32 {
     let e = ease_out(t0.elapsed().as_secs_f32() / s);
@@ -754,35 +745,15 @@ impl App {
         self.pill_glyph_rect().offset(-PILL_BTN, 0.0)
     }
 
-    /// The magnifier in a box's title (left of the other buttons); while the pointer is on it, it opens into a
-    /// small field that says "Search" (growing to the left).
+    /// The magnifier in a box's title (left of the other buttons).
     pub fn header_search_rect(&self, b: &BoxModel) -> Rect {
-        let base = self.title_search_rect(b);
-        let e = self.search_expand(b.id);
-        if e <= 0.001 || base.w == 0.0 {
-            return base;
-        }
-        let full = self.search_btn_text_w().ceil() + 42.0;
-        let lead = if b.is_folder() { 28.0 } else { 0.0 };
-        let keep = (b.tabs.len() as f32 * 32.0).max(48.0);
-        if base.right() - full < self.title_area(b).x + lead + keep {
-            return base;
-        }
-        let w = base.w + (full - base.w) * e;
-        Rect::new(base.right() - w, base.y, w, base.h)
+        self.title_search_rect(b)
     }
 
     /// The pointer is on it.
     pub fn on_title_search(&self, b: &BoxModel, p: Pt) -> bool {
         let r = self.header_search_rect(b);
         r.w > 0.0 && r.inflate(1.0).contains(p)
-    }
-
-    pub fn search_btn_text_w(&self) -> f32 {
-        self.gpu
-            .label(&self.title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), 400.0, self.title_line_h, 1, false)
-            .map(|l| deskboxes_render::text_width(&l))
-            .unwrap_or(44.0)
     }
 
     /// The pill or its panel takes the pointer here (nothing under it does).
@@ -1471,7 +1442,6 @@ impl App {
         r::draw_text(dc, &g, snap(x), snap(y), color)
     }
 
-            // (Quiet, all of it fades, not only its letters.)
     /// The pill at the bottom of the desktop.
     pub fn paint_search(&self, dc: &Dc) -> r::R<()> {
         if !self.pill_shown() {
@@ -1488,7 +1458,7 @@ impl App {
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
         let rad = lk.radius.min(p.h / 2.0);
         if lk.shadow {
-            soft_shadow(dc, p, rad, 6, a)?;
+            crate::widgets::gfx::soft_shadow(dc, p, rad, 6, a)?;
         }
         // Frosted like the boxes when their blurred wallpaper is at hand.
         let frosted = lk.made.is_none() && lk.blur && {
@@ -1501,6 +1471,7 @@ impl App {
         // time turned light fields gray on dark wallpapers and vice versa.
         let bg_a = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity * (0.65 + 0.35 * a) * if frosted { 0.95 } else { 1.0 } };
         match lk.made {
+            // (Quiet, all of it fades, not only its letters.)
             Some(m) => {
                 self.material_fading(dc, p, rad, m, a)?;
                 r::fill_round(dc, rf(p), rad, lk.more_color(a))?;
@@ -2043,7 +2014,7 @@ impl App {
         // (Its corners go with the field's, twice as round, as Windows' flyouts and controls are.)
         let pr = (PANEL_R * lk.radius / 4.0).min(PANEL_R_MAX);
         if lk.shadow {
-            soft_shadow(dc, f, pr, 14, a)?;
+            crate::widgets::gfx::soft_shadow(dc, f, pr, 14, a)?;
         }
         let frosted = lk.made.is_none() && lk.blur && {
             r::push_clip(dc, rf(f));
@@ -2080,7 +2051,7 @@ impl App {
     fn paint_results(&self, dc: &Dc, pl: &Panel, f: Rect, dy: f32, pr: f32, lk: &PillLook, look: &crate::widgets::Look) -> r::R<()> {
         let o = |x: Rect| x.offset(0.0, dy);
         // (`SurfaceStrokeColorFlyout`, or the field's own.)
-        let line = lk.outline.map(|(c, w)| if lk.usual_line { (rgba(0, 0, 0, if look.light { 0.059 } else { 0.2 }), w) } else { (c, w) });
+        let line = lk.outline.map(|(c, w)| if lk.usual_line { (crate::widgets::win::flyout_line(look.light), w) } else { (c, w) });
         if let Some((c, w)) = line {
             r::stroke_round(dc, rf(f.inflate(-w / 2.0)), (pr - w / 2.0).max(0.0), c, w)?;
         }

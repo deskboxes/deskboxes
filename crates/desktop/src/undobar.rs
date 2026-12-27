@@ -3,11 +3,11 @@
 //! left, and the pointer on it holds that. It is a part of the frame of its own (`PART`): while it
 //! moves only it is made again.
 
-use crate::app::{accent_on, ease_out, undo_names, App};
-use crate::widgets::gfx;
+use crate::app::{ease_out, undo_names, App};
+use crate::widgets::{gfx, win, Look};
 use deskboxes_core::{Pt, Rect};
 use deskboxes_i18n::{t, S};
-use deskboxes_render::{self as r, rgba, Color, Dc};
+use deskboxes_render::{self as r, Color, Dc};
 use std::time::Instant;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -131,17 +131,23 @@ struct Spot {
 }
 
 impl App {
+    fn make_undo_fonts(&mut self) -> bool {
+        if self.undo_fonts.is_none() {
+            let f = |face: &str, size: f32| self.gpu.text_format_weight(face, size, 400);
+            if let (Ok(text), Ok(button), Ok(icon)) = (f("Segoe UI Variable Text", 14.0), f("Segoe UI Variable Text", 14.0), f("Segoe Fluent Icons", 16.0)) {
+                self.undo_fonts = Some(Fonts { text, button, icon });
+            }
+        }
+        self.undo_fonts.is_some()
+    }
+
     /// A big change (named `what`, as `History::label_last`) was made: offer to undo it.
     pub fn offer_undo(&mut self, what: &'static str) {
         if undo_names(what).is_none() || self.hist.next_label(true) != Some(what) {
             return;
         }
-        if self.undo_fonts.is_none() {
-            let f = |face: &str, size: f32, weight: i32| self.gpu.text_format_weight(face, size, weight);
-            match (f("Segoe UI Variable Text", 14.0, 400), f("Segoe UI Variable Text", 14.0, 400), f("Segoe Fluent Icons", 16.0, 400)) {
-                (Ok(text), Ok(button), Ok(icon)) => self.undo_fonts = Some(Fonts { text, button, icon }),
-                _ => return,
-            }
+        if !self.make_undo_fonts() {
+            return;
         }
         let now = Instant::now();
         match self.undo_bar.as_mut().filter(|b| b.going.is_none()) {
@@ -150,6 +156,14 @@ impl App {
         }
         self.undo_bar_clock();
         self.invalidate();
+    }
+
+    /// (Pictures of it: tools/art.)
+    #[cfg(feature = "settings-art")]
+    pub fn art_undo(&mut self, what: &'static str, hot: bool) {
+        self.make_undo_fonts();
+        let then = Instant::now() - std::time::Duration::from_secs(3);
+        self.undo_bar = Some(UndoBar { hot, hot_at: Some(then), ..UndoBar::new(what, then) });
     }
 
     /// Its timer: when its time is up, or it is all gone.
@@ -333,46 +347,29 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn paint_undo_card(&self, dc: &Dc, b: &UndoBar, fonts: &Fonts, (text, button): (&r::TextLayout, &r::TextLayout), card: Rect, at: Rect, now: Instant, animates: bool) -> r::R<()> {
-        // (Windows' own flyout and button colors, light and dark.)
         let light = self.light;
-        let (bg, edge, fg, soft) = if light {
-            (rgba(0xF9, 0xF9, 0xF9, 0.98), rgba(0, 0, 0, 0.09), rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.6))
-        } else {
-            (rgba(0x2C, 0x2C, 0x2C, 0.98), rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 1.0), rgba(255, 255, 255, 0.78))
-        };
-        for (spread, alpha) in [(1.0, 0.12), (3.0, 0.06), (7.0, 0.035), (12.0, 0.02)] {
-            r::fill_round(dc, gfx::rf(card.offset(0.0, spread * 0.5).inflate(spread)), RADIUS + spread, rgba(0, 0, 0, alpha))?;
-        }
-        r::fill_round(dc, gfx::rf(card), RADIUS, bg)?;
+        let look = win::flyout(dc, card, RADIUS, light)?;
         // The time left, along the bottom inside the card's corners.
         if animates {
-            let (ar, ag, ab) = accent_on(light);
-            let line = rgba(ar, ag, ab, 1.0);
             let y = card.bottom() - LINE;
             gfx::round_clipped(dc, &self.gpu.factory, card, RADIUS, || {
-                r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w, LINE)), Color { a: 0.08, ..fg })?;
-                r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w * b.line(now), LINE)), line)
+                r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w, LINE)), Color { a: 0.08, ..look.fg })?;
+                r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w * b.line(now), LINE)), look.accent)
             })?;
         }
-        r::stroke_round(dc, gfx::rf(card.inflate(-0.5)), RADIUS - 0.5, edge, 1.0)?;
         let mid = card.y + card.h / 2.0;
         // What happened: something went (a bin), or was put in place (a check mark).
         let glyph = if matches!(b.what, "box" | "widget" | "tab" | "rule") { "\u{E74D}" } else { "\u{E73E}" };
         let icon = self.gpu.label(&fonts.icon, glyph, 40.0, 16.0, 1, false)?;
         // (By what it draws, not by its line's box: that sits off the middle.)
         let ink = r::text_ink(&icon);
-        r::draw_text(dc, &icon, card.x + 24.0 - (ink.left + ink.right) / 2.0, mid - (ink.top + ink.bottom) / 2.0, soft)?;
-        r::draw_text(dc, text, card.x + 44.0, (mid - r::text_height(text) / 2.0).round(), fg)?;
+        r::draw_text(dc, &icon, card.x + 24.0 - (ink.left + ink.right) / 2.0, mid - (ink.top + ink.bottom) / 2.0, look.fg2)?;
+        r::draw_text(dc, text, card.x + 44.0, (mid - r::text_height(text) / 2.0).round(), look.fg)?;
         let lit = b.lit(now);
-        let (rest, over, press, rim) = if light {
-            (rgba(255, 255, 255, 0.7), rgba(0, 0, 0, 0.045), rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.1))
-        } else {
-            (rgba(255, 255, 255, 0.061), rgba(255, 255, 255, 0.105), rgba(255, 255, 255, 0.033), rgba(255, 255, 255, 0.093))
-        };
-        let pressed = b.down && b.hot;
-        r::fill_round(dc, gfx::rf(at), 4.0, if pressed { press } else { gfx::mix(rest, over, lit) })?;
-        r::stroke_round(dc, gfx::rf(at.inflate(-0.5)), 3.5, rim, 1.0)?;
-        r::draw_text(dc, button, at.x + (at.w - r::text_width(button)) / 2.0, (at.y + (at.h - r::text_height(button)) / 2.0).round(), if pressed { soft } else { fg })
+        // (Pressed: its words a shade fainter, as WinUI's.)
+        let words = if b.down && b.hot { Look { fg: look.fg2, ..look.clone() } } else { look };
+        self.win_text_button(dc, "", at, lit, &words)?;
+        r::draw_text(dc, button, at.x + (at.w - r::text_width(button)) / 2.0, (at.y + (at.h - r::text_height(button)) / 2.0).round(), words.fg)
     }
 }
 

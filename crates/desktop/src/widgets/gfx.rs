@@ -660,6 +660,25 @@ pub fn hash01(i: u32, salt: u32) -> f32 {
 }
 
 /// A soft shadow under a card (`k` 0…1: how strong).
+/// The shadow of a flyout, `size` wide: in steps too small to be seen one by one.
+pub fn soft_shadow(dc: &Dc, at: Rect, rad: f32, size: usize, a: f32) -> R<()> {
+    for i in 1..=size {
+        let (spread, k) = (i as f32, 1.0 - i as f32 / (size + 1) as f32);
+        r::fill_round(dc, rf(at.offset(0.0, spread * 0.4).inflate(spread)), rad + spread, rgba(0, 0, 0, 0.36 / size as f32 * k * a))?;
+    }
+    Ok(())
+}
+
+/// WinUI's ProgressRing at `part` of its way, around (`cx`, `cy`).
+pub fn ring(dc: &Dc, f: &ID2D1Factory1, (cx, cy): (f32, f32), rad: f32, part: f32, c: Color, style: &ID2D1StrokeStyle) -> R<()> {
+    let n = (part.clamp(0.0, 1.0) * 48.0).ceil() as usize;
+    if n < 1 {
+        return Ok(());
+    }
+    let pts: Vec<(f32, f32)> = (0..=n).map(|i| part * std::f32::consts::TAU * i as f32 / n as f32).map(|t| (cx + rad * t.sin(), cy - rad * t.cos())).collect();
+    stroke_c(dc, &polyline(f, &pts, false)?, c, 3.0, style)
+}
+
 pub fn card_shadow(dc: &Dc, rc: Rect, rad: f32, k: f32) -> R<()> {
     if k <= 0.01 {
         return Ok(());

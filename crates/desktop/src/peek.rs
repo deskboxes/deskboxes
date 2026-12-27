@@ -11,7 +11,7 @@ use crate::app::{ctrl_down, App};
 use crate::events::Ev;
 use crate::glide::Glide;
 use crate::panes::{Caption, fitted, point, work_at, Kind, PaneWin, TITLE_H};
-use crate::widgets::data;
+use crate::widgets::{data, win};
 use crate::widgets::gfx::{alpha, Face};
 use deskboxes_core::snapshot::IconImage;
 use crate::scrollbar::{paint_thumb, PaneBar, Track};
@@ -585,7 +585,7 @@ impl App {
                 let red = r::rgba(0xC4, 0x2B, 0x1C, if held { 0.9 } else { 1.0 });
                 let (back, ink) = match c {
                     Caption::Close if over => (red, r::rgba(255, 255, 255, 1.0)),
-                    _ if over => (alpha(look.fg, if held { 0.06 } else { 0.10 }), look.fg),
+                    _ if over => (alpha(look.fg, if held { 0.04 } else { 0.06 }), look.fg),
                     _ => (alpha(look.fg, 0.0), if front { look.fg } else { look.fg3 }),
                 };
                 r::fill_rect(dc, r::rect(at.x, at.y, at.w, at.h), back)?;
@@ -593,8 +593,10 @@ impl App {
                 continue;
             }
             let on = *b == Btn::Pin && pinned;
-            if over || on || *b == Btn::Open {
-                r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 4.0, alpha(look.fg, if over { 0.10 } else { 0.05 }))?;
+            if *b == Btn::Open {
+                self.win_text_button(dc, "", *at, if over { 1.0 } else { 0.0 }, look)?;
+            } else if over || on {
+                r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 4.0, win::subtle(look.light))?;
             }
             let mid = at.y + at.h / 2.0;
             match b {
@@ -642,9 +644,9 @@ impl App {
                     }
                     if *cut && scroll >= *th - room - 1.0 {
                         let t = crate::widgets::label(self.lang, "peekCut");
-                        let tw = self.text_width(t, Face::Small, 12.0, 500) + 20.0;
-                        r::fill_round(dc, r::rect(w / 2.0 - tw / 2.0, h - 34.0, tw, 24.0), 12.0, look.accent)?;
-                        self.text(dc, t, Face::Small, 12.0, 500, w / 2.0, h - 18.0, 0.5, tw, look.on_accent)?;
+                        let tw = self.text_width(t, Face::Small, 12.0, 400) + 18.0;
+                        let on = win::flyout(dc, Rect::new(w / 2.0 - tw / 2.0, h - 40.0, tw, 28.0), 4.0, look.light)?;
+                        self.text(dc, t, Face::Small, 12.0, 400, w / 2.0, h - 21.5, 0.5, tw, on.fg)?;
                     }
                 }
             }
@@ -658,7 +660,7 @@ impl App {
                     y = picture(b, room, !*thumb).bottom() + PAD + 8.0;
                 }
                 for (i, f) in facts.iter().enumerate() {
-                    let (size, weight, ink) = if i == 0 { (15.0, 600, look.fg) } else { (13.0, 400, look.fg2) };
+                    let (size, weight, ink) = if i == 0 { (14.0, 600, look.fg) } else { (12.0, 400, look.fg2) };
                     self.text(dc, f, Face::Text, size, weight, w / 2.0, y + i as f32 * 20.0, 0.5, w - 2.0 * PAD, ink)?;
                 }
             }

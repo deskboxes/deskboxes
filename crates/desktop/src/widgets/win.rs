@@ -129,6 +129,23 @@ pub fn slider_value(at: Rect, x: f32) -> f32 {
     ((x - at.x - THUMB / 2.0) / (at.w - THUMB).max(1.0)).clamp(0.0, 1.0)
 }
 
+/// The line around a flyout or a tooltip (`SurfaceStrokeColorFlyout`).
+pub fn flyout_line(light: bool) -> Color {
+    rgba(0, 0, 0, if light { 0.059 } else { 0.2 })
+}
+
+/// A small surface that lies over everything for a moment (the undo bar, a page's name, a tooltip):
+/// WinUI's flyout, solid as those are without transparency. (Its look for what is on it.)
+pub fn flyout(dc: &Dc, at: Rect, rad: f32, light: bool) -> r::R<Look> {
+    super::gfx::soft_shadow(dc, at, rad, if rad > 4.0 { 14 } else { 5 }, 1.0)?;
+    let bg = if light { rgba(0xFC, 0xFC, 0xFC, 1.0) } else { rgba(0x2C, 0x2C, 0x2C, 1.0) };
+    r::fill_round(dc, super::rf(at), rad, bg)?;
+    r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, flyout_line(light), 1.0)?;
+    let (ar, ag, ab) = crate::app::accent_on(light);
+    let accent = rgba(ar, ag, ab, 1.0);
+    Ok(super::controls_look(light, bg, rgba(0, 0, 0, 1.0), accent, crate::appearance::ink(accent), false))
+}
+
 impl App {
     /// `s` in one of Windows' sizes, in the middle of the line `cy`: from `x` on (`align` 0), or up
     /// to it (1). Its width.

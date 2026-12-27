@@ -364,8 +364,8 @@ impl App {
         // You are here: a short accent line under the letter.
         if let Some(x) = self.az_ind_x(b) {
             let w = 10.0;
-            let y = b.rect.y + header_of(b) + AZ_BAR_H - 3.0 + dy;
-            r::fill_round(dc, rf(Rect::new(x - w / 2.0, y, w, 2.0)), 1.0, rgba(ar, ag, ab, alpha))?;
+            let y = b.rect.y + header_of(b) + AZ_BAR_H - 4.0 + dy;
+            r::fill_round(dc, rf(Rect::new(x - w / 2.0, y, w, 3.0)), 1.5, rgba(ar, ag, ab, alpha))?;
         }
         Ok(())
     }

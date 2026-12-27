@@ -203,6 +203,7 @@ impl App {
             }
             targets.push(marks);
             self.make_shadows();
+            self.art_over(&f["over"]);
             let mut failed = None;
             let list = r::List::new(&self.gpu.rdc, cw, ch, |dc| {
                 self.paint(dc)?;
@@ -215,6 +216,7 @@ impl App {
             if let Some(e) = failed {
                 return Err(e);
             }
+            self.art_over(&serde_json::Value::Null);
             let pixels = list.pixels(&self.gpu, self.scale, 1280, 720)?;
             std::fs::write(dir.join(format!("{i}.bgra")), pixels)?;
             if let Some(s) = kept {
@@ -224,5 +226,36 @@ impl App {
         }
         std::fs::write(dir.join("targets.json"), serde_json::to_vec(&targets)?)?;
         Ok(())
+    }
+
+    /// What lies over the desktop for a moment, by its name ("undo", "page", "edge", "tip", ...);
+    /// null: none of it.
+    fn art_over(&mut self, v: &serde_json::Value) {
+        let then = Instant::now() - Duration::from_millis(250);
+        (self.undo_bar, self.pages.pill, self.pages.edge, self.tip, self.btn_tip) = (None, None, None, None, None);
+        (self.drag, self.ole_fallback) = (Drag::None, false);
+        let at = Pt { x: v["x"].as_f64().unwrap_or(300.) as f32, y: v["y"].as_f64().unwrap_or(120.) as f32 };
+        match v["show"].as_str().unwrap_or("") {
+            "undo" => self.art_undo("box", v["hot"] == true),
+            "page" => {
+                self.pages.tf = self.gpu.text_format_weight("Segoe UI Variable Text", 14.0, 600).ok();
+                for id in 1..v["pages"].as_u64().unwrap_or(4) as u32 {
+                    self.layout.parked.insert(1000 + id, Default::default());
+                }
+                let then = Instant::now() - Duration::from_secs(2);
+                self.pages.pill = Some(crate::pages::Pill { t0: then, a0: 1.0, out: None, hover: false, name_from: None, dot_from: None });
+            }
+            "edge" => self.pages.edge = Some((1.0, Instant::now() - Duration::from_millis(v["ms"].as_u64().unwrap_or(400)))),
+            "tip" => self.tip = Some((ItemKey("Report".into()), "Report.docx".into(), "Type: Microsoft Word Document\nAuthors: Anna\nSize: 24.6 KB\nDate modified: 27.12.2026 14:05".into(), at, then)),
+            "label" => self.btn_tip = Some(("Search this box".into(), at, then)),
+            "tab" => self.drag = Drag::Tab { id: 201, tab: 1, start: Pt { x: 60., y: 30. }, cur: at },
+            "target" => self.drag = Drag::MoveBox { id: 201, start: at, orig: Rect::default(), cur: at },
+            "drag" => {
+                self.ole_fallback = true;
+                self.drag = Drag::Items { keys: vec![ItemKey("Report".into()), ItemKey("Budget".into())], start: Pt { x: at.x - 60., y: at.y - 40. }, cur: at };
+            }
+            "band" => self.drag = Drag::Rubber { start: Pt { x: 380., y: 40. }, cur: at, base: Default::default(), ctrl: false, scope: None },
+            _ => {}
+        }
     }
 }
