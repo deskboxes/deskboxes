@@ -206,7 +206,7 @@ pub(crate) fn privacy_weights(phase: f32) -> (f32, f32) {
 /// TrackMouseEvent's notification (winuser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Space between tabs in a box title.
-pub const TAB_GAP: f32 = 4.0;
+pub const TAB_GAP: f32 = 0.0;
 /// Roll-up / roll-down animation length, s.
 const ROLL_ANIM_S: f32 = 0.16;
 /// Icons stepping aside for a box (and back), s.
@@ -246,7 +246,7 @@ fn roll_prep_bottom(title: f32, bounds: Rect, height: f32, open: f32, row_h: f32
     (bounds.y + roll_height(title, height, open) + row_h).min(bounds.bottom())
 }
 
-/// A tab opening: the highlight slides over and the icons fade in, s.
+/// A tab opening: its icons fade in, and the line under it grows, s.
 pub const TAB_ANIM_S: f32 = 0.16;
 /// The box background crossfading to another tab's color, s.
 /// A name field fading in.
@@ -267,15 +267,22 @@ fn cursor_pos() -> POINT {
     p
 }
 
-static HEADER_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x41F0_0000); // 30.0
+static HEADER_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4220_0000); // 40.0
+static TITLE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4140_0000); // 12.0
+static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static RADIUS_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4100_0000); // 8.0
 /// A box's title bar height (follows the title text size).
 pub fn header_h() -> f32 {
     f32::from_bits(HEADER_BITS.load(std::sync::atomic::Ordering::Relaxed))
 }
-/// The same of box `b`, which can have a title size of its own.
+/// All boxes' title text size, and whether their title bars are the lower ones.
+pub fn title_basis() -> (f32, bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (f32::from_bits(TITLE_BITS.load(Relaxed)), COMPACT.load(Relaxed))
+}
+/// `header_h` of box `b`, which can have a title size or height of its own.
 pub fn header_of(b: &BoxModel) -> f32 {
-    b.look.title_size.map_or_else(header_h, deskboxes_core::model::title_height)
+    b.look.title_h(header_h(), title_basis())
 }
 /// The corner radius of box `b`.
 pub fn radius_of(b: &BoxModel) -> f32 {
@@ -285,14 +292,23 @@ pub fn radius_of(b: &BoxModel) -> f32 {
 pub fn radius() -> f32 {
     f32::from_bits(RADIUS_BITS.load(std::sync::atomic::Ordering::Relaxed))
 }
-/// The space around what is in a box's title (its tabs, fields and buttons), the same on every
-/// side: from inside the outline.
-const TITLE_GAP: f32 = 4.0;
-/// The corner radius of something `h` tall in a box's title, inset from the box's corners: they
-/// follow the box's, up to fully round.
-pub fn title_radius(b: &BoxModel, inset: f32, h: f32) -> f32 {
-    (radius_of(b) - inset).clamp(0.0, (h / 2.0).max(0.0))
+// A box's title, with WinUI's measures (its TabView, SelectorBar and buttons).
+/// From the box's side to its first tab, and to what is in the title without tabs.
+const TITLE_LEFT: f32 = 8.0;
+/// From the last button to the box's side.
+const TITLE_RIGHT: f32 = 4.0;
+/// A button in the title.
+pub const TITLE_BTN: (f32, f32) = (32.0, 24.0);
+/// The corners of what is pressed or typed into (Windows' controls), and of a tab at its top:
+/// square on a box with square corners.
+pub fn control_radius(b: &BoxModel) -> f32 {
+    radius_of(b).min(4.0)
 }
+pub fn tab_radius(b: &BoxModel) -> f32 {
+    radius_of(b).min(8.0)
+}
+/// How far the open tab is a part of the page under it (0: a pill of its own, on a rolled-up box).
+const TAB_JOINS: f32 = 0.35;
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The Windows accent color (Settings › Personalization › Colors), read once and again after a
@@ -363,7 +379,9 @@ pub(crate) fn widget_default_radius() -> f32 {
 pub(crate) fn set_look_metrics(settings: &Settings) {
     WIDGET_RADIUS_BITS.store(settings.widget_radius().clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
     let l = &settings.look;
-    let h = deskboxes_core::model::title_height(l.title_size);
+    let h = deskboxes_core::model::title_height(l.title_size, l.compact);
+    TITLE_BITS.store(l.title_size.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    COMPACT.store(l.compact, std::sync::atomic::Ordering::Relaxed);
     HEADER_BITS.store(h.to_bits(), std::sync::atomic::Ordering::Relaxed);
     RADIUS_BITS.store(l.radius.clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
@@ -522,9 +540,10 @@ pub struct HeaderLayout {
 }
 
 /// The room around a tab's title that goes before the title is cut (of `TAB_PAD`).
-const TAB_SPARE: f32 = 18.0;
-/// The room around a tab's title.
-const TAB_PAD: f32 = 24.0;
+const TAB_SPARE: f32 = 10.0;
+/// The room around a tab's title, and around one with a line under it (WinUI's).
+const TAB_PAD: f32 = 17.0;
+const LINE_TAB_PAD: f32 = 24.0;
 
 fn fit_tab_widths(widths: &mut [f32], available: f32) {
     let count = widths.len() as f32;
@@ -551,8 +570,8 @@ fn tabs_share_only_the_space_left_of_the_buttons() {
     }
     // Titles 37, 44 and 41 wide: whole as long as there is room for them and a little around them.
     let titles = [37.0, 44.0, 41.0];
-    for room in 140..=200 {
-        let mut widths = titles.map(|t: f32| (t + TAB_PAD).max(48.0));
+    for room in 143..=200 {
+        let mut widths = titles.map(|t: f32| t + TAB_PAD);
         fit_tab_widths(&mut widths, room as f32);
         assert!(widths.iter().zip(titles).all(|(w, t)| *w >= t + 5.9), "{room}: {widths:?}");
     }
@@ -1053,7 +1072,7 @@ pub struct App {
     /// Icons placed by the user's own drop: no glide (they go exactly where dropped).
     pub no_glide: FastSet<ItemKey>,
     /// A tab just opened: (box, the active tab's rect before, when).
-    pub tab_anim: Option<(u32, Rect, Instant)>,
+    pub tab_anim: Option<(u32, Instant)>,
     /// A roll animation is running.
     pub anim_roll: bool,
     /// The tooltip of the icon under the pointer: (icon, full name, Explorer's text, where, since).
@@ -3325,7 +3344,7 @@ impl App {
     pub fn anim_why(&self) -> String {
         let v = [
             ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
-            ("tab", self.tab_anim.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)),
+            ("tab", self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)),
             ("tabcolor", self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)),
             ("tip", self.tip.as_ref().map(|t| t.4.elapsed().as_secs_f32() < TIP_FADE_S).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
@@ -3346,7 +3365,7 @@ impl App {
         self.anim_roll
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
-            || self.tab_anim.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)
+            || self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)
             || self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)
             || self.tip.as_ref().map(|t| t.4.elapsed().as_secs_f32() < TIP_FADE_S).unwrap_or(false)
             || self.search_animating()
@@ -3399,20 +3418,23 @@ impl App {
     pub fn title_fonts(&self, b: &BoxModel) -> (windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, f32) {
         let own = &b.look;
         let shared = || (self.title_tf.clone(), self.title_tf_bold.clone(), self.title_line_h);
-        if own.title_size.is_none() && own.title_font.is_none() && own.title_weight.is_none() {
+        // (WinUI's SelectorBar has larger letters than its TabView, and no heavier ones.)
+        let line_tabs = b.tabs.len() > 1 && self.line_tabs(b);
+        if !line_tabs && own.title_size.is_none() && own.title_font.is_none() && own.title_weight.is_none() {
             return shared();
         }
         let look = self.look_of(b);
-        let (sz, w) = (look.title_size.clamp(9.0, 24.0), title_weight(&look.title_weight));
+        let (sz, w) = (look.title_size.clamp(9.0, 24.0) + if line_tabs { 2.0 } else { 0.0 }, title_weight(&look.title_weight));
+        let w = if line_tabs && w == 600 { 400 } else { w };
         let fam = if look.title_font.is_empty() { self.font.0.clone() } else { look.title_font.clone() };
         let line = (sz * 1.4).ceil();
         let mut kept = self.title_fonts_own.borrow_mut();
         // (Kept for good: a layout is found by its format's address, which must not be used again.)
-        let key = (fam, sz.to_bits(), w);
+        let key = (fam, sz.to_bits(), if line_tabs { -w } else { w });
         if let Some((a, b)) = kept.get(&key) {
             return (a.clone(), b.clone(), line);
         }
-        match (self.gpu.text_format_weight(&key.0, sz, if w >= 600 { 400 } else { (w - 100).max(300) }), self.gpu.text_format_weight(&key.0, sz, w)) {
+        match (self.gpu.text_format_weight(&key.0, sz, if line_tabs { w.min(400) } else if w >= 600 { 400 } else { (w - 100).max(300) }), self.gpu.text_format_weight(&key.0, sz, w)) {
             (Ok(a), Ok(b)) => {
                 kept.insert(key, (a.clone(), b.clone()));
                 (a, b, line)
@@ -3426,15 +3448,69 @@ impl App {
         self.invalidate();
     }
 
-    /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons),
-    /// left of +. (The magnifier is left of them all: opening into its field, it covers none.)
+    /// Where a box's title has its text and buttons: the middle, from top to bottom. A tab that is a
+    /// part of the page stands on the title's lower edge, so a little under the middle.
+    pub fn title_mid(&self, b: &BoxModel) -> f32 {
+        let (r, h) = (self.shown_rect(b), header_of(b));
+        if b.tabs.len() < 2 {
+            return r.y + h / 2.0;
+        }
+        if self.line_tabs(b) {
+            return r.y + h / 2.0 - 1.0;
+        }
+        let (top, bottom) = self.tab_span(b);
+        r.y + (top + bottom) / 2.0
+    }
+
+    /// Its tabs are WinUI's SelectorBar (a line under the open one), not its TabView.
+    pub fn line_tabs(&self, b: &BoxModel) -> bool {
+        self.tab_style_of(b) == "underline"
+    }
+
+    /// How far the open tab is a part of the page (1), or a pill in the title (0).
+    pub fn tab_joined(&self, b: &BoxModel) -> f32 {
+        if self.look_of(b).title_bar == deskboxes_core::model::TitleBarStyle::Clear {
+            return 0.0;
+        }
+        (self.openness(b) / TAB_JOINS).min(1.0)
+    }
+
+    /// A tab's top and bottom in the title.
+    fn tab_span(&self, b: &BoxModel) -> (f32, f32) {
+        let (h, k) = (header_of(b), self.tab_joined(b));
+        let (rolled, open) = if h < 36.0 { (4.0, 4.0) } else { (6.0, 8.0) };
+        (rolled + (open - rolled) * k, h - rolled * (1.0 - k))
+    }
+
+    /// The place of the last button at the right of a box's title.
+    fn title_slot(&self, b: &BoxModel) -> Rect {
+        let r = self.shown_rect(b);
+        let (w, h) = TITLE_BTN;
+        Rect::new(r.right() - TITLE_RIGHT - w, self.title_mid(b) - h / 2.0, w, h)
+    }
+
+    /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons), at its
+    /// right, left of + on a box without tabs (with some, + follows the last tab).
     pub fn title_btn_rects(&self, b: &BoxModel) -> Option<[Rect; 2]> {
-        if !self.look_of(b).title_buttons {
+        if !self.title_room(b).0 {
             return None;
         }
-        let a = self.header_add_rect(b);
-        let step = a.w + 2.0;
-        Some([a.offset(-2.0 * step, 0.0), a.offset(-step, 0.0)])
+        let last = if b.tabs.len() > 1 { self.title_slot(b) } else { self.title_slot(b).offset(-TITLE_BTN.0, 0.0) };
+        Some([last.offset(-TITLE_BTN.0, 0.0), last])
+    }
+
+    /// Which buttons a box's title has room for, besides + and some of its name: the roll-up and menu
+    /// buttons (when they are on), then the lock (when locked), then the magnifier.
+    fn title_room(&self, b: &BoxModel) -> (bool, bool, bool) {
+        const NAME: f32 = 40.0;
+        let mut free = ((self.shown_rect(b).w - TITLE_LEFT - TITLE_RIGHT - NAME) / TITLE_BTN.0).floor() as i32 - 1;
+        let mut take = |wanted: bool, n: i32| {
+            let fits = wanted && free >= n;
+            free -= if fits { n } else { 0 };
+            fits
+        };
+        let locked = (self.settings.lock_all || b.locks().any()) && !self.locks(b).tabs;
+        (take(self.look_of(b).title_buttons, 2), take(locked, 1), take(true, 1))
     }
 
     /// The lock in a locked box's title: where + would be when its tabs are locked, else left of
@@ -3443,22 +3519,27 @@ impl App {
         if !(self.settings.lock_all || b.locks().any()) {
             return None;
         }
-        let a = self.header_add_rect(b);
         if self.locks(b).tabs {
-            return Some(a);
+            return Some(self.header_add_rect(b));
         }
-        let first = self.title_btn_rects(b).map(|[f, _]| f).unwrap_or(a);
-        Some(first.offset(-(a.w + 2.0), 0.0))
+        self.title_room(b).1.then(|| self.title_first(b).offset(-TITLE_BTN.0, 0.0))
     }
 
-    /// The magnifier in a box's title (not opened into its field): left of the other buttons.
-    pub fn title_search_rect(&self, b: &BoxModel) -> Rect {
-        let a = self.header_add_rect(b);
-        let mut first = self.title_btn_rects(b).map(|[f, _]| f).unwrap_or(a);
-        if let Some(l) = self.title_lock_rect(b).filter(|l| l.x < first.x) {
-            first = l;
+    /// The leftmost of the buttons at the right that are always there (or the place after them all).
+    fn title_first(&self, b: &BoxModel) -> Rect {
+        match self.title_btn_rects(b) {
+            Some([first, _]) => first,
+            None if b.tabs.len() > 1 => self.title_slot(b).offset(TITLE_BTN.0, 0.0),
+            None => self.title_slot(b),
         }
-        first.offset(-(a.w + 2.0), 0.0)
+    }
+
+    /// The magnifier in a box's title (not opened into its field): left of the other buttons. Without
+    /// room for it: no width.
+    pub fn title_search_rect(&self, b: &BoxModel) -> Rect {
+        let ((_, locked, search), first) = (self.title_room(b), self.title_first(b));
+        let next = if locked { first.offset(-TITLE_BTN.0, 0.0) } else { first };
+        if search { next.offset(-TITLE_BTN.0, 0.0) } else { Rect { w: 0.0, ..next } }
     }
 
     /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
@@ -3928,92 +4009,81 @@ impl App {
         }
     }
 
-    /// A box's title: tabs sized to their titles from the left (shrunk to fit, leaving room to
-    /// grab the title and move the box), and the + button at the right.
+    /// A box's title: its tabs from the left, as wide as their names (or sharing the title:
+    /// Settings › Tabs), narrower when there is no room, and the + button after them.
     pub fn header_layout(&self, b: &BoxModel) -> HeaderLayout {
         let r = self.shown_rect(b);
-        let add = self.header_add_rect(b);
         let n = b.tabs.len();
-        let area = self.title_area(b);
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
         let k = self.hdr_room(b.id).max(self.hdr_kept(b));
-        let btns = if k > 0.0 { (area.right() - self.header_buttons_x(b) + TITLE_GAP).max(0.0) * k } else { 0.0 };
-        let room = (area.w - lead - btns).max(0.0);
+        let right = r.right() - TITLE_RIGHT;
+        let btns = if k > 0.0 { (right - self.header_buttons_x(b) + TITLE_RIGHT).max(0.0) * k } else { 0.0 };
+        let (_, bold, line) = self.title_fonts(b);
+        let wide = |i: usize| self.gpu.label(&bold, &self.tab_label(b, i), 10_000.0, line, 1, false).map(|l| deskboxes_render::text_width(&l)).unwrap_or(60.0);
         if n <= 1 {
-            // Keep a short title centered on the box. Slide a longer one just far
-            // enough to clear the controls, then trim it to the remaining space.
-            let mut title = Rect::new(area.x + lead, r.y, room, header_of(b));
+            let x = r.x + TITLE_LEFT + lead;
+            let room = (right - x - btns).max(0.0);
+            // A title in the middle of the box: slid just far enough to clear the buttons, then
+            // cut to the room there is.
+            let mut title = Rect::new(x, r.y, room, header_of(b));
             if n == 1 && self.look_of(b).align != "left" {
-                let (_, bold, line) = self.title_fonts(b);
-                let w = self.gpu.label(&bold, &self.tab_label(b, 0), 10_000.0, line, 1, true)
-                    .map(|l| deskboxes_render::text_width(&l).ceil() + 18.0).unwrap_or(room).min(room);
+                let w = (wide(0).ceil() + 18.0).min(room);
                 title.x = (r.x + (r.w - w) / 2.0).clamp(title.x, title.x + (room - w));
                 title.w = w;
             }
-            return HeaderLayout { tabs: vec![title], add };
+            return HeaderLayout { tabs: vec![title], add: self.title_slot(b) };
         }
-        let (_, bold, line) = self.title_fonts(b);
-        let mut ws: Vec<f32> = (0..b.tabs.len())
-            .map(|i| {
-                let w = self
-                    .gpu
-                    .label(&bold, &self.tab_label(b, i), 10_000.0, line, 1, false)
-                    .map(|l| deskboxes_render::text_width(&l))
-                    .unwrap_or(60.0);
-                (w.min(180.0) + TAB_PAD).max(48.0)
-            })
-            .collect();
-        // Never let minimum widths push the last tabs under the buttons. Reserve
-        // equal hit targets first, then divide the spare width by title length.
-        let gap = TAB_GAP.min(room / (6.0 * n as f32));
-        let avail = room - gap * (n - 1) as f32;
-        fit_tab_widths(&mut ws, avail);
+        let line_tabs = self.line_tabs(b);
+        let (left, pad) = if line_tabs { (4.0, LINE_TAB_PAD) } else { (TITLE_LEFT, TAB_PAD) };
+        let x0 = r.x + left + lead;
+        let plus = 6.0 + TITLE_BTN.0;
+        let room = (right - x0 - btns - plus * k).max(0.0);
+        let mut ws: Vec<f32> = (0..n).map(|i| wide(i).min(180.0) + pad).collect();
+        // Never let their widths push the last tabs under the buttons: equal parts that can still
+        // be hit first, then the rest by the length of the names.
+        if ws.iter().sum::<f32>() > room || self.tab_fill_of(b) {
+            fit_tab_widths(&mut ws, room);
+        }
         // A tab just added grows in from nothing; the others make room as it does.
-        if let Some((gid, gi, t0)) = self.tab_grow {
-            if gid == b.id && gi < n {
-                let g = ws[gi] * ease_out(t0.elapsed().as_secs_f32() / TAB_GROW_S).max(0.05);
-                let rest: f32 = ws.iter().enumerate().filter(|(i, _)| *i != gi).map(|(_, w)| *w).sum();
-                if rest > 0.0 {
-                    let k = (avail - g) / rest;
-                    for (i, w) in ws.iter_mut().enumerate() {
-                        if i != gi {
-                            *w *= k;
-                        }
-                    }
-                }
-                ws[gi] = g;
+        if let Some((_, gi, t0)) = self.tab_grow.filter(|(id, i, _)| *id == b.id && *i < n) {
+            let g = ws[gi] * ease_out(t0.elapsed().as_secs_f32() / TAB_GROW_S).max(0.05);
+            let (all, rest) = (ws.iter().sum::<f32>(), ws.iter().sum::<f32>() - ws[gi]);
+            if self.tab_fill_of(b) && rest > 0.0 {
+                let k = (all - g) / rest;
+                ws.iter_mut().enumerate().filter(|(i, _)| *i != gi).for_each(|(_, w)| *w *= k);
             }
+            ws[gi] = g;
         }
-        let mut x = area.x + lead;
-        let tabs = ws
+        let (top, bottom) = if line_tabs { (0.0, header_of(b)) } else { self.tab_span(b) };
+        let mut x = x0;
+        let tabs: Vec<Rect> = ws
             .iter()
             .map(|w| {
-                let t = Rect::new(x, area.y, *w, area.h);
-                x += w + gap;
+                let t = Rect::new(x, r.y + top, *w, bottom - top);
+                x += w;
                 t
             })
             .collect();
-        HeaderLayout { tabs, add }
+        let (w, h) = TITLE_BTN;
+        HeaderLayout { tabs, add: Rect::new(x + 6.0, self.title_mid(b) - h / 2.0, w, h) }
     }
 
-    /// The + (add a tab) button at the right of a box's title.
+    /// Its tabs share the whole title.
+    pub fn tab_fill_of(&self, b: &BoxModel) -> bool {
+        b.look.tab_fill.unwrap_or(self.settings.tabs.fill)
+    }
+
+    /// The + (add a tab) button: at the right of a box's title, or after its last tab.
     pub fn header_add_rect(&self, b: &BoxModel) -> Rect {
-        let a = self.title_area(b);
-        Rect::new(a.right() - 24.0, a.y, 24.0, a.h)
+        if b.tabs.len() > 1 { self.header_layout(b).add } else { self.title_slot(b) }
     }
 
-    /// Where a box's title has its tabs, fields and buttons: `TITLE_GAP` inside what is drawn at
-    /// each side, accounting for the outline of a rolled-up box and docked edges.
+    /// Where a box's title has a field (its name, a search) and a folder's arrow: as high as
+    /// Windows' text boxes, in the middle.
     pub fn title_area(&self, b: &BoxModel) -> Rect {
-        let r = self.shown_rect(b);
-        let d = self.dock(b);
-        let look = self.look_of(b);
-        let ow = if look.outline == "none" { 0.0 } else { look.outline_w.clamp(0.5, 4.0).ceil() };
-        let side = |docked: bool| TITLE_GAP + if docked { 0.0 } else { ow };
-        let (l, t, rt) = (side(d.left), side(d.top), side(d.right));
-        let o = self.openness(b);
-        let bot = TITLE_GAP + if d.bottom { 0.0 } else { ow * (1.0 - o) };
-        Rect::new(r.x + l, r.y + t, (r.w - l - rt).max(20.0), (header_of(b) - t - bot).max(8.0))
+        let (r, h) = (self.shown_rect(b), header_of(b));
+        let fh = h - if h < 36.0 { 8.0 } else { 12.0 };
+        Rect::new(r.x + TITLE_LEFT, self.title_mid(b).clamp(r.y + fh / 2.0 + 2.0, r.y + h - fh / 2.0 - 2.0) - fh / 2.0, (r.w - TITLE_LEFT - TITLE_RIGHT).max(20.0), fh)
     }
 
     /// Where the buttons in a box's title begin (the leftmost one shown).
@@ -4101,7 +4171,6 @@ impl App {
 
     /// Show another tab (not an undo step).
     pub fn set_active_tab(&mut self, id: u32, t: usize) {
-        let from = self.box_by_id(id).and_then(|b| self.header_layout(b).tabs.get(b.active_tab).copied());
         if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
             if b.active_tab != t && t < b.tabs.len() {
                 let before = b.background(b.active_tab);
@@ -4110,9 +4179,7 @@ impl App {
                     self.tab_color_from = Some((id, before, Instant::now()));
                 }
                 b.active_tab = t;
-                if let Some(r) = from {
-                    self.tab_anim = Some((id, r, Instant::now()));
-                }
+                self.tab_anim = crate::pages::windows_animates().then(|| (id, Instant::now()));
                 self.scroll.remove(&id);
                 self.layout_changed();
             }
@@ -4144,7 +4211,7 @@ impl App {
     fn update_hdr_btn(&mut self, p: Pt, hh: Option<(u32, Option<usize>, bool)>) {
         let btn = match hh {
             Some((id, _, true)) => Some((id, 2u8)),
-            Some((id, _, false)) => self.box_by_id(id).filter(|b| self.header_search_rect(b).inflate(1.0).contains(p)).map(|_| (id, 1u8)),
+            Some((id, _, false)) => self.box_by_id(id).filter(|b| self.on_title_search(b, p)).map(|_| (id, 1u8)),
             None => None,
         };
         if btn == self.hdr_btn.map(|(id, k, _)| (id, k)) {
@@ -4400,7 +4467,7 @@ impl App {
                 if hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
                     return Hit::Header { id: b.id, tab: None, add: true };
                 }
-                if (self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) || self.hdr_kept(b) > 0.5) && self.header_search_rect(b).inflate(1.0).contains(p) {
+                if (self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) || self.hdr_kept(b) > 0.5) && self.on_title_search(b, p) {
                     return Hit::Header { id: b.id, tab: None, add: false };
                 }
                 // (A title button: no tab under it.)
@@ -4564,7 +4631,7 @@ impl App {
     /// area.
     pub fn sync_roll(&mut self) {
         let keep_out = self.side_keep_out().unwrap_or_default();
-        self.layout.roll = deskboxes_core::model::RollCtx { edges: self.settings.rollup.edges, work: self.work, header: header_h(), keep_out };
+        self.layout.roll = deskboxes_core::model::RollCtx { edges: self.settings.rollup.edges, work: self.work, header: header_h(), title: title_basis(), keep_out };
         self.side_relayout();
     }
 
@@ -5363,9 +5430,9 @@ impl App {
     fn box_look_json(&self, b: &BoxModel) -> serde_json::Value {
         let l = self.look_of(b);
         json!({
-            "titleBar": l.title_bar, "band": l.band, "align": l.align, "titleSize": l.title_size, "titleFont": l.title_font, "titleWeight": l.title_weight,
+            "titleBar": l.title_bar, "band": l.band, "align": l.align, "titleSize": l.title_size, "compact": l.compact, "titleFont": l.title_font, "titleWeight": l.title_weight,
             "radius": l.radius, "outline": l.outline, "outlineW": l.outline_w, "titleButtons": l.title_buttons, "buttonsAlways": l.buttons_always,
-            "titlesHover": l.titles_on_hover, "scrollHover": l.scroll_on_hover, "tabStyle": self.tab_style_of(b), "own": !b.look.is_none(),
+            "titlesHover": l.titles_on_hover, "scrollHover": l.scroll_on_hover, "tabStyle": self.tab_style_of(b), "tabFill": self.tab_fill_of(b), "own": !b.look.is_none(),
         })
     }
 
@@ -5617,7 +5684,7 @@ impl App {
             "styleClip": self.style_clip.is_some(),
             "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed(), "iconCacheStep": self.icons_rebuilding },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
-            "tabs": { "style": self.settings.tabs.style, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
+            "tabs": { "style": self.settings.tabs.style, "fill": self.settings.tabs.fill, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
             "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active,
                 // (On any page: what the strengths are for.)
@@ -5651,6 +5718,7 @@ impl App {
                 "band": self.settings.look.band,
                 "align": self.settings.look.align,
                 "titleSize": self.settings.look.title_size,
+                "compact": self.settings.look.compact,
                 "radius": self.settings.look.radius,
                 "titlesHover": self.settings.look.titles_on_hover,
                 "titleFont": self.settings.look.title_font,
@@ -6306,7 +6374,8 @@ impl App {
                 match k {
                     "hoverSwitch" => self.settings.tabs.hover_switch = val.as_bool().unwrap_or(false),
                     "combine" => self.settings.tabs.combine = val.as_bool().unwrap_or(true),
-                    _ => self.settings.tabs.style = val.as_str().unwrap_or("pills").to_string(),
+                    "fill" => self.settings.tabs.fill = val.as_bool().unwrap_or(false),
+                    _ => self.settings.tabs.style = if val.as_str() == Some("underline") { "underline" } else { "windows" }.to_string(),
                 }
                 self.save_settings_soon();
                 self.invalidate();
@@ -6317,7 +6386,7 @@ impl App {
                     self.offer_settings_undo(SettingsUndo::Looks(Box::new(self.settings.clone())));
                     self.settings.look = LookSettings::default();
                     self.settings.default_style = BoxStyle::default();
-                    self.settings.tabs.style = TabSettings::default().style;
+                    (self.settings.tabs.style, self.settings.tabs.fill) = (TabSettings::default().style, false);
                     self.apply_look();
                 } else {
                     let Some(p) = LOOK_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) else { return };
@@ -6329,10 +6398,11 @@ impl App {
             ("look", k) => {
                 let lk = &mut self.settings.look;
                 match k {
-                    "titleBar" => lk.title_bar = serde_json::from_value(val.clone()).unwrap_or(TitleBarStyle::Band),
+                    "titleBar" => lk.title_bar = serde_json::from_value(val.clone()).unwrap_or(TitleBarStyle::Page),
                     "align" => lk.align = val.as_str().unwrap_or("center").to_string(),
                     "band" => lk.band = val.as_f64().unwrap_or(0.22).clamp(0.0, 1.0) as f32,
-                    "titleSize" => lk.title_size = val.as_f64().unwrap_or(13.0).clamp(9.0, 24.0) as f32,
+                    "compact" => lk.compact = val.as_bool().unwrap_or(false),
+                    "titleSize" => lk.title_size = val.as_f64().unwrap_or(12.0).clamp(9.0, 24.0) as f32,
                     "radius" => lk.radius = val.as_f64().unwrap_or(8.0).clamp(0.0, 20.0) as f32,
                     "titlesHover" => lk.titles_on_hover = val.as_bool().unwrap_or(false),
                     "scrollHover" => lk.scroll_on_hover = val.as_bool().unwrap_or(false),
@@ -6346,7 +6416,7 @@ impl App {
                 }
                 self.save_settings_soon();
                 // Only fonts and sizes need new text formats (a slider sends many values).
-                if matches!(k, "titleSize" | "titleFont" | "titleWeight") {
+                if matches!(k, "titleSize" | "compact" | "titleFont" | "titleWeight") {
                     self.apply_look();
                 } else {
                     set_look_metrics(&self.settings);
@@ -6496,7 +6566,7 @@ impl App {
                 layout::delete_box(l, id, g);
             }),
             ("box", k) if k.starts_with("look.") => {
-                let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.style.clone());
+                let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.clone());
                 let put = |l: &mut MonitorLayout| {
                     if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
                         b.settings_for_mut(tab_index).look.set(&k[5..], val, &all, &tabs);
@@ -8118,7 +8188,9 @@ impl App {
         let l = self.gpu.label(&bold, &be.ed.string(), 10_000.0, line, 0, false).ok()?;
         let w = deskboxes_render::text_width(&l);
         let inner = field.w - 16.0;
-        let x = if w <= inner {
+        let x = if w <= inner && b.tabs.len() < 2 && self.look_of(b).align == "left" {
+            field.x + 8.0
+        } else if w <= inner {
             field.x + (field.w - w) / 2.0
         } else {
             let cx = deskboxes_render::caret_x(&l, be.ed.utf16_pos(be.ed.caret));

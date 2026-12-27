@@ -212,8 +212,8 @@ def clip(kind, light):
 
 # The box looks and tab styles offered on Settings' Default box looks page.
 LOOKS = ("afterglow", "grass")
-PRESETS = ["classic", "mica", "acrylic", "frosted", "ink", "paper"]
-TABS = ["pills", "underline", "segments", "windows"]
+PRESETS = ["mica", "acrylic", "classic", "frosted", "ink", "paper"]
+TABS = ["windows", "underline"]
 
 
 def look(preset, light, tab_style=None):
@@ -224,7 +224,7 @@ def look(preset, light, tab_style=None):
         box["tabs"][0]["title"] = p.tr("Work")
         box["tabs"].append({"id": 212, "title": p.tr("Games"), "items": ["Steam"]})
         box["tabs"][0]["items"] = ["Report", "Budget", "Pitch"]
-    return dict(wall=photo(LOOKS[int(light)]), boxes=[box], widgets=[], zoom=zoom, preset=preset, tab_style=tab_style or "pills", accent=BLUE[int(light)])
+    return dict(wall=photo(LOOKS[int(light)]), boxes=[box], widgets=[], zoom=zoom, preset=preset, tab_style=tab_style or "windows", accent=BLUE[int(light)])
 
 
 # What is behind the samples that follow the settings while they are changed (Settings.cpp,
@@ -263,7 +263,7 @@ if __name__ == "__main__":
     for light in [False, True]:
         frames = {"w_" + kind: scene(kind, light) for kind in KINDS if p.LANG == "en" or kind not in WORDLESS}
         frames |= {"look_" + preset: look(preset, light) for preset in PRESETS}
-        frames |= {"tab_" + style: look("classic", light, style) for style in TABS}
+        frames |= {"tab_" + style: look("mica", light, style) for style in TABS}
         p.render(light, frames)
         for key in frames:
             im = Image.open(p.OUT / (key + p.ending(light) + ".png"))

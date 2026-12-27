@@ -35,9 +35,10 @@ impl App {
         let mut r = Rnd(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut s = base.clone();
         // ------------------------------------------------ the settings
-        s.look.title_bar = r.of(&[TitleBarStyle::Band, TitleBarStyle::Solid, TitleBarStyle::Clear]);
+        s.look.title_bar = r.of(&[TitleBarStyle::Page, TitleBarStyle::Page, TitleBarStyle::Band, TitleBarStyle::Solid, TitleBarStyle::Clear]);
         s.look.align = r.of(&["left", "center"]).into();
-        s.look.title_size = r.of(&[10.0, 13.0, 17.0, 24.0]);
+        s.look.title_size = r.of(&[10.0, 12.0, 17.0, 24.0]);
+        s.look.compact = r.on();
         s.look.radius = r.of(&[0.0, 8.0, 20.0]);
         s.look.title_weight = r.of(&["", "bold", "light"]).into();
         s.look.titles_on_hover = r.on();
@@ -46,7 +47,8 @@ impl App {
         s.look.buttons_always = r.on();
         s.look.outline = r.of(&["", "none", "accent", "white"]).into();
         s.look.outline_w = r.of(&[0.5, 1.0, 4.0]);
-        s.tabs.style = r.of(&["pills", "underline", "segments", "windows"]).into();
+        s.tabs.style = r.of(&["windows", "underline"]).into();
+        s.tabs.fill = r.on();
         s.rollup.edges = r.on();
         s.icons.tint = r.of(&["", "box", "#75F08A"]).into();
         s.icons.tint_strength = r.of(&[0.1, 0.5, 1.0]);
@@ -129,12 +131,12 @@ impl App {
                 b.az = r.n(3) == 0;
                 b.active_tab = r.n(b.tabs.len());
                 b.tint = r.of(&["", "off", "box", "#C9A8FF"]).into();
-                let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.style.clone());
+                let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.clone());
                 for (key, values) in [
                     ("radius", vec![json!(0), json!(8), json!(20)]), ("outline", vec![json!(""), json!("none"), json!("accent"), json!("box"), json!("white")]), ("outlineW", vec![json!(0.5), json!(4)]),
-                    ("titleBar", vec![json!("band"), json!("solid"), json!("clear")]), ("titleSize", vec![json!(10), json!(13), json!(22)]), ("titleFont", vec![json!(""), json!("Georgia")]), ("titleWeight", vec![json!("light"), json!("bold")]),
+                    ("titleBar", vec![json!("page"), json!("band"), json!("solid"), json!("clear")]), ("compact", vec![json!(true), json!(false)]), ("tabFill", vec![json!(true), json!(false)]), ("titleSize", vec![json!(10), json!(13), json!(22)]), ("titleFont", vec![json!(""), json!("Georgia")]), ("titleWeight", vec![json!("light"), json!("bold")]),
                     ("align", vec![json!("left"), json!("center")]), ("titleButtons", vec![json!(true), json!(false)]), ("buttonsAlways", vec![json!(true), json!(false)]), ("titlesHover", vec![json!(true), json!(false)]),
-                    ("scrollHover", vec![json!(true), json!(false)]), ("tabStyle", vec![json!("pills"), json!("underline"), json!("segments"), json!("windows")]),
+                    ("scrollHover", vec![json!(true), json!(false)]), ("tabStyle", vec![json!("windows"), json!("underline")]),
                 ] {
                     if r.of(&[true, false, false]) {
                         let i = r.of(&[0usize, 1, 2, 3, 4]) % values.len();
@@ -445,7 +447,7 @@ impl App {
                     ("look", "titleBar", json!("clear")), ("look", "titleBar", json!("band")), ("look", "align", json!("left")), ("look", "titleSize", json!(24.0)), ("look", "titleSize", json!(9.0)),
                     ("look", "radius", json!(20.0)), ("look", "titlesHover", json!(true)), ("look", "titleButtons", json!(true)), ("look", "titleButtons", json!(false)), ("look", "buttonsAlways", json!(false)),
                     ("look", "outline", json!("white")), ("look", "outlineW", json!(4.0)), ("look", "reset", json!(null)), ("rollup", "edges", json!(true)), ("rollup", "edges", json!(false)), ("rollup", "reveal", json!("click")),
-                    ("tabs", "style", json!("segments")), ("tabs", "style", json!("windows")), ("tabs", "style", json!("underline")), ("tabs", "hoverSwitch", json!(true)), ("tabs", "combine", json!(false)), ("tabs", "combine", json!(true)),
+                    ("look", "titleBar", json!("page")), ("look", "compact", json!(true)), ("look", "compact", json!(false)), ("tabs", "fill", json!(true)), ("tabs", "fill", json!(false)), ("tabs", "style", json!("windows")), ("tabs", "style", json!("underline")), ("tabs", "hoverSwitch", json!(true)), ("tabs", "combine", json!(false)), ("tabs", "combine", json!(true)),
                     ("az", "letterBar", json!(true)), ("az", "letterBar", json!(false)), ("az", "letterTags", json!(true)), ("search", "field", json!(false)), ("search", "field", json!(true)), ("search", "position", json!("top")),
                     ("search", "collapsed", json!(true)), ("search", "width", json!(5000.0)), ("search", "width", json!(0.0)), ("search", "hide", json!(true)), ("search", "hide", json!(false)), ("search", "results", json!(false)),
                     ("icons", "blend", json!(true)), ("icons", "blend", json!(false)), ("icons", "desktop", json!(true)), ("icons", "tint", json!("box")), ("select", "outline", json!("always")), ("select", "radius", json!(20.0)),
@@ -634,6 +636,20 @@ impl App {
                             bad.push(("a tab lies under a title button", format!("{t:?} {x:?} in {head:?}")));
                         }
                     }
+                }
+            }
+            // The buttons beside each other, each in the title.
+            if self.look_of(b).buttons_always && self.fully_open(b) {
+                let mut btns: Vec<Rect> = self.title_btn_rects(b).into_iter().flatten().chain([self.title_search_rect(b)]).chain(self.title_lock_rect(b)).filter(|x| x.w > 0.0).collect();
+                if !self.locks(b).tabs {
+                    btns.push(hl.add);
+                }
+                btns.sort_by(|a, b| a.x.total_cmp(&b.x));
+                for w in btns.windows(2).filter(|w| w[1].x < w[0].right() - 0.5) {
+                    bad.push(("two title buttons lie on each other", format!("{:?} {:?} in {head:?}, {} tabs", w[0], w[1], b.tabs.len())));
+                }
+                if let Some(x) = btns.iter().find(|x| !fits(**x, head, 0.5)) {
+                    bad.push(("a title button sticks out of its box", format!("{x:?} in {head:?}, {} tabs", b.tabs.len())));
                 }
             }
             let c = App::content_rect(b);

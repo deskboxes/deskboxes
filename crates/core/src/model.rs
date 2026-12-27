@@ -250,8 +250,7 @@ impl BoxStyle {
 
     /// Made of `s` from now on.
     pub fn set_surface(&mut self, s: Surface) {
-        let new = BoxStyle::default();
-        (self.opacity, self.blur) = material(s.name()).unwrap_or((new.opacity, new.blur));
+        (self.opacity, self.blur) = material(s.name()).unwrap_or(GLASS);
         (self.material, self.own_glass) = (Material::Mica, false);
     }
 
@@ -281,8 +280,8 @@ impl Default for BoxStyle {
         BoxStyle {
             material: Material::Mica,
             color: None,
-            opacity: 0.6,
-            blur: 60.0,
+            opacity: MICA.0,
+            blur: MICA.1,
             own_glass: false,
             title_color: None,
             tab_accent: None,
@@ -457,6 +456,8 @@ pub struct BoxLook {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_size: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title_font: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title_weight: Option<String>,
@@ -476,11 +477,21 @@ pub struct BoxLook {
     pub scroll_hover: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_fill: Option<bool>,
 }
 
 impl BoxLook {
     pub fn is_none(&self) -> bool {
         *self == BoxLook::default()
+    }
+
+    /// How high the box's title bar is: `all` boxes', or as its own text size or height make it.
+    pub fn title_h(&self, all: f32, (size, compact): (f32, bool)) -> f32 {
+        if self.title_size.is_none() && self.compact.is_none() {
+            return all;
+        }
+        title_height(self.title_size.unwrap_or(size), self.compact.unwrap_or(compact))
     }
 
     /// All of a box's look: its own over all boxes' (`all`).
@@ -498,6 +509,7 @@ impl BoxLook {
         put(&mut l.band, &self.band);
         put(&mut l.align, &self.align);
         put(&mut l.title_size, &self.title_size);
+        put(&mut l.compact, &self.compact);
         put(&mut l.title_font, &self.title_font);
         put(&mut l.title_weight, &self.title_weight);
         put(&mut l.radius, &self.radius);
@@ -512,13 +524,14 @@ impl BoxLook {
 
     /// Option `key` as Settings sends it (its names in `LookSettings`' JSON); what all boxes have is
     /// no longer the box's own. False: there is no such option.
-    pub fn set(&mut self, key: &str, v: &serde_json::Value, all: &LookSettings, tabs: &str) -> bool {
+    pub fn set(&mut self, key: &str, v: &serde_json::Value, all: &LookSettings, tabs: &TabSettings) -> bool {
         let num = |lo: f32, hi: f32, all: f32| v.as_f64().map(|x| (x as f32).clamp(lo, hi)).filter(|x| (x - all).abs() > 1e-4);
         let word = |all: &str| v.as_str().filter(|x| *x != all).map(str::to_string);
         let on = |all: bool| v.as_bool().filter(|x| *x != all);
         match key {
             "titleBar" => {
                 let named = match v.as_str() {
+                    Some("page") => Some(TitleBarStyle::Page),
                     Some("band") => Some(TitleBarStyle::Band),
                     Some("solid") => Some(TitleBarStyle::Solid),
                     Some("clear") => Some(TitleBarStyle::Clear),
@@ -529,6 +542,7 @@ impl BoxLook {
             "band" => self.band = num(0.0, 1.0, all.band),
             "align" => self.align = word(&all.align),
             "titleSize" => self.title_size = num(9.0, 24.0, all.title_size),
+            "compact" => self.compact = on(all.compact),
             "titleFont" => self.title_font = word(&all.title_font),
             "titleWeight" => self.title_weight = word(&all.title_weight),
             "radius" => self.radius = num(0.0, 20.0, all.radius),
@@ -538,7 +552,8 @@ impl BoxLook {
             "buttonsAlways" => self.buttons_always = on(all.buttons_always),
             "titlesHover" => self.titles_hover = on(all.titles_on_hover),
             "scrollHover" => self.scroll_hover = on(all.scroll_on_hover),
-            "tabStyle" => self.tab_style = word(tabs),
+            "tabStyle" => self.tab_style = word(&tabs.style),
+            "tabFill" => self.tab_fill = on(tabs.fill),
             "reset" => *self = BoxLook::default(),
             _ => return false,
         }
@@ -546,10 +561,13 @@ impl BoxLook {
     }
 }
 
-/// How high the title bar is with titles of `size` (DIPs).
-pub fn title_height(size: f32) -> f32 {
-    (size.clamp(9.0, 24.0) * 2.3).round().clamp(24.0, 52.0)
+/// How high the title bar is with titles of `size` (DIPs): Windows' 40 at its 12, or 32.
+pub fn title_height(size: f32, compact: bool) -> f32 {
+    (size.clamp(9.0, 24.0) + if compact { 20.0 } else { 28.0 }).round()
 }
+
+/// How much higher that is than titles were until 0.3.0 beta 4.
+pub const TITLES_GREW: f32 = 10.0;
 
 fn is_zero(v: &u32) -> bool {
     *v == 0
@@ -856,6 +874,8 @@ pub struct RollCtx {
     pub work: Rect,
     /// A title bar's height; 0 = not set (every box keeps all of itself clear).
     pub header: f32,
+    /// What it is made of (`title_height`), for a box that has one of these itself.
+    pub title: (f32, bool),
     /// The always-visible sidebar on this screen (empty: none): loose icons keep clear of it.
     pub keep_out: Rect,
 }
@@ -868,7 +888,7 @@ impl PartialEq for RollCtx {
 
 impl RollCtx {
     pub fn same(&self, o: &Self) -> bool {
-        self.edges == o.edges && self.work == o.work && self.header == o.header && self.keep_out == o.keep_out
+        self.edges == o.edges && self.work == o.work && self.header == o.header && self.title == o.title && self.keep_out == o.keep_out
     }
 
     /// The part of box `b` loose icons keep clear of: all of it, or the title bar of a box that
@@ -883,7 +903,7 @@ impl RollCtx {
         if !b.rolls_up(self.edges && (top || bottom)) {
             return b.rect;
         }
-        let h = b.look.title_size.map_or(self.header, title_height).min(b.rect.h);
+        let h = b.look.title_h(self.header, self.title).min(b.rect.h);
         if bottom && !top {
             Rect::new(b.rect.x, b.rect.bottom() - h, b.rect.w, h)
         } else {
@@ -944,9 +964,92 @@ pub struct MonitorLayout {
     /// The widget sidebar: the same on every page.
     #[serde(default)]
     pub sidebar: Sidebar,
+    /// Saved by a version whose boxes have Windows' look (0: before that, `windows_look`).
+    #[serde(default, serialize_with = "saved_now")]
+    pub look_v: SavedLook,
+    /// The boxes' titles grew by this since the layout was saved: they are to get as much more
+    /// height where there is room (`make_room_for_titles`).
+    #[serde(skip)]
+    pub titles_grew: Grew,
+}
+
+/// `MonitorLayout::titles_grew`: no difference between two layouts (undo, saving).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Grew(pub f32);
+
+impl PartialEq for Grew {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// `MonitorLayout::look_v`: about the file, so no difference between two layouts either.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(transparent)]
+pub struct SavedLook(pub u32);
+
+impl PartialEq for SavedLook {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+fn saved_now<S: serde::Serializer>(_: &SavedLook, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_u32(1)
 }
 
 impl MonitorLayout {
+    /// A layout saved before boxes had Windows' look: what they had of their own of the title,
+    /// tabs, corners and border goes, their colors stay.
+    pub fn windows_look(&mut self) {
+        if self.look_v.0 == 0 {
+            let look = |b: &mut BoxModel| {
+                for s in b.all_settings_mut() {
+                    s.look = BoxLook::default();
+                    s.style.windows_look();
+                }
+            };
+            self.boxes.iter_mut().for_each(look);
+            for p in self.parked.values_mut() {
+                std::sync::Arc::make_mut(p).boxes.iter_mut().for_each(look);
+            }
+            self.titles_grew = Grew(TITLES_GREW);
+        }
+        self.look_v = SavedLook(1);
+    }
+
+    /// Titles got higher: each box as much, downward or else upward, where that covers no other
+    /// box, widget or icon and stays on the screen (`work`), so that as many rows still fit.
+    pub fn make_room_for_titles(&mut self, grid: &crate::geom::Grid, work: Rect) {
+        let by = std::mem::take(&mut self.titles_grew).0;
+        if by <= 0.0 {
+            return;
+        }
+        let grow = |boxes: &mut Vec<BoxModel>, widgets: &[Widget], loose: &BTreeMap<ItemKey, Cell>| {
+            for i in 0..boxes.len() {
+                let old = boxes[i].rect;
+                let hits = |r: &Rect, o: &Rect| r.intersects(o) && !old.intersects(o);
+                let free = |r: &Rect| {
+                    r.y >= work.y.min(old.y)
+                        && r.bottom() <= work.bottom().max(old.bottom())
+                        && !boxes.iter().enumerate().any(|(j, o)| j != i && hits(r, &o.rect))
+                        && !widgets.iter().any(|w| hits(r, &w.rect))
+                        && !loose.values().any(|c| hits(r, &grid.cell_rect(*c).inflate(-4.0)))
+                };
+                let (down, up) = (Rect { h: old.h + by, ..old }, Rect { y: old.y - by, h: old.h + by, ..old });
+                let tries = if old.bottom() >= work.bottom() - 2.0 { [up, down] } else { [down, up] };
+                if let Some(r) = tries.into_iter().find(free) {
+                    boxes[i].rect = r;
+                }
+            }
+        };
+        grow(&mut self.boxes, &self.widgets, &self.loose);
+        for p in self.parked.values_mut() {
+            let p = std::sync::Arc::make_mut(p);
+            grow(&mut p.boxes, &p.widgets, &p.loose);
+        }
+    }
+
     /// Widget `id`, on the page shown or in the sidebar.
     pub fn widget_mut(&mut self, id: u32) -> Option<&mut Widget> {
         self.widgets.iter_mut().chain(self.sidebar.widgets.iter_mut()).find(|w| w.id == id)
@@ -1166,6 +1269,9 @@ pub struct Settings {
     /// GitHub personal access token, encrypted for this Windows user by DPAPI.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub github_token: String,
+    /// 1: boxes have Windows' look (0: settings from before that, `windows_look`).
+    #[serde(default)]
+    pub look_v: u32,
     /// The desktop's and its icons' menus are Explorer's classic ones (so Nilesoft Shell, if
     /// installed, draws them).
     pub explorer_menus: bool,
@@ -1579,6 +1685,7 @@ impl Default for Settings {
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
             github_token: String::new(),
+            look_v: 1,
         }
     }
 }
@@ -1777,6 +1884,9 @@ mod search_settings_tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TitleBarStyle {
+    /// As in Windows' own apps: the title on the box's material, what is in the box on a page a
+    /// little lighter under it, and the open tab a part of that page.
+    Page,
     Band,
     Solid,
     /// Older settings with a title divider keep their transparent background.
@@ -1795,8 +1905,10 @@ pub struct LookSettings {
     pub band: f32,
     /// "center" or "left" (a box with one title; tabs always start at the left).
     pub align: String,
-    /// Title text size in DIPs; the title bar's height follows it.
+    /// Title text size in DIPs; the title bar's height follows it (`title_height`).
     pub title_size: f32,
+    /// A lower title bar.
+    pub compact: bool,
     /// Corner radius in DIPs.
     pub radius: f32,
     /// Box titles show only while the pointer is on the box (rolled-up boxes always show theirs).
@@ -1822,11 +1934,12 @@ pub struct LookSettings {
 impl Default for LookSettings {
     fn default() -> Self {
         LookSettings {
-            base_preset: "classic".into(),
-            title_bar: TitleBarStyle::Band,
+            base_preset: "mica".into(),
+            title_bar: TitleBarStyle::Page,
             band: 0.22,
-            align: "center".into(),
-            title_size: 13.0,
+            align: "left".into(),
+            title_size: 12.0,
+            compact: false,
             radius: 8.0,
             titles_on_hover: false,
             scroll_on_hover: false,
@@ -1881,13 +1994,45 @@ impl WidgetDefaults {
     /// (Not chosen, and the glass as it came: Mica, which it is on a new installation.)
     fn surface(&self) -> Surface {
         Surface::named(&self.surface).unwrap_or_else(|| {
-            let (st, new) = (&self.style, BoxStyle::default());
-            if (st.opacity, st.blur, st.material) == (new.opacity, new.blur, new.material) { Surface::Mica } else { Surface::of_glass(st.opacity, st.blur) }
+            let st = &self.style;
+            if (st.opacity, st.blur, st.material) == (GLASS.0, GLASS.1, Material::Mica) { Surface::Mica } else { Surface::of_glass(st.opacity, st.blur) }
         })
     }
 }
 
+impl BoxStyle {
+    /// The glass boxes came with until 0.3.0 beta 4 becomes Windows' Mica. A glass or a color
+    /// someone chose stays.
+    fn windows_look(&mut self) {
+        if !self.own_glass && self.color.is_none() && (self.opacity - GLASS.0).abs() < 0.005 && (self.blur - GLASS.1).abs() < 0.5 {
+            (self.opacity, self.blur) = MICA;
+        }
+    }
+}
+
 impl Settings {
+    /// Settings from before boxes had Windows' look: title, tabs, corners and border become
+    /// Windows', colors and the title's font stay.
+    pub fn windows_look(&mut self) {
+        if self.look_v >= 1 {
+            return;
+        }
+        self.look_v = 1;
+        let old = std::mem::take(&mut self.look);
+        self.look = LookSettings {
+            base_preset: if old.base_preset == "classic" { "mica".into() } else { old.base_preset },
+            band: old.band,
+            title_font: old.title_font,
+            titles_on_hover: old.titles_on_hover,
+            scroll_on_hover: old.scroll_on_hover,
+            title_buttons: old.title_buttons,
+            buttons_always: old.buttons_always,
+            ..LookSettings::default()
+        };
+        self.tabs.style = if self.tabs.style == "underline" { "underline" } else { "windows" }.into();
+        self.default_style.windows_look();
+    }
+
     pub fn init_widget_defaults(&mut self) {
         if self.widget_defaults.is_none() {
             self.widget_defaults = Some(WidgetDefaults { style: self.default_style.clone(), radius: self.look.radius, surface: String::new() });
@@ -1970,6 +2115,8 @@ pub struct LookPreset {
 /// draw in their place.
 pub const MICA: (f32, f32) = (0.80, 80.0);
 pub const ACRYLIC: (f32, f32) = (0.30, 30.0);
+/// The glass boxes came with until 0.3.0 beta 4, and what "Custom" starts from.
+pub const GLASS: (f32, f32) = (0.60, 60.0);
 
 /// The material an opacity and a blur make ("" = the user's own mix).
 pub fn material_of(opacity: f32, blur: f32) -> &'static str {
@@ -1994,12 +2141,12 @@ pub fn material(name: &str) -> Option<(f32, f32)> {
 
 // Even the denser tints need a blurred backdrop when a box blends into the wallpaper.
 pub const LOOK_PRESETS: &[LookPreset] = &[
-    LookPreset { id: "classic", title_bar: TitleBarStyle::Band, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.60, blur: 60.0 },
-    LookPreset { id: "mica", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: MICA.0, blur: MICA.1 },
-    LookPreset { id: "acrylic", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: ACRYLIC.0, blur: ACRYLIC.1 },
-    LookPreset { id: "frosted", title_bar: TitleBarStyle::Clear, band: 0.10, radius: 14.0, outline: "", outline_w: 1.0, color: None, opacity: 0.45, blur: 45.0 },
-    LookPreset { id: "ink", title_bar: TitleBarStyle::Solid, band: 0.22, radius: 9.0, outline: "none", outline_w: 1.0, color: Some((0x15, 0x16, 0x1B)), opacity: 0.95, blur: 60.0 },
-    LookPreset { id: "paper", title_bar: TitleBarStyle::Clear, band: 0.22, radius: 6.0, outline: "black", outline_w: 0.5, color: Some((0xF7, 0xF1, 0xE5)), opacity: 0.95, blur: 60.0 },
+    LookPreset { id: "mica", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: MICA.0, blur: MICA.1 },
+    LookPreset { id: "acrylic", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: ACRYLIC.0, blur: ACRYLIC.1 },
+    LookPreset { id: "classic", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.60, blur: 60.0 },
+    LookPreset { id: "frosted", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.45, blur: 45.0 },
+    LookPreset { id: "ink", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: Some((0x15, 0x16, 0x1B)), opacity: 0.95, blur: 60.0 },
+    LookPreset { id: "paper", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: Some((0xF7, 0xF1, 0xE5)), opacity: 0.95, blur: 60.0 },
 ];
 
 impl LookSettings {
@@ -2014,7 +2161,9 @@ impl LookSettings {
 
     pub fn preset(&self, style: &BoxStyle) -> Option<&'static str> {
         let near = |a: f32, b: f32| (a - b).abs() < 0.005;
-        LOOK_PRESETS.iter().find(|p| {
+        // (Two that differ only in their color: the one it was made from.)
+        let base = LOOK_PRESETS.iter().filter(|p| p.id == self.base_preset);
+        base.chain(LOOK_PRESETS).find(|p| {
             p.title_bar == self.title_bar
                 && (p.title_bar != TitleBarStyle::Band || near(p.band, self.band))
                 && near(p.radius, self.radius)
@@ -2171,8 +2320,11 @@ mod right_click_tests {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabSettings {
-    /// "pills", "underline", "segments" or "windows" (Windows' own segmented control).
+    /// "windows" (as WinUI's TabView: the open tab is a part of the page) or "underline" (as its
+    /// SelectorBar: a short line under it).
     pub style: String,
+    /// The tabs share the whole title, instead of being as wide as their names.
+    pub fill: bool,
     /// Pointing at a tab for a moment opens it.
     pub hover_switch: bool,
     /// A box dropped by its title onto another box's title becomes a tab there.
@@ -2182,7 +2334,8 @@ pub struct TabSettings {
 impl Default for TabSettings {
     fn default() -> Self {
         TabSettings {
-            style: "pills".into(),
+            style: "windows".into(),
+            fill: false,
             hover_switch: false,
             combine: true,
         }
@@ -2215,10 +2368,10 @@ mod look_preset_tests {
     #[test]
     fn box_styles_keep_tabs_typography_and_palette_independent() {
         let mut s = Settings::default();
-        assert_eq!(s.look.preset(&s.default_style), Some("classic"));
+        assert_eq!(s.look.preset(&s.default_style), Some("mica"));
         s.tabs.style = "underline".into();
         s.look.title_font = "Georgia".into();
-        s.look.align = "left".into();
+        s.look.align = "center".into();
         let tint = Some(Rgba { r: 30, g: 30, b: 46, a: 255 });
         s.default_style.color = tint;
         s.default_style.title_color = tint;
@@ -2228,14 +2381,15 @@ mod look_preset_tests {
             assert_eq!(s.look.preset(&s.default_style), Some(p.id));
             assert_eq!(s.tabs.style, "underline");
             assert_eq!(s.look.title_font, "Georgia");
-            assert_eq!(s.look.align, "left");
+            assert_eq!(s.look.align, "center");
             assert_eq!(s.default_style.color, tint);
             assert_eq!(s.default_style.title_color, tint);
             assert_eq!(s.default_style.tab_accent, tint);
         }
         assert_eq!(material_of(MICA.0, MICA.1), "mica");
         assert_eq!(material(material_of(ACRYLIC.0, ACRYLIC.1)), Some(ACRYLIC));
-        assert_eq!(material_of(BoxStyle::default().opacity, BoxStyle::default().blur), "");
+        assert_eq!(material_of(GLASS.0, GLASS.1), "");
+        assert_eq!(material_of(BoxStyle::default().opacity, BoxStyle::default().blur), "mica");
         s.use_original_palette();
         assert_eq!(s.default_style.color.unwrap().r, 0xF7);
         s.apply_box_preset(&LOOK_PRESETS[0]);
@@ -2261,8 +2415,8 @@ mod look_preset_tests {
         let kept: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(kept.widget_surface(), Surface::Custom);
         s.widget_match_boxes = true;
-        d(&mut s, &|d| d.surface = "mica".into());
-        assert_eq!(s.widget_surface(), Surface::Custom);
+        d(&mut s, &|d| d.surface = "custom".into());
+        assert_eq!(s.widget_surface(), Surface::Mica);
         // As the boxes: also where those are one of the two.
         s.default_style.set_surface(Surface::Acrylic);
         assert_eq!(s.widget_surface(), Surface::Acrylic);
@@ -2271,7 +2425,7 @@ mod look_preset_tests {
     #[test]
     fn a_box_is_mica_by_its_name_but_never_by_a_slider() {
         let mut st = BoxStyle::default();
-        assert_eq!(st.surface(), Surface::Custom);
+        assert_eq!(st.surface(), Surface::Mica);
         st.set_surface(Surface::Mica);
         assert_eq!((st.surface(), st.opacity, st.blur), (Surface::Mica, MICA.0, MICA.1));
         let old: BoxStyle = serde_json::from_str(r#"{"material":"Mica","opacity":0.8,"blur":80.0}"#).unwrap();
@@ -2283,7 +2437,7 @@ mod look_preset_tests {
         st.set_glass(0.5, 40.0);
         assert_eq!((st.surface(), st.own_glass), (Surface::Custom, false));
         st.set_surface(Surface::Custom);
-        assert_eq!(st, BoxStyle::default());
+        assert_eq!((st.opacity, st.blur, st.surface()), (GLASS.0, GLASS.1, Surface::Custom));
         st.set_surface(Surface::Mica);
         st.material = Material::Plain;
         assert_eq!(st.surface(), Surface::Custom, "a solid box");
@@ -2298,7 +2452,7 @@ mod look_preset_tests {
         s.init_widget_defaults();
         assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.8, 12.0));
         s.widget_match_boxes = true;
-        assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.45, 14.0));
+        assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.45, 8.0));
         s.widget_match_boxes = false;
         assert_eq!((s.widget_style().opacity, s.widget_radius()), (0.8, 12.0));
     }
@@ -2320,20 +2474,20 @@ mod box_look_tests {
 
     #[test]
     fn a_box_has_its_own_look_only_where_it_differs() {
-        let (all, mut own) = (LookSettings::default(), BoxLook::default());
+        let (all, tabs, mut own) = (LookSettings::default(), TabSettings::default(), BoxLook::default());
         assert!(matches!(own.over(&all), std::borrow::Cow::Borrowed(_)));
-        assert!(own.set("radius", &serde_json::json!(16), &all, "pills") && own.set("outline", &serde_json::json!("accent"), &all, "pills"));
-        assert!(own.set("tabStyle", &serde_json::json!("windows"), &all, "pills") && !own.set("nothing", &serde_json::json!(1), &all, "pills"));
+        assert!(own.set("radius", &serde_json::json!(16), &all, &tabs) && own.set("outline", &serde_json::json!("accent"), &all, &tabs));
+        assert!(own.set("tabStyle", &serde_json::json!("underline"), &all, &tabs) && !own.set("nothing", &serde_json::json!(1), &all, &tabs));
         let l = own.over(&all);
         assert_eq!((l.radius, l.outline.as_str(), l.band), (16.0, "accent", all.band));
         // Put back to what all boxes have: it follows them again.
-        own.set("radius", &serde_json::json!(8), &all, "pills");
+        own.set("radius", &serde_json::json!(8), &all, &tabs);
         assert_eq!(own.over(&LookSettings { radius: 3.0, ..all.clone() }).radius, 3.0);
-        own.set("reset", &serde_json::json!(true), &all, "pills");
+        own.set("reset", &serde_json::json!(true), &all, &tabs);
         assert!(own.is_none());
         // Out of range, and of the wrong kind.
-        own.set("titleSize", &serde_json::json!(900), &all, "pills");
-        own.set("titleBar", &serde_json::json!("sideways"), &all, "pills");
+        own.set("titleSize", &serde_json::json!(900), &all, &tabs);
+        own.set("titleBar", &serde_json::json!("sideways"), &all, &tabs);
         assert_eq!((own.title_size, own.title_bar), (Some(24.0), None));
     }
 
@@ -2345,5 +2499,45 @@ mod box_look_tests {
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["look"], serde_json::json!({ "outlineW": 2.0 }));
         assert_eq!(serde_json::from_value::<BoxSettings>(v).unwrap(), s);
+    }
+}
+
+#[cfg(test)]
+mod windows_look_tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_get_windows_look_and_keep_their_colors() {
+        let old = r##"{"schema":1,"default_style":{"material":"mica","color":{"r":9,"g":8,"b":7,"a":255},"opacity":0.6,"blur":60.0},
+            "tabs":{"style":"segments","hover_switch":true},"look":{"title_bar":"band","band":0.4,"align":"center","title_size":17.0,"radius":14.0,"title_font":"Georgia","outline":"accent","outline_w":3.0,"title_buttons":true}}"##;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        s.windows_look();
+        assert_eq!((s.look.title_bar, s.look.align.as_str(), s.look.title_size, s.look.radius, s.look.outline.as_str()), (TitleBarStyle::Page, "left", 12.0, 8.0, ""));
+        assert_eq!((s.look.title_font.as_str(), s.look.title_buttons, s.tabs.style.as_str(), s.tabs.hover_switch), ("Georgia", true, "windows", true));
+        assert_eq!((s.default_style.color.map(|c| c.r), s.default_style.opacity), (Some(9), 0.6));
+        // Only once: what is chosen from then on stays.
+        s.look.radius = 3.0;
+        let mut again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        again.windows_look();
+        assert_eq!(again, s);
+        let mut stock: Settings = serde_json::from_str(r#"{"default_style":{"opacity":0.6,"blur":60.0}}"#).unwrap();
+        stock.windows_look();
+        assert_eq!(stock.look.preset(&stock.default_style), Some("mica"));
+    }
+
+    #[test]
+    fn boxes_grow_with_their_titles_only_where_there_is_room() {
+        let work = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let grid = crate::geom::Grid { origin: crate::geom::Pt { x: 0.0, y: 0.0 }, cell_w: 100.0, cell_h: 100.0, cols: 10, rows: 6 };
+        let mut l = MonitorLayout { titles_grew: Grew(10.0), ..Default::default() };
+        for r in [Rect::new(0.0, 0.0, 200.0, 200.0), Rect::new(0.0, 204.0, 200.0, 100.0), Rect::new(300.0, 400.0, 200.0, 200.0), Rect::new(600.0, 100.0, 200.0, 100.0)] {
+            crate::layout::create_box(&mut l, r, "B", BoxStyle::default());
+        }
+        l.loose.insert(ItemKey("a".into()), Cell { col: 6, row: 2 });
+        l.make_room_for_titles(&grid, work);
+        let at = |i: usize| (l.boxes[i].rect.y, l.boxes[i].rect.h);
+        // A box right under it; room below; at the bottom of the screen; an icon below, so upward.
+        assert_eq!([at(0), at(1), at(2), at(3)], [(0.0, 200.0), (204.0, 110.0), (390.0, 210.0), (90.0, 110.0)]);
+        assert_eq!(l.titles_grew.0, 0.0);
     }
 }

@@ -149,7 +149,10 @@ impl App {
                 // (Where the box is drawn: gliding to a new size or snap, the bar goes with its edge.)
                 let (c, s) = (Self::content_rect(b), self.shown_rect(b));
                 let c = Rect::new(s.x, c.y + s.y - b.rect.y, s.w, (c.h + s.h - b.rect.h).max(0.0));
-                let (y, h) = (c.y + PAD, c.h - 2.0 * PAD);
+                // (Its end stays clear of a round corner.)
+                let rad = crate::app::radius_of(b);
+                let corner = (rad - (rad * rad - (rad - 2.0).max(0.0).powi(2)).sqrt()).max(0.0);
+                let (y, h) = (c.y + PAD, c.h - PAD - PAD.max(corner));
                 Track::right(c.right() - 2.0, y, h, c.h, max, self.shown_scroll(id))
             }
             Bar::Side => self.side_track(),

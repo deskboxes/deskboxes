@@ -536,6 +536,105 @@ pub fn dog_eared(f: &ID2D1Factory1, rc: Rect, rad: f32, ear: f32) -> R<Path> {
     })
 }
 
+/// A tab as WinUI's TabView draws one: round at its top, and at its bottom either round as well
+/// (`foot` 0) or running out to both sides into the page it stands on, `foot` wide.
+pub fn tab_shape(f: &ID2D1Factory1, rc: Rect, top: f32, bottom: f32, foot: f32) -> R<Path> {
+    let (l, t, r, b) = (rc.x, rc.y, rc.right(), rc.bottom());
+    let top = top.min(rc.w / 2.0).min(rc.h / 2.0);
+    let arc = |r: f32, clockwise: bool, x: f32, y: f32| Step::Arc { r: (r, r), turn: 0.0, large: false, clockwise, to: (x, y) };
+    let mut s = vec![Step::Move(l - foot, b)];
+    if foot > 0.05 {
+        s.push(arc(foot, false, l, b - foot));
+    } else {
+        s = vec![Step::Move(l + bottom, b), arc(bottom.max(0.01), true, l, b - bottom)];
+    }
+    s.extend([Step::Line(l, t + top), arc(top.max(0.01), true, l + top, t), Step::Line(r - top, t), arc(top.max(0.01), true, r, t + top)]);
+    if foot > 0.05 {
+        s.extend([Step::Line(r, b - foot), arc(foot, false, r + foot, b)]);
+    } else {
+        s.extend([Step::Line(r, b - bottom), arc(bottom.max(0.01), true, r - bottom, b)]);
+    }
+    s.push(Step::Close);
+    let key = Hash::new(8).rect(rf(rc)).f(top).f(bottom).f(foot).done();
+    steps_path(f, key, rf(Rect::new(l - foot, t, rc.w + 2.0 * foot, rc.h)), &s, false)
+}
+
+/// A tab beside the open one (`open`: its shape): that and its line are on top, so this ends there.
+/// (Both are see-through: where they lay on each other, a lighter corner showed.)
+pub fn tab_beside(f: &ID2D1Factory1, rc: Rect, top: f32, bottom: f32, open: Option<(Rect, f32, f32, f32)>) -> R<Path> {
+    let Some((o, otop, obottom, foot)) = open.filter(|(o, _, _, foot)| (o.x - foot - 1.0) < rc.right() && (o.right() + foot + 1.0) > rc.x) else {
+        return tab_shape(f, rc, top, bottom, 0.0);
+    };
+    Path::kept(f, Hash::new(11).rect(rf(rc)).f(top).f(bottom).rect(rf(o)).f(otop).f(obottom).f(foot).done(), rf(rc), || unsafe {
+        let whole = tab_shape(f, rc, top, bottom, 0.0)?;
+        let over = Rect::new(o.x - 1.0, o.y - 1.0, o.w + 2.0, o.h + 1.0);
+        let cut = tab_shape(f, over, otop + 1.0, obottom, foot)?;
+        let out = f.CreatePathGeometry()?;
+        let sink = out.Open()?;
+        whole.g.CombineWithGeometry(&cut.g, D2D1_COMBINE_MODE_EXCLUDE, None, 0.05, &sink)?;
+        sink.Close()?;
+        out.cast()
+    })
+}
+
+/// The line between the title and the page: straight, and over the open tab (`tab_shape`).
+pub fn page_edge(f: &ID2D1Factory1, x0: f32, x1: f32, rc: Rect, top: f32, foot: f32) -> R<Path> {
+    let (l, t, r, b) = (rc.x, rc.y, rc.right(), rc.bottom());
+    let top = top.min(rc.w / 2.0).min(rc.h / 2.0).max(0.01);
+    let foot = foot.max(0.01);
+    let arc = |r: f32, clockwise: bool, x: f32, y: f32| Step::Arc { r: (r, r), turn: 0.0, large: false, clockwise, to: (x, y) };
+    let s = [
+        Step::Move(x0, b), Step::Line((l - foot).max(x0), b), arc(foot, false, l, b - foot), Step::Line(l, t + top), arc(top, true, l + top, t),
+        Step::Line(r - top, t), arc(top, true, r, t + top), Step::Line(r, b - foot), arc(foot, false, (r + foot).min(x1), b), Step::Line(x1, b),
+    ];
+    steps_path(f, Hash::new(9).rect(rf(rc)).f(x0).f(x1).f(top).f(foot).done(), rf(Rect::new(x0, t, x1 - x0, rc.h)), &s, true)
+}
+
+/// `rc` with round corners, and a tab-shaped hole in it (a title bar darker than its open tab).
+pub fn with_hole(f: &ID2D1Factory1, rc: Rect, rad: f32, hole: Option<(Rect, f32, f32, f32)>) -> R<Path> {
+    let (tab, top, bottom, foot) = hole.unwrap_or((Rect::new(rc.x, rc.y, 0.0, 0.0), 0.0, 0.0, 0.0));
+    Path::kept(f, Hash::new(10).rect(rf(rc)).f(rad).rect(rf(tab)).f(top).f(bottom).f(foot).done(), rf(rc), || unsafe {
+        let round = round_rect(f, rc, rad)?;
+        if hole.is_none() {
+            return Ok(round);
+        }
+        let cut = tab_shape(f, tab, top, bottom, foot)?;
+        let out = f.CreatePathGeometry()?;
+        let sink = out.Open()?;
+        round.CombineWithGeometry(&cut.g, D2D1_COMBINE_MODE_EXCLUDE, None, 0.1, &sink)?;
+        sink.Close()?;
+        out.cast()
+    })
+}
+
+fn steps_path(f: &ID2D1Factory1, key: u64, bounds: RectF, steps: &[Step], line: bool) -> R<Path> {
+    Path::kept(f, key, bounds, || unsafe {
+        let g = f.CreatePathGeometry()?;
+        let s = g.Open()?;
+        let begin = if line { D2D1_FIGURE_BEGIN_HOLLOW } else { D2D1_FIGURE_BEGIN_FILLED };
+        for step in steps {
+            match *step {
+                Step::Move(x, y) => s.BeginFigure(v2(x, y), begin),
+                Step::Line(x, y) => s.AddLine(v2(x, y)),
+                Step::Arc { r, turn, large, clockwise, to } => s.AddArc(&D2D1_ARC_SEGMENT {
+                    point: v2(to.0, to.1),
+                    size: D2D_SIZE_F { width: r.0, height: r.1 },
+                    rotationAngle: turn,
+                    sweepDirection: if clockwise { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                    arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                }),
+                Step::Close => s.EndFigure(D2D1_FIGURE_END_CLOSED),
+                Step::Quad(_) | Step::Cubic(_) => {}
+            }
+        }
+        if line {
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        s.Close()?;
+        g.cast()
+    })
+}
+
 /// What `draw` draws, kept inside path `g` (in `bounds`).
 pub fn masked(dc: &Dc, g: &Path, bounds: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
     dc.push_layer(Layer { bounds: rf(bounds), opacity: 1.0, mask: Some(g.clone()), fade: None })?;

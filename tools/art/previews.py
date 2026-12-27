@@ -118,9 +118,9 @@ def icons(frames):
 
 
 def box(title, names, x=150, y=64, w=340, h=242, id=201, color=None, **opts):
-    style = {"blur": 40}
+    style = {}
     if color:
-        style.update(color=dict(zip("rgba", (*color, 255))), opacity=0.56)
+        style.update(color=dict(zip("rgba", (*color, 255))), opacity=0.8)
     return dict(
         id=id,
         rect={"x": x, "y": y, "w": w, "h": h},
@@ -399,7 +399,6 @@ def render(light, frames=None, keep=None):
                 {
                     "language": LANG,
                     "window": {"theme": "light" if light else "dark"},
-                    "look": {"title_size": 17},
                     "update": {"auto": False},
                     "setup_offered": True,
                 }
@@ -1258,14 +1257,15 @@ def banner(light):
         hero.paste(glass, mask=shape)
         draw = ImageDraw.Draw(hero, "RGBA")
         draw.rounded_rectangle(
-            (x, y, x + w, y + h), 26, outline=(255, 255, 255, 70), width=2
+            (x, y, x + w, y + h), 26, outline=(117, 117, 117, 102), width=2
         )
-        draw.line(
-            (x + 1, y + 78, x + w - 1, y + 78),
-            fill=(0, 0, 0, 36) if light else (255, 255, 255, 45),
-            width=2,
-        )
-        draw.text((x + w / 2, y + 36), tr(title), anchor="mm", font=heading, fill=fg)
+        # (Its title: darker than the page under it.)
+        band = Image.new("L", hero.size)
+        band.paste(shape.crop((0, 0, hero.width, y + 78)), (0, 0))
+        hero.paste("black", mask=band.point(lambda a: a * (0.05 if light else 0.16)))
+        draw = ImageDraw.Draw(hero, "RGBA")
+        draw.line((x + 2, y + 78, x + w - 2, y + 78), fill=(0, 0, 0, 15 if light else 40), width=2)
+        draw.text((x + 30, y + 38), tr(title), anchor="lm", font=heading, fill=fg)
         for i, name in enumerate(items):
             cx = x + 104 + i * 178
             top = y + 99

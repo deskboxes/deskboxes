@@ -6,7 +6,7 @@ Everything Deskboxes does. New here? Start with the [README](../README.md).
 
 - **Boxes.** Move and resize them freely or in line with everything else. Each box has its own material (Mica, Acrylic or your own mix), color, transparency, background blur, border, corner rounding, title bar, tab style, icon size and view (icons, list, details, tiles, or covers for games, with Steam's own cover art).
 - **Lines while you drag.** Boxes, widgets and the search field snap to each other and to the screen's edges and middle, and lines show to what. Hold Shift to place them freely.
-- **Tabs.** Several groups of icons in one box. Drag a box onto another to combine them, or a tab out to make it a box.
+- **Tabs.** Several groups of icons in one box. Drag a box onto another to combine them, or a tab out to make it a box. The tabs look like the ones in Windows' own apps, or have a line under the open one. A tab can have its own color.
 - **Roll-up.** A box docked at a screen edge can fold down to its title and open when you point at it.
 - **Sorting rules.** File type (documents, images, games, game launchers, installers and more), name, extension, shortcut target, age and size. "Sort now" tidies everything at once. On a new install, setup asks first: sort the desktop into boxes, start with one empty box, or leave it as it is.
 - **A–Z index.** Keep a box in name order with a letter bar for jumping to a letter and dividers between letters.

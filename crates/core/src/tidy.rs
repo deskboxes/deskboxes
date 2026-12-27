@@ -168,6 +168,7 @@ enum Again {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::MICA;
     use crate::persist::{layout_bytes, read_layout};
     use serde_json::json;
 
@@ -231,7 +232,7 @@ mod tests {
         b["rect"]["x"] = serde_json::Value::Null;
         b["style"] = json!({ "opacity": 1e39, "blur": null });
         let l = read(json!({ "boxes": [b], "loose": {} }));
-        assert_eq!((l.boxes[0].rect.x, l.boxes[0].rect.w, l.boxes[0].style.opacity, l.boxes[0].style.blur), (0.0, 300.0, 0.6, 60.0));
+        assert_eq!((l.boxes[0].rect.x, l.boxes[0].rect.w, l.boxes[0].style.opacity, l.boxes[0].style.blur), (0.0, 300.0, MICA.0, MICA.1));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! (a clock's second, a raindrop) or icons pointed at, just their parts of the list are made again
 //! (`App::widget_parts`).
 
+use crate::widgets::gfx;
 use crate::app::{ease_out, header_h, header_of, radius, radius_of, App, Behind, Drag, TAB_ANIM_S, TAB_GAP, TIP_FADE_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
@@ -288,7 +289,7 @@ impl App {
         self.scrolls_settle();
         self.side_before_frame();
         self.update_glides();
-        if self.tab_anim.map(|(_, _, t0)| t0.elapsed().as_secs_f32() >= TAB_ANIM_S).unwrap_or(false) {
+        if self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() >= TAB_ANIM_S).unwrap_or(false) {
             self.tab_anim = None;
         }
         let cells = self.cells_in_view();
@@ -1847,33 +1848,119 @@ impl App {
         let light_titles = self.blends_surface(b);
         let hdr_a = shown_title * (1.0 - 0.42 * blend);
         let header_layer = hdr_a < 0.999;
-        let header_bounds = rf(Rect::new(body.x, body.y, body.w, rect.y + header_of(b) - body.y + 1.0));
+        // Where the title ends and the page begins, on a whole pixel: one's edge is the other's.
+        let edge_y = ((rect.y + header_of(b)) * self.scale).round() / self.scale;
+        let header_bounds = rf(Rect::new(body.x, body.y, body.w, edge_y - body.y + 1.0));
+        let above_edge = rf(Rect::new(body.x, body.y, body.w, edge_y - body.y));
+        let hl = self.header_layout(b);
+        let n = b.tabs.len();
+        let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
+        let line_tabs = self.line_tabs(b);
+        // The open tab as WinUI's TabView has it: a part of the page, or a pill in the title of a
+        // box that is rolled up (on its way: its lower edge comes down to the page).
+        let joined = self.tab_joined(b);
+        let tab_top = crate::app::tab_radius(b);
+        let (pill_rad, foot) = (tab_top.min(6.0), tab_top.min(4.0) * ((joined - 0.7) / 0.3).clamp(0.0, 1.0));
+        let shape_top = pill_rad + (tab_top - pill_rad) * joined;
+        let shape_bottom = pill_rad * (1.0 - joined / 0.7).max(0.0);
+        let open_tab = (n > 1 && !line_tabs && !searched_here)
+            .then(|| hl.tabs.get(b.active_tab).copied())
+            .flatten()
+            .filter(|t| t.w >= 12.0)
+            .map(|t| if joined >= 1.0 { Rect { h: edge_y - t.y, ..t } } else { t });
+        // Windows' layer over the material: a little lighter, on a dark box and on a light one. A box
+        // with a color of its own keeps exactly that on its page: its title is a little darker.
+        let own = |c: bool| if c { 1.0 } else { 0.0 };
+        let own = was.map_or(own(shown_c.is_some()), |(from, left)| own(shown_c.is_some()) * (1.0 - left) + own(from.is_some()) * left);
+        let layer = if light { rgba(255, 255, 255, 0.50 * bk * (1.0 - own)) } else { rgba(255, 255, 255, 0.036 * bk * (1.0 - own)) };
+        // (Tabs with a line under them are on the page, as WinUI's.)
+        let flat = line_tabs && n > 1;
+        let card_edge = if light { rgba(0, 0, 0, 0.059 * bk) } else { rgba(0, 0, 0, 0.16 * bk) };
+        let page = look.title_bar == TitleBarStyle::Page;
+        let fac = &self.gpu.factory;
+        if page {
+            if body.bottom() > edge_y {
+                r::push_clip(dc, rf(Rect::new(body.x, edge_y, body.w, body.bottom() - edge_y)));
+                let r = r::fill_round(dc, rf(body), radius, layer);
+                r::pop_clip(dc);
+                r?;
+            }
+            if flat && joined > 0.0 {
+                r::push_clip(dc, above_edge);
+                let r = r::fill_round(dc, rf(body), radius, Color { a: layer.a * joined, ..layer });
+                r::pop_clip(dc);
+                r?;
+            } else if header_layer {
+                // (The title comes and goes with the pointer: without it the page is all there is.)
+                r::push_clip(dc, above_edge);
+                let r = r::fill_round(dc, rf(body), radius, Color { a: layer.a * (1.0 - hdr_a), ..layer });
+                r::pop_clip(dc);
+                r?;
+            }
+        }
         let band = match look.title_bar {
             TitleBarStyle::Band => Some(rgba(0, 0, 0, if light && !light_titles { look.band * 0.45 } else { look.band * (1.0 - 0.48 * blend) })),
             TitleBarStyle::Solid => Some(if light { rgba(0, 0, 0, 0.16) } else { rgba(0, 0, 0, 0.42) }),
-            TitleBarStyle::Clear => None,
+            TitleBarStyle::Page if own > 0.0 && !flat => Some(rgba(0, 0, 0, if light { 0.07 } else { 0.16 } * own * joined * bk)),
+            TitleBarStyle::Page | TitleBarStyle::Clear => None,
         };
         let mut header = surface;
+        if header_layer {
+            r::push_layer(dc, header_bounds, hdr_a)?;
+        }
         if let Some(c) = band {
+            // The band goes around the open tab: that has the page's color.
             header = mix(surface, c, c.a * hdr_a);
-            if header_layer {
-                r::push_layer(dc, header_bounds, hdr_a)?;
-            }
-            let top = Rect::new(body.x, body.y, body.w, (rect.y + header_of(b) - body.y).min(body.h));
+            let top = Rect::new(body.x, body.y, body.w, (edge_y - body.y).min(body.h));
+            let around = gfx::with_hole(fac, body, radius, open_tab.map(|t| (t, shape_top, shape_bottom, foot)))?;
             r::push_clip(dc, rf(top));
-            r::fill_round(dc, rf(body), radius, c)?;
+            let mut res = gfx::fill_c(dc, &around, c);
             if look.title_bar == TitleBarStyle::Solid {
                 header = mix(header, tint, 0.55 * bk * hdr_a);
-                r::fill_round(dc, rf(body), radius, Color { a: 0.55 * bk, ..tint })?;
+                res = res.and_then(|_| gfx::fill_c(dc, &around, Color { a: 0.55 * bk, ..tint }));
             }
             r::pop_clip(dc);
-            if header_layer {
-                r::pop_layer(dc);
+            res?;
+        }
+        // (A pill stands out a little more than a page does.)
+        let pill = if light { rgba(255, 255, 255, (0.70 - 0.6 * own * (1.0 - (surface.r * 0.3 + surface.g * 0.59 + surface.b * 0.11))) * bk) } else { rgba(255, 255, 255, 0.075 * bk) };
+        let open_fill = Color { a: pill.a + (layer.a - pill.a) * joined, ..pill };
+        let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
+        // A tab with a color of its own is filled with it, as in Windows Terminal: the open one with
+        // nearly all of it (one only accented: a shade), the others with less.
+        let tab_color = |i: usize| b.tabs.get(i).and_then(|t| t.color).filter(|_| n > 1).map(|c| softened(rgba(c.r, c.g, c.b, 1.0)));
+        let accented = st.tab_accent.map(|c| Color { a: 0.24, ..softened(rgba(c.r, c.g, c.b, 1.0)) });
+        let open_color = tab_color(b.active_tab).map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).or(accented);
+        if let Some(t) = open_tab {
+            let shape = gfx::tab_shape(fac, t, shape_top, shape_bottom, foot)?;
+            if page || joined < 1.0 {
+                gfx::fill_c(dc, &shape, open_fill)?;
             }
+            if let Some(c) = open_color {
+                gfx::fill_c(dc, &shape, c)?;
+            }
+            if joined < 1.0 {
+                dc.stroke(r::Shape::Path(gfx::tab_shape(fac, t.inflate(-0.5), shape_top - 0.5, (shape_bottom - 0.5).max(0.0), foot)?), Color { a: card_edge.a * (1.0 - joined), ..card_edge }, 1.0, None)?;
+            }
+        }
+        if page && !flat && body.bottom() > edge_y + 0.5 {
+            // One line between title and page, over the open tab.
+            let (x0, x1, y) = (body.x, body.right(), edge_y - 0.5);
+            match open_tab.filter(|_| joined >= 1.0) {
+                Some(t) => {
+                    let at = Rect::new(t.x - 0.5, t.y - 0.5, t.w + 1.0, y - t.y + 0.5);
+                    dc.stroke(r::Shape::Path(gfx::page_edge(fac, x0, x1, at, shape_top + 0.5, (foot - 0.5).max(0.0))?), card_edge, 1.0, None)?;
+                }
+                None => r::fill_rect(dc, rf(Rect::new(x0, y - 0.5, x1 - x0, 1.0)), card_edge)?,
+            }
+        }
+        if header_layer {
+            r::pop_layer(dc);
         }
         // The outline (Settings › Styles › Outline): faint by default.
         let ow = look.outline_w.clamp(0.5, 4.0);
-        let faint = if light { rgba(0, 0, 0, 0.10 * bk) } else { rgba(255, 255, 255, 0.10 * bk) };
+        // (WinUI's line around a surface.)
+        let faint = rgba(0x75, 0x75, 0x75, 0.40 * bk);
         let border = match look.outline.as_str() {
             "none" => None,
             "accent" => {
@@ -1898,7 +1985,6 @@ impl App {
         }
         let th = self.box_theme(b);
         let preferred = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
-        let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
         let lettering = |fg: Color, bg: Color, floor| {
             if light_titles {
                 Color { a: fg.a, ..crate::iconfx::blend_text(bg, fade) }
@@ -1907,10 +1993,7 @@ impl App {
             }
         };
         let title_c = lettering(preferred, header, 4.5);
-        // Header: one centered title, or tabs sized to their titles in the chosen style (with
-        // their colors), and + (add a tab) while the pointer is on the title.
-        let hl = self.header_layout(b);
-        let n = b.tabs.len();
+        // Header: one title, or tabs, and + (add a tab) while the pointer is on the title.
         let editing = self.box_edit.as_ref().filter(|e| e.id == b.id).map(|e| e.tab);
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
         // The title's buttons fade in as its tabs make room for them.
@@ -1920,136 +2003,67 @@ impl App {
             let c = glyph_color(opacity);
             Color { a: c.a * bt, ..c }
         };
-        let btn_rad = crate::app::title_radius(b, 3.0, hl.add.h);
-        let style = self.tab_style_of(b);
+        let btn_rad = crate::app::control_radius(b);
         let (title_tf, title_tf_bold, title_line_h) = self.title_fonts(b);
-        // A search field over the title hides it.
-        let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
         let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(|| accent_on(light));
         let tab_accent = softened(rgba(ar, ag, ab, 1.0));
-        let hover_fill = if light { rgba(0, 0, 0, 0.06) } else { rgba(255, 255, 255, 0.07) };
-        // A tab just opened: its highlight slides over from the previous one, its icons fade in.
-        let ta = self.tab_anim.filter(|(id, _, _)| *id == b.id).map(|(_, from, t0)| (from, ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S)));
-        let slide = |to: Rect| match ta {
-            Some((f, t)) => Rect::new(f.x + (to.x - f.x) * t, to.y, f.w + (to.w - f.w) * t, to.h),
-            None => to,
-        };
-        // One bar, as Windows' segmented control: every tab is a part of it, right beside the next.
-        let bar = style == "windows";
-        let part = |t: Rect| t.inflate(crate::app::TAB_GAP / 2.0);
-        let part_rad = crate::app::title_radius(b, 1.0, 28.0).min(4.0);
-        let part_edge = if light { rgba(0, 0, 0, 0.09) } else { rgba(255, 255, 255, 0.09) };
-        let mut track_bg = header;
-        if n > 1 && bar && !searched_here {
-            if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
-                let all = part(Rect::new(f.x, f.y, l.right() - f.x, f.h));
-                let track = if light { rgba(0, 0, 0, 0.03) } else { rgba(0, 0, 0, 0.10) };
-                track_bg = mix(header, track, track.a);
-                r::fill_round(dc, rf(all), part_rad, track)?;
-                r::stroke_round(dc, rf(all.inflate(-0.5)), part_rad - 0.5, part_edge, 1.0)?;
-            }
-        }
-        if n > 1 && style == "segments" && !searched_here {
-            if let (Some(f), Some(l)) = (hl.tabs.first(), hl.tabs.last()) {
-                let track = if light { rgba(0, 0, 0, 0.06) } else { rgba(0, 0, 0, 0.24) };
-                track_bg = mix(header, track, track.a);
-                r::fill_round(dc, rf(Rect::new(f.x - 2.0, f.y - 2.0, l.right() - f.x + 4.0, f.h + 4.0)), crate::app::title_radius(b, 1.0, f.h + 4.0), track)?;
-            }
-        }
+        let hover_fill = if light { rgba(0, 0, 0, 0.039) } else { rgba(255, 255, 255, 0.059) };
+        // The line under the open tab grows out to its width there, as WinUI's does.
+        let grown = self.tab_anim.filter(|(id, _)| *id == b.id).map_or(1.0, |(_, t0)| ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S));
+        let mid = self.title_mid(b);
         let clear = self.box_is_clear(b) && look.title_bar != TitleBarStyle::Solid;
+        let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);
+        let pointed = hov.and_then(|h| h.1).filter(|_| n > 1 && !on_search);
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
             if editing == Some(i) || searched_here {
                 continue;
             }
             let active = i == b.active_tab || n == 1;
-            let tc = tab.color.filter(|_| n > 1).map(|c| softened(rgba(c.r, c.g, c.b, 1.0)));
-            let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);
-            let hovered = n > 1 && !on_search && hov.map(|h| h.1 == Some(i)).unwrap_or(false);
+            let tc = tab_color(i);
+            let hovered = pointed == Some(i);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
             let dragged = matches!(self.drag, Drag::Tab { id, tab: dt, .. } if id == b.id && dt == i);
-            let mut tab_bg = track_bg;
-            if n > 1 {
-                match style {
-                    "underline" => {
-                        let line = if active { Some(tc.unwrap_or(tab_accent)) } else { tc.map(|c| Color { a: 0.65, ..c }) };
-                        if let Some(c) = line {
-                            let lr = if active { slide(tr) } else { tr };
-                            if active {
-                                tab_bg = mix(tab_bg, c, 0.14);
-                                r::fill_round(dc, rf(lr), btn_rad, Color { a: 0.14, ..c })?;
-                            }
-                            // Clip the same rounded shape for both states. Only the color intensity changes.
-                            r::push_clip(dc, rf(Rect::new(lr.x, lr.bottom() - 2.0, lr.w, 2.0)));
-                            let result = r::fill_round(dc, rf(lr), btn_rad, readable(c, tab_bg, 3.0));
-                            r::pop_clip(dc);
-                            result?;
-                        }
-                    }
-                    "windows" => {
-                        // A tab's color is the line's: short under the others, as under an open app
-                        // in the taskbar.
-                        let line = if active { Some(tc.unwrap_or(tab_accent)) } else { tc.map(|c| Color { a: 0.65, ..c }) };
-                        let at = part(if active { slide(tr) } else { tr });
-                        if active {
-                            let fill = if light { rgba(255, 255, 255, 0.70) } else { rgba(255, 255, 255, 0.08) };
-                            r::fill_round(dc, rf(at), part_rad, fill)?;
-                            r::stroke_round(dc, rf(at.inflate(-0.5)), part_rad - 0.5, part_edge, 1.0)?;
-                            tab_bg = mix(tab_bg, fill, fill.a);
-                        }
-                        if let Some(c) = line {
-                            let w = if active { 16.0_f32 } else { 6.0 }.min(tr.w * 0.5);
-                            let pill = Rect::new(at.x + (at.w - w) / 2.0, at.bottom() - 4.0, w, 3.0);
-                            r::fill_round(dc, rf(pill), 1.5, readable(c, tab_bg, 3.0))?;
-                        }
-                    }
-                    _ => {
-                        let segs = style == "segments";
-                        let neutral = match (segs, light) {
-                            (true, true) => rgba(255, 255, 255, 0.85),
-                            (true, false) => rgba(255, 255, 255, 0.13),
-                            (false, true) => rgba(0, 0, 0, 0.08),
-                            (false, false) => rgba(0, 0, 0, 0.30),
-                        };
-                        let f = if active {
-                            Some(tc.map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).unwrap_or_else(|| {
-                                if st.tab_accent.is_some() { Color { a: 0.24, ..tab_accent } } else { neutral }
-                            }))
-                        } else if let Some(c) = tc {
-                            // A colored tab shows the pointer by deepening its color.
-                            Some(Color { a: 0.30 * bk, ..c })
-                        } else {
-                            None
-                        };
-                        let rad = crate::app::title_radius(b, if segs { 3.0 } else { 2.0 }, tr.h);
-                        if let Some(c) = f {
-                            r::fill_round(dc, rf(if active { slide(tr) } else { tr }), rad, c)?;
-                            tab_bg = mix(tab_bg, c, c.a);
-                        }
-                    }
-                }
+            let filled = active && n > 1 && !line_tabs;
+            let mut tab_bg = if filled { mix(if page { surface } else { header }, open_fill, open_fill.a) } else { header };
+            if let Some(c) = open_color.filter(|_| filled) {
+                tab_bg = mix(tab_bg, c, c.a);
+            }
+            // (Down to the page's line, not over it. Two colors beside each other: a little apart.)
+            let shape = |apart: f32| {
+                let to = if page && joined >= 1.0 { edge_y - 1.0 } else if joined >= 1.0 { edge_y } else { tr.bottom() };
+                let at = Rect::new(tr.x + apart, tr.y, (tr.w - 2.0 * apart).max(0.0), to - tr.y);
+                gfx::tab_beside(fac, at, shape_top, shape_bottom, open_tab.map(|t| (t, shape_top, shape_bottom, foot)))
+            };
+            let apart = if tc.is_some() { 1.0 } else { 0.0 };
+            if let Some(c) = tc.filter(|_| !active && !line_tabs && tr.w > 4.0) {
+                let c = Color { a: 0.30 * bk, ..c };
+                gfx::fill_c(dc, &shape(apart)?, c)?;
+                tab_bg = mix(tab_bg, c, c.a);
             }
             let floor = if active { 4.5 } else { 4.0 };
-            let fg = if active { preferred } else { Color { a: preferred.a * if light_titles { 0.84 } else { 0.68 }, ..preferred } };
-            let mut c = lettering(fg, tab_bg, floor);
-            if hovered {
-                let (rad, tint) = if style == "underline" {
-                    (btn_rad, hover_fill)
-                } else if bar {
-                    // (Within the bar, a little smaller than the part.)
-                    (part_rad - 1.0, if active { Color { a: 0.03, ..hover_fill } } else { hover_fill })
-                } else {
-                    let rad = crate::app::title_radius(b, if style == "segments" { 3.0 } else { 2.0 }, tr.h);
-                    let tint = if active {
-                        rgba(255, 255, 255, if light { 0.18 } else { 0.10 })
-                    } else {
-                        // Raise a colored tab's resting 30% fill to 52% at full hover.
-                        tc.map(|color| Color { a: 0.22 / 0.70, ..color }).unwrap_or(hover_fill)
-                    };
-                    (rad, tint)
-                };
-                let veil = tab_hover(c, tab_bg, tint, floor);
-                r::fill_round(dc, rf(tr), rad, Color { a: veil.a * hf, ..veil })?;
+            // Windows' two shades of text: the open tab (and every one with a line) the full one.
+            let dim = if light_titles { 0.84 } else if light { 0.62 } else { 0.77 };
+            let shade = if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
+            let mut c = lettering(Color { a: preferred.a * shade, ..preferred }, tab_bg, floor);
+            if hovered && !active && !line_tabs && tr.w > 0.0 {
+                // (A colored one shows more of its color: from 30% to 52%.)
+                let veil = tab_hover(c, tab_bg, tc.map(|c| Color { a: 0.22 / 0.70, ..c }).unwrap_or(hover_fill), floor);
+                gfx::fill_c(dc, &shape(apart)?, Color { a: veil.a * hf, ..veil })?;
+            }
+            // A thin line between two tabs, neither open, pointed at nor colored.
+            let plain = |j: usize| j != b.active_tab && pointed != Some(j) && tab_color(j).is_none();
+            if n > 1 && !line_tabs && tr.w > 8.0 && plain(i) && (i + 1 == n || plain(i + 1)) && (i + 1 < n || bt > 0.5) {
+                let div = if light { rgba(0, 0, 0, 0.059 * bk) } else { rgba(255, 255, 255, 0.082 * bk) };
+                let x = ((tr.right() - 1.0) * self.scale).round() / self.scale;
+                r::fill_rect(dc, rf(Rect::new(x, mid - 8.0, 1.0, 16.0)), div)?;
+            }
+            // Underlined: the open tab's line, and a short one in its color under one that has one.
+            let line = if active { Some(tc.unwrap_or(tab_accent)) } else { tc.map(|c| Color { a: 0.65, ..c }) };
+            if let Some(lc) = line.filter(|_| n > 1 && line_tabs) {
+                let w = if active { 4.0 + 12.0 * grown } else { 6.0_f32 }.min(tr.w * 0.5);
+                let y = edge_y - if header_of(b) < 36.0 { 5.0 } else { 7.0 };
+                r::fill_round(dc, rf(Rect::new(tr.x + (tr.w - w) / 2.0, y, w, 3.0)), 1.5, readable(lc, tab_bg, 3.0))?;
             }
             if tr.w < look.title_size + 2.0 {
                 // Very crowded tabs still have a distinct, clickable mark.
@@ -2063,7 +2077,7 @@ impl App {
                 let (ar, ag, ab) = accent_on(light);
                 r::fill_round(dc, rf(Rect::new(tr.right() - 7.0, tr.y + 3.0, 5.0, 5.0)), 2.5, rgba(ar, ag, ab, 1.0))?;
             }
-            let tf = if active && !(bar && n > 1) { &title_tf_bold } else { &title_tf };
+            let tf = if active { &title_tf_bold } else { &title_tf };
             let center = n > 1 || look.align != "left";
             // A folder box's tab in a subfolder says which.
             let mut title = self.tab_label(b, i);
@@ -2079,18 +2093,17 @@ impl App {
             let pad = if compact { 1.0 } else { ((tr.w - whole) / 2.0).floor().clamp(3.0, 8.0) };
             if let Ok(l) = self.gpu.label(tf, &title, (tr.w - 2.0 * pad).floor(), title_line_h, 1, center) {
                 let h = r::text_height(&l);
-                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && clear && !(active && tc.is_some() && style != "underline"));
+                let shadow = light_titles || (c.r + c.g + c.b > 1.5 && clear);
                 if dragged {
                     c.a *= 0.45;
                 }
                 let (visible, masked) = self.privacy_opacity(self.settings.privacy.titles);
-                let text_h = if n > 1 && style == "underline" { tr.h - 2.0 } else { tr.h };
-                let (x, y) = (tr.x + pad, tr.y + (text_h - h) / 2.0);
+                let (x, y) = (tr.x + pad, mid - h / 2.0);
                 if masked > 0.0 {
                     // Privacy mode: the title as a dash per word, where its words would be.
                     let tw = r::text_width(&l).min(tr.w - 2.0 * pad);
                     let x0 = if center { x + (tr.w - 2.0 * pad - tw) / 2.0 } else { x };
-                    self.paint_dashes(dc, &title, x0, tr.y + text_h / 2.0, tw, Color { a: c.a * masked, ..c }, shadow)?;
+                    self.paint_dashes(dc, &title, x0, mid, tw, Color { a: c.a * masked, ..c }, shadow)?;
                 }
                 if visible <= 0.0 {
                     continue;
@@ -2117,19 +2130,15 @@ impl App {
             let back = b.tab_in_sub(b.active_tab);
             let hv = back && self.folder_back_hover == Some(b.id) && matches!(self.drag, Drag::None);
             if hv {
-                r::fill_round(dc, rf(g), 5.0, hover_fill)?;
+                r::fill_round(dc, rf(g), btn_rad, hover_fill)?;
             }
             let (glyph, a) = if back { ("\u{E72B}", if hv { 1.0 } else { 0.85 }) } else { ("\u{E8B7}", 0.6) };
-            if let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, g.w, g.h, 1, true) {
-                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, glyph_color(a))?;
-            }
+            self.title_glyph(dc, glyph, g, glyph_color(a))?;
         }
         let lk = self.locks(b);
         // A locked box shows a lock in its title while the pointer is on it.
         if let Some(a) = self.title_lock_rect(b).filter(|_| bt > 0.01 && editing.is_none()) {
-            if let Ok(l) = self.gpu.label(&self.glyph_tf, "\u{E72E}", a.w, a.h, 1, true) {
-                r::draw_text(dc, &l, a.x, a.y + (a.h - r::text_height(&l)) / 2.0, button(0.6))?;
-            }
+            self.title_glyph(dc, "\u{E72E}", a, button(0.6))?;
         }
         // Roll-up and menu buttons (Settings › Styles › Title-bar buttons), while the pointer is on
         // the title.
@@ -2148,15 +2157,13 @@ impl App {
                     (0, true) => "\u{E70D}",
                     _ => "\u{E712}",
                 };
-                if let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, g.w, g.h, 1, true) {
-                    r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, button(if hv { 0.95 } else { 0.6 }))?;
-                }
+                self.title_glyph(dc, glyph, *g, button(1.0))?;
             }
         }
         // The magnifier: search this box. On hover it opens into a small field saying "Search".
-        if bt > 0.01 && editing.is_none() && !searched_here {
+        if bt > 0.01 && editing.is_none() && !searched_here && self.title_search_rect(b).w > 0.0 {
             let a = self.header_search_rect(b);
-            let e = if a.w > 24.0 { self.search_expand(b.id) } else { 0.0 };
+            let e = if a.w > crate::app::TITLE_BTN.0 { self.search_expand(b.id) } else { 0.0 };
             let search_ink = if light { rgba(0, 0, 0, bt) } else { rgba(255, 255, 255, bt) };
             let hv = self.btn_hover(b.id, 1);
             if e > 0.01 {
@@ -2167,14 +2174,12 @@ impl App {
             } else if hv > 0.0 {
                 r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
             }
-            let g = Rect::new(a.x, a.y, 24.0f32.min(a.w), a.h);
-            if let Ok(l) = self.gpu.label(&self.glyph_tf, "\u{E721}", g.w, g.h, 1, true) {
-                r::draw_text(dc, &l, g.x, g.y + (g.h - r::text_height(&l)) / 2.0, if e > 0.5 { search_ink } else { button(0.6 + 0.35 * hv) })?;
-            }
+            let g = Rect::new(a.x, a.y, crate::app::TITLE_BTN.0.min(a.w), a.h);
+            self.title_glyph(dc, "\u{E721}", g, if e > 0.5 { search_ink } else { button(1.0) })?;
             if e > 0.05 {
-                if let Ok(l) = self.gpu.label(&title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 30.0).max(1.0).round(), title_line_h, 1, false) {
+                if let Ok(l) = self.gpu.label(&title_tf, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::Search), (a.w - 38.0).max(1.0).round(), title_line_h, 1, false) {
                     r::push_clip(dc, rf(a));
-                    r::draw_text(dc, &l, a.x + 26.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: 0.72 * e * bt, ..search_ink })?;
+                    r::draw_text(dc, &l, a.x + 32.0, a.y + (a.h - r::text_height(&l)) / 2.0, Color { a: 0.72 * e * bt, ..search_ink })?;
                     r::pop_clip(dc);
                 }
             }
@@ -2188,11 +2193,7 @@ impl App {
             if hv > 0.0 {
                 r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
             }
-            let c = button(0.7 + 0.3 * hv);
-            let (cx, cy) = ((a.x + a.w / 2.0).round(), (a.y + a.h / 2.0).round());
-            // A one-pixel stroke centered on an integer lands half on each row.
-            r::fill_rect(dc, rf(Rect::new(cx - 5.0, cy - 1.0, 10.0, 2.0)), c)?;
-            r::fill_rect(dc, rf(Rect::new(cx - 1.0, cy - 5.0, 2.0, 10.0)), c)?;
+            self.title_glyph(dc, "\u{E710}", a, button(1.0))?;
         }
         if header_layer {
             r::pop_layer(dc);
@@ -2214,7 +2215,7 @@ impl App {
         let vis = Rect::new(rect.x, rect.y + top, rect.w, (rect.bottom() - rect.y - top - 2.0).max(0.0));
         let fade = if open { 1.0 } else { o };
         r::push_clip(dc, rf(vis));
-        let a = ta.map(|(_, t)| t).unwrap_or(1.0) * fade;
+        let a = grown * fade;
         let shadow = (!light && self.box_is_clear(b)) || self.blends_labels(b);
         r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a))?;
         r::pop_clip(dc);
@@ -2320,6 +2321,15 @@ impl App {
         let sep = if light { rgba(0, 0, 0, 0.08) } else { rgba(255, 255, 255, 0.08) };
         r::fill_rect(dc, rf(Rect::new(g.x + 10.0, g.y + header_h() - 1.0, g.w - 20.0, 1.0)), sep)?;
         Ok(())
+    }
+
+    /// A 12 px icon in the middle of `r` (a title button), by its ink: on whole pixels, so that its thin
+    /// lines stay sharp.
+    fn title_glyph(&self, dc: &Dc, glyph: &str, r: Rect, c: Color) -> r::R<()> {
+        let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, 24.0, 24.0, 0, true) else { return Ok(()) };
+        let ink = r::ink_rect(&l).unwrap_or(RectF { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 });
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        r::draw_text(dc, &l, snap(r.x + (r.w - ink.left - ink.right) / 2.0), snap(r.y + (r.h - ink.top - ink.bottom) / 2.0), c)
     }
 
     /// A name being edited in place (box title or icon name): a Windows 11 text box, focused —

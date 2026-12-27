@@ -291,14 +291,18 @@ impl App {
             profile: Some((e.profile.clone(), profile_now)).filter(|(o, n)| !o.is_empty() && !n.is_empty() && !o.eq_ignore_ascii_case(n)),
         };
         log::info!("import {} (from {}, {}): {} of {} icons matched by name", path.display(), e.app, e.exported, remap.keys.len(), e.items.len());
-        let layout: MonitorLayout = match serde_json::from_value(remap.value(e.layout)) {
+        let mut layout: MonitorLayout = match serde_json::from_value(remap.value(e.layout)) {
             Ok(l) => l,
             Err(err) => {
                 log::warn!("import layout: {err}");
                 return self.info_dialog(t(self.lang, S::ImportPickTitle), t(self.lang, S::ImportBad));
             }
         };
+        // (Exported before boxes had Windows' look: as when updating.)
+        layout.windows_look();
+        layout.make_room_for_titles(&self.grid, self.work);
         let mut settings: Settings = serde_json::from_value(e.settings).unwrap_or_else(|_| self.settings.clone());
+        settings.windows_look();
         // (This PC's own: Deskboxes is on here.)
         settings.enabled = self.settings.enabled;
         settings.telemetry = self.settings.telemetry.clone();
@@ -324,7 +328,9 @@ impl App {
                 names.insert(id.clone(), n.clone());
             }
             match serde_json::from_value::<MonitorLayout>(remap.value(v)) {
-                Ok(m) => {
+                Ok(mut m) => {
+                    m.windows_look();
+                    m.make_room_for_titles(&self.grid, self.work);
                     let _ = std::fs::create_dir_all(&dir);
                     if let Err(err) = persist::save_layout(&dir, &id, &m) {
                         log::warn!("import saved layout {id}: {err}");

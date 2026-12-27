@@ -1638,7 +1638,7 @@ mod tests {
             let inherited = &layout.boxes[0];
             assert_eq!(inherited.style, settings.default_style);
             assert_eq!(inherited.style.material, Material::Mica);
-            assert_eq!(inherited.style.blur, BoxStyle::default().blur);
+            assert_eq!(inherited.style.blur, 60.0);
             assert!(inherited.style.opacity < 1.0);
             assert_eq!(inherited.tabs[0].color, tint);
             assert_eq!(layout.boxes[1].style, custom);
@@ -1648,7 +1648,7 @@ mod tests {
     #[test]
     fn edge_roll_override_is_local_persistent_and_reversible() {
         let mut l = MonitorLayout::default();
-        l.roll = crate::model::RollCtx { edges: true, work: Rect::new(0.0, 0.0, 800.0, 600.0), header: 30.0, keep_out: Rect::default() };
+        l.roll = crate::model::RollCtx { edges: true, work: Rect::new(0.0, 0.0, 800.0, 600.0), header: 30.0, title: (12.0, false), keep_out: Rect::default() };
         for y in [0.0, 400.0] {
             create_box(&mut l, Rect::new(50.0, y, 250.0, 200.0), "B", BoxStyle::default());
         }
@@ -1680,7 +1680,7 @@ mod tests {
         let work = Rect::new(0.0, 0.0, 750.0, 980.0);
         let g = Grid::new(work, 75.0, 98.0);
         let mut l = MonitorLayout::default();
-        l.roll = crate::model::RollCtx { edges: true, work, header: 30.0, keep_out: Rect::default() };
+        l.roll = crate::model::RollCtx { edges: true, work, header: 30.0, title: (12.0, false), keep_out: Rect::default() };
         let ks = keys(1);
         reconcile(&mut l, &ks, &g);
         // Docked at the top: only its title bar (row 0) is kept clear.

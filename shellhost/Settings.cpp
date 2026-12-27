@@ -2188,7 +2188,7 @@ namespace dbx
         }
 
         struct TabChoice { const wchar_t* id; const wchar_t* label; };
-        constexpr TabChoice kTabChoices[] = { { L"pills", L"tabPills" }, { L"underline", L"tabUnderline" }, { L"segments", L"tabSegments" }, { L"windows", L"tabWindows" } };
+        constexpr TabChoice kTabChoices[] = { { L"windows", L"tabWindows" }, { L"underline", L"tabUnderline" } };
 
         std::wstring TabTile(TabChoice t)
         {
@@ -2213,17 +2213,26 @@ namespace dbx
             for (int i = 0; i < 2; ++i)
             {
                 auto n = std::to_wstring(i);
+                // (As the desktop draws one: the page under the title, and the open tab a part of it. The
+                // title's two parts beside the tab have a round corner there, the tab has two feet.)
+                const std::wstring glyphs = L"FontFamily=\"Segoe Fluent Icons, Segoe MDL2 Assets\" FontSize=\"12\" VerticalAlignment=\"Center\"";
                 x += L"<Grid Grid.Column=\"" + n + L"\" VerticalAlignment=\"Center\">" + Frost(L"SampleFrost" + n, L"8") + L"<Border x:Name=\"SampleBox" + n + L"\"><Grid><Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
-                     L"<Border x:Name=\"SampleBand" + n + L"\" Padding=\"6,0\"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>";
+                     L"<Border Grid.Row=\"1\" x:Name=\"SamplePage" + n + L"\"/><Grid x:Name=\"SampleBand" + n + L"\">";
                 if (!i)
-                    x += L"<TextBlock x:Name=\"SampleSingle\" Margin=\"6,0\" TextTrimming=\"CharacterEllipsis\" VerticalAlignment=\"Center\" Text=\"" + Str(L"boxPreviewTitle") + L"\"/>";
+                    x += L"<Border x:Name=\"SampleSegS\"><Grid><TextBlock x:Name=\"SampleSingle\" Margin=\"15,0,60,0\" TextTrimming=\"CharacterEllipsis\" VerticalAlignment=\"Center\" Text=\"" + Str(L"boxPreviewTitle") + L"\"/>"
+                         L"<TextBlock x:Name=\"SampleButtons0\" HorizontalAlignment=\"Right\" Margin=\"0,0,14,0\" " + glyphs + L"/></Grid></Border>";
                 else
-                    x += L"<Viewbox StretchDirection=\"DownOnly\" HorizontalAlignment=\"Left\"><Border x:Name=\"SampleTrack\" Padding=\"2\"><StackPanel Orientation=\"Horizontal\" Spacing=\"2\">"
-                         L"<Border x:Name=\"SampleFill\"><Grid><TextBlock x:Name=\"SampleActive\" Margin=\"9,2\" Text=\"" + Str(L"previewTab1") + L"\"/>"
-                         L"<Border x:Name=\"SampleIndicator\" Height=\"2\" VerticalAlignment=\"Bottom\"/></Grid></Border>"
-                         L"<TextBlock x:Name=\"SampleOther\" Margin=\"8,0\" Opacity=\"0.74\" VerticalAlignment=\"Center\" Text=\"" + Str(L"previewTab2") + L"\"/></StackPanel></Border></Viewbox>";
-                x += L"<TextBlock Grid.Column=\"1\" x:Name=\"SampleButtons" + n + L"\" FontFamily=\"Segoe Fluent Icons, Segoe MDL2 Assets\" FontSize=\"11\" Opacity=\"0.75\" Margin=\"4,0\" VerticalAlignment=\"Center\"/>";
-                x += L"</Grid></Border><Viewbox Grid.Row=\"1\" Margin=\"8,14,8,14\" StretchDirection=\"DownOnly\"><StackPanel Orientation=\"Horizontal\" Spacing=\"6\">";
+                    x += L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition x:Name=\"SampleTabCol\" Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+                         L"<Border x:Name=\"SampleSegA\" Width=\"8\"/>"
+                         L"<Border Grid.Column=\"2\" x:Name=\"SampleSegB\"><Grid x:Name=\"SampleRest\"><StackPanel x:Name=\"SampleOthers\" Orientation=\"Horizontal\"><TextBlock x:Name=\"SampleOther\" VerticalAlignment=\"Center\" Text=\"" + Str(L"previewTab2") + L"\"/>"
+                         L"<TextBlock x:Name=\"SamplePlus\" Text=\"&#xE710;\" Margin=\"10,0,0,0\" " + glyphs + L"/></StackPanel>"
+                         L"<TextBlock x:Name=\"SampleButtons1\" HorizontalAlignment=\"Right\" Margin=\"0,0,14,0\" " + glyphs + L"/></Grid></Border>"
+                         L"<Border x:Name=\"SampleUnderTab\" Grid.Column=\"1\"/>"
+                         L"<Border Grid.Column=\"1\" x:Name=\"SampleFill\"><TextBlock x:Name=\"SampleActive\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\" Text=\"" + Str(L"previewTab1") + L"\"/></Border>"
+                         L"<Border Grid.Column=\"1\" x:Name=\"SampleIndicator\" Width=\"16\" Height=\"3\" CornerRadius=\"1.5\" VerticalAlignment=\"Bottom\"/>"
+                         L"<Path Grid.Column=\"1\" x:Name=\"SampleFootA\" Data=\"M0,4 A4,4 0 0 0 4,0 L4,4 Z\" Width=\"4\" Height=\"4\" Margin=\"-4,0,0,0\" HorizontalAlignment=\"Left\" VerticalAlignment=\"Bottom\"/>"
+                         L"<Path Grid.Column=\"1\" x:Name=\"SampleFootB\" Data=\"M4,4 A4,4 0 0 1 0,0 L0,4 Z\" Width=\"4\" Height=\"4\" Margin=\"0,0,-4,0\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Bottom\"/>";
+                x += L"</Grid><Viewbox Grid.Row=\"1\" Margin=\"8,14,8,14\" StretchDirection=\"DownOnly\"><StackPanel Orientation=\"Horizontal\" Spacing=\"6\">";
                 for (int j = 0; j < 3; j++)
                     x += L"<StackPanel Width=\"68\" Spacing=\"5\">" + SelIcon((i ? 2 : 0) + j, 40, L"") + L"<TextBlock x:Name=\"SampleName" + n + std::to_wstring(j) + L"\" FontSize=\"12\" TextAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" Text=\"" +
                          Str((L"selS" + std::to_wstring((i ? 2 : 0) + j + 1)).c_str()) + L"\"/></StackPanel>";
@@ -2250,7 +2259,7 @@ namespace dbx
             Appearance layout;
             auto& x = layout.rows;
             layout.Customize(L"BsLookSurface", L"&#xE71A;", L"bsBorderGroup");
-            std::wstring ol = lk.GetNamedString(L"outline", L"").c_str(), bar = lk.GetNamedString(L"titleBar", L"band").c_str();
+            std::wstring ol = lk.GetNamedString(L"outline", L"").c_str(), bar = lk.GetNamedString(L"titleBar", L"page").c_str();
             x += Card(L"&#xE71A;", Str(L"corners"), L"", NumSlider(L"BsRadius", lk.GetNamedNumber(L"radius", 8), 0, 20, 1, L"px", def(L"radius", 8)));
             x += Card(L"&#xE739;", Str(L"outline"), L"", OutlineBox(L"BsOutline", ol));
             {
@@ -2259,20 +2268,22 @@ namespace dbx
             }
             layout.Customize(L"BsLookTitles", L"&#xE8E9;", L"boxTitleGroup");
             x += Card(L"&#xE737;", Str(L"titleBar"), Str(L"titleBarDesc"),
-                      Combo(L"BsBar", bar, { { L"band", Str(L"barBand") }, { L"solid", Str(L"barSolid") }, { L"clear", Str(L"barClear") } }));
+                      Combo(L"BsBar", bar, { { L"page", Str(L"barPage") }, { L"band", Str(L"barBand") }, { L"solid", Str(L"barSolid") }, { L"clear", Str(L"barClear") } }));
             {
                 Need need(bar != L"band", NeedPick(L"titleBar", Str(L"barBand")));
                 x += Card(L"&#xE706;", Str(L"bandStrength"), L"", Percent(L"BsBand", lk.GetNamedNumber(L"band", 0.22), def(L"band", 0.22), 0, 60, 1));
             }
             if (!multi)
-                x += Card(L"&#xE8E3;", Str(L"titleAlign"), L"", Combo(L"BsAlign", lk.GetNamedString(L"align", L"center").c_str(), { { L"center", Str(L"alignCenter") }, { L"left", Str(L"alignLeft") } }));
-            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"), NumSlider(L"BsTitleSize", lk.GetNamedNumber(L"titleSize", 13), 10, 22, 1, L"px", def(L"titleSize", 13)));
+                x += Card(L"&#xE8E3;", Str(L"titleAlign"), L"", Combo(L"BsAlign", lk.GetNamedString(L"align", L"left").c_str(), { { L"center", Str(L"alignCenter") }, { L"left", Str(L"alignLeft") } }));
+            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"), NumSlider(L"BsTitleSize", lk.GetNamedNumber(L"titleSize", 12), 10, 22, 1, L"px", def(L"titleSize", 12)));
+            x += Card(L"&#xE73F;", Str(L"compactTitle"), L"", Toggle(L"BsCompact", lk.GetNamedBoolean(L"compact", false)));
             x += Card(L"&#xE8D2;", Str(L"titleFont"), L"", FontBox(L"BsTitleFont", lk.GetNamedString(L"titleFont", L"").c_str()));
             x += Card(L"&#xE8DD;", Str(L"titleWeight"), L"",
                       Combo(L"BsTitleWeight", lk.GetNamedString(L"titleWeight", L"semibold").c_str(), { { L"light", Str(L"weightLight") }, { L"normal", Str(L"weightNormal") }, { L"semibold", Str(L"weightSemibold") }, { L"bold", Str(L"weightBold") } }));
             if (multi)
                 x += Card(L"&#xE8F1;", Str(L"tabStyle"), L"",
-                          Combo(L"BsTabStyle", lk.GetNamedString(L"tabStyle", L"pills").c_str(), { { L"pills", Str(L"tabPills") }, { L"underline", Str(L"tabUnderline") }, { L"segments", Str(L"tabSegments") }, { L"windows", Str(L"tabWindows") } }));
+                          Combo(L"BsTabStyle", lk.GetNamedString(L"tabStyle", L"windows").c_str(), { { L"windows", Str(L"tabWindows") }, { L"underline", Str(L"tabUnderline") } })) +
+                     Card(L"&#xE740;", Str(L"tabFill"), L"", Toggle(L"BsTabFill", lk.GetNamedBoolean(L"tabFill", false)));
             layout.Customize(L"BsLookControls", L"&#xE712;", L"boxControlsGroup");
             x += Card(L"&#xE712;", Str(L"titleButtons"), Str(L"titleButtonsDesc"), Toggle(L"BsTitleButtons", lk.GetNamedBoolean(L"titleButtons", false)));
             x += Card(L"&#xE710;", Str(L"buttonsAlways"), Str(L"buttonsAlwaysDesc"), Toggle(L"BsButtonsAlways", lk.GetNamedBoolean(L"buttonsAlways", true)));
@@ -2284,7 +2295,7 @@ namespace dbx
         std::wstring PageLook()
         {
             auto lk = g.data.GetNamedObject(L"look", JsonObject()), def = g.data.GetNamedObject(L"default", JsonObject());
-            std::wstring bar = lk.GetNamedString(L"titleBar", L"band").c_str(), align = lk.GetNamedString(L"align", L"center").c_str();
+            std::wstring bar = lk.GetNamedString(L"titleBar", L"page").c_str(), align = lk.GetNamedString(L"align", L"left").c_str();
             Appearance layout;
             auto& x = layout.rows;
             x = BoxPreview() + Section(Str(L"lookStyle"));
@@ -2295,7 +2306,8 @@ namespace dbx
             x += Section(Str(L"tabStyle"));
             tiles.clear();
             for (auto t : kTabChoices) tiles.push_back(TabTile(t));
-            x += TileGrid(tiles, 4, 134);
+            x += TileGrid(tiles, 3, 125);
+            x += Card(L"&#xE740;", Str(L"tabFill"), L"", Toggle(L"TabFill", g.data.GetNamedObject(L"tabs", JsonObject()).GetNamedBoolean(L"fill", false)));
             layout.Customize(L"LookSurface", L"&#xE71A;", L"boxSurfaceGroup");
             std::wstring ol = lk.GetNamedString(L"outline", L"").c_str();
             const bool glass = def.GetNamedString(L"material", L"") == L"custom";
@@ -2310,13 +2322,14 @@ namespace dbx
             }
             layout.Customize(L"LookTitles", L"&#xE8E9;", L"boxTitleGroup");
             x += Card(L"&#xE737;", Str(L"titleBar"), Str(L"titleBarDesc"),
-                      Combo(L"LookBar", bar, { { L"band", Str(L"barBand") }, { L"solid", Str(L"barSolid") }, { L"clear", Str(L"barClear") } }));
+                      Combo(L"LookBar", bar, { { L"page", Str(L"barPage") }, { L"band", Str(L"barBand") }, { L"solid", Str(L"barSolid") }, { L"clear", Str(L"barClear") } }));
             {
                 Need need(bar != L"band", NeedPick(L"titleBar", Str(L"barBand")));
                 x += Card(L"&#xE706;", Str(L"bandStrength"), L"", Percent(L"LookBand", lk.GetNamedNumber(L"band", 0.22), Def(L"look", L"band", 0.22), 0, 60, 1));
             }
             x += Card(L"&#xE8E3;", Str(L"titleAlign"), Str(L"titleAlignDesc"), Combo(L"LookAlign", align, { { L"center", Str(L"alignCenter") }, { L"left", Str(L"alignLeft") } }));
-            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"), NumSlider(L"LookSize", lk.GetNamedNumber(L"titleSize", 13), 10, 22, 1, L"px", Def(L"look", L"titleSize", 13)));
+            x += Card(L"&#xE8E9;", Str(L"titleSize"), Str(L"titleSizeDesc"), NumSlider(L"LookSize", lk.GetNamedNumber(L"titleSize", 12), 10, 22, 1, L"px", Def(L"look", L"titleSize", 12)));
+            x += Card(L"&#xE73F;", Str(L"compactTitle"), L"", Toggle(L"CompactTitle", lk.GetNamedBoolean(L"compact", false)));
             std::wstring font = lk.GetNamedString(L"titleFont", L"").c_str(), weight = lk.GetNamedString(L"titleWeight", L"semibold").c_str();
             x += Card(L"&#xE8D2;", Str(L"titleFont"), L"", FontBox(L"LookFont", font));
             x += Card(L"&#xE8DD;", Str(L"titleWeight"), L"",
@@ -5473,8 +5486,9 @@ namespace dbx
             auto root = g.lookRoot.get();
             if (!root) return;
             auto lk = g.data.GetNamedObject(L"look", JsonObject()), def = g.data.GetNamedObject(L"default", JsonObject());
-            auto tabs = g.data.GetNamedObject(L"tabs", JsonObject()).GetNamedString(L"style", L"pills");
-            auto bar = lk.GetNamedString(L"titleBar", L"band");
+            auto tabData = g.data.GetNamedObject(L"tabs", JsonObject());
+            auto tabs = tabData.GetNamedString(L"style", L"windows");
+            auto bar = lk.GetNamedString(L"titleBar", L"page");
             std::wstring bg = def.GetNamedString(L"color", L"").c_str(), fg = def.GetNamedString(L"title", L"").c_str();
             std::wstring accent = lk.GetNamedString(L"tabAccent", L"").c_str(), outline = lk.GetNamedString(L"outline", L"").c_str();
             if (!IsHex(bg)) bg = lk.GetNamedBoolean(L"light", false) ? L"#F3F3F3" : L"#202020";
@@ -5494,12 +5508,20 @@ namespace dbx
             }
             auto brush = [](std::wstring const& hex) { return mux::Media::SolidColorBrush(ArgbColor(hex)); };
             std::wstring edge = outline == L"accent" ? accent : outline == L"box" ? bg : outline == L"black" ? L"#000000" :
-                                outline == L"white" ? L"#FFFFFF" : IsHex(outline) ? outline : light ? L"#30000000" : L"#30FFFFFF";
+                                outline == L"white" ? L"#FFFFFF" : IsHex(outline) ? outline : L"#66757575";
             double width = outline == L"none" ? 0 : lk.GetNamedNumber(L"outlineW", 1);
-            double radius = lk.GetNamedNumber(L"radius", 8), size = lk.GetNamedNumber(L"titleSize", 13);
+            double radius = lk.GetNamedNumber(L"radius", 8), size = lk.GetNamedNumber(L"titleSize", 12);
             auto clear = brush(L"#00000000");
+            const bool own = IsHex(def.GetNamedString(L"color", L"").c_str()), flat = tabs == L"underline";
             auto band = bar == L"clear" ? clear : bar == L"solid" ? brush(Argb(0.85, bg.c_str() + 1)) :
-                        brush(Argb(lk.GetNamedNumber(L"band", 0.22) * (light ? 0.45 : 1.0), L"000000"));
+                        bar == L"band" ? brush(Argb(lk.GetNamedNumber(L"band", 0.22) * (light ? 0.45 : 1.0), L"000000")) :
+                        own && !flat ? brush(Argb(light ? 0.07 : 0.16, L"000000")) : clear;
+            // The page under the title, a little lighter (a box with a color keeps that), and its line.
+            bool page = bar == L"page";
+            auto layer = page && !own ? brush(Argb(light ? 0.50 : 0.036, L"FFFFFF")) : clear;
+            auto line1 = page && !flat ? brush(Argb(light ? 0.059 : 0.16, L"000000")) : clear;
+            bool compact = lk.GetNamedBoolean(L"compact", false), fill = tabData.GetNamedBoolean(L"fill", false), pill = bar == L"clear";
+            double high = std::round(size + (compact ? 20 : 28));
             auto glass = brush(Argb(alpha, bg.c_str() + 1));
             // (Windows' own blur in a window has one strength: less of it shows for less.)
             double frost = std::clamp(def.GetNamedNumber(L"blur", 60) / 24, 0.0, 1.0);
@@ -5521,18 +5543,41 @@ namespace dbx
                 }
                 for (int j = 0; j < 3; j++)
                     if (auto t = Find<muxc::TextBlock>(root, L"SampleName" + n + std::to_wstring(j))) t.Foreground(text);
+                bool shown = lk.GetNamedBoolean(L"buttonsAlways", true), more = lk.GetNamedBoolean(L"titleButtons", false);
                 if (auto buttons = Find<muxc::TextBlock>(root, L"SampleButtons" + n))
                 {
                     buttons.Foreground(text);
-                    buttons.Visibility(lk.GetNamedBoolean(L"buttonsAlways", true) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-                    buttons.Text(lk.GetNamedBoolean(L"titleButtons", false) ? L"\uE721  \uE70E  \uE712  \uE710" : L"\uE721  \uE710");
+                    buttons.Visibility(shown ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+                    std::wstring marks = more ? L"\uE721  \uE70E  \uE712" : L"\uE721";
+                    buttons.Text(winrt::hstring(i ? marks : marks + L"  \uE710"));
                 }
-                if (auto h = Find<muxc::Border>(root, L"SampleBand" + n))
+                if (auto plus = i ? Find<muxc::TextBlock>(root, L"SamplePlus") : nullptr)
                 {
-                    double r = std::max(0.0, radius - width);
-                    h.CornerRadius({ r, r, 0, 0 });
-                    h.Height(std::round(size * 2.3));
-                    h.Background(band);
+                    plus.Foreground(text);
+                    plus.Visibility(shown ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+                }
+                double r = std::max(0.0, radius - width);
+                if (auto h = Find<muxc::Grid>(root, L"SampleBand" + n)) h.Height(high);
+                if (auto p = Find<muxc::Border>(root, L"SamplePage" + n))
+                {
+                    p.Background(layer);
+                    p.CornerRadius({ 0, 0, r, r });
+                }
+                double foot = i && !flat && !pill ? std::min(radius, 4.0) : 0;
+                auto part = [&](const wchar_t* name, mux::CornerRadius corners)
+                {
+                    auto s = Find<muxc::Border>(root, name);
+                    if (!s) return;
+                    s.Background(i && flat && page ? layer : band);
+                    s.CornerRadius(corners);
+                    s.BorderBrush(i ? line1 : page ? brush(Argb(light ? 0.059 : 0.16, L"000000")) : clear);
+                    s.BorderThickness({ 0, 0, 0, page && !(i && flat) ? 1.0 : 0.0 });
+                };
+                if (!i) part(L"SampleSegS", { r, r, 0, 0 });
+                else
+                {
+                    part(L"SampleSegA", { r, 0, foot, 0 });
+                    part(L"SampleSegB", { 0, r, 0, foot });
                 }
             }
             auto family = lk.GetNamedString(L"titleFont", L""), weight = lk.GetNamedString(L"titleWeight", L"semibold");
@@ -5544,38 +5589,47 @@ namespace dbx
                     t.FontSize(size);
                     t.Foreground(text);
                     int w = weight == L"light" ? 300 : weight == L"bold" ? 700 : weight == L"normal" ? 400 : 600;
-                    if (std::wstring_view(name) == L"SampleOther" || (std::wstring_view(name) == L"SampleActive" && tabs == L"windows")) w = w >= 600 ? 400 : 300;
+                    bool other = std::wstring_view(name) == L"SampleOther", single = std::wstring_view(name) == L"SampleSingle";
+                    // (Underlined: larger letters, none heavier.)
+                    if (!single && flat) { t.FontSize(size + 2); w = std::min(w, 400); }
+                    else if (other) w = w >= 600 ? 400 : 300;
                     t.FontWeight({ (uint16_t)w });
-                    if (std::wstring_view(name) == L"SampleActive")
-                        t.Margin(tabs == L"underline" ? mux::Thickness{ 9, 1, 9, 3 } : tabs == L"windows" ? mux::Thickness{ 11, 4, 11, 4 } : mux::Thickness{ 9, 2, 9, 2 });
-                    if (std::wstring_view(name) == L"SampleOther")
-                        t.Margin({ 8, 0, 8, tabs == L"underline" ? 2.0 : 0.0 });
-                    if (std::wstring_view(name) == L"SampleSingle")
-                        t.HorizontalAlignment(lk.GetNamedString(L"align", L"center") == L"left" ? mux::HorizontalAlignment::Left : mux::HorizontalAlignment::Center);
+                    if (other) t.Opacity(flat ? 1.0 : 0.77);
+                    if (!single) t.Margin(flat ? mux::Thickness{ other ? 12.0 : 8.0, 0, 12, 2 } : mux::Thickness{ 9, 0, 9, 0 });
+                    if (single) t.HorizontalAlignment(lk.GetNamedString(L"align", L"left") == L"left" ? mux::HorizontalAlignment::Left : mux::HorizontalAlignment::Center);
                 }
-            bool seg = tabs == L"segments", line = tabs == L"underline", win = tabs == L"windows";
-            if (auto t = Find<muxc::Border>(root, L"SampleTrack"))
-            {
-                t.Background(seg ? brush(light ? L"#10000000" : L"#3D000000") : win ? brush(light ? L"#08000000" : L"#1A000000") : clear);
-                t.BorderBrush(win ? brush(light ? L"#17000000" : L"#17FFFFFF") : clear);
-                t.BorderThickness(mux::ThicknessHelper::FromUniformLength(win ? 1 : 0));
-                t.Padding(mux::ThicknessHelper::FromUniformLength(win ? 0 : 2));
-                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::clamp(radius - 1, 0.0, win ? 4.0 : size)));
-            }
+            const double top = compact ? 4 : 8, pillTop = compact ? 4 : 6;
             if (auto t = Find<muxc::Border>(root, L"SampleFill"))
             {
-                auto neutral = seg ? (light ? L"#D9FFFFFF" : L"#21FFFFFF") : (light ? L"#14000000" : L"#4D000000");
-                if (win) neutral = light ? L"#B3FFFFFF" : L"#14FFFFFF";
-                t.Background(line || (colored && !win) ? brush(Argb(line ? 0.14 : 0.24, lineRgb.c_str() + 1)) : brush(neutral));
-                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(std::clamp(radius - (seg || line ? 3 : win ? 1 : 2), 0.0, win ? 4.0 : size)));
+                t.Margin({ 0, flat ? 0.0 : pill ? pillTop : top, 0, pill && !flat ? pillTop : 0.0 });
+                t.Background(flat ? clear : colored ? brush(Argb(0.24, accent.c_str() + 1)) : pill ? brush(Argb(light ? 0.70 : 0.075, L"FFFFFF")) : layer);
+                double at = std::min(radius, pill ? 6.0 : 8.0);
+                t.CornerRadius(pill ? mux::CornerRadius{ at, at, at, at } : mux::CornerRadius{ at, at, 0, 0 });
+                t.BorderBrush(page || pill ? brush(Argb(light ? 0.059 : 0.16, L"000000")) : clear);
+                t.BorderThickness(flat ? mux::Thickness{ 0, 0, 0, 0 } : mux::Thickness{ 1, 1, 1, pill ? 1.0 : 0.0 });
             }
+            // Around the tab, where the title has its color too: the tab's place up to its top.
+            if (auto t = Find<muxc::Border>(root, L"SampleUnderTab"))
+            {
+                t.Background(flat && page ? layer : band);
+                t.VerticalAlignment(flat ? mux::VerticalAlignment::Stretch : mux::VerticalAlignment::Top);
+                t.Height(flat || pill ? std::numeric_limits<double>::quiet_NaN() : top);
+            }
+            for (auto name : { L"SampleFootA", L"SampleFootB" })
+                if (auto t = Find<mux::Shapes::Path>(root, name))
+                {
+                    t.Fill(layer);
+                    t.Visibility(flat || pill || radius < 1 ? mux::Visibility::Collapsed : mux::Visibility::Visible);
+                }
             if (auto t = Find<muxc::Border>(root, L"SampleIndicator"))
             {
-                t.Background(line || win ? brush(lineRgb) : clear);
-                t.Width(win ? 16 : std::numeric_limits<double>::quiet_NaN());
-                t.Height(win ? 3 : 2);
-                t.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(win ? 1.5 : 0));
+                t.Background(flat ? brush(lineRgb) : clear);
+                t.Margin({ 0, 0, 0, compact ? 2.0 : 4.0 });
             }
+            if (auto t = Find<muxc::Grid>(root, L"SampleBand1"); t && t.ColumnDefinitions().Size() > 1)
+                t.ColumnDefinitions().GetAt(1).Width(fill ? mux::GridLength{ 1, mux::GridUnitType::Star } : mux::GridLength{ 1, mux::GridUnitType::Auto });
+            if (auto t = Find<muxc::StackPanel>(root, L"SampleOthers"))
+                t.HorizontalAlignment(fill ? mux::HorizontalAlignment::Center : mux::HorizontalAlignment::Left);
             for (auto choice : kTabChoices)
                 if (auto b = Find<muxc::Button>(root, std::wstring(L"TabPick_") + choice.id)) MarkTile(b, tabs == choice.id);
         }
@@ -6796,7 +6850,7 @@ namespace dbx
             num(L"BsTitleSize", L"titleSize", 1);
             for (auto const& [name, key] : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{ { L"BsOutline", L"outline" }, { L"BsTabStyle", L"tabStyle" }, { L"BsBar", L"titleBar" }, { L"BsAlign", L"align" }, { L"BsTitleFont", L"titleFont" }, { L"BsTitleWeight", L"titleWeight" } })
                 OnCombo(root, name, [=](std::wstring v) { if (!g.wiring) send(key, JsonValue::CreateStringValue(v)); });
-            for (auto const& [name, key] : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{ { L"BsTitleButtons", L"look.titleButtons" }, { L"BsButtonsAlways", L"look.buttonsAlways" }, { L"BsTitlesHover", L"look.titlesHover" }, { L"BsScrollHover", L"look.scrollHover" } })
+            for (auto const& [name, key] : std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{ { L"BsCompact", L"look.compact" }, { L"BsTabFill", L"look.tabFill" }, { L"BsTitleButtons", L"look.titleButtons" }, { L"BsButtonsAlways", L"look.buttonsAlways" }, { L"BsTitlesHover", L"look.titlesHover" }, { L"BsScrollHover", L"look.scrollHover" } })
                 OnToggle(root, name, L"box", key, id);
             if (auto b = Find<muxc::Button>(root, L"BsLookReset")) b.Click(Here([id](auto&&, auto&&) { Send(L"box", id, L"look.reset", JsonValue::CreateBooleanValue(true), false); }));
             RememberGroups(root, { L"BsLookSurface", L"BsLookTitles", L"BsLookControls" });
@@ -7632,6 +7686,8 @@ namespace dbx
                 combo(L"LookWeight", L"titleWeight");
                 combo(L"LookOutline", L"outline");
                 OnToggle(root, L"TitlesHover", L"look", L"titlesHover");
+                OnToggle(root, L"CompactTitle", L"look", L"compact");
+                OnToggle(root, L"TabFill", L"tabs", L"fill");
                 OnToggle(root, L"TitleButtons", L"look", L"titleButtons");
                 OnToggle(root, L"ButtonsAlways", L"look", L"buttonsAlways");
                 OnToggle(root, L"ScrollHover", L"look", L"scrollHover");

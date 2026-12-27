@@ -53,6 +53,7 @@ pub const SELECT_PRESETS: &[SelectPreset] = &[
     SelectPreset { id: "modern", color: "", hover_color: "same", radius: 8.0, hover: BASE_HOVER, strength: BASE_STRENGTH, outline: "none", outline_w: 1.0, anim: "fade", drop: true, brighten: true },
     SelectPreset { id: "accent", color: "accent", hover_color: "same", radius: 8.0, hover: 0.28, strength: 0.55, outline: "selected", outline_w: 1.0, anim: "fade", drop: true, brighten: true },
     SelectPreset { id: "outline", color: "accent", hover_color: "same", radius: 8.0, hover: 0.04, strength: 0.12, outline: "always", outline_w: 1.5, anim: "fade", drop: true, brighten: true },
+    SelectPreset { id: "frame", color: "accent", hover_color: "", radius: 4.0, hover: 0.06, strength: 0.06, outline: "selected", outline_w: 2.0, anim: "fade", drop: true, brighten: true },
     SelectPreset { id: "lift", color: "accent", hover_color: "", radius: 12.0, hover: 0.10, strength: 0.40, outline: "none", outline_w: 1.0, anim: "grow", drop: true, brighten: true },
 ];
 

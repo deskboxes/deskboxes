@@ -712,10 +712,10 @@ impl App {
     pub fn header_search_rect(&self, b: &BoxModel) -> Rect {
         let base = self.title_search_rect(b);
         let e = self.search_expand(b.id);
-        if e <= 0.001 {
+        if e <= 0.001 || base.w == 0.0 {
             return base;
         }
-        let full = self.search_btn_text_w().ceil() + 34.0;
+        let full = self.search_btn_text_w().ceil() + 42.0;
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
         let keep = (b.tabs.len() as f32 * 32.0).max(48.0);
         if base.right() - full < self.title_area(b).x + lead + keep {
@@ -723,6 +723,12 @@ impl App {
         }
         let w = base.w + (full - base.w) * e;
         Rect::new(base.right() - w, base.y, w, base.h)
+    }
+
+    /// The pointer is on it.
+    pub fn on_title_search(&self, b: &BoxModel, p: Pt) -> bool {
+        let r = self.header_search_rect(b);
+        r.w > 0.0 && r.inflate(1.0).contains(p)
     }
 
     pub fn search_btn_text_w(&self) -> f32 {
@@ -1154,7 +1160,7 @@ impl App {
         }
         if let crate::app::Hit::Header { id, .. } = hit {
             if let Some(b) = self.box_by_id(*id) {
-                if self.header_search_rect(b).inflate(1.0).contains(p) && (self.hover_hdr.map(|h| h.0 == *id).unwrap_or(false) || self.hdr_kept(b) > 0.5) {
+                if self.on_title_search(b, p) && (self.hover_hdr.map(|h| h.0 == *id).unwrap_or(false) || self.hdr_kept(b) > 0.5) {
                     let id = *id;
                     self.open_search(Some(id));
                     return true;
@@ -1528,7 +1534,7 @@ impl App {
             return Ok(());
         }
         let lk = self.pill_look(light);
-        let rad = crate::app::title_radius(b, 3.0, f.h);
+        let rad = crate::app::control_radius(b);
         let opacity = if lk.scheme { glass_alpha(lk.opacity) } else { lk.opacity };
         r::fill_round(dc, rf(f), rad, Color { a: opacity, ..lk.bg })?;
         let lk = lk.on_glass(self, f, opacity);

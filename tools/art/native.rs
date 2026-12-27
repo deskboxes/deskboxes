@@ -90,7 +90,7 @@ impl App {
             if let Some(id) = f["preset"].as_str() {
                 let p = deskboxes_core::model::LOOK_PRESETS.iter().find(|p| p.id == id).ok_or("no such look")?;
                 self.settings.apply_box_preset(p);
-                self.settings.tabs.style = f["tab_style"].as_str().unwrap_or("pills").into();
+                self.settings.tabs.style = f["tab_style"].as_str().unwrap_or("windows").into();
                 for b in &mut self.layout.boxes {
                     b.style = self.settings.default_style.clone();
                 }

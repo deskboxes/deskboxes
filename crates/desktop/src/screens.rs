@@ -497,6 +497,8 @@ impl App {
         }
         let before = self.layout.clone();
         let out = scr::arrange(&mut self.layout, &present);
+        // (A layout from before titles got higher.)
+        self.layout.make_room_for_titles(&self.grid, self.work);
         if self.layout != before {
             log::info!("screens: {} there; pages gone to the main screen {:?}, back {:?}", present.len(), out.gone, out.back);
             self.pages.shown = Some(self.layout.page);

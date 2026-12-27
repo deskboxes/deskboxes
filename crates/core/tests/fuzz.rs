@@ -77,7 +77,7 @@ fn fuzz_layout_file() {
             there.push(screen("B", 1280.0, 720.0, 2));
         }
         let g = there[0].grid;
-        l.roll = RollCtx { edges: r.n(2) == 0, work: there[0].info.work, header: 30.0, keep_out: Rect::default() };
+        l.roll = RollCtx { edges: r.n(2) == 0, work: there[0].info.work, header: 30.0, title: (12.0, false), keep_out: Rect::default() };
         // As a start does it (`App::arrange_screens`, `reconcile_pages`).
         screens::activate(&mut l, "A");
         screens::arrange(&mut l, &there);

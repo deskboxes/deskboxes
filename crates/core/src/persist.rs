@@ -90,6 +90,7 @@ pub fn load_settings(path: &Path) -> Settings {
         s.icons.tint_strength = 1.0;
         s.icons.fx_v = 2;
     }
+    s.windows_look();
     s.telemetry.tidy();
     s
 }
@@ -151,6 +152,7 @@ pub fn read_layout(b: &[u8]) -> Result<MonitorLayout, String> {
             b.own_folders();
         }
     }
+    m.windows_look();
     m.tidy();
     Ok(m)
 }
