@@ -65,7 +65,7 @@ def lp(x, y):
 class App:
     """The app on a page of `widgets`."""
 
-    def __init__(self, widgets, settings=None, light=False, env=None):
+    def __init__(self, widgets, settings=None, light=False, env=None, args=()):
         self.prof = Path(tempfile.mkdtemp(prefix="dbx-widgets-"))
         (self.prof / "files").mkdir()
         (self.prof / "files/a.txt").write_text("x")
@@ -75,7 +75,7 @@ class App:
         m = {"boxes": [], "widgets": list(widgets), "loose": {}, "next_id": 100}
         (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
         env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
-        self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched"], env)
+        self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched", *args], env)
         self.hwnd = self.wait(lambda: next(iter(self.windows()), None), "its window")
 
     def windows(self):
@@ -167,7 +167,7 @@ class App:
 
 
 def widget(id, x, y, size, kind, **o):
-    w, h = {"s": (164, 164), "m": (344, 164), "l": (344, 344)}[size]
+    w, h = {"s": (164, 164), "m": (344, 204 if kind in ("ai", "controls") else 164), "l": (344, 344)}[size]
     return {"id": id, "kind": kind, "rect": {"x": x, "y": y, "w": w, "h": h}, "size": size, "opts": o}
 
 
@@ -219,6 +219,104 @@ def part_bluetooth():
             im.save(OUT / f"bluetooth-{lang}.png")
         finally:
             a.close()
+
+
+PC = {"volume": 64, "brightness": 38, "outputs": [["Headphones (WH-1000XM5)", True], ["Speakers (Realtek Audio)", False], ["LG ULTRAGEAR (NVIDIA High Definition Audio)", False]], "now": 0, "drives": []}
+
+
+def controls(**more):
+    """A made-up PC (`DBX_CONTROLS`), read again when this changes."""
+    f = OUT / f"controls-{os.getpid()}.json"
+    f.write_text(json.dumps({**PC, **more}), encoding="utf8")
+    return f
+
+
+def part_controls():
+    """Quick controls in all sizes: as it is, with drives, choosing the output, without sound and brightness."""
+    for lang, light in (("en", False), ("pl", True)):
+        a = App([widget(1, 24, 24, "s", "controls"), widget(2, 204, 24, "m", "controls"), widget(3, 564, 24, "l", "controls")], settings={"language": lang}, light=light, env={"DBX_CONTROLS": str(controls())})
+        try:
+            time.sleep(1.5)
+            shots = [a.shot()]
+
+            def look(s=0.7):
+                time.sleep(s)
+                shots.append(a.shot())
+
+            controls(drives=[["E", "KINGSTON"], ["F", ""]], volume=20)
+            look()
+            controls(mute=True, message="eject", volume=0)
+            look()
+            controls(message="failed")
+            look()
+            controls()
+            time.sleep(0.4)
+            # (The output's row opens the others, in the small and the medium one.)
+            for x, y in ((100, 24 + 48 + 2 * 34 + 16), (380, 24 + 48 + 2 * 48 + 22)):
+                a.mouse(0x200, x, y)
+                a.mouse(0x201, x, y, 1)
+                a.mouse(0x202, x, y)
+                look(0.6)
+            controls(volume=None, brightness=None, outputs=[], now=None)
+            look()
+            im = Image.new("RGB", (932, 392 * len(shots)))
+            for i, s in enumerate(shots):
+                im.paste(s.crop((0, 0, 932, 392)), (0, i * 392))
+            im.save(OUT / f"controls-{lang}.png")
+        finally:
+            a.close()
+
+
+def part_slide():
+    """A slider's thumb is pointed at, held, moved and let go; then the outputs open and close: nothing jumps."""
+    a = App([widget(1, 24, 24, "m", "controls")], env={"DBX_CONTROLS": str(controls())})
+    try:
+        time.sleep(1.5)
+        film, t0, did = [], time.time(), set()
+        x = 24 + 48 + 9 + 222 * 0.64
+        steps = [(0.2, 0x200, x, 94, 0), (0.7, 0x201, x, 94, 1), (1.1, 0x200, x - 60, 94, 1), (1.3, 0x202, x - 60, 94, 0), (1.9, 0x200, 200, 190, 0), (2.1, 0x201, 200, 190, 1), (2.15, 0x202, 200, 190, 0), (2.9, 0x200, 48, 48, 0), (3.0, 0x201, 48, 48, 1), (3.05, 0x202, 48, 48, 0)]
+        while (t := time.time() - t0) < 3.8:
+            for i, (when, m, px, py, keys) in enumerate(steps):
+                if t >= when and i not in did:
+                    did.add(i)
+                    a.mouse(m, px, py, keys)
+            film.append((t, a.shot().crop((24, 24, 368, 228))))
+    finally:
+        a.close()
+    sheet("slide", film, [0.1, 0.25, 0.35, 0.6, 0.75, 0.85, 1.0, 1.2, 1.35, 1.45, 1.7, 2.0, 2.2, 2.25, 2.3, 2.4, 2.8, 3.1, 3.15, 3.2, 3.3, 3.7], 4)
+    v = [(t, np.asarray(p).astype(int)) for t, p in film]
+    still = [t for (_, p), (t, q) in zip(v, v[1:]) if (0.55 < t < 0.68 or 1.65 < t < 1.85 or t > 3.55) and (np.abs(q - p).max(axis=2) > 8).any()]
+    assert not still, f"something moves with nothing going on: {still}"
+
+
+def part_others():
+    """The other widgets on the shared glass, dark and light. (Not Photos: it would show the user's.)"""
+    kinds = ["bluetooth", "clock", "calendar", "weather", "stocks", "notes", "todo", "system", "ai", "clipboard", "screentime", "github"]
+    ws = [widget(i + 1, 24 + i % 4 * 360, 24 + i // 4 * 240, "m", k, **({"bg": "boxes"} if k == "clock" else {})) for i, k in enumerate(kinds)]
+    for light in (False, True):
+        a = App(ws, light=light, env={"DBX_BLUETOOTH": str(bluetooth())})
+        try:
+            time.sleep(3)
+            a.shot("others-" + ("light" if light else "dark"))
+        finally:
+            a.close()
+
+
+def part_glass():
+    """Mica and Acrylic as the compositor makes them, beside glass of one's own; nothing is behind the window here."""
+    own = {"bg": "glass", "opacity": "0.6", "blur": "60"}
+    ws = [widget(1, 24, 24, "m", "controls"), widget(2, 384, 24, "m", "controls", bg="glass", material="acrylic"), widget(3, 744, 24, "m", "controls", **own, material="custom")]
+    im = Image.new("RGB", (1112, 2 * 252))
+    for i, light in enumerate((False, True)):
+        a = App(ws, light=light, env={"DBX_CONTROLS": str(controls())}, args=("--see-through",))
+        try:
+            time.sleep(2)
+            im.paste(a.shot().crop((0, 0, 1112, 252)), (0, i * 252))
+            assert "live glass on screen" in a.log(), "the compositor's glass is not on screen"
+            assert "a copy of the wallpaper is used" not in a.log()
+        finally:
+            a.close()
+    im.save(OUT / "glass.png")
 
 
 def part_connect():

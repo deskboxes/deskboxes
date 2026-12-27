@@ -18,6 +18,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, S
 pub(crate) struct Output {
     pub id: String,
     pub name: String,
+    /// Headphones, or a headset.
+    pub worn: bool,
 }
 
 impl Output {
@@ -41,10 +43,21 @@ impl Outputs {
         self.list.get(self.now?).filter(|_| self.list.len() > 1)
     }
 
+    /// What `list[i]` is called for short: the headphones' own name, what else it is ("Speakers"),
+    /// and all Windows says where that would be the same for two of them.
+    pub fn short(&self, i: usize) -> &str {
+        fn name(o: &Output) -> &str {
+            let parts = o.name.strip_suffix(')').and_then(|s| s.split_once(" (")).filter(|(a, b)| !a.is_empty() && !b.is_empty());
+            parts.map_or(&o.name, |(what, whose)| if o.worn { whose } else { what })
+        }
+        let own = name(&self.list[i]);
+        if self.list.iter().filter(|o| name(o) == own).count() > 1 { &self.list[i].name } else { own }
+    }
+
     pub fn read(enumerator: &IMMDeviceEnumerator) -> Self {
         let list: Vec<Output> = unsafe {
             let Ok(all) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return Self::default() };
-            (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.Item(i).ok()).filter_map(|d| Some(Output { id: id_of(&d)?, name: name_of(&d)? })).collect()
+            (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.Item(i).ok()).filter_map(|d| Some(Output { id: id_of(&d)?, name: name_of(&d)?, worn: worn(&d) })).collect()
         };
         let default = default_id(enumerator, eMultimedia);
         let now = default.and_then(|id| list.iter().position(|o| o.id == id));
@@ -68,6 +81,13 @@ fn name_of(device: &IMMDevice) -> Option<String> {
     let value = unsafe { device.OpenPropertyStore(STGM_READ).ok()?.GetValue(&PKEY_Device_FriendlyName).ok()? };
     let name = value.to_string();
     (!name.is_empty()).then_some(name)
+}
+
+/// Whether it is worn on the head, by what its driver says it is.
+fn worn(device: &IMMDevice) -> bool {
+    let value = unsafe { device.OpenPropertyStore(STGM_READ).and_then(|s| s.GetValue(&PKEY_AudioEndpoint_FormFactor)) };
+    let form = value.ok().and_then(|v| u32::try_from(&v).ok()).map(|v| EndpointFormFactor(v as i32));
+    form == Some(Headphones) || form == Some(Headset)
 }
 
 fn default_id(enumerator: &IMMDeviceEnumerator, role: ERole) -> Option<String> {
@@ -195,7 +215,7 @@ mod tests {
     use super::*;
 
     fn out(id: &str) -> Output {
-        Output { id: id.into(), name: format!("Speakers ({id})") }
+        Output { id: id.into(), name: format!("Speakers ({id})"), worn: false }
     }
 
     #[test]

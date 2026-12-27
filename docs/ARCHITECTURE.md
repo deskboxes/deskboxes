@@ -419,6 +419,10 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   (`Gpu::material_copy`). A plain color with Windows' transparency effects off or Energy saver on. The compositor has
   Direct2D's Color and Luminosity blends the wrong way round.
   The boxes' two looks of those names (`model::MICA`, `ACRYLIC`) are still an opacity and a blur of their glass.
+- **Widgets in Windows' look** (`widgets/win.rs`): text sizes, colors, slider and button states from WinUI's source,
+  the layout of Microsoft's guide for Windows widgets (a header 48 high, 16 at the edges, text from 44 on), icons
+  from Fluent System Icons (`widgets/icons.rs`; filled only for what is on). Quick controls is the first one.
+  `accent_on`: the shade of the accent color Windows' controls have on dark and on light.
 - **Space preview** (`peek.rs`): a window of its own (`panes.rs`: Windows' caption buttons over our title bar, one
   composition surface drawn when something changes). A thread reads the file with WIC, `Windows.Data.Pdf`, as text
   (its first 96 KB) or through the shell's thumbnail; a file only in the cloud is not read. Nothing stays after it

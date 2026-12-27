@@ -806,6 +806,7 @@ impl App {
         let t = match w.kind.as_str() {
             "clipboard" => self.clip_track(w, rc)?,
             "bluetooth" => self.bluetooth_track(w, rc)?,
+            "controls" => self.controls_track(w, rc)?,
             _ => return None,
         };
         Some(Track { zone: t.zone.offset(at.x, at.y), y: t.y + at.y, edge: t.edge + at.x, ..t })
@@ -938,6 +939,7 @@ impl App {
             ("bluetooth", Part::Tool(0)) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
             ("bluetooth", Part::Tool(1)) => "wBtAdd",
             ("bluetooth", Part::Device(k)) => self.wid.bluetooth.click_does(k)?,
+            ("controls", part) => return self.controls_tip(part).map(|key| self.widget_label(key)),
             _ => return None,
         };
         Some(self.widget_label(key))

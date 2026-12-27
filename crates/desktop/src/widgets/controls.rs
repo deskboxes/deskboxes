@@ -5,11 +5,13 @@ pub(super) mod sound;
 
 use super::{
     data::{post_widget, Got},
-    gfx::{alpha, mix, Face},
+    icons,
     motion::{in_view, list_ends, list_stops},
+    win::{self, BUTTON, EDGE, HEADER, ICON, TEXT},
     Look, Part,
 };
-use crate::app::{ease_out, App};
+use crate::app::App;
+use crate::scrollbar::{paint_thumb, Bar, Track};
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Dc};
 use std::collections::HashMap;
@@ -100,8 +102,10 @@ pub(super) struct State {
     worker: Option<Workers>,
     volume: Option<Audio>,
     outputs: sound::Outputs,
-    /// The widget that shows the outputs to choose from, in place of what is under the volume.
+    /// The widget that shows the outputs to choose from, in place of the sliders.
     open: Option<u32>,
+    /// The slider held, or let go last.
+    held: Option<(u32, Slider)>,
     brightness: Option<u8>,
     got_audio: bool,
     got_hardware: bool,
@@ -120,6 +124,11 @@ impl State {
             let (send_hardware, receive_hardware) = mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
             self.worker = Some(Workers { audio: send_audio, hardware: send_hardware, stop: stop.clone() });
+            #[cfg(debug_assertions)]
+            if let Some(f) = std::env::var_os("DBX_CONTROLS") {
+                std::thread::spawn(move || made_up(gen, f.into(), receive_audio, receive_hardware, &stop));
+                return;
+            }
             let stop_audio = stop.clone();
             std::thread::spawn(move || audio_worker(gen, receive_audio, &stop_audio));
             std::thread::spawn(move || hardware_worker(gen, receive_hardware, &stop));
@@ -688,161 +697,271 @@ fn hardware_worker(gen: u64, receive: Receiver<HardwareCommand>, stop: &AtomicBo
     }
 }
 
-// Local coordinates, also used to hit-test and to drag the thumb.
-fn slider_track(rc: Rect, slider: Slider) -> Rect {
-    let second = slider == Slider::Brightness;
-    if rc.w < 200.0 {
-        return Rect::new(38.0, if second { 75.0 } else { 46.0 }, rc.w - 92.0, 5.0);
+/// (Tests: a PC made up in the file `f`, read again when it changes. What is clicked is done there
+/// only: {"volume", "mute", "brightness", "outputs": [[name, worn]], "now", "drives": [[letter, label]], "message"}.)
+#[cfg(debug_assertions)]
+fn made_up(gen: u64, f: std::path::PathBuf, audio: Receiver<AudioCommand>, hardware: Receiver<HardwareCommand>, stop: &AtomicBool) {
+    let (mut read, mut v, mut seqs) = (String::new(), serde_json::Value::Null, [0, 0]);
+    while !stop.load(Ordering::Acquire) {
+        let new = std::fs::read_to_string(&f).unwrap_or_default();
+        let mut changed = new != read;
+        if changed {
+            v = serde_json::from_str(&new).unwrap_or_default();
+            read = new;
+        }
+        for c in audio.try_iter() {
+            changed = true;
+            match c {
+                AudioCommand::Volume(id, p) => (seqs[0], v["volume"]) = (id, p.into()),
+                AudioCommand::Mute => v["mute"] = (v["mute"] != true).into(),
+                AudioCommand::Output(id) => v["now"] = id.parse::<u64>().unwrap_or(0).into(),
+            }
+        }
+        for c in hardware.try_iter() {
+            changed = true;
+            match c {
+                HardwareCommand::Brightness(id, p) => (seqs[1], v["brightness"]) = (id, p.into()),
+                HardwareCommand::Eject(d) => v["drives"].as_array_mut().into_iter().for_each(|a| a.retain(|x| x[0] != d.letter.to_string())),
+                HardwareCommand::Light(_) => {}
+            }
+        }
+        if changed {
+            let text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
+            let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+            let outputs = sound::Outputs {
+                list: list("outputs").iter().enumerate().map(|(i, o)| sound::Output { id: i.to_string(), name: text(&o[0]), worn: o[1] == true }).collect(),
+                now: v["now"].as_u64().map(|n| n as usize),
+            };
+            let value = v["volume"].as_u64().map(|p| Audio { percent: p as u8, mute: v["mute"] == true });
+            post_widget(Got::Controls(gen, Snapshot::Audio { value, outputs, seq: seqs[0], failed: v["message"] == "failed" }));
+            let drives = list("drives").iter().map(|d| Drive { letter: text(&d[0]).chars().next().unwrap_or('E'), label: text(&d[1]), instance: text(&d[0]) }).collect();
+            let message = (v["message"] == "eject").then_some("wEjectFailed");
+            post_widget(Got::Controls(gen, Snapshot::Hardware { brightness: v["brightness"].as_u64().map(|b| b as u8), drives, seq: seqs[1], message }));
+        }
+        std::thread::sleep(Duration::from_millis(15));
     }
-    let step = ((rc.h - 86.0) / 2.0).clamp(43.0, 68.0);
-    Rect::new(16.0, 65.0 + if second { step } else { 0.0 }, rc.w - 32.0, 6.0)
 }
 
-fn mute_rect(rc: Rect) -> Rect {
-    let width = if rc.w < 200.0 { 26.0 } else { 96.0 };
-    Rect::new(rc.w - 12.0 - width, 8.0, width, 26.0)
+/// The heights of the rows: as high as there is room for, and no lower than Windows' compact ones.
+const ROW: (f32, f32) = (32.0, 44.0);
+/// A row of a list with more in it, and the line over one.
+const LIST_ROW: f32 = 40.0;
+const LABEL: f32 = 28.0;
+
+/// What is under the sliders, or in their place while the outputs are chosen from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Item {
+    /// What the rows under it are.
+    Label(&'static str),
+    /// The output in use; clicked, the others show.
+    Now(usize),
+    Output(usize),
+    Drive(usize),
+    /// What did not go through.
+    Message(&'static str),
 }
 
-/// Windows' light or dark mode: beside Mute, or in its place when there is no `sound`.
-fn mode_rect(rc: Rect, sound: bool) -> Rect {
-    let mute = mute_rect(rc);
-    let right = if sound { mute.x - 6.0 } else { mute.right() };
-    Rect::new(right - 26.0, mute.y, 26.0, 26.0)
+/// Where everything in the widget is, in its own coordinates: also used to hit-test and to drag a
+/// slider's thumb.
+#[derive(Debug)]
+struct Plan {
+    rc: Rect,
+    /// How high a slider's row is (0: the outputs are in their place).
+    row: f32,
+    gap: f32,
+    sliders: usize,
+    items: Vec<(Item, f32)>,
 }
 
-/// Small: the speaker before the volume, that shows the outputs to choose from.
-fn speaker_rect(rc: Rect) -> Rect {
-    let at = slider_track(rc, Slider::Volume);
-    Rect::new(8.0, at.y + at.h / 2.0 - 11.0, 22.0, 22.0)
+impl Plan {
+    fn small(rc: Rect) -> bool {
+        rc.w < 200.0
+    }
+
+    /// Room for lists: every output shows, there is nothing to open.
+    fn large(rc: Rect) -> bool {
+        rc.h > 280.0
+    }
+
+    /// `sliders`: how many there are. `open`: the outputs show in their place.
+    fn new(rc: Rect, sliders: usize, open: bool, what: Vec<Item>) -> Plan {
+        let gap = if Self::small(rc) { 2.0 } else { 4.0 };
+        let all = (if open { 0 } else { sliders } + what.len()).max(1) as f32;
+        let of = |rows: f32| (rc.h - HEADER - EDGE + gap) / rows - gap;
+        // (Three fit in the smallest widget, also with its roundest corners: a little lower there.)
+        let least = ROW.0.min(of(3.0));
+        let fit = of(all).clamp(least, ROW.1);
+        let (row, item) = if Self::large(rc) || open { (ROW.1, if Self::small(rc) { least } else { LIST_ROW }) } else { (fit, fit) };
+        let items = what.into_iter().map(|i| (i, if matches!(i, Item::Label(_)) { LABEL } else { item })).collect();
+        Plan { rc, row: if open { 0.0 } else { row }, gap, sliders, items }
+    }
+
+    fn slider_row(&self, i: usize) -> Rect {
+        Rect::new(0.0, HEADER + i as f32 * (self.row + self.gap), self.rc.w, self.row)
+    }
+
+    /// The icon before a slider: the speaker mutes.
+    fn slider_button(&self, i: usize) -> Rect {
+        let at = self.slider_row(i);
+        let h = at.h.min(BUTTON);
+        Rect::new(ICON - BUTTON / 2.0, at.y + (at.h - h) / 2.0, BUTTON, h)
+    }
+
+    /// The slider itself (its thumb never leaves it); the value stands after it where there is room.
+    fn slider(&self, i: usize) -> Rect {
+        let at = self.slider_row(i);
+        let x = TEXT + 4.0;
+        let right = self.rc.w - EDGE - if Self::small(self.rc) { 0.0 } else { 40.0 };
+        let h = at.h.min(BUTTON);
+        Rect::new(x, at.y + (at.h - h) / 2.0, right - x, h)
+    }
+
+    /// Where the items show.
+    fn view(&self) -> Rect {
+        let y = if self.row > 0.0 { self.slider_row(self.sliders).y } else { HEADER };
+        Rect::new(0.0, y, self.rc.w, self.rc.h - EDGE - y)
+    }
+
+    fn stops(&self) -> Vec<f32> {
+        // (The rows touch: the gap belongs to those before it.)
+        list_stops(self.items.iter().map(|(_, h)| *h), self.view().h)
+    }
+
+    /// The item `i` with nothing scrolled.
+    fn item(&self, i: usize) -> Rect {
+        let y = self.view().y + self.items[..i].iter().map(|(_, h)| h).sum::<f32>();
+        Rect::new(4.0, y, self.rc.w - 8.0, self.items[i].1)
+    }
 }
 
-/// Medium and large: the output in use after "Volume" (`label` wide), as wide as its `name` takes.
-fn name_rect(rc: Rect, label: f32, name: f32) -> Rect {
-    let x = 38.0 + label + 5.0;
-    Rect::new(x, slider_track(rc, Slider::Volume).y - 24.0, (name + 32.0).min(rc.w - 56.0 - x), 19.0)
+/// The icon button at the header's right.
+fn mode_rect(rc: Rect) -> Rect {
+    Rect::new(rc.w - EDGE / 2.0 - BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
-/// Where the outputs to choose from begin.
-fn outputs_top(rc: Rect) -> f32 {
-    slider_track(rc, Slider::Volume).bottom() + if rc.w < 200.0 { 12.0 } else { 14.0 }
-}
-
-/// How long the outputs take to show (and to give way again).
-const OPEN_S: f32 = 0.2;
-
-/// A row of the drives, and of the outputs.
-const DRIVE: f32 = 28.0;
-
-fn drive_rect(rc: Rect, brightness: bool, index: usize) -> Rect {
-    let last = if brightness { Slider::Brightness } else { Slider::Volume };
-    let track = slider_track(rc, last);
-    let y = if rc.w < 200.0 { track.y + 16.0 } else { track.y + 21.0 };
-    Rect::new(12.0, y + index as f32 * DRIVE, rc.w - 24.0, 24.0)
-}
-
-/// The output `i`'s row, the first one's top at `y`.
-fn output_row(rc: Rect, y: f32, i: usize) -> Rect {
-    Rect::new(8.0, y + i as f32 * DRIVE, rc.w - 16.0, DRIVE)
+/// Back from the outputs, in the place of the widget's own icon.
+fn back_rect() -> Rect {
+    Rect::new(ICON - BUTTON / 2.0, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
 fn eject_rect(row: Rect) -> Rect {
-    Rect::new(row.right() - 59.0, row.y, 59.0, row.h)
+    Rect::new(row.right() + 4.0 - EDGE / 2.0 - BUTTON, row.y + (row.h - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
+/// How long the outputs take to show (and to give way again), and a thumb to be held or let go
+/// (WinUI's `ControlNormalAnimationDuration`).
+const OPEN_S: f32 = 0.25;
+
 impl App {
-    /// What scrolls (the drives, or the outputs to choose from): where it shows, how far it is
-    /// scrolled as drawn now, and how far it scrolls.
-    fn control_list(&self, id: u32, rc: Rect) -> (Rect, f32, f32) {
-        let (view, stops) = self.control_stops(id, rc);
-        let max = stops.last().copied().unwrap_or(0.0);
-        (view, self.scrolled(id, max), max)
-    }
-
-    /// Where it shows, and where it comes to rest.
-    fn control_stops(&self, id: u32, rc: Rect) -> (Rect, Vec<f32>) {
+    fn control_plan(&self, id: u32, rc: Rect) -> Plan {
         let state = &self.wid.controls;
-        let (y, rows) = if state.open == Some(id) {
-            (outputs_top(rc), state.outputs.list.len())
-        } else {
-            (drive_rect(rc, state.brightness.is_some(), 0).y, state.drives.len())
-        };
-        let reserved = if state.hardware_message.is_some() || state.audio_failed { 34.0 } else { 5.0 };
-        let room = (rc.h - y - reserved).max(DRIVE);
-        (Rect::new(0.0, y, rc.w, room), list_stops(std::iter::repeat_n(DRIVE, rows), room))
+        let sliders = 1 + usize::from(state.brightness.is_some());
+        let (outputs, large) = (&state.outputs, Plan::large(rc));
+        let all = || (0..outputs.list.len()).map(Item::Output);
+        if state.open == Some(id) && !large {
+            return Plan::new(rc, sliders, true, all().collect());
+        }
+        let mut what: Vec<Item> = state.message().map(Item::Message).into_iter().collect();
+        // (A drive comes to be taken out again: before the output, which is always there.)
+        let drives = (0..state.drives.len()).map(Item::Drive);
+        if large {
+            if !state.drives.is_empty() {
+                what.push(Item::Label("wDrives"));
+                what.extend(drives);
+            }
+            if !outputs.list.is_empty() {
+                what.push(Item::Label("wOutput"));
+                what.extend(all());
+            }
+        } else if what.is_empty() {
+            what.extend(drives);
+            what.extend(outputs.now.map(Item::Now));
+        }
+        Plan::new(rc, sliders, false, what)
     }
 
-    /// What shows the outputs to choose from, when there is more than one.
-    fn output_rect(&self, rc: Rect) -> Option<Rect> {
-        let output = self.wid.controls.outputs.choice()?;
-        Some(if rc.w < 200.0 {
-            speaker_rect(rc)
-        } else {
-            name_rect(rc, self.text_width(self.widget_label("wVolume"), Face::Text, 13.0, 500), self.text_width(&output.name, Face::Text, 12.0, 400))
-        })
+    /// How far its list is scrolled as drawn now.
+    fn control_off(&self, id: u32, plan: &Plan) -> f32 {
+        self.scrolled(id, plan.stops().pop().unwrap_or(0.0))
+    }
+
+    pub(super) fn controls_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
+        let plan = self.control_plan(w.id, rc);
+        let (view, max) = (plan.view(), plan.stops().pop()?);
+        Track::right(rc.w - 2.0, view.y, view.h, view.h, max, self.scrolled(w.id, max))
     }
 
     /// The outputs to choose from shown in widget `w`, or what they took the place of.
     fn outputs_show(&mut self, w: &Widget, show: bool) {
         self.wid.controls.open = show.then_some(w.id);
         let (width, height) = super::inner_dims(w);
-        let (view, _, max) = self.control_list(w.id, Rect::new(0.0, 0.0, width, height));
+        let plan = self.control_plan(w.id, Rect::new(0.0, 0.0, width, height));
         // (The one in use is in sight.)
-        let at = self.wid.controls.outputs.now.filter(|_| show).map_or(0.0, |i| (i + 1) as f32 * DRIVE - view.h);
-        self.wid.scroll.entry(w.id).or_default().go(at.clamp(0.0, max), 0.0);
+        let now = self.wid.controls.outputs.now.filter(|i| show && *i < plan.items.len());
+        let at = now.map_or(0.0, |i| plan.item(i).bottom() - plan.view().bottom());
+        self.wid.scroll.entry(w.id).or_default().go(at.clamp(0.0, plan.stops().pop().unwrap_or(0.0)), 0.0);
         if self.moves(w) {
             self.anim_start(w.id, "outputs", OPEN_S);
         }
         self.widget_redraw();
     }
 
-    /// The wheel over the drives or the outputs, one a notch.
+    /// The wheel over the list, a row a notch.
     pub(super) fn controls_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let (width, height) = super::inner_dims(w);
-        let (_, stops) = self.control_stops(w.id, Rect::new(0.0, 0.0, width, height));
-        self.wheel_rows(w.id, notches, &stops, DRIVE)
+        let plan = self.control_plan(w.id, Rect::new(0.0, 0.0, width, height));
+        self.wheel_rows(w.id, notches, &plan.stops(), LIST_ROW)
     }
 
     pub(super) fn controls_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        let mut parts = Vec::new();
+        let mut parts = vec![];
         let state = &self.wid.controls;
-        let open = state.open == Some(w.id);
-        if state.volume.is_some() {
-            parts.push((mute_rect(rc), Part::Tool(0)));
-        }
-        parts.push((mode_rect(rc, state.volume.is_some()), Part::Tool(1)));
-        if let Some(at) = self.output_rect(rc) {
-            parts.push((at, Part::Tool(2)));
-        }
-        for slider in [Slider::Volume, Slider::Brightness] {
-            if state.percent(slider).is_some() && !(open && slider == Slider::Brightness) {
-                let at = slider_track(rc, slider);
-                parts.push((Rect::new(at.x, at.y - 7.0, at.w, at.h + 14.0), Part::Slider(slider)));
+        let plan = self.control_plan(w.id, rc);
+        if plan.row > 0.0 {
+            parts.push((mode_rect(rc), Part::Tool(1)));
+            if state.volume.is_some() {
+                parts.push((plan.slider_button(0), Part::Tool(0)));
             }
-        }
-        let bright = state.brightness.is_some();
-        let (view, off, _) = self.control_list(w.id, rc);
-        if open {
-            for (i, output) in state.outputs.list.iter().enumerate() {
-                if let Some(at) = in_view(output_row(rc, view.y - off, i), view) {
-                    parts.push((at, Part::Output(output.key())));
+            for (i, slider) in [Slider::Volume, Slider::Brightness].into_iter().enumerate() {
+                if state.percent(slider).is_some() {
+                    parts.push((plan.slider(i), Part::Slider(slider)));
                 }
             }
-            return parts;
+        } else {
+            parts.push((back_rect(), Part::Tool(2)));
         }
-        for (i, drive) in state.drives.iter().enumerate() {
-            if let Some(at) = in_view(eject_rect(drive_rect(rc, bright, i).offset(0.0, -off)), view) {
-                parts.push((at, Part::Drive(drive.id())));
+        let (view, off) = (plan.view(), self.control_off(w.id, &plan));
+        for (i, (item, _)) in plan.items.iter().enumerate() {
+            let row = plan.item(i).offset(0.0, -off);
+            let (at, part) = match *item {
+                Item::Now(_) if state.outputs.choice().is_some() => (row, Part::Tool(2)),
+                Item::Output(i) => (row, Part::Output(state.outputs.list[i].key())),
+                Item::Drive(i) => (eject_rect(row), Part::Drive(state.drives[i].id())),
+                _ => continue,
+            };
+            if let Some(at) = in_view(at, view) {
+                parts.push((at, part));
             }
         }
         parts
     }
 
-    pub(super) fn control_slide(&mut self, slider: Slider, widget: Rect, x: f32) {
-        let at = slider_track(widget, slider);
-        let value = (((x - widget.x - at.x) / at.w).clamp(0.0, 1.0) * 100.0).round() as u8;
+    /// A slider is held at `x`, or was just let go there. (`widget`: where the widget's inside is.)
+    pub(super) fn control_slide(&mut self, id: u32, slider: Slider, widget: Rect, x: f32) {
+        let plan = self.control_plan(id, Rect::new(0.0, 0.0, widget.w, widget.h));
+        let value = (win::slider_value(plan.slider(slider as usize), x - widget.x) * 100.0).round() as u8;
         if self.wid.controls.set(slider, value) {
             self.widget_redraw();
         }
+    }
+
+    /// A slider's thumb is held, or let go: its dot gets smaller, and larger again.
+    pub(super) fn control_held(&mut self, id: u32, slider: Slider) {
+        self.wid.controls.held = Some((id, slider));
+        if self.widget_by_id(id).cloned().is_some_and(|w| self.moves(&w)) {
+            self.anim_start(id, "thumb", OPEN_S);
+        }
+        self.widget_redraw();
     }
 
     pub(super) fn controls_click(&mut self, w: &Widget, part: Part) {
@@ -861,7 +980,9 @@ impl App {
                 if let Some(output) = self.wid.controls.outputs.list.iter().find(|o| o.key() == key) {
                     let _ = worker.audio.send(AudioCommand::Output(output.id.clone()));
                 }
-                self.outputs_show(w, false);
+                if self.wid.controls.open == Some(w.id) {
+                    self.outputs_show(w, false);
+                }
             }
             Part::Drive(id) => {
                 if let Some(drive) = self.wid.controls.drives.iter().find(|d| d.id() == id) {
@@ -872,150 +993,164 @@ impl App {
         }
     }
 
+    /// What its icons without words do.
+    pub(super) fn controls_tip(&self, part: Part) -> Option<&'static str> {
+        Some(match part {
+            Part::Tool(0) => if self.wid.controls.volume?.mute { "wUnmute" } else { "wMute" },
+            Part::Tool(1) => if self.light { "wDarkOn" } else { "wDarkOff" },
+            Part::Drive(_) => "wEject",
+            _ => return None,
+        })
+    }
+
     pub(super) fn paint_controls(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        let plan = self.control_plan(w.id, rc);
+        let (small, open) = (Plan::small(rc), plan.row <= 0.0);
+        let e = win::fast_out(self.anim_t(w.id, "outputs"));
+        // (What comes, comes from the side it is on.)
+        self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, if open { 24.0 } else { -24.0 }, 0.0, || {
+            if open {
+                self.win_button(dc, back_rect(), &icons::ARROW_LEFT, self.widget_hot(w.id, Part::Tool(2)), false, look)?;
+                self.win_text(dc, self.widget_label("wOutput"), win::Type::Caption, TEXT, HEADER / 2.0, 0.0, rc.w - EDGE - TEXT, look.fg)?;
+            } else {
+                let mode = mode_rect(rc);
+                // (Filled, on the accent color, while dark mode is on.)
+                let dark = !self.light;
+                self.win_button(dc, mode, if dark { &icons::MOON_ON } else { &icons::MOON }, self.widget_hot(w.id, Part::Tool(1)), dark, look)?;
+                self.win_header(dc, &icons::OPTIONS, self.widget_label(if small { "wControlsShort" } else { "wControls" }), mode.x, look)?;
+                self.paint_volume(dc, w, &plan, look)?;
+                if self.wid.controls.brightness.is_some() {
+                    self.icon(dc, &icons::BRIGHTNESS, ICON, plan.slider_row(1).y + plan.row / 2.0, look.fg)?;
+                    self.paint_slider(dc, w, &plan, Slider::Brightness, look)?;
+                }
+            }
+            self.paint_items(dc, w, &plan, look)
+        })
+    }
+
+    fn paint_volume(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
         let state = &self.wid.controls;
-        let small = rc.w < 200.0;
-        let mute = mute_rect(rc);
-        let mode = mode_rect(rc, state.volume.is_some());
-        self.widget_heading(dc, if small { "wControlsShort" } else { "wControls" }, "\u{E9E9}", mode.x - 6.0, look)?;
-        self.widget_button_face(dc, mode, self.widget_hot(w.id, Part::Tool(1)), look)?;
-        // (Lit while dark mode is on.)
-        if !self.light {
-            r::fill_round(dc, super::rf(mode), 6.0, alpha(look.accent, 0.3))?;
-        }
-        self.glyph(dc, "\u{E708}", 14.0, mode.x + 13.0, mode.y + 13.0, look.fg)?;
-        if let Some(audio) = state.volume {
-            let hot = self.widget_hot(w.id, Part::Tool(0));
-            if small {
-                self.widget_button_face(dc, mute, hot, look)?;
-                self.glyph(dc, if audio.mute { "\u{E74F}" } else { "\u{E767}" }, 14.0, mute.x + 13.0, mute.y + 13.0, look.fg)?;
-            } else {
-                self.widget_button(dc, self.widget_label(if audio.mute { "wUnmute" } else { "wMute" }), mute, hot, look)?;
+        let Some(audio) = state.volume else {
+            let cy = plan.slider_row(0).y + plan.row / 2.0;
+            self.icon(dc, &icons::SPEAKER_MUTE, ICON, cy, look.fg2)?;
+            let text = self.widget_label(if state.got_audio { "wNoAudio" } else { "wLoading" });
+            let width = plan.rc.w - EDGE - TEXT;
+            if self.win_width(text, win::Type::Body) > width {
+                return self.win_lines(dc, text, TEXT, cy, width, 2, look.fg2);
             }
-            self.paint_slider(dc, w, rc, Slider::Volume, look)?;
-        } else {
-            let key = if state.got_audio { "wNoAudio" } else { "wLoading" };
-            self.widget_copy_lines(dc, key, Rect::new(12.0, 39.0, rc.w - 24.0, 26.0), look)?;
-        }
-        let top = outputs_top(rc) - 6.0;
-        let e = ease_out(self.anim_t(w.id, "outputs"));
-        self.coming_in(dc, Rect::new(0.0, top, rc.w, rc.h - top), e, 0.0, -6.0, || {
-            if state.open == Some(w.id) {
-                self.paint_outputs(dc, w, rc, look)
-            } else {
-                self.paint_slider(dc, w, rc, Slider::Brightness, look)?;
-                self.paint_drives(dc, w, rc, look)
-            }
-        })?;
-        let (view, off, max) = self.control_list(w.id, rc);
-        if max > 0.0 {
-            let y = view.y + off / max * (view.h - DRIVE);
-            r::fill_round(dc, r::rect(rc.w - 7.0, y + 3.0, 2.0, 18.0), 1.0, look.fg3)?;
-        }
-        if let Some(key) = state.message() {
-            let y = (rc.h - 32.0).max(if state.open != Some(w.id) && state.drives.is_empty() { view.y } else { view.y + 24.0 });
-            self.widget_copy_lines(dc, key, Rect::new(12.0, y, rc.w - 24.0, rc.h - y), look)?;
+            return self.win_text(dc, text, win::Type::Body, TEXT, cy, 0.0, width, look.fg2).map(|_| ());
+        };
+        // (More sound, more waves, as the one on the taskbar.)
+        let icon = match state.percent(Slider::Volume).unwrap_or(audio.percent) {
+            _ if audio.mute => &icons::SPEAKER_MUTE,
+            0 => &icons::SPEAKER_0,
+            1..=50 => &icons::SPEAKER_1,
+            _ => &icons::SPEAKER_2,
+        };
+        self.win_button(dc, plan.slider_button(0), icon, self.widget_hot(w.id, Part::Tool(0)), false, look)?;
+        self.paint_slider(dc, w, plan, Slider::Volume, look)
+    }
+
+    fn paint_slider(&self, dc: &Dc, w: &Widget, plan: &Plan, slider: Slider, look: &Look) -> r::R<()> {
+        let state = &self.wid.controls;
+        let Some(pct) = state.percent(slider) else { return Ok(()) };
+        let at = plan.slider(slider as usize);
+        let down = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.part == Some(Part::Slider(slider)));
+        let e = if state.held == Some((w.id, slider)) { win::fast_out(self.anim_t(w.id, "thumb")) } else { 1.0 };
+        self.win_slider(dc, at, f32::from(pct) / 100.0, self.widget_hot(w.id, Part::Slider(slider)), if down { e } else { 1.0 - e }, look)?;
+        if !Plan::small(plan.rc) {
+            self.win_text(dc, &format!("{pct}%"), win::Type::Caption, plan.rc.w - EDGE, at.y + at.h / 2.0, 1.0, 40.0, look.fg2)?;
         }
         Ok(())
     }
 
-    fn paint_slider(&self, dc: &Dc, w: &Widget, rc: Rect, slider: Slider, look: &Look) -> r::R<()> {
-        let (state, small) = (&self.wid.controls, rc.w < 200.0);
-        let Some(pct) = state.percent(slider) else { return Ok(()) };
-        let at = slider_track(rc, slider);
-        let (title, icon) = match slider {
-            Slider::Volume => ("wVolume", if state.volume.is_some_and(|a| a.mute) { "\u{E74F}" } else { "\u{E767}" }),
-            Slider::Brightness => ("wBrightness", "\u{E706}"),
-        };
-        let cy = at.y + at.h / 2.0;
-        let y = if small { cy } else { at.y - 14.0 };
-        let output = self.output_rect(rc).filter(|_| slider == Slider::Volume);
-        let (hot, open) = (self.widget_hot(w.id, Part::Tool(2)), state.open == Some(w.id));
-        if let Some(b) = output.filter(|_| small) {
-            self.widget_button_face(dc, b, hot.max(if open { 0.6 } else { 0.0 }), look)?;
+    fn paint_items(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
+        let (view, off) = (plan.view(), self.control_off(w.id, plan));
+        let ends = list_ends((0..plan.items.len()).map(|i| plan.item(i).offset(0.0, -off)), view);
+        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || {
+            for (i, (item, _)) in plan.items.iter().enumerate() {
+                let row = plan.item(i).offset(0.0, -off);
+                if in_view(row, view).is_some() {
+                    self.paint_control_item(dc, w, plan, *item, row, look)?;
+                }
+            }
+            Ok(())
+        })?;
+        match self.controls_track(w, plan.rc) {
+            Some(t) => paint_thumb(dc, &t, self.bar_hot(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            None => Ok(()),
         }
-        // (Small: a loudspeaker, not Mute's sound waves again.)
-        let (icon, size, ink) = if small && output.is_some() { ("\u{E7F5}", 13.0, look.fg) } else { (icon, 14.0, look.fg2) };
-        self.glyph(dc, icon, size, if small { 19.0 } else { 23.0 }, y, ink)?;
-        if !small {
-            self.text(dc, self.widget_label(title), Face::Text, 13.0, 500, 38.0, y + 4.5, 0.0, rc.w - 98.0, look.fg)?;
-        }
-        if let (Some(b), Some(o)) = (output.filter(|_| !small), state.outputs.choice()) {
-            r::fill_round(dc, super::rf(b), 5.0, alpha(look.fg, 0.1 * hot.max(if open { 0.6 } else { 0.0 })))?;
-            let ink = mix(look.fg2, look.fg, hot);
-            self.text(dc, &o.name, Face::Text, 12.0, 400, b.x + 7.0, y + 4.0, 0.0, b.w - 28.0, ink)?;
-            self.glyph(dc, if open { "\u{E70E}" } else { "\u{E70D}" }, 9.0, b.right() - 11.0, y + 0.5, ink)?;
-        }
-        self.text(dc, &format!("{pct}%"), Face::Display, if small { 12.0 } else { 14.0 }, 600, rc.w - 12.0, y + 4.5, 1.0, 38.0, look.fg)?;
-        let pos = f32::from(pct) / 100.0;
-        super::widget_bar(dc, at, pos, look.accent, look)?;
-        let x = at.x + at.w * pos;
-        let radius = 6.5 + 1.5 * self.widget_hot(w.id, Part::Slider(slider));
-        dc.fill(r::Shape::Circle(x, cy, radius + 1.0), look.line)?;
-        dc.fill(r::Shape::Circle(x, cy, radius), r::rgba(255, 255, 255, 1.0))?;
-        dc.fill(r::Shape::Circle(x, cy, radius - 2.5), look.accent)
     }
 
-    fn paint_outputs(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let outputs = &self.wid.controls.outputs;
-        let (view, off, _) = self.control_list(w.id, rc);
-        let left = if rc.w < 200.0 { 22.0 } else { 28.0 };
-        let ends = list_ends((0..outputs.list.len()).map(|i| output_row(rc, view.y - off, i)), view);
-        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || outputs.list.iter().enumerate().try_for_each(|(i, output)| -> r::R<()> {
-            let row = output_row(rc, view.y - off, i);
-            if in_view(row, view).is_none() {
-                return Ok(());
+    fn paint_control_item(&self, dc: &Dc, w: &Widget, plan: &Plan, item: Item, row: Rect, look: &Look) -> r::R<()> {
+        let state = &self.wid.controls;
+        let (cy, right) = (row.y + row.h / 2.0, plan.rc.w - EDGE);
+        let body = |s: &str, to: f32| self.win_text(dc, s, win::Type::Body, TEXT, cy, 0.0, to - TEXT, look.fg);
+        match item {
+            // (Nearer to what it names.)
+            Item::Label(key) => self.win_text(dc, self.widget_label(key), win::Type::Caption, EDGE, row.bottom() - 12.0, 0.0, right - EDGE, look.fg2).map(|_| ()),
+            Item::Message(key) => {
+                let key = if key == "wEjectFailed" && Plan::small(plan.rc) { "wEjectFailedShort" } else { key };
+                self.icon(dc, &icons::WARNING, ICON, cy, look.fg)?;
+                self.win_lines(dc, self.widget_label(key), TEXT, cy, right - TEXT, 2, look.fg)
             }
-            let (hot, now) = (self.widget_hot(w.id, Part::Output(output.key())), outputs.now == Some(i));
-            if hot > 0.0 || now {
-                let base = if now { alpha(look.accent, 0.1) } else { alpha(look.line, 0.0) };
-                r::fill_round(dc, super::rf(Rect::new(row.x, row.y + 1.0, row.w, row.h - 2.0)), 6.0, mix(base, look.line, hot))?;
+            Item::Now(i) => {
+                let Some(o) = state.outputs.list.get(i) else { return Ok(()) };
+                let more = state.outputs.choice().is_some();
+                if more {
+                    self.win_row(dc, inner_row(row), self.widget_hot(w.id, Part::Tool(2)), false, look)?;
+                    self.icon(dc, &icons::CHEVRON_RIGHT, right - 6.0, cy, look.fg2)?;
+                }
+                self.icon(dc, output_icon(o), ICON, cy, look.fg)?;
+                let end = if more { right - 16.0 } else { right };
+                // What it is, where its name leaves room for that.
+                let said = self.widget_label("wOutput");
+                let wide = self.win_width(said, win::Type::Caption);
+                let name = state.outputs.short(i);
+                let both = self.win_width(name, win::Type::Body) + 12.0 + wide <= end - TEXT;
+                if both {
+                    self.win_text(dc, said, win::Type::Caption, end, cy, 1.0, wide + 1.0, look.fg2)?;
+                }
+                body(name, end).map(|_| ())
             }
-            let mid = row.y + row.h / 2.0;
-            if now {
-                self.glyph(dc, "\u{E73E}", 11.0, row.x + left / 2.0, mid, look.accent)?;
+            Item::Output(i) => {
+                let Some(o) = state.outputs.list.get(i) else { return Ok(()) };
+                self.win_row(dc, inner_row(row), self.widget_hot(w.id, Part::Output(o.key())), state.outputs.now == Some(i), look)?;
+                self.icon(dc, output_icon(o), ICON, cy, look.fg)?;
+                body(state.outputs.short(i), right).map(|_| ())
             }
-            self.text(dc, &output.name, Face::Text, 12.5, if now { 600 } else { 400 }, row.x + left, mid + 4.5, 0.0, row.w - left - 6.0, look.fg).map(|_| ())
-        }))
+            Item::Drive(i) => {
+                let Some(d) = state.drives.get(i) else { return Ok(()) };
+                self.icon(dc, &icons::USB_STICK, ICON, cy, look.fg)?;
+                // (Windows' own way to write it. Its name says enough where there is little room.)
+                let name = if Plan::small(plan.rc) && !d.label.is_empty() { d.label.clone() } else if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+                let eject = eject_rect(row);
+                body(&name, eject.x)?;
+                self.win_button(dc, eject, &icons::EJECT, self.widget_hot(w.id, Part::Drive(d.id())), false, look)
+            }
+        }
     }
+}
 
-    fn paint_drives(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let (state, small) = (&self.wid.controls, rc.w < 200.0);
-        let bright = state.brightness.is_some();
-        let first = drive_rect(rc, bright, 0);
-        if !small {
-            r::fill_rect(dc, r::rect(16.0, first.y - 4.0, rc.w - 32.0, 1.0), look.line)?;
-        }
-        if state.drives.is_empty() && state.got_hardware && state.message().is_none() {
-            if small {
-                self.widget_copy_lines(dc, "wNoDrives", Rect::new(first.x, first.y + 4.0, first.w, 30.0), look)?;
-            } else {
-                // (Where the first drive would be.)
-                let cy = first.y + first.h / 2.0;
-                self.glyph(dc, "\u{E88E}", 16.0, 24.0, cy, look.fg2)?;
-                self.text(dc, self.widget_label("wNoDrives"), Face::Text, 12.5, 400, 40.0, cy + 4.0, 0.0, rc.w - 56.0, look.fg2)?;
-            }
-        }
-        let (view, off, _) = self.control_list(w.id, rc);
-        let ends = list_ends((0..state.drives.len()).map(|i| drive_rect(rc, bright, i).offset(0.0, -off)), view);
-        super::gfx::faded_by(dc, ends.view, ends.top, ends.bottom, || state.drives.iter().enumerate().try_for_each(|(i, drive)| -> r::R<()> {
-            let row = drive_rect(rc, bright, i).offset(0.0, -off);
-            if in_view(row, view).is_none() {
-                return Ok(());
-            }
-            self.text(dc, &format!("{}:  {}", drive.letter, drive.label), Face::Text, 12.0, 500, row.x, row.y + 16.0, 0.0, row.w - 65.0, look.fg)?;
-            self.widget_button(dc, self.widget_label("wEject"), eject_rect(row), self.widget_hot(w.id, Part::Drive(drive.id())), look)
-        }))
-    }
+/// What is filled of a row pointed at: WinUI's lists leave 2 above and below.
+fn inner_row(row: Rect) -> Rect {
+    if row.h < ROW.0 + 4.0 { row } else { Rect::new(row.x, row.y + 2.0, row.w, row.h - 4.0) }
+}
+
+fn output_icon(o: &sound::Output) -> &'static icons::Icon {
+    if o.worn { &icons::HEADPHONES } else { &icons::SPEAKER_BOX }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn output(id: &str) -> sound::Output {
+        sound::Output { id: id.into(), name: id.into(), worn: false }
+    }
+
     #[test]
     fn the_outputs_close_when_there_is_no_other_to_choose() {
-        let output = |id: &str| sound::Output { id: id.into(), name: id.into() };
         let heard = |list: Vec<sound::Output>| Snapshot::Audio { value: None, outputs: sound::Outputs { list, now: Some(0) }, seq: 0, failed: false };
         let mut state = State { open: Some(7), ..Default::default() };
         state.got(0, heard(vec![output("a"), output("b")]));
@@ -1025,42 +1160,71 @@ mod tests {
     }
 
     #[test]
-    fn controls_hit_targets_stay_separate_at_every_size() {
+    fn outputs_have_short_names_that_tell_them_apart() {
+        let of = |list: &[(&str, bool)]| {
+            let o = sound::Outputs { list: list.iter().map(|(n, worn)| sound::Output { worn: *worn, ..output(n) }).collect(), now: None };
+            (0..list.len()).map(|i| o.short(i).to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&[("Headphones (Ola's Buds (2))", true), ("Speakers (Realtek(R) Audio)", false), ("Monitor", false), ("(x)", true)]), ["Ola's Buds (2)", "Speakers", "Monitor", "(x)"]);
+        assert_eq!(of(&[("Speakers (A)", false), ("Speakers (B)", false)]), ["Speakers (A)", "Speakers (B)"]);
+    }
+
+    /// The inside of a widget of this size with corners this round.
+    fn inside(size: &str, radius: &str) -> Rect {
+        let mut widget = Widget { kind: "controls".into(), size: size.into(), ..Default::default() };
+        widget.opts.insert("radius".into(), radius.into());
+        let (w, h) = super::super::inner_dims(&widget);
+        Rect::new(0.0, 0.0, w, h)
+    }
+
+    #[test]
+    fn everything_has_its_place_at_every_size() {
+        use Item::*;
         for size in ["s", "m", "l"] {
-            for radius in ["0", "16", "40"] {
-                let mut widget = Widget { kind: "controls".into(), size: size.into(), ..Default::default() };
-                widget.opts.insert("radius".into(), radius.into());
-                let (w, h) = super::super::inner_dims(&widget);
-                let rc = Rect::new(0.0, 0.0, w, h);
-                let volume = slider_track(rc, Slider::Volume);
-                let brightness = slider_track(rc, Slider::Brightness);
-                assert!(volume.w > 0.0 && volume.right() < w);
-                assert!(mute_rect(rc).bottom() <= volume.y - 7.0);
-                // Light or dark: left of Mute, clear of it, in its corner without sound.
-                let (mute, mode) = (mute_rect(rc), mode_rect(rc, true));
-                assert!(mode.right() + 4.0 <= mute.x && mode.x > w * 0.4, "{size} {radius}");
-                assert_eq!(mode_rect(rc, false).right(), mute.right());
-                // The output in use: between the header and the volume's thumb, clear of the percentage.
-                if size == "s" {
-                    let speaker = speaker_rect(rc);
-                    assert!(speaker.y >= mute.bottom() && speaker.right() <= volume.x - 8.0 && speaker.bottom() <= brightness.y - 7.0);
-                } else {
-                    for name in [30.0, 900.0] {
-                        let at = name_rect(rc, 60.0, name);
-                        assert!(at.y >= mute.bottom() && at.bottom() <= volume.y - 5.0 && at.right() <= w - 50.0 && at.w > 60.0);
+            for radius in ["0", "8", "16", "40"] {
+                let rc = inside(size, radius);
+                for sliders in [1, 2] {
+                    for what in [vec![], vec![Now(0)], vec![Drive(0), Now(0)], vec![Drive(0), Drive(1), Now(0)], vec![Label("wOutput"), Output(0), Output(1), Label("wDrives"), Drive(0)]] {
+                        let plan = Plan::new(rc, sliders, false, what.clone());
+                        let said = format!("{size} {radius} {sliders} {what:?}: {plan:?}");
+                        // Under each other, in the widget, the sliders clear of what is around them.
+                        assert!(plan.slider_row(0).y >= HEADER && plan.row >= if radius == "40" { 29.0 } else { ROW.0 }, "{said}");
+                        for i in 0..sliders {
+                            let (b, s) = (plan.slider_button(i), plan.slider(i));
+                            assert!(b.right() < s.x && s.w >= 90.0 && s.right() <= rc.w - EDGE, "{said}");
+                            assert!(s.bottom() <= plan.slider_row(i + 1).y + 0.01, "{said}");
+                        }
+                        let view = plan.view();
+                        // Room for a whole row under them, and all of it can be scrolled to.
+                        assert!(what.is_empty() || view.h >= plan.items[0].1 - 0.01, "{said}");
+                        if let Some(last) = plan.items.len().checked_sub(1) {
+                            assert!(plan.item(last).bottom() - plan.stops().pop().unwrap() <= view.bottom() + 1.0, "{said}");
+                        }
+                        // A drive's button ends where the header's does.
+                        assert_eq!(eject_rect(Rect::new(4.0, 0.0, rc.w - 8.0, 32.0)).right(), mode_rect(rc).right());
                     }
+                    // The outputs in the sliders' place: two in sight at least.
+                    let open = Plan::new(rc, sliders, true, vec![Output(0), Output(1), Output(2)]);
+                    assert!(open.view().y == HEADER && open.item(1).bottom() <= open.view().bottom(), "{size} {radius}");
                 }
-                // The outputs to choose from: under the volume, two rows at least.
-                let row = output_row(rc, outputs_top(rc), 1);
-                assert!(outputs_top(rc) >= volume.bottom() + 8.0 && row.bottom() <= h && row.right() <= w, "{size} {radius}");
-                assert!(volume.bottom() + 7.0 <= brightness.y - 7.0);
-                for bright in [true, false] {
-                    let last = if bright { brightness } else { volume };
-                    let eject = eject_rect(drive_rect(rc, bright, 0));
-                    assert!(eject.y >= last.bottom() + 7.0 && eject.bottom() <= h);
-                }
+                assert!(back_rect().right() <= TEXT && mode_rect(rc).x > TEXT + 30.0);
             }
         }
+    }
+
+    #[test]
+    fn what_there_is_shares_the_room() {
+        let medium = inside("m", "8");
+        // Volume, brightness and the output fill it; a drive more, and all four still fit.
+        let three = Plan::new(medium, 2, false, vec![Item::Now(0)]);
+        assert_eq!((three.row, three.item(0).bottom()), (44.0, medium.h - EDGE));
+        let four = Plan::new(medium, 2, false, vec![Item::Drive(0), Item::Now(0)]);
+        assert_eq!((four.row, four.stops()), (32.0, vec![0.0]));
+        assert!(four.item(1).bottom() <= medium.h - EDGE);
+        // The smallest widget has three.
+        let small = inside("s", "8");
+        let plan = Plan::new(small, 2, false, vec![Item::Now(0)]);
+        assert_eq!((plan.row, plan.item(0).bottom()), (32.0, small.h - EDGE));
     }
 }
 

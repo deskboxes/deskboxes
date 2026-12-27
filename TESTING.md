@@ -87,8 +87,9 @@ One-command fixture session (window mode, your own desktop untouched):
 .\target\debug\fixture-gen.exe remove $env:TEMP\dbx-try
 ```
 
-Widgets in motion (`tools/checks/widgets.py`): the Bluetooth widget in all sizes, a device that connects, and
-the light on a song's words, photographed as often as it goes on a desktop nobody sees. Look at the pictures in
+Widgets in motion (`tools/checks/widgets.py`): the Bluetooth widget in all sizes, a device that connects,
+Quick controls in all sizes and as it is used, Mica and Acrylic from the compositor, and the light on a song's
+words, photographed as often as it goes on a desktop nobody sees. Look at the pictures in
 `%TEMP%\deskboxes-widgets`.
 
 ```powershell
@@ -590,8 +591,12 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      number). Small and medium have no such switch, and no option changes a widget's size. Off: nothing is asked.
      Word by word: each word fills as it is sung, on a widget without a background too; skip far in the song: the
      words scroll all the way and the button stays on pause; click a line: the song goes on from there.
-109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme.
-110. Quick controls in each size, with two sound outputs or more: the output's name beside Volume (small: the
-     loudspeaker) opens the list and closes it; another one chosen plays at once and has the tick, in Windows'
-     sound settings too; unplug a headset with the list open. The moon turns Windows, the taskbar and Deskboxes
+109. Mica and Acrylic on a box, a widget and the defaults, with a light and a dark theme. A widget that is Mica looks as
+     Windows' Settings does beside it; it is a plain color with Windows' transparency effects off (at once) and
+     with Energy saver on. Over a live wallpaper Acrylic moves with it, and Mica stays. In the sidebar the widgets
+     are cards. In a widget's settings Transparency and Background blur show only for Custom.
+110. Quick controls in each size, with two sound outputs or more: the row with the output's name opens the list, the
+     arrow closes it (large: the list always shows); another one chosen plays at once and has the line before it, in
+     Windows' sound settings too; unplug a headset with the list open. The speaker mutes, its waves follow the
+     volume. A USB drive plugged in has a row with a button to eject it. The moon turns Windows, the taskbar and Deskboxes
      dark and light, and is lit in dark mode.

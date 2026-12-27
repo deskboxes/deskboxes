@@ -18,6 +18,7 @@ pub mod data;
 mod edit;
 pub(crate) mod gfx;
 mod github;
+mod icons;
 pub mod media;
 mod motion;
 mod notefmt;
@@ -30,6 +31,7 @@ mod sources;
 mod stocks;
 mod system;
 mod weather;
+mod win;
 
 pub(crate) use edit::widget_edit_frame;
 pub(crate) use weather::clock_text;
@@ -534,7 +536,11 @@ pub fn widget_radius(w: &Widget) -> f32 {
 /// How far the widgets laid out from their edges (a heading 12 DIPs in, rows under it) move in
 /// from a round corner: nothing at Windows' 8, more as the corners grow (14 at the most).
 pub(super) fn corner_inset(w: &Widget) -> f32 {
-    if !matches!(w.kind.as_str(), "ai" | "bluetooth" | "controls" | "clipboard" | "screentime" | "github") {
+    // (Laid out as Windows' widgets are, with their margins: only the roundest corners reach in.)
+    if w.kind == "controls" {
+        return ((widget_radius(w) - 32.0) * 0.4).max(0.0);
+    }
+    if !matches!(w.kind.as_str(), "ai" | "bluetooth" | "clipboard" | "screentime" | "github") {
         return 0.0;
     }
     (widget_radius(w) * 0.45 - 4.0).clamp(0.0, 14.0)
@@ -743,6 +749,7 @@ impl App {
             lk.down = readable(lk.down, surface, 4.0);
             lk.red = lk.down;
         }
+        win::set_text(&mut lk);
         // Its own text and accent colors, when chosen.
         if let Some(c) = gfx::hex(w.opt("text")) {
             (lk.fg, lk.fg2, lk.fg3, lk.line) = (c, gfx::alpha(c, 0.74), gfx::alpha(c, 0.5), gfx::alpha(c, 0.14));
@@ -1161,8 +1168,7 @@ impl App {
             "system" => format!("{:?}", self.wid.sys.at),
             "ai" => format!("{}:{}", n.h, n.mi),
             "clipboard" => format!("{}|{at}|{}", self.clip_hidden(), self.clip_sig(w.id)),
-            "controls" => format!("{}|{at}", n.day()),
-            "bluetooth" => format!("{at}|{:.2}", self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
+            "bluetooth" | "controls" => format!("{at}|{:.2}", self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "weather" => format!("{}|{}", n.day(), self.hides_place()),
             "todo" => format!("{}|{at}|{:?}", n.day(), self.editing(w.id)),
             "notes" => {
@@ -1290,7 +1296,8 @@ impl App {
         let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
         self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
         if let Some(Part::Slider(slider)) = part {
-            self.control_slide(slider, inner(&w, at), p.x);
+            self.control_held(w.id, slider);
+            self.control_slide(w.id, slider, inner(&w, at), p.x);
         }
         self.invalidate_local();
         true
@@ -1311,7 +1318,7 @@ impl App {
         }
         if let Some((Part::Slider(slider), at, id)) = self.wid.press.as_ref().and_then(|pr| Some((pr.part?, pr.rect, pr.id))) {
             let at = self.widget_by_id(id).map_or(at, |w| inner(w, at));
-            self.control_slide(slider, at, p.x);
+            self.control_slide(id, slider, at, p.x);
             return true;
         }
         // A task held and moved: it goes up or down the list (the widget stays).
@@ -1395,7 +1402,8 @@ impl App {
         }
         if let Some(Part::Slider(slider)) = pr.part {
             let at = self.widget_by_id(pr.id).map_or(pr.rect, |w| inner(w, pr.rect));
-            self.control_slide(slider, at, p.x);
+            self.control_slide(pr.id, slider, at, p.x);
+            self.control_held(pr.id, slider);
             self.widget_move(p);
             return true;
         }
