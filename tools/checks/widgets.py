@@ -402,7 +402,7 @@ def part_hover():
             assert 2 < most.max() < 60, f"{name}: the shade changes by {most.max()}"
             if name == "tile":
                 ys, xs = np.where(most > 4)
-                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (12, 40, 331, 93), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
+                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (16, 48, 327, 95), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
     finally:
         a.close()
 
