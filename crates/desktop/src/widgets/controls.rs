@@ -1007,8 +1007,8 @@ impl App {
         let plan = self.control_plan(w.id, rc);
         let (small, open) = (Plan::small(rc), plan.row <= 0.0);
         let e = win::fast_out(self.anim_t(w.id, "outputs"));
-        // (What comes, comes from the side it is on.)
-        self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, if open { 24.0 } else { -24.0 }, 0.0, || {
+        // (As the pages of Windows' own panel: what was there is gone, what comes rises a little.)
+        self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, 0.0, 8.0, || {
             if open {
                 self.win_button(dc, back_rect(), &icons::ARROW_LEFT, self.widget_hot(w.id, Part::Tool(2)), false, look)?;
                 self.win_text(dc, self.widget_label("wOutput"), win::Type::Caption, TEXT, HEADER / 2.0, 0.0, rc.w - EDGE - TEXT, look.fg)?;

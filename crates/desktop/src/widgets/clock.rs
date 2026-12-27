@@ -2,7 +2,7 @@
 //! analog (a dial of ticks, hands with round ends, an accent seconds hand).
 
 use super::gfx::{alpha, seg, Face};
-use super::{analog, data, ease_out_back, on, size_of, Bg, Look};
+use super::{analog, data, on, size_of, Bg, Look};
 use crate::app::{ease_out, App};
 use std::time::Instant;
 use deskboxes_core::{Rect, Widget};
@@ -12,7 +12,7 @@ use deskboxes_render::{self as r, rgba, Dc};
 const DIGIT_H: f32 = 0.71;
 
 /// How long changed digits take to roll in.
-pub const ROLL_S: f32 = 0.333;
+pub const ROLL_S: f32 = 0.167;
 /// Marks the seconds' (and AM/PM's) roll apart from the time's, by widget.
 pub const TAIL: u32 = 1 << 31;
 /// How long the seconds hand takes to spring to its next second.
@@ -120,7 +120,7 @@ impl App {
     }
 
     /// `now` in the Display face from (`x`, baseline `y`); when it differs from what was shown,
-    /// the changed characters roll: the old ones up and out, the new ones up into place.
+    /// the changed characters fade in, in the old ones' place.
     #[allow(clippy::too_many_arguments)]
     fn rolled_text(&self, dc: &Dc, mv: bool, key: u32, now: &str, size: f32, weight: i32, x: f32, y: f32, max_w: f32, c: deskboxes_render::Color) -> r::R<()> {
         let old = if mv {
@@ -139,22 +139,17 @@ impl App {
         let Some((old, t)) = old else {
             return self.text(dc, now, Face::Display, size, weight, x, y, 0.0, max_w, c).map(|_| ());
         };
-        // Only the characters that changed roll: the same first ones and the same last ones (a
+        // Only the characters that changed come in: the same first ones and the same last ones (a
         // minute's " PM", a second's ":0") stay where they are. (Digits are as wide as each
         // other, Display's tabular figures: what stays does not shift.)
         let (oc, nc): (Vec<char>, Vec<char>) = (old.chars().collect(), now.chars().collect());
         let same = oc.iter().zip(&nc).take_while(|(a, b)| a == b).count();
         let tail = oc[same..].iter().rev().zip(nc[same..].iter().rev()).take_while(|(a, b)| a == b).count();
         let s = |v: &[char]| v.iter().collect::<String>();
-        let (head, mid_old, mid_now, end) = (s(&nc[..same]), s(&oc[same..oc.len() - tail]), s(&nc[same..nc.len() - tail]), s(&nc[nc.len() - tail..]));
+        let (head, mid_now, end) = (s(&nc[..same]), s(&nc[same..nc.len() - tail]), s(&nc[nc.len() - tail..]));
         let pw = if head.is_empty() { 0.0 } else { self.text(dc, &head, Face::Display, size, weight, x, y, 0.0, max_w, c)? };
         let e = ease_out(t);
-        let d = size * 0.55;
-        let mw = self.text_width(&mid_now, Face::Display, size, weight).max(self.text_width(&mid_old, Face::Display, size, weight));
-        r::push_clip(dc, r::rect(x + pw - 1.0, y - size * (DIGIT_H + 0.22), mw + 2.0, size * (DIGIT_H + 0.44)));
-        self.text(dc, &mid_old, Face::Display, size, weight, x + pw, y - e * d, 0.0, max_w, alpha(c, 1.0 - e))?;
-        self.text(dc, &mid_now, Face::Display, size, weight, x + pw, y + (1.0 - e) * d, 0.0, max_w, alpha(c, e))?;
-        r::pop_clip(dc);
+        self.text(dc, &mid_now, Face::Display, size, weight, x + pw, y, 0.0, max_w, alpha(c, 0.25 + 0.75 * e))?;
         if !end.is_empty() {
             let nw = self.text_width(&mid_now, Face::Display, size, weight);
             self.text(dc, &end, Face::Display, size, weight, x + pw + nw, y, 0.0, max_w, c)?;
@@ -223,8 +218,8 @@ impl App {
         hand(mins, rad * 0.76, 0.0, d * 0.024, fg)?;
         r::fill_round(dc, r::rect(cx - d * 0.034, cy - d * 0.034, d * 0.068, d * 0.068), d * 0.034, fg)?;
         if on(w, "seconds", true) {
-            // (Each second it springs on, overshoots a little and settles, as a station clock's.)
-            let k = if self.springs(w) { ease_out_back(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
+            // (Each second it goes on, and no further.)
+            let k = if self.springs(w) { super::win::fast_out(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
             let a = (n.s as f32 - 1.0 + k) * 6.0;
             hand(a, rad * 0.84, rad * 0.18, (d * 0.008).max(1.6), look.accent)?;
             let k = d * 0.02;

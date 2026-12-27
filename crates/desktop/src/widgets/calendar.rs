@@ -23,56 +23,46 @@ pub struct Item {
 const HEAD: f32 = 72.0;
 const FOOT: f32 = 40.0;
 const PAD: f32 = 16.0;
-/// How quickly the calendar's spring settles (per second), and by when it has.
-const SPRING: f64 = 17.0;
-const SETTLED_S: f64 = 0.6;
+/// How long the calendar scrolls to another month: as the one under Windows' clock (measured: 250 ms,
+/// by the same curve).
+const SETTLED_S: f64 = 0.25;
 /// How far a scroll is shown, in months (years, decades): a jump further off starts this close.
 const FAR: f64 = 3.0;
 /// How long going out to the months or years (and back in) takes; a day picked; what is on it.
-const ZOOM_S: f32 = 0.333;
-const PICK_S: f32 = 0.25;
+const ZOOM_S: f32 = 0.25;
+const PICK_S: f32 = 0.167;
 /// The disc of a day in the medium one's week, its radius, and how high a card with an event is.
 const DAY: f32 = 14.0;
 const CARD: f32 = 44.0;
 /// How much of the header the buttons take.
 const BUTTONS: f32 = 128.0;
 
-/// A value going to another like a spring that does not swing (critically damped): a new place
-/// to go to on the way takes it there from where it is, as fast as it is going.
+/// A place going to another, fast at first: a new one to go to on the way takes it there from where
+/// it is.
 #[derive(Clone, Copy)]
-pub struct Spring {
+pub struct Scroll {
     from: f64,
     to: f64,
-    /// Its speed when it set off.
-    v: f64,
     t0: Instant,
 }
 
-impl Spring {
-    fn rest(at: f64) -> Spring {
-        Spring { from: at, to: at, v: 0.0, t0: Instant::now() }
+impl Scroll {
+    fn rest(at: f64) -> Scroll {
+        Scroll { from: at, to: at, t0: Instant::now() }
     }
 
-    /// Where it is and how fast it goes, `t` seconds on.
-    fn at(&self, t: f64) -> (f64, f64) {
-        if self.from == self.to && self.v == 0.0 || t >= SETTLED_S {
-            return (self.to, 0.0);
-        }
-        let a = self.from - self.to;
-        let b = self.v + SPRING * a;
-        let e = (-SPRING * t).exp();
-        (self.to + (a + b * t) * e, (b - SPRING * (a + b * t)) * e)
+    /// Where it is `t` seconds on.
+    fn at(&self, t: f64) -> f64 {
+        self.from + (self.to - self.from) * f64::from(win::fast_out((t / SETTLED_S) as f32))
     }
 
-    fn now(&self) -> (f64, f64) {
+    fn now(&self) -> f64 {
         self.at(self.t0.elapsed().as_secs_f64())
     }
 
     /// On to `to` from where it is at `t` (no more than `far` away from it).
-    fn toward(&self, to: f64, far: f64, t: f64) -> Spring {
-        let (x, v) = self.at(t);
-        let from = x.clamp(to - far, to + far);
-        Spring { from, to, v, t0: Instant::now() }
+    fn toward(&self, to: f64, far: f64, t: f64) -> Scroll {
+        Scroll { from: self.at(t).clamp(to - far, to + far), to, t0: Instant::now() }
     }
 }
 
@@ -90,7 +80,7 @@ struct Shown {
 pub struct CalAnim {
     mode: u8,
     /// The month, year or decade it scrolls to (and where it is on the way).
-    spring: Spring,
+    scroll: Scroll,
     /// Going out or in: what was shown (and where that was scrolled to), since.
     zoom: Option<(u8, f64, Instant)>,
     /// The day picked before, since.
@@ -101,8 +91,8 @@ impl CalAnim {
     /// A selection or zoom can overlap a scroll already in progress.
     fn remaining(&self, now: Instant) -> f32 {
         let left = |start, duration: f32| duration - now.saturating_duration_since(start).as_secs_f32();
-        let scroll = if self.spring.from != self.spring.to || self.spring.v != 0.0 {
-            left(self.spring.t0, SETTLED_S as f32)
+        let scroll = if self.scroll.from != self.scroll.to {
+            left(self.scroll.t0, SETTLED_S as f32)
         } else {
             0.0
         };
@@ -267,16 +257,16 @@ impl App {
             self.wid.cal_anim.remove(&id);
         } else if now != was {
             let t = Instant::now();
-            let mut a = self.wid.cal_anim.remove(&id).filter(|a| a.mode == was.mode && a.spring.to == was.val as f64).unwrap_or(CalAnim {
+            let mut a = self.wid.cal_anim.remove(&id).filter(|a| a.mode == was.mode && a.scroll.to == was.val as f64).unwrap_or(CalAnim {
                 mode: was.mode,
-                spring: Spring::rest(was.val as f64),
+                scroll: Scroll::rest(was.val as f64),
                 zoom: None,
                 sel: None,
             });
             if now.mode != was.mode {
-                a = CalAnim { mode: now.mode, spring: Spring::rest(now.val as f64), zoom: Some((was.mode, a.spring.now().0, t)), ..a };
+                a = CalAnim { mode: now.mode, scroll: Scroll::rest(now.val as f64), zoom: Some((was.mode, a.scroll.now(), t)), ..a };
             } else if now.val != was.val {
-                a.spring = a.spring.toward(now.val as f64, FAR, a.spring.t0.elapsed().as_secs_f64());
+                a.scroll = a.scroll.toward(now.val as f64, FAR, a.scroll.t0.elapsed().as_secs_f64());
             }
             if now.sel != was.sel {
                 a.sel = Some((was.sel, t));
@@ -489,7 +479,7 @@ impl App {
             let red = red_days && (wd == 6 || items.iter().any(|it| it.off));
             self.win_text(dc, &data::day_name(wd, true), Type::Caption, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { alpha(look.red, 0.85) } else { look.fg2 })?;
             let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
-            let picked = if sel == Some(z) { ease_out(pick) } else if was == Some(z) { 1.0 - ease_out(pick) } else { 0.0 };
+            let picked: f32 = if sel == Some(z) { 1.0 } else { 0.0 };
             if z == today {
                 disc(DAY, look.accent)?;
             } else {
@@ -506,10 +496,9 @@ impl App {
         if pick >= 1.0 || was == sel {
             return self.cal_cards(dc, at, look, sel, today);
         }
-        // (The ones before go up as the picked day's come.)
-        let was = was.filter(|z| (today - 6..today + 7).contains(z));
-        self.coming_in(dc, at, 1.0 - ease_out(pick / 0.34), 0.0, -8.0, || self.cal_cards(dc, at, look, was, today))?;
-        self.coming_in(dc, at, ease_out((pick - 0.3) / 0.7), 0.0, 9.0, || self.cal_cards(dc, at, look, sel, today))
+        // (The ones before are gone at once, and the picked day's come in: so do the pages of Windows'
+        // own panels.)
+        self.coming_in(dc, at, win::fast_out(pick), 0.0, 6.0, || self.cal_cards(dc, at, look, sel, today))
     }
 
     /// Two cards beside each other, or one as wide: what is next, or what is on day `sel`.
@@ -544,8 +533,8 @@ impl App {
     fn cal_month(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64) -> r::R<()> {
         let s = self.cal_shown(w.id);
         let moves = self.moves(w);
-        let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.spring.to == s.val as f64);
-        let pos = anim.map(|a| a.spring.now().0).unwrap_or(s.val as f64);
+        let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.scroll.to == s.val as f64);
+        let pos = anim.map(|a| a.scroll.now()).unwrap_or(s.val as f64);
         let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32() / ZOOM_S)).filter(|z| z.2 < 1.0);
         // The title (opens the year's months), and the arrows to the months before and after.
         let tw = self.win_width(&Self::cal_title_of(s.mode, s.val as i64), Type::Strong);
@@ -678,10 +667,6 @@ impl App {
         let down = (f * ((first(k + 1) - start) / 7) as f64) as f32;
         let sf = smooth(f);
         let sel = self.cal_view(w.id).1;
-        let (was_sel, pick) = match self.wid.cal_anim.get(&w.id).and_then(|a| a.sel).filter(|_| self.moves(w)) {
-            Some((old, t0)) => (old, (t0.elapsed().as_secs_f32() / PICK_S).min(1.0)),
-            None => (None, 1.0),
-        };
         let weeks = on(w, "weeks", false);
         let rad = (cw.min(rh) / 2.0 - 2.5).max(8.0);
         let moving = f > 0.0005;
@@ -713,14 +698,10 @@ impl App {
                         disc(rad, look.accent)?;
                         tc = look.on_accent;
                     } else if sel == Some(z) {
-                        // (Just picked: it springs open.)
-                        let grow = if pick < 1.0 { 0.55 + 0.45 * super::ease_out_back(pick) } else { 1.0 };
-                        disc(rad * grow, alpha(look.fg, 0.13 * ease_out(pick * 1.8)))?;
+                        // (At once, as in Windows' own.)
+                        disc(rad, alpha(look.fg, 0.13))?;
                     } else if hot > 0.0 {
                         disc(rad, alpha(look.fg, 0.06 * hot))?;
-                    }
-                    if was_sel == Some(z) && sel != Some(z) && !is_today && pick < 1.0 {
-                        disc(rad * (1.0 - 0.15 * pick), alpha(look.fg, 0.13 * (1.0 - ease_out(pick))))?;
                     }
                     self.text(dc, &dd.to_string(), Face::Text, 14.0, if is_today { 600 } else { 400 }, cx, cy + 5.0, 0.5, cw, tc)?;
                     // A dot for events (accent) and holidays (red).
@@ -747,16 +728,14 @@ impl App {
     }
 
     /// The picked day (or today) at the bottom: what is on it. `was`: the day picked before that,
-    /// since when: its line goes up as the new one's comes.
+    /// since when: its line is gone, and the new one's comes in.
     fn cal_foot(&self, dc: &Dc, rc: Rect, look: &Look, sel: Option<i64>, today: i64, was: Option<(Option<i64>, Instant)>) -> r::R<()> {
         let fy = rc.bottom() - FOOT;
         let z = sel.unwrap_or(today);
         let was = was.map(|(old, t0)| (old.unwrap_or(today), t0.elapsed().as_secs_f32() / PICK_S)).filter(|(old, t)| *t < 1.0 && *old != z);
-        let Some((old, t)) = was else { return self.cal_foot_line(dc, rc, look, z, today) };
+        let Some((_, t)) = was else { return self.cal_foot_line(dc, rc, look, z, today) };
         let at = Rect::new(rc.x, fy + 1.0, rc.w, FOOT - 1.0);
-        // (`coming_in` from 1 to 0 is going out.)
-        self.coming_in(dc, at, 1.0 - ease_out(t / 0.34), 0.0, -8.0, || self.cal_foot_line(dc, rc, look, old, today))?;
-        self.coming_in(dc, at, ease_out((t - 0.3) / 0.7), 0.0, 9.0, || self.cal_foot_line(dc, rc, look, z, today))
+        self.coming_in(dc, at, win::fast_out(t), 0.0, 6.0, || self.cal_foot_line(dc, rc, look, z, today))
     }
 
     fn cal_foot_line(&self, dc: &Dc, rc: Rect, look: &Look, z: i64, today: i64) -> r::R<()> {
@@ -786,13 +765,14 @@ mod tests {
 
     #[test]
     fn calendar_frames_last_until_the_last_transition_finishes() {
-        let spring = Spring::rest(1.0);
-        let t = spring.t0;
-        let mut a = CalAnim { mode: 0, spring, zoom: None, sel: Some((None, t)) };
+        let scroll = Scroll::rest(1.0);
+        let t = scroll.t0;
+        let mut a = CalAnim { mode: 0, scroll, zoom: None, sel: Some((None, t)) };
         assert_eq!(a.remaining(t), PICK_S);
         a.zoom = Some((1, 0.0, t));
         assert_eq!(a.remaining(t), ZOOM_S);
-        a.spring.to = 2.0;
+        a.zoom = None;
+        a.scroll.to = 2.0;
         assert_eq!(a.remaining(t), SETTLED_S as f32);
         let later = t + std::time::Duration::from_millis(500);
         a.sel = Some((None, later));
@@ -801,36 +781,35 @@ mod tests {
     }
 
     #[test]
-    fn spring_goes_from_one_to_the_other_and_rests() {
-        let s = Spring { from: 10.0, to: 11.0, v: 0.0, t0: Instant::now() };
-        assert_eq!(s.at(0.0), (10.0, 0.0));
+    fn a_scroll_goes_from_one_to_the_other_and_rests() {
+        let s = Scroll { from: 10.0, to: 11.0, t0: Instant::now() };
+        assert_eq!(s.at(0.0), 10.0);
         let mut last = 10.0;
-        for i in 1..60 {
-            let (x, _) = s.at(i as f64 * 0.01);
+        for i in 1..30 {
+            let x = s.at(i as f64 * 0.01);
             assert!(x >= last && x <= 11.0, "never back, never past: {x}");
             last = x;
         }
-        assert_eq!(s.at(SETTLED_S), (11.0, 0.0));
-        // Already so close when it is put there that nothing is seen to jump (of 5 rows of 40).
-        assert!((11.0 - s.at(SETTLED_S - 1e-6).0) * 200.0 < 0.25);
+        assert_eq!(s.at(SETTLED_S), 11.0);
+        // As the calendar under Windows' clock was measured: after 64 ms about two thirds, after 100 ms
+        // five sixths of the way.
+        assert!((s.at(0.064) - 10.67).abs() < 0.05 && (s.at(0.1) - 10.83).abs() < 0.03);
     }
 
     #[test]
-    fn spring_sent_elsewhere_goes_on_as_it_was() {
-        let s = Spring { from: 0.0, to: 1.0, v: 0.0, t0: Instant::now() };
-        let (x, v) = s.at(0.1);
+    fn a_scroll_sent_elsewhere_goes_on_from_where_it_is() {
+        let s = Scroll { from: 0.0, to: 1.0, t0: Instant::now() };
         let n = s.toward(2.0, FAR, 0.1);
-        let (x2, v2) = n.at(0.0);
-        assert!((x - x2).abs() < 1e-9 && (v - v2).abs() < 1e-9);
-        assert_eq!(n.at(SETTLED_S).0, 2.0);
+        assert!((s.at(0.1) - n.at(0.0)).abs() < 1e-9);
+        assert_eq!(n.at(SETTLED_S), 2.0);
     }
 
     #[test]
     fn a_far_jump_starts_close_by() {
-        let s = Spring::rest(0.0).toward(400.0, FAR, 0.0);
-        assert_eq!(s.at(0.0).0, 400.0 - FAR);
-        let s = Spring::rest(400.0).toward(0.0, FAR, 0.0);
-        assert_eq!(s.at(0.0).0, FAR);
+        let s = Scroll::rest(0.0).toward(400.0, FAR, 0.0);
+        assert_eq!(s.at(0.0), 400.0 - FAR);
+        let s = Scroll::rest(400.0).toward(0.0, FAR, 0.0);
+        assert_eq!(s.at(0.0), FAR);
     }
 
     #[test]

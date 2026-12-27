@@ -64,8 +64,8 @@ fn title(q: &data::Quote) -> &str {
     }
 }
 
-/// How long a chart takes to draw itself (and its rows to come in).
-pub const DRAW_S: f32 = 1.1;
+/// How long new prices take to come in, all at once.
+pub const DRAW_S: f32 = 0.25;
 /// A large widget's rows of the other symbols.
 const ROW_L: f32 = 42.0;
 
@@ -77,12 +77,6 @@ fn rows_top(n: usize, h: f32) -> f32 {
 
 /// How large the glow around the dot is, in dots.
 const GLOW: f32 = 2.4;
-/// The live dot's pulse: 0…1, again every 1.8 s.
-fn pulse_phase() -> f32 {
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    (ms % 1800) as f32 / 1800.0
-}
-
 impl App {
     /// Its prices' key: the source and the symbols.
     pub(super) fn quotes_key(&self, w: &Widget) -> String {
@@ -110,20 +104,6 @@ impl App {
         match self.wid.quotes.get(&self.quotes_key(w)) {
             Some(f) => (f.got.as_ref(), f.err.as_deref()),
             None => (None, None),
-        }
-    }
-
-    /// Whether one of widget `w`'s markets is open (its line has a live dot).
-    pub(super) fn stocks_live(&self, w: &Widget) -> bool {
-        let Some(q) = self.quotes_of(w).0 else { return false };
-        let live = |x: &data::Quote| x.live && x.series.len() >= 2;
-        match size_of(w) {
-            "s" => q.get(self.picked(w, q.len())).is_some_and(live),
-            "m" => q.iter().take(3).any(live),
-            _ => {
-                let selected = self.picked(w, q.len());
-                q.get(selected).is_some_and(live) || q.iter().enumerate().filter(|(i, _)| *i != selected).take(3).any(|(_, x)| live(x))
-            }
         }
     }
 
@@ -161,10 +141,9 @@ impl App {
             return self.win_empty(dc, Rect::new(0.0, HEADER, rc.w, at.h), &icons::CHART, t, t2, look);
         };
         let mv = self.moves(w);
-        // How far the chart has drawn itself (and the rows come in, one after another).
+        // How far they have come in.
         let t = if mv { self.anim_t(w.id, "chart") } else { 1.0 };
-        let k = ease_out(t);
-        let row_in = |i: usize| if mv { ease_out(((t * DRAW_S - 0.1 - i as f32 * 0.09) / 0.45).clamp(0.0, 1.0)) } else { 1.0 };
+        let k = win::fast_out(t);
         let color = |q: &data::Quote| if q.change() >= 0.0 { look.up } else { look.down };
         match size_of(w) {
             "s" => {
@@ -172,13 +151,13 @@ impl App {
                 self.quote_name(dc, q, at.x, at.y + 6.0, at.w, look)?;
                 self.stock_price(dc, q, at.x, at.y + 32.0, at.w, look)?;
                 self.win_text(dc, &pct(q), Type::Caption, at.x, at.y + 58.0, 0.0, at.w, color(q))?;
-                self.spark(dc, q, Rect::new(at.x, at.y + 72.0, at.w, 26.0), color(q), true, look, k, mv)
+                self.row_in(dc, Rect::new(at.x, at.y + 72.0, at.w, 26.0), k, || self.spark(dc, q, Rect::new(at.x, at.y + 72.0, at.w, 26.0), color(q), true, look))
             }
             "m" => {
                 let h = win::row_h(rc);
                 for (i, q) in qs.iter().take(3).enumerate() {
                     let row = Rect::new(EDGE / 2.0, at.y + i as f32 * h, rc.w - EDGE, h);
-                    self.row_in(dc, row, row_in(i), || self.quote_row(dc, q, row, look, k, mv))?;
+                    self.row_in(dc, row, k, || self.quote_row(dc, q, row, look))?;
                 }
                 Ok(())
             }
@@ -186,7 +165,7 @@ impl App {
                 let sel = self.picked(w, qs.len());
                 let q = &qs[sel];
                 // (Another one picked: its name and price come in.)
-                let h = if mv { ease_out(self.anim_t(w.id, "head")) } else { 1.0 };
+                let h = if mv { win::fast_out(self.anim_t(w.id, "head")) } else { 1.0 };
                 self.row_in(dc, Rect::new(0.0, at.y, rc.w, 60.0), h, || {
                     self.quote_name(dc, q, at.x, at.y + 8.0, at.w, look)?;
                     let pw = self.stock_price(dc, q, at.x, at.y + 38.0, at.w / 2.0, look)?;
@@ -196,11 +175,12 @@ impl App {
                 })?;
                 // (Fewer than three others: the chart takes their room.)
                 let (top, y) = (rows_top(qs.len(), rc.h), at.y + 68.0);
-                self.spark(dc, q, Rect::new(at.x, y, at.w, top - 12.0 - y), color(q), true, look, k, mv)?;
+                let chart = Rect::new(at.x, y, at.w, top - 12.0 - y);
+                self.row_in(dc, chart, k, || self.spark(dc, q, chart, color(q), true, look))?;
                 for (n, (i, q)) in qs.iter().enumerate().filter(|(i, _)| *i != sel).take(3).enumerate() {
                     let row = Rect::new(EDGE / 2.0, top + n as f32 * ROW_L, rc.w - EDGE, ROW_L);
                     self.win_row(dc, row, self.widget_hot(w.id, Part::Row(i)), false, look)?;
-                    self.row_in(dc, row, row_in(n + 1), || self.quote_row(dc, q, row, look, k, mv))?;
+                    self.row_in(dc, row, k, || self.quote_row(dc, q, row, look))?;
                 }
                 Ok(())
             }
@@ -243,7 +223,7 @@ impl App {
 
     /// A row: the symbol and name on the left (under each other where there is room), the day's line, the price and how it changed.
     #[allow(clippy::too_many_arguments)]
-    fn quote_row(&self, dc: &Dc, q: &data::Quote, row: Rect, look: &Look, k: f32, mv: bool) -> r::R<()> {
+    fn quote_row(&self, dc: &Dc, q: &data::Quote, row: Rect, look: &Look) -> r::R<()> {
         let c = if q.change() >= 0.0 { look.up } else { look.down };
         let (x, right, mid) = (row.x + EDGE / 2.0, row.right() - EDGE / 2.0, row.y + row.h / 2.0);
         if row.h < ROW_L || q.symbol.starts_with('^') || q.name.is_empty() {
@@ -252,7 +232,7 @@ impl App {
             self.win_text(dc, title(q), Type::Strong, x, mid - 8.0, 0.0, 118.0, look.fg)?;
             self.win_text(dc, &q.name, Type::Caption, x, mid + 9.0, 0.0, 118.0, look.fg2)?;
         }
-        self.spark(dc, q, Rect::new(x + 128.0, mid - 9.0, 52.0, 18.0), c, false, look, k, mv)?;
+        self.spark(dc, q, Rect::new(x + 128.0, mid - 9.0, 52.0, 18.0), c, false, look)?;
         self.win_text(dc, &pct(q), Type::Caption, right, mid + 0.7, 1.0, 56.0, c)?;
         let said = price(q.price);
         let pw = self.win_width(&said, Type::Strong);
@@ -264,9 +244,9 @@ impl App {
     /// as far as `k` (0…1: drawing itself, a dot at its head); then, while its market is open, a
     /// dot pulsing at its end.
     #[allow(clippy::too_many_arguments)]
-    fn spark(&self, dc: &Dc, q: &data::Quote, at: Rect, c: Color, area: bool, look: &Look, k: f32, mv: bool) -> r::R<()> {
+    fn spark(&self, dc: &Dc, q: &data::Quote, at: Rect, c: Color, area: bool, look: &Look) -> r::R<()> {
         let s = &q.series;
-        if s.len() < 2 || k <= 0.0 {
+        if s.len() < 2 {
             return Ok(());
         }
         // (The glow of the dot at its end stays inside too.)
@@ -282,39 +262,21 @@ impl App {
         let pts: Vec<(f32, f32)> = s.iter().enumerate().map(|(i, v)| pt(i, *v)).collect();
         let f = &self.gpu.factory;
         let py = pt(0, prev).1;
-        dc.stroke(Shape::Line(at.x, py, at.right(), py), alpha(look.fg3, 0.8 * k), 1.0, Some(&self.gpu.dash))?;
+        dc.stroke(Shape::Line(at.x, py, at.right(), py), alpha(look.fg3, 0.8), 1.0, Some(&self.gpu.dash))?;
         let end = pts.last().copied().unwrap_or((at.x, at.y));
-        let head_x = at.x + (end.0 - at.x) * k;
-        r::push_clip(dc, r::rect(at.x - 4.0, at.y - 6.0, head_x - at.x + 4.0, at.h + 12.0));
-        let res = (|| {
-            if area {
-                let mut poly = pts.clone();
-                poly.push((end.0, at.bottom()));
-                poly.push((at.x, at.bottom()));
-                let g = polyline(f, &poly, true)?;
-                let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.28)), (1.0, alpha(c, 0.0))]);
-                super::gfx::fill(dc, &g, &br)?;
-            }
-            let g = polyline(f, &pts, false)?;
-            let sh = self.shapes()?;
-            super::gfx::stroke_c(dc, &g, c, if area { 1.8 } else { 1.5 }, &sh.round)
-        })();
-        r::pop_clip(dc);
-        res?;
-        // The head: where the line has got to (between its two prices there).
-        let hy = pts.windows(2).find(|w| w[1].0 >= head_x).map(|w| {
-            let u = ((head_x - w[0].0) / (w[1].0 - w[0].0).max(1e-3)).clamp(0.0, 1.0);
-            w[0].1 + (w[1].1 - w[0].1) * u
-        });
-        let hy = hy.unwrap_or(end.1);
-        if k < 1.0 {
-            fill_circle(dc, head_x, hy, dot * GLOW, alpha(c, 0.25))?;
-            fill_circle(dc, head_x, hy, dot, c)?;
-        } else if q.live {
-            if mv {
-                let ph = pulse_phase();
-                fill_circle(dc, end.0, end.1, dot + dot * (GLOW - 1.0) * ease_out(ph), alpha(c, 0.42 * (1.0 - ph)))?;
-            }
+        if area {
+            let mut poly = pts.clone();
+            poly.push((end.0, at.bottom()));
+            poly.push((at.x, at.bottom()));
+            let g = polyline(f, &poly, true)?;
+            let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.28)), (1.0, alpha(c, 0.0))]);
+            super::gfx::fill(dc, &g, &br)?;
+        }
+        let g = polyline(f, &pts, false)?;
+        super::gfx::stroke_c(dc, &g, c, if area { 1.8 } else { 1.5 }, &self.shapes()?.round)?;
+        // (Its market open: a dot at its end, with a glow.)
+        if q.live {
+            fill_circle(dc, end.0, end.1, dot * GLOW, alpha(c, 0.25))?;
             fill_circle(dc, end.0, end.1, dot, c)?;
         } else if area {
             fill_circle(dc, end.0, end.1, dot - 0.5, c)?;

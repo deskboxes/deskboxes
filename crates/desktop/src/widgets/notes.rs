@@ -20,7 +20,7 @@ use deskboxes_core::tasks::{self, Due, Repeat, Task};
 use serde_json::{json, Value};
 use super::gfx::{alpha, mix, polyline, seg, Face};
 use super::win::{self, Type, BUTTON, EDGE, HEADER, ICON, TEXT};
-use super::{ease_out_back, icons, on, size_of, Look, Part};
+use super::{icons, on, size_of, Look, Part};
 use deskboxes_core::Pt;
 use crate::app::App;
 use crate::scrollbar::{Bar, Track};
@@ -177,7 +177,7 @@ impl App {
             r::stroke_round(dc, r::rect(cx - half + 0.5, cy - half + 0.5, side - 1.0, side - 1.0), corner - 0.5, ring, 1.0)?;
         }
         if amount > 0.0 {
-            let k = 0.5 + 0.5 * ease_out_back(amount);
+            let k = 0.5 + 0.5 * win::fast_out(amount);
             let h = half * k;
             r::fill_round(dc, r::rect(cx - h, cy - h, 2.0 * h, 2.0 * h), corner * k, alpha(look.accent, amount * (1.0 - 0.1 * hot)))?;
             let s = side / 17.0 * k;
@@ -575,8 +575,7 @@ impl App {
         }
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
-        let dx = 12.0 * (1.0 - reveal);
-        self.icon(dc, &icons::NOTE, ICON + dx, HEAD_H / 2.0, alpha(look.fg, reveal))?;
+        self.icon(dc, &icons::NOTE, ICON, HEAD_H / 2.0, alpha(look.fg, reveal))?;
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
             let renamed = self.edit_glow(w.id, EditWhat::Title);
@@ -588,16 +587,14 @@ impl App {
             let whole = self.win_width(title, Type::Caption);
             let more = rc.w - PAD - TEXT - self.note_stamp_in(w, rc.w / 2.0 - PAD).map_or(0.0, |t| self.win_width(&t, Type::Caption).min(rc.w / 2.0 - PAD) + 8.0);
             if whole > less && more > less && hovered < 1.0 {
-                self.win_text(dc, title, Type::Caption, TEXT + dx, HEAD_H / 2.0, 0.0, more, alpha(look.fg, reveal * (1.0 - hovered)))?;
-                self.win_text(dc, title, Type::Caption, TEXT + dx, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal * hovered))?;
+                self.win_text(dc, title, Type::Caption, TEXT, HEAD_H / 2.0, 0.0, more, alpha(look.fg, reveal * (1.0 - hovered)))?;
+                self.win_text(dc, title, Type::Caption, TEXT, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal * hovered))?;
             } else {
-                self.win_text(dc, title, Type::Caption, TEXT + dx, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal))?;
+                self.win_text(dc, title, Type::Caption, TEXT, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal))?;
             }
         }
         if hovered > 0.0 {
             for (b, k, g) in Self::note_tools(rc) {
-                // Enter from the right along the title baseline. Keep the hit targets fixed.
-                let b = b.offset(12.0 * (1.0 - hovered) + dx, 0.0);
                 let hot = self.widget_hot(w.id, Part::Tool(k)) * hovered;
                 r::fill_round(dc, super::gfx::rf(b), 4.0, alpha(look.fg, 0.06 * hot * reveal))?;
                 self.icon(dc, g, b.x + b.w / 2.0, b.y + b.h / 2.0, alpha(look.fg, hovered * reveal))?;

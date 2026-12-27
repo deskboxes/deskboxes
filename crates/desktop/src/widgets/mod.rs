@@ -453,7 +453,7 @@ pub(crate) fn label(l: Lang, key: &str) -> &'static str {
 }
 
 /// How long a price flashes after it changes.
-pub const FLASH_S: f32 = 1.4;
+pub const FLASH_S: f32 = 0.6;
 
 pub fn default_size(kind: &str) -> &'static str {
     match kind {
@@ -570,12 +570,6 @@ pub(super) fn card(light: bool) -> (Color, Color) {
 
 /// How long a new (or resized) widget takes to come in.
 const APPEAR_S: f32 = 0.333;
-
-/// Past its end and back (a spring settling): 0 → 1 with a slight overshoot.
-pub fn ease_out_back(t: f32) -> f32 {
-    let (c1, t) = (1.70158f32, t.clamp(0.0, 1.0) - 1.0);
-    1.0 + (c1 + 1.0) * t * t * t + c1 * t * t
-}
 
 /// Slow, then fast, then slow.
 pub fn ease_in_out(t: f32) -> f32 {
@@ -1020,9 +1014,9 @@ impl App {
         if t >= 1.0 {
             return self.paint_widget_now(dc, w);
         }
-        // Coming in: from a little smaller, fading in, settling with a slight overshoot.
+        // Coming in: from a little smaller, fading in, as Windows' own panels do.
         let at = self.widget_rect(w);
-        let k = 0.9 + 0.1 * ease_out_back(t);
+        let k = 0.95 + 0.05 * win::fast_out(t);
         r::push_layer(dc, rf(at.inflate(40.0)), ease_out(t * 1.6).min(1.0))?;
         let res = gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_widget_now(dc, w));
         r::pop_layer(dc);
@@ -1208,7 +1202,7 @@ impl App {
         let part = self.wid.hover.current.filter(|(h, _)| *h == w.id).and_then(|(_, part)| part);
         let stocks_anim = w.kind == "stocks"
             && !self.effects_paused(w.id)
-            && ((self.stocks_live(w) && self.moves(w)) || self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S));
+            && self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         // (Moving: drawn again each frame.)
         let t = if self.anim_running(w.id) || (self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w)) || stocks_anim || self.privacy_animating() {
             format!("{t}|{:?}", Instant::now())
@@ -1513,7 +1507,7 @@ impl App {
                     if let Part::Row(i) = part {
                         self.widget_set_opt(w.id, "pick", &i.to_string());
                         self.anim_start(w.id, "chart", stocks::DRAW_S);
-                        self.anim_start(w.id, "head", 0.333);
+                        self.anim_start(w.id, "head", stocks::DRAW_S);
                     }
                 }
                 _ => {}
@@ -2087,7 +2081,6 @@ impl App {
             }).map(|w| w.id).collect();
             // Timer-driven pictures. Weather follows the display clock instead.
             let pace = |w: &Widget| match w.kind.as_str() {
-                "stocks" if a.moves(w) && a.stocks_live(w) => Some(50),
                 "photos" if w.opt("transition") == "kenburns" && a.moves(w) => Some(66),
                 "weather" if a.weather_lives(w) && !a.weather_rushes(w) => Some(weather::CALM_MS),
                 _ => None,

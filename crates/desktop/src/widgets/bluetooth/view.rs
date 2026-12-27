@@ -5,7 +5,7 @@ use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
 use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON};
-use super::super::{ease_in_out, rf, size_of, App, Look, Part};
+use super::super::{rf, size_of, App, Look, Part};
 use super::{Device, Do, Power, Snapshot, State};
 use crate::scrollbar::{Bar, Track};
 use deskboxes_core::model::Widget;
@@ -21,11 +21,11 @@ const SQUARE: f32 = 28.0;
 /// Where its name starts beside that.
 const NAME: f32 = EDGE + SQUARE + 12.0;
 /// How long a device takes to its new place and color.
-pub(in crate::widgets) const MOVE_S: f32 = 0.333;
+pub(in crate::widgets) const MOVE_S: f32 = 0.25;
 /// A battery this low is marked, percent.
 const LOW: u8 = 15;
-/// How far its words roll, and what is seen of them: around the middle of their line.
-const ROLL: f32 = 14.0;
+/// How far its words rise as they come in, and what is seen of them: around the middle of their line.
+const ROLL: f32 = 6.0;
 const WORDS: (f32, f32) = (-9.0, 9.0);
 
 /// A device as it is drawn: on its way to what it is now.
@@ -64,7 +64,7 @@ impl Mark {
             let (gone, come) = turn(p);
             if come > 0.0 { (plan.at(to as usize), here * come) } else { (plan.between(from), here * gone) }
         } else {
-            let (a, b, t) = (plan.between(from), plan.at(to as usize), ease_in_out(p));
+            let (a, b, t) = (plan.between(from), plan.at(to as usize), win::fast_out(p));
             (Rect::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w, a.h), here)
         }
     }
@@ -78,7 +78,7 @@ impl Mark {
     /// Its place on the way, for one that is sent elsewhere meanwhile.
     fn place_now(&self, now: Instant) -> f32 {
         let (p, from, to) = (self.place.phase(now), self.place.from, self.place.to);
-        if self.jumps { if p < 0.45 { from } else { to } } else { from + (to - from) * ease_in_out(p) }
+        if self.jumps { if p < 0.45 { from } else { to } } else { from + (to - from) * win::fast_out(p) }
     }
 }
 
@@ -411,8 +411,8 @@ impl App {
         dc.stroke(r::Shape::Path(polyline(&self.gpu.factory, &pts, false)?), c, wide, Some(&self.shapes()?.round))
     }
 
-    /// What a device says about itself, in the middle of the line `cy`. When that changes, it rolls up and
-    /// away as the next comes from below (`e`: how far).
+    /// What a device says about itself, in the middle of the line `cy`. When that changes, it is gone
+    /// and the next comes in (`e`: how far).
     #[allow(clippy::too_many_arguments)]
     fn paint_words(&self, dc: &Dc, m: &Mark, x: f32, cy: f32, align: f32, room: f32, ink: Color, e: f32) -> r::R<()> {
         let draw = |key: &'static str, off: f32| {
@@ -427,8 +427,7 @@ impl App {
             return draw(says(&m.d), 0.0);
         }
         faded_by(dc, Rect::new(x - align * room, cy + WORDS.0, room, WORDS.1 - WORDS.0), 4.0, 4.0, || {
-            draw(m.said.0, -e)?;
-            draw(says(&m.d), 1.0 - e)
+            draw(says(&m.d), 1.0 - win::fast_out(e))
         })
     }
 

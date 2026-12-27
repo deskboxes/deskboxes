@@ -535,7 +535,7 @@ impl App {
             render::fill_rect(dc, render::rect(field.x, field.y, field.w, super::notes::HEAD_H), alpha(rgb(e.colors.head), fade))?;
             // (The line under it, as at rest.)
             render::fill_rect(dc, render::rect(field.x, field.y + super::notes::HEAD_H - 1.0, field.w, 1.0), alpha(rgb(e.colors.fg), 0.08 * fade))?;
-            render::translated(dc, field.x + 16.0 * slide, field.y, || {
+            render::translated(dc, field.x, field.y, || {
                 render::scaled(dc, 0.0, 0.0, 1.0 / e.scale, || {
                     for op in &e.tools {
                         match op {
