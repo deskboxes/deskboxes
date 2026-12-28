@@ -63,7 +63,7 @@ OPTIONS = {
                 ({}, "accent", PINK, ALL), ({}, "artaccent", "0", ALL), ({"accent": PINK}, "artaccent", "0", NO), ({}, "artbackdrop", "colors", ALL), ({}, "artbackdrop", "glass", ALL), ({}, "artstrength", "20", ALL), ({}, "artblur", "0", ALL),
                 ({"artbackdrop": "colors"}, "artblur", "0", NO), ({"artbackdrop": "glass"}, "artstrength", "20", NO), ({"artbackdrop": "glass"}, "artblur", "0", NO), (GLASS, "color", "#204080", NO), (GLASS, "opacity", "0.1", ALL),
                 ({"artbackdrop": "glass", **GLASS}, "color", "#204080", ALL), ({"artbackdrop": "glass", **GLASS}, "material", "acrylic", ALL), ({"artbackdrop": "glass", **OWN}, "opacity", "0.1", ALL), ({"artbackdrop": "glass", **SHEER}, "blur", "5", ALL)],
-    "ai": PANEL + ICONS + [({}, "aiClaude", "0", ALL), ({}, "aiCodex", "0", ALL)],
+    "ai": PANEL + ICONS + [({}, "aiClaude", "0", ALL), ({}, "aiCodex", "0", ALL), ({}, "aiAntigravity", "0", ALL)],
     "bluetooth": PANEL + ICONS + [({}, "view", "tiles", ML)],
     "controls": PANEL + ICONS,
     "clipboard": PANEL + ICONS,
@@ -166,7 +166,9 @@ def scene(kind, light, opts):
     all_ = {k: v for k, v in {**own, **opts}.items() if v}
     ws = [dict(id=301 + i, kind=kind, rect=dict(x=x, y=y, w=w, h=h), size=s, opts=all_, locked=False) for i, (s, x, y, w, h) in enumerate(places(kind))]
     pic = g.photo(g.PICTURES[kind][int(light)]) if kind in g.PICTURES else ""
-    return dict(wall=g.photo(walls[int(light)]), boxes=[], widgets=ws, zoom=ZOOM, accent=accent[int(light)], gallery=True, t=0.0, picture=pic)
+    # (The gallery's pictures have no Antigravity.)
+    more = {"s": {"e": 58.0}} if kind == "ai" else {}
+    return dict(wall=g.photo(walls[int(light)]), boxes=[], widgets=ws, zoom=ZOOM, accent=accent[int(light)], gallery=True, t=0.0, picture=pic, **more)
 
 
 def check(light, kinds):
