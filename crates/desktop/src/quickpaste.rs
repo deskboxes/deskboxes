@@ -365,7 +365,8 @@ impl App {
                 let mark = if row.is_picture() { Rect::new(at.x + 10.0, at.y + 4.0, 52.0, 34.0) } else { Rect::new(at.x + 24.0, at.y + 9.0, 24.0, 24.0) };
                 self.clip_mark(dc, row, mark, look.fg2)?;
                 let name = if row.is_text() { 14.0 } else { 72.0 };
-                self.text(dc, &self.clip_label(row), Face::Text, 14.0, 400, at.x + name, at.y + 26.0, 0.0, at.w - 40.0 - name, look.fg)?;
+                self.text(dc, &self.clip_label(row), Face::Text, 14.0, 400, at.x + name, at.y + 18.0, 0.0, at.w - 40.0 - name, look.fg)?;
+                self.clip_about_line(dc, row, at.x + name, at.y + 31.0, at.right() - 40.0, None, look.fg2)?;
                 if row.pinned || i == cur {
                     let ink = if row.pinned { look.accent } else { mix(look.fg3, look.fg2, 0.5) };
                     self.glyph(dc, "\u{E718}", 14.0, at.right() - 20.0, at.y + at.h / 2.0, ink)?;

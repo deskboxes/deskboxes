@@ -393,7 +393,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   - To-do lists (`core/src/tasks.rs`, `notes.rs`): a task a line, with its due time and repetition after the text
     (older versions show those as text). `todo_reminders` finds what is due on every page and shows a Windows
     notification (`notify.rs`, known to Windows by `HKCU\Software\Classes\AppUserModelId\Deskboxes.Deskboxes`).
-  - Clipboard history (`clip.rs`): text, files and pictures (as PNG, 48 MB in all), in memory, owned by the listener
+  - Clipboard history (`clip.rs`): text, files and pictures (as PNG), on disk (`clip/store.rs`: DPAPI, an index and a file per
+    picture or long text) or only in memory, owned by the listener
     thread. Quick paste (`quickpaste.rs`) shows the same rows in a popup; the thread puts one on the clipboard and
     sends Ctrl+V to the window that was in front.
   - Lyrics (`media/lyrics.rs`, large widget only): off until turned on, once per song. LRCLIB first, the file that

@@ -1848,6 +1848,8 @@ namespace dbx
                               { { L"", Str(L"aboveNone") }, { L"alt+v", L"Alt + V" }, { L"ctrl+alt+v", L"Ctrl + Alt + V" }, { L"ctrl+shift+v", L"Ctrl + Shift + V" } }));
                     if (!wd.GetNamedBoolean(L"quickPasteOk", true))
                         x += L"<InfoBar IsOpen=\"True\" IsClosable=\"False\" Severity=\"Warning\" Message=\"" + Str(L"wQuickTaken") + L"\"/>";
+                    x += Card(L"&#xE81C;", Str(L"wClipKeep"), Str(L"wClipKeepDesc"), Combo(p + L"ClipKeep", std::wstring(wd.GetNamedString(L"clipKeep", L"")),
+                              { { L"0", Str(L"wClipKeep0") }, { L"1", Str(L"wClipKeep1") }, { L"7", Str(L"wClipKeep7") }, { L"", Str(L"wClipKeep30") }, { L"all", Str(L"wClipKeepAll") } }));
                     x += Card(L"&#xE74D;", Str(L"wClearClipboard"), Str(L"wClearClipboardDesc"), Btn(p + L"ClearClipboard", Str(L"wClearClipboard")));
                 }
                 else if (kind == L"screentime")
@@ -6715,6 +6717,7 @@ namespace dbx
                 OnToggle(root, p + name, L"widget", key, id);
             OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);
             OnCombo(root, p + L"Quick", [](std::wstring v) { Send(L"widget", 0, L"quickPaste", JsonValue::CreateStringValue(v)); });
+            OnCombo(root, p + L"ClipKeep", [](std::wstring v) { Send(L"widget", 0, L"clipKeep", JsonValue::CreateStringValue(v)); });
             OnToggle(root, p + L"AiCodex", L"widget", L"opt.aiCodex", id);
             OnToggle(root, p + L"AiAntigravity", L"widget", L"opt.aiAntigravity", id);
             OnConfirm(root, p + L"ClearClipboard", L"askClearClip", L"askClearClipBody", L"okClear", nullptr, [id] { Send(L"widget", id, L"clearClipboard", JsonValue::CreateBooleanValue(true), false); });

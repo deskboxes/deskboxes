@@ -175,7 +175,7 @@ fn snapshot(history: &History, today: i64, message: Option<&'static str>) -> Sna
     Snapshot { today: days[6], top, days, message }
 }
 
-fn process_path(pid: u32) -> Option<String> {
+pub(super) fn process_path(pid: u32) -> Option<String> {
     let mut path = vec![0u16; 32_768];
     let mut size = path.len() as u32;
     unsafe {
@@ -187,7 +187,7 @@ fn process_path(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&path[..size as usize]))
 }
 
-fn friendly_name(path: &str) -> Option<String> {
+pub(super) fn friendly_name(path: &str) -> Option<String> {
     let file = HSTRING::from(path);
     let len = unsafe { GetFileVersionInfoSizeW(PCWSTR(file.as_ptr()), None) };
     if len == 0 || len > 1024 * 1024 {

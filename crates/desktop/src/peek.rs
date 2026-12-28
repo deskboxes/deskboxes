@@ -786,7 +786,7 @@ fn about(path: &str, meta: Option<&std::fs::Metadata>, icon_only: bool, pl: bool
     Loaded::About { img, thumb: has, facts }
 }
 
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     let mut b = [0u16; 64];
     let p = unsafe { windows::Win32::UI::Shell::StrFormatByteSizeW(bytes as i64, &mut b) };
     if p.is_null() { format!("{bytes} B") } else { String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]) }

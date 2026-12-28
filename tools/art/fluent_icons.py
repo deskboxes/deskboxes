@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 FROM = "https://raw.githubusercontent.com/microsoft/fluentui-system-icons/main/"
 ICONS = {
     "ADD": "add_20_regular", "ARROW_LEFT": "arrow_left_20_regular", "BLUETOOTH": "bluetooth_20_regular", "BRIGHTNESS": "brightness_high_20_regular",
-    "CALENDAR": "calendar_ltr_20_regular", "CHART": "data_trending_20_regular", "CHEVRON_DOWN": "chevron_down_20_regular", "CHEVRON_LEFT": "chevron_left_20_regular",
+    "CHART": "data_trending_20_regular", "CHEVRON_DOWN": "chevron_down_20_regular", "CHEVRON_LEFT": "chevron_left_20_regular",
     "CHEVRON_NEXT": "chevron_right_20_regular", "CHEVRON_RIGHT": "chevron_right_12_regular", "CHEVRON_UP": "chevron_up_20_regular", "CLIPBOARD": "clipboard_20_regular",
     "CLOCK": "clock_20_regular", "CLOCK_SMALL": "clock_16_regular", "CODE": "code_20_regular", "COPY": "copy_20_regular", "DELETE": "delete_20_regular", "DISMISS": "dismiss_16_regular", 
-    "EDIT": "edit_20_regular", "EJECT": "arrow_eject_20_regular", "EYE_OFF": "eye_off_20_regular", "GAMEPAD": "xbox_controller_20_regular", "HEADPHONES": "headphones_20_regular", 
+    "DOCUMENT": "document_20_regular", "EDIT": "edit_20_regular", "FILTER": "filter_20_regular", "IMAGE": "image_20_regular", "LINK": "link_20_regular", "LIST": "list_20_regular", "TEXT_T": "text_t_20_regular", "EJECT": "arrow_eject_20_regular", "EYE_OFF": "eye_off_20_regular", "GAMEPAD": "xbox_controller_20_regular", "HEADPHONES": "headphones_20_regular", 
     "IMAGES": "image_multiple_20_regular", "KEY": "key_20_regular", "KEYBOARD": "keyboard_20_regular", "LAPTOP": "laptop_20_regular", "LOCATION": "location_20_regular", "MOON": "weather_moon_20_regular", "MOON_ON": "weather_moon_20_filled",
     "MUSIC": "music_note_2_20_regular", "NEXT": "next_20_filled", "NOTE": "note_20_regular", "OPTIONS": "options_20_regular", "PAUSE": "pause_20_filled", "PEN": "pen_20_regular", "PHONE": "phone_20_regular",
     "PIN": "pin_20_regular", "PIN_ON": "pin_20_filled", "PLAY": "play_20_filled", "PREVIOUS": "previous_20_filled", "PULSE": "desktop_pulse_20_regular", "REFRESH": "arrow_clockwise_20_regular", "REPEAT": "arrow_repeat_all_16_regular",
@@ -24,6 +24,13 @@ ICONS = {
 }
 # In the order of `Sky` in widgets/weather.rs.
 WEATHER = [f"weather_{n}_20_regular" for n in ("sunny", "partly_cloudy_day", "cloudy", "fog", "drizzle", "rain", "snow", "thunderstorm")]
+# Our own, 20 by 20: the arrows Windows' own calendar has are not in the list.
+OWN = {
+    "CARET_DOWN": "M6.6 7H13.4C14 7 14.2 7.6 13.8 8.1L11.1 12.4C10.6 13.2 9.4 13.2 8.9 12.4L6.2 8.1C5.8 7.6 6 7 6.6 7Z",
+    "CARET_LEFT": "M14 3.9C14 2.6 12.5 1.9 11.5 2.7L4.7 8.5C3.8 9.3 3.8 10.7 4.7 11.5L11.5 17.3C12.5 18.1 14 17.4 14 16.1Z",
+    "CARET_RIGHT": "M6 3.9C6 2.6 7.5 1.9 8.5 2.7L15.3 8.5C16.2 9.3 16.2 10.7 15.3 11.5L8.5 17.3C7.5 18.1 6 17.4 6 16.1Z",
+    "CARET_UP": "M6.6 13H13.4C14 13 14.2 12.4 13.8 11.9L11.1 7.6C10.6 6.8 9.4 6.8 8.9 7.6L6.2 11.9C5.8 12.4 6 13 6.6 13Z",
+}
 BATTERY = [f"battery_{i}_20_regular" for i in range(11)]
 HEAD = '''//! Icons from Microsoft's Fluent System Icons (github.com/microsoft/fluentui-system-icons, MIT
 //! license), each at the size it was drawn for: the outlined ones, and the filled one of what is on.
@@ -144,8 +151,9 @@ if __name__ == "__main__":
     with cf.ThreadPoolExecutor(8) as pool:
         made = dict(zip([*ICONS.values(), *BATTERY], pool.map(load, [*ICONS.values(), *BATTERY])))
     out = HEAD + "".join(f"/// `{f}`\npub const {n}: Icon = {made[f]};\n" for n, f in sorted(ICONS.items()))
+    out += "".join(f'/// (Ours.)\npub const {n}: Icon = Icon {{ size: 20.0, d: "{d}" }};\n' for n, d in OWN.items())
     out += "/// `battery_0_20_regular` to `battery_10_20_regular`\nconst BATTERY: [Icon; 11] = [\n" + "".join(f"    {made[f]},\n" for f in BATTERY) + "];\n"
-    out += f"#[cfg(test)]\nconst ALL: [Icon; {len(ICONS)}] = [{', '.join(sorted(ICONS))}];\n"
+    out += f"#[cfg(test)]\nconst ALL: [Icon; {len(ICONS) + len(OWN)}] = [{', '.join(sorted([*ICONS, *OWN]))}];\n"
     (ROOT / "crates/desktop/src/widgets/icons.rs").write_bytes((out + TAIL).replace("\n", "\r\n").encode())
     head = "// The weathers' icons in Settings, from Microsoft's Fluent System Icons (MIT license), 20 by 20.\n// Made by tools/art/fluent_icons.py.\n#pragma once\n\nconstexpr const wchar_t* kWeatherIcons[] = {\n"
     rows = "".join(f'    L"{load(f, True)}", // {f}\n' for f in WEATHER)

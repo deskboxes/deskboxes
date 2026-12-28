@@ -1284,6 +1284,9 @@ pub struct Settings {
     pub explorer_menus: bool,
     /// The shortcut that opens what was copied lately ("" none): "alt+v", "ctrl+alt+v", …
     pub quick_paste: String,
+    /// How long what was copied is kept on disk: "" 30 days, "1" or "7" days, "all" for good, "0" not at all
+    /// (in memory until Deskboxes ends).
+    pub clip_keep: String,
     /// Asked about `explorer_menus` already (setup, the one-time Nilesoft dialog, or Settings).
     pub explorer_menus_asked: bool,
     /// The daily usage ping (docs/PRIVACY.md): off unless the user turns it on.
@@ -1672,6 +1675,7 @@ impl Default for Settings {
             setup_offered: false,
             explorer_menus: false,
             quick_paste: String::new(),
+            clip_keep: String::new(),
             explorer_menus_asked: false,
             telemetry: TelemetrySettings::default(),
             window: WindowLook::default(),

@@ -1,6 +1,9 @@
 //! The clipboard's history: text, pictures and files copied lately, owned by the listener thread
-//! and kept in memory only. The widget and the quick paste window (`quickpaste.rs`) show the same.
-//! Pictures are kept as PNG, so a screenshot takes a megabyte or two, not thirty.
+//! and kept on disk, encrypted, as long as Settings says (`store.rs`). The widget and the quick paste
+//! window (`quickpaste.rs`) show the same. Pictures are kept as PNG, so a screenshot takes a megabyte
+//! or two, not thirty.
+
+mod store;
 
 use super::{
     data::{post_widget, Got},
@@ -14,12 +17,14 @@ use crate::scrollbar::Track;
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Pt, Rect, Widget};
 use deskboxes_render::{self as r, Dc};
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::{DataExchange::*, Memory::*};
@@ -31,21 +36,140 @@ const CF_BITMAP_BITS: u32 = 8; // CF_DIB
 const MAX_BYTES: usize = 256 * 1024;
 /// A picture as another app offers it (a 5K screenshot's bits are 59 MB).
 const MAX_PICTURE: usize = 128 << 20;
-/// All the kept pictures together, as PNG.
+/// One kept picture, as PNG.
 const MAX_PICTURES: usize = 48 << 20;
 const MAX_FILES: usize = 1000;
-const MAX_ENTRIES: usize = 50;
-const MAX_PINS: usize = 5;
+const MAX_PINS: usize = 50;
 /// A row's small picture, and an icon.
-const THUMB: u32 = 160;
-const ICON: u32 = 64;
+const THUMB: u32 = 240;
+const FILE_ICON: u32 = 64;
+/// So many small pictures are in memory: the ones seen last.
+const MAX_THUMBS: usize = 80;
+
+/// How many items there are, and how large all their pictures are together: on disk, and in memory only.
+fn most(saved: bool) -> (usize, usize) {
+    if saved { (500, 256 << 20) } else { (50, MAX_PICTURES) }
+}
+
+/// How long what was copied is kept (Settings, `Settings::clip_keep`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Keep {
+    /// In memory, until Deskboxes ends.
+    Session,
+    Days(u64),
+    Always,
+}
+
+impl Keep {
+    pub fn of(s: &str) -> Keep {
+        match s {
+            "0" => Keep::Session,
+            "all" => Keep::Always,
+            s => Keep::Days(s.parse().ok().filter(|d| (1..=3650).contains(d)).unwrap_or(30)),
+        }
+    }
+}
+
+/// A picture that was copied. `png`: the file, while it is not on disk.
+struct Picture {
+    size: (u32, u32),
+    len: usize,
+    hash: u64,
+    png: Option<Vec<u8>>,
+}
+
+impl Picture {
+    fn new(png: Vec<u8>, size: (u32, u32)) -> Picture {
+        use std::hash::Hasher;
+        let mut h = std::hash::DefaultHasher::new();
+        h.write(&png);
+        Picture { size, len: png.len(), hash: h.finish(), png: Some(png) }
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, o: &Picture) -> bool {
+        (self.size, self.len, self.hash) == (o.size, o.len, o.hash)
+    }
+}
 
 #[derive(PartialEq)]
 enum Content {
     Text(String),
-    /// A PNG file, and its size in pixels.
-    Picture(Vec<u8>, (u32, u32)),
+    Picture(Picture),
     Files(Vec<String>),
+}
+
+impl Content {
+    /// How much it is: a text's characters, a picture's or the files' bytes (0: not known).
+    fn amount(&self) -> u64 {
+        match self {
+            Content::Text(t) => t.chars().count() as u64,
+            Content::Picture(p) => p.len as u64,
+            // (Not on another PC, which can take its time to answer; a folder has no size of its own.)
+            Content::Files(f) if f.len() > 100 || f.iter().any(|p| p.starts_with(r"\\")) => 0,
+            Content::Files(f) => f.iter().map(|p| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len())).sum::<Option<u64>>().unwrap_or(0),
+        }
+    }
+}
+
+/// A text that is only a link.
+fn is_link(t: &str) -> bool {
+    let t = t.trim();
+    let rest = ["https://", "http://", "www."].iter().find_map(|p| t.get(..p.len()).filter(|s| s.eq_ignore_ascii_case(p)).map(|_| &t[p.len()..]));
+    rest.is_some_and(|r| r.contains('.') || r.starts_with("localhost")) && !t.contains(char::is_whitespace)
+}
+
+/// The app something was copied in.
+pub(crate) struct AppInfo {
+    path: String,
+    name: String,
+    icon: Option<IconImage>,
+}
+
+impl AppInfo {
+    fn is_explorer(&self) -> bool {
+        self.path.to_ascii_lowercase().ends_with("\\explorer.exe")
+    }
+}
+
+/// The app at `path`, called `name` when it was saved. (Looked up once by the listener's thread.)
+fn app_info(path: &str, name: Option<&str>) -> Arc<AppInfo> {
+    thread_local!(static KNOWN: RefCell<HashMap<String, Arc<AppInfo>>> = RefCell::default());
+    KNOWN.with_borrow_mut(|k| {
+        k.entry(path.to_string())
+            .or_insert_with(|| {
+                let own = || super::screentime::friendly_name(path).or_else(|| Some(Path::new(path).file_stem()?.to_string_lossy().into_owned()));
+                Arc::new(AppInfo { path: path.into(), name: name.map(Into::into).or_else(own).unwrap_or_default(), icon: deskboxes_shell::icons::item_icon(path, 32) })
+            })
+            .clone()
+    })
+}
+
+/// The program that put something on the clipboard just now: the one that says so, else the one in front.
+fn copied_in() -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetForegroundWindow, GetWindowThreadProcessId};
+    let program = |hwnd: HWND| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        (pid != 0 && pid != std::process::id()).then(|| super::screentime::process_path(pid)).flatten()
+    };
+    let host = |p: &String| p.to_ascii_lowercase().ends_with("\\applicationframehost.exe");
+    let owner = unsafe { GetClipboardOwner() }.ok().filter(|h| !h.is_invalid()).and_then(program);
+    owner.filter(|p| !host(p)).or_else(|| {
+        let front = unsafe { GetForegroundWindow() };
+        program(front).and_then(|p| {
+            if !host(&p) {
+                return Some(p);
+            }
+            // (A Store app's window is Windows' frame around the app's own.)
+            unsafe { FindWindowExW(Some(front), None, w!("Windows.UI.Core.CoreWindow"), None) }.ok().and_then(program)
+        })
+    })
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// What a row shows of itself: the picture copied, a file's thumbnail, or its icon.
@@ -55,11 +179,12 @@ pub(crate) struct Thumb {
 }
 
 impl Thumb {
-    fn of(c: &Content) -> Option<Arc<Thumb>> {
+    /// (`png`: the picture's file, for one that is on disk.)
+    fn of(c: &Content, png: Option<&[u8]>) -> Option<Arc<Thumb>> {
         let picture = |img| Thumb { img, picture: true };
         match c {
             Content::Text(_) => None,
-            Content::Picture(png, _) => super::data::decode_bytes(png, (THUMB, THUMB)).ok().map(picture),
+            Content::Picture(p) => super::data::decode_bytes(p.png.as_deref().or(png)?, (THUMB, THUMB * 5 / 8)).ok().map(picture),
             Content::Files(f) => {
                 use std::os::windows::fs::MetadataExt;
                 let path = f.first()?;
@@ -71,7 +196,7 @@ impl Thumb {
                 here.then(|| deskboxes_shell::icons::thumbnail(path, THUMB))
                     .flatten()
                     .map(picture)
-                    .or_else(|| meta.and_then(|_| deskboxes_shell::icons::item_icon(path, ICON)).map(|img| Thumb { img, picture: false }))
+                    .or_else(|| meta.and_then(|_| deskboxes_shell::icons::item_icon(path, FILE_ICON)).map(|img| Thumb { img, picture: false }))
             }
         }
         .map(Arc::new)
@@ -82,7 +207,13 @@ struct Item {
     id: u64,
     content: Content,
     thumb: Option<Arc<Thumb>>,
+    /// It has no small picture: that was tried.
+    plain: bool,
     pinned: bool,
+    /// When it was copied last, in seconds since 1970.
+    at: u64,
+    amount: u64,
+    app: Option<Arc<AppInfo>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -104,14 +235,21 @@ pub(crate) struct Row {
     /// What a search looks through (small letters).
     find: Arc<str>,
     thumb: Option<Arc<Thumb>>,
+    /// Its small picture can be asked for.
+    waits: bool,
     pub pinned: bool,
+    /// A text that is only a link.
+    pub link: bool,
+    at: u64,
+    amount: u64,
+    app: Option<Arc<AppInfo>>,
 }
 
 impl PartialEq for Row {
     // (What an id stands for never changes.)
     fn eq(&self, o: &Row) -> bool {
         // (Its picture comes a moment later.)
-        self.id == o.id && self.pinned == o.pinned && self.thumb.is_some() == o.thumb.is_some()
+        self.id == o.id && self.pinned == o.pinned && self.at == o.at && self.waits == o.waits && self.thumb.is_some() == o.thumb.is_some()
     }
 }
 
@@ -160,6 +298,9 @@ enum Command {
     Pin(u64),
     Remove(u64),
     Clear,
+    /// Its small picture is needed: its row is seen.
+    Thumb(u64),
+    Keep(Keep),
 }
 
 #[derive(Default)]
@@ -187,9 +328,21 @@ impl Privacy {
 pub(super) struct State {
     gen: u64,
     worker: Option<(mpsc::Sender<Command>, Arc<Privacy>)>,
+    /// Held by the worker while it lives: the next one reads the files after its last write.
+    writer: Option<Arc<Mutex<()>>>,
+    keep: Option<Keep>,
+    /// When it was last looked whether nothing uses the saved history any more.
+    unused: Option<Instant>,
+    /// Deskboxes ends: that nothing shows the history then says nothing.
+    pub(super) ending: bool,
     snapshot: Snapshot,
-    /// The rows' small pictures on the graphics device.
-    thumbs: std::cell::RefCell<HashMap<u64, r::Bitmap>>,
+    /// What each widget shows of it (by its id; not there: all).
+    shows: HashMap<u32, Show>,
+    /// The rows' small pictures and the apps' icons on the graphics device.
+    thumbs: RefCell<HashMap<u64, r::Bitmap>>,
+    apps: RefCell<HashMap<String, r::Bitmap>>,
+    /// The rows whose small picture was asked for.
+    asked: RefCell<HashSet<u64>>,
 }
 
 /// (Tests: `DBX_CLIP_SAMPLES` = a folder: its files as if copied one after another, its first
@@ -201,17 +354,29 @@ fn samples() -> Option<Vec<Row>> {
     let png = files.iter().find(|f| f.ends_with(".png")).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
     let size = frame_of(&png).map(|x| x.1).unwrap_or_default();
     let text = |t: &str| Content::Text(t.into());
-    let mut all = vec![text("https://github.com/deskboxes/deskboxes"), Content::Picture(png, size)];
+    let mut all = vec![text("https://github.com/deskboxes/deskboxes"), Content::Picture(Picture::new(png, size))];
     all.extend(files.iter().map(|f| Content::Files(vec![f.clone()])));
     all.push(Content::Files(files));
     all.extend(["Zażółć gęślą jaźń, a longer text that does not fit on one line of the list at all", "let x = 5;\nlet y = 6;", "One more"].map(text));
-    let item = |(i, content): (usize, Content)| Item { id: i as u64, thumb: Thumb::of(&content), content, pinned: i == 0 };
+    let _com = deskboxes_shell::com_mta();
+    let windows = std::env::var("SystemRoot").unwrap_or_default();
+    let apps = [format!("{windows}\\explorer.exe"), format!("{windows}\\System32\\notepad.exe")];
+    let item = |(i, content): (usize, Content)| {
+        let at = now_s() - [5, 90, 700, 4000, 20_000, 90_000, 400_000][i.min(6)];
+        Item { id: i as u64, thumb: Thumb::of(&content, None), plain: false, amount: content.amount(), content, pinned: i == 0, at, app: Some(app_info(&apps[i % 2], None)) }
+    };
     Some(all.into_iter().enumerate().map(item).map(|i| row_of(&i)).collect())
 }
 
 impl State {
-    pub(super) fn watch(&mut self, present: bool, paused: bool) {
+    /// `present`: something shows the history. `dir`: where it is saved.
+    pub(super) fn watch(&mut self, present: bool, paused: bool, keep: &str, dir: &Path) {
+        let keep = Keep::of(keep);
         if present {
+            if let (Some((worker, _)), true) = (&self.worker, self.keep != Some(keep)) {
+                let _ = worker.send(Command::Keep(keep));
+            }
+            self.keep = Some(keep);
             let (_, privacy) = self.worker.get_or_insert_with(|| {
                 self.gen += 1;
                 let gen = self.gen;
@@ -224,14 +389,43 @@ impl State {
                     self.snapshot.rows = rows;
                     return (send, privacy);
                 }
-                std::thread::spawn(move || listen(gen, &shared, receive));
+                let (writer, dir) = (self.writer.get_or_insert_default().clone(), dir.to_path_buf());
+                std::thread::spawn(move || {
+                    let _writes = writer.lock().unwrap_or_else(|e| e.into_inner());
+                    listen(gen, &shared, receive, dir, keep);
+                });
                 (send, privacy)
             });
             privacy.set(paused);
-        } else if self.worker.take().is_some() {
+            self.unused = None;
+            return;
+        }
+        if self.worker.take().is_some() {
             self.gen += 1;
             self.snapshot = Snapshot::default();
-            self.thumbs.get_mut().clear();
+            self.forget_device();
+            self.asked.get_mut().clear();
+        }
+        if !self.ending && self.unused.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+            self.unused = Some(Instant::now());
+            let (writer, dir) = (self.writer.get_or_insert_default().clone(), dir.to_path_buf());
+            std::thread::spawn(move || {
+                let _writes = writer.lock().unwrap_or_else(|e| e.into_inner());
+                let store = store::Store::new(&dir);
+                if keep == Keep::Session { store.clear() } else { store.unused(now_s()) }
+            });
+        }
+    }
+
+    /// At exit, after `watch(false, ..)`: the worker's last write, waited for at most `limit`.
+    pub(super) fn wait_written(&self, limit: Duration) {
+        let Some(writer) = &self.writer else { return };
+        let until = Instant::now() + limit;
+        while writer.try_lock().is_err() {
+            if Instant::now() > until {
+                return log::warn!("clipboard: its last write did not finish in {} ms", limit.as_millis());
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -239,12 +433,16 @@ impl State {
         if gen != self.gen || self.snapshot == snapshot { return false; }
         self.snapshot = snapshot;
         let rows = &self.snapshot.rows;
-        self.thumbs.get_mut().retain(|id, _| rows.iter().any(|r| r.id == *id));
+        let shown: HashSet<u64> = rows.iter().filter(|r| r.thumb.is_some()).map(|r| r.id).collect();
+        let waits: HashSet<u64> = rows.iter().filter(|r| r.waits).map(|r| r.id).collect();
+        self.thumbs.get_mut().retain(|id, _| shown.contains(id));
+        self.asked.get_mut().retain(|id| waits.contains(id));
         true
     }
 
     pub(super) fn forget_device(&mut self) {
         self.thumbs.get_mut().clear();
+        self.apps.get_mut().clear();
     }
 }
 
@@ -454,7 +652,7 @@ fn capture(hwnd: HWND, formats: &Formats, privacy: &Privacy, seq: u32, epoch: u6
         Some(Raw::Bits(b)) => bmp_of(&b).ok_or_else(windows::core::Error::empty).and_then(|f| png_of(&f)),
     };
     match packed {
-        Ok((png, size)) if privacy.epoch.load(Ordering::Acquire) == epoch && png.len() <= MAX_PICTURES => Ok(Some(Content::Picture(png, size))),
+        Ok((png, size)) if privacy.epoch.load(Ordering::Acquire) == epoch && png.len() <= MAX_PICTURES => Ok(Some(Content::Picture(Picture::new(png, size)))),
         Ok(_) => Ok(None),
         Err(e) => {
             log::warn!("clipboard: a picture could not be read: {e}");
@@ -528,7 +726,8 @@ impl Global {
     }
 }
 
-fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, content: &Content) -> Option<()> {
+/// Put `content` on the clipboard again (`png`: a picture's file, when it is on disk).
+fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, content: &Content, png: Option<&[u8]>) -> Option<()> {
     let epoch = privacy.epoch.load(Ordering::Acquire);
     if epoch & 1 != 0 {
         return None;
@@ -540,7 +739,8 @@ fn restore(hwnd: HWND, formats: &Formats, privacy: &Privacy, content: &Content) 
         }
         // (1: DROPEFFECT_COPY, whether they were cut or copied then.)
         Content::Files(f) => vec![(CF_FILES, Global::from_bytes(&drop_of(f))?), (formats.effect, Global::from_bytes(&1u32.to_le_bytes())?)],
-        Content::Picture(png, _) => {
+        Content::Picture(p) => {
+            let png = p.png.as_deref().or(png)?;
             let bits = bits_of(png).inspect_err(|e| log::warn!("clipboard: a kept picture could not be read: {e}")).ok()?;
             vec![(formats.png, Global::from_bytes(png)?), (CF_BITMAP_BITS, Global::from_bytes(&bits)?)]
         }
@@ -586,22 +786,31 @@ fn row_of(item: &Item) -> Row {
     let name = |p: &str| p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(p).to_string();
     let (kind, preview, find) = match &item.content {
         Content::Text(t) => (Kind::Text, one_line(t.trim_start(), 180), t.chars().take(4000).collect::<String>()),
-        Content::Picture(_, (w, h)) => (Kind::Picture(*w, *h), String::new(), format!("{w}x{h} image picture obraz zdjęcie")),
+        Content::Picture(Picture { size: (w, h), .. }) => (Kind::Picture(*w, *h), String::new(), format!("{w}x{h} image picture obraz zdjęcie")),
         Content::Files(f) => (Kind::Files(f.len() - 1), name(&f[0]), f.iter().take(50).map(|p| name(p)).collect::<Vec<_>>().join(" ")),
     };
-    Row { id: item.id, kind, preview, find: find.to_lowercase().into(), thumb: item.thumb.clone(), pinned: item.pinned }
+    let find = format!("{find} {}", item.app.as_ref().map_or("", |a| &a.name));
+    let link = matches!(&item.content, Content::Text(t) if is_link(t));
+    let waits = item.thumb.is_none() && !item.plain && kind != Kind::Text;
+    Row { id: item.id, kind, preview, find: find.to_lowercase().into(), thumb: item.thumb.clone(), waits, pinned: item.pinned, link, at: item.at, amount: item.amount, app: item.app.clone() }
 }
 
 /// Room for a new one: the oldest that are not pinned go, by number and by the pictures' size.
-fn trim(entries: &mut VecDeque<Item>) {
-    let weight = |i: &Item| if let Content::Picture(b, _) = &i.content { b.len() } else { 0 };
-    while entries.len() > MAX_ENTRIES {
+fn trim(entries: &mut VecDeque<Item>, saved: bool) {
+    let weight = |i: &Item| match &i.content {
+        Content::Picture(p) => p.len,
+        Content::Text(t) => t.len(),
+        Content::Files(_) => 0,
+    };
+    let (many, much) = most(saved);
+    while entries.len() > many {
         let Some(i) = entries.iter().rposition(|i| !i.pinned) else { break };
         entries.remove(i);
     }
-    while entries.iter().map(weight).sum::<usize>() > MAX_PICTURES {
+    while entries.iter().map(weight).sum::<usize>() > much {
         // (Never the one just copied.)
-        let Some(i) = entries.iter().rposition(|i| !i.pinned && weight(i) > 0).filter(|i| *i > 0) else { break };
+        // (Short texts take no room worth it.)
+        let Some(i) = entries.iter().rposition(|i| !i.pinned && weight(i) > 4096).filter(|i| *i > 0) else { break };
         entries.remove(i);
     }
 }
@@ -611,29 +820,191 @@ fn publish(gen: u64, entries: &VecDeque<Item>, message: Option<&'static str>) {
     post_widget(Got::Clipboard(gen, Snapshot { rows, message }));
 }
 
-fn command(entries: &mut VecDeque<Item>, action: Command, hwnd: HWND, formats: &Formats, privacy: &Privacy) -> Option<&'static str> {
+/// The history itself: in memory, and on disk when it is saved.
+struct History {
+    items: VecDeque<Item>,
+    store: store::Store,
+    keep: Keep,
+    /// Changed since it was written, and when first.
+    dirty: Option<Instant>,
+    /// Whose small pictures are in memory, the last one made at the end.
+    thumbs: VecDeque<u64>,
+    next: u64,
+}
+
+impl History {
+    fn open(dir: &Path, keep: Keep) -> History {
+        let store = store::Store::new(dir);
+        let items = if keep == Keep::Session {
+            store.clear();
+            VecDeque::new()
+        } else {
+            store.used();
+            store.load()
+        };
+        let next = items.iter().map(|i| i.id).max().map_or(1, |n| n.saturating_add(1));
+        let mut h = History { items, store, keep, dirty: None, thumbs: VecDeque::new(), next };
+        h.tidy(now_s());
+        h
+    }
+
+    fn saved(&self) -> bool {
+        self.keep != Keep::Session
+    }
+
+    fn changed(&mut self) {
+        if self.saved() {
+            self.dirty.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// What is too old or too much goes. Whether anything did.
+    fn tidy(&mut self, now: u64) -> bool {
+        let before = self.items.len();
+        if let Keep::Days(d) = self.keep {
+            // (A time still to come is from a clock that was set back since.)
+            self.items.retain(|i| i.pinned || now.saturating_sub(i.at) < d * 86_400);
+        }
+        let saved = self.saved();
+        trim(&mut self.items, saved);
+        let went = self.items.len() < before;
+        if went {
+            self.changed();
+        }
+        went
+    }
+
+    /// Something was copied (again): it is the newest one.
+    fn add(&mut self, content: Content, app: Option<Arc<AppInfo>>, now: u64) {
+        let mut item = self.items.iter().position(|i| i.content == content).and_then(|i| self.items.remove(i)).unwrap_or_else(|| {
+            self.next += 1;
+            Item { id: self.next - 1, amount: content.amount(), content, thumb: None, plain: false, pinned: false, at: now, app: None }
+        });
+        (item.at, item.app) = (now, app.or(item.app));
+        if item.thumb.is_none() && !item.plain {
+            item.thumb = Thumb::of(&item.content, self.png(&item).as_deref());
+            item.plain = item.thumb.is_none();
+            self.thumbs.push_back(item.id);
+        }
+        if self.saved() {
+            Self::put(&self.store, &mut item);
+        }
+        self.items.push_front(item);
+        self.fewer_thumbs();
+        self.tidy(now);
+        self.changed();
+    }
+
+    /// A picture in memory goes to disk.
+    fn put(store: &store::Store, item: &mut Item) {
+        if let Content::Picture(p) = &mut item.content {
+            if p.png.as_ref().is_some_and(|png| store.put(item.id, png)) {
+                p.png = None;
+            }
+        }
+    }
+
+    /// The file of a picture that is on disk.
+    fn png(&self, item: &Item) -> Option<Vec<u8>> {
+        matches!(&item.content, Content::Picture(p) if p.png.is_none()).then(|| self.store.get(item.id)).flatten()
+    }
+
+    /// Make the small picture of `id`. Whether anything is new.
+    fn thumb(&mut self, id: u64) -> bool {
+        let Some(i) = self.items.iter().position(|i| i.id == id && i.thumb.is_none() && !i.plain) else { return false };
+        let png = self.png(&self.items[i]);
+        let item = &mut self.items[i];
+        item.thumb = Thumb::of(&item.content, png.as_deref());
+        item.plain = item.thumb.is_none();
+        self.thumbs.push_back(id);
+        self.fewer_thumbs();
+        true
+    }
+
+    fn fewer_thumbs(&mut self) {
+        while self.thumbs.len() > MAX_THUMBS {
+            let old = self.thumbs.pop_front();
+            if let Some(i) = self.items.iter_mut().find(|i| Some(i.id) == old) {
+                i.thumb = None;
+            }
+        }
+    }
+
+    fn set_keep(&mut self, keep: Keep) {
+        let was = std::mem::replace(&mut self.keep, keep);
+        match (was, keep) {
+            (a, b) if a == b => {}
+            // In memory only from now on: the pictures come back there.
+            (_, Keep::Session) => {
+                trim(&mut self.items, false);
+                for i in &mut self.items {
+                    if let Content::Picture(p) = &mut i.content {
+                        p.png = p.png.take().or_else(|| self.store.get(i.id));
+                    }
+                }
+                self.items.retain(|i| !matches!(&i.content, Content::Picture(p) if p.png.is_none()));
+                self.store.clear();
+                self.dirty = None;
+            }
+            (Keep::Session, _) => {
+                self.items.iter_mut().for_each(|i| Self::put(&self.store, i));
+                self.dirty = Some(Instant::now());
+            }
+            _ => {}
+        }
+        self.tidy(now_s());
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.thumbs.clear();
+        // (At once: what is cleared is gone, whatever happens next.)
+        self.store.clear();
+        self.dirty = None;
+    }
+
+    /// Written a moment after the first change (`now`: whatever is not written yet).
+    fn write(&mut self, now: bool) {
+        if self.dirty.is_some_and(|t| now || t.elapsed() > Duration::from_secs(1)) {
+            self.dirty = None;
+            if self.saved() {
+                self.store.save(&self.items);
+            }
+        }
+    }
+}
+
+fn command(history: &mut History, action: Command, hwnd: HWND, formats: &Formats, privacy: &Privacy) -> Option<&'static str> {
     match action {
-        Command::Clear => entries.clear(),
-        Command::Remove(id) => entries.retain(|item| item.id != id),
+        Command::Clear => history.clear(),
+        Command::Keep(keep) => history.set_keep(keep),
+        Command::Remove(id) => {
+            history.items.retain(|item| item.id != id);
+            history.changed();
+        }
         Command::Restore(id) | Command::Paste(id, _) if privacy.epoch.load(Ordering::Acquire) & 1 == 0 => {
-            if let Some(i) = entries.iter().position(|item| item.id == id) {
-                if restore(hwnd, formats, privacy, &entries[i].content).is_none() {
+            if let Some(i) = history.items.iter().position(|item| item.id == id) {
+                let png = history.png(&history.items[i]);
+                if restore(hwnd, formats, privacy, &history.items[i].content, png.as_deref()).is_none() {
                     return Some("wClipCopyFailed");
                 }
-                let item = entries.remove(i).unwrap();
-                entries.push_front(item);
+                let mut item = history.items.remove(i).unwrap();
+                item.at = now_s();
+                history.items.push_front(item);
+                history.changed();
                 if let Command::Paste(_, to) = action {
                     paste_into(HWND(to as *mut _));
                 }
             }
         }
         Command::Pin(id) if privacy.epoch.load(Ordering::Acquire) & 1 == 0 => {
-            let limit = entries.iter().filter(|item| item.pinned).count() >= MAX_PINS;
-            if let Some(item) = entries.iter_mut().find(|item| item.id == id) {
+            let limit = history.items.iter().filter(|item| item.pinned).count() >= MAX_PINS;
+            if let Some(item) = history.items.iter_mut().find(|item| item.id == id) {
                 if !item.pinned && limit {
                     return Some("wPinLimit");
                 }
                 item.pinned = !item.pinned;
+                history.changed();
             }
         }
         _ => {}
@@ -641,7 +1012,7 @@ fn command(entries: &mut VecDeque<Item>, action: Command, hwnd: HWND, formats: &
     None
 }
 
-fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
+fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>, dir: PathBuf, keep: Keep) {
     let _com = deskboxes_shell::com_mta();
     let Some(formats) = Formats::register() else {
         return publish(gen, &VecDeque::new(), Some("wClipUnavailable"));
@@ -654,21 +1025,41 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
         return publish(gen, &VecDeque::new(), Some("wClipUnavailable"));
     }
 
-    let mut entries: VecDeque<Item> = VecDeque::new();
-    let mut id = 0;
-    let mut pending = None;
+    let mut history = History::open(&dir, keep);
+    if !history.items.is_empty() {
+        log::info!("clipboard: {} saved items", history.items.len());
+        publish(gen, &history.items, None);
+    }
+    let mut tidied = Instant::now();
+    let mut pending: Option<(u32, u64, i32, Option<String>)> = None;
     let mut message = MSG::default();
     loop {
-        match receive.recv_timeout(Duration::from_millis(if pending.is_some() { 30 } else { 100 })) {
+        let mut next = receive.recv_timeout(Duration::from_millis(if pending.is_some() { 30 } else { 100 }));
+        if let Ok(Command::Thumb(id)) = next {
+            // (All that are asked for by now, then one new list.)
+            let mut new = history.thumb(id);
+            next = loop {
+                match receive.try_recv() {
+                    Ok(Command::Thumb(id)) => new |= history.thumb(id),
+                    Ok(other) => break Ok(other),
+                    Err(mpsc::TryRecvError::Empty) => break Err(mpsc::RecvTimeoutError::Timeout),
+                    Err(mpsc::TryRecvError::Disconnected) => break Err(mpsc::RecvTimeoutError::Disconnected),
+                }
+            };
+            if new {
+                publish(gen, &history.items, None);
+            }
+        }
+        match next {
             Ok(action) => {
                 let clear = matches!(action, Command::Clear);
-                let status = command(&mut entries, action, hwnd, &formats, privacy);
+                let status = command(&mut history, action, hwnd, &formats, privacy);
                 if clear {
                     // A queued clipboard update from before Clear must not bring an old item back.
                     privacy.ignore.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Release);
                     pending = None;
                 }
-                publish(gen, &entries, status);
+                publish(gen, &history.items, status);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -677,70 +1068,119 @@ fn listen(gen: u64, privacy: &Privacy, receive: mpsc::Receiver<Command>) {
             if message.message == WM_CLIPBOARDUPDATE {
                 let seq = unsafe { GetClipboardSequenceNumber() };
                 let epoch = privacy.epoch.load(Ordering::Acquire);
-                pending = privacy.capturable(seq, epoch).then_some((seq, epoch, 5));
+                pending = privacy.capturable(seq, epoch).then(|| (seq, epoch, 5, copied_in()));
             } else {
                 unsafe { DispatchMessageW(&message) };
             }
         }
-        if let Some((seq, epoch, attempts)) = pending.take() {
+        if let Some((seq, epoch, attempts, app)) = pending.take() {
             match capture(hwnd, &formats, privacy, seq, epoch) {
                 Ok(Some(content)) => {
-                    let item = entries.iter().position(|i| i.content == content).and_then(|i| entries.remove(i)).unwrap_or_else(|| {
-                        id += 1;
-                        Item { id, content, thumb: None, pinned: false }
-                    });
-                    entries.push_front(item);
-                    trim(&mut entries);
-                    publish(gen, &entries, None);
-                    // (The row at once, its picture when Windows has it.)
-                    if let Some(first) = entries.front_mut().filter(|i| i.thumb.is_none()) {
-                        first.thumb = Thumb::of(&first.content);
-                        if first.thumb.is_some() {
-                            publish(gen, &entries, None);
-                        }
-                    }
+                    history.add(content, app.map(|p| app_info(&p, None)), now_s());
+                    publish(gen, &history.items, None);
                 }
-                Err(()) if attempts > 0 => pending = Some((seq, epoch, attempts - 1)),
+                Err(()) if attempts > 0 => pending = Some((seq, epoch, attempts - 1, app)),
                 _ => {}
             }
         }
+        if tidied.elapsed() > Duration::from_secs(600) {
+            tidied = Instant::now();
+            if history.tidy(now_s()) {
+                publish(gen, &history.items, None);
+            }
+        }
+        history.write(false);
     }
+    history.write(true);
     unsafe {
         let _ = RemoveClipboardFormatListener(hwnd);
         let _ = DestroyWindow(hwnd);
     }
 }
 
-/// Three fill the medium widget: cards, as in the clipboard history Windows shows on Win+V.
-const ROW: f32 = (100.0 + GAP) / 3.0;
+/// The parts of the filters begin here (`Part::Tool`).
+const SHOWS: u8 = 10;
+
+/// What a widget shows of the history.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(super) enum Show {
+    #[default]
+    All,
+    Text,
+    Pictures,
+    Links,
+    Files,
+    Pinned,
+}
+
+impl Show {
+    pub const ALL: [Show; 6] = [Show::All, Show::Text, Show::Pictures, Show::Links, Show::Files, Show::Pinned];
+
+    pub fn label(self) -> &'static str {
+        ["wClipAll", "wClipTexts", "wClipPictures", "wClipLinks", "wClipFiles", "wClipPinned"][self as usize]
+    }
+
+    fn icon(self) -> &'static icons::Icon {
+        [&icons::LIST, &icons::TEXT_T, &icons::IMAGE, &icons::LINK, &icons::DOCUMENT, &icons::PIN][self as usize]
+    }
+
+    fn has(self, r: &Row) -> bool {
+        match self {
+            Show::All => true,
+            Show::Text => r.is_text() && !r.link,
+            Show::Pictures => matches!(r.kind, Kind::Picture(..)),
+            Show::Links => r.link,
+            Show::Files => matches!(r.kind, Kind::Files(_)),
+            Show::Pinned => r.pinned,
+        }
+    }
+}
+
+/// A row: what it is over where it is from, how old and how large it is.
+const ROW: f32 = 46.0;
 /// Between two of them (in a row's height).
 const GAP: f32 = 4.0;
 /// Its pin, to the row's end.
-const PIN_W: f32 = 36.0;
-/// A row with a picture.
-const PICTURE_ROW: f32 = 52.0;
-const LIST_Y: f32 = HEADER;
+const PIN_W: f32 = 32.0;
+/// A row with a picture in the large widget.
+const PICTURE_ROW: f32 = 72.0;
+/// The filters over the list of the large widget.
+const SHOWS_H: f32 = 34.0;
 
-/// The room for rows, between the heading and the message or the bottom.
-fn list_room(h: f32, message: bool) -> f32 {
-    h - LIST_Y - if message { 40.0 } else { EDGE }
+fn is_small(rc: Rect) -> bool {
+    rc.w < 200.0
 }
 
-fn row_h(row: &Row) -> f32 {
-    if row.is_picture() { PICTURE_ROW } else { ROW }
+/// Room for the filters, and for larger pictures.
+fn is_large(rc: Rect) -> bool {
+    !is_small(rc) && rc.h >= 280.0
+}
+
+fn list_y(rc: Rect) -> f32 {
+    HEADER + if is_large(rc) { SHOWS_H } else { 0.0 }
+}
+
+/// The room for rows, between the heading and the message or the bottom.
+fn list_room(rc: Rect, message: bool) -> f32 {
+    rc.h - list_y(rc) - if message { 40.0 } else { EDGE }
+}
+
+fn row_h(row: &Row, large: bool) -> f32 {
+    if large && row.is_picture() { PICTURE_ROW } else { ROW }
 }
 
 /// The rows, scrolled by `off`, that show in `room` (the first and last maybe in part): which,
 /// and where.
-fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
-    let mut y = LIST_Y - off;
+fn placed(rows: &[&Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
+    let (top, large) = (list_y(rc), is_large(rc));
+    let mut y = top - off;
     let mut v = vec![];
     for (i, row) in rows.iter().enumerate() {
-        let h = row_h(row);
+        let h = row_h(row, large);
         if y >= list_view(rc, room).bottom() {
             break;
         }
-        if y + h - GAP > LIST_Y {
+        if y + h - GAP > top {
             v.push((i, Rect::new(EDGE, y, rc.w - 2.0 * EDGE, h - GAP)));
         }
         y += h;
@@ -749,17 +1189,18 @@ fn placed(rows: &[Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
 }
 
 /// Where it comes to rest. (The gap under the last row is no part of the list.)
-fn stops(rows: &[Row], room: f32) -> Vec<f32> {
-    list_stops(rows.iter().map(row_h), room + GAP)
+fn stops(rows: &[&Row], rc: Rect, room: f32) -> Vec<f32> {
+    let large = is_large(rc);
+    list_stops(rows.iter().map(|r| row_h(r, large)), room + GAP)
 }
 
-fn furthest(rows: &[Row], room: f32) -> f32 {
-    stops(rows, room).pop().unwrap_or_default()
+fn furthest(rows: &[&Row], rc: Rect, room: f32) -> f32 {
+    stops(rows, rc, room).pop().unwrap_or_default()
 }
 
 /// Where the rows show: to the widget's edge, or to the message under them.
 fn list_view(rc: Rect, room: f32) -> Rect {
-    let view = Rect::new(0.0, LIST_Y, rc.w, room);
+    let view = Rect::new(0.0, list_y(rc), rc.w, room);
     if view.bottom() + EDGE + 0.5 < rc.h { view } else { to_edge(view, rc.h) }
 }
 
@@ -773,6 +1214,11 @@ fn clear_rect(rc: Rect) -> Rect {
     win::head_button(rc, 1)
 }
 
+/// The medium widget's button for what it shows: the large one has the filters themselves.
+fn show_rect(rc: Rect) -> Rect {
+    win::head_button(rc, 2)
+}
+
 impl App {
     pub fn clip_privacy_changed(&self) {
         if let Some((_, privacy)) = &self.wid.clip.worker {
@@ -780,11 +1226,54 @@ impl App {
         }
     }
 
-    /// The room its rows have in a widget `h` tall, and how far they scroll.
-    fn clip_room(&self, h: f32) -> (f32, f32) {
-        let s = &self.wid.clip.snapshot;
-        let room = list_room(h, s.message.is_some());
-        (room, furthest(&s.rows, room))
+    fn clip_shows(&self, id: u32) -> Show {
+        self.wid.clip.shows.get(&id).copied().unwrap_or_default()
+    }
+
+    /// The rows widget `id` shows.
+    fn clip_list(&self, id: u32) -> Vec<&Row> {
+        let show = self.clip_shows(id);
+        self.wid.clip.snapshot.rows.iter().filter(|r| show.has(r)).collect()
+    }
+
+    /// Widget `id` shows something else of it from now on.
+    fn clip_show(&mut self, id: u32, show: Show) {
+        if self.clip_shows(id) != show {
+            self.wid.clip.shows.insert(id, show);
+            self.widget_scroll_jump(id, 0.0);
+            self.widget_redraw();
+        }
+    }
+
+    /// The choices of what it shows, for a menu.
+    pub(super) fn clip_show_menu(&self, id: u32) -> Vec<serde_json::Value> {
+        let now = self.clip_shows(id);
+        Show::ALL.iter().enumerate().map(|(i, s)| serde_json::json!({ "id": format!("dbx.w.clip.{i}:{id}"), "text": self.widget_label(s.label()), "radio": true, "checked": *s == now })).collect()
+    }
+
+    /// One of them was picked.
+    pub(super) fn clip_show_picked(&mut self, id: u32, nth: &str) {
+        if let Some(show) = nth.parse::<usize>().ok().and_then(|i| Show::ALL.get(i)) {
+            self.clip_show(id, *show);
+        }
+    }
+
+    /// The room the rows of a widget have, and how far they scroll.
+    fn clip_room(&self, id: u32, rc: Rect) -> (f32, f32) {
+        let room = list_room(rc, self.wid.clip.snapshot.message.is_some());
+        (room, furthest(&self.clip_list(id), rc, room))
+    }
+
+    /// The large widget's filters: icons, the chosen one with its name.
+    fn clip_show_rects(&self, id: u32) -> [(Show, Rect); 6] {
+        let now = self.clip_shows(id);
+        let mut x = EDGE;
+        Show::ALL.map(|s| {
+            let w = if s == now { 38.0 + self.win_width(self.widget_label(s.label()), Type::Body).ceil() } else { 34.0 };
+            let at = Rect::new(x, HEADER - 2.0, w, 30.0);
+            x += w + 2.0;
+            (s, at)
+        })
     }
 
     /// The list's scroll bar in a widget's own `rc` (its edge is the widget's, not the text's).
@@ -792,15 +1281,15 @@ impl App {
         if self.clip_hidden() {
             return None;
         }
-        let (room, max) = self.clip_room(rc.h);
-        Track::right(rc.w + super::corner_inset(w) - 2.0, LIST_Y, room, room, max, self.scrolled(w.id, max))
+        let (room, max) = self.clip_room(w.id, rc);
+        Track::right(rc.w + super::corner_inset(w) - 2.0, list_y(rc), room, room, max, self.scrolled(w.id, max))
     }
 
     /// What widget `id` shows of it (one without a background is drawn again only when this changes).
     pub(super) fn clip_sig(&self, id: u32) -> String {
         let s = &self.wid.clip.snapshot;
-        let rows: Vec<_> = s.rows.iter().map(|r| (r.id, r.pinned, r.thumb.is_some())).collect();
-        format!("{rows:?}{:?}{:.2}", s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
+        let rows: Vec<_> = self.clip_list(id).iter().map(|r| (r.id, r.pinned, r.thumb.is_some())).collect();
+        format!("{rows:?}{:?}{:?}{:.2}", self.clip_shows(id), s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
     }
 
     /// The same where it is on the screen.
@@ -833,8 +1322,9 @@ impl App {
 
     /// The wheel over the list, a row a notch.
     pub(super) fn clip_wheel(&mut self, w: &Widget, notches: f32) -> bool {
-        let (room, _) = self.clip_room(super::inner_dims(w).1);
-        let stops = stops(&self.wid.clip.snapshot.rows, room);
+        let (iw, ih) = super::inner_dims(w);
+        let rc = Rect::new(0.0, 0.0, iw, ih);
+        let stops = stops(&self.clip_list(w.id), rc, self.clip_room(w.id, rc).0);
         !self.clip_hidden() && self.wheel_rows(w.id, notches, &stops, ROW)
     }
 
@@ -850,22 +1340,25 @@ impl App {
         if self.clip_hidden() {
             return vec![];
         }
-        let s = &self.wid.clip.snapshot;
-        let (room, max) = self.clip_room(rc.h);
+        let ((room, max), list) = (self.clip_room(w.id, rc), self.clip_list(w.id));
         let mut parts = Vec::new();
-        let rows = placed(&s.rows, self.scrolled(w.id, max), rc, room);
         let view = list_view(rc, room);
-        for (i, at) in rows {
-            let row = &s.rows[i];
+        for (i, at) in placed(&list, self.scrolled(w.id, max), rc, room) {
+            let row = list[i];
             let Some(at) = in_view(at, view) else { continue };
             parts.push((Rect::new(at.right() - PIN_W, at.y, PIN_W, at.h), Part::Clip(row.id, true)));
             parts.push((Rect::new(at.x, at.y, at.w - PIN_W, at.h), Part::Clip(row.id, false)));
         }
-        if !parts.is_empty() {
-            if rc.w >= 200.0 {
+        if !self.wid.clip.snapshot.rows.is_empty() {
+            if !is_small(rc) {
                 parts.push((clear_rect(rc), Part::Tool(0)));
             }
             parts.push((find_rect(rc), Part::Tool(1)));
+            if is_large(rc) {
+                parts.extend(self.clip_show_rects(w.id).map(|(s, at)| (at, Part::Tool(SHOWS + s as u8))));
+            } else if !is_small(rc) {
+                parts.push((show_rect(rc), Part::Tool(2)));
+            }
         }
         parts
     }
@@ -902,8 +1395,63 @@ impl App {
         row.label(self.widget_label("wClipPicture"), self.widget_label("wClipMore"))
     }
 
-    /// A picture's small one (covering a square), for the graphics device.
+    /// Where a row is from; how old it is; and how much.
+    fn clip_about(&self, row: &Row) -> (Option<String>, String, Option<String>) {
+        let l = |key| self.widget_label(key);
+        let n = |key: &str, n: u64| self.widget_label(key).replace("{n}", &n.to_string());
+        let old = match now_s().saturating_sub(row.at) {
+            0..60 => l("wClipNow").to_string(),
+            s @ 60..3600 => n("wClipMinutes", s / 60),
+            s @ 3600..86_400 => n("wAiHoursAgo", s / 3600),
+            86_400..172_800 => l("wAiDayAgo").to_string(),
+            s => n("wAiDaysAgo", s / 86_400),
+        };
+        let app = row.app.as_ref().map(|a| if a.is_explorer() { l("wClipExplorer").to_string() } else { a.name.clone() }).filter(|a| !a.is_empty());
+        let size = match (row.kind, row.amount) {
+            (_, 0) => None,
+            (Kind::Text, 1) => Some(l("wClipOneSign").to_string()),
+            (Kind::Text, a) => Some(n("wClipSigns", a)),
+            (_, a) => Some(crate::peek::size_text(a)),
+        };
+        (app, old, size)
+    }
+
+    /// All that in one line with the app's icon before it, its middle at `cy`. (`two`: in two lines, the second
+    /// that much lower.)
+    pub(crate) fn clip_about_line(&self, dc: &Dc, row: &Row, x: f32, cy: f32, right: f32, two: Option<f32>, ink: r::Color) -> r::R<()> {
+        let ((app, old, size), left) = (self.clip_about(row), x);
+        let mut x = x;
+        let join = |v: Vec<String>| v.join(" \u{B7} ");
+        if let Some((app, img)) = row.app.as_ref().and_then(|a| Some((a, a.icon.as_ref()?))) {
+            let known = self.wid.clip.apps.borrow().get(&app.path).cloned();
+            let icon = match known {
+                Some(b) => b,
+                None => {
+                    let b = self.gpu.bitmap(img)?;
+                    self.wid.clip.apps.borrow_mut().insert(app.path.clone(), b.clone());
+                    b
+                }
+            };
+            r::draw_bitmap(dc, &icon, r::rect(x, (cy - 7.0).round(), 14.0, 14.0), 1.0);
+            x += 19.0;
+        }
+        let more = [old].into_iter().chain(size);
+        let (first, second) = match (app, two) {
+            (Some(a), Some(_)) => (a, Some(join(more.collect()))),
+            (app, _) => (join(app.into_iter().chain(more).collect()), None),
+        };
+        self.win_text(dc, &first, Type::Caption, x, cy, 0.0, right - x, ink)?;
+        if let (Some(second), Some(lower)) = (second, two) {
+            self.win_text(dc, &second, Type::Caption, left, cy + lower, 0.0, right - left, ink)?;
+        }
+        Ok(())
+    }
+
+    /// A picture's small one, for the graphics device. (None yet: it is asked for.)
     pub(crate) fn clip_thumb(&self, row: &Row) -> Option<r::Bitmap> {
+        if row.waits && self.wid.clip.asked.borrow_mut().insert(row.id) {
+            self.clip_send(Command::Thumb(row.id));
+        }
         let img = &row.thumb.as_ref()?.img;
         if let Some(b) = self.wid.clip.thumbs.borrow().get(&row.id) {
             return Some(b.clone());
@@ -944,6 +1492,8 @@ impl App {
         let key = match (self.widget_by_id(id)?.kind.as_str(), part) {
             ("clipboard", Part::Tool(0)) => "wClearClipboard",
             ("clipboard", Part::Tool(1)) => "wClipFind",
+            ("clipboard", Part::Tool(2)) => "wClipShow",
+            ("clipboard", Part::Tool(i)) => Show::ALL.get(i.checked_sub(SHOWS)? as usize).filter(|s| **s != self.clip_shows(id))?.label(),
             ("bluetooth", Part::Tool(0)) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
             ("bluetooth", Part::Tool(1)) => "wBtAdd",
             ("photos", Part::Prev) => "wPhotoPrev",
@@ -969,12 +1519,12 @@ impl App {
     /// (Tests: `n` rows in the history, every third one a picture.)
     #[cfg(all(debug_assertions, feature = "settings-check"))]
     pub(crate) fn clip_for_test(&mut self, n: usize) {
-        let picture = Thumb { img: IconImage { w: 82, h: 70, bgra: (0..70 * 82).flat_map(|i| [(i / 82 * 3) as u8, 90, (i % 82 * 3) as u8, 255]).collect() }, picture: true };
+        let picture = || Thumb { img: IconImage { w: 82, h: 70, bgra: (0..70 * 82).flat_map(|i| [(i / 82 * 3) as u8, 90, (i % 82 * 3) as u8, 255]).collect() }, picture: true };
         self.wid.clip.snapshot.rows = (0..n as u64)
             .map(|id| {
                 let shown = id % 3 == 2;
-                let content = if shown { Content::Files(vec!["C:\\picture.png".into()]) } else { Content::Text(format!("Copied text number {id}").into()) };
-                row_of(&Item { id, content, thumb: shown.then(|| Arc::new(Thumb { img: IconImage { w: picture.img.w, h: picture.img.h, bgra: picture.img.bgra.clone() }, picture: true })), pinned: id == 0 })
+                let content = if shown { Content::Files(vec!["C:\\picture.png".into()]) } else { Content::Text(format!("Copied text number {id}")) };
+                row_of(&Item { id, content, thumb: shown.then(|| Arc::new(picture())), plain: false, pinned: id == 0, at: now_s(), amount: 21, app: None })
             })
             .collect();
     }
@@ -985,8 +1535,10 @@ impl App {
         self.clip_send(Command::Clear);
     }
 
-    pub(super) fn clip_click(&mut self, part: Part) {
+    pub(super) fn clip_click(&mut self, id: u32, part: Part) {
         let action = match part {
+            Part::Tool(2) => return self.clip_show_open(id),
+            Part::Tool(i) if i >= SHOWS => return self.clip_show_picked(id, &(i - SHOWS).to_string()),
             Part::Tool(1) => return self.quick_paste_open(None),
             Part::Tool(0) => return self.clip_clear_ask(),
             Part::Clip(id, false) if !self.clip_hidden() => {
@@ -1001,10 +1553,20 @@ impl App {
         }
     }
 
+    /// The menu of what it shows, under its button.
+    fn clip_show_open(&mut self, id: u32) {
+        let Some(w) = self.widget_by_id(id) else { return };
+        let at = super::inner(w, self.widget_rect(w));
+        let button = show_rect(Rect::new(0.0, 0.0, at.w, at.h));
+        let under = Pt { x: at.x + button.x, y: at.y + button.bottom() + 4.0 };
+        self.pages.menu_own = Some(self.clip_show_menu(id));
+        self.show_menu(crate::app::Hit::Empty, under, false, None);
+    }
+
     fn paint_clip_rows(&self, dc: &Dc, w: &Widget, rc: Rect, off: f32, room: f32, look: &Look) -> r::R<()> {
-        let (snapshot, small) = (&self.wid.clip.snapshot, rc.w < 200.0);
-        for (i, at) in placed(&snapshot.rows, off, rc, room) {
-            self.paint_clip_row(dc, w, &snapshot.rows[i], at, small, look)?;
+        let list = self.clip_list(w.id);
+        for (i, at) in placed(&list, off, rc, room) {
+            self.paint_clip_row(dc, w, list[i], at, is_small(rc), look)?;
         }
         Ok(())
     }
@@ -1013,40 +1575,72 @@ impl App {
         let mid = at.y + at.h / 2.0;
         self.win_card(dc, at, self.widget_hot(w.id, Part::Clip(row.id, false)), look)?;
         // A picture shows itself (the small widget has no room for its name too), a file its
-        // icon; a text is what it says.
+        // icon, a link its sign; a text is what it says.
         let right = at.right() - PIN_W;
-        let x = if row.is_picture() {
-            let w = if small { right - at.x - 4.0 } else { 64.0 };
-            self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, w, at.h - 8.0), look.fg2)?;
-            if small { right } else { at.x + 4.0 + 64.0 + 12.0 }
+        let x = if row.is_picture() || matches!(row.kind, Kind::Picture(..)) {
+            let wide = if small { right - at.x - 4.0 } else { ((at.h - 8.0) * 1.6).round() };
+            self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, wide, at.h - 8.0), look.fg2)?;
+            if small { right } else { at.x + 4.0 + wide + 10.0 }
+        } else if row.link && !small {
+            self.icon(dc, &icons::LINK, at.x + 20.0, mid, look.fg2)?;
+            at.x + 40.0
         } else if row.kind == Kind::Text {
-            at.x + 12.0
+            at.x + 10.0
         } else {
-            self.clip_mark(dc, row, Rect::new(at.x + 8.0, mid - 10.0, 20.0, 20.0), look.fg2)?;
-            at.x + 38.0
+            self.clip_mark(dc, row, Rect::new(at.x + 8.0, mid - 12.0, 24.0, 24.0), look.fg2)?;
+            at.x + 40.0
         };
         if x < right {
-            self.win_text(dc, &self.clip_label(row), Type::Body, x, mid, 0.0, right - x, look.fg)?;
+            // (Three lines where a large picture makes the row that high.)
+            let tall = at.h > 60.0;
+            self.win_text(dc, &self.clip_label(row), Type::Body, x, mid - if tall { 19.0 } else { 9.0 }, 0.0, right - x, look.fg)?;
+            // (The small one has only room for how old it is.)
+            if small {
+                self.win_text(dc, &self.clip_about(row).1, Type::Caption, x, mid + 10.0, 0.0, right - x, look.fg2)?;
+            } else {
+                self.clip_about_line(dc, row, x, if tall { mid + 1.0 } else { mid + 10.0 }, right, tall.then_some(18.0), look.fg2)?;
+            }
         }
         let hot = self.widget_hot(w.id, Part::Clip(row.id, true));
         // (Only a pinned one keeps its pin: the others show theirs while they are pointed at.)
         let near = hot.max(self.widget_hot(w.id, Part::Clip(row.id, false)));
         let ink = super::gfx::mix(look.fg2, look.fg, hot);
         let (icon, ink) = if row.pinned { (&icons::PIN_ON, look.accent) } else { (&icons::PIN, super::gfx::alpha(ink, ink.a * near)) };
-        let pin = Rect::new(at.right() - 30.0, mid - 13.0, 26.0, 26.0);
+        let pin = Rect::new(at.right() - 29.0, mid - 13.0, 26.0, 26.0);
         self.win_row(dc, pin, hot, false, look)?;
         self.icon(dc, icon, pin.x + 13.0, mid, ink)
+    }
+
+    /// The large widget's filters, as WinUI's SelectorBar: a line in the accent color under the chosen one.
+    fn paint_clip_shows(&self, dc: &Dc, w: &Widget, look: &Look) -> r::R<()> {
+        let now = self.clip_shows(w.id);
+        for (s, at) in self.clip_show_rects(w.id) {
+            let hot = self.widget_hot(w.id, Part::Tool(SHOWS + s as u8));
+            self.win_row(dc, at, hot, false, look)?;
+            let (cx, cy) = (at.x + 17.0, at.y + at.h / 2.0 - 1.0);
+            self.icon(dc, s.icon(), cx, cy, if s == now { look.fg } else { look.fg2 })?;
+            if s == now {
+                self.win_text(dc, self.widget_label(s.label()), Type::Body, at.x + 32.0, cy, 0.0, at.w, look.fg)?;
+                r::fill_round(dc, super::rf(Rect::new(at.x + at.w / 2.0 - 8.0, at.bottom() - 3.0, 16.0, 3.0)), 1.5, look.accent)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn paint_clip(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let find = !self.clip_hidden() && !self.wid.clip.snapshot.rows.is_empty();
         // (The small one has its name instead of the button that clears it: that is in its settings too.)
-        let small = rc.w < 200.0;
-        let buttons = if !find { rc.w - EDGE } else if small { find_rect(rc).x } else { clear_rect(rc).x };
-        self.win_header(dc, &icons::CLIPBOARD, self.widget_label(if small { "wClipboardShort" } else { "wClipboard" }), buttons, look)?;
+        let (small, large, show) = (is_small(rc), is_large(rc), self.clip_shows(w.id));
+        let last = if small { find_rect(rc) } else if large { clear_rect(rc) } else { show_rect(rc) };
+        self.win_header(dc, &icons::CLIPBOARD, self.widget_label(if small { "wClipboardShort" } else { "wClipboard" }), if find { last.x } else { rc.w - EDGE }, look)?;
         if find {
-            for (at, part, icon) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE), (find_rect(rc), Part::Tool(1), &icons::SEARCH)].into_iter().skip(usize::from(small)) {
-                self.win_button(dc, at, icon, self.widget_hot(w.id, part), false, look)?;
+            for (at, part, icon, there) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc), Part::Tool(2), &icons::FILTER, !small && !large)] {
+                if there {
+                    self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
+                }
+            }
+            if large {
+                self.paint_clip_shows(dc, w, look)?;
             }
         }
         if self.clip_hidden() {
@@ -1056,7 +1650,10 @@ impl App {
         if snapshot.rows.is_empty() {
             return self.widget_empty(dc, &icons::COPY, snapshot.message.unwrap_or("wClipEmpty"), rc, look);
         }
-        let (room, max) = self.clip_room(rc.h);
+        if self.clip_list(w.id).is_empty() {
+            return self.widget_empty(dc, show.icon(), "wClipNone", rc, look);
+        }
+        let (room, max) = self.clip_room(w.id, rc);
         let off = self.scrolled(w.id, max);
         super::gfx::cut_off(dc, list_view(rc, room), || self.paint_clip_rows(dc, w, rc, off, room, look))?;
         if let Some(message) = snapshot.message {
@@ -1075,19 +1672,19 @@ mod tests {
 
     fn picture_row(id: u64) -> Row {
         let thumb = Thumb { img: IconImage { w: 1, h: 1, bgra: vec![0; 4] }, picture: true };
-        row_of(&Item { id, content: Content::Files(vec!["C:\\a.png".into()]), thumb: Some(Arc::new(thumb)), pinned: false })
+        row_of(&Item { thumb: Some(Arc::new(thumb)), ..item(id, Content::Files(vec!["C:\\a.png".into()]), false) })
     }
 
     #[test]
     fn history_never_runs_into_the_message_or_the_edge() {
         let text = |id| row_of(&item(id, Content::Text("t".into()), false));
         let mixed: Vec<Row> = (0..20).map(|i| if i % 3 == 0 { picture_row(i) } else { text(i) }).collect();
+        let mixed: Vec<&Row> = mixed.iter().collect();
         for height in [136.0, 164.0, 316.0, 344.0] {
-            let rc = Rect::new(0.0, 0.0, 164.0, height);
-            for message in [false, true] {
-                let room = list_room(height, message);
+            for (rc, message) in [164.0, 344.0].map(|w| Rect::new(0.0, 0.0, w, height)).into_iter().flat_map(|rc| [(rc, false), (rc, true)]) {
+                let room = list_room(rc, message);
                 let end = height - if message { 34.0 } else { 1.0 };
-                let (last, view) = (furthest(&mixed, room), list_view(rc, room));
+                let (last, view) = (furthest(&mixed, rc, room), list_view(rc, room));
                 assert!(view.bottom() <= end, "{height} {message}");
                 for off in 0..=last as i32 {
                     let v = placed(&mixed, off as f32, rc, room);
@@ -1101,8 +1698,8 @@ mod tests {
                 }
                 // Scrolled to its end, the last one is there, whole, with the room under it; a stop before,
                 // it is not.
-                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && (r.bottom() - LIST_Y - room).abs() < 0.01);
-                let stops = stops(&mixed, room);
+                let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && (r.bottom() - list_y(rc) - room).abs() < 0.01);
+                let stops = stops(&mixed, rc, room);
                 assert!(whole(last) && !whole(stops[stops.len() - 2]));
                 // At each stop but the last the first row is whole.
                 for off in &stops[..stops.len() - 1] {
@@ -1110,8 +1707,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(furthest(&mixed[..2], list_room(344.0, false)), 0.0);
-        assert_eq!(furthest(&[], 100.0), 0.0);
+        let rc = Rect::new(0.0, 0.0, 344.0, 344.0);
+        assert_eq!(furthest(&mixed[..2], rc, list_room(rc, false)), 0.0);
+        assert_eq!(furthest(&[], rc, 100.0), 0.0);
     }
 
     #[test]
@@ -1122,7 +1720,7 @@ mod tests {
         let (png, _) = png_of(&bmp_of(&dib()).unwrap()).unwrap();
         std::fs::write(dir.join("a.png"), png).unwrap();
         std::fs::write(dir.join("a.txt"), "x").unwrap();
-        let of = |p: &std::path::Path| Thumb::of(&Content::Files(vec![p.display().to_string()]));
+        let of = |p: &std::path::Path| Thumb::of(&Content::Files(vec![p.display().to_string()]), None);
         assert!(of(&dir.join("a.png")).unwrap().picture);
         let (text, folder) = (of(&dir.join("a.txt")).unwrap(), of(&dir).unwrap());
         assert!(!text.picture && !folder.picture);
@@ -1133,7 +1731,15 @@ mod tests {
     }
 
     fn item(id: u64, content: Content, pinned: bool) -> Item {
-        Item { id, content, thumb: None, pinned }
+        Item { id, amount: content.amount(), content, thumb: None, plain: false, pinned, at: 1000 + id, app: None }
+    }
+
+    pub(super) fn text(id: u64, t: &str) -> Item {
+        item(id, Content::Text(t.into()), false)
+    }
+
+    pub(super) fn picture(id: u64, png: &[u8]) -> Item {
+        item(id, Content::Picture(Picture::new(png.into(), (3, 2))), false)
     }
 
     /// A 3 x 2 picture as an app puts it on the clipboard: 24 bits, bottom row first.
@@ -1185,7 +1791,7 @@ mod tests {
         let files = row_of(&item(1, Content::Files(vec!["C:\\Docs\\Report.docx".into(), "C:\\Docs\\b.txt".into(), "D:\\Zdjęcia\\".into()]), false));
         assert_eq!(files.label("Image", "and {n} more"), "Report.docx and 2 more");
         assert!(files.matches("report") && files.matches("zdjęcia b.txt") && !files.matches("docs"));
-        let picture = row_of(&item(2, Content::Picture(vec![], (1920, 1080)), false));
+        let picture = row_of(&item(2, Content::Picture(Picture::new(vec![], (1920, 1080))), false));
         assert_eq!(picture.label("Image", ""), "Image 1920 × 1080");
         assert!(picture.matches("1920") && picture.matches("image"));
         let text = row_of(&item(3, Content::Text("  Hello\nWorld".into()), false));
@@ -1195,14 +1801,84 @@ mod tests {
 
     #[test]
     fn old_items_make_room_but_never_pinned_ones_or_the_newest() {
-        let mut v: VecDeque<Item> = (0..MAX_ENTRIES as u64 + 2).map(|i| item(i, Content::Text(i.to_string()), i > MAX_ENTRIES as u64)).collect();
-        trim(&mut v);
-        assert_eq!(v.len(), MAX_ENTRIES);
-        assert!(v.iter().any(|i| i.id == MAX_ENTRIES as u64 + 1));
-        let big = |id, pinned| item(id, Content::Picture(vec![0; MAX_PICTURES / 2 + 1], (1, 1)), pinned);
-        let mut v: VecDeque<Item> = [big(1, false), item(2, Content::Text("t".into()), false), big(3, true), big(4, false)].into();
-        trim(&mut v);
-        assert_eq!(v.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
+        for saved in [false, true] {
+            let (many, much) = most(saved);
+            let mut v: VecDeque<Item> = (0..many as u64 + 2).map(|i| item(i, Content::Text(i.to_string()), i > many as u64)).collect();
+            trim(&mut v, saved);
+            assert_eq!(v.len(), many);
+            assert!(v.iter().any(|i| i.id == many as u64 + 1));
+            let big = |id, pinned| item(id, Content::Picture(Picture { size: (1, 1), len: much / 2 + 1, hash: id, png: None }), pinned);
+            let mut v: VecDeque<Item> = [big(1, false), text(2, "t"), big(3, true), big(4, false)].into();
+            trim(&mut v, saved);
+            assert_eq!(v.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn a_link_is_only_a_link() {
+        for t in ["https://a.b/c?d=e#f", " http://x.org\r\n", "WWW.example.com", "http://localhost:8080/x"] {
+            assert!(is_link(t), "{t}");
+        }
+        for t in ["see https://a.b", "https://a.b and more", "https://", "ftp://a.b", "a.b", "", "wwż.x", "https://a.b\nhttps://c.d"] {
+            assert!(!is_link(t), "{t}");
+        }
+        let rows = [text(1, "https://a.b"), text(2, "words"), picture(3, &[1]), item(4, Content::Files(vec!["C:\\a".into()]), true)].map(|i| row_of(&i));
+        let of = |s: Show| rows.iter().filter(|r| s.has(r)).map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(Show::ALL.map(of), [vec![1, 2, 3, 4], vec![2], vec![3], vec![1], vec![4], vec![4]]);
+    }
+
+    #[test]
+    fn a_history_is_kept_as_long_as_chosen() {
+        let _com = deskboxes_shell::com_mta();
+        let dir = std::env::temp_dir().join(format!("deskboxes-clip-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        const DAY: u64 = 86_400;
+        let now = now_s();
+        let (png, size) = png_of(&bmp_of(&dib()).unwrap()).unwrap();
+        let ids = |h: &History| h.items.iter().map(|i| i.id).collect::<Vec<_>>();
+
+        let mut h = History::open(&dir, Keep::Days(30));
+        h.add(Content::Text("old".into()), None, now - 40 * DAY);
+        assert!(h.items.is_empty() || h.items[0].at == now - 40 * DAY);
+        h.items.clear();
+        h.add(Content::Text("a".into()), None, now - 20 * DAY);
+        h.add(Content::Picture(Picture::new(png.clone(), size)), None, now);
+        h.add(Content::Text("b".into()), None, now);
+        // The same again is not a second one: it is the newest.
+        h.add(Content::Picture(Picture::new(png.clone(), size)), None, now);
+        assert_eq!(h.items.len(), 3);
+        let picture = h.items[0].id;
+        assert!(matches!(&h.items[0].content, Content::Picture(p) if p.png.is_none()) && h.png(&h.items[0]).as_deref() == Some(&png[..]));
+        assert!(h.items[0].thumb.is_some());
+        h.write(true);
+
+        // Back after a restart, its small picture made when it is seen; new ones get new numbers.
+        let mut h = History::open(&dir, Keep::Days(30));
+        assert_eq!((h.items.len(), h.items[0].id), (3, picture));
+        assert!(row_of(&h.items[0]).waits && h.thumb(picture) && !h.thumb(picture) && !row_of(&h.items[0]).waits);
+        h.add(Content::Text("c".into()), None, now);
+        assert!(ids(&h)[1..].iter().all(|i| *i < h.items[0].id));
+
+        // A shorter time: what is older goes, but not what is pinned.
+        h.items.iter_mut().for_each(|i| i.at = now - 10 * DAY);
+        h.items[1].pinned = true;
+        let pinned = h.items[1].id;
+        h.set_keep(Keep::Days(7));
+        assert_eq!(ids(&h), [pinned]);
+
+        // Nothing on disk from now on, the picture back in memory; and on disk again.
+        h.set_keep(Keep::Session);
+        assert!(!dir.exists() && matches!(&h.items[0].content, Content::Picture(p) if p.png.as_deref() == Some(&png[..])));
+        h.add(Content::Text("d".into()), None, now);
+        h.write(true);
+        assert!(!dir.exists());
+        h.set_keep(Keep::Always);
+        h.write(true);
+        assert_eq!(History::open(&dir, Keep::Always).items.len(), 2);
+
+        h.clear();
+        assert!(!dir.exists());
+        assert_eq!(["", "0", "1", "7", "all", "x", "-1", "99999999999999999999"].map(Keep::of), [Keep::Days(30), Keep::Session, Keep::Days(1), Keep::Days(7), Keep::Always, Keep::Days(30), Keep::Days(30), Keep::Days(30)]);
     }
 
     /// Through a real clipboard: one of a window station of this process's own, so the user's is
@@ -1237,7 +1913,7 @@ mod tests {
         // Bits alone, as Print Screen leaves them.
         copy(vec![(CF_BITMAP_BITS, dib())]);
         let p = kept().unwrap();
-        assert!(matches!(&p, Content::Picture(_, (3, 2))));
+        assert!(matches!(&p, Content::Picture(Picture { size: (3, 2), .. })));
         let files = vec!["C:\\a.txt".to_string(), "D:\\ż b".to_string()];
         copy(vec![(CF_FILES, drop_of(&files)), (CF_TEXT, text("a.txt"))]);
         let f = kept().unwrap();
@@ -1246,22 +1922,68 @@ mod tests {
         copy(vec![(CF_TEXT, text("secret")), (formats.exclude, vec![1])]);
         assert!(kept().is_none());
 
-        restore(hwnd, &formats, &privacy, &p).unwrap();
+        restore(hwnd, &formats, &privacy, &p, None).unwrap();
         assert!(has(formats.png) && has(CF_BITMAP_BITS) && !has(CF_TEXT));
         // (Its own is not kept again.)
         assert!(kept().is_none());
-        restore(hwnd, &formats, &privacy, &f).unwrap();
+        restore(hwnd, &formats, &privacy, &f, None).unwrap();
         {
             let _open = Clipboard::open(hwnd).unwrap();
             assert_eq!(dropped_files().unwrap(), files);
         }
-        restore(hwnd, &formats, &privacy, &t).unwrap();
+        restore(hwnd, &formats, &privacy, &t, None).unwrap();
         assert!(has(CF_TEXT) && !has(CF_FILES));
         // Nothing is read or written in privacy mode.
         privacy.set(true);
         copy(vec![(CF_TEXT, text("private"))]);
         assert!(kept().is_none());
-        assert!(restore(hwnd, &formats, &privacy, &t).is_none());
+        assert!(restore(hwnd, &formats, &privacy, &t, None).is_none());
+
+        // The listener itself, twice: what was copied while it ran is there when it starts again.
+        let dir = std::env::temp_dir().join(format!("deskboxes-clip-listen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let desk = unsafe { GetThreadDesktop(windows::Win32::System::Threading::GetCurrentThreadId()) }.unwrap().0 as usize;
+        let run = |what: &dyn Fn(&mpsc::Sender<Command>)| {
+            let ((send, receive), there) = (mpsc::channel(), dir.clone());
+            let worker = std::thread::spawn(move || {
+                unsafe { SetThreadDesktop(HDESK(desk as *mut _)).unwrap() };
+                listen(1, &Privacy::default(), receive, there, Keep::Days(30));
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            what(&send);
+            drop(send);
+            worker.join().unwrap();
+        };
+        let rest = || std::thread::sleep(Duration::from_millis(900));
+        run(&|_| {
+            copy(vec![(CF_TEXT, text("first"))]);
+            rest();
+            copy(vec![(CF_BITMAP_BITS, dib())]);
+            rest();
+            // (An app that wants it kept out of any history.)
+            copy(vec![(CF_TEXT, text("a password")), (formats.exclude, vec![0; 4])]);
+            rest();
+        });
+        let saved = || History::open(&dir, Keep::Days(30));
+        let h = saved();
+        assert_eq!(h.items.len(), 2);
+        assert!(h.items[1].content == Content::Text("first".into()) && h.items[0].content == p && now_s() - h.items[0].at < 30);
+        let first = h.items[1].id;
+        run(&|send| {
+            send.send(Command::Pin(first)).unwrap();
+            copy(vec![(CF_TEXT, text("second"))]);
+            rest();
+            // The picture from before goes back on the clipboard out of its file.
+            send.send(Command::Restore(h.items[0].id)).unwrap();
+            assert!((0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                has(formats.png) && has(CF_BITMAP_BITS)
+            }));
+        });
+        let h = saved();
+        assert!(h.items.len() == 3 && h.items[0].content == p && h.items[1].content == Content::Text("second".into()) && h.items[2].pinned);
+        run(&|send| send.send(Command::Clear).unwrap());
+        assert!(!dir.exists());
     }
 
     #[test]

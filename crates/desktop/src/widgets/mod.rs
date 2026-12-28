@@ -382,7 +382,7 @@ fn visit_widget_pages(layout: &MonitorLayout, multi: bool, mut visit: impl FnMut
 
 fn minute_dependent(w: &Widget) -> bool {
     match w.kind.as_str() {
-        "clock" | "calendar" | "weather" | "stocks" | "ai" => true,
+        "clock" | "calendar" | "weather" | "stocks" | "ai" | "clipboard" => true,
         "notes" => on(w, "stamp", false),
         _ => false,
     }
@@ -451,7 +451,7 @@ mod damage_tests {
     fn only_timed_widgets_follow_the_minute() {
         let mut w = Widget { kind: "clock".into(), ..Default::default() };
         assert!(minute_dependent(&w));
-        for kind in ["screentime", "photos", "clipboard", "notes"] {
+        for kind in ["screentime", "photos", "notes"] {
             w.kind = kind.into();
             assert!(!minute_dependent(&w));
         }
@@ -1248,7 +1248,7 @@ impl App {
             }
             "system" => format!("{:?}", self.wid.sys.at),
             "ai" => format!("{}:{}", n.h, n.mi),
-            "clipboard" => format!("{}|{at}|{}", self.clip_hidden(), self.clip_sig(w.id)),
+            "clipboard" => format!("{}:{}|{}|{at}|{}", n.h, n.mi, self.clip_hidden(), self.clip_sig(w.id)),
             "bluetooth" | "controls" => format!("{at}|{:.2}", self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "weather" => format!("{}|{}", n.day(), self.hides_place()),
             "todo" => format!("{}|{at}|{:?}|{:.2}", n.day(), self.editing(w.id), self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
@@ -1549,7 +1549,7 @@ impl App {
             "ai" => return self.ai_click(w, part),
             "controls" => return self.controls_click(w, part),
             "bluetooth" => return self.bluetooth_click(part),
-            "clipboard" => return self.clip_click(part),
+            "clipboard" => return self.clip_click(w.id, part),
             "github" => return self.github_click(w, part),
             _ => {}
         }
@@ -1933,6 +1933,7 @@ impl App {
                 v.push(json!({ "id": c("btadd"), "text": self.widget_label("wBtAdd"), "glyph": "\u{E710}" }));
             }
             "clipboard" => {
+                v.push(json!({ "id": c("clipmenu"), "text": self.widget_label("wClipShow"), "glyph": "\u{E71C}", "children": self.clip_show_menu(id) }));
                 v.push(json!({ "id": c("clearclipboard"), "text": self.widget_label("wClearClipboard"), "glyph": "\u{E74D}" }));
             }
             "notes" => {
@@ -2036,7 +2037,8 @@ impl App {
             "btpower" => self.wid.bluetooth.ask(bluetooth::Do::Radio(self.wid.bluetooth.now.power != bluetooth::Power::On)),
             "btadd" => data::open_file(std::path::Path::new("ms-settings:bluetooth")),
             "servicerefresh" if w.kind == "github" => self.github_click(&w, Part::Tool(0)),
-            "clearclipboard" if w.kind == "clipboard" => self.clip_click(Part::Tool(0)),
+            "clearclipboard" if w.kind == "clipboard" => self.clip_click(id, Part::Tool(0)),
+            s if s.starts_with("clip.") => self.clip_show_picked(id, &s[5..]),
             "next" => self.photos_step(id, 1),
             "open" => {
                 if let Some((p, _)) = self.wid.photos.get(&(self.cur, id)).and_then(|s| s.cur.as_ref()) {
@@ -2739,6 +2741,7 @@ impl App {
             "sources": self.sources_json(),
             "quickPaste": self.settings.quick_paste,
             "quickPasteOk": self.quick_hotkey_ok,
+            "clipKeep": self.settings.clip_keep,
         })
     }
 
@@ -2806,6 +2809,12 @@ impl App {
             "quickPaste" => {
                 self.settings.quick_paste = s;
                 self.register_quick_hotkey();
+                self.save_settings_soon();
+                self.widget_tick();
+                self.send_settings(false, None);
+            }
+            "clipKeep" => {
+                self.settings.clip_keep = s;
                 self.save_settings_soon();
                 self.widget_tick();
                 self.send_settings(false, None);
@@ -3027,7 +3036,8 @@ impl App {
     fn widget_services(&mut self, present: WidgetServices, now: Instant) -> Option<Instant> {
         self.wid.controls.watch(present.controls);
         self.wid.bluetooth.watch(present.bluetooth);
-        self.wid.clip.watch(present.clipboard || !self.settings.quick_paste.is_empty(), self.clip_paused());
+        let used = present.clipboard || !self.settings.quick_paste.is_empty();
+        self.wid.clip.watch(used && !self.wid.clip.ending, self.clip_paused(), &self.settings.clip_keep, &self.paths.snapshot.with_file_name("clipboard"));
         self.wid.screentime.watch(present.screentime, &self.paths.snapshot);
         let ai = self.wid.ai.due(present.ai, present.ai_enabled, now);
         let github = self.wid.github.due(present.github, &self.settings.github_token, now);
@@ -3035,8 +3045,11 @@ impl App {
     }
 
     pub fn stop_widget_services(&mut self) {
+        self.wid.clip.ending = true;
         self.widget_services(WidgetServices::default(), Instant::now());
+        self.wid.clip.ending = false;
         self.wid.screentime.wait_written(std::time::Duration::from_millis(800));
+        self.wid.clip.wait_written(std::time::Duration::from_millis(1500));
     }
 
     fn widget_label(&self, key: &str) -> &'static str {

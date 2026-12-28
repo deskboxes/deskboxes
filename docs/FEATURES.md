@@ -46,7 +46,7 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop â
 | System monitor | Processor, graphics card, memory, disk and network, or only the ones you choose. With several graphics cards, the busiest one or the one you pick |
 | Now playing | The song or video playing in Spotify, your browser and other apps, with controls and, in the large one, lyrics |
 | Quick controls | Volume, the sound output, brightness, dark mode and USB drives |
-| Clipboard history | Recent text, images and files you copied, kept in memory only, with an optional shortcut to search and paste them |
+| Clipboard history | Text, images, links and files you copied, with the app, the time and the size. Show only one kind, or what you pinned. Saved encrypted for 30 days, or as long as you choose, with an optional shortcut to search and paste them |
 | Screen time | Active time per app over the last seven days, counted on your PC |
 | Bluetooth (in the 0.3.0 betas) | Your paired devices, which are connected and their battery, as a list or tiles; headphones and speakers connect and disconnect with a click |
 | AI usage | How much of your Claude, Codex and Antigravity usage limits is used. Each shows by itself when it is found on this PC; Antigravity's limits need Google's [Antigravity CLI](https://antigravity.google/docs/cli) |
