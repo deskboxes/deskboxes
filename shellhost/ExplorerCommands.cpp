@@ -531,16 +531,20 @@ namespace dbx
     HRESULT InvokeExplorerCommand(BuiltMenu& m, const MenuEntry& e)
     {
         if (!e.cmd) return E_UNEXPECTED;
-        // Same arguments as for GetState: the selection, or none for a background menu
-        // (the handler finds the folder through its site).
-        HRESULT hr = e.cmd->Invoke(m.items.get(), nullptr);
+        // The selection. On a background, the folder: Explorer gives none while it builds the menu
+        // (BuildShellMenu), but the folder itself to the command that is run. "Custom Context Menu"
+        // up to 5.9 looks nowhere else for it, did nothing and reported success.
+        com_ptr<IShellItemArray> items = m.items;
+        if (!items && m.req.background && m.siteFolder)
+            if (HRESULT hr = SHCreateShellItemArrayFromShellItem(m.siteFolder.get(), IID_PPV_ARGS(items.put())); FAILED(hr))
+                Log(L"no item array for the folder: 0x%08X", hr);
+        HRESULT hr = e.cmd->Invoke(items.get(), nullptr);
         Log(L"Invoke %s (%s) -> 0x%08X", e.text.c_str(), e.id.c_str(), hr);
         return hr;
     }
 
     // Every entry of a submenu is an object of its own and gets the site itself, as from Explorer:
-    // with nothing selected it has no other way to the folder. ("Custom Context Menu" did nothing
-    // on the desktop without it, and reported success.)
+    // with nothing selected its state, title and icon have no other way to the folder.
     void LoadChildren(MenuEntry& e, IShellItemArray* items, IShellItem* folder)
     {
         if (e.childrenLoaded || !e.cmd) return;

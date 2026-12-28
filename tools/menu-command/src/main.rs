@@ -4,11 +4,14 @@
 //!
 //! - the state is `E_PENDING` until the host allows the slow question, and that question reads the
 //!   submenu;
-//! - on the background there is no selection: the command and every entry of its submenu find the
-//!   folder through the site the host gave to that very object;
+//! - on the background there is no selection for the state: the command finds the folder through
+//!   the site the host gave it, and hides if there is a selection as well (PowerRename does);
+//! - an entry that is run gets the folder both ways, as from Explorer: as the selection (releases
+//!   up to 5.9 know no other way) and through the site given to that very object (later ones);
 //! - the icon is a string of its own choice (`<icon>`).
 //!
-//! What an entry was asked to do is added to `<file>`, one line each: `title<TAB>folder or path`.
+//! What an entry was asked to do is added to `<file>`, one line each:
+//! `title<TAB>first of the selection<TAB>folder of the site`.
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -90,16 +93,16 @@ impl IExplorerCommand_Impl for Command_Impl {
         if !slow.as_bool() {
             return Err(E_PENDING.into());
         }
-        let found = first(items.as_ref()).or_else(|| folder(&self.site)).is_some();
+        let (selected, shown) = (first(items.as_ref()), folder(&self.site));
+        let found = shown.is_some() && selected != shown;
         *self.read.borrow_mut() = found;
         Ok(if found { ECS_ENABLED.0 } else { ECS_HIDDEN.0 } as u32)
     }
     fn Invoke(&self, items: windows::core::Ref<IShellItemArray>, _: windows::core::Ref<IBindCtx>) -> Result<()> {
-        // (Like the app this stands for: without a folder nothing happens, and that is no error.)
-        if let Some(target) = first(items.as_ref()).or_else(|| folder(&self.site)) {
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(arg(2)).expect("the file");
-            writeln!(f, "{}\t{target}", self.title).expect("a line");
-        }
+        // (The app this stands for does nothing without a folder, and reports no error.)
+        let (selected, shown) = (first(items.as_ref()).unwrap_or_default(), folder(&self.site).unwrap_or_default());
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(arg(2)).expect("the file");
+        writeln!(f, "{}\t{selected}\t{shown}", self.title).expect("a line");
         Ok(())
     }
     fn GetFlags(&self) -> Result<u32> {
