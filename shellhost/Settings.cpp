@@ -223,24 +223,9 @@ namespace dbx
         }
 
         // A window comes and goes with its picture in it (OpenDrawn, and here).
-        constexpr UINT_PTR kLeaveTimer = 0x4C56, kStandInTimer = 0x5349;
+        constexpr UINT_PTR kLeaveTimer = 0x4C56;
         constexpr const wchar_t* kLeaving = L"DeskboxesLeaving";
         constexpr const wchar_t* kDrawing = L"DeskboxesDrawing";  // unseen, its first picture not done
-        constexpr const wchar_t* kStandIn = L"DeskboxesStandIn";
-
-        // The window itself instead of its stand-in, if it has one (see OpenDrawn).
-        void EndStandIn(HWND hwnd)
-        {
-            KillTimer(hwnd, kStandInTimer);
-            HWND standIn = static_cast<HWND>(RemovePropW(hwnd, kStandIn));
-            if (!standIn) return;
-            BOOL on = TRUE, off = FALSE;
-            DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
-            DwmFlush();
-            DwmFlush();
-            DwmSetWindowAttribute(standIn, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof(on));
-            DestroyWindow(standIn);
-        }
 
         // Closed at once, WinUI drops the content before the window, and Windows fades out an empty
         // black one. So a visible window is hidden first, which plays the same motion, and closed
@@ -252,7 +237,6 @@ namespace dbx
             {
                 SetPropW(hwnd, kLeaving, reinterpret_cast<HANDLE>(1));
                 if (GetPropW(hwnd, kDrawing)) return 0;
-                EndStandIn(hwnd);
                 SetTimer(hwnd, kLeaveTimer, 300, nullptr);
                 ShowWindow(hwnd, SW_HIDE);
                 return 0;
@@ -263,14 +247,8 @@ namespace dbx
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 return 0;
             }
-            if (msg == WM_TIMER && wp == kStandInTimer)
-            {
-                EndStandIn(hwnd);
-                return 0;
-            }
             if (msg == WM_NCDESTROY)
             {
-                if (HWND standIn = static_cast<HWND>(RemovePropW(hwnd, kStandIn))) DestroyWindow(standIn);
                 RemovePropW(hwnd, kLeaving);
                 RemovePropW(hwnd, kDrawing);
                 RemoveWindowSubclass(hwnd, LeaveProc, id);
@@ -9994,49 +9972,50 @@ namespace dbx
             return CallNextHookEx(nullptr, code, wp, lp);
         }
 
-        // A window where `hwnd` (cloaked) is, showing it live: the client area is all of it.
-        HWND MakeStandIn(HWND hwnd)
+        // A window that is drawn and still cloaked comes in: it fades in as a whole while its content grows to its
+        // size, as Windows opens one. (Windows' own motion plays only the first time a window is shown, and that is
+        // over by then. Played by another window showing this one live, it had the Mica of the screen's corner, and
+        // the color jumped when the real one took its place.)
+        void ComeIn(HWND hwnd, mux::FrameworkElement const& root)
         {
-            BOOL motion = TRUE;
+            BOOL motion = TRUE, off = FALSE;
             SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
-            RECT all{}, seen{};
-            if (!motion || !GetWindowRect(hwnd, &all) || FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &seen, sizeof(seen)))) return nullptr;
-            static ATOM cls = []
+            auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (motion)
             {
-                WNDCLASSW wc{};
-                wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return m == WM_NCCALCSIZE && w ? 0 : DefWindowProcW(h, m, w, l); };
-                wc.hInstance = GetModuleHandleW(nullptr);
-                wc.lpszClassName = L"DeskboxesStandIn";
-                return RegisterClassW(&wc);
-            }();
-            int w = seen.right - seen.left, h = seen.bottom - seen.top;
-            // (Not a tool window: Windows gives those no motion. This style keeps it off the taskbar.)
-            HWND s = cls ? CreateWindowExW(WS_EX_NOACTIVATE, MAKEINTATOM(cls), L"", WS_OVERLAPPEDWINDOW, seen.left, seen.top, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr) : nullptr;
-            if (!s) return nullptr;
-            // (Asks for its client area again: at its making that is not all of it yet.)
-            SetWindowPos(s, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            BOOL dark = FALSE;
-            if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark)))) DwmSetWindowAttribute(s, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-            HTHUMBNAIL live{};
-            DWM_THUMBNAIL_PROPERTIES tp{};
-            tp.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY;
-            tp.rcDestination = { 0, 0, w, h };
-            tp.rcSource = { seen.left - all.left, seen.top - all.top, seen.right - all.left, seen.bottom - all.top };
-            tp.fVisible = TRUE;
-            tp.opacity = 255;
-            if (FAILED(DwmRegisterThumbnail(s, hwnd, &live)) || FAILED(DwmUpdateThumbnailProperties(live, &tp)))
-            {
-                DestroyWindow(s);
-                return nullptr;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
+                motion = SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+                if (!motion) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
             }
-            return s;
+            DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
+            if (!motion) return;
+            constexpr double kFade = 167, kGrow = 350;
+            Guarded(L"window growing in", [&]
+            {
+                auto v = mux::Hosting::ElementCompositionPreview::GetElementVisual(root);
+                auto c = v.Compositor();
+                v.CenterPoint({ (float)root.ActualWidth() / 2, (float)root.ActualHeight() / 2, 0 });
+                auto grow = c.CreateVector3KeyFrameAnimation();
+                grow.InsertKeyFrame(0, { 0.95f, 0.95f, 1 });
+                grow.InsertKeyFrame(1, { 1, 1, 1 }, c.CreateCubicBezierEasingFunction({ 0.1f, 0.9f }, { 0.2f, 1.0f }));
+                grow.Duration(std::chrono::milliseconds((int)kGrow));
+                v.StartAnimation(L"Scale", grow);
+            });
+            auto frame = std::make_shared<winrt::event_token>();
+            *frame = mux::Media::CompositionTarget::Rendering([frame, hwnd, t0 = NowMs()](auto&&, auto&&)
+            {
+                double a = std::min(1.0, (NowMs() - t0) / kFade);
+                bool there = IsWindow(hwnd) != 0;
+                if (there) SetLayeredWindowAttributes(hwnd, 0, (BYTE)std::lround(a * 255), LWA_ALPHA);
+                if (there && a < 1) return;
+                mux::Media::CompositionTarget::Rendering(*frame);
+                if (there) SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+            });
         }
 
         // Opens a new window with its first picture already in it. Activate alone shows it at once,
         // black until XAML has drawn (about 0.15 s for Settings), and XAML draws only in a window
-        // that is shown. So it is shown cloaked until it is drawn. Windows plays its opening motion
-        // only the first time a window is shown, cloaked or not, so that is played by a stand-in
-        // that shows the window live, and the window takes its place when it is over.
+        // that is shown. So it is shown cloaked until it is drawn (see ComeIn).
         void OpenDrawn(mux::Window const& window, HWND hwnd)
         {
             SetWindowSubclass(hwnd, LeaveProc, 2, 0);
@@ -10056,7 +10035,7 @@ namespace dbx
                 winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer late{ nullptr };
             };
             auto st = std::make_shared<Wait>();
-            auto open = [st, window, hwnd]
+            auto open = [st, window, hwnd, weak = winrt::make_weak(root)]
             {
                 if (std::exchange(st->done, true)) return;
                 mux::Media::CompositionTarget::Rendering(st->frame);
@@ -10072,18 +10051,7 @@ namespace dbx
                 }
                 window.Activate();
                 SetForegroundWindow(hwnd);
-                if (HWND s = MakeStandIn(hwnd))
-                {
-                    SetPropW(hwnd, kStandIn, s);
-                    bool top = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-                    SetWindowPos(s, top ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    SetTimer(hwnd, kStandInTimer, 300, nullptr);
-                }
-                else
-                {
-                    BOOL off = FALSE;
-                    DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off, sizeof(off));
-                }
+                if (auto root = weak.get()) ComeIn(hwnd, root);
             };
             root.Loaded([st](auto&&, auto&&) { st->loaded = true; });
             // (Told before each frame. The small pictures are read by the sixth.)
@@ -10448,14 +10416,8 @@ namespace dbx
         // A question of consent: two like buttons, and Enter is not a yes.
         bool even = data.GetNamedBoolean(L"even", false);
         // ContentDialog's look: the title (Subtitle), the text, the field; the buttons in a band
-        // at the bottom. It comes in as ContentDialog does: fading in, from 1.05 times its size.
-        std::wstring x = LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Name="Root" Opacity="0" RenderTransformOrigin="0.5,0.5">
-<Grid.RenderTransform><ScaleTransform x:Name="Sc" ScaleX="1.05" ScaleY="1.05"/></Grid.RenderTransform>
-<Grid.Triggers><EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard>
-<DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.167"/>
-<DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><ExponentialEase EasingMode="EaseOut" Exponent="6"/></DoubleAnimation.EasingFunction></DoubleAnimation>
-<DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><ExponentialEase EasingMode="EaseOut" Exponent="6"/></DoubleAnimation.EasingFunction></DoubleAnimation>
-</Storyboard></BeginStoryboard></EventTrigger></Grid.Triggers>
+        // at the bottom.
+        std::wstring x = LR"(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Name="Root">
 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <StackPanel x:Name="Content" Padding="24,24,24,24" Spacing="12">
 <TextBlock Text=")" + s(L"title") + LR"(" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap"/>)";
@@ -10471,13 +10433,6 @@ namespace dbx
             x += std::wstring(L"<Button x:Name=\"Ok\" ") + (even ? L"" : L"Style=\"{StaticResource AccentButtonStyle}\" ") + LR"(HorizontalAlignment="Stretch" Content=")" + s(L"ok") + LR"("/>
 <Button x:Name="Cancel" Grid.Column="1" HorizontalAlignment="Stretch" Content=")" + s(L"cancel") + LR"("/>)";
         x += LR"(</Grid></Grid>)";
-        // (Windows' Animation effects off: there at once.)
-        if (!winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled())
-        {
-            auto swap = [&](const std::wstring& a, const std::wstring& b) { if (auto i = x.find(a); i != std::wstring::npos) x.replace(i, a.size(), b); };
-            swap(L"x:Name=\"Root\" Opacity=\"0\"", L"x:Name=\"Root\" Opacity=\"1\"");
-            swap(L"ScaleX=\"1.05\" ScaleY=\"1.05\"", L"ScaleX=\"1\" ScaleY=\"1\"");
-        }
         mux::FrameworkElement root{ nullptr };
         if (!Guarded(L"dialog XAML", [&] { root = LoadXaml(x); })) { DialogSend(false, L""); return; }
         root.RequestedTheme(DialogTheme());
