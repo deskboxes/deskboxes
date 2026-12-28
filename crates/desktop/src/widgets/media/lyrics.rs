@@ -519,6 +519,8 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
     };
     let done = |best: &Option<Vec<Line>>| best.as_ref().is_some_and(|l| good(l));
     let mut other: Option<Other> = None;
+    // Every file for a recording as long.
+    let mut near: Vec<Vec<Line>> = vec![];
     let mut failed = None;
     let pace = speed(title);
     let mut seen: Vec<Value> = vec![];
@@ -548,6 +550,7 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
         let long = |x: &Value| x["duration"].as_f64().unwrap_or(0.0);
         // (The nearest in length first; of those as they came.)
         found.sort_by(|a, b| off(long(a)).total_cmp(&off(long(b))));
+        near.extend(found.iter().filter(|x| off(long(x)) <= SAME).filter_map(timed));
         for l in found.iter().filter(|x| off(long(x)) <= SAME).filter_map(timed).filter(|l| ends_in(l, seconds as f64)) {
             better(&mut best, l);
             if done(&best) {
@@ -571,8 +574,18 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
     if pace != 0 && best.is_none() && failed.is_none() {
         best = paced(&guesses, pace, seconds, &seen, get);
     }
+    // One file in a few is late or early as a whole: it is timed by hand. So as most files of this recording have it.
+    if let Some(l) = best.as_mut().filter(|l| good(l)) {
+        if near.is_empty() && failed.is_none() {
+            near.extend(get(&search_url(first)).ok().as_ref().and_then(Value::as_array).into_iter().flatten().filter(|x| off(x["duration"].as_f64().unwrap_or(0.0)) <= SAME).filter_map(timed));
+        }
+        let by = most_say(l, &near);
+        l.iter_mut().filter(|l| !l.1.is_empty()).for_each(|l| l.0 = (l.0 + by).max(0));
+    }
     let known = best.as_deref().filter(|l| good(l));
     let mut second = None;
+    // (Words that come later or earlier than the lines: by how much, and how much longer their recording is.)
+    let mut apart: Option<(sung::Sung, i64, f64)> = None;
     if words || known.is_none() {
         // ---- The two that know the words one by one, by the song's plainest name.
         if let Some(l) = known {
@@ -582,11 +595,27 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
         for (i, from) in [red, netease].into_iter().enumerate() {
             let any = i == 1 && best.is_none() && other.is_none() && second.is_none();
             match from(&plain, seconds, known, words, any, get) {
-                Ok(Some(w @ Words::Sung(_))) => return Ok(w),
-                Ok(w) => second = second.or(w),
+                Ok(Some((Words::Sung(s), longer))) => {
+                    let by = known.and_then(|k| s.later(k)).unwrap_or(0);
+                    match apart.take() {
+                        // Three have timed it: the one in the middle is right.
+                        Some((s, before, _)) => {
+                            let mut all = [before, by, 0];
+                            all.sort_unstable();
+                            return Ok(Words::Sung(if (before - all[1]).abs() > sung::NEAR { s.earlier(before - all[1]) } else { s }));
+                        }
+                        None if by.abs() <= sung::NEAR => return Ok(Words::Sung(s)),
+                        None => apart = Some((s, by, longer)),
+                    }
+                }
+                Ok(w) => second = second.or(w.map(|w| w.0)),
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
+    }
+    // One against one: words are timed with more care than lines, if it is for this very recording.
+    if let Some((s, by, longer)) = apart {
+        return Ok(Words::Sung(if longer <= 1.0 { s } else { s.earlier(by) }));
     }
     match (best, second, other, failed) {
         (Some(l), _, _, _) if good(&l) => Ok(Words::Lines(Arc::new(tidied(l)))),
@@ -600,25 +629,47 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
     }
 }
 
+/// How much later than `lines` most of the files `near` have them (ms; 0: about the same). The same file is
+/// often there for several albums: it counts once.
+fn most_say(lines: &[Line], near: &[Vec<Line>]) -> i64 {
+    let mut all: Vec<&[Line]> = vec![lines];
+    for l in near {
+        if !all.iter().any(|a| a.iter().map(|l| l.0).eq(l.iter().map(|l| l.0))) {
+            all.push(l);
+        }
+    }
+    let mut by: Vec<i64> = all.iter().filter_map(|l| sung::lines_later(l, lines)).collect();
+    by.sort_unstable();
+    // (Of two in the middle the one nearer to this file.)
+    let mid = by.get(by.len().saturating_sub(1) / 2..by.len() / 2 + 1).unwrap_or(&[]);
+    mid.iter().copied().min_by_key(|b| b.abs()).filter(|b| b.abs() > sung::NEAR).unwrap_or(0)
+}
+
 /// Fewer lines than this are no song's words.
 const FEW: usize = 4;
 
-/// A file of words for a recording as long: used if it goes with the lines `known`.
+/// A file of words for a recording as long: used if it is the same text as the lines `known`.
 fn suits(s: Sung, known: Option<&[Line]>) -> Option<Words> {
     if s.lines.len() <= FEW || s.sings.iter().all(|s| s.words.is_empty()) {
         return None;
     }
-    match known {
-        Some(k) => s.fitted(k),
-        None => Some(s),
+    known.is_none_or(|k| s.later(k).is_some()).then_some(Words::Sung(s))
+}
+
+/// Whether words come when the lines `known` do. (A song is there several times, a remaster with another start
+/// beside the first release: the one that does is looked for.)
+fn in_time(w: &Words, known: Option<&[Line]>) -> bool {
+    match (w, known) {
+        (Words::Sung(s), Some(k)) => s.later(k).is_some_and(|by| by.abs() <= sung::NEAR),
+        _ => true,
     }
-    .map(Words::Sung)
 }
 
 type Get<'a> = &'a mut dyn FnMut(&str) -> Result<Value, String>;
 
-/// lrc.red's words for the song (and its lines, when none are `known`).
-fn red(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: bool, _any: bool, get: Get) -> Result<Option<Words>, String> {
+/// lrc.red's words for the song (and its lines, when none are `known`), and how much longer or shorter (s) their
+/// recording is.
+fn red(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: bool, _any: bool, get: Get) -> Result<Option<(Words, f64)>, String> {
     let v = get(&red_url(song, seconds))?;
     let near: Vec<&Value> = v["results"]
         .as_array()
@@ -627,28 +678,31 @@ fn red(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: boo
         .filter(|x| x["duration"].as_f64().is_some_and(|d| (d - seconds as f64).abs() <= SAME))
         .filter(|x| same_song(song, x["track_name"].as_str().unwrap_or(""), x["artist_name"].as_str().unwrap_or("")))
         .collect();
+    let mut apart = None;
     for kind in ["word", "line"] {
         // (A few requests at the most.)
-        for x in near.iter().filter(|x| x["timing_type"] == kind && if kind == "word" { words || known.is_none() } else { known.is_none() }).take(2) {
+        for x in near.iter().filter(|x| x["timing_type"] == kind && if kind == "word" { words || known.is_none() } else { known.is_none() }).take(3) {
             let Some(url) = x["lyricsUrl"].as_str().filter(|u| u.starts_with("https://lrc.red/") && u.ends_with(".ttml")) else { continue };
+            let longer = (x["duration"].as_f64().unwrap_or(0.0) - seconds as f64).abs();
             let file = get(url)?;
             let s = sung::ttml(file.as_str().unwrap_or(""));
             let lines = Some(s.lines.clone()).filter(|l| known.is_none() && l.len() > FEW);
             match suits(s, known).filter(|_| words) {
-                Some(w) => return Ok(Some(w)),
+                Some(w) if in_time(&w, known) => return Ok(Some((w, longer))),
+                Some(w) => apart = apart.or(Some((w, longer))),
                 None => {
                     if let Some(l) = lines {
-                        return Ok(Some(Words::Lines(l)));
+                        return Ok(Some((Words::Lines(l), longer)));
                     }
                 }
             }
         }
     }
-    Ok(None)
+    Ok(apart)
 }
 
 /// NetEase's words for the song: of a recording as long, else (`any`) of another version.
-fn netease(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: bool, any: bool, get: Get) -> Result<Option<Words>, String> {
+fn netease(song: &(String, String), seconds: i64, known: Option<&[Line]>, words: bool, any: bool, get: Get) -> Result<Option<(Words, f64)>, String> {
     let v = get(&netease_url(song))?;
     let mut found: Vec<(f64, i64)> = v["result"]["songs"]
         .as_array()
@@ -662,13 +716,16 @@ fn netease(song: &(String, String), seconds: i64, known: Option<&[Line]>, words:
         .collect();
     let off = |d: f64| (d - seconds as f64).abs();
     found.sort_by(|a, b| off(a.0).total_cmp(&off(b.0)));
-    let mut second = None;
+    let (mut second, mut apart) = (None, None);
     for (long, id) in found.into_iter().filter(|x| any || off(x.0) <= SAME).take(4) {
         let near = off(long) <= SAME;
         let v = get(&format!("https://{NETEASE}/api/song/lyric/v1?id={id}&cp=false&lv=0&yv=0&tv=-1&rv=-1&kv=-1&ytv=-1&yrv=-1"))?;
         if words && near {
             if let Some(w) = suits(sung::netease(v["yrc"]["lyric"].as_str().unwrap_or(""), &is_credit), known) {
-                return Ok(Some(w));
+                if in_time(&w, known) {
+                    return Ok(Some((w, off(long))));
+                }
+                apart = apart.or(Some((w, off(long))));
             }
         }
         if known.is_some() || second.is_some() {
@@ -676,18 +733,18 @@ fn netease(song: &(String, String), seconds: i64, known: Option<&[Line]>, words:
         }
         let text = v["lrc"]["lyric"].as_str().unwrap_or("");
         if text.contains("纯音乐") && near {
-            return Ok(Some(Words::Instrumental));
+            return Ok(Some((Words::Instrumental, off(long))));
         }
         let text: String = text.lines().filter(|l| !is_credit(l.rsplit(']').next().unwrap_or(l))).collect::<Vec<_>>().join("\n");
         let lines = read(&text);
         if lines.len() > FEW {
-            second = Some(if near { Words::Lines(Arc::new(tidied(lines))) } else { stretched((long, lines), seconds) });
+            second = Some((if near { Words::Lines(Arc::new(tidied(lines))) } else { stretched((long, lines), seconds) }, off(long)));
             if !words {
                 break;
             }
         }
     }
-    Ok(second)
+    Ok(apart.or(second))
 }
 
 impl App {
@@ -1230,6 +1287,43 @@ mod tests {
         assert_eq!(l.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["", "Every little box", "On the desk", "On the desk"]);
     }
 
+    /// One file of a song is late as a whole (Shaggy's "Angel", 2026-12-28: all the words were moved 1.4 s to it).
+    #[test]
+    fn a_file_that_is_late_does_not_move_the_words() {
+        use serde_json::json;
+        let lrc = |late: i64| (0..8i64).map(|i| { let t = 10_000 + i * 4_000 + late; format!("[{:02}:{:02}.{:03}]line number {} of boxes\n", t / 60_000, t / 1000 % 60, t % 1000, (b'a' + i as u8) as char) }).collect::<String>();
+        let at = |d: f64, late: i64| json!({ "trackName": "S", "artistName": "B", "duration": d, "syncedLyrics": lrc(late) });
+        // When the first line comes. (`red`: how late lrc.red's words are and for a song how long; `net`: NetEase's.)
+        let run = |words: bool, first: i64, others: &[i64], red: Option<(i64, i64)>, net: Option<i64>| {
+            let w = ask("S", "B", 200, words, &mut |u| {
+                Ok(match u {
+                    u if u.contains("/api/search?") => Value::Array(others.iter().map(|o| at(200.0, *o)).collect()),
+                    u if u.contains("lrclib") => at(200.0, first),
+                    u if u.ends_with(".ttml") => Value::String((0..8i64).map(|i| { let t = (10_000 + i * 4_000 + red.unwrap().0) as f64 / 1000.0; format!("<p begin='{t}' end='{}'><span begin='{t}' end='{}'>line number {} of boxes</span></p>", t + 1.0, t + 1.0, (b'a' + i as u8) as char) }).collect()),
+                    u if u.contains("lrc.red") => json!({ "results": red.map(|r| json!({ "track_name": "S", "artist_name": "B", "duration": r.1, "timing_type": "word", "lyricsUrl": "https://lrc.red/s/a.ttml" })).into_iter().collect::<Vec<_>>() }),
+                    u if u.contains("/lyric/") => json!({ "yrc": { "lyric": (0..8i64).map(|i| { let t = 10_000 + i * 4_000 + net.unwrap(); format!("[{t},900]({t},900,0)line number {} of boxes\n", (b'a' + i as u8) as char) }).collect::<String>() } }),
+                    _ => json!({ "result": { "songs": net.map(|_| json!({ "id": 1, "name": "S", "duration": 200_000, "artists": [{ "name": "B" }] })).into_iter().collect::<Vec<_>>() } }),
+                })
+            }, &mut |_| {}).unwrap();
+            assert_eq!(matches!(w, Words::Sung(_)), words && (red.is_some() || net.is_some()));
+            w.sheet().unwrap().0.iter().find(|l| !l.1.is_empty()).unwrap().0
+        };
+        // The lines alone: as most files have them, each file once; two that differ: the first.
+        assert_eq!(run(false, 1_400, &[1_400, 0, 100, -100], None, None), 10_100);
+        assert_eq!(run(false, 1_400, &[1_400, 1_400, 0], None, None), 11_400);
+        assert_eq!(run(false, 100, &[0, 50, 150], None, None), 10_100);
+        // Words against one late file: the second library says who is right.
+        assert_eq!(run(true, 1_400, &[], Some((0, 200)), Some(50)), 10_000);
+        assert_eq!(run(true, 0, &[], Some((900, 200)), Some(50)), 10_050);
+        assert_eq!(run(true, 0, &[], Some((900, 200)), Some(850)), 10_900);
+        // No second one: the words as they are, if they are for a song exactly as long.
+        assert_eq!(run(true, 1_400, &[], Some((0, 200)), None), 10_000);
+        assert_eq!(run(true, 1_400, &[], None, Some(0)), 10_000);
+        assert_eq!(run(true, 0, &[], Some((1_400, 202)), None), 10_000);
+        // They agree: nobody else is needed, nothing is moved.
+        assert_eq!(run(true, 0, &[], Some((200, 202)), Some(2_000)), 10_200);
+    }
+
     #[test]
     fn words_come_from_whoever_has_them_for_this_recording() {
         use serde_json::json;
@@ -1256,9 +1350,9 @@ mod tests {
             }, &mut |_| {});
             (w.unwrap(), asked.len())
         };
-        // Off: the lines alone, and nobody else is asked.
-        assert!(matches!(run(false, "word", 0, "line"), (Words::Lines(_), 1)));
-        let (Words::Sung(s), 3) = run(true, "word", 0, "line") else { panic!() };
+        // Off: the lines alone, and no other library is asked.
+        assert!(matches!(run(false, "word", 0, "line"), (Words::Lines(_), 2)));
+        let (Words::Sung(s), 4) = run(true, "word", 0, "line") else { panic!() };
         assert_eq!((s.lines[1].1.as_str(), s.sings[1].words.len()), ("line number a of boxes", 2));
         // Another text, or none by word: the lines, still.
         assert!(matches!(run(true, "word", 0, "other").0, Words::Lines(_)));
@@ -1334,7 +1428,7 @@ mod tests {
         // Known exactly: one request.
         let mut asked = 0;
         let w = ask("S", "B", 200, false, &mut |_| { asked += 1; Ok(at(200.0, "[00:01.00]la\n[00:02.00]li")) }, &mut |_| {});
-        assert!(matches!(w, Ok(Words::Lines(_))) && asked == 1);
+        assert!(matches!(w, Ok(Words::Lines(_))) && asked == 2);
         // Another recording as long, before one of another length.
         let mut get = |u: &str| if u.contains("/api/search?") { Ok(json!([at(260.0, "[00:01.00]no\n[00:02.00]no"), at(200.0, "[00:01.00]la\n[00:02.00]li")])) } else { no() };
         assert_eq!(ask("S", "B", 201, false, &mut get, &mut |_| {}), Ok(Words::Lines(lines(&[(1_000, "la"), (2_000, "li")]))));

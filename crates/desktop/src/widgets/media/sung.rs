@@ -290,48 +290,60 @@ fn letters(s: &str) -> impl Iterator<Item = char> + '_ {
     s.chars().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric())
 }
 
+/// Two files whose times are this near each other (ms) say the same: a tenth of a second or two is each
+/// library's own way of hearing it.
+pub const NEAR: i64 = 250;
+
+/// How much later than `known` a file has the same lines (ms): `all` its letters, each with its time where it is
+/// known. None: it is another text, or another cut of the song.
+fn later(all: &[(char, Option<i64>)], known: &[Line]) -> Option<i64> {
+    // Where each known line begins among them, the nearest place in time.
+    let (mut off, mut asked) = (vec![], 0);
+    for (at, line) in known.iter().filter(|l| !l.1.is_empty()) {
+        let head: Vec<char> = letters(line).take(12).collect();
+        if head.len() < 4 {
+            continue;
+        }
+        asked += 1;
+        let found = all.windows(head.len()).filter_map(|w| Some((w, w[0].1? - at))).filter(|(w, d)| d.abs() <= 3_000 && w.iter().zip(&head).all(|(a, b)| a.0 == *b));
+        off.extend(found.map(|f| f.1).min_by_key(|d| d.abs()));
+    }
+    if off.len() < 4 || off.len() * 2 < asked {
+        return None;
+    }
+    off.sort_unstable();
+    let by = off[off.len() / 2];
+    let near = off.iter().filter(|d| (**d - by).abs() <= 600).count();
+    (near * 10 >= off.len() * 7).then_some(by)
+}
+
+/// `later` for a file that knows only when its lines begin.
+pub fn lines_later(lines: &[Line], known: &[Line]) -> Option<i64> {
+    let all: Vec<_> = lines.iter().flat_map(|l| letters(&l.1).enumerate().map(|(i, c)| (c, (i == 0).then_some(l.0)))).collect();
+    later(&all, known)
+}
+
 impl Sung {
-    /// These words for a recording whose lines are timed as `known`: moved to it if they are all a
-    /// little early or late. None: it is another text, or another cut of the song.
-    pub fn fitted(self, known: &[Line]) -> Option<Sung> {
-        // Every letter sung, with its word's time.
-        let mut all: Vec<(char, i64)> = vec![];
+    /// How much later than `known` these words come (ms); None: another text, or another cut of the song.
+    pub fn later(&self, known: &[Line]) -> Option<i64> {
+        let mut all = vec![];
         for (line, sing) in self.lines.iter().zip(self.sings.iter()) {
             let text: Vec<u16> = line.1.encode_utf16().collect();
             for w in &sing.words {
                 let word = String::from_utf16_lossy(&text[w.from as usize..w.to as usize]);
-                all.extend(letters(&word).map(|c| (c, w.at)));
+                all.extend(letters(&word).map(|c| (c, Some(w.at))));
             }
         }
-        // Where each known line begins among them, the nearest place in time.
-        let (mut off, mut asked) = (vec![], 0);
-        for (at, line) in known.iter().filter(|l| !l.1.is_empty()) {
-            let head: Vec<char> = letters(line).take(12).collect();
-            if head.len() < 4 {
-                continue;
-            }
-            asked += 1;
-            let found = all.windows(head.len()).filter(|w| (w[0].1 - at).abs() <= 3_000 && w.iter().zip(&head).all(|(a, b)| a.0 == *b)).map(|w| w[0].1 - at);
-            off.extend(found.min_by_key(|d| d.abs()));
-        }
-        if off.len() < 4 || off.len() * 2 < asked {
-            return None;
-        }
-        off.sort_unstable();
-        let by = off[off.len() / 2];
-        let near = off.iter().filter(|d| (**d - by).abs() <= 600).count();
-        if near * 10 < off.len() * 7 {
-            return None;
-        }
-        // (A tenth of a second or two is each library's own way of hearing it.)
-        if by.abs() <= 250 {
-            return Some(self);
-        }
+        later(&all, known)
+    }
+
+    /// The same words, `by` ms earlier.
+    pub fn earlier(self, by: i64) -> Sung {
         let moved = |v: &[Word]| v.iter().map(|w| Word { at: (w.at - by).max(0), until: (w.until - by).max(0), ..*w }).collect::<Vec<_>>();
-        Some(Sung {
+        Sung {
             lines: Arc::new(self.lines.iter().map(|l| ((l.0 - by).max(0), l.1.clone())).collect()),
             sings: Arc::new(self.sings.iter().map(|s| Sing { words: moved(&s.words), back: s.back.as_ref().map(|b| (b.0.clone(), moved(&b.1))) }).collect()),
-        })
+        }
     }
 }
 
@@ -430,15 +442,16 @@ mod tests {
         let nobody = |_: &str| false;
         // The other library has two of these lines in one, and other commas.
         let known: Vec<Line> = (0..4).map(|i| (10_000 + i * 8_000, format!("line number of{}, BOXES! Line number…", "aceg".as_bytes()[i as usize] as char))).collect();
-        let first = |s: Sung| s.fitted(&known).map(|s| s.lines.iter().find(|l| !l.1.is_empty()).unwrap().0);
-        assert_eq!(first(netease(&song(0), &nobody)), Some(10_000));
-        // A little off, as each library is: left alone. All of it late or early: moved.
-        assert_eq!(first(netease(&song(200), &nobody)), Some(10_200));
-        assert_eq!(first(netease(&song(900), &nobody)), Some(10_000));
-        assert_eq!(first(netease(&song(-1_200), &nobody)), Some(10_000));
+        let later = |s: &str| netease(s, &nobody).later(&known);
+        assert_eq!([0, 200, 900, -1_200].map(|by| later(&song(by))), [0, 200, 900, -1_200].map(Some));
+        let s = netease(&song(900), &nobody).earlier(900);
+        assert_eq!((s.later(&known), s.lines.iter().find(|l| !l.1.is_empty()).unwrap().0), (Some(0), 10_000));
         // Another cut, another song.
-        assert_eq!(first(netease(&song(15_000), &nobody)), None);
-        assert_eq!(first(netease(&song(0).replace("Line", "Other").replace("number", "words"), &nobody)), None);
+        assert_eq!(later(&song(15_000)), None);
+        assert_eq!(later(&song(0).replace("Line", "Other").replace("number", "words")), None);
+        // A file of lines only.
+        let lines = |by: i64| known.iter().map(|l| (l.0 + by, l.1.clone())).collect::<Vec<_>>();
+        assert_eq!((lines_later(&lines(-1_300), &known), lines_later(&lines(15_000), &known)), (Some(-1_300), None));
     }
 
     #[test]
