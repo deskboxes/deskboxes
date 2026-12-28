@@ -717,6 +717,16 @@ namespace dbx
                     {
                         if (auto style = SubmenuStyle(); style && frame.Style() != style) frame.Style(style);
                         if (!g_look.shadow && frame.Shadow()) frame.Shadow(nullptr);
+                        // (Its glass from under the middle of the outline on: `CleanCorners`.)
+                        if (g_look.border > 0 || g_look.Of(L"border"))
+                        {
+                            mux::DependencyObject top = frame;
+                            for (auto up = mux::Media::VisualTreeHelper::GetParent(top); up; up = mux::Media::VisualTreeHelper::GetParent(up)) top = up;
+                            WalkTree(top, [](mux::DependencyObject const& o)
+                            {
+                                if (winrt::get_class_name(o) == L"Microsoft.UI.Xaml.Controls.SystemBackdropElement") o.as<mux::FrameworkElement>().Margin(mux::ThicknessHelper::FromUniformLength(0.5));
+                            });
+                        }
                         break;
                     }
             });
@@ -857,6 +867,46 @@ namespace dbx
         align(panel);
     }
 
+    // WinUI fills the list with a plain rectangle and cuts that round along the very curve of the outline:
+    // where a pixel of a corner is half outline, the other half was the menu's dark color, outside the line.
+    // Filled inside the outline instead, and with the glass from under the middle of the line on, there is
+    // nothing but the line at the edge.
+    static void CleanCorners(muxc::Primitives::CommandBarFlyoutCommandBar const& bar, muxc::CommandBarOverflowPresenter const& list)
+    {
+        muxc::Grid fill{ nullptr }, layout{ nullptr };
+        muxc::Border line{ nullptr };
+        WalkTree(bar, [&](mux::DependencyObject const& o)
+        {
+            if (auto g = o.try_as<muxc::Grid>())
+            {
+                auto name = g.Name();
+                const bool under = name == L"OverflowPopupSystemBackdropRoot";
+                if (under || name == L"PrimaryItemsSystemBackdropRoot")
+                {
+                    // (Not where the list and the quick actions meet: there is no outline.)
+                    auto w = under && list ? list.BorderThickness() : mux::ThicknessHelper::FromUniformLength(1);
+                    if (!under)
+                        if (auto root = mux::Media::VisualTreeHelper::GetParent(g))
+                            WalkTree(root, [&](mux::DependencyObject const& c) { if (auto row = c.try_as<muxc::Grid>(); row && row.Name() == L"PrimaryItemsRoot") w = row.BorderThickness(); });
+                    auto in = [](double v) { return v > 0 ? 0.5 : 0.0; };
+                    g.Margin(mux::ThicknessHelper::FromLengths(in(w.Left), in(w.Top), in(w.Right), in(w.Bottom)));
+                    auto c = under && list ? list.CornerRadius() : bar.CornerRadius();
+                    if (w.Top <= 0) c.TopLeft = c.TopRight = 0;
+                    if (w.Bottom <= 0) c.BottomLeft = c.BottomRight = 0;
+                    g.CornerRadius(c);
+                }
+                else if (name == L"OverflowContentRoot") fill = g;
+                else if (name == L"LayoutRoot" && !layout && mux::Media::VisualTreeHelper::GetParent(g) == list) layout = g;
+            }
+            else if (auto b = o.try_as<muxc::Border>(); b && layout && !line && mux::Media::VisualTreeHelper::GetParent(b) == layout) line = b;
+        });
+        if (!fill || !line || !fill.Background()) return;
+        line.BackgroundSizing(muxc::BackgroundSizing::InnerBorderEdge);
+        line.Background(fill.Background());
+        fill.Background(nullptr);
+        layout.Background(nullptr);
+    }
+
     // WinUI's overflow template caps the list at 480 DIPs. Allow it to fill the work area
     // and let the ScrollViewer's Auto mode scroll only when measured content overflows.
     static bool FinishMenuLayout(muxc::Primitives::CommandBarFlyoutCommandBar const& bar, bool row, bool list, bool up, double listMaxHeight)
@@ -911,6 +961,7 @@ namespace dbx
                 if (auto e = o.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
         });
         if (divider && primary && overflow) LookQuickActionsDivider(primary, overflow, divider, up);
+        if (rowReady && listReady && (L.border > 0 || L.Of(L"border"))) Guarded(L"menu corners", [&] { CleanCorners(bar, overflow); });
         if (!L.shadow)
             for (mux::DependencyObject p = mux::Media::VisualTreeHelper::GetParent(bar); p; p = mux::Media::VisualTreeHelper::GetParent(p))
                 if (auto e = p.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
