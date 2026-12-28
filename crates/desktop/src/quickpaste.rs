@@ -33,7 +33,7 @@ const FOOT: f32 = 32.0;
 
 pub struct QuickPaste {
     pub win: PaneWin,
-    /// The window to paste into (None: opened from the widget, only copied).
+    /// The window to paste into (None: there was none in front, only copied).
     to: Option<isize>,
     ed: TextEdit,
     cur: usize,
@@ -378,7 +378,7 @@ impl App {
             }
             let y = HEAD + ROWS as f32 * ROW;
             r::fill_rect(dc, r::rect(0.0, y, W, 1.0), look.line)?;
-            self.text(dc, label("wClipKeys"), Face::Small, 12.0, 400, W / 2.0, y + 20.0, 0.5, W - 20.0, look.fg2).map(|_| ())
+            self.text(dc, label(if q.to.is_some() { "wClipKeys" } else { "wClipKeysCopy" }), Face::Small, 12.0, 400, W / 2.0, y + 20.0, 0.5, W - 20.0, look.fg2).map(|_| ())
         });
         if let Err(e) = res {
             log::warn!("quick paste not drawn: {e}");

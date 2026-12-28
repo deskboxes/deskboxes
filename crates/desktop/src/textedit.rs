@@ -2,7 +2,7 @@
 //! movement and deletion (Ctrl+Backspace / Ctrl+Delete / Ctrl+arrows), as Windows text boxes do.
 //! Positions are char indices; `utf16_pos` converts for DirectWrite.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TextEdit {
     pub text: Vec<char>,
     pub caret: usize,

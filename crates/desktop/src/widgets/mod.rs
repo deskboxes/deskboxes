@@ -1382,6 +1382,9 @@ impl App {
         let at = self.widget_rect(&w);
         let part = self.part_at(&w, at, p);
         self.end_rename(true);
+        if !(self.clip_typing() && self.clip_find_under(p)) {
+            self.clip_find_leave();
+        }
         self.sel.clear();
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));

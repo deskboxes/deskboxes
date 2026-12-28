@@ -8576,6 +8576,7 @@ impl App {
         if self.widget_down(p, dbl) {
             return;
         }
+        self.clip_find_leave();
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
@@ -9047,6 +9048,12 @@ impl App {
             return;
         }
         if !side && self.box_search_field().is_some_and(|(id, f)| f.contains(p) && menu_box(hit) == Some(id)) {
+            unsafe {
+                SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
+            }
+            return;
+        }
+        if self.clip_find_under(p) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
@@ -10302,6 +10309,18 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 }
                 Some(LRESULT(0))
             }
+            WM_KEYDOWN if is_surface && app.clip_typing() => {
+                app.clip_find_key(VIRTUAL_KEY(w.0 as u16));
+                Some(LRESULT(0))
+            }
+            WM_CHAR if is_surface && app.clip_typing() => {
+                app.clip_find_char(w.0 as u32);
+                Some(LRESULT(0))
+            }
+            WM_KILLFOCUS if is_surface && app.clip_typing() => {
+                app.clip_find_leave();
+                Some(LRESULT(0))
+            }
             WM_KEYDOWN if is_surface && app.search.focused => {
                 app.search_key(VIRTUAL_KEY(w.0 as u16));
                 Some(LRESULT(0))
@@ -10711,7 +10730,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                             be.caret_on = !be.caret_on;
                             SetTimer(Some(h), T_CARET, GetCaretBlinkTime().clamp(250, 1200), None);
                             app.invalidate_local();
-                        } else if app.search_caret_tick() {
+                        } else if app.search_caret_tick() || app.clip_find_tick() {
                             SetTimer(Some(h), T_CARET, GetCaretBlinkTime().clamp(250, 1200), None);
                         }
                     }

@@ -733,10 +733,10 @@ namespace dbx
 
         // The three style cards (color, transparency, blur) for the default style or one box;
         // `def` is the style the sliders' reset goes to.
-        std::wstring StyleCards(const std::wstring& prefix, JsonObject const& st, JsonObject const& def, bool showColor = true, bool showBlur = true, const std::wstring& colorNeeds = L"", bool showOpacity = true)
+        std::wstring StyleCards(const std::wstring& prefix, JsonObject const& st, JsonObject const& def, bool showColor = true, bool showBlur = true, const std::wstring& colorNeeds = L"", bool showOpacity = true, const std::wstring& colorDesc = L"")
         {
             const double opacity = st.GetNamedNumber(L"opacity", 0.6);
-            auto color = [&] { Need need(!colorNeeds.empty(), colorNeeds); return Card(L"&#xE790;", Str(L"color"), L"", ColorBox(prefix + L"Color", st.GetNamedString(L"color", L"").c_str())); };
+            auto color = [&] { Need need(!colorNeeds.empty(), colorNeeds); return Card(L"&#xE790;", Str(L"color"), colorDesc, ColorBox(prefix + L"Color", st.GetNamedString(L"color", L"").c_str())); };
             auto blur = [&]
             {
                 Need need(opacity >= 1, NeedAbove(L"transparency"));
@@ -752,11 +752,11 @@ namespace dbx
 
         // Windows' own Mica or Acrylic, or glass of the user's transparency and blur. `own`: whether there are
         // sliders for that here (else it is only listed while it is that).
-        std::wstring MaterialCard(const std::wstring& name, const std::wstring& now, bool own = true)
+        std::wstring MaterialCard(const std::wstring& name, const std::wstring& now, bool own = true, const wchar_t* desc = L"materialDesc")
         {
             std::wstring x = Opt(L"mica", Str(L"preset_mica"), now == L"mica") + Opt(L"acrylic", Str(L"preset_acrylic"), now == L"acrylic");
             if (own || now == L"custom") x += Opt(L"custom", Str(L"materialOwn"), now == L"custom");
-            return Card(L"&#xE81E;", Str(L"material"), Str(L"materialDesc"), ComboOf(name, x));
+            return Card(L"&#xE81E;", Str(L"material"), Str(desc), ComboOf(name, x));
         }
 
         // How much of the wallpaper Mica or Acrylic lets through (`o`: which one it is, "clear", "clearDef").
@@ -2026,13 +2026,15 @@ namespace dbx
                     if (!sticky) surface += corners();
                     if (kind == L"weather")
                         surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
-                    // (Its color shows where neither the sky nor the cover is over it.)
+                    // (Its color shows where no sky is over it. A cover is over it only while there is one: what the
+                    // widget is without can be chosen all the same.)
+                    bool cover = false;
                     std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
                     if (media)
                     {
                         const std::wstring mode = opt(L"artbackdrop");
                         const bool glass = mode == L"glass";
-                        if (!glass) colorNeeds = NeedPick(L"wMediaBackdrop", Str(L"wMediaBackdropGlass"));
+                        cover = !glass;
                         surface += Card(L"&#xEB9F;", Str(L"wMediaBackdrop"), L"", Combo(p + L"ArtBackdrop", mode,
                                    { { L"", Str(L"wMediaBackdropBlur") }, { L"colors", Str(L"wMediaBackdropColors") }, { L"glass", Str(L"wMediaBackdropGlass") } }));
                         {
@@ -2054,20 +2056,20 @@ namespace dbx
                     if (flag(L"canBlur", true))
                     {
                         Need need2(!colorNeeds.empty() || onSide, onSide ? Str(L"wOnSide") : colorNeeds);
-                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str());
+                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true, cover ? L"wMediaIdle" : L"materialDesc");
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
                     // (Microsoft's weather card is one color, with nothing behind it.)
                     const bool solid = kind == L"weather" && flag(L"sky", true) && !skies;
-                    const bool numbers = !solid && !onSide && (!flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
+                    const bool numbers = !solid && !onSide && (cover || !flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
                     if (!numbers && !solid)
                     {
                         Need need3(onSide, Str(L"wOnSide"));
                         surface += ClearCard(p + L"Clear", o);
                     }
                     surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
-                                          true, numbers && flag(L"canBlur", true), colorNeeds, numbers);
+                                          true, numbers && flag(L"canBlur", true), colorNeeds, numbers, cover ? Str(L"wMediaIdle") : std::wstring());
                 }
                 x += WithOptions(std::move(header), std::move(surface));
             }

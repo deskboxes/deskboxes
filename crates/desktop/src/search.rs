@@ -411,6 +411,60 @@ fn flip(t0: &mut Instant, s: f32) {
     crate::anim::set(true);
 }
 
+/// A key that changes what is typed in a field, or moves in it. False: not one of those (characters come as
+/// `WM_CHAR`).
+pub(crate) fn typed_key(ed: &mut TextEdit, vk: VIRTUAL_KEY, ctrl: bool, shift: bool, owner: isize) -> bool {
+    match vk {
+        VK_BACK => ed.backspace(ctrl),
+        VK_DELETE => ed.delete(ctrl),
+        VK_LEFT => ed.left(ctrl, shift),
+        VK_RIGHT => ed.right(ctrl, shift),
+        VK_HOME => ed.move_to(0, shift),
+        VK_END => {
+            let n = ed.text.len();
+            ed.move_to(n, shift)
+        }
+        _ if ctrl => match vk.0 as u8 {
+            b'A' => ed.select_all(),
+            b'C' | b'X' => {
+                let s = ed.selected();
+                if !s.is_empty() {
+                    let _ = deskboxes_shell::view::set_clipboard_text(owner, &s);
+                    if vk.0 as u8 == b'X' {
+                        ed.backspace(false);
+                    }
+                }
+            }
+            b'V' => {
+                if let Some(s) = deskboxes_shell::view::clipboard_text(owner) {
+                    ed.insert(s.lines().next().unwrap_or(""));
+                }
+            }
+            b'F' => {}
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// A search field in a header: a box's, the clipboard widget's.
+pub(crate) struct FindField<'a> {
+    pub at: Rect,
+    pub close: Rect,
+    pub rad: f32,
+    pub ed: &'a TextEdit,
+    /// It has the keyboard, and its caret shows now.
+    pub typing: bool,
+    pub caret: bool,
+    /// What it says while nothing is typed.
+    pub hint: &'a str,
+    /// How much was found.
+    pub count: Option<String>,
+    /// How lit its close button is.
+    pub hot: f32,
+}
+
 impl App {
     pub fn search_query(&self) -> String {
         self.search.ed.string()
@@ -1320,35 +1374,11 @@ impl App {
             VK_DOWN => return self.step_match(false),
             VK_UP => return self.step_match(true),
             VK_TAB => return self.step_match(shift),
-            VK_BACK => ed.backspace(ctrl),
-            VK_DELETE => ed.delete(ctrl),
-            VK_LEFT => ed.left(ctrl, shift),
-            VK_RIGHT => ed.right(ctrl, shift),
-            VK_HOME => ed.move_to(0, shift),
-            VK_END => {
-                let n = ed.text.len();
-                ed.move_to(n, shift)
+            _ => {
+                if !typed_key(ed, vk, ctrl, shift, owner) {
+                    return;
+                }
             }
-            _ if ctrl => match vk.0 as u8 {
-                b'A' => ed.select_all(),
-                b'C' | b'X' => {
-                    let s = ed.selected();
-                    if !s.is_empty() {
-                        let _ = deskboxes_shell::view::set_clipboard_text(owner, &s);
-                        if vk.0 as u8 == b'X' {
-                            ed.backspace(false);
-                        }
-                    }
-                }
-                b'V' => {
-                    if let Some(s) = deskboxes_shell::view::clipboard_text(owner) {
-                        ed.insert(s.lines().next().unwrap_or(""));
-                    }
-                }
-                b'F' => {}
-                _ => return,
-            },
-            _ => return, // characters arrive as WM_CHAR
         }
         if self.search.ed.string() != before {
             self.update_search();
@@ -1500,15 +1530,15 @@ impl App {
         lk
     }
 
-    fn draw_query(&self, dc: &Dc, l: &r::TextLayout, x: f32, y: f32, h: f32, fg: Color, accent: Color, caret: bool) -> r::R<()> {
-        let (a, b) = self.search.ed.sel();
+    fn draw_query(&self, dc: &Dc, ed: &TextEdit, l: &r::TextLayout, x: f32, y: f32, h: f32, fg: Color, accent: Color, caret: bool) -> r::R<()> {
+        let (a, b) = ed.sel();
         if a != b {
-            let (x0, x1) = (r::caret_x(l, self.search.ed.utf16_pos(a)), r::caret_x(l, self.search.ed.utf16_pos(b)));
+            let (x0, x1) = (r::caret_x(l, ed.utf16_pos(a)), r::caret_x(l, ed.utf16_pos(b)));
             r::fill_rect(dc, rf(Rect::new(x + x0, y, x1 - x0, h)), Color { a: 0.6, ..accent })?;
         }
         r::draw_text(dc, l, x, y, fg)?;
-        if caret && self.search.caret_on {
-            let cx = x + r::caret_x(l, self.search.ed.utf16_pos(self.search.ed.caret));
+        if caret {
+            let cx = x + r::caret_x(l, ed.utf16_pos(ed.caret));
             r::fill_rect(dc, rf(Rect::new((cx * self.scale).round() / self.scale, y, 1.0, h)), fg)?;
         }
         Ok(())
@@ -1619,7 +1649,7 @@ impl App {
             if let Some((l, x)) = self.pill_text_layout() {
                 let h = r::text_height(&l);
                 r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (end - cw - 8.0 - (tx - 4.0)).max(0.0), p.h)));
-                self.draw_query(dc, &l, x, p.y + (p.h - h) / 2.0, h, look.fg, look.accent, s.focused)?;
+                self.draw_query(dc, &s.ed, &l, x, p.y + (p.h - h) / 2.0, h, look.fg, look.accent, s.focused && s.caret_on)?;
                 r::pop_clip(dc);
             }
             self.win_text(dc, &count, Type::Caption, end, p.y + p.h / 2.0, 1.0, 120.0, look.fg2)?;
@@ -1669,40 +1699,56 @@ impl App {
     }
 
     fn paint_box_field(&self, dc: &Dc, b: &BoxModel, f: Rect, here: bool, light: bool) -> r::R<()> {
+        let n = self.search.matches.len();
+        let empty = TextEdit::default();
+        self.paint_find_field(dc, &FindField {
+            at: f,
+            close: self.box_field_x(b),
+            rad: crate::app::control_radius(b),
+            ed: if here { &self.search.ed } else { &empty },
+            typing: self.search.focused || !here,
+            caret: here && self.search.focused && self.search.caret_on,
+            hint: t(self.lang, S::SearchBox),
+            count: (here && self.searching()).then(|| if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", self.search.cur + 1, n) }),
+            hot: self.btn_hover(b.id, 3),
+        }, light)
+    }
+
+    /// Windows' text box in a header, with a button that closes it.
+    pub(crate) fn paint_find_field(&self, dc: &Dc, q: &FindField, light: bool) -> r::R<()> {
         let (ar, ag, ab) = crate::app::accent_on(light);
         let fg = if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) };
         let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
-        let rad = crate::app::control_radius(b);
-        self.win_text_box(dc, f, rad, 0.0, self.search.focused || !here, false, BoxLine::Usual(1.0), &look)?;
-        let close = self.box_field_x(b);
+        let (f, close) = (q.at, q.close);
+        self.win_text_box(dc, f, q.rad, 0.0, q.typing, false, BoxLine::Usual(1.0), &look)?;
         let (x0, mid, end) = (f.x + 10.0, f.y + f.h / 2.0, close.x - 4.0);
         r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (end - x0 + 2.0).max(0.0), f.h)));
-        if here && self.searching() {
-            let n = self.search.matches.len();
-            let count = if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", self.search.cur + 1, n) };
-            let cw = self.win_width(&count, Type::Caption);
-            let l = self.gpu.label(&self.search_tf, &self.search_query(), 10_000.0, 20.0, 1, false)?;
-            let h = r::text_height(&l);
-            let tr = end - x0 - cw - 8.0;
-            let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
-            let x = x0 - (cx - tr + 4.0).max(0.0);
-            r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (tr + 2.0).max(0.0), f.h)));
-            self.draw_query(dc, &l, x, f.y + (f.h - h) / 2.0, h, look.fg, look.accent, self.search.focused)?;
-            r::pop_clip(dc);
-            self.win_text(dc, &count, Type::Caption, end, mid, 1.0, 120.0, look.fg2)?;
-        } else {
-            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchBox), (self.box_field(b).0.w - f.h - 12.0).max(1.0), 20.0, 1, false)?;
+        let text = q.ed.string();
+        if text.is_empty() {
+            let ph = self.gpu.label(&self.search_tf, q.hint, 400.0, 20.0, 1, false)?;
             let y = f.y + (f.h - r::text_height(&ph)) / 2.0;
             r::draw_text(dc, &ph, x0, y, look.fg2)?;
-            if here && self.search.focused && self.search.caret_on {
+            if q.caret {
                 r::fill_rect(dc, rf(Rect::new(((x0 - 1.0) * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
+            }
+        } else {
+            let cw = q.count.as_ref().map_or(0.0, |c| self.win_width(c, Type::Caption) + 8.0);
+            let l = self.gpu.label(&self.search_tf, &text, 10_000.0, 20.0, 1, false)?;
+            let h = r::text_height(&l);
+            let tr = end - x0 - cw;
+            let cx = r::caret_x(&l, q.ed.utf16_pos(q.ed.caret));
+            let x = x0 - (cx - tr + 4.0).max(0.0);
+            r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (tr + 2.0).max(0.0), f.h)));
+            self.draw_query(dc, q.ed, &l, x, f.y + (f.h - h) / 2.0, h, look.fg, look.accent, q.caret)?;
+            r::pop_clip(dc);
+            if let Some(count) = &q.count {
+                self.win_text(dc, count, Type::Caption, end, mid, 1.0, 120.0, look.fg2)?;
             }
         }
         r::pop_clip(dc);
-        let hot = self.btn_hover(b.id, 3);
-        if hot > 0.0 {
+        if q.hot > 0.0 {
             let c = if light { rgba(0, 0, 0, 0.039) } else { rgba(255, 255, 255, 0.059) };
-            r::fill_round(dc, rf(close), rad, Color { a: c.a * hot, ..c })?;
+            r::fill_round(dc, rf(close), q.rad, Color { a: c.a * q.hot, ..c })?;
         }
         self.title_glyph(dc, "\u{E711}", close, look.fg2)
     }

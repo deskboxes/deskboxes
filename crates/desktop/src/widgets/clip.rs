@@ -3,6 +3,7 @@
 //! window (`quickpaste.rs`) show the same. Pictures are kept as PNG, so a screenshot takes a megabyte
 //! or two, not thirty.
 
+mod find;
 mod store;
 
 use super::{
@@ -370,6 +371,8 @@ pub(super) struct State {
     snapshot: Snapshot,
     /// The widget something was picked in last: it says so when that is on the clipboard.
     picked: Option<u32>,
+    /// The widget being searched, and what for.
+    find: Option<find::Find>,
     /// What each widget shows of it (by its id; not there: all).
     shows: HashMap<u32, Show>,
     /// The rows' small pictures and the apps' icons on the graphics device.
@@ -1293,8 +1296,8 @@ impl App {
 
     /// The rows widget `id` shows.
     fn clip_list(&self, id: u32) -> Vec<&Row> {
-        let show = self.clip_shows(id);
-        self.wid.clip.snapshot.rows.iter().filter(|r| show.has(r)).collect()
+        let (show, words) = (self.clip_shows(id), self.clip_words(id).unwrap_or_default());
+        self.wid.clip.snapshot.rows.iter().filter(|r| show.has(r) && r.matches(&words)).collect()
     }
 
     /// Widget `id` shows something else of it from now on.
@@ -1357,7 +1360,7 @@ impl App {
     pub(super) fn clip_sig(&self, id: u32) -> String {
         let s = &self.wid.clip.snapshot;
         let rows: Vec<_> = self.clip_list(id).iter().map(|r| (r.id, r.pinned, r.thumb.is_some())).collect();
-        format!("{rows:?}{:?}{:?}{:.2}", self.clip_shows(id), s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
+        format!("{rows:?}{}{:?}{:?}{:.2}", self.clip_find_sig(id), self.clip_shows(id), s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
     }
 
     /// The same where it is on the screen.
@@ -1421,14 +1424,20 @@ impl App {
             parts.push((seen, Part::Clip(row.id, false)));
         }
         if !self.wid.clip.snapshot.rows.is_empty() {
-            if !is_small(rc) {
-                parts.push((clear_rect(rc), Part::Tool(0)));
+            if self.clip_finding(w.id) {
+                parts.push((Self::find_close(rc), Part::Tool(find::CLOSE)));
+                parts.push((Self::find_field(rc), Part::Tool(find::FIELD)));
+            } else {
+                if !is_small(rc) {
+                    parts.push((clear_rect(rc), Part::Tool(0)));
+                }
+                parts.push((find_rect(rc), Part::Tool(1)));
+                if !is_small(rc) && !is_large(rc) {
+                    parts.push((show_rect(rc), Part::Tool(2)));
+                }
             }
-            parts.push((find_rect(rc), Part::Tool(1)));
             if is_large(rc) {
                 parts.extend(self.clip_show_rects(w.id).map(|(s, at)| (at, Part::Tool(SHOWS + s as u8))));
-            } else if !is_small(rc) {
-                parts.push((show_rect(rc), Part::Tool(2)));
             }
         }
         parts
@@ -1605,6 +1614,7 @@ impl App {
             ("clipboard", Part::Tool(0)) => "wClearClipboard",
             ("clipboard", Part::Tool(1)) => "wClipFind",
             ("clipboard", Part::Tool(2)) => "wClipShow",
+            ("clipboard", Part::Tool(find::CLOSE)) => "wClipFindEnd",
             ("clipboard", Part::Tool(i)) => Show::ALL.get(i.checked_sub(SHOWS)? as usize).filter(|s| **s != self.clip_shows(id))?.label(),
             ("bluetooth", Part::Tool(0)) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
             ("bluetooth", Part::Tool(1)) => "wBtAdd",
@@ -1651,10 +1661,8 @@ impl App {
         let action = match part {
             Part::Tool(2) => return self.clip_show_open(id),
             Part::Tool(i) if i >= SHOWS => return self.clip_show_picked(id, &(i - SHOWS).to_string()),
-            Part::Tool(1) => {
-                self.wid.clip.picked = Some(id);
-                return self.quick_paste_open(None);
-            }
+            Part::Tool(1 | find::FIELD) => return self.clip_find_open(id),
+            Part::Tool(find::CLOSE) => return self.clip_find_close(),
             Part::Tool(0) => return self.clip_clear_ask(),
             Part::Clip(item, false) if !self.clip_hidden() => {
                 self.wid.clip.picked = Some(id);
@@ -1731,7 +1739,11 @@ impl App {
         let hot = self.widget_hot(w.id, Part::Clip(row.id, true));
         // (Only a pinned one keeps its pin: the others show theirs while they are pointed at.)
         let near = hot.max(self.widget_hot(w.id, Part::Clip(row.id, false)));
-        self.win_card(dc, at, near, look)?;
+        self.win_card(dc, at, near.max(f32::from(self.clip_chosen(w.id) == Some(row.id))), look)?;
+        if self.clip_chosen(w.id) == Some(row.id) {
+            // (As Windows marks the chosen row of a list.)
+            r::fill_round(dc, super::rf(Rect::new(at.x, at.y + at.h / 2.0 - 8.0, 3.0, 16.0)), 1.5, look.accent)?;
+        }
         let (left, right, cy) = (at.x + PAD, at.right() - PAD, at.y + 14.0);
         self.win_text(dc, &self.clip_age(row), Type::Caption, right, cy, 1.0, right - left, look.fg2)?;
         let pin = self.clip_pin_rect(row, at);
@@ -1800,10 +1812,21 @@ impl App {
         // (The small one has its name instead of the button that clears it: that is in its settings too.)
         let (small, large, show) = (is_small(rc), is_large(rc), self.clip_shows(w.id));
         let last = if small { find_rect(rc) } else if large { clear_rect(rc) } else { show_rect(rc) };
-        self.win_header(dc, &icons::CLIPBOARD, self.widget_label(if small { "wClipboardShort" } else { "wClipboard" }), if find { last.x } else { rc.w - EDGE }, look)?;
+        // (Searched: the field takes the place of its name and buttons.)
+        let out = if find { self.clip_find_out(w.id) } else { 0.0 };
+        if out < 1.0 {
+            let there = Look { fg: super::gfx::alpha(look.fg, look.fg.a * (1.0 - out)), fg2: super::gfx::alpha(look.fg2, look.fg2.a * (1.0 - out)), ..look.clone() };
+            self.win_header(dc, &icons::CLIPBOARD, self.widget_label(if small { "wClipboardShort" } else { "wClipboard" }), if find { last.x } else { rc.w - EDGE }, &there)?;
+        }
+        if out > 0.0 {
+            if !small {
+                self.icon(dc, &icons::CLIPBOARD, win::ICON, HEADER / 2.0, look.icon.unwrap_or(look.fg))?;
+            }
+            self.paint_clip_find(dc, w, rc, out, look)?;
+        }
         if find {
             for (at, part, icon, there) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc), Part::Tool(2), &icons::FILTER, !small && !large)] {
-                if there {
+                if there && out < 0.5 {
                     self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
                 }
             }
