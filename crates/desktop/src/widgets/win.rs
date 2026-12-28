@@ -148,6 +148,11 @@ pub fn flyout(dc: &Dc, at: Rect, rad: f32, light: bool) -> r::R<Look> {
     super::gfx::soft_shadow(dc, at, rad, if rad > 4.0 { 14 } else { 5 }, 1.0)?;
     let bg = if light { rgba(0xFC, 0xFC, 0xFC, 1.0) } else { rgba(0x2C, 0x2C, 0x2C, 1.0) };
     r::fill_round(dc, super::rf(at), rad, bg)?;
+    flyout_look(dc, at, rad, light, bg)
+}
+
+/// The line around a flyout whose surface (about `bg`) is there already, and the look for what is on it.
+pub fn flyout_look(dc: &Dc, at: Rect, rad: f32, light: bool, bg: Color) -> r::R<Look> {
     r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, flyout_line(light), 1.0)?;
     let (ar, ag, ab) = crate::app::accent_on(light);
     let accent = rgba(ar, ag, ab, 1.0);

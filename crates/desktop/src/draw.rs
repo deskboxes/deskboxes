@@ -205,7 +205,7 @@ impl App {
         self.box_made(b).is_none() && b.style.opacity < 0.6
     }
 
-    /// The materials of the boxes on this screen's pages, and of the search field.
+    /// The materials of the boxes on this screen's pages, of the search field and of the undo bar.
     pub fn box_materials(&self) -> Vec<r::Material> {
         let screen = deskboxes_core::screens::current(&self.layout);
         let mut all = vec![];
@@ -218,6 +218,8 @@ impl App {
         if self.settings.search.field || self.settings.search.type_to_search {
             all.extend(self.pill_look(self.light).made.filter(|m| !all.contains(m)));
         }
+        // (Also while no bar is there: its copy has to be ready when one comes.)
+        all.extend(Some(crate::undobar::made(self.light)).filter(|m| !all.contains(m)));
         all
     }
 

@@ -26,6 +26,13 @@ const HOT_S: f32 = 0.09;
 const H: f32 = 48.0;
 const RADIUS: f32 = 8.0;
 const LINE: f32 = 3.0;
+/// How clear its Acrylic is (0 to 1).
+const CLEAR: f32 = 0.5;
+
+/// What it is made of.
+pub fn made(light: bool) -> r::Material {
+    r::Material::new(false, light, None).cleared(Some(CLEAR))
+}
 
 /// The bar's state, by the clock it is told.
 pub struct UndoBar {
@@ -333,22 +340,25 @@ impl App {
         }
         let Spot { card, button: at } = self.undo_bar_spot(&text, &button);
         let layer = a < 0.998;
-        r::translated(dc, 0.0, dy, || {
-            if layer {
-                r::push_layer(dc, gfx::rf(card.inflate(16.0)), a)?;
-            }
-            let res = self.paint_undo_card(dc, b, fonts, (&text, &button), card, at, now, animates);
-            if layer {
-                r::pop_layer(dc);
-            }
-            res
-        })
+        if layer {
+            r::push_layer(dc, gfx::rf(card.offset(0.0, dy).inflate(24.0)), a)?;
+        }
+        // (Its surface where it is now, not moved there: it shows what is behind that place. In the
+        // layer with its shadow, which it cuts out: so the Acrylic fades with all of it.)
+        let at_now = card.offset(0.0, dy);
+        let res = gfx::soft_shadow(dc, at_now, RADIUS, 14, 1.0)
+            .and_then(|_| self.material(dc, at_now, RADIUS, made(self.light)))
+            .and_then(|_| r::translated(dc, 0.0, dy, || self.paint_undo_card(dc, b, fonts, (&text, &button), card, at, now, animates)));
+        if layer {
+            r::pop_layer(dc);
+        }
+        res
     }
 
     #[allow(clippy::too_many_arguments)]
     fn paint_undo_card(&self, dc: &Dc, b: &UndoBar, fonts: &Fonts, (text, button): (&r::TextLayout, &r::TextLayout), card: Rect, at: Rect, now: Instant, animates: bool) -> r::R<()> {
         let light = self.light;
-        let look = win::flyout(dc, card, RADIUS, light)?;
+        let look = win::flyout_look(dc, card, RADIUS, light, self.material_color(made(light), Pt { x: card.x + card.w / 2.0, y: card.y + card.h / 2.0 }))?;
         // The time left, along the bottom inside the card's corners.
         if animates {
             let y = card.bottom() - LINE;
