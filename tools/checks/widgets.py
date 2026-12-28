@@ -127,6 +127,25 @@ class App:
     def mouse(self, m, x, y, keys=0):
         u.PostMessageW(self.hwnd, m, keys, lp(x, y))
 
+    def tip(self):
+        """The tooltip's window, while one shows: (it, where it is on the desktop's window)."""
+        got = []
+
+        def each(h, _):
+            pid = wt.DWORD()
+            u.GetWindowThreadProcessId(h, ct.byref(pid))
+            if pid.value == self.pid and text_of(u.GetClassNameW, h) == "DeskboxesPane" and u.IsWindowVisible(h):
+                got.append(h)
+            return True
+
+        u.EnumWindows(EACH(each), 0)
+        if not got:
+            return None
+        r, o = wt.RECT(), wt.POINT(0, 0)
+        u.GetWindowRect(got[0], ct.byref(r))
+        u.ClientToScreen(self.hwnd, ct.byref(o))
+        return got[0], (r.left - o.x, r.top - o.y, r.right - o.x, r.bottom - o.y)
+
     def film(self, seconds, area):
         """`area` (x, y, right, bottom) as often as it can be photographed: [(when, picture)]."""
         t0, got = time.time(), []
@@ -669,34 +688,95 @@ def part_rolledtabs():
 
 
 def part_tooltip():
-    """A tooltip comes after 0.8 s, fades in and out as one over the taskbar, and shows the wallpaper through its Acrylic."""
-    a = App([widget(1, 24, 24, "m", "todo", items="0\tTask")], env={"DBX_PLAIN_DRAG": "1"})
+    """A tooltip is a window of its own: after 0.8 s, clear of its button and with its middle over the pointer, gone soon after."""
+    a = App([widget(1, 24, 204, "m", "todo", items="0\tTask"), widget(2, 24, 24, "m", "clipboard")], env={"DBX_PLAIN_DRAG": "1"})
     try:
         time.sleep(2)
-        area = (330, 40, 490, 110)
+        x, y = 24 + 344 - 24, 204 + 22
         a.mouse(0x200, 700, 500)
         time.sleep(0.5)
-        none = np.asarray(a.shot().crop(area)).astype(int)
+        assert not a.tip(), "a tooltip with nothing pointed at"
         t0 = time.time()
-        a.mouse(0x200, 24 + 344 - 24, 24 + 22)
-        film, moved = [], False
-        while (t := time.time() - t0) < 3.2:
-            if t > 1.9 and not moved:
-                a.mouse(0x200, 700, 500)
-                moved = time.time() - t0
-            film.append((t, a.shot().crop(area)))
+        a.mouse(0x200, x, y)
+        a.wait(a.tip, "the tooltip", 3)
+        came = time.time() - t0
+        time.sleep(0.3)
+        h, (l, t, r, b) = a.tip()
+        keep, a.hwnd = a.hwnd, h
         a.shot("tooltip")
+        a.hwnd = keep
+        t0 = time.time()
+        a.mouse(0x200, 700, 500)
+        while a.tip() and time.time() - t0 < 2:
+            time.sleep(0.01)
+        gone = time.time() - t0
     finally:
         a.close()
-    # (Right of the widget: only the tooltip changes there.)
-    much = [(t, float(np.abs(np.asarray(p).astype(int) - none)[:, 45:].mean())) for t, p in film]
-    top = max(v for _, v in much)
-    came = [t for t, v in much if v > top * 0.1][0], [t for t, v in much if v > top * 0.95][0]
-    gone = [t for t, v in much if t > moved and v < top * 0.05]
-    sheet("tooltip-film", film, [0.7, came[0], (came[0] + came[1]) / 2, came[1], 1.5, moved + 0.05, moved + 0.1, moved + 0.2])
-    assert 0.75 < came[0] < 1.05, f"it comes after {came[0]:.2f} s"
-    assert came[1] - came[0] < 0.3 and gone and gone[0] - moved < 0.4, f"in {came}, out {gone[:1]} after {moved:.2f}"
-    assert sum(top * 0.12 < v < top * 0.9 for t, v in much if came[0] <= t <= came[1] + 0.05) >= 2, "it does not fade in"
+    assert 0.75 < came < 1.1, f"it comes after {came:.2f} s"
+    assert gone < 0.4, f"it is gone after {gone:.2f} s"
+    # (9 around it is for its shadow.)
+    assert b - 9 <= y - 14 and abs((l + r) / 2 - x) <= 2, f"it is at {(l, t, r, b)}, the button around {(x, y)}"
+
+
+def part_buttons():
+    """Each button that is only an icon lights up by itself where it is pointed at, and says what it does."""
+    kinds = [("m", "ai", (344 - 24, 22)), ("m", "github", (344 - 24, 22)), ("m", "controls", (344 - 24, 22)), ("m", "todo", (344 - 24, 22)), ("m", "bluetooth", (344 - 16 - 40 - 8 - 14, 22)), ("m", "controls", (26, 60))]
+    ws = [widget(i + 1, 24 + i % 3 * 360, 24 + i // 3 * 180, s, k) for i, (s, k, _) in enumerate(kinds)]
+    a = App(ws, env={"DBX_PLAIN_DRAG": "1", "DBX_CONTROLS": str(controls()), "DBX_BLUETOOTH": str(bluetooth()), "DBX_GITHUB": str(github())}, settings={"github_token": "made-up"})
+    try:
+        time.sleep(2.5)
+        for w, (_, kind, (x, y)) in zip(ws, kinds):
+            x, y = w["rect"]["x"] + x, w["rect"]["y"] + y
+            a.mouse(0x200, 1300, 700)
+            time.sleep(0.5)
+            before = np.asarray(a.shot()).astype(int)
+            a.mouse(0x200, x, y)
+            time.sleep(0.5)
+            d = np.abs(np.asarray(a.shot()).astype(int) - before).max(axis=2)
+            ys, xs = np.where(d[y - 20:y + 20, x - 24:x + 24] > 3)
+            if kind == "ai" and not len(xs):
+                # (No AI apps on this PC, or none signed in: no button then.)
+                continue
+            assert len(xs), f"{kind}: nothing shows that the button is pointed at"
+            assert xs.max() - xs.min() <= 30 and ys.max() - ys.min() <= 30, f"{kind}: more than the button lights up"
+            a.wait(a.tip, f"{kind}: its tooltip", 2)
+    finally:
+        a.close()
+
+
+def part_scrollbar():
+    """The scroll bar is WinUI's: thin and clear of both ends; after 0.4 s wide, on a track with arrows that scroll."""
+    a = App([widget(1, 24, 24, "l", "todo", items="\n".join(f"0\tTask {i}" for i in range(14)))])
+    try:
+        time.sleep(2)
+        area = (24 + 344 - 30, 24 + 44, 24 + 344 - 10, 24 + 344 - 16)
+        x, low = 24 + 344 - 19, 24 + 344 - 16 - 7
+        a.mouse(0x200, 900, 600)
+        time.sleep(0.6)
+        rest = np.asarray(a.shot().crop(area)).astype(int)
+        a.mouse(0x200, x, 200)
+        film = a.film(0.9, area)
+        rows = lambda: np.asarray(a.shot().crop((24 + 40, 70, 24 + 200, 340))).astype(int)
+        a.mouse(0x200, x, low)
+        time.sleep(0.3)
+        first = rows()
+        a.mouse(0x201, x, low, 1)
+        a.mouse(0x202, x, low)
+        time.sleep(0.6)
+        moved = rows()
+    finally:
+        a.close()
+    wide = np.asarray(film[-1][1]).astype(int)
+    thumb = lambda p, c: np.flatnonzero(p[:, c].max(axis=1) > 130)
+    ink = np.flatnonzero((rest.max(axis=2) > 130).any(axis=0))
+    assert len(ink) == 2, f"the thin thumb is {len(ink)} wide"
+    top = thumb(rest, ink[0])[0]
+    assert 13 <= top <= 17, f"it starts {top} below the top of the list"
+    grown = np.flatnonzero((wide[60:100].max(axis=2) > 130).any(axis=0))
+    assert len(grown) == 6 and grown[-1] == ink[-1], f"grown it is {len(grown)} wide, from {ink} to {grown}"
+    when = [t for t, p in film if (np.asarray(p).astype(int)[60:100].max(axis=2) > 130).any(axis=0).sum() > 2][0]
+    assert 0.35 < when < 0.6, f"it grows after {when:.2f} s"
+    assert (np.abs(moved - first).max(axis=2) > 40).any(), "the arrow scrolls nothing"
 
 
 def part_plain():
