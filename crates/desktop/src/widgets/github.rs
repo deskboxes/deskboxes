@@ -273,17 +273,51 @@ fn parse_calendar(body: &Value) -> Option<Calendar> {
     Some(Calendar { login: viewer["login"].as_str()?.to_string(), total: calendar["totalContributions"].as_u64()?, weeks })
 }
 
-/// The sizes of the contributions' squares (the option `squares`): from one week or day to the next,
-/// the room between two squares, and their corners.
-const SQUARES: [(&str, f32, f32, f32); 3] = [("", 6.0, 1.0, 1.0), ("large", 8.0, 1.0, 1.5), ("xl", 12.0, 2.0, 2.0)];
+/// The contributions' squares as they come, and the smallest and largest there are.
+const SIZE: f32 = 5.0;
+const SIZES: (f32, f32) = (4.0, 24.0);
+/// The room between two of them as it comes, and the most.
+const GAP: f32 = 1.0;
+const GAP_MOST: f32 = 6.0;
+/// The shortest time range, in weeks, and the weeks GitHub tells of: a year, begun and unfinished
+/// ones too.
+const WEEKS_LEAST: usize = 2;
+const YEAR: usize = 53;
 /// The line of text over the squares: its room, and at least that where there is no more.
 const DAYS_Y: f32 = 20.0;
 const DAYS_LEAST: f32 = 18.0;
-/// The weeks GitHub tells of: a year, begun and unfinished ones too.
-const YEAR: usize = 53;
 
-/// How everything has its place: the squares fill their row, whole pixels each, so how many weeks
-/// there are follows from their size. The notifications get the room that is left.
+/// What was chosen for the contributions, each on its own: how large the squares are (the option
+/// `squares`), the room between them (`squaregap`) and how many weeks there are at most (`weeksback`;
+/// else as many as fit).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Want {
+    size: f32,
+    gap: f32,
+    weeks: usize,
+}
+
+impl Want {
+    fn of(w: &Widget) -> Want {
+        let num = |k: &str| w.opt(k).parse::<f32>().ok().filter(|v| v.is_finite());
+        let size = match w.opt("squares") {
+            // (0.3.0 beta 6 had these two.)
+            "large" => 7.0,
+            "xl" => 10.0,
+            _ => num("squares").unwrap_or(SIZE).round().clamp(SIZES.0, SIZES.1),
+        };
+        let gap = num("squaregap").unwrap_or(usual_gap(w)).round().clamp(0.0, GAP_MOST);
+        Want { size, gap, weeks: num("weeksback").map_or(YEAR, |v| (v as usize).clamp(WEEKS_LEAST, YEAR)) }
+    }
+}
+
+/// The room between the squares until it is chosen. (Beta 6's largest had more.)
+fn usual_gap(w: &Widget) -> f32 {
+    if w.opt("squares") == "xl" { 2.0 } else { GAP }
+}
+
+/// How everything has its place: whole pixels for every square, the newest weeks of those that fit in
+/// the row, and the notifications in the room that is left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Plan {
     /// The contributions with the line of text over them, and that line's middle.
@@ -295,39 +329,68 @@ struct Plan {
     gap: f32,
     round: f32,
     weeks: usize,
+    /// How many weeks there is room for.
+    fit: usize,
     /// How many notifications there are cards for.
     cards: usize,
 }
 
+/// `size` and `gap` in whole pixels: from one square to the next, and the room between two.
+fn pixels(size: f32, gap: f32, scale: f32) -> (f32, f32) {
+    let snap = |v: f32| (v * scale).round() / scale;
+    // (The square's size without regard to the gap: moving one does not change the other.)
+    let square = snap(size + GAP) - snap(GAP);
+    let gap = if gap > 0.0 { snap(gap).max(1.0 / scale) } else { 0.0 };
+    (square + gap, gap)
+}
+
+/// Whether such squares have room in `rc` with their line of text.
+fn has_room(rc: Rect, size: f32, gap: f32, scale: f32) -> bool {
+    let (pitch, gap) = pixels(size, gap, scale);
+    7.0 * pitch - gap + DAYS_LEAST <= win::content(rc).h + 0.01
+}
+
+/// The largest of `from` down to `to` for which `ok` holds, in whole steps.
+fn largest(from: f32, to: f32, ok: impl Fn(f32) -> bool) -> f32 {
+    let mut v = from;
+    while v > to && !ok(v) {
+        v -= 1.0;
+    }
+    v.max(to)
+}
+
+impl Want {
+    /// What of it has room in `rc`: chosen in a larger widget, the squares get smaller here.
+    fn within(self, rc: Rect, scale: f32) -> Want {
+        let size = largest(self.size, SIZES.0, |v| has_room(rc, v, self.gap, scale));
+        Want { size, gap: largest(self.gap, 0.0, |v| has_room(rc, size, v, scale)), ..self }
+    }
+}
+
 impl Plan {
     /// In `rc`, with `year` weeks to show.
-    fn new(rc: Rect, squares: &str, scale: f32, year: usize) -> Plan {
-        let at = win::content(rc);
-        let &(name, mut day, gap, round) = SQUARES.iter().find(|s| s.0 == squares).unwrap_or(&SQUARES[0]);
-        // (On whole pixels: every square as sharp and as large as the next.)
+    fn new(rc: Rect, want: Want, scale: f32, year: usize) -> Plan {
+        let within = win::content(rc);
+        let Want { size, gap, weeks } = want.within(rc, scale);
+        let usual = (size, gap) == (SIZE, GAP);
+        let (mut pitch, gap) = pixels(size, gap, scale);
+        // (Smaller than meant on whole pixels, a year would end before the widget does: a pixel more, then.)
         let px = 1.0 / scale;
-        let snap = |v: f32| (v * scale).round() / scale;
-        let gap = snap(gap).max(px);
-        // (Smaller than meant after that, a year ends before the widget does: a pixel more, then.)
-        let short = snap(day) * year as f32 + px < at.w;
-        let mut pitch = snap(day) + if short { px } else { 0.0 };
-        // (In the small one with the roundest corners there is a little less room than the largest need.)
-        while 7.0 * pitch - gap + DAYS_LEAST > at.h + 0.01 && pitch > 2.0 * px {
-            pitch -= px;
-            day = day.min(pitch);
+        if usual && pitch * year as f32 + px < within.w {
+            pitch += px;
         }
-        let top = at.bottom() - 7.0 * pitch + gap;
-        let h = DAYS_Y + 7.0 * day;
-        let at = Rect::new(at.x, at.bottom() - h, at.w, h);
-        let small = rc.w < 200.0;
-        let most = if small { 1 } else if rc.h < 250.0 { 2 } else { 5 };
-        // (Two lines need 37. The small one's card has only one, and no room beside larger squares.)
-        let cards = match name {
-            "" => most,
-            _ if small => 0,
-            _ => most.min(((at.y - HEADER) / 37.0).max(0.0) as usize),
+        let top = within.bottom() - 7.0 * pitch + gap;
+        let h = DAYS_Y + if usual { 7.0 * (SIZE + GAP) } else { 7.0 * pitch - gap + GAP };
+        let at = Rect::new(within.x, within.bottom() - h, within.w, h);
+        let room = at.y - HEADER;
+        // (Two lines need 37; the small one's only card can do with one.)
+        let cards = if rc.w < 200.0 {
+            usize::from(room >= 30.0)
+        } else {
+            ((room / 37.0).max(0.0) as usize).min(if rc.h < 250.0 { 2 } else { 5 })
         };
-        Plan { at, title: (top - (DAYS_Y - 8.0)).max(HEADER + 8.0), top, pitch, gap, round, weeks: ((at.w / pitch + 0.01) as usize).min(year), cards }
+        let fit = ((within.w / pitch + 0.01) as usize).min(year);
+        Plan { at, title: (top - (DAYS_Y - 8.0)).max(HEADER + 8.0), top, pitch, gap, round: (size / 5.0).clamp(1.0, 4.0), weeks: weeks.min(fit), fit, cards }
     }
 
     /// The card of notification `index`.
@@ -345,10 +408,18 @@ impl Plan {
 /// The middle of that line.
 const LINE: f32 = HEADER + 6.0;
 
-/// How many weeks `w` shows with each size of its squares, for Settings.
-pub(super) fn weeks(w: &Widget, scale: f32) -> [usize; 3] {
+/// The contributions of `w` for its settings: what is shown, and what each can be set to beside the
+/// others. All that can be chosen has room, so every step changes something.
+pub(super) fn settings(w: &Widget, scale: f32) -> Value {
     let (dw, dh) = super::inner_dims(w);
-    SQUARES.map(|(name, ..)| Plan::new(Rect::new(0.0, 0.0, dw, dh), name, scale, YEAR).weeks)
+    let rc = Rect::new(0.0, 0.0, dw, dh);
+    let want = Want::of(w).within(rc, scale);
+    let plan = Plan::new(rc, want, scale, YEAR);
+    json!({
+        "size": want.size, "sizeDef": SIZE, "sizeMin": SIZES.0, "sizeMax": largest(SIZES.1, want.size, |v| has_room(rc, v, want.gap, scale)),
+        "gap": want.gap, "gapDef": usual_gap(w), "gapMax": largest(GAP_MOST, want.gap, |v| has_room(rc, want.size, v, scale)),
+        "weeks": plan.weeks, "weeksMin": WEEKS_LEAST, "weeksMax": plan.fit,
+    })
 }
 
 impl App {
@@ -383,7 +454,7 @@ impl App {
             Some(Snapshot::Data { calendar: Some(c), .. }) => c.weeks.len(),
             _ => YEAR,
         };
-        Plan::new(rc, w.opt("squares"), self.scale, year)
+        Plan::new(rc, Want::of(w), self.scale, year)
     }
 
     pub(super) fn github_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -462,10 +533,10 @@ impl App {
             if plan.cards > 0 {
                 self.win_lines(dc, self.widget_label(key), EDGE, (HEADER + at.y) / 2.0 - 4.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
             } else if plan.line() {
-                // (Two lines, where it takes them: right over the contributions' own.)
+                // (Two lines, where it takes them and they have room: right over the contributions' own.)
                 let (words, width) = (self.widget_label(key), rc.w - 2.0 * EDGE);
-                let cy = if self.win_width(words, Type::Caption) > width { plan.title - 24.0 } else { LINE };
-                self.win_lines(dc, words, EDGE, cy, width, 2, look.fg2)?;
+                let two = self.win_width(words, Type::Caption) > width && plan.title >= HEADER + 26.0;
+                self.win_lines(dc, words, EDGE, if two { plan.title - 24.0 } else { LINE }, width, if two { 2 } else { 1 }, look.fg2)?;
             }
         }
         for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(plan.cards).enumerate() {
@@ -517,19 +588,30 @@ impl App {
 mod tests {
     use super::*;
 
+    const AS_IT_COMES: Want = Want { size: SIZE, gap: GAP, weeks: YEAR };
+
+    /// The three sizes, also with the roundest corners.
+    fn places() -> impl Iterator<Item = Rect> {
+        [(164.0, 164.0), (344.0, 224.0), (344.0, 344.0)].into_iter().flat_map(|(w, h)| [0.0, 1.6, 3.2].map(|e| Rect::new(0.0, 0.0, w - 2.0 * e, h - 2.0 * e)))
+    }
+
     #[test]
-    fn notification_targets_fit_above_the_calendar() {
-        // (Its size, and how many notifications beside squares of each size.)
-        for (width, height, counts) in [(164.0, 164.0, [1, 0, 0]), (344.0, 224.0, [2, 2, 1]), (344.0, 344.0, [5, 5, 4])] {
-            for ((squares, ..), count) in SQUARES.iter().zip(counts) {
-                for inset in [0.0, 3.2] {
-                    let rc = Rect::new(0.0, 0.0, width - 2.0 * inset, height - 2.0 * inset);
-                    let plan = Plan::new(rc, squares, 1.0, YEAR);
-                    assert_eq!(plan.cards, count, "{width} {squares}");
-                    if count > 0 {
-                        let last = plan.card(rc, count - 1);
-                        assert!(last.h >= if width < 200.0 { 17.0 } else { 33.0 }, "{last:?}");
-                        assert!(last.bottom() <= plan.at.y + 0.01);
+    fn notifications_get_the_room_the_squares_leave() {
+        for (rc, most) in places().zip([1, 1, 1, 2, 2, 2, 5, 5, 5]) {
+            assert_eq!(Plan::new(rc, AS_IT_COMES, 1.0, YEAR).cards, most);
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for size in 4..=24 {
+                    let mut before = usize::MAX;
+                    for gap in 0..=6 {
+                        let plan = Plan::new(rc, Want { size: size as f32, gap: gap as f32, weeks: YEAR }, scale, YEAR);
+                        // (Squares made smaller to fit can leave more room again.)
+                        assert!(plan.cards <= most && (plan.cards <= before || !has_room(rc, size as f32, gap as f32, scale)), "{plan:?}");
+                        before = plan.cards;
+                        if plan.cards > 0 {
+                            let last = plan.card(rc, plan.cards - 1);
+                            assert!(last.h >= if rc.w < 200.0 { 17.0 } else { 33.0 }, "{last:?}");
+                            assert!(last.bottom() <= plan.at.y + 0.01);
+                        }
                     }
                 }
             }
@@ -538,24 +620,20 @@ mod tests {
 
     #[test]
     fn squares_are_whole_pixels_inside_the_widget() {
-        for (width, height) in [(164.0, 164.0), (344.0, 224.0), (344.0, 344.0)] {
-            for inset in [0.0, 1.6, 3.2] {
-                let rc = Rect::new(0.0, 0.0, width - 2.0 * inset, height - 2.0 * inset);
-                for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
-                    let mut before = usize::MAX;
-                    for (squares, ..) in SQUARES {
-                        let p = Plan::new(rc, squares, scale, YEAR);
-                        let what = format!("{squares:?} in {rc:?} at {scale}: {p:?}");
+        for rc in places() {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+                for size in 4..=24 {
+                    for gap in 0..=6 {
+                        let p = Plan::new(rc, Want { size: size as f32, gap: gap as f32, weeks: YEAR }, scale, YEAR);
+                        let what = format!("{size} and {gap} in {rc:?} at {scale}: {p:?}");
                         for v in [p.pitch, p.gap] {
-                            assert!((v * scale - (v * scale).round()).abs() < 0.01 && v * scale > 0.5, "{what}");
+                            assert!((v * scale - (v * scale).round()).abs() < 0.01, "{what}");
                         }
-                        assert!(p.top + 7.0 * p.pitch - p.gap <= win::content(rc).bottom() + 0.01, "{what}");
-                        assert!(p.weeks as f32 * p.pitch <= win::content(rc).w + 0.5, "{what}");
+                        assert!(p.pitch - p.gap >= 2.0 && (p.gap > 0.0 || gap == 0 || !has_room(rc, size as f32, gap as f32, scale)), "{what}");
+                        assert!((p.top + 7.0 * p.pitch - p.gap - win::content(rc).bottom()).abs() < 0.01, "{what}");
+                        assert!(p.weeks >= WEEKS_LEAST && p.weeks as f32 * p.pitch <= win::content(rc).w + 0.5, "{what}");
                         // (The line over them: clear of the header's, and of the squares.)
                         assert!(p.title >= HEADER + 8.0 && p.top - p.title >= 9.5, "{what}");
-                        // Larger squares, fewer weeks: each size is another one, also on the smallest.
-                        assert!(p.weeks > 0 && p.weeks < before, "{what}");
-                        before = p.weeks;
                     }
                 }
             }
@@ -563,12 +641,59 @@ mod tests {
     }
 
     #[test]
-    fn weeks_shown_with_each_size_of_the_squares() {
-        let of = |size: &str| weeks(&Widget { kind: "github".into(), size: size.into(), ..Default::default() }, 1.0);
-        assert_eq!([of("s"), of("m"), of("l")], [[22, 16, 11], [52, 39, 26], [52, 39, 26]]);
-        // An option of a later version: as it comes.
-        let rc = Rect::new(0.0, 0.0, 344.0, 224.0);
-        assert_eq!(Plan::new(rc, "huge", 1.0, YEAR), Plan::new(rc, "", 1.0, YEAR));
+    fn range_size_and_spacing_are_set_on_their_own() {
+        let widget = |size: &str, opts: &[(&str, String)]| {
+            let mut w = Widget { kind: "github".into(), size: size.into(), ..Default::default() };
+            w.opts.extend(opts.iter().map(|(k, v)| (k.to_string(), v.clone())));
+            w
+        };
+        for size in ["s", "m", "l"] {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let get = |w: &Widget| {
+                    let v = settings(w, scale);
+                    let n = |k: &str| v[k].as_f64().unwrap() as usize;
+                    [(n("size"), n("sizeMin"), n("sizeMax")), (n("gap"), 0, n("gapMax")), (n("weeks"), n("weeksMin"), n("weeksMax"))]
+                };
+                let plan = |w: &Widget| {
+                    let (dw, dh) = super::super::inner_dims(w);
+                    Plan::new(Rect::new(0.0, 0.0, dw, dh), Want::of(w), scale, YEAR)
+                };
+                let [(_, least, most), ..] = get(&widget(size, &[]));
+                for squares in least..=most {
+                    let w = widget(size, &[("squares", squares.to_string())]);
+                    let [a, gaps, _] = get(&w);
+                    assert_eq!((a.0, gaps.0), (squares, 1));
+                    for gap in 0..=gaps.2 {
+                        let w = widget(size, &[("squares", squares.to_string()), ("squaregap", gap.to_string())]);
+                        let [a, b, weeks] = get(&w);
+                        // Each has what was chosen, whatever the others are, and can be chosen again.
+                        assert_eq!((a.0, b.0), (squares, gap), "{size} {scale}");
+                        assert!(a.2 >= a.0 && b.2 >= b.0 && weeks.2 > weeks.1);
+                        let before = plan(&w);
+                        for back in weeks.1..=weeks.2 {
+                            let w = widget(size, &[("squares", squares.to_string()), ("squaregap", gap.to_string()), ("weeksback", back.to_string())]);
+                            // The time range moves nothing else.
+                            assert_eq!(plan(&w), Plan { weeks: back, ..before });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contributions_as_they_come_and_as_beta_6_kept_them() {
+        let of = |size: &str, squares: &str| {
+            let w = Widget { kind: "github".into(), size: size.into(), opts: [("squares".to_string(), squares.to_string())].into(), ..Default::default() };
+            let (dw, dh) = super::super::inner_dims(&w);
+            let p = Plan::new(Rect::new(0.0, 0.0, dw, dh), Want::of(&w), 1.0, YEAR);
+            (p.weeks, p.pitch, p.gap, p.cards)
+        };
+        assert_eq!([of("s", ""), of("m", ""), of("l", "")], [(22, 6.0, 1.0, 1), (52, 6.0, 1.0, 2), (52, 6.0, 1.0, 5)]);
+        assert_eq!([of("s", "large"), of("m", "large"), of("l", "large")], [(16, 8.0, 1.0, 0), (39, 8.0, 1.0, 2), (39, 8.0, 1.0, 5)]);
+        assert_eq!([of("s", "xl"), of("m", "xl"), of("l", "xl")], [(11, 12.0, 2.0, 0), (26, 12.0, 2.0, 1), (26, 12.0, 2.0, 4)]);
+        // What no version wrote: as it comes.
+        assert_eq!([of("m", "huge"), of("m", "NaN")], [of("m", ""); 2]);
     }
 
     #[test]

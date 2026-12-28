@@ -2674,7 +2674,7 @@ impl App {
                     "btDevices": if w.kind == "bluetooth" { self.wid.bluetooth.now.devices.iter().map(|d| json!({ "id": d.id, "name": d.name })).collect() } else { vec![] },
                     "githubTokenSet": !self.settings.github_token.is_empty(),
                     "githubTokenFailed": self.wid.github.token_failed,
-                    "githubWeeks": if w.kind == "github" { github::weeks(w, self.scale).to_vec() } else { vec![] },
+                    "contributions": if w.kind == "github" { github::settings(w, self.scale) } else { Value::Null },
                     "face": if analog(w) { "analog" } else { "digital" },
                     "seconds": on(w, "seconds", analog(w)),
                     "date": on(w, "date", true),

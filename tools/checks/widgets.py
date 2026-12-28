@@ -235,14 +235,14 @@ def github(**more):
 
 
 def part_github():
-    """GitHub in all sizes with every size of its squares, at 100, 125 and 150%: whole pixels, the newest day last."""
+    """GitHub in all sizes, as it comes and with a time range, size and spacing of its own, at 100, 125 and 150%: whole pixels, the newest day last."""
     for lang, light in (("en", False), ("pl", True)):
         for percent in (100, 125, 150):
             z, shots = percent / 100, []
             # (Also with the roundest corners, nothing unread, and no answer about notifications.)
             for corners, more in (({}, {}), ({"radius": "40"}, {}), ({}, {"inbox": []}), ({}, {"inbox": None}))[:4 if percent == 100 else 1]:
-                ws = [widget(10 * i + j, 24 + 360 * i, y, size, "github", **({"squares": squares} if squares else {}), **corners)
-                      for i, squares in enumerate(("", "large", "xl")) for j, (size, y) in enumerate((("s", 24), ("m", 204), ("l", 444)), 1)]
+                ws = [widget(10 * i + j, 24 + 360 * i, y, size, "github", **own, **corners)
+                      for i, own in enumerate(({}, {"weeksback": "8", "squares": "10", "squaregap": "2"}, {"weeksback": "13", "squares": "18", "squaregap": "4"})) for j, (size, y) in enumerate((("s", 24), ("m", 204), ("l", 444)), 1)]
                 a = App(ws, settings={"language": lang, "github_token": "made-up"}, light=light, env={"DBX_GITHUB": str(github(**more)), "DBX_DPI": str(round(96 * z))}, args=["--screens", f"{round(1112 * z)}x{round(872 * z)}"])
                 try:
                     time.sleep(2)

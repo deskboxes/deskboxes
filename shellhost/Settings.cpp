@@ -1950,17 +1950,14 @@ namespace dbx
             }
             else if (kind == L"github")
             {
-                // (The widget stays as large as it is: how many weeks fit follows from the squares.)
-                auto fit = o.GetNamedArray(L"githubWeeks", JsonArray());
-                auto name = [&](uint32_t i, const wchar_t* key)
-                {
-                    int n = i < fit.Size() ? (int)fit.GetNumberAt(i) : 0;
-                    bool few = n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14);
-                    return n ? Fill(Fill(Str(few ? L"wGithubWeeksFew" : L"wGithubWeeks"), L"{x}", Str(key)), L"{n}", std::to_wstring(n)) : Str(key);
-                };
+                // (Three settings of their own. The widget stays as large as it is, so each goes as far as
+                // the others leave room.)
+                auto c = o.GetNamedObject(L"contributions", JsonObject());
+                auto num = [&](const wchar_t* key, double or_) { return c.GetNamedNumber(key, or_); };
                 Need need(!o.GetNamedBoolean(L"githubTokenSet", false), Str(L"wGithubNeedToken"));
-                x += Card(L"&#xE80A;", Str(L"wGithubSquares"), Str(L"wGithubSquaresDesc"),
-                          Combo(p + L"GithubSquares", opt(L"squares"), { { L"", name(0, L"colorAuto") }, { L"large", name(1, L"wSizeL") }, { L"xl", name(2, L"wGithubSquaresXl") } }));
+                x += Card(L"&#xE787;", Str(L"wGithubRange"), Str(L"wGithubRangeDesc"), NumSlider(p + L"WeeksBack", num(L"weeks", 52), num(L"weeksMin", 2), num(L"weeksMax", 52), 1, L"", num(L"weeksMax", 52)));
+                x += Card(L"&#xE80A;", Str(L"wGithubSquares"), Str(L"wGithubSquaresDesc"), NumSlider(p + L"Squares", num(L"size", 5), num(L"sizeMin", 4), num(L"sizeMax", 24), 1, L"px", num(L"sizeDef", 5)));
+                x += Card(L"&#xE740;", Str(L"wGithubGap"), L"", NumSlider(p + L"SquareGap", num(L"gap", 1), 0, num(L"gapMax", 6), 1, L"px", num(L"gapDef", 1)));
             }
             else if (kind == L"system")
             {
@@ -4760,7 +4757,7 @@ namespace dbx
             if (it == g_nums.end() || at == g_sliders.end()) return;
             auto const& [row, s] = at->second;
             auto const& n = it->second;
-            std::wstring text = Num(std::round(s.Value() * 100.0) / 100.0) + (n.unit == L"%" ? L"%" : L"\x00A0" + n.unit);
+            std::wstring text = Num(std::round(s.Value() * 100.0) / 100.0) + (n.unit.empty() || n.unit == L"%" ? n.unit : L"\x00A0" + n.unit);
             if (auto t = row.Children().GetAt(1).try_as<muxc::TextBlock>()) t.Text(winrt::hstring(text));
             if (s.IsEnabled() != n.enabled) s.IsEnabled(n.enabled);
             bool off = n.enabled && std::fabs(s.Value() - n.def) > 0.001;
@@ -6697,7 +6694,7 @@ namespace dbx
                                       P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"TextStyle", L"opt.textstyle" },
                                       P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" }, P{ L"ArtBackdrop", L"opt.artbackdrop" },
                                       P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" },
-                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" }, P{ L"GithubSquares", L"opt.squares" } })
+                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });
             for (const wchar_t* k : kWeathers)
@@ -6706,7 +6703,8 @@ namespace dbx
                 WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             // (Automatic until set: a reset makes them so again.)
             for (auto [name, key] : { P{ L"Radius", L"opt.radius" }, P{ L"ArtRadius", L"opt.artradius" }, P{ L"FSize", L"opt.fsize" },
-                                      P{ L"ArtBlur", L"opt.artblur" }, P{ L"ArtStrength", L"opt.artstrength" }, P{ L"ButtonScale", L"opt.buttonscale" } })
+                                      P{ L"ArtBlur", L"opt.artblur" }, P{ L"ArtStrength", L"opt.artstrength" }, P{ L"ButtonScale", L"opt.buttonscale" },
+                                      P{ L"WeeksBack", L"opt.weeksback" }, P{ L"Squares", L"opt.squares" }, P{ L"SquareGap", L"opt.squaregap" } })
                 OnSlider(root, p + name, [id, key = key](double v) { Send(L"widget", id, key, JsonValue::CreateNumberValue(v)); },
                          [id, key = key] { Send(L"widget", id, key, JsonValue::CreateStringValue(L"")); });
             for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
@@ -8776,6 +8774,8 @@ namespace dbx
                 else if (k == L"IsEnabled" && live.try_as<muxc::Control>()) live.as<muxc::Control>().IsEnabled(to != L"False");
                 else if (k == L"MinHeight" && fe) { if (v) fe.MinHeight(_wtof(to.c_str())); else fe.ClearValue(mux::FrameworkElement::MinHeightProperty()); }
                 else if (k == L"Text" && text) text.Text(to);
+                // (As far as another setting leaves room: the same slider goes on, with its focus.)
+                else if (k == L"Maximum" && v && live.try_as<muxc::Slider>()) live.as<muxc::Slider>().Maximum(_wtof(to.c_str()));
                 // (A group's first row has no line over it: another row is first now.)
                 else if (k == L"BorderThickness" && live.try_as<muxc::Border>() && (!v || to == L"0"))
                 {

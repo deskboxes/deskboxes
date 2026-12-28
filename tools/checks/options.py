@@ -72,7 +72,7 @@ OPTIONS = {
     "controls": PANEL + ICONS,
     "clipboard": PANEL + ICONS,
     "screentime": PANEL + ICONS,
-    "github": PANEL + ICONS + [({}, "squares", "large", ALL), ({}, "squares", "xl", ALL)],
+    "github": PANEL + ICONS + [({}, "squares", "7", ALL), ({}, "squares", "10", ALL), ({}, "squaregap", "0", ALL), ({}, "squaregap", "3", ALL), ({}, "weeksback", "8", ALL), ({"squares": "8", "squaregap": "2"}, "weeksback", "4", ALL)],
 }
 
 

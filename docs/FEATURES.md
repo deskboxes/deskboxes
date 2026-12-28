@@ -50,7 +50,7 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop â
 | Screen time | Active time per app over the last seven days, counted on your PC |
 | Bluetooth (in the 0.3.0 betas) | Your paired devices, which are connected and their battery, as a list or tiles; headphones and speakers connect and disconnect with a click |
 | AI usage | How much of your Claude, Codex and Antigravity usage limits is used. Each shows by itself when it is found on this PC; Antigravity's limits need Google's [Antigravity CLI](https://antigravity.google/docs/cli) |
-| GitHub | Unread notifications and your contributions, with your own token. Choose larger squares for the contributions: they are easier to read and show fewer weeks, always the newest |
+| GitHub | Unread notifications and your contributions, with your own token. Set how many weeks of contributions it shows, how large the squares are and the space between them |
 
 Drag a widget by its edges to resize it; right-click it for its options. Each has its own background, font, colors, corners and shadow. The **widget sidebar** keeps widgets in a strip at the left or right edge of a screen, the same on every desktop page: always visible, or rolled up to a handle until you point at it.
 
