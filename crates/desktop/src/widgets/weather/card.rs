@@ -44,9 +44,11 @@ fn day_label(d: &data::Day, first: bool, l: deskboxes_i18n::Lang) -> String {
     if first { t(l, S::WToday2).into() } else { data::day_name(data::Now { y, mo, d, ..Default::default() }.weekday(), false) }
 }
 
-/// Column `i`'s middle on `strip`.
-fn column(strip: Rect, i: usize) -> f32 {
-    strip.x + (i as f32 + 0.5) * strip.w / COLUMNS as f32
+/// Column `i`'s middle, of `count` between `x0` and `x1`: the first one's widest text (`first`) starts
+/// at `x0`, as what is above it, and the last one's (`last`) ends at `x1`.
+fn column((x0, x1): (f32, f32), (first, last): (f32, f32), i: usize, count: usize) -> f32 {
+    let (a, b) = (x0 + first / 2.0, x1 - last / 2.0);
+    a + i as f32 * (b - a) / (count.max(2) - 1) as f32
 }
 
 /// The card with the days, on a widget `high`: under the hours, or alone.
@@ -151,9 +153,17 @@ impl App {
         } else {
             wx.hours.iter().skip(later).map(|h| Column { over: column_hour(h.h), symbol: h.symbol.clone(), code: h.code, day: h.day, value: deg(h.temp), under: Ok(h.rain) }).collect()
         };
+        let columns = &columns[..columns.len().min(COLUMNS)];
+        let (Some(first), Some(last)) = (columns.first(), columns.last()) else { return Ok(()) };
+        let widest = |c: &Column| {
+            let under = match &c.under { Err(low) => self.win_width(low, Type::Caption), Ok(rain) => self.win_width(&percent(*rain), Type::Caption) + RAIN_MARK };
+            self.win_width(&c.over, Type::Caption).max(self.win_width(&c.value, Type::Body)).max(under).max(20.0)
+        };
         let wide = strip.w / COLUMNS as f32;
-        for (i, c) in columns.iter().take(COLUMNS).enumerate() {
-            let (cx, y) = (column(strip, i), strip.y + if card { PAD } else { 0.0 });
+        // (On a card they are spread evenly over it. Without one they line up with what is above.)
+        let ends = if card { (wide, wide) } else { (widest(first), widest(last)) };
+        for (i, c) in columns.iter().enumerate() {
+            let (cx, y) = (column((strip.x, strip.right()), ends, i, COLUMNS), strip.y + if card { PAD } else { 0.0 });
             self.win_text(dc, &c.over, Type::Caption, cx, y + 12.0, 0.5, wide, look.fg2)?;
             self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, y + 31.0, 20.0, look)?;
             self.win_text(dc, &c.value, Type::Body, cx, y + 50.0, 0.5, wide, look.fg)?;
@@ -226,9 +236,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_columns_are_centered() {
-        let strip = Rect::new(EDGE, TOP, 320.0, STRIP);
-        assert!((column(strip, 0) + column(strip, COLUMNS - 1) - 344.0).abs() < 0.001);
+    fn the_first_and_the_last_column_stand_at_the_edges() {
+        let at = |i| column((12.0, 332.0), (32.0, 24.0), i, COLUMNS);
+        assert_eq!((at(0) - 16.0, at(COLUMNS - 1) + 12.0), (12.0, 332.0));
+        assert!((at(1) - at(0) - (at(5) - at(4))).abs() < 0.001);
     }
 
     #[test]
