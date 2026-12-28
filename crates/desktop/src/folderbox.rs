@@ -190,8 +190,12 @@ impl App {
         if !b.is_folder() || !b.tab_in_sub(b.active_tab) {
             return None;
         }
-        let r = self.title_area(b);
-        Some(deskboxes_core::geom::Rect::new(r.x, r.y, 26.0, r.h))
+        Some(self.folder_sign_rect(b))
+    }
+
+    /// The folder (or the back arrow) at the left of a folder box's title.
+    pub fn folder_sign_rect(&self, b: &BoxModel) -> deskboxes_core::geom::Rect {
+        self.title_square(b, self.shown_rect(b).x + crate::app::title_btn(b).1)
     }
 
     /// The folder box whose title is at `p` (its path shows as a tooltip there).

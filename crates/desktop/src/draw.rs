@@ -1850,7 +1850,8 @@ impl App {
         let above_edge = rf(Rect::new(body.x, body.y, body.w, edge_y - body.y));
         let hl = self.header_layout(b);
         let n = b.tabs.len();
-        let searched_here = self.box_search_field().map(|(id, _)| id == b.id).unwrap_or(false);
+        // (Its search field over all of the title: neither tabs nor name under it.)
+        let searched_here = self.box_searched(b.id) && self.box_field(b).1;
         let line_tabs = self.line_tabs(b);
         // The open tab as WinUI's TabView has it: a part of the page, or a pill in the title of a
         // box that is rolled up (on its way: its lower edge comes down to the page).
@@ -1982,7 +1983,7 @@ impl App {
         let editing = self.box_edit.as_ref().filter(|e| e.id == b.id).map(|e| e.tab);
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
         // The title's buttons fade in as its tabs make room for them.
-        let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b));
+        let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b)) * (1.0 - self.box_field_out(b.id));
         let glyph_color = |opacity| lettering(Color { a: title_c.a * opacity, ..title_c }, header, 4.5);
         let button = |opacity| {
             let c = glyph_color(opacity);
@@ -2128,8 +2129,7 @@ impl App {
         }
         // A folder box: a folder at the left of its title, or the back arrow in a subfolder.
         if b.is_folder() && editing.is_none() && !searched_here {
-            let area = self.title_area(b);
-            let g = Rect::new(area.x, area.y, 26.0, area.h);
+            let g = self.folder_sign_rect(b);
             let back = b.tab_in_sub(b.active_tab);
             let hv = back && self.folder_back_hover == Some(b.id) && matches!(self.drag, Drag::None);
             if hv {
@@ -2145,7 +2145,7 @@ impl App {
         }
         // Roll-up and menu buttons (Settings › Styles › Title-bar buttons), while the pointer is on
         // the title.
-        if let (true, None, false, Some(btns)) = (bt > 0.01, editing, searched_here, self.title_btn_rects(b)) {
+        if let (true, None, Some(btns)) = (bt > 0.01, editing, self.title_btn_rects(b)) {
             // (The way the box goes when pressed: at the screen's bottom it opens upward.)
             let d = self.dock(b);
             let rolled = !self.want_open(b);
@@ -2164,7 +2164,7 @@ impl App {
             }
         }
         // The magnifier: search this box.
-        if bt > 0.01 && editing.is_none() && !searched_here && self.title_search_rect(b).w > 0.0 {
+        if bt > 0.01 && editing.is_none() && self.title_search_rect(b).w > 0.0 {
             let a = self.header_search_rect(b);
             let hv = self.btn_hover(b.id, 1);
             if hv > 0.0 {
@@ -2172,10 +2172,8 @@ impl App {
             }
             self.title_glyph(dc, "\u{E721}", a, button(1.0))?;
         }
-        if searched_here {
-            self.paint_box_search(dc, b, light)?;
-        }
-        if bt > 0.01 && editing.is_none() && !lk.tabs && !searched_here {
+        self.paint_box_search(dc, b, light)?;
+        if bt > 0.01 && editing.is_none() && !lk.tabs {
             let a = hl.add;
             let hv = self.btn_hover(b.id, 2);
             if hv > 0.0 {
@@ -2302,7 +2300,7 @@ impl App {
 
     /// A 12 px icon in the middle of `r` (a title button), by its ink: on whole pixels, so that its thin
     /// lines stay sharp.
-    fn title_glyph(&self, dc: &Dc, glyph: &str, r: Rect, c: Color) -> r::R<()> {
+    pub(crate) fn title_glyph(&self, dc: &Dc, glyph: &str, r: Rect, c: Color) -> r::R<()> {
         let Ok(l) = self.gpu.label(&self.glyph_tf, glyph, 24.0, 24.0, 0, true) else { return Ok(()) };
         let ink = r::ink_rect(&l).unwrap_or(RectF { left: 0.0, top: 0.0, right: 12.0, bottom: 12.0 });
         let snap = |v: f32| (v * self.scale).round() / self.scale;

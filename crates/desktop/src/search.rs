@@ -25,7 +25,7 @@ use deskboxes_core::*;
 use deskboxes_i18n::{t, S};
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -172,6 +172,8 @@ pub struct Search {
     pub focused: bool,
     /// None: the whole desktop; Some(box): that box only (its field is in its title).
     pub scope: Option<u32>,
+    /// The fields in boxes' titles: out or going back in, how far out it was then, and when.
+    pub in_boxes: HashMap<u32, (bool, f32, Instant)>,
     /// The pointer is on the pill / on its clear button.
     pub hover: bool,
     pub hover_x: bool,
@@ -217,10 +219,10 @@ pub struct Search {
     hiding: bool,
     motion: Option<motion::Motion>,
     query: Query,
-    highlights: std::cell::RefCell<std::collections::HashMap<ItemKey, Vec<std::ops::Range<u32>>>>,
+    highlights: std::cell::RefCell<HashMap<ItemKey, Vec<std::ops::Range<u32>>>>,
     /// Names folded for matching, kept between keystrokes: per icon, the display name and file
     /// name they were made from, the display name's and the file name's (None: it folds the same).
-    pub folded: std::collections::HashMap<ItemKey, FoldedName>,
+    pub folded: HashMap<ItemKey, FoldedName>,
     // A scan replaces item metadata. A thumbnail alone cannot change categories.
     pub(crate) categories: deskboxes_core::fast::FastMap<ItemKey, u16>,
 }
@@ -248,6 +250,7 @@ impl Default for Search {
             ed: TextEdit::new(""),
             focused: false,
             scope: None,
+            in_boxes: HashMap::new(),
             scope_items: Default::default(),
             hover: false,
             hover_x: false,
@@ -795,7 +798,54 @@ impl App {
             return None;
         }
         let b = self.box_by_id(id)?;
-        Some((id, self.title_area(b)))
+        Some((id, self.box_field(b).0))
+    }
+
+    /// This box is being searched: its title has the field in place of its buttons.
+    pub fn box_searched(&self, id: u32) -> bool {
+        self.search.scope == Some(id) && (self.search.focused || self.searching())
+    }
+
+    /// Where a box's search field is: at the right of its title, its tabs or its name beside it. Without
+    /// room for both, all of the title (true).
+    pub fn box_field(&self, b: &BoxModel) -> (Rect, bool) {
+        const WIDEST: f32 = 220.0;
+        const LEAST: f32 = 140.0;
+        let (r, (_, side)) = (self.shown_rect(b), crate::app::title_btn(b));
+        let last = self.title_square(b, r.right() - side - crate::app::title_btn(b).0);
+        let beside = if b.is_folder() { 28.0 } else { 0.0 } + if b.tabs.len() > 1 { 56.0 * b.tabs.len() as f32 } else { 80.0 };
+        let room = r.w - 2.0 * side - beside - 12.0;
+        let w = if room >= LEAST { room.min(WIDEST) } else { (r.w - 2.0 * side).max(20.0) };
+        let x = ((last.right() - w) * self.scale).round() / self.scale;
+        (Rect::new(x, last.y, last.right() - x, last.h), room < LEAST)
+    }
+
+    /// The square at the field's end that closes it.
+    pub fn box_field_x(&self, b: &BoxModel) -> Rect {
+        let f = self.box_field(b).0;
+        let gap = (2.0 * self.scale).round() / self.scale;
+        Rect::new(f.right() - f.h + gap, f.y + gap, f.h - 2.0 * gap, f.h - 2.0 * gap)
+    }
+
+    /// How far a box's search field has come out (0..1, eased).
+    pub fn box_field_out(&self, id: u32) -> f32 {
+        self.search.in_boxes.get(&id).map_or(0.0, |(out, from, t0)| {
+            let to = f32::from(*out);
+            from + (to - from) * crate::app::ease_out(t0.elapsed().as_secs_f32() / crate::app::HDR_ROOM_S)
+        })
+    }
+
+    /// The fields come out and go back in as boxes begin and end being searched.
+    fn sync_box_fields(&mut self) {
+        let now = self.box_search_field().map(|(id, _)| id);
+        self.search.in_boxes.retain(|_, (out, _, t0)| *out || t0.elapsed().as_secs_f32() < crate::app::HDR_ROOM_S);
+        let mut turned: Vec<(u32, bool)> = self.search.in_boxes.iter().filter(|(id, s)| s.0 != (now == Some(**id))).map(|(id, s)| (*id, !s.0)).collect();
+        turned.extend(now.filter(|id| !self.search.in_boxes.contains_key(id)).map(|id| (id, true)));
+        for (id, out) in turned {
+            let from = if crate::pages::windows_animates() { self.box_field_out(id) } else { f32::from(out) };
+            self.search.in_boxes.insert(id, (out, from, Instant::now()));
+            crate::anim::set(true);
+        }
     }
 
     fn set_open(&mut self, open: bool) {
@@ -831,6 +881,7 @@ impl App {
             let _ = SetForegroundWindow(root);
             let _ = SetFocus(Some(self.hwnd));
         }
+        self.sync_box_fields();
         self.restart_search_caret();
         self.invalidate();
     }
@@ -845,6 +896,7 @@ impl App {
         self.search.picking = false;
         self.update_search();
         self.set_open(false);
+        self.sync_box_fields();
         if had {
             self.invalidate();
         }
@@ -1130,6 +1182,7 @@ impl App {
             || self.search.panel_t.elapsed().as_secs_f32() < PANEL_S
             || self.search.hide_t.elapsed().as_secs_f32() < HIDE_S
             || self.search.open_t.elapsed().as_secs_f32() < PILL_ANIM_S
+            || self.search.in_boxes.values().any(|(.., t0)| t0.elapsed().as_secs_f32() < crate::app::HDR_ROOM_S)
             || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
             || self.search.dim_t.map(|t| t.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
             || self.search.scroll_from.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < crate::app::SCROLL_S)
@@ -1184,7 +1237,7 @@ impl App {
         if let Some((id, f)) = self.box_search_field() {
             if f.contains(p) && matches!(hit, crate::app::Hit::Header { id: h, .. } if *h == id) {
                 // The × at the field's right end closes it; elsewhere the field takes the keyboard.
-                if p.x > f.right() - 26.0 {
+                if self.box_by_id(id).is_some_and(|b| self.box_field_x(b).contains(p)) {
                     self.close_search();
                 } else {
                     self.open_search(Some(id));
@@ -1593,24 +1646,38 @@ impl App {
         Ok(())
     }
 
-    /// A box being searched: the field over its title.
+    /// A box's search field in its title: Windows' text box, whatever the desktop's own search looks like.
     pub fn paint_box_search(&self, dc: &Dc, b: &BoxModel, light: bool) -> r::R<()> {
-        let Some((id, f)) = self.box_search_field() else { return Ok(()) };
-        if id != b.id {
+        let out = self.box_field_out(b.id);
+        if out <= 0.0 {
             return Ok(());
         }
-        let lk = self.pill_look(light);
-        let rad = crate::app::control_radius(b);
-        if lk.scheme {
-            r::fill_round(dc, rf(f), rad, Color { a: glass_alpha(lk.opacity), ..lk.bg })?;
+        let here = self.box_searched(b.id);
+        let full = self.box_field(b).0;
+        // (Out of its right end, where the buttons were.)
+        let w = full.h + (full.w - full.h) * out;
+        let x = ((full.right() - w) * self.scale).round() / self.scale;
+        let f = Rect::new(x, full.y, full.right() - x, full.h);
+        if out < 1.0 {
+            r::push_layer(dc, rf(f.inflate(1.0)), out)?;
         }
-        let lk = if lk.scheme { lk.on_glass(self, f, glass_alpha(lk.opacity)) } else { PillLook { fg: if light { rgba(0, 0, 0, 1.0) } else { rgba(255, 255, 255, 1.0) }, light, ..lk } };
-        let look = lk.controls();
-        self.win_text_box(dc, f, rad, 0.0, self.search.focused, lk.scheme, lk.line(), &look)?;
-        let (x0, mid) = (f.x + 11.0, f.y + f.h / 2.0);
-        let end = f.right() - 32.0;
-        r::push_clip(dc, rf(Rect::new(x0 - 4.0, f.y, (end - x0 + 4.0).max(0.0), f.h)));
-        if self.searching() {
+        let res = self.paint_box_field(dc, b, f, here, light);
+        if out < 1.0 {
+            r::pop_layer(dc);
+        }
+        res
+    }
+
+    fn paint_box_field(&self, dc: &Dc, b: &BoxModel, f: Rect, here: bool, light: bool) -> r::R<()> {
+        let (ar, ag, ab) = crate::app::accent_on(light);
+        let fg = if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) };
+        let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
+        let rad = crate::app::control_radius(b);
+        self.win_text_box(dc, f, rad, 0.0, self.search.focused || !here, false, BoxLine::Usual(1.0), &look)?;
+        let close = self.box_field_x(b);
+        let (x0, mid, end) = (f.x + 10.0, f.y + f.h / 2.0, close.x - 4.0);
+        r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (end - x0 + 2.0).max(0.0), f.h)));
+        if here && self.searching() {
             let n = self.search.matches.len();
             let count = if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", self.search.cur + 1, n) };
             let cw = self.win_width(&count, Type::Caption);
@@ -1619,20 +1686,25 @@ impl App {
             let tr = end - x0 - cw - 8.0;
             let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
             let x = x0 - (cx - tr + 4.0).max(0.0);
-            r::push_clip(dc, rf(Rect::new(x0 - 4.0, f.y, (tr + 4.0).max(0.0), f.h)));
+            r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (tr + 2.0).max(0.0), f.h)));
             self.draw_query(dc, &l, x, f.y + (f.h - h) / 2.0, h, look.fg, look.accent, self.search.focused)?;
             r::pop_clip(dc);
             self.win_text(dc, &count, Type::Caption, end, mid, 1.0, 120.0, look.fg2)?;
         } else {
-            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchBox), (end - x0).max(1.0), 20.0, 1, false)?;
+            let ph = self.gpu.label(&self.search_tf, t(self.lang, S::SearchBox), (self.box_field(b).0.w - f.h - 12.0).max(1.0), 20.0, 1, false)?;
             let y = f.y + (f.h - r::text_height(&ph)) / 2.0;
             r::draw_text(dc, &ph, x0, y, look.fg2)?;
-            if self.search.focused && self.search.caret_on {
+            if here && self.search.focused && self.search.caret_on {
                 r::fill_rect(dc, rf(Rect::new((x0 * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
             }
         }
         r::pop_clip(dc);
-        self.glyph_centered(dc, "\u{E711}", Pt { x: f.right() - 16.0, y: mid }, look.fg2)
+        let hot = self.btn_hover(b.id, 3);
+        if hot > 0.0 {
+            let c = if light { rgba(0, 0, 0, 0.039) } else { rgba(255, 255, 255, 0.059) };
+            r::fill_round(dc, rf(close), rad, Color { a: c.a * hot, ..c })?;
+        }
+        self.title_glyph(dc, "\u{E711}", close, look.fg2)
     }
 }
 

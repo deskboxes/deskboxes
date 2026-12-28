@@ -291,10 +291,11 @@ pub fn radius() -> f32 {
 // A box's title, with WinUI's measures (its TabView, SelectorBar and buttons).
 /// From the box's side to its first tab, and to what is in the title without tabs.
 const TITLE_LEFT: f32 = 8.0;
-/// From the last button to the box's side.
-const TITLE_RIGHT: f32 = 4.0;
-/// A button in the title.
-pub const TITLE_BTN: (f32, f32) = (32.0, 24.0);
+/// A button in a box's title, and what is typed into there: how high (a button is a square of it), and
+/// how far from the box's side, as far as from its top.
+pub fn title_btn(b: &BoxModel) -> (f32, f32) {
+    if header_of(b) < 36.0 { (24.0, 4.0) } else { (28.0, 6.0) }
+}
 /// The corners of what is pressed or typed into (Windows' controls), and of a tab at its top:
 /// square on a box with square corners.
 pub fn control_radius(b: &BoxModel) -> f32 {
@@ -594,6 +595,11 @@ pub struct MenuCtx {
     pub at: Pt,
     pub hit: Hit,
     pub new_rect: Option<Rect>,
+}
+
+/// The place left of a title button.
+fn before(r: Rect) -> Rect {
+    r.offset(-r.w, 0.0)
 }
 
 /// A context menu as asked for (`App::show_menu`'s arguments).
@@ -3523,9 +3529,15 @@ impl App {
 
     /// The place of the last button at the right of a box's title.
     fn title_slot(&self, b: &BoxModel) -> Rect {
-        let r = self.shown_rect(b);
-        let (w, h) = TITLE_BTN;
-        Rect::new(r.right() - TITLE_RIGHT - w, self.title_mid(b) - h / 2.0, w, h)
+        let (s, side) = title_btn(b);
+        self.title_square(b, self.shown_rect(b).right() - side - s)
+    }
+
+    /// A button's square in a box's title, at `x`. (On whole pixels: all four of its sides the same.)
+    pub fn title_square(&self, b: &BoxModel, x: f32) -> Rect {
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        let s = snap(title_btn(b).0);
+        Rect::new(snap(x), snap(self.title_mid(b) - s / 2.0), s, s)
     }
 
     /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons), at its
@@ -3534,15 +3546,16 @@ impl App {
         if !self.title_room(b).0 {
             return None;
         }
-        let last = if b.tabs.len() > 1 { self.title_slot(b) } else { self.title_slot(b).offset(-TITLE_BTN.0, 0.0) };
-        Some([last.offset(-TITLE_BTN.0, 0.0), last])
+        let last = if b.tabs.len() > 1 { self.title_slot(b) } else { before(self.title_slot(b)) };
+        Some([before(last), last])
     }
 
     /// Which buttons a box's title has room for, besides + and some of its name: the roll-up and menu
     /// buttons (when they are on), then the lock (when locked), then the magnifier.
     fn title_room(&self, b: &BoxModel) -> (bool, bool, bool) {
         const NAME: f32 = 40.0;
-        let mut free = ((self.shown_rect(b).w - TITLE_LEFT - TITLE_RIGHT - NAME) / TITLE_BTN.0).floor() as i32 - 1;
+        let (s, side) = title_btn(b);
+        let mut free = ((self.shown_rect(b).w - TITLE_LEFT - side - NAME) / s).floor() as i32 - 1;
         let mut take = |wanted: bool, n: i32| {
             let fits = wanted && free >= n;
             free -= if fits { n } else { 0 };
@@ -3561,14 +3574,14 @@ impl App {
         if self.locks(b).tabs {
             return Some(self.header_add_rect(b));
         }
-        self.title_room(b).1.then(|| self.title_first(b).offset(-TITLE_BTN.0, 0.0))
+        self.title_room(b).1.then(|| before(self.title_first(b)))
     }
 
     /// The leftmost of the buttons at the right that are always there (or the place after them all).
     fn title_first(&self, b: &BoxModel) -> Rect {
         match self.title_btn_rects(b) {
             Some([first, _]) => first,
-            None if b.tabs.len() > 1 => self.title_slot(b).offset(TITLE_BTN.0, 0.0),
+            None if b.tabs.len() > 1 => { let r = self.title_slot(b); r.offset(r.w, 0.0) }
             None => self.title_slot(b),
         }
     }
@@ -3577,13 +3590,16 @@ impl App {
     /// room for it: no width.
     pub fn title_search_rect(&self, b: &BoxModel) -> Rect {
         let ((_, locked, search), first) = (self.title_room(b), self.title_first(b));
-        let next = if locked { first.offset(-TITLE_BTN.0, 0.0) } else { first };
-        if search { next.offset(-TITLE_BTN.0, 0.0) } else { Rect { w: 0.0, ..next } }
+        let next = if locked { before(first) } else { first };
+        if search { before(next) } else { Rect { w: 0.0, ..next } }
     }
 
     /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
     pub fn title_btn_at(&self, p: Pt) -> Option<(u32, u8)> {
         let (b, _) = self.box_at(p, 1.0, None)?;
+        if self.box_searched(b.id) {
+            return None;
+        }
         if self.hover_hdr.is_some_and(|h| h.0 == b.id) || self.hdr_kept(b) > 0.5 {
             let i = self.title_btn_rects(b)?.iter().position(|r| r.inflate(1.0).contains(p))?;
             return Some((b.id, i as u8));
@@ -4079,8 +4095,13 @@ impl App {
         let n = b.tabs.len();
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
         let k = self.hdr_room(b.id).max(self.hdr_kept(b));
-        let right = r.right() - TITLE_RIGHT;
-        let btns = if k > 0.0 { (right - self.header_buttons_x(b) + TITLE_RIGHT).max(0.0) * k } else { 0.0 };
+        let side = title_btn(b).1;
+        let right = r.right() - side;
+        let btns = if k > 0.0 { (right - self.header_buttons_x(b) + side).max(0.0) * k } else { 0.0 };
+        // (Its search field, coming out in the place of the buttons.)
+        let (field, whole) = self.box_field(b);
+        let out = if whole { 0.0 } else { self.box_field_out(b.id) };
+        let (btns, k) = (btns + (right - field.x + TITLE_LEFT - btns) * out, k * (1.0 - out));
         let (_, bold, line) = self.title_fonts(b);
         let wide = |i: usize| self.gpu.label(&bold, &self.tab_label(b, i), 10_000.0, line, 1, false).map(|l| deskboxes_render::text_width(&l)).unwrap_or(60.0);
         if n <= 1 {
@@ -4119,8 +4140,7 @@ impl App {
         }
         let (top, bottom) = if self.line_tabs(b) { (0.0, header_of(b)) } else { self.tab_span(b) };
         let tabs = xs.iter().zip(&ws).map(|(x, w)| Rect::new(*x, r.y + top, *w, bottom - top)).collect();
-        let (w, h) = TITLE_BTN;
-        HeaderLayout { tabs, add: Rect::new(end + 6.0, self.title_mid(b) - h / 2.0, w, h) }
+        HeaderLayout { tabs, add: self.title_square(b, end + 6.0) }
     }
 
     /// Where tab `m` (its number, where it was taken, where the pointer is) is as it is moved along its
@@ -4172,7 +4192,7 @@ impl App {
         let line_tabs = self.line_tabs(b);
         let (left, pad) = if line_tabs { (4.0, LINE_TAB_PAD) } else { (TITLE_LEFT, TAB_PAD) };
         let x0 = r.x + left + lead;
-        let plus = 6.0 + TITLE_BTN.0;
+        let plus = 6.0 + title_btn(b).0;
         let room = (right - x0 - plus * k).max(0.0);
         let mut ws: Vec<f32> = (0..n).map(|i| wide(i).min(180.0) + pad).collect();
         // Never let their widths push the last tabs under the buttons: equal parts that can still
@@ -4208,7 +4228,7 @@ impl App {
     pub fn title_area(&self, b: &BoxModel) -> Rect {
         let (r, h) = (self.shown_rect(b), header_of(b));
         let fh = h - if h < 36.0 { 8.0 } else { 12.0 };
-        Rect::new(r.x + TITLE_LEFT, self.title_mid(b).clamp(r.y + fh / 2.0 + 2.0, r.y + h - fh / 2.0 - 2.0) - fh / 2.0, (r.w - TITLE_LEFT - TITLE_RIGHT).max(20.0), fh)
+        Rect::new(r.x + TITLE_LEFT, self.title_mid(b).clamp(r.y + fh / 2.0 + 2.0, r.y + h - fh / 2.0 - 2.0) - fh / 2.0, (r.w - 2.0 * TITLE_LEFT).max(20.0), fh)
     }
 
     /// Where the buttons in a box's title begin (the leftmost one shown).
@@ -4331,6 +4351,7 @@ impl App {
     fn update_hdr_btn(&mut self, p: Pt, hh: Option<(u32, Option<usize>, bool)>) {
         let btn = match hh {
             Some((id, _, true)) => Some((id, 2u8)),
+            Some((id, _, false)) if self.box_searched(id) => self.box_by_id(id).filter(|b| self.box_field_x(b).contains(p)).map(|_| (id, 3u8)),
             Some((id, _, false)) => self.box_by_id(id).filter(|b| self.on_title_search(b, p)).map(|_| (id, 1u8)),
             None => None,
         };
@@ -4457,7 +4478,7 @@ impl App {
         if !matches!(self.drag, Drag::None) || self.menu.is_some() || self.box_by_id(id).is_none() {
             return;
         }
-        let text = if k == 1 { t(self.lang, S::SearchBox) } else { t(self.lang, S::AddTab) };
+        let text = t(self.lang, match k { 1 => S::SearchBox, 3 => S::Close, _ => S::AddTab });
         self.btn_tip = Some((text.to_string(), self.cursor_dip(), Instant::now()));
         self.invalidate();
     }
@@ -4559,9 +4580,14 @@ impl App {
             }
             if p.y < r.y + header_of(b) {
                 let hl = self.header_layout(b);
+                let searched = self.box_searched(b.id);
+                let (field, whole) = self.box_field(b);
+                if searched && (whole || field.inflate(2.0).contains(p)) {
+                    return Hit::Header { id: b.id, tab: None, add: false };
+                }
                 // (Something dragged over the title: no buttons there, its tabs fill it.)
                 let dragging = self.drop_at.is_some() || self.own_drag.is_some() || matches!(self.drag, Drag::Items { .. });
-                if hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
+                if !searched && hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
                     return Hit::Header { id: b.id, tab: None, add: true };
                 }
                 if (self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) || self.hdr_kept(b) > 0.5) && self.on_title_search(b, p) {
@@ -9010,13 +9036,13 @@ impl App {
         let side = self.side_covers(p);
         // A folder box's back arrow and the title buttons are buttons, not the title to move; a
         // scroll bar lies on the box's resize edge.
-        if self.bar_at(p).is_some() || (!side && (self.folder_back_at(p).is_some() || self.title_btn_at(p).is_some())) {
+        if self.bar_at(p).is_some() || (!side && (self.folder_back_at(p).is_some() || self.title_btn_at(p).is_some() || self.hdr_btn.is_some())) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_ARROW).ok());
             }
             return;
         }
-        if !side && self.box_search_field().is_some_and(|(id, f)| f.contains(p) && p.x < f.right() - 26.0 && menu_box(hit) == Some(id)) {
+        if !side && self.box_search_field().is_some_and(|(id, f)| f.contains(p) && menu_box(hit) == Some(id)) {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
@@ -9025,12 +9051,6 @@ impl App {
         if !side && self.az_bar_at(p).is_some() {
             unsafe {
                 SetCursor(LoadCursorW(None, IDC_HAND).ok());
-            }
-            return;
-        }
-        if !side && matches!(self.hdr_btn, Some((_, 1, _))) {
-            unsafe {
-                SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
             }
             return;
         }
