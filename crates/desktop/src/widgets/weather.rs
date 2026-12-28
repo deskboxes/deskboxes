@@ -326,15 +326,15 @@ impl App {
         let step = |delay: f32| ease_out(((t * IN_S - delay) / 0.4).clamp(0.0, 1.0));
         let whole = Rect::new(0.0, 0.0, rc.w, rc.h);
         if size_of(w) == "s" {
-            draw_place(27.0, rc.w - 2.0 * p - 14.0)?;
+            draw_place(26.0, rc.w - 2.0 * p - 14.0)?;
             self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
                 if !illustrated {
                     self.weather_icon(dc, code, day, rc.w - p - 24.0, 64.0, 50.0, look)?;
                 }
                 let temp = deg(wx.temp);
                 let width = rc.w - if illustrated { 68.0 } else { 77.0 };
-                let size = 46.0 * (width / self.text_width(&temp, Face::Display, 46.0, 400).max(1.0)).min(1.0);
-                text.draw(&temp, Face::Display, size, 400, p - 2.0, 92.0, 0.0, width + 1.0, look.fg)?;
+                let size = 42.0 * (width / self.text_width(&temp, Face::Display, 42.0, 400).max(1.0)).min(1.0);
+                text.draw(&temp, Face::Display, size, 400, p - 2.0, 68.0, 0.0, width + 1.0, look.fg)?;
                 let available = rc.w - 2.0 * p;
                 let size = self.condition_size(cond, 14.0, available);
                 text.draw(cond, Face::Text, size, 400, p, 123.0, 0.0, available, look.fg)?;
@@ -371,7 +371,8 @@ impl App {
         let (icon_y, temp_y) = (121.0, 148.0);
         let cw = (rc.w - 2.0 * p) / 6.0;
         for i in 0..cols {
-            let cx = p + (i as f32 + 0.5) * cw;
+            // (The first begins and the last ends where everything else does.)
+            let cx = p + 15.0 + i as f32 * (rc.w - 2.0 * p - 30.0) / 5.0;
             let e = step(0.12 + i as f32 * 0.07);
             if e <= 0.0 {
                 continue;

@@ -229,13 +229,14 @@ impl App {
         self.text(dc, place, face, size, weight, left, cy + size * 0.35, 0.0, room, alpha(look.fg, look.fg.a * visible)).map(|_| ())
     }
 
-    /// Wind, humidity and the like: up to six, three beside each other.
+    /// Wind, humidity and the like: up to six in two columns, each with its value at the end of its line.
     fn weather_fact_grid(&self, dc: &Dc, facts: &[(&'static str, String)], at: Rect, look: &Look) -> r::R<()> {
-        let (wide, high) = (at.w / 3.0, (at.h - 8.0) / 2.0);
+        const BETWEEN: f32 = 24.0;
+        let (wide, high) = ((at.w - BETWEEN) / 2.0, at.h / 3.0);
         for (i, (name, value)) in facts.iter().enumerate().take(6) {
-            let (x, cy) = (at.x + (i % 3) as f32 * wide, at.y + 4.0 + ((i / 3) as f32 + 0.5) * high);
-            self.win_text(dc, name, Type::Caption, x, cy - 8.0, 0.0, wide - 6.0, look.fg2)?;
-            self.win_text(dc, value, Type::Body, x, cy + 8.0, 0.0, wide - 6.0, look.fg)?;
+            let (x, cy) = (at.x + (i % 2) as f32 * (wide + BETWEEN), at.y + ((i / 2) as f32 + 0.5) * high);
+            let said = self.win_text(dc, value, Type::Body, x + wide, cy - 0.5, 1.0, wide * 0.6, look.fg)?;
+            self.win_text(dc, name, Type::Caption, x, cy, 0.0, wide - said - 8.0, look.fg2)?;
         }
         Ok(())
     }

@@ -772,8 +772,12 @@ impl App {
                 continue;
             }
             let alone = count == 1;
-            self.win_card(dc, row, 0.0, look)?;
-            let (who, area) = row_parts(row, large);
+            // (One alone in the medium one needs no card: from edge to edge, as every row.)
+            let bare = alone && !large;
+            if !bare {
+                self.win_card(dc, row, 0.0, look)?;
+            }
+            let (who, area) = row_parts(if bare { Rect::new(row.x - 10.0, row.y, row.w + 22.0, row.h) } else { row }, large);
             let beside = usage.ok().and_then(|u| u.limits.iter().find(|l| large && !fits(l)));
             let beside = beside.map(|l| format!("{} {}", self.ai_window_label(l), self.ai_percent(Some(l.percent))));
             // (In the medium one: under the name when the first limit resets, which has no room under its bar. Not

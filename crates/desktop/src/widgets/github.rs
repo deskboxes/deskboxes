@@ -382,9 +382,9 @@ impl Plan {
         let h = DAYS_Y + if usual { 7.0 * (SIZE + GAP) } else { 7.0 * pitch - gap + GAP };
         let at = Rect::new(within.x, within.bottom() - h, within.w, h);
         let room = at.y - HEADER;
-        // (Two lines need 35, and 37 under each other; an only card can do with one line.)
+        // (Two lines need 37; an only card can do with less, or with one line.)
         let most = if rc.w < 200.0 || rc.h < 250.0 { 1 } else { 5 };
-        let cards = (((room + 2.0) / 37.0).max(0.0) as usize).max(usize::from(room >= 27.5)).min(most);
+        let cards = ((room / 37.0).max(0.0) as usize).max(usize::from(room >= 27.5)).min(most);
         let fit = ((within.w / pitch + 0.01) as usize).min(year);
         Plan { at, title: (top - (DAYS_Y - 8.0)).max(HEADER + 8.0), top, pitch, gap, round: (size / 5.0).clamp(1.0, 4.0), weeks: weeks.min(fit), fit, cards }
     }
