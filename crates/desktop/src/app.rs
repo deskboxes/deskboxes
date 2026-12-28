@@ -174,11 +174,12 @@ pub(crate) const HDR_ROOM_S: f32 = crate::pace::NORMAL;
 /// A new tab growing in, s.
 const TAB_GROW_S: f32 = crate::pace::NORMAL;
 /// Tooltip fade-in, s. (WinUI's quarter of a second felt slow, after the wait.)
-pub const TIP_FADE_S: f32 = crate::pace::QUICK;
-pub const TIP_OUT_S: f32 = crate::pace::QUICK;
-/// How long the pointer rests before a tooltip comes (ms), and the next one while one is or was just there.
-const TIP_WAIT_MS: u32 = 300;
-const TIP_NEXT_MS: u32 = 60;
+pub const TIP_FADE_S: f32 = crate::pace::NORMAL;
+pub const TIP_OUT_S: f32 = crate::pace::NORMAL;
+/// How long the pointer rests before a tooltip comes (ms; as long as over the taskbar, measured), and the
+/// next one while one is or was just there.
+const TIP_WAIT_MS: u32 = 800;
+const TIP_NEXT_MS: u32 = 100;
 /// The private shapes settle over 225 ms. Real content is gone after 90 ms.
 const PRIVACY_S: f32 = crate::pace::LARGE;
 const PRIVATE_AT: f32 = 0.36;

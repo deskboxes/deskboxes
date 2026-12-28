@@ -1354,12 +1354,15 @@ impl App {
             y = at.y - h - 6.0;
         }
         let card = Rect::new(x.round(), y.round(), w, h);
-        // (WinUI's tooltip: a flyout with 4 px corners.)
+        // (As Windows' own over the taskbar: Acrylic, with 4 px corners. In the layer, so it fades with it.)
         let layer = a < 0.998;
         if layer {
             r::push_layer(dc, rf(card.inflate(10.0)), a)?;
         }
-        let look = crate::widgets::win::flyout(dc, card, 4.0, self.light)?;
+        let made = crate::undobar::made(self.light);
+        gfx::soft_shadow(dc, card, 4.0, 5, 1.0)?;
+        self.material(dc, card, 4.0, made)?;
+        let look = crate::widgets::win::flyout_look(dc, card, 4.0, self.light, self.material_color(made, Pt { x: card.x + card.w / 2.0, y: card.y + card.h / 2.0 }))?;
         r::draw_text(dc, &n, card.x + 9.0, card.y + 6.0, look.fg)?;
         if let Some(b) = &body {
             r::draw_text(dc, b, card.x + 9.0, card.y + 6.0 + r::text_height(&n) + 3.0, look.fg2)?;

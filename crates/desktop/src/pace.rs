@@ -5,9 +5,9 @@
 //! Apart from these: what goes by something else (the words of a song by the music, a photo giving way to the
 //! next, the calendar going out to the year as Windows' does, a box blending into the wallpaper).
 
-/// A shade: what is pointed at, pressed; a tooltip.
+/// A shade: what is pointed at, pressed.
 pub const QUICK: f32 = 0.083;
-/// A change in its place: a list, a tab, a field, a number, scrolling. And whatever goes away.
+/// A change in its place: a list, a tab, a field, a number, scrolling. A tooltip. And whatever goes away.
 pub const NORMAL: f32 = 0.167;
 /// Something large comes: a panel, a widget, the sidebar.
 pub const LARGE: f32 = 0.25;
