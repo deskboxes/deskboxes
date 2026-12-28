@@ -1636,7 +1636,7 @@ impl App {
             Part::Drive(_) => return self.controls_tip(part).map(|key| self.widget_label(key)),
             Part::Device(k) => self.wid.bluetooth.click_does(k)?,
             // (The plus of To do. The others are buttons with words.)
-            Part::Setup => if kind == "todo" { "wAddTask" } else { return None },
+            Part::Setup => if kind == "todo" && !self.todo_adds(id) { "wAddTask" } else { return None },
             Part::Tool(k) => match (kind, k) {
                 ("clipboard", 0) => "wClearClipboard",
                 ("clipboard", 1) => "wClipFind",

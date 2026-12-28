@@ -19,7 +19,7 @@ use deskboxes_core::cal;
 use deskboxes_core::tasks::{self, Due, Repeat, Task};
 use serde_json::{json, Value};
 use super::gfx::{alpha, mix, polyline, seg, Face};
-use super::win::{self, Type, BUTTON, EDGE, HEADER, ICON, TEXT};
+use super::win::{self, Type, BUTTON, EDGE, HEADER, TEXT};
 use super::{icons, on, size_of, Look, Part};
 use deskboxes_core::Pt;
 use crate::app::App;
@@ -808,7 +808,7 @@ impl App {
 
     /// Whether there is a row for a new task under the others: while one is typed. (Not in an empty list, too: the
     /// plus is there, and two buttons did the same.)
-    fn todo_adds(&self, id: u32) -> bool {
+    pub(super) fn todo_adds(&self, id: u32) -> bool {
         self.editing(id) == Some(EditWhat::Task(None))
     }
 
@@ -901,7 +901,8 @@ impl App {
                     v.push((Rect::new(end - DEL_W + 8.0, y, DEL_W + 4.0, rh), Part::Del(i)));
                     v.push((Rect::new(TEXT - 4.0, y, end - TEXT - DEL_W + 12.0, rh), Part::Row(i)));
                 }
-                None => v.push((Rect::new(4.0, y, rc.w - 8.0, rh), Part::Setup)),
+                // (Written in: no button.)
+                None => {}
             }
         }
         let mut v: Vec<_> = v.into_iter().filter_map(|(r, p)| in_view(r, view).map(|r| (r, p))).collect();
@@ -980,14 +981,10 @@ impl App {
             } else if hot > 0.0 {
                 self.win_row(dc, row, hot, false, look)?;
             }
-            let cx = ICON;
             match i {
                 None => {
-                    self.icon(dc, &icons::ADD, cx, mid, look.fg)?;
-                    if editing == Some(EditWhat::Task(None)) {
-                        return Ok(());
-                    }
-                    self.win_text(dc, deskboxes_i18n::t(l, deskboxes_i18n::S::WAddATask), Type::Body, TEXT, mid, 0.0, rc.w - TEXT - PAD, look.fg2)?;
+                    // (The task being added: its box, and its words are typed beside that.)
+                    self.paint_check(dc, (PAD + 10.0, mid), CheckShape::Task, 0.0, 0.0, look)?;
                 }
                 Some(i) => {
                     let (done, t) = all[*i];
