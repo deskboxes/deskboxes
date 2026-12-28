@@ -10,7 +10,7 @@ use crate::textedit::TextEdit;
 use crate::widgets::win::BoxLine;
 use crate::widgets::clip::Row;
 use crate::widgets::gfx::{alpha, mix, Face};
-use crate::scrollbar::{paint_thumb, PaneBar, Track};
+use crate::scrollbar::{PaneBar, Track};
 use deskboxes_core::{Pt, Rect, Widget};
 use deskboxes_render as r;
 use windows::Win32::Foundation::*;
@@ -75,7 +75,7 @@ impl QuickPaste {
     /// The scroll bar of `n` rows.
     fn track(&self, n: usize) -> Option<Track> {
         let room = ROWS as f32 * ROW;
-        Track::right(W - 2.0, HEAD + 4.0, room - 8.0, room, furthest(n), self.top.shown())
+        Track::right(W - 4.0, HEAD, room, room, furthest(n), self.top.shown())
     }
 
     /// The row at `y` as drawn now.
@@ -365,7 +365,7 @@ impl App {
             self.clip_rows().iter().filter(|r| r.matches(&words)).cloned().collect::<Vec<_>>()
         };
         let (cur, top, ed) = (q.cur, q.top.shown(), q.ed.clone());
-        let (track, hot) = (q.track(rows.len()), q.bar.hot());
+        let (track, hot) = (q.track(rows.len()), q.bar.grown());
         self.set_font("");
         let shift = self.quick_shift(&q.ed);
         let label = |k: &str| crate::widgets::label(self.lang, k);
@@ -412,7 +412,7 @@ impl App {
             }
             r::pop_clip(dc);
             if let Some(t) = &track {
-                paint_thumb(dc, t, hot, look.fg, 1.0, 0.0)?;
+                self.paint_scroll(dc, t, hot, look.fg, 1.0, 0.0)?;
             }
             let y = HEAD + ROWS as f32 * ROW;
             r::fill_rect(dc, r::rect(0.0, y, W, 1.0), look.line)?;

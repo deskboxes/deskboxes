@@ -1898,7 +1898,7 @@ impl App {
             self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }
         match self.clip_track(w, rc) {
-            Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0)?,
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0)?,
             None => {}
         }
         self.paint_clip_copied(dc, w, rc, look)

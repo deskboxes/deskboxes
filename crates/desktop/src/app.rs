@@ -531,6 +531,9 @@ pub enum Drag {
     Bar {
         bar: crate::scrollbar::Bar,
         grab: f32,
+        /// An arrow held instead (-1 up, 1 down), pressed `at`.
+        step: f32,
+        at: Pt,
     },
     /// Search pill placement (end 0) or resize (end -1 left, 1 right).
     Pill {
@@ -1981,10 +1984,10 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         tab_grow: None,
         btn_tip: None,
         tip_out: None,
+        tip_win: None,
         tab_slide: None,
         vanishing: vec![],
         box_gone: vec![],
-        tip_win: None,
         box_new: vec![],
         appearing: Default::default(),
         moving: Default::default(),
@@ -9669,7 +9672,7 @@ impl App {
         self.surface_menu(hit, p, new_rect);
     }
 
-    fn on_wheel(&mut self, p: Pt, delta: i16, ctrl: bool) {
+    pub(crate) fn on_wheel(&mut self, p: Pt, delta: i16, ctrl: bool) {
         self.hide_tip();
         if self.search_panel_wheel(p, delta) {
             return;
@@ -10797,6 +10800,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_DRAGNUDGE => app.drag_nudge(),
                     T_HDRCHECK => app.hdr_check(),
                     T_TIP => app.tip_due(),
+                    crate::scrollbar::T_BARSTEP => app.bar_step_again(),
                     T_BTNTIP => app.btn_tip_due(),
                     crate::undobar::T_UNDOBAR => app.undo_bar_due(),
                     T_ABOVE => {

@@ -4,7 +4,7 @@
 use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
-use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON};
+use super::super::win::{self, Type, BUTTON, EDGE, HEADER};
 use super::super::{rf, size_of, App, Look, Part};
 use super::{Device, Do, Power, Snapshot, State};
 use crate::scrollbar::{Bar, Track};
@@ -402,7 +402,7 @@ impl App {
                 })
             })?;
             match self.bluetooth_track(w, rc) {
-                Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+                Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
                 None => Ok(()),
             }
         })

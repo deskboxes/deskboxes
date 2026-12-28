@@ -2093,17 +2093,7 @@ impl App {
         let pl = self.panel_layout()?;
         let l = pl.list?;
         let max = (pl.count.saturating_sub(pl.rows)) as f32 * ROW_H;
-        let w = crate::scrollbar::ZONE_W;
-        (max > 0.0).then(|| crate::scrollbar::Track {
-            zone: Rect::new(l.right() - w, l.y, w + 4.0, l.h),
-            y: l.y,
-            h: l.h,
-            view: l.h,
-            max,
-            s: self.search_scroll_shown(),
-            edge: l.right() - 1.0,
-            at_right: true,
-        })
+        crate::scrollbar::Track::right(l.right() - 1.0, l.y, l.h, l.h, max, self.search_scroll_shown())
     }
 
     /// The results scrolled to `s` at once (their bar held).

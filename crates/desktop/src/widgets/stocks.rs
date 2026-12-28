@@ -200,7 +200,7 @@ impl App {
             Ok(())
         })?;
         match self.stocks_track(w, rc) {
-            Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
             None => Ok(()),
         }
     }

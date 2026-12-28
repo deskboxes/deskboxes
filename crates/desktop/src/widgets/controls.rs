@@ -11,7 +11,7 @@ use super::{
     Look, Part,
 };
 use crate::app::App;
-use crate::scrollbar::{paint_thumb, Bar, Track};
+use crate::scrollbar::{Bar, Track};
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Dc};
 use std::collections::HashMap;
@@ -1081,7 +1081,7 @@ impl App {
             Ok(())
         })?;
         match self.controls_track(w, plan.rc) {
-            Some(t) => paint_thumb(dc, &t, self.bar_hot(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
             None => Ok(()),
         }
     }

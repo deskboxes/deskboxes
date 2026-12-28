@@ -14,7 +14,7 @@ use crate::panes::{Caption, fitted, point, work_at, Kind, PaneWin, TITLE_H};
 use crate::widgets::{data, win};
 use crate::widgets::gfx::{alpha, Face};
 use deskboxes_core::snapshot::IconImage;
-use crate::scrollbar::{paint_thumb, PaneBar, Track};
+use crate::scrollbar::{PaneBar, Track};
 use deskboxes_core::{ItemKey, Pt, Rect};
 use deskboxes_render as r;
 use std::path::{Path, PathBuf};
@@ -94,7 +94,7 @@ struct Shown<'a> {
     maximized: bool,
     front: bool,
     /// A long text's scroll bar, and how lit it is.
-    bar: Option<(Track, f32)>,
+    bar: Option<(Track, crate::scrollbar::Grown)>,
 }
 
 impl Peek {
@@ -120,7 +120,7 @@ impl Peek {
         let View::Text { lay: Some((_, _, tall)), scroll, .. } = &self.view else { return None };
         let (w, h) = self.win.size();
         let (body, room) = (h - TITLE_H, h - TITLE_H - PAD);
-        Track::right(w - 2.0, TITLE_H + 4.0, body - 8.0, room, tall - room, scroll.shown())
+        Track::right(w - 4.0, TITLE_H, body - 4.0, room, tall - room, scroll.shown())
     }
 }
 
@@ -548,7 +548,7 @@ impl App {
                 }
             }
         }
-        let bar = p.track().map(|t| (t, p.bar.hot()));
+        let bar = p.track().map(|t| (t, p.bar.grown()));
         match &p.view {
             View::Text { scroll, .. } => crate::glide::drawn("text", scroll.shown()),
             View::Page { turn, .. } => crate::glide::drawn("page", turn.shown()),
@@ -640,7 +640,7 @@ impl App {
                     r::pop_clip(dc);
                     let room = body.h - PAD;
                     if let Some((t, hot)) = &p.bar {
-                        paint_thumb(dc, t, *hot, look.fg, 1.0, 0.0)?;
+                        self.paint_scroll(dc, t, *hot, look.fg, 1.0, 0.0)?;
                     }
                     if *cut && scroll >= *th - room - 1.0 {
                         let t = crate::widgets::label(self.lang, "peekCut");

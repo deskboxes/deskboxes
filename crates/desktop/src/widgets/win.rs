@@ -24,7 +24,7 @@ pub const TILE: f32 = 8.0;
 /// The right edge of a list's scroll bar: on the frame, as everything else in the widget. (Not in the
 /// empty margin beside it.) `tiles`: it lies on their right side, inside them.
 pub fn bar_edge(rc: Rect, tiles: bool) -> f32 {
-    rc.w - if tiles { TILE + 2.0 } else { EDGE }
+    rc.w - if tiles { TILE + 4.0 } else { EDGE }
 }
 /// The room rows leave for it at their right while there is more than fits.
 pub const BAR_ROOM: f32 = 12.0;
