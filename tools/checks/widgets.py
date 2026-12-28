@@ -73,7 +73,7 @@ class App:
         s = {"language": "en", "update": {"auto": False}, "setup_offered": True, "welcomed": True, **(settings or {})}
         (self.prof / "settings.json").write_text(json.dumps(s), encoding="utf8")
         (self.prof / "layouts").mkdir()
-        m = {"boxes": list(boxes), "widgets": list(widgets), "loose": {}, "next_id": 100}
+        m = {"boxes": list(boxes), "widgets": list(widgets), "loose": {}, "next_id": 100, **({"look_v": 1} if s.get("look_v") else {})}
         (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
         env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
         self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched", *args], env)
@@ -493,6 +493,43 @@ def part_boxes():
         flat = lambda x: np.asarray(on.crop((x + 40, 74, x + 300, 174))).astype(float).std(axis=(0, 1)).max()
         assert flat(24) < 2, "shapes of the wallpaper show through Mica"
     im.save(OUT / "boxes.png")
+
+
+def part_titles():
+    """In a box's title the plus and the magnifier are as high as each other, and level with the tabs' names."""
+    cases = [("tabs", 3, {}), ("tabs, compact", 3, {"compact": True}), ("underlined", 3, {"tabStyle": "underline"}),
+             ("underlined, compact", 3, {"tabStyle": "underline", "compact": True}), ("stretched tabs", 3, {"tabFill": True}), ("one box", 1, {}), ("one box, compact", 1, {"compact": True})]
+
+    def box(id, x, y, n, look):
+        style = {"material": "Mica", "color": None, "opacity": 0.8, "blur": 80, "title_color": None, "tab_accent": None}
+        tabs = [{"id": id * 10 + i, "title": t, "items": [], "look": look} for i, t in enumerate(["None", "Moon", "Noon"][:n])]
+        return {"id": id, "rect": {"x": x, "y": y, "w": 380, "h": 120}, "style": style, "tabs": tabs, "active_tab": 0, "look": look}
+
+    at = [(24 + i % 2 * 400, 24 + i // 2 * 140) for i in range(len(cases))]
+    # (Not older boxes, which get a new look.)
+    a = App([], settings={"look_v": 1}, boxes=[box(i + 1, *at[i], n, look) for i, (_, n, look) in enumerate(cases)])
+    try:
+        time.sleep(2)
+        im = a.shot("titles")
+    finally:
+        a.close()
+    p = np.asarray(im).astype(int).max(axis=2)
+    high = {}
+    for (name, n, look), (x, y) in zip(cases, at):
+        lit = p[y + 3:y + (31 if look.get("compact") else 38), x + 8:x + 374] > 150
+        cols = np.where(lit.any(axis=0))[0]
+        parts = np.split(cols, np.where(np.diff(cols) > 7)[0] + 1)
+        mids = []
+        for c in parts:
+            rows = np.where(lit[:, c[0]:c[-1] + 1].any(axis=1))[0]
+            mids.append(float(rows[0] + rows[-1]) / 2 + 3.5)
+        names, icons = mids[:n], mids[n:]
+        print(f"  {name}: names {names}, plus and magnifier {icons}")
+        assert len(icons) == 2, f"{name}: {len(icons)} buttons seen"
+        assert icons[0] == icons[1], f"{name}: the plus and the magnifier are not level: {icons}"
+        assert abs(icons[0] - names[-1]) <= 1.5, f"{name}: the buttons are not level with the names: {icons[0]}, {names[-1]}"
+        high[name] = icons[0]
+    assert high["tabs, compact"] < high["tabs"] and high["underlined"] < high["tabs"] and high["one box, compact"] < high["one box"], f"the styles were not used: {high}"
 
 
 def part_plain():
