@@ -17,7 +17,7 @@ use std::time::Instant;
 /// A tile's height, and the gap around it.
 const TILE: (f32, f32) = (48.0, 4.0);
 /// What a device's icon stands on in the list.
-const SQUARE: f32 = 28.0;
+const SQUARE: f32 = 24.0;
 /// Where its name starts beside that.
 const NAME: f32 = EDGE + SQUARE + 12.0;
 /// How long a device takes to its new place and color.
@@ -598,14 +598,14 @@ mod tests {
     fn devices_fit_side_by_side_and_scroll_to_the_last() {
         let rc = Rect::new(0.0, 0.0, 344.0, 164.0);
         let mut w = Widget { kind: "bluetooth".into(), ..Default::default() };
-        // Three rows fit in the list, and four tiles.
+        // Four rows fit in the list, and four tiles.
         let end = |n: usize| *Plan::new(&w, rc, n).stops().last().unwrap();
-        assert!(end(3) == 0.0 && (end(4) - 100.0 / 3.0).abs() < 0.01);
+        assert!(end(4) == 0.0 && (end(5) - 28.0).abs() < 0.01);
         w.opts.insert("view".into(), "tiles".into());
         let p = Plan::new(&w, rc, 4);
-        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 328.0, 148.0));
+        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 332.0, 140.0));
         // One alone has all the width.
-        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 312.0);
+        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 320.0);
         let p = Plan::new(&w, rc, 7);
         assert_eq!(p.at(6).bottom() - p.stops().pop().unwrap(), p.view().bottom());
     }

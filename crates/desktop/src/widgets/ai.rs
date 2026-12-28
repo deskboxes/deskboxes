@@ -1043,7 +1043,7 @@ mod tests {
                 let body = win::content(rc);
                 for count in 1..=Service::ALL.len() {
                     let rows: Vec<Rect> = (0..count).map(|i| part(body, count, i, false, 4.0)).collect();
-                    assert!(rows[0].y >= HEADER && rows[count - 1].bottom() <= rc.h - 15.9);
+                    assert!(rows[0].y >= HEADER && rows[count - 1].bottom() <= rc.h - win::EDGE + 0.1);
                     assert!(rows.windows(2).all(|r| r[0].bottom() < r[1].y));
                     if w < 200.0 {
                         // (Three: the name with its number, and the bar.)
