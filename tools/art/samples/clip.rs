@@ -10,6 +10,6 @@ impl State {
         let windows = std::env::var("SystemRoot").unwrap_or_default();
         let apps = [format!("{windows}\\System32\\notepad.exe"), format!("{windows}\\explorer.exe")];
         let rows = all.into_iter().enumerate().map(|(i, content)| row_of(&Item { id: i as u64 + 1, thumb: Thumb::of(&content, None), plain: false, amount: content.amount(), content, pinned: i == 0, at: now_s() - 130 * i as u64, app: Some(app_info(&apps[i % 2], None)) })).collect();
-        State { snapshot: Snapshot { rows, message: None }, ..Default::default() }
+        State { snapshot: Snapshot { rows, message: None, copied: 0 }, ..Default::default() }
     }
 }

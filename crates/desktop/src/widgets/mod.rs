@@ -2583,7 +2583,11 @@ impl App {
                 WidgetUpdate::Kind("controls")
             }
             Got::Clipboard(gen, snapshot) => {
+                let copied = self.wid.clip.copied();
                 if !self.wid.clip.got(gen, snapshot) { return; }
+                if self.wid.clip.copied() > copied {
+                    self.clip_copied();
+                }
                 self.quick_changed();
                 WidgetUpdate::Kind("clipboard")
             }

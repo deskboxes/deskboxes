@@ -1128,6 +1128,8 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wClipFiles", "Files", "Pliki"),
     ("wClipPinned", "Pinned", "Przypięte"),
     ("wClipLink", "Link", "Link"),
+    ("wClipCopied", "Copied to clipboard", "Skopiowano do schowka"),
+    ("wClipCopiedShort", "Copied", "Skopiowano"),
     ("wClipAgeNow", "now", "teraz"),
     ("wClipAgeMinutes", "{n} min", "{n} min"),
     ("wClipAgeHours", "{n} h", "{n} godz."),

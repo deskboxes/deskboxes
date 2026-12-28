@@ -316,7 +316,12 @@ impl Row {
 pub(crate) struct Snapshot {
     pub rows: Vec<Row>,
     pub message: Option<&'static str>,
+    /// How often one of them was put on the clipboard again.
+    copied: u64,
 }
+
+/// `Snapshot::copied`, counted by the listener's thread.
+static COPIED: AtomicU64 = AtomicU64::new(0);
 
 enum Command {
     Restore(u64),
@@ -363,6 +368,8 @@ pub(super) struct State {
     /// Deskboxes ends: that nothing shows the history then says nothing.
     pub(super) ending: bool,
     snapshot: Snapshot,
+    /// The widget something was picked in last: it says so when that is on the clipboard.
+    picked: Option<u32>,
     /// What each widget shows of it (by its id; not there: all).
     shows: HashMap<u32, Show>,
     /// The rows' small pictures and the apps' icons on the graphics device.
@@ -416,6 +423,15 @@ impl State {
                 #[cfg(debug_assertions)]
                 if let Some(rows) = samples() {
                     self.snapshot.rows = rows;
+                    // (A pick is answered, but nothing is put on the clipboard.)
+                    std::thread::spawn(move || {
+                        while let Ok(c) = receive.recv() {
+                            if let Command::Restore(_) = c {
+                                let copied = COPIED.fetch_add(1, Ordering::Relaxed) + 1;
+                                post_widget(Got::Clipboard(gen, Snapshot { rows: samples().unwrap_or_default(), message: None, copied }));
+                            }
+                        }
+                    });
                     return (send, privacy);
                 }
                 let (writer, dir) = (self.writer.get_or_insert_default().clone(), dir.to_path_buf());
@@ -456,6 +472,10 @@ impl State {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    pub(super) fn copied(&self) -> u64 {
+        self.snapshot.copied
     }
 
     pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) -> bool {
@@ -849,7 +869,7 @@ fn trim(entries: &mut VecDeque<Item>, saved: bool) {
 
 fn publish(gen: u64, entries: &VecDeque<Item>, message: Option<&'static str>) {
     let rows = entries.iter().map(row_of).collect();
-    post_widget(Got::Clipboard(gen, Snapshot { rows, message }));
+    post_widget(Got::Clipboard(gen, Snapshot { rows, message, copied: COPIED.load(Ordering::Relaxed) }));
 }
 
 /// The history itself: in memory, and on disk when it is saved.
@@ -1026,6 +1046,8 @@ fn command(history: &mut History, action: Command, hwnd: HWND, formats: &Formats
                 history.changed();
                 if let Command::Paste(_, to) = action {
                     paste_into(HWND(to as *mut _));
+                } else {
+                    COPIED.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
@@ -1169,6 +1191,8 @@ impl Show {
     }
 }
 
+/// How long "Copied" is there.
+const TOAST_S: f32 = 2.2;
 /// Between two rows.
 const GAP: f32 = 4.0;
 /// A row's first line (where it is from, how much it is and how old), down to what was copied.
@@ -1627,11 +1651,15 @@ impl App {
         let action = match part {
             Part::Tool(2) => return self.clip_show_open(id),
             Part::Tool(i) if i >= SHOWS => return self.clip_show_picked(id, &(i - SHOWS).to_string()),
-            Part::Tool(1) => return self.quick_paste_open(None),
+            Part::Tool(1) => {
+                self.wid.clip.picked = Some(id);
+                return self.quick_paste_open(None);
+            }
             Part::Tool(0) => return self.clip_clear_ask(),
-            Part::Clip(id, false) if !self.clip_hidden() => {
+            Part::Clip(item, false) if !self.clip_hidden() => {
+                self.wid.clip.picked = Some(id);
                 self.clip_home();
-                Command::Restore(id)
+                Command::Restore(item)
             }
             Part::Clip(id, true) if !self.clip_hidden() => Command::Pin(id),
             _ => return,
@@ -1639,6 +1667,45 @@ impl App {
         if let Some((worker, _)) = &self.wid.clip.worker {
             let _ = worker.send(action);
         }
+    }
+
+    /// What was picked is on the clipboard now: the widget it was picked in says so.
+    pub(super) fn clip_copied(&mut self) {
+        if let Some(id) = self.wid.clip.picked.take() {
+            self.anim_start(id, "copied", TOAST_S);
+        }
+    }
+
+    /// "Copied", over the lower end of the list: up from below, for as long as the line under it says, and down.
+    fn paint_clip_copied(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        let part = self.anim_t(w.id, "copied");
+        if part >= 1.0 {
+            return Ok(());
+        }
+        let t = part * TOAST_S;
+        let (come, go) = (win::fast_out(t / 0.167), ((t - (TOAST_S - 0.15)) / 0.15).clamp(0.0, 1.0));
+        let (there, lower) = if self.moves(w) { (come * (1.0 - go), (1.0 - come) * 20.0 + go * go * 10.0) } else { (1.0, 0.0) };
+        if there <= 0.002 {
+            return Ok(());
+        }
+        let text = self.widget_label(if is_small(rc) { "wClipCopiedShort" } else { "wClipCopied" });
+        let wide = (self.win_width(text, Type::Body) + 52.0).ceil();
+        let at = Rect::new(((rc.w - wide) / 2.0).round(), rc.h - 12.0 - 36.0 + lower, wide, 36.0);
+        if there < 0.998 {
+            r::push_layer(dc, super::rf(at.inflate(20.0)), there)?;
+        }
+        let res = win::flyout(dc, at, 6.0, look.light).and_then(|on| {
+            if self.moves(w) {
+                super::gfx::round_clipped(dc, &self.gpu.factory, at, 6.0, || r::fill_rect(dc, super::rf(Rect::new(at.x, at.bottom() - 2.0, at.w * (1.0 - part), 2.0)), on.accent))?;
+            }
+            let cy = at.y + at.h / 2.0;
+            self.glyph(dc, "\u{E73E}", 14.0, at.x + 21.0, cy, on.accent)?;
+            self.win_text(dc, text, Type::Body, at.x + 38.0, cy, 0.0, wide, on.fg).map(|_| ())
+        });
+        if there < 0.998 {
+            r::pop_layer(dc);
+        }
+        res
     }
 
     /// The menu of what it shows, under its button.
@@ -1761,9 +1828,10 @@ impl App {
             self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }
         match self.clip_track(w, rc) {
-            Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0),
-            None => Ok(()),
+            Some(t) => crate::scrollbar::paint_thumb(dc, &t, self.bar_hot(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0)?,
+            None => {}
         }
+        self.paint_clip_copied(dc, w, rc, look)
     }
 }
 
