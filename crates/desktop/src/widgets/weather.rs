@@ -326,8 +326,8 @@ impl App {
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };
             if !self.weather_real(w) {
-                self.weather_place(dc, w, 20.0, (28.0, 14.0), rc.w - 40.0, look)?;
-                return self.win_empty(dc, Rect::new(0.0, 28.0, rc.w, rc.h - 28.0), &icons::NONE, t, t2, look);
+                self.weather_header(dc, w, rc, look)?;
+                return self.win_empty(dc, Rect::new(0.0, super::win::HEADER, rc.w, rc.h - super::win::HEADER), &icons::NONE, t, t2, look);
             }
             draw_place(30.0, rc.w - 50.0)?;
             text.draw(t, Face::Text, 14.0, 400, rc.w / 2.0, rc.h / 2.0 + 6.0, 0.5, rc.w - 24.0, look.fg2)?;
@@ -446,6 +446,10 @@ impl App {
         }
         // The next days: each one's picture, chance of rain and range on the week's scale.
         let days: Vec<&data::Day> = wx.days.iter().take(5).collect();
+        let lo = days.iter().map(|d| d.min).fold(f32::MAX, f32::min);
+        let hi = days.iter().map(|d| d.max).fold(f32::MIN, f32::max);
+        let f = units(w) == "f";
+        let c_of = |t: f32| if f { (t - 32.0) / 1.8 } else { t };
         let (bx0, bx1) = (p + 176.0, rc.w - p - 40.0);
         for (i, d) in days.iter().enumerate() {
             let y = 166.0 + i as f32 * 35.0;
@@ -466,26 +470,21 @@ impl App {
             text.draw(&deg(d.min), Face::Text, 14.0, 400, bx0 - 10.0, y + 21.0, 1.0, 40.0, look.fg2)?;
             text.draw(&deg(d.max), Face::Text, 14.0, 400, rc.w - p, y + 21.0, 1.0, 40.0, look.fg)?;
             // The range bar.
-            self.weather_range(dc, w, days.iter().copied(), d, Rect::new(bx0, y + 15.0, bx1 - bx0, 5.0), e, look)?;
+            let by = y + 15.0;
+            r::fill_round(dc, r::rect(bx0, by, bx1 - bx0, 5.0), 2.5, alpha(look.fg, 0.12))?;
+            let span = (hi - lo).max(1.0);
+            let (dmin, dmax) = (d.min.min(d.max), d.min.max(d.max));
+            let a = bx0 + (dmin - lo) / span * (bx1 - bx0);
+            let b = bx0 + (dmax - lo) / span * (bx1 - bx0);
+            let b = b.max(a + 5.0);
+            // (The bar grows out to its range as the row comes in.)
+            let b = a + (b - a) * e;
+            let br = Paint::linear(a, by, b, by, &[(0.0, temp_color(c_of(d.min))), (1.0, temp_color(c_of(d.max)))]);
+            gfx::fill_round_b(dc, Rect::new(a, by, b - a, 5.0), 2.5, &br)?;
             Ok(())
             })?;
         }
         Ok(())
-    }
-
-    /// Day `d`'s range in `bar`, on the scale of all of `days`. (It grows out to it as `e` goes to 1.)
-    #[allow(clippy::too_many_arguments)]
-    fn weather_range<'a>(&self, dc: &Dc, w: &Widget, days: impl Iterator<Item = &'a data::Day>, d: &data::Day, bar: Rect, e: f32, look: &Look) -> r::R<()> {
-        let (lo, hi) = days.fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d.min), hi.max(d.max)));
-        let f = units(w) == "f";
-        let c_of = |t: f32| if f { (t - 32.0) / 1.8 } else { t };
-        r::fill_round(dc, super::rf(bar), 2.5, alpha(look.fg, 0.12))?;
-        let span = (hi - lo).max(1.0);
-        let a = bar.x + (d.min.min(d.max) - lo) / span * bar.w;
-        let b = (bar.x + (d.min.max(d.max) - lo) / span * bar.w).max(a + 5.0);
-        let b = a + (b - a) * e;
-        let br = Paint::linear(a, bar.y, b, bar.y, &[(0.0, temp_color(c_of(d.min))), (1.0, temp_color(c_of(d.max)))]);
-        gfx::fill_round_b(dc, Rect::new(a, bar.y, b - a, bar.h), 2.5, &br)
     }
 
     /// A chance of rain: blue, but on a colored sky as the other quiet text.

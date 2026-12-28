@@ -807,6 +807,8 @@ impl App {
         if self.weather_card_colors(w) {
             lk.light = self.light;
             lk.fg = weather::card::text_color(self.light);
+            let (r, g, b) = accent_on(self.light);
+            lk.accent = rgba(r, g, b, 1.0);
             (lk.fg2, lk.fg3) = (gfx::alpha(lk.fg, 0.8), gfx::alpha(lk.fg, 0.6));
         }
         // Its own text and accent colors, when chosen.
