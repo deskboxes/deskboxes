@@ -3008,13 +3008,14 @@ impl App {
         }
     }
 
-    /// Settings › Widgets › Data sources: what is chosen, and the chosen stock source's key.
+    /// Settings › Widgets › Data sources: what is chosen, and whether there is a key for the stock source
+    /// (never the key itself).
     fn sources_json(&self) -> Value {
         let s = &self.settings.sources;
         json!({
             "weather": s.weather, "weatherUrl": s.weather_url,
             "weatherUrlOk": s.weather != "custom" || sources::custom_base(&s.weather_url).is_ok(),
-            "stocks": s.stocks, "key": sources::open_key(s.stocks_key()),
+            "stocks": s.stocks, "keySet": !s.stocks_key().is_empty(),
         })
     }
 

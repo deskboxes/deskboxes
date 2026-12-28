@@ -2121,11 +2121,20 @@ namespace dbx
                     x += L"<InfoBar IsOpen=\"True\" IsClosable=\"False\" Severity=\"Warning\" Message=\"" + Str(L"wSrcUrlBad") + L"\"/>";
             }
             x += Card(L"&#xE9D2;", Str(L"wSrcStocks"), Str(st == L"twelvedata" ? L"wSrcTwelveDesc" : st == L"finnhub" ? L"wSrcFinnhubDesc" : st == L"yahoo" ? L"wSrcYahooDesc" : L"wSrcNoneDesc"),
+        // A key is typed in here and never shown again, as the token of the GitHub widget.
+        std::wstring KeyField()
+        {
+            return L"<StackPanel Spacing=\"6\" HorizontalAlignment=\"Right\"><PasswordBox x:Name=\"SrcKey\" PasswordRevealMode=\"Hidden\" MaxLength=\"512\" Width=\"" + std::to_wstring(kCtlW) +
+                   L"\" PlaceholderText=\"" + Str(L"wSrcKeyHint") + L"\" AutomationProperties.Name=\"" + Str(L"wSrcKey") + L"\"/>" + Btn(L"SrcKeySave", Str(L"wSrcKeySave"), false) + L"</StackPanel>";
+        }
+
                       Combo(L"SrcStocks", st, { { L"", Str(L"wSrcNone") }, { L"twelvedata", L"Twelve Data" }, { L"finnhub", L"Finnhub" }, { L"yahoo", L"Yahoo Finance" } }));
             {
                 bool td = st == L"twelvedata", keyed = td || st == L"finnhub";
                 Need need(!keyed, NeedPick(L"wSrcStocks", Either(L"Twelve Data", L"Finnhub")));
-                x += Card(L"&#xE8D7;", Str(L"wSrcKey"), keyed ? Str(td ? L"wSrcKeyTwelve" : L"wSrcKeyFinnhub") : std::wstring(), TextField(L"SrcKey", Esc(std::wstring(s.GetNamedString(L"key", L"").c_str())), Str(L"wSrcKeyHint")));
+                x += Card(L"&#xE8D7;", Str(L"wSrcKey"), keyed ? Str(td ? L"wSrcKeyTwelve" : L"wSrcKeyFinnhub") : std::wstring(), KeyField());
+                if (keyed && s.GetNamedBoolean(L"keySet", false))
+                    x += Card(L"&#xE73E;", Str(L"wSrcKeySaved"), L"", Btn(L"SrcKeyRemove", Str(L"wSrcKeyRemove")));
                 if (keyed) x += Card(L"", Str(L"wSrcGetKey"), Str(L"wSrcGetKeyDesc"),
                           std::wstring(L"<HyperlinkButton AutomationProperties.Name=\"") + Str(L"wSrcGetKey") + L": " + (td ? L"twelvedata.com" : L"finnhub.io") + L"\" Content=\"" + (td ? L"twelvedata.com" : L"finnhub.io") + L"\" NavigateUri=\"" + (td ? L"https://twelvedata.com/register" : L"https://finnhub.io/register") + L"\"/>");
             }
@@ -4568,6 +4577,26 @@ namespace dbx
         }
 
         bool Animates() { return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled(); }
+        // A field for a key or a token with its Save button: what was typed goes to `send` and is gone from the window.
+        void WireSecret(mux::FrameworkElement const& root, const std::wstring& name, const std::wstring& button, std::function<void(winrt::hstring const&)> send)
+        {
+            auto field = Find<muxc::PasswordBox>(root, name);
+            auto save = Find<muxc::Button>(root, button);
+            if (!field || !save) return;
+            field.PasswordChanged([weak = winrt::make_weak(save)](auto&& sender, auto&&)
+            {
+                if (auto b = weak.get()) b.IsEnabled(!sender.template as<muxc::PasswordBox>().Password().empty());
+            });
+            save.Click(Here([send, weak = winrt::make_weak(field)](auto&&, auto&&)
+            {
+                auto f = weak.get();
+                if (!f) return;
+                auto typed = f.Password();
+                f.Password(L"");
+                if (!typed.empty()) send(typed);
+            }));
+        }
+
 
         // One value of `of` to `to` in `ms`, by way of `key` (value, ms) if given.
         void Moves(mux::Media::Animation::Storyboard const& s, mux::DependencyObject const& of, const wchar_t* what, double to, double ms, bool eased, std::pair<double, double> key = { 0, 0 })
@@ -6732,25 +6761,7 @@ namespace dbx
             OnToggle(root, p + L"AiAntigravity", L"widget", L"opt.aiAntigravity", id);
             OnConfirm(root, p + L"ClearClipboard", L"askClearClip", L"askClearClipBody", L"okClear", nullptr, [id] { Send(L"widget", id, L"clearClipboard", JsonValue::CreateBooleanValue(true), false); });
             OnClick(root, p + L"GithubRemove", L"widget", id, L"clearGithubToken");
-            if (auto password = Find<muxc::PasswordBox>(root, p + L"GithubPassword"))
-            {
-                auto save = Find<muxc::Button>(root, p + L"GithubSave");
-                if (save)
-                password.PasswordChanged([weak = winrt::make_weak(save)](auto&& sender, auto&&)
-                {
-                    if (auto b = weak.get()) b.IsEnabled(!sender.template as<muxc::PasswordBox>().Password().empty());
-                });
-                if (save)
-                save.Click(Here([id, weak = winrt::make_weak(password)](auto&&, auto&&)
-                {
-                    auto field = weak.get();
-                    if (!field) return;
-                    auto token = field.Password();
-                    field.Password(L"");
-                    if (!token.empty())
-                        Send(L"widgetSecret", id, L"githubToken", JsonValue::CreateStringValue(token), false);
-                }));
-            }
+            WireSecret(root, p + L"GithubPassword", p + L"GithubSave", [id](winrt::hstring const& token) { Send(L"widgetSecret", id, L"githubToken", JsonValue::CreateStringValue(token), false); });
             OnToggle(root, p + L"Side", L"widget", L"toSidebar", id);
             OnText(root, p + L"TodoTitle", L"widget", id, L"opt.title");
             OnText(root, p + L"Symbols", L"widget", id, L"symbols");
@@ -6778,7 +6789,9 @@ namespace dbx
             OnCombo(root, L"SrcWeather", [](std::wstring v) { Send(L"sources", 0, L"weather", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"SrcStocks", [](std::wstring v) { Send(L"sources", 0, L"stocks", JsonValue::CreateStringValue(v)); });
             OnText(root, L"SrcWeatherUrl", L"sources", 0, L"weatherUrl");
-            OnText(root, L"SrcKey", L"sources", 0, L"key");
+            WireSecret(root, L"SrcKey", L"SrcKeySave", [](winrt::hstring const& key) { Send(L"sources", 0, L"key", JsonValue::CreateStringValue(key), false); });
+            if (auto b = Find<muxc::Button>(root, L"SrcKeyRemove"))
+                b.Click(Here([](auto&&, auto&&) { Send(L"sources", 0, L"key", JsonValue::CreateStringValue(L""), false); }));
             OnToggle(root, L"WidgetMatchBoxes", L"widget", L"matchBoxes");
             WireColor(root, L"WidgetIconColor", [] { return g.data.GetNamedObject(L"widgets", JsonObject()); }, L"iconColor", [](std::wstring v) { Send(L"widget", 0, L"iconColor", JsonValue::CreateStringValue(v)); });
             OnToggle(root, L"WidgetAccentGlass", L"widget", L"accentGlass");

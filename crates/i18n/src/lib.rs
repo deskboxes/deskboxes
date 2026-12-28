@@ -2084,6 +2084,9 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wNoteHint", s(
             "Click a note to edit it. Select text to format it. Start a line with #, - or [ ] and a space to make a heading, bullet or checkbox.",
             "Kliknij notatkę, aby ją edytować. Zaznacz tekst, aby go sformatować. Zacznij wiersz od #, - lub [ ] i spacji, aby dodać nagłówek, punkt lub pole wyboru."
+        ("wSrcKeySave", s("Save key", "Zapisz klucz")),
+        ("wSrcKeySaved", s("Key saved", "Klucz zapisany")),
+        ("wSrcKeyRemove", s("Remove key", "Usuń klucz")),
         )),
         ("wNoteTitle", s("Title", "Tytuł")),
         ("wNoteTitleDesc", s("You can also click the title on the note", "Możesz też kliknąć tytuł na notatce")),
