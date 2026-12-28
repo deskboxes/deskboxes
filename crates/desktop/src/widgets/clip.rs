@@ -1652,8 +1652,7 @@ impl App {
                 ("github", 0) => "wRefresh",
                 ("controls", 2) => "wBack",
                 ("controls", _) => return self.controls_tip(part).map(|key| self.widget_label(key)),
-                // (All of the AI widget: a click anywhere asks again.)
-                ("ai", _) => return None,
+                ("ai", 2) => "wRefresh",
                 (kind, k) => {
                     debug_assert!(false, "{kind}: button {k} has no tooltip");
                     return None;

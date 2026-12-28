@@ -721,7 +721,7 @@ impl App {
         if !Service::ALL.iter().any(|s| s.wanted(w)) {
             return vec![(self.win_ask_places(win::under_header(rc), self.widget_label("wAiOff"), self.widget_label("wOpenSettings")).3, Part::Setup)];
         }
-        vec![(rc, Part::Tool(2))]
+        vec![(win::head_button(rc, 0), Part::Tool(2))]
     }
 
     pub(super) fn ai_click(&mut self, w: &Widget, part: Part) {
@@ -746,12 +746,7 @@ impl App {
             return self.paint_ai_none(dc, w, under, look);
         }
 
-        // The entire tile refreshes on click. Hint at that action on hover.
-        let hot = self.widget_hot(w.id, Part::Tool(2));
-        let show = hot.max(1.0 - super::ease_in_out(self.anim_t(w.id, "refresh")));
-        if show > 0.0 {
-            self.widget_refresh(dc, w.id, button, 0.0, &Look { fg: gfx::alpha(look.fg, show), ..look.clone() })?;
-        }
+        self.widget_refresh(dc, w.id, button, self.widget_hot(w.id, Part::Tool(2)), look)?;
 
         let now_ms = now_epoch_ms();
         let (body, count) = (win::content(rc), services.len());
