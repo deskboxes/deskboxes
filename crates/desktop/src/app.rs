@@ -802,6 +802,8 @@ pub struct App {
     pub others_anim: bool,
     /// Something but widgets moving by themselves animated on them.
     pub others_other: bool,
+    /// The monitors of the other screens where something moves.
+    pub others_on: Vec<isize>,
     /// The screens as last found (a display change that keeps them changes nothing).
     pub screens_sig: String,
     /// How often in a row not every screen could be made (`App::rebuild_screens`).
@@ -1879,6 +1881,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         others_dirty: true,
         others_anim: false,
         others_other: false,
+        others_on: vec![],
         screens_sig: crate::screens::signature(&monitors),
         screens_tries: 0,
         fixture_screens,

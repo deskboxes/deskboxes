@@ -603,14 +603,10 @@ impl App {
         self.views.covers.fx.get_mut().trim_covers(cover_tick);
         self.release_faded_photos(t);
         let widgets_only = !self.moved.other && !self.moved.marks && !self.undo_bar_sliding() && !self.others_other && matches!(self.drag, Drag::None) && !self.widget_held();
-        let weather = self.weather_animating();
-        let pace = if widgets_only {
-            crate::anim::Pace::widgets(weather, self.widget_animation_monitor())
-        } else {
-            crate::anim::Pace::Interactive
-        };
-        crate::anim::run(mine || others, pace);
-        self.note_long_animation((mine || others) && !(widgets_only && (weather || self.lyrics_sing())), mine);
+        // (At the pace of the screen it is on: of several, the fastest.)
+        let on = mine.then(|| crate::anim::monitor_of(self.hwnd)).into_iter().chain(self.others_on.iter().copied().filter(|_| others));
+        crate::anim::run(mine || others, crate::anim::fastest(on).unwrap_or(0));
+        self.note_long_animation((mine || others) && !(widgets_only && (self.widgets_live() || self.lyrics_sing())), mine);
         // (Widgets moving by themselves are not in its tree. Nor is it made for every frame of what
         // glides or is dragged: when that is where it goes.)
         self.uia_due |= full || self.moved.other;
@@ -618,6 +614,7 @@ impl App {
             self.uia_due = false;
             crate::uia::update(self);
         }
+        self.note_frame(t);
         if self.args.stats_out.is_some() && self.frame_times.len() < 100_000 {
             self.frame_times.push(t.elapsed().as_secs_f32() * 1000.0);
             if let Some((at, _)) = self.input_at.take() {
@@ -626,6 +623,22 @@ impl App {
         } else {
             self.input_at = None;
         }
+    }
+
+    /// (Tests: `DBX_FRAME_TIMES` = a file: when each frame began, how long it took, both in ms, and what
+    /// moved in it. tools/checks/rate.py reads it.)
+    fn note_frame(&self, began: Instant) {
+        #[cfg(debug_assertions)]
+        {
+            use std::io::Write;
+            static OUT: std::sync::OnceLock<Option<(std::fs::File, Instant)>> = std::sync::OnceLock::new();
+            let out = OUT.get_or_init(|| std::env::var_os("DBX_FRAME_TIMES").and_then(|p| std::fs::File::create(p).ok()).map(|f| (f, began)));
+            if let Some((mut f, start)) = out.as_ref().map(|(f, s)| (f, *s)) {
+                let _ = writeln!(f, "{:.3} {:.3} {}", began.duration_since(start).as_secs_f64() * 1000.0, began.elapsed().as_secs_f64() * 1000.0, self.widgets_moving_names());
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = began;
     }
 
     /// Frames at the refresh rate for half a minute on end are a stuck animation (a screen's held
@@ -726,7 +739,7 @@ impl App {
             let list = r::List::new(&rdc, w, h, |dc| self.paint_frame(dc));
             self.items_drawn.get_mut().making = false;
             res = list.and_then(|l| surf.show(&self.gpu, self.scale, l)).map(Some);
-        } else if self.args.check_frames && !self.weather_animating() && begun.widgets.is_empty() && self.widgets_moving().is_empty() && !begun.undo_bar && self.appearing.is_empty() {
+        } else if self.args.check_frames && !self.widgets_live() && begun.widgets.is_empty() && self.widgets_moving().is_empty() && !begun.undo_bar && self.appearing.is_empty() {
             // (Tests: what was made again alone, against all of the frame made again. Not what goes
             // with the clock: it has gone on meanwhile.)
             let (rdc, (w, h)) = (self.gpu.rdc.clone(), self.size_dip);

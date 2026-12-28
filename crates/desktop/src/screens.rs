@@ -400,7 +400,7 @@ impl App {
         if !self.multi_screen() {
             return false;
         }
-        let (mut anim, mut other) = (false, false);
+        let (mut anim, mut other, mut on) = (false, false, vec![]);
         let cur = self.cur;
         // (Only the screen in use shows what is being moved or previewed there.)
         let preview = self.preview_loose.take();
@@ -409,7 +409,10 @@ impl App {
             // (Only the screen in use holds an edge: its timer would never run here.)
             self.pages.edge = None;
             self.paint_inactive = true;
-            anim |= self.draw_screen_only(full, damage);
+            if self.draw_screen_only(full, damage) {
+                anim = true;
+                on.push(crate::anim::monitor_of(self.hwnd));
+            }
             other |= self.moved.other || self.moved.marks;
             self.paint_inactive = false;
             // (A frame that could not be drawn is drawn again next time.)
@@ -420,6 +423,7 @@ impl App {
         self.use_screen(cur);
         self.preview_loose = preview;
         self.others_other = other;
+        self.others_on = on;
         anim
     }
 

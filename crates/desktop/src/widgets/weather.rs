@@ -73,9 +73,6 @@ pub fn units(w: &Widget) -> &'static str {
 pub const IN_S: f32 = 1.0;
 const DAILY_TOP: f32 = 163.0;
 
-/// How far apart a calm sky's frames are (5 a second; see `weather_rushes`).
-pub const CALM_MS: u64 = 200;
-
 /// Seconds on a clock that only the effects read (wrapping each hour, which no one sees).
 fn fx_time() -> f32 {
     #[cfg(all(debug_assertions, feature = "settings-art"))]
@@ -286,14 +283,6 @@ impl App {
         w.kind == "weather" && bg_of(w) != Bg::None && self.moves(w) && self.weather_of(w).0.is_some()
             // (Microsoft's plays while it is pointed at. The effects are the realistic sky's.)
             && (self.weather_real(w) && on(w, "effects", true) || colors(w) && self.wid.hover.current.is_some_and(|(id, _)| id == w.id) && self.weather_art_moves(w))
-    }
-
-    /// Whether its weather needs every frame of the display (rain, snow, a storm falling).
-    /// Calm skies (sun, stars, drifting clouds) move under a pixel a second: a few frames a
-    /// second are enough, `CALM_MS` apart.
-    pub(super) fn weather_rushes(&self, w: &Widget) -> bool {
-        let Some(wx) = self.weather_of(w).0 else { return false };
-        !self.weather_real(w) || matches!(sky(Self::sky_of(w, wx).0), Sky::Drizzle | Sky::Rain | Sky::Snow | Sky::Storm)
     }
 
     pub(super) fn weather_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {

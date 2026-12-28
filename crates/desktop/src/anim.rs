@@ -4,8 +4,8 @@
 //! at once: the thread then keeps its own, slow time (`Paced`).
 
 use crate::events::WM_APP_DRAW;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -18,16 +18,10 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 /// A frame is posted and not drawn yet (shared with `App::invalidate`).
 pub static PENDING: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
-/// Cached refresh rate (Hz) of the primary monitor (refreshed on `WM_DISPLAYCHANGE`).
-static PRIMARY_HZ: AtomicU32 = AtomicU32::new(0);
-/// Fastest monitor with visible weather, or zero to use the primary monitor.
-static WEATHER_MONITOR: AtomicIsize = AtomicIsize::new(0);
-/// Refresh rate (Hz) of `WEATHER_MONITOR`.
-static WEATHER_HZ: AtomicU32 = AtomicU32::new(0);
-/// Interactive/non-widget animations are running (never throttle to a slower weather monitor).
-static INTERACTIVE: AtomicBool = AtomicBool::new(false);
-/// Interactive widget transitions follow the display where the user started them.
-static WIDGET_MONITOR: AtomicIsize = AtomicIsize::new(0);
+/// The monitor what moves on the desktop is on (0: the primary one).
+static MONITOR: AtomicIsize = AtomicIsize::new(0);
+/// The refresh rates of the monitors, until the display changes: (monitor, Hz).
+static RATES: Mutex<Vec<(isize, u32)>> = Mutex::new(Vec::new());
 /// The native editor is a separate window. Wake it on vblank without also
 /// requesting a desktop redraw, and keep at most one editor frame queued.
 static EDITOR_MONITOR: AtomicIsize = AtomicIsize::new(0);
@@ -38,8 +32,6 @@ static PANE_PENDING: AtomicBool = AtomicBool::new(false);
 /// Whose frame it is (wParam of `WM_APP_DRAW`; 0: the desktop's).
 pub const EDITOR: usize = 1;
 pub const PANE: usize = 2;
-/// Only widgets moving each by itself run: 60 to 100 frames a second will do.
-static EASY: AtomicBool = AtomicBool::new(false);
 /// Frames asked for so far (queued or not): tells whether handling an input asked for one.
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
@@ -181,6 +173,26 @@ fn clock_needed() -> bool {
     ON.load(Ordering::Acquire) || EDITOR_MONITOR.load(Ordering::Acquire) != 0 || PANE_MONITOR.load(Ordering::Acquire) != 0
 }
 
+/// Screens with a dynamic refresh rate (Windows 11, laptops mostly) go at their slower one until asked:
+/// their faster one for as long as something moves. (Not in Windows 10, so not linked to.)
+fn boost(is: &mut bool, on: bool) {
+    use windows::core::{s, w, BOOL, HRESULT};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    type Boost = unsafe extern "system" fn(BOOL) -> HRESULT;
+    static BOOST: OnceLock<Option<Boost>> = OnceLock::new();
+    if *is == on {
+        return;
+    }
+    *is = on;
+    let f = BOOST.get_or_init(|| unsafe {
+        let p = GetProcAddress(LoadLibraryW(w!("dcomp.dll")).ok()?, s!("DCompositionBoostCompositorClock"))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Boost>(p))
+    });
+    if let Some(f) = f {
+        let _ = unsafe { f(on.into()) };
+    }
+}
+
 pub fn start(target: HWND) {
     TARGET.store(target.0 as isize, Ordering::Relaxed);
     let t = std::thread::Builder::new()
@@ -188,30 +200,19 @@ pub fn start(target: HWND) {
         .spawn(|| {
             let mut monitor = 0;
             let mut out = output(monitor);
-            let mut last = std::time::Instant::now();
+            let mut boosted = false;
             let mut paced = Paced::default();
-            let mut looked = last;
+            let mut looked = std::time::Instant::now();
             loop {
                 while !clock_needed() || crate::seen::display_off() {
+                    boost(&mut boosted, false);
                     std::thread::park();
                 }
-                let wanted = {
-                    let widget = WIDGET_MONITOR.load(Ordering::Relaxed);
-                    let wm = WEATHER_MONITOR.load(Ordering::Relaxed);
-                    let editor = EDITOR_MONITOR.load(Ordering::Acquire);
-                    let pane = PANE_MONITOR.load(Ordering::Acquire);
-                    if editor != 0 {
-                        editor
-                    } else if pane != 0 {
-                        pane
-                    } else if widget != 0 {
-                        widget
-                    } else if wm == 0 || (INTERACTIVE.load(Ordering::Relaxed) && WEATHER_HZ.load(Ordering::Relaxed) < primary_hz()) {
-                        0
-                    } else {
-                        wm
-                    }
-                };
+                boost(&mut boosted, true);
+                // (Something can move on several at once: the pace of the fastest.)
+                let on = |m: &AtomicIsize| Some(m.load(Ordering::Acquire)).filter(|m| *m != 0);
+                let desktop = ON.load(Ordering::Acquire).then(|| MONITOR.load(Ordering::Relaxed));
+                let wanted = fastest([on(&EDITOR_MONITOR), on(&PANE_MONITOR), desktop].into_iter().flatten()).unwrap_or(0);
                 if monitor != wanted {
                     // The primary display may also be named by its handle. Reuse its DXGI
                     // output when a widget starts or stops on that same display.
@@ -241,9 +242,8 @@ pub fn start(target: HWND) {
                         }
                     }
                 }
-                // (Easy: every other one at 120 or 144 Hz, every third at 240.)
-                if ON.load(Ordering::Acquire) && !(EASY.load(Ordering::Relaxed) && last.elapsed() < EASY_FRAME) {
-                    last = std::time::Instant::now();
+                // (Every one: nothing that moves is drawn less often than the screen shows it.)
+                if ON.load(Ordering::Acquire) {
                     post_frame();
                 }
             }
@@ -257,12 +257,8 @@ pub fn set(on: bool) {
     if on {
         want_full();
     }
-    run(on, Pace::Interactive);
+    switch(on);
 }
-
-/// The least time between two frames of nothing but widgets moving by themselves (every other
-/// one at 120 or 144 Hz; 15.5 ms was tried and made slow zooms step at 48 Hz on 144 Hz screens).
-const EASY_FRAME: std::time::Duration = std::time::Duration::from_micros(9_500);
 
 /// Notify the frame clock when the display turns off or on again.
 pub fn on_display_power(off: bool) {
@@ -273,38 +269,18 @@ pub fn on_display_power(off: bool) {
     }
 }
 
-/// Invalidate cached monitor refresh rate after display mode changes.
+/// The display changed: its refresh rates are asked for again.
 pub fn refresh_display() {
-    PRIMARY_HZ.store(0, Ordering::Relaxed);
+    RATES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Pace {
-    Interactive,
-    Background,
-    Weather,
-    Widget(isize),
+/// Frames at the refresh rate of `monitor` for as long as anything moves there, whatever it is.
+pub fn run(on: bool, monitor: isize) {
+    MONITOR.store(monitor, Ordering::Relaxed);
+    switch(on);
 }
 
-impl Pace {
-    pub fn widgets(weather: bool, widget: Option<isize>) -> Self {
-        match widget {
-            Some(monitor) => Self::Widget(monitor),
-            None if weather => Self::Weather,
-            None => Self::Background,
-        }
-    }
-
-    fn throttled(&self) -> bool {
-        matches!(self, Self::Background)
-    }
-}
-
-/// Keep frames coming while anything moves. Only background widgets may skip refreshes.
-pub fn run(on: bool, pace: Pace) {
-    EASY.store(pace.throttled(), Ordering::Relaxed);
-    INTERACTIVE.store(pace == Pace::Interactive, Ordering::Relaxed);
-    WIDGET_MONITOR.store(if let Pace::Widget(monitor) = pace { monitor } else { 0 }, Ordering::Relaxed);
+fn switch(on: bool) {
     let on = on && !STOPPED.load(Ordering::Acquire);
     let was = ON.swap(on, Ordering::AcqRel);
     if on && !was {
@@ -335,29 +311,30 @@ fn monitor_hz(mon: HMONITOR) -> u32 {
     }
 }
 
-fn primary_hz() -> u32 {
-    let cached = PRIMARY_HZ.load(Ordering::Relaxed);
-    if cached != 0 {
-        return cached;
+fn rate_of(monitor: isize) -> u32 {
+    let mut rates = RATES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, hz)) = rates.iter().find(|r| r.0 == monitor) {
+        return *hz;
     }
-    let hz = monitor_hz(output_monitor(0)).max(60);
-    PRIMARY_HZ.store(hz, Ordering::Relaxed);
+    let hz = monitor_hz(output_monitor(monitor));
+    rates.push((monitor, hz));
     hz
+}
+
+/// The one of `monitors` with the highest refresh rate, the first of equals.
+pub fn fastest(monitors: impl Iterator<Item = isize>) -> Option<isize> {
+    let mut best: Option<(u32, isize)> = None;
+    for m in monitors {
+        let hz = rate_of(m);
+        if best.is_none_or(|b| hz > b.0) {
+            best = Some((hz, m));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 pub fn monitor_of(hwnd: HWND) -> isize {
     unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize }
-}
-
-/// Sampled when widget visibility is checked, never on the drawing hot path.
-pub fn display_clock(hwnd: HWND) -> (u32, isize) {
-    let mon = monitor_of(hwnd);
-    (monitor_hz(HMONITOR(mon as _)), mon)
-}
-
-pub fn weather_monitor(clock: (u32, isize)) {
-    WEATHER_HZ.store(clock.0, Ordering::Relaxed);
-    WEATHER_MONITOR.store(clock.1, Ordering::Relaxed);
 }
 
 fn output_monitor(monitor: isize) -> HMONITOR {
@@ -426,15 +403,12 @@ mod tests {
     }
 
     #[test]
-    fn interactive_widget_follows_its_display_even_with_weather() {
-        for weather in [false, true] {
-            let pace = Pace::widgets(weather, Some(2));
-            assert_eq!(pace, Pace::Widget(2));
-            assert!(!pace.throttled());
-        }
-        assert!(Pace::widgets(false, None).throttled());
-        assert_eq!(Pace::widgets(true, None), Pace::Weather);
-        assert!(!Pace::widgets(true, None).throttled());
+    fn the_fastest_screen_sets_the_pace() {
+        *RATES.lock().unwrap() = vec![(11, 60), (12, 144), (13, 144)];
+        assert_eq!(fastest([11, 12, 13].into_iter()), Some(12));
+        assert_eq!(fastest([11].into_iter()), Some(11));
+        assert_eq!(fastest([].into_iter()), None);
+        refresh_display();
     }
 
     #[test]

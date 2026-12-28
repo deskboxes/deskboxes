@@ -247,11 +247,9 @@ pub struct Photos {
     pub prev_k: f32,
 }
 
-/// Only interactions request every refresh of the initiating monitor.
 struct WidgetAnim {
     start: Instant,
     seconds: f32,
-    monitor: Option<isize>,
 }
 
 impl WidgetAnim {
@@ -280,10 +278,9 @@ pub struct WidState {
     /// Widgets whose movement waits, nobody seeing it (the screen's number, theirs): as
     /// `widget_due_all` found it last.
     unseen: std::collections::HashSet<(usize, u32)>,
-    /// When each moving picture went on last (keyed by screen and widget id).
-    stepped: HashMap<(usize, u32), Instant>,
-    /// Weather drawn on each vblank, keyed by screen as a sidebar may show on several.
-    weather_frames: std::collections::HashSet<(usize, u32)>,
+    /// Widgets that always move and can be seen, drawn in every frame: keyed by screen, as a sidebar may
+    /// show on several.
+    live_frames: std::collections::HashSet<(usize, u32)>,
     weather_clouds: RefCell<[Option<r::Bitmap>; 12]>,
     weather_exposure: RefCell<HashMap<u32, (u64, r::Bitmap)>>,
     weather_snow: RefCell<weather::SnowCache>,
@@ -961,22 +958,13 @@ impl App {
 
     /// Starts (again) animation `what` of widget `id`, `dur` seconds long.
     pub(super) fn anim_start(&self, id: u32, what: &'static str, dur: f32) {
-        let monitor = matches!(what, "cal" | "cal_today" | "hover" | "scroll" | "meter" | "check" | "gap" | "edit" | "edit_exit" | "refresh" | "outputs")
-            .then(|| crate::anim::monitor_of(self.hwnd));
-        self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur, monitor });
+        self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds: dur });
         crate::anim::request_frame();
     }
 
     /// The reply handler requests a partial frame after all affected widgets are known.
     fn reply_animation(&self, id: u32, what: &'static str, seconds: f32) {
-        self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds, monitor: None });
-    }
-
-    /// If multiple displays are moving, follow the last interaction.
-    pub(crate) fn widget_animation_monitor(&self) -> Option<isize> {
-        let now = Instant::now();
-        self.wid.anims.borrow().values().filter(|a| a.monitor.is_some() && a.running(now))
-            .max_by_key(|a| a.start).and_then(|a| a.monitor)
+        self.wid.anims.borrow_mut().insert((id, what), WidgetAnim { start: Instant::now(), seconds });
     }
 
     /// How far along (0…1) animation `what` of widget `id` is: 1 when it isn't running.
@@ -1008,12 +996,21 @@ impl App {
         self.wid.anims.borrow().iter().any(|((i, _), a)| *i == id && a.running(now))
     }
 
+    /// (Tests: the animations of widgets that run now, by name.)
+    #[cfg(debug_assertions)]
+    pub fn widgets_moving_names(&self) -> String {
+        let now = Instant::now();
+        let mut names: Vec<_> = self.wid.anims.borrow().iter().filter(|(_, a)| a.running(now)).map(|((_, n), _)| *n).collect();
+        names.sort_unstable();
+        names.join(",")
+    }
+
     /// This screen's widgets that move now, each only itself.
     pub fn widgets_moving(&self) -> Vec<u32> {
         let flashing = self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
         self.drawn_widgets()
             .filter(|w| {
-                self.wid.weather_frames.contains(&(self.cur, w.id))
+                self.wid.live_frames.contains(&(self.cur, w.id))
                     || self.anim_running(w.id)
                     || (flashing && w.kind == "stocks")
                     || (w.kind == "clock" && ((self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w))))
@@ -2117,7 +2114,7 @@ impl App {
 
     /// Windows came or went over the desktop: what moves is seen now, or not any more.
     pub fn widgets_look(&mut self) {
-        if self.weather_animating() || !self.wid.stepped.is_empty() || !self.wid.unseen.is_empty() {
+        if self.widgets_live() || !self.wid.unseen.is_empty() {
             self.widget_due_all(true);
             if !self.wid.damage.is_empty() {
                 crate::anim::request_widgets();
@@ -2125,8 +2122,9 @@ impl App {
         }
     }
 
-    pub fn weather_animating(&self) -> bool {
-        !self.wid.weather_frames.is_empty()
+    /// Whether a widget that always moves (a sky, a slow zoom) can be seen.
+    pub fn widgets_live(&self) -> bool {
+        !self.wid.live_frames.is_empty()
     }
 
     /// `T_WIDGET`: what is due; only the widgets the time moved on for are drawn again.
@@ -2156,11 +2154,8 @@ impl App {
             services.add(w);
         }
         let (mut any, mut secs, mut media, mut sings) = (false, false, false, false);
-        // How soon the moving pictures go on, on any screen that shows some.
-        let mut step: Option<u64> = None;
         let mut photo_due: Option<Instant> = None;
-        let mut weather_frames = std::collections::HashSet::new();
-        let mut weather_output = (0, 0);
+        let mut live_frames = std::collections::HashSet::new();
         let mut visit = |a: &mut App| {
             if all || second || a.photos_next().is_some_and(|t| now >= t) {
                 a.widget_due();
@@ -2175,27 +2170,19 @@ impl App {
             let each: Vec<u32> = a.shown_widgets().filter(|w| drawn.contains(&w.id)).filter(|w| {
                 (w.kind == "clock" && on(w, "seconds", analog(w))) || w.kind == "system" || (running && w.kind == "media" && on(w, "progress", true))
             }).map(|w| w.id).collect();
-            // Timer-driven pictures. Weather follows the display clock instead.
-            let pace = |w: &Widget| match w.kind.as_str() {
-                "photos" if w.opt("transition") == "kenburns" && a.moves(w) => Some(66),
-                "weather" if a.weather_lives(w) && !a.weather_rushes(w) => Some(weather::CALM_MS),
-                _ => None,
-            };
-            let moving: Vec<(u32, u64)> = a.shown_widgets().filter(|w| drawn.contains(&w.id)).filter_map(|w| pace(w).map(|ms| (w.id, ms))).collect();
             // Whether they, and a clock moving with each second, can be seen: each second.
             if all || second {
-                let weather: Vec<_> = a.shown_widgets().filter(|w| a.weather_lives(w) && a.weather_rushes(w)).map(|w| w.id).collect();
-                secs |= !weather.is_empty();
+                // (What always moves: a sky, a photo that zooms slowly.)
+                let lives: Vec<_> = a.shown_widgets().filter(|w| a.weather_lives(w) || w.kind == "photos" && w.opt("transition") == "kenburns" && a.moves(w)).map(|w| w.id).collect();
+                secs |= !lives.is_empty();
                 let look: Vec<(u32, Rect)> = a
                     .shown_widgets()
-                    .filter(|w| drawn.contains(&w.id) && (weather.contains(&w.id) || each.contains(&w.id) || moving.iter().any(|(id, _)| *id == w.id)))
+                    .filter(|w| drawn.contains(&w.id) && (lives.contains(&w.id) || each.contains(&w.id)))
                     .map(|w| (w.id, a.widget_rect(w)))
                     .collect();
                 let unseen = a.unseen_of(&look);
-                let mut visible = weather.into_iter().filter(|id| drawn.contains(id) && !unseen.contains(id)).peekable();
-                if visible.peek().is_some() && a.surf.is_some() {
-                    weather_frames.extend(visible.map(|id| (a.cur, id)));
-                    weather_output = weather_output.max(crate::anim::display_clock(a.hwnd));
+                if a.surf.is_some() {
+                    live_frames.extend(lives.into_iter().filter(|id| drawn.contains(id) && !unseen.contains(id)).map(|id| (a.cur, id)));
                 }
                 let cur = a.cur;
                 let mut prev_unseen: std::collections::HashSet<u32> = std::collections::HashSet::new();
@@ -2217,23 +2204,6 @@ impl App {
                 }
             }
             let cur = a.cur;
-            a.wid.stepped.retain(|&(s, id), _| s != cur || moving.iter().any(|&(mid, _)| mid == id));
-            for (id, ms) in moving {
-                let paused = a.effects_paused(id);
-                let last = a.wid.stepped.get(&(cur, id)).map(|t| now.saturating_duration_since(*t).as_millis() as u64);
-                // (When paused, do not dirty/redraw; re-check every second via `left = 1000`.)
-                let due = !paused && last.is_none_or(|l| l + 8 >= ms);
-                if due {
-                    a.wid.damage.insert(id);
-                    a.wid.stepped.insert((cur, id), now);
-                }
-                let left = match last {
-                    _ if paused => 1000,
-                    Some(l) if !due => ms - l,
-                    _ => ms,
-                };
-                step = Some(step.unwrap_or(u64::MAX).min(left));
-            }
             // (How busy the PC is is noted whether it is drawn or not.)
             let playing: Vec<u32> = a.shown_widgets().filter(|w| w.kind == "media" && each.contains(&w.id)).map(|w| w.id).collect();
             sings |= !playing.is_empty();
@@ -2253,13 +2223,12 @@ impl App {
             visit(self);
         }
         if all || second {
-            for &(_, id) in self.wid.weather_frames.symmetric_difference(&weather_frames) {
+            for &(_, id) in self.wid.live_frames.symmetric_difference(&live_frames) {
                 self.wid.damage.insert(id);
             }
-            self.wid.weather_frames = weather_frames;
-            crate::anim::weather_monitor(weather_output);
+            self.wid.live_frames = live_frames;
         }
-        secs |= self.weather_animating() || !self.wid.unseen.is_empty();
+        secs |= self.widgets_live() || !self.wid.unseen.is_empty();
         secs |= media::watch(media);
         let service_due = [self.widget_services(services, now), self.todo_reminders(), self.lyrics_tick(now)].into_iter().flatten().min();
         self.wid.anims.borrow_mut().retain(|_, a| a.running(now));
@@ -2287,7 +2256,6 @@ impl App {
         if let Some(t) = photo_due {
             ms = ms.min(t.saturating_duration_since(now).as_millis() as u64 + 10);
         }
-        ms = ms.min(step.unwrap_or(u64::MAX));
         if let Some((_, left)) = self.media_second().filter(|_| sings) {
             ms = ms.min(left + 5);
         }
@@ -2387,7 +2355,6 @@ impl App {
         s.scroll.retain(|id, _| ids.contains(id));
         s.feedback.retain(|id, _| ids.contains(id));
         s.unseen.retain(|(k, id)| *k < screens && ids.contains(id));
-        s.stepped.retain(|(k, id), _| *k < screens && ids.contains(id));
     }
 
     /// Called after drawing and on timer ticks (including while the desktop is covered).
