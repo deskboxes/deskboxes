@@ -55,7 +55,7 @@ impl<'a> WeatherText<'a> {
             return Ok(0.0);
         };
         let x = x - line.w * align;
-        let top = y - line.base;
+        let top = r::on_pixel(y, self.app.scale) - line.base;
         let light = gfx::lum(c) >= 0.48;
         if self.contrast_edge > 0.0 {
             let v = if light { 0 } else { 255 };

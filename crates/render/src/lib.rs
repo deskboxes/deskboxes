@@ -1021,6 +1021,13 @@ pub fn draw_shadow_color(dc: &Dc, s: &Shadow, x: f32, y: f32, scale: f32, color:
     dc.masked(&s.bmp, dst, Some(s.src), Paint::Solid(color))
 }
 
+/// The whole pixel nearest to `y` DIPs. For the line text stands on: Direct2D puts that on a whole pixel, and
+/// one halfway between two went up or down with where in graphics memory it was drawn that time.
+pub fn on_pixel(y: f32, scale: f32) -> f32 {
+    // (A hair more, so that 225.4999 and 225.5 are the same.)
+    (y * scale + 0.501).floor() / scale
+}
+
 pub fn draw_text(dc: &Dc, l: &TextLayout, x: f32, y: f32, c: Color) -> R<()> {
     dc.text(l, x, y, c, false, None)
 }
@@ -1152,6 +1159,46 @@ mod tests {
     use windows::Win32::Graphics::Direct3D11on12::D3D11On12CreateDevice;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    /// A widget's part is drawn again somewhere else in graphics memory each time: its text must not move
+    /// up or down by that. (The weather's second day stood at 225.5 and jumped.)
+    #[test]
+    fn text_stays_where_it_is_wherever_it_is_drawn() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let gpu = Gpu::again(true).unwrap();
+            let l = gpu.text_format("Segoe UI", 14.0, false).and_then(|f| gpu.label_uncached(&f, "Tue", 60.0, 20.0, 1, false)).unwrap();
+            let mut m = [DWRITE_LINE_METRICS::default(); 1];
+            l.GetLineMetrics(Some(&mut m), &mut 0).unwrap();
+            // Where its first row of ink is, for a line at `y` drawn from `origin` on.
+            let ink = |y: f32, origin: f32| {
+                let b = gpu.offscreen(40, 40, |dc| dc.moved(&Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: origin }, || draw_text(dc, &l, 0.0, y - m[0].baseline, rgba(255, 255, 255, 1.0)))).unwrap();
+                let (w, _, px) = gpu.pixels_of(&b).unwrap();
+                px.chunks_exact(w as usize * 4).position(|row| row.iter().any(|v| *v > 60)).map(|r| r as f32 - origin)
+            };
+            let at = |i: f32| 170.0 + 5.0 + i * ((162.0 - 10.0) / 5.0) + (162.0 - 10.0) / 10.0 + 14.0 * 0.35;
+            let mut loose = 0;
+            for i in 0..5 {
+                let y = at(i as f32);
+                // (What the parts' places in memory do to the numbers: a sum that is a hair off.)
+                let all = |y: f32| {
+                    let mut v: Vec<_> = [-1e-4f32, -3e-5, 0.0, 3e-5, 1e-4].iter().map(|d| ink(y + d, 20.0 - y.floor()).map(|r| r.round() as i32)).collect();
+                    v.dedup();
+                    v.len()
+                };
+                loose += usize::from(all(y) > 1);
+                assert_eq!(all(on_pixel(y, 1.0)), 1, "day {i} at {y}");
+            }
+            assert_eq!(loose, 1, "it is no longer the case this was made for");
+            for s in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for i in 0..400 {
+                    let y = i as f32 * 0.37;
+                    let p = on_pixel(y, s) * s;
+                    assert!((p - p.round()).abs() < 1e-3 && (on_pixel(y, s) - y).abs() <= 0.51 / s);
+                }
+            }
+        }
+    }
 
     /// Direct2D draws nothing after an error, and a surface's `EndDraw` succeeds all the same.
     #[test]

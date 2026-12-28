@@ -167,7 +167,7 @@ impl App {
             return Ok(0.0);
         }
         let Some(l) = self.line(s, face, size, weight, max_w) else { return Ok(0.0) };
-        r::draw_text(dc, &l.l, x - l.w * align, y - l.base, c)?;
+        r::draw_text(dc, &l.l, x - l.w * align, r::on_pixel(y, self.scale) - l.base, c)?;
         Ok(l.w)
     }
 
@@ -200,7 +200,7 @@ impl App {
     pub(crate) fn glyph(&self, dc: &Dc, g: &str, size: f32, cx: f32, cy: f32, c: Color) -> R<()> {
         let Some(l) = self.line(g, Face::Icons, size, 400, size * 4.0) else { return Ok(()) };
         let (x0, y0, x1, y1) = l.ink;
-        r::draw_text(dc, &l.l, cx - (x0 + x1) / 2.0, cy - (y0 + y1) / 2.0, c)
+        r::draw_text(dc, &l.l, cx - (x0 + x1) / 2.0, r::on_pixel(cy - (y0 + y1) / 2.0 + l.base, self.scale) - l.base, c)
     }
 }
 
