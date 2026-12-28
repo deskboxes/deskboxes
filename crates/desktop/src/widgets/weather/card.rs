@@ -3,8 +3,7 @@
 //! and, in the large one, the next days on another. (The other look, a sky, is `scene`.)
 
 use super::super::gfx::{alpha, raindrop, Face};
-use super::super::icons;
-use super::super::win::{self, Type, EDGE, HEADER, ICON, TEXT};
+use super::super::win::{self, Type, EDGE, HEADER};
 use super::super::{data, size_of, Bg, Look};
 use super::{colors, condition, deg, detail, IN_S, RAIN_MARK};
 use crate::app::{ease_out, App};
@@ -200,15 +199,14 @@ impl App {
         r::fill_round(dc, r::rect(a, y - 1.0, (b - a).max(3.0), 3.0), 1.5, look.accent)
     }
 
-    /// The header with the place's name (privacy mode: a bar).
+    /// The place's name as the header (privacy mode: a bar). No icon: a city's name says what it is.
     pub(super) fn weather_header(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let (place, cy, room) = (w.opt("place"), HEADER / 2.0, rc.w - TEXT - EDGE);
-        self.icon(dc, &icons::LOCATION, ICON, cy, look.icon.unwrap_or(look.fg))?;
+        let (place, cy, room) = (w.opt("place"), HEADER / 2.0, rc.w - 2.0 * EDGE);
         let (visible, masked) = self.privacy_opacity(self.settings.privacy.place);
         if masked > 0.0 && !place.is_empty() {
-            crate::draw::paint_private_bar(dc, crate::draw::private_bar(TEXT, cy - 1.0, place.chars().count(), room), look.fg, masked)?;
+            crate::draw::paint_private_bar(dc, crate::draw::private_bar(EDGE, cy - 1.0, place.chars().count(), room), look.fg, masked)?;
         }
-        self.win_text(dc, place, Type::Caption, TEXT, cy, 0.0, room, alpha(look.fg, look.fg.a * visible)).map(|_| ())
+        self.win_text(dc, place, Type::Caption, EDGE, cy, 0.0, room, alpha(look.fg, look.fg.a * visible)).map(|_| ())
     }
 
     /// Wind, humidity and the like: up to six, three beside each other.
