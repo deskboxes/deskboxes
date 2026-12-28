@@ -18,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Kind {
     Popup,
     Window,
+    /// A tooltip: never active, the pointer goes through it, and it draws its own corners and shadow.
+    Tip,
 }
 
 /// Our title bar's height, DIPs, and a caption button's width. The buttons are as tall as the bar:
@@ -67,6 +69,7 @@ pub struct PaneWin {
     pub hwnd: HWND,
     pane: r::Pane,
     back: Color,
+    glass: bool,
 }
 
 impl PaneWin {
@@ -90,6 +93,7 @@ impl PaneWin {
             });
             let (style, ex) = match kind {
                 Kind::Popup => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST),
+                Kind::Tip => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT),
                 Kind::Window => (WS_OVERLAPPEDWINDOW & !WS_SYSMENU, WS_EX_APPWINDOW),
             };
             let hwnd = CreateWindowExW(
@@ -106,13 +110,14 @@ impl PaneWin {
                 Some(hinst.into()),
                 None,
             )?;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, if kind == Kind::Window { 1 } else { 0 });
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, match kind { Kind::Popup => 0, Kind::Window => 1, Kind::Tip => 2 });
             let set = |what: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(hwnd, what, &v as *const i32 as _, 4).is_ok();
             set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(!light));
-            set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
-            let popup = kind == Kind::Popup;
+            let tip = kind == Kind::Tip;
+            set(DWMWA_WINDOW_CORNER_PREFERENCE, if tip { DWMWCP_DONOTROUND } else { DWMWCP_ROUND }.0);
+            let popup = kind != Kind::Window;
             let asked = if popup { set(DWMWA_USE_HOSTBACKDROPBRUSH, 1) } else { set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0) };
-            let glass = !gpu.software && !(popup && plain) && asked && DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }).is_ok();
+            let glass = !gpu.software && !(popup && plain) && asked && (tip || DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }).is_ok());
             if kind == Kind::Window {
                 // (The frame is asked for again, now that `proc` knows it is a window: no caption.)
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -123,8 +128,9 @@ impl PaneWin {
                 let _ = DestroyWindow(hwnd);
             })?;
             let glass = glass && (!popup || pane.made_of(gpu, hwnd, made).inspect_err(|e| log::warn!("popup: no Acrylic: {e}")).is_ok());
-            let back = if glass { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } } else { solid };
-            Ok(PaneWin { hwnd, pane, back })
+            // (Around a tooltip there is nothing: it draws its card itself.)
+            let back = if glass || tip { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } } else { solid };
+            Ok(PaneWin { hwnd, pane, back, glass })
         }
     }
 
@@ -149,6 +155,22 @@ impl PaneWin {
     pub fn draw(&mut self, gpu: &Gpu, f: impl FnOnce(&Dc) -> r::R<()>) -> r::R<()> {
         let (px, s, back) = (self.px(), self.scale(), self.back);
         self.pane.draw(gpu, px, s, back, f)
+    }
+
+    /// Whether what it leaves clear shows the material.
+    pub fn glass(&self) -> bool {
+        self.glass
+    }
+
+    /// Draw a tooltip: `card` of it is glass, and `a` of all of it is there.
+    pub fn draw_card(&mut self, gpu: &Gpu, scale: f32, card: r::RectF, rad: f32, a: f32, f: impl FnOnce(&Dc) -> r::R<()>) -> r::R<()> {
+        let (w, h) = self.px();
+        self.pane.draw_on(gpu, (w, h), scale, self.back, (card, rad, a), |dc| {
+            r::push_layer(dc, r::rect(0.0, 0.0, w as f32 / scale, h as f32 / scale), a)?;
+            let res = f(dc);
+            r::pop_layer(dc);
+            res
+        })
     }
 
     /// Shown, in front, with the keyboard.
@@ -207,6 +229,9 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if let Some(r) = frame(h, m, w, l) {
                 return r;
             }
+        }
+        if m == WM_NCHITTEST && GetWindowLongPtrW(h, GWLP_USERDATA) == 2 {
+            return LRESULT(HTTRANSPARENT as isize);
         }
         if let Some(r) = with(|app| app.pane_message(h, m, w, l)).flatten() {
             return r;
@@ -282,13 +307,15 @@ impl App {
     pub fn panes_forget_device(&mut self) {
         self.quick = None;
         self.peek = None;
+        self.tip_win = None;
     }
 
     /// Something in one of these windows began to glide: frames until it is there.
     pub(crate) fn panes_glide(&self) {
         let quick = self.quick.as_ref().filter(|q| q.moving()).map(|q| q.win.hwnd);
         let peek = self.peek.as_ref().filter(|p| p.moving()).map(|p| p.win.hwnd);
-        crate::anim::pane_frames(quick.or(peek).map_or(0, crate::anim::monitor_of));
+        let tip = self.tip_moving().then(|| self.tip_hwnd());
+        crate::anim::pane_frames(quick.or(peek).or(tip).map_or(0, crate::anim::monitor_of));
     }
 
     /// A frame while something in one of these windows glides.
@@ -301,6 +328,7 @@ impl App {
         if self.peek.is_some() {
             self.peek_draw();
         }
+        self.tip_draw();
         if let Some(p) = self.peek.as_mut() {
             p.settle();
         }

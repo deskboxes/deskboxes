@@ -63,6 +63,7 @@ mod guard;
 mod update;
 mod search;
 mod textedit;
+mod tip;
 mod tuck;
 mod telemetry;
 mod template;

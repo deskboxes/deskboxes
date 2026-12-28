@@ -5,7 +5,7 @@
 //! (`App::widget_parts`).
 
 use crate::widgets::gfx;
-use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S, TIP_FADE_S, TIP_OUT_S};
+use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
 use deskboxes_core::*;
@@ -1148,7 +1148,6 @@ impl App {
         self.paint_page_pill(dc)?;
         self.paint_undo_bar(dc)?;
         self.paint_folder_drop(dc)?;
-        self.paint_tip(dc)?;
         if self.diag {
             self.paint_diagnostics(dc)?;
         }
@@ -1318,35 +1317,15 @@ impl App {
         let name = if self.hides_titles() { "\u{2022}\u{2022}\u{2022}\u{2022}".to_string() } else { path.trim_end_matches('\\').rsplit('\\').next().unwrap_or(&path).to_string() };
         let copy = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0 as i32) } < 0;
         let s = deskboxes_i18n::t(self.lang, if copy { deskboxes_i18n::S::DropCopyTo } else { deskboxes_i18n::S::DropMoveTo }).replace("%1", &name);
-        self.paint_tip_card(dc, &s, "", Pt { x: cur.x + 14.0, y: cur.y + 22.0 }, 1.0)
+        self.paint_drag_words(dc, &s, Pt { x: cur.x + 14.0, y: cur.y + 22.0 })
     }
 
-    /// An icon's tooltip as Windows 11 draws one: a small rounded card under the pointer with the
-    /// full name, then Explorer's own text (type, size, date ...), fading in.
-    fn paint_tip(&self, dc: &Dc) -> r::R<()> {
-        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
-        if let Some((text, at, t0)) = &self.btn_tip {
-            self.paint_tip_card(dc, text, "", *at, shown(*t0))?;
-        }
-        if let Some((_, name, text, at, t0)) = &self.tip {
-            self.paint_tip_card(dc, name, text, *at, shown(*t0))?;
-        }
-        // (The last one, on its way out, unless another is there already.)
-        if let (Some((name, text, at, a, t0)), None, None) = (&self.tip_out, &self.tip, &self.btn_tip) {
-            let left = a * (1.0 - t0.elapsed().as_secs_f32() / TIP_OUT_S);
-            if left > 0.0 {
-                self.paint_tip_card(dc, name, text, *at, left)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn paint_tip_card(&self, dc: &Dc, name: &str, text: &str, at: Pt, a: f32) -> r::R<()> {
+    /// What is said at the pointer while something is dragged, on a small card there.
+    fn paint_drag_words(&self, dc: &Dc, name: &str, at: Pt) -> r::R<()> {
         let maxw = 380.0;
         let n = self.gpu.label(&self.tip_tf, name, maxw, 16.0, 0, false)?;
-        let body = (!text.is_empty()).then(|| self.gpu.label(&self.tip_tf, text, maxw, 16.0, 0, false)).transpose()?;
-        let w = r::text_width(&n).max(body.as_ref().map(r::text_width).unwrap_or(0.0)).ceil() + 18.0;
-        let h = r::text_height(&n) + body.as_ref().map(|b| r::text_height(b) + 3.0).unwrap_or(0.0) + 14.0;
+        let w = r::text_width(&n).ceil() + 18.0;
+        let h = r::text_height(&n) + 14.0;
         let bounds = Rect::new(0.0, 0.0, self.size_dip.0, self.size_dip.1);
         let mut x = at.x + 2.0;
         let mut y = at.y + 22.0;
@@ -1357,23 +1336,8 @@ impl App {
             y = at.y - h - 6.0;
         }
         let card = Rect::new(x.round(), y.round(), w, h);
-        // (As Windows' own over the taskbar: Acrylic, with 4 px corners. In the layer, so it fades with it.)
-        let layer = a < 0.998;
-        if layer {
-            r::push_layer(dc, rf(card.inflate(10.0)), a)?;
-        }
-        let made = crate::undobar::made(self.light);
-        gfx::soft_shadow(dc, card, 4.0, 5, 1.0)?;
-        self.material(dc, card, 4.0, made)?;
-        let look = crate::widgets::win::flyout_look(dc, card, 4.0, self.light, self.material_color(made, Pt { x: card.x + card.w / 2.0, y: card.y + card.h / 2.0 }))?;
-        r::draw_text(dc, &n, card.x + 9.0, card.y + 6.0, look.fg)?;
-        if let Some(b) = &body {
-            r::draw_text(dc, b, card.x + 9.0, card.y + 6.0 + r::text_height(&n) + 3.0, look.fg2)?;
-        }
-        if layer {
-            r::pop_layer(dc);
-        }
-        Ok(())
+        let look = crate::widgets::win::flyout(dc, card, 4.0, self.light)?;
+        r::draw_text(dc, &n, card.x + 9.0, card.y + 6.0, look.fg)
     }
 
     /// Diagnostics overlay (`--diagnostics`, Ctrl+Shift+F12): frame rate, draw times, item and

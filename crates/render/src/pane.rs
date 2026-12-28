@@ -1,7 +1,7 @@
 //! A small window's picture (quick paste, the Space preview): one surface, drawn whole each time
 //! something in it changes, and nothing at all in between.
 
-use crate::{list::Glass, rect, Color, Dc, Gpu, LiveGlass, Material, R};
+use crate::{list::Glass, rect, Color, Dc, Gpu, LiveGlass, Material, RectF, R};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -36,6 +36,12 @@ impl Pane {
 
     /// Draw all of it, `w` x `h` pixels at `scale`, over `back`.
     pub fn draw(&mut self, gpu: &Gpu, (w, h): (u32, u32), scale: f32, back: Color, f: impl FnOnce(&Dc) -> R<()>) -> R<()> {
+        // (Windows cuts the window's corners itself.)
+        self.draw_on(gpu, (w, h), scale, back, (rect(0.0, 0.0, w as f32 / scale, h as f32 / scale), 0.0, 1.0), f)
+    }
+
+    /// The same where only `card` of it, with these corners, is made of anything, and `opacity` of that is there.
+    pub fn draw_on(&mut self, gpu: &Gpu, (w, h): (u32, u32), scale: f32, back: Color, (card, rad, opacity): (RectF, f32, f32), f: impl FnOnce(&Dc) -> R<()>) -> R<()> {
         let size = (w.max(1), h.max(1));
         unsafe {
             if self.surface.is_none() || self.size != size {
@@ -54,9 +60,8 @@ impl Pane {
             crate::end_draw(dc, s)?;
             r?;
             if let Some((glass, m)) = &self.under {
-                // (Windows cuts the window's corners itself.)
                 let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
-                glass.set(&[Glass { mask: None, r: all, clip: all, rad: 0.0, blur: m.blur(), material: Some(*m), opacity: 1.0 }], scale, all)?;
+                glass.set(&[Glass { mask: None, r: card, clip: all, rad, blur: m.blur(), material: Some(*m), opacity }], scale, all)?;
             }
             gpu.commit()
         }

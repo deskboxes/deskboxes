@@ -336,6 +336,8 @@ pub struct WidState {
     tasks_was: HashMap<u32, Vec<String>>,
     /// The tooltip of what the pointer is on.
     pub(crate) tip: Option<String>,
+    /// What that is about, where it is.
+    pub(crate) tip_of: Option<Rect>,
     /// Short animations: when each began and how long it lasts, by widget and what moves.
     anims: RefCell<Anims>,
     /// A price that just changed: when, and whether up (by symbol).
@@ -1241,11 +1243,11 @@ impl App {
     }
 
     /// The whole of a text that is cut off where the pointer is.
-    fn cut_text_at(&self, id: u32, p: Pt) -> Option<String> {
+    fn cut_text_at(&self, id: u32, p: Pt) -> Option<(Rect, String)> {
         let w = self.widget_by_id(id).filter(|w| !self.widget_hidden(w))?;
         let (at, e) = (self.widget_rect(w), corner_inset(w));
         let p = Pt { x: p.x - at.x - e, y: p.y - at.y - e };
-        self.wid.cut.borrow().get(&id)?.iter().find(|(r, _)| r.contains(p)).map(|(_, s)| s.clone())
+        self.wid.cut.borrow().get(&id)?.iter().find(|(r, _)| r.contains(p)).map(|(r, s)| (r.offset(at.x + e, at.y + e), s.clone()))
     }
 
     fn paint_kind_now(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -1382,6 +1384,11 @@ impl App {
 
     /// The part of widget `w` (at `at`) under `p`.
     fn part_at(&self, w: &Widget, at: Rect, p: Pt) -> Option<Part> {
+        self.part_on(w, at, p).map(|p| p.1)
+    }
+
+    /// The same, and where it is.
+    fn part_on(&self, w: &Widget, at: Rect, p: Pt) -> Option<(Rect, Part)> {
         if self.widget_hidden(w) {
             return None;
         }
@@ -1404,7 +1411,7 @@ impl App {
             "notes" => self.note_parts(w, rc),
             _ => vec![],
         };
-        parts.into_iter().find(|(r, _)| r.contains(local)).map(|(_, p)| p)
+        parts.into_iter().find(|(r, _)| r.contains(local)).map(|(r, p)| (r.offset(inn.x, inn.y), p))
     }
 
     // ---------------------------------------------------------------- the pointer

@@ -214,8 +214,14 @@ impl App {
     /// The pointer is at `p` on a widget (none: on none): the tooltip that belongs there comes, another goes.
     pub(super) fn widget_tip_at(&mut self, p: Option<Pt>) {
         let on = self.wid.hover.current.zip(p);
-        let tip = on.and_then(|((id, part), p)| part.and_then(|part| self.widget_tip(id, part)).map(str::to_string).or_else(|| self.cut_text_at(id, p)));
+        let tip = on.and_then(|((id, part), p)| {
+            let button = part.and_then(|part| self.widget_tip(id, part)).map(str::to_string);
+            let of = || self.widget_by_id(id).and_then(|w| self.part_on(w, self.widget_rect(w), p)).map(|x| x.0);
+            button.map(|s| (of(), s)).or_else(|| self.cut_text_at(id, p).map(|(r, s)| (Some(r), s)))
+        });
+        let (of, tip) = tip.map_or((None, None), |(of, s)| (of, Some(s)));
         if tip != self.wid.tip {
+            self.wid.tip_of = of;
             self.wid.tip = tip;
             self.tip_later(self.wid.tip.is_some());
         }

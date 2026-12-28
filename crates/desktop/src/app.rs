@@ -973,9 +973,9 @@ pub struct App {
     /// A tab just added, growing in: box, tab, since.
     pub tab_grow: Option<(u32, usize, Instant)>,
     /// A title button's tooltip: text, where, since.
-    pub btn_tip: Option<(String, Pt, Instant)>,
+    pub btn_tip: Option<(String, crate::tip::Spot, Instant)>,
     /// The tooltip fading out: its two texts, its place, how much of it had shown, since when.
-    pub tip_out: Option<(String, String, Pt, f32, Instant)>,
+    pub tip_out: Option<(String, String, crate::tip::Spot, f32, Instant)>,
     /// Tabs on their way to other places in box `.0`'s title: where each (by its id) was, since when.
     tab_slide: Option<(u32, Vec<(u32, f32)>, Instant)>,
     pub vanishing: Vec<Vanish>,
@@ -1106,7 +1106,9 @@ pub struct App {
     /// A roll animation is running.
     pub anim_roll: bool,
     /// The tooltip of the icon under the pointer: (icon, full name, Explorer's text, where, since).
-    pub tip: Option<(ItemKey, String, String, Pt, Instant)>,
+    pub tip: Option<(ItemKey, String, String, crate::tip::Spot, Instant)>,
+    /// The window they are in.
+    pub tip_win: Option<crate::tip::TipWin>,
     pub tip_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     /// Segoe Fluent Icons, for small glyphs drawn in box titles (the lock).
     pub glyph_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
@@ -1982,6 +1984,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         tab_slide: None,
         vanishing: vec![],
         box_gone: vec![],
+        tip_win: None,
         box_new: vec![],
         appearing: Default::default(),
         moving: Default::default(),
@@ -3406,7 +3409,6 @@ impl App {
             ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
             ("tab", self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)),
             ("tabcolor", self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)),
-            ("tip", self.tip.as_ref().map(|t| t.4.elapsed().as_secs_f32() < TIP_FADE_S).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
             ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
             ("scroll", self.scroll_animating()), ("bars", self.bars_animating()), ("vanish", !self.vanishing.is_empty()), ("appear", !self.appearing.is_empty()),
@@ -3427,7 +3429,6 @@ impl App {
             || !self.box_glide.is_empty()
             || self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)
             || self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)
-            || self.tip.as_ref().map(|t| t.4.elapsed().as_secs_f32() < TIP_FADE_S).unwrap_or(false)
             || self.search_animating()
             || self.az_animating()
             || self.snap_animating()
@@ -3813,7 +3814,7 @@ impl App {
         };
         if let Some((name, text, at, a)) = was {
             self.tip_out = Some((name, text, at, a, Instant::now()));
-            self.invalidate();
+            self.tip_changed();
         }
     }
 
@@ -3835,8 +3836,8 @@ impl App {
             return;
         }
         let Some(name) = self.items.get(&key).map(|i| i.display_name.clone()) else { return };
-        self.tip = Some((key, name, text, self.cursor_dip(), Instant::now()));
-        self.invalidate();
+        self.tip = Some((key, name, text, crate::tip::Spot { at: self.cursor_dip(), of: None }, Instant::now()));
+        self.tip_changed();
     }
 
     fn reveal(&mut self, id: u32) {
@@ -4483,16 +4484,17 @@ impl App {
     fn btn_tip_due(&mut self) {
         // An icon in a widget, or a name there that is cut off.
         if let Some(text) = self.wid.tip.clone().filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.widget_held()) {
-            self.btn_tip = Some((text, self.cursor_dip(), Instant::now()));
-            self.invalidate();
+            self.btn_tip = Some((text, crate::tip::Spot { at: self.cursor_dip(), of: self.wid.tip_of }, Instant::now()));
+            self.tip_changed();
             return;
         }
         // A folder box's title: where its folder is.
         if self.hdr_btn.is_none() {
             let path = self.folder_title_hover.and_then(|id| self.folder_box_path(id));
             if let Some(path) = path.filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.hides_titles()) {
-                self.btn_tip = Some((path, self.cursor_dip(), Instant::now()));
-                self.invalidate();
+                let title = self.folder_title_hover.and_then(|id| self.box_by_id(id)).map(|b| Rect { h: header_of(b), ..self.shown_rect(b) });
+                self.btn_tip = Some((path, crate::tip::Spot { at: self.cursor_dip(), of: title }, Instant::now()));
+                self.tip_changed();
             }
             return;
         }
@@ -4501,8 +4503,9 @@ impl App {
             return;
         }
         let text = t(self.lang, match k { 1 => S::SearchBox, 3 => S::Close, _ => S::AddTab });
-        self.btn_tip = Some((text.to_string(), self.cursor_dip(), Instant::now()));
-        self.invalidate();
+        let of = self.box_by_id(id).map(|b| match k { 1 => self.header_search_rect(b), 3 => self.box_field_x(b), _ => self.header_add_rect(b) });
+        self.btn_tip = Some((text.to_string(), crate::tip::Spot { at: self.cursor_dip(), of }, Instant::now()));
+        self.tip_changed();
     }
 
     /// A title button's hover highlight (0..1, fading in).
@@ -4520,8 +4523,6 @@ impl App {
             || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
             || self.tab_grow.map(|(_, _, t0)| busy(t0, TAB_GROW_S)).unwrap_or(false)
             || self.tab_slide.as_ref().is_some_and(|s| busy(s.2, GLIDE_S))
-            || self.btn_tip.as_ref().map(|t| busy(t.2, TIP_FADE_S)).unwrap_or(false)
-            || self.tip_out.as_ref().is_some_and(|t| busy(t.4, TIP_OUT_S))
     }
 
     /// A new tab in a box, its title being edited. A folder box's new tab shows the open tab's
@@ -7018,8 +7019,8 @@ impl App {
             // (The host failing again and again, paused: said at the pointer, not a menu that
             // never comes.)
             if self.host_backoff.is_some_and(|t| t > Instant::now()) {
-                self.btn_tip = Some((t(self.lang, S::MenusPaused).to_string(), at, Instant::now()));
-                self.invalidate();
+                self.btn_tip = Some((t(self.lang, S::MenusPaused).to_string(), crate::tip::Spot { at, of: None }, Instant::now()));
+                self.tip_changed();
             }
             self.menu_replay = Some((Instant::now(), MenuAsk { hit, at, keyboard, new_rect, screen: self.cur }));
             if self.host_child.is_none() && !self.args.no_host {
