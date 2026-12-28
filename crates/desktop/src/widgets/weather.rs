@@ -201,17 +201,6 @@ fn deg(t: f32) -> String {
     }
 }
 
-/// The room the drop before a chance of rain takes.
-const RAIN_MARK: f32 = 8.5;
-
-/// That drop's color.
-fn rain_mark(look: &Look) -> Color {
-    if look.light { rgba(0x00, 0x5F, 0xB8, 1.0) } else { rgba(0x7C, 0xC4, 0xFF, 1.0) }
-}
-
-/// The least chance of rain (%) worth a mention.
-const RAIN_FROM: f32 = 20.0;
-
 /// Where a wind from `d` degrees comes from.
 fn compass(d: f32) -> &'static str {
     ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((d.rem_euclid(360.0) + 22.5) / 45.0) as usize % 8]
@@ -295,7 +284,7 @@ impl App {
     pub(super) fn paint_weather(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let text = type_style::WeatherText::new(self, dc, w, look);
-        let p = 16.0;
+        let p = super::win::EDGE;
         let draw_place = |baseline: f32, max_w: f32| -> r::R<()> {
             let place = w.opt("place");
             let (visible, masked) = self.privacy_opacity(self.settings.privacy.place);
@@ -379,9 +368,7 @@ impl App {
         }
         let daily = w.opt("detail") == "daily" && size_of(w) != "l";
         let cols = if facts.is_empty() { 6 } else { 0 };
-        // (A chance of rain worth saying in one of the hours: every temperature moves up for it.)
-        let wet = !daily && wx.hours.iter().take(cols).any(|h| h.rain >= RAIN_FROM);
-        let (icon_y, temp_y) = if wet { (118.0, 143.0) } else { (121.0, 148.0) };
+        let (icon_y, temp_y) = (121.0, 148.0);
         let cw = (rc.w - 2.0 * p) / 6.0;
         for i in 0..cols {
             let cx = p + (i as f32 + 0.5) * cw;
@@ -418,13 +405,6 @@ impl App {
                     }
                     None => {
                         text.draw(&t, Face::Text, 14.0, 400, cx, temp_y, 0.5, cw, look.fg)?;
-                        if let Some(h) = wx.hours.get(i).filter(|h| wet && h.rain >= RAIN_FROM) {
-                            // (A drop before it says what it is; the two in the middle.)
-                            let s = format!("{}%", h.rain.round());
-                            let x = cx - (self.text_width(&s, Face::Small, 12.0, 400) + RAIN_MARK) / 2.0;
-                            gfx::raindrop(dc, &self.gpu.factory, x + 3.0, 152.0, rain_mark(look))?;
-                            text.draw(&s, Face::Small, 12.0, 400, x + RAIN_MARK, 155.5, 0.0, cw, self.rain_ink(w, look))?;
-                        }
                     }
                 }
                 Ok(())
@@ -433,13 +413,13 @@ impl App {
         if size_of(w) != "l" {
             return Ok(());
         }
-        // The next days: each one's picture, chance of rain and range on the week's scale.
+        // The next days: each one's picture and range on the week's scale.
         let days: Vec<&data::Day> = wx.days.iter().take(5).collect();
         let lo = days.iter().map(|d| d.min).fold(f32::MAX, f32::min);
         let hi = days.iter().map(|d| d.max).fold(f32::MIN, f32::max);
         let f = units(w) == "f";
         let c_of = |t: f32| if f { (t - 32.0) / 1.8 } else { t };
-        let (bx0, bx1) = (p + 176.0, rc.w - p - 40.0);
+        let (bx0, bx1) = (p + 156.0, rc.w - p - 40.0);
         for (i, d) in days.iter().enumerate() {
             let y = 166.0 + i as f32 * 35.0;
             let e = step(0.4 + i as f32 * 0.07);
@@ -452,10 +432,6 @@ impl App {
             let name = if i == 0 { deskboxes_i18n::t(l, deskboxes_i18n::S::WToday2).to_string() } else { data::day_name(n.weekday(), false) };
             text.draw(&name, Face::Text, 14.0, 400, p, y + 21.0, 0.0, 70.0, look.fg)?;
             self.weather_icon(dc, d.code, true, p + 86.0, y + 16.0, 22.0, look)?;
-            if d.rain >= RAIN_FROM {
-                gfx::raindrop(dc, &self.gpu.factory, p + 103.5, y + 16.2, rain_mark(look))?;
-                text.draw(&format!("{}%", d.rain.round()), Face::Small, 12.0, 400, p + 100.5 + RAIN_MARK, y + 20.0, 0.0, 36.0, self.rain_ink(w, look))?;
-            }
             text.draw(&deg(d.min), Face::Text, 14.0, 400, bx0 - 10.0, y + 21.0, 1.0, 40.0, look.fg2)?;
             text.draw(&deg(d.max), Face::Text, 14.0, 400, rc.w - p, y + 21.0, 1.0, 40.0, look.fg)?;
             // The range bar.
@@ -474,17 +450,6 @@ impl App {
             })?;
         }
         Ok(())
-    }
-
-    /// A chance of rain: blue, but on a colored sky as the other quiet text.
-    fn rain_ink(&self, w: &Widget, look: &Look) -> Color {
-        if self.weather_real(w) && look.bg != Bg::None && (on(w, "effects", true) || colors(w)) {
-            look.fg2
-        } else if look.light {
-            rgba(0x00, 0x5F, 0xB8, 1.0)
-        } else {
-            rgba(0x7C, 0xC4, 0xFF, 1.0)
-        }
     }
 
     /// What the source says about now besides the temperature: (what, how much), six at most.

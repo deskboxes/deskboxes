@@ -454,14 +454,6 @@ pub fn svg_fill(dc: &Dc, f: &ID2D1Factory1, d: &'static str, view: f32, from: (f
     dc.moved(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: to.0 - from.0 * k, M32: to.1 - from.1 * k }, || fill(dc, &g, p))
 }
 
-/// A raindrop 8 tall and 6 wide around (`cx`, `cy`).
-pub fn raindrop(dc: &Dc, f: &ID2D1Factory1, cx: f32, cy: f32, c: Color) -> R<()> {
-    // (Its tip at the top; round at the bottom, where it is widest.)
-    let pts: Vec<(f32, f32)> = (0..32).map(|i| i as f32 * std::f32::consts::TAU / 32.0).map(|t| (3.9 * t.sin() * (t / 2.0).sin().powf(1.4), -4.0 * t.cos())).collect();
-    let drop = polyline(f, &pts, true)?;
-    r::translated(dc, cx, cy, || fill_c(dc, &drop, c))
-}
-
 fn round_rect(f: &ID2D1Factory1, rc: Rect, rad: f32) -> R<ID2D1Geometry> {
     unsafe { f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: rf(rc), radiusX: rad, radiusY: rad })?.cast() }
 }

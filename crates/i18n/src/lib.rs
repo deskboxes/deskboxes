@@ -2063,7 +2063,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wSrcMsnDesc", s("The same weather as on the Windows taskbar. If MSN doesn't work, Open-Meteo is used. The location you chose is sent to them.", "Ta sama pogoda co na pasku zadań Windows. Gdy MSN nie działa, używany jest Open-Meteo. Wysyłana jest do nich wybrana lokalizacja.")),
         ("wSrcMeteoDesc", s("Free, without an account. Only the location you chose is sent.", "Bezpłatnie, bez konta. Wysyłana jest tylko wybrana lokalizacja.")),
         ("wSrcMet", s("MET Norway (Yr)", "MET Norway (Yr)")),
-        ("wSrcMetDesc", s("Norway's weather service. Free, without an account. Only the location you chose is sent. The chance of rain is available only in the Nordic countries.", "Norweska służba meteorologiczna. Bezpłatnie, bez konta. Wysyłana jest tylko wybrana lokalizacja. Szansa opadów jest dostępna tylko w krajach nordyckich.")),
+        ("wSrcMetDesc", s("Norway's weather service. Free, without an account. Only the location you chose is sent.", "Norweska służba meteorologiczna. Bezpłatnie, bez konta. Wysyłana jest tylko wybrana lokalizacja.")),
         ("wSrcCustom", s("Your own Open-Meteo server", "Własny serwer Open-Meteo")),
         ("wSrcCustomDesc", s("Gets the weather from a server you choose", "Pobiera pogodę z wybranego serwera")),
         ("wSrcUrl", s("Server address", "Adres serwera")),
