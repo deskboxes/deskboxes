@@ -1826,7 +1826,10 @@ impl App {
         }
         if find {
             for (at, part, icon, there) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc), Part::Tool(2), &icons::FILTER, !small && !large)] {
-                if there && out < 0.5 {
+                // (The field coming out of the search button covers the others.)
+                let field = Self::find_field(rc);
+                let free = if part == Part::Tool(1) { out < 0.3 } else { out <= 0.0 || at.right() <= field.right() - field.h - (field.w - field.h) * out };
+                if there && free {
                     self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
                 }
             }
