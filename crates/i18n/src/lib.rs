@@ -1119,6 +1119,13 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wGithubContributions", "Contributions", "Wkład w projekty"),
     ("wGithubCalendarFailed", "Contribution calendar unavailable", "Kalendarz aktywności jest niedostępny"),
     ("wGithubNotificationsFailed", "Notifications unavailable", "Powiadomienia są niedostępne"),
+    ("wGithubSquares", "Contribution square size", "Rozmiar kwadratów wkładu"),
+    ("wGithubSquaresDesc", "Larger squares leave less room for notifications", "Większe kwadraty zostawiają mniej miejsca na powiadomienia"),
+    ("wGithubSquaresXl", "Extra large", "Bardzo duży"),
+    // (Two to four in Polish, 12 to 14 aside, then the others.)
+    ("wGithubWeeksFew", "{x} ({n} weeks)", "{x} ({n} tygodnie)"),
+    ("wGithubWeeks", "{x} ({n} weeks)", "{x} ({n} tygodni)"),
+    ("wGithubNeedToken", "Save a token first", "Najpierw zapisz token"),
     ("wReasonAssign", "Assigned", "Przypisano"),
     ("wReasonAuthor", "Author", "Autor"),
     ("wReasonComment", "Comment", "Komentarz"),

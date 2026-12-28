@@ -68,7 +68,7 @@ OPTIONS = {
     "controls": PANEL + ICONS,
     "clipboard": PANEL + ICONS,
     "screentime": PANEL + ICONS,
-    "github": PANEL + ICONS,
+    "github": PANEL + ICONS + [({}, "squares", "large", ALL), ({}, "squares", "xl", ALL)],
 }
 
 

@@ -4,7 +4,7 @@
     python tools/checks/widgets.py [part ...]
 
 Pictures go to %TEMP%\\deskboxes-widgets: look at them yourself, the motion too."""
-import ctypes as ct, json, os, shutil, subprocess, sys, tempfile, time
+import ctypes as ct, datetime, json, os, shutil, subprocess, sys, tempfile, time
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -219,6 +219,39 @@ def part_bluetooth():
             im.save(OUT / f"bluetooth-{lang}.png")
         finally:
             a.close()
+
+
+def github(**more):
+    """Made-up answers of GitHub's (`DBX_GITHUB`): two notifications and a year of contributions up to a Wednesday."""
+    first, names = datetime.date(2025, 12, 28), (("Snap boxes to the grid", "review_requested"), ("Release 2.4", "mention"), ("Icons drawn twice on a second screen", "assign"), ("Speed up the first start", "comment"), ("Typo in the settings", "author"), ("Sixth", "manual"))
+    days = [{"date": str(first + datetime.timedelta(i)), "contributionCount": 0 if i * 37 % 100 < 38 or i % 7 in (0, 6) else i * 29 % 13} for i in range(52 * 7 + 4)]
+    weeks = [{"contributionDays": days[i:i + 7]} for i in range(0, len(days), 7)]
+    inbox = [{"id": str(i + 1), "unread": True, "reason": r, "subject": {"title": t, "url": None}, "repository": {"full_name": "studio/lantern"}} for i, (t, r) in enumerate(names)]
+    calendar = {"data": {"viewer": {"login": "mira", "contributionsCollection": {"contributionCalendar": {"totalContributions": 1284, "weeks": weeks}}}}}
+    f = OUT / f"github-{os.getpid()}.json"
+    f.write_text(json.dumps({"inbox": inbox, "calendar": calendar, **more}), encoding="utf8")
+    return f
+
+
+def part_github():
+    """GitHub in all sizes with every size of its squares, at 100, 125 and 150%: whole pixels, the newest day last."""
+    for lang, light in (("en", False), ("pl", True)):
+        for percent in (100, 125, 150):
+            z, shots = percent / 100, []
+            # (Also with the roundest corners, nothing unread, and no answer about notifications.)
+            for corners, more in (({}, {}), ({"radius": "40"}, {}), ({}, {"inbox": []}), ({}, {"inbox": None}))[:4 if percent == 100 else 1]:
+                ws = [widget(10 * i + j, 24 + 360 * i, y, size, "github", **({"squares": squares} if squares else {}), **corners)
+                      for i, squares in enumerate(("", "large", "xl")) for j, (size, y) in enumerate((("s", 24), ("m", 204), ("l", 444)), 1)]
+                a = App(ws, settings={"language": lang, "github_token": "made-up"}, light=light, env={"DBX_GITHUB": str(github(**more)), "DBX_DPI": str(round(96 * z))}, args=["--screens", f"{round(1112 * z)}x{round(872 * z)}"])
+                try:
+                    time.sleep(2)
+                    shots.append(a.shot())
+                finally:
+                    a.close()
+            im = Image.new("RGB", (sum(s.width for s in shots), shots[0].height))
+            for i, s in enumerate(shots):
+                im.paste(s, (i * s.width, 0))
+            im.save(OUT / f"github-{lang}-{percent}.png")
 
 
 PC = {"volume": 64, "brightness": 38, "outputs": [["Headphones (WH-1000XM5)", True], ["Speakers (Realtek Audio)", False], ["LG ULTRAGEAR (NVIDIA High Definition Audio)", False]], "now": 0, "drives": []}
