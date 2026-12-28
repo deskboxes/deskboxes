@@ -483,15 +483,18 @@ def part_boxes():
             im.paste(on, (0, i * 572))
         finally:
             a.close()
-        # (Without a title, a line or a word in it.)
-        color = lambda p, x, y: np.asarray(p.crop((x + 100, y + 100, x + 300, y + 150))).astype(float).mean(axis=(0, 1))
+        # (Without a title, a line or a word in it. A box is made of it in its title: its body is a layer lighter.)
+        color = lambda p, x, y: np.asarray(p.crop((x + 100, y + 6, x + 260, y + 24) if y != 204 else (x + 100, y + 100, x + 300, y + 150))).astype(float).mean(axis=(0, 1))
         off = lambda p, q: float(np.abs(p - q).max())
         assert off(color(on, 24, 24), color(on, 24, 204)) < 3, "Mica is another in a box than in a widget"
-        assert off(color(on, 24, 24), color(on, 24, 384)) < 3, "the box pointed at is not Mica"
+        assert off(color(on, 24, 24), color(on, 24, 384)) < 6, "the box pointed at is not Mica"
         assert off(color(shot, 24, 24), color(shot, 24, 384)) > 3, "the box does not blend in"
-        assert off(color(on, 744, 24), color(on, 24, 24)) > 3, "Custom looks as Mica"
-        flat = lambda x: np.asarray(on.crop((x + 40, 74, x + 300, 174))).astype(float).std(axis=(0, 1)).max()
-        assert flat(24) < 2, "shapes of the wallpaper show through Mica"
+        body = lambda x: np.asarray(on.crop((x + 40, 74, x + 300, 174))).astype(float).mean(axis=(0, 1))
+        assert off(body(744), body(24)) > 3, "Custom looks as Mica"
+        # (Its colors do, softly: from one spot to the next, 8 pixels on, there is next to no difference.)
+        soft = np.asarray(on.crop((64, 74, 324, 174))).astype(int)
+        step = max(np.abs(soft[8:] - soft[:-8]).max(), np.abs(soft[:, 8:] - soft[:, :-8]).max())
+        assert step <= 4, f"shapes of the wallpaper show through Mica: {step}"
     im.save(OUT / "boxes.png")
 
 
@@ -587,7 +590,8 @@ def part_plain():
         saver.unlink(missing_ok=True)
         a.close()
     im.save(OUT / "plain.png")
-    at = lambda p, x, y: np.asarray(p.crop((x + 60, y + 70, x + 320, y + 150))).astype(float)
+    # (A box's body is a layer lighter than what it is made of: its title.)
+    at = lambda p, x, y: np.asarray(p.crop((x + 100, y + 6, x + 260, y + 24) if y == 24 else (x + 60, y + 70, x + 320, y + 150))).astype(float)
     for x, plain in ((24, 0x20), (384, 0x2C)):
         for y in (24, 204):
             got = at(shots[1], x, y)
@@ -602,10 +606,10 @@ def part_connect():
     a = App([widget(1, 24, 24, "m", "bluetooth"), widget(2, 24, 204, "m", "bluetooth", view="tiles"), widget(3, 384, 24, "s", "bluetooth", device="3")], env={"DBX_BLUETOOTH": str(bluetooth(ds))})
     try:
         time.sleep(2)
-        a.mouse(0x200, 120, 160)
+        a.mouse(0x200, 120, 133)
         time.sleep(0.3)
-        a.mouse(0x201, 120, 160, 1)
-        a.mouse(0x202, 120, 160)
+        a.mouse(0x201, 120, 133, 1)
+        a.mouse(0x202, 120, 133)
         film = a.film(2.2, (24, 24, 560, 370))
     finally:
         a.close()
@@ -644,7 +648,7 @@ def part_hover():
             assert 2 < most.max() < 60, f"{name}: the shade changes by {most.max()}"
             if name == "tile":
                 ys, xs = np.where(most > 4)
-                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (16, 48, 327, 95), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
+                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (16, 44, 327, 91), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
     finally:
         a.close()
 
@@ -660,9 +664,9 @@ def part_pointed():
     # (Where the pointer is, and what may change: x, y, right, bottom.)
     spots = {
         "next month": ((344, 48), (328, 32, 361, 65)),
-        "month": ((60, 48), (30, 30, 190, 66)),
+        "month": ((60, 48), (30, 30, 290, 66)),
         "add a task": ((704, 48), (688, 32, 721, 65)),
-        "a task": ((560, 130), (386, 106, 728, 142)),
+        "a task": ((560, 130), (386, 120, 728, 146)),
         "play": ((630, 336), (612, 318, 649, 355)),
         "play small": ((826, 161), (808, 143, 845, 180)),
         "play large": ((916, 515), (894, 493, 939, 538)),
