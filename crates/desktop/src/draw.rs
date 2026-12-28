@@ -1764,6 +1764,9 @@ impl App {
         // Of the look below, as much as the one over it leaves to be seen.
         let below = if covers >= 1.0 { 1.0 } else { w / (1.0 - shown * covers) };
         let r = (|| {
+            // (It is over whatever it opened on, a widget too, from the first frame on: both looks are, and
+            // neither cuts anything away from inside its layer.)
+            self.frost(dc, self.box_body(b), radius_of(b), 0)?;
             self.blend_look.set(Some((b.id, true)));
             if self.glass_live() {
                 // (The compositor's glass, under both: whole, unless the normal look has none.)
