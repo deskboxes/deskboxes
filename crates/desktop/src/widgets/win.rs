@@ -14,17 +14,17 @@ use crate::app::App;
 use deskboxes_core::Rect;
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
 
-/// The height of a widget's header.
-pub const HEADER: f32 = 48.0;
+/// The height of a widget's header. (Tighter than Windows' 48 and 16: the room is for what it shows.)
+pub const HEADER: f32 = 40.0;
 /// The room at its other edges.
-pub const EDGE: f32 = 16.0;
+pub const EDGE: f32 = 12.0;
 /// Where the text of the header and of every row begins: after an icon, 20 wide, in the middle of
 /// `ICON`.
-pub const TEXT: f32 = 44.0;
+pub const TEXT: f32 = 40.0;
 /// The middle of the icons before it.
-pub const ICON: f32 = 24.0;
+pub const ICON: f32 = 22.0;
 /// A button that is only an icon.
-pub const BUTTON: f32 = 32.0;
+pub const BUTTON: f32 = 28.0;
 
 /// The text sizes of Windows (its type ramp) that are in use.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -121,10 +121,10 @@ pub fn head_button(rc: Rect, i: usize) -> Rect {
     Rect::new(rc.w - EDGE / 2.0 - BUTTON - i as f32 * (BUTTON + 4.0), (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
-/// How high the rows of a list are: three fill the small and the medium widget, seven the large one.
+/// How high the rows of a list are: four fill the small and the medium widget, nine the large one.
 pub fn row_h(rc: Rect) -> f32 {
     let room = content(rc).h;
-    room / (room / 40.0).floor().max(3.0)
+    room / (room / if room < 160.0 { 28.0 } else { 32.0 }).floor().max(3.0)
 }
 
 /// Where on a slider's track `at` (its middle line, all the way) the thumb's middle is.
@@ -413,8 +413,7 @@ mod tests {
     #[test]
     fn rows_fill_a_widget_of_each_height() {
         let h = |h: f32| row_h(Rect::new(0.0, 0.0, 344.0, h));
-        assert_eq!((h(164.0) * 3.0, h(224.0) * 4.0, h(344.0) * 7.0), (100.0, 160.0, 280.0));
-        assert!(h(164.0) > 32.0 && h(204.0) > 40.0);
+        assert_eq!((h(164.0) * 4.0, h(224.0) * 5.0, h(344.0) * 9.0), (112.0, 172.0, 292.0));
     }
 
     #[test]

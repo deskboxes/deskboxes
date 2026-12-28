@@ -3528,16 +3528,18 @@ impl App {
     }
 
     /// The place of the last button at the right of a box's title.
-    fn title_slot(&self, b: &BoxModel) -> Rect {
+    pub fn title_slot(&self, b: &BoxModel) -> Rect {
         let (s, side) = title_btn(b);
-        self.title_square(b, self.shown_rect(b).right() - side - s)
+        let r = self.shown_rect(b);
+        self.title_square(b, r.right() - side - s, r.y + header_of(b) / 2.0)
     }
 
-    /// A button's square in a box's title, at `x`. (On whole pixels: all four of its sides the same.)
-    pub fn title_square(&self, b: &BoxModel, x: f32) -> Rect {
+    /// A button's square in a box's title, at `x`, around `mid`: the title's middle, or the tabs' beside
+    /// them. (On whole pixels: all four of its sides the same.)
+    pub fn title_square(&self, b: &BoxModel, x: f32, mid: f32) -> Rect {
         let snap = |v: f32| (v * self.scale).round() / self.scale;
         let s = snap(title_btn(b).0);
-        Rect::new(snap(x), snap(self.title_mid(b) - s / 2.0), s, s)
+        Rect::new(snap(x), snap(mid - s / 2.0), s, s)
     }
 
     /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons), at its
@@ -4140,7 +4142,9 @@ impl App {
         }
         let (top, bottom) = if self.line_tabs(b) { (0.0, header_of(b)) } else { self.tab_span(b) };
         let tabs = xs.iter().zip(&ws).map(|(x, w)| Rect::new(*x, r.y + top, *w, bottom - top)).collect();
-        HeaderLayout { tabs, add: self.title_square(b, end + 6.0) }
+        // (Tabs that fill the title: it is beside the other buttons, in one line with them.)
+        let mid = if self.tab_fill_of(b) { r.y + header_of(b) / 2.0 } else { self.title_mid(b) };
+        HeaderLayout { tabs, add: self.title_square(b, end + 6.0, mid) }
     }
 
     /// Where tab `m` (its number, where it was taken, where the pointer is) is as it is moved along its

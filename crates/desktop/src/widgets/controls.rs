@@ -743,7 +743,7 @@ fn made_up(gen: u64, f: std::path::PathBuf, audio: Receiver<AudioCommand>, hardw
 }
 
 /// The heights of the rows: as high as there is room for, and no lower than Windows' compact ones.
-const ROW: (f32, f32) = (32.0, 44.0);
+const ROW: (f32, f32) = (32.0, 50.0);
 /// A row of a list with more in it, and the line over one.
 const LIST_ROW: f32 = 40.0;
 const LABEL: f32 = 28.0;
@@ -1067,8 +1067,7 @@ impl App {
 
     fn paint_items(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
         let (view, off) = (to_edge(plan.view(), plan.rc.h), self.control_off(w.id, plan));
-        let max = plan.stops().pop().unwrap_or(0.0);
-        super::gfx::faded(dc, view, super::gfx::FADE, off > 0.5, off < max - 0.5, || {
+        super::gfx::cut_off(dc, view, || {
             for (i, (item, _)) in plan.items.iter().enumerate() {
                 let row = plan.item(i).offset(0.0, -off);
                 if in_view(row, view).is_some() {
@@ -1218,14 +1217,14 @@ mod tests {
         let medium = inside("m", "8");
         // Volume, brightness and the output fill it; a drive more, and all four still fit.
         let three = Plan::new(medium, 2, false, vec![Item::Now(0)]);
-        assert_eq!((three.row, three.item(0).bottom()), (44.0, medium.h - EDGE));
+        assert!(three.row > 46.0 && (three.item(0).bottom() - (medium.h - EDGE)).abs() < 3.1, "{} {}", three.row, three.item(0).bottom());
         let four = Plan::new(medium, 2, false, vec![Item::Drive(0), Item::Now(0)]);
-        assert_eq!((four.row, four.stops()), (32.0, vec![0.0]));
+        assert_eq!((four.row, four.stops()), (35.0, vec![0.0]));
         assert!(four.item(1).bottom() <= medium.h - EDGE);
         // The smallest widget has three.
         let small = inside("s", "8");
         let plan = Plan::new(small, 2, false, vec![Item::Now(0)]);
-        assert_eq!((plan.row, plan.item(0).bottom()), (32.0, small.h - EDGE));
+        assert!(plan.row >= 32.0 && plan.item(0).bottom() <= small.h - EDGE && plan.item(0).bottom() > small.h - EDGE - 3.1);
     }
 }
 

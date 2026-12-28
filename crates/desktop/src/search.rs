@@ -812,7 +812,7 @@ impl App {
         const WIDEST: f32 = 220.0;
         const LEAST: f32 = 140.0;
         let (r, (_, side)) = (self.shown_rect(b), crate::app::title_btn(b));
-        let last = self.title_square(b, r.right() - side - crate::app::title_btn(b).0);
+        let last = self.title_slot(b);
         let beside = if b.is_folder() { 28.0 } else { 0.0 } + if b.tabs.len() > 1 { 56.0 * b.tabs.len() as f32 } else { 80.0 };
         let room = r.w - 2.0 * side - beside - 12.0;
         let w = if room >= LEAST { room.min(WIDEST) } else { (r.w - 2.0 * side).max(20.0) };
@@ -1695,7 +1695,7 @@ impl App {
             let y = f.y + (f.h - r::text_height(&ph)) / 2.0;
             r::draw_text(dc, &ph, x0, y, look.fg2)?;
             if here && self.search.focused && self.search.caret_on {
-                r::fill_rect(dc, rf(Rect::new((x0 * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
+                r::fill_rect(dc, rf(Rect::new(((x0 - 1.0) * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
             }
         }
         r::pop_clip(dc);

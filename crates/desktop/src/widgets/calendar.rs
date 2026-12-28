@@ -23,7 +23,7 @@ pub struct Item {
 
 const HEAD: f32 = 72.0;
 const FOOT: f32 = 40.0;
-const PAD: f32 = 16.0;
+const PAD: f32 = super::win::EDGE;
 /// Beside the days: their circles all but fill their cells, and the first one is under the title.
 const SIDE: f32 = 3.0;
 /// How many rows of four months, or years, there are to see.

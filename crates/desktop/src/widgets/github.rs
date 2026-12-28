@@ -374,10 +374,9 @@ impl Plan {
         let Want { size, gap, weeks } = want.within(rc, scale);
         let usual = (size, gap) == (SIZE, GAP);
         let (mut pitch, gap) = pixels(size, gap, scale);
-        // (Smaller than meant on whole pixels, a year would end before the widget does: a pixel more, then.)
-        let px = 1.0 / scale;
-        if usual && pitch * year as f32 + px < within.w {
-            pitch += px;
+        // (Smaller than meant on whole pixels, a year would end well before the widget does: a pixel more, then.)
+        if usual && within.w > pitch * (year + 2) as f32 {
+            pitch += 1.0 / scale;
         }
         let top = within.bottom() - 7.0 * pitch + gap;
         let h = DAYS_Y + if usual { 7.0 * (SIZE + GAP) } else { 7.0 * pitch - gap + GAP };
@@ -689,9 +688,9 @@ mod tests {
             let p = Plan::new(Rect::new(0.0, 0.0, dw, dh), Want::of(&w), 1.0, YEAR);
             (p.weeks, p.pitch, p.gap, p.cards)
         };
-        assert_eq!([of("s", ""), of("m", ""), of("l", "")], [(22, 6.0, 1.0, 1), (52, 6.0, 1.0, 2), (52, 6.0, 1.0, 5)]);
-        assert_eq!([of("s", "large"), of("m", "large"), of("l", "large")], [(16, 8.0, 1.0, 0), (39, 8.0, 1.0, 2), (39, 8.0, 1.0, 5)]);
-        assert_eq!([of("s", "xl"), of("m", "xl"), of("l", "xl")], [(11, 12.0, 2.0, 0), (26, 12.0, 2.0, 1), (26, 12.0, 2.0, 4)]);
+        assert_eq!([of("s", ""), of("m", ""), of("l", "")], [(23, 6.0, 1.0, 1), (53, 6.0, 1.0, 2), (53, 6.0, 1.0, 5)]);
+        assert_eq!([of("s", "large"), of("m", "large"), of("l", "large")], [(17, 8.0, 1.0, 1), (40, 8.0, 1.0, 2), (40, 8.0, 1.0, 5)]);
+        assert_eq!([of("s", "xl"), of("m", "xl"), of("l", "xl")], [(11, 12.0, 2.0, 0), (26, 12.0, 2.0, 1), (26, 12.0, 2.0, 5)]);
         // What no version wrote: as it comes.
         assert_eq!([of("m", "huge"), of("m", "NaN")], [of("m", ""); 2]);
     }

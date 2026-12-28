@@ -500,7 +500,7 @@ pub fn cut_off(dc: &Dc, rc: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
     res
 }
 
-/// How far a list fades out where more of it is.
+/// How far lyrics fade out where more of them is. (Only lyrics: a list is cut off straight, as Windows'.)
 pub const FADE: f32 = 22.0;
 
 /// What `draw` draws, kept inside `rc` and faded out over `fade` at its top (when `top`) and

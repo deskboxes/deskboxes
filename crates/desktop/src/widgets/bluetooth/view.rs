@@ -1,7 +1,7 @@
 //! How the Bluetooth widget looks and moves. Small shows one device, the others all of them, as a list
 //! or as tiles (option "view"). A click connects or disconnects one that can be from here.
 
-use super::super::gfx::{alpha, faded, FADE, faded_by, mix, polyline};
+use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
 use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON};
@@ -17,7 +17,7 @@ use std::time::Instant;
 /// A tile's height, and the gap around it.
 const TILE: (f32, f32) = (48.0, 4.0);
 /// What a device's icon stands on in the list.
-const SQUARE: f32 = 28.0;
+const SQUARE: f32 = 24.0;
 /// Where its name starts beside that.
 const NAME: f32 = EDGE + SQUARE + 12.0;
 /// How long a device takes to its new place and color.
@@ -378,7 +378,7 @@ impl App {
             let plan = self.bluetooth_plan(w, rc);
             let max = plan.stops().pop().unwrap_or(0.0);
             let off = self.scrolled(w.id, max);
-            faded(dc, to_edge(plan.view(), rc.h), FADE, off > 0.5, off < max - 0.5, || {
+            cut_off(dc, to_edge(plan.view(), rc.h), || {
                 // (One that goes away is under those that take its place.)
                 let mut all: Vec<_> = self.wid.bluetooth.marks.iter().collect();
                 all.sort_by(|a, b| (a.here.to + a.on.to).total_cmp(&(b.here.to + b.on.to)));
@@ -598,14 +598,14 @@ mod tests {
     fn devices_fit_side_by_side_and_scroll_to_the_last() {
         let rc = Rect::new(0.0, 0.0, 344.0, 164.0);
         let mut w = Widget { kind: "bluetooth".into(), ..Default::default() };
-        // Three rows fit in the list, and four tiles.
+        // Four rows fit in the list, and four tiles.
         let end = |n: usize| *Plan::new(&w, rc, n).stops().last().unwrap();
-        assert!(end(3) == 0.0 && (end(4) - 100.0 / 3.0).abs() < 0.01);
+        assert!(end(4) == 0.0 && (end(5) - 28.0).abs() < 0.01);
         w.opts.insert("view".into(), "tiles".into());
         let p = Plan::new(&w, rc, 4);
-        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 328.0, 148.0));
+        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 332.0, 140.0));
         // One alone has all the width.
-        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 312.0);
+        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 320.0);
         let p = Plan::new(&w, rc, 7);
         assert_eq!(p.at(6).bottom() - p.stops().pop().unwrap(), p.view().bottom());
     }
