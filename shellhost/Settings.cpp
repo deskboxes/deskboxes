@@ -1600,6 +1600,17 @@ namespace dbx
             return count > 1 ? name + L" " + std::to_wstring(number) : name;
         }
 
+        // Whether privacy mode hides what widgets of this kind show: the list then says nothing of it either.
+        bool HiddenNow(const std::wstring& kind)
+        {
+            auto app = g.data.GetNamedObject(L"app", JsonObject());
+            if (!app.GetNamedBoolean(L"privacy", false)) return false;
+            if (kind == L"weather") return app.GetNamedBoolean(L"privacyPlace", true);
+            for (auto const& v : app.GetNamedArray(L"privacyWidgets", JsonArray()))
+                if (v.ValueType() == JsonValueType::String && v.GetString() == kind) return true;
+            return false;
+        }
+
         // The list and the desktop menu both open this editor. Index its rows against
         // the widget ID so matching a setting opens the same instance.
         std::wstring WidgetCards(JsonObject const& o, bool editor)
@@ -1631,8 +1642,10 @@ namespace dbx
                 // What it is, under its name: "Medium · Analog · Tokyo".
                 std::wstring sum = Str(size == L"s" ? L"wSizeS" : size == L"l" ? L"wSizeL" : L"wSizeM");
                 auto also = [&](const std::wstring& s) { if (!s.empty()) sum += L"  \x00B7  " + s; };
-                if (kind == L"notes" || kind == L"todo") also(Esc(opt(L"title")));
+                const bool hidden = HiddenNow(kind);
+                if (!hidden && (kind == L"notes" || kind == L"todo")) also(Esc(opt(L"title")));
                 if (kind == L"clock") { also(Str(analog ? L"wAnalog" : L"wDigital")); also(place.empty() ? Str(L"wLocal") : place); }
+                else if (hidden) {}
                 else if (kind == L"weather") also(place.empty() ? Str(L"wNoPlace") : place);
                 else if (kind == L"photos") also(Esc(folder.substr(folder.find_last_of(L'\\') == std::wstring::npos ? 0 : folder.find_last_of(L'\\') + 1)));
                 else if (kind == L"stocks") also(Esc(symbols));
