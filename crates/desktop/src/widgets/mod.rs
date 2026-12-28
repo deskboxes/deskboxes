@@ -211,6 +211,15 @@ pub struct Fetched<T> {
     pub asked: Option<Instant>,
     pub busy: bool,
     pub gen: u64,
+    /// When `got` was got, milliseconds since 1970.
+    pub at: u64,
+}
+
+impl<T> Fetched<T> {
+    /// When what it still has is from, once it could not be fetched again.
+    fn old(&self) -> Option<u64> {
+        (self.got.is_some() && self.err.is_some()).then_some(self.at)
+    }
 }
 
 /// A photo frame's pictures.
@@ -1298,7 +1307,8 @@ impl App {
             "ai" => format!("{}:{}", n.h, n.mi),
             "clipboard" => format!("{}:{}|{}|{at}|{}", n.h, n.mi, self.clip_hidden(), self.clip_sig(w.id)),
             "bluetooth" | "controls" => format!("{at}|{:.2}", self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
-            "weather" => format!("{}|{}", n.day(), self.hides_place()),
+            "weather" => format!("{}|{}|{:?}", n.day(), self.hides_place(), self.weather_old(w).map(|_| n.h)),
+            "stocks" => format!("{}|{at}|{:?}|{:.2}", n.day(), self.stocks_old(w).map(|_| n.h), self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "todo" => format!("{}|{at}|{:?}|{:.2}", n.day(), self.editing(w.id), self.bar_hot(crate::scrollbar::Bar::Widget(w.id))),
             "notes" => {
                 let stamp = if on(w, "stamp", false) { n.h * 60 + n.mi } else { 0 };
@@ -2545,6 +2555,7 @@ impl App {
                         e.err = None;
                         // (New weather: the forecast comes in again, on any screen.)
                         let ids: Vec<u32> = self
+                        e.at = sources::now_ms() as u64;
                             .layout
                             .widgets
                             .iter()
@@ -2580,6 +2591,7 @@ impl App {
                         e.err = None;
                         if first {
                             let ids: Vec<u32> = self
+                        e.at = sources::now_ms() as u64;
                                 .layout
                                 .widgets
                                 .iter()

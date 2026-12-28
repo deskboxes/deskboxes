@@ -221,7 +221,14 @@ impl App {
     pub(super) fn weather_header(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let (place, left, cy) = (w.opt("place"), EDGE, PLACE);
         let (face, size, weight) = (Face::Text, 14.0, 600);
-        let room = rc.w - 2.0 * left;
+        // (Old, as the last ones did not come: it says when it is from, under the temperature in the small
+        // one, else after the place.)
+        let (small, old) = (size_of(w) == "s", self.weather_old_words(w, 130.0));
+        let room = if old.is_some() && !small { rc.w * 0.3 } else { rc.w - 2.0 * left };
+        if let Some(old) = old {
+            let (x, y) = if small { (left, NOW + 32.0) } else { (left + self.text_width(place, face, size, weight).min(room) + 8.0, cy + 0.7) };
+            self.win_text(dc, &old, Type::Caption, x, y, 0.0, 130.0, look.fg2)?;
+        }
         let (visible, masked) = self.privacy_opacity(self.settings.privacy.place);
         if masked > 0.0 && !place.is_empty() {
             crate::draw::paint_private_bar(dc, crate::draw::private_bar(left, cy - 1.0, place.chars().count(), room), look.fg, masked)?;

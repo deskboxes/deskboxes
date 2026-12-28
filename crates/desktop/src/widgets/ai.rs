@@ -971,7 +971,7 @@ impl App {
     }
 
     /// How old the numbers are, in as many words as fit in `w`.
-    fn ai_sample_age(&self, t: u64, now_ms: u64, w: f32) -> String {
+    pub(super) fn ai_sample_age(&self, t: u64, now_ms: u64, w: f32) -> String {
         match now_ms.saturating_sub(t) / HOUR_MS {
             0 => {
                 let time = t / 1_000;

@@ -252,6 +252,16 @@ impl App {
         }
     }
 
+    /// When the weather it shows is from, once it could not be fetched again.
+    pub(super) fn weather_old(&self, w: &Widget) -> Option<u64> {
+        self.wid.weather.get(&self.weather_key(w)?.0)?.old()
+    }
+
+    /// That, as it is said in `room`.
+    fn weather_old_words(&self, w: &Widget, room: f32) -> Option<String> {
+        self.weather_old(w).map(|t| self.ai_sample_age(t, super::sources::now_ms() as u64, room))
+    }
+
     /// Whether it is a realistic sky now (none known yet: as it will be where that does not depend on it).
     pub(super) fn weather_real(&self, w: &Widget) -> bool {
         self.weather_of(w).0.map_or(w.opt("look") == "real", |wx| real_for(w, Self::sky_of(w, wx).0))
@@ -294,6 +304,15 @@ impl App {
             }
             if visible > 0.0 {
                 text.draw(place, Face::Text, 14.0, 600, p, baseline, 0.0, max_w, alpha(look.fg, visible))?;
+            }
+            // (Old, as the last ones did not come: under the temperature in the small one, else after the place.)
+            if size_of(w) == "s" {
+                if let Some(old) = self.weather_old_words(w, max_w) {
+                    text.draw(&old, Face::Text, 12.0, 400, p, 90.0, 0.0, max_w, look.fg2)?;
+                }
+            } else if let Some(old) = self.weather_old_words(w, 130.0) {
+                let x = p + self.text_width(place, Face::Text, 14.0, 600).min(max_w) + 8.0;
+                text.draw(&old, Face::Text, 12.0, 400, x, baseline, 0.0, 130.0, look.fg2)?;
             }
             Ok(())
         };
@@ -343,7 +362,7 @@ impl App {
             return Ok(());
         }
         // Group the current readings together, leaving open sky on the right.
-        draw_place(26.0, rc.w * 0.55)?;
+        draw_place(26.0, rc.w * if self.weather_old(w).is_some() { 0.3 } else { 0.55 })?;
         self.coming_in(dc, whole, step(0.0), 0.0, 8.0, || {
             let tw = text.draw(&deg(wx.temp), Face::Display, 42.0, 400, p - 2.0, 68.0, 0.0, 150.0, look.fg)?;
             let x = p + tw + 10.0;

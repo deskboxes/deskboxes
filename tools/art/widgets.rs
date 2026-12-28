@@ -70,7 +70,7 @@ impl App {
                         days: vec![day(16, 2, 24.0, 13.0), day(17, 0, 25.0, 14.0), day(18, 3, 21.0, 12.0), day(19, 61, 18.0, 11.0), day(20, 1, 22.0, 12.0), day(21, 80, 19.0, 11.0), day(22, 0, 23.0, 10.0)],
                     };
                     if let Some((key, ..)) = self.weather_key(w) {
-                        self.wid.weather.insert(key, Fetched { got: Some(got), ..Default::default() });
+                        self.wid.weather.insert(key, Fetched { got: Some(got), err: (num("old", 0.0) > 0.0).then(|| "no answer".into()), at: (sources::now_ms() - num("old", 0.0) as i64 * 60_000) as u64, ..Default::default() });
                     }
                 }
                 "stocks" => {
@@ -91,7 +91,7 @@ impl App {
                     };
                     let list = vec![quote("NOVA", "Nova Energy", 184.32, 180.10, 0.4), quote("ALPN", "Alpine Foods", 62.18, 62.90, 2.0), quote("LUMN", "Lumen Labs", 341.75, 332.60, 3.3)];
                     let key = self.quotes_key(w);
-                    self.wid.quotes.insert(key, Fetched { got: Some(list), ..Default::default() });
+                    self.wid.quotes.insert(key, Fetched { got: Some(list), err: (num("old", 0.0) > 0.0).then(|| "no answer".into()), at: (sources::now_ms() - num("old", 0.0) as i64 * 60_000) as u64, ..Default::default() });
                 }
                 "photos" => {
                     let (b, _) = self.gpu.load_image_scaled(path("picture").to_str().unwrap_or(""), 1.0)?;
