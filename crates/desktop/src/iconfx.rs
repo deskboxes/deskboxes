@@ -16,11 +16,11 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 /// Desktop focus changes independently of pointer highlights.
-const FOCUS_FADE_S: f32 = 0.30;
+const FOCUS_FADE_S: f32 = 0.13;
 
 /// How long a box takes to come out of the wallpaper, and to go back into it.
-const OUT_OF_WALL_S: f32 = 0.24;
-const INTO_WALL_S: f32 = 0.36;
+const OUT_OF_WALL_S: f32 = 0.09;
+const INTO_WALL_S: f32 = 0.13;
 
 /// A level (0..1) that sets off and arrives softly. Turned around midway it goes on at the speed it has.
 #[derive(Clone, Copy, Debug)]
@@ -621,18 +621,18 @@ mod tests {
         s.go(1.0, start);
         let mut last = 0.0;
         for ms in 1..=700 {
-            if ms == 110 {
+            if ms == 45 {
                 s.go(0.0, at(ms));
             }
-            if ms == 170 {
+            if ms == 70 {
                 s.go(1.0, at(ms));
             }
             if ms == 450 {
                 s.go(0.0, at(ms));
             }
             let v = s.value(at(ms));
-            assert!((0.0..=1.0).contains(&v) && (v - last).abs() < 0.012, "{ms} ms: {last} to {v}");
-            if ms == 8 {
+            assert!((0.0..=1.0).contains(&v) && (v - last).abs() < 0.03, "{ms} ms: {last} to {v}");
+            if ms == 3 {
                 assert!(v < 0.01);
             }
             if ms == 449 {
@@ -640,8 +640,8 @@ mod tests {
             }
             last = v;
         }
-        assert!(s.running(at(800)) && !s.running(at(811)));
-        assert_eq!(s.value(at(811)), 0.0);
+        assert!(s.running(at(575)) && !s.running(at(581)));
+        assert_eq!(s.value(at(581)), 0.0);
     }
 
     #[test]
