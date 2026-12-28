@@ -29,6 +29,15 @@ impl App {
         self.icon_sized(dc, icon, icon.size, cx, cy, c)
     }
 
+    /// `icon` with its drawing starting at `x`, whatever room its square has before it.
+    pub(crate) fn icon_from(&self, dc: &Dc, icon: &Icon, x: f32, cy: f32, c: Color) -> r::R<()> {
+        let (mut left, size) = (2.0, if icon.size > 0.0 { icon.size } else { 20.0 });
+        if icon.size > 0.0 {
+            left = unsafe { gfx::svg_path(&self.gpu.factory, icon.d, icon.size)?.g.GetBounds(None)? }.left;
+        }
+        self.icon(dc, icon, x - left + size / 2.0, cy, c)
+    }
+
     /// The same `size` large instead of as large as it was drawn.
     pub(crate) fn icon_sized(&self, dc: &Dc, icon: &Icon, size: f32, cx: f32, cy: f32, c: Color) -> r::R<()> {
         let g = gfx::svg_path(&self.gpu.factory, icon.d, icon.size)?;

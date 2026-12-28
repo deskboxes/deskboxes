@@ -677,11 +677,16 @@ fn part(at: Rect, n: usize, i: usize, across: bool, gap: f32) -> Rect {
 /// A limit with its bar, and when it resets under that.
 const CELL: f32 = 48.0;
 /// How wide the service's logo, name and plan are, left of its limits.
-const WHO: f32 = 96.0;
+const WHO: f32 = 116.0;
 /// How high a card has to be for its limits as figures.
 const FIGURES: f32 = 130.0;
 /// The most a card is high.
 const CARD: f32 = 138.0;
+
+/// Between limits side by side: less when there are three.
+fn beside_gap(limits: usize, alone: bool) -> f32 {
+    if alone { 0.0 } else if limits > 2 { 8.0 } else { 12.0 }
+}
 
 /// Where a service's own part and its limits go on its card: side by side, or on the `large` one
 /// under each other. (Closer together where three share it.)
@@ -771,6 +776,13 @@ impl App {
             let (who, area) = row_parts(row, large);
             let beside = usage.ok().and_then(|u| u.limits.iter().find(|l| large && !fits(l)));
             let beside = beside.map(|l| format!("{} {}", self.ai_window_label(l), self.ai_percent(Some(l.percent))));
+            // (In the medium one: under the name when the first limit resets, which has no room under its bar. Not
+            // with three, nor over numbers that are old.)
+            let fresh = usage.ok().is_some_and(|u| u.sampled_at_ms.is_none_or(|t| now_ms.saturating_sub(t) < HOUR_MS));
+            let beside = beside.or_else(|| {
+                let first = usage.ok()?.limits.iter().filter(|_| !large && count > 1 && fresh).find(|l| l.reset.is_some())?;
+                Some(if count > 2 { String::new() } else { self.ai_resets(first, now_ms, who.w - 28.0) })
+            });
             self.ai_who(dc, service, usage.ok(), beside, now_ms, who, large, look)?;
             let usage = match usage {
                 Ok(usage) => usage,
@@ -782,9 +794,11 @@ impl App {
             for limit in usage.limits.iter().filter(|l| fits(l)) {
                 let col = kinds.iter().position(|k| *k == limit.kind.rank()).unwrap_or(0);
                 // (One alone: its limits one under the other, as wide as there is room for.)
-                let cell = part(area, kinds.len(), col, !alone, if alone { 0.0 } else { 12.0 });
+                let cell = part(area, kinds.len(), col, !alone, beside_gap(kinds.len(), alone));
                 if large && row.h >= FIGURES && cell.h >= 76.0 {
                     self.ai_figure(dc, service, usage, limit, now_ms, cell, look)?;
+                } else if !large && (!alone || kinds.len() > 2) {
+                    self.ai_line(dc, service, usage, limit, now_ms, cell, look)?;
                 } else {
                     self.ai_bar(dc, service, usage, limit, now_ms, cell, look)?;
                 }
@@ -873,6 +887,19 @@ impl App {
         let p = percent.unwrap_or(0.0);
         self.win_bar(dc, at.x, y + 24.0 - close / 2.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
         self.win_text(dc, &self.ai_resets(limit, now_ms, at.w), Type::Caption, at.x, y + 39.0 - close, 0.0, at.w, look.fg2).map(|_| ())
+    }
+
+    /// One limit on a card of the medium widget: its name and how much is used, and the bar.
+    #[allow(clippy::too_many_arguments)]
+    fn ai_line(&self, dc: &Dc, service: Service, usage: &Usage, limit: &Limit, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
+        let mid = at.y + at.h / 2.0;
+        let percent = usage.percent(limit, now_ms);
+        let value = self.ai_percent(percent);
+        let vw = self.win_width(&value, Type::Body).ceil() + 2.0;
+        self.win_text(dc, &self.ai_label(limit, at.w - vw - 4.0), Type::Caption, at.x, mid - 5.0, 0.0, at.w - vw - 4.0, look.fg2)?;
+        self.win_text(dc, &value, Type::Body, at.right(), mid - 6.0, 1.0, vw, if percent.is_some() { look.fg } else { look.fg2 })?;
+        let p = percent.unwrap_or(0.0);
+        self.win_bar(dc, at.x, mid + 10.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)
     }
 
     /// One limit in the large widget: its name, how much is used as a figure, the bar, when it resets.
@@ -1052,7 +1079,7 @@ mod tests {
 
     #[test]
     fn everything_has_its_own_room_in_every_size() {
-        for (w, h) in [(164.0, 164.0), (344.0, 204.0), (344.0, 344.0)] {
+        for (w, h) in [(164.0, 164.0), (344.0, 164.0), (344.0, 344.0)] {
             for inset in [0.0, 3.2] {
                 let rc = Rect::new(0.0, 0.0, w - 2.0 * inset, h - 2.0 * inset);
                 let body = win::content(rc);
@@ -1069,10 +1096,10 @@ mod tests {
                         let (alone, large) = (count == 1, h > 300.0);
                         let (who, area) = row_parts(rows[0], large);
                         assert!(area.y >= who.bottom() || area.x >= who.right());
-                        let cells: Vec<Rect> = (0..limits).map(|i| part(area, limits, i, !alone, if alone { 0.0 } else { 12.0 })).collect();
+                        let cells: Vec<Rect> = (0..limits).map(|i| part(area, limits, i, !alone, beside_gap(limits, alone))).collect();
                         assert!(cells.iter().all(|c| c.x >= area.x && c.right() <= rows[0].right() - 7.9 && c.bottom() <= rows[0].bottom() + 0.1));
-                        let high = if large && rows[0].h >= FIGURES { 72.0 } else if count > 2 { 41.0 } else { 44.0 };
-                        assert!(cells.iter().all(|c| c.w >= 50.0 && c.h >= high), "{w}x{h} {inset} {count} {limits}: {cells:?}");
+                        let high = if large && rows[0].h >= FIGURES { 72.0 } else if !large && (count > 2 || alone && limits > 2) { 29.8 } else if count > 2 { 41.0 } else { 44.0 };
+                        assert!(cells.iter().all(|c| c.w >= 48.0 && c.h >= high), "{w}x{h} {inset} {count} {limits}: {cells:?}");
                     }
                 }
             }

@@ -500,17 +500,17 @@ impl App {
         }
     }
 
-    /// The small one: the weekday, the day large, and today's first event on a card (or the month).
+    /// The small one, from the left as every widget: the weekday, the day large, and today's first event on a card (or the month).
     fn cal_tile(&self, dc: &Dc, rc: Rect, look: &Look, n: &data::Now) -> r::R<()> {
-        let (cx, w) = (rc.x + rc.w / 2.0, rc.w - 2.0 * EDGE);
-        self.win_text(dc, &data::date_text(n, "dddd"), Type::Body, cx, rc.y + 24.0, 0.5, w, look.fg)?;
+        let (x, w) = (rc.x + EDGE, rc.w - 2.0 * EDGE);
+        self.win_text(dc, &data::date_text(n, "dddd"), Type::Strong, x, rc.y + HEADER / 2.0, 0.0, w, look.fg)?;
         let card = Rect::new(rc.x + EDGE, rc.bottom() - EDGE - CARD, w, CARD);
         let first = self.day_items(n.day()).into_iter().next();
         let under = if first.is_some() { card.y } else { rc.bottom() - 34.0 };
-        self.win_text(dc, &n.d.to_string(), Type::Display, cx, (rc.y + 34.0 + under) / 2.0, 0.5, w, look.fg)?;
+        self.win_text(dc, &n.d.to_string(), Type::Display, x - 3.0, (rc.y + 32.0 + under) / 2.0, 0.0, w, look.fg)?;
         match first {
             Some(it) => self.cal_card(dc, card, &it, &it.time, look),
-            None => self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Caption, cx, rc.bottom() - 24.0, 0.5, w, look.fg2).map(|_| ()),
+            None => self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Caption, x, rc.bottom() - 22.0, 0.0, w, look.fg2).map(|_| ()),
         }
     }
 
@@ -531,8 +531,9 @@ impl App {
     fn week_cells(&self, rc: Rect, today: i64) -> Vec<(Rect, i64)> {
         let (y, m, d) = cal::date(today);
         let from = today - i64::from((cal::weekday(y, m, d) + u32::from(self.sunday_first())) % 7);
-        let cw = (rc.w - 2.0 * EDGE) / 7.0;
-        (0..7).map(|i| (Rect::new(rc.x + EDGE + i as f32 * cw, rc.y + HEADER - 4.0, cw, 54.0), from + i)).collect()
+        // (The first and the last disc end where everything else does.)
+        let cw = (rc.w - 2.0 * EDGE - 2.0 * DAY) / 6.0;
+        (0..7).map(|i| (Rect::new(rc.x + EDGE + DAY + (i as f32 - 0.5) * cw, rc.y + HEADER - 4.0, cw, 54.0), from + i)).collect()
     }
 
     /// The day picked in the medium one's week.
@@ -545,7 +546,7 @@ impl App {
     fn cal_week(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, n: &data::Now) -> r::R<()> {
         let today = n.day();
         // (No icon before it, as over the calendar under Windows' clock: it is the date itself.)
-        self.win_text(dc, &data::long_date(n), Type::Body, rc.x + EDGE, rc.y + HEADER / 2.0, 0.0, rc.w - 2.0 * EDGE, look.fg)?;
+        self.win_text(dc, &data::long_date(n), Type::Strong, rc.x + EDGE, rc.y + HEADER / 2.0, 0.0, rc.w - 2.0 * EDGE, look.fg)?;
         let sel = self.week_pick(w, today);
         let (was, pick) = match self.wid.cal_anim.get(&w.id).and_then(|a| a.sel).filter(|_| self.moves(w)) {
             Some((old, t0)) => (old, (t0.elapsed().as_secs_f32() / PICK_S).min(1.0)),

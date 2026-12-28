@@ -382,12 +382,9 @@ impl Plan {
         let h = DAYS_Y + if usual { 7.0 * (SIZE + GAP) } else { 7.0 * pitch - gap + GAP };
         let at = Rect::new(within.x, within.bottom() - h, within.w, h);
         let room = at.y - HEADER;
-        // (Two lines need 37; the small one's only card can do with one.)
-        let cards = if rc.w < 200.0 {
-            usize::from(room >= 30.0)
-        } else {
-            ((room / 37.0).max(0.0) as usize).min(if rc.h < 250.0 { 2 } else { 5 })
-        };
+        // (Two lines need 35, and 37 under each other; an only card can do with one line.)
+        let most = if rc.w < 200.0 || rc.h < 250.0 { 1 } else { 5 };
+        let cards = (((room + 2.0) / 37.0).max(0.0) as usize).max(usize::from(room >= 27.5)).min(most);
         let fit = ((within.w / pitch + 0.01) as usize).min(year);
         Plan { at, title: (top - (DAYS_Y - 8.0)).max(HEADER + 8.0), top, pitch, gap, round: (size / 5.0).clamp(1.0, 4.0), weeks: weeks.min(fit), fit, cards }
     }
@@ -554,8 +551,8 @@ impl App {
             self.win_card(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), look)?;
             let pad = if small { 8.0 } else { 12.0 };
             let (x, width, mid) = (row.x + pad, row.w - 2.0 * pad, row.y + row.h / 2.0);
-            // (The roundest corners leave the small one a card of one line.)
-            if row.h < 33.0 {
+            // (Large squares, or the roundest corners, leave a card of one line.)
+            if row.h < 31.0 {
                 self.win_text(dc, &n.title, Type::Strong, x, mid, 0.0, width, look.fg)?;
                 continue;
             }
@@ -602,12 +599,12 @@ mod tests {
 
     /// The three sizes, also with the roundest corners.
     fn places() -> impl Iterator<Item = Rect> {
-        [(164.0, 164.0), (344.0, 224.0), (344.0, 344.0)].into_iter().flat_map(|(w, h)| [0.0, 1.6, 3.2].map(|e| Rect::new(0.0, 0.0, w - 2.0 * e, h - 2.0 * e)))
+        [(164.0, 164.0), (344.0, 164.0), (344.0, 344.0)].into_iter().flat_map(|(w, h)| [0.0, 1.6, 3.2].map(|e| Rect::new(0.0, 0.0, w - 2.0 * e, h - 2.0 * e)))
     }
 
     #[test]
     fn notifications_get_the_room_the_squares_leave() {
-        for (rc, most) in places().zip([1, 1, 1, 2, 2, 2, 5, 5, 5]) {
+        for (rc, most) in places().zip([1, 1, 1, 1, 1, 1, 5, 5, 5]) {
             assert_eq!(Plan::new(rc, AS_IT_COMES, 1.0, YEAR).cards, most);
             for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
                 for size in 4..=24 {
@@ -619,7 +616,7 @@ mod tests {
                         before = plan.cards;
                         if plan.cards > 0 {
                             let last = plan.card(rc, plan.cards - 1);
-                            assert!(last.h >= if rc.w < 200.0 { 17.0 } else { 33.0 }, "{last:?}");
+                            assert!(last.h >= if rc.h < 250.0 { 17.0 } else { 31.0 }, "{last:?}");
                             assert!(last.bottom() <= plan.at.y + 0.01);
                         }
                     }
@@ -699,9 +696,9 @@ mod tests {
             let p = Plan::new(Rect::new(0.0, 0.0, dw, dh), Want::of(&w), 1.0, YEAR);
             (p.weeks, p.pitch, p.gap, p.cards)
         };
-        assert_eq!([of("s", ""), of("m", ""), of("l", "")], [(23, 6.0, 1.0, 1), (53, 6.0, 1.0, 2), (53, 6.0, 1.0, 5)]);
-        assert_eq!([of("s", "large"), of("m", "large"), of("l", "large")], [(17, 8.0, 1.0, 1), (40, 8.0, 1.0, 2), (40, 8.0, 1.0, 5)]);
-        assert_eq!([of("s", "xl"), of("m", "xl"), of("l", "xl")], [(11, 12.0, 2.0, 0), (26, 12.0, 2.0, 1), (26, 12.0, 2.0, 5)]);
+        assert_eq!([of("s", ""), of("m", ""), of("l", "")], [(22, 6.0, 1.0, 1), (52, 6.0, 1.0, 1), (52, 6.0, 1.0, 5)]);
+        assert_eq!([of("s", "large"), of("m", "large"), of("l", "large")], [(16, 8.0, 1.0, 1), (39, 8.0, 1.0, 1), (39, 8.0, 1.0, 5)]);
+        assert_eq!([of("s", "xl"), of("m", "xl"), of("l", "xl")], [(11, 12.0, 2.0, 0), (26, 12.0, 2.0, 0), (26, 12.0, 2.0, 4)]);
         // What no version wrote: as it comes.
         assert_eq!([of("m", "huge"), of("m", "NaN")], [of("m", ""); 2]);
     }

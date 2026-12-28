@@ -34,7 +34,7 @@ impl App {
         let size = size_of(w);
         let (mut big, datesz, labsz, pad) = match size {
             "s" => (50.0, 14.0, 12.0, 14.0),
-            "l" => (136.0, 28.0, 20.0, 28.0),
+            "l" => (118.0, 24.0, 18.0, 28.0),
             _ => (86.0, 18.0, 14.0, 22.0),
         };
         let weight = match w.opt("weight") {

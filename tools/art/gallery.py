@@ -50,18 +50,18 @@ KINDS = {
     "clock": (("alpine", "dawn"), AMBER, [(small(28), {"face": "analog"}), (small(208), {"tz": "Asia/Tokyo", "place": "Tokyo"})]),
     "calendar": (("sakura", "spring"), ROSE, [(medium(), {})]),
     "weather": (("lake", "lagoon"), BLUE, [(medium(), {"lat": "46.02", "lon": "7.75", "place": "Zermatt", "units": "c"})]),
-    "photos": (("midnight", "grass"), BLUE, [(medium(224), {"fit": "cover"})]),
+    "photos": (("midnight", "grass"), BLUE, [(medium(), {"fit": "cover"})]),
     "stocks": (("night", "sea"), MINT, [(medium(), {"symbols": "NOVA,ALPN,LUMN"})]),
     "notes": (("forest", "green"), MINT, [(medium(), {"note": "# Cabin weekend\n- Warm jackets\n- Board games\n[ ] Book the train"})]),
     "todo": (("maples", "sunbeam"), AMBER, [(medium(), {"items": "1\tWater the plants\n0\tBuy coffee\n0\tPack for the hike"})]),
     "system": (("aurora", "gypsum"), MINT, [(medium(), {"gpu": "1"})]),
     "media": (("violet", "lavender"), ROSE, [(medium(), {})]),
-    "ai": (("horizon", "silk"), BLUE, [(medium(204), {})]),
+    "ai": (("horizon", "silk"), BLUE, [(medium(), {})]),
     "bluetooth": (("dusk", "mist"), BLUE, [(medium(), {})]),
-    "controls": (("milkyway", "meadow"), LILAC, [(medium(204), {})]),
+    "controls": (("milkyway", "meadow"), LILAC, [(medium(), {})]),
     "clipboard": (("terraces", "sand"), BLUE, [(medium(), {})]),
-    "screentime": (("ridge", "peaks"), BLUE, [(medium(224), {})]),
-    "github": (("stars", "tide"), LILAC, [(medium(224), {})]),
+    "screentime": (("ridge", "peaks"), BLUE, [(medium(), {})]),
+    "github": (("stars", "tide"), LILAC, [(medium(), {})]),
 }
 # What a widget that shows a picture shows.
 PICTURES = {"photos": ("pool", "lupines"), "media": ("sakura", "petals"), "clipboard": ("reflection", "cascade")}

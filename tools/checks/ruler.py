@@ -20,8 +20,8 @@ import gallery as g  # noqa: E402
 import previews as p  # noqa: E402
 
 OUT = Path(tempfile.gettempdir()) / "deskboxes-ruler"
-HIGH = {"ai": 204, "controls": 204, "screentime": 224, "github": 224, "photos": 224}
-LARGE = {"clock": (524, 224)}
+HIGH = {}
+LARGE = {}
 K = 2          # pixels to a DIP
 EDGE = 16
 

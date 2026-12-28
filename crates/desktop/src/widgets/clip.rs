@@ -1351,7 +1351,8 @@ impl App {
     /// The large widget's filters: icons, the chosen one with its name.
     fn clip_show_rects(&self, id: u32) -> [(Show, Rect); 6] {
         let now = self.clip_shows(id);
-        let mut x = EDGE;
+        // (Its first icon, not what is filled while it is pointed at, starts where everything does.)
+        let mut x = EDGE - 8.0;
         Show::ALL.map(|s| {
             let w = if s == now { 38.0 + self.win_width(self.widget_label(s.label()), Type::Body).ceil() } else { 34.0 };
             let at = Rect::new(x, HEADER - 2.0, w, 30.0);

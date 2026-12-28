@@ -830,7 +830,9 @@ impl Plan {
     /// The item `i` with nothing scrolled.
     fn item(&self, i: usize) -> Rect {
         let y = self.view().y + self.items[..i].iter().map(|(_, h)| h).sum::<f32>();
-        Rect::new(4.0, y, self.rc.w - 8.0, self.items[i].1)
+        // (One of the outputs is filled, so it keeps to the frame; the others only while pointed at.)
+        let x = if matches!(self.items[i].0, Item::Output(_)) { EDGE } else { 4.0 };
+        Rect::new(x, y, self.rc.w - 2.0 * x, self.items[i].1)
     }
 }
 
@@ -1116,8 +1118,8 @@ impl App {
             Item::Output(i) => {
                 let Some(o) = state.outputs.list.get(i) else { return Ok(()) };
                 self.win_row(dc, inner_row(row), self.widget_hot(w.id, Part::Output(o.key())), state.outputs.now == Some(i), look)?;
-                self.icon(dc, output_icon(o), ICON, cy, look.fg)?;
-                body(state.outputs.short(i), right).map(|_| ())
+                self.icon(dc, output_icon(o), ICON + 8.0, cy, look.fg)?;
+                self.win_text(dc, state.outputs.short(i), win::Type::Body, TEXT + 8.0, cy, 0.0, right - 8.0 - TEXT - 8.0, look.fg).map(|_| ())
             }
             Item::Drive(i) => {
                 let Some(d) = state.drives.get(i) else { return Ok(()) };
@@ -1215,12 +1217,12 @@ mod tests {
     #[test]
     fn what_there_is_shares_the_room() {
         let medium = inside("m", "8");
-        // Volume, brightness and the output fill it; a drive more, and all four still fit.
+        // Volume, brightness and the output fill it; a drive more, and the last is scrolled to.
         let three = Plan::new(medium, 2, false, vec![Item::Now(0)]);
-        assert!(three.row > 46.0 && (three.item(0).bottom() - (medium.h - EDGE)).abs() < 3.1, "{} {}", three.row, three.item(0).bottom());
+        assert!(three.row >= 32.0 && (three.item(0).bottom() - (medium.h - EDGE)).abs() < 3.1, "{} {}", three.row, three.item(0).bottom());
         let four = Plan::new(medium, 2, false, vec![Item::Drive(0), Item::Now(0)]);
-        assert_eq!((four.row, four.stops()), (35.0, vec![0.0]));
-        assert!(four.item(1).bottom() <= medium.h - EDGE);
+        // (Not all four: the last is scrolled to.)
+        assert!(four.row >= 29.0 && four.stops().len() > 1, "{} {:?}", four.row, four.stops());
         // The smallest widget has three.
         let small = inside("s", "8");
         let plan = Plan::new(small, 2, false, vec![Item::Now(0)]);

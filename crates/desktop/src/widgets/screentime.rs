@@ -411,7 +411,7 @@ impl App {
         let at = win::content(rc);
         let total = duration(snapshot.today);
         let room = if medium { half - at.x - 8.0 } else { at.w };
-        let big = if !small && self.win_width(&total, Type::Title) <= room { Type::Title } else { Type::Subtitle };
+        let big = if !small && !medium && self.win_width(&total, Type::Title) <= room { Type::Title } else { Type::Subtitle };
         let cy = at.y + 16.0;
         let wide = self.win_text(dc, &total, big, at.x, cy, 0.0, room, look.fg)?;
         let today = self.widget_label("wScreenToday");
@@ -423,10 +423,13 @@ impl App {
             }
             (at.y + 36.0, at.bottom(), 2)
         } else if medium {
-            self.win_text(dc, today, Type::Caption, at.x, at.y + 42.0, 0.0, room, look.fg2)?;
+            let left = room - wide - 8.0;
+            if self.win_width(today, Type::Caption) <= left {
+                self.win_text(dc, today, Type::Caption, at.x + wide + 8.0, cy + 2.0, 0.0, left, look.fg2)?;
+            }
             self.win_text(dc, self.widget_label("wScreenWeek"), Type::Caption, half, HEADER / 2.0, 0.0, rc.w - EDGE - half, look.fg2)?;
-            self.screen_week(dc, Rect::new(half, at.y, rc.w - EDGE - half, 64.0), &snapshot.days, look)?;
-            (at.y + 76.0, at.bottom(), 3)
+            self.screen_week(dc, Rect::new(half, at.y, rc.w - EDGE - half, at.h), &snapshot.days, look)?;
+            (at.y + 36.0, at.bottom(), 3)
         } else {
             self.win_text(dc, today, Type::Caption, at.x + wide + 8.0, cy + 4.0, 0.0, at.w - wide - 8.0, look.fg2)?;
             self.win_text(dc, self.widget_label("wScreenWeek"), Type::Caption, at.x, at.bottom() - 88.0, 0.0, at.w, look.fg2)?;
@@ -446,7 +449,11 @@ impl App {
             let spent = duration(app.millis);
             let spent_w = self.win_width(&spent, Type::Caption).ceil() + 1.0;
             let (cy, part) = (y + step / 2.0, app.millis as f32 / snapshot.today.max(1) as f32);
-            if small {
+            if medium {
+                // (Beside the week there is room for the name and the time.)
+                self.win_text(dc, &app.name, Type::Caption, at.x, cy, 0.0, room - spent_w - 8.0, look.fg)?;
+                self.win_text(dc, &spent, Type::Caption, at.x + room, cy, 1.0, spent_w, look.fg2)?;
+            } else if small {
                 self.win_text(dc, &app.name, Type::Caption, at.x, cy - 4.0, 0.0, at.w - spent_w - 8.0, look.fg)?;
                 self.win_text(dc, &spent, Type::Caption, at.right(), cy - 4.0, 1.0, spent_w, look.fg2)?;
                 self.win_bar(dc, at.x, cy + 9.0, at.w, part, look.accent, look)?;

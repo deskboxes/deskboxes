@@ -110,10 +110,10 @@ pub(super) fn list_stops(rows: impl Iterator<Item = f32> + Clone, room: f32) -> 
     v
 }
 
-/// Where a list that rests in `view` is drawn, in a widget `h` high: on down to its edge, and cut off
-/// there, as Windows' lists are. (At its end the last row has the room under it.)
+/// Where a list that rests in `view` is drawn, in a widget `h` high: down to the frame every widget has
+/// around what is in it (`EDGE` of its background, on all four sides), and cut off there.
 pub(super) fn to_edge(view: Rect, h: f32) -> Rect {
-    Rect::new(view.x, view.y, view.w, (h - 1.0 - view.y).max(view.h))
+    Rect::new(view.x, view.y, view.w, (h - super::win::EDGE - view.y).max(view.h))
 }
 
 /// What scrolls in a widget (its list, its text): one `Glide` each, in DIPs.
@@ -295,9 +295,9 @@ mod list_tests {
     }
 
     #[test]
-    fn a_list_is_cut_off_at_the_widgets_edge() {
+    fn a_list_is_cut_off_at_the_widgets_frame() {
         let view = Rect::new(0.0, 48.0, 100.0, 100.0);
-        assert_eq!(to_edge(view, 164.0), Rect::new(0.0, 48.0, 100.0, 115.0));
+        assert_eq!(to_edge(view, 164.0), Rect::new(0.0, 48.0, 100.0, 164.0 - super::super::win::EDGE - 48.0));
         // (Something stands under it: it ends where it did.)
         assert_eq!(to_edge(view, 120.0), view);
     }

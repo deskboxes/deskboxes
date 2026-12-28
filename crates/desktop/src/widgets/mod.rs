@@ -502,8 +502,9 @@ pub fn analog(w: &Widget) -> bool {
     w.kind == "clock" && w.opt("face") == "analog"
 }
 
-/// Its size in DIPs for its kind and size: tiles of 164 with 16 between (a small one, two
-/// across, two by two), a wide big clock, a round analog one, landscape photos.
+/// Its size in DIPs: tiles of 164 with 16 between, a small one, two across, two by two. The same for every
+/// kind, whatever is in it (Quick controls, AI usage and others were higher or wider). Only a round clock is no
+/// tile.
 pub fn dims(w: &Widget) -> (f32, f32) {
     let s = size_of(w);
     if analog(w) {
@@ -514,15 +515,9 @@ pub fn dims(w: &Widget) -> (f32, f32) {
         };
         return (d, d);
     }
-    match (w.kind.as_str(), s) {
-        ("ai" | "controls", "m") => (344.0, 204.0),
-        ("screentime" | "github", "m") => (344.0, 224.0),
-        ("clock", "l") => (524.0, 224.0),
-        ("photos", "s") => (164.0, 164.0),
-        ("photos", "l") => (524.0, 344.0),
-        ("photos", _) => (344.0, 224.0),
-        (_, "s") => (164.0, 164.0),
-        (_, "l") => (344.0, 344.0),
+    match s {
+        "s" => (164.0, 164.0),
+        "l" => (344.0, 344.0),
         _ => (344.0, 164.0),
     }
 }

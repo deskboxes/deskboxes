@@ -168,7 +168,7 @@ class App:
 
 
 def widget(id, x, y, size, kind, **o):
-    w, h = {"s": (164, 164), "m": (344, 204 if kind in ("ai", "controls") else 164), "l": (344, 344)}[size]
+    w, h = {"s": (164, 164), "m": (344, 164), "l": (344, 344)}[size]
     return {"id": id, "kind": kind, "rect": {"x": x, "y": y, "w": w, "h": h}, "size": size, "opts": o}
 
 

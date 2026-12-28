@@ -430,8 +430,8 @@ impl App {
 
     /// The same on a square that lights up while it is connected, as a button of Windows' Quick Settings:
     /// that is seen without reading.
-    fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, on: f32, busy: f32, look: &Look) -> r::R<()> {
-        let at = Rect::new(EDGE, cy - SQUARE / 2.0, SQUARE, SQUARE);
+    fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, size: f32, on: f32, busy: f32, look: &Look) -> r::R<()> {
+        let at = Rect::new(EDGE + (SQUARE - size) / 2.0, cy - size / 2.0, size, size);
         if on < 1.0 {
             self.win_card(dc, at, 0.0, look)?;
         }
@@ -453,7 +453,8 @@ impl App {
             self.win_row(dc, Rect::new(at.x, at.y + 1.0, at.w, at.h - 2.0), hot, false, look)?;
             let cy = at.y + at.h / 2.0;
             let ink = mix(look.fg2, look.fg, on);
-            self.device_square(dc, m, cy, on, busy, look)?;
+            // (Clear of the ones above and below it in the lowest rows.)
+            self.device_square(dc, m, cy, SQUARE.min(at.h - 4.0), on, busy, look)?;
             let mut right = at.right() + 4.0 - EDGE;
             if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
                 let c = alpha(if b <= LOW { look.down } else { look.fg2 }, on);
@@ -514,7 +515,7 @@ impl App {
         self.win_row(dc, alone_rect(rc), hot, false, look)?;
         let (ink, room) = (mix(look.fg2, look.fg, on), rc.w - 2.0 * EDGE);
         let beside = rc.w - EDGE / 2.0 - NAME;
-        self.device_square(dc, m, HEADER + 17.0, on, busy, look)?;
+        self.device_square(dc, m, HEADER + 17.0, SQUARE, on, busy, look)?;
         self.win_text(dc, &m.d.name, Type::Body, NAME, HEADER + 8.0, 0.0, beside, ink)?;
         self.paint_words(dc, m, NAME, HEADER + 26.0, 0.0, beside, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
         let Some(b) = m.d.battery else { return Ok(()) };
@@ -591,12 +592,12 @@ mod tests {
         let mut w = Widget { kind: "bluetooth".into(), ..Default::default() };
         // Four rows fit in the list, and four tiles.
         let end = |n: usize| *Plan::new(&w, rc, n).stops().last().unwrap();
-        assert!(end(4) == 0.0 && (end(5) - 28.0).abs() < 0.01);
+        assert!(end(4) == 0.0 && (end(5) - 26.0).abs() < 0.01);
         w.opts.insert("view".into(), "tiles".into());
         let p = Plan::new(&w, rc, 4);
-        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 332.0, 140.0));
+        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 344.0 - EDGE, HEADER + 100.0));
         // One alone has all the width.
-        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 320.0);
+        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 344.0 - 2.0 * EDGE);
         let p = Plan::new(&w, rc, 7);
         assert_eq!(p.at(6).bottom() - p.stops().pop().unwrap(), p.view().bottom());
     }

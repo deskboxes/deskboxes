@@ -15,14 +15,14 @@ use deskboxes_core::Rect;
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
 
 /// The height of a widget's header. (Tighter than Windows' 48 and 16: the room is for what it shows.)
-pub const HEADER: f32 = 40.0;
+pub const HEADER: f32 = 44.0;
 /// The room at its other edges.
-pub const EDGE: f32 = 12.0;
+pub const EDGE: f32 = 16.0;
 /// Where the text of the header and of every row begins: after an icon, 20 wide, in the middle of
 /// `ICON`.
-pub const TEXT: f32 = 40.0;
+pub const TEXT: f32 = 44.0;
 /// The middle of the icons before it.
-pub const ICON: f32 = 22.0;
+pub const ICON: f32 = 26.0;
 /// A button that is only an icon.
 pub const BUTTON: f32 = 28.0;
 
@@ -126,7 +126,7 @@ pub fn head_button(rc: Rect, i: usize) -> Rect {
 /// How high the rows of a list are: four fill the small and the medium widget, nine the large one.
 pub fn row_h(rc: Rect) -> f32 {
     let room = content(rc).h;
-    room / (room / if room < 160.0 { 28.0 } else { 32.0 }).floor().max(3.0)
+    room / (room / if room < 160.0 { 26.0 } else { 31.0 }).floor().max(3.0)
 }
 
 /// Where on a slider's track `at` (its middle line, all the way) the thumb's middle is.
@@ -371,8 +371,14 @@ impl App {
 
     /// A widget's icon and its name, up to `right`.
     pub(crate) fn win_header(&self, dc: &Dc, icon: &Icon, title: &str, right: f32, look: &Look) -> r::R<()> {
-        self.icon(dc, icon, ICON, HEADER / 2.0, look.icon.unwrap_or(look.fg))?;
+        self.head_icon(dc, icon, HEADER / 2.0, look)?;
         self.win_text(dc, title, Type::Caption, TEXT, HEADER / 2.0, 0.0, right - TEXT, look.fg).map(|_| ())
+    }
+
+    /// The icon before a widget's name: its drawing starts where everything in the widget does. (By its square's
+    /// middle they started 2 to 5 further in, each somewhere else.)
+    pub(crate) fn head_icon(&self, dc: &Dc, icon: &Icon, cy: f32, look: &Look) -> r::R<()> {
+        self.icon_from(dc, icon, EDGE, cy, look.icon.unwrap_or(look.fg))
     }
 
     /// A button that is only an icon: nothing around it until it is pointed at, the accent color
@@ -445,7 +451,7 @@ mod tests {
     #[test]
     fn rows_fill_a_widget_of_each_height() {
         let h = |h: f32| row_h(Rect::new(0.0, 0.0, 344.0, h));
-        assert_eq!((h(164.0) * 4.0, h(224.0) * 5.0, h(344.0) * 9.0), (112.0, 172.0, 292.0));
+        assert_eq!((h(164.0) * 4.0, h(224.0) * 5.0, h(344.0) * 9.0), (104.0, 164.0, 284.0));
     }
 
     #[test]
