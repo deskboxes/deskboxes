@@ -2062,7 +2062,11 @@ impl App {
             c.filter(|_| n > 1).map(|c| softened(rgba(c.r, c.g, c.b, 1.0)))
         };
         let accented = st.tab_accent.map(|c| Color { a: 0.24, ..softened(rgba(c.r, c.g, c.b, 1.0)) });
-        let open_color = tab_color(b.active_tab).map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).or(accented);
+        // (Rolled up there is no page below it to say its color: the open tab is filled with it, too.)
+        let shut = if n > 1 { (1.0 - self.openness(b) / crate::app::TAB_JOINS).max(0.0) } else { 0.0 };
+        let own_color = b.tabs.get(b.active_tab).and_then(|t| t.color).or(b.background(b.active_tab)).filter(|_| shut > 0.0);
+        let open_color = tab_color(b.active_tab).map(|c| (c, 1.0)).or(own_color.map(|c| (softened(rgba(c.r, c.g, c.b, 1.0)), shut)));
+        let open_color = open_color.map(|(c, k)| Color { a: (0.18 + 0.67 * bk) * k, ..c }).or(accented);
         if let Some(t) = open_tab {
             let shape = gfx::tab_shape(fac, t, shape_top, shape_bottom, foot)?;
             if page || joined < 1.0 {

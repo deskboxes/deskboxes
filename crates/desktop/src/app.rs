@@ -307,7 +307,7 @@ pub fn tab_radius(b: &BoxModel) -> f32 {
     radius_of(b).min(8.0)
 }
 /// How far the open tab is a part of the page under it (0: a pill of its own, on a rolled-up box).
-const TAB_JOINS: f32 = 0.35;
+pub const TAB_JOINS: f32 = 0.35;
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The Windows accent color (Settings › Personalization › Colors), read once and again after a
