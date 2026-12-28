@@ -677,11 +677,21 @@ fn part(at: Rect, n: usize, i: usize, across: bool, gap: f32) -> Rect {
 /// A limit with its bar, and when it resets under that.
 const CELL: f32 = 48.0;
 /// How wide the service's logo, name and plan are, left of its limits.
-const WHO: f32 = 116.0;
+const WHO: f32 = 128.0;
 /// How high a card has to be for its limits as figures.
 const FIGURES: f32 = 130.0;
 /// The most a card is high.
 const CARD: f32 = 138.0;
+
+/// Whether its rows are drawn without cards: small, or medium with one service, or with three.
+fn bare(compact: bool, large: bool, count: usize) -> bool {
+    compact || !large && (count == 1 || count > 2)
+}
+
+/// Such a row with what a card has around what is on it.
+fn bare_row(row: Rect) -> Rect {
+    Rect::new(row.x - win::TILE, row.y, row.w + 2.0 * win::TILE, row.h)
+}
 
 /// Between limits side by side: less when there are three.
 fn beside_gap(limits: usize, alone: bool) -> f32 {
@@ -755,7 +765,7 @@ impl App {
         kinds.dedup();
         for (i, service) in services.into_iter().enumerate() {
             // (Tiles are nearer to the edge.)
-            let bare = compact || !large && (count == 1 || count > 2);
+            let bare = bare(compact, large, count);
             let mut row = part(if bare { body } else { win::tiles(rc) }, count, i, false, 4.0);
             if large && count > 1 {
                 row.h = row.h.min(CARD);
@@ -778,7 +788,7 @@ impl App {
             if !bare {
                 self.win_card(dc, row, 0.0, look)?;
             }
-            let (who, area) = row_parts(if bare { Rect::new(row.x - win::TILE, row.y, row.w + 2.0 * win::TILE, row.h) } else { row }, large);
+            let (who, area) = row_parts(if bare { bare_row(row) } else { row }, large);
             let beside = usage.ok().and_then(|u| u.limits.iter().find(|l| large && !fits(l)));
             let beside = beside.map(|l| format!("{} {}", self.ai_window_label(l), self.ai_percent(Some(l.percent))));
             // (In the medium one: under the name when the first limit resets, which has no room under its bar. Not
@@ -1088,10 +1098,12 @@ mod tests {
         for (w, h) in [(164.0, 164.0), (344.0, 164.0), (344.0, 344.0)] {
             for inset in [0.0, 3.2] {
                 let rc = Rect::new(0.0, 0.0, w - 2.0 * inset, h - 2.0 * inset);
-                let body = win::content(rc);
                 for count in 1..=Service::ALL.len() {
+                    // (As it is drawn: without cards from edge to edge, else as tiles.)
+                    let bare = bare(w < 200.0, h > 300.0, count);
+                    let body = if bare { win::content(rc) } else { win::tiles(rc) };
                     let rows: Vec<Rect> = (0..count).map(|i| part(body, count, i, false, 4.0)).collect();
-                    assert!(rows[0].y >= HEADER && rows[count - 1].bottom() <= rc.h - win::EDGE + 0.1);
+                    assert!(rows[0].y >= HEADER && rows[count - 1].bottom() <= rc.h - if bare { win::EDGE } else { win::TILE } + 0.1);
                     assert!(rows.windows(2).all(|r| r[0].bottom() < r[1].y));
                     if w < 200.0 {
                         // (Three: the name with its number, and the bar.)
@@ -1100,10 +1112,12 @@ mod tests {
                     }
                     for limits in 1..=3 {
                         let (alone, large) = (count == 1, h > 300.0);
-                        let (who, area) = row_parts(rows[0], large);
+                        let row = if bare { bare_row(rows[0]) } else { rows[0] };
+                        let (who, area) = row_parts(row, large);
+                        assert!(who.x == win::EDGE && (area.right() - (rc.w - win::EDGE)).abs() < 0.1, "{who:?} {area:?}");
                         assert!(area.y >= who.bottom() || area.x >= who.right());
                         let cells: Vec<Rect> = (0..limits).map(|i| part(area, limits, i, !alone, beside_gap(limits, alone))).collect();
-                        assert!(cells.iter().all(|c| c.x >= area.x && c.right() <= rows[0].right() - 7.9 && c.bottom() <= rows[0].bottom() + 0.1));
+                        assert!(cells.iter().all(|c| c.x >= area.x && c.right() <= row.right() - 7.9 && c.bottom() <= rows[0].bottom() + 0.1));
                         let high = if large && rows[0].h >= FIGURES { 72.0 } else if !large && (count > 2 || alone && limits > 2) { 29.8 } else if count > 2 { 41.0 } else { 44.0 };
                         assert!(cells.iter().all(|c| c.w >= 48.0 && c.h >= high), "{w}x{h} {inset} {count} {limits}: {cells:?}");
                     }
