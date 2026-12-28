@@ -6838,6 +6838,20 @@ impl App {
         self.send_prefetch(items, false);
     }
 
+    /// The pointer came to the desktop from elsewhere, or left it. Other apps' entries may have
+    /// changed meanwhile: the host lets go of menus built before, and builds the desktop's again
+    /// while the pointer is here.
+    fn pointer_here(&mut self, here: bool) {
+        if self.explorer_menus_now() {
+            return;
+        }
+        let Some(h) = &self.host else { return };
+        let _ = h.send("pointer", json!({ "on": here }));
+        if here {
+            self.host_prefetch = None;
+        }
+    }
+
     /// The pointer rested on an item: build the menu a right-click on it would ask for now, so
     /// the click only has to draw it: an unselected item's own (the click selects only it), or,
     /// on a selected one, the selection's with it first (the click focuses it). Before, one of
@@ -7837,6 +7851,11 @@ impl App {
         self.seeded = false;
         self.views.forget_icons();
         let _ = self.worker.send(Req::RebuildIcons);
+        // (And what the menus keep: their icons, and the menus built ahead.)
+        self.host_prefetch = None;
+        if let Some(h) = &self.host {
+            let _ = h.send("resetCaches", json!({}));
+        }
         self.invalidate();
         if r.is_err() {
             let l = self.lang;
@@ -8954,6 +8973,7 @@ impl App {
                         dwHoverTime: 0,
                     };
                     self.tracking_leave = unsafe { TrackMouseEvent(&mut tme).is_ok() };
+                    self.pointer_here(true);
                 }
                 self.set_cursor(p, &hit);
                 Drag::None
@@ -10370,6 +10390,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             WM_MOUSELEAVE if is_surface && app.args.watched => Some(LRESULT(0)),
             WM_MOUSELEAVE if is_surface => {
                 app.tracking_leave = false;
+                app.pointer_here(false);
                 app.undo_bar_pointer(None);
                 app.no_reveal = None;
                 app.update_hdr_btn(Pt { x: -1.0e6, y: -1.0e6 }, None);

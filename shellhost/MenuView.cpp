@@ -146,17 +146,31 @@ namespace dbx
         return resolved;
     }
 
+    // When a file was last written (0: not there). An icon kept from it goes when it changes.
+    static uint64_t Written(const std::wstring& path)
+    {
+        WIN32_FILE_ATTRIBUTE_DATA d{};
+        if (path.empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return 0;
+        return (uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime;
+    }
+
+    struct KeptIcon { mux::Media::ImageSource img; std::wstring file; uint64_t written; };
+    static std::map<std::wstring, KeptIcon> g_refIcons;
+    static std::map<std::wstring, mux::Media::ImageSource> g_svgIcons;
+    void ForgetMenuIcons() { g_refIcons.clear(); g_svgIcons.clear(); }
+
     // "path,-id" | "path,index" | "path" (.ico) | "@{...}" (indirect) -> image of `size` pixels
     static mux::Media::ImageSource SvgFromFile(const std::wstring& path, int px);
     static mux::Media::ImageSource ImageFromRef(const std::wstring& refIn, int size)
     {
         if (refIn.empty()) return nullptr;
-        static std::map<std::wstring, mux::Media::ImageSource> cache;
+        auto& cache = g_refIcons;
         std::wstring cacheKey = refIn + L"|" + std::to_wstring(size) + (DarkTheme() ? L"|D" : L"|L");
-        if (auto it = cache.find(cacheKey); it != cache.end()) return it->second;
+        if (auto it = cache.find(cacheKey); it != cache.end() && it->second.written == Written(it->second.file)) return it->second.img;
+        std::wstring from; // the file it is read from
         auto store = [&](mux::Media::ImageSource img) {
             if (cache.size() >= 64) cache.clear();
-            cache.insert_or_assign(cacheKey, img);
+            cache.insert_or_assign(cacheKey, KeptIcon{ img, from, Written(from) });
             return img;
         };
         std::wstring ref = refIn;
@@ -166,6 +180,7 @@ namespace dbx
             if (auto c = ref.find_last_of(L','); c != std::wstring::npos && ref.find(L'}', c) == std::wstring::npos && ref.back() != L'}')
                 ref.erase(c);
             ref = LoadIndirect(ref);
+            from = ref;
             if (IsImageFile(ref)) return store(BitmapFromFile(TargetSizeVariant(ref, size)));
         }
         // "path,index" as an app or its user wrote it: quotes, spaces around it and a comma in the
@@ -186,6 +201,7 @@ namespace dbx
             std::wstring tail = plain(ref.substr(comma + 1));
             if (!tail.empty() && (iswdigit(tail[0]) || tail[0] == L'-')) { index = _wtoi(tail.c_str()); file = plain(ref.substr(0, comma)); }
         }
+        from = file;
         const wchar_t* exp = file.c_str();
         // (Windows makes an icon of a BMP too, its white parts black.)
         if (IsBmp(file)) return store(BitmapFromFile(file));
@@ -319,9 +335,9 @@ namespace dbx
 
     static mux::Media::ImageSource SvgFromFile(const std::wstring& path, int px)
     {
-        static std::map<std::wstring, mux::Media::ImageSource> cache;
+        auto& cache = g_svgIcons;
         auto accent = IconAccent();
-        auto key = path + L"|" + accent;
+        auto key = path + L"|" + accent + L"|" + std::to_wstring(Written(path));
         if (auto it = cache.find(key); it != cache.end()) return it->second;
         mux::Media::ImageSource result{ nullptr };
         auto ras = RecoloredSvg(path, accent);

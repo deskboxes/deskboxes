@@ -19,6 +19,8 @@ namespace dbx
     // Close the open menu (as a click elsewhere would); its `done` follows.
     // `quick`: without its closing animation (another menu takes its place).
     void HideMenuView(bool quick = false);
+    // Icons read before are read again.
+    void ForgetMenuIcons();
     // The process is about to end: an open menu is let go of as it is.
     void EndMenuView();
 }

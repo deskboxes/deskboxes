@@ -34,6 +34,12 @@ namespace dbx
         // at show: 70-80 ms of shell handlers before anything was drawn).
         std::shared_ptr<BuiltMenu> g_readyBg;
         std::wstring g_readyBgKey;
+        // What other apps put in a menu changes with nothing said (an entry made in the app itself,
+        // another icon). So no menu built before the pointer last came to the desktop is used, less
+        // a moment (closed and asked for again), and none for longer than this.
+        double g_usableFrom = 0;
+        constexpr double kJustBuilt = 3000, kMenuKept = 5 * 60000;
+        bool Usable(const BuiltMenu& m) { return m.builtAt >= g_usableFrom && NowMs() - m.builtAt < kMenuKept; }
         MenuRequest g_lastBgReq;                   // what the next one is built for
         void BgAheadSoon(int ms);
         double g_settingsOpenId = 0;
@@ -259,9 +265,10 @@ namespace dbx
             g_readyBgKey = Key(r);
         }
 
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer g_bgTimer{ nullptr };
         void BgAheadSoon(int ms)
         {
-            static winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer t{ nullptr };
+            auto& t = g_bgTimer;
             if (!t)
             {
                 t = g_ui.CreateTimer();
@@ -334,9 +341,18 @@ namespace dbx
             expiry.Start();
         }
 
+        // Menus built ahead may miss something: none of them is used.
+        void DropMenus()
+        {
+            ++g_registrationVersion;
+            g_prefetched.reset();
+            g_prefetchKey.clear();
+            if (g_readyBg) { g_readyBg.reset(); BgAheadSoon(1000); }
+        }
+
         bool PrefetchMatches(std::wstring const& key)
         {
-            return g_prefetched && g_prefetched->shellOk && g_prefetchKey == key &&
+            return g_prefetched && g_prefetched->shellOk && g_prefetchKey == key && Usable(*g_prefetched) &&
                 NowMs() - g_prefetched->builtAt < 30000 && CommandsAlive(*g_prefetched);
         }
 
@@ -417,7 +433,7 @@ namespace dbx
                     m = g_prefetched;
                     Log(L"show %zu item(s): prefetched %.0f ms before", r.items.size(), NowMs() - m->builtAt);
                 }
-                else if (desktopBg && g_readyBg && g_readyBgKey == key && CommandsAlive(*g_readyBg))
+                else if (desktopBg && g_readyBg && g_readyBgKey == key && Usable(*g_readyBg) && CommandsAlive(*g_readyBg))
                 {
                     m = g_readyBg;
                     g_readyBg.reset();
@@ -484,7 +500,7 @@ namespace dbx
                     // two, before a new one could be built ahead (130-150 ms at show otherwise).
                     if (!invoked.empty()) { g_prefetched.reset(); g_prefetchKey.clear(); }
                     bool kept = false;
-                    if (invoked.empty() && !*nothing && !own && m->shellOk && registrations == g_registrationVersion)
+                    if (invoked.empty() && !*nothing && !own && m->shellOk && registrations == g_registrationVersion && Usable(*m))
                     {
                         if (desktopBg && !g_readyBg) { g_readyBg = m; g_readyBgKey = key; kept = true; }
                         else if (!desktopBg && !g_prefetched) { KeepPrefetch(m, key); kept = true; }
@@ -539,11 +555,23 @@ namespace dbx
             // Another app takes a file type over, or a program was installed: menus built before
             // may miss its entries.
             else if (t == L"typesChanged")
+                DropMenus();
+            // Settings > General > Icon cache: nothing kept from before.
+            else if (t == L"resetCaches")
             {
-                ++g_registrationVersion;
-                g_prefetched.reset();
-                g_prefetchKey.clear();
-                if (g_readyBg) { g_readyBg.reset(); BgAheadSoon(1000); }
+                ForgetMenuIcons();
+                LoadPackagedRegistrations(true);
+                DropMenus();
+            }
+            // The pointer came to the desktop: the next right-click may be a moment away. (It only
+            // passed over it: nothing is built.)
+            else if (t == L"pointer")
+            {
+                if (!Bool(o, L"on")) { if (g_bgTimer) g_bgTimer.Stop(); return; }
+                g_usableFrom = NowMs() - kJustBuilt;
+                if (g_prefetched && !Usable(*g_prefetched)) { g_prefetched.reset(); g_prefetchKey.clear(); }
+                if (g_readyBg && !Usable(*g_readyBg)) g_readyBg.reset();
+                if (!g_readyBg) BgAheadSoon(150);
             }
             else if (t == L"quit")
             {

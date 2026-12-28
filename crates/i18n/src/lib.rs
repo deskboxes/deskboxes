@@ -1501,7 +1501,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("disableButton", s("Turn off", "Wyłącz")),
         ("advancedHead", s("Advanced", "Zaawansowane")),
         ("iconCache", s("Icon cache", "Pamięć ikon")),
-        ("iconCacheDesc", s("Rebuild Windows icons and thumbnails if icons or folder previews look wrong in Deskboxes or File Explorer", "Odbuduj ikony i miniatury systemu Windows, jeśli ikony lub podglądy folderów wyglądają nieprawidłowo w Deskboxes lub Eksploratorze plików")),
+        ("iconCacheDesc", s("Rebuild icons, thumbnails and right-click menus if they look wrong or out of date in Deskboxes or File Explorer", "Odbuduj ikony, miniatury i menu kontekstowe, jeśli wyglądają nieprawidłowo lub są nieaktualne w Deskboxes lub Eksploratorze plików")),
         ("iconCacheButton", s("Rebuild", "Odbuduj")),
         ("iconCache_thumbnails", s("Clearing cached thumbnails", "Czyszczenie pamięci miniatur")),
         ("iconCache_closing", s("Closing File Explorer", "Zamykanie Eksploratora plików")),
