@@ -1632,6 +1632,8 @@ impl App {
             "media" => return self.media_click(part),
             "ai" => return self.ai_click(w, part),
             "controls" => return self.controls_click(w, part),
+            // (Its device is no longer there: another is chosen in its settings.)
+            "bluetooth" if part == Part::Setup && self.bluetooth_gone(w) => return self.widget_customize(w.id),
             "bluetooth" => return self.bluetooth_click(part),
             "clipboard" => return self.clip_click(w.id, part),
             "github" => return self.github_click(w, part),

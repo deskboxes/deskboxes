@@ -1003,6 +1003,8 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wBtTiles", "Tiles", "Kafelki"),
     ("wBtDevice", "Device", "Urządzenie"),
     ("wBtFirst", "The first connected one", "Pierwsze połączone"),
+    ("wBtGone", "The chosen device is no longer paired", "Wybrane urządzenie nie jest już sparowane"),
+    ("wBtGoneOne", "No longer paired", "Już niesparowane"),
     ("wGithub", "GitHub", "GitHub"),
     ("wGithubDesc", "Unread notifications and contributions", "Nieprzeczytane powiadomienia i wkład w projekty"),
     ("wClaude", "Claude", "Claude"),

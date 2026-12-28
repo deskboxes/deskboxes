@@ -1874,11 +1874,14 @@ namespace dbx
                     }
                     Need need(size != L"s", NeedPick(L"wSize", Str(L"wSizeS")));
                     std::wstring items = Opt(L"", Str(L"wBtFirst"), opt(L"device").empty());
+                    bool there = opt(L"device").empty();
                     for (auto const& v : o.GetNamedArray(L"btDevices", JsonArray()))
                     {
                         std::wstring dev = v.GetObject().GetNamedString(L"id", L"").c_str();
+                        there = there || dev == opt(L"device");
                         items += Opt(Esc(dev), Esc(v.GetObject().GetNamedString(L"name", L"").c_str()), dev == opt(L"device"));
                     }
+                    if (!there) items += Opt(Esc(opt(L"device")), Str(L"wBtGoneOne"), true);
                     x += Card(L"&#xE702;", Str(L"wBtDevice"), L"", ComboOf(p + L"BtDevice", items));
                 }
                 else if (kind == L"github")

@@ -274,7 +274,14 @@ impl App {
     /// Small: the one chosen (option "device"), else the first.
     fn bluetooth_one(&self, w: &Widget) -> Option<&Device> {
         let all = &self.wid.bluetooth.now.devices;
-        all.iter().find(|d| d.id == w.opt("device")).or(all.first())
+        let chosen = w.opt("device");
+        if chosen.is_empty() { all.first() } else { all.iter().find(|d| d.id == chosen) }
+    }
+
+    /// Small: the device chosen for it is no longer paired. (It never shows another in its place.)
+    pub(in crate::widgets) fn bluetooth_gone(&self, w: &Widget) -> bool {
+        let s = &self.wid.bluetooth.now;
+        size_of(w) == "s" && s.known && empty(s).is_none() && self.bluetooth_one(w).is_none()
     }
 
     pub(in crate::widgets) fn bluetooth_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
@@ -310,6 +317,8 @@ impl App {
         } else {
             let plan = self.bluetooth_plan(w, rc);
             let off = self.scrolled(w.id, plan.stops().pop().unwrap_or(0.0));
+        } else if self.bluetooth_gone(w) {
+            parts.push((self.win_ask_places(win::under_header(rc), self.widget_label("wBtGone"), self.widget_label("wOpenSettings")).3, Part::Setup));
             for (i, d) in s.devices.iter().enumerate().filter(|(_, d)| d.can) {
                 parts.extend(in_view(plan.at(i).offset(0.0, -off), to_edge(plan.view(), rc.h)).map(|at| (at, Part::Device(key(d)))));
             }
@@ -365,6 +374,9 @@ impl App {
             if small {
                 let Some(m) = self.bluetooth_one(w).and_then(|d| self.wid.bluetooth.marks.iter().find(|m| m.d.id == d.id)) else { return Ok(()) };
                 return self.paint_device_alone(dc, w, rc, m, &v, look);
+            if self.bluetooth_gone(w) {
+                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label("wBtGone"), self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
+            }
             }
             let plan = self.bluetooth_plan(w, rc);
             let max = plan.stops().pop().unwrap_or(0.0);
