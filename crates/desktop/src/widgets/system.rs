@@ -1,11 +1,13 @@
-//! How busy the PC is: the processor, memory, a disk and the network, looked at once a second
-//! while a System widget is shown (Windows' own counters: GetSystemTimes, GlobalMemoryStatusEx,
-//! GetDiskFreeSpaceEx, GetIfTable2; nothing runs in the background).
+//! How busy the PC is: the processor, the graphics card, memory, a disk and the network, looked at
+//! once a second while a System widget is shown (Windows' own counters: GetSystemTimes,
+//! GlobalMemoryStatusEx, GetDiskFreeSpaceEx, GetIfTable2, and `gpu`; nothing runs in the background).
 //!
-//! Small: two rings (processor, memory) and the network's speeds. Medium: the processor's last
-//! minute as a line, memory, disk and network as bars and numbers. Large: the processor's and
-//! the network's last minute as lines, memory and disk under them. A double-click opens Task
-//! Manager.
+//! Small: each a name, a number and a bar, and the network's speeds. Medium: a card each, the
+//! processor's and the graphics card's last minute as lines, the network in the header. Large: the
+//! same two beside each other, the network's last minute, memory and disk under them. Which of them
+//! show is the user's choice (`Shown`). A double-click opens Task Manager.
+
+pub mod gpu;
 
 use super::gfx::{alpha, polyline};
 use super::win::{self, Type, EDGE, HEADER};
@@ -30,6 +32,9 @@ pub struct Sys {
     pub down: VecDeque<f64>,
     pub up: VecDeque<f64>,
     pub mem: (u64, u64),
+    gpu: gpu::Reader,
+    /// The use (0 to 1) of each graphics card each second, and of the busiest ("").
+    gpus: HashMap<String, VecDeque<f32>>,
     /// Each drive shown: when it was looked at, and (used, all of it).
     disks: HashMap<String, (Instant, (u64, u64))>,
 }
@@ -89,7 +94,7 @@ impl Sys {
     }
 
     /// Look again (at most once a second).
-    pub fn sample(&mut self, need_net: bool) -> bool {
+    pub fn sample(&mut self, need_net: bool, need_gpu: bool) -> bool {
         let now = Instant::now();
         if self.at.map(|t| now.duration_since(t).as_millis() < 900).unwrap_or(false) {
             return false;
@@ -123,6 +128,48 @@ impl Sys {
                 self.net_last = Some((i, o, now));
             }
         }
+        if need_gpu {
+            if let Some(busy) = self.gpu.next() {
+                let cards = self.gpu.cards();
+                for id in cards.iter().map(|c| c.id.as_str()).chain([""]) {
+                    push(self.gpus.entry(id.into()).or_default(), gpu::of(&cards, &busy, id));
+                }
+            }
+        }
+        true
+    }
+
+    /// The PC's graphics cards.
+    pub fn cards(&self) -> Vec<gpu::Card> {
+        self.gpu.cards()
+    }
+
+    /// The last minute of the graphics card `w` shows: the one chosen, else (or if that is gone) the
+    /// busiest.
+    fn gpu_load(&self, w: &Widget) -> Option<&VecDeque<f32>> {
+        let chosen = Some(w.opt("gpucard")).filter(|id| self.cards().iter().any(|c| c.id == *id));
+        self.gpus.get(chosen.unwrap_or(""))
+    }
+
+    /// Another PC's readings, from a file (`DBX_SYSTEM`, tools/checks/widgets.py).
+    #[cfg(debug_assertions)]
+    fn made_up(&mut self, file: &std::ffi::OsStr) -> bool {
+        let Some(v) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return false };
+        let row = |v: &serde_json::Value| v.as_array().into_iter().flatten().filter_map(|n| n.as_f64()).collect::<Vec<f64>>();
+        let two = |v: &serde_json::Value| (v[0].as_u64().unwrap_or(0), v[1].as_u64().unwrap_or(0));
+        self.cpu = row(&v["cpu"]).into_iter().map(|n| n as f32).collect();
+        (self.down, self.up, self.mem) = (row(&v["down"]).into(), row(&v["up"]).into(), two(&v["mem"]));
+        self.disks.insert("C:".into(), (Instant::now(), two(&v["disk"])));
+        let cards: Vec<(&str, Vec<f64>)> = v["cards"].as_array().into_iter().flatten().map(|c| (c["name"].as_str().unwrap_or(""), row(&c["use"]))).collect();
+        self.gpu.made_up(&cards.iter().map(|c| c.0).collect::<Vec<_>>());
+        self.gpus.clear();
+        for (i, card) in self.cards().iter().enumerate() {
+            self.gpus.insert(card.id.clone(), cards[i].1.iter().map(|n| *n as f32).collect());
+        }
+        if let Some(most) = cards.iter().map(|c| c.1.len()).max().filter(|n| *n > 0) {
+            self.gpus.insert(String::new(), (0..most).map(|i| cards.iter().filter_map(|c| c.1.get(i)).fold(0.0, |a: f64, b| a.max(*b)) as f32).collect());
+        }
+        self.at = Some(Instant::now());
         true
     }
 }
@@ -170,8 +217,8 @@ fn short(b: u64) -> String {
     dec(b as f64 / (1u64 << 30) as f64)
 }
 
-fn pct(f: f32) -> String {
-    format!("{}%", (f * 100.0).round() as i32)
+fn pct(f: Option<f32>) -> String {
+    f.map_or("\u{2013}".into(), |f| format!("{}%", (f * 100.0).round() as i32))
 }
 
 fn frac((used, total): (u64, u64)) -> f32 {
@@ -182,106 +229,251 @@ fn frac((used, total): (u64, u64)) -> f32 {
     }
 }
 
+/// The readings a widget shows.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Shown {
+    pub cpu: bool,
+    pub gpu: bool,
+    pub mem: bool,
+    pub disk: bool,
+    pub net: bool,
+}
+
+impl Shown {
+    /// The ones turned on. `card`: there is a graphics card.
+    pub fn of(w: &Widget, card: bool) -> Self {
+        let s = Self { cpu: on(w, "cpu", true), gpu: card && on(w, "gpu", false), mem: on(w, "mem", true), disk: on(w, "disk", true), net: on(w, "net", true) };
+        // (Never an empty widget: only the graphics card was on, and this PC has none.)
+        Self { cpu: s.cpu || s.count() == 0, ..s }
+    }
+
+    /// Those there is room for in its size.
+    pub fn fitting(self, size: &str) -> Self {
+        Self { disk: self.disk && (size != "s" || self.count() == 1), ..self }
+    }
+
+    pub fn count(self) -> usize {
+        [self.cpu, self.gpu, self.mem, self.disk, self.net].iter().filter(|v| **v).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(o: &[(&str, &str)]) -> Widget {
+        Widget { kind: "system".into(), opts: o.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() }
+    }
+
+    /// One from before the graphics card stays as it was; a new one has it.
+    #[test]
+    fn an_older_widget_stays_as_it_was_and_a_new_one_has_the_graphics_card() {
+        assert_eq!(Shown::of(&with(&[]), true), Shown { cpu: true, gpu: false, mem: true, disk: true, net: true });
+        assert_eq!(Shown::of(&super::super::new_widget("system"), true).count(), 5);
+        assert_eq!(Shown::of(&with(&[("cpu", "0"), ("gpu", "1"), ("mem", "0"), ("disk", "0"), ("net", "0")]), true), Shown { gpu: true, ..Default::default() });
+    }
+
+    /// This PC's own graphics cards, from the counters to what the widget draws.
+    #[test]
+    fn the_graphics_card_is_read_when_it_is_shown() {
+        let mut s = Sys::default();
+        s.sample(false, false);
+        assert!(s.gpus.is_empty());
+        let cards = s.cards();
+        let end = Instant::now() + std::time::Duration::from_secs(20);
+        while s.gpus.is_empty() && Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            s.at = None;
+            s.sample(false, true);
+        }
+        for id in cards.iter().map(|c| c.id.as_str()).chain(["", "gone"]) {
+            let load = s.gpu_load(&with(&[("gpucard", id)])).unwrap_or_else(|| panic!("nothing of {id}"));
+            assert!(load.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
+    }
+
+    #[test]
+    fn without_a_graphics_card_there_is_nothing_about_one() {
+        assert!(!Shown::of(&super::super::new_widget("system"), false).gpu);
+    }
+
+    /// (A widget with only the graphics card, on a PC without one.)
+    #[test]
+    fn something_always_shows() {
+        let only = with(&[("cpu", "0"), ("gpu", "1"), ("mem", "0"), ("disk", "0"), ("net", "0")]);
+        assert_eq!(Shown::of(&only, false), Shown { cpu: true, ..Default::default() });
+    }
+
+    #[test]
+    fn a_small_one_has_no_room_for_the_disk_beside_others() {
+        let all = Shown { cpu: true, gpu: true, mem: true, disk: true, net: true };
+        assert_eq!(all.fitting("s"), Shown { disk: false, ..all });
+        assert_eq!((all.fitting("m"), all.fitting("l")), (all, all));
+        let disk = Shown { disk: true, ..Default::default() };
+        assert_eq!(disk.fitting("s"), disk);
+    }
+}
+
+/// A reading's place in the widget.
+#[derive(Clone, Copy, PartialEq)]
+enum Cell {
+    Cpu,
+    Gpu,
+    Mem,
+    Disk,
+    Net,
+}
+
+/// From this width on a card has its line beside its name, else under it.
+const WIDE: f32 = 240.0;
+
 impl App {
-    /// The processor's, memory's, disk's and the network's colors: each its own if chosen, else
-    /// the accent, the network's the processor's.
-    fn sys_colors(&self, w: &Widget, look: &Look) -> [Color; 4] {
+    /// The readings `w` shows. (Whether there is a graphics card is only looked at if it is asked for.)
+    fn sys_shown(&self, w: &Widget) -> Shown {
+        Shown::of(w, on(w, "gpu", false) && !self.wid.sys.cards().is_empty())
+    }
+
+    /// What Settings needs to know of `w`: its readings, whether the network's are lines, the graphics cards.
+    pub(super) fn sys_json(&self, w: &Widget) -> serde_json::Value {
+        if w.kind != "system" {
+            return serde_json::Value::Null;
+        }
+        let (cards, net) = (self.wid.sys.cards(), Shown { net: true, ..Default::default() });
+        let s = Shown::of(w, !cards.is_empty());
+        serde_json::json!({
+            "cpu": s.cpu, "gpu": s.gpu, "mem": s.mem, "disk": s.disk, "net": s.net,
+            "netLine": size_of(w) == "l" || (size_of(w) == "m" && s == net),
+            "cards": cards.iter().map(|c| serde_json::json!({ "id": c.id, "name": c.name })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// A reading's name, color, use (none known yet: None) and that in numbers: the longest first, the
+    /// last one in two lines.
+    fn sys_reading(&self, w: &Widget, what: Cell, look: &Look) -> (String, Color, Option<f32>, Vec<String>) {
+        use deskboxes_i18n::{t, S};
+        let (l, s) = (self.lang, &self.wid.sys);
+        // (Each its own color if chosen, else the accent; the network's the processor's.)
         let own = |k: &str, or: Color| super::gfx::hex(w.opt(k)).unwrap_or(or);
-        let cpu = own("cpucolor", look.accent);
-        [cpu, own("memcolor", look.accent), own("diskcolor", look.accent), own("netcolor", cpu)]
+        match what {
+            Cell::Cpu => (t(l, S::WProcessor).into(), own("cpucolor", look.accent), Some(s.cpu.back().copied().unwrap_or(0.0)), vec![]),
+            Cell::Gpu => (t(l, S::WGraphics).into(), own("gpucolor", look.accent), s.gpu_load(w).and_then(|v| v.back()).copied(), vec![]),
+            Cell::Mem => (t(l, S::WMemory).into(), own("memcolor", look.accent), Some(frac(s.mem)), vec![format!("{} / {}", short(s.mem.0), gb(s.mem.1)), format!("{} /\n{}", short(s.mem.0), gb(s.mem.1))]),
+            Cell::Disk => {
+                let drive = drive_of(w);
+                let space = s.disk(&drive);
+                let free = gb(space.1.saturating_sub(space.0));
+                (format!("{} {drive}", t(l, S::WDisk)), own("diskcolor", look.accent), Some(frac(space)), vec![format!("{free} {} {}", t(l, S::WFreeOf), gb(space.1)), format!("{free} {}", t(l, S::WFree)), format!("{free}\n{}", t(l, S::WFree))])
+            }
+            Cell::Net => (t(l, S::WNetwork).into(), own("netcolor", own("cpucolor", look.accent)), None, vec![]),
+        }
     }
 
     pub(super) fn paint_system(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        use deskboxes_i18n::{t, S};
-        let (l, s, size) = (self.lang, &self.wid.sys, size_of(w));
-        let [c_cpu, c_mem, c_disk, c_net] = self.sys_colors(w, look);
-        let cpu = s.cpu.back().copied().unwrap_or(0.0);
-        let (net, disk, drive) = (on(w, "net", true), on(w, "disk", true), drive_of(w));
-        let space = s.disk(&drive);
-        let load: Vec<f64> = s.cpu.iter().map(|v| f64::from(*v)).collect();
-        let last = |v: &VecDeque<f64>| rate(v.back().copied().unwrap_or(0.0));
-        let (down, up) = (format!("\u{2193} {}", last(&s.down)), format!("\u{2191} {}", last(&s.up)));
-        let disk_name = format!("{} {drive}", t(l, S::WDisk));
-        let free = gb(space.1.saturating_sub(space.0));
+        let size = size_of(w);
+        let shown = self.sys_shown(w).fitting(size);
+        let of = |cells: &[(Cell, bool)]| cells.iter().filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>();
+        let (loads, parts, net) = (of(&[(Cell::Cpu, shown.cpu), (Cell::Gpu, shown.gpu)]), of(&[(Cell::Mem, shown.mem), (Cell::Disk, shown.disk)]), of(&[(Cell::Net, shown.net)]));
+        let meters = [loads.clone(), parts.clone()].concat();
+        let (down, up) = self.sys_rates();
         let at = win::content(rc);
         let mut right = rc.w - EDGE;
-        if net && size == "m" {
+        if size == "m" && shown.net && !meters.is_empty() {
             right -= self.win_text(dc, &format!("{down}  {up}"), Type::Caption, right, HEADER / 2.0, 1.0, 180.0, look.fg2)? + 8.0;
         }
         self.win_header(dc, &icons::PULSE, self.widget_label("wSystem"), right, look)?;
-        match size {
-            "s" => {
-                let h = at.h / if net { 3.0 } else { 2.0 };
-                let bar = |i: usize, name: &str, f: f32, c: Color| -> r::R<()> {
-                    let y = at.y + i as f32 * h;
-                    self.win_text(dc, name, Type::Caption, at.x, y + 11.0, 0.0, at.w - 44.0, look.fg2)?;
-                    self.win_text(dc, &pct(f), Type::Body, at.right(), y + 10.0, 1.0, 44.0, look.fg)?;
-                    self.win_bar(dc, at.x, y + 25.0, at.w, f, c, look)
-                };
-                bar(0, t(l, S::WProcessor), cpu, c_cpu)?;
-                bar(1, t(l, S::WMemory), frac(s.mem), c_mem)?;
-                if net {
-                    let cy = at.bottom() - 10.0;
-                    self.win_text(dc, &down, Type::Caption, at.x, cy, 0.0, at.w / 2.0, look.fg2)?;
-                    self.win_text(dc, &up, Type::Caption, at.right(), cy, 1.0, at.w / 2.0, look.fg2)?;
-                }
-                Ok(())
+        if size == "s" && shown.count() > 1 {
+            let h = at.h / shown.count() as f32;
+            // (Four are closer together, each bar closest to its own name.)
+            let near = h < 30.0;
+            let (higher, bar, low) = if near { (3.0, 19.0, 8.0) } else { (0.0, 25.0, 10.0) };
+            for (i, what) in meters.iter().enumerate() {
+                let (name, c, f, _) = self.sys_reading(w, *what, look);
+                let y = at.y + i as f32 * h;
+                self.win_text(dc, &name, Type::Caption, at.x, y + 11.0 - higher, 0.0, at.w - 44.0, look.fg2)?;
+                self.win_text(dc, &pct(f), Type::Body, at.right(), y + 10.0 - higher, 1.0, 44.0, look.fg)?;
+                self.win_bar(dc, at.x, y + bar, at.w, f.unwrap_or(0.0), c, look)?;
             }
-            "m" => {
-                let n = if disk { 3.0 } else { 2.0 };
-                let wide = (at.w - 4.0 * (n - 1.0)) / n;
-                let card = |i: usize| Rect::new(at.x + i as f32 * (wide + 4.0), at.y, wide, at.h);
-                let c = card(0);
-                self.sys_card(dc, c, t(l, S::WProcessor), cpu, look)?;
-                self.graph(dc, &load, Some(1.0), Rect::new(c.x + 8.0, c.y + 56.0, c.w - 16.0, c.h - 64.0), c_cpu)?;
-                self.sys_meter(dc, card(1), t(l, S::WMemory), frac(s.mem), &format!("{} / {}", short(s.mem.0), gb(s.mem.1)), c_mem, look)?;
-                if disk {
-                    self.sys_meter(dc, card(2), &disk_name, frac(space), &format!("{free} {}", t(l, S::WFree)), c_disk, look)?;
-                }
-                Ok(())
+            if shown.net {
+                let cy = at.bottom() - low;
+                self.win_text(dc, &down, Type::Caption, at.x, cy, 0.0, at.w / 2.0, look.fg2)?;
+                self.win_text(dc, &up, Type::Caption, at.right(), cy, 1.0, at.w / 2.0, look.fg2)?;
             }
-            _ => {
-                let low = 88.0;
-                let chart = |y: f32, h: f32| Rect::new(at.x + 104.0, y + 12.0, at.w - 116.0, h - 24.0);
-                let high = (at.h - low - 4.0 - if net { low + 4.0 } else { 0.0 }).max(low);
-                self.sys_card(dc, Rect::new(at.x, at.y, at.w, high), t(l, S::WProcessor), cpu, look)?;
-                self.graph(dc, &load, Some(1.0), chart(at.y, high), c_cpu)?;
-                let mut y = at.y + high + 4.0;
-                if net {
-                    self.win_card(dc, Rect::new(at.x, y, at.w, low), 0.0, look)?;
-                    for (i, (s, t, c)) in [(t(l, S::WNetwork), Type::Caption, look.fg2), (&down, Type::Body, look.fg), (&up, Type::Body, look.fg)].into_iter().enumerate() {
-                        self.win_text(dc, s, t, at.x + 12.0, y + 20.0 + 23.0 * i as f32, 0.0, 88.0, c)?;
-                    }
-                    let hi = s.down.iter().chain(s.up.iter()).copied().fold(64_000.0f64, f64::max);
-                    self.graph(dc, &s.down.iter().copied().collect::<Vec<_>>(), Some(hi), chart(y, low), c_net)?;
-                    self.graph(dc, &s.up.iter().copied().collect::<Vec<_>>(), Some(hi), chart(y, low), look.fg3)?;
-                    y += low + 4.0;
-                }
-                let wide = if disk { (at.w - 4.0) / 2.0 } else { at.w };
-                self.sys_meter(dc, Rect::new(at.x, y, wide, low), t(l, S::WMemory), frac(s.mem), &format!("{} / {}", short(s.mem.0), gb(s.mem.1)), c_mem, look)?;
-                if disk {
-                    self.sys_meter(dc, Rect::new(at.x + wide + 4.0, y, wide, low), &disk_name, frac(space), &format!("{free} {} {}", t(l, S::WFreeOf), gb(space.1)), c_disk, look)?;
-                }
-                Ok(())
-            }
+            return Ok(());
         }
+        let row = |cells: &[Cell], y: f32, h: f32| -> r::R<()> {
+            let wide = (at.w - 4.0 * (cells.len() as f32 - 1.0)) / cells.len() as f32;
+            for (i, what) in cells.iter().enumerate() {
+                self.sys_card(dc, w, *what, Rect::new(at.x + i as f32 * (wide + 4.0), y, wide, h), look)?;
+            }
+            Ok(())
+        };
+        if size != "l" {
+            return row(if meters.is_empty() { &net } else { &meters }, at.y, at.h);
+        }
+        // The rows of a large one; the first has the room the others leave.
+        let rows: Vec<Vec<Cell>> = match (loads.is_empty(), net.is_empty()) {
+            (true, true) => parts.iter().map(|p| vec![*p]).collect(),
+            _ => [loads, net, parts].into_iter().filter(|r| !r.is_empty()).collect(),
+        };
+        let alike = rows[0].iter().all(|c| matches!(c, Cell::Mem | Cell::Disk));
+        let low = if alike { (at.h - 4.0 * (rows.len() as f32 - 1.0)) / rows.len() as f32 } else { 88.0 };
+        let mut y = at.y;
+        for (i, cells) in rows.iter().enumerate() {
+            let h = if i == 0 { at.h - (rows.len() - 1) as f32 * (low + 4.0) } else { low };
+            row(cells, y, h)?;
+            y += h + 4.0;
+        }
+        Ok(())
     }
 
-    /// A card with a name and how much of it is in use.
-    fn sys_card(&self, dc: &Dc, at: Rect, name: &str, f: f32, look: &Look) -> r::R<()> {
+    /// How fast the network is now, down and up.
+    fn sys_rates(&self) -> (String, String) {
+        let last = |v: &VecDeque<f64>| rate(v.back().copied().unwrap_or(0.0));
+        (format!("\u{2193} {}", last(&self.wid.sys.down)), format!("\u{2191} {}", last(&self.wid.sys.up)))
+    }
+
+    /// A card with a reading: its name and how much of it is in use, with the last minute as a line,
+    /// or a bar and what that is in numbers.
+    fn sys_card(&self, dc: &Dc, w: &Widget, what: Cell, at: Rect, look: &Look) -> r::R<()> {
         self.win_card(dc, at, 0.0, look)?;
+        let s = &self.wid.sys;
+        let (name, color, f, said) = self.sys_reading(w, what, look);
         let pad = if at.w > 110.0 { 12.0 } else { 8.0 };
-        self.win_text(dc, name, Type::Caption, at.x + pad, at.y + 16.0, 0.0, at.w - 2.0 * pad, look.fg2)?;
-        self.win_text(dc, &pct(f), Type::Subtitle, at.x + pad, at.y + 38.0, 0.0, at.w - 2.0 * pad, look.fg).map(|_| ())
-    }
-
-    /// The same with a bar, and what that is in numbers under it.
-    #[allow(clippy::too_many_arguments)]
-    fn sys_meter(&self, dc: &Dc, at: Rect, name: &str, f: f32, said: &str, c: Color, look: &Look) -> r::R<()> {
-        self.sys_card(dc, at, name, f, look)?;
-        let pad = if at.w > 110.0 { 12.0 } else { 8.0 };
-        self.win_bar(dc, at.x + pad, at.y + 58.0, at.w - 2.0 * pad, f, c, look)?;
-        self.win_text(dc, said, Type::Caption, at.x + pad, at.bottom() - 15.0, 0.0, at.w - 2.0 * pad, look.fg2).map(|_| ())
+        let (x, room) = (at.x + pad, at.w - 2.0 * pad);
+        let chart = if at.w >= WIDE { Rect::new(at.x + 104.0, at.y + 12.0, at.w - 116.0, at.h - 24.0) } else { Rect::new(x, at.y + 56.0, room, at.h - 64.0) };
+        if what == Cell::Net {
+            let (down, up) = self.sys_rates();
+            let (wide, y) = (at.w >= WIDE, at.y + (at.h.min(100.0) - 88.0) / 2.0);
+            for (i, (s, t, c)) in [(&name, Type::Caption, look.fg2), (&down, Type::Body, look.fg), (&up, Type::Body, look.fg)].into_iter().enumerate() {
+                self.win_text(dc, s, t, x, y + 20.0 + 23.0 * i as f32, 0.0, if wide { 88.0 } else { room }, c)?;
+            }
+            if wide {
+                let hi = s.down.iter().chain(s.up.iter()).copied().fold(64_000.0f64, f64::max);
+                self.graph(dc, &s.down.iter().copied().collect::<Vec<_>>(), Some(hi), chart, color)?;
+                self.graph(dc, &s.up.iter().copied().collect::<Vec<_>>(), Some(hi), chart, look.fg3)?;
+            }
+            return Ok(());
+        }
+        self.win_text(dc, &name, Type::Caption, x, at.y + 16.0, 0.0, room, look.fg2)?;
+        self.win_text(dc, &pct(f), Type::Subtitle, x, at.y + 38.0, 0.0, room, look.fg)?;
+        let load = match what {
+            Cell::Cpu => Some(&s.cpu),
+            Cell::Gpu => s.gpu_load(w),
+            _ => None,
+        };
+        if let Some(load) = load {
+            return self.graph(dc, &load.iter().map(|v| f64::from(*v)).collect::<Vec<_>>(), Some(1.0), chart, color);
+        }
+        self.win_bar(dc, x, at.y + 58.0, room, f.unwrap_or(0.0), color, look)?;
+        let y = (at.bottom() - 15.0).min(at.y + 85.0);
+        let one = said.iter().find(|s| !s.contains('\n') && self.win_width(s, Type::Caption) <= room);
+        // (In two lines where four are beside each other.)
+        let lines = one.or(said.last()).into_iter().flat_map(|s| s.lines()).collect::<Vec<_>>();
+        for (i, s) in lines.iter().rev().enumerate() {
+            let up = if lines.len() > 1 { 16.0 * i as f32 - 2.0 } else { 0.0 };
+            self.win_text(dc, s, Type::Caption, x, y - up, 0.0, room, look.fg2)?;
+        }
+        Ok(())
     }
 
     /// The last minute as a line over a fading fill, the newest at the right; `hi` the top
@@ -309,28 +501,21 @@ impl App {
 
     /// Look again if a System widget is visible on this screen (true: something changed).
     pub(super) fn system_due(&mut self) -> bool {
+        #[cfg(debug_assertions)]
+        if let Some(f) = std::env::var_os("DBX_SYSTEM") {
+            return self.wid.sys.made_up(&f);
+        }
         if crate::seen::unseen(self.hwnd) {
             return false;
         }
-        let mut any = false;
-        let mut need_net = false;
-        let mut drives: Vec<String> = Vec::new();
-        for w in self.shown_widgets().filter(|w| w.kind == "system") {
-            any = true;
-            if on(w, "net", true) {
-                need_net = true;
-            }
-            if size_of(w) != "s" && on(w, "disk", true) {
-                drives.push(drive_of(w));
-            }
-        }
-        if !any {
+        let shown: Vec<(Shown, String)> = self.shown_widgets().filter(|w| w.kind == "system").map(|w| (self.sys_shown(w).fitting(size_of(w)), drive_of(w))).collect();
+        if shown.is_empty() {
             return false;
         }
-        for d in &drives {
-            self.wid.sys.sample_disk(d);
+        for (_, drive) in shown.iter().filter(|(s, _)| s.disk) {
+            self.wid.sys.sample_disk(drive);
         }
-        self.wid.sys.sample(need_net)
+        self.wid.sys.sample(shown.iter().any(|(s, _)| s.net), shown.iter().any(|(s, _)| s.gpu))
     }
 }
 

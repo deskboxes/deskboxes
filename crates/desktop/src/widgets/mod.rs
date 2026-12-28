@@ -432,7 +432,7 @@ mod damage_tests {
     /// another shape: a round one.)
     #[test]
     fn no_option_changes_a_size() {
-        let options = ["lyrics", "lyricswords", "art", "progress", "timestamps", "artist", "appname", "seconds", "date", "weeks", "red", "net", "disk", "count", "hidedone", "stamp", "numbers", "sky", "effects", "caption"];
+        let options = ["lyrics", "lyricswords", "art", "progress", "timestamps", "artist", "appname", "seconds", "date", "weeks", "red", "cpu", "gpu", "mem", "net", "disk", "count", "hidedone", "stamp", "numbers", "sky", "effects", "caption"];
         for kind in KINDS {
             for size in ["s", "m", "l"] {
                 let plain = Widget { kind: kind.into(), size: size.into(), ..Default::default() };
@@ -521,7 +521,8 @@ pub fn dims(w: &Widget) -> (f32, f32) {
 
 /// One that was just added. Lyrics are on for Now playing (the large one shows them). Not a default of
 /// the option: widgets from before send no song's name to a lyrics library until that is turned on.
-/// Nor is a clock's background: one from before stays on the wallpaper as it is.
+/// Nor is a clock's background: one from before stays on the wallpaper as it is. Nor the graphics card
+/// in a System monitor: one from before keeps the readings it was set up with.
 pub(super) fn new_widget(kind: &str) -> Widget {
     let mut w = Widget { kind: kind.into(), ..Default::default() };
     if kind == "media" {
@@ -529,6 +530,9 @@ pub(super) fn new_widget(kind: &str) -> Widget {
     }
     if kind == "clock" {
         w.opts.insert("bg".into(), "boxes".into());
+    }
+    if kind == "system" {
+        w.opts.insert("gpu".into(), "1".into());
     }
     w
 }
@@ -2618,7 +2622,12 @@ impl App {
     // ---------------------------------------------------------------- Settings
 
     pub fn widgets_sig(&self) -> String {
-        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.widget_icons, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found(), self.wid.bluetooth.now.devices.iter().map(|d| (&d.id, &d.name)).collect::<std::collections::BTreeSet<_>>())).unwrap_or_default()
+        serde_json::to_string(&(&self.layout.widgets, &self.layout.sidebar, &self.settings.widget_icons, self.settings.widget_accent_glass, self.settings.widget_match_boxes, &self.settings.calendar, &self.settings.sources, &self.settings.quick_paste, !self.settings.github_token.is_empty(), self.wid.github.token_failed, self.wid.ai.found(), self.sys_cards_sig(), self.wid.bluetooth.now.devices.iter().map(|d| (&d.id, &d.name)).collect::<std::collections::BTreeSet<_>>())).unwrap_or_default()
+    }
+
+    /// The graphics cards a System monitor can show, for Settings.
+    fn sys_cards_sig(&self) -> Option<Vec<system::gpu::Card>> {
+        self.layout.widgets.iter().chain(&self.layout.sidebar.widgets).any(|w| w.kind == "system").then(|| self.wid.sys.cards())
     }
 
     /// The widgets page's data: the page's widgets with what they show now.
@@ -2675,8 +2684,7 @@ impl App {
                     "effects": on(w, "effects", true),
                     "weeks": on(w, "weeks", false),
                     "redDays": on(w, "red", false),
-                    "net": on(w, "net", true),
-                    "disk": on(w, "disk", true),
+                    "sys": self.sys_json(w),
                     "art": on(w, "art", true),
                     "progress": on(w, "progress", true),
                     "hidedone": on(w, "hidedone", false),

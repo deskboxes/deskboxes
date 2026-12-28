@@ -1657,6 +1657,10 @@ namespace dbx
             const bool skies = opt(L"look") == L"real" || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k) == L"real"; }));
             const bool plain = opt(L"look").empty() || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k).empty(); }));
             const bool disk = kind == L"system" && size != L"s";
+            // (A System monitor's readings, as it shows them, and the PC's graphics cards.)
+            const auto sys = kind == L"system" ? o.GetNamedObject(L"sys", JsonObject()) : JsonObject();
+            const auto cards = sys.GetNamedArray(L"cards", JsonArray());
+            auto reads = [&](const wchar_t* k) { return sys.GetNamedBoolean(k, false); };
             auto panelStyle = o.GetNamedObject(L"style", JsonObject());
             const double opacity = panelStyle.GetNamedNumber(L"opacity", 0.6);
             const bool accentGlass = background && opacity > 0 && g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedBoolean(L"accentGlass", false);
@@ -1731,11 +1735,40 @@ namespace dbx
                 }
                 else if (kind == L"system")
                 {
+                    // (The last one stays on. Without a graphics card in this PC there is nothing about one.)
+                    const int shown = reads(L"cpu") + reads(L"gpu") + reads(L"mem") + reads(L"disk") + reads(L"net");
+                    auto reading = [&](const wchar_t* glyph, const wchar_t* title, const std::wstring& desc, const wchar_t* name, const wchar_t* key)
                     {
-                        Need need(!disk, NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
-                        x += Card(L"&#xEDA2;", Str(L"wShowDisk"), Str(L"wShowDiskDesc"), Toggle(p + L"Disk", flag(L"disk", true)));
+                        Need last(shown == 1 && reads(key), Str(L"wLastReading"));
+                        return Card(glyph, Str(title), desc, Toggle(p + name, reads(key)));
+                    };
+                    x += reading(L"&#xE950;", L"wShowCpu", L"", L"Cpu", L"cpu");
+                    if (cards.Size())
+                    {
+                        auto head = reading(L"&#xE7F4;", L"wShowGpu", L"", L"Gpu", L"gpu");
+                        std::wstring which;
+                        if (cards.Size() > 1)
+                        {
+                            Need need(!reads(L"gpu"), NeedOn(L"wShowGpu"));
+                            bool found = false;
+                            std::wstring items;
+                            for (auto const& v : cards)
+                            {
+                                std::wstring card = v.GetObject().GetNamedString(L"id", L"").c_str();
+                                found = found || card == opt(L"gpucard");
+                                items += Opt(Esc(card), Esc(v.GetObject().GetNamedString(L"name", L"").c_str()), card == opt(L"gpucard"));
+                            }
+                            which = Card(L"&#xE7F4;", Str(L"wGpuCard"), L"", ComboOf(p + L"GpuCard", Opt(L"", Str(L"wGpuBusiest"), !found) + items));
+                        }
+                        x += WithOptions(std::move(head), std::move(which));
                     }
-                    x += Card(L"&#xE968;", Str(L"wShowNet"), L"", Toggle(p + L"Net", flag(L"net", true)));
+                    x += reading(L"&#xE964;", L"wShowMem", L"", L"Mem", L"mem");
+                    {
+                        // (Alone it has the room in a small one, too.)
+                        Need need(!disk && shown > 1, NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
+                        x += reading(L"&#xEDA2;", L"wShowDisk", Str(L"wShowDiskDesc"), L"Disk", L"disk");
+                    }
+                    x += reading(L"&#xE968;", L"wShowNet", L"", L"Net", L"net");
                 }
                 else if (kind == L"media")
                 {
@@ -1907,16 +1940,29 @@ namespace dbx
             }
             else if (kind == L"system")
             {
-                x += Card(L"&#xE950;", Str(L"wCpuColor"), Str(L"wAutoAccent"), PaletteBox(p + L"CpuColor", opt(L"cpucolor")));
-                x += Card(L"&#xE964;", Str(L"wMemColor"), Str(L"wAutoAccent"), PaletteBox(p + L"MemColor", opt(L"memcolor")));
+                const bool alone = !reads(L"cpu") && !reads(L"gpu") && !reads(L"mem") && !reads(L"net");
                 {
-                    Need need(!disk, NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
-                    Need need1(!flag(L"disk", true), NeedOn(L"wShowDisk"));
+                    // (The network's is the same until it has its own.)
+                    Need need(!reads(L"cpu") && !(sys.GetNamedBoolean(L"netLine", false) && reads(L"net") && opt(L"netcolor").empty()), NeedOn(L"wShowCpu"));
+                    x += Card(L"&#xE950;", Str(L"wCpuColor"), Str(L"wAutoAccent"), PaletteBox(p + L"CpuColor", opt(L"cpucolor")));
+                }
+                if (cards.Size())
+                {
+                    Need need(!reads(L"gpu"), NeedOn(L"wShowGpu"));
+                    x += Card(L"&#xE7F4;", Str(L"wGpuColor"), Str(L"wAutoAccent"), PaletteBox(p + L"GpuColor", opt(L"gpucolor")));
+                }
+                {
+                    Need need(!reads(L"mem"), NeedOn(L"wShowMem"));
+                    x += Card(L"&#xE964;", Str(L"wMemColor"), Str(L"wAutoAccent"), PaletteBox(p + L"MemColor", opt(L"memcolor")));
+                }
+                {
+                    Need need(!disk && !alone, NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
+                    Need need1(!reads(L"disk"), NeedOn(L"wShowDisk"));
                     x += Card(L"&#xEDA2;", Str(L"wDiskColor"), Str(L"wAutoAccent"), PaletteBox(p + L"DiskColor", opt(L"diskcolor")));
                 }
                 {
-                    Need need(size != L"l", NeedPick(L"wSize", Str(L"wSizeL")));
-                    Need need1(!flag(L"net", true), NeedOn(L"wShowNet"));
+                    Need need(!sys.GetNamedBoolean(L"netLine", false), NeedPick(L"wSize", Str(L"wSizeL")));
+                    Need need1(!reads(L"net"), NeedOn(L"wShowNet"));
                     x += Card(L"&#xE968;", Str(L"wNetColor"), Str(L"wNetColorDesc"), PaletteBox(p + L"NetColor", opt(L"netcolor")));
                 }
             }
@@ -6627,12 +6673,12 @@ namespace dbx
                                       P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"TextStyle", L"opt.textstyle" },
                                       P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" }, P{ L"ArtBackdrop", L"opt.artbackdrop" },
                                       P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" },
-                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" } })
+                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });
             for (const wchar_t* k : kWeathers)
                 OnCombo(root, p + k, [id, key = std::wstring(L"opt.") + k](std::wstring v) { Send(L"widget", id, key.c_str(), JsonValue::CreateStringValue(v)); });
-            for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"IconColor", L"opt.iconcolor" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
+            for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"IconColor", L"opt.iconcolor" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"GpuColor", L"opt.gpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })
                 WireColor(root, p + name, ItemOwner(true, id, L"opts"), key + 4, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             // (Automatic until set: a reset makes them so again.)
             for (auto [name, key] : { P{ L"Radius", L"opt.radius" }, P{ L"ArtRadius", L"opt.artradius" }, P{ L"FSize", L"opt.fsize" },
@@ -6642,7 +6688,7 @@ namespace dbx
             for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
                                       P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" },
                                       P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" }, P{ L"HideDone", L"opt.hidedone" },
-                                      P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
+                                      P{ L"Cpu", L"opt.cpu" }, P{ L"Gpu", L"opt.gpu" }, P{ L"Mem", L"opt.mem" }, P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
                                       P{ L"Artist", L"opt.artist" }, P{ L"Lyrics", L"opt.lyrics" }, P{ L"LyricsWords", L"opt.lyricswords" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
                 OnToggle(root, p + name, L"widget", key, id);
             OnToggle(root, p + L"AiClaude", L"widget", L"opt.aiClaude", id);

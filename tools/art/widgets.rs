@@ -30,15 +30,19 @@ impl App {
         self.wid.clip = clip::State::sample(&path("picture"), num("copied", 0.0) > 0.0, [word("Trail map and packing list for Saturday", "Mapa szlaku i lista rzeczy na sobotę"), word("Platform 4, 9:42", "Peron 4, 9:42")]);
         let sys = &mut self.wid.sys;
         *sys = Default::default();
+        let mut cards = [std::collections::VecDeque::new(), std::collections::VecDeque::new()];
         for i in 0..60 {
             // (Whole turns in the clip's six seconds, so it starts over without a jump.)
             let turn = |n: f64| std::f64::consts::TAU * (n * i as f64 / 60.0 + n * t / 6.0);
             sys.cpu.push_back((0.27 + 0.10 * turn(2.0).sin() + 0.07 * (turn(5.0) + 1.0).sin() + 0.05 * turn(11.0).cos()).clamp(0.03, 0.95) as f32);
+            cards[0].push_back((0.46 + 0.16 * (turn(1.0) + 2.0).sin() + 0.06 * turn(4.0).sin() + 0.03 * turn(9.0).cos()).clamp(0.03, 0.95) as f32);
+            cards[1].push_back((0.08 + 0.05 * turn(3.0).sin()) as f32);
             sys.down.push_back(2.4e6 * (1.0 + 0.6 * turn(1.0).sin() + 0.3 * turn(4.0).sin()) + 4e5);
             sys.up.push_back(3.1e5 * (1.0 + 0.6 * turn(3.0).cos()));
         }
         sys.mem = ((12.7e9 + 1.1e9 * (std::f64::consts::TAU * t / 6.0).sin()) as u64, 34_200_000_000);
         sys.art_disk();
+        sys.art_cards(cards);
         sys.at = Some(Instant::now());
         let widgets = self.layout.widgets.clone();
         for w in &widgets {

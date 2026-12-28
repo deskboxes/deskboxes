@@ -17,5 +17,6 @@ fn main() {
         "winhttp.dll",
         "wtsapi32.dll",
         "iphlpapi.dll",
+        "pdh.dll",
     ]);
 }

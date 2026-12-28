@@ -33,6 +33,7 @@ PANEL = [({}, "font", "Georgia", ALL), ({}, "text", RED, ALL), ({}, "bg", "none"
 # (Not here: a song's words, the source of prices and the folder of photos, which have no made-up data; and the units of
 # the weather, which are asked for: only the week's colors follow them.)
 # The icon beside a widget's name: what has one.
+only = lambda k: {r: "0" for r in ("cpu", "gpu", "mem", "disk", "net") if r != k}   # (A System monitor with one reading.)
 ICONS = [({}, "iconcolor", PINK, ALL), ({}, "iconcolor", "accent", ALL), ({}, "iconcolor", "bg", ALL), ({"iconcolor": "accent"}, "iconcolor", "text", ALL)]
 OPTIONS = {
     # (A clock has no background until it is given one.)
@@ -55,7 +56,10 @@ OPTIONS = {
                       ({}, "fsize", "22", ALL), ({}, "fsize", "10", ALL), ({}, "weight", "light", ALL), ({}, "weight", "semibold", ALL), ({}, "weight", "bold", ALL), ({}, "align", "center", ALL), ({}, "align", "right", ALL),
                       (STICKY, "radius", "24", ALL), (STICKY, "bg", "none", NO), (STICKY, "text", RED, ALL), (STICKY, "font", "Georgia", ALL), ({"edited": "1760000000"}, "stamp", "1", ALL)],
     "todo": PANEL + ICONS + [({}, "title", "Home", ALL), ({}, "count", "0", ALL), ({}, "hidedone", "1", ALL), ({}, "accent", PINK, ALL)],
-    "system": PANEL + ICONS + [({}, "disk", "0", ML), ({"net": "0"}, "disk", "0", ML), ({}, "net", "0", ALL), ({}, "cpucolor", PINK, ALL), ({}, "memcolor", PINK, ALL), ({}, "diskcolor", PINK, ML), ({"disk": "0"}, "diskcolor", PINK, NO), ({}, "netcolor", PINK, L), ({"net": "0"}, "netcolor", PINK, NO)],
+    "system": PANEL + ICONS + [({}, "cpu", "0", ALL), ({}, "gpu", "0", ALL), ({}, "mem", "0", ALL), ({}, "disk", "0", ML), ({"net": "0"}, "disk", "0", ML), ({}, "net", "0", ALL), ({}, "gpucard", "0000:0002", ALL), ({"gpu": "0"}, "gpucard", "0000:0002", NO),
+                               ({}, "cpucolor", PINK, ALL), ({"cpu": "0"}, "cpucolor", PINK, L), ({"cpu": "0", "netcolor": RED}, "cpucolor", PINK, NO), ({}, "gpucolor", PINK, ALL), ({"gpu": "0"}, "gpucolor", PINK, NO), ({}, "memcolor", PINK, ALL), ({"mem": "0"}, "memcolor", PINK, NO),
+                               ({}, "diskcolor", PINK, ML), ({"disk": "0"}, "diskcolor", PINK, NO), (only("disk"), "diskcolor", PINK, ALL), ({}, "netcolor", PINK, L), ({"net": "0"}, "netcolor", PINK, NO), (only("net"), "netcolor", PINK, ML),
+                               *[(only(k), "font", "Georgia", ALL) for k in ("cpu", "gpu", "mem")], ({"cpu": "0", "gpu": "0", "net": "0"}, "memcolor", PINK, ALL)],
     "media": [o for o in PANEL if o[1] not in ("material", "clear", "color", "opacity", "blur")]
              + [({}, "art", "0", ALL), ({}, "artfit", "fit", ALL), ({}, "artradius", "20", ALL), ({}, "artradius", "0", ALL), ({"art": "0"}, "artradius", "20", NO), ({"art": "0"}, "artfit", "fit", NO), ({}, "progress", "0", ALL),
                 ({}, "timestamps", "0", ML), ({}, "timestamps", "1", S), ({"progress": "0"}, "timestamps", "1", NO), ({}, "appname", "0", ALL), ({}, "artist", "0", ALL), ({}, "controls", "play", ALL), ({}, "controls", "none", ALL),

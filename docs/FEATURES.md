@@ -43,7 +43,7 @@ Put widgets on your wallpaper from the widget gallery: right-click the desktop â
 | Stocks | Up to 8 symbols with the day's chart |
 | Note | Formatted text typed right on the desktop, on plain, sticky-note or lined paper |
 | To-do list | Tasks to add, check off and delete, with reminders and repeats |
-| System monitor | Processor, memory, disk and network |
+| System monitor | Processor, graphics card, memory, disk and network, or only the ones you choose. With several graphics cards, the busiest one or the one you pick |
 | Now playing | The song or video playing in Spotify, your browser and other apps, with controls and, in the large one, lyrics |
 | Quick controls | Volume, the sound output, brightness, dark mode and USB drives |
 | Clipboard history | Recent text, images and files you copied, kept in memory only, with an optional shortcut to search and paste them |

@@ -54,7 +54,7 @@ KINDS = {
     "stocks": (("night", "sea"), MINT, [(medium(), {"symbols": "NOVA,ALPN,LUMN"})]),
     "notes": (("forest", "green"), MINT, [(medium(), {"note": "# Cabin weekend\n- Warm jackets\n- Board games\n[ ] Book the train"})]),
     "todo": (("maples", "sunbeam"), AMBER, [(medium(), {"items": "1\tWater the plants\n0\tBuy coffee\n0\tPack for the hike"})]),
-    "system": (("aurora", "gypsum"), MINT, [(medium(), {})]),
+    "system": (("aurora", "gypsum"), MINT, [(medium(), {"gpu": "1"})]),
     "media": (("violet", "lavender"), ROSE, [(medium(), {})]),
     "ai": (("horizon", "silk"), BLUE, [(medium(204), {})]),
     "bluetooth": (("dusk", "mist"), BLUE, [(medium(), {})]),

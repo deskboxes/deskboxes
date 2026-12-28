@@ -4,7 +4,7 @@
     python tools/checks/widgets.py [part ...]
 
 Pictures go to %TEMP%\\deskboxes-widgets: look at them yourself, the motion too."""
-import ctypes as ct, json, os, shutil, subprocess, sys, tempfile, time
+import ctypes as ct, json, math, os, shutil, subprocess, sys, tempfile, time
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -265,6 +265,85 @@ def part_controls():
             im.save(OUT / f"controls-{lang}.png")
         finally:
             a.close()
+
+
+def part_system():
+    """System monitor in all sizes: every reading, as before the graphics card, one alone; with two graphics cards, one and none."""
+    wave = lambda base, much, every: [round(base + much * math.sin(i / every) + much * 0.3 * math.sin(i * 1.7), 3) for i in range(60)]
+    pc = {"cpu": wave(0.3, 0.12, 5), "mem": [13_600_000_000, 34_200_000_000], "disk": [612_000_000_000, 1_000_000_000_000], "down": [v * 9e6 for v in wave(0.5, 0.3, 7)], "up": [v * 2e6 for v in wave(0.3, 0.2, 4)]}
+    fast, slow = {"name": "NVIDIA GeForce RTX 5080", "use": wave(0.55, 0.2, 6)}, {"name": "Intel(R) UHD Graphics", "use": wave(0.09, 0.05, 9)}
+    slow["use"][-1], fast["use"][-1] = 0.07, 1.0
+    read = ("cpu", "gpu", "mem", "disk", "net")
+    only = lambda *k: {r: str(int(r in k)) for r in read}
+    # (Every reading, the slower card, as before, and some alone.)
+    kinds = [only(*read), {**only(*read), "gpucard": "0000:0002"}, only("cpu", "mem", "disk", "net"), only("cpu", "gpu"), only("gpu"), only("net"), only("disk"), only("mem", "disk")]
+    ws = [widget(10 * i + j, 24 + 360 * (i % 4) + (180 if s == "x" else 0), 24 + 720 * (i // 4) + y, size, "system", **o) for i, o in enumerate(kinds) for j, (s, y, size) in enumerate((("s", 0, "s"), ("m", 180, "m"), ("l", 360, "l")))]
+    for lang, light in (("en", False), ("pl", True)):
+        apps, got = {}, {}
+        try:
+            for n, cards in {"two": [fast, slow], "one": [fast], "none": []}.items():
+                f = OUT / f"system-{os.getpid()}-{n}.json"
+                f.write_text(json.dumps({**pc, "cards": cards}), encoding="utf8")
+                # (The window has the height of the screen: the upper four, then the others.)
+                for part in range(2):
+                    here = [{**w, "rect": {**w["rect"], "y": w["rect"]["y"] - 720 * part}} for w in ws if w["id"] // 40 == part]
+                    apps[n, part] = App(here, settings={"language": lang}, light=light, env={"DBX_SYSTEM": str(f)})
+            time.sleep(2)
+            got = {k: a.shot().crop((0, 0, 1472, 740)) for k, a in apps.items()}
+        finally:
+            for a in apps.values():
+                a.close()
+            for f in OUT.glob(f"system-{os.getpid()}-*.json"):
+                f.unlink()
+        im = Image.new("RGB", (1472, 740 * len(got)))
+        for i, p in enumerate(got.values()):
+            im.paste(p, (0, 740 * i))
+        im.save(OUT / f"system-{lang}.png")
+        at = lambda n, i, y, h, x=0, w=344: np.asarray(got[n, i // 4].crop((24 + 360 * (i % 4) + x, 24 + y, 24 + 360 * (i % 4) + x + w, 24 + y + h))).astype(int)
+        same = lambda p, q: np.abs(p - q).max() <= 3
+        for size, y, h, w in (("small", 0, 164, 164), ("medium", 180, 164, 344), ("large", 360, 344, 344)):
+            see = lambda n, i: at(n, i, y + 8, h - 16, 8, w - 16)
+            # (Its letters and lines, whatever the wallpaper is behind the glass there.)
+            words = lambda p: np.abs(p[44:] - np.median(p[44:], axis=(0, 1))).max(axis=2) > 110
+            shown = lambda p: (np.abs(p[44:] - np.median(p[44:], axis=(0, 1))).max(axis=2) > 40).sum()
+            for n in ("two", "one", "none"):
+                for i in range(len(kinds)):
+                    assert shown(see(n, i)) > 100, f"{size}, {n}: number {i + 1} is empty"
+            assert not same(see("two", 0), see("two", 1)), f"{size}: the card chosen makes no difference"
+            assert same(see("two", 0), see("one", 0)), f"{size}: the busiest is not shown"
+            assert (words(see("one", 0)) ^ words(see("one", 1))).sum() < 0.1 * words(see("one", 0)).sum(), f"{size}: a card that is gone does not give way to the one there is"
+            assert not same(see("two", 0), see("none", 0)), f"{size}: nothing says how busy the graphics card is"
+
+
+def part_readings():
+    """System monitor's own settings: two graphics cards, none, a small widget, one reading left. Every switch and list is tried, too."""
+    card = lambda name: {"name": name, "use": [0.2, 0.4]}
+    pc = {"cpu": [0.2, 0.3], "mem": [13_600_000_000, 34_200_000_000], "disk": [612_000_000_000, 1_000_000_000_000], "down": [9e6, 8e6], "up": [2e6, 1e6]}
+    two = [card("NVIDIA GeForce RTX 5080"), card("Intel(R) UHD Graphics")]
+    off = {k: "0" for k in ("cpu", "mem", "disk", "net")}
+    cases = {"two": ("m", two, "en", False, {"gpu": "1"}), "small": ("s", two, "pl", True, {"gpu": "1"}), "none": ("m", [], "en", True, {"gpu": "1"}), "last": ("l", two[:1], "pl", False, {"gpu": "1", **off})}
+    apps = {}
+    try:
+        for name, (size, cards, lang, light, opts) in cases.items():
+            d = OUT / f"readings-{name}"
+            shutil.rmtree(d, ignore_errors=True)
+            d.mkdir()
+            (d / "pc.json").write_text(json.dumps({**pc, "cards": cards}), encoding="utf8")
+            env = {"DBX_SYSTEM": str(d / "pc.json"), "DBX_SETTINGS_SHOTS": str(d), "DBX_SETTINGS_SHOTS_PAGES": "widgetsettings", "DBX_SETTINGS_SHOTS_EXPAND": "1", **({"DBX_SETTINGS_FLIP": "1"} if name == "two" else {})}
+            apps[name] = App([widget(1, 24, 24, size, "system", **opts)], settings={"language": lang}, light=light, env=env, args=("--open-settings",))
+        for name, a in apps.items():
+            shot = OUT / f"readings-{name}/widgetsettings_all.bmp"
+            a.wait(shot.exists, f"{name}: its settings", 30)
+        a = apps["two"]
+        # (Settings has a log of its own.)
+        said = lambda: [line for f in a.prof.rglob("shellhost.log") for line in f.read_text(encoding="utf8", errors="replace").splitlines() if "settings flip" in line]
+        a.wait(lambda: any("page widgetsettings" in line and "changes" in line for line in said()), "every switch tried", 45)
+        assert ", 0 wrong" in said()[-1], "\n".join(said())
+    finally:
+        for a in apps.values():
+            a.close()
+    for name in cases:
+        Image.open(OUT / f"readings-{name}/widgetsettings_all.bmp").convert("RGB").save(OUT / f"readings-{name}.png")
 
 
 def part_slide():

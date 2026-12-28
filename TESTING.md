@@ -87,7 +87,7 @@ One-command fixture session (window mode, your own desktop untouched):
 .\target\debug\fixture-gen.exe remove $env:TEMP\dbx-try
 ```
 
-Widgets in motion (`tools/checks/widgets.py`): the Bluetooth widget in all sizes, a device that connects,
+Widgets in motion (`tools/checks/widgets.py`): the Bluetooth widget and System monitor in all sizes, a device that connects,
 Quick controls in all sizes and as it is used, Mica and Acrylic of boxes and widgets, what changes where the pointer
 is, long lists as they scroll, and the light on a song's words, photographed as often as it goes on a desktop nobody sees. Look at the pictures in
 `%TEMP%\deskboxes-widgets`.
