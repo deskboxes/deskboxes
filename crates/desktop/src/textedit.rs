@@ -7,6 +7,8 @@ pub struct TextEdit {
     pub text: Vec<char>,
     pub caret: usize,
     pub anchor: usize,
+    /// How far a text longer than its field is moved to the left, as drawn last (`follow`).
+    left: std::cell::Cell<f32>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -30,7 +32,15 @@ impl TextEdit {
     /// The field with all of `s` selected.
     pub fn new(s: &str) -> Self {
         let text: Vec<char> = s.chars().collect();
-        TextEdit { caret: text.len(), anchor: 0, text }
+        TextEdit { caret: text.len(), anchor: 0, text, left: Default::default() }
+    }
+
+    /// How far to move a text `wide` to the left in a field with `room`, its caret at `caret`: no farther than
+    /// needed to see that, so it stays still under a pointer that selects some of it.
+    pub fn follow(&self, caret: f32, wide: f32, room: f32) -> f32 {
+        let left = self.left.get().min(caret).max(caret - room).clamp(0.0, (wide - room).max(0.0));
+        self.left.set(left);
+        left
     }
 
     pub fn string(&self) -> String {
@@ -196,6 +206,17 @@ impl TextEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_text_moves_only_to_keep_its_caret_in_view() {
+        let e = TextEdit::default();
+        assert_eq!(e.follow(50.0, 80.0, 100.0), 0.0);
+        assert_eq!(e.follow(300.0, 300.0, 100.0), 200.0);
+        // The caret set within what is seen: still.
+        assert_eq!(e.follow(250.0, 300.0, 100.0), 200.0);
+        assert_eq!(e.follow(150.0, 300.0, 100.0), 150.0);
+        assert_eq!(e.follow(40.0, 90.0, 100.0), 0.0);
+    }
 
     fn at(s: &str, caret: usize) -> TextEdit {
         let mut e = TextEdit::new(s);

@@ -2869,7 +2869,7 @@ impl App {
         };
         // "Hide the others" leaves fewer rows: never scrolled past them.
         match self.box_by_id(id) {
-            Some(b) if self.search_hiding() => s.min(self.max_scroll(b)),
+            Some(b) if self.search_hides_in(b.id) => s.min(self.max_scroll(b)),
             _ => s,
         }
     }
@@ -3157,7 +3157,7 @@ impl App {
         let busy = matches!(self.drag, Drag::MoveBox { id, .. } | Drag::Resize { id, .. } if id == b.id)
             || matches!(self.drag, Drag::Bar { bar: crate::scrollbar::Bar::Box(s), .. } if s == b.id)
             || self.box_edit.as_ref().map(|e| e.id == b.id).unwrap_or(false);
-        !self.rolls_up(b) || busy || (!self.search_hiding() && self.revealed.contains(&b.id)) || self.search_holds_open(b)
+        !self.rolls_up(b) || busy || (!self.search_hiding_all() && self.revealed.contains(&b.id)) || self.search_holds_open(b)
     }
 
     /// How far open a box is drawn (eased), 0 = title only.
@@ -3537,8 +3537,8 @@ impl App {
         self.title_square(b, r.right() - side - s, r.y + header_of(b) / 2.0)
     }
 
-    /// A button's square in a box's title, at `x`, around `mid`: the title's middle, or the tabs' beside
-    /// them. (On whole pixels: all four of its sides the same.)
+    /// A button's square in a box's title, at `x`, around `mid`: the title's middle, or that of
+    /// a folder's name. (On whole pixels: all four of its sides the same.)
     pub fn title_square(&self, b: &BoxModel, x: f32, mid: f32) -> Rect {
         let snap = |v: f32| (v * self.scale).round() / self.scale;
         let s = snap(title_btn(b).0);
@@ -4145,9 +4145,8 @@ impl App {
         }
         let (top, bottom) = if self.line_tabs(b) { (0.0, header_of(b)) } else { self.tab_span(b) };
         let tabs = xs.iter().zip(&ws).map(|(x, w)| Rect::new(*x, r.y + top, *w, bottom - top)).collect();
-        // (Tabs that fill the title: it is beside the other buttons, in one line with them.)
-        let mid = if self.tab_fill_of(b) { r.y + header_of(b) / 2.0 } else { self.title_mid(b) };
-        HeaderLayout { tabs, add: self.title_square(b, end + 6.0, mid) }
+        // (In one line with the buttons at the title's other end.)
+        HeaderLayout { tabs, add: self.title_square(b, end + 6.0, r.y + header_of(b) / 2.0) }
     }
 
     /// Where tab `m` (its number, where it was taken, where the pointer is) is as it is moved along its
@@ -8589,7 +8588,7 @@ impl App {
         if self.widget_down(p, dbl) {
             return;
         }
-        self.clip_find_leave();
+        self.clip_find_close();
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
@@ -8621,7 +8620,7 @@ impl App {
         if let Hit::Item { in_box, .. } = &hit {
             self.item_box = *in_box;
         }
-        if self.search_click(p, &hit) {
+        if self.search_click(p, &hit, dbl) {
             self.drag = Drag::None;
             return;
         }
@@ -8696,6 +8695,9 @@ impl App {
         let p = if self.undo_bar_pointer(free.then_some(p)) { Pt { x: -1.0e6, y: -1.0e6 } } else { p };
         if self.pill_drag_move(p) {
             self.set_cursor(p, &Hit::Empty);
+            return After::None;
+        }
+        if self.field_drag(p) {
             return After::None;
         }
         self.side_move(p);
@@ -9103,6 +9105,12 @@ impl App {
 
     fn on_lbutton_up(&mut self, p: Pt) {
         if self.undo_bar_up(p) {
+            return;
+        }
+        if self.field_release() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
             return;
         }
         if self.page_button_up(false) || self.pill_moving() {
@@ -9893,7 +9901,15 @@ impl App {
             class.as_str(),
             "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland" | "XamlExplorerHostIslandWindow" | "Windows.UI.Core.CoreWindow" | "ForegroundStaging" | "MultitaskingViewFrame" | "TaskSwitcherWnd" | "XamlExplorerHostIslandWindow_WASDK"
         );
-        if ours || shell || !matches!(self.drag, Drag::None) || self.sel.set.is_empty() {
+        if ours || shell || !matches!(self.drag, Drag::None) {
+            return;
+        }
+        // Every search ends with it. (Not one opened since then.)
+        if unsafe { GetForegroundWindow() != GetAncestor(self.hwnd, GA_ROOT) } {
+            self.close_search();
+            self.clip_find_close();
+        }
+        if self.sel.set.is_empty() {
             return;
         }
         self.sel.set.clear();
@@ -10302,6 +10318,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     app.invalidate();
                 }
                 if l.0 != app.hwnd.0 as isize {
+                    app.field_release();
                     app.widget_press_lost();
                 }
                 Some(LRESULT(0))

@@ -404,12 +404,15 @@ impl App {
                     self.close_search();
                     return "search closed".into();
                 }
-                self.open_search(None);
+                // (The whole desktop, or one box.)
+                let ids: Vec<u32> = self.layout.boxes.iter().map(|b| b.id).collect();
+                let scope = if ids.is_empty() || r.on() { None } else { Some(r.of(&ids)) };
+                self.open_search(scope);
                 let what = r.of(&["a", "zzzz", "", "file"]);
                 self.search.ed = TextEdit::new(what);
                 self.update_search();
                 self.sync_search_hide();
-                format!("search {what:?}")
+                format!("search {what:?} in {scope:?}")
             }
             10 => {
                 use deskboxes_core::pages as pg;

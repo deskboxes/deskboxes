@@ -2,14 +2,14 @@
 //! list shows what has the words. (Quick paste's window is for its shortcut, over any app.)
 
 use super::*;
-use crate::search::{typed_key, FindField};
+use crate::search::{field_span, motion, typed_key, Field, FindField};
 use crate::textedit::TextEdit;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// How long the field takes to come out of its button, and back.
-const OUT_S: f32 = 0.18;
+/// How long the field takes to come out of its button, and back: as a box's.
+const OUT_S: f32 = crate::app::HDR_ROOM_S;
 /// The field's own parts (`Part::Tool`).
-pub(super) const FIELD: u8 = 3;
+pub(in crate::widgets) const FIELD: u8 = 3;
 pub(super) const CLOSE: u8 = 4;
 
 #[derive(Default)]
@@ -25,6 +25,10 @@ pub(crate) struct Find {
     chosen: Option<u64>,
 }
 
+/// Where the rows of a widget were and how much of them there was, when others were looked for: they glide and
+/// fade from there, as the icons of a box do.
+pub(super) type Rows = HashMap<u64, (Rect, f32)>;
+
 impl App {
     /// The words looked for in widget `id`.
     pub(super) fn clip_words(&self, id: u32) -> Option<String> {
@@ -32,7 +36,8 @@ impl App {
     }
 
     pub(super) fn clip_chosen(&self, id: u32) -> Option<u64> {
-        self.wid.clip.find.as_ref().filter(|f| f.id == id).and_then(|f| f.chosen)
+        let f = self.wid.clip.find.as_ref().filter(|f| f.id == id)?;
+        f.chosen.or_else(|| self.clip_list(id).first().filter(|_| !f.ed.text.is_empty()).map(|r| r.id))
     }
 
     /// What of the search the widget shows, for its signature.
@@ -41,7 +46,7 @@ impl App {
     }
 
     /// The field is out in widget `id`, or on its way there.
-    pub(super) fn clip_finding(&self, id: u32) -> bool {
+    pub(in crate::widgets) fn clip_finding(&self, id: u32) -> bool {
         self.wid.clip.find.as_ref().is_some_and(|f| f.id == id)
     }
 
@@ -52,25 +57,26 @@ impl App {
 
     /// How far the field is out (0..1).
     pub(super) fn clip_find_out(&self, id: u32) -> f32 {
-        if self.clip_finding(id) { win::fast_out(self.anim_t(id, "find")) } else { 1.0 - win::fast_out(self.anim_t(id, "found")) }
+        if self.clip_finding(id) { crate::app::ease_out(self.anim_t(id, "find")) } else { 1.0 - crate::app::ease_out(self.anim_t(id, "found")) }
     }
 
-    /// All of the header but the icon.
-    pub(super) fn find_field(rc: Rect) -> Rect {
-        let left = if is_small(rc) { 6.0 } else { win::TEXT - 4.0 };
-        Rect::new(left, (HEADER - 28.0) / 2.0, rc.w - 6.0 - left, 28.0)
+    /// Where the field is, as a box's in its title: in place of the buttons, beside the widget's name. Without
+    /// room for both, over that too (true).
+    pub(super) fn find_field(&self, rc: Rect) -> (Rect, bool) {
+        let name = win::TEXT + self.win_width(self.widget_label(clip_name(rc)), Type::Caption).ceil() + 12.0;
+        let (w, whole) = field_span(6.0, name, rc.w - 6.0);
+        let x = ((rc.w - 6.0 - w) * self.scale).round() / self.scale;
+        (Rect::new(x, (HEADER - 28.0) / 2.0, rc.w - 6.0 - x, 28.0), whole)
     }
 
-    pub(super) fn find_close(rc: Rect) -> Rect {
-        let f = Self::find_field(rc);
+    pub(super) fn find_close(&self, rc: Rect) -> Rect {
+        let f = self.find_field(rc).0;
         Rect::new(f.right() - 26.0, f.y + 2.0, 24.0, 24.0)
     }
 
     pub(super) fn clip_find_open(&mut self, id: u32) {
         if !self.clip_finding(id) {
-            if let Some(f) = self.wid.clip.find.take() {
-                self.anim_start(f.id, "found", OUT_S);
-            }
+            self.clip_find_close();
             self.wid.clip.find = Some(Find { id, ..Default::default() });
             self.anim_start(id, "find", OUT_S);
             self.widget_scroll_jump(id, 0.0);
@@ -78,7 +84,8 @@ impl App {
         if let Some(f) = self.wid.clip.find.as_mut() {
             f.typing = true;
         }
-        self.blur_search();
+        // (One search at a time: what is typed goes to this one.)
+        self.close_search();
         unsafe {
             let _ = SetForegroundWindow(GetAncestor(self.hwnd, GA_ROOT));
             let _ = SetFocus(Some(self.hwnd));
@@ -87,11 +94,13 @@ impl App {
     }
 
     pub(crate) fn clip_find_close(&mut self) {
-        if let Some(f) = self.wid.clip.find.take() {
-            self.anim_start(f.id, "found", OUT_S);
-            self.widget_scroll_jump(f.id, 0.0);
-            self.widget_redraw();
-        }
+        let Some(id) = self.wid.clip.find.as_ref().map(|f| f.id) else { return };
+        self.clip_rows_change(id, |app| {
+            app.wid.clip.find = None;
+            app.widget_scroll_jump(id, 0.0);
+        });
+        self.anim_start(id, "found", OUT_S);
+        self.widget_redraw();
     }
 
     /// The keyboard went elsewhere: what was typed stays, an empty field goes.
@@ -104,7 +113,7 @@ impl App {
         self.widget_redraw();
     }
 
-    fn clip_find_caret(&mut self) {
+    pub(crate) fn clip_find_caret(&mut self) {
         if let Some(f) = self.wid.clip.find.as_mut() {
             f.caret = true;
         }
@@ -122,13 +131,96 @@ impl App {
         true
     }
 
-    /// Other words are looked for: from the first row that has them.
-    fn clip_found_anew(&mut self) {
-        if let Some(f) = self.wid.clip.find.as_mut() {
-            f.chosen = None;
-            let id = f.id;
-            self.widget_scroll_jump(id, 0.0);
+    /// What is typed changes by `f`: other words are looked for, from the first row that has them.
+    fn clip_find_edit<T>(&mut self, f: impl FnOnce(&mut TextEdit) -> T) -> Option<T> {
+        let find = self.wid.clip.find.as_mut()?;
+        let (id, before) = (find.id, find.ed.string());
+        // (Changed after the rows are known as they are now.)
+        let mut ed = find.ed.clone();
+        let res = f(&mut ed);
+        if ed.string() == before {
+            find.ed = ed;
+            return Some(res);
         }
+        self.clip_rows_change(id, |app| {
+            if let Some(find) = app.wid.clip.find.as_mut() {
+                (find.ed, find.chosen) = (ed, None);
+            }
+            app.widget_scroll_jump(id, 0.0);
+        });
+        Some(res)
+    }
+
+    /// Widget `id` shows other rows after `f`: those it has now go from where they are.
+    pub(super) fn clip_rows_change(&mut self, id: u32, f: impl FnOnce(&mut App)) {
+        let from = crate::pages::windows_animates().then(|| self.clip_rows_now(id));
+        f(self);
+        if let Some(from) = from {
+            self.wid.clip.was.insert(id, from);
+            self.anim_start(id, "rows", motion::CHANGE_S);
+        }
+        self.widget_redraw();
+    }
+
+    /// The rows widget `id` draws now, wherever they are on their way.
+    fn clip_rows_now(&self, id: u32) -> Rows {
+        let Some(w) = self.widget_by_id(id).filter(|_| !self.clip_hidden()) else { return Rows::new() };
+        let (iw, ih) = super::super::inner_dims(w);
+        let rc = Rect::new(0.0, 0.0, iw, ih);
+        let (room, max) = self.clip_room(id, rc);
+        let view = list_view(rc, room);
+        let list = self.clip_list(id);
+        self.clip_rows_at(id, &list, rc, self.scrolled(id, max), room)
+            .into_iter()
+            .filter(|(_, at, a)| *a > 0.0 && in_view(*at, view).is_some())
+            .map(|(r, at, a)| (r.id, (at, a)))
+            .collect()
+    }
+
+    /// The rows to draw, those on their way out first: where each is now and how much of it there is.
+    pub(super) fn clip_rows_at<'a>(&'a self, id: u32, list: &[&'a Row], rc: Rect, off: f32, room: f32) -> Vec<(&'a Row, Rect, f32)> {
+        let heights = self.clip_heights(list, rc);
+        let there = placed(&heights, off, rc, room);
+        let t = self.anim_t(id, "rows");
+        let Some(from) = self.wid.clip.was.get(&id).filter(|_| t < 1.0) else {
+            return there.into_iter().map(|(i, at)| (list[i], at, 1.0)).collect();
+        };
+        let t = motion::shown(t);
+        let going = self.wid.clip.snapshot.rows.iter().filter(|r| list.iter().all(|l| l.id != r.id));
+        let mut out: Vec<_> = going.filter_map(|r| from.get(&r.id).map(|(at, a)| (r, *at, a * (1.0 - t)))).collect();
+        let mut y = list_y(rc) - off;
+        for (i, (r, h)) in list.iter().zip(&heights).enumerate() {
+            let to = there.iter().find(|p| p.0 == i).map(|p| p.1);
+            match (from.get(&r.id), to) {
+                (Some((at, a)), _) => {
+                    let to = to.unwrap_or(Rect::new(at.x, y, at.w, h - GAP));
+                    out.push((*r, crate::app::lerp_rect(*at, to, t), motion::mix(*a, 1.0, t)));
+                }
+                (None, Some(to)) => out.push((*r, to, t)),
+                (None, None) => {}
+            }
+            y += h;
+        }
+        out
+    }
+
+    pub(crate) fn clip_find_ed(&mut self, id: u32) -> Option<&mut TextEdit> {
+        self.wid.clip.find.as_mut().filter(|f| f.id == id).map(|f| &mut f.ed)
+    }
+
+    /// What is typed as it is drawn, for the pointer: laid out, and the x it starts at on the desktop.
+    pub(crate) fn clip_find_text(&self, id: u32) -> Option<((r::TextLayout, f32), &TextEdit)> {
+        let (w, find) = (self.widget_by_id(id)?, self.wid.clip.find.as_ref().filter(|f| f.id == id)?);
+        let at = super::super::inner(w, self.widget_rect(w));
+        let rc = Rect::new(0.0, 0.0, at.w, at.h);
+        let (l, x) = self.find_text(&self.clip_find_field(w, rc, self.find_field(rc).0))?;
+        Some(((l, at.x + x), &find.ed))
+    }
+
+    /// A press on the field: it has the keyboard, the caret goes there.
+    pub(crate) fn clip_find_press(&mut self, id: u32, p: Pt, dbl: bool) {
+        self.clip_find_open(id);
+        self.field_press(Field::Clip(id), p, dbl);
     }
 
     pub(crate) fn clip_find_key(&mut self, vk: VIRTUAL_KEY) {
@@ -141,21 +233,17 @@ impl App {
                 let item = self.clip_chosen(id).or_else(|| self.clip_list(id).first().map(|r| r.id));
                 if let Some(item) = item {
                     self.clip_click(id, Part::Clip(item, false));
+                    self.clip_find_close();
                 }
                 return;
             }
             VK_UP | VK_DOWN => return self.clip_choose(id, vk == VK_UP),
+            VK_TAB => return self.clip_choose(id, shift),
             _ => {}
         }
-        let Some(f) = self.wid.clip.find.as_mut() else { return };
-        let before = f.ed.string();
-        if !typed_key(&mut f.ed, vk, ctrl, shift, owner) {
-            return;
+        if self.clip_find_edit(|ed| typed_key(ed, vk, ctrl, shift, owner)) == Some(true) {
+            self.clip_find_caret();
         }
-        if f.ed.string() != before {
-            self.clip_found_anew();
-        }
-        self.clip_find_caret();
     }
 
     /// A typed character. (One outside Unicode's first plane comes in two halves.)
@@ -170,8 +258,7 @@ impl App {
             _ => char::from_u32(c).filter(|ch| !ch.is_control()).map(|ch| ch.to_string()),
         };
         if let Some(s) = s {
-            f.ed.insert(&s);
-            self.clip_found_anew();
+            self.clip_find_edit(|ed| ed.insert(&s));
             self.clip_find_caret();
         }
     }
@@ -211,28 +298,36 @@ impl App {
 
     /// The field in the header, `out` of its button by so much.
     pub(super) fn paint_clip_find(&self, dc: &Dc, w: &Widget, rc: Rect, out: f32, look: &Look) -> r::R<()> {
-        let full = Self::find_field(rc);
+        let full = self.find_field(rc).0;
         let wide = full.h + (full.w - full.h) * out;
         let at = Rect::new(full.right() - wide, full.y, wide, full.h);
-        let empty = TextEdit::default();
-        let find = self.wid.clip.find.as_ref().filter(|f| f.id == w.id);
         if out < 1.0 {
             r::push_layer(dc, super::super::rf(at.inflate(1.0)), out)?;
         }
-        let res = self.paint_find_field(dc, &FindField {
-            at,
-            close: Self::find_close(rc),
-            rad: 4.0,
-            ed: find.map_or(&empty, |f| &f.ed),
-            typing: find.is_none_or(|f| f.typing),
-            caret: find.is_some_and(|f| f.typing && f.caret),
-            hint: self.widget_label(if is_small(rc) { "wClipFindShort" } else { "wClipFind" }),
-            count: None,
-            hot: self.widget_hot(w.id, Part::Tool(CLOSE)),
-        }, look.light);
+        let res = self.paint_find_field(dc, &self.clip_find_field(w, rc, at), look.light);
         if out < 1.0 {
             r::pop_layer(dc);
         }
         res
+    }
+
+    /// The field as it is now, at `at`.
+    fn clip_find_field(&self, w: &Widget, rc: Rect, at: Rect) -> FindField<'_> {
+        let find = self.wid.clip.find.as_ref().filter(|f| f.id == w.id);
+        let count = find.filter(|f| !f.ed.text.is_empty()).map(|_| {
+            let (list, chosen) = (self.clip_list(w.id), self.clip_chosen(w.id));
+            self.found_text(list.iter().position(|r| Some(r.id) == chosen).unwrap_or(0), list.len())
+        });
+        FindField {
+            at,
+            close: self.find_close(rc),
+            rad: 4.0,
+            ed: find.map(|f| &f.ed),
+            typing: find.is_none_or(|f| f.typing),
+            caret: find.is_some_and(|f| f.typing && f.caret),
+            hint: self.widget_label("wClipFindShort"),
+            count,
+            hot: self.widget_hot(w.id, Part::Tool(CLOSE)),
+        }
     }
 }

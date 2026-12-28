@@ -6,7 +6,7 @@ use deskboxes_core::{BoxModel, ItemKey, Rect};
 use std::collections::HashMap;
 use std::time::Instant;
 
-const CHANGE_S: f32 = 0.21;
+pub(crate) const CHANGE_S: f32 = 0.21;
 
 pub(super) struct Motion {
     start: Instant,
@@ -21,12 +21,17 @@ struct BoxPose {
     cells: HashMap<ItemKey, (Rect, f32)>,
 }
 
-fn mix(from: f32, to: f32, t: f32) -> f32 {
+pub(crate) fn mix(from: f32, to: f32, t: f32) -> f32 {
     from + (to - from) * t
 }
 
 fn progress(seconds: f32) -> f32 {
-    let t = (seconds / CHANGE_S).clamp(0.0, 1.0);
+    shown(seconds / CHANGE_S)
+}
+
+/// How far the icons are on their way, `t` of the time in.
+pub(crate) fn shown(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -39,8 +44,8 @@ impl BoxPose {
 
 impl App {
     /// Capture only the rows on screen. A new keystroke starts from the last frame painted.
-    pub(super) fn begin_search_change(&mut self, hiding: bool) -> Option<Motion> {
-        if !(self.search.hiding || hiding || self.search.motion.is_some()) || !crate::pages::windows_animates() {
+    pub(super) fn begin_search_change(&mut self, hiding: Option<Option<u32>>) -> Option<Motion> {
+        if !(self.search_hiding() || hiding.is_some() || self.search.motion.is_some()) || !crate::pages::windows_animates() {
             return None;
         }
         let mut motion = Motion { start: Instant::now(), progress: 0.0, loose: HashMap::new(), boxes: HashMap::new() };
@@ -71,7 +76,7 @@ impl App {
         Some(motion)
     }
 
-    pub(super) fn finish_search_change(&mut self, hiding: bool, mut motion: Option<Motion>) {
+    pub(super) fn finish_search_change(&mut self, hiding: Option<Option<u32>>, mut motion: Option<Motion>) {
         self.search.hiding = hiding;
         if let Some(m) = &mut motion {
             m.start = Instant::now();
@@ -90,7 +95,7 @@ impl App {
     }
 
     pub fn search_box_gone(&self, b: &BoxModel) -> f32 {
-        let target = if self.search.hiding && !self.box_matches(b) { 1.0 } else { 0.0 };
+        let target = if self.search_hiding_all() && !self.box_matches(b) { 1.0 } else { 0.0 };
         let Some(m) = &self.search.motion else { return target };
         m.boxes.get(&b.id).map_or(target, |p| mix(p.gone, target, m.progress))
     }
@@ -109,7 +114,7 @@ impl App {
 
     /// The filter already removed these from the active tab. Draw them behind the matches.
     pub fn search_departing(&self, b: &BoxModel) -> impl Iterator<Item = (&ItemKey, Rect, f32)> {
-        let m = self.search.motion.as_ref().filter(|_| self.search.hiding);
+        let m = self.search.motion.as_ref().filter(|_| self.search_hides_in(b.id));
         let fade = m.map_or(0.0, |m| 1.0 - m.progress);
         m.and_then(|m| m.boxes.get(&b.id))
             .into_iter()

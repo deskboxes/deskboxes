@@ -1382,9 +1382,18 @@ impl App {
         let at = self.widget_rect(&w);
         let part = self.part_at(&w, at, p);
         self.end_rename(true);
-        if !(self.clip_typing() && self.clip_find_under(p)) {
-            self.clip_find_leave();
+        if self.clip_finding(w.id) {
+            // (On its field: the caret goes there, and what is held selects. Elsewhere in it the search goes on.)
+            if part == Some(Part::Tool(clip::find::FIELD)) {
+                self.sel.clear();
+                self.clip_find_press(w.id, p, dbl);
+                return true;
+            }
+        } else {
+            self.clip_find_close();
         }
+        // (No other search goes on under it, as with a click on the desktop.)
+        self.blur_search();
         self.sel.clear();
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));

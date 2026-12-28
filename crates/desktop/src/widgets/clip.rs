@@ -3,7 +3,7 @@
 //! window (`quickpaste.rs`) show the same. Pictures are kept as PNG, so a screenshot takes a megabyte
 //! or two, not thirty.
 
-mod find;
+pub(super) mod find;
 mod store;
 
 use super::{
@@ -373,6 +373,8 @@ pub(super) struct State {
     picked: Option<u32>,
     /// The widget being searched, and what for.
     find: Option<find::Find>,
+    /// The rows of each widget that last showed others (`clip_rows_at`).
+    was: HashMap<u32, find::Rows>,
     /// What each widget shows of it (by its id; not there: all).
     shows: HashMap<u32, Show>,
     /// The rows' small pictures and the apps' icons on the graphics device.
@@ -1216,6 +1218,11 @@ fn is_small(rc: Rect) -> bool {
     rc.w < 200.0
 }
 
+/// What it is called in its header.
+fn clip_name(rc: Rect) -> &'static str {
+    if is_small(rc) { "wClipboardShort" } else { "wClipboard" }
+}
+
 /// Room for the filters, and for larger pictures.
 fn is_large(rc: Rect) -> bool {
     !is_small(rc) && rc.h >= 280.0
@@ -1303,9 +1310,10 @@ impl App {
     /// Widget `id` shows something else of it from now on.
     fn clip_show(&mut self, id: u32, show: Show) {
         if self.clip_shows(id) != show {
-            self.wid.clip.shows.insert(id, show);
-            self.widget_scroll_jump(id, 0.0);
-            self.widget_redraw();
+            self.clip_rows_change(id, |app| {
+                app.wid.clip.shows.insert(id, show);
+                app.widget_scroll_jump(id, 0.0);
+            });
         }
     }
 
@@ -1360,7 +1368,7 @@ impl App {
     pub(super) fn clip_sig(&self, id: u32) -> String {
         let s = &self.wid.clip.snapshot;
         let rows: Vec<_> = self.clip_list(id).iter().map(|r| (r.id, r.pinned, r.thumb.is_some())).collect();
-        format!("{rows:?}{}{:?}{:?}{:.2}", self.clip_find_sig(id), self.clip_shows(id), s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
+        format!("{rows:?}{:.3}{}{:?}{:?}{:.2}", self.anim_t(id, "rows"), self.clip_find_sig(id), self.clip_shows(id), s.message, self.bar_hot(crate::scrollbar::Bar::Widget(id)))
     }
 
     /// The same where it is on the screen.
@@ -1425,8 +1433,8 @@ impl App {
         }
         if !self.wid.clip.snapshot.rows.is_empty() {
             if self.clip_finding(w.id) {
-                parts.push((Self::find_close(rc), Part::Tool(find::CLOSE)));
-                parts.push((Self::find_field(rc), Part::Tool(find::FIELD)));
+                parts.push((self.find_close(rc), Part::Tool(find::CLOSE)));
+                parts.push((self.find_field(rc).0, Part::Tool(find::FIELD)));
             } else {
                 if !is_small(rc) {
                     parts.push((clear_rect(rc), Part::Tool(0)));
@@ -1661,7 +1669,7 @@ impl App {
         let action = match part {
             Part::Tool(2) => return self.clip_show_open(id),
             Part::Tool(i) if i >= SHOWS => return self.clip_show_picked(id, &(i - SHOWS).to_string()),
-            Part::Tool(1 | find::FIELD) => return self.clip_find_open(id),
+            Part::Tool(1) => return self.clip_find_open(id),
             Part::Tool(find::CLOSE) => return self.clip_find_close(),
             Part::Tool(0) => return self.clip_clear_ask(),
             Part::Clip(item, false) if !self.clip_hidden() => {
@@ -1728,8 +1736,15 @@ impl App {
 
     fn paint_clip_rows(&self, dc: &Dc, w: &Widget, rc: Rect, off: f32, room: f32, look: &Look) -> r::R<()> {
         let list = self.clip_list(w.id);
-        for (i, at) in placed(&self.clip_heights(&list, rc), off, rc, room) {
-            self.paint_clip_row(dc, w, list[i], at, is_small(rc), look)?;
+        for (row, at, a) in self.clip_rows_at(w.id, &list, rc, off, room) {
+            if a < 0.998 {
+                r::push_layer(dc, super::rf(at.inflate(1.0)), a)?;
+            }
+            let res = self.paint_clip_row(dc, w, row, at, is_small(rc), look);
+            if a < 0.998 {
+                r::pop_layer(dc);
+            }
+            res?;
         }
         Ok(())
     }
@@ -1812,22 +1827,20 @@ impl App {
         // (The small one has its name instead of the button that clears it: that is in its settings too.)
         let (small, large, show) = (is_small(rc), is_large(rc), self.clip_shows(w.id));
         let last = if small { find_rect(rc) } else if large { clear_rect(rc) } else { show_rect(rc) };
-        // (Searched: the field takes the place of its name and buttons.)
+        // (Searched: the field takes the place of its buttons, and of its name where there is not room for both.)
         let out = if find { self.clip_find_out(w.id) } else { 0.0 };
-        if out < 1.0 {
-            let there = Look { fg: super::gfx::alpha(look.fg, look.fg.a * (1.0 - out)), fg2: super::gfx::alpha(look.fg2, look.fg2.a * (1.0 - out)), ..look.clone() };
-            self.win_header(dc, &icons::CLIPBOARD, self.widget_label(if small { "wClipboardShort" } else { "wClipboard" }), if find { last.x } else { rc.w - EDGE }, &there)?;
+        let (field, whole) = self.find_field(rc);
+        let left = if whole { 1.0 - out } else { 1.0 };
+        if left > 0.0 {
+            let there = Look { fg: super::gfx::alpha(look.fg, look.fg.a * left), icon: look.icon.map(|c| super::gfx::alpha(c, c.a * left)), ..look.clone() };
+            self.win_header(dc, &icons::CLIPBOARD, self.widget_label(clip_name(rc)), if find { last.x } else { rc.w - EDGE }, &there)?;
         }
         if out > 0.0 {
-            if !small {
-                self.icon(dc, &icons::CLIPBOARD, win::ICON, HEADER / 2.0, look.icon.unwrap_or(look.fg))?;
-            }
             self.paint_clip_find(dc, w, rc, out, look)?;
         }
         if find {
             for (at, part, icon, there) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc), Part::Tool(2), &icons::FILTER, !small && !large)] {
                 // (The field coming out of the search button covers the others.)
-                let field = Self::find_field(rc);
                 let free = if part == Part::Tool(1) { out < 0.3 } else { out <= 0.0 || at.right() <= field.right() - field.h - (field.w - field.h) * out };
                 if there && free {
                     self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
@@ -1844,12 +1857,15 @@ impl App {
         if snapshot.rows.is_empty() {
             return self.widget_empty(dc, &icons::COPY, snapshot.message.unwrap_or("wClipEmpty"), rc, look);
         }
-        if self.clip_list(w.id).is_empty() {
-            return self.widget_empty(dc, show.icon(), "wClipNone", rc, look);
-        }
         let (room, max) = self.clip_room(w.id, rc);
         let off = self.scrolled(w.id, max);
         super::gfx::cut_off(dc, list_view(rc, room), || self.paint_clip_rows(dc, w, rc, off, room, look))?;
+        if self.clip_list(w.id).is_empty() {
+            // (Coming once the last rows are nearly gone, not over them.)
+            let whole = Rect::new(0.0, 0.0, rc.w, rc.h);
+            let there = crate::search::motion::shown(self.anim_t(w.id, "rows") * 2.5 - 1.5);
+            return self.coming_in(dc, whole, there, 0.0, 0.0, || self.widget_empty(dc, show.icon(), "wClipNone", rc, look));
+        }
         if let Some(message) = snapshot.message {
             self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }

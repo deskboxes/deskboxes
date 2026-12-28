@@ -5,6 +5,7 @@
 use crate::app::{ctrl_down, key_down, App};
 use crate::glide::Glide;
 use crate::panes::{fitted, point, work_at, Kind, PaneWin};
+use crate::search::typed_key;
 use crate::textedit::TextEdit;
 use crate::widgets::win::BoxLine;
 use crate::widgets::clip::Row;
@@ -30,12 +31,17 @@ const HEAD: f32 = 52.0;
 const ROW: f32 = 44.0;
 const ROWS: usize = 8;
 const FOOT: f32 = 32.0;
+/// The search field, and where the text begins in it.
+const FIELD: Rect = Rect { x: 10.0, y: 10.0, w: W - 20.0, h: 32.0 };
+const TEXT_X: f32 = FIELD.x + 11.0;
 
 pub struct QuickPaste {
     pub win: PaneWin,
     /// The window to paste into (None: there was none in front, only copied).
     to: Option<isize>,
     ed: TextEdit,
+    /// The left button is held on what is typed: moved, it selects.
+    selecting: bool,
     cur: usize,
     /// How far the rows are scrolled, DIPs.
     top: Glide,
@@ -110,7 +116,7 @@ impl App {
         let at = fitted(work_at(p.x, p.y), p.x - w / 2, p.y + (12.0 * scale) as i32, w, h);
         match PaneWin::open(&self.gpu, Kind::Popup, crate::widgets::label(self.lang, "wClipboard"), at, self.light, self.glass_plain) {
             Ok(win) => {
-                self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), cur: 0, top: Glide::default(), bar: PaneBar::default(), mouse: (-1.0, -1.0) });
+                self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), selecting: false, cur: 0, top: Glide::default(), bar: PaneBar::default(), mouse: (-1.0, -1.0) });
                 self.quick_draw();
                 if let Some(q) = &self.quick {
                     q.win.show();
@@ -173,6 +179,23 @@ impl App {
         self.quick_changed();
     }
 
+    /// How far the first `i` characters of `ed` reach.
+    fn quick_reach(&self, ed: &TextEdit, i: usize) -> f32 {
+        self.text_width(&ed.text[..i].iter().collect::<String>().replace(' ', "\u{A0}"), Face::Text, 14.0, 400)
+    }
+
+    /// How far what is typed is moved to the left in its field.
+    fn quick_shift(&self, ed: &TextEdit) -> f32 {
+        ed.follow(self.quick_reach(ed, ed.caret), self.quick_reach(ed, ed.text.len()), FIELD.w - 54.0)
+    }
+
+    /// The character of what is typed that is nearest to `x`.
+    fn quick_pos(&self, x: f32) -> usize {
+        let Some(q) = &self.quick else { return 0 };
+        let x = x - TEXT_X + self.quick_shift(&q.ed);
+        (0..=q.ed.text.len()).min_by(|a, b| (self.quick_reach(&q.ed, *a) - x).abs().total_cmp(&(self.quick_reach(&q.ed, *b) - x).abs())).unwrap_or(0)
+    }
+
     fn quick_choose(&mut self) {
         let Some(id) = self.quick_rows().get(self.quick.as_ref().map_or(0, |q| q.cur)).map(|r| r.id) else { return };
         let Some(q) = self.quick.take() else { return };
@@ -203,6 +226,24 @@ impl App {
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (x, y) = point(l, scale);
+                if FIELD.contains(Pt { x, y }) {
+                    self.set_font("");
+                    let i = self.quick_pos(x);
+                    let q = self.quick.as_mut()?;
+                    if m == WM_LBUTTONDBLCLK {
+                        let (a, b) = q.ed.word_at(i);
+                        q.ed.move_to(a, false);
+                        q.ed.move_to(b, true);
+                    } else {
+                        q.ed.move_to(i, key_down(VK_SHIFT));
+                        q.selecting = true;
+                        unsafe {
+                            SetCapture(q.win.hwnd);
+                        }
+                    }
+                    self.quick_draw();
+                    return Some(LRESULT(0));
+                }
                 let n = self.quick_rows().len();
                 let q = self.quick.as_mut()?;
                 let to = q.bar.press(q.track(n), Pt { x, y })?;
@@ -214,6 +255,7 @@ impl App {
             WM_MOUSELEAVE | WM_CAPTURECHANGED => {
                 let q = self.quick.as_mut()?;
                 if m == WM_CAPTURECHANGED {
+                    q.selecting = false;
                     q.bar.release();
                 }
                 if q.bar.hover(None, None) {
@@ -223,6 +265,13 @@ impl App {
             }
             WM_MOUSEMOVE => {
                 let at = point(l, scale);
+                if self.quick.as_ref()?.selecting {
+                    self.set_font("");
+                    let i = self.quick_pos(at.0);
+                    self.quick.as_mut()?.ed.move_to(i, true);
+                    self.quick_draw();
+                    return Some(LRESULT(0));
+                }
                 let n = self.quick_rows().len();
                 let q = self.quick.as_mut()?;
                 let (t, p) = (q.track(n), Pt { x: at.0, y: at.1 });
@@ -250,7 +299,7 @@ impl App {
                 }
             }
             WM_LBUTTONUP => {
-                if self.quick.as_mut()?.bar.release() {
+                if std::mem::take(&mut self.quick.as_mut()?.selecting) || self.quick.as_mut()?.bar.release() {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -297,23 +346,13 @@ impl App {
                     self.clip_pin(r.id);
                 }
             }
-            VK_BACK | VK_DELETE => {
-                if vk == VK_BACK { q.ed.backspace(ctrl) } else { q.ed.delete(ctrl) }
-                self.quick_searched();
+            _ => {
+                let (before, owner) = (q.ed.string(), q.win.hwnd.0 as isize);
+                if !typed_key(&mut q.ed, vk, ctrl, shift, owner) {
+                    return false;
+                }
+                if q.ed.string() == before { self.quick_draw() } else { self.quick_searched() }
             }
-            VK_LEFT => {
-                q.ed.left(ctrl, shift);
-                self.quick_draw();
-            }
-            VK_RIGHT => {
-                q.ed.right(ctrl, shift);
-                self.quick_draw();
-            }
-            VK_A if ctrl => {
-                q.ed.select_all();
-                self.quick_draw();
-            }
-            _ => return false,
         }
         true
     }
@@ -328,26 +367,25 @@ impl App {
         let (cur, top, ed) = (q.cur, q.top.shown(), q.ed.clone());
         let (track, hot) = (q.track(rows.len()), q.bar.hot());
         self.set_font("");
+        let shift = self.quick_shift(&q.ed);
         let label = |k: &str| crate::widgets::label(self.lang, k);
         crate::glide::drawn("quick", top);
         let res = q.win.draw(&self.gpu, |dc| {
             // The search field.
-            let field = Rect::new(10.0, 10.0, W - 20.0, 32.0);
+            let field = FIELD;
             self.win_text_box(dc, field, 4.0, 0.0, true, false, BoxLine::Usual(1.0), &look)?;
             self.glyph(dc, "\u{E721}", 12.0, field.right() - 20.0, field.y + 16.0, look.fg2)?;
-            let (x, base) = (field.x + 11.0, field.y + 21.0);
+            let (x, base) = (TEXT_X, field.y + 21.0);
             let text = ed.string();
             if text.is_empty() {
                 self.text(dc, label("wClipFind"), Face::Text, 14.0, 400, x, base, 0.0, field.w - 50.0, look.fg2)?;
             }
             // (What was typed last stays in view.)
-            let before: String = ed.text[..ed.caret].iter().collect();
-            let caret = self.text_width(&before.replace(' ', "\u{A0}"), Face::Text, 14.0, 400);
-            let shift = (caret - (field.w - 54.0)).max(0.0);
+            let caret = self.quick_reach(&ed, ed.caret);
             r::push_clip(dc, r::rect(x - 1.0, field.y, field.w - 48.0, field.h));
             let (a, b) = ed.sel();
             if a != b {
-                let at = |i: usize| self.text_width(&ed.text[..i].iter().collect::<String>().replace(' ', "\u{A0}"), Face::Text, 14.0, 400);
+                let at = |i: usize| self.quick_reach(&ed, i);
                 r::fill_rect(dc, r::rect(x + at(a) - shift, field.y + 7.0, at(b) - at(a), 18.0), alpha(look.accent, 0.4))?;
             }
             self.text(dc, &text, Face::Text, 14.0, 400, x - shift, base, 0.0, 10_000.0, look.fg)?;

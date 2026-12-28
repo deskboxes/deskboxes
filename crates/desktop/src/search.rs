@@ -13,7 +13,7 @@
 //! type filters (chips), the matches best first (a click shows one, a double-click opens it), and
 //! "Make a box of these" / "Move to a box…".
 
-mod motion;
+pub(crate) mod motion;
 
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::moving::Moved;
@@ -84,6 +84,8 @@ const FOOT_H: f32 = 60.0;
 const FOOT_TOP: f32 = 12.0;
 const FOOT_BTN: f32 = 32.0;
 const MAX_ROWS: usize = 7;
+/// Where the text of a header's field begins in it.
+const FIND_LEFT: f32 = 10.0;
 
 /// The type filters: the sorting rules' category and its name.
 const CHIPS: [(&str, S); 9] = [
@@ -215,8 +217,10 @@ pub struct Search {
     pub hide_t: Instant,
     /// The type filter was changed (the line under it grows).
     pub filter_t: Instant,
-    /// Filtering applied to the current match set, before the next edit.
-    hiding: bool,
+    /// What is not found is hidden now, before the next edit: on the whole desktop, or in this box.
+    hiding: Option<Option<u32>>,
+    /// The left button is held on the text of this field: moved, it selects.
+    selecting: Option<Field>,
     motion: Option<motion::Motion>,
     query: Query,
     highlights: std::cell::RefCell<HashMap<ItemKey, Vec<std::ops::Range<u32>>>>,
@@ -276,7 +280,8 @@ impl Default for Search {
             pick_cur: 0,
             hide_t: past,
             filter_t: past,
-            hiding: false,
+            hiding: None,
+            selecting: None,
             motion: None,
             query: Query::default(),
             highlights: Default::default(),
@@ -448,12 +453,30 @@ pub(crate) fn typed_key(ed: &mut TextEdit, vk: VIRTUAL_KEY, ctrl: bool, shift: b
     true
 }
 
+/// A field to search with, as the pointer selects in it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Field {
+    Desktop,
+    Box(u32),
+    Clip(u32),
+}
+
+/// Where a search field in a header is, in a header that ends at `right`: beside its name (`name`: how much of
+/// the header that takes), or, without room for both, all of the header from `left` on (true).
+pub(crate) fn field_span(left: f32, name: f32, right: f32) -> (f32, bool) {
+    const WIDEST: f32 = 220.0;
+    const LEAST: f32 = 140.0;
+    let room = right - name;
+    if room >= LEAST { (room.min(WIDEST), false) } else { ((right - left).max(20.0), true) }
+}
+
 /// A search field in a header: a box's, the clipboard widget's.
 pub(crate) struct FindField<'a> {
     pub at: Rect,
     pub close: Rect,
     pub rad: f32,
-    pub ed: &'a TextEdit,
+    /// (None: it is on its way back in, empty.)
+    pub ed: Option<&'a TextEdit>,
     /// It has the keyboard, and its caret shows now.
     pub typing: bool,
     pub caret: bool,
@@ -642,13 +665,13 @@ impl App {
     }
 
     /// One click in the field focuses it, or clears it at the clear button.
-    fn pill_focus_at(&mut self, p: Pt) {
+    fn pill_focus_at(&mut self, p: Pt, dbl: bool) {
         if self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(p) {
             self.close_search();
             self.open_search(None);
         } else {
             self.open_search(None);
-            self.search_caret_to(p);
+            self.field_press(Field::Desktop, p, dbl);
         }
     }
 
@@ -673,7 +696,7 @@ impl App {
                 SetCapture(self.hwnd);
             }
         } else {
-            self.pill_focus_at(p);
+            self.pill_focus_at(p, dbl);
         }
         true
     }
@@ -753,7 +776,7 @@ impl App {
             return self.cancel_pill_drag();
         }
         self.pill_drag_move(p);
-        let Drag::Pill { start, preview, end, .. } = self.drag else { return false };
+        let Drag::Pill { preview, end, .. } = self.drag else { return false };
         let moved = matches!(end, 0 | PILL_PRESS);
         self.cancel_pill_drag();
         if let Some(r) = preview {
@@ -772,7 +795,8 @@ impl App {
                 self.send_settings(false, None);
             }
         } else if !moving {
-            self.pill_focus_at(start);
+            // (Nothing is typed in it yet, and the button is up: no place in it to go to.)
+            self.open_search(None);
         }
         true
     }
@@ -863,15 +887,12 @@ impl App {
     /// Where a box's search field is: at the right of its title, its tabs or its name beside it. Without
     /// room for both, all of the title (true).
     pub fn box_field(&self, b: &BoxModel) -> (Rect, bool) {
-        const WIDEST: f32 = 220.0;
-        const LEAST: f32 = 140.0;
         let (r, (_, side)) = (self.shown_rect(b), crate::app::title_btn(b));
         let last = self.title_slot(b);
         let beside = if b.is_folder() { 28.0 } else { 0.0 } + if b.tabs.len() > 1 { 56.0 * b.tabs.len() as f32 } else { 80.0 };
-        let room = r.w - 2.0 * side - beside - 12.0;
-        let w = if room >= LEAST { room.min(WIDEST) } else { (r.w - 2.0 * side).max(20.0) };
+        let (w, whole) = field_span(side, side + beside + 12.0, r.w - side);
         let x = ((last.right() - w) * self.scale).round() / self.scale;
-        (Rect::new(x, last.y, last.right() - x, last.h), room < LEAST)
+        (Rect::new(x, last.y, last.right() - x, last.h), whole)
     }
 
     /// The square at the field's end that closes it.
@@ -923,6 +944,8 @@ impl App {
         }
         self.set_tucked(false);
         self.end_rename(true);
+        // (One search at a time: what is typed goes to this one.)
+        self.clip_find_close();
         if self.search.scope != scope {
             self.search.ed = TextEdit::new("");
             self.search.scope = scope;
@@ -990,7 +1013,7 @@ impl App {
         self.search.scroll_from = None;
         if q.is_empty() && filter.is_none() {
             self.search.query = q;
-            self.finish_search_change(false, motion);
+            self.finish_search_change(None, motion);
             self.search.dim_t = None;
             self.search.picking = false;
             self.sync_panel();
@@ -1164,12 +1187,20 @@ impl App {
         if self.search.set.contains(k) {
             return 1.0;
         }
-        if self.search.hiding {
-            return 0.0;
+        if self.search_hiding() {
+            return if self.search_hides(k) { 0.0 } else { 1.0 };
         }
-        if let Some(id) = self.search.scope {
-            // Searching one box: the rest of the desktop is left alone.
-            let inside = match self.box_by_id(id) {
+        let t = ease_out(t0.elapsed().as_secs_f32() / DIM_S);
+        1.0 + (DIM_ALPHA - 1.0) * t
+    }
+
+    /// The search that hides what it does not find looks for this icon, too.
+    fn search_covers(&self, k: &ItemKey) -> bool {
+        match self.search.hiding {
+            None => false,
+            Some(None) => true,
+            // (Searching one box: the rest of the desktop is left alone.)
+            Some(Some(id)) => match self.box_by_id(id) {
                 Some(b) => {
                     let (ig, lg) = (self.items_gen, self.layout_gen);
                     let mut c = self.search.scope_items.borrow_mut();
@@ -1179,13 +1210,8 @@ impl App {
                     c.as_ref().map(|(_, _, _, set)| set.contains(k)).unwrap_or(false)
                 }
                 None => false,
-            };
-            if !inside {
-                return 1.0;
-            }
+            },
         }
-        let t = ease_out(t0.elapsed().as_secs_f32() / DIM_S);
-        1.0 + (DIM_ALPHA - 1.0) * t
     }
 
     /// How far searching has gone in (0..1, with the others' fading): icons and boxes stop
@@ -1197,12 +1223,24 @@ impl App {
         }
     }
 
-    fn hide_requested(&self) -> bool {
-        self.settings.search.hide_toggle && self.settings.search.hide && self.search.scope.is_none() && self.searching()
+    /// What is not found is hidden: always in a box that is searched, on the desktop with "Hide the others".
+    fn hide_requested(&self) -> Option<Option<u32>> {
+        let s = &self.settings.search;
+        (self.searching() && (self.search.scope.is_some() || (s.hide_toggle && s.hide))).then_some(self.search.scope)
     }
 
     pub fn search_hiding(&self) -> bool {
-        self.search.hiding
+        self.search.hiding.is_some()
+    }
+
+    /// The whole desktop's search hides what it does not find.
+    pub fn search_hiding_all(&self) -> bool {
+        self.search.hiding == Some(None)
+    }
+
+    /// Box `id` shows only what was found.
+    pub fn search_hides_in(&self, id: u32) -> bool {
+        self.search.hiding.is_some_and(|scope| scope.is_none_or(|s| s == id))
     }
 
     pub fn sync_search_hide(&mut self) {
@@ -1215,15 +1253,14 @@ impl App {
         }
     }
 
-    /// The matches a box shows while "Hide the others" closes them up (None: all its icons).
+    /// The matches a box shows while the others are hidden, closed up (None: all its icons).
     pub fn search_shown_filter(&self, b: &BoxModel) -> Option<(u64, &HashSet<ItemKey>)> {
-        let _ = b;
-        self.search_hiding().then_some((self.search.gen, &self.search.set))
+        self.search_hides_in(b.id).then_some((self.search.gen, &self.search.set))
     }
 
-    /// A loose icon hidden by "Hide the others" (not there for the pointer either).
+    /// An icon that is hidden, as it was not found (not there for the pointer either).
     pub fn search_hides(&self, k: &ItemKey) -> bool {
-        self.search_hiding() && !self.search.set.contains(k)
+        !self.search.set.contains(k) && self.search_covers(k)
     }
 
     /// A tab (not open) holding matches gets a dot.
@@ -1287,7 +1324,7 @@ impl App {
 
     /// A click on a box's search field or magnifier, or elsewhere (the field lets go of the
     /// keyboard; a click on empty desktop ends the search). True if it was ours.
-    pub fn search_click(&mut self, p: Pt, hit: &Hit) -> bool {
+    pub fn search_click(&mut self, p: Pt, hit: &Hit, dbl: bool) -> bool {
         if let Some((id, f)) = self.box_search_field() {
             if f.contains(p) && matches!(hit, crate::app::Hit::Header { id: h, .. } if *h == id) {
                 // The × at the field's right end closes it; elsewhere the field takes the keyboard.
@@ -1295,6 +1332,7 @@ impl App {
                     self.close_search();
                 } else {
                     self.open_search(Some(id));
+                    self.field_press(Field::Box(id), p, dbl);
                 }
                 return true;
             }
@@ -1318,12 +1356,71 @@ impl App {
         false
     }
 
-    fn search_caret_to(&mut self, p: Pt) {
-        if let Some((l, x)) = self.pill_text_layout() {
-            let u = r::caret_at(&l, p.x - x);
-            let i = self.search.ed.char_pos(u);
-            self.search.ed.move_to(i, false);
+    /// The character of a field's text at `p`.
+    fn field_pos(&self, field: Field, p: Pt) -> Option<usize> {
+        let ((l, x), ed) = match field {
+            Field::Desktop => (self.pill_text_layout()?, &self.search.ed),
+            Field::Box(id) => {
+                let b = self.box_by_id(id).filter(|_| self.box_searched(id))?;
+                (self.find_text(&self.box_find(b, self.box_field(b).0, true))?, &self.search.ed)
+            }
+            Field::Clip(id) => {
+                let (at, ed) = self.clip_find_text(id)?;
+                (at, ed)
+            }
+        };
+        Some(ed.char_pos(r::caret_at(&l, p.x - x)))
+    }
+
+    fn field_ed(&mut self, field: Field) -> Option<&mut TextEdit> {
+        match field {
+            Field::Clip(id) => self.clip_find_ed(id),
+            _ => Some(&mut self.search.ed),
         }
+    }
+
+    fn field_moved(&mut self, field: Field) {
+        match field {
+            Field::Clip(_) => self.clip_find_caret(),
+            _ => self.restart_search_caret(),
+        }
+        self.invalidate_local();
+    }
+
+    /// The left button goes down on a field's text: the caret goes there (Shift: selecting up to it), twice
+    /// takes the word. Held and moved, it selects.
+    pub(crate) fn field_press(&mut self, field: Field, p: Pt, dbl: bool) {
+        let Some(i) = self.field_pos(field, p) else { return };
+        let Some(ed) = self.field_ed(field) else { return };
+        if dbl {
+            let (a, b) = ed.word_at(i);
+            ed.move_to(a, false);
+            ed.move_to(b, true);
+        } else {
+            ed.move_to(i, crate::app::key_down(VK_SHIFT));
+            self.search.selecting = Some(field);
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+        }
+        self.field_moved(field);
+    }
+
+    /// The pointer moved with the button held on a field's text (true).
+    pub fn field_drag(&mut self, p: Pt) -> bool {
+        let Some(field) = self.search.selecting else { return false };
+        if let Some(i) = self.field_pos(field, p) {
+            if let Some(ed) = self.field_ed(field) {
+                ed.move_to(i, true);
+            }
+            self.field_moved(field);
+        }
+        true
+    }
+
+    /// The button is let go, or lost. Whether it was held on a field's text.
+    pub fn field_release(&mut self) -> bool {
+        self.search.selecting.take().is_some()
     }
 
     /// A key while the field has the keyboard.
@@ -1435,10 +1532,9 @@ impl App {
         let text = if self.search.scope.is_none() { self.search_query() } else { String::new() };
         let l = self.gpu.label(self.pill_tf(), &text, 10_000.0, 20.0, 1, false).ok()?;
         let room = p.right() - x - if self.pill_classic() { 1.0 } else { 2.0 } * PILL_BTN - 72.0;
-        let w = r::text_width(&l);
         let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
-        let x = if w > room { x - (cx - room + 4.0).max(0.0) } else { x };
-        Some((l, x))
+        let left = self.search.ed.follow(cx, r::text_width(&l), room - 4.0);
+        Some((l, x - left))
     }
 
     /// Its color scheme (Settings › Search › Look): the Settings window's, the menus' or a
@@ -1691,27 +1787,44 @@ impl App {
         if out < 1.0 {
             r::push_layer(dc, rf(f.inflate(1.0)), out)?;
         }
-        let res = self.paint_box_field(dc, b, f, here, light);
+        let res = self.paint_find_field(dc, &self.box_find(b, f, here), light);
         if out < 1.0 {
             r::pop_layer(dc);
         }
         res
     }
 
-    fn paint_box_field(&self, dc: &Dc, b: &BoxModel, f: Rect, here: bool, light: bool) -> r::R<()> {
-        let n = self.search.matches.len();
-        let empty = TextEdit::default();
-        self.paint_find_field(dc, &FindField {
+    /// A box's field, now at `f` (`here`: it is searched, not only on its way back in).
+    fn box_find(&self, b: &BoxModel, f: Rect, here: bool) -> FindField<'_> {
+        FindField {
             at: f,
             close: self.box_field_x(b),
             rad: crate::app::control_radius(b),
-            ed: if here { &self.search.ed } else { &empty },
+            ed: here.then_some(&self.search.ed),
             typing: self.search.focused || !here,
             caret: here && self.search.focused && self.search.caret_on,
             hint: t(self.lang, S::SearchBox),
-            count: (here && self.searching()).then(|| if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", self.search.cur + 1, n) }),
+            count: (here && self.searching()).then(|| self.found_text(self.search.cur, self.search.matches.len())),
             hot: self.btn_hover(b.id, 3),
-        }, light)
+        }
+    }
+
+    /// Which one of how many that were found is chosen.
+    pub(crate) fn found_text(&self, cur: usize, n: usize) -> String {
+        if n == 0 { t(self.lang, S::NoResults).to_string() } else { format!("{} / {}", cur + 1, n) }
+    }
+
+    /// What is typed in a header's field, laid out, and the x it starts at (None: nothing is).
+    pub(crate) fn find_text(&self, q: &FindField) -> Option<(r::TextLayout, f32)> {
+        let ed = q.ed.filter(|e| !e.text.is_empty())?;
+        let l = self.gpu.label(&self.search_tf, &ed.string(), 10_000.0, 20.0, 1, false).ok()?;
+        let left = ed.follow(r::caret_x(&l, ed.utf16_pos(ed.caret)), r::text_width(&l), self.find_room(q) - 4.0);
+        Some((l, q.at.x + FIND_LEFT - left))
+    }
+
+    /// The room for it, before how much was found.
+    fn find_room(&self, q: &FindField) -> f32 {
+        q.close.x - 4.0 - (q.at.x + FIND_LEFT) - q.count.as_ref().map_or(0.0, |c| self.win_width(c, Type::Caption) + 8.0)
     }
 
     /// Windows' text box in a header, with a button that closes it.
@@ -1721,25 +1834,19 @@ impl App {
         let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
         let (f, close) = (q.at, q.close);
         self.win_text_box(dc, f, q.rad, 0.0, q.typing, false, BoxLine::Usual(1.0), &look)?;
-        let (x0, mid, end) = (f.x + 10.0, f.y + f.h / 2.0, close.x - 4.0);
+        let (x0, mid, end) = (f.x + FIND_LEFT, f.y + f.h / 2.0, close.x - 4.0);
         r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (end - x0 + 2.0).max(0.0), f.h)));
-        let text = q.ed.string();
-        if text.is_empty() {
+        if q.ed.is_none_or(|e| e.text.is_empty()) {
             let ph = self.gpu.label(&self.search_tf, q.hint, 400.0, 20.0, 1, false)?;
             let y = f.y + (f.h - r::text_height(&ph)) / 2.0;
             r::draw_text(dc, &ph, x0, y, look.fg2)?;
             if q.caret {
                 r::fill_rect(dc, rf(Rect::new(((x0 - 1.0) * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
             }
-        } else {
-            let cw = q.count.as_ref().map_or(0.0, |c| self.win_width(c, Type::Caption) + 8.0);
-            let l = self.gpu.label(&self.search_tf, &text, 10_000.0, 20.0, 1, false)?;
+        } else if let (Some(ed), Some((l, x))) = (q.ed, self.find_text(q)) {
             let h = r::text_height(&l);
-            let tr = end - x0 - cw;
-            let cx = r::caret_x(&l, q.ed.utf16_pos(q.ed.caret));
-            let x = x0 - (cx - tr + 4.0).max(0.0);
-            r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (tr + 2.0).max(0.0), f.h)));
-            self.draw_query(dc, q.ed, &l, x, f.y + (f.h - h) / 2.0, h, look.fg, look.accent, q.caret)?;
+            r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (self.find_room(q) + 2.0).max(0.0), f.h)));
+            self.draw_query(dc, ed, &l, x, f.y + (f.h - h) / 2.0, h, look.fg, look.accent, q.caret)?;
             r::pop_clip(dc);
             if let Some(count) = &q.count {
                 self.win_text(dc, count, Type::Caption, end, mid, 1.0, 120.0, look.fg2)?;
