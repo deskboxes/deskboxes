@@ -1438,7 +1438,11 @@ impl App {
         self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
         if let Some(Part::Slider(slider)) = part {
             self.control_held(w.id, slider);
+        // (A finger comes without pointing first. What shows only while it is pointed at shows then, and
+        // does nothing yet: a task went with nothing there to say so.)
+        let seen = self.part_seen(w.id, part);
             self.control_slide(w.id, slider, inner(&w, at), p.x);
+        let part = part.filter(|_| seen);
         }
         self.invalidate_local();
         true
@@ -1454,6 +1458,14 @@ impl App {
             if pr.scrub_x.is_some() {
                 pr.scrub_x = Some(p.x);
                 self.invalidate_local();
+    /// Whether `part` of widget `id` can be seen: a task's cross shows only while its row is pointed at.
+    fn part_seen(&self, id: u32, part: Option<Part>) -> bool {
+        match part {
+            Some(Part::Del(i)) => self.widget_hot(id, Part::Row(i)) > 0.5,
+            _ => true,
+        }
+    }
+
             }
             return true;
         }
