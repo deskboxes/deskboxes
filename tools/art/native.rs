@@ -235,10 +235,9 @@ impl App {
         Ok(())
     }
 
-    /// What lies over the desktop for a moment, by its name ("undo", "page", "edge", "tip", ...);
+    /// What lies over the desktop for a moment, by its name ("undo", "page", "edge", ...);
     /// null: none of it.
     fn art_over(&mut self, v: &serde_json::Value) {
-        let then = Instant::now() - Duration::from_millis(250);
         (self.undo_bar, self.pages.pill, self.pages.edge, self.tip, self.btn_tip) = (None, None, None, None, None);
         (self.drag, self.ole_fallback) = (Drag::None, false);
         let at = Pt { x: v["x"].as_f64().unwrap_or(300.) as f32, y: v["y"].as_f64().unwrap_or(120.) as f32 };
@@ -253,8 +252,6 @@ impl App {
                 self.pages.pill = Some(crate::pages::Pill { t0: then, a0: 1.0, out: None, hover: false, name_from: None, dot_from: None });
             }
             "edge" => self.pages.edge = Some((1.0, Instant::now() - Duration::from_millis(v["ms"].as_u64().unwrap_or(400)))),
-            "tip" => self.tip = Some((ItemKey("Report".into()), "Report.docx".into(), "Type: Microsoft Word Document\nAuthors: Anna\nSize: 24.6 KB\nDate modified: 27.12.2026 14:05".into(), at, then)),
-            "label" => self.btn_tip = Some(("Search this box".into(), at, then)),
             "tab" => self.drag = Drag::Tab { id: 201, tab: 1, start: Pt { x: 60., y: 30. }, cur: at },
             "target" => self.drag = Drag::MoveBox { id: 201, start: at, orig: Rect::default(), cur: at },
             "drag" => {
