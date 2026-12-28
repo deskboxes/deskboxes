@@ -702,9 +702,11 @@ impl App {
     }
 
     pub(super) fn ai_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        // (All turned off: its settings.)
-        let off = !Service::ALL.iter().any(|s| s.wanted(w));
-        vec![(rc, if off { Part::Setup } else { Part::Tool(2) })]
+        // (All turned off: a button for its settings.)
+        if !Service::ALL.iter().any(|s| s.wanted(w)) {
+            return vec![(self.win_ask_places(win::under_header(rc), self.widget_label("wAiOff"), self.widget_label("wOpenSettings")).3, Part::Setup)];
+        }
+        vec![(rc, Part::Tool(2))]
     }
 
     pub(super) fn ai_click(&mut self, w: &Widget, part: Part) {
@@ -799,7 +801,14 @@ impl App {
     fn paint_ai_none(&self, dc: &Dc, w: &Widget, body: Rect, look: &Look) -> r::R<()> {
         let wanted: Vec<Service> = Service::ALL.into_iter().filter(|s| s.wanted(w)).collect();
         match wanted.as_slice() {
-            [] => self.ai_empty(dc, "wAiOff", "wAiPick", body, look, &Service::ALL),
+            [] => {
+                let (text, button) = (self.widget_label("wAiOff"), self.widget_label("wOpenSettings"));
+                let (_, top, logos, _) = self.win_ask_places(body, text, button);
+                if logos {
+                    self.ai_marks(dc, &Service::ALL, body.x + body.w / 2.0, top + 10.0, look)?;
+                }
+                self.win_ask(dc, body, &icons::NONE, text, button, self.widget_hot(w.id, Part::Setup), look)
+            }
             _ if wanted.iter().any(|s| self.wid.ai.looking(*s)) => self.ai_empty(dc, "wLoading", "", body, look, &wanted),
             [one] => self.ai_empty(dc, one.sign_in(), "", body, look, &wanted),
             _ => self.ai_empty(dc, "wAiSignIn", "", body, look, &wanted),
@@ -881,17 +890,23 @@ impl App {
     fn ai_empty(&self, dc: &Dc, key: &str, more: &str, at: Rect, look: &Look, services: &[Service]) -> r::R<()> {
         let more = if more.is_empty() { "" } else { self.widget_label(more) };
         // (The logos in the place of an icon.)
-        let (cx, radius) = (at.x + at.w / 2.0, 9.0);
         let words = self.win_wrap(self.widget_label(key), Type::Body, at.w - 2.0 * EDGE, 3).len() as f32 * 20.0;
         let below = self.win_wrap(more, Type::Caption, at.w - 2.0 * EDGE, 2).len() as f32 * 16.0;
         // (Left out where `win_empty` leaves it out.)
         let below = if 28.0 + words + 4.0 + below > at.h + 1.0 { 0.0 } else { below };
         let top = at.y + ((at.h - 28.0 - words - if below > 0.0 { below + 4.0 } else { 0.0 }) / 2.0).max(0.0);
+        self.ai_marks(dc, services, at.x + at.w / 2.0, top + 10.0, look)?;
+        self.win_empty(dc, at, &icons::NONE, self.widget_label(key), more, look)
+    }
+
+    /// The services' logos side by side, around (`cx`, `cy`).
+    fn ai_marks(&self, dc: &Dc, services: &[Service], cx: f32, cy: f32, look: &Look) -> r::R<()> {
+        let radius = 9.0;
         for (i, &service) in services.iter().enumerate() {
             let from_middle = i as f32 - (services.len() as f32 - 1.0) / 2.0;
-            self.ai_mark(dc, service, (cx + from_middle * 2.0 * (radius + 5.0), top + 10.0), radius, look.fg)?;
+            self.ai_mark(dc, service, (cx + from_middle * 2.0 * (radius + 5.0), cy), radius, look.fg)?;
         }
-        self.win_empty(dc, at, &icons::NONE, self.widget_label(key), more, look)
+        Ok(())
     }
 
     /// The service's own logo, about `2 × radius` across, around (`x`, `y`).

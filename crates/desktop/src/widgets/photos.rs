@@ -95,10 +95,17 @@ impl App {
         self.wid.photos.get(&(self.cur, id))
     }
 
+    /// What it says when its folder has no pictures.
+    fn photos_none(&self, st: &Photos) -> String {
+        let folder = st.key.split('|').next().unwrap_or("");
+        let name = std::path::Path::new(folder).file_name().map_or(folder.into(), |n| n.to_string_lossy());
+        format!("{} {name}", deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNoPicturesIn))
+    }
+
     pub(super) fn photos_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         let Some(st) = self.photos_of(w.id) else { return vec![] };
         if st.listed && st.files.is_empty() {
-            return vec![(rc, Part::Setup)];
+            return vec![(self.win_ask_places(rc, &self.photos_none(st), self.widget_label("wChooseFolder")).3, Part::Setup)];
         }
         if st.files.len() < 2 || st.cur.is_none() {
             return vec![];
@@ -109,7 +116,6 @@ impl App {
     }
 
     pub(super) fn paint_photos(&self, dc: &Dc, w: &Widget, at: Rect, look: &Look, hov: f32) -> r::R<()> {
-        let l = self.lang;
         let rad = widget_radius(w);
         let shade = if on(w, "shadow", true) { 1.0 } else { 0.0 };
         let st = self.photos_of(w.id);
@@ -117,16 +123,10 @@ impl App {
             // Nothing to show yet, or nothing there.
             gfx::card_shadow(dc, at, rad, shade * super::REST_SHADOW)?;
             self.glass(dc, at, rad, look)?;
-            if !st.is_some_and(|s| s.listed && s.files.is_empty()) {
-                self.icon(dc, &icons::IMAGES, at.x + at.w / 2.0, at.y + at.h / 2.0, look.fg2)?;
-            } else {
-                let folder = st.map(|s| s.key.split('|').next().unwrap_or("").to_string()).unwrap_or_default();
-                let name = std::path::Path::new(&folder).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(folder);
-                let t = format!("{} {name}", deskboxes_i18n::t(l, deskboxes_i18n::S::WNoPicturesIn));
-                let todo = deskboxes_i18n::t(l, deskboxes_i18n::S::WClickToChooseAFolder);
-                self.win_empty(dc, at, &icons::IMAGES, &t, todo, look)?;
-            }
-            return Ok(());
+            return match st.filter(|s| s.listed && s.files.is_empty()) {
+                Some(st) => self.win_ask(dc, at, &icons::IMAGES, &self.photos_none(st), self.widget_label("wChooseFolder"), self.widget_hot(w.id, Part::Setup), look),
+                None => self.icon(dc, &icons::IMAGES, at.x + at.w / 2.0, at.y + at.h / 2.0, look.fg2),
+            };
         };
         let st = st.unwrap();
         let frame = w.opt("frame");

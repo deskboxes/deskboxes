@@ -704,6 +704,64 @@ def part_words():
     assert not back, f"the light went back (when, how much, in all): {back}"
 
 
+def part_setup():
+    """What needs the user first (a source, a place, a token, a folder) has a button for it in all sizes, and only the button opens something."""
+    empty = OUT / "Holiday pictures"
+    empty.mkdir(exist_ok=True)
+    off = {"aiClaude": "0", "aiCodex": "0", "aiAntigravity": "0"}
+    kinds = [("stocks", {}), ("weather", {}), ("weather", {"look": "real"}), ("github", {}), ("photos", {"folder": str(empty)}), ("ai", off), ("bluetooth", {})]
+    ws = [widget(10 * i + j, 24 + 360 * i, y, size, kind, **o) for i, (kind, o) in enumerate(kinds) for j, (size, y) in enumerate((("s", 24), ("m", 204), ("l", 424)), 1)]
+    env, wide, apps = {"DBX_BLUETOOTH": str(bluetooth([]))}, ["--screens", "2568x860"], {}
+    # (A key that is missing, and a token that can't be read.)
+    more = {"sources": {"stocks": "finnhub"}, "github_token": "made-up"}
+    try:
+        for lang, light in (("en", False), ("pl", True)):
+            apps[lang] = App(ws, settings={"language": lang}, light=light, env=env, args=wide)
+            apps[lang + "-more"] = App([w for w in ws if w["kind"] in ("stocks", "github")], settings={"language": lang, **more}, light=light, env=env, args=wide)
+        time.sleep(3)
+        for n, a in apps.items():
+            a.shot("setup-" + n)
+        a, seen = apps["en"], set()
+
+        def opened():
+            """The windows there are now but were not before."""
+            got = {}
+
+            def each(h, _):
+                if u.IsWindowVisible(h) and (t := text_of(u.GetWindowTextW, h)):
+                    got[h] = t
+                return True
+
+            u.EnumWindows(EACH(each), 0)
+            return {h: t for h, t in got.items() if h not in seen}
+
+        def click(x, y):
+            for m, keys in ((0x200, 0), (0x201, 1), (0x202, 0)):
+                a.mouse(m, x, y, keys)
+
+        for i, (kind, y) in enumerate((("stocks", 131), ("weather", 112), ("real weather", 112), ("github", 126), ("photos", 122), ("ai", 131))):
+            seen = set(opened()) | seen
+            x = 24 + 360 * i
+            before = np.asarray(a.shot().crop((x, 24, x + 164, 188))).astype(int)
+            click(x + 14, 24 + 152)
+            time.sleep(0.8)
+            assert not opened(), f"{kind}: a click beside the button opens {opened()}"
+            a.mouse(0x200, x + 82, 24 + y)
+            time.sleep(0.5)
+            diff = np.abs(np.asarray(a.shot().crop((x, 24, x + 164, 188))).astype(int) - before).max(axis=2)
+            ys, xs = np.where(diff > 3)
+            assert len(xs) and ys.max() - ys.min() < 28 and 0 < diff.max() < 60, f"{kind}: not only the button shows that it is pointed at"
+            click(x + 82, 24 + y)
+            got = a.wait(opened, f"what the button of {kind} opens")
+            print(f"     {kind}: {sorted(got.values())}")
+            for h in got:
+                u.PostMessageW(h, 0x10, 0, 0)
+            time.sleep(0.6)
+    finally:
+        for a in apps.values():
+            a.close()
+
+
 PARTS = {n.replace("part_", ""): f for n, f in globals().items() if n.startswith("part_") and callable(f)}
 
 if __name__ == "__main__":

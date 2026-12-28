@@ -298,7 +298,7 @@ impl App {
 
     pub(super) fn weather_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         if key_of(w).is_none() {
-            return vec![(rc, Part::Setup)];
+            return vec![(self.win_ask_places(rc, deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WChooseAPlace), self.widget_label("wOpenSettings")).3, Part::Setup)];
         }
         vec![]
     }
@@ -321,7 +321,7 @@ impl App {
         };
         let (got, err, busy) = self.weather_of(w);
         if key_of(w).is_none() {
-            return self.win_empty(dc, rc, &icons::LOCATION, deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), "", look);
+            return self.win_ask(dc, rc, &icons::LOCATION, deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseAPlace), self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
         }
         let Some(wx) = got else {
             let (t, t2) = if busy && err.is_none() { (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingTheWeather), "") } else { (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetTheWeather), deskboxes_i18n::t(l, deskboxes_i18n::S::WTryingAgainSoon)) };

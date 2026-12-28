@@ -6,7 +6,7 @@
 
 use super::gfx::{alpha, polyline};
 use super::sources::{self, StocksFrom};
-use super::win::{self, Type, EDGE, HEADER};
+use super::win::{self, Type, EDGE};
 use super::{data, icons, size_of, Look, Part, FLASH_S};
 use crate::app::{ease_out, App};
 use deskboxes_core::{Rect, SourceSettings, Widget};
@@ -84,17 +84,17 @@ impl App {
     }
 
     /// What it waits for from the user: a source, its key, or another key (the one given was
-    /// turned away). The whole widget then opens Settings › Widgets.
-    fn stocks_wants(&self, w: &Widget) -> Option<(&'static str, &'static str)> {
+    /// turned away). Its button then opens the widget's settings.
+    fn stocks_wants(&self, w: &Widget) -> Option<&'static str> {
         let l = self.lang;
         let from = StocksFrom::of(&self.settings.sources);
         let (got, err) = self.quotes_of(w);
         if from == StocksFrom::Nothing {
-            Some((deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseWherePricesComeFrom), deskboxes_i18n::t(l, deskboxes_i18n::S::WInSettingsWidgets)))
+            Some(deskboxes_i18n::t(l, deskboxes_i18n::S::WChooseWherePricesComeFrom))
         } else if from.wants_key() {
-            Some((deskboxes_i18n::t(l, deskboxes_i18n::S::WAddYourKeyForPrices), deskboxes_i18n::t(l, deskboxes_i18n::S::WInSettingsWidgets)))
+            Some(deskboxes_i18n::t(l, deskboxes_i18n::S::WAddYourKeyForPrices))
         } else if got.is_none() && err.map(sources::key_refused).unwrap_or(false) {
-            Some((deskboxes_i18n::t(l, deskboxes_i18n::S::WTheKeyWasNotAccepted), deskboxes_i18n::t(l, deskboxes_i18n::S::WCheckItInSettingsWidgets)))
+            Some(deskboxes_i18n::t(l, deskboxes_i18n::S::WTheKeyWasNotAccepted))
         } else {
             None
         }
@@ -112,8 +112,8 @@ impl App {
     }
 
     pub(super) fn stocks_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        if self.stocks_wants(w).is_some() {
-            return vec![(rc, Part::Setup)];
+        if let Some(wants) = self.stocks_wants(w) {
+            return vec![(self.win_ask_places(win::under_header(rc), wants, self.widget_label("wOpenSettings")).3, Part::Setup)];
         }
         let (Some(q), _) = self.quotes_of(w) else { return vec![] };
         match size_of(w) {
@@ -129,16 +129,15 @@ impl App {
     pub(super) fn paint_stocks(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let l = self.lang;
         let (got, err) = self.quotes_of(w);
-        let qs = got.filter(|q| !q.is_empty() && self.stocks_wants(w).is_none());
         self.win_header(dc, &icons::CHART, self.widget_label("wStocks"), rc.w - EDGE, look)?;
+        if let Some(wants) = self.stocks_wants(w) {
+            return self.win_ask(dc, win::under_header(rc), &icons::CHART, wants, self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
+        }
+        let qs = got.filter(|q| !q.is_empty());
         let at = win::content(rc);
         let Some(qs) = qs else {
-            let (t, t2) = match self.stocks_wants(w) {
-                Some(wants) => wants,
-                None if err.is_some() => (deskboxes_i18n::t(l, deskboxes_i18n::S::WCanTGetPrices), ""),
-                None => (deskboxes_i18n::t(l, deskboxes_i18n::S::WGettingPrices), ""),
-            };
-            return self.win_empty(dc, Rect::new(0.0, HEADER, rc.w, at.h), &icons::CHART, t, t2, look);
+            let t = deskboxes_i18n::t(l, if err.is_some() { deskboxes_i18n::S::WCanTGetPrices } else { deskboxes_i18n::S::WGettingPrices });
+            return self.win_empty(dc, win::under_header(rc), &icons::CHART, t, "", look);
         };
         let mv = self.moves(w);
         // How far they have come in.

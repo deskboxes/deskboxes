@@ -230,14 +230,6 @@ fn add_rect(rc: Rect) -> Rect {
     Rect::new(power_rect(rc).x - 8.0 - BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
-/// The button under what is said instead of devices, and the room above it.
-fn empty_rects(rc: Rect, button: f32) -> (Rect, Rect) {
-    let at = win::content(rc);
-    let h = at.h.min(120.0);
-    let y = at.y + (at.h - h) / 2.0;
-    (Rect::new(0.0, y, rc.w, h - BUTTON - 4.0), Rect::new((rc.w - button) / 2.0, y + h - BUTTON, button, BUTTON))
-}
-
 impl App {
     /// What the widget's thread found.
     pub(in crate::widgets) fn bluetooth_got(&mut self, gen: u64, s: Snapshot) -> bool {
@@ -306,8 +298,8 @@ impl App {
         if !small {
             parts.push((add_rect(rc), Part::Tool(1)));
         }
-        if let Some((_, button)) = empty(s) {
-            parts.extend(button.map(|b| (empty_rects(rc, self.bluetooth_button(b)).1, Part::Setup)));
+        if let Some((text, button)) = empty(s) {
+            parts.extend(button.map(|b| (self.win_ask_places(win::under_header(rc), self.widget_label(text), self.widget_label(b)).3, Part::Setup)));
         } else if small {
             parts.extend(self.bluetooth_one(w).filter(|d| d.can).map(|d| (alone_rect(rc), Part::Device(key(d)))));
         } else {
@@ -318,10 +310,6 @@ impl App {
             }
         }
         parts
-    }
-
-    fn bluetooth_button(&self, text: &str) -> f32 {
-        self.win_button_w(self.widget_label(text))
     }
 
     pub(in crate::widgets) fn bluetooth_click(&mut self, part: Part) {
@@ -365,9 +353,7 @@ impl App {
         self.coming_in(dc, Rect::new(0.0, HEADER, rc.w, rc.h - HEADER), e, 0.0, 6.0, || {
             if let Some((text, button)) = empty(s) {
                 let Some(b) = button else { return self.widget_empty(dc, &icons::BLUETOOTH, text, rc, look) };
-                let (above, at) = empty_rects(rc, self.bluetooth_button(b));
-                self.win_empty(dc, above, &icons::BLUETOOTH, self.widget_label(text), "", look)?;
-                return self.win_text_button(dc, self.widget_label(b), at, self.widget_hot(w.id, Part::Setup), look);
+                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label(text), self.widget_label(b), self.widget_hot(w.id, Part::Setup), look);
             }
             let (now, moves) = (Instant::now(), self.moves(w));
             let v = |t: Tween| if moves { t.at(now) } else { t.to };

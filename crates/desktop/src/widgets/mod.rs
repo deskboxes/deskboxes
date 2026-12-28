@@ -3109,8 +3109,7 @@ impl App {
 
     /// Nothing to show: what is so (`widget_text`), in the middle under the header.
     fn widget_empty(&self, dc: &Dc, icon: &icons::Icon, key: &str, rc: Rect, look: &Look) -> r::R<()> {
-        let at = win::content(rc);
-        self.win_empty(dc, Rect::new(0.0, at.y, rc.w, at.h), icon, self.widget_label(key), "", look)
+        self.win_empty(dc, win::under_header(rc), icon, self.widget_label(key), "", look)
     }
 }
 

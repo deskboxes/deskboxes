@@ -456,9 +456,20 @@ impl App {
         Plan::new(rc, Want::of(w), self.scale, year)
     }
 
+    /// What it waits for from the user: a token, or another one (GitHub turned this one away).
+    fn github_wants(&self) -> Option<&'static str> {
+        if self.settings.github_token.is_empty() {
+            Some(self.widget_label("wGithubSetup"))
+        } else if matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
+            Some(self.widget_label("wGithubRefused"))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn github_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
-            return vec![(rc, Part::Setup)];
+        if let Some(wants) = self.github_wants() {
+            return vec![(self.win_ask_places(win::under_header(rc), wants, self.widget_label("wOpenSettings")).3, Part::Setup)];
         }
         let mut parts = Vec::new();
         if let Some(Snapshot::Data { inbox: Some(inbox), .. }) = &self.wid.github.snapshot {
@@ -497,9 +508,9 @@ impl App {
 
     pub(super) fn paint_github(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let refresh = win::head_button(rc, 0);
-        if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
+        if let Some(wants) = self.github_wants() {
             self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), rc.w - EDGE, look)?;
-            return self.widget_empty(dc, &icons::KEY, "wGithubSetup", rc, look);
+            return self.win_ask(dc, win::under_header(rc), &icons::KEY, wants, self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
         }
         self.widget_refresh(dc, w.id, refresh, self.widget_hot(w.id, Part::Tool(0)), look)?;
         let small = rc.w < 200.0;

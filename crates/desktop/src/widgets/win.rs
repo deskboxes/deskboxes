@@ -119,6 +119,11 @@ pub fn content(rc: Rect) -> Rect {
     Rect::new(EDGE, HEADER, rc.w - 2.0 * EDGE, rc.h - HEADER - EDGE)
 }
 
+/// The same as wide as the widget, for what stands in the middle.
+pub fn under_header(rc: Rect) -> Rect {
+    Rect::new(0.0, HEADER, rc.w, rc.h - HEADER - EDGE)
+}
+
 /// The button `i` from the right in the header.
 pub fn head_button(rc: Rect, i: usize) -> Rect {
     Rect::new(rc.w - EDGE / 2.0 - BUTTON - i as f32 * (BUTTON + 4.0), (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
@@ -230,6 +235,36 @@ impl App {
             y += 16.0;
         }
         Ok(())
+    }
+
+    /// Where the parts of `win_ask` go in `at`: the lines of its title, its top, whether there is room
+    /// for the icon, and the button.
+    pub(crate) fn win_ask_places(&self, at: Rect, title: &str, button: &str) -> (Vec<String>, f32, bool, Rect) {
+        const GAP: f32 = 12.0;
+        let title = self.win_wrap(title, Type::Body, at.w - 2.0 * EDGE, 3);
+        let under = 20.0 * title.len() as f32 + GAP + BUTTON;
+        let icon = 28.0 + under <= at.h + 1.0;
+        let high = if icon { 28.0 + under } else { under };
+        let y = at.y + ((at.h - high) / 2.0).max(0.0);
+        let w = self.win_button_w(button).min(at.w - 2.0 * EDGE);
+        (title, y, icon, Rect::new(at.x + (at.w - w) / 2.0, y + high - BUTTON, w, BUTTON))
+    }
+
+    /// What a widget says in place of its contents where there is something to do about it: an icon,
+    /// what is so, and the button for that (its place: `win_ask_places`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn win_ask(&self, dc: &Dc, at: Rect, icon: &Icon, title: &str, button: &str, hot: f32, look: &Look) -> r::R<()> {
+        let (lines, mut y, has_icon, b) = self.win_ask_places(at, title, button);
+        let cx = at.x + at.w / 2.0;
+        if has_icon {
+            self.icon(dc, icon, cx, y + 10.0, look.icon.unwrap_or(look.fg2))?;
+            y += 28.0;
+        }
+        for l in &lines {
+            self.win_text(dc, l, Type::Body, cx, y + 10.0, 0.5, at.w - 2.0 * EDGE, look.fg)?;
+            y += 20.0;
+        }
+        self.win_text_button(dc, button, b, hot, look)
     }
 
     /// Something that belongs together, on a card.
