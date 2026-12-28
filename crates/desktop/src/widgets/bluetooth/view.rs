@@ -1,7 +1,7 @@
 //! How the Bluetooth widget looks and moves. Small shows one device, the others all of them, as a list
 //! or as tiles (option "view"). A click connects or disconnects one that can be from here.
 
-use super::super::gfx::{alpha, faded, FADE, faded_by, mix, polyline};
+use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
 use super::super::win::{self, Type, BUTTON, EDGE, HEADER, ICON};
@@ -378,7 +378,7 @@ impl App {
             let plan = self.bluetooth_plan(w, rc);
             let max = plan.stops().pop().unwrap_or(0.0);
             let off = self.scrolled(w.id, max);
-            faded(dc, to_edge(plan.view(), rc.h), FADE, off > 0.5, off < max - 0.5, || {
+            cut_off(dc, to_edge(plan.view(), rc.h), || {
                 // (One that goes away is under those that take its place.)
                 let mut all: Vec<_> = self.wid.bluetooth.marks.iter().collect();
                 all.sort_by(|a, b| (a.here.to + a.on.to).total_cmp(&(b.here.to + b.on.to)));
