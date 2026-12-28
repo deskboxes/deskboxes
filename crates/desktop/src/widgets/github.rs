@@ -392,7 +392,7 @@ impl Plan {
     /// The card of notification `index`.
     fn card(&self, rc: Rect, index: usize) -> Rect {
         let pitch = ((self.at.y - HEADER) / self.cards.max(1) as f32).min(46.0);
-        Rect::new(EDGE, HEADER + index as f32 * pitch, rc.w - 2.0 * EDGE, pitch - 4.0)
+        Rect::new(win::TILE, HEADER + index as f32 * pitch, rc.w - 2.0 * win::TILE, pitch - 4.0)
     }
 
     /// Whether a line of text has room between the header and the contributions' own.
@@ -549,8 +549,7 @@ impl App {
         for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(plan.cards).enumerate() {
             let row = plan.card(rc, i);
             self.win_card(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), look)?;
-            let pad = if small { 8.0 } else { 12.0 };
-            let (x, width, mid) = (row.x + pad, row.w - 2.0 * pad, row.y + row.h / 2.0);
+            let (x, width, mid) = (row.x + win::TILE, row.w - 2.0 * win::TILE, row.y + row.h / 2.0);
             // (Large squares, or the roundest corners, leave a card of one line.)
             if row.h < 31.0 {
                 self.win_text(dc, &n.title, Type::Strong, x, mid, 0.0, width, look.fg)?;

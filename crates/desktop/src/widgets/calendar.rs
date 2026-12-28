@@ -43,7 +43,7 @@ const TITLE_S: f32 = crate::pace::QUICK;
 const PICK_S: f32 = crate::pace::NORMAL;
 /// The disc of a day in the medium one's week, its radius, and how high a card with an event is.
 const DAY: f32 = 14.0;
-const CARD: f32 = 44.0;
+const CARD: f32 = 48.0;
 
 /// Of the months (`mode` 1) or years (2) as one long strip of rows of four: the row that year (or
 /// decade) `val` starts in. The years stand as in Windows' calendar, 2018 first in its row.
@@ -504,7 +504,7 @@ impl App {
     fn cal_tile(&self, dc: &Dc, rc: Rect, look: &Look, n: &data::Now) -> r::R<()> {
         let (x, w) = (rc.x + EDGE, rc.w - 2.0 * EDGE);
         self.win_text(dc, &data::date_text(n, "dddd"), Type::Strong, x, rc.y + HEADER / 2.0, 0.0, w, look.fg)?;
-        let card = Rect::new(rc.x + EDGE, rc.bottom() - EDGE - CARD, w, CARD);
+        let card = Rect::new(rc.x + win::TILE, rc.bottom() - win::TILE - CARD, rc.w - 2.0 * win::TILE, CARD);
         let first = self.day_items(n.day()).into_iter().next();
         let under = if first.is_some() { card.y } else { rc.bottom() - 34.0 };
         self.win_text(dc, &n.d.to_string(), Type::Display, x - 3.0, (rc.y + 32.0 + under) / 2.0, 0.0, w, look.fg)?;
@@ -575,7 +575,7 @@ impl App {
                 r::fill_round(dc, r::rect(cx - 2.0, cy + DAY - 5.0, 4.0, 4.0), 2.0, if it.holiday { look.red } else { look.accent })?;
             }
         }
-        let at = Rect::new(rc.x + EDGE, rc.bottom() - EDGE - CARD, rc.w - 2.0 * EDGE, CARD);
+        let at = Rect::new(rc.x + win::TILE, rc.bottom() - win::TILE - CARD, rc.w - 2.0 * win::TILE, CARD);
         if pick >= 1.0 || was == sel {
             return self.cal_cards(dc, at, look, sel, today);
         }
@@ -778,7 +778,7 @@ impl App {
     fn cal_foot_line(&self, dc: &Dc, rc: Rect, look: &Look, z: i64, today: i64) -> r::R<()> {
         let fy = rc.bottom() - FOOT;
         let day = self.when(z, today);
-        let (x, cy) = (rc.x + PAD, fy + 18.0);
+        let (x, cy) = (rc.x + PAD, fy + 16.0);
         let dw = self.win_text(dc, &day, Type::Caption, x, cy + 0.7, 0.0, 120.0, look.fg2)?;
         let items = self.day_items(z);
         let (t, c) = match items.first() {

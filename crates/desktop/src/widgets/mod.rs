@@ -1438,7 +1438,11 @@ impl App {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
             windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.hwnd);
         }
+        // (A finger comes without pointing first. What shows only while it is pointed at shows then, and
+        // does nothing yet: a task went with nothing there to say so.)
+        let seen = self.part_seen(w.id, part);
         self.set_widget_hover(Some((w.id, part)));
+        let part = part.filter(|_| seen);
         self.todo_aim(&w, part);
         if dbl && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline | Part::Slider(_))) {
             self.widget_double(&w, part);
@@ -1448,14 +1452,18 @@ impl App {
         self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
         if let Some(Part::Slider(slider)) = part {
             self.control_held(w.id, slider);
-        // (A finger comes without pointing first. What shows only while it is pointed at shows then, and
-        // does nothing yet: a task went with nothing there to say so.)
-        let seen = self.part_seen(w.id, part);
             self.control_slide(w.id, slider, inner(&w, at), p.x);
-        let part = part.filter(|_| seen);
         }
         self.invalidate_local();
         true
+    }
+
+    /// Whether `part` of widget `id` can be seen: a task's cross shows only while its row is pointed at.
+    fn part_seen(&self, id: u32, part: Option<Part>) -> bool {
+        match part {
+            Some(Part::Del(i)) => self.widget_hot(id, Part::Row(i)) > 0.5,
+            _ => true,
+        }
     }
 
     /// The pointer moved: a widget dragged (true), or which one it is over.
@@ -1468,14 +1476,6 @@ impl App {
             if pr.scrub_x.is_some() {
                 pr.scrub_x = Some(p.x);
                 self.invalidate_local();
-    /// Whether `part` of widget `id` can be seen: a task's cross shows only while its row is pointed at.
-    fn part_seen(&self, id: u32, part: Option<Part>) -> bool {
-        match part {
-            Some(Part::Del(i)) => self.widget_hot(id, Part::Row(i)) > 0.5,
-            _ => true,
-        }
-    }
-
             }
             return true;
         }
@@ -1728,9 +1728,9 @@ impl App {
             }
             "controls" if self.controls_wheel(&w, notches) => {}
             "bluetooth" if self.bluetooth_wheel(&w, notches) => {}
+            "stocks" if self.stocks_wheel(&w, notches) => {}
             "clipboard" if self.clip_wheel(&w, notches) => {}
             "todo" if self.todo_wheel(w.id, notches) => {}
-            "stocks" if self.stocks_wheel(&w, notches) => {}
             "media" if self.lyrics_wheel(&w, notches) => {}
             "notes" if self.note_wheel(w.id, notches) => {}
             "photos" if !scrolls => {
@@ -2555,10 +2555,10 @@ impl App {
                 match res {
                     Ok(w) => {
                         e.got = Some(w);
+                        e.at = sources::now_ms() as u64;
                         e.err = None;
                         // (New weather: the forecast comes in again, on any screen.)
                         let ids: Vec<u32> = self
-                        e.at = sources::now_ms() as u64;
                             .layout
                             .widgets
                             .iter()
@@ -2591,10 +2591,10 @@ impl App {
                             }
                         }
                         e.got = Some(q);
+                        e.at = sources::now_ms() as u64;
                         e.err = None;
                         if first {
                             let ids: Vec<u32> = self
-                        e.at = sources::now_ms() as u64;
                                 .layout
                                 .widgets
                                 .iter()

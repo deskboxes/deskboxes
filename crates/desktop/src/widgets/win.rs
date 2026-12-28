@@ -16,8 +16,18 @@ use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
 
 /// The height of a widget's header. (Tighter than Windows' 48 and 16: the room is for what it shows.)
 pub const HEADER: f32 = 44.0;
-/// The room at its other edges.
+/// The room between a widget's edge and its text, icons and figures.
 pub const EDGE: f32 = 16.0;
+/// The room between a widget's edge and a tile (a card, a filled row), and in the tile before what is on it: so
+/// that stands under the text outside tiles. (As a notification in Windows' notification center.)
+pub const TILE: f32 = 8.0;
+/// The right edge of a list's scroll bar: on the frame, as everything else in the widget. (Not in the
+/// empty margin beside it.) `tiles`: it lies on their right side, inside them.
+pub fn bar_edge(rc: Rect, tiles: bool) -> f32 {
+    rc.w - if tiles { TILE + 2.0 } else { EDGE }
+}
+/// The room rows leave for it at their right while there is more than fits.
+pub const BAR_ROOM: f32 = 12.0;
 /// Where the text of the header and of every row begins: after an icon, 20 wide, in the middle of
 /// `ICON`.
 pub const TEXT: f32 = 44.0;
@@ -113,14 +123,19 @@ pub fn content(rc: Rect) -> Rect {
     Rect::new(EDGE, HEADER, rc.w - 2.0 * EDGE, rc.h - HEADER - EDGE)
 }
 
+/// The same for tiles.
+pub fn tiles(rc: Rect) -> Rect {
+    Rect::new(TILE, HEADER, rc.w - 2.0 * TILE, rc.h - HEADER - TILE)
+}
+
 /// The same as wide as the widget, for what stands in the middle.
 pub fn under_header(rc: Rect) -> Rect {
     Rect::new(0.0, HEADER, rc.w, rc.h - HEADER - EDGE)
 }
 
-/// The button `i` from the right in the header.
+/// The button `i` from the right in the header: its icon ends where everything does.
 pub fn head_button(rc: Rect, i: usize) -> Rect {
-    Rect::new(rc.w - EDGE / 2.0 - BUTTON - i as f32 * (BUTTON + 4.0), (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
+    Rect::new(rc.w - EDGE + 6.0 - BUTTON - i as f32 * (BUTTON + 4.0), (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
 /// How high the rows of a list are: four fill the small and the medium widget, nine the large one.

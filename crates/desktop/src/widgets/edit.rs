@@ -329,7 +329,7 @@ impl App {
             // One line: in the row's middle. Many: under the buttons, to the bottom less the
             // accent line.
             let (ey, eh) = if multi { (head_px + py, (fh - head_px - py - colors.line - (6.0 * s) as i32).max(line_px)) } else { (((fh - line_px) / 2).max(0), line_px) };
-            let ew = (fw - 2 * px).max(8);
+            let ew = (fw - 2 * px - if multi { (super::notes::note_bar(w) * s).round() as i32 } else { 0 }).max(8);
             let edit = if multi {
                 let align = match w.opt("align") {
                     "center" => ES_CENTER,

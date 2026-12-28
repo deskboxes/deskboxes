@@ -177,6 +177,12 @@ impl App {
 /// Room at a task's end for the cross that deletes it.
 const DEL_W: f32 = 28.0;
 
+/// The room a note's lines leave for the scroll bar, always, or they would wrap anew as it comes: a note
+/// from the left ends unevenly there anyway. (`edit`: the editor's lines are as wide.)
+pub(super) fn note_bar(w: &Widget) -> f32 {
+    if matches!(w.opt("align"), "center" | "right") { 0.0 } else { 8.0 }
+}
+
 // Hover and check animations redraw the rows frequently. Filtering, counting and
 // painting can all borrow the stored task names. Only edits need owned strings.
 fn task_lines(items: &str) -> impl Iterator<Item = (bool, &str)> {
@@ -424,7 +430,7 @@ impl App {
         if w.opt("note").trim().is_empty() {
             return None;
         }
-        let nl = self.note_lay(w, rc.w - 2.0 * PAD)?;
+        let nl = self.note_lay(w, rc.w - 2.0 * PAD - note_bar(w))?;
         let view = Rect::new(0.0, HEAD_H, rc.w, rc.h - HEAD_H - EDGE / 2.0);
         let max = (nl.h - (view.h - NOTE_TOP - EDGE / 2.0)).max(0.0);
         let off = self.scrolled(w.id, max);
@@ -437,7 +443,7 @@ impl App {
             return None;
         }
         let (view, max) = if w.kind == "todo" { (self.todo_view(w), self.todo_max(w.id)) } else { self.note_view(w, rc).map(|v| (v.1, v.3))? };
-        Track::right(rc.w - 2.0, view.y, view.h, view.h, max, self.scrolled(w.id, max))
+        Track::right(win::bar_edge(rc, false), view.y, view.h, view.h, max, self.scrolled(w.id, max))
     }
 
     fn paint_notes_bar(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -811,6 +817,11 @@ impl App {
         self.todo_stops(id).pop().unwrap_or(0.0)
     }
 
+    /// Where a task's room ends: at the frame, or before the scroll bar.
+    fn todo_right(&self, w: &Widget, rc: Rect) -> f32 {
+        rc.w - PAD - if self.todo_max(w.id) > 0.0 { win::BAR_ROOM } else { 0.0 }
+    }
+
     /// Where its rows show.
     fn todo_view(&self, w: &Widget) -> Rect {
         let (width, h) = super::dims(w);
@@ -880,14 +891,15 @@ impl App {
     pub(super) fn todo_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         let rh = row_h(w);
         let mut v = vec![];
+        let end = self.todo_right(w, rc);
         let rows = self.todo_rows(w);
         let view = to_edge(self.todo_view(w), super::dims(w).1);
         for (y, i) in rows {
             match i {
                 Some(i) => {
                     v.push((Rect::new(4.0, y, TEXT - 8.0, rh), Part::Check(i)));
-                    v.push((Rect::new(rc.w - PAD - DEL_W + 8.0, y, DEL_W + 4.0, rh), Part::Del(i)));
-                    v.push((Rect::new(TEXT - 4.0, y, rc.w - TEXT - PAD - DEL_W + 12.0, rh), Part::Row(i)));
+                    v.push((Rect::new(end - DEL_W + 8.0, y, DEL_W + 4.0, rh), Part::Del(i)));
+                    v.push((Rect::new(TEXT - 4.0, y, end - TEXT - DEL_W + 12.0, rh), Part::Row(i)));
                 }
                 None => v.push((Rect::new(4.0, y, rc.w - 8.0, rh), Part::Setup)),
             }
@@ -910,6 +922,7 @@ impl App {
             own => own,
         };
         let count = Count { left, total: all.len() };
+        let end = self.todo_right(w, rc);
         let now = Instant::now();
         let meter = self.wid.feedback.get(&w.id).and_then(|f| f.meter)
             .filter(|m| m.after == count && m.fill.phase(now) < 1.0 && self.moves(w));
@@ -987,7 +1000,7 @@ impl App {
                     let c = mix(look.fg, look.fg3, amount);
                     let x = TEXT;
                     // Reserve the delete button so long labels don't rewrap on hover.
-                    let mut room = rc.w - x - PAD - DEL_W + 8.0;
+                    let mut room = end - x - DEL_W + 8.0;
                     if let Some(task) = tasks.get(*i).filter(|t| !t.done) {
                         if let Some(due) = task.due {
                             // When it is due, before the cross: red once late.
@@ -1017,7 +1030,7 @@ impl App {
                     }
                     if hot > 0.0 {
                         let cross = self.widget_hot(w.id, Part::Del(*i));
-                        let b = Rect::new(rc.w - PAD - DEL_W + 12.0, mid - 12.0, 24.0, 24.0);
+                        let b = Rect::new(end - DEL_W + 12.0, mid - 12.0, 24.0, 24.0);
                         r::fill_round(dc, super::gfx::rf(b), 4.0, alpha(look.fg, 0.06 * cross * hot))?;
                         self.icon(dc, &icons::DISMISS, b.x + 12.0, mid, alpha(look.fg2, hot))?;
                     }

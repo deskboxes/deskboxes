@@ -42,7 +42,7 @@ const MAX_PICTURES: usize = 48 << 20;
 const MAX_FILES: usize = 1000;
 const MAX_PINS: usize = 50;
 /// A row's small picture, and an icon.
-const THUMB: (u32, u32) = (480, 160);
+const THUMB: (u32, u32) = (540, 180);
 const FILE_ICON: u32 = 64;
 /// So many small pictures are in memory: the ones seen last.
 const MAX_THUMBS: usize = 60;
@@ -1206,12 +1206,12 @@ const TOAST_S: f32 = 2.2;
 /// Between two rows.
 const GAP: f32 = 4.0;
 /// A row's first line (where it is from, how much it is and how old), down to what was copied.
-const ABOUT: f32 = 26.0;
+const ABOUT: f32 = 30.0;
 /// One line of what was copied, and the room under it.
-const LINE: f32 = 18.0;
-const UNDER: f32 = 7.0;
+const LINE: f32 = 20.0;
+const UNDER: f32 = 10.0;
 /// From a row's side to what is in it.
-const PAD: f32 = 10.0;
+const PAD: f32 = win::TILE;
 /// The button that pins it, beside its age.
 const PIN: f32 = 22.0;
 /// A row with one line, with the gap under it: what the wheel scrolls.
@@ -1239,12 +1239,12 @@ fn list_y(rc: Rect) -> f32 {
 
 /// The room for rows, between the heading and the message or the bottom.
 fn list_room(rc: Rect, message: bool) -> f32 {
-    rc.h - list_y(rc) - if message { 40.0 } else { EDGE }
+    rc.h - list_y(rc) - if message { 40.0 } else { win::TILE }
 }
 
 /// How high a picture's preview is.
 fn preview_h(rc: Rect) -> f32 {
-    if is_small(rc) { 48.0 } else if is_large(rc) { 80.0 } else { 56.0 }
+    if is_small(rc) { 60.0 } else if is_large(rc) { 120.0 } else { 66.0 }
 }
 
 /// The rows (`heights`, each with the gap under it), scrolled by `off`, that show in `room` (the first and
@@ -1258,7 +1258,7 @@ fn placed(heights: &[f32], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> 
             break;
         }
         if y + h - GAP > top {
-            v.push((i, Rect::new(EDGE, y, rc.w - 2.0 * EDGE, h - GAP)));
+            v.push((i, Rect::new(win::TILE, y, rc.w - 2.0 * win::TILE, h - GAP)));
         }
         y += h;
     }
@@ -1277,7 +1277,7 @@ fn furthest(heights: &[f32], room: f32) -> f32 {
 /// Where the rows show: to the widget's edge, or to the message under them.
 fn list_view(rc: Rect, room: f32) -> Rect {
     let view = Rect::new(0.0, list_y(rc), rc.w, room);
-    if view.bottom() + EDGE + 0.5 < rc.h { view } else { to_edge(view, rc.h) }
+    if view.bottom() + win::TILE + 0.5 < rc.h { view } else { to_edge(view, rc.h) }
 }
 
 /// The button that opens the history with a search field.
@@ -1337,7 +1337,7 @@ impl App {
 
     /// How high the rows `list` of a widget are.
     fn clip_heights(&self, list: &[&Row], rc: Rect) -> Vec<f32> {
-        let width = rc.w - 2.0 * EDGE - 2.0 * PAD;
+        let width = rc.w - 2.0 * win::TILE - 2.0 * PAD;
         let two = |r: &Row| r.is_text() && *self.wid.clip.long.borrow_mut().entry((r.id, width as u32)).or_insert_with(|| self.win_width(&r.preview, Type::Item) > width);
         list.iter().map(|r| ABOUT + GAP + if r.shows_picture() { preview_h(rc) + 8.0 } else { UNDER + if two(r) { 2.0 * LINE } else { LINE } }).collect()
     }
@@ -1367,7 +1367,7 @@ impl App {
             return None;
         }
         let (room, max) = self.clip_room(w.id, rc);
-        Track::right(rc.w + super::corner_inset(w) - 2.0, list_y(rc), room, room, max, self.scrolled(w.id, max))
+        Track::right(win::bar_edge(rc, true), list_y(rc), room, room, max, self.scrolled(w.id, max))
     }
 
     /// What widget `id` shows of it (one without a background is drawn again only when this changes).
@@ -1504,7 +1504,7 @@ impl App {
     /// The button that pins a row, left of its age.
     fn clip_pin_rect(&self, row: &Row, at: Rect) -> Rect {
         let age = self.win_width(&self.clip_age(row), Type::Caption);
-        Rect::new((at.right() - PAD - age - 4.0 - PIN).floor(), at.y + 3.0, PIN, PIN)
+        Rect::new((at.right() - PAD - age - 4.0 - PIN).floor(), at.y + 6.0, PIN, PIN)
     }
 
     /// Where a row is from; how old it is; and how much.
@@ -1787,7 +1787,7 @@ impl App {
             // (As Windows marks the chosen row of a list.)
             r::fill_round(dc, super::rf(Rect::new(at.x, at.y + at.h / 2.0 - 8.0, 3.0, 16.0)), 1.5, look.accent)?;
         }
-        let (left, right, cy) = (at.x + PAD, at.right() - PAD, at.y + 14.0);
+        let (left, right, cy) = (at.x + PAD, at.right() - PAD, at.y + 17.0);
         self.win_text(dc, &self.clip_age(row), Type::Caption, right, cy, 1.0, right - left, look.fg2)?;
         let pin = self.clip_pin_rect(row, at);
         let ink = super::gfx::mix(look.fg2, look.fg, hot);

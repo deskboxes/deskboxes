@@ -830,15 +830,17 @@ impl Plan {
     /// The item `i` with nothing scrolled.
     fn item(&self, i: usize) -> Rect {
         let y = self.view().y + self.items[..i].iter().map(|(_, h)| h).sum::<f32>();
-        // (One of the outputs is filled, so it keeps to the frame; the others only while pointed at.)
-        let x = if matches!(self.items[i].0, Item::Output(_)) { EDGE } else { 4.0 };
-        Rect::new(x, y, self.rc.w - 2.0 * x, self.items[i].1)
+        // (One of the outputs is filled: a tile. The others only while pointed at.)
+        let x = if matches!(self.items[i].0, Item::Output(_)) { win::TILE } else { 4.0 };
+        // (They end before the scroll bar.)
+        let bar = if self.stops().len() > 1 { win::BAR_ROOM } else { 0.0 };
+        Rect::new(x, y, self.rc.w - 2.0 * x - bar, self.items[i].1)
     }
 }
 
 /// The icon button at the header's right.
 fn mode_rect(rc: Rect) -> Rect {
-    Rect::new(rc.w - EDGE / 2.0 - BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
+    win::head_button(rc, 0)
 }
 
 /// Back from the outputs, in the place of the widget's own icon.
@@ -847,7 +849,7 @@ fn back_rect() -> Rect {
 }
 
 fn eject_rect(row: Rect) -> Rect {
-    Rect::new(row.right() + 4.0 - EDGE / 2.0 - BUTTON, row.y + (row.h - BUTTON) / 2.0, BUTTON, BUTTON)
+    Rect::new(row.right() + 4.0 - EDGE + 6.0 - BUTTON, row.y + (row.h - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
 /// How long the outputs take to show (and to give way again), and a thumb to be held or let go
@@ -890,7 +892,7 @@ impl App {
     pub(super) fn controls_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
         let plan = self.control_plan(w.id, rc);
         let (view, max) = (plan.view(), plan.stops().pop()?);
-        Track::right(rc.w - 2.0, view.y, view.h, view.h, max, self.scrolled(w.id, max))
+        Track::right(win::bar_edge(rc, false), view.y, view.h, view.h, max, self.scrolled(w.id, max))
     }
 
     /// The outputs to choose from shown in widget `w`, or what they took the place of.
@@ -1023,7 +1025,7 @@ impl App {
                 self.win_header(dc, &icons::OPTIONS, self.widget_label(if small { "wControlsShort" } else { "wControls" }), mode.x, look)?;
                 self.paint_volume(dc, w, &plan, look)?;
                 if self.wid.controls.brightness.is_some() {
-                    self.icon(dc, &icons::BRIGHTNESS, ICON, plan.slider_row(1).y + plan.row / 2.0, look.fg)?;
+                    self.icon_from(dc, &icons::BRIGHTNESS, EDGE, plan.slider_row(1).y + plan.row / 2.0, look.fg)?;
                     self.paint_slider(dc, w, &plan, Slider::Brightness, look)?;
                 }
             }
@@ -1035,7 +1037,7 @@ impl App {
         let state = &self.wid.controls;
         let Some(audio) = state.volume else {
             let cy = plan.slider_row(0).y + plan.row / 2.0;
-            self.icon(dc, &icons::SPEAKER_MUTE, ICON, cy, look.fg2)?;
+            self.icon_from(dc, &icons::SPEAKER_MUTE, EDGE, cy, look.fg2)?;
             let text = self.widget_label(if state.got_audio { "wNoAudio" } else { "wLoading" });
             let width = plan.rc.w - EDGE - TEXT;
             if self.win_width(text, win::Type::Body) > width {
@@ -1093,7 +1095,7 @@ impl App {
             Item::Label(key) => self.win_text(dc, self.widget_label(key), win::Type::Caption, EDGE, row.bottom() - 12.0, 0.0, right - EDGE, look.fg2).map(|_| ()),
             Item::Message(key) => {
                 let key = if key == "wEjectFailed" && Plan::small(plan.rc) { "wEjectFailedShort" } else { key };
-                self.icon(dc, &icons::WARNING, ICON, cy, look.fg)?;
+                self.icon_from(dc, &icons::WARNING, EDGE, cy, look.fg)?;
                 self.win_lines(dc, self.widget_label(key), TEXT, cy, right - TEXT, 2, look.fg)
             }
             Item::Now(i) => {
@@ -1103,7 +1105,7 @@ impl App {
                     self.win_row(dc, inner_row(row), self.widget_hot(w.id, Part::Tool(2)), false, look)?;
                     self.icon(dc, &icons::CHEVRON_RIGHT, right - 6.0, cy, look.fg2)?;
                 }
-                self.icon(dc, output_icon(o), ICON, cy, look.fg)?;
+                self.icon_from(dc, output_icon(o), EDGE, cy, look.fg)?;
                 let end = if more { right - 16.0 } else { right };
                 // What it is, where its name leaves room for that.
                 let said = self.widget_label("wOutput");
@@ -1118,12 +1120,12 @@ impl App {
             Item::Output(i) => {
                 let Some(o) = state.outputs.list.get(i) else { return Ok(()) };
                 self.win_row(dc, inner_row(row), self.widget_hot(w.id, Part::Output(o.key())), state.outputs.now == Some(i), look)?;
-                self.icon(dc, output_icon(o), ICON + 8.0, cy, look.fg)?;
-                self.win_text(dc, state.outputs.short(i), win::Type::Body, TEXT + 8.0, cy, 0.0, right - 8.0 - TEXT - 8.0, look.fg).map(|_| ())
+                self.icon_from(dc, output_icon(o), EDGE, cy, look.fg)?;
+                self.win_text(dc, state.outputs.short(i), win::Type::Body, TEXT, cy, 0.0, right - TEXT, look.fg).map(|_| ())
             }
             Item::Drive(i) => {
                 let Some(d) = state.drives.get(i) else { return Ok(()) };
-                self.icon(dc, &icons::USB_STICK, ICON, cy, look.fg)?;
+                self.icon_from(dc, &icons::USB_STICK, EDGE, cy, look.fg)?;
                 // (Windows' own way to write it. Its name says enough where there is little room.)
                 let name = if Plan::small(plan.rc) && !d.label.is_empty() { d.label.clone() } else if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let eject = eject_rect(row);

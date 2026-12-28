@@ -64,9 +64,9 @@ impl App {
     /// room for both, over that too (true).
     pub(super) fn find_field(&self, rc: Rect) -> (Rect, bool) {
         let name = win::TEXT + self.win_width(self.widget_label(clip_name(rc)), Type::Caption).ceil() + 12.0;
-        let (w, whole) = field_span(6.0, name, rc.w - 6.0);
-        let x = ((rc.w - 6.0 - w) * self.scale).round() / self.scale;
-        (Rect::new(x, (HEADER - 28.0) / 2.0, rc.w - 6.0 - x, 28.0), whole)
+        let (w, whole) = field_span(win::TILE, name, rc.w - win::TILE);
+        let x = ((rc.w - win::TILE - w) * self.scale).round() / self.scale;
+        (Rect::new(x, (HEADER - 28.0) / 2.0, rc.w - win::TILE - x, 28.0), whole)
     }
 
     pub(super) fn find_close(&self, rc: Rect) -> Rect {

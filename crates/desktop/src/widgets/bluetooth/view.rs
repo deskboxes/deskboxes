@@ -15,7 +15,7 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 /// A tile's height, and the gap around it.
-const TILE: (f32, f32) = (48.0, 4.0);
+const TILE: (f32, f32) = (54.0, 4.0);
 /// What a device's icon stands on in the list.
 const SQUARE: f32 = 24.0;
 /// Where its name starts beside that.
@@ -199,7 +199,12 @@ impl Plan {
     fn new(w: &Widget, rc: Rect, n: usize) -> Plan {
         let tiles = w.opt("view") == "tiles";
         let columns = if tiles { n.clamp(1, 2) } else { 1 };
-        Plan { tiles, columns, rows: n.div_ceil(columns), w: rc.w, room: win::content(rc).h, step: if tiles { TILE.0 + TILE.1 } else { win::row_h(rc) } }
+        let mut plan = Plan { tiles, columns, rows: n.div_ceil(columns), w: rc.w, room: if tiles { win::tiles(rc) } else { win::content(rc) }.h, step: if tiles { TILE.0 + TILE.1 } else { win::row_h(rc) } };
+        // (Rows end before the scroll bar; it lies on the tiles.)
+        if !tiles && plan.stops().len() > 1 {
+            plan.w -= win::BAR_ROOM;
+        }
+        plan
     }
 
     fn at(&self, i: usize) -> Rect {
@@ -207,8 +212,8 @@ impl Plan {
         if !self.tiles {
             return Rect::new(4.0, y, self.w - 8.0, self.step);
         }
-        let w = (self.w - 2.0 * EDGE - (self.columns - 1) as f32 * TILE.1) / self.columns as f32;
-        Rect::new(EDGE + (i % self.columns) as f32 * (w + TILE.1), y, w, TILE.0)
+        let w = (self.w - 2.0 * win::TILE - (self.columns - 1) as f32 * TILE.1) / self.columns as f32;
+        Rect::new(win::TILE + (i % self.columns) as f32 * (w + TILE.1), y, w, TILE.0)
     }
 
     /// On its way from one place to another.
@@ -290,7 +295,7 @@ impl App {
         }
         let plan = self.bluetooth_plan(w, rc);
         let max = plan.stops().pop().unwrap_or(0.0);
-        Track::right(rc.w + super::super::corner_inset(w) - 2.0, HEADER, plan.room, plan.room, max, self.scrolled(w.id, max))
+        Track::right(win::bar_edge(rc, plan.tiles), HEADER, plan.room, plan.room, max, self.scrolled(w.id, max))
     }
 
     pub(in crate::widgets) fn bluetooth_wheel(&mut self, w: &Widget, notches: f32) -> bool {
@@ -312,13 +317,13 @@ impl App {
         }
         if let Some((text, button)) = empty(s) {
             parts.extend(button.map(|b| (self.win_ask_places(win::under_header(rc), self.widget_label(text), self.widget_label(b)).3, Part::Setup)));
+        } else if self.bluetooth_gone(w) {
+            parts.push((self.win_ask_places(win::under_header(rc), self.widget_label("wBtGone"), self.widget_label("wOpenSettings")).3, Part::Setup));
         } else if small {
             parts.extend(self.bluetooth_one(w).filter(|d| d.can).map(|d| (alone_rect(rc), Part::Device(key(d)))));
         } else {
             let plan = self.bluetooth_plan(w, rc);
             let off = self.scrolled(w.id, plan.stops().pop().unwrap_or(0.0));
-        } else if self.bluetooth_gone(w) {
-            parts.push((self.win_ask_places(win::under_header(rc), self.widget_label("wBtGone"), self.widget_label("wOpenSettings")).3, Part::Setup));
             for (i, d) in s.devices.iter().enumerate().filter(|(_, d)| d.can) {
                 parts.extend(in_view(plan.at(i).offset(0.0, -off), to_edge(plan.view(), rc.h)).map(|at| (at, Part::Device(key(d)))));
             }
@@ -369,14 +374,14 @@ impl App {
                 let Some(b) = button else { return self.widget_empty(dc, &icons::BLUETOOTH, text, rc, look) };
                 return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label(text), self.widget_label(b), self.widget_hot(w.id, Part::Setup), look);
             }
+            if self.bluetooth_gone(w) {
+                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label("wBtGone"), self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
+            }
             let (now, moves) = (Instant::now(), self.moves(w));
             let v = |t: Tween| if moves { t.at(now) } else { t.to };
             if small {
                 let Some(m) = self.bluetooth_one(w).and_then(|d| self.wid.bluetooth.marks.iter().find(|m| m.d.id == d.id)) else { return Ok(()) };
                 return self.paint_device_alone(dc, w, rc, m, &v, look);
-            if self.bluetooth_gone(w) {
-                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label("wBtGone"), self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
-            }
             }
             let plan = self.bluetooth_plan(w, rc);
             let max = plan.stops().pop().unwrap_or(0.0);
@@ -443,14 +448,14 @@ impl App {
     /// The same on a square that lights up while it is connected, as a button of Windows' Quick Settings:
     /// that is seen without reading.
     fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, size: f32, on: f32, busy: f32, look: &Look) -> r::R<()> {
-        let at = Rect::new(EDGE + (SQUARE - size) / 2.0, cy - size / 2.0, size, size);
+        let at = Rect::new(EDGE, cy - size / 2.0, size, size);
         if on < 1.0 {
             self.win_card(dc, at, 0.0, look)?;
         }
         r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on))?;
         // (The ink turns over in the middle, as what is under it does.)
         let ink = mix(look.fg2, look.on_accent, ((on - 0.4) / 0.2).clamp(0.0, 1.0));
-        self.device_mark(dc, m, EDGE + SQUARE / 2.0, cy, busy, ink, ink)
+        self.device_mark(dc, m, EDGE + size / 2.0, cy, busy, ink, ink)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -490,13 +495,13 @@ impl App {
             // As a tile of Windows' Quick Settings that is on.
             r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on * (1.0 - 0.1 * hot)))?;
             let ink = mix(look.fg, look.on_accent, lit);
-            self.device_mark(dc, m, at.x + 20.0, at.y + at.h / 2.0, busy, ink, ink)?;
-            let (x, room) = (at.x + 38.0, at.right() - 8.0 - at.x - 38.0);
-            self.win_text(dc, &m.d.name, Type::Body, x, at.y + 16.0, 0.0, room, ink)?;
+            self.device_mark(dc, m, at.x + 17.0, at.y + at.h / 2.0, busy, ink, ink)?;
+            let (x, room) = (at.x + 36.0, at.right() - 8.0 - at.x - 36.0);
+            self.win_text(dc, &m.d.name, Type::Body, x, at.y + 19.0, 0.0, room, ink)?;
             let mut end = room;
             let soft = mix(bad, alpha(look.on_accent, 0.75), lit);
             if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
-                let (percent, cy) = (format!("{b}%"), at.y + 34.0);
+                let (percent, cy) = (format!("{b}%"), at.y + 37.0);
                 let said = self.win_width(&percent, Type::Caption);
                 if self.win_width(self.widget_label(says(&m.d)), Type::Caption) > room - said - 28.0 {
                     // (No room for both: that it is connected, its color says.)
@@ -508,7 +513,7 @@ impl App {
                 self.icon(dc, battery_icon(b), at.right() - 8.0 - said - 13.0, cy, alpha(soft, on))?;
                 end -= (said + 28.0) * on;
             }
-            self.paint_words(dc, m, x, at.y + 34.0, 0.0, end, soft, v(m.said.1))
+            self.paint_words(dc, m, x, at.y + 37.0, 0.0, end, soft, v(m.said.1))
         };
         let draw = || if tile { square() } else { row() };
         if here >= 1.0 {
@@ -533,8 +538,7 @@ impl App {
         let Some(b) = m.d.battery else { return Ok(()) };
         let c = if b <= LOW { look.down } else { look.accent };
         let ink = alpha(if b <= LOW { look.down } else { look.fg }, on);
-        // (The battery's outline starts before where the others do.)
-        self.icon(dc, battery_icon(b), ICON + 2.0, HEADER + 66.0, ink)?;
+        self.icon_from(dc, battery_icon(b), EDGE, HEADER + 66.0, ink)?;
         self.win_text(dc, &format!("{b}%"), Type::Subtitle, NAME, HEADER + 66.0, 0.0, rc.w - EDGE - NAME, ink)?;
         self.win_bar(dc, EDGE, HEADER + 95.0, room, v(m.battery) * on, c, look)
     }
@@ -607,9 +611,9 @@ mod tests {
         assert!(end(4) == 0.0 && (end(5) - 26.0).abs() < 0.01);
         w.opts.insert("view".into(), "tiles".into());
         let p = Plan::new(&w, rc, 4);
-        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 344.0 - EDGE, HEADER + 100.0));
+        assert_eq!((p.stops(), p.at(3).right(), p.at(3).bottom()), (vec![0.0], 344.0 - win::TILE, HEADER + 112.0));
         // One alone has all the width.
-        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 344.0 - 2.0 * EDGE);
+        assert_eq!(Plan::new(&w, rc, 1).at(0).w, 344.0 - 2.0 * win::TILE);
         let p = Plan::new(&w, rc, 7);
         assert_eq!(p.at(6).bottom() - p.stops().pop().unwrap(), p.view().bottom());
     }

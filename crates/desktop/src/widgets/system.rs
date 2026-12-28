@@ -375,7 +375,7 @@ impl App {
         let (loads, parts, net) = (of(&[(Cell::Cpu, shown.cpu), (Cell::Gpu, shown.gpu)]), of(&[(Cell::Mem, shown.mem), (Cell::Disk, shown.disk)]), of(&[(Cell::Net, shown.net)]));
         let meters = [loads.clone(), parts.clone()].concat();
         let (down, up) = self.sys_rates();
-        let at = win::content(rc);
+        let (at, tiles) = (win::content(rc), win::tiles(rc));
         let mut right = rc.w - EDGE;
         if size == "m" && shown.net && !meters.is_empty() {
             right -= self.win_text(dc, &format!("{down}  {up}"), Type::Caption, right, HEADER / 2.0, 1.0, 180.0, look.fg2)? + 8.0;
@@ -400,6 +400,7 @@ impl App {
             }
             return Ok(());
         }
+        let at = tiles;
         let row = |cells: &[Cell], y: f32, h: f32| -> r::R<()> {
             let wide = (at.w - 4.0 * (cells.len() as f32 - 1.0)) / cells.len() as f32;
             for (i, what) in cells.iter().enumerate() {
@@ -438,9 +439,9 @@ impl App {
         self.win_card(dc, at, 0.0, look)?;
         let s = &self.wid.sys;
         let (name, color, f, said) = self.sys_reading(w, what, look);
-        let pad = if at.w > 110.0 { 12.0 } else { 8.0 };
+        let pad = win::TILE;
         let (x, room) = (at.x + pad, at.w - 2.0 * pad);
-        let chart = if at.w >= WIDE { Rect::new(at.x + 104.0, at.y + 12.0, at.w - 116.0, at.h - 24.0) } else { Rect::new(x, at.y + 56.0, room, at.h - 64.0) };
+        let chart = if at.w >= WIDE { Rect::new(at.x + 104.0, at.y + 12.0, at.w - 105.0 - pad, at.h - 24.0) } else { Rect::new(x + 1.0, at.y + 56.0, room - 2.0, at.h - 64.0) };
         if what == Cell::Net {
             let (down, up) = self.sys_rates();
             let (wide, y) = (at.w >= WIDE, at.y + (at.h.min(100.0) - 88.0) / 2.0);
@@ -465,13 +466,12 @@ impl App {
             return self.graph(dc, &load.iter().map(|v| f64::from(*v)).collect::<Vec<_>>(), Some(1.0), chart, color);
         }
         self.win_bar(dc, x, at.y + 58.0, room, f.unwrap_or(0.0), color, look)?;
-        let y = (at.bottom() - 15.0).min(at.y + 85.0);
         let one = said.iter().find(|s| !s.contains('\n') && self.win_width(s, Type::Caption) <= room);
         // (In two lines where four are beside each other.)
         let lines = one.or(said.last()).into_iter().flat_map(|s| s.lines()).collect::<Vec<_>>();
-        for (i, s) in lines.iter().rev().enumerate() {
-            let up = if lines.len() > 1 { 16.0 * i as f32 - 2.0 } else { 0.0 };
-            self.win_text(dc, s, Type::Caption, x, y - up, 0.0, room, look.fg2)?;
+        // (The first line right under the bar, also beside a card with two.)
+        for (i, s) in lines.iter().enumerate() {
+            self.win_text(dc, s, Type::Caption, x, at.y + 73.0 + 16.0 * i as f32, 0.0, room, look.fg2)?;
         }
         Ok(())
     }

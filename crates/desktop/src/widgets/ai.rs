@@ -692,11 +692,11 @@ fn beside_gap(limits: usize, alone: bool) -> f32 {
 /// under each other. (Closer together where three share it.)
 fn row_parts(card: Rect, large: bool) -> (Rect, Rect) {
     if large && card.h < FIGURES {
-        (Rect::new(card.x + 12.0, card.y + 4.0, card.w - 24.0, 30.0), Rect::new(card.x + 12.0, card.y + 36.0, card.w - 24.0, card.h - 40.0))
+        (Rect::new(card.x + win::TILE, card.y + 4.0, card.w - 2.0 * win::TILE, 30.0), Rect::new(card.x + win::TILE, card.y + 36.0, card.w - 2.0 * win::TILE, card.h - 40.0))
     } else if large {
-        (Rect::new(card.x + 12.0, card.y + 4.0, card.w - 24.0, 40.0), Rect::new(card.x + 12.0, card.y + 48.0, card.w - 24.0, card.h - 56.0))
+        (Rect::new(card.x + win::TILE, card.y + 4.0, card.w - 2.0 * win::TILE, 40.0), Rect::new(card.x + win::TILE, card.y + 48.0, card.w - 2.0 * win::TILE, card.h - 56.0))
     } else {
-        (Rect::new(card.x + 8.0, card.y, WHO, card.h), Rect::new(card.x + WHO + 16.0, card.y, card.w - WHO - 28.0, card.h))
+        (Rect::new(card.x + win::TILE, card.y, WHO, card.h), Rect::new(card.x + WHO + 16.0, card.y, card.w - WHO - 16.0 - win::TILE, card.h))
     }
 }
 
@@ -754,7 +754,9 @@ impl App {
         kinds.sort_unstable();
         kinds.dedup();
         for (i, service) in services.into_iter().enumerate() {
-            let mut row = part(body, count, i, false, 4.0);
+            // (Tiles are nearer to the edge.)
+            let bare = compact || !large && (count == 1 || count > 2);
+            let mut row = part(if bare { body } else { win::tiles(rc) }, count, i, false, 4.0);
             if large && count > 1 {
                 row.h = row.h.min(CARD);
             }
@@ -772,12 +774,11 @@ impl App {
                 continue;
             }
             let alone = count == 1;
-            // (One alone in the medium one needs no card: from edge to edge, as every row.)
-            let bare = alone && !large;
+            // (One alone in the medium one needs no card, and three have no air in theirs.)
             if !bare {
                 self.win_card(dc, row, 0.0, look)?;
             }
-            let (who, area) = row_parts(if bare { Rect::new(row.x - 10.0, row.y, row.w + 22.0, row.h) } else { row }, large);
+            let (who, area) = row_parts(if bare { Rect::new(row.x - win::TILE, row.y, row.w + 2.0 * win::TILE, row.h) } else { row }, large);
             let beside = usage.ok().and_then(|u| u.limits.iter().find(|l| large && !fits(l)));
             let beside = beside.map(|l| format!("{} {}", self.ai_window_label(l), self.ai_percent(Some(l.percent))));
             // (In the medium one: under the name when the first limit resets, which has no room under its bar. Not
@@ -838,7 +839,8 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, beside: Option<String>, now_ms: u64, at: Rect, line: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
-        self.ai_mark(dc, service, (at.x + 11.0, mid), 9.0, look.fg)?;
+        // (Its logo starts where the text in the other rows does.)
+        self.ai_mark(dc, service, (at.x + 9.9, mid), 9.0, look.fg)?;
         let (x, w) = (at.x + 28.0, at.w - 28.0);
         let name = self.widget_label(service.name());
         // (On a line: what the name leaves.)
@@ -1051,7 +1053,7 @@ impl App {
         let name = self.widget_label(service.name());
         let value = if fullest.is_some() && self.win_width(name, Type::Body) > room(&value) { self.ai_percent(fullest) } else { value };
         let vw = self.win_width(&value, Type::Caption).ceil() + 2.0;
-        self.ai_mark(dc, service, (at.x + 8.0, at.y + 9.0), 7.0, look.fg)?;
+        self.ai_mark(dc, service, (at.x + 7.7, at.y + 9.0), 7.0, look.fg)?;
         self.win_text(dc, name, Type::Body, at.x + 20.0, at.y + 9.0, 0.0, room(&value), look.fg)?;
         let usage = match usage {
             Ok(usage) => usage,

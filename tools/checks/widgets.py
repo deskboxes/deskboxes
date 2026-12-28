@@ -66,14 +66,14 @@ def lp(x, y):
 class App:
     """The app on a page of `widgets`."""
 
-    def __init__(self, widgets, settings=None, light=False, env=None, args=(), boxes=()):
+    def __init__(self, widgets, settings=None, light=False, env=None, args=(), boxes=(), sidebar=None):
         self.prof = Path(tempfile.mkdtemp(prefix="dbx-widgets-"))
         (self.prof / "files").mkdir()
         (self.prof / "files/a.txt").write_text("x")
         s = {"language": "en", "update": {"auto": False}, "setup_offered": True, "welcomed": True, **(settings or {})}
         (self.prof / "settings.json").write_text(json.dumps(s), encoding="utf8")
         (self.prof / "layouts").mkdir()
-        m = {"boxes": list(boxes), "widgets": list(widgets), "loose": {}, "next_id": 100, **({"look_v": 1} if s.get("look_v") else {})}
+        m = {"boxes": list(boxes), "widgets": list(widgets), "loose": {}, "next_id": 100, **({"look_v": 1} if s.get("look_v") else {}), **({"sidebar": sidebar} if sidebar else {})}
         (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
         env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
         self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched", *args], env)
@@ -568,6 +568,137 @@ def part_tabcolors():
             a.close()
 
 
+def part_touch():
+    """A finger on the end of a task, with nothing pointed at before, shows its cross; only the next tap deletes it."""
+    tasks = "\n".join(f"0\tTask {i}" for i in range(4))
+    a = App([widget(1, 24, 24, "m", "todo", items=tasks)])
+    try:
+        time.sleep(2)
+        spot = (24 + 344 - 20, 24 + 44 + 26 + 13)   # the second row's end
+
+        def tap():
+            a.mouse(0x201, *spot, 1)
+            a.mouse(0x202, *spot)
+            time.sleep(0.8)
+            return a.shot().crop((24, 24, 368, 188))
+
+        def there():
+            return "\n".join(p.read_text(encoding="utf8") for p in (a.prof / "layouts").glob("*.json")).count("Task ")
+
+        before = a.shot().crop((24, 24, 368, 188))
+        first = tap()
+        moved = np.abs(np.asarray(before).astype(int) - np.asarray(first)).max(axis=2)
+        ys, xs = np.where(moved[48:] > 20)
+        assert len(xs) and ys.min() >= 18 and ys.max() <= 50, f"the first tap changed more than its row: {ys.min() if len(ys) else None}..{ys.max() if len(ys) else None}"
+        time.sleep(2.5)
+        assert there() == 4, "the first tap deleted a task"
+        second = tap()
+        im = Image.new("RGB", (344 * 3 + 8, 164))
+        for i, p in enumerate((before, first, second)):
+            im.paste(p, (i * 348, 0))
+        im.save(OUT / "touch.png")
+        a.wait(lambda: there() == 3, "the task deleted by the second tap", 6)
+    finally:
+        a.close()
+
+
+def part_behind():
+    """A box behind the open sidebar stays blended in while the pointer is on the sidebar."""
+    green = {"r": 46, "g": 160, "b": 60, "a": 255}
+    style = {"material": "Custom", "color": green, "opacity": 0.9, "blur": 60, "title_color": None, "tab_accent": None}
+    probe = App([])
+    try:
+        r = wt.RECT()
+        u.GetClientRect(probe.hwnd, ct.byref(r))
+    finally:
+        probe.close()
+    w = r.right
+    box = {"id": 1, "rect": {"x": w - 760, "y": 120, "w": 744, "h": 200}, "style": style, "tabs": [{"id": 50, "title": "Games", "items": []}], "active_tab": 0, "blend": "on"}
+    a = App([], boxes=[box], sidebar={"on": True, "pinned": False, "widgets": [widget(9, 0, 0, "l", "calendar")]})
+    try:
+        time.sleep(2)
+        seen = lambda: np.asarray(a.shot().crop((w - 740, 180, w - 560, 300))).astype(float).mean(axis=(0, 1))
+        a.mouse(0x200, 300, 600)
+        time.sleep(0.8)
+        away = seen()
+        a.mouse(0x200, w - 700, 250)
+        time.sleep(0.8)
+        on = seen()
+        a.mouse(0x200, 300, 600)
+        time.sleep(0.8)
+        # (Its handle, in the middle of the screen's edge.)
+        for x in (w - 6, w - 8, w - 10):
+            a.mouse(0x200, x, r.bottom // 2)
+            time.sleep(0.3)
+        time.sleep(1.2)
+        a.mouse(0x200, w - 200, 220)
+        time.sleep(1.0)
+        behind = seen()
+        a.shot("behind")
+        assert np.abs(on - away).max() > 12, f"it does not wake when pointed at: {away} {on}"
+        assert np.abs(behind - away).max() < 4, f"it wakes behind the sidebar: {away} {behind}, pointed at {on}"
+    finally:
+        a.close()
+
+
+def part_rolledtabs():
+    """Rolled up, the open tab is filled with its box's color."""
+    green = {"r": 46, "g": 125, "b": 50, "a": 255}
+    style = {"material": "Mica", "color": None, "opacity": 0.5, "blur": 60, "title_color": None, "tab_accent": None}
+
+    def box(id, x, y, color, rolled):
+        ts = [{"id": id * 10 + i, "title": t, "items": [], "box_color": green if color and not i else None, "color": None, "accent_only": True} for i, t in enumerate(("Games", "Work"))]
+        return {"id": id, "rect": {"x": x, "y": y, "w": 330, "h": 110}, "style": style, "tabs": ts, "active_tab": 0, "rolled_up": rolled}
+
+    im = Image.new("RGB", (720, 520))
+    for i, light in enumerate((False, True)):
+        a = App([], light=light, settings={"look_v": 1}, boxes=[box(1, 24, 24, True, True), box(2, 374, 24, False, True), box(3, 24, 100, True, False), box(4, 374, 100, False, False)])
+        try:
+            a.mouse(0x200, 600, 600)
+            time.sleep(2)
+            p = a.shot()
+            im.paste(p.crop((0, 0, 720, 260)), (0, 260 * i))
+        finally:
+            a.close()
+        q = np.asarray(p).astype(int)
+        more = lambda c: int(c[1]) - int(max(c[0], c[2]))
+        tab, title, plain = q[24 + 12, 24 + 14], q[24 + 12, 24 + 230], q[24 + 12, 374 + 14]
+        assert more(tab) > more(title) + 10, f"the open tab {tab} is not greener than the title beside it {title}"
+        assert abs(more(plain)) < 12, f"a tab without a color has one: {plain}"
+    im.save(OUT / "rolledtabs.png")
+
+
+def part_tooltip():
+    """A tooltip comes after 0.8 s, fades in and out as one over the taskbar, and shows the wallpaper through its Acrylic."""
+    a = App([widget(1, 24, 24, "m", "todo", items="0\tTask")], env={"DBX_PLAIN_DRAG": "1"})
+    try:
+        time.sleep(2)
+        area = (330, 40, 490, 110)
+        a.mouse(0x200, 700, 500)
+        time.sleep(0.5)
+        none = np.asarray(a.shot().crop(area)).astype(int)
+        t0 = time.time()
+        a.mouse(0x200, 24 + 344 - 24, 24 + 22)
+        film, moved = [], False
+        while (t := time.time() - t0) < 3.2:
+            if t > 1.9 and not moved:
+                a.mouse(0x200, 700, 500)
+                moved = time.time() - t0
+            film.append((t, a.shot().crop(area)))
+        a.shot("tooltip")
+    finally:
+        a.close()
+    # (Right of the widget: only the tooltip changes there.)
+    much = [(t, float(np.abs(np.asarray(p).astype(int) - none)[:, 45:].mean())) for t, p in film]
+    top = max(v for _, v in much)
+    came = [t for t, v in much if v > top * 0.1][0], [t for t, v in much if v > top * 0.95][0]
+    gone = [t for t, v in much if t > moved and v < top * 0.05]
+    sheet("tooltip-film", film, [0.7, came[0], (came[0] + came[1]) / 2, came[1], 1.5, moved + 0.05, moved + 0.1, moved + 0.2])
+    assert 0.75 < came[0] < 1.05, f"it comes after {came[0]:.2f} s"
+    assert came[1] - came[0] < 0.3 and gone and gone[0] - moved < 0.4, f"in {came}, out {gone[:1]} after {moved:.2f}"
+    assert sum(top * 0.12 < v < top * 0.9 for t, v in much if came[0] <= t <= came[1] + 0.05) >= 2, "it does not fade in"
+
+
 def part_plain():
     """Energy saver comes on and goes: Mica and Acrylic turn into plain colors, as in Windows, and back."""
     looks = {"Mica": (0.8, 80), "Acrylic": (0.3, 30)}
@@ -648,7 +779,7 @@ def part_hover():
             assert 2 < most.max() < 60, f"{name}: the shade changes by {most.max()}"
             if name == "tile":
                 ys, xs = np.where(most > 4)
-                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (16, 44, 327, 91), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
+                assert (xs.min(), ys.min(), xs.max(), ys.max()) == (8, 44, 335, 97), f"the tile grows: {xs.min(), ys.min(), xs.max(), ys.max()}"
     finally:
         a.close()
 

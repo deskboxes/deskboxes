@@ -2121,6 +2121,13 @@ namespace dbx
         // Widgets: add one, each one's options, and the calendar's holidays and events.
         // Settings › Desktop › Widgets › Data sources: where the weather and the prices come from, and the key
         // of a stock source that needs one (a sign-up link next to it).
+        // A key is typed in here and never shown again, as the token of the GitHub widget.
+        std::wstring KeyField()
+        {
+            return L"<StackPanel Spacing=\"6\" HorizontalAlignment=\"Right\"><PasswordBox x:Name=\"SrcKey\" PasswordRevealMode=\"Hidden\" MaxLength=\"512\" Width=\"" + std::to_wstring(kCtlW) +
+                   L"\" PlaceholderText=\"" + Str(L"wSrcKeyHint") + L"\" AutomationProperties.Name=\"" + Str(L"wSrcKey") + L"\"/>" + Btn(L"SrcKeySave", Str(L"wSrcKeySave"), false) + L"</StackPanel>";
+        }
+
         std::wstring SourceCards(JsonObject const& s)
         {
             std::wstring wx = s.GetNamedString(L"weather", L"").c_str(), st = s.GetNamedString(L"stocks", L"").c_str();
@@ -2137,13 +2144,6 @@ namespace dbx
                     x += L"<InfoBar IsOpen=\"True\" IsClosable=\"False\" Severity=\"Warning\" Message=\"" + Str(L"wSrcUrlBad") + L"\"/>";
             }
             x += Card(L"&#xE9D2;", Str(L"wSrcStocks"), Str(st == L"twelvedata" ? L"wSrcTwelveDesc" : st == L"finnhub" ? L"wSrcFinnhubDesc" : st == L"yahoo" ? L"wSrcYahooDesc" : L"wSrcNoneDesc"),
-        // A key is typed in here and never shown again, as the token of the GitHub widget.
-        std::wstring KeyField()
-        {
-            return L"<StackPanel Spacing=\"6\" HorizontalAlignment=\"Right\"><PasswordBox x:Name=\"SrcKey\" PasswordRevealMode=\"Hidden\" MaxLength=\"512\" Width=\"" + std::to_wstring(kCtlW) +
-                   L"\" PlaceholderText=\"" + Str(L"wSrcKeyHint") + L"\" AutomationProperties.Name=\"" + Str(L"wSrcKey") + L"\"/>" + Btn(L"SrcKeySave", Str(L"wSrcKeySave"), false) + L"</StackPanel>";
-        }
-
                       Combo(L"SrcStocks", st, { { L"", Str(L"wSrcNone") }, { L"twelvedata", L"Twelve Data" }, { L"finnhub", L"Finnhub" }, { L"yahoo", L"Yahoo Finance" } }));
             {
                 bool td = st == L"twelvedata", keyed = td || st == L"finnhub";
@@ -4577,25 +4577,6 @@ namespace dbx
                     }));
         }
 
-        void OnClick(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* scope, double id, const wchar_t* key)
-        {
-            if (auto b = Find<muxc::Button>(root, name))
-                b.Click(Here([scope, id, key](auto&&, auto&&) { Send(scope, id, key, JsonValue::CreateBooleanValue(true), false); }));
-        }
-
-        // The Undo bar (in the window, over the page's bottom): what was just removed or reset, and
-        // Undo, for as long as the desktop's stays (undobar.rs: STAY_S, IN_S, OUT_S). It slides in
-        // and out; the pointer on it, or the keyboard, holds its time.
-        constexpr double kUndoStay = 8000, kUndoIn = 260, kUndoOut = 160, kUndoRefill = 200;
-        void PaintUndoBar(mux::FrameworkElement const& root);
-
-        muxc::Grid UndoBarOf()
-        {
-            auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr;
-            return root ? Find<muxc::Grid>(root, L"UndoBar") : muxc::Grid{ nullptr };
-        }
-
-        bool Animates() { return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled(); }
         // A field for a key or a token with its Save button: what was typed goes to `send` and is gone from the window.
         void WireSecret(mux::FrameworkElement const& root, const std::wstring& name, const std::wstring& button, std::function<void(winrt::hstring const&)> send)
         {
@@ -4616,6 +4597,25 @@ namespace dbx
             }));
         }
 
+        void OnClick(mux::FrameworkElement const& root, const std::wstring& name, const wchar_t* scope, double id, const wchar_t* key)
+        {
+            if (auto b = Find<muxc::Button>(root, name))
+                b.Click(Here([scope, id, key](auto&&, auto&&) { Send(scope, id, key, JsonValue::CreateBooleanValue(true), false); }));
+        }
+
+        // The Undo bar (in the window, over the page's bottom): what was just removed or reset, and
+        // Undo, for as long as the desktop's stays (undobar.rs: STAY_S, IN_S, OUT_S). It slides in
+        // and out; the pointer on it, or the keyboard, holds its time.
+        constexpr double kUndoStay = 8000, kUndoIn = 260, kUndoOut = 160, kUndoRefill = 200;
+        void PaintUndoBar(mux::FrameworkElement const& root);
+
+        muxc::Grid UndoBarOf()
+        {
+            auto root = g.window ? g.window.Content().try_as<mux::FrameworkElement>() : nullptr;
+            return root ? Find<muxc::Grid>(root, L"UndoBar") : muxc::Grid{ nullptr };
+        }
+
+        bool Animates() { return winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled(); }
 
         // One value of `of` to `to` in `ms`, by way of `key` (value, ms) if given.
         void Moves(mux::Media::Animation::Storyboard const& s, mux::DependencyObject const& of, const wchar_t* what, double to, double ms, bool eased, std::pair<double, double> key = { 0, 0 })
