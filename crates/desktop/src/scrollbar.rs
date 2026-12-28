@@ -33,7 +33,7 @@ pub const ZONE_W: f32 = 12.0;
 const THUMB_W: f32 = 3.0;
 const THUMB_HOT_W: f32 = 6.0;
 const MIN_THUMB: f32 = 28.0;
-const HOT_S: f32 = 0.12;
+const HOT_S: f32 = crate::pace::QUICK;
 
 /// A scroll bar: where it can be grabbed, its track, what it scrolls (`view` of a list that goes
 /// on for `max` more, now at `s`), and the edge its thumb is at (its right one, or its left one).

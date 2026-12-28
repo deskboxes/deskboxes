@@ -19,10 +19,10 @@ pub const PART: u64 = 1 << 32;
 /// How long it stays, s.
 const STAY_S: f32 = 8.0;
 /// Coming, going, the line filling up again for another change, the button's colors, s.
-const IN_S: f32 = 0.26;
-const OUT_S: f32 = 0.16;
-const REFILL_S: f32 = 0.2;
-const HOT_S: f32 = 0.09;
+const IN_S: f32 = crate::pace::LARGE;
+const OUT_S: f32 = crate::pace::NORMAL;
+const REFILL_S: f32 = crate::pace::NORMAL;
+const HOT_S: f32 = crate::pace::QUICK;
 const H: f32 = 48.0;
 const RADIUS: f32 = 8.0;
 const LINE: f32 = 3.0;

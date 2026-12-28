@@ -21,7 +21,7 @@ const SQUARE: f32 = 24.0;
 /// Where its name starts beside that.
 const NAME: f32 = EDGE + SQUARE + 12.0;
 /// How long a device takes to its new place and color.
-pub(in crate::widgets) const MOVE_S: f32 = 0.25;
+pub(in crate::widgets) const MOVE_S: f32 = crate::pace::NORMAL;
 /// A battery this low is marked, percent.
 const LOW: u8 = 15;
 /// How far its words rise as they come in, and what is seen of them: around the middle of their line.
@@ -64,7 +64,7 @@ impl Mark {
             let (gone, come) = turn(p);
             if come > 0.0 { (plan.at(to as usize), here * come) } else { (plan.between(from), here * gone) }
         } else {
-            let (a, b, t) = (plan.between(from), plan.at(to as usize), win::fast_out(p));
+            let (a, b, t) = (plan.between(from), plan.at(to as usize), crate::app::ease_out(p));
             (Rect::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w, a.h), here)
         }
     }
@@ -78,7 +78,7 @@ impl Mark {
     /// Its place on the way, for one that is sent elsewhere meanwhile.
     fn place_now(&self, now: Instant) -> f32 {
         let (p, from, to) = (self.place.phase(now), self.place.from, self.place.to);
-        if self.jumps { if p < 0.45 { from } else { to } } else { from + (to - from) * win::fast_out(p) }
+        if self.jumps { if p < 0.45 { from } else { to } } else { from + (to - from) * crate::app::ease_out(p) }
     }
 }
 
@@ -128,6 +128,11 @@ fn empty(s: &Snapshot) -> Option<(&'static str, Option<&'static str>)> {
         Power::On if s.devices.is_empty() => Some(("wBtNone", Some("wBtAdd"))),
         Power::On => None,
     }
+}
+
+/// Whether there is a plus in the header: not beside the empty widget's button that does the same.
+fn adds(s: &Snapshot) -> bool {
+    empty(s).is_none_or(|e| e.1 != Some("wBtAdd"))
 }
 
 impl State {
@@ -295,7 +300,7 @@ impl App {
         }
         parts.push((power_rect(rc).inflate(6.0), Part::Tool(0)));
         let small = size_of(w) == "s";
-        if !small {
+        if !small && adds(s) {
             parts.push((add_rect(rc), Part::Tool(1)));
         }
         if let Some((text, button)) = empty(s) {
@@ -342,14 +347,14 @@ impl App {
         if tools {
             let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(Instant::now()) } else { t.to });
             self.win_switch(dc, power_rect(rc), lit, self.widget_hot(w.id, Part::Tool(0)), look)?;
-            if !small {
+            if !small && adds(s) {
                 self.win_button(dc, add_rect(rc), &icons::ADD, self.widget_hot(w.id, Part::Tool(1)), false, look)?;
             }
         }
         if !s.known {
             return Ok(());
         }
-        let e = win::fast_out(self.anim_t(w.id, "btview"));
+        let e = crate::app::ease_out(self.anim_t(w.id, "btview"));
         self.coming_in(dc, Rect::new(0.0, HEADER, rc.w, rc.h - HEADER), e, 0.0, 6.0, || {
             if let Some((text, button)) = empty(s) {
                 let Some(b) = button else { return self.widget_empty(dc, &icons::BLUETOOTH, text, rc, look) };
@@ -413,7 +418,7 @@ impl App {
             return draw(says(&m.d), 0.0);
         }
         faded_by(dc, Rect::new(x - align * room, cy + WORDS.0, room, WORDS.1 - WORDS.0), 4.0, 4.0, || {
-            draw(says(&m.d), 1.0 - win::fast_out(e))
+            draw(says(&m.d), 1.0 - crate::app::ease_out(e))
         })
     }
 

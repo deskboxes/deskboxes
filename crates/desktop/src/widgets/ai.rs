@@ -714,7 +714,7 @@ impl App {
             self.widget_customize(w.id);
         } else if part == Part::Tool(2) {
             if self.moves(w) {
-                self.anim_start(w.id, "refresh", 0.333);
+                self.anim_start(w.id, "refresh", crate::pace::SCREEN);
             }
             self.wid.ai.refresh(w);
             self.widget_tick();

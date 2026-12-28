@@ -10,7 +10,7 @@ use std::time::Instant;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 
 /// Gliding the last few DIPs when a line catches it (or lets it go), s.
-const SNAP_GLIDE_S: f32 = 0.09;
+const SNAP_GLIDE_S: f32 = crate::pace::QUICK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Moved {

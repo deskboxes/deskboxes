@@ -100,7 +100,7 @@ mod tests {
         let later = mid + Duration::from_millis(100);
         let there = g.shown_at(later);
         g.go_at(0.0, SCROLL_S, later);
-        assert_eq!(g.shown_at(later + Duration::from_millis(60)), 0.0);
+        assert_eq!(g.shown_at(later + Duration::from_millis(70)), 0.0);
         assert!(there > 0.0);
     }
 

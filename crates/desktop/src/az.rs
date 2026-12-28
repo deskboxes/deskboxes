@@ -22,7 +22,7 @@ pub const AZ_BAR_H: f32 = 22.0;
 const STEP: f32 = 19.0;
 const DENSE_STEP: f32 = 11.0;
 /// The accent line gliding to another letter, s.
-const IND_SLIDE_S: f32 = 0.18;
+const IND_SLIDE_S: f32 = crate::pace::NORMAL;
 /// Height of a letter divider.
 pub const DIV_H: f32 = 26.0;
 

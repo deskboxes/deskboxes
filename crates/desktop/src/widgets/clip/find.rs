@@ -7,7 +7,7 @@ use crate::textedit::TextEdit;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// How long the field takes to come out of its button, and back: as a box's.
-const OUT_S: f32 = crate::app::HDR_ROOM_S;
+const OUT_S: f32 = crate::pace::NORMAL;
 /// The field's own parts (`Part::Tool`).
 pub(in crate::widgets) const FIELD: u8 = 3;
 pub(super) const CLOSE: u8 = 4;
@@ -156,14 +156,19 @@ impl App {
         let from = crate::pages::windows_animates().then(|| self.clip_rows_now(id));
         f(self);
         if let Some(from) = from {
-            self.wid.clip.was.insert(id, from);
-            self.anim_start(id, "rows", motion::CHANGE_S);
+            self.clip_rows_from(id, from);
         }
         self.widget_redraw();
     }
 
+    /// The rows of widget `id` go from where they were to where they are.
+    pub(in crate::widgets) fn clip_rows_from(&mut self, id: u32, from: Rows) {
+        self.wid.clip.was.insert(id, from);
+        self.anim_start(id, "rows", motion::CHANGE_S);
+    }
+
     /// The rows widget `id` draws now, wherever they are on their way.
-    fn clip_rows_now(&self, id: u32) -> Rows {
+    pub(in crate::widgets) fn clip_rows_now(&self, id: u32) -> Rows {
         let Some(w) = self.widget_by_id(id).filter(|_| !self.clip_hidden()) else { return Rows::new() };
         let (iw, ih) = super::super::inner_dims(w);
         let rc = Rect::new(0.0, 0.0, iw, ih);

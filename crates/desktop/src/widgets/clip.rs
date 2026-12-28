@@ -483,6 +483,11 @@ impl State {
         self.snapshot.copied
     }
 
+    /// Which items there are, in their order.
+    pub(super) fn order(&self) -> Vec<u64> {
+        self.snapshot.rows.iter().map(|r| r.id).collect()
+    }
+
     pub(super) fn got(&mut self, gen: u64, snapshot: Snapshot) -> bool {
         if gen != self.gen || self.snapshot == snapshot { return false; }
         self.snapshot = snapshot;
@@ -1615,23 +1620,44 @@ impl App {
         })
     }
 
-    /// What an icon without words does: its tooltip.
+    /// What a button that is only an icon does: its tooltip. (By every kind of part, with no "the others have
+    /// none": the pen and the copy of a note had none for weeks. What has words of its own says it already.)
     pub(crate) fn widget_tip(&self, id: u32, part: Part) -> Option<&'static str> {
+        let kind = self.widget_by_id(id)?.kind.as_str();
         let on = self.wid.bluetooth.now.power == super::bluetooth::Power::On;
-        let key = match (self.widget_by_id(id)?.kind.as_str(), part) {
-            ("clipboard", Part::Tool(0)) => "wClearClipboard",
-            ("clipboard", Part::Tool(1)) => "wClipFind",
-            ("clipboard", Part::Tool(2)) => "wClipShow",
-            ("clipboard", Part::Tool(find::CLOSE)) => "wClipFindEnd",
-            ("clipboard", Part::Tool(i)) => Show::ALL.get(i.checked_sub(SHOWS)? as usize).filter(|s| **s != self.clip_shows(id))?.label(),
-            ("bluetooth", Part::Tool(0)) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
-            ("bluetooth", Part::Tool(1)) => "wBtAdd",
-            ("photos", Part::Prev) => "wPhotoPrev",
-            ("photos", Part::Next) => "wPhotoNext",
-            ("media", Part::Tool(0)) => "wLyricsBack",
-            ("bluetooth", Part::Device(k)) => self.wid.bluetooth.click_does(k)?,
-            ("controls", part) => return self.controls_tip(part).map(|key| self.widget_label(key)),
-            _ => return None,
+        let key = match part {
+            Part::Prev | Part::Next => if part == Part::Prev { "wPhotoPrev" } else { "wPhotoNext" },
+            Part::Play => if self.wid.media.now.as_ref()?.shows_playing() { "wPause" } else { "wPlay" },
+            Part::Clip(item, true) => if self.wid.clip.snapshot.rows.iter().any(|r| r.id == item && r.pinned) { "wUnpin" } else { "wPin" },
+            Part::Clip(_, false) => return None,
+            Part::Del(_) => "wDeleteTask",
+            Part::Drive(_) => return self.controls_tip(part).map(|key| self.widget_label(key)),
+            Part::Device(k) => self.wid.bluetooth.click_does(k)?,
+            // (The plus of To do. The others are buttons with words.)
+            Part::Setup => if kind == "todo" { "wAddTask" } else { return None },
+            Part::Tool(k) => match (kind, k) {
+                ("clipboard", 0) => "wClearClipboard",
+                ("clipboard", 1) => "wClipFind",
+                ("clipboard", 2) => "wClipShow",
+                ("clipboard", find::CLOSE) => "wClipFindEnd",
+                ("clipboard", find::FIELD) => return None,
+                ("clipboard", k) => Show::ALL.get(k.checked_sub(SHOWS)? as usize).filter(|s| **s != self.clip_shows(id))?.label(),
+                ("bluetooth", 0) => if on { "wBtPowerOff" } else { "wBtPowerOn" },
+                ("bluetooth", 1) => "wBtAdd",
+                ("media", 0) => "wLyricsBack",
+                ("notes", 0) => "wEditNote",
+                ("notes", 1) => "wCopyNote",
+                ("github", 0) => "wRefresh",
+                ("controls", 2) => "wBack",
+                ("controls", _) => return self.controls_tip(part).map(|key| self.widget_label(key)),
+                // (All of the AI widget: a click anywhere asks again.)
+                ("ai", _) => return None,
+                (kind, k) => {
+                    debug_assert!(false, "{kind}: button {k} has no tooltip");
+                    return None;
+                }
+            },
+            Part::Today | Part::Day(_) | Part::Row(_) | Part::Check(_) | Part::Timeline | Part::Title | Part::Pick(_) | Part::Slider(_) | Part::Output(_) | Part::Notify(_) => return None,
         };
         Some(self.widget_label(key))
     }
@@ -1699,7 +1725,7 @@ impl App {
             return Ok(());
         }
         let t = part * TOAST_S;
-        let (come, go) = (win::fast_out(t / 0.167), ((t - (TOAST_S - 0.15)) / 0.15).clamp(0.0, 1.0));
+        let (come, go) = (crate::app::ease_out(t / crate::pace::NORMAL), ((t - (TOAST_S - crate::pace::NORMAL)) / crate::pace::NORMAL).clamp(0.0, 1.0));
         let (there, lower) = if self.moves(w) { (come * (1.0 - go), (1.0 - come) * 20.0 + go * go * 10.0) } else { (1.0, 0.0) };
         if there <= 0.002 {
             return Ok(());

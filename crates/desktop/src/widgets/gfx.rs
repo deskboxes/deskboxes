@@ -168,6 +168,12 @@ impl App {
         }
         let Some(l) = self.line(s, face, size, weight, max_w) else { return Ok(0.0) };
         r::draw_text(dc, &l.l, x - l.w * align, r::on_pixel(y, self.scale) - l.base, c)?;
+        // (Cut off: its tooltip says all of it, in every widget.)
+        if let Some((id, from)) = self.wid.cut_in.get().filter(|_| face != Face::Icons && l.w > max_w - 2.0 * size && self.text_width(s, face, size, weight) > max_w + 0.5) {
+            let (at, k) = (dc.at(), from.M11.max(0.01));
+            let r = Rect::new(x - l.w * align + (at.M31 - from.M31) / k, y - size + (at.M32 - from.M32) / k, l.w, size * 1.4);
+            self.wid.cut.borrow_mut().entry(id).or_default().push((r, s.to_string()));
+        }
         Ok(l.w)
     }
 

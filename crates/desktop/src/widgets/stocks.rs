@@ -65,7 +65,7 @@ fn title(q: &data::Quote) -> &str {
 }
 
 /// How long new prices take to come in, all at once.
-pub const DRAW_S: f32 = 0.25;
+pub const DRAW_S: f32 = crate::pace::LARGE;
 /// A large widget's rows of the other symbols.
 const ROW_L: f32 = 42.0;
 
@@ -142,7 +142,7 @@ impl App {
         let mv = self.moves(w);
         // How far they have come in.
         let t = if mv { self.anim_t(w.id, "chart") } else { 1.0 };
-        let k = win::fast_out(t);
+        let k = crate::app::ease_out(t);
         let color = |q: &data::Quote| if q.change() >= 0.0 { look.up } else { look.down };
         match size_of(w) {
             "s" => {
@@ -164,7 +164,7 @@ impl App {
                 let sel = self.picked(w, qs.len());
                 let q = &qs[sel];
                 // (Another one picked: its name and price come in.)
-                let h = if mv { win::fast_out(self.anim_t(w.id, "head")) } else { 1.0 };
+                let h = if mv { crate::app::ease_out(self.anim_t(w.id, "head")) } else { 1.0 };
                 self.row_in(dc, Rect::new(0.0, at.y, rc.w, 60.0), h, || {
                     self.quote_name(dc, q, at.x, at.y + 8.0, at.w, look)?;
                     let pw = self.stock_price(dc, q, at.x, at.y + 38.0, at.w / 2.0, look)?;

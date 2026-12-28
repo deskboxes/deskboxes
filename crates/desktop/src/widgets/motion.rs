@@ -2,7 +2,7 @@
 use super::{App, Part, HOVER_S};
 use crate::app::{ease_out, SCROLL_S};
 use crate::glide::Glide;
-use deskboxes_core::Rect;
+use deskboxes_core::{Pt, Rect};
 use std::time::Instant;
 
 #[derive(Clone, Copy)]
@@ -190,11 +190,6 @@ impl App {
         if old == next {
             return;
         }
-        let tip = |a: &App, on: Option<(u32, Option<Part>)>| on.and_then(|(id, part)| a.widget_tip(id, part?));
-        let (was, is) = (tip(self, old), tip(self, next));
-        if was != is {
-            self.tip_later(is.is_some());
-        }
         let now = Instant::now();
         let leaving = old.filter(|(id, _)| next.is_none_or(|(n, _)| n != *id));
         for (id, _) in leaving.into_iter().chain(next) {
@@ -213,6 +208,16 @@ impl App {
         let plays = |id: u32| self.widget_by_id(id).is_some_and(|w| self.weather_card_colors(w) && self.moves(w) && self.weather_art_moves(w));
         if leaving.into_iter().chain(next).any(|(id, _)| plays(id)) {
             self.widget_tick();
+        }
+    }
+
+    /// The pointer is at `p` on a widget (none: on none): the tooltip that belongs there comes, another goes.
+    pub(super) fn widget_tip_at(&mut self, p: Option<Pt>) {
+        let on = self.wid.hover.current.zip(p);
+        let tip = on.and_then(|((id, part), p)| part.and_then(|part| self.widget_tip(id, part)).map(str::to_string).or_else(|| self.cut_text_at(id, p)));
+        if tip != self.wid.tip {
+            self.wid.tip = tip;
+            self.tip_later(self.wid.tip.is_some());
         }
     }
 

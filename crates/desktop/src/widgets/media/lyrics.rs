@@ -35,14 +35,14 @@ const FAR_S: f32 = 0.7;
 /// A line lights up, and the one before it dims.
 const LIGHT_S: f32 = 0.35;
 /// The button back to it comes in, and goes.
-const BACK_S: f32 = 0.2;
+const BACK_S: f32 = crate::pace::NORMAL;
 /// So long before a line is sung (ms) the words set out to it: it is there in time.
 const LEAD: i64 = 250;
 /// Each word lights up as it is sung.
 const SING: &str = "sing";
 /// The way between the view with the words and the one without.
 pub(super) const VIEW: &str = "lyrics view";
-const VIEW_S: f32 = 0.45;
+const VIEW_S: f32 = crate::pace::LARGE;
 
 /// When each line begins (ms), in order; "" where nothing is sung for long.
 pub type Line = (i64, String);
@@ -353,6 +353,74 @@ fn is_credit(line: &str) -> bool {
 /// Words as (seconds long, lines with times or without).
 type Other = (f64, Vec<Line>);
 
+/// Whether a name says the song was slowed down (1) or sped up (-1).
+fn speed(name: &str) -> i8 {
+    let n = name.to_lowercase();
+    let says = |v: &[&str]| v.iter().any(|w| n.contains(w));
+    if says(&["slowed", "slow version", "slowed version", "zwolnion", "spowolnion"]) {
+        1
+    } else if says(&["sped up", "sped-up", "spedup", "speed up", "speed-up", "nightcore", "przyspieszon"]) {
+        -1
+    } else {
+        0
+    }
+}
+
+/// The song's own name, without which version it is and how fast.
+fn plain_name(name: &str) -> String {
+    let name = name.split(['(', '[']).next().unwrap_or("").split(" - ").next().unwrap_or("");
+    const PACE: [&str; 13] = ["slowed", "slow", "sped", "speed", "spedup", "up", "nightcore", "super", "ultra", "reverb", "version", "+", "&"];
+    if speed(name) == 0 {
+        return name.trim().into();
+    }
+    name.split_whitespace().filter(|w| !PACE.contains(&w.to_lowercase().as_str())).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether lines are for a recording of `seconds`: none after its end. (Some files are for a longer version than
+/// they say.)
+fn ends_in(lines: &[Line], seconds: f64) -> bool {
+    lines.iter().rfind(|l| !l.1.is_empty()).is_some_and(|l| l.0 as f64 <= (seconds + SAME) * 1000.0)
+}
+
+/// A slowed or sped-up song has the times of the recording it was made from, stretched by as much as it is
+/// longer or shorter. Best known by another slowed (sped-up) release: that is mostly the same part of the song.
+/// Else by the song itself, where that makes it as much slower as such songs are. (One of a part only is shorter
+/// than the song though it is slowed: its length does not say by how much.)
+fn paced(guesses: &[(String, String)], pace: i8, seconds: i64, seen: &[Value], get: &mut dyn FnMut(&str) -> Result<Value, String>) -> Option<Vec<Line>> {
+    let text = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
+    let long = |x: &Value| x["duration"].as_f64().unwrap_or(0.0);
+    let ratio = |x: &Value| seconds as f64 / long(x).max(1.0);
+    let lines = |x: &Value| x["syncedLyrics"].as_str().map(read).filter(|l| l.len() > 1 && ends_in(l, long(x)));
+    let names: Vec<(String, String)> = guesses.iter().map(|(t, a)| (plain_name(t), a.split([',', ';']).next().unwrap_or("").trim().to_string())).filter(|n| !n.0.is_empty() && !n.1.is_empty()).collect();
+    let same = |x: &Value| names.iter().any(|n| same_song(n, &plain_name(&text(x, "trackName")), &text(x, "artistName")));
+    let stretch = |x: &Value| Some(lines(x)?.into_iter().map(|(t, l)| ((t as f64 * ratio(x)) as i64, l)).collect::<Vec<Line>>());
+    let mut asked: Vec<&(String, String)> = vec![];
+    for n in &names {
+        // (Two at the most.)
+        if asked.contains(&n) || asked.len() == 2 {
+            continue;
+        }
+        asked.push(n);
+        let Ok(Value::Array(mut v)) = get(&search_url(&(format!("{} {}", n.0, if pace > 0 { "slowed" } else { "sped up" }), n.1.clone()))) else { continue };
+        v.retain(|x| (speed(&text(x, "trackName")) == pace || speed(&text(x, "albumName")) == pace) && same(x) && (0.6..=1.7).contains(&ratio(x)));
+        v.sort_by(|a, b| (long(a) - seconds as f64).abs().total_cmp(&(long(b) - seconds as f64).abs()));
+        if let Some(l) = v.iter().find_map(&stretch) {
+            return Some(l);
+        }
+    }
+    let (range, usual) = if pace > 0 { (1.04..=1.7, 1.2) } else { (0.55..=0.97, 0.8) };
+    let mut from: Vec<&Value> = seen.iter().filter(|x| speed(&text(x, "trackName")) == 0 && same(x) && range.contains(&ratio(x))).collect();
+    from.sort_by(|a, b| (ratio(a) - usual).abs().total_cmp(&(ratio(b) - usual).abs()));
+    if let Some(l) = from.into_iter().find_map(&stretch) {
+        return Some(l);
+    }
+    // (By its plain name: "Song (sped up)" finds only itself.)
+    let Ok(Value::Array(mut v)) = get(&search_url(names.first()?)) else { return None };
+    v.retain(|x| speed(&text(x, "trackName")) == 0 && same(x) && range.contains(&ratio(x)));
+    v.sort_by(|a, b| (ratio(a) - usual).abs().total_cmp(&(ratio(b) - usual).abs()));
+    v.iter().find_map(stretch)
+}
+
 /// Another version's words for a song of `seconds`: the times stretched to it.
 fn stretched((theirs, lines): Other, seconds: i64) -> Words {
     let k = if theirs > 0.0 { seconds as f64 / theirs } else { 1.0 };
@@ -452,10 +520,12 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
     let done = |best: &Option<Vec<Line>>| best.as_ref().is_some_and(|l| good(l));
     let mut other: Option<Other> = None;
     let mut failed = None;
+    let pace = speed(title);
+    let mut seen: Vec<Value> = vec![];
     // ---- LRCLIB: this very recording, else any as long (its words come at the same times); of
     // several files the first that can be sung.
     match get(&this_url(first, seconds)) {
-        Ok(v) => match timed(&v) {
+        Ok(v) => match timed(&v).filter(|l| ends_in(l, seconds as f64)) {
             Some(l) => better(&mut best, l),
             None if v["instrumental"].as_bool() == Some(true) => return Ok(Words::Instrumental),
             None => {}
@@ -478,7 +548,7 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
         let long = |x: &Value| x["duration"].as_f64().unwrap_or(0.0);
         // (The nearest in length first; of those as they came.)
         found.sort_by(|a, b| off(long(a)).total_cmp(&off(long(b))));
-        for l in found.iter().filter(|x| off(long(x)) <= SAME).filter_map(timed) {
+        for l in found.iter().filter(|x| off(long(x)) <= SAME).filter_map(timed).filter(|l| ends_in(l, seconds as f64)) {
             better(&mut best, l);
             if done(&best) {
                 break;
@@ -494,6 +564,12 @@ fn ask(title: &str, artist: &str, seconds: i64, words: bool, get: &mut dyn FnMut
                 same.iter().find_map(|x| x["plainLyrics"].as_str().map(|p| spread(p, seconds as f64)).filter(|l| l.len() > 1)).map(|l| (seconds as f64, l))
             });
         }
+        if pace != 0 {
+            seen.append(&mut found);
+        }
+    }
+    if pace != 0 && best.is_none() && failed.is_none() {
+        best = paced(&guesses, pace, seconds, &seen, get);
     }
     let known = best.as_deref().filter(|l| good(l));
     let mut second = None;
@@ -1266,6 +1342,21 @@ mod tests {
         // Only another version: its words, stretched, and never as if they were timed.
         let mut get = |u: &str| if u.contains("/api/search?") { Ok(json!([at(100.0, "[00:10.00]la\n[00:20.00]li")])) } else { Ok(json!({})) };
         assert_eq!(ask("S - Remix", "B, C", 200, false, &mut get, &mut |_| {}), Ok(Words::Loose(lines(&[(20_000, "la"), (40_000, "li")]))));
+        // A slowed one: another slowed release of it goes before the song itself, whose length says nothing here (this
+        // is a part of it), and a file with lines after its end is no help. (In And Out Of Love, 2026-12-28.)
+        let named = |t: &str, d: f64, l: &str| json!({ "trackName": t, "artistName": "B", "duration": d, "syncedLyrics": l });
+        let mut get = |u: &str| match u {
+            u if u.contains("/api/search?") && u.contains("slowed") => Ok(json!([named("S (Slowed Version)", 134.0, "[00:10.00]la\n[02:00.00]li")])),
+            u if u.contains("/api/search?") => Ok(json!([named("S", 151.0, "[00:59.00]no\n[05:52.00]no"), named("S", 179.0, "[00:20.00]no\n[02:00.00]no")])),
+            _ => no(),
+        };
+        let k = 151.0 / 134.0;
+        assert_eq!(ask("S - Super Slowed Version", "B, C", 151, false, &mut get, &mut |_| {}), Ok(Words::Lines(lines(&[(0, ""), ((10_000.0 * k) as i64, "la"), ((120_000.0 * k) as i64, "li")]))));
+        // Without one, the song itself, where it is as much longer as slowed songs are; not where it can't be.
+        let mut get = |u: &str| if !u.contains("/api/search?") { no() } else if u.contains("sped") { Ok(json!([])) } else { Ok(json!([named("S", 200.0, "[00:10.00]la\n[00:20.00]li")])) };
+        assert_eq!(ask("S (sped up)", "B", 160, false, &mut get, &mut |_| {}), Ok(Words::Lines(lines(&[(0, ""), (8_000, "la"), (16_000, "li")]))));
+        assert!(!matches!(ask("S (sped up)", "B", 230, false, &mut get, &mut |_| {}), Ok(Words::Lines(_))));
+        assert_eq!((plain_name("S Slowed + Reverb"), plain_name("Speed Up Your Heart Slowed"), speed("Slow Hands"), speed("NIGHTCORE - S")), ("S".into(), "Your Heart".into(), 0, -1));
         // Another song of that name is no version of it.
         let mut get = |u: &str| if u.contains("/api/search?") { Ok(json!([{ "trackName": "S", "artistName": "Else", "duration": 100.0, "syncedLyrics": "[00:10.00]x\n[00:20.00]y" }])) } else { Ok(json!({})) };
         assert_eq!(ask("S", "B", 200, false, &mut get, &mut |_| {}), Ok(Words::None));

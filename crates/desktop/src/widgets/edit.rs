@@ -83,8 +83,8 @@ enum Page {
     Colors,
 }
 
-const OPEN_S: f32 = 0.255;
-const CLOSE_S: f32 = 0.215;
+const OPEN_S: f32 = crate::pace::LARGE;
+const CLOSE_S: f32 = crate::pace::NORMAL;
 
 // Give the toolbar and the returning title separate turns on the same baseline.
 fn exit_phases(t: f32) -> (f32, f32, f32) {

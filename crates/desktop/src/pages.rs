@@ -24,18 +24,18 @@ pub const T_PAGE_SWIPE: usize = 22;
 pub const T_PAGE_PILL: usize = 23;
 
 /// A whole slide from one page to the next.
-const SLIDE_S: f32 = 0.36;
+const SLIDE_S: f32 = crate::pace::SCREEN;
 /// The bounce settles a little later.
 const BOUNCE_EXTRA_S: f32 = 0.1;
 /// Pages fade instead (animations off).
-const FADE_S: f32 = 0.18;
-const PILL_IN_S: f32 = 0.2;
-const PILL_OUT_S: f32 = 0.32;
+const FADE_S: f32 = crate::pace::NORMAL;
+const PILL_IN_S: f32 = crate::pace::NORMAL;
+const PILL_OUT_S: f32 = crate::pace::NORMAL;
 const PILL_HOLD_MS: u32 = 1500;
 /// The names in the pill slide past each other.
-const NAME_S: f32 = 0.3;
+const NAME_S: f32 = crate::pace::NORMAL;
 /// The active dot glides to its page.
-const DOT_S: f32 = 0.32;
+const DOT_S: f32 = crate::pace::SCREEN;
 /// Pulling the desktop from its edge starts this close to it (DIPs).
 const EDGE_PULL: f32 = 8.0;
 /// Icons or a box held this close to an edge go to the next page ...
@@ -430,7 +430,7 @@ impl App {
     pub fn paint_page_edge(&self, dc: &Dc) -> r::R<()> {
         let Some((dir, since)) = self.pages.edge else { return Ok(()) };
         let k = (since.elapsed().as_secs_f32() / EDGE_HOLD_S).min(1.0);
-        let e = ease_out((since.elapsed().as_secs_f32() / 0.15).min(1.0));
+        let e = ease_out((since.elapsed().as_secs_f32() / FADE_S).min(1.0));
         let x_edge = if dir < 0.0 { self.work.x } else { self.work.right() };
         // The arrow (or +) on a round button, a ring around it filling as the hold goes on.
         let c = Pt { x: if dir < 0.0 { x_edge + 36.0 } else { x_edge - 36.0 }, y: self.work.y + self.work.h / 2.0 };

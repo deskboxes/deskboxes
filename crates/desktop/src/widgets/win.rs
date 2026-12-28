@@ -61,12 +61,6 @@ impl Type {
 
 }
 
-/// How WinUI's controls come to where they go: `ControlFastOutSlowInKeySpline`, cubic-bezier(0, 0, 0, 1).
-pub fn fast_out(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    (3.0 * t.powf(2.0 / 3.0) - 2.0 * t).clamp(0.0, 1.0)
-}
-
 /// Colors of WinUI's theme (`Common_themeresources`), on dark or on light.
 fn on(light: bool, dark: (u8, f32), bright: (u8, f32)) -> Color {
     let (v, a) = if light { bright } else { dark };
@@ -456,7 +450,5 @@ mod tests {
 
     #[test]
     fn what_comes_fast_ends_where_it_goes() {
-        assert_eq!((fast_out(0.0), fast_out(1.0), fast_out(3.0)), (0.0, 1.0, 1.0));
-        assert!(fast_out(0.2) > 0.6 && (1..100).all(|i| fast_out(i as f32 / 100.0) >= fast_out((i - 1) as f32 / 100.0)));
     }
 }

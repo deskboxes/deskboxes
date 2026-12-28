@@ -168,18 +168,20 @@ pub const LAYOUT_NAME: &str = "desktop";
 /// Hover highlights fading in, s.
 pub const HOVER_FADE_S: f32 = deskboxes_core::select::FADE_IN_S;
 /// A box gliding to where it was scrolled, s.
-pub const SCROLL_S: f32 = 0.16;
+pub const SCROLL_S: f32 = crate::pace::NORMAL;
 /// A title's tabs making room for its buttons (and taking it back), s.
-pub(crate) const HDR_ROOM_S: f32 = 0.16;
+pub(crate) const HDR_ROOM_S: f32 = crate::pace::NORMAL;
 /// A new tab growing in, s.
-const TAB_GROW_S: f32 = 0.18;
-/// Tooltip fade-in, s.
-/// (WinUI's `FadeInThemeAnimation`; gone again in less.)
-pub const TIP_FADE_S: f32 = 0.25;
-pub const TIP_OUT_S: f32 = 0.12;
+const TAB_GROW_S: f32 = crate::pace::NORMAL;
+/// Tooltip fade-in, s. (WinUI's quarter of a second felt slow, after the wait.)
+pub const TIP_FADE_S: f32 = crate::pace::QUICK;
+pub const TIP_OUT_S: f32 = crate::pace::QUICK;
+/// How long the pointer rests before a tooltip comes (ms), and the next one while one is or was just there.
+const TIP_WAIT_MS: u32 = 300;
+const TIP_NEXT_MS: u32 = 60;
 /// The private shapes settle over 225 ms. Real content is gone after 90 ms.
-const PRIVACY_S: f32 = 0.225;
-const PRIVATE_AT: f32 = 0.4;
+const PRIVACY_S: f32 = crate::pace::LARGE;
+const PRIVATE_AT: f32 = 0.36;
 
 struct PrivacyFade {
     phase: f32,
@@ -206,15 +208,15 @@ pub(crate) fn privacy_weights(phase: f32) -> (f32, f32) {
 /// TrackMouseEvent's notification (winuser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Roll-up / roll-down animation length, s.
-const ROLL_ANIM_S: f32 = 0.16;
+const ROLL_ANIM_S: f32 = crate::pace::NORMAL;
 /// Icons stepping aside for a box (and back), s.
-pub const GLIDE_S: f32 = 0.18;
+pub const GLIDE_S: f32 = crate::pace::NORMAL;
 /// A deleted icon shrinking and fading out, s.
-pub const VANISH_S: f32 = 0.22;
+pub const VANISH_S: f32 = crate::pace::NORMAL;
 /// A new icon (a file made, a delete undone) growing and fading in, s.
-pub const APPEAR_S: f32 = 0.22;
+pub const APPEAR_S: f32 = crate::pace::NORMAL;
 /// A resized box (or widget) gliding to its next size, s.
-pub const SIZE_GLIDE_S: f32 = 0.14;
+pub const SIZE_GLIDE_S: f32 = crate::pace::NORMAL;
 
 /// An icon that has just disappeared from the desktop (deleted, moved away), drawn fading out.
 pub struct Vanish {
@@ -245,9 +247,9 @@ fn roll_prep_bottom(title: f32, bounds: Rect, height: f32, open: f32, row_h: f32
 }
 
 /// A tab opening: its icons fade in, and the line under it grows, s.
-pub const TAB_ANIM_S: f32 = 0.16;
+pub const TAB_ANIM_S: f32 = crate::pace::NORMAL;
 /// The box background crossfading to another tab's color, s.
-pub const TAB_COLOR_S: f32 = 0.22;
+pub const TAB_COLOR_S: f32 = crate::pace::NORMAL;
 /// A hover prefetch: once the pointer has stood on an item this long (ms), or been on it so long at
 /// all. (One only passing over builds nothing: each is a tenth of a second of the shell's work.)
 const HOVER_STILL_MS: u32 = 40;
@@ -976,6 +978,9 @@ pub struct App {
     /// Tabs on their way to other places in box `.0`'s title: where each (by its id) was, since when.
     tab_slide: Option<(u32, Vec<(u32, f32)>, Instant)>,
     pub vanishing: Vec<Vanish>,
+    /// Boxes fading out (as they were), and those fading in, since when.
+    pub box_gone: Vec<(BoxModel, Instant)>,
+    pub box_new: Vec<(u32, Instant)>,
     /// Icons that have just appeared (see `APPEAR_S`), since when.
     pub appearing: FastMap<ItemKey, Instant>,
     /// What is dragged over the desktop, how it eases onto lines, and the lines it is on.
@@ -1975,6 +1980,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         tip_out: None,
         tab_slide: None,
         vanishing: vec![],
+        box_gone: vec![],
+        box_new: vec![],
         appearing: Default::default(),
         moving: Default::default(),
         size_glide: None,
@@ -3432,6 +3439,7 @@ impl App {
             || self.scroll_animating()
             || self.bars_animating()
             || !self.vanishing.is_empty()
+            || !(self.box_gone.is_empty() && self.box_new.is_empty() && self.wid.gone.is_empty())
             || self.widgets_moving_together()
     }
 
@@ -3786,6 +3794,12 @@ impl App {
         }
         // Title-button tooltips too (a click, the wheel): until the pointer moves to another one.
         self.close_tips(true, true);
+    }
+
+    /// How long to wait for the next tooltip.
+    fn tip_wait(&self) -> u32 {
+        let there = self.tip.is_some() || self.btn_tip.is_some() || self.tip_out.as_ref().is_some_and(|t| t.4.elapsed().as_millis() < 500);
+        if there { TIP_NEXT_MS } else { TIP_WAIT_MS }
     }
 
     /// The tooltip shown fades out: an icon's, a button's.
@@ -4371,7 +4385,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.msg_hwnd), T_BTNTIP);
             if btn.is_some() {
-                SetTimer(Some(self.msg_hwnd), T_BTNTIP, GetDoubleClickTime().clamp(200, 1500), None);
+                SetTimer(Some(self.msg_hwnd), T_BTNTIP, self.tip_wait(), None);
             }
         }
         crate::anim::set(true);
@@ -4458,7 +4472,7 @@ impl App {
         self.close_tips(false, true);
         unsafe {
             if on {
-                SetTimer(Some(self.msg_hwnd), T_BTNTIP, GetDoubleClickTime().clamp(200, 1500) + 300, None);
+                SetTimer(Some(self.msg_hwnd), T_BTNTIP, self.tip_wait(), None);
             } else {
                 let _ = KillTimer(Some(self.msg_hwnd), T_BTNTIP);
             }
@@ -4466,10 +4480,9 @@ impl App {
     }
 
     fn btn_tip_due(&mut self) {
-        // An icon in a widget.
-        let over = self.widget_hovered().and_then(|(id, part)| self.widget_tip(id, part));
-        if let Some(text) = over.filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.widget_held()) {
-            self.btn_tip = Some((text.to_string(), self.cursor_dip(), Instant::now()));
+        // An icon in a widget, or a name there that is cut off.
+        if let Some(text) = self.wid.tip.clone().filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.widget_held()) {
+            self.btn_tip = Some((text, self.cursor_dip(), Instant::now()));
             self.invalidate();
             return;
         }
@@ -4753,9 +4766,41 @@ impl App {
         }
         layout::evict_from_boxes(&mut self.layout, &self.grid);
         if self.layout != before {
+            self.note_comings(&before);
             self.hist.record(before, &self.layout);
             self.layout_changed();
         }
+    }
+
+    /// Boxes and widgets that came with a change, or went: they fade in and out, undone and redone too. (Not what only
+    /// went elsewhere: a box into a group or out of it, a widget into the sidebar.)
+    fn note_comings(&mut self, before: &MonitorLayout) {
+        self.tasks_moved(before);
+        if !crate::pages::windows_animates() || before.page != self.layout.page || !matches!(self.drag, Drag::None) || !self.scanned_once {
+            return;
+        }
+        let now = Instant::now();
+        let tab_in = |l: &MonitorLayout, b: &BoxModel| b.tabs.iter().any(|t| l.boxes.iter().any(|x| x.tabs.iter().any(|y| y.id == t.id)));
+        let mut gone: Vec<BoxModel> = before.boxes.iter().filter(|b| self.box_by_id(b.id).is_none() && !tab_in(&self.layout, b)).cloned().collect();
+        // (Their icons are on the desktop already.)
+        gone.iter_mut().flat_map(|b| &mut b.tabs).for_each(|t| t.items.clear());
+        self.box_gone.extend(gone.into_iter().map(|b| (b, now)));
+        let new: Vec<u32> = self.layout.boxes.iter().filter(|b| before.boxes.iter().all(|x| x.id != b.id) && !tab_in(before, b)).map(|b| b.id).collect();
+        self.box_new.extend(new.into_iter().map(|id| (id, now)));
+        let gone: Vec<_> = before.widgets.iter().filter(|w| self.widget_by_id(w.id).is_none()).cloned().collect();
+        self.wid.gone.extend(gone.into_iter().filter(|w| crate::widgets::on(w, "anim", true)).map(|w| (w, now)));
+        let new: Vec<u32> = self.layout.widgets.iter().filter(|w| before.widgets.iter().chain(&before.sidebar.widgets).all(|x| x.id != w.id)).map(|w| w.id).collect();
+        for id in new {
+            self.widget_appears(id);
+        }
+        if !self.box_gone.is_empty() || !self.box_new.is_empty() || !self.wid.gone.is_empty() {
+            crate::anim::set(true);
+        }
+    }
+
+    /// How much there is of box `id` as it comes (0..1).
+    pub fn box_come(&self, id: u32) -> f32 {
+        self.box_new.iter().find(|n| n.0 == id).map_or(1.0, |n| ease_out(n.1.elapsed().as_secs_f32() / crate::pace::NORMAL))
     }
 
     /// Tell the layout which boxes roll up (`RollCtx`): loose icons may sit in their roll-down
@@ -4930,6 +4975,10 @@ impl App {
     pub fn vanish_animating(&mut self) -> bool {
         self.vanishing.retain(|v| v.t0.elapsed().as_secs_f32() < VANISH_S);
         self.appearing.retain(|_, t0| t0.elapsed().as_secs_f32() < APPEAR_S);
+        let on = |t0: &Instant| t0.elapsed().as_secs_f32() < crate::pace::NORMAL;
+        self.box_gone.retain(|(_, t0)| on(t0));
+        self.box_new.retain(|(_, t0)| on(t0));
+        self.wid.gone.retain(|(_, t0)| on(t0));
         !self.vanishing.is_empty() || !self.appearing.is_empty()
     }
 
@@ -8723,7 +8772,7 @@ impl App {
             }
             if ft.is_some() {
                 unsafe {
-                    SetTimer(Some(self.msg_hwnd), T_BTNTIP, GetDoubleClickTime().clamp(200, 1500) + 300, None);
+                    SetTimer(Some(self.msg_hwnd), T_BTNTIP, self.tip_wait(), None);
                 }
             }
         }
@@ -9018,8 +9067,7 @@ impl App {
                             }
                         }
                         if h.is_some() {
-                            // Windows' tooltip delay (the double-click time, 500 ms by default).
-                            SetTimer(Some(self.msg_hwnd), T_TIP, GetDoubleClickTime().clamp(200, 1500), None);
+                            SetTimer(Some(self.msg_hwnd), T_TIP, self.tip_wait(), None);
                         }
                     }
                     self.hover = h;
@@ -11650,7 +11698,7 @@ mod privacy_tests {
         let start = Instant::now();
         let mut fade = PrivacyFade { phase: 0.0, last: start };
         assert_eq!(privacy_weights(fade.phase), (1.0, 0.0));
-        for ms in 1..=230 {
+        for ms in 1..=255 {
             fade.step(start + Duration::from_millis(ms), true);
             let (name, bar) = privacy_weights(fade.phase);
             assert!(name + bar > 0.65);

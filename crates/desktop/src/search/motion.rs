@@ -6,7 +6,7 @@ use deskboxes_core::{BoxModel, ItemKey, Rect};
 use std::collections::HashMap;
 use std::time::Instant;
 
-pub(crate) const CHANGE_S: f32 = 0.21;
+pub(crate) const CHANGE_S: f32 = crate::pace::NORMAL;
 
 pub(super) struct Motion {
     start: Instant,
@@ -31,8 +31,7 @@ fn progress(seconds: f32) -> f32 {
 
 /// How far the icons are on their way, `t` of the time in.
 pub(crate) fn shown(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    crate::app::ease_out(t)
 }
 
 impl BoxPose {
@@ -131,10 +130,10 @@ mod tests {
     #[test]
     fn hidden_items_fade_and_reverse_from_the_last_frame() {
         let half = progress(CHANGE_S / 2.0);
-        assert_eq!(half, 0.5);
+        assert_eq!(half, 0.875);
         let gone = mix(0.0, 1.0, half);
         assert_eq!(mix(gone, 0.0, progress(0.0)), gone);
-        assert_eq!(mix(gone, 0.0, half), 0.25);
+        assert!((mix(gone, 0.0, half) - 0.875 * 0.125).abs() < 1e-6);
         assert_eq!(mix(gone, 0.0, progress(CHANGE_S + 1.0)), 0.0);
     }
 

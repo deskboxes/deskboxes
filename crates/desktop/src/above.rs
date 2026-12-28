@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const HK_ABOVE: i32 = 0x4442;
 /// Dimming in, s.
-const DIM_S: f32 = 0.15;
+const DIM_S: f32 = crate::pace::NORMAL;
 /// How long the pointer rests in the corner before the boxes come up, ms.
 const CORNER_MS: u128 = 250;
 

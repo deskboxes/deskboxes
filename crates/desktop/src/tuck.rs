@@ -8,7 +8,7 @@ use deskboxes_core::*;
 use std::time::Instant;
 
 /// Fading away or back, s.
-const TUCK_S: f32 = 0.25;
+const TUCK_S: f32 = crate::pace::LARGE;
 
 impl App {
     /// Whether this box (None: the desktop icons) is hidden now, so the pointer goes through it.

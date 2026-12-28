@@ -850,7 +850,7 @@ fn eject_rect(row: Rect) -> Rect {
 
 /// How long the outputs take to show (and to give way again), and a thumb to be held or let go
 /// (WinUI's `ControlNormalAnimationDuration`).
-const OPEN_S: f32 = 0.25;
+const OPEN_S: f32 = crate::pace::NORMAL;
 
 impl App {
     fn control_plan(&self, id: u32, rc: Rect) -> Plan {
@@ -1006,7 +1006,7 @@ impl App {
     pub(super) fn paint_controls(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let plan = self.control_plan(w.id, rc);
         let (small, open) = (Plan::small(rc), plan.row <= 0.0);
-        let e = win::fast_out(self.anim_t(w.id, "outputs"));
+        let e = crate::app::ease_out(self.anim_t(w.id, "outputs"));
         // (As the pages of Windows' own panel: what was there is gone, what comes rises a little.)
         self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, 0.0, 8.0, || {
             if open {
@@ -1057,7 +1057,7 @@ impl App {
         let Some(pct) = state.percent(slider) else { return Ok(()) };
         let at = plan.slider(slider as usize);
         let down = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.part == Some(Part::Slider(slider)));
-        let e = if state.held == Some((w.id, slider)) { win::fast_out(self.anim_t(w.id, "thumb")) } else { 1.0 };
+        let e = if state.held == Some((w.id, slider)) { crate::app::ease_out(self.anim_t(w.id, "thumb")) } else { 1.0 };
         self.win_slider(dc, at, f32::from(pct) / 100.0, self.widget_hot(w.id, Part::Slider(slider)), if down { e } else { 1.0 - e }, look)?;
         if !Plan::small(plan.rc) {
             self.win_text(dc, &format!("{pct}%"), win::Type::Caption, plan.rc.w - EDGE, at.y + at.h / 2.0, 1.0, 40.0, look.fg2)?;

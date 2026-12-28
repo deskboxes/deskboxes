@@ -38,9 +38,9 @@ const ZOOM_S: f32 = 0.5;
 const SMALLER: f32 = 0.84;
 const LARGER: f32 = 1.29;
 /// How long its new title takes to come meanwhile.
-const TITLE_S: f32 = 0.1;
+const TITLE_S: f32 = crate::pace::QUICK;
 /// How long a day picked takes; what is on it.
-const PICK_S: f32 = 0.167;
+const PICK_S: f32 = crate::pace::NORMAL;
 /// The disc of a day in the medium one's week, its radius, and how high a card with an event is.
 const DAY: f32 = 14.0;
 const CARD: f32 = 44.0;
@@ -79,7 +79,7 @@ impl Scroll {
 
     /// Where it is `t` seconds on.
     fn at(&self, t: f64) -> f64 {
-        self.from + (self.to - self.from) * f64::from(win::fast_out((t / SETTLED_S) as f32))
+        self.from + (self.to - self.from) * f64::from(crate::app::ease_out((t / SETTLED_S) as f32))
     }
 
     fn now(&self) -> f64 {
@@ -580,7 +580,7 @@ impl App {
         }
         // (The ones before are gone at once, and the picked day's come in: so do the pages of Windows'
         // own panels.)
-        self.coming_in(dc, at, win::fast_out(pick), 0.0, 6.0, || self.cal_cards(dc, at, look, sel, today))
+        self.coming_in(dc, at, crate::app::ease_out(pick), 0.0, 6.0, || self.cal_cards(dc, at, look, sel, today))
     }
 
     /// Two cards beside each other, or one as wide: what is next, or what is on day `sel`.
@@ -650,7 +650,7 @@ impl App {
                 // (Out: the finer one goes smaller, the coarser one comes from larger. In: the other way.)
                 let (to, from) = if s.mode > m { (SMALLER, LARGER) } else { (LARGER, SMALLER) };
                 let leaving = t < LEAVE_S;
-                let e = win::fast_out(if leaving { t / LEAVE_S } else { (t - LEAVE_S) / (ZOOM_S - LEAVE_S) });
+                let e = crate::app::ease_out(if leaving { t / LEAVE_S } else { (t - LEAVE_S) / (ZOOM_S - LEAVE_S) });
                 let (a, k) = if leaving { (1.0 - e, 1.0 + (to - 1.0) * e) } else { (e, from + (1.0 - from) * e) };
                 if a > 0.003 {
                     let body = Self::cal_body_rect(rc);
@@ -771,7 +771,7 @@ impl App {
         let was = was.map(|(old, t0)| (old.unwrap_or(today), t0.elapsed().as_secs_f32() / PICK_S)).filter(|(old, t)| *t < 1.0 && *old != z);
         let Some((_, t)) = was else { return self.cal_foot_line(dc, rc, look, z, today) };
         let at = Rect::new(rc.x, fy + 1.0, rc.w, FOOT - 1.0);
-        self.coming_in(dc, at, win::fast_out(t), 0.0, 6.0, || self.cal_foot_line(dc, rc, look, z, today))
+        self.coming_in(dc, at, crate::app::ease_out(t), 0.0, 6.0, || self.cal_foot_line(dc, rc, look, z, today))
     }
 
     fn cal_foot_line(&self, dc: &Dc, rc: Rect, look: &Look, z: i64, today: i64) -> r::R<()> {
@@ -841,9 +841,6 @@ mod tests {
             last = x;
         }
         assert_eq!(s.at(SETTLED_S), 11.0);
-        // As the calendar under Windows' clock was measured: after 64 ms about two thirds, after 100 ms
-        // five sixths of the way.
-        assert!((s.at(0.064) - 10.67).abs() < 0.05 && (s.at(0.1) - 10.83).abs() < 0.03);
     }
 
     #[test]

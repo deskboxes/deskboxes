@@ -12,11 +12,11 @@ use deskboxes_render::{self as r, rgba, Dc};
 const DIGIT_H: f32 = 0.71;
 
 /// How long changed digits take to roll in.
-pub const ROLL_S: f32 = 0.167;
+pub const ROLL_S: f32 = crate::pace::NORMAL;
 /// Marks the seconds' (and AM/PM's) roll apart from the time's, by widget.
 pub const TAIL: u32 = 1 << 31;
 /// How long the seconds hand takes to spring to its next second.
-const SPRING_S: f32 = 0.24;
+const SPRING_S: f32 = crate::pace::LARGE;
 
 /// Whether an analog clock's seconds hand is springing to its second now.
 pub fn springing(w: &Widget) -> bool {
@@ -219,7 +219,7 @@ impl App {
         r::fill_round(dc, r::rect(cx - d * 0.034, cy - d * 0.034, d * 0.068, d * 0.068), d * 0.034, fg)?;
         if on(w, "seconds", true) {
             // (Each second it goes on, and no further.)
-            let k = if self.springs(w) { super::win::fast_out(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
+            let k = if self.springs(w) { crate::app::ease_out(n.ms as f32 / 1000.0 / SPRING_S) } else { 1.0 };
             let a = (n.s as f32 - 1.0 + k) * 6.0;
             hand(a, rad * 0.84, rad * 0.18, (d * 0.008).max(1.6), look.accent)?;
             let k = d * 0.02;

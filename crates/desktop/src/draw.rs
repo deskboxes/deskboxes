@@ -1211,7 +1211,8 @@ impl App {
         }
         // Boxes, in z-order.
         for b in self.boxes_in_z_order() {
-            let ba = self.tuck_alpha(Some(b)) * (1.0 - self.search_box_gone(b));
+            let come = self.box_come(b.id);
+            let ba = self.tuck_alpha(Some(b)) * (1.0 - self.search_box_gone(b)) * come;
             if ba <= 0.002 {
                 continue;
             }
@@ -1222,9 +1223,19 @@ impl App {
             if ba < 0.998 {
                 r::push_layer(dc, all, ba)?;
             }
-            self.paint_box(dc, b)?;
+            self.paint_coming(dc, b, come)?;
             if ba < 0.998 {
                 r::pop_layer(dc);
+            }
+        }
+        // (Those removed, on their way out.)
+        for (b, t0) in &self.box_gone {
+            let left = 1.0 - ease_out(t0.elapsed().as_secs_f32() / crate::pace::NORMAL);
+            if left > 0.002 {
+                r::push_layer(dc, all, left)?;
+                let res = self.paint_coming(dc, b, left);
+                r::pop_layer(dc);
+                res?;
             }
         }
         if !current {
@@ -1762,6 +1773,15 @@ impl App {
 
     /// A box. On its way into the wallpaper or out of it, its two looks one over the other: whole ones, so
     /// that nothing between them (a gray, letters that turn dark) ever shows.
+    /// A box as it comes or goes (`e` of it there): from a little smaller, as widgets do.
+    fn paint_coming(&self, dc: &Dc, b: &BoxModel, e: f32) -> r::R<()> {
+        if e >= 0.998 {
+            return self.paint_box(dc, b);
+        }
+        let (at, k) = (self.box_body(b), 0.95 + 0.05 * e);
+        crate::widgets::gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_box(dc, b))
+    }
+
     fn paint_box(&self, dc: &Dc, b: &BoxModel) -> r::R<()> {
         let w = self.box_blend(b).weight();
         if w <= 0.002 || w >= 0.998 {

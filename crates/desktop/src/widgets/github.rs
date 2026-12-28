@@ -485,7 +485,7 @@ impl App {
             Part::Setup => self.widget_customize(w.id),
             Part::Tool(0) => {
                 if self.moves(w) {
-                    self.anim_start(w.id, "refresh", 0.333);
+                    self.anim_start(w.id, "refresh", crate::pace::SCREEN);
                 }
                 self.wid.github.next = None;
                 self.widget_tick();

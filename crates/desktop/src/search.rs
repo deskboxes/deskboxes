@@ -34,11 +34,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub use deskboxes_core::find::fold;
 
 /// Width change of the pill when it opens or closes, s.
-const PILL_ANIM_S: f32 = 0.16;
+const PILL_ANIM_S: f32 = crate::pace::NORMAL;
 /// The pill's fade between quiet and full, s.
-const PILL_FADE_S: f32 = 0.12;
+const PILL_FADE_S: f32 = crate::pace::QUICK;
 /// Non-matching icons fading out, s.
-const DIM_S: f32 = 0.15;
+const DIM_S: f32 = crate::pace::NORMAL;
 /// Its height at the usual size, a text box's of Windows (Settings › Search › Size: 28, 32, 40).
 const PILL_H: f32 = 32.0;
 const PILL_IDLE_W: f32 = 220.0;
@@ -59,10 +59,10 @@ const DIM_ALPHA: f32 = 0.22;
 /// How much the quiet field shows.
 const IDLE_ALPHA: f32 = 1.0;
 /// The panel sliding out of the field (and back), s; "Hide the others" fading, s.
-const PANEL_S: f32 = 0.25;
-const HIDE_S: f32 = 0.16;
+const PANEL_S: f32 = crate::pace::LARGE;
+const HIDE_S: f32 = crate::pace::NORMAL;
 /// The line under a chosen filter growing, s.
-const FILTER_S: f32 = 0.25;
+const FILTER_S: f32 = crate::pace::NORMAL;
 const PANEL_GAP: f32 = 8.0;
 // The list of what was found, as a flyout of WinUI's with its controls in it, line in and all.
 /// Its corners (`OverlayCornerRadius`), the most they are rounded, and the room above its head.
@@ -2279,7 +2279,7 @@ impl App {
         let Some(pl) = self.panel_layout() else { return Ok(()) };
         // Sliding out of the field, as a flyout of Windows' does: quick at first, then coming to rest.
         let gone = (self.search.panel_t.elapsed().as_secs_f32() / PANEL_S).min(1.0);
-        let way = if self.search.panel { 1.0 - crate::widgets::win::fast_out(gone) } else { crate::widgets::win::fast_out(gone) };
+        let way = if self.search.panel { 1.0 - crate::app::ease_out(gone) } else { crate::app::ease_out(gone) };
         let dy = way * 24.0 * if self.search_on_top() { -1.0 } else { 1.0 };
         let o = |x: Rect| x.offset(0.0, dy);
         // (In the field's look: Settings › Search › Look.)
@@ -2349,7 +2349,7 @@ impl App {
             self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, hot(PanelCtl::Toggle), look)?;
         }
         // Type filters.
-        let grown = crate::widgets::win::fast_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);
+        let grown = crate::app::ease_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);
         for (cat, text, cr) in &pl.chips {
             self.win_pill(dc, text, o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat, grown, look)?;
         }

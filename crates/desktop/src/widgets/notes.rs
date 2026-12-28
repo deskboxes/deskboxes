@@ -47,7 +47,7 @@ pub(super) fn ink_color(ink: Ink, light: bool) -> Color {
 const PAD: f32 = EDGE;
 /// A note's text begins this far under its header.
 pub(super) const NOTE_TOP: f32 = 8.0;
-const CHANGE_S: f32 = 0.24;
+const CHANGE_S: f32 = crate::pace::NORMAL;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Count {
@@ -163,7 +163,7 @@ impl App {
             r::stroke_round(dc, r::rect(cx - half + 0.5, cy - half + 0.5, side - 1.0, side - 1.0), corner - 0.5, ring, 1.0)?;
         }
         if amount > 0.0 {
-            let k = 0.5 + 0.5 * win::fast_out(amount);
+            let k = 0.5 + 0.5 * crate::app::ease_out(amount);
             let h = half * k;
             r::fill_round(dc, r::rect(cx - h, cy - h, 2.0 * h, 2.0 * h), corner * k, alpha(look.accent, amount * (1.0 - 0.1 * hot)))?;
             let s = side / 17.0 * k;
@@ -800,9 +800,10 @@ impl App {
         super::motion::list_stops(std::iter::repeat_n(row_h(w), self.todo_shown(id).len() + usize::from(adds)), self.todo_view(w).h)
     }
 
-    /// Whether there is a row for a new task under the others: while one is typed, and in an empty list.
+    /// Whether there is a row for a new task under the others: while one is typed. (Not in an empty list, too: the
+    /// plus is there, and two buttons did the same.)
     fn todo_adds(&self, id: u32) -> bool {
-        self.editing(id) == Some(EditWhat::Task(None)) || self.todo_shown(id).is_empty()
+        self.editing(id) == Some(EditWhat::Task(None))
     }
 
     /// How far its rows scroll.
@@ -842,9 +843,38 @@ impl App {
         let all = self.todo_order(w.id).into_iter().map(Some).chain(self.todo_adds(w.id).then_some(None));
         all.enumerate().map(|(k, i)| {
             let shift = drag.filter(|(slot, _)| i.is_some() && *slot != k)
-                .map_or(0.0, |(slot, gap)| gap_offset(k, slot, gap));
+                .map_or(0.0, |(slot, gap)| gap_offset(k, slot, gap))
+                + i.and_then(|i| self.task_from(w, i)).map_or(0.0, |(from, left)| (from as f32 - k as f32) * left);
             (HEADER + (k as f32 + shift) * rh - off, i)
         }).filter(|(y, _)| y + rh > view.y + 0.01 && *y < view.bottom() - 0.01).collect()
+    }
+
+    /// Where task `i` was before others came or went (its place in the list), and how much of the way is left.
+    fn task_from(&self, w: &Widget, i: usize) -> Option<(usize, f32)> {
+        let t = self.anim_t(w.id, "tasks");
+        let was = self.wid.tasks_was.get(&w.id).filter(|_| t < 1.0)?;
+        let texts: Vec<&str> = task_lines(w.opt("items")).map(|l| l.1).collect();
+        // (Of several with the same words, each its own.)
+        let nth = texts[..i].iter().filter(|x| *x == texts.get(i).unwrap_or(&"")).count();
+        let from = was.iter().enumerate().filter(|(_, x)| x == texts.get(i).unwrap_or(&"")).nth(nth)?.0;
+        Some((from, 1.0 - crate::app::ease_out(t)))
+    }
+
+    /// Tasks came or went: the others go to their new places. (One only written differently has its place.)
+    pub(crate) fn tasks_moved(&mut self, before: &deskboxes_core::MonitorLayout) {
+        let shown = |w: &Widget| -> Vec<String> {
+            let hide = on(w, "hidedone", false);
+            task_lines(w.opt("items")).filter(|(d, _)| !(hide && *d)).map(|l| l.1.to_string()).collect()
+        };
+        let all = |l: &deskboxes_core::MonitorLayout| l.widgets.iter().chain(&l.sidebar.widgets).filter(|w| w.kind == "todo").map(|w| (w.id, self.moves(w), shown(w))).collect::<Vec<_>>();
+        let (was, is) = (all(before), all(&self.layout));
+        for (id, moves, now) in is {
+            let Some((_, _, then)) = was.iter().find(|w| w.0 == id) else { continue };
+            if moves && then.len() != now.len() && !then.is_empty() {
+                self.wid.tasks_was.insert(id, then.clone());
+                self.anim_start(id, "tasks", CHANGE_S);
+            }
+        }
     }
 
     pub(super) fn todo_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
@@ -904,12 +934,15 @@ impl App {
             }
             right -= self.win_width(&label, Type::Caption) + 8.0;
         }
-        self.win_button(dc, add, &icons::ADD, if self.widget_hot(w.id, Part::Setup) > 0.0 && !self.todo_adds(w.id) { self.widget_hot(w.id, Part::Setup) } else { 0.0 }, false, look)?;
+        self.win_button(dc, add, &icons::ADD, if self.todo_adds(w.id) { 0.0 } else { self.widget_hot(w.id, Part::Setup) }, false, look)?;
         self.win_header(dc, &icons::TASKS, title, right, look)?;
         let rh = row_h(w);
         let editing = self.editing(w.id);
         let sh = self.shapes()?;
         let rows = self.todo_rows(w);
+        if rows.is_empty() && self.todo_shown(w.id).is_empty() {
+            return self.widget_empty(dc, &icons::TASKS, "wTodoNone", rc, look);
+        }
         // A dragged task: its place is left open, and it is drawn last, where the pointer has it.
         let dragged = self.todo_dragged(w.id).cloned();
         let (view, max) = (self.todo_view(w), self.todo_max(w.id));

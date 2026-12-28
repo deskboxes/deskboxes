@@ -136,9 +136,9 @@ impl Default for BandSettings {
 }
 
 /// A mark fading in, s.
-pub const FADE_IN_S: f32 = 0.12;
+pub const FADE_IN_S: f32 = 0.083;
 /// A mark fading out, s.
-pub const FADE_OUT_S: f32 = 0.20;
+pub const FADE_OUT_S: f32 = 0.167;
 
 /// A level (0..1) on its way to another; turned around midway, it goes on from where it is.
 #[derive(Clone, Copy, Debug)]

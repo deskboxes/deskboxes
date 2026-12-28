@@ -545,6 +545,18 @@ impl Dc {
         &self.d2d
     }
 
+    /// How what is drawn now is moved.
+    pub fn at(&self) -> Matrix3x2 {
+        match &self.rec {
+            Some(rec) => rec.borrow().at.xf,
+            None => {
+                let mut m = Matrix3x2::identity();
+                unsafe { self.d2d.GetTransform(&mut m) };
+                m
+            }
+        }
+    }
+
     /// What `f` draws is a part of the list by itself, which can be made again alone
     /// (`Surface::redo`).
     pub fn part<T>(&self, key: u64, f: impl FnOnce() -> T) -> T {

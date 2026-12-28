@@ -58,7 +58,7 @@ pub const T_WIDGET: usize = 62;
 pub const KINDS: [&str; 15] = ["bluetooth", "clock", "calendar", "weather", "photos", "stocks", "notes", "todo", "system", "media", "ai", "controls", "clipboard", "screentime", "github"];
 
 /// How long pointing at a widget takes to show its button.
-const HOVER_S: f32 = 0.14;
+const HOVER_S: f32 = crate::pace::QUICK;
 /// The gap kept between widgets, and from the screen's edges, when one snaps to them.
 const GAP: f32 = 16.0;
 
@@ -318,6 +318,15 @@ pub struct WidState {
     focus_sources: bool,
     event_date: Option<String>,
     photo_gen: u64,
+    /// Texts that did not fit, whole, and where they are in their widget; and the widget being drawn now.
+    cut: RefCell<HashMap<u32, Vec<(Rect, String)>>>,
+    cut_in: std::cell::Cell<Option<(u32, windows_numerics::Matrix3x2)>>,
+    /// Widgets fading out, as they were, since when.
+    pub(crate) gone: Vec<(Widget, Instant)>,
+    /// Where the tasks of a list were (by their text) before some came or went.
+    tasks_was: HashMap<u32, Vec<String>>,
+    /// The tooltip of what the pointer is on.
+    pub(crate) tip: Option<String>,
     /// Short animations: when each began and how long it lasts, by widget and what moves.
     anims: RefCell<Anims>,
     /// A price that just changed: when, and whether up (by symbol).
@@ -602,7 +611,7 @@ pub(super) fn card(light: bool) -> (Color, Color) {
 }
 
 /// How long a new (or resized) widget takes to come in.
-const APPEAR_S: f32 = 0.333;
+const APPEAR_S: f32 = crate::pace::LARGE;
 
 /// Slow, then fast, then slow.
 pub fn ease_in_out(t: f32) -> f32 {
@@ -622,7 +631,7 @@ fn hex_of(st: &BoxStyle) -> String {
     st.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default()
 }
 
-fn on(w: &Widget, k: &str, default: bool) -> bool {
+pub(crate) fn on(w: &Widget, k: &str, default: bool) -> bool {
     match w.opt(k) {
         "1" | "true" => true,
         "0" | "false" => false,
@@ -1039,6 +1048,17 @@ impl App {
         for w in self.layout.widgets.iter().filter(|w| Some(w.id) != held) {
             self.paint_one(dc, w)?;
         }
+        // (Those removed, on their way out.)
+        for (w, t0) in &self.wid.gone {
+            let left = 1.0 - ease_out(t0.elapsed().as_secs_f32() / crate::pace::NORMAL);
+            let (at, k) = (self.widget_rest(w), 0.95 + 0.05 * left);
+            if left > 0.002 {
+                r::push_layer(dc, rf(at.inflate(40.0)), left)?;
+                let res = gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_widget_now(dc, w));
+                r::pop_layer(dc);
+                res?;
+            }
+        }
         Ok(())
     }
 
@@ -1094,7 +1114,7 @@ impl App {
         }
         // Coming in: from a little smaller, fading in, as Windows' own panels do.
         let at = self.widget_rect(w);
-        let k = 0.95 + 0.05 * win::fast_out(t);
+        let k = 0.95 + 0.05 * crate::app::ease_out(t);
         r::push_layer(dc, rf(at.inflate(40.0)), ease_out(t * 1.6).min(1.0))?;
         let res = gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.paint_widget_now(dc, w));
         r::pop_layer(dc);
@@ -1208,6 +1228,23 @@ impl App {
     }
 
     fn paint_kind_in(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        // (Texts too long for their place are noted from here on: `App::text`.)
+        self.wid.cut.borrow_mut().insert(w.id, vec![]);
+        self.wid.cut_in.set(Some((w.id, dc.at())));
+        let res = self.paint_kind_now(dc, w, rc, look);
+        self.wid.cut_in.set(None);
+        res
+    }
+
+    /// The whole of a text that is cut off where the pointer is.
+    fn cut_text_at(&self, id: u32, p: Pt) -> Option<String> {
+        let w = self.widget_by_id(id).filter(|w| !self.widget_hidden(w))?;
+        let (at, e) = (self.widget_rect(w), corner_inset(w));
+        let p = Pt { x: p.x - at.x - e, y: p.y - at.y - e };
+        self.wid.cut.borrow().get(&id)?.iter().find(|(r, _)| r.contains(p)).map(|(_, s)| s.clone())
+    }
+
+    fn paint_kind_now(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         if self.widget_hidden(w) {
             return self.win_empty(dc, rc, &icons::EYE_OFF, self.widget_label("wPrivateHidden"), "", look);
         }
@@ -1465,6 +1502,7 @@ impl App {
         let over = if matches!(self.drag, Drag::None) && self.menu.is_none() && self.over_widget_layer(p) { self.widget_at(p) } else { None };
         let next = over.and_then(|id| self.widget_by_id(id)).map(|w| (w.id, self.part_at(w, self.widget_rect(w), p)));
         self.set_widget_hover(next);
+        self.widget_tip_at(Some(p));
     }
 
     /// The part of a widget the pointer is on.
@@ -1476,6 +1514,7 @@ impl App {
     pub fn widget_leave(&mut self) {
         if self.wid.press.is_none() {
             self.set_widget_hover(None);
+            self.widget_tip_at(None);
         }
     }
 
@@ -1738,6 +1777,11 @@ impl App {
         let p = at.unwrap_or(Pt { x: room.right() - GAP - dw, y: room.y + GAP });
         w.rect = self.free_spot(Rect::new(p.x, p.y, dw, dh), None);
         self.put_widget(w);
+    }
+
+    /// It fades in.
+    pub(crate) fn widget_appears(&mut self, id: u32) {
+        self.anim_start(id, "appear", APPEAR_S);
     }
 
     fn put_widget(&mut self, mut w: Widget) {
@@ -2503,7 +2547,7 @@ impl App {
                             .map(|w| w.id)
                             .collect();
                         for id in ids {
-                            self.reply_animation(id, "forecast", weather::IN_S);
+                            self.reply_animation(id, "forecast", crate::pace::SCREEN);
                         }
                         self.widget_due_all(true);
                     }
@@ -2580,7 +2624,17 @@ impl App {
             }
             Got::Clipboard(gen, snapshot) => {
                 let copied = self.wid.clip.copied();
+                let ids: Vec<u32> = if crate::pages::windows_animates() { self.shown_widgets().filter(|w| w.kind == "clipboard").map(|w| w.id).collect() } else { vec![] };
+                let was: Vec<_> = ids.into_iter().map(|id| (id, self.clip_rows_now(id))).collect();
+                let order = |a: &App| a.wid.clip.order();
+                let before = order(self);
                 if !self.wid.clip.got(gen, snapshot) { return; }
+                // (One came, went or was pinned: the others move, as they do while searching.)
+                if !before.is_empty() && order(self) != before {
+                    for (id, from) in was {
+                        self.clip_rows_from(id, from);
+                    }
+                }
                 if self.wid.clip.copied() > copied {
                     self.clip_copied();
                 }

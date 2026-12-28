@@ -48,6 +48,7 @@ mod notify;
 mod panes;
 mod peek;
 mod quickpaste;
+mod pace;
 mod pages;
 mod saved;
 mod saver;

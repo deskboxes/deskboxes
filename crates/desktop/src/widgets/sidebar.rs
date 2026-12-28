@@ -40,7 +40,7 @@ const INNER: f32 = 344.0;
 const MARGIN: f32 = 8.0;
 const PAD: f32 = 16.0;
 const GAP: f32 = 16.0;
-const SLIDE_S: f32 = 0.24;
+const SLIDE_S: f32 = crate::pace::LARGE;
 /// The tab of a rolled-up one: how far it shows from the edge, how tall, how round.
 const TAB_W: f32 = 22.0;
 const TAB_H: f32 = 84.0;
@@ -48,11 +48,11 @@ const TAB_R: f32 = 12.0;
 /// How far from the screen's edge a widget carried there opens it.
 const REACH: f32 = 14.0;
 /// A widget making way, or going into its place.
-const GLIDE_S: f32 = 0.26;
+const GLIDE_S: f32 = crate::pace::NORMAL;
 /// Pointing at the handle this long opens it; pointing away this long rolls it back.
 const OPEN_MS: u64 = 140;
 const CLOSE_MS: u64 = 450;
-const HOT_S: f32 = 0.12;
+const HOT_S: f32 = crate::pace::QUICK;
 /// How far a notch of the wheel scrolls it (half a small widget).
 const NOTCH: f32 = 90.0;
 /// The wheel turned again this soon keeps scrolling what it scrolled.
