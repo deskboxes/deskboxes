@@ -16,6 +16,11 @@ const COLUMNS: usize = 6;
 /// Where the forecast starts, and how high the hours are.
 const TOP: f32 = 80.0;
 const STRIP: f32 = 78.0;
+/// The same on a card: 12 from what is on it to each of its edges.
+const STRIP_CARD: f32 = STRIP + 2.0 * PAD;
+const PAD: f32 = 4.0;
+/// Over the first and under the last day on their card.
+const DAYS_PAD: f32 = 5.0;
 /// Between two cards.
 const GAP: f32 = 4.0;
 /// How many days there are under the hours, or alone.
@@ -47,7 +52,7 @@ fn column(strip: Rect, i: usize) -> f32 {
 
 /// The card with the days, on a widget `high`: under the hours, or alone.
 fn days_card(wide: f32, high: f32, alone: bool) -> Rect {
-    let top = if alone { TOP } else { TOP + STRIP + GAP };
+    let top = if alone { TOP } else { TOP + STRIP_CARD + GAP };
     Rect::new(EDGE, top, wide - 2.0 * EDGE, high - EDGE - top)
 }
 
@@ -109,7 +114,7 @@ impl App {
         // (The large one has the days anyway: "Daily" is the whole week there, without the hours.)
         let week = large && what == "daily";
         if !week {
-            let strip = Rect::new(EDGE, TOP, room, STRIP);
+            let strip = Rect::new(EDGE, TOP, room, if large { STRIP_CARD } else { STRIP });
             self.coming_in(dc, strip, come(0.12), 0.0, 8.0, || {
                 // (The medium one has no card: with one the forecast was half of it.)
                 if large {
@@ -125,9 +130,9 @@ impl App {
         let card = days_card(rc.w, rc.h, week);
         self.coming_in(dc, card, come(if week { 0.12 } else { 0.24 }), 0.0, 8.0, || {
             self.win_card(dc, card, 0.0, look)?;
-            let high = (card.h - 8.0) / days.len().max(1) as f32;
+            let high = (card.h - 2.0 * DAYS_PAD) / days.len().max(1) as f32;
             for (i, d) in days.iter().enumerate() {
-                self.weather_day(dc, days, i, d, Rect::new(card.x, card.y + 4.0 + i as f32 * high, card.w, high), look)?;
+                self.weather_day(dc, days, i, d, Rect::new(card.x, card.y + DAYS_PAD + i as f32 * high, card.w, high), look)?;
             }
             Ok(())
         })
@@ -149,7 +154,7 @@ impl App {
         };
         let wide = strip.w / COLUMNS as f32;
         for (i, c) in columns.iter().take(COLUMNS).enumerate() {
-            let (cx, y) = (column(strip, i), strip.y);
+            let (cx, y) = (column(strip, i), strip.y + if card { PAD } else { 0.0 });
             self.win_text(dc, &c.over, Type::Caption, cx, y + 12.0, 0.5, wide, look.fg2)?;
             self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, y + 31.0, 20.0, look)?;
             self.win_text(dc, &c.value, Type::Body, cx, y + 50.0, 0.5, wide, look.fg)?;
@@ -232,7 +237,7 @@ mod tests {
     fn the_days_have_room_for_their_rows() {
         for (count, alone) in [(DAYS.0, false), (DAYS.1, true)] {
             let card = days_card(344.0, 344.0, alone);
-            assert!((card.h - 8.0) / count as f32 >= 30.0 && card.bottom() == 344.0 - EDGE, "{count}");
+            assert!((card.h - 2.0 * DAYS_PAD) / count as f32 >= 30.0 && card.bottom() == 344.0 - EDGE, "{count}");
         }
     }
 }
