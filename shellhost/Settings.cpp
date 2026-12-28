@@ -3747,6 +3747,14 @@ namespace dbx
             x += Card(L"&#xE790;", Str(L"tint"), L"", TintBox(L"Tint" + n, o.GetNamedString(L"tint", L"").c_str(), true));
             auto blending = Card(L"&#xE81E;", Str(L"blend"), Str(multi ? L"bsBlendGroup" : L"bsBlendDesc"),
                       Combo(L"Blend" + n, o.GetNamedString(L"blend", L"").c_str(), { { L"", Str(L"blendAll") }, { L"on", Str(L"blendOn") }, { L"off", Str(L"blendOff") } }));
+            {
+                // (As all boxes, until it is changed here.)
+                auto icons = g.data.GetNamedObject(L"icons", JsonObject());
+                std::wstring_view blend = o.GetNamedString(L"blend", L"");
+                Need need(blend == L"off" || (blend.empty() && !icons.GetNamedBoolean(L"blend", false)), NeedOn(L"blend"));
+                const double all = icons.GetNamedNumber(L"blendStrength", 0.8);
+                blending += Card(L"&#xE706;", Str(L"blendStrength"), L"", Percent(L"BlendS" + n, o.GetNamedNumber(L"blendStrength", all), all, 10));
+            }
             if (!multi) x += blending;
             x += BoxLookCards(o.GetNamedObject(L"look", JsonObject()), multi);
             x += Card(L"&#xE8C8;", Str(L"bsCopyLook"), Str(L"bsCopyLookDesc"),
@@ -7265,6 +7273,8 @@ namespace dbx
                     }));
             WireColor(root, L"Tint" + n, ItemOwner(false, id), L"tint", [id](std::wstring v) { Send(L"box", id, L"tint", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"Blend" + n, [id](std::wstring v) { Send(L"box", id, L"blend", JsonValue::CreateStringValue(v)); });
+            OnSlider(root, L"BlendS" + n, [id](double v) { Send(L"box", id, L"blendStrength", JsonValue::CreateNumberValue(v / 100.0)); },
+                     [id] { Send(L"box", id, L"blendStrength", JsonValue::CreateNullValue(), false); });
             WireBoxLook(root, id);
             if (auto b = Find<muxc::Primitives::ButtonBase>(root, L"BsAll")) b.Click(Here([](auto&&, auto&&) { OpenFace(L"boxes"); }));
         }

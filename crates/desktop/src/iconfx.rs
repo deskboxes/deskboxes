@@ -18,13 +18,67 @@ use std::time::Instant;
 /// Desktop focus changes independently of pointer highlights.
 const FOCUS_FADE_S: f32 = 0.30;
 
-/// Boxes use the same ramp as icon highlights. Loose icons read the
-/// highlight directly, including when it reverses partway through.
+/// How long a box takes to come out of the wallpaper, and to go back into it.
+const OUT_OF_WALL_S: f32 = 0.24;
+const INTO_WALL_S: f32 = 0.36;
+
+/// A level (0..1) that sets off and arrives softly. Turned around midway it goes on at the speed it has.
+#[derive(Clone, Copy, Debug)]
+struct Soft {
+    from: f32,
+    to: f32,
+    speed: f32,
+    secs: f32,
+    t0: Instant,
+}
+
+impl Soft {
+    fn at(v: f32, now: Instant) -> Self {
+        Self { from: v, to: v, speed: 0.0, secs: OUT_OF_WALL_S, t0: now }
+    }
+
+    fn part(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.t0).as_secs_f32() / self.secs).min(1.0)
+    }
+
+    fn value(&self, now: Instant) -> f32 {
+        let t = self.part(now);
+        if t >= 1.0 {
+            return self.to;
+        }
+        (self.from + (self.to - self.from) * smooth(t) + self.speed * self.secs * t * (1.0 - t) * (1.0 - t)).clamp(0.0, 1.0)
+    }
+
+    /// How fast it goes, per second.
+    fn pace(&self, now: Instant) -> f32 {
+        let t = self.part(now);
+        if t >= 1.0 {
+            return 0.0;
+        }
+        (self.to - self.from) * 6.0 * t * (1.0 - t) / self.secs + self.speed * (1.0 - t) * (1.0 - 3.0 * t)
+    }
+
+    fn running(&self, now: Instant) -> bool {
+        self.from != self.to && self.part(now) < 1.0
+    }
+
+    fn go(&mut self, to: f32, now: Instant) {
+        if to != self.to {
+            let from = self.value(now);
+            let whole = if to > from { OUT_OF_WALL_S } else { INTO_WALL_S };
+            // (A short way back takes less, though not none.)
+            *self = Self { from, to, speed: self.pace(now), secs: whole * (0.45 + 0.55 * (to - from).abs()), t0: now };
+        }
+    }
+}
+
+/// What a box shows only while pointed at (`Ramp`, as icon highlights), and how far it is out of the
+/// wallpaper. Loose icons read the highlight directly, including when it reverses partway through.
 #[derive(Default)]
 pub struct BlendMotion {
     hovered: Option<u32>,
     focused: bool,
-    boxes: Vec<(u32, Ramp)>,
+    boxes: Vec<(u32, Ramp, Soft)>,
     focus: f32,
     last_frame: Option<Instant>,
 }
@@ -41,20 +95,22 @@ fn advance(phase: &mut f32, on: bool, step: f32) -> bool {
 impl BlendMotion {
     fn step_boxes(&mut self, now: Instant, animate: bool) -> bool {
         if let Some(id) = self.hovered {
-            if !self.boxes.iter().any(|(k, _)| *k == id) {
-                self.boxes.push((id, Ramp::at(0.0, now)));
+            if !self.boxes.iter().any(|(k, ..)| *k == id) {
+                self.boxes.push((id, Ramp::at(0.0, now), Soft::at(0.0, now)));
             }
         }
         let mut moving = false;
-        self.boxes.retain_mut(|(id, ramp)| {
+        self.boxes.retain_mut(|(id, ramp, soft)| {
             let over = Some(*id) == self.hovered;
             let target = if over { 1.0 } else { 0.0 };
             if animate {
                 ramp.go(target, now);
+                soft.go(target, now);
             } else {
                 *ramp = Ramp::at(target, now);
+                *soft = Soft::at(target, now);
             }
-            let running = ramp.running(now);
+            let running = ramp.running(now) || soft.running(now);
             moving |= running;
             over || running
         });
@@ -62,8 +118,14 @@ impl BlendMotion {
     }
 
     fn pointer_on(&self, id: u32) -> f32 {
-        self.boxes.iter().find(|(k, _)| *k == id).map_or(0.0, |(_, ramp)| {
+        self.boxes.iter().find(|(k, ..)| *k == id).map_or(0.0, |(_, ramp, _)| {
             self.last_frame.map_or_else(|| ramp.target(), |now| ramp.value(now))
+        })
+    }
+
+    fn out_of_wall(&self, id: u32) -> f32 {
+        self.boxes.iter().find(|(k, ..)| *k == id).map_or(0.0, |(_, _, soft)| {
+            self.last_frame.map_or(soft.to, |now| soft.value(now))
         })
     }
 }
@@ -77,6 +139,16 @@ pub struct Blend {
 }
 
 impl Blend {
+    /// How much of the blended look there is (0..1).
+    pub fn weight(self) -> f32 {
+        self.weight
+    }
+
+    /// All of the blended look, or none of it.
+    pub fn whole(self, blended: bool) -> Self {
+        Self { weight: if blended { 1.0 } else { 0.0 }, ..self }
+    }
+
     pub fn amount(self) -> f32 {
         self.strength * self.weight
     }
@@ -368,19 +440,33 @@ impl App {
         }
     }
 
-    fn blend_at(&self, hover: f32) -> Blend {
+    fn blend_at(&self, hover: f32, strength: f32) -> Blend {
         let s = &self.settings.icons;
         let desk = if s.full_when_active { smooth(self.blend_motion.focus) } else { 0.0 };
         let pointer = if s.full_on_hover { hover } else { 0.0 };
         Blend {
-            strength: s.blend_strength.clamp(0.0, 1.0),
+            strength,
             weight: (1.0 - pointer) * (1.0 - desk) * (1.0 - self.search_unblend()),
+        }
+    }
+
+    /// How far a box blends in when it does (None: a loose icon).
+    fn blend_strength(&self, b: Option<&BoxModel>) -> f32 {
+        b.and_then(BoxModel::blend_strength).unwrap_or(self.settings.icons.blend_strength).clamp(0.0, 1.0)
+    }
+
+    /// A box's blending now. While one of its two looks is painted (`paint_box`): that one.
+    fn blend_now(&self, b: &BoxModel) -> Blend {
+        let now = self.blend_at(self.blend_motion.out_of_wall(b.id), self.blend_strength(Some(b)));
+        match self.blend_look.get() {
+            Some((id, blended)) if id == b.id => now.whole(blended),
+            _ => now,
         }
     }
 
     // Unlike the animated strength, this stays stable through hover and focus.
     pub fn blends_labels(&self, b: &BoxModel) -> bool {
-        self.settings.icons.blend_strength > 0.0 && self.blends(Some(b))
+        self.blend_strength(Some(b)) > 0.0 && self.blends(Some(b))
     }
 
     pub fn blends_surface(&self, b: &BoxModel) -> bool {
@@ -390,7 +476,7 @@ impl App {
     /// How far a box's own background and title blend in (0 = not at all).
     pub fn box_blend(&self, b: &BoxModel) -> Blend {
         if self.blends_surface(b) {
-            self.blend_at(self.pointer_on(b.id))
+            self.blend_now(b)
         } else {
             Blend::default()
         }
@@ -429,7 +515,7 @@ impl App {
         let s = &self.settings.icons;
         IconFx {
             tint: self.tint_of(Some(b)).map(|t| (t, s.tint_strength.clamp(0.0, 1.0))),
-            blend: if self.blends(Some(b)) { self.blend_at(self.pointer_on(b.id)) } else { Blend::default() },
+            blend: if self.blends(Some(b)) { self.blend_now(b) } else { Blend::default() },
             backing: box_backing(b.blending(), s.blend_boxes),
         }
     }
@@ -440,7 +526,7 @@ impl App {
             return IconFx::NONE;
         }
         let blend = if self.blends(None) && !self.sel.is_selected(k) {
-            self.blend_at(self.highlight_of(k).0)
+            self.blend_at(self.highlight_of(k).0, self.blend_strength(None))
         } else {
             Blend::default()
         };
@@ -509,7 +595,7 @@ mod tests {
         let mut highlight = Ramp::at(0.0, start);
         for (ms, hovered) in [
             (0, Some(1)), (40, Some(1)), (120, Some(2)), (160, Some(3)),
-            (195, Some(1)), (240, Some(1)), (320, None), (400, None), (520, None), (536, None),
+            (195, Some(1)), (240, Some(1)), (320, None), (400, None), (520, None), (536, None), (800, None),
         ] {
             let now = start + std::time::Duration::from_millis(ms);
             motion.hovered = hovered;
@@ -524,6 +610,38 @@ mod tests {
             }
         }
         assert!(motion.boxes.is_empty() && motion.last_frame.is_none());
+    }
+
+    /// It sets off and arrives softly, never jumps, and turned around midway neither stops nor leaps.
+    #[test]
+    fn a_box_leaves_and_joins_the_wallpaper_softly() {
+        let start = Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut s = Soft::at(0.0, start);
+        s.go(1.0, start);
+        let mut last = 0.0;
+        for ms in 1..=700 {
+            if ms == 110 {
+                s.go(0.0, at(ms));
+            }
+            if ms == 170 {
+                s.go(1.0, at(ms));
+            }
+            if ms == 450 {
+                s.go(0.0, at(ms));
+            }
+            let v = s.value(at(ms));
+            assert!((0.0..=1.0).contains(&v) && (v - last).abs() < 0.012, "{ms} ms: {last} to {v}");
+            if ms == 8 {
+                assert!(v < 0.01);
+            }
+            if ms == 449 {
+                assert_eq!(v, 1.0);
+            }
+            last = v;
+        }
+        assert!(s.running(at(800)) && !s.running(at(811)));
+        assert_eq!(s.value(at(811)), 0.0);
     }
 
     #[test]

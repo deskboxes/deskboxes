@@ -1609,7 +1609,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("pageBlend", s("Blend into wallpaper", "Wtapianie w tapetę")),
         ("blend", s("Blend into wallpaper", "Wtapianie w tapetę")),
         ("blendDesc", s("Icons and their names take on the colors behind them. Boxes and groups with their own setting keep it.", "Ikony i ich nazwy przyjmują kolory tapety. Pola i grupy z własnym ustawieniem zachowują je.")),
-        ("blendStrengthDesc", s("Also for boxes set to blend in on their own", "Także dla pól z własnym ustawieniem wtapiania")),
+        ("blendStrengthDesc", s("Each box can have its own in Box settings", "Każde pole może mieć własną w ustawieniach pola")),
         ("blendStrength", s("Blending strength", "Siła wtapiania")),
         ("iconsDesktop", s("Desktop icons too", "Także ikony pulpitu")),
         ("blendOn", s("Blend in", "Wtapiaj")),

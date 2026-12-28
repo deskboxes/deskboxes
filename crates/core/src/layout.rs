@@ -1436,8 +1436,11 @@ mod tests {
                 assert_eq!(b.settings_for(i).blend, choice);
             }
         }
+        // (How far, too: one for the group, kept by each box that leaves it.)
+        assert_eq!(l.boxes[0].blend_strength(), None);
+        l.boxes[0].set_blend_strength(Some(0.4));
         split_tab(&mut l, id, 1, Rect::default()).unwrap();
-        assert!(l.boxes.iter().all(|b| b.blending() == "on"));
+        assert!(l.boxes.iter().all(|b| b.blending() == "on" && b.blend_strength() == Some(0.4)));
     }
 
     #[test]

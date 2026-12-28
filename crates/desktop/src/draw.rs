@@ -422,7 +422,7 @@ impl App {
 
     /// How the labels of `in_box` are made ready: its cells, and whether they need shadows.
     fn prep_how(&self, in_box: Option<u32>, shadows: bool) -> (crate::views::Metrics, bool) {
-        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.light_letters(b) && self.box_is_light(b));
+        let light_box = in_box.and_then(|id| self.box_by_id(id)).is_some_and(|b| !self.light_letters(b) && self.box_is_light(b) && self.box_blend(b).weight() <= 0.0);
         (self.metrics_of(in_box), shadows && !light_box)
     }
 
@@ -1747,15 +1747,83 @@ impl App {
         Ok(())
     }
 
+    /// A box. On its way into the wallpaper or out of it, its two looks one over the other: whole ones, so
+    /// that nothing between them (a gray, letters that turn dark) ever shows.
     fn paint_box(&self, dc: &Dc, b: &BoxModel) -> r::R<()> {
+        let w = self.box_blend(b).weight();
+        if w <= 0.002 || w >= 0.998 {
+            // (Nearly there is there: exactly the look it rests in.)
+            self.blend_look.set(Some((b.id, w > 0.5)));
+            let r = self.paint_box_look(dc, b, None);
+            self.blend_look.set(None);
+            return r;
+        }
+        let shown = 1.0 - w;
+        let all = rf(self.box_body(b).inflate(2.0));
+        let covers = self.box_covers(b);
+        // Of the look below, as much as the one over it leaves to be seen.
+        let below = if covers >= 1.0 { 1.0 } else { w / (1.0 - shown * covers) };
+        let r = (|| {
+            self.blend_look.set(Some((b.id, true)));
+            if self.glass_live() {
+                // (The compositor's glass, under both: whole, unless the normal look has none.)
+                let glass = if self.box_made(b).is_some() || (b.style.material == Material::Mica && b.style.blur >= 1.0) { 1.0 } else { w };
+                r::push_layer(dc, all, glass)?;
+                let r = self.frost(dc, self.box_body(b), radius_of(b), self.blend_blur(b));
+                r::pop_layer(dc);
+                r?;
+            }
+            if self.box_made_under(b) {
+                // (Windows' own material, as it is there at rest: the blended look comes and goes over it.)
+                if let Some(m) = self.box_made(b) {
+                    self.material(dc, self.box_body(b), radius_of(b), m)?;
+                }
+            }
+            for (blended, a) in [(true, below), (false, shown)] {
+                self.blend_look.set(Some((b.id, blended)));
+                r::push_layer(dc, all, a)?;
+                let r = self.paint_box_look(dc, b, Some(blended));
+                r::pop_layer(dc);
+                r?;
+            }
+            Ok(())
+        })();
+        self.blend_look.set(None);
+        r
+    }
+
+    /// How much of what is under it a box's normal look hides where it is drawn (not the compositor's glass).
+    fn box_covers(&self, b: &BoxModel) -> f32 {
+        let live = self.glass_live();
+        if self.box_made(b).is_some() {
+            return if live || self.box_made_under(b) { 0.0 } else { 1.0 };
+        }
+        if b.style.material == Material::Mica && !live && (b.style.blur >= 1.0 || self.wall.is_some()) {
+            return 1.0;
+        }
+        let (tone, tint, _) = self.box_layers(b, Default::default());
+        1.0 - (1.0 - tone.a) * (1.0 - tint.a)
+    }
+
+    /// A box's material is the compositor's, while what it blends into is a picture of the wallpaper.
+    fn box_made_under(&self, b: &BoxModel) -> bool {
+        self.box_made(b).is_some() && self.glass_can() && !self.glass_live() && !self.glass_plain
+    }
+
+    /// The blur behind a box that has blended in, over a live wallpaper.
+    fn blend_blur(&self, b: &BoxModel) -> i32 {
+        let left = self.box_blend(b).color();
+        let from = if b.style.material == Material::Mica { b.style.blur as f32 } else { 0.0 };
+        (from * left + crate::iconfx::BLEND_BLUR as f32 * (1.0 - left)).round() as i32
+    }
+
+    /// Where a box's surface is drawn: past the screen's edge at the sides that touch it, which get square
+    /// corners by that.
+    fn box_body(&self, b: &BoxModel) -> Rect {
         let rect = self.shown_rect(b);
         let open = self.fully_open(b);
-        // Sides touching the screen edge get square corners: draw past the edge there.
         let d = self.dock(b);
-        let radius = radius_of(b);
-        let look = self.look_of(b);
-        let look = look.as_ref();
-        let ext = radius + 2.0;
+        let ext = radius_of(b) + 2.0;
         let mut body = rect;
         if d.top {
             body.y -= ext;
@@ -1771,6 +1839,17 @@ impl App {
         if d.right {
             body.w += ext;
         }
+        body
+    }
+
+    /// `moving`: one of the two looks (true: the blended one) of a box on its way between them.
+    fn paint_box_look(&self, dc: &Dc, b: &BoxModel, moving: Option<bool>) -> r::R<()> {
+        let rect = self.shown_rect(b);
+        let open = self.fully_open(b);
+        let radius = radius_of(b);
+        let look = self.look_of(b);
+        let look = look.as_ref();
+        let body = self.box_body(b);
         let st = &b.style;
         let fade = self.box_blend(b);
         let blend = fade.amount();
@@ -1802,9 +1881,10 @@ impl App {
         if made.is_some() && blend <= 0.0 {
             // (Drawn below.)
         } else if self.glass_live() && blend > 0.0 {
-            let from = if st.material == Material::Mica { st.blur as f32 } else { 0.0 };
-            let blur = from * bk + crate::iconfx::BLEND_BLUR as f32 * (1.0 - bk);
-            self.frost(dc, body, radius, blur.round() as i32)?;
+            // (On its way, `paint_box` has it.)
+            if moving.is_none() {
+                self.frost(dc, body, radius, self.blend_blur(b))?;
+            }
         } else {
             let glass = (frost > 0.0).then(|| self.blend_backdrop(frost)).flatten();
             if st.material == Material::Mica && (frost < 0.99 || glass.is_none()) {
@@ -1815,13 +1895,27 @@ impl App {
             }
         }
         if made.is_none() || blend > 0.0 {
-            r::fill_round(dc, rf(body), radius, tone)?;
-            r::fill_round(dc, rf(body), radius, tint)?;
+            // (Over a live wallpaper what is left of the material is the compositor's, under these.)
+            let k = if made.is_some() && self.glass_live() { 1.0 - bk } else { 1.0 };
+            for c in [tone, tint] {
+                r::fill_round(dc, rf(body), radius, Color { a: c.a * k, ..c })?;
+            }
         }
         if let Some(m) = made {
             let copy = Behind::Made(m);
-            if blend <= 0.0 {
+            if blend <= 0.0 && (moving.is_none() || self.glass_live()) {
                 self.material(dc, body, radius, m)?;
+            } else if blend <= 0.0 && self.box_made_under(b) {
+                // (Under both looks.)
+            } else if blend > 0.0 && self.glass_live() {
+                if bk > 0.004 {
+                    r::push_layer(dc, rf(body), bk)?;
+                    let r = self.material(dc, body, radius, m);
+                    r::pop_layer(dc);
+                    r?;
+                }
+            } else if self.glass_plain {
+                r::fill_round(dc, rf(body), radius, Color { a: bk, ..m.plain() })?;
             } else if let Some(bd) = self.backdrops.get(&copy) {
                 // On its way to or from the wallpaper: as much of the material as is left of it.
                 dc.fill(r::Shape::Round(rf(body), radius), r::backdrop_paint(bd, self.behind_down(copy) as f32 / self.scale, self.mon_offset(), bk))?;

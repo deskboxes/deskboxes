@@ -433,6 +433,9 @@ pub struct BoxSettings {
     /// Icons blend into the wallpaper: "" = as all boxes (Settings), "on" or "off".
     #[serde(default)]
     pub blend: String,
+    /// How far it blends in, 0..1 (None: as all boxes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_strength: Option<f32>,
     /// Stays on the desktop when everything is hidden with a double-click.
     #[serde(default)]
     pub(crate) stay_visible: bool,
@@ -723,6 +726,18 @@ impl BoxModel {
         };
         for s in self.all_settings_mut() {
             choice.clone_into(&mut s.blend);
+        }
+    }
+
+    /// How far the box blends in when that is its own choice: one for all of a group, as `blending`.
+    pub fn blend_strength(&self) -> Option<f32> {
+        self.members().find_map(|m| m.blend_strength).map(|s| if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.8 })
+    }
+
+    /// (None: as all boxes again.)
+    pub fn set_blend_strength(&mut self, strength: Option<f32>) {
+        for s in self.all_settings_mut() {
+            s.blend_strength = strength.map(|v| v.clamp(0.0, 1.0));
         }
     }
 

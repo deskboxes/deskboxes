@@ -1113,6 +1113,8 @@ pub struct App {
     /// The letter an A–Z box is at (the last one jumped or scrolled to): box, letter.
     pub az_at: Option<(u32, char)>,
     pub blend_motion: crate::iconfx::BlendMotion,
+    /// The box whose blended (true) or normal look is being painted: on its way it is both.
+    pub blend_look: std::cell::Cell<Option<(u32, bool)>>,
     /// Everything hidden with a double-click on the desktop (Settings › Hide all), since.
     pub tucked: (bool, Instant),
     /// Sampled once for all screens in a frame.
@@ -1154,7 +1156,7 @@ pub struct App {
     pub title_btn_hover: Option<(u32, u8)>,
     /// "Copy box style": the style to paste onto another box.
     /// A box's look, copied to paste onto other boxes: style, icon tint, blending.
-    pub style_clip: Option<(BoxStyle, String, String, deskboxes_core::model::BoxLook)>,
+    pub style_clip: Option<(BoxStyle, String, (String, Option<f32>), deskboxes_core::model::BoxLook)>,
     /// The letter bar's accent line gliding to another letter: box, where it was, since.
     pub az_ind: Option<(u32, f32, Instant)>,
     pub az_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
@@ -2063,6 +2065,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         folder_back_hover: None,
         title_btn_hover: None,
         style_clip: None,
+        blend_look: Default::default(),
         az_ind: None,
         az_tf,
         az_bar_tf,
@@ -5715,7 +5718,7 @@ impl App {
                     json!({ "id": tab.id, "title": tab.title, "folderPath": b.tab_now(i), "customStyle": custom,
                         "color": tab.color.map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).unwrap_or_default() })
                 }).collect();
-                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "look": self.box_look_json(b), "az": b.az, "tint": b.tint, "blend": blend, "stayVisible": b.stays_visible(),
+                json!({ "id": b.id, "title": b.title(), "style": style(&visible), "look": self.box_look_json(b), "az": b.az, "tint": b.tint, "blend": blend, "blendStrength": b.blend_strength().unwrap_or(self.settings.icons.blend_strength), "stayVisible": b.stays_visible(),
                         // (At an edge where boxes roll up by themselves: whether this one is kept open.)
                         "atEdge": self.auto_edge(b), "keepOpen": b.keep_open(),
                         "rect": [b.rect.x.round(), b.rect.y.round(), b.rect.w.round(), b.rect.h.round()], "folder": b.is_folder(),
@@ -6400,6 +6403,15 @@ impl App {
                         } else {
                             b.set_blending(&v);
                         }
+                    }
+                });
+            }
+            // (Null: as all boxes again.)
+            ("box", "blendStrength") => {
+                let v = val.as_f64().map(|v| v as f32);
+                self.change_layout(|l, _| {
+                    if let Some(b) = l.boxes.iter_mut().find(|b| b.id == id) {
+                        b.set_blend_strength(v);
                     }
                 });
             }
@@ -7504,7 +7516,7 @@ impl App {
             }
             "dbx.copystyle" => {
                 if let Some(b) = box_id.and_then(|id| self.box_by_id(id)) {
-                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), b.blending().to_owned(), b.look.clone()));
+                    self.style_clip = Some((BoxStyle { color: Self::box_color(b), ..b.style.clone() }, b.tint.clone(), (b.blending().to_owned(), b.blend_strength()), b.look.clone()));
                 }
             }
             "dbx.pastestyle" => {
@@ -7515,7 +7527,8 @@ impl App {
                             b.style = st;
                             b.tint = tint;
                             b.look = look;
-                            b.set_blending(&blend);
+                            b.set_blending(&blend.0);
+                            b.set_blend_strength(blend.1);
                         }
                     });
                 }
