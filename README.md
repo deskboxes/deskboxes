@@ -75,7 +75,7 @@ Clock, calendar, weather, photos, stocks, notes, to-do list, system monitor, now
 - **Saved layouts:** go back to one you saved, or to any of the last seven days
 - **Preview:** select an icon and press Space to see the file without opening it
 - **Hide all:** double-click the desktop to see only the wallpaper
-- **Privacy mode:** hide names and pictures when someone is looking
+- **Privacy mode:** hide icons, names and the contents of widgets
 
 [See everything Deskboxes does](docs/FEATURES.md)
 

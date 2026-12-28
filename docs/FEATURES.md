@@ -7,9 +7,9 @@ Everything Deskboxes does. New here? Start with the [README](../README.md).
 - **Boxes.** Move and resize them freely or in line with everything else. Each box has its own material (Mica, Acrylic or your own mix), color, transparency, background blur, border, corner rounding, title bar, tab style, icon size and view (icons, list, details, tiles, or covers for games, with Steam's own cover art).
 - **Lines while you drag.** Boxes, widgets and the search field snap to each other and to the screen's edges and middle, and lines show to what. Hold Shift to place them freely.
 - **Tabs.** Several groups of icons in one box. Drag a box onto another to combine them, or a tab out to make it a box. The tabs look like the ones in Windows' own apps, or have a line under the open one. A tab can have its own color.
-- **Roll-up.** A box docked at a screen edge can fold down to its title and open when you point at it.
+- **Roll-up.** A box can fold down to its title and open when you point at it. Drag it to the top or bottom edge of the screen, or double-click its title.
 - **Sorting rules.** File type (documents, images, games, game launchers, installers and more), name, extension, shortcut target, age and size. "Sort now" tidies everything at once. On a new install, setup asks first: sort the desktop into boxes, start with one empty box, or leave it as it is.
-- **A–Z index.** Keep a box in name order with a letter bar for jumping to a letter and dividers between letters.
+- **A–Z index.** Sort a box by name, with a line for each letter and a letter bar. Click a letter to jump to it.
 - **Folder boxes.** A folder's files in a box, with navigation into subfolders and tabs.
 - **Desktop pages.** More desktops side by side; new files go to the page you're on or the first page.
 - **Several monitors.** Boxes and pages on every screen; drag between them. An unplugged screen's boxes wait on the main screen and go back when it returns.
@@ -20,9 +20,9 @@ Everything Deskboxes does. New here? Start with the [README](../README.md).
 - **Icon looks.** Tint icons, or let them blend into the wallpaper until you point at them.
 - **Selection styles.** Choose how icons look when you point at them and select them: five styles, or your own colors, corners, outline and animation.
 - **Saved layouts.** Save how your boxes are arranged, under a name and with a picture of it, and go back to it, or to any of the last seven days.
-- **Move to another PC.** Export boxes, pages, rules and settings to one file and import it on the new PC.
-- **Locks.** Stop boxes and icons from being moved or resized by accident.
-- **Privacy mode.** Hide icon names and pictures, box titles, the weather widget's place, and what your notes, to-do lists, calendar, photos, stocks, GitHub, screen time, AI usage and clipboard widgets show, when someone is looking over your shoulder. Choose what it hides in Settings › Desktop › Privacy mode; it fades in and out quickly, or at once if you turn that off.
+- **Export and import.** Save boxes, pages, rules, widgets and settings to one file, and load it on this PC or another one.
+- **Locks.** Lock everything at once, or the position, size, icons and tabs of one box.
+- **Privacy mode.** Hides icons and their names, box titles, the city in the weather widget, and the contents of widgets such as notes, calendar, photos and clipboard. Choose what it hides in Settings › Desktop › Privacy mode.
 - **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them. After a big change (sorting, restoring a layout, removing a box) an Undo button shows at the bottom of the screen, and Settings offers Undo after it removes or resets something.
 - **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
 - **Menu appearance.** In Settings › Appearance › Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
