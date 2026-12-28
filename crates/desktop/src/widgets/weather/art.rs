@@ -313,9 +313,9 @@ impl App {
         let t = scene.from + (p.0 * 60.0).rem_euclid(scene.to - scene.from);
         drop(played);
         let px = |v: f32| (v * self.scale).round().max(1.0) as u32;
-        // (Higher on the medium one, as its temperature is: the clouds end above the card with the hours.)
-        let up = if card.w > 200.0 && card.h < 200.0 { 8.0 } else { 0.0 };
-        let (left, top) = (card.right() - 1.0 - LEFT, card.y + 1.0 - up);
+        // (On the small one higher and farther right, beside the temperature and its highest and lowest.)
+        let (up, on) = if card.w < 200.0 { (8.0, 14.0) } else { (0.0, 0.0) };
+        let (left, top) = (card.right() - 1.0 - LEFT + on, card.y + 1.0 - up);
         super::super::gfx::round_clipped(dc, &self.gpu.factory, card, rad, || {
             if let Some(b) = art.picture(self, &format!("scenes/{}.png", name.replace('/', "-")), (px(WIDE), px(252.0))) {
                 let size = unsafe { b.GetSize() };
