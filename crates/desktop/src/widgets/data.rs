@@ -606,6 +606,19 @@ fn decode(path: &Path, px: (u32, u32), fill: bool) -> windows::core::Result<Icon
     }
 }
 
+/// A picture in memory, all of it, made smaller to fit in `px`.
+pub fn decode_inside(bytes: &[u8], px: (u32, u32)) -> windows::core::Result<IconImage> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let st = wic.CreateStream()?;
+        st.InitializeFromMemory(bytes)?;
+        let dec = wic.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        decode_with(&wic, &dec, px, false, 2048)
+    }
+}
+
 /// A picture in memory (an album cover), at about `px`, covering it.
 pub fn decode_bytes(bytes: &[u8], px: (u32, u32)) -> windows::core::Result<IconImage> {
     use windows::Win32::Graphics::Imaging::*;

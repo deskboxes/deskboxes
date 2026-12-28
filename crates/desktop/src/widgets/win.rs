@@ -37,6 +37,8 @@ pub enum Type {
     Body,
     /// 14 semibold: the title of what is under it.
     Strong,
+    /// 13 regular: what is in a list of much to read. (Not one of Windows'.)
+    Item,
     /// 20, 28 and 68 semibold: a figure, the larger the more it is what the widget is about.
     Subtitle,
     Title,
@@ -50,6 +52,7 @@ impl Type {
             Type::Label => (Face::Small, 12.0, 600),
             Type::Body => (Face::Text, 14.0, 400),
             Type::Strong => (Face::Text, 14.0, 600),
+            Type::Item => (Face::Text, 13.0, 400),
             Type::Subtitle => (Face::Display, 20.0, 600),
             Type::Title => (Face::Display, 28.0, 600),
             Type::Display => (Face::Display, 68.0, 600),

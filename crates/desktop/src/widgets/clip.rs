@@ -41,10 +41,10 @@ const MAX_PICTURES: usize = 48 << 20;
 const MAX_FILES: usize = 1000;
 const MAX_PINS: usize = 50;
 /// A row's small picture, and an icon.
-const THUMB: u32 = 240;
+const THUMB: (u32, u32) = (480, 160);
 const FILE_ICON: u32 = 64;
 /// So many small pictures are in memory: the ones seen last.
-const MAX_THUMBS: usize = 80;
+const MAX_THUMBS: usize = 60;
 
 /// How many items there are, and how large all their pictures are together: on disk, and in memory only.
 fn most(saved: bool) -> (usize, usize) {
@@ -206,7 +206,7 @@ impl Thumb {
         let picture = |img| Thumb { img, picture: true };
         match c {
             Content::Text(_) => None,
-            Content::Picture(p) => super::data::decode_bytes(p.png.as_deref().or(png)?, (THUMB, THUMB * 5 / 8)).ok().map(picture),
+            Content::Picture(p) => super::data::decode_inside(p.png.as_deref().or(png)?, THUMB).ok().map(picture),
             Content::Files(f) => {
                 use std::os::windows::fs::MetadataExt;
                 let path = f.first()?;
@@ -215,7 +215,7 @@ impl Thumb {
                 let far = path.starts_with(r"\\");
                 let meta = if far { None } else { std::fs::metadata(path).ok() };
                 let here = meta.as_ref().is_some_and(|m| !m.is_dir() && m.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) == 0);
-                here.then(|| deskboxes_shell::icons::thumbnail(path, THUMB))
+                here.then(|| deskboxes_shell::icons::thumbnail(path, THUMB.0 / 2))
                     .flatten()
                     .map(picture)
                     .or_else(|| meta.and_then(|_| deskboxes_shell::icons::item_icon(path, FILE_ICON)).map(|img| Thumb { img, picture: false }))
@@ -297,6 +297,11 @@ impl Row {
         self.kind == Kind::Text
     }
 
+    /// Its row shows what it looks like: a picture, or a file that is one.
+    fn shows_picture(&self) -> bool {
+        matches!(self.kind, Kind::Picture(..)) || self.is_picture() || self.waits && self.preview.rsplit_once('.').is_some_and(|(_, e)| super::data::is_picture(e))
+    }
+
     /// What its row says, a picture's size and more files named by `picture` and `more`.
     pub fn label(&self, picture: &str, more: &str) -> String {
         match self.kind {
@@ -363,6 +368,8 @@ pub(super) struct State {
     /// The rows' small pictures and the apps' icons on the graphics device.
     thumbs: RefCell<HashMap<u64, r::Bitmap>>,
     apps: RefCell<HashMap<String, r::Bitmap>>,
+    /// Whether a text takes two lines, by its row and the room it has.
+    long: RefCell<HashMap<(u64, u32), bool>>,
     /// The rows whose small picture was asked for.
     asked: RefCell<HashSet<u64>>,
 }
@@ -376,7 +383,7 @@ fn samples() -> Option<Vec<Row>> {
     let png = files.iter().find(|f| f.ends_with(".png")).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
     let size = frame_of(&png).map(|x| x.1).unwrap_or_default();
     let text = |t: &str| Content::Text(t.into());
-    let mut all = vec![text("https://github.com/deskboxes/deskboxes"), Content::Picture(Picture::new(png, size))];
+    let mut all = vec![text("https://github.com/deskboxes/deskboxes/issues/4#issuecomment-1234"), Content::Picture(Picture::new(png, size))];
     all.extend(files.iter().map(|f| Content::Files(vec![f.clone()])));
     all.push(Content::Files(files));
     all.extend(["Zażółć gęślą jaźń, a longer text that does not fit on one line of the list at all", "let x = 5;\nlet y = 6;", "One more"].map(text));
@@ -459,6 +466,9 @@ impl State {
         let waits: HashSet<u64> = rows.iter().filter(|r| r.waits).map(|r| r.id).collect();
         self.thumbs.get_mut().retain(|id, _| shown.contains(id));
         self.asked.get_mut().retain(|id| waits.contains(id));
+        if self.long.get_mut().len() > 2000 {
+            self.long.get_mut().clear();
+        }
         true
     }
 
@@ -1159,14 +1169,19 @@ impl Show {
     }
 }
 
-/// A row: what it is over where it is from, how old and how large it is.
-const ROW: f32 = 46.0;
-/// Between two of them (in a row's height).
+/// Between two rows.
 const GAP: f32 = 4.0;
-/// Its pin, to the row's end.
-const PIN_W: f32 = 32.0;
-/// A row with a picture in the large widget.
-const PICTURE_ROW: f32 = 72.0;
+/// A row's first line (where it is from, how much it is and how old), down to what was copied.
+const ABOUT: f32 = 26.0;
+/// One line of what was copied, and the room under it.
+const LINE: f32 = 18.0;
+const UNDER: f32 = 7.0;
+/// From a row's side to what is in it.
+const PAD: f32 = 10.0;
+/// The button that pins it, beside its age.
+const PIN: f32 = 22.0;
+/// A row with one line, with the gap under it: what the wheel scrolls.
+const ROW: f32 = ABOUT + LINE + UNDER + GAP;
 /// The filters over the list of the large widget.
 const SHOWS_H: f32 = 34.0;
 
@@ -1188,18 +1203,18 @@ fn list_room(rc: Rect, message: bool) -> f32 {
     rc.h - list_y(rc) - if message { 40.0 } else { EDGE }
 }
 
-fn row_h(row: &Row, large: bool) -> f32 {
-    if large && row.is_picture() { PICTURE_ROW } else { ROW }
+/// How high a picture's preview is.
+fn preview_h(rc: Rect) -> f32 {
+    if is_small(rc) { 48.0 } else if is_large(rc) { 80.0 } else { 56.0 }
 }
 
-/// The rows, scrolled by `off`, that show in `room` (the first and last maybe in part): which,
-/// and where.
-fn placed(rows: &[&Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
-    let (top, large) = (list_y(rc), is_large(rc));
+/// The rows (`heights`, each with the gap under it), scrolled by `off`, that show in `room` (the first and
+/// last maybe in part): which, and where.
+fn placed(heights: &[f32], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
+    let top = list_y(rc);
     let mut y = top - off;
     let mut v = vec![];
-    for (i, row) in rows.iter().enumerate() {
-        let h = row_h(row, large);
+    for (i, h) in heights.iter().enumerate() {
         if y >= list_view(rc, room).bottom() {
             break;
         }
@@ -1212,13 +1227,12 @@ fn placed(rows: &[&Row], off: f32, rc: Rect, room: f32) -> Vec<(usize, Rect)> {
 }
 
 /// Where it comes to rest. (The gap under the last row is no part of the list.)
-fn stops(rows: &[&Row], rc: Rect, room: f32) -> Vec<f32> {
-    let large = is_large(rc);
-    list_stops(rows.iter().map(|r| row_h(r, large)), room + GAP)
+fn stops(heights: &[f32], room: f32) -> Vec<f32> {
+    list_stops(heights.iter().copied(), room + GAP)
 }
 
-fn furthest(rows: &[&Row], rc: Rect, room: f32) -> f32 {
-    stops(rows, rc, room).pop().unwrap_or_default()
+fn furthest(heights: &[f32], room: f32) -> f32 {
+    stops(heights, room).pop().unwrap_or_default()
 }
 
 /// Where the rows show: to the widget's edge, or to the message under them.
@@ -1281,10 +1295,17 @@ impl App {
         }
     }
 
+    /// How high the rows `list` of a widget are.
+    fn clip_heights(&self, list: &[&Row], rc: Rect) -> Vec<f32> {
+        let width = rc.w - 2.0 * EDGE - 2.0 * PAD;
+        let two = |r: &Row| r.is_text() && *self.wid.clip.long.borrow_mut().entry((r.id, width as u32)).or_insert_with(|| self.win_width(&r.preview, Type::Item) > width);
+        list.iter().map(|r| ABOUT + GAP + if r.shows_picture() { preview_h(rc) + 8.0 } else { UNDER + if two(r) { 2.0 * LINE } else { LINE } }).collect()
+    }
+
     /// The room the rows of a widget have, and how far they scroll.
     fn clip_room(&self, id: u32, rc: Rect) -> (f32, f32) {
         let room = list_room(rc, self.wid.clip.snapshot.message.is_some());
-        (room, furthest(&self.clip_list(id), rc, room))
+        (room, furthest(&self.clip_heights(&self.clip_list(id), rc), room))
     }
 
     /// The large widget's filters: icons, the chosen one with its name.
@@ -1347,7 +1368,7 @@ impl App {
     pub(super) fn clip_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let (iw, ih) = super::inner_dims(w);
         let rc = Rect::new(0.0, 0.0, iw, ih);
-        let stops = stops(&self.clip_list(w.id), rc, self.clip_room(w.id, rc).0);
+        let stops = stops(&self.clip_heights(&self.clip_list(w.id), rc), self.clip_room(w.id, rc).0);
         !self.clip_hidden() && self.wheel_rows(w.id, notches, &stops, ROW)
     }
 
@@ -1366,11 +1387,14 @@ impl App {
         let ((room, max), list) = (self.clip_room(w.id, rc), self.clip_list(w.id));
         let mut parts = Vec::new();
         let view = list_view(rc, room);
-        for (i, at) in placed(&list, self.scrolled(w.id, max), rc, room) {
+        for (i, at) in placed(&self.clip_heights(&list, rc), self.scrolled(w.id, max), rc, room) {
             let row = list[i];
-            let Some(at) = in_view(at, view) else { continue };
-            parts.push((Rect::new(at.right() - PIN_W, at.y, PIN_W, at.h), Part::Clip(row.id, true)));
-            parts.push((Rect::new(at.x, at.y, at.w - PIN_W, at.h), Part::Clip(row.id, false)));
+            let Some(seen) = in_view(at, view) else { continue };
+            // (The pin first: it lies on the row.)
+            if let Some(pin) = in_view(self.clip_pin_rect(row, at), view) {
+                parts.push((pin, Part::Clip(row.id, true)));
+            }
+            parts.push((seen, Part::Clip(row.id, false)));
         }
         if !self.wid.clip.snapshot.rows.is_empty() {
             if !is_small(rc) {
@@ -1418,6 +1442,23 @@ impl App {
         row.label(self.widget_label("wClipPicture"), self.widget_label("wClipMore"))
     }
 
+    /// How old a row is, in as few signs as there can be.
+    fn clip_age(&self, row: &Row) -> String {
+        let n = |key: &str, n: u64| self.widget_label(key).replace("{n}", &n.to_string());
+        match now_s().saturating_sub(row.at) {
+            0..60 => self.widget_label("wClipAgeNow").to_string(),
+            s @ 60..3600 => n("wClipAgeMinutes", s / 60),
+            s @ 3600..86_400 => n("wClipAgeHours", s / 3600),
+            s => n("wClipAgeDays", s / 86_400),
+        }
+    }
+
+    /// The button that pins a row, left of its age.
+    fn clip_pin_rect(&self, row: &Row, at: Rect) -> Rect {
+        let age = self.win_width(&self.clip_age(row), Type::Caption);
+        Rect::new((at.right() - PAD - age - 4.0 - PIN).floor(), at.y + 3.0, PIN, PIN)
+    }
+
     /// Where a row is from; how old it is; and how much.
     fn clip_about(&self, row: &Row) -> (Option<String>, String, Option<String>) {
         let l = |key| self.widget_label(key);
@@ -1439,35 +1480,59 @@ impl App {
         (app, old, size)
     }
 
-    /// All that in one line with the app's icon before it, its middle at `cy`. (`two`: in two lines, the second
-    /// that much lower.)
-    pub(crate) fn clip_about_line(&self, dc: &Dc, row: &Row, x: f32, cy: f32, right: f32, two: Option<f32>, ink: r::Color) -> r::R<()> {
-        let ((app, old, size), left) = (self.clip_about(row), x);
-        let mut x = x;
-        let join = |v: Vec<String>| v.join(" \u{B7} ");
-        if let Some((app, img)) = row.app.as_ref().and_then(|a| Some((a, a.icon.as_ref()?))) {
-            let known = self.wid.clip.apps.borrow().get(&app.path).cloned();
-            let icon = match known {
-                Some(b) => b,
-                None => {
-                    let b = self.gpu.bitmap(img)?;
-                    self.wid.clip.apps.borrow_mut().insert(app.path.clone(), b.clone());
-                    b
-                }
-            };
-            r::draw_bitmap(dc, &icon, r::rect(x, (cy - 7.0).round(), 14.0, 14.0), 1.0);
-            x += 19.0;
-        }
-        let more = [old].into_iter().chain(size);
-        let (first, second) = match (app, two) {
-            (Some(a), Some(_)) => (a, Some(join(more.collect()))),
-            (app, _) => (join(app.into_iter().chain(more).collect()), None),
+    /// The icon of the app a row is from, its left edge at `x` and its middle at `cy`. Where what follows begins.
+    fn clip_app_icon(&self, dc: &Dc, row: &Row, x: f32, cy: f32) -> r::R<f32> {
+        let Some((app, img)) = row.app.as_ref().and_then(|a| Some((a, a.icon.as_ref()?))) else { return Ok(x) };
+        let known = self.wid.clip.apps.borrow().get(&app.path).cloned();
+        let icon = match known {
+            Some(b) => b,
+            None => {
+                let b = self.gpu.bitmap(img)?;
+                self.wid.clip.apps.borrow_mut().insert(app.path.clone(), b.clone());
+                b
+            }
         };
-        self.win_text(dc, &first, Type::Caption, x, cy, 0.0, right - x, ink)?;
-        if let (Some(second), Some(lower)) = (second, two) {
-            self.win_text(dc, &second, Type::Caption, left, cy + lower, 0.0, right - left, ink)?;
+        r::draw_bitmap(dc, &icon, r::rect(x, (cy - 7.0).round(), 14.0, 14.0), 1.0);
+        Ok(x + 19.0)
+    }
+
+    /// All that in one line with the app's icon before it, its middle at `cy` (quick paste).
+    pub(crate) fn clip_about_line(&self, dc: &Dc, row: &Row, x: f32, cy: f32, right: f32, ink: r::Color) -> r::R<()> {
+        let (app, old, size) = self.clip_about(row);
+        let x = self.clip_app_icon(dc, row, x, cy)?;
+        let all = app.into_iter().chain([old]).chain(size).collect::<Vec<_>>().join(" \u{B7} ");
+        self.win_text(dc, &all, Type::Caption, x, cy, 0.0, right - x, ink).map(|_| ())
+    }
+
+    /// `s` in two lines at most: apart at a space, else where an address or a long word can be.
+    fn clip_lines(&self, s: &str, width: f32) -> [String; 2] {
+        if self.win_width(s, Type::Item) <= width {
+            return [s.into(), String::new()];
         }
-        Ok(())
+        let ends: Vec<usize> = s.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
+        let fits = ends.partition_point(|&e| self.win_width(&s[..e], Type::Item) <= width).max(1);
+        let end = ends[fits - 1];
+        let near = |c: &[char]| s[..end].rfind(c).map(|i| i + 1).filter(|i| *i > end * 3 / 5);
+        let at = near(&[' ']).or_else(|| near(&['/', '-', '?', '&', '\\', '_', '.'])).unwrap_or(end);
+        [s[..at].trim_end().into(), s[at..].trim_start().into()]
+    }
+
+    /// All of a picture in `at`, as large as fits (never larger than it is), on a darker ground.
+    fn clip_preview(&self, dc: &Dc, row: &Row, at: Rect, look: &Look) -> r::R<()> {
+        r::fill_round(dc, super::rf(at), 4.0, if look.light { r::rgba(0, 0, 0, 0.05) } else { r::rgba(0, 0, 0, 0.22) })?;
+        let Some(b) = self.clip_thumb(row) else {
+            return self.icon(dc, &icons::IMAGE, at.x + at.w / 2.0, at.y + at.h / 2.0, look.fg3);
+        };
+        let s = unsafe { b.GetSize() };
+        let (iw, ih) = (s.width.max(1.0), s.height.max(1.0));
+        let whole = if let Kind::Picture(w, _) = row.kind { w as f32 / iw } else { 1.0 };
+        let k = (at.w / iw).min(at.h / ih).min(whole.max(1.0 / self.scale));
+        let (w, h) = (iw * k, ih * k);
+        let to = Rect::new(at.x + (at.w - w) / 2.0, at.y + (at.h - h) / 2.0, w, h);
+        super::gfx::round_clipped(dc, &self.gpu.factory, to, 4.0, || {
+            r::draw_bitmap(dc, &b, super::rf(to), 1.0);
+            Ok(())
+        })
     }
 
     /// A picture's small one, for the graphics device. (None yet: it is asked for.)
@@ -1588,50 +1653,63 @@ impl App {
 
     fn paint_clip_rows(&self, dc: &Dc, w: &Widget, rc: Rect, off: f32, room: f32, look: &Look) -> r::R<()> {
         let list = self.clip_list(w.id);
-        for (i, at) in placed(&list, off, rc, room) {
+        for (i, at) in placed(&self.clip_heights(&list, rc), off, rc, room) {
             self.paint_clip_row(dc, w, list[i], at, is_small(rc), look)?;
         }
         Ok(())
     }
 
+    /// Where it is from and how old it is, and under that what was copied, as wide as the row.
     fn paint_clip_row(&self, dc: &Dc, w: &Widget, row: &Row, at: Rect, small: bool, look: &Look) -> r::R<()> {
-        let mid = at.y + at.h / 2.0;
-        self.win_card(dc, at, self.widget_hot(w.id, Part::Clip(row.id, false)), look)?;
-        // A picture shows itself (the small widget has no room for its name too), a file its
-        // icon, a link its sign; a text is what it says.
-        let right = at.right() - PIN_W;
-        let x = if row.is_picture() || matches!(row.kind, Kind::Picture(..)) {
-            let wide = if small { right - at.x - 4.0 } else { ((at.h - 8.0) * 1.6).round() };
-            self.clip_mark(dc, row, Rect::new(at.x + 4.0, at.y + 4.0, wide, at.h - 8.0), look.fg2)?;
-            if small { right } else { at.x + 4.0 + wide + 10.0 }
-        } else if row.link && !small {
-            self.icon(dc, &icons::LINK, at.x + 20.0, mid, look.fg2)?;
-            at.x + 40.0
-        } else if row.kind == Kind::Text {
-            at.x + 10.0
-        } else {
-            self.clip_mark(dc, row, Rect::new(at.x + 8.0, mid - 12.0, 24.0, 24.0), look.fg2)?;
-            at.x + 40.0
-        };
-        if x < right {
-            // (Three lines where a large picture makes the row that high.)
-            let tall = at.h > 60.0;
-            self.win_text(dc, &self.clip_label(row), Type::Body, x, mid - if tall { 19.0 } else { 9.0 }, 0.0, right - x, look.fg)?;
-            // (The small one has only room for how old it is.)
-            if small {
-                self.win_text(dc, &self.clip_about(row).1, Type::Caption, x, mid + 10.0, 0.0, right - x, look.fg2)?;
-            } else {
-                self.clip_about_line(dc, row, x, if tall { mid + 1.0 } else { mid + 10.0 }, right, tall.then_some(18.0), look.fg2)?;
-            }
-        }
         let hot = self.widget_hot(w.id, Part::Clip(row.id, true));
         // (Only a pinned one keeps its pin: the others show theirs while they are pointed at.)
         let near = hot.max(self.widget_hot(w.id, Part::Clip(row.id, false)));
+        self.win_card(dc, at, near, look)?;
+        let (left, right, cy) = (at.x + PAD, at.right() - PAD, at.y + 14.0);
+        self.win_text(dc, &self.clip_age(row), Type::Caption, right, cy, 1.0, right - left, look.fg2)?;
+        let pin = self.clip_pin_rect(row, at);
         let ink = super::gfx::mix(look.fg2, look.fg, hot);
         let (icon, ink) = if row.pinned { (&icons::PIN_ON, look.accent) } else { (&icons::PIN, super::gfx::alpha(ink, ink.a * near)) };
-        let pin = Rect::new(at.right() - 29.0, mid - 13.0, 26.0, 26.0);
         self.win_row(dc, pin, hot, false, look)?;
-        self.icon(dc, icon, pin.x + 13.0, mid, ink)
+        self.icon_sized(dc, icon, 16.0, pin.x + PIN / 2.0, cy, ink)?;
+
+        let mut x = self.clip_app_icon(dc, row, left, cy)?;
+        // (The small one has only room for the app's icon.)
+        if !small {
+            if row.link {
+                let tag = self.widget_label("wClipLink");
+                let chip = Rect::new(x, cy - 8.0, self.win_width(tag, Type::Caption).ceil() + 10.0, 16.0);
+                r::fill_round(dc, super::rf(chip), 3.0, win::control(look.light, 0.0))?;
+                r::stroke_round(dc, super::rf(chip.inflate(-0.5)), 2.5, look.line, 1.0)?;
+                self.win_text(dc, tag, Type::Caption, chip.x + 5.0, cy, 0.0, chip.w, look.fg)?;
+                x = chip.right() + 6.0;
+            }
+            let (app, _, size) = self.clip_about(row);
+            let what = match row.kind {
+                Kind::Picture(w, h) => Some(format!("{w} \u{D7} {h}")),
+                // (Its preview is there in place of its name.)
+                Kind::Files(_) if row.shows_picture() => Some(self.clip_label(row)),
+                _ => None,
+            };
+            let about = app.into_iter().chain(what).chain(size).collect::<Vec<_>>().join(" \u{B7} ");
+            self.win_text(dc, &about, Type::Caption, x, cy, 0.0, pin.x - 2.0 - x, look.fg2)?;
+        }
+
+        let y = at.y + ABOUT;
+        if row.shows_picture() {
+            return self.clip_preview(dc, row, Rect::new(at.x + 8.0, y, at.w - 16.0, at.bottom() - 8.0 - y), look);
+        }
+        let line = |i: f32| y + (i + 0.5) * LINE;
+        if !row.is_text() {
+            self.clip_mark(dc, row, Rect::new(left, line(0.0) - 8.0, 16.0, 16.0), look.fg2)?;
+            return self.win_text(dc, &self.clip_label(row), Type::Item, left + 22.0, line(0.0), 0.0, right - left - 22.0, look.fg).map(|_| ());
+        }
+        let two = at.h > ABOUT + UNDER + 1.5 * LINE;
+        let lines = if two { self.clip_lines(&row.preview, right - left) } else { [row.preview.clone(), String::new()] };
+        for (i, l) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            self.win_text(dc, l, Type::Item, left, line(i as f32), 0.0, right - left, look.fg)?;
+        }
+        Ok(())
     }
 
     /// The large widget's filters, as WinUI's SelectorBar: a line in the accent color under the chosen one.
@@ -1693,21 +1771,14 @@ impl App {
 mod tests {
     use super::*;
 
-    fn picture_row(id: u64) -> Row {
-        let thumb = Thumb { img: IconImage { w: 1, h: 1, bgra: vec![0; 4] }, picture: true };
-        row_of(&Item { thumb: Some(Arc::new(thumb)), ..item(id, Content::Files(vec!["C:\\a.png".into()]), false) })
-    }
-
     #[test]
     fn history_never_runs_into_the_message_or_the_edge() {
-        let text = |id| row_of(&item(id, Content::Text("t".into()), false));
-        let mixed: Vec<Row> = (0..20).map(|i| if i % 3 == 0 { picture_row(i) } else { text(i) }).collect();
-        let mixed: Vec<&Row> = mixed.iter().collect();
+        let mixed: Vec<f32> = (0..20).map(|i| [ROW, ROW + LINE, 84.0][i % 3]).collect();
         for height in [136.0, 164.0, 316.0, 344.0] {
             for (rc, message) in [164.0, 344.0].map(|w| Rect::new(0.0, 0.0, w, height)).into_iter().flat_map(|rc| [(rc, false), (rc, true)]) {
                 let room = list_room(rc, message);
                 let end = height - if message { 34.0 } else { 1.0 };
-                let (last, view) = (furthest(&mixed, rc, room), list_view(rc, room));
+                let (last, view) = (furthest(&mixed, room), list_view(rc, room));
                 assert!(view.bottom() <= end, "{height} {message}");
                 for off in 0..=last as i32 {
                     let v = placed(&mixed, off as f32, rc, room);
@@ -1722,7 +1793,7 @@ mod tests {
                 // Scrolled to its end, the last one is there, whole, with the room under it; a stop before,
                 // it is not.
                 let whole = |off: f32| placed(&mixed, off, rc, room).last().is_some_and(|(i, r)| *i == 19 && (r.bottom() - list_y(rc) - room).abs() < 0.01);
-                let stops = stops(&mixed, rc, room);
+                let stops = stops(&mixed, room);
                 assert!(whole(last) && !whole(stops[stops.len() - 2]));
                 // At each stop but the last the first row is whole.
                 for off in &stops[..stops.len() - 1] {
@@ -1730,9 +1801,7 @@ mod tests {
                 }
             }
         }
-        let rc = Rect::new(0.0, 0.0, 344.0, 344.0);
-        assert_eq!(furthest(&mixed[..2], rc, list_room(rc, false)), 0.0);
-        assert_eq!(furthest(&[], rc, 100.0), 0.0);
+        assert_eq!((furthest(&mixed[..2], 268.0), furthest(&[], 100.0)), (0.0, 0.0));
     }
 
     #[test]
@@ -1785,7 +1854,7 @@ mod tests {
         // The bottom row first, as it was, opaque.
         assert_eq!(bits[40..52], [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
         assert_eq!(bits[52..56], [10, 20, 30, 255]);
-        let thumb = super::super::data::decode_bytes(&png, (THUMB, THUMB)).unwrap();
+        let thumb = super::super::data::decode_inside(&png, THUMB).unwrap();
         assert_eq!((thumb.w, thumb.h), (3, 2));
     }
 
