@@ -6,6 +6,7 @@
 
 #include "pch.h"
 #include <dwmapi.h>
+#include <wincodec.h>
 #include "MenuView.h"
 #include "Log.h"
 #include "MenuOpacity.h"
@@ -86,15 +87,24 @@ namespace dbx
         return x && (_wcsicmp(x, L".png") == 0 || _wcsicmp(x, L".jpg") == 0 || _wcsicmp(x, L".jpeg") == 0 || _wcsicmp(x, L".bmp") == 0);
     }
 
-    // By its first bytes: PNG, JPEG, GIF or BMP.
+    // By what is in it, not its name: any kind Windows can read (many a downloaded ".png" is WebP).
     static bool IsPicture(const std::wstring& p)
+    {
+        if (!PathFileExistsW(p.c_str()) || PathIsDirectoryW(p.c_str())) return false;
+        winrt::com_ptr<IWICImagingFactory> f;
+        winrt::com_ptr<IWICBitmapDecoder> d;
+        return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(f.put()))) &&
+               SUCCEEDED(f->CreateDecoderFromFilename(p.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put()));
+    }
+
+    static bool IsBmp(const std::wstring& p)
     {
         HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE) return false;
-        char b[4]{}; DWORD n = 0;
+        char b[2]{}; DWORD n = 0;
         ReadFile(f, b, sizeof(b), &n, nullptr);
         CloseHandle(f);
-        return n == 4 && (memcmp(b, "\x89PNG", 4) == 0 || memcmp(b, "\xFF\xD8\xFF", 3) == 0 || memcmp(b, "GIF8", 4) == 0 || memcmp(b, "BM", 2) == 0);
+        return n == 2 && b[0] == 'B' && b[1] == 'M';
     }
 
     // File -> IRandomAccessStream synchronously (no blocking wait on the UI thread).
@@ -177,6 +187,8 @@ namespace dbx
             if (!tail.empty() && (iswdigit(tail[0]) || tail[0] == L'-')) { index = _wtoi(tail.c_str()); file = plain(ref.substr(0, comma)); }
         }
         const wchar_t* exp = file.c_str();
+        // (Windows makes an icon of a BMP too, its white parts black.)
+        if (IsBmp(file)) return store(BitmapFromFile(file));
         HICON icon = nullptr;
         if (SHDefExtractIconW(exp, index, 0, &icon, nullptr, MAKELONG(size, size)) != S_OK || !icon)
         {
