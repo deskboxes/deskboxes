@@ -1,7 +1,8 @@
 //! Windows of our own besides the desktop: quick paste (a popup) and the Space preview (a window
 //! with Windows' own frame and snapping, and our title bar and buttons). Made when asked for
-//! and gone when closed: neither takes memory or a timer meanwhile. Behind both is Windows' own
-//! material (Acrylic, Mica) where Windows has it, else a plain background.
+//! and gone when closed: neither takes memory or a timer meanwhile. The popup is Acrylic of our own
+//! (Windows' turns into one gray whenever the popup is not the active window), the window has Windows'
+//! Mica; where neither can be had, a plain background.
 
 use crate::app::{with, App};
 use deskboxes_render::{self as r, rgba, Color, Dc, Gpu};
@@ -70,7 +71,8 @@ pub struct PaneWin {
 
 impl PaneWin {
     /// A window at `at` (px), not shown yet.
-    pub fn open(gpu: &Gpu, kind: Kind, title: &str, at: RECT, light: bool) -> r::R<PaneWin> {
+    /// (`plain`: Windows shows no materials now.)
+    pub fn open(gpu: &Gpu, kind: Kind, title: &str, at: RECT, light: bool, plain: bool) -> r::R<PaneWin> {
         unsafe {
             let hinst = GetModuleHandleW(None)?;
             let class = w!("DeskboxesPane");
@@ -108,17 +110,20 @@ impl PaneWin {
             let set = |what: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(hwnd, what, &v as *const i32 as _, 4).is_ok();
             set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(!light));
             set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
-            let material = if kind == Kind::Popup { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_MAINWINDOW };
-            let glass = !gpu.software && set(DWMWA_SYSTEMBACKDROP_TYPE, material.0) && DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }).is_ok();
+            let popup = kind == Kind::Popup;
+            let asked = if popup { set(DWMWA_USE_HOSTBACKDROPBRUSH, 1) } else { set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0) };
+            let glass = !gpu.software && !(popup && plain) && asked && DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }).is_ok();
             if kind == Kind::Window {
                 // (The frame is asked for again, now that `proc` knows it is a window: no caption.)
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            let plain = if light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
-            let back = if glass { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } } else { plain };
-            let pane = r::Pane::new(gpu, hwnd).inspect_err(|_| {
+            let made = crate::undobar::made(light);
+            let solid = if popup { made.plain() } else if light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
+            let mut pane = r::Pane::new(gpu, hwnd).inspect_err(|_| {
                 let _ = DestroyWindow(hwnd);
             })?;
+            let glass = glass && (!popup || pane.made_of(gpu, hwnd, made).inspect_err(|e| log::warn!("popup: no Acrylic: {e}")).is_ok());
+            let back = if glass { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } } else { solid };
             Ok(PaneWin { hwnd, pane, back })
         }
     }

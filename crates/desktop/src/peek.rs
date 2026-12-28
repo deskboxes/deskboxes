@@ -160,7 +160,7 @@ impl App {
         let (ww, wh) = (work.right - work.left, work.bottom - work.top);
         let (w, h) = (((900.0 * scale) as i32).min(ww * 7 / 10), ((620.0 * scale) as i32).min(wh * 7 / 10));
         let at_px = fitted(work, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h);
-        match PaneWin::open(&self.gpu, Kind::Window, "", at_px, self.light) {
+        match PaneWin::open(&self.gpu, Kind::Window, "", at_px, self.light, self.glass_plain) {
             Ok(win) => {
                 self.peek = Some(Peek {
                     win, keys, at, path: String::new(), name: String::new(), opens_with: String::new(), gen: 0, view: View::Waiting,

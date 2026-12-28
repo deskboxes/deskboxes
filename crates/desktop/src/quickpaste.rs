@@ -108,7 +108,7 @@ impl App {
         let scale = self.scale_at(p);
         let (w, h) = ((W * scale) as i32, ((HEAD + ROWS as f32 * ROW + FOOT) * scale) as i32);
         let at = fitted(work_at(p.x, p.y), p.x - w / 2, p.y + (12.0 * scale) as i32, w, h);
-        match PaneWin::open(&self.gpu, Kind::Popup, crate::widgets::label(self.lang, "wClipboard"), at, self.light) {
+        match PaneWin::open(&self.gpu, Kind::Popup, crate::widgets::label(self.lang, "wClipboard"), at, self.light, self.glass_plain) {
             Ok(win) => {
                 self.quick = Some(QuickPaste { win, to, ed: TextEdit::new(""), cur: 0, top: Glide::default(), bar: PaneBar::default(), mouse: (-1.0, -1.0) });
                 self.quick_draw();

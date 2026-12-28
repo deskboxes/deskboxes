@@ -1,7 +1,7 @@
 //! A small window's picture (quick paste, the Space preview): one surface, drawn whole each time
 //! something in it changes, and nothing at all in between.
 
-use crate::{Color, Dc, Gpu, R};
+use crate::{list::Glass, rect, Color, Dc, Gpu, LiveGlass, Material, R};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -13,6 +13,8 @@ pub struct Pane {
     visual: IDCompositionVisual2,
     surface: Option<IDCompositionSurface>,
     size: (u32, u32),
+    /// What it is made of, under all it draws.
+    under: Option<(LiveGlass, Material)>,
 }
 
 impl Pane {
@@ -22,8 +24,14 @@ impl Pane {
             let target = gpu.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = gpu.dcomp.CreateVisual()?;
             target.SetRoot(&visual)?;
-            Ok(Pane { _target: target, visual, surface: None, size: (0, 0) })
+            Ok(Pane { _target: target, visual, surface: None, size: (0, 0), under: None })
         }
+    }
+
+    /// All of the window is made of `m` from now on: what it leaves clear shows that.
+    pub fn made_of(&mut self, gpu: &Gpu, hwnd: HWND, m: Material) -> R<()> {
+        self.under = Some((LiveGlass::over_all(gpu, hwnd)?, m));
+        Ok(())
     }
 
     /// Draw all of it, `w` x `h` pixels at `scale`, over `back`.
@@ -45,6 +53,11 @@ impl Pane {
             let r = f(&Dc::now(&dc));
             crate::end_draw(dc, s)?;
             r?;
+            if let Some((glass, m)) = &self.under {
+                // (Windows cuts the window's corners itself.)
+                let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+                glass.set(&[Glass { mask: None, r: all, clip: all, rad: 0.0, blur: m.blur(), material: Some(*m), opacity: 1.0 }], scale, all)?;
+            }
             gpu.commit()
         }
     }

@@ -224,6 +224,8 @@ fn made(g: &Glass, scale: f32) -> Made {
 /// The blurred panes behind a window's surface.
 pub struct LiveGlass {
     comp: Compositor,
+    /// What is behind is what lies under the whole window (`over_all`), not under its panes.
+    over_all: bool,
     // (What shows them, as long as it is there.)
     _target: DesktopWindowTarget,
     root: ContainerVisual,
@@ -240,6 +242,15 @@ pub struct LiveGlass {
 }
 
 impl LiveGlass {
+    /// For a window over the others (a popup), which has to allow it (`DWMWA_USE_HOSTBACKDROPBRUSH`). Unlike the
+    /// Acrylic Windows gives a window by itself, it stays when the window is not the active one: that turns into
+    /// one flat gray.
+    pub fn over_all(gpu: &Gpu, hwnd: HWND) -> R<LiveGlass> {
+        let mut glass = LiveGlass::new(gpu, hwnd)?;
+        glass.over_all = true;
+        Ok(glass)
+    }
+
     pub fn new(gpu: &Gpu, hwnd: HWND) -> R<LiveGlass> {
         // (Blurring every frame is the GPU's work.)
         if gpu.software {
@@ -250,7 +261,7 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), noise: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), noise: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
     fn brush(&self, of: Made) -> R<CompositionEffectBrush> {
@@ -270,7 +281,8 @@ impl LiveGlass {
             }
         }
         let b = self.comp.CreateEffectFactory(&fx.cast::<IGraphicsEffect>()?)?.CreateBrush()?;
-        b.SetSourceParameter(&behind, &self.comp.CreateBackdropBrush()?)?;
+        let under = if self.over_all { self.comp.CreateHostBackdropBrush()? } else { self.comp.CreateBackdropBrush()? };
+        b.SetSourceParameter(&behind, &under)?;
         if material.is_some() && !mica {
             b.SetSourceParameter(&noise, &self.noise()?)?;
         }
