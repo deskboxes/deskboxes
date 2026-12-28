@@ -9,6 +9,10 @@ use super::Playing;
 const SAME_PLACE: i64 = 1_500;
 /// So long after the song was moved (ms) its player may still tell where it was before.
 const LATE: i64 = 2_000;
+/// So long after a new song began (ms) its player may still say the last one's place of it; and the
+/// longest after it came, however long it loads.
+const CARRIED: i64 = 4_000;
+const LOADS: i64 = 15_000;
 /// How long a play or pause asked for is shown before the player has said so (ms).
 pub(super) const ASKED: i64 = 2_000;
 
@@ -71,6 +75,9 @@ pub(super) struct Clock {
     pub sample: Option<(i64, i64)>,
     /// The last song's position, told again under the new one's title.
     pub carried: bool,
+    /// Where the last song was, and might have been said to be, as this one came; when that was, and
+    /// when this one began to play (None: it still loads).
+    last_song: Option<(Vec<i64>, i64, Option<i64>)>,
     /// Another song plays than when it was last heard.
     pub track_changed: bool,
     pub run: Run,
@@ -144,23 +151,41 @@ impl Clock {
         self.carried &= same_position;
         let new_song = std::mem::take(&mut self.track_changed);
         if new_song {
+            // (Where the player itself said it was, too: that may not have been believed yet.)
+            let said = self.sample.map(|(pos, at)| Run::new(pos, if at > 0 && now.saturating_sub(at) < LOADS { at } else { now }, self.run.playing));
+            let was = std::iter::once(&self.run).chain(self.before.iter().map(|b| &b.0)).chain(&self.doubt).chain(&said).map(|run| run.told(now)).collect();
+            self.last_song = self.sample.map(|_| (was, now, None));
             self.before.clear();
             self.doubt = None;
         }
-        let heard = if new_song && same_position && (n.pos != 0 || self.sample == Some(sample)) {
+        if let Some((_, _, began)) = self.last_song.as_mut().filter(|_| playing) {
+            began.get_or_insert(now);
+        }
+        // (A changed position with the old stamp is a seek without its time. A stamp so old that
+        // the song would be over is none.)
+        let on = Run::new(n.pos, n.at, playing).told(now);
+        let stamped = n.at > 0 && n.at <= now && self.sample.is_none_or(|s| s.1 != n.at) && (n.end <= 0 || on <= n.end.max(n.pos) + SAME_PLACE);
+        let told = Run::new(n.pos, if stamped { n.at } else { now }, playing);
+        let last_songs = self.last_songs(told.told(now), if new_song { 0 } else { self.run.shown(now) }, now);
+        let heard = if new_song && (last_songs || same_position && (n.pos != 0 || self.sample == Some(sample))) {
             // Some players publish the last seek offset again under the new
             // title, even with fresh timestamps on both pause and play. Ignore
             // that exact offset until the player reports a different position.
             self.carried = n.pos != 0;
             self.run = Run::new(0, now, playing);
             Some(self.run)
+        } else if self.sample != Some(sample) && last_songs {
+            // (The same, a little further on: it says so once and never takes it back.)
+            self.carried = true;
+            None
         } else if !self.carried && self.sample != Some(sample) {
-            // (A changed position with the old stamp is a seek without its time. A stamp so old that
-            // the song would be over is none.)
-            let on = Run::new(n.pos, n.at, playing).told(now);
-            let stamped = n.at > 0 && n.at <= now && self.sample.is_none_or(|s| s.1 != n.at) && (n.end <= 0 || on <= n.end.max(n.pos) + SAME_PLACE);
-            let told = Run::new(n.pos, if stamped { n.at } else { now }, playing);
-            self.hear(told, new_song, turning, now).then_some(told)
+            let moved = !near(told.told(now), self.run.shown(now), 2 * SAME_PLACE);
+            let heard = self.hear(told, new_song, turning, now);
+            if heard && moved && !new_song {
+                // (It says where this song went: from now on it speaks of this one.)
+                self.last_song = None;
+            }
+            heard.then_some(told)
         } else {
             None
         };
@@ -181,6 +206,14 @@ impl Clock {
         }
         self.sample = Some(sample);
         n.follow(self.run);
+    }
+
+    /// Whether `there`, told of a song that has just begun, is where the last one was or would be by
+    /// now, and neither where this one is shown (`here`) nor where it would be from its start.
+    fn last_songs(&self, there: i64, here: i64, now: i64) -> bool {
+        let Some((was, came, began)) = &self.last_song else { return false };
+        let gone = now.saturating_sub(*came);
+        began.is_none_or(|t| now.saturating_sub(t) < CARRIED) && gone < LOADS && !near(there, here, SAME_PLACE / 3) && !near(there, gone, SAME_PLACE / 3) && was.iter().any(|w| (w - 2 * SAME_PLACE..=w.saturating_add(gone + 2 * SAME_PLACE)).contains(&there))
     }
 
     /// Whether `there` is on a run it was moved away from lately (`here`: from here), and nearer to
@@ -322,6 +355,35 @@ mod tests {
         assert!(near(n.position(9_110), 20_110, 0) && clock.due().is_none());
     }
 
+    /// Spotifast on 2026-12-28: moved forward and Next clicked right after. It said the last song's
+    /// place, a little further on, of the new song, which began at 0:00, and never took it back.
+    #[test]
+    fn the_last_songs_place_is_not_the_new_ones() {
+        // (The new song starts paused while it loads, or at once; its first word is that place, or 0.)
+        for (loads, first) in [(true, 0), (false, 0), (true, 163_100), (false, 163_100)] {
+            let mut clock = Clock::default();
+            clock.sync(&mut told(101_000, 1_000, true), 1_000);
+            clock.seek(162_500, 2_000);
+            clock.track_changed = true;
+            let mut n = told(first, 2_700, !loads);
+            clock.sync(&mut n, 2_700);
+            assert_eq!(n.position(2_700), 0, "{loads} {first}");
+            for (at, now) in [(3_000, 3_010), (3_000, 4_000), (3_000, 9_000), (3_000, 60_000)] {
+                let mut n = told(164_606, at, true);
+                clock.sync(&mut n, now);
+                let began = if loads { 3_010 } else { 2_700 };
+                assert_eq!(n.position(now), now - began, "{loads} {first} at {now}");
+            }
+            // Paused, it says where it is; and a place far into the song is one later on.
+            let mut n = told(57_200, 60_100, false);
+            clock.sync(&mut n, 60_100);
+            assert!(near(n.position(60_100), 57_200, 500));
+            let mut n = told(164_000, 61_000, true);
+            clock.sync(&mut n, 61_000);
+            assert_eq!(n.position(61_000), 164_000);
+        }
+    }
+
     #[test]
     fn a_pause_told_late_does_not_undo_the_seek_after_it() {
         let mut clock = Clock::default();
@@ -439,6 +501,8 @@ mod tests {
         echoes: bool,
         /// It takes seeks and does nothing.
         deaf: bool,
+        /// Of a new song it says the last one's place first.
+        carries: bool,
     }
 
     struct Bytes<'a>(std::slice::Iter<'a, u8>);
@@ -454,6 +518,8 @@ mod tests {
         now: i64,
         heard: Run,
         song: u32,
+        /// When this song came (0: the first one).
+        came: i64,
         /// What Windows has of it: position, stamp, playing, song.
         word: (i64, i64, bool, u32),
         next_word: i64,
@@ -491,6 +557,8 @@ mod tests {
         Move(i64, bool),
         Turn(bool),
         Song,
+        /// It says the last song's place of this one.
+        Carry(Run),
         /// It tells where it is (or was).
         Tell(Option<Run>),
         /// The watching thread gets a click.
@@ -506,6 +574,7 @@ mod tests {
                 Do::Move(to, _) => write!(f, "player: moves to {to}"),
                 Do::Turn(on) => write!(f, "player: {}", if *on { "plays" } else { "pauses" }),
                 Do::Song => write!(f, "player: next song"),
+                Do::Carry(old) => write!(f, "player: tells the last song's place, from {}", old.pos),
                 Do::Tell(old) => write!(f, "player: tells {}", if old.is_some() { "the old place" } else { "its place" }),
                 Do::Seek(to, at, id) => write!(f, "thread: seek {id} to {to}, clicked at {at}"),
                 Do::Toggle(on, at, id) => write!(f, "thread: play {on}, click {id} at {at}"),
@@ -584,10 +653,23 @@ mod tests {
                     self.log.push(format!("{now:>7} the next song"));
                     self.song += 1;
                     // (What it still had to say or do was of the last one.)
-                    self.todo.retain(|t| !matches!(t.1, Do::Tell(_) | Do::Move(..) | Do::Turn(_)));
+                    self.todo.retain(|t| !matches!(t.1, Do::Tell(_) | Do::Carry(_) | Do::Move(..) | Do::Turn(_)));
+                    let old = self.heard;
+                    self.came = now;
                     self.heard = Run::new(0, now, true);
                     self.aim = None;
                     self.tell(self.heard);
+                    // (Moved in itself and not said yet: nobody can tell that it is the last song's.)
+                    let heard_of = near(self.clock.run.shown(now), old.told(now), SAME_PLACE) || self.clock.sample.is_some_and(|s| near(s.0, old.told(now), SAME_PLACE));
+                    if self.h.carries && heard_of {
+                        let after = 10 + self.rnd(400);
+                        self.soon(after, Do::Carry(old));
+                    }
+                }
+                Do::Carry(old) => {
+                    let pos = old.told(self.now).clamp(0, LEN);
+                    self.word = (pos, [self.now, 0, 77][self.h.stamp as usize % 3], self.heard.playing, self.song);
+                    self.look = self.look.min(self.now + 60);
                 }
                 Do::Tell(run) => self.tell(run.unwrap_or(self.heard)),
                 Do::Seek(pos, at, id) => {
@@ -705,6 +787,7 @@ mod tests {
             slow: [1, 120, 400][b.one() as usize % 3],
             echoes: flags & 16 != 0,
             deaf: flags & 32 != 0,
+            carries: flags & 64 != 0,
         };
         // How far off it can be told, evened out over a moment.
         let most = h.off + if h.whole { 1_000 } else { 0 } + 700;
@@ -715,6 +798,7 @@ mod tests {
             now: start,
             heard: Run::new(30_000, start, true),
             song: 0,
+            came: 0,
             word: (0, 0, true, 0),
             next_word: start,
             todo: vec![],
@@ -775,6 +859,11 @@ mod tests {
                 2 => {
                     // Moved in the player itself.
                     let to = 5_000 + arg * 700;
+                    // (In the first seconds of a song, a move in the player to where the last one had been
+                    // looks the same as a player that says the last song's place. Told again later, it counts.)
+                    if w.came > 0 && w.now - w.came < CARRIED + 1_000 {
+                        continue;
+                    }
                     own = w.now;
                     w.act(Do::Move(to, true));
                 }
@@ -796,13 +885,15 @@ mod tests {
     /// it is, and is there in the end.
     #[test]
     fn fuzz_player() {
-        let words: [&[u8]; 6] = [
+        let words: [&[u8]; 7] = [
             // Told every 5.5 s, seeks not told: the jump back of 2026-12-24.
             &[1, 1, 1, 1, 0, 3, 100, 4, 4, 0, 0, 3, 20, 4, 4, 0],
             &[16, 0, 1, 2, 0, 1, 200, 0, 2, 5, 1, 2, 0, 1, 3, 0],
             &[2, 1, 0, 1, 2, 3, 50, 2, 2, 90, 3, 1, 0, 3, 3, 0],
             &[32, 1, 0, 0, 0, 3, 100, 4, 4, 0],
             &[8 + 4, 2, 2, 2, 5, 3, 0, 0, 1, 7, 5, 2, 4, 1, 1, 1],
+            // Moved forward, then the next song with the last one's place: 2026-12-28.
+            &[64, 1, 0, 0, 0, 1, 200, 5, 1, 0, 4, 3, 0, 0, 1, 120, 5, 0, 4, 4, 4, 0],
             &[1 + 16 + 2, 3, 2, 2, 0, 4, 9, 1, 3, 9, 1, 3, 9, 2, 4, 200],
         ];
         words.into_iter().fold(deskboxes_fuzz::Fuzz::bytes("player").max_len(48), |f, s| f.seed(s)).run(play);
