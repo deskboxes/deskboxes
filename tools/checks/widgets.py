@@ -635,6 +635,37 @@ def part_pointed():
         a.close()
 
 
+def part_calendar():
+    """Scrolling the calendar never turns its gray days white: no picture has more in full color than those at rest."""
+    a = App([widget(1, 24, 24, "l", "calendar")])
+    # (The days alone, not their names, the title or the line below.)
+    days = (26, 100, 366, 322)
+    count = lambda im: int((np.asarray(im).astype(int).min(axis=2) > 215).sum())
+    try:
+        time.sleep(2)
+        for name, at, wheel in [("week", (200, 200), -1), ("weeks", (200, 200), -3), ("back", (200, 200), 2), ("next", (344, 48), 0), ("previous", (308, 48), 0)]:
+            a.mouse(0x200, *at)
+            time.sleep(0.5)
+            before = count(a.shot().crop(days))
+            p = wt.POINT(*at)
+            u.ClientToScreen(a.hwnd, ct.byref(p))
+            if wheel:
+                for _ in range(abs(wheel)):
+                    u.PostMessageW(a.hwnd, 0x20A, ((120 if wheel > 0 else -120) & 0xFFFF) << 16, lp(p.x, p.y))
+            else:
+                a.mouse(0x201, *at)
+                a.mouse(0x202, *at)
+            film = a.film(0.7, days)
+            white = [count(q) for _, q in film]
+            steps = sum(q != r for q, r in zip(white, white[1:]))
+            sheet("calendar-" + name, film, [0, 0.03, 0.06, 0.1, 0.15, 0.2, 0.3, 0.6])
+            print(f"  {name}: white before {before}, after {white[-1]}, most on the way {max(white)}, {steps} steps")
+            assert steps >= 3, f"{name}: there in {steps} steps"
+            assert max(white) <= 1.15 * max(before, white[-1]), f"{name}: gray days turn white: {max(white)}, with {before} before and {white[-1]} after"
+    finally:
+        a.close()
+
+
 def part_words():
     """The light on a song's words never goes back, also where a word is timed in parts."""
     d = OUT / "words"

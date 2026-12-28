@@ -51,6 +51,13 @@ fn first_row(mode: u8, val: i64) -> i64 {
     if mode == 1 { val * 3 } else { (val * 10 - 2).div_euclid(4) }
 }
 
+/// How strongly what is in month (year, decade) `of` stands out while the calendar is `part` of a row on
+/// from a row that shows `a` to one that shows `b`: 1 in full color, 0 gray. It goes over with the
+/// scrolling: what is gray and stays so is gray all the way. (Windows' own turns all of it white.)
+fn stands_out((a, b, part): (i64, i64, f32), of: i64) -> f32 {
+    (if a == of { 1.0 - part } else { 0.0 }) + (if b == of { part } else { 0.0 })
+}
+
 /// What is `i`th in that strip: a month counted from year 0, or a year.
 fn strip_at(mode: u8, i: i64) -> i64 {
     if mode == 1 { i } else { i + 2 }
@@ -248,6 +255,12 @@ impl App {
         }
     }
 
+    /// What it shows at `pos`, for `stands_out`.
+    fn cal_shown_at(&self, mode: u8, pos: f64) -> (i64, i64, f32) {
+        let row = pos.floor() as i64;
+        (self.cal_scope(mode, row), self.cal_scope(mode, row + 1), (pos - pos.floor()) as f32)
+    }
+
     pub(super) fn calendar_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         match size_of(w) {
             "l" => {}
@@ -423,9 +436,10 @@ impl App {
     }
 
     /// The months of a year, or the years of a decade, and those after (and before) them, to jump to,
-    /// from row `pos` on. `shown`: the year (or decade) in full color; all of them as they scroll.
+    /// from row `pos` on, those of the year (or decade) shown in full color.
     #[allow(clippy::too_many_arguments)]
-    fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, pos: f64, shown: Option<i64>) -> r::R<()> {
+    fn cal_pick_view(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, mode: u8, pos: f64) -> r::R<()> {
+        let shown = self.cal_shown_at(mode, pos);
         let n = data::now_in("");
         let now = if mode == 1 { n.y as i64 * 12 + n.mo as i64 - 1 } else { n.y as i64 };
         let (start, down) = (pos.floor() as i64, (pos - pos.floor()) as f32);
@@ -438,7 +452,7 @@ impl App {
                     let cell = Self::pick_cell(rc, row as f32 - down, col);
                     let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
                     let rad = cell.h.min(cell.w) / 2.0 - 3.0;
-                    let mut tc = if shown.is_none_or(|k| k == of) { look.fg } else { win::faint(look.light) };
+                    let mut tc = mix(win::faint(look.light), look.fg, stands_out(shown, of));
                     let hot = self.widget_hot(w.id, Part::Pick(at as i32));
                     if at == now {
                         dc.fill(r::Shape::Circle(cx, cy, rad), alpha(look.accent, 1.0 - 0.1 * hot))?;
@@ -603,9 +617,7 @@ impl App {
         let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.scroll.to == s.row as f64);
         let pos = anim.map(|a| a.scroll.now()).unwrap_or(s.row as f64);
         let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32())).filter(|z| z.2 < ZOOM_S);
-        // (Scrolling, nothing is dimmed: what does not belong to the month is once it has stopped.)
-        let still = (pos - s.row as f64).abs() < 0.012;
-        let (pos, shown) = if still { (s.row as f64, Some(s.val)) } else { (pos, None) };
+        let pos = if (pos - s.row as f64).abs() < 0.012 { s.row as f64 } else { pos };
         // The title (opens the year's months), and the arrows to the months before and after.
         // (Farther out than the years there is nothing: that title is not a button.)
         if s.mode < 2 {
@@ -633,7 +645,7 @@ impl App {
             })?;
         }
         match zoom {
-            None => self.cal_body(dc, w, rc, look, today, s.mode, pos, shown)?,
+            None => self.cal_body(dc, w, rc, look, today, s.mode, pos)?,
             Some((m, p, t)) => {
                 // (Out: the finer one goes smaller, the coarser one comes from larger. In: the other way.)
                 let (to, from) = if s.mode > m { (SMALLER, LARGER) } else { (LARGER, SMALLER) };
@@ -645,9 +657,9 @@ impl App {
                     r::push_layer(dc, super::gfx::rf(body), a)?;
                     let res = super::gfx::scaled(dc, body.x + body.w / 2.0, body.y + body.h / 2.0, k, k, || {
                         if leaving {
-                            self.cal_body(dc, w, rc, look, today, m, p, Some(self.cal_scope(m, p.round() as i64)))
+                            self.cal_body(dc, w, rc, look, today, m, p)
                         } else {
-                            self.cal_body(dc, w, rc, look, today, s.mode, pos, shown)
+                            self.cal_body(dc, w, rc, look, today, s.mode, pos)
                         }
                     });
                     r::pop_layer(dc);
@@ -663,19 +675,19 @@ impl App {
         Rect::new(rc.x, rc.y + HEADER, rc.w, rc.h - HEADER - FOOT)
     }
 
-    /// What is under the title, from row `pos` on: the days, the months or the years. `shown`: the month
-    /// (year, decade) in full color, or all of it.
+    /// What is under the title, from row `pos` on: the days, the months or the years.
     #[allow(clippy::too_many_arguments)]
-    fn cal_body(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, mode: u8, pos: f64, shown: Option<i64>) -> r::R<()> {
+    fn cal_body(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, mode: u8, pos: f64) -> r::R<()> {
         if mode == 0 {
-            return self.cal_days(dc, w, rc, look, today, pos, shown);
+            return self.cal_days(dc, w, rc, look, today, pos);
         }
-        self.cal_pick_view(dc, w, rc, look, mode, pos, shown)
+        self.cal_pick_view(dc, w, rc, look, mode, pos)
     }
 
-    /// The days, from week `pos` on, those of the month `shown` in full color.
+    /// The days, from week `pos` on, those of the month shown in full color.
     #[allow(clippy::too_many_arguments)]
-    fn cal_days(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, pos: f64, shown: Option<i64>) -> r::R<()> {
+    fn cal_days(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, today: i64, pos: f64) -> r::R<()> {
+        let shown = self.cal_shown_at(0, pos);
         let sunday_first = self.sunday_first();
         let (x0, top, cw, rh) = self.grid_geom(w, rc);
         let red_days = on(w, "red", false);
@@ -702,12 +714,12 @@ impl App {
                     let (dy, dm, dd) = cal::date(z);
                     let cx = x0 + (col as f32 + 0.5) * cw;
                     let month = dy as i64 * 12 + dm as i64 - 1;
-                    let ours = shown.is_none_or(|k| k == month);
+                    let ours = stands_out(shown, month);
                     let items = self.day_items(z);
                     let off = cal::weekday(dy, dm, dd) == 6 || items.iter().any(|it| it.off);
                     let is_today = z == today;
                     let full = if red_days && off { look.red } else { look.fg };
-                    let mut tc = if ours { full } else { win::faint(look.light) };
+                    let mut tc = mix(win::faint(look.light), full, ours);
                     let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
                     let hot = self.widget_hot(w.id, Part::Day(z));
                     if is_today {
@@ -726,7 +738,7 @@ impl App {
                     let dots: Vec<_> = [(ev, look.accent), (hol, look.red)].into_iter().filter(|d| d.0).map(|d| d.1).collect();
                     let mut dx = cx - (dots.len() as f32 - 1.0) * 3.5;
                     for c in dots {
-                        let c = if is_today { look.on_accent } else { alpha(c, if ours { 1.0 } else { 0.5 }) };
+                        let c = if is_today { look.on_accent } else { alpha(c, 0.5 + 0.5 * ours) };
                         r::fill_round(dc, r::rect(dx - 2.0, cy + rad - 6.5, 4.0, 4.0), 2.0, c)?;
                         dx += 7.0;
                     }
@@ -804,6 +816,18 @@ mod tests {
         a.sel = Some((None, later));
         assert_eq!(a.remaining(later), PICK_S);
         assert_eq!(a.remaining(t + std::time::Duration::from_secs(1)), 0.0);
+    }
+
+    #[test]
+    fn a_gray_day_stays_gray_while_the_calendar_scrolls() {
+        for k in 0..=10 {
+            let part = k as f32 / 10.0;
+            // (Within October: its days in full color and November's gray, all the way.)
+            assert_eq!((stands_out((10, 10, part), 10), stands_out((10, 10, part), 11)), (1.0, 0.0));
+            // (On to November: the one goes as the other comes, and September is gray throughout.)
+            assert!((stands_out((10, 11, part), 10) + stands_out((10, 11, part), 11) - 1.0).abs() < 1e-6);
+            assert_eq!(stands_out((10, 11, part), 9), 0.0);
+        }
     }
 
     #[test]
