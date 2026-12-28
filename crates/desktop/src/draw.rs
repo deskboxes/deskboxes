@@ -171,6 +171,9 @@ const ITEM_PART: u64 = 1 << 48;
 /// More icons than this changing at once: all of the frame is made again.
 const MANY_ITEMS: usize = 48;
 
+/// How much of a shadow there is under light letters on a box, of the one they have on the wallpaper.
+const FAINT: f32 = 0.4;
+
 impl App {
     fn box_theme(&self, b: &BoxModel) -> Theme {
         // (Selected, its outline, pointed at.)
@@ -1562,7 +1565,8 @@ impl App {
             let shade = crate::iconfx::blend_shadow(c, fx.blend);
             (name, Color { a: name.a * shade.a * opacity, ..shade })
         } else {
-            (th.text, rgba(0, 0, 0, opacity))
+            // (On a box: faint. All of it is for the wallpaper, as Explorer's own.)
+            (th.text, rgba(0, 0, 0, opacity * if on_wall { 1.0 } else { FAINT }))
         };
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {
@@ -2251,13 +2255,11 @@ impl App {
                 }
                 c.a *= visible;
                 let shade = crate::iconfx::blend_shadow(tab_bg, fade);
-                if visible <= 0.0 {
-                    // (Only its dashes.)
-                } else if shadow {
-                    r::draw_text_shadow(dc, &l, x, y + 1.0, Color { a: 0.45 * c.a * shade.a, ..shade })?;
-                }
-                if visible > 0.0 && light_titles && light {
-                    r::draw_text_soft_color(dc, &l, x, y, c, shade)?;
+                // (Blurred, and faint where a box is behind the letters: that is a color we know, and they are read
+                // on it. A sharp copy of them, a pixel lower, looked like dirt on a yellow one.)
+                let on_wall = clear || fade.amount() > 0.0;
+                if visible > 0.0 && shadow {
+                    r::draw_text_soft_color(dc, &l, x, y, c, Color { a: shade.a * if on_wall { 1.0 } else { FAINT }, ..shade })?;
                 } else if visible > 0.0 {
                     r::draw_text(dc, &l, x, y, c)?;
                 }
