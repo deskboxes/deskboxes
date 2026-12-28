@@ -313,20 +313,22 @@ impl App {
         let t = scene.from + (p.0 * 60.0).rem_euclid(scene.to - scene.from);
         drop(played);
         let px = |v: f32| (v * self.scale).round().max(1.0) as u32;
-        let (left, top) = (card.right() - 1.0 - LEFT, card.y + 1.0);
+        // (Higher on the medium one, as its temperature is: the clouds end above the card with the hours.)
+        let up = if card.w > 200.0 && card.h < 200.0 { 8.0 } else { 0.0 };
+        let (left, top) = (card.right() - 1.0 - LEFT, card.y + 1.0 - up);
         super::super::gfx::round_clipped(dc, &self.gpu.factory, card, rad, || {
             if let Some(b) = art.picture(self, &format!("scenes/{}.png", name.replace('/', "-")), (px(WIDE), px(252.0))) {
                 let size = unsafe { b.GetSize() };
                 let to = r::rect(left + scene.back.0 * HALF, top + scene.back.1 * HALF, WIDE, WIDE * size.height / size.width.max(1.0));
                 // (On a taller card it is gone before the days: nothing behind their figures, no line at its edge.)
-                super::super::gfx::faded(dc, Rect::new(card.x, top, card.w, if card.h > 252.0 { 176.0 } else { card.h }), 90.0, false, card.h > 252.0, || {
+                super::super::gfx::faded(dc, Rect::new(card.x, card.y + 1.0, card.w, if card.h > 252.0 { 176.0 } else { card.h }), 90.0, false, card.h > 252.0, || {
                     dc.bitmap(&b, to, None, 1.0);
                     Ok(())
                 })?;
             }
             let Some(sheet) = scene.drops.first().and_then(|_| art.picture(self, "sprites.png", (2048, 1))) else { return Ok(()) };
             // (Nothing falls past the picture's own lower edge, or across the forecast.)
-            r::push_clip(dc, r::rect(card.x, top, card.w, Self::weather_falls_to(card)));
+            r::push_clip(dc, r::rect(card.x, card.y + 1.0, card.w, Self::weather_falls_to(card)));
             for d in scene.drops.iter().filter(|d| (d.from..d.to).contains(&t)) {
                 let ([_, x, y], [_, a]) = (at(&d.way, t), at(&d.shown, t));
                 let s = &art.sprites[d.sprite];
