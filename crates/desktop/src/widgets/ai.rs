@@ -10,6 +10,7 @@ use crate::app::App;
 use deskboxes_core::{cal, Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 use serde_json::Value;
+use std::collections::hash_map::Entry;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -201,6 +202,10 @@ static CODEX_CLOUD: &str = "M9.064 3.344a4.6 4.6 0 0 1 2.285-.312q1.5.173 2.673 
 
 /// …and the prompt on it (`>_`), drawn white.
 static CODEX_PROMPT: &str = "M12.546 13.909a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z";
+
+/// Antigravity's logo, as Google's app has it: its colors run into each other as no gradient of ours
+/// does. (Settings shows the same file.)
+static ANTIGRAVITY_LOGO: &[u8] = include_bytes!("../../../../res/settings/icons/antigravity.png");
 
 /// Google's blue.
 const GOOGLE_BLUE: Color = Color { r: 66.0 / 255.0, g: 133.0 / 255.0, b: 244.0 / 255.0, a: 1.0 };
@@ -903,8 +908,19 @@ impl App {
                 fill(CODEX_CLOUD, 18.0, &Paint::linear(12.0, 3.0, 12.0, 21.0, &stops))?;
                 fill(CODEX_PROMPT, 18.0, &Paint::Solid(rgba(255, 255, 255, a)))
             }
-            // (Until there is a file of its logo: a plain sign for a developer's tool.)
-            Service::Antigravity => self.icon_sized(dc, &icons::CODE, radius * 2.2, x, y, gfx::alpha(fg, a)),
+            Service::Antigravity => {
+                // (As many pixels as it is shown with, on whole ones: sharp at any scaling.)
+                let px = (radius * 2.2 * self.scale).round().max(8.0) as u32;
+                let mut kept = self.wid.ai_logos.borrow_mut();
+                let logo = match kept.entry(px) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(self.gpu.bitmap(&super::data::decode_bytes(ANTIGRAVITY_LOGO, (px, px))?)?),
+                };
+                let s = px as f32 / self.scale;
+                let whole = |v: f32| ((v - s / 2.0) * self.scale).round() / self.scale;
+                r::draw_bitmap(dc, logo, r::rect(whole(x), whole(y), s, s), a);
+                Ok(())
+            }
         }
     }
 
@@ -1081,6 +1097,20 @@ mod tests {
                 };
                 assert!((lo..=hi).contains(&x) && (lo..=hi).contains(&y), "{s:?}");
             }
+        }
+    }
+
+    #[test]
+    fn antigravitys_logo_fills_its_square() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        for px in [16, 20, 25, 30, 40, 60] {
+            let logo = super::super::data::decode_bytes(ANTIGRAVITY_LOGO, (px, px)).expect("the logo");
+            assert_eq!((logo.w, logo.h), (px, px));
+            let alpha = |x: u32, y: u32| logo.bgra[((y * px + x) * 4 + 3) as usize];
+            // (Its arch: something at the top's middle, nothing in the corners over it and under it.)
+            assert!(alpha(px / 2, px / 4) > 200 && alpha(0, 0) == 0 && alpha(px - 1, 0) == 0 && alpha(px / 2, px - 2) == 0, "{px}");
         }
     }
 

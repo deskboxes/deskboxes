@@ -347,6 +347,8 @@ pub struct WidState {
     pub sys: system::Sys,
     pub media: media::MediaState,
     ai: ai::State,
+    /// Antigravity's logo, by its width in pixels.
+    ai_logos: RefCell<HashMap<u32, r::Bitmap>>,
     clip: clip::State,
     controls: controls::State,
     screentime: screentime::State,
@@ -2292,6 +2294,7 @@ impl App {
         *s.weather_snow.get_mut() = Default::default();
         *s.weather_moon.get_mut() = None;
         s.weather_icons.get_mut().clear();
+        s.ai_logos.get_mut().clear();
         if let Some(Some(a)) = s.weather_art.get() {
             a.forget_pictures();
         }
