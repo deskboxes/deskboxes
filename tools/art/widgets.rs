@@ -49,7 +49,7 @@ impl App {
             match w.kind.as_str() {
                 "weather" => {
                     let hour = |h: u32, temp, code| data::Hour { h, temp, code, day: (7..19).contains(&h), rain: if code > 50 { 60.0 } else { 0.0 }, symbol: String::new() };
-                    let day = |d, code, max, min| data::Day { date: (2026, 9, d), code, max, min, rain: 0.0, symbol: String::new() };
+                    let day = |d, code, max, min| data::Day { date: (2026, 9, d), code, max, min, rain: if code > 50 { 70.0 } else { 0.0 }, symbol: String::new() };
                     let (temp, code, by_day, text) = match num("weather", 0.0) as u8 {
                         0 => (21.0, 2, true, word("Partly sunny", "Częściowo słonecznie")),
                         1 => (17.0, 63, true, word("Rain", "Deszcz")),
@@ -67,7 +67,7 @@ impl App {
                             1 => vec![hour(10, 17.0, 63), hour(11, 17.0, 63), hour(12, 18.0, 61), hour(13, 18.0, 61), hour(14, 19.0, 3), hour(15, 20.0, 2), hour(16, 20.0, 2), hour(17, 19.0, 1)],
                             _ => (0..8).map(|i| hour((22 + i) % 24, 12.0 - (i as f32 * 0.6).round(), if i == 3 { 2 } else { 0 })).collect(),
                         },
-                        days: vec![day(16, 2, 24.0, 13.0), day(17, 0, 25.0, 14.0), day(18, 3, 21.0, 12.0), day(19, 61, 18.0, 11.0), day(20, 1, 22.0, 12.0)],
+                        days: vec![day(16, 2, 24.0, 13.0), day(17, 0, 25.0, 14.0), day(18, 3, 21.0, 12.0), day(19, 61, 18.0, 11.0), day(20, 1, 22.0, 12.0), day(21, 80, 19.0, 11.0), day(22, 0, 23.0, 10.0)],
                     };
                     if let Some((key, ..)) = self.weather_key(w) {
                         self.wid.weather.insert(key, Fetched { got: Some(got), ..Default::default() });

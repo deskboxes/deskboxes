@@ -1,7 +1,7 @@
 //! The weather as the card in Windows' own widget board shows it: the place, the temperature large
-//! with what it is like beside it, and a panel with the next hours (or days), over the weather's
-//! color and background (`art`). The large one has that card's measures, on its 298 x 366; the
-//! smaller two the same parts closer together. (The other look, a sky, is `scene`.)
+//! with what it is like beside it, over the weather's color and background (`art`). Under that the
+//! next hours, and in the large one the next days with their rain and range too: tighter than
+//! Windows' card, which has five hours in the same room. (The other look, a sky, is `scene`.)
 
 use super::super::gfx::{alpha, raindrop, Face};
 use super::super::{data, size_of, Bg, Look};
@@ -11,25 +11,26 @@ use deskboxes_core::{Rect, Widget};
 use deskboxes_i18n::{t, S};
 use deskboxes_render::{self as r, rgba, Color, Dc};
 
-/// From the card's edge to the panel, and the panel's own margin left and right.
-const INSET: f32 = 13.0;
-const PAD: f32 = 4.0;
-const COLUMNS: usize = 5;
+/// From the card's edge to its texts (medium and large).
+const EDGE: f32 = 16.0;
+const COLUMNS: usize = 6;
+/// The columns of the forecast, from the top: where they start, how high they are.
+const STRIP: (f32, f32) = (80.0, 74.0);
+/// Where the days end, and how many there are under the hours, or alone.
+const DAYS_END: f32 = 338.0;
+const DAYS: (usize, usize) = (5, 7);
 
-/// Where things are, by size: the place's middle and left edge, the temperature's middle and size,
-/// the panel's height.
+/// Where things are, by size: the place's middle and left edge, the temperature's middle and size.
 struct Fit {
     left: f32,
     place: (f32, f32),
     now: (f32, f32),
-    panel: f32,
 }
 
 fn fit(size: &str) -> Fit {
     match size {
-        "s" => Fit { left: 20.0, place: (30.0, 14.0), now: (72.0, 48.0), panel: 0.0 },
-        "m" => Fit { left: 20.0, place: (25.0, 14.0), now: (56.0, 36.0), panel: 62.0 },
-        _ => Fit { left: 33.0, place: (42.0, 20.0), now: (94.0, 52.0), panel: 194.0 },
+        "s" => Fit { left: 20.0, place: (30.0, 14.0), now: (72.0, 48.0) },
+        _ => Fit { left: EDGE, place: (23.0, 14.0), now: (53.0, 38.0) },
     }
 }
 
@@ -52,9 +53,20 @@ fn day_label(d: &data::Day, first: bool, l: deskboxes_i18n::Lang) -> String {
     if first { t(l, S::WToday2).into() } else { data::day_name(data::Now { y, mo, d, ..Default::default() }.weekday(), false) }
 }
 
-/// Column `i`'s middle in the panel.
-fn column(panel: Rect, i: usize) -> f32 {
-    panel.x + PAD + (i as f32 + 0.5) * (panel.w - 2.0 * PAD) / COLUMNS as f32
+/// Column `i`'s middle: the first and the last stand under the ends of what is above.
+fn column(wide: f32, i: usize) -> f32 {
+    let first = EDGE + 15.0;
+    first + i as f32 * (wide - 2.0 * first) / (COLUMNS - 1) as f32
+}
+
+/// The rows of the days: where the first one starts, how high each is.
+fn day_rows(count: usize, alone: bool) -> (f32, f32) {
+    let top = if alone { STRIP.0 + 2.0 } else { STRIP.0 + STRIP.1 + 9.0 };
+    (top, (DAYS_END - top) / count.max(1) as f32)
+}
+
+fn percent(rain: f32) -> String {
+    format!("{}%", rain.clamp(0.0, 100.0).round())
 }
 
 /// What stands in a column, from the top.
@@ -82,7 +94,7 @@ impl App {
 
     /// How far down things fall on a card this large: to its forecast.
     pub(super) fn weather_falls_to(card: Rect) -> f32 {
-        if card.h < 200.0 && card.w > 200.0 { card.h - INSET - fit("m").panel - 2.0 } else { 251.0f32.min(card.h) }
+        if card.w > 200.0 { STRIP.0 } else { card.h }
     }
 
     pub(super) fn paint_weather_card(&self, dc: &Dc, w: &Widget, rc: Rect, wx: &data::Weather, look: &Look) -> r::R<()> {
@@ -108,77 +120,90 @@ impl App {
                 }
                 return self.strong(dc, &range, 12.0, f.left, rc.h - 24.0, 0.0, rc.w - 2.0 * f.left, look.fg).map(|_| ());
             }
-            // (Three lines at most on the large one, as wide as there. On the medium one the sun and the
-            // moon are where they would be: beside the temperature instead.)
-            let beside = size == "m";
-            let from = f.left + wide + tall * 0.25 + if beside { 10.0 } else { 16.0 };
+            // (Beside the temperature: the sun and the moon are on the right.)
+            let from = f.left + wide + tall * 0.25 + 10.0;
             let room = (right - from).min(160.0);
-            let mut lines = self.weather_lines(cond, 14.0, room, if beside { 1 } else { 2 });
+            let mut lines = self.weather_lines(cond, 14.0, room, 1);
             if !range.is_empty() {
                 lines.push(range.clone());
             }
-            let ((x, align), high) = (if beside { (from, 0.0) } else { (right, 1.0) }, if beside { 18.0 } else { 20.0 });
             for (i, s) in lines.iter().enumerate() {
-                self.strong(dc, s, 14.0, x, cy + (i as f32 - (lines.len() - 1) as f32 / 2.0) * high, align, room, look.fg)?;
+                self.strong(dc, s, 14.0, from, cy + (i as f32 - (lines.len() - 1) as f32 / 2.0) * 18.0, 0.0, room, look.fg)?;
             }
             Ok(())
         })?;
         if size == "s" {
             return Ok(());
         }
-        // (Without its frame the first and last column stand under the ends of what is above.)
-        let inset = if size == "m" { 2.0 } else { INSET };
-        let panel = Rect::new(inset, rc.h - INSET - f.panel, rc.w - 2.0 * inset, f.panel);
-        let e = come(0.12);
-        self.coming_in(dc, panel, e, 0.0, 8.0, || {
-            // (The medium one has no frame: with one the forecast was half of it.)
-            if size == "m" {
-            } else if self.weather_card_colors(w) {
-                r::fill_round(dc, super::super::rf(panel), 4.0, self.weather_base(w, wx))?;
-                r::fill_round(dc, super::super::rf(panel), 4.0, if look.light { rgba(255, 255, 255, 0.45) } else { rgba(157, 168, 217, 0.10) })?;
-            } else {
-                self.win_card(dc, panel, 0.0, look)?;
-            }
-            let what = detail(w);
-            let facts = if what == "details" { self.weather_facts(w, &wx.more) } else { vec![] };
-            if !facts.is_empty() {
-                return self.weather_fact_grid(dc, &facts, panel, if size == "m" { f.left } else { panel.x + 12.0 }, look);
-            }
-            // (The hours start with the next: now is over them.)
-            let later = usize::from(wx.hours.len() > COLUMNS);
-            let columns: Vec<Column> = if what == "daily" {
-                wx.days.iter().enumerate().map(|(i, d)| Column { over: day_label(d, i == 0, l), symbol: d.symbol.clone(), code: d.code, day: true, value: deg(d.max), under: Err(deg(d.min)) }).collect()
-            } else {
-                wx.hours.iter().skip(later).map(|h| Column { over: column_hour(h.h), symbol: h.symbol.clone(), code: h.code, day: h.day, value: deg(h.temp), under: Ok(h.rain) }).collect()
-            };
-            for (i, c) in columns.iter().take(COLUMNS).enumerate() {
-                self.weather_column(dc, c, column(panel, i), panel, size == "m", look)?;
-            }
-            Ok(())
-        })
+        let (what, large) = (detail(w), size == "l");
+        // (The large one has the days anyway: "Daily" is the whole week there, without the hours.)
+        let week = large && what == "daily";
+        if !week {
+            let strip = Rect::new(0.0, STRIP.0, rc.w, STRIP.1);
+            self.coming_in(dc, strip, come(0.12), 0.0, 8.0, || self.weather_strip(dc, w, wx, what, strip, look))?;
+        }
+        if !large {
+            return Ok(());
+        }
+        let days = &wx.days[..wx.days.len().min(if week { DAYS.1 } else { DAYS.0 })];
+        let (top, high) = day_rows(days.len(), week);
+        for (i, d) in days.iter().enumerate() {
+            let e = come(if week { 0.12 } else { 0.3 } + i as f32 * 0.05);
+            let row = Rect::new(0.0, top + i as f32 * high, rc.w, high);
+            self.coming_in(dc, row, e, 0.0, 8.0, || self.weather_day(dc, w, days, i, d, row, e, look))?;
+        }
+        Ok(())
     }
 
-    fn weather_column(&self, dc: &Dc, c: &Column, cx: f32, panel: Rect, compact: bool, look: &Look) -> r::R<()> {
-        let wide = (panel.w - 2.0 * PAD) / COLUMNS as f32;
-        if compact {
-            self.strong(dc, &c.over, 12.0, cx, panel.y + 12.0, 0.5, wide, look.fg)?;
-            self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, panel.y + 31.0, 20.0, look)?;
-            // (The day's lowest beside its highest: they fit in one line.)
-            let value = match &c.under { Err(low) => format!("{} {low}", c.value), Ok(_) => c.value.clone() };
-            return self.strong(dc, &value, 12.0, cx, panel.y + 50.0, 0.5, wide, look.fg).map(|_| ());
+    /// The next hours or days beside each other, or the rest about now.
+    fn weather_strip(&self, dc: &Dc, w: &Widget, wx: &data::Weather, what: &str, strip: Rect, look: &Look) -> r::R<()> {
+        let facts = if what == "details" { self.weather_facts(w, &wx.more) } else { vec![] };
+        if !facts.is_empty() {
+            return self.weather_fact_grid(dc, &facts, strip, EDGE, look);
         }
-        self.strong(dc, &c.over, 14.0, cx, panel.y + 34.0, 0.5, wide, look.fg)?;
-        self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, panel.y + 80.0, 24.0, look)?;
-        self.strong(dc, &c.value, 14.0, cx, panel.y + 118.0, 0.5, wide, look.fg)?;
-        match &c.under {
-            Err(low) => self.text(dc, low, Face::Text, 14.0, 400, cx, panel.y + 156.9, 0.5, wide, look.fg).map(|_| ()),
-            Ok(rain) => {
-                let said = format!("{}%", rain.clamp(0.0, 100.0).round());
-                let long = self.text_width(&said, Face::Text, 14.0, 600) + RAIN_MARK;
-                raindrop(dc, &self.gpu.factory, cx - long / 2.0 + 3.0, panel.y + 151.7, look.fg)?;
-                self.strong(dc, &said, 14.0, cx + long / 2.0, panel.y + 152.0, 1.0, wide, look.fg).map(|_| ())
+        // (The hours start with the next: now is over them.)
+        let later = usize::from(wx.hours.len() > COLUMNS);
+        let columns: Vec<Column> = if what == "daily" {
+            wx.days.iter().enumerate().map(|(i, d)| Column { over: day_label(d, i == 0, self.lang), symbol: d.symbol.clone(), code: d.code, day: true, value: deg(d.max), under: Err(deg(d.min)) }).collect()
+        } else {
+            wx.hours.iter().skip(later).map(|h| Column { over: column_hour(h.h), symbol: h.symbol.clone(), code: h.code, day: h.day, value: deg(h.temp), under: Ok(h.rain) }).collect()
+        };
+        let wide = column(strip.w, 1) - column(strip.w, 0);
+        for (i, c) in columns.iter().take(COLUMNS).enumerate() {
+            let (cx, y) = (column(strip.w, i), strip.y);
+            self.strong(dc, &c.over, 12.0, cx, y + 9.0, 0.5, wide, look.fg)?;
+            self.weather_symbol(dc, &c.symbol, c.code, c.day, cx, y + 30.0, 22.0, look)?;
+            self.strong(dc, &c.value, 14.0, cx, y + 51.0, 0.5, wide, look.fg)?;
+            match &c.under {
+                Err(low) => self.text(dc, low, Face::Text, 12.0, 400, cx, y + 67.0 + 4.2, 0.5, wide, look.fg2).map(|_| ())?,
+                Ok(rain) => {
+                    let long = self.text_width(&percent(*rain), Face::Text, 12.0, 400) + RAIN_MARK;
+                    self.weather_rain(dc, *rain, cx - long / 2.0, y + 67.0, look)?;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// A chance of rain after its drop, from `x` on.
+    fn weather_rain(&self, dc: &Dc, rain: f32, x: f32, cy: f32, look: &Look) -> r::R<()> {
+        raindrop(dc, &self.gpu.factory, x + 3.0, cy, look.fg2)?;
+        self.text(dc, &percent(rain), Face::Text, 12.0, 400, x + RAIN_MARK, cy + 4.2, 0.0, 40.0, look.fg2).map(|_| ())
+    }
+
+    /// Day `i` of `days` in its row: its name, symbol, chance of rain, and its range on the scale of all.
+    #[allow(clippy::too_many_arguments)]
+    fn weather_day(&self, dc: &Dc, w: &Widget, days: &[data::Day], i: usize, d: &data::Day, row: Rect, e: f32, look: &Look) -> r::R<()> {
+        let (cy, right) = (row.y + row.h / 2.0, row.right() - EDGE);
+        self.strong(dc, &day_label(d, i == 0, self.lang), 14.0, EDGE, cy, 0.0, 70.0, look.fg)?;
+        self.weather_symbol(dc, &d.symbol, d.code, true, EDGE + 86.0, cy, 22.0, look)?;
+        if d.rain >= 1.0 {
+            self.weather_rain(dc, d.rain, EDGE + 102.0, cy, look)?;
+        }
+        let bar = Rect::new(EDGE + 176.0, cy - 2.5, right - 40.0 - (EDGE + 176.0), 5.0);
+        self.text(dc, &deg(d.min), Face::Text, 14.0, 400, bar.x - 10.0, cy + 4.9, 1.0, 40.0, look.fg2)?;
+        self.strong(dc, &deg(d.max), 14.0, right, cy, 1.0, 40.0, look.fg)?;
+        self.weather_range(dc, w, days.iter(), d, bar, e, look)
     }
 
     /// `s` in semibold over at most `most` lines (the last one cut with an ellipsis when drawn).
@@ -222,18 +247,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn five_columns_are_centered_in_the_panel() {
-        let panel = Rect::new(13.0, 137.0, 318.0, 194.0);
-        assert_eq!(column(panel, 2), 172.0);
-        assert!((column(panel, 0) - panel.x - (panel.right() - column(panel, 4))).abs() < 0.001);
+    fn the_columns_are_centered_and_reach_both_edges() {
+        assert!((column(344.0, 0) + column(344.0, COLUMNS - 1) - 344.0).abs() < 0.001);
+        assert!(column(344.0, 1) - column(344.0, 0) > 50.0);
     }
 
     #[test]
-    fn nothing_of_now_is_behind_the_panel() {
-        for (size, h) in [("m", 164.0), ("l", 344.0)] {
-            let f = fit(size);
-            assert!(f.now.0 + f.now.1 * 0.36 < h - INSET - f.panel, "{size}");
-            assert!(f.place.0 + f.place.1 * 0.5 < f.now.0 - f.now.1 * 0.36, "{size}");
+    fn nothing_of_now_is_behind_the_forecast_and_the_days_fit() {
+        let f = fit("l");
+        assert!(f.now.0 + f.now.1 * 0.36 < STRIP.0);
+        assert!(f.place.0 + f.place.1 * 0.5 < f.now.0 - f.now.1 * 0.36);
+        assert!(STRIP.0 + STRIP.1 <= 164.0 - 10.0);
+        for (count, alone) in [(DAYS.0, false), (DAYS.1, true)] {
+            let (top, high) = day_rows(count, alone);
+            assert!(high >= 32.0 && top + high * count as f32 <= DAYS_END + 0.01, "{count}");
         }
     }
 }

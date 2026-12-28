@@ -318,8 +318,8 @@ impl App {
             if let Some(b) = art.picture(self, &format!("scenes/{}.png", name.replace('/', "-")), (px(WIDE), px(252.0))) {
                 let size = unsafe { b.GetSize() };
                 let to = r::rect(left + scene.back.0 * HALF, top + scene.back.1 * HALF, WIDE, WIDE * size.height / size.width.max(1.0));
-                // (Fog goes on to its lower edge: no line there on a taller card.)
-                super::super::gfx::faded(dc, Rect::new(card.x, top, card.w, 251.0f32.min(card.h)), 90.0, false, card.h > 252.0, || {
+                // (On a taller card it is gone before the days: nothing behind their figures, no line at its edge.)
+                super::super::gfx::faded(dc, Rect::new(card.x, top, card.w, if card.h > 252.0 { 176.0 } else { card.h }), 90.0, false, card.h > 252.0, || {
                     dc.bitmap(&b, to, None, 1.0);
                     Ok(())
                 })?;
@@ -337,12 +337,6 @@ impl App {
             r::pop_clip(dc);
             Ok(())
         })
-    }
-
-    /// The color behind the forecast (what falls does not cross it).
-    pub(super) fn weather_base(&self, w: &Widget, wx: &data::Weather) -> Color {
-        let (symbol, code, day) = self.weather_now(w, wx);
-        self.weather_art().and_then(|a| Some(a.scenes.get(&scene_name(&symbol, code, day, !self.light))?.fill)).unwrap_or_else(|| fill(code, day, !self.light))
     }
 
     /// A forecast icon in a square of `s` around (`cx`, `cy`): from the folder, else our own.
