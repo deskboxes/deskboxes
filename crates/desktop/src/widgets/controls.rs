@@ -819,7 +819,13 @@ impl Plan {
     /// Where the items show.
     fn view(&self) -> Rect {
         let y = if self.row > 0.0 { self.slider_row(self.sliders).y } else { HEADER };
-        Rect::new(0.0, y, self.rc.w, self.rc.h - EDGE - y)
+        // (A list of tiles goes on to where tiles end, also where it is cut off.)
+        Rect::new(0.0, y, self.rc.w, self.rc.h - if self.tiles() { win::TILE } else { EDGE } - y)
+    }
+
+    /// There are outputs to choose from: a list of tiles.
+    fn tiles(&self) -> bool {
+        self.items.iter().any(|i| matches!(i.0, Item::Output(_)))
     }
 
     fn stops(&self) -> Vec<f32> {
@@ -832,8 +838,8 @@ impl Plan {
         let y = self.view().y + self.items[..i].iter().map(|(_, h)| h).sum::<f32>();
         // (One of the outputs is filled: a tile. The others only while pointed at.)
         let x = if matches!(self.items[i].0, Item::Output(_)) { win::TILE } else { 4.0 };
-        // (They end before the scroll bar.)
-        let bar = if self.stops().len() > 1 { win::BAR_ROOM } else { 0.0 };
+        // (They end before the scroll bar; it lies on tiles.)
+        let bar = if !self.tiles() && self.stops().len() > 1 { win::BAR_ROOM } else { 0.0 };
         Rect::new(x, y, self.rc.w - 2.0 * x - bar, self.items[i].1)
     }
 }
@@ -854,7 +860,10 @@ fn eject_rect(row: Rect) -> Rect {
 
 /// How long the outputs take to show (and to give way again), and a thumb to be held or let go
 /// (WinUI's `ControlNormalAnimationDuration`).
-const OPEN_S: f32 = crate::pace::NORMAL;
+const OPEN_S: f32 = crate::pace::LARGE;
+/// How far they come from: from the left, and what was there comes back from the right. (As the pages of
+/// Windows' quick settings, measured.)
+const SLIDE: f32 = 20.0;
 
 impl App {
     fn control_plan(&self, id: u32, rc: Rect) -> Plan {
@@ -892,7 +901,7 @@ impl App {
     pub(super) fn controls_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
         let plan = self.control_plan(w.id, rc);
         let (view, max) = (plan.view(), plan.stops().pop()?);
-        Track::right(win::bar_edge(rc, false), view.y, view.h, view.h, max, self.scrolled(w.id, max))
+        Track::right(win::bar_edge(rc, plan.tiles()), view.y, view.h, view.h, max, self.scrolled(w.id, max))
     }
 
     /// The outputs to choose from shown in widget `w`, or what they took the place of.
@@ -963,7 +972,7 @@ impl App {
     pub(super) fn control_held(&mut self, id: u32, slider: Slider) {
         self.wid.controls.held = Some((id, slider));
         if self.widget_by_id(id).cloned().is_some_and(|w| self.moves(&w)) {
-            self.anim_start(id, "thumb", OPEN_S);
+            self.anim_start(id, "thumb", crate::pace::NORMAL);
         }
         self.widget_redraw();
     }
@@ -1011,8 +1020,7 @@ impl App {
         let plan = self.control_plan(w.id, rc);
         let (small, open) = (Plan::small(rc), plan.row <= 0.0);
         let e = crate::app::ease_out(self.anim_t(w.id, "outputs"));
-        // (As the pages of Windows' own panel: what was there is gone, what comes rises a little.)
-        self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, 0.0, 8.0, || {
+        self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, if open { -SLIDE } else { SLIDE }, 0.0, || {
             if open {
                 self.win_button(dc, back_rect(), &icons::ARROW_LEFT, self.widget_hot(w.id, Part::Tool(2)), false, look)?;
                 self.win_text(dc, self.widget_label("wOutput"), win::Type::Caption, TEXT, HEADER / 2.0, 0.0, rc.w - EDGE - TEXT, look.fg)?;
