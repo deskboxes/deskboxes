@@ -532,6 +532,39 @@ def part_titles():
     assert high["tabs, compact"] < high["tabs"] and high["underlined"] < high["tabs"] and high["one box, compact"] < high["one box"], f"the styles were not used: {high}"
 
 
+def part_tabcolors():
+    """A tab has its box's color, open or not; the open one is as its box below it; no line under one pointed at."""
+    green = {"r": 46, "g": 125, "b": 50, "a": 255}
+    mats = {"Mica": 0.5, "Acrylic": 0.5, "Custom": 0.6}
+    groups = [([("Plain", None), ("Green", None), ("Other", None)], 0), ([("Green", None), ("Plain", None)], 0), ([("Green", green), ("Plain", None)], 0)]
+
+    def box(id, x, y, tabs, mat):
+        style = {"material": mat, "color": None, "opacity": mats[mat], "blur": 60, "title_color": None, "tab_accent": None}
+        ts = [{"id": id * 10 + i, "title": t, "items": [], "box_color": green if t == "Green" else None, "color": accent, "accent_only": True} for i, (t, accent) in enumerate(tabs)]
+        return {"id": id, "rect": {"x": x, "y": y, "w": 330, "h": 110}, "style": style, "tabs": ts, "active_tab": 0}
+
+    for light in (False, True):
+        a = App([], light=light, settings={"look_v": 1}, boxes=[box(1 + r * 3 + c, 24 + c * 350, 24 + r * 130, t, m) for r, (t, _) in enumerate(groups) for c, m in enumerate(mats)])
+        try:
+            time.sleep(2)
+            for c, mat in enumerate(mats):
+                x = 24 + c * 350
+                # (Over "Other", which has no color.)
+                a.mouse(0x200, x + 130, 24 + 24)
+                time.sleep(0.5)
+                p = np.asarray(a.shot(f"tabcolors-{'light' if light else 'dark'}")).astype(int)
+                for r in range(3):
+                    tab, page = p[24 + r * 130 + 36, x + 14], p[24 + r * 130 + 44, x + 14]
+                    assert np.abs(tab - page).max() <= 3, f"{mat}: the open tab {tab} is not as its box {page}"
+                title, other = p[24 + 12, x + 250], p[24 + 12, x + 62]
+                assert other[1] - max(other[0], other[2]) > 12 + title[1] - max(title[0], title[2]), f"{mat}: the green box's tab is not green: {other}, title {title}"
+                # (Down along the tab pointed at: it, then the box, and nothing darker between them.)
+                rows = p[24 + 32:24 + 46, x + 118].sum(axis=1)
+                assert rows.min() >= min(rows[0], rows[-1]) - 6, f"{mat}: a line under the tab pointed at: {rows.tolist()}"
+        finally:
+            a.close()
+
+
 def part_plain():
     """Energy saver comes on and goes: Mica and Acrylic turn into plain colors, as in Windows, and back."""
     looks = {"Mica": (0.8, 80), "Acrylic": (0.3, 30)}

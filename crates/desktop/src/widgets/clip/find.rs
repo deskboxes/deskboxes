@@ -194,7 +194,9 @@ impl App {
             match (from.get(&r.id), to) {
                 (Some((at, a)), _) => {
                     let to = to.unwrap_or(Rect::new(at.x, y, at.w, h - GAP));
-                    out.push((*r, crate::app::lerp_rect(*at, to, t), motion::mix(*a, 1.0, t)));
+                    let now = crate::app::lerp_rect(*at, to, t);
+                    // (On a whole pixel, as its text is: they go as one.)
+                    out.push((*r, Rect { y: self.whole(now.y), ..now }, motion::mix(*a, 1.0, t)));
                 }
                 (None, Some(to)) => out.push((*r, to, t)),
                 (None, None) => {}

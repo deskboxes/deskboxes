@@ -125,7 +125,13 @@ impl App {
 
     /// How far widget `id` is scrolled as drawn now, `max` at most.
     pub(super) fn scrolled(&self, id: u32, max: f32) -> f32 {
-        self.wid.scroll.get(&id).map_or(0.0, Glide::shown).clamp(0.0, max.max(0.0))
+        // (By whole pixels: text only stands on those, and went up and down in a row that was between two.)
+        self.whole(self.wid.scroll.get(&id).map_or(0.0, Glide::shown).clamp(0.0, max.max(0.0)))
+    }
+
+    /// `v` on a whole pixel.
+    pub(super) fn whole(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
     }
 
     /// Where it scrolls to.

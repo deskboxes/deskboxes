@@ -2033,9 +2033,14 @@ impl App {
         let pill = if light { rgba(255, 255, 255, (0.70 - 0.6 * own * (1.0 - (surface.r * 0.3 + surface.g * 0.59 + surface.b * 0.11))) * bk) } else { rgba(255, 255, 255, 0.075 * bk) };
         let open_fill = Color { a: pill.a + (layer.a - pill.a) * joined, ..pill };
         let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
-        // A tab with a color of its own is filled with it, as in Windows Terminal: the open one with
-        // nearly all of it (one only accented: a shade), the others with less.
-        let tab_color = |i: usize| b.tabs.get(i).and_then(|t| t.color).filter(|_| n > 1).map(|c| softened(rgba(c.r, c.g, c.b, 1.0)));
+        // A tab has its box's color, or one of its own (Tab accent), also while another is open: then half
+        // of it. The open one is a part of the page: with no more than an accent that is another color than
+        // the page's is it filled, else there would be two shades of one color above each other.
+        let tab_color = |i: usize| {
+            let (accent, page) = (b.tabs.get(i).and_then(|t| t.color), b.background(i));
+            let c = if i == b.active_tab { accent.filter(|c| Some(*c) != page) } else { accent.or(page) };
+            c.filter(|_| n > 1).map(|c| softened(rgba(c.r, c.g, c.b, 1.0)))
+        };
         let accented = st.tab_accent.map(|c| Color { a: 0.24, ..softened(rgba(c.r, c.g, c.b, 1.0)) });
         let open_color = tab_color(b.active_tab).map(|c| Color { a: 0.18 + 0.67 * bk, ..c }).or(accented);
         if let Some(t) = open_tab {
@@ -2133,16 +2138,16 @@ impl App {
             if let Some(c) = open_color.filter(|_| filled) {
                 tab_bg = mix(tab_bg, c, c.a);
             }
-            // (Down to the page's line, not over it; one with a color down to the page. Two colors beside each
-            // other: a little apart.)
+            // (Down to the page: a pixel left out there was a line under it. Two colors beside each other: a
+            // little apart.)
             let shape = |apart: f32| {
-                let to = if page && joined >= 1.0 && tc.is_none() { edge_y - 1.0 } else if joined >= 1.0 { edge_y } else { tr.bottom() };
+                let to = if joined >= 1.0 { edge_y } else { tr.bottom() };
                 let at = Rect::new(tr.x + apart, tr.y, (tr.w - 2.0 * apart).max(0.0), to - tr.y);
                 gfx::tab_beside(fac, at, shape_top, shape_bottom, open_tab.map(|t| (t, shape_top, shape_bottom, foot)))
             };
             let apart = if tc.is_some() { 1.0 } else { 0.0 };
             if let Some(c) = tc.filter(|_| !active && !line_tabs && tr.w > 4.0) {
-                let c = Color { a: 0.30 * bk, ..c };
+                let c = Color { a: 0.50 * bk, ..c };
                 gfx::fill_c(dc, &shape(apart)?, c)?;
                 tab_bg = mix(tab_bg, c, c.a);
             }
@@ -2154,8 +2159,8 @@ impl App {
             let faded = Color { a: preferred.a * shade, ..preferred };
             let mut c = lettering(if n > 1 { crate::appearance::stronger(faded, tab_bg, floor) } else { faded }, tab_bg, floor);
             if hovered && !active && !line_tabs && tr.w > 0.0 {
-                // (A colored one shows more of its color: from 30% to 52%.)
-                let veil = tab_hover(c, tab_bg, tc.map(|c| Color { a: 0.22 / 0.70, ..c }).unwrap_or(hover_fill), floor);
+                // (A colored one shows more of its color: from 50% to 70%.)
+                let veil = tab_hover(c, tab_bg, tc.map(|c| Color { a: 0.20 / 0.50, ..c }).unwrap_or(hover_fill), floor);
                 gfx::fill_c(dc, &shape(apart)?, Color { a: veil.a * hf, ..veil })?;
             }
             // A thin line between two tabs, neither open, pointed at nor colored.
