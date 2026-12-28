@@ -84,6 +84,13 @@ impl App {
             }
             self.layout.boxes = serde_json::from_value(f["boxes"].clone())?;
             self.layout.widgets = serde_json::from_value(f["widgets"].clone())?;
+            // ("side": a sidebar, always visible, with its look and its widgets.)
+            self.layout.sidebar = deskboxes_core::model::Sidebar { on: f["side"].is_object(), pinned: true, ..Default::default() };
+            if f["side"].is_object() {
+                self.layout.sidebar.look = serde_json::from_value(f["side"]["look"].clone())?;
+                self.layout.sidebar.widgets = serde_json::from_value(f["side"]["widgets"].clone())?;
+                self.side_relayout();
+            }
             self.layout_gen += 1;
             self.art_widgets(f)?;
             // A look's picture: the box in that look, as a new one comes out.

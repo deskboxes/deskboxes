@@ -2,14 +2,14 @@
 //! weather's color and background (`art`): the place in the header, now, the next hours on a card
 //! and, in the large one, the next days on another. (The other look, a sky, is `scene`.)
 
-use super::super::gfx::{alpha, raindrop, Face};
+use super::super::gfx::{alpha, fill_round_b, raindrop, Face};
 use super::super::win::{self, Type, EDGE, HEADER};
 use super::super::{data, size_of, Bg, Look};
-use super::{colors, condition, deg, detail, IN_S, RAIN_MARK};
+use super::{colors, condition, deg, detail, temp_color, units, IN_S, RAIN_MARK};
 use crate::app::{ease_out, App};
 use deskboxes_core::{Rect, Widget};
 use deskboxes_i18n::{t, S};
-use deskboxes_render::{self as r, rgba, Color, Dc};
+use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 
 const COLUMNS: usize = 6;
 /// The card with the hours, by whether it is the large widget: where it starts, how high it is, and
@@ -129,7 +129,7 @@ impl App {
             self.win_card(dc, card, 0.0, look)?;
             let high = (card.h - 2.0 * DAYS_PAD) / days.len().max(1) as f32;
             for (i, d) in days.iter().enumerate() {
-                self.weather_day(dc, days, i, d, Rect::new(card.x, card.y + DAYS_PAD + i as f32 * high, card.w, high), look)?;
+                self.weather_day(dc, w, days, i, d, Rect::new(card.x, card.y + DAYS_PAD + i as f32 * high, card.w, high), look)?;
             }
             Ok(())
         })
@@ -175,7 +175,7 @@ impl App {
 
     /// Day `i` of `days` in its row: its name, symbol, chance of rain, and its range on the scale of all.
     #[allow(clippy::too_many_arguments)]
-    fn weather_day(&self, dc: &Dc, days: &[data::Day], i: usize, d: &data::Day, row: Rect, look: &Look) -> r::R<()> {
+    fn weather_day(&self, dc: &Dc, w: &Widget, days: &[data::Day], i: usize, d: &data::Day, row: Rect, look: &Look) -> r::R<()> {
         let (cy, left, right) = (row.y + row.h / 2.0, row.x + 12.0, row.right() - 12.0);
         self.win_text(dc, &day_label(d, i == 0, self.lang), Type::Body, left, cy, 0.0, 60.0, look.fg)?;
         self.weather_symbol(dc, &d.symbol, d.code, true, left + 74.0, cy, 20.0, look)?;
@@ -184,7 +184,8 @@ impl App {
         }
         self.win_text(dc, &deg(d.min), Type::Body, left + 160.0, cy, 1.0, 40.0, look.fg2)?;
         self.win_text(dc, &deg(d.max), Type::Body, right, cy, 1.0, 40.0, look.fg)?;
-        // As WinUI's ProgressBar, but from the day's lowest to its highest.
+        // As WinUI's ProgressBar, but from the day's lowest to its highest, in the colors of those
+        // temperatures (cold is blue: the accent color can be a red).
         let (x, wide) = (left + 172.0, right - 40.0 - (left + 172.0));
         let (lo, hi) = days.iter().fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d.min), hi.max(d.max)));
         let at = |t: f32| x + ((t - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) * wide;
@@ -195,7 +196,9 @@ impl App {
                 r::fill_rect(dc, r::rect(from, y, to - from, 1.0), win::strong(look.light))?;
             }
         }
-        r::fill_round(dc, r::rect(a, y - 1.0, (b - a).max(3.0), 3.0), 1.5, look.accent)
+        let color = |t: f32| temp_color(if units(w) == "f" { (t - 32.0) / 1.8 } else { t });
+        let b = b.max(a + 3.0);
+        fill_round_b(dc, Rect::new(a, y - 1.0, b - a, 3.0), 1.5, &Paint::linear(a, y, b, y, &[(0.0, color(d.min.min(d.max))), (1.0, color(d.min.max(d.max)))]))
     }
 
     /// The place's name as the header (privacy mode: a bar). No icon: a city's name says what it is.

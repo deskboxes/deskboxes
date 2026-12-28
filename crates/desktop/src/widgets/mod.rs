@@ -827,8 +827,8 @@ impl App {
             self.media_accent(w, &mut lk);
         }
         // In a sidebar with a color scheme: its card color, text and accent (its own colors, when
-        // chosen, still win).
-        if w.kind != "sidebar" && paper.is_none() && !sky && !album && self.in_sidebar(w.id) && self.side_scheme_widgets() {
+        // chosen, still win). Not the weather in its own colors: they say what it is like.
+        if w.kind != "sidebar" && paper.is_none() && !sky && !album && !self.weather_card_colors(w) && self.in_sidebar(w.id) && self.side_scheme_widgets() {
             if let Some(c) = self.side_scheme() {
                 let own_glass = bg == Bg::Glass && gfx::hex(w.opt("color")).is_some();
                 if bg != Bg::None && !own_glass {
@@ -874,8 +874,13 @@ impl App {
     /// What `w` stands on, by its background's settings.
     fn widget_ground(&self, w: &Widget) -> Ground {
         let bg = bg_of(w);
-        if bg == Bg::Boxes && w.kind != "sidebar" && self.in_sidebar(w.id) && self.side_scheme().is_none() && matches!(self.side_look().ground, Ground::Made(_)) {
-            return Ground::Card;
+        if bg == Bg::Boxes && w.kind != "sidebar" && self.in_sidebar(w.id) {
+            // (In a color scheme its widgets do not take: a card on it all the same. A material of
+            // their own is made from the wallpaper, as if the sidebar was not there.)
+            let on_it = if self.side_scheme().is_some() { !self.side_scheme_widgets() } else { matches!(self.side_look().ground, Ground::Made(_)) };
+            if on_it {
+                return Ground::Card;
+            }
         }
         let (surface, color, clear) = match bg {
             Bg::Boxes => (self.settings.widget_surface(), self.settings.widget_style().color.map(|c| (c.r, c.g, c.b)), self.settings.widget_style().clear),
