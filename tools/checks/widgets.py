@@ -657,7 +657,8 @@ def part_calendar():
                 a.mouse(0x202, *at)
             film = a.film(0.7, days)
             white = [count(q) for _, q in film]
-            steps = sum(q != r for q, r in zip(white, white[1:]))
+            moved = [np.asarray(q).astype(int) for _, q in film]
+            steps = sum(np.abs(q - r).max() > 8 for q, r in zip(moved, moved[1:]))
             sheet("calendar-" + name, film, [0, 0.03, 0.06, 0.1, 0.15, 0.2, 0.3, 0.6])
             print(f"  {name}: white before {before}, after {white[-1]}, most on the way {max(white)}, {steps} steps")
             assert steps >= 3, f"{name}: there in {steps} steps"
