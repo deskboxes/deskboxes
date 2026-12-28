@@ -15,26 +15,23 @@ use deskboxes_render::{rgba, Color};
 use std::collections::HashMap;
 use std::time::Instant;
 
-/// Desktop focus changes independently of pointer highlights.
-const FOCUS_FADE_S: f32 = 0.13;
+/// How long the blended look takes to go, and to come back: Windows' normal time for its controls, and the
+/// longest it has for anything.
+const OUT_OF_WALL_S: f32 = 0.25;
+const INTO_WALL_S: f32 = 0.33;
 
-/// How long a box takes to come out of the wallpaper, and to go back into it.
-const OUT_OF_WALL_S: f32 = 0.09;
-const INTO_WALL_S: f32 = 0.13;
-
-/// A level (0..1) that sets off and arrives softly. Turned around midway it goes on at the speed it has.
+/// A level (0..1) that sets off at once and arrives softly. Turned around midway it goes on from where it is.
 #[derive(Clone, Copy, Debug)]
 struct Soft {
     from: f32,
     to: f32,
-    speed: f32,
     secs: f32,
     t0: Instant,
 }
 
 impl Soft {
     fn at(v: f32, now: Instant) -> Self {
-        Self { from: v, to: v, speed: 0.0, secs: OUT_OF_WALL_S, t0: now }
+        Self { from: v, to: v, secs: OUT_OF_WALL_S, t0: now }
     }
 
     fn part(&self, now: Instant) -> f32 {
@@ -42,20 +39,8 @@ impl Soft {
     }
 
     fn value(&self, now: Instant) -> f32 {
-        let t = self.part(now);
-        if t >= 1.0 {
-            return self.to;
-        }
-        (self.from + (self.to - self.from) * smooth(t) + self.speed * self.secs * t * (1.0 - t) * (1.0 - t)).clamp(0.0, 1.0)
-    }
-
-    /// How fast it goes, per second.
-    fn pace(&self, now: Instant) -> f32 {
-        let t = self.part(now);
-        if t >= 1.0 {
-            return 0.0;
-        }
-        (self.to - self.from) * 6.0 * t * (1.0 - t) / self.secs + self.speed * (1.0 - t) * (1.0 - 3.0 * t)
+        let left = 1.0 - self.part(now);
+        self.to + (self.from - self.to) * left * left
     }
 
     fn running(&self, now: Instant) -> bool {
@@ -67,7 +52,7 @@ impl Soft {
             let from = self.value(now);
             let whole = if to > from { OUT_OF_WALL_S } else { INTO_WALL_S };
             // (A short way back takes less, though not none.)
-            *self = Self { from, to, speed: self.pace(now), secs: whole * (0.45 + 0.55 * (to - from).abs()), t0: now };
+            *self = Self { from, to, secs: whole * (0.45 + 0.55 * (to - from).abs()), t0: now };
         }
     }
 }
@@ -79,17 +64,9 @@ pub struct BlendMotion {
     hovered: Option<u32>,
     focused: bool,
     boxes: Vec<(u32, Ramp, Soft)>,
-    focus: f32,
+    /// The desktop has the keyboard: all of them are out.
+    focus: Option<Soft>,
     last_frame: Option<Instant>,
-}
-
-fn smooth(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn advance(phase: &mut f32, on: bool, step: f32) -> bool {
-    *phase = (*phase + if on { step } else { -step }).clamp(0.0, 1.0);
-    *phase != if on { 1.0 } else { 0.0 }
 }
 
 impl BlendMotion {
@@ -127,6 +104,10 @@ impl BlendMotion {
         self.boxes.iter().find(|(k, ..)| *k == id).map_or(0.0, |(_, _, soft)| {
             self.last_frame.map_or(soft.to, |now| soft.value(now))
         })
+    }
+
+    fn out_of_wall_all(&self) -> f32 {
+        self.focus.map_or(0.0, |f| self.last_frame.map_or(f.to, |now| f.value(now)))
     }
 }
 
@@ -415,13 +396,15 @@ impl App {
         let s = &self.settings.icons;
         let animate = crate::pages::windows_animates();
         let m = &mut self.blend_motion;
-        let step = if animate {
-            m.last_frame.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32() / FOCUS_FADE_S)
-        } else {
-            1.0
-        };
         let mut moving = m.step_boxes(now, animate);
-        moving |= advance(&mut m.focus, m.focused, if s.full_when_active { step } else { 1.0 });
+        let to = if m.focused { 1.0 } else { 0.0 };
+        let focus = m.focus.get_or_insert(Soft::at(0.0, now));
+        if animate && s.full_when_active {
+            focus.go(to, now);
+        } else {
+            *focus = Soft::at(to, now);
+        }
+        moving |= focus.running(now);
         m.last_frame = moving.then_some(now);
     }
 
@@ -435,14 +418,14 @@ impl App {
             if self.settings.icons.full_when_active && (self.blends(None) || self.layout.boxes.iter().any(|b| self.blends(Some(b)))) {
                 self.invalidate();
             } else {
-                self.blend_motion.focus = if on { 1.0 } else { 0.0 };
+                self.blend_motion.focus = Some(Soft::at(if on { 1.0 } else { 0.0 }, Instant::now()));
             }
         }
     }
 
     fn blend_at(&self, hover: f32, strength: f32) -> Blend {
         let s = &self.settings.icons;
-        let desk = if s.full_when_active { smooth(self.blend_motion.focus) } else { 0.0 };
+        let desk = if s.full_when_active { self.blend_motion.out_of_wall_all() } else { 0.0 };
         let pointer = if s.full_on_hover { hover } else { 0.0 };
         Blend {
             strength,
@@ -612,36 +595,31 @@ mod tests {
         assert!(motion.boxes.is_empty() && motion.last_frame.is_none());
     }
 
-    /// It sets off and arrives softly, never jumps, and turned around midway neither stops nor leaps.
+    /// It sets off at once, arrives softly and never jumps, turned around midway neither.
     #[test]
-    fn a_box_leaves_and_joins_the_wallpaper_softly() {
+    fn a_box_leaves_the_wallpaper_at_once_and_arrives_softly() {
         let start = Instant::now();
         let at = |ms: u64| start + std::time::Duration::from_millis(ms);
         let mut s = Soft::at(0.0, start);
         s.go(1.0, start);
+        // (A frame in it can be seen, and the last ones are the smallest.)
+        assert!(s.value(at(16)) > 0.1 && s.value(at(50)) > 0.33 && s.value(at(234)) > 0.99);
         let mut last = 0.0;
-        for ms in 1..=700 {
-            if ms == 45 {
-                s.go(0.0, at(ms));
-            }
-            if ms == 70 {
-                s.go(1.0, at(ms));
-            }
-            if ms == 450 {
-                s.go(0.0, at(ms));
+        for ms in 1..=900 {
+            match ms {
+                110 | 450 => s.go(0.0, at(ms)),
+                170 => s.go(1.0, at(ms)),
+                _ => {}
             }
             let v = s.value(at(ms));
-            assert!((0.0..=1.0).contains(&v) && (v - last).abs() < 0.03, "{ms} ms: {last} to {v}");
-            if ms == 3 {
-                assert!(v < 0.01);
-            }
+            assert!((0.0..=1.0).contains(&v) && (v - last).abs() < 0.013, "{ms} ms: {last} to {v}");
             if ms == 449 {
                 assert_eq!(v, 1.0);
             }
             last = v;
         }
-        assert!(s.running(at(575)) && !s.running(at(581)));
-        assert_eq!(s.value(at(581)), 0.0);
+        assert!(s.running(at(775)) && !s.running(at(781)));
+        assert_eq!(s.value(at(781)), 0.0);
     }
 
     #[test]
