@@ -113,11 +113,18 @@ impl Content {
     }
 }
 
-/// A text that is only a link.
+/// A text that is only a link: "https://…", "www.…", or an address with a path as browsers show it
+/// ("github.com/deskboxes").
 fn is_link(t: &str) -> bool {
     let t = t.trim();
+    let shown = || {
+        let (host, _) = t.split_once('/')?;
+        let (name, end) = host.rsplit_once('.')?;
+        let plain = |s: &str| !s.is_empty() && s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        (plain(name) && (2..=12).contains(&end.len()) && end.bytes().all(|b| b.is_ascii_alphabetic())).then_some(())
+    };
     let rest = ["https://", "http://", "www."].iter().find_map(|p| t.get(..p.len()).filter(|s| s.eq_ignore_ascii_case(p)).map(|_| &t[p.len()..]));
-    rest.is_some_and(|r| r.contains('.') || r.starts_with("localhost")) && !t.contains(char::is_whitespace)
+    (rest.is_some_and(|r| r.contains('.') || r.starts_with("localhost")) || shown().is_some()) && !t.contains(char::is_whitespace)
 }
 
 /// The app something was copied in.
@@ -1127,7 +1134,8 @@ impl Show {
     fn has(self, r: &Row) -> bool {
         match self {
             Show::All => true,
-            Show::Text => r.is_text() && !r.link,
+            // (Links are text too.)
+            Show::Text => r.is_text(),
             Show::Pictures => matches!(r.kind, Kind::Picture(..)),
             Show::Links => r.link,
             Show::Files => matches!(r.kind, Kind::Files(_)),
@@ -1816,15 +1824,15 @@ mod tests {
 
     #[test]
     fn a_link_is_only_a_link() {
-        for t in ["https://a.b/c?d=e#f", " http://x.org\r\n", "WWW.example.com", "http://localhost:8080/x"] {
+        for t in ["https://a.b/c?d=e#f", " http://x.org\r\n", "WWW.example.com", "http://localhost:8080/x", "github.com/deskboxes/deskboxes/issues/4", "a-b.co.uk/"] {
             assert!(is_link(t), "{t}");
         }
-        for t in ["see https://a.b", "https://a.b and more", "https://", "ftp://a.b", "a.b", "", "wwż.x", "https://a.b\nhttps://c.d"] {
+        for t in ["see https://a.b", "https://a.b and more", "https://", "ftp://a.b", "a.b", "", "wwż.x", "notes.txt", "and/or", "1.5/2", "C:/a.b/c", "..//x", "src/a.rs/b", "me@a.com/x", "https://a.b\nhttps://c.d"] {
             assert!(!is_link(t), "{t}");
         }
         let rows = [text(1, "https://a.b"), text(2, "words"), picture(3, &[1]), item(4, Content::Files(vec!["C:\\a".into()]), true)].map(|i| row_of(&i));
         let of = |s: Show| rows.iter().filter(|r| s.has(r)).map(|r| r.id).collect::<Vec<_>>();
-        assert_eq!(Show::ALL.map(of), [vec![1, 2, 3, 4], vec![2], vec![3], vec![1], vec![4], vec![4]]);
+        assert_eq!(Show::ALL.map(of), [vec![1, 2, 3, 4], vec![1, 2], vec![3], vec![1], vec![4], vec![4]]);
     }
 
     #[test]
