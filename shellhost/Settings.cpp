@@ -2049,17 +2049,23 @@ namespace dbx
                                             0, 60, 5, L"px", o.GetNamedNumber(L"artblurDef", 25)));
                         }
                     }
+                    // (A card on the sidebar is made of nothing: only a color shows there.)
+                    const bool onSide = flag(L"onSide", false);
                     if (flag(L"canBlur", true))
                     {
-                        Need need2(!colorNeeds.empty(), colorNeeds);
+                        Need need2(!colorNeeds.empty() || onSide, onSide ? Str(L"wOnSide") : colorNeeds);
                         surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str());
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
                     // (Microsoft's weather card is one color, with nothing behind it.)
                     const bool solid = kind == L"weather" && flag(L"sky", true) && !skies;
-                    const bool numbers = !solid && (!flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
-                    if (!numbers && !solid) surface += ClearCard(p + L"Clear", o);
+                    const bool numbers = !solid && !onSide && (!flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
+                    if (!numbers && !solid)
+                    {
+                        Need need3(onSide, Str(L"wOnSide"));
+                        surface += ClearCard(p + L"Clear", o);
+                    }
                     surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
                                           true, numbers && flag(L"canBlur", true), colorNeeds, numbers);
                 }

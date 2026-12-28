@@ -1982,6 +1982,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("needOff", s("Turn off “{x}” first", "Najpierw wyłącz „{x}”")),
         ("needOnAt", s("Turn on “{x}” in Settings › {p} first", "Najpierw włącz „{x}” w Ustawieniach › {p}")),
         ("needOffAt", s("Turn off “{x}” in Settings › {p} first", "Najpierw wyłącz „{x}” w Ustawieniach › {p}")),
+        ("wOnSide", s("Not available in this sidebar, where widgets are cards", "Niedostępne na tym pasku bocznym: widżety są tu kartami")),
         ("needPick", s("Set “{x}” to “{v}” first", "Najpierw ustaw „{x}” na „{v}”")),
         ("needNot", s("Not available while “{x}” is “{v}”", "Niedostępne, gdy „{x}” to „{v}”")),
         ("needAbove", s("Set “{x}” above 0 first", "Najpierw ustaw „{x}” powyżej 0")),

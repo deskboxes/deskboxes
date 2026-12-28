@@ -748,8 +748,8 @@ impl App {
         let light = look.light;
         let line = match look.ground {
             // (WinUI's `SurfaceStrokeColorDefault`, around its windows and flyouts.)
-            Ground::Made(_) => Some(rgba(0x75, 0x75, 0x75, 0.4)),
-            Ground::Card => Some(super::card(light).1),
+            // (Around a card in the sidebar too: the line of WinUI's cards is black, and not there on a dark one.)
+            Ground::Made(_) | Ground::Card => Some(rgba(0x75, 0x75, 0x75, 0.4)),
             Ground::Glass => None,
         };
         if let Some(c) = line {

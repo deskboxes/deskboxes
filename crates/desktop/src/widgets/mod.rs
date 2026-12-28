@@ -722,7 +722,9 @@ impl App {
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
         // What its texts are on, with a veil of `tone` under the glass.
-        let surface = |tone: Color| if ground != Ground::Glass { tint } else {
+        // A color of its own in the sidebar lies over that, not over the wallpaper.
+        let under_it = (bg == Bg::Glass && colored && ground == Ground::Glass && self.on_side(w)).then(|| self.side_look().tint);
+        let surface = |tone: Color| if ground != Ground::Glass { tint } else if let Some(side) = under_it { mix(side, tint, opacity) } else {
             // (Always the wallpaper there: a guess at the worst one jumped as the transparency was changed.)
             mix(mix(self.wall_color_at(at()), tone, 0.1 + 0.2 * opacity), tint, opacity)
         };
@@ -802,6 +804,7 @@ impl App {
                 lk.on_accent = ink(lk.accent);
             }
         }
+        lk.panel = under_it;
         win::set_text(&mut lk);
         // Microsoft's weather card is as light as the theme, whatever it would stand on.
         if self.weather_card_colors(w) {
@@ -871,14 +874,23 @@ impl App {
         lk
     }
 
+    /// `w` is in a sidebar with a surface of its own: Mica, Acrylic or a color scheme. (On one of glass all is as
+    /// clear as the user made it.)
+    fn on_side(&self, w: &Widget) -> bool {
+        w.kind != "sidebar" && self.in_sidebar(w.id) && (self.side_scheme().is_some() || matches!(self.side_look().ground, Ground::Made(_)))
+    }
+
     /// What `w` stands on, by its background's settings.
     fn widget_ground(&self, w: &Widget) -> Ground {
         let bg = bg_of(w);
-        if bg == Bg::Boxes && w.kind != "sidebar" && self.in_sidebar(w.id) {
-            // (In a color scheme its widgets do not take: a card on it all the same. A material of
-            // their own is made from the wallpaper, as if the sidebar was not there.)
-            let on_it = if self.side_scheme().is_some() { !self.side_scheme_widgets() } else { matches!(self.side_look().ground, Ground::Made(_)) };
-            if on_it {
+        if bg != Bg::None && self.on_side(w) {
+            // In a sidebar with a surface of its own: a card on it, or its own color over it. Whatever
+            // background it has: a material or glass is made from the wallpaper, as if the sidebar was not there.
+            // (Widgets that take the sidebar's color scheme get theirs in `look`.)
+            if bg == Bg::Glass && gfx::hex(w.opt("color")).is_some() {
+                return Ground::Glass;
+            }
+            if self.side_scheme().is_none() || !self.side_scheme_widgets() {
                 return Ground::Card;
             }
         }
@@ -2676,6 +2688,7 @@ impl App {
                     "customBackground": bg_of(w) == Bg::Glass || notes::paper(w).is_some(),
                     "inSidebar": sidebar.is_some(),
                     "canBlur": sidebar.as_ref().is_none_or(|look| look.panel.is_none()),
+                    "onSide": sidebar.as_ref().is_some_and(|look| look.ground == Ground::Card),
                     "canShadow": sidebar.as_ref().is_none_or(|look| look.bg != Bg::None || !look.light || w.kind == "photos"),
                     "opts": w.opts,
                     "aiClaude": ai::Service::Claude.wanted(w),
