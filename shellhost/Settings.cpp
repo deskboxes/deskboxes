@@ -3828,7 +3828,10 @@ namespace dbx
             }
             x += L"<Grid Margin=\"0,8,0,0\">" + Card(L"&#xE713;", Str(L"bsAll"), L"", Btn(L"BsAll", Str(L"setupMoreBtn"))) + L"</Grid>";
             // (What can't be taken back easily: last, SETTINGS-DESIGN.md.)
-            x += Card(L"&#xE74D;", Str(L"remove"), Str(folder ? L"removeDescFolder" : L"removeDesc"), Btn(p + L"Remove", Str(L"removeButton")));
+            if (multi)
+                x += Card(L"&#xE74D;", Str(L"removeAll"), Fill(Str(L"removeAllDesc"), L"{n}", std::to_wstring(tabs.Size())), Btn(p + L"Remove", Str(L"removeAllButton")));
+            else
+                x += Card(L"&#xE74D;", Str(L"remove"), Str(folder ? L"removeDescFolder" : L"removeDesc"), Btn(p + L"Remove", Str(L"removeButton")));
             return x;
         }
 
