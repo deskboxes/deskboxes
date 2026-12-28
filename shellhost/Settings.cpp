@@ -1946,6 +1946,20 @@ namespace dbx
                 x += Card(L"&#xE8DD;", Str(L"wWeight"), L"", Combo(p + L"Weight", opt(L"weight"), { { L"light", Str(L"wWeightLight") }, { L"", Str(L"wWeightRegular") }, { L"semibold", Str(L"wWeightSemibold") }, { L"bold", Str(L"wWeightBold") } }));
                 x += Card(L"&#xE8E3;", Str(L"wAlign"), L"", Combo(p + L"Align", opt(L"align"), { { L"", Str(L"wAlignLeft") }, { L"center", Str(L"wAlignCenter") }, { L"right", Str(L"wAlignRight") } }));
             }
+            else if (kind == L"github")
+            {
+                // (The widget stays as large as it is: how many weeks fit follows from the squares.)
+                auto fit = o.GetNamedArray(L"githubWeeks", JsonArray());
+                auto name = [&](uint32_t i, const wchar_t* key)
+                {
+                    int n = i < fit.Size() ? (int)fit.GetNumberAt(i) : 0;
+                    bool few = n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14);
+                    return n ? Fill(Fill(Str(few ? L"wGithubWeeksFew" : L"wGithubWeeks"), L"{x}", Str(key)), L"{n}", std::to_wstring(n)) : Str(key);
+                };
+                Need need(!o.GetNamedBoolean(L"githubTokenSet", false), Str(L"wGithubNeedToken"));
+                x += Card(L"&#xE80A;", Str(L"wGithubSquares"), Str(L"wGithubSquaresDesc"),
+                          Combo(p + L"GithubSquares", opt(L"squares"), { { L"", name(0, L"colorAuto") }, { L"large", name(1, L"wSizeL") }, { L"xl", name(2, L"wGithubSquaresXl") } }));
+            }
             else if (kind == L"system")
             {
                 const bool alone = !reads(L"cpu") && !reads(L"gpu") && !reads(L"mem") && !reads(L"net");
@@ -6681,7 +6695,7 @@ namespace dbx
                                       P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"TextStyle", L"opt.textstyle" },
                                       P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" }, P{ L"ArtBackdrop", L"opt.artbackdrop" },
                                       P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" },
-                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" } })
+                                      P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" }, P{ L"GithubSquares", L"opt.squares" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });
             for (const wchar_t* k : kWeathers)

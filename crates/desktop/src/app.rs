@@ -1708,6 +1708,9 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     log::info!("MEM after graphics devices: private/working set {:.1?} MB", mem_mb());
     let t_devices = t0.elapsed().as_secs_f64() * 1000.0;
     let dpi = GetDpiForWindow(hwnd).max(96);
+    // (Another scale, to photograph it: tools/checks/widgets.py.)
+    #[cfg(debug_assertions)]
+    let dpi = std::env::var("DBX_DPI").ok().and_then(|v| v.parse().ok()).unwrap_or(dpi);
     let scale = dpi as f32 / 96.0;
     let mut cr = RECT::default();
     let _ = GetClientRect(hwnd, &mut cr);

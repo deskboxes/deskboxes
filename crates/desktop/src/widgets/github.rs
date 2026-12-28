@@ -147,6 +147,12 @@ fn decrypt(encoded: &str) -> Option<String> {
 }
 
 fn fetch(credential: &str, stop: &AtomicBool) -> Snapshot {
+    // (Made-up answers in GitHub's own form: tools/checks/widgets.py.)
+    #[cfg(debug_assertions)]
+    if let Some(f) = std::env::var_os("DBX_GITHUB") {
+        let v: Value = std::fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        return Snapshot::Data { inbox: parse_inbox(&v["inbox"]).map(|(unread, latest)| Inbox { unread, latest }), calendar: parse_calendar(&v["calendar"]) };
+    }
     let Some(token) = decrypt(credential) else { return Snapshot::InvalidToken };
     if stop.load(Ordering::Acquire) {
         return Snapshot::InvalidToken;
@@ -267,23 +273,82 @@ fn parse_calendar(body: &Value) -> Option<Calendar> {
     Some(Calendar { login: viewer["login"].as_str()?.to_string(), total: calendar["totalContributions"].as_u64()?, weeks })
 }
 
-/// From one week or day of the contributions to the next, and the line of text over them.
-const DAY: f32 = 6.0;
+/// The sizes of the contributions' squares (the option `squares`): from one week or day to the next,
+/// the room between two squares, and their corners.
+const SQUARES: [(&str, f32, f32, f32); 3] = [("", 6.0, 1.0, 1.0), ("large", 8.0, 1.0, 1.5), ("xl", 12.0, 2.0, 2.0)];
+/// The line of text over the squares: its room, and at least that where there is no more.
 const DAYS_Y: f32 = 20.0;
+const DAYS_LEAST: f32 = 18.0;
+/// The weeks GitHub tells of: a year, begun and unfinished ones too.
+const YEAR: usize = 53;
 
-fn contributions(rc: Rect) -> Rect {
-    let (at, h) = (win::content(rc), DAYS_Y + 7.0 * DAY);
-    Rect::new(at.x, at.bottom() - h, at.w, h)
+/// How everything has its place: the squares fill their row, whole pixels each, so how many weeks
+/// there are follows from their size. The notifications get the room that is left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plan {
+    /// The contributions with the line of text over them, and that line's middle.
+    at: Rect,
+    title: f32,
+    /// Where the squares begin, from one to the next, the room between two, their corners.
+    top: f32,
+    pitch: f32,
+    gap: f32,
+    round: f32,
+    weeks: usize,
+    /// How many notifications there are cards for.
+    cards: usize,
 }
 
-fn notification_rows(rc: Rect) -> usize {
-    if rc.w < 200.0 { 1 } else if rc.h < 250.0 { 2 } else { 5 }
+impl Plan {
+    /// In `rc`, with `year` weeks to show.
+    fn new(rc: Rect, squares: &str, scale: f32, year: usize) -> Plan {
+        let at = win::content(rc);
+        let &(name, mut day, gap, round) = SQUARES.iter().find(|s| s.0 == squares).unwrap_or(&SQUARES[0]);
+        // (On whole pixels: every square as sharp and as large as the next.)
+        let px = 1.0 / scale;
+        let snap = |v: f32| (v * scale).round() / scale;
+        let gap = snap(gap).max(px);
+        // (Smaller than meant after that, a year ends before the widget does: a pixel more, then.)
+        let short = snap(day) * year as f32 + px < at.w;
+        let mut pitch = snap(day) + if short { px } else { 0.0 };
+        // (In the small one with the roundest corners there is a little less room than the largest need.)
+        while 7.0 * pitch - gap + DAYS_LEAST > at.h + 0.01 && pitch > 2.0 * px {
+            pitch -= px;
+            day = day.min(pitch);
+        }
+        let top = at.bottom() - 7.0 * pitch + gap;
+        let h = DAYS_Y + 7.0 * day;
+        let at = Rect::new(at.x, at.bottom() - h, at.w, h);
+        let small = rc.w < 200.0;
+        let most = if small { 1 } else if rc.h < 250.0 { 2 } else { 5 };
+        // (Two lines need 37. The small one's card has only one, and no room beside larger squares.)
+        let cards = match name {
+            "" => most,
+            _ if small => 0,
+            _ => most.min(((at.y - HEADER) / 37.0).max(0.0) as usize),
+        };
+        Plan { at, title: (top - (DAYS_Y - 8.0)).max(HEADER + 8.0), top, pitch, gap, round, weeks: ((at.w / pitch + 0.01) as usize).min(year), cards }
+    }
+
+    /// The card of notification `index`.
+    fn card(&self, rc: Rect, index: usize) -> Rect {
+        let pitch = ((self.at.y - HEADER) / self.cards.max(1) as f32).min(46.0);
+        Rect::new(EDGE, HEADER + index as f32 * pitch, rc.w - 2.0 * EDGE, pitch - 4.0)
+    }
+
+    /// Whether a line of text has room between the header and the contributions' own.
+    fn line(&self) -> bool {
+        self.title - LINE >= 16.0
+    }
 }
 
-/// The card of notification `index`.
-fn notification_rect(rc: Rect, index: usize) -> Rect {
-    let pitch = ((contributions(rc).y - HEADER) / notification_rows(rc) as f32).min(46.0);
-    Rect::new(EDGE, HEADER + index as f32 * pitch, rc.w - 2.0 * EDGE, pitch - 4.0)
+/// The middle of that line.
+const LINE: f32 = HEADER + 6.0;
+
+/// How many weeks `w` shows with each size of its squares, for Settings.
+pub(super) fn weeks(w: &Widget, scale: f32) -> [usize; 3] {
+    let (dw, dh) = super::inner_dims(w);
+    SQUARES.map(|(name, ..)| Plan::new(Rect::new(0.0, 0.0, dw, dh), name, scale, YEAR).weeks)
 }
 
 impl App {
@@ -312,13 +377,23 @@ impl App {
         self.widget_changed();
     }
 
-    pub(super) fn github_parts(&self, rc: Rect) -> Vec<(Rect, Part)> {
+    /// Its places now.
+    fn github_plan(&self, w: &Widget, rc: Rect) -> Plan {
+        let year = match &self.wid.github.snapshot {
+            Some(Snapshot::Data { calendar: Some(c), .. }) => c.weeks.len(),
+            _ => YEAR,
+        };
+        Plan::new(rc, w.opt("squares"), self.scale, year)
+    }
+
+    pub(super) fn github_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
         if self.settings.github_token.is_empty() || matches!(self.wid.github.snapshot, Some(Snapshot::InvalidToken)) {
             return vec![(rc, Part::Setup)];
         }
         let mut parts = Vec::new();
         if let Some(Snapshot::Data { inbox: Some(inbox), .. }) = &self.wid.github.snapshot {
-            parts.extend(inbox.latest.iter().take(notification_rows(rc)).enumerate().map(|(i, n)| (notification_rect(rc, i), Part::Notify(n.id))));
+            let plan = self.github_plan(w, rc);
+            parts.extend(inbox.latest.iter().take(plan.cards).enumerate().map(|(i, n)| (plan.card(rc, i), Part::Notify(n.id))));
         }
         parts.push((win::head_button(rc, 0), Part::Tool(0)));
         parts
@@ -362,31 +437,39 @@ impl App {
             self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), refresh.x, look)?;
             return self.widget_empty(dc, &icons::CODE, "wLoading", rc, look);
         };
+        let plan = self.github_plan(w, rc);
         // How many are not read yet: in the header, or on the small one under it.
         let mut right = refresh.x;
         if let Some(inbox) = inbox {
             let unread = format!("{} · {}", self.widget_label("wUnreadShort"), inbox.unread);
             if small {
                 // (Under the newest one's title on its card, or alone.)
-                if inbox.latest.is_empty() {
-                    self.win_text(dc, &unread, Type::Caption, EDGE, HEADER + 6.0, 0.0, rc.w - 2.0 * EDGE, look.fg2)?;
+                if (inbox.latest.is_empty() || plan.cards == 0) && plan.line() {
+                    self.win_text(dc, &unread, Type::Caption, EDGE, LINE, 0.0, rc.w - 2.0 * EDGE, look.fg2)?;
                 }
             } else {
                 right -= self.win_text(dc, &unread, Type::Caption, right - 4.0, HEADER / 2.0, 1.0, 140.0, look.fg2)? + 12.0;
             }
         }
         self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), right, look)?;
-        let at = contributions(rc);
+        let at = plan.at;
         let said = match inbox {
             None => Some("wGithubNotificationsFailed"),
             Some(inbox) if inbox.latest.is_empty() && !small => Some("wGithubNone"),
             _ => None,
         };
         if let Some(key) = said {
-            self.win_lines(dc, self.widget_label(key), EDGE, (HEADER + at.y) / 2.0 - 4.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
+            if plan.cards > 0 {
+                self.win_lines(dc, self.widget_label(key), EDGE, (HEADER + at.y) / 2.0 - 4.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
+            } else if plan.line() {
+                // (Two lines, where it takes them: right over the contributions' own.)
+                let (words, width) = (self.widget_label(key), rc.w - 2.0 * EDGE);
+                let cy = if self.win_width(words, Type::Caption) > width { plan.title - 24.0 } else { LINE };
+                self.win_lines(dc, words, EDGE, cy, width, 2, look.fg2)?;
+            }
         }
-        for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(notification_rows(rc)).enumerate() {
-            let row = notification_rect(rc, i);
+        for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(plan.cards).enumerate() {
+            let row = plan.card(rc, i);
             self.win_card(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), look)?;
             let pad = if small { 8.0 } else { 12.0 };
             let (x, width, mid) = (row.x + pad, row.w - 2.0 * pad, row.y + row.h / 2.0);
@@ -409,15 +492,10 @@ impl App {
         if !small && !calendar.login.is_empty() {
             title.push_str(&format!(" · {}", calendar.login));
         }
-        // (On whole pixels: every square as sharp and as large as the next.)
-        let snap = |v: f32| (v * self.scale).round() / self.scale;
-        let gap = snap(1.0).max(1.0 / self.scale);
-        // (Smaller than meant after that, a year ends before the widget does: a pixel more, then.)
-        let short = snap(DAY) * calendar.weeks.len() as f32 + 1.0 / self.scale < at.w;
-        let pitch = snap(DAY) + if short { 1.0 / self.scale } else { 0.0 };
-        let top = at.bottom() - 7.0 * pitch + gap;
-        self.win_text(dc, &title, Type::Caption, at.x, top - (DAYS_Y - 8.0), 0.0, at.w, look.fg2)?;
-        let columns = &calendar.weeks[calendar.weeks.len().saturating_sub((at.w / pitch + 0.01) as usize)..];
+        let Plan { top, pitch, gap, .. } = plan;
+        self.win_text(dc, &title, Type::Caption, at.x, plan.title, 0.0, at.w, look.fg2)?;
+        // (The newest ones.)
+        let columns = &calendar.weeks[calendar.weeks.len().saturating_sub(plan.weeks)..];
         for (x, week) in columns.iter().enumerate() {
             for (y, count) in week.iter().enumerate() {
                 let Some(count) = count else { continue };
@@ -428,7 +506,7 @@ impl App {
                     6..=9 => super::gfx::alpha(look.up, 0.79),
                     _ => look.up,
                 };
-                r::fill_round(dc, r::rect(at.x + x as f32 * pitch, top + y as f32 * pitch, pitch - gap, pitch - gap), 1.0, fill)?;
+                r::fill_round(dc, r::rect(at.x + x as f32 * pitch, top + y as f32 * pitch, pitch - gap, pitch - gap), plan.round, fill)?;
             }
         }
         Ok(())
@@ -441,15 +519,56 @@ mod tests {
 
     #[test]
     fn notification_targets_fit_above_the_calendar() {
-        for (width, height, count) in [(164.0, 164.0, 1), (344.0, 224.0, 2), (344.0, 344.0, 5)] {
-            for inset in [0.0, 3.2] {
-                let rc = Rect::new(0.0, 0.0, width - 2.0 * inset, height - 2.0 * inset);
-                assert_eq!(notification_rows(rc), count);
-                let last = notification_rect(rc, count - 1);
-                assert!(last.h >= if count == 1 { 17.0 } else { 36.0 }, "{last:?}");
-                assert!(last.bottom() <= contributions(rc).y + 0.01);
+        // (Its size, and how many notifications beside squares of each size.)
+        for (width, height, counts) in [(164.0, 164.0, [1, 0, 0]), (344.0, 224.0, [2, 2, 1]), (344.0, 344.0, [5, 5, 4])] {
+            for ((squares, ..), count) in SQUARES.iter().zip(counts) {
+                for inset in [0.0, 3.2] {
+                    let rc = Rect::new(0.0, 0.0, width - 2.0 * inset, height - 2.0 * inset);
+                    let plan = Plan::new(rc, squares, 1.0, YEAR);
+                    assert_eq!(plan.cards, count, "{width} {squares}");
+                    if count > 0 {
+                        let last = plan.card(rc, count - 1);
+                        assert!(last.h >= if width < 200.0 { 17.0 } else { 33.0 }, "{last:?}");
+                        assert!(last.bottom() <= plan.at.y + 0.01);
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn squares_are_whole_pixels_inside_the_widget() {
+        for (width, height) in [(164.0, 164.0), (344.0, 224.0), (344.0, 344.0)] {
+            for inset in [0.0, 1.6, 3.2] {
+                let rc = Rect::new(0.0, 0.0, width - 2.0 * inset, height - 2.0 * inset);
+                for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+                    let mut before = usize::MAX;
+                    for (squares, ..) in SQUARES {
+                        let p = Plan::new(rc, squares, scale, YEAR);
+                        let what = format!("{squares:?} in {rc:?} at {scale}: {p:?}");
+                        for v in [p.pitch, p.gap] {
+                            assert!((v * scale - (v * scale).round()).abs() < 0.01 && v * scale > 0.5, "{what}");
+                        }
+                        assert!(p.top + 7.0 * p.pitch - p.gap <= win::content(rc).bottom() + 0.01, "{what}");
+                        assert!(p.weeks as f32 * p.pitch <= win::content(rc).w + 0.5, "{what}");
+                        // (The line over them: clear of the header's, and of the squares.)
+                        assert!(p.title >= HEADER + 8.0 && p.top - p.title >= 9.5, "{what}");
+                        // Larger squares, fewer weeks: each size is another one, also on the smallest.
+                        assert!(p.weeks > 0 && p.weeks < before, "{what}");
+                        before = p.weeks;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weeks_shown_with_each_size_of_the_squares() {
+        let of = |size: &str| weeks(&Widget { kind: "github".into(), size: size.into(), ..Default::default() }, 1.0);
+        assert_eq!([of("s"), of("m"), of("l")], [[22, 16, 11], [52, 39, 26], [52, 39, 26]]);
+        // An option of a later version: as it comes.
+        let rc = Rect::new(0.0, 0.0, 344.0, 224.0);
+        assert_eq!(Plan::new(rc, "huge", 1.0, YEAR), Plan::new(rc, "", 1.0, YEAR));
     }
 
     #[test]
