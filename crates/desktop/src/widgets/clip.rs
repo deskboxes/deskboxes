@@ -140,6 +140,21 @@ impl AppInfo {
     }
 }
 
+/// An app's name as people know it: some only have the name of their file ("SnippingTool.exe").
+fn spoken(name: &str) -> String {
+    let Some(file) = name.len().checked_sub(4).and_then(|n| name.get(n..).filter(|e| e.eq_ignore_ascii_case(".exe")).map(|_| &name[..n])) else { return name.into() };
+    let mut out = String::new();
+    let mut low = false;
+    for c in file.chars() {
+        if low && c.is_uppercase() {
+            out.push(' ');
+        }
+        low = c.is_lowercase();
+        out.push(c);
+    }
+    out
+}
+
 /// The app at `path`, called `name` when it was saved. (Looked up once by the listener's thread.)
 fn app_info(path: &str, name: Option<&str>) -> Arc<AppInfo> {
     thread_local!(static KNOWN: RefCell<HashMap<String, Arc<AppInfo>>> = RefCell::default());
@@ -147,7 +162,7 @@ fn app_info(path: &str, name: Option<&str>) -> Arc<AppInfo> {
         k.entry(path.to_string())
             .or_insert_with(|| {
                 let own = || super::screentime::friendly_name(path).or_else(|| Some(Path::new(path).file_stem()?.to_string_lossy().into_owned()));
-                Arc::new(AppInfo { path: path.into(), name: name.map(Into::into).or_else(own).unwrap_or_default(), icon: deskboxes_shell::icons::item_icon(path, 32) })
+                Arc::new(AppInfo { path: path.into(), name: spoken(&name.map(Into::into).or_else(own).unwrap_or_default()), icon: deskboxes_shell::icons::item_icon(path, 32) })
             })
             .clone()
     })
@@ -1819,6 +1834,13 @@ mod tests {
             let mut v: VecDeque<Item> = [big(1, false), text(2, "t"), big(3, true), big(4, false)].into();
             trim(&mut v, saved);
             assert_eq!(v.iter().map(|i| i.id).collect::<Vec<_>>(), [1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn a_file_name_is_no_apps_name() {
+        for (name, said) in [("SnippingTool.exe", "Snipping Tool"), ("Firefox", "Firefox"), ("OBS.EXE", "OBS"), ("paint.net", "paint.net"), ("ż.exe", "ż"), (".exe", ""), ("", ""), ("DeskBox", "DeskBox")] {
+            assert_eq!(spoken(name), said);
         }
     }
 
