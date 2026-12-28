@@ -872,8 +872,7 @@ impl Surface {
                         dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
                         dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                         let r = f(&Dc::now(&dc));
-                        drop(dc);
-                        let e = s.EndDraw();
+                        let e = end_draw(dc, &s);
                         if r.and(e).is_ok() {
                             v.SetContent(&s)?;
                             self._target.SetRoot(&v)?;
@@ -905,8 +904,7 @@ impl Surface {
             dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let r = f(&Dc::now(&dc));
-            drop(dc);
-            s.EndDraw()?;
+            end_draw(dc, s)?;
             r?;
             gpu.commit()
         }
@@ -929,15 +927,36 @@ impl Surface {
             dc.SetTransform(&base);
             dc.Clear(Some(&Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            #[cfg(debug_assertions)]
+            if FAIL_DRAWS.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                FAIL_DRAWS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                // (A layer of nobody's taken off: Direct2D draws nothing after an error.)
+                dc.PopLayer();
+            }
             let r = f(&dc, &base);
             if part.is_some() {
                 dc.PopAxisAlignedClip();
             }
-            drop(dc);
-            let e = s.EndDraw();
+            let e = end_draw(dc, s);
             r?;
             e
         }
+    }
+}
+
+/// (Tests.) How many of the next surfaces drawn run into an error.
+#[cfg(debug_assertions)]
+pub static FAIL_DRAWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `s` is drawn. After an error (video memory full, say) Direct2D draws nothing more, and only the
+/// context tells: `EndDraw` of the surface succeeds, and what was missing (the text, drawn last)
+/// stayed missing.
+pub(crate) fn end_draw(dc: ID2D1DeviceContext, s: &IDCompositionSurface) -> R<()> {
+    unsafe {
+        let drawn = dc.Flush(None, None);
+        drop(dc);
+        let ended = s.EndDraw();
+        drawn.and(ended)
     }
 }
 
@@ -1133,6 +1152,26 @@ mod tests {
     use windows::Win32::Graphics::Direct3D11on12::D3D11On12CreateDevice;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    /// Direct2D draws nothing after an error, and a surface's `EndDraw` succeeds all the same.
+    #[test]
+    fn an_error_while_drawing_is_told() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let (gpu, other) = (Gpu::again(true).unwrap(), Gpu::again(true).unwrap());
+            let s = gpu.dcomp.CreateSurface(64, 64, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED).unwrap();
+            assert!(Surface::draw_in(&s, None, 1.0, |_, _| Ok(())).is_ok());
+            // (A picture of another device's cannot be drawn.)
+            let foreign = other.offscreen(8, 8, |_| Ok(())).unwrap();
+            let r = Surface::draw_in(&s, None, 1.0, |dc, _| {
+                dc.DrawBitmap(&foreign, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                Ok(())
+            });
+            assert!(r.is_err());
+            // The next frame is not harmed by it.
+            assert!(Surface::draw_in(&s, None, 1.0, |_, _| Ok(())).is_ok());
+        }
+    }
 
     /// A device taken away (Windows' software one, which Direct3D 12 can be told to remove; the
     /// PC's own is left alone): known from the event and from the device.

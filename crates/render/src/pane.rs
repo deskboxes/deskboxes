@@ -43,8 +43,7 @@ impl Pane {
             dc.Clear(Some(&back));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let r = f(&Dc::now(&dc));
-            drop(dc);
-            s.EndDraw()?;
+            crate::end_draw(dc, s)?;
             r?;
             gpu.commit()
         }

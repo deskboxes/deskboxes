@@ -19,9 +19,19 @@ pub const T_DEVICE: usize = 65;
 const RETRY: [Duration; 5] = [Duration::from_millis(250), Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(10)];
 const SOFTWARE_FROM: usize = 3;
 
+/// What could not be drawn is drawn again (`App::draw_again`).
+pub const T_REDRAW: usize = 69;
+
+/// How long after each frame that failed on end the next try comes (video memory is full while a
+/// game loads, say), and how long without one starts at the first again.
+const REDRAW: [Duration; 5] = [Duration::from_millis(250), Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
+const REDRAW_OVER: Duration = Duration::from_secs(60);
+
 /// The device as the App watches it.
 #[derive(Default)]
 pub struct DeviceState {
+    /// Frames that failed on end though the device is there, and when the last one did.
+    failed: Option<(usize, std::time::Instant)>,
     /// It is gone, and this many tries for a new one failed: nothing is drawn meanwhile.
     pub lost: Option<usize>,
     watch: Option<Watch>,
@@ -88,6 +98,31 @@ impl App {
         log::warn!("draw: {e}");
         if deskboxes_render::device_lost(e) || self.gpu.lost().is_some() {
             tell_gone();
+        } else {
+            self.draw_later();
+        }
+    }
+
+    /// Something could not be drawn, or made to draw with, though the device is there: again in a
+    /// while. (Nothing else may ask for a frame for hours, and what is on screen lacks it.)
+    pub fn draw_later(&mut self) {
+        let n = self.device.failed.filter(|(_, t)| t.elapsed() < REDRAW_OVER).map_or(0, |(n, _)| n);
+        self.device.failed = Some((n + 1, std::time::Instant::now()));
+        let wait = REDRAW[n.min(REDRAW.len() - 1)];
+        log::info!("draw: again in {wait:?}");
+        unsafe {
+            SetTimer(Some(self.msg_hwnd), T_REDRAW, wait.as_millis() as u32, None);
+        }
+    }
+
+    /// `T_REDRAW`: all of every screen, with the backgrounds that could not be made.
+    pub fn draw_again(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.msg_hwnd), T_REDRAW);
+        }
+        if self.device.lost.is_none() {
+            self.for_each_screen(|a| a.ensure_backdrops());
+            self.invalidate();
         }
     }
 

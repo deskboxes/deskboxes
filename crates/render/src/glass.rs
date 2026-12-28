@@ -303,7 +303,9 @@ impl LiveGlass {
                 let to = rect(off.x as f32, off.y as f32, SIDE as f32, SIDE as f32);
                 dc.DrawBitmap(b, Some(&to), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             }
+            let drawn = dc.Flush(None, None);
             draw.EndDraw()?;
+            drawn?;
             made?;
         }
         let b = self.comp.CreateSurfaceBrushWithSurface(&surface)?;
@@ -332,7 +334,9 @@ impl LiveGlass {
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 dc.DrawBitmap(icon, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                let drawn = dc.Flush(None, None);
                 draw.EndDraw()?;
+                drawn?;
             }
             let mask = self.comp.CreateSurfaceBrushWithSurface(&surface)?;
             mask.SetStretch(CompositionStretch::Fill)?;

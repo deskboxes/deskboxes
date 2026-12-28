@@ -2401,7 +2401,7 @@ impl App {
         let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
         let mut seen = std::collections::HashSet::new();
         want.retain(|k| !self.backdrops.contains_key(k) && seen.insert(*k));
-        let mut made = false;
+        let (mut made, mut failed) = (false, false);
         // (Each size of the wallpaper is made once.)
         let mut base: Option<(u32, Bitmap)> = None;
         want.sort_by_key(|k| self.behind_down(*k));
@@ -2410,7 +2410,11 @@ impl App {
             if base.as_ref().is_none_or(|(d, _)| *d != down) {
                 match self.gpu.wallpaper_base(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, down) {
                     Ok(b) => base = Some((down, b)),
-                    Err(e) => { log::warn!("wallpaper base: {e}"); return; }
+                    Err(e) => {
+                        log::warn!("wallpaper base: {e}");
+                        failed = true;
+                        break;
+                    }
                 }
             }
             let Some((_, from)) = &base else { return };
@@ -2419,12 +2423,18 @@ impl App {
                     self.backdrops.insert(*k, bm);
                     made = true;
                 }
-                Err(e) => log::warn!("backdrop {k:?}: {e}"),
+                Err(e) => {
+                    log::warn!("backdrop {k:?}: {e}");
+                    failed = true;
+                }
             }
         }
         drop(base);
         if made {
             self.gpu.trim();
+        }
+        if failed {
+            self.draw_later();
         }
     }
 
@@ -10586,6 +10596,16 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_DEVICE_LOST => {
+                #[cfg(debug_assertions)]
+                if w.0 == 2 && !app.desktop_mode {
+                    // (Tests: the next frames run into an error.)
+                    deskboxes_render::FAIL_DRAWS.store(l.0 as u32, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(s) = &app.surf {
+                        s.forget();
+                    }
+                    app.invalidate();
+                    return Some(LRESULT(0));
+                }
                 app.device_gone(w.0 == 1 && !app.desktop_mode);
                 Some(LRESULT(0))
             }
@@ -10706,6 +10726,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     crate::screens::T_SCREENS => app.screens_due(),
                     crate::device::T_DEVICE => app.device_retry(),
+                    crate::device::T_REDRAW => app.draw_again(),
                     T_TYPES => {
                         let _ = KillTimer(Some(h), T_TYPES);
                         let _ = app.worker.send(Req::TypesChanged);
