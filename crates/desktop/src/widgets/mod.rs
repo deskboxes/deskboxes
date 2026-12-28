@@ -1728,6 +1728,7 @@ impl App {
             "bluetooth" if self.bluetooth_wheel(&w, notches) => {}
             "clipboard" if self.clip_wheel(&w, notches) => {}
             "todo" if self.todo_wheel(w.id, notches) => {}
+            "stocks" if self.stocks_wheel(&w, notches) => {}
             "media" if self.lyrics_wheel(&w, notches) => {}
             "notes" if self.note_wheel(w.id, notches) => {}
             "photos" if !scrolls => {
