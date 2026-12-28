@@ -31,6 +31,7 @@ DESK = f"DeskboxesWidgets{os.getpid()}"
 desk = u.CreateDesktopW(DESK, None, None, 0, 0x1FF, None)
 assert desk, ct.get_last_error()
 assert u.SetThreadDesktop(desk), ct.get_last_error()
+DEVICE_LOST = 0x8000 + 13   # WM_APP_DEVICE_LOST (events.rs), with 2 and 3 for tests
 EACH = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
 
@@ -429,6 +430,34 @@ def part_glass():
         finally:
             a.close()
     im.save(OUT / "glass.png")
+
+
+def part_undo():
+    """The message with Undo is Acrylic: what is behind it shows through."""
+    acrylic = {"bg": "glass", "material": "acrylic", "clear": "0.5"}
+    im = Image.new("RGB", (1112, 2 * 572))
+    for i, light in enumerate((False, True)):
+        a = App([widget(1, 24, 24, "m", "notes", note=" ", **acrylic), widget(2, 384, 24, "m", "notes", note=" ", **acrylic)], light=light)
+        try:
+            time.sleep(2)
+            before = a.shot()
+            u.PostMessageW(a.hwnd, DEVICE_LOST, 3, 2)
+            time.sleep(1)
+            on = a.shot()
+            im.paste(on.crop((0, 0, 1112, 572)), (0, i * 572))
+        finally:
+            a.close()
+        off = np.abs(np.asarray(on).astype(int) - np.asarray(before)).max(axis=2) > 12
+        assert off[24:188, 384:728].any(), "the widget is still there"
+        off[:300] = False
+        ys, xs = np.where(off)
+        assert len(xs), "no message"
+        x0, y0, x1, y1 = xs.min(), ys.min(), xs.max(), ys.max()
+        on.crop((x0 - 20, y0 - 20, x1 + 20, y1 + 20)).resize(((x1 - x0 + 40) * 2, (y1 - y0 + 40) * 2)).save(OUT / f"undo-{'light' if light else 'dark'}.png")
+        # (Along its upper edge, over its words: one color all along would be a card nothing shows through.)
+        edge = np.asarray(on.crop((x0 + 60, y0 + 18, x1 - 60, y0 + 24))).astype(float).mean(axis=0)
+        assert np.ptp(edge, axis=0).max() > 4, f"nothing shows through it: {np.ptp(edge, axis=0)}"
+    im.save(OUT / "undo.png")
 
 
 def part_boxes():

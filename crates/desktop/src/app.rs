@@ -10629,6 +10629,12 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     app.invalidate();
                     return Some(LRESULT(0));
                 }
+                #[cfg(debug_assertions)]
+                if w.0 == 3 && !app.desktop_mode {
+                    // (Tests: a widget is removed, as from its menu.)
+                    app.remove_widget(l.0 as u32);
+                    return Some(LRESULT(0));
+                }
                 app.device_gone(w.0 == 1 && !app.desktop_mode);
                 Some(LRESULT(0))
             }
