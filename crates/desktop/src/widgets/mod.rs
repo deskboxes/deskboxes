@@ -2664,8 +2664,10 @@ impl App {
                     "opts": w.opts,
                     "aiClaude": ai::Service::Claude.wanted(w),
                     "aiCodex": ai::Service::Codex.wanted(w),
+                    "aiAntigravity": ai::Service::Antigravity.wanted(w),
                     "aiClaudeFound": self.wid.ai.found()[0],
                     "aiCodexFound": self.wid.ai.found()[1],
+                    "aiAntigravityFound": self.wid.ai.found()[2],
                     "btDevices": if w.kind == "bluetooth" { self.wid.bluetooth.now.devices.iter().map(|d| json!({ "id": d.id, "name": d.name })).collect() } else { vec![] },
                     "githubTokenSet": !self.settings.github_token.is_empty(),
                     "githubTokenFailed": self.wid.github.token_failed,
@@ -2844,9 +2846,8 @@ impl App {
                     self.offer_settings_undo(crate::app::SettingsUndo::Todo(id, b));
                 }
             }
-            "opt.aiClaude" | "opt.aiCodex" if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") => {
-                let service = if key == "opt.aiClaude" { ai::Service::Claude } else { ai::Service::Codex };
-                self.widget_set_opt(id, service.opt(), if s == "1" { "" } else { "0" });
+            "opt.aiClaude" | "opt.aiCodex" | "opt.aiAntigravity" if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") => {
+                self.widget_set_opt(id, &key["opt.".len()..], if s == "1" { "" } else { "0" });
             }
             "clearClipboard" if self.widget_by_id(id).is_some_and(|w| w.kind == "clipboard") => self.clip_clear(),
             "clearGithubToken" if self.widget_by_id(id).is_some_and(|w| w.kind == "github") => self.github_set_token(""),
@@ -2991,7 +2992,7 @@ impl App {
 #[derive(Default)]
 struct WidgetServices {
     ai: bool,
-    ai_enabled: [bool; 2],
+    ai_enabled: [bool; ai::Service::ALL.len()],
     controls: bool,
     clipboard: bool,
     screentime: bool,

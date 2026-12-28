@@ -1,4 +1,4 @@
-//! AI usage from Claude Code, the Claude desktop app, and Codex.
+//! AI usage from Claude Code, the Claude desktop app, Codex and Antigravity.
 
 use super::{
     data::{post_widget, Got},
@@ -10,10 +10,13 @@ use crate::app::App;
 use deskboxes_core::{cal, Rect, Widget};
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 use serde_json::Value;
+use std::io::Read;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    mpsc, Arc,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,19 +24,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(super) enum Service {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl Service {
-    pub(super) const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+    pub(super) const ALL: [Self; SERVICES] = [Self::Claude, Self::Codex, Self::Antigravity];
 
     pub(super) fn opt(self) -> &'static str {
         match self {
             Self::Claude => "aiClaude",
             Self::Codex => "aiCodex",
+            Self::Antigravity => "aiAntigravity",
         }
     }
 
-    /// On unless it was turned off in Settings (it shows only when signed in to on this PC).
+    /// On unless it was turned off in Settings (it shows only when it is found on this PC).
     pub(super) fn wanted(self, w: &Widget) -> bool {
         on(w, self.opt(), true)
     }
@@ -42,6 +47,7 @@ impl Service {
         match self {
             Self::Claude => "wClaude",
             Self::Codex => "wCodex",
+            Self::Antigravity => "wAntigravity",
         }
     }
 
@@ -49,6 +55,7 @@ impl Service {
         match self {
             Self::Claude => "wClaudeSignIn",
             Self::Codex => "wCodexSignIn",
+            Self::Antigravity => "wAntigravityMissing",
         }
     }
 
@@ -56,21 +63,47 @@ impl Service {
         match self {
             Self::Claude => "wClaudeExpired",
             Self::Codex => "wCodexExpired",
+            Self::Antigravity => "wAntigravitySignIn",
         }
     }
 
-    fn cli_file(self) -> Option<PathBuf> {
-        let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
-        Some(home.join(match self {
-            Self::Claude => ".claude/.credentials.json",
-            Self::Codex => ".codex/auth.json",
-        }))
+    /// What there is of it on this PC. (Nothing is opened for that.)
+    fn find(self) -> Found {
+        let file = |dir: &str, name: &str| std::env::var_os(dir).map(|d| PathBuf::from(d).join(name)).filter(|p| p.is_file());
+        match self {
+            Self::Claude => Found {
+                source: file("USERPROFILE", ".claude/.credentials.json"),
+                history: file("APPDATA", "Claude/plan-usage-history.json"),
+                app: false,
+            },
+            Self::Codex => Found { source: file("USERPROFILE", ".codex/auth.json"), ..Found::default() },
+            // (Its tool, where Google's installer and winget put it, else as a terminal finds it.)
+            Self::Antigravity => Found {
+                source: file("LOCALAPPDATA", "agy/bin/agy.exe")
+                    .or_else(|| file("LOCALAPPDATA", "Microsoft/WinGet/Links/agy.exe"))
+                    .or_else(|| on_path("agy.exe", &std::env::var_os("PATH")?)),
+                history: None,
+                app: ["antigravity", "antigravity-ide"].into_iter().any(app_of_links),
+            },
+        }
     }
 
-    fn history_file(self) -> Option<PathBuf> {
-        match self {
-            Self::Claude => Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Claude/plan-usage-history.json")),
-            Self::Codex => None,
+    /// How long its numbers are shown before it is asked again. (Antigravity's come from a program
+    /// that has to be started for them.)
+    fn every(self) -> Duration {
+        Duration::from_secs(if self == Self::Antigravity { 600 } else { 300 })
+    }
+
+    /// Why there are no numbers.
+    fn says(self, failed: Failed) -> &'static str {
+        match failed {
+            Failed::SignIn => self.sign_in(),
+            Failed::Expired => self.expired(),
+            Failed::RateLimited => "wRateLimited",
+            Failed::Request => "wRequestFailed",
+            Failed::History => "wClaudeHistoryUnavailable",
+            Failed::NoTool => "wAntigravityNoTool",
+            Failed::NoLimits => "wAiNoLimits",
         }
     }
 
@@ -88,8 +121,48 @@ impl Service {
             match self {
                 Self::Claude => CLAUDE_CLAY,
                 Self::Codex => look.accent,
+                Self::Antigravity => GOOGLE_BLUE,
             }
         }
+    }
+}
+
+/// How many services there are.
+const SERVICES: usize = 3;
+
+/// What there is of a service on this PC.
+#[derive(Default)]
+struct Found {
+    /// Its sign-in, or for Antigravity the tool that is asked.
+    source: Option<PathBuf>,
+    /// Usage it wrote down itself.
+    history: Option<PathBuf>,
+    /// Its app.
+    app: bool,
+}
+
+impl Found {
+    fn any(&self) -> bool {
+        self.source.is_some() || self.history.is_some() || self.app
+    }
+}
+
+/// The program `name` in one of the folders of `path`. (Never one beside whatever runs here.)
+fn on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Whether the app that opens `scheme:` links is still there.
+fn app_of_links(scheme: &str) -> bool {
+    deskboxes_shell::reg::get_string(&format!("Software\\Classes\\{scheme}\\shell\\open\\command"), "")
+        .is_some_and(|command| program_of(&command).is_some_and(|p| Path::new(p).is_file()))
+}
+
+/// The program a command starts.
+fn program_of(command: &str) -> Option<&str> {
+    match command.trim_start().strip_prefix('"') {
+        Some(rest) => rest.split_once('"').map(|(p, _)| p),
+        None => command.split_whitespace().next(),
     }
 }
 
@@ -99,15 +172,17 @@ enum WindowKind {
     Week,
     Opus,
     Hours(u64),
+    /// What Antigravity has for the models of others: its week, else its hours.
+    Others { week: bool },
 }
 
 impl WindowKind {
-    /// Its column: the hours, the week, Opus's own week.
+    /// Its column: the hours, the week, that of some models only.
     fn rank(self) -> u8 {
         match self {
             Self::Session | Self::Hours(_) => 0,
             Self::Week => 1,
-            Self::Opus => 2,
+            Self::Opus | Self::Others { .. } => 2,
         }
     }
 }
@@ -127,6 +202,8 @@ static CODEX_CLOUD: &str = "M9.064 3.344a4.6 4.6 0 0 1 2.285-.312q1.5.173 2.673 
 /// …and the prompt on it (`>_`), drawn white.
 static CODEX_PROMPT: &str = "M12.546 13.909a.637.637 0 0 0 0 1.272h3.636a.637.637 0 1 0 0-1.272zM8.462 9.23a.637.637 0 0 0-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 1 0 1.095.649l1.454-2.455a.64.64 0 0 0 .005-.64z";
 
+/// Google's blue.
+const GOOGLE_BLUE: Color = Color { r: 66.0 / 255.0, g: 133.0 / 255.0, b: 244.0 / 255.0, a: 1.0 };
 const CLAUDE_CLAY: Color = Color { r: 217.0 / 255.0, g: 119.0 / 255.0, b: 87.0 / 255.0, a: 1.0 };
 const HOUR_MS: u64 = 3_600_000;
 const DAY_MS: u64 = 24 * HOUR_MS;
@@ -141,6 +218,7 @@ struct Limit {
 #[derive(Default)]
 struct Usage {
     limits: Vec<Limit>,
+    /// What is said under the name: the plan, or whose models the limits are for.
     plan: String,
     sampled_at_ms: Option<u64>,
 }
@@ -169,6 +247,10 @@ enum Failed {
     RateLimited,
     Request,
     History,
+    /// Antigravity is here, but not the tool that tells its limits.
+    NoTool,
+    /// This account has none that are counted.
+    NoLimits,
 }
 
 struct Reading {
@@ -195,11 +277,11 @@ struct Poll {
 }
 
 #[derive(Default)]
-pub(super) struct State([Poll; 2]);
+pub(super) struct State([Poll; SERVICES]);
 
 impl State {
-    pub(super) fn found(&self) -> [bool; 2] {
-        [self.0[0].exists, self.0[1].exists]
+    pub(super) fn found(&self) -> [bool; SERVICES] {
+        self.0.each_ref().map(|poll| poll.exists)
     }
 
     /// Whether it is being looked for, for the first time.
@@ -208,7 +290,7 @@ impl State {
         poll.stop.is_some() && !poll.exists && poll.usage.is_none()
     }
 
-    pub(super) fn due(&mut self, present: bool, enabled: [bool; 2], now: Instant) -> Option<Instant> {
+    pub(super) fn due(&mut self, present: bool, enabled: [bool; SERVICES], now: Instant) -> Option<Instant> {
         for service in Service::ALL {
             let i = service as usize;
             let poll = &mut self.0[i];
@@ -235,13 +317,12 @@ impl State {
                 let (gen, enabled) = (poll.gen, poll.enabled);
                 std::thread::spawn(move || {
                     // (Whether they are there. One turned off in Settings is not opened.)
-                    let cli = service.cli_file().filter(|path| path.is_file());
-                    let history = service.history_file().filter(|path| path.is_file());
-                    let exists = cli.is_some() || history.is_some();
+                    let found = service.find();
+                    let exists = found.any();
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    let usage = (enabled && exists).then(|| read_usage(service, cli.as_deref(), history.as_deref(), &stop));
+                    let usage = (enabled && exists).then(|| read_usage(service, found.source.as_deref(), found.history.as_deref(), &stop));
                     if !stop.load(Ordering::Acquire) {
                         post_widget(Got::Ai(Response { service, gen, exists, usage }));
                     }
@@ -259,7 +340,7 @@ impl State {
         poll.stop = None;
         poll.exists = response.exists;
         let delay = response.usage.as_ref().and_then(|reading| reading.retry_delay);
-        poll.next = Some(Instant::now() + delay.unwrap_or(Duration::from_secs(300)));
+        poll.next = Some(Instant::now() + delay.unwrap_or(response.service.every()));
         poll.usage = response.usage;
     }
 
@@ -290,7 +371,12 @@ fn now_epoch_ms() -> u64 {
 }
 
 fn read_usage(service: Service, cli: Option<&Path>, history: Option<&Path>, stop: &AtomicBool) -> Reading {
-    let result = cli.ok_or(Failed::SignIn).and_then(|path| fetch(service, path, stop));
+    let result = match (service, cli) {
+        (Service::Antigravity, Some(agy)) => ask_agy(agy, Duration::from_secs(30), stop),
+        (Service::Antigravity, None) => Err(Failed::NoTool),
+        (_, Some(path)) => fetch(service, path, stop),
+        (_, None) => Err(Failed::SignIn),
+    };
     let retry_delay = match result {
         Err(Failed::RateLimited) => Some(Duration::from_secs(900)),
         Err(Failed::Request) => Some(Duration::from_secs(600)),
@@ -304,6 +390,105 @@ fn read_usage(service: Service, cli: Option<&Path>, history: Option<&Path>, stop
         if usage.old(now_epoch_ms()) { Err(failed) } else { Ok(usage) }
     });
     Reading { result, retry_delay }
+}
+
+/// Antigravity's limits, from Google's own tool: `agy usage --json`, which its documentation has for
+/// scripts. It signs in by itself. (Its sign-in is not read here: Google's terms leave it to
+/// Antigravity's own programs.)
+fn ask_agy(agy: &Path, most: Duration, stop: &AtomicBool) -> Result<Usage, Failed> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(agy)
+        .args(["usage", "--json"])
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|_| Failed::Request)?;
+    let (out, err) = (child.stdout.take().map(read_along), child.stderr.take().map(read_along));
+    let end = Instant::now() + most;
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < end && !stop.load(Ordering::Acquire) => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Failed::Request);
+            }
+        }
+    };
+    // (A program it left running can hold its output open: what is there by then is all.)
+    let text = |from: Option<mpsc::Receiver<Vec<u8>>>| {
+        let (mut all, end) = (Vec::new(), Instant::now() + Duration::from_secs(1));
+        while let Some(part) = from.as_ref().and_then(|f| f.recv_timeout(end.saturating_duration_since(Instant::now())).ok()) {
+            all.extend(part);
+        }
+        all
+    };
+    agy_says(ok, &text(out), &text(err))
+}
+
+/// The output of a program as it comes, up to 256 KB of it.
+fn read_along(from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (to, got) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut from, mut part) = (from.take(256 * 1024), [0; 8192]);
+        while let Ok(n @ 1..) = from.read(&mut part) {
+            if to.send(part[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    got
+}
+
+/// What `agy usage --json` ended with: its limits, or why there are none.
+fn agy_says(ok: bool, out: &[u8], err: &[u8]) -> Result<Usage, Failed> {
+    // (A line can come before the answer.)
+    let body = out.iter().position(|b| *b == b'{').and_then(|at| serde_json::Deserializer::from_slice(&out[at..]).into_iter::<Value>().next()?.ok());
+    if let Some(usage) = body.as_ref().filter(|_| ok).and_then(antigravity) {
+        return if usage.limits.is_empty() { Err(Failed::NoLimits) } else { Ok(usage) };
+    }
+    let said = [out, err].map(|b| String::from_utf8_lossy(b).to_lowercase()).join(" ");
+    let signed_out = ["sign in", "signed in", "log in", "logged in", "login", "unauthenticated", "unauthorized"].iter().any(|w| said.contains(w));
+    Err(if signed_out { Failed::Expired } else { Failed::Request })
+}
+
+/// The limits in its answer: Gemini's hours and week, and of those for the models of others the one
+/// that runs out first. None are left when no limit has a number.
+fn antigravity(body: &Value) -> Option<Usage> {
+    let groups: Vec<(&str, Vec<Limit>)> = body["command"]["data"]["groups"]
+        .as_array()?
+        .iter()
+        .map(|group| {
+            let limits = group["buckets"].as_array().into_iter().flatten().filter_map(|bucket| {
+                let kind = match bucket["window"].as_str()? {
+                    "5h" => WindowKind::Session,
+                    "weekly" => WindowKind::Week,
+                    _ => return None,
+                };
+                let left = bucket["remaining_fraction"].as_f64()?.clamp(0.0, 1.0);
+                // (One that nothing was used of has no time yet: it says 1970.)
+                let reset = bucket["reset_time"].as_str().and_then(iso_epoch).filter(|&t| t > 0);
+                Some(Limit { kind, percent: (1.0 - left) * 100.0, reset })
+            });
+            (group["name"].as_str().unwrap_or(""), limits.collect())
+        })
+        .filter(|(_, limits): &(_, Vec<_>)| !limits.is_empty())
+        .collect();
+    let is = |name: &str, words: &[&str]| words.iter().any(|w| name.to_lowercase().contains(w));
+    let Some(main) = groups.iter().position(|(name, _)| is(name, &["gemini"])).or((!groups.is_empty()).then_some(0)) else { return Some(Usage::default()) };
+    let mut limits = groups[main].1.clone();
+    limits.sort_by_key(|l| l.kind.rank());
+    limits.dedup_by_key(|l| l.kind.rank());
+    let others = groups.iter().enumerate().filter(|(i, (name, _))| *i != main && is(name, &["claude", "gpt"])).flat_map(|(_, (_, limits))| limits);
+    if let Some(most) = others.reduce(|a, b| if b.percent > a.percent || b.percent == a.percent && b.kind == WindowKind::Week { b } else { a }) {
+        limits.push(Limit { kind: WindowKind::Others { week: most.kind == WindowKind::Week }, ..*most });
+    }
+    let plan = if is(groups[main].0, &["gemini"]) { "Gemini".into() } else { String::new() };
+    Some(Usage { limits, plan, ..Usage::default() })
 }
 
 fn auth_value(text: &str) -> Option<&str> {
@@ -341,6 +526,8 @@ fn fetch(service: Service, path: &Path, stop: &AtomicBool) -> Result<Usage, Fail
             let account = tokens["account_id"].as_str().and_then(auth_value).ok_or(Failed::SignIn)?;
             ("https://chatgpt.com/backend-api/wham/usage", "chatgpt.com", Some(token), format!("ChatGPT-Account-Id: {account}\r\n"))
         }
+        // (Its sign-in is never read: `ask_agy`.)
+        Service::Antigravity => return Err(Failed::Request),
     };
     let token = token.and_then(auth_value).ok_or(Failed::SignIn)?;
     if stop.load(Ordering::Acquire) {
@@ -356,6 +543,7 @@ fn fetch(service: Service, path: &Path, stop: &AtomicBool) -> Result<Usage, Fail
     match service {
         Service::Claude => claude(&body),
         Service::Codex => codex(&body, now_epoch()),
+        Service::Antigravity => None,
     }
     .ok_or(Failed::Request)
 }
@@ -485,13 +673,17 @@ fn part(at: Rect, n: usize, i: usize, across: bool, gap: f32) -> Rect {
 const CELL: f32 = 48.0;
 /// How wide the service's logo, name and plan are, left of its limits.
 const WHO: f32 = 96.0;
+/// How high a card has to be for its limits as figures.
+const FIGURES: f32 = 130.0;
 /// The most a card is high.
 const CARD: f32 = 138.0;
 
 /// Where a service's own part and its limits go on its card: side by side, or on the `large` one
-/// under each other.
+/// under each other. (Closer together where three share it.)
 fn row_parts(card: Rect, large: bool) -> (Rect, Rect) {
-    if large {
+    if large && card.h < FIGURES {
+        (Rect::new(card.x + 12.0, card.y + 4.0, card.w - 24.0, 30.0), Rect::new(card.x + 12.0, card.y + 36.0, card.w - 24.0, card.h - 40.0))
+    } else if large {
         (Rect::new(card.x + 12.0, card.y + 4.0, card.w - 24.0, 40.0), Rect::new(card.x + 12.0, card.y + 48.0, card.w - 24.0, card.h - 56.0))
     } else {
         (Rect::new(card.x + 8.0, card.y, WHO, card.h), Rect::new(card.x + WHO + 16.0, card.y, card.w - WHO - 28.0, card.h))
@@ -499,13 +691,13 @@ fn row_parts(card: Rect, large: bool) -> (Rect, Rect) {
 }
 
 impl App {
-    /// The services shown: those signed in to on this PC, but for any turned off in Settings.
+    /// The services shown: those found on this PC, but for any turned off in Settings.
     fn ai_shown(&self, w: &Widget) -> Vec<Service> {
         Service::ALL.into_iter().filter(|s| s.wanted(w) && self.wid.ai.found()[*s as usize]).collect()
     }
 
     pub(super) fn ai_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        // (Both turned off: its settings.)
+        // (All turned off: its settings.)
         let off = !Service::ALL.iter().any(|s| s.wanted(w));
         vec![(rc, if off { Part::Setup } else { Part::Tool(2) })]
     }
@@ -543,7 +735,10 @@ impl App {
         let (body, count) = (win::content(rc), services.len());
         let large = size_of(w) == "l";
         // The limits any of them has, in this order: each kind has its column, the same for all.
-        let mut kinds: Vec<u8> = services.iter().filter_map(|s| self.ai_result(*s)?.as_ref().ok()).flat_map(|u| u.limits.iter().map(|l| l.kind.rank())).collect();
+        // (Antigravity's for the models of others have a place of their own where there is room: all of
+        // the widget, or half of the large one. In a third of that they are said beside the name.)
+        let fits = |l: &Limit| count == 1 || large && count == 2 || !matches!(l.kind, WindowKind::Others { .. });
+        let mut kinds: Vec<u8> = services.iter().filter_map(|s| self.ai_result(*s)?.as_ref().ok()).flat_map(|u| u.limits.iter().filter(|l| fits(l)).map(|l| l.kind.rank())).collect();
         kinds.sort_unstable();
         kinds.dedup();
         for (i, service) in services.into_iter().enumerate() {
@@ -553,15 +748,12 @@ impl App {
             }
             let usage = match self.ai_result(service) {
                 Some(Ok(usage)) => Ok(usage),
-                Some(Err(Failed::SignIn)) => Err(service.sign_in()),
-                Some(Err(Failed::Expired)) => Err(service.expired()),
-                Some(Err(Failed::RateLimited)) => Err("wRateLimited"),
-                Some(Err(Failed::Request)) => Err("wRequestFailed"),
-                Some(Err(Failed::History)) => Err("wClaudeHistoryUnavailable"),
+                Some(Err(failed)) => Err(service.says(*failed)),
                 None => Err("wLoading"),
             };
             if let (Err(key), 1) = (usage, count) {
-                return self.ai_empty(dc, key, "", under, look, &[service]);
+                let more = if key == "wAntigravityNoTool" { "wAntigravityNoToolMore" } else { "" };
+                return self.ai_empty(dc, key, more, under, look, &[service]);
             }
             if compact {
                 self.ai_small(dc, service, usage, now_ms, row, count == 1, look)?;
@@ -570,7 +762,9 @@ impl App {
             let alone = count == 1;
             self.win_card(dc, row, 0.0, look)?;
             let (who, area) = row_parts(row, large);
-            self.ai_who(dc, service, usage.ok(), now_ms, who, large, look)?;
+            let beside = usage.ok().and_then(|u| u.limits.iter().find(|l| large && !fits(l)));
+            let beside = beside.map(|l| format!("{} {}", self.ai_window_label(l), self.ai_percent(Some(l.percent))));
+            self.ai_who(dc, service, usage.ok(), beside, now_ms, who, large, look)?;
             let usage = match usage {
                 Ok(usage) => usage,
                 Err(key) => {
@@ -578,11 +772,11 @@ impl App {
                     continue;
                 }
             };
-            for limit in &usage.limits {
+            for limit in usage.limits.iter().filter(|l| fits(l)) {
                 let col = kinds.iter().position(|k| *k == limit.kind.rank()).unwrap_or(0);
                 // (One alone: its limits one under the other, as wide as there is room for.)
                 let cell = part(area, kinds.len(), col, !alone, if alone { 0.0 } else { 12.0 });
-                if large {
+                if large && row.h >= FIGURES && cell.h >= 76.0 {
                     self.ai_figure(dc, service, usage, limit, now_ms, cell, look)?;
                 } else {
                     self.ai_bar(dc, service, usage, limit, now_ms, cell, look)?;
@@ -596,7 +790,7 @@ impl App {
         self.wid.ai.0[service as usize].usage.as_ref().map(|reading| &reading.result)
     }
 
-    /// Neither service to show: not looked for yet, not signed in to here, or turned off.
+    /// No service to show: not looked for yet, not found here, or turned off.
     fn paint_ai_none(&self, dc: &Dc, w: &Widget, body: Rect, look: &Look) -> r::R<()> {
         let wanted: Vec<Service> = Service::ALL.into_iter().filter(|s| s.wanted(w)).collect();
         match wanted.as_slice() {
@@ -608,16 +802,18 @@ impl App {
     }
 
     /// Whose limits: the logo, the name and the plan (or how old the numbers are), under it or, on
-    /// a `line`, at its end.
+    /// a `line`, at its end. There can be something else to say `beside` it.
     #[allow(clippy::too_many_arguments)]
-    fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, now_ms: u64, at: Rect, line: bool, look: &Look) -> r::R<()> {
+    fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, beside: Option<String>, now_ms: u64, at: Rect, line: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
         self.ai_mark(dc, service, (at.x + 11.0, mid), 9.0, look.fg)?;
         let (x, w) = (at.x + 28.0, at.w - 28.0);
-        let room = if line { w / 2.0 } else { w };
-        let said = usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms, room))).unwrap_or_default();
+        let name = self.widget_label(service.name());
+        // (On a line: what the name leaves.)
+        let room = if line { w - self.win_width(name, Type::Body) - 12.0 } else { w };
+        let said = beside.or_else(|| Some(usage.map(|u| u.sampled_at_ms.map_or_else(|| capital(&u.plan), |t| self.ai_sample_age(t, now_ms, room)))?)).unwrap_or_default();
         let both = !line && !said.is_empty();
-        self.win_text(dc, self.widget_label(service.name()), Type::Body, x, if both { mid - 9.0 } else { mid }, 0.0, room, look.fg)?;
+        self.win_text(dc, name, Type::Body, x, if both { mid - 9.0 } else { mid }, 0.0, w, look.fg)?;
         let (x, y, align) = if line { (at.right(), mid, 1.0) } else { (x, mid + 9.0, 0.0) };
         self.win_text(dc, &said, Type::Caption, x, y, align, room, look.fg2).map(|_| ())
     }
@@ -652,15 +848,17 @@ impl App {
     fn ai_bar(&self, dc: &Dc, service: Service, usage: &Usage, limit: &Limit, now_ms: u64, at: Rect, look: &Look) -> r::R<()> {
         // (All of them as high, with or without a reset time: the bars stay in line.)
         let any = usage.limits.iter().any(|l| l.reset.is_some());
-        let y = at.y + (at.h - if any { CELL } else { 30.0 }) / 2.0;
+        // (Three cards or three limits in the medium one: its lines closer together.)
+        let close = if any && at.h < CELL { (CELL + 4.0 - at.h).min(6.0) } else { 0.0 };
+        let y = at.y + (at.h - if any { CELL - close } else { 30.0 }) / 2.0;
         let percent = usage.percent(limit, now_ms);
         let value = self.ai_percent(percent);
         let vw = self.win_width(&value, Type::Body).ceil() + 2.0;
         self.win_text(dc, &self.ai_label(limit, at.w - vw - 6.0), Type::Caption, at.x, y + 9.0, 0.0, at.w - vw - 6.0, look.fg2)?;
         self.win_text(dc, &value, Type::Body, at.right(), y + 8.0, 1.0, vw, if percent.is_some() { look.fg } else { look.fg2 })?;
         let p = percent.unwrap_or(0.0);
-        self.win_bar(dc, at.x, y + 24.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
-        self.win_text(dc, &self.ai_resets(limit, now_ms, at.w), Type::Caption, at.x, y + 39.0, 0.0, at.w, look.fg2).map(|_| ())
+        self.win_bar(dc, at.x, y + 24.0 - close / 2.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
+        self.win_text(dc, &self.ai_resets(limit, now_ms, at.w), Type::Caption, at.x, y + 39.0 - close, 0.0, at.w, look.fg2).map(|_| ())
     }
 
     /// One limit in the large widget: its name, how much is used as a figure, the bar, when it resets.
@@ -681,10 +879,12 @@ impl App {
         let (cx, radius) = (at.x + at.w / 2.0, 9.0);
         let words = self.win_wrap(self.widget_label(key), Type::Body, at.w - 2.0 * EDGE, 3).len() as f32 * 20.0;
         let below = self.win_wrap(more, Type::Caption, at.w - 2.0 * EDGE, 2).len() as f32 * 16.0;
+        // (Left out where `win_empty` leaves it out.)
+        let below = if 28.0 + words + 4.0 + below > at.h + 1.0 { 0.0 } else { below };
         let top = at.y + ((at.h - 28.0 - words - if below > 0.0 { below + 4.0 } else { 0.0 }) / 2.0).max(0.0);
-        let offset = if services.len() == 2 { radius + 5.0 } else { 0.0 };
         for (i, &service) in services.iter().enumerate() {
-            self.ai_mark(dc, service, (cx + offset * (2.0 * i as f32 - 1.0), top + 10.0), radius, look.fg)?;
+            let from_middle = i as f32 - (services.len() as f32 - 1.0) / 2.0;
+            self.ai_mark(dc, service, (cx + from_middle * 2.0 * (radius + 5.0), top + 10.0), radius, look.fg)?;
         }
         self.win_empty(dc, at, &icons::NONE, self.widget_label(key), more, look)
     }
@@ -703,6 +903,8 @@ impl App {
                 fill(CODEX_CLOUD, 18.0, &Paint::linear(12.0, 3.0, 12.0, 21.0, &stops))?;
                 fill(CODEX_PROMPT, 18.0, &Paint::Solid(rgba(255, 255, 255, a)))
             }
+            // (Until there is a file of its logo: a plain sign for a developer's tool.)
+            Service::Antigravity => self.icon_sized(dc, &icons::CODE, radius * 2.2, x, y, gfx::alpha(fg, a)),
         }
     }
 
@@ -746,6 +948,7 @@ impl App {
             WindowKind::Hours(n) => self.widget_label("wAiHourWindow").replace("{n}", &n.to_string()),
             WindowKind::Week => self.widget_label("wWeekly").to_string(),
             WindowKind::Opus => self.widget_label("wWeeklyOpus").to_string(),
+            WindowKind::Others { week } => self.widget_label(if week { "wAiOthersWeek" } else { "wAiOthersHours" }).to_string(),
         }
     }
 
@@ -755,6 +958,7 @@ impl App {
             WindowKind::Hours(n) => self.widget_label("wAiHoursShort").replace("{n}", &n.to_string()),
             WindowKind::Week => self.widget_label("wAiWeekShort").to_string(),
             WindowKind::Opus => "Opus".into(),
+            WindowKind::Others { .. } => "Claude/GPT".into(),
         }
     }
 
@@ -772,7 +976,7 @@ impl App {
             let shown = shown(usage);
             return shown.iter().enumerate().try_for_each(|(i, l)| self.ai_bar(dc, service, usage, l, now_ms, part(at, shown.len(), i, false, 4.0), look));
         }
-        let most = usage.ok().and_then(|u| u.limits.iter().filter_map(|l| Some((l, u.percent(l, now_ms)?))).reduce(|a, b| if b.1 > a.1 { b } else { a }));
+        let most = usage.ok().and_then(|u| u.limits.iter().filter(|l| !matches!(l.kind, WindowKind::Others { .. })).filter_map(|l| Some((l, u.percent(l, now_ms)?))).reduce(|a, b| if b.1 > a.1 { b } else { a }));
         let fullest = most.map(|m| m.1);
         // (Which one it is with it: a bare number does not say of what.)
         let value = match most {
@@ -780,9 +984,13 @@ impl App {
             Some((l, p)) => format!("{} {}", self.ai_short_label(l), self.ai_percent(Some(p))),
             None => self.ai_percent(None),
         };
+        // (A long name is whole, and which one it is left out for it.)
+        let room = |value: &str| at.w - 24.0 - self.win_width(value, Type::Caption).ceil();
+        let name = self.widget_label(service.name());
+        let value = if fullest.is_some() && self.win_width(name, Type::Body) > room(&value) { self.ai_percent(fullest) } else { value };
         let vw = self.win_width(&value, Type::Caption).ceil() + 2.0;
         self.ai_mark(dc, service, (at.x + 8.0, at.y + 9.0), 7.0, look.fg)?;
-        self.win_text(dc, self.widget_label(service.name()), Type::Body, at.x + 20.0, at.y + 9.0, 0.0, at.w - 24.0 - vw, look.fg)?;
+        self.win_text(dc, name, Type::Body, at.x + 20.0, at.y + 9.0, 0.0, room(&value), look.fg)?;
         let usage = match usage {
             Ok(usage) => usage,
             Err(key) => return self.ai_says(dc, key, Rect::new(at.x, at.y + 18.0, at.w, at.h - 18.0), look),
@@ -790,6 +998,10 @@ impl App {
         self.win_text(dc, &value, Type::Caption, at.right(), at.y + 9.7, 1.0, vw, if fullest.is_some() { look.fg } else { look.fg2 })?;
         let p = fullest.unwrap_or(0.0);
         self.win_bar(dc, at.x, at.y + 24.0, at.w, p as f32 / 100.0, service.bar_color(p, look), look)?;
+        // (Three of them: no room for more than the bar.)
+        if at.h < 44.0 {
+            return Ok(());
+        }
         // (The others, each once: the second as wide as it is, the first in what is left.)
         let mut room = at.w;
         let others: Vec<Limit> = shown(usage).into_iter().filter(|l| most.is_none_or(|m| m.0.kind != l.kind)).collect();
@@ -813,12 +1025,13 @@ mod tests {
             for inset in [0.0, 3.2] {
                 let rc = Rect::new(0.0, 0.0, w - 2.0 * inset, h - 2.0 * inset);
                 let body = win::content(rc);
-                for count in [1, 2] {
+                for count in 1..=Service::ALL.len() {
                     let rows: Vec<Rect> = (0..count).map(|i| part(body, count, i, false, 4.0)).collect();
                     assert!(rows[0].y >= HEADER && rows[count - 1].bottom() <= rc.h - 15.9);
                     assert!(rows.windows(2).all(|r| r[0].bottom() < r[1].y));
                     if w < 200.0 {
-                        assert!(rows[0].h >= 44.0, "{inset} {count}: {:?}", rows[0]);
+                        // (Three: the name with its number, and the bar.)
+                        assert!(rows[0].h >= if count > 2 { 28.0 } else { 44.0 }, "{inset} {count}: {:?}", rows[0]);
                         continue;
                     }
                     for limits in 1..=3 {
@@ -827,7 +1040,7 @@ mod tests {
                         assert!(area.y >= who.bottom() || area.x >= who.right());
                         let cells: Vec<Rect> = (0..limits).map(|i| part(area, limits, i, !alone, if alone { 0.0 } else { 12.0 })).collect();
                         assert!(cells.iter().all(|c| c.x >= area.x && c.right() <= rows[0].right() - 7.9 && c.bottom() <= rows[0].bottom() + 0.1));
-                        let high = if large { 72.0 } else { 44.0 };
+                        let high = if large && rows[0].h >= FIGURES { 72.0 } else if count > 2 { 41.0 } else { 44.0 };
                         assert!(cells.iter().all(|c| c.w >= 50.0 && c.h >= high), "{w}x{h} {inset} {count} {limits}: {cells:?}");
                     }
                 }
@@ -943,17 +1156,104 @@ mod tests {
         assert_eq!(jwt_expiry("header.eyJleHAiOjEwMDB9.signature"), Some(1000));
     }
 
+    /// As `agy usage --json` answers (1.5.26), with made-up numbers.
+    fn agy_answer(groups: Value) -> Vec<u8> {
+        json!({"status": "SUCCESS", "response": "Gemini Models\tWeekly Limit Remaining", "command": {"name": "usage", "data": {"groups": groups}}}).to_string().into_bytes()
+    }
+
+    fn bucket(id: &str, window: &str, left: Value, reset: &str) -> Value {
+        json!({"id": id, "window": window, "remaining_fraction": left, "reset_time": reset})
+    }
+
+    #[test]
+    fn antigravity_shows_geminis_limits_and_the_fuller_of_the_others() {
+        let gemini = json!({"name": "Gemini Models", "buckets": [
+            bucket("gemini-weekly", "weekly", json!(0.75), "2026-12-12T21:58:10Z"),
+            bucket("gemini-5h", "5h", json!(0.5), "2026-12-08T14:58:10Z"),
+        ]});
+        let others = |week: f64, hours: f64| json!({"name": "Claude and GPT models", "buckets": [
+            bucket("3p-weekly", "weekly", json!(week), "1970-01-01T00:00:00Z"),
+            bucket("3p-5h", "5h", json!(hours), "2026-12-08T14:58:10Z"),
+        ]});
+        // (Whichever comes first, and with a line of something else before it.)
+        for groups in [json!([gemini, others(1.0, 0.25)]), json!([others(1.0, 0.25), gemini])] {
+            let out = [b"A new version is there.\n".as_slice(), &agy_answer(groups)].concat();
+            let usage = agy_says(true, &out, b"").ok().unwrap();
+            assert_eq!(usage.plan, "Gemini");
+            assert_eq!(usage.limits, [
+                Limit { kind: WindowKind::Session, percent: 50.0, reset: iso_epoch("2026-12-08T14:58:10Z") },
+                Limit { kind: WindowKind::Week, percent: 25.0, reset: iso_epoch("2026-12-12T21:58:10Z") },
+                Limit { kind: WindowKind::Others { week: false }, percent: 75.0, reset: iso_epoch("2026-12-08T14:58:10Z") },
+            ]);
+        }
+        // As full: the week. Nothing used of it: no time, not 1970.
+        let usage = agy_says(true, &agy_answer(json!([gemini, others(1.0, 1.0)])), b"").ok().unwrap();
+        assert_eq!(usage.limits[2], Limit { kind: WindowKind::Others { week: true }, percent: 0.0, reset: None });
+    }
+
+    #[test]
+    fn antigravity_says_why_there_is_nothing() {
+        let failed = |ok, out: &[u8], err: &[u8]| agy_says(ok, out, err).err();
+        assert!(failed(false, b"", b"Error: Please sign in first; run `agy login`.") == Some(Failed::Expired));
+        assert!(failed(true, br#"{"status":"ERROR","error":"login required"}"#, b"") == Some(Failed::Expired));
+        assert!(failed(false, b"", b"unknown command \"usage\"") == Some(Failed::Request));
+        for out in [b"".as_slice(), b"{", b"{}", b"[]", br#"{"command":{"data":{"groups":5}}}"#] {
+            assert!(failed(true, out, b"") == Some(Failed::Request));
+        }
+        // A plan whose limits are not counted, and numbers that are missing: not 100% used.
+        assert!(failed(true, &agy_answer(json!([])), b"") == Some(Failed::NoLimits));
+        assert!(failed(true, &agy_answer(json!([{"name": "Shared pool"}])), b"") == Some(Failed::NoLimits));
+        assert!(failed(true, &agy_answer(json!([{"name": "Gemini Models", "buckets": [bucket("a", "weekly", Value::Null, "")]}])), b"") == Some(Failed::NoLimits));
+        // The app alone, and what is said then.
+        let reading = read_usage(Service::Antigravity, None, None, &AtomicBool::new(false));
+        assert!(reading.result.err() == Some(Failed::NoTool) && Service::Antigravity.says(Failed::NoTool) == "wAntigravityNoTool");
+    }
+
+    #[test]
+    fn antigravitys_tool_is_run_and_ended() {
+        let dir = std::env::temp_dir().join(format!("dbx-agy-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = |name: &str, does: &str| {
+            let file = dir.join(name);
+            std::fs::write(&file, format!("@echo off\r\n{does}\r\n")).unwrap();
+            file
+        };
+        std::fs::write(dir.join("answer.json"), agy_answer(json!([{"name": "Gemini Models", "buckets": [bucket("gemini-5h", "5h", json!(0.9), "")]}]))).unwrap();
+        let (go, second) = (AtomicBool::new(false), Duration::from_secs(20));
+        let works = tool("works.cmd", "if not \"%1 %2\"==\"usage --json\" exit /b 2\r\ntype \"%~dp0answer.json\"");
+        let limits = ask_agy(&works, second, &go).ok().unwrap().limits;
+        assert!(limits.len() == 1 && (limits[0].percent - 10.0).abs() < 1e-9);
+        assert!(ask_agy(&tool("out.cmd", "echo Please sign in first 1>&2\r\nexit /b 1"), second, &go).err() == Some(Failed::Expired));
+        assert!(ask_agy(&dir.join("none.exe"), second, &go).err() == Some(Failed::Request));
+        // One that hangs is ended, at once when nobody wants to know any more.
+        let hangs = tool("hangs.cmd", ":again\r\ngoto again");
+        for (most, stop) in [(Duration::from_millis(200), false), (Duration::from_secs(60), true)] {
+            let t = Instant::now();
+            assert!(ask_agy(&hangs, most, &AtomicBool::new(stop)).err() == Some(Failed::Request));
+            assert!(t.elapsed() < Duration::from_secs(10));
+        }
+        // Found as a terminal finds it, but never in a folder that depends on where this runs.
+        std::fs::write(dir.join("agy.exe"), "").unwrap();
+        let path = std::env::join_paths([Path::new("."), Path::new("C:\\nowhere"), &dir]).unwrap();
+        assert_eq!(on_path("agy.exe", &path), Some(dir.join("agy.exe")));
+        assert_eq!(on_path("agy.exe", std::ffi::OsStr::new(".")), None);
+        assert_eq!(program_of(r#""C:\A b\Antigravity.exe" "%1""#), Some(r"C:\A b\Antigravity.exe"));
+        assert_eq!(program_of(r"C:\x.exe %1"), Some(r"C:\x.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn fuzz_usage_answers() {
         let seeds = [
             r#"{"five_hour":{"utilization":66.0,"resets_at":"2026-12-01T15:55:00.123+00:00"},"seven_day":{"utilization":9,"resets_at":"2026-12-04T10:00:00Z"},"seven_day_opus":null}"#,
             r#"{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000,"reset_at":1790000000},"secondary_window":{"used_percent":3.5,"limit_window_seconds":604800,"reset_after_seconds":3600}}}"#,
             r#"{"version":2,"samples":[{"t":1790000000000,"u":{"fh":10,"sd":55.5}},{"t":1,"u":{"fh":1}}]}"#,
+            r#"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-08T14:58:10Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#,
         ];
         let now = 1_790_000_000;
         seeds.into_iter().fold(deskboxes_fuzz::Fuzz::json("usage_answers"), |f, s| f.seed(s)).words(&["2026-02-29T00:00:00Z", "9999-12-31T23:59:59-23:59", "T", "+", "five_hour", "primary_window"]).run(|b| {
             let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
-            for u in [claude(&v), codex(&v, now), claude_history(b)].into_iter().flatten() {
+            for u in [claude(&v), codex(&v, now), claude_history(b), antigravity(&v), agy_says(true, b, b).ok()].into_iter().flatten() {
                 for l in &u.limits {
                     u.percent(l, now * 1000);
                     // (As `ai_reset_when` writes it.)
