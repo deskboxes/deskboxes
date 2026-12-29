@@ -203,6 +203,21 @@ struct Pane {
     was: Vec<(Instant, RectF, f32)>,
     /// Since when it is there.
     born: Instant,
+    /// What it was made of when it began to change color (`Held` is to be made).
+    from: Option<Material>,
+    held: Option<Held>,
+    /// How much of its bent edge shows (`liquid::sure`). Under it is the same glass, not bent.
+    shows: f32,
+}
+
+/// While a pane changes color its edge is bent from the picture of just before, whose color is known. Which step of
+/// the change a newer one shows can only be guessed, and the edge had another color than the middle.
+struct Held {
+    desk: Desk,
+    covered: liquid::Covered,
+    was: Was,
+    /// Since when the color is the last one.
+    over: Option<Instant>,
 }
 
 /// How long what was is remembered: longer than any picture of the desktop is late.
@@ -211,6 +226,13 @@ const REMEMBERED: Duration = Duration::from_millis(500);
 // A capture can show a neighboring compositor frame. Use the same time
 // window for the pane, its overlays and the text and icons covering them.
 const FRAME: Duration = Duration::from_millis(12);
+
+/// How long a bent edge takes to come back after a change of color.
+const BACK: Duration = Duration::from_millis(167);
+
+/// What is drawn over glass counts as on it so long before and after: a picture that is told to be a little older or
+/// newer than it is had letters in it nobody knew of, and the edge showed them smeared.
+const ABOUT: Duration = Duration::from_millis(40);
 
 /// Pane bounds that could be in this capture, oldest first. Include the
 /// last position even if the capture came after the last change.
@@ -223,6 +245,24 @@ fn positions(was: &[(Instant, RectF, f32)], born: Instant, now: (RectF, f32), ta
 }
 
 impl Pane {
+    /// It becomes `g`: what its edge is bent from while its color changes.
+    fn recolored(&mut self, g: &Glass) {
+        let fades = |m: Option<Material>| m.is_some_and(|m| m.tab_from.is_some());
+        if self.at.r != g.r || self.at.rad != g.rad {
+            // (It is elsewhere: the picture does not show enough of what is around it.)
+            (self.from, self.held) = (None, None);
+        } else if !fades(g.material) {
+            self.from = None;
+            if let Some(h) = self.held.as_mut().filter(|h| h.over.is_none()) {
+                h.over = Some(Instant::now());
+            }
+        } else if let Some(h) = &mut self.held {
+            h.over = None;
+        } else if !fades(self.at.material) {
+            self.from = self.at.material;
+        }
+    }
+
     fn positions(&self, taken: Option<Instant>) -> impl Iterator<Item = (RectF, f32)> + '_ {
         positions(&self.was, self.born, (self.at.r, self.at.rad), taken)
     }
@@ -343,10 +383,18 @@ fn in_range(of: [[[f32; 4]; 3]; 2]) -> ([[[f32; 4]; 3]; 2], [[f32; 4]; 3]) {
     (down, up)
 }
 
+/// What was drawn over the glass, in which frame and when.
+type Frame = (u32, Instant, Over);
+
+/// Whether `s` was there, the same, in all of these frames.
+fn steady(frames: &[Frame], s: &Shade) -> bool {
+    frames.iter().all(|f| f.2.shades.contains(s))
+}
+
 /// Only the common interior is certainly glass. The coverage mask excludes
 /// the union of the same positions from the bare wallpaper. In between, the
 /// compositor supplies the color instead of us sampling a previous rim.
-fn was_of(p: &Pane, taken: Option<Instant>, frames: &[(u32, Instant, Over)], look: Recipe) -> Was {
+fn was_of(p: &Pane, taken: Option<Instant>, frames: &[Frame], about: &[Frame], look: Recipe) -> Was {
     let mut positions = p.positions(taken);
     let (mut r, mut rad) = positions.next().unwrap_or_default();
     let short = |r: RectF| (r.right - r.left).min(r.bottom - r.top);
@@ -369,7 +417,8 @@ fn was_of(p: &Pane, taken: Option<Instant>, frames: &[(u32, Instant, Over)], loo
     };
     const REACH: f32 = 48.0;
     let shades = shades.iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
-        .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH).copied().collect();
+        .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH)
+        .filter(|s| steady(about, s)).copied().collect();
     // A desktop capture can predate several steps of a tab switch. Its
     // pixels have the tint of the frame we took the overlays from.
     let captured = p.at.material.filter(|m| m.box_size > 0).and_then(|now| {
@@ -405,7 +454,7 @@ pub struct LiveGlass {
     edges: RefCell<Option<CompositionGraphicsDevice>>,
     covered: RefCell<Option<(u64, Covered)>>,
     /// What was drawn over the glass in each of the last frames: which one, since when.
-    over: RefCell<Vec<(u32, Instant, Over)>>,
+    over: RefCell<Vec<Frame>>,
     pub(crate) bent: RefCell<Vec<RECT>>,
     /// (The scale and the window, in DIPs, they were placed for.)
     panes: RefCell<(f32, RectF, Vec<Pane>)>,
@@ -603,9 +652,15 @@ impl LiveGlass {
         let to = of.map_or(last.len(), |t| last.iter().take_while(|l| l.1 < t + FRAME).count().max(from + 1));
         let frames = &last[from..to];
         let glass = flat(panes, of);
+        // (All that may be on it: `ABOUT`.)
+        let from = of.map_or(from, |t| last.windows(2).take_while(|w| w[1].1 + ABOUT < t).count().min(from));
+        let to = of.map_or(to, |t| last.iter().take_while(|l| l.1 < t + ABOUT).count().max(to));
+        let about = &last[from..to];
         let key = glass.iter().fold(Hash::new(7).u(last[from].0 as u64).u(last[to - 1].0 as u64), |h, g| h.rect(g.r).f(g.rad)).done();
         if covered.as_ref().is_none_or(|c| c.0 != key) {
-            let mut on_it: Vec<RectF> = frames.iter().flat_map(|l| l.2.on_it.iter().copied()).collect();
+            let mut on_it: Vec<RectF> = about.iter().flat_map(|l| l.2.on_it.iter().copied()).collect();
+            // (A color over it that comes, goes or moves can't be taken off again.)
+            on_it.extend(about.iter().flat_map(|l| &l.2.shades).filter(|s| !steady(about, s)).map(|s| s.r));
             let px = |r: &RectF| [r.left, r.top, r.right, r.bottom].map(|v| (v * 2.0).round() as i32);
             on_it.sort_unstable_by_key(px);
             on_it.dedup_by_key(|r| px(r));
@@ -620,7 +675,11 @@ impl LiveGlass {
         let mut drawn = vec![];
         for p in panes.iter_mut() {
             let (Some(look), Some((m, size))) = (bending(&p.at), p.px(&within, scale)) else { continue };
-            if only && p.edge.as_ref().is_some_and(|e| !e.dirty && e.size == size) {
+            let (x, y) = ((m.left * scale).floor() as i32, (m.top * scale).floor() as i32);
+            let there = RECT { left: x, top: y, right: x + size.0 as i32 + 1, bottom: y + size.1 as i32 + 1 };
+            if !only && p.held.as_ref().is_some_and(|h| h.over.zip(desk.taken).is_some_and(|(o, t)| t > o + ABOUT)) {
+                p.held = None;
+            } else if p.edge.as_ref().is_some_and(|e| !e.dirty && e.size == size) && (only || p.held.is_some() || !desk.changed_at(&there, scale)) {
                 continue;
             }
             if p.edge.as_ref().is_none_or(|e| e.size != size) {
@@ -642,8 +701,30 @@ impl LiveGlass {
                 sprite.SetBrush(&brush)?;
                 p.edge = Some(Edge { sprite, surface, size, dirty: true });
             }
-            let was = was_of(p, desk.taken, frames, look);
+            if let Some(m) = p.from.take() {
+                let was = Was { captured: Some(m), ..was_of(p, desk.taken, frames, about, look) };
+                p.held = Some(Held { desk: desk.part(gpu, &there, scale)?, covered: covered.clone(), was, over: None });
+            }
+            let (desk, covered, was) = match &p.held {
+                Some(h) => (&h.desk, &h.covered, h.was.clone()),
+                None => (desk, covered, was_of(p, desk.taken, frames, about, look)),
+            };
             let Some(e) = p.edge.as_mut() else { continue };
+            let shows = p.held.as_ref().and_then(|h| h.was.captured).zip(p.at.material).map_or(1.0, |(old, now)| liquid::sure(old, now));
+            if shows != p.shows {
+                let name = HSTRING::from("Opacity");
+                if p.held.is_some() {
+                    e.sprite.StopAnimation(&name)?;
+                    e.sprite.SetOpacity(shows)?;
+                } else {
+                    // (By the compositor: there may be no other frame.)
+                    let a = self.comp.CreateScalarKeyFrameAnimation()?;
+                    a.InsertKeyFrame(1.0, shows)?;
+                    a.SetDuration(BACK.into())?;
+                    e.sprite.StartAnimation(&name, &a)?;
+                }
+                p.shows = shows;
+            }
             let draw = e.surface.cast::<ICompositionDrawingSurfaceInterop>()?;
             unsafe {
                 let mut off = POINT::default();
@@ -653,8 +734,7 @@ impl LiveGlass {
                 made?;
                 e.dirty = false;
             }
-            let (x, y) = ((m.left * scale).floor() as i32, (m.top * scale).floor() as i32);
-            drawn.push(RECT { left: x, top: y, right: x + size.0 as i32 + 1, bottom: y + size.1 as i32 + 1 });
+            drawn.push(there);
         }
         let mut bent = self.bent.borrow_mut();
         // After a move the next capture includes new wallpaper inside the
@@ -824,7 +904,7 @@ impl LiveGlass {
                 None => {
                     let (sprite, clip) = self.pane()?;
                     self.apply(&sprite, &clip, g, scale, within, true)?;
-                    let p = Pane { at: g.clone(), sprite, clip, edge: None, was: vec![], born: Instant::now() };
+                    let p = Pane { at: g.clone(), sprite, clip, edge: None, was: vec![], born: Instant::now(), from: None, held: None, shows: 1.0 };
                     (p, false)
                 }
             };
@@ -868,6 +948,7 @@ impl LiveGlass {
                 self.fade(g, scale)?;
             }
             self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
+            x.recolored(g);
             if x.at.r != g.r || x.at.rad != g.rad {
                 let now = Instant::now();
                 x.was.retain(|w| now.duration_since(w.0) < REMEMBERED);
@@ -937,6 +1018,16 @@ mod tests {
         // No rounder than half its height.
         let low = Glass { r: rect(0.0, 0.0, 50.0, 10.0), ..g(all) };
         assert_eq!(cut(&low, &all, 1.0).1, [5.0; 4]);
+    }
+
+    #[test]
+    fn a_color_that_moves_over_glass_is_not_taken_off_a_picture() {
+        let s = |x: f32| Shade { r: rect(x, 8.0, 40.0, 24.0), rad: 12.0, color: [0.2, 0.2, 0.2, 0.2] };
+        let frame = |n: u32, shades: Vec<Shade>| (n, Instant::now(), Over { shades, ..Default::default() });
+        let all = [frame(1, vec![s(10.0), s(100.0)]), frame(2, vec![s(10.0), s(104.0)])];
+        assert!(steady(&all, &s(10.0)));
+        assert!(!steady(&all, &s(100.0)) && !steady(&all, &s(104.0)));
+        assert!(steady(&all[..1], &s(100.0)));
     }
 
     #[test]

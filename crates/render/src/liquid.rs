@@ -352,11 +352,23 @@ impl Recipe {
 
 /// Map glass already colored by the captured frame to the current frame.
 /// Both matrices above have the form k * RGB + gain * luminance + bias.
+/// How much of a color comes through glass with these rows.
+fn chroma(m: &[[f32; 4]; 3]) -> f32 {
+    m[0][0] - m[0][1] * LUMA[0] / LUMA[1]
+}
+
+/// How far a picture of glass made of `old` can be made one of `now` (0 to 1). One can hardly see through a dark or
+/// colorful tab: the little that is left of the wallpaper would be made four times as strong, and its rounding with it.
+pub(crate) fn sure(old: Material, now: Material) -> f32 {
+    let (Some((_, old)), Some((_, now))) = (old.live(0.0), now.live(0.0)) else { return 1.0 };
+    let k = ((chroma(&now) / chroma(&old).max(0.001) - 1.25) / 1.25).clamp(0.0, 1.0);
+    1.0 - k * k * (3.0 - 2.0 * k)
+}
+
 /// Keep the detail that was visible through the old tint. When the old
 /// tab was nearly opaque, use the local wallpaper brightness for the
 /// missing contrast instead of amplifying rounding errors in the capture.
 fn retint(old: [[f32; 4]; 3], now: [[f32; 4]; 3], behind: f32) -> [[f32; 4]; 3] {
-    let chroma = |m: &[[f32; 4]; 3]| m[0][0] - m[0][1] * LUMA[0] / LUMA[1];
     let gray = |r: [f32; 4]| r[0] + r[1] + r[2];
     let luma = |v: [f32; 3]| v[0] * LUMA[0] + v[1] * LUMA[1] + v[2] * LUMA[2];
     let ratio = 1.0 + (chroma(&now) - chroma(&old)) / chroma(&old).max(0.12);
@@ -611,6 +623,7 @@ impl Gpu {
 
 /// What Deskboxes drew over its glass: where nothing is known of what that shows (red), and where glass is
 /// (green). A quarter as large as the window.
+#[derive(Clone)]
 pub struct Covered {
     view: ID3D11ShaderResourceView,
     size: (u32, u32),
@@ -643,7 +656,6 @@ impl Gpu {
         let l = self.liquid()?;
         // The glass without what is on it, and some of what is around. (A clear one in full, one that blurs half as fine.)
         let fine = scale * if look.veil[2] < 1.0 { 1.0 } else { 0.5 };
-        const AROUND: f32 = 24.0;
         let at = (g.r.left - AROUND, g.r.top - AROUND);
         let px = |v: f32| ((v + 2.0 * AROUND) * fine).ceil().max(2.0) as u32;
         let have = (px(g.r.right - g.r.left), px(g.r.bottom - g.r.top));
@@ -693,6 +705,7 @@ pub struct Shade {
 }
 
 /// What a piece of glass was in a picture of the desktop.
+#[derive(Clone)]
 pub(crate) struct Was {
     /// The part that was certainly inside the pane, in desktop coordinates.
     pub r: RectF,
@@ -715,7 +728,13 @@ pub struct Desk {
     /// When it was so.
     #[doc(hidden)]
     pub taken: Option<std::time::Instant>,
+    /// What changed since the picture before (px). None: not known.
+    #[doc(hidden)]
+    pub changed: Option<Vec<RECT>>,
 }
+
+/// So much of what is around a piece of glass its edge can show (DIPs).
+const AROUND: f32 = 24.0;
 
 /// How many pixels a side one of `Desk::colors` stands for.
 pub const COLORS: u32 = 16;
@@ -731,7 +750,31 @@ impl Desk {
     pub(crate) fn of(gpu: &Gpu, t: &ID3D11Texture2D) -> R<Desk> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { t.GetDesc(&mut d) };
-        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0), frame: None, taken: None })
+        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0), frame: None, taken: None, changed: None })
+    }
+
+    /// Whether what a piece of glass at `r` (px of our window) can show changed.
+    pub(crate) fn changed_at(&self, r: &RECT, scale: f32) -> bool {
+        let around = (AROUND * scale).ceil() as i32;
+        let (x, y) = self.at;
+        self.changed.as_ref().is_none_or(|all| all.iter().any(|c| c.left < r.right + x + around && c.right > r.left + x - around && c.top < r.bottom + y + around && c.bottom > r.top + y - around))
+    }
+
+    /// A copy of what a piece of glass at `r` (px of our window) can show of it. The picture itself may not be kept
+    /// long: Windows makes no new ones meanwhile.
+    pub(crate) fn part(&self, gpu: &Gpu, r: &RECT, scale: f32) -> R<Desk> {
+        let around = (AROUND * scale).ceil() as i32 + 4;
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let (l, t) = ((r.left + self.at.0 - around).clamp(0, w - 1), (r.top + self.at.1 - around).clamp(0, h - 1));
+        let (r, b) = ((r.right + self.at.0 + around).clamp(l + 1, w), (r.bottom + self.at.1 + around).clamp(t + 1, h));
+        let to = texture(&gpu.dev, ((r - l) as u32, (b - t) as u32), 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        unsafe {
+            let part = D3D11_BOX { left: l as u32, top: t as u32, front: 0, right: r as u32, bottom: b as u32, back: 1 };
+            gpu.dev.GetImmediateContext()?.CopySubresourceRegion(&to, 0, 0, 0, 0, &self.view.GetResource()?, 0, Some(&part));
+        }
+        let mut desk = Desk::of(gpu, &to)?;
+        (desk.at, desk.taken) = ((self.at.0 - l, self.at.1 - t), self.taken);
+        Ok(desk)
     }
 
     /// It in small: width, height, BGRA, each pixel the middle of `COLORS` x `COLORS`. (Waits for the graphics card.)
@@ -1036,6 +1079,39 @@ mod tests {
             assert!(at(240, 3, 3) < 8, "show the compositor through the gap at {frost}");
             assert!(at(80, 10, 0) < 12, "do not repeat the previous edge at {frost}");
         }
+    }
+
+    #[test]
+    fn little_seen_through_a_dark_tab_is_not_made_strong() {
+        let tab = |tint, clear| Material::new(Kind::Liquid, false, tint).for_box(244.0).cleared(Some(clear));
+        let (green, plain) = (tab(Some((35, 107, 46)), 0.0), tab(None, 0.7));
+        assert_eq!((sure(green, plain), sure(plain, green), sure(plain, plain), sure(green, green)), (0.0, 1.0, 1.0, 1.0));
+        // On the way its edge gives way to the glass under it, without a jump.
+        let mut last = 1.0;
+        for i in 0..=100 {
+            let k = sure(green, plain.fading_from(green, 1.0 - i as f32 / 100.0));
+            assert!(k <= last && last - k < 0.15, "{i}: {last} to {k}");
+            last = k;
+        }
+    }
+
+    #[test]
+    fn only_glass_near_what_changed_is_bent_anew() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let mut desk = Desk::of_pixels(&gpu, &vec![0; 400 * 300 * 4], (400, 300)).unwrap();
+        desk.at = (10, 0);
+        let px = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        let glass = px(100, 100, 200, 200);
+        assert!(desk.changed_at(&glass, 1.0), "not known what changed");
+        desk.changed = Some(vec![px(300, 0, 400, 50)]);
+        assert!(!desk.changed_at(&glass, 1.0));
+        // (Its edge shows some of what is around it.)
+        desk.changed = Some(vec![px(300, 0, 400, 50), px(220, 150, 260, 160)]);
+        assert!(desk.changed_at(&glass, 1.0));
+        // A part of it that is kept shows the same.
+        let part = desk.part(&gpu, &glass, 1.0).unwrap();
+        assert_eq!((part.size, part.at), ((156, 156), (-72, -72)));
     }
 
     #[test]

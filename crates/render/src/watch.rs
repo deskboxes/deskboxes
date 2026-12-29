@@ -42,9 +42,10 @@ impl Watch {
     }
 }
 
-/// Whether anything changed (`all`) but what is in `ours`.
-fn others(all: &[RECT], ours: &[RECT]) -> bool {
-    all.iter().any(|r| !ours.iter().any(|o| r.left >= o.left - 2 && r.top >= o.top - 2 && r.right <= o.right + 2 && r.bottom <= o.bottom + 2))
+/// What changed (`all`) but for what is in `ours`. (Each edge drawn is a change of the desktop too: without this
+/// one picture led to the next without end.)
+fn others(all: impl IntoIterator<Item = RECT>, ours: &[RECT]) -> Vec<RECT> {
+    all.into_iter().filter(|r| !ours.iter().any(|o| r.left >= o.left - 2 && r.top >= o.top - 2 && r.right <= o.right + 2 && r.bottom <= o.bottom + 2)).collect()
 }
 
 pub struct Captured {
@@ -78,9 +79,12 @@ impl Captured {
     }
 
     fn look(&self, gpu: &Gpu, ours: &[RECT]) -> R<Option<Desk>> {
-        let (mut last, mut other) = (None, false);
+        let (mut last, mut changed) = (None, Some(vec![]));
         while let Ok(f) = self.pool.TryGetNextFrame() {
-            other |= self.changed(&f, ours);
+            changed = changed.zip(self.changed(&f, ours)).map(|(mut all, more)| {
+                all.extend(more);
+                all
+            });
             last = Some(f);
         }
         let Some(f) = last else { return Ok(None) };
@@ -91,7 +95,7 @@ impl Captured {
             self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
             return Ok(None);
         }
-        if !other {
+        if changed.as_ref().is_some_and(|c| c.is_empty()) {
             return Ok(None);
         }
         let t: ID3D11Texture2D = unsafe { f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
@@ -106,18 +110,15 @@ impl Captured {
             let ago = (now as i128 * 10_000_000 / second as i128 - t.Duration as i128).clamp(0, 5_000_000) as u64;
             Instant::now().checked_sub(Duration::from_nanos(ago * 100))
         });
-        desk.frame = Some(f);
+        (desk.frame, desk.changed) = (Some(f), changed);
         Ok(Some(desk))
     }
 
-    /// (Each edge drawn is a change of the desktop too: without this one picture led to the next without end.)
-    fn changed(&self, f: &Direct3D11CaptureFrame, ours: &[RECT]) -> bool {
-        if !self.told {
-            return true;
-        }
-        let Ok(all) = f.DirtyRegions() else { return true };
-        let all: Vec<RECT> = (0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok()).map(|r| RECT { left: r.X, top: r.Y, right: r.X + r.Width, bottom: r.Y + r.Height }).collect();
-        others(&all, ours)
+    /// (None: Windows does not tell.)
+    fn changed(&self, f: &Direct3D11CaptureFrame, ours: &[RECT]) -> Option<Vec<RECT>> {
+        let all = f.DirtyRegions().ok().filter(|_| self.told)?;
+        let all = (0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok()).map(|r| RECT { left: r.X, top: r.Y, right: r.X + r.Width, bottom: r.Y + r.Height });
+        Some(others(all, ours))
     }
 }
 
@@ -231,9 +232,13 @@ pub mod photographed {
         }
 
         pub fn look(&self, gpu: &Gpu, ours: &[RECT]) -> R<Option<Desk>> {
-            let Some(s) = self.last.lock().unwrap().take().filter(|s| others(&s.changed, ours)) else { return Ok(None) };
+            let Some(s) = self.last.lock().unwrap().take() else { return Ok(None) };
+            let changed = others(s.changed, ours);
+            if changed.is_empty() {
+                return Ok(None);
+            }
             let mut desk = Desk::of(gpu, &s.px.0)?;
-            desk.taken = Some(s.taken);
+            (desk.taken, desk.changed) = (Some(s.taken), Some(changed));
             Ok(Some(desk))
         }
     }
