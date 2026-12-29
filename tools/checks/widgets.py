@@ -811,6 +811,50 @@ def part_plain():
     assert at(shots[0], 384, 24).std() > 0.5, "Acrylic shows nothing of the wallpaper"
 
 
+def part_above():
+    """Boxes of Glass above other windows show those behind them, not the wallpaper; back on the desktop they are as before."""
+    # (Glass is these two numbers, `Surface::Liquid`.)
+    style = {"material": "Mica", "color": None, "opacity": 0.22, "blur": 18, "clear": 1.0, "title_color": None, "tab_accent": None}
+    bs = [{"id": i + 1, "rect": {"x": x, "y": 60, "w": 240, "h": 200}, "style": style, "tabs": [{"id": i + 50, "title": "Box", "items": []}], "active_tab": 0} for i, x in enumerate((40, 440))]
+    # (Such a desktop has no picture of its own: all windows are red. The window itself covers the left box only.)
+    w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+    red = OUT / f"windows-{os.getpid()}"
+    red.write_bytes(bytes((20, 20, 220, 255)) * (w * h))
+    a = App([], settings={"look_v": 1}, boxes=bs, env={"DBX_WINDOWS": str(red)})
+    other = None
+    try:
+        time.sleep(2)
+        before = a.shot()
+        other, _ = run([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.overrideredirect(True); r.geometry('330x330+41+41'); r.after(15000,r.destroy); r.mainloop()"])
+        time.sleep(1.5)
+        u.PostMessageW(a.core(), 0x312, 0x4442, 0)   # (The shortcut.)
+        up = []
+
+        def each(n, _):
+            if text_of(u.GetClassNameW, n) == "DeskboxesAbove" and u.IsWindowVisible(n):
+                up.append(n)
+            return True
+
+        a.wait(lambda: u.EnumWindows(EACH(each), 0) and up, "the boxes above the windows")
+        time.sleep(0.6)
+        desk, a.hwnd = a.hwnd, up[0]
+        above, a.hwnd = a.shot(), desk
+        u.PostMessageW(a.core(), 0x312, 0x4442, 0)
+        time.sleep(1)
+        after = a.shot()
+    finally:
+        red.unlink(missing_ok=True)
+        if other:
+            k.TerminateProcess(other, 0)
+        a.close()
+    above.save(OUT / "above.png")
+    mid = lambda p, x: np.asarray(p.crop((x + 70, 150, x + 170, 230))).astype(float).mean((0, 1))
+    left, right = mid(above, 40), mid(above, 440)
+    assert left[0] > 200 and left[1:].max() < 90, f"the window behind it does not show: {left}"
+    assert np.abs(right - mid(before, 440)).max() < 6, f"not the wallpaper where no window is: {right}"
+    assert np.abs(np.asarray(before).astype(int) - np.asarray(after).astype(int)).max() < 9, "not as before on the desktop"
+
+
 def part_connect():
     """A device is clicked: it turns until it is connected, then goes to the top, with nothing skipped."""
     ds = [DEVICES[0], DEVICES[1], {"id": "3", "name": "AirPods Pro", "kind": "headphones", "connected": False, "can": True}]

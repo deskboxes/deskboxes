@@ -33,6 +33,50 @@ pub struct Liquid {
     behind: Option<(r::Behind, f32)>,
     pieces: RefCell<HashMap<Key, Piece>>,
     turn: Cell<u32>,
+    /// The colors of the windows behind (boxes above them), None on the desktop.
+    windows: Option<Colors>,
+    /// What the desktop has of all that, while the boxes are above other windows.
+    desk: Option<Box<Liquid>>,
+}
+
+/// The colors of the windows behind the boxes: a small grid of them (how much of each cell they cover last),
+/// and how many pixels wide a cell is.
+struct Colors {
+    w: usize,
+    cells: Vec<[f32; 4]>,
+    step: f32,
+}
+
+impl Colors {
+    /// Of `cap`, a picture of the screen at `1/down` that is transparent where no window is.
+    fn of(cap: &deskboxes_core::snapshot::IconImage, down: u32) -> Self {
+        const CELL: usize = 64;
+        let n = (CELL / down.max(1) as usize).max(1);
+        let (pw, w, h) = (cap.w as usize, (cap.w as usize).div_ceil(n).max(1), (cap.h as usize).div_ceil(n).max(1));
+        let mut cells = vec![[0.0f32; 4]; w * h];
+        let mut all = vec![0.0f32; w * h];
+        // (Every third pixel of every third row does: at full size that is 400,000 of them.)
+        for (i, p) in cap.bgra.chunks_exact(pw.max(1) * 4).enumerate().step_by(3).flat_map(|(y, row)| row.chunks_exact(4).enumerate().step_by(3).map(move |(x, p)| ((x, y), p))) {
+            let at = i.1 / n * w + i.0 / n;
+            all[at] += 1.0;
+            if p[3] != 0 {
+                let c = &mut cells[at];
+                (c[0], c[1], c[2], c[3]) = (c[0] + p[2] as f32 / 255.0, c[1] + p[1] as f32 / 255.0, c[2] + p[0] as f32 / 255.0, c[3] + 1.0);
+            }
+        }
+        for (c, n) in cells.iter_mut().zip(&all) {
+            let known = c[3].max(1.0);
+            *c = [c[0] / known, c[1] / known, c[2] / known, c[3] / n.max(1.0)];
+        }
+        Self { w, cells, step: CELL as f32 }
+    }
+
+    /// Their color at (`x`, `y`) pixels, and how much of it they are.
+    fn at(&self, x: f32, y: f32) -> Option<([f32; 3], f32)> {
+        let cell = |v: f32, n: usize| ((v / self.step).floor().max(0.0) as usize).min(n.saturating_sub(1));
+        let c = self.cells.get(cell(y, self.cells.len() / self.w) * self.w + cell(x, self.w))?;
+        Some(([c[0], c[1], c[2]], c[3]))
+    }
 }
 
 impl Liquid {
@@ -40,6 +84,23 @@ impl Liquid {
     pub fn forget(&mut self) {
         self.behind = None;
         self.pieces.get_mut().clear();
+        self.windows = None;
+        self.desk = None;
+    }
+
+    /// The desktop's in place of the one for the boxes above windows, and with the next call back.
+    pub fn swap_desk(&mut self) {
+        if let Some(mut desk) = self.desk.take() {
+            std::mem::swap(self, &mut *desk);
+            self.desk = Some(desk);
+        }
+    }
+
+    /// The boxes are on the desktop again.
+    pub fn desk_again(&mut self) {
+        if let Some(desk) = self.desk.take() {
+            *self = *desk;
+        }
     }
 
     /// A frame begins: what the last two did not have goes.
@@ -227,24 +288,64 @@ impl App {
             self.wallpaper_again();
         }
         let fine = 1.0 / down.max(self.wall_kept) as f32;
-        if self.liquid.behind.as_ref().is_some_and(|(_, f)| *f == fine) {
+        // (Above other windows it has those behind it: the wallpaper's again when it is back.)
+        if self.liquid.desk.is_some() || self.liquid.behind.as_ref().is_some_and(|(_, f)| *f == fine) {
             return;
         }
-        let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
-        let (w, h, s) = (*mw as f32, *mh as f32, self.scale);
-        let made = self.gpu.behind(r::rect(0.0, 0.0, w / s, h / s), fine * s, |dc| {
-            r::fill_rect(dc, r::rect(0.0, 0.0, w / s, h / s), *bg)?;
-            if let Some((b, (ow, oh))) = img {
-                let d = r::wallpaper_rect(*pos, *ow as f32, *oh as f32, w, h);
-                r::draw_bitmap(dc, b, RectF { left: d.left / s, top: d.top / s, right: d.right / s, bottom: d.bottom / s }, 1.0);
-            }
-            Ok(())
-        });
+        let Some(made) = self.liquid_behind(fine, None) else { return };
         self.liquid.forget();
         match made {
             Ok(b) => self.liquid.behind = Some((b, fine)),
             Err(e) => log::warn!("glass: the wallpaper: {e}"),
         }
+    }
+
+    /// The boxes come above other windows: their glass has those behind it (`take`: a picture of them at `1/down`,
+    /// transparent where there are none), over the wallpaper.
+    pub fn liquid_over_windows(&mut self, take: impl FnOnce(u32) -> Option<deskboxes_core::snapshot::IconImage>) {
+        let Some(down) = self.liquid_down() else { return };
+        let Some(cap) = take(down) else { return };
+        let fine = 1.0 / down as f32;
+        let made = self.gpu.bitmap(&cap).and_then(|b| self.liquid_behind(fine, Some(&b)).transpose());
+        match made {
+            Ok(Some(b)) => {
+                let above = Liquid { behind: Some((b, fine)), windows: Some(Colors::of(&cap, down)), ..Default::default() };
+                let desk = std::mem::replace(&mut self.liquid, above);
+                self.liquid.desk = Some(Box::new(desk));
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("glass: the windows behind: {e}"),
+        }
+    }
+
+    /// The color behind Glass around `p`: the windows' there, above them; else the wallpaper's.
+    pub fn behind_color_at(&self, p: Pt) -> r::Color {
+        let wall = self.wall_color_at(p);
+        let (ox, oy) = self.mon_offset();
+        match self.liquid.windows.as_ref().and_then(|w| w.at((p.x - ox) * self.scale, (p.y - oy) * self.scale)) {
+            Some((c, a)) => {
+                let mix = |w: f32, c: f32| w + (c - w) * a;
+                r::Color { r: mix(wall.r, c[0]), g: mix(wall.g, c[1]), b: mix(wall.b, c[2]), a: 1.0 }
+            }
+            None => wall,
+        }
+    }
+
+    /// The wallpaper, `over` it (as large as the screen), ready to be bent. None: there is no wallpaper yet.
+    fn liquid_behind(&self, fine: f32, over: Option<&Bitmap>) -> Option<r::R<r::Behind>> {
+        let (img, bg, pos, mw, mh) = self.wall_src.as_ref()?;
+        let (w, h, s) = (*mw as f32, *mh as f32, self.scale);
+        Some(self.gpu.behind(r::rect(0.0, 0.0, w / s, h / s), fine * s, |dc| {
+            r::fill_rect(dc, r::rect(0.0, 0.0, w / s, h / s), *bg)?;
+            if let Some((b, (ow, oh))) = img {
+                let d = r::wallpaper_rect(*pos, *ow as f32, *oh as f32, w, h);
+                r::draw_bitmap(dc, b, RectF { left: d.left / s, top: d.top / s, right: d.right / s, bottom: d.bottom / s }, 1.0);
+            }
+            if let Some(b) = over {
+                r::draw_bitmap(dc, b, r::rect(0.0, 0.0, w / s, h / s), 1.0);
+            }
+            Ok(())
+        }))
     }
 
     /// Glass at `rr`, `a` of it there, over what was drawn so far. False: there is none to be had.

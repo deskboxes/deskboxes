@@ -1712,7 +1712,10 @@ impl App {
 
     /// About the color `m` has around `p`.
     pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
-        if self.glass_plain { m.plain() } else { m.over(self.wall_color_at(p)) }
+        if self.glass_plain {
+            return m.plain();
+        }
+        m.over(if m.kind == r::Kind::Liquid { self.behind_color_at(p) } else { self.wall_color_at(p) })
     }
 
     /// The compositor can put glass behind the desktop's window: Explorer's wallpaper shows through

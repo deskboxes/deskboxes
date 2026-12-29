@@ -98,6 +98,18 @@ fn capture_windows(mon: RECT, inside: &[RECT], down: u32) -> Option<deskboxes_co
     let down = down.max(1) as i32;
     let (bw, bh) = ((w + down - 1) / down, (h + down - 1) / down);
     let bytes = (bw as usize).checked_mul(bh as usize)?.checked_mul(4)?;
+    // (Tests: a desktop that is not on screen has no picture. A file of its pixels, BGRA.)
+    if let Some(all) = std::env::var_os("DBX_WINDOWS").and_then(|p| std::fs::read(p).ok()).filter(|v| v.len() == w as usize * h as usize * 4) {
+        let mut out = vec![0u8; bytes];
+        for (i, px) in out.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i as i32 % bw * down, i as i32 / bw * down);
+            if inside.iter().any(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)) {
+                let at = (y as usize * w as usize + x as usize) * 4;
+                px.copy_from_slice(&all[at..at + 4]);
+            }
+        }
+        return Some(deskboxes_core::snapshot::IconImage { w: bw as u32, h: bh as u32, bgra: out });
+    }
     unsafe {
         let screen = GetDC(None);
         if screen.is_invalid() {
@@ -197,6 +209,10 @@ impl App {
     /// The desktop is in front (it, or our surface, has the focus), or no app window is open on
     /// the screen: the boxes are in front already, so the shortcut and the corner do nothing.
     pub fn desktop_in_front(&self) -> bool {
+        // (A test's window, on a desktop where nothing is ever in front: by the windows there are.)
+        if !self.desktop_mode {
+            return app_windows(self.mon).is_empty();
+        }
         unsafe {
             let fg = GetForegroundWindow();
             if fg.0.is_null() {
@@ -332,6 +348,7 @@ impl App {
             if let Some(b) = a.saved_backdrops.as_mut() {
                 std::mem::swap(b, &mut a.backdrops);
             }
+            a.liquid.swap_desk();
         };
         swap(self);
         let up = std::mem::replace(&mut self.glass_up, false);
@@ -488,6 +505,8 @@ impl App {
         if inside.is_empty() {
             return;
         }
+        let mon = self.mon;
+        self.liquid_over_windows(|down| capture_windows(mon, &inside, down));
         let Some(cap) = capture_windows(self.mon, &inside, self.backdrop_down) else {
             log::warn!("boxes above windows: no capture; boxes keep the wallpaper");
             return;
@@ -531,9 +550,11 @@ impl App {
 
     /// Back on the desktop: the wallpaper's backdrops again.
     fn restore_backdrops(&mut self) {
+        self.liquid.desk_again();
         if let Some(b) = self.saved_backdrops.take() {
             self.backdrops = b;
         }
+        self.ensure_liquid();
     }
 
     /// Keep polling (the corner, and who is in front) while it can matter.
