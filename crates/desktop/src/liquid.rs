@@ -64,13 +64,54 @@ pub struct Watching {
     told: Arc<AtomicBool>,
     /// When it was looked at last whether anybody sees the desktop.
     seen: Option<Instant>,
+    /// The last picture, until its colors are read (`watch_colors`).
+    last: Option<r::Desk>,
+    /// The colors behind boxes and widgets are from it, not from Windows' wallpaper.
+    colored: bool,
 }
 
-impl Watching {
-    /// Another graphics device, or other windows of Explorer's.
-    pub fn anew(&mut self) {
-        *self = Watching::default();
+/// A small picture `w` wide with holes (`known` false), filled from what is around them, and blurred.
+fn whole(w: usize, h: usize, px: &[[f32; 3]], known: &[bool]) -> Option<Vec<[f32; 3]>> {
+    // Smaller and smaller, each cell the middle of the known ones in it.
+    let mut levels = vec![(w, h, px.iter().zip(known).map(|(c, k)| if *k { [c[0], c[1], c[2], 1.0] } else { [0.0; 4] }).collect::<Vec<_>>())];
+    while let Some((w, h, from)) = levels.last().filter(|l| l.0 > 1 || l.1 > 1) {
+        let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
+        let mut to = vec![[0.0f32; 4]; hw * hh];
+        for (i, c) in from.iter().enumerate() {
+            let t = &mut to[i / w / 2 * hw + i % w / 2];
+            (0..4).for_each(|k| t[k] += c[k]);
+        }
+        // (One known cell is enough for a place to be known.)
+        to.iter_mut().filter(|t| t[3] > 1.0).for_each(|t| *t = t.map(|v| v / t[3]));
+        levels.push((hw, hh, to));
     }
+    if levels.last()?.2[0][3] <= 0.0 {
+        return None;
+    }
+    // And back: what a level does not know, from the smaller one.
+    for n in (0..levels.len() - 1).rev() {
+        let (fine, small) = levels.split_at_mut(n + 1);
+        let ((w, _, to), (sw, _, from)) = (&mut fine[n], &small[0]);
+        for (i, c) in to.iter_mut().enumerate() {
+            let f = from[i / *w / 2 * sw + i % *w / 2];
+            let (a, b) = (c[3], (1.0 - c[3]) / f[3].max(1e-6));
+            *c = if a > 0.0 && a < 1.0 { std::array::from_fn(|k| c[k] + f[k] * b) } else if a <= 0.0 { f.map(|v| v / f[3].max(1e-6)) } else { *c };
+        }
+    }
+    let mut v: Vec<[f32; 3]> = levels.swap_remove(0).2.iter().map(|c| [c[0], c[1], c[2]]).collect();
+    // (As wide as Windows' wallpaper is blurred for this, `make_wall_grid`.)
+    for (step, n, lines, across) in [(1, w, h, w), (w, h, w, 1)] {
+        for _ in 0..2 {
+            for l in 0..lines {
+                let line: Vec<[f32; 3]> = (0..n).map(|i| v[l * across + i * step]).collect();
+                for i in 0..n {
+                    let near = &line[i.saturating_sub(2)..(i + 3).min(n)];
+                    v[l * across + i * step] = std::array::from_fn(|k| near.iter().map(|c| c[k]).sum::<f32>() / near.len() as f32);
+                }
+            }
+        }
+    }
+    Some(v)
 }
 
 /// The window `h` is in, itself not in another.
@@ -207,8 +248,9 @@ impl App {
         use crate::app::T_WATCH;
         if !self.desktop_mode || self.quitting || self.watching.never || !self.bends() {
             self.watching.seen = None;
-            if self.watching.watch.take().is_some() {
+            if self.watching.watch.is_some() {
                 log::info!("liquid glass: no edges to bend");
+                self.watch_no_more();
             }
             return;
         }
@@ -216,12 +258,13 @@ impl App {
             return;
         }
         self.watching.seen = Some(Instant::now());
+        self.watch_colors();
         unsafe {
             SetTimer(Some(self.msg_hwnd), T_WATCH, 1000, None);
         }
         let hwnds: Vec<HWND> = (0..self.screens.len().max(1)).map(|k| if k == self.cur { self.hwnd } else { self.screens[k].hwnd }).collect();
-        if hwnds.iter().all(|h| crate::seen::unseen(*h)) {
-            self.watching.watch = None;
+        if !self.args.watched && hwnds.iter().all(|h| crate::seen::unseen(*h)) {
+            (self.watching.watch, self.watching.last) = (None, None);
             return;
         }
         let root = root_of(self.hwnd);
@@ -283,12 +326,77 @@ impl App {
                     s.bend(&self.gpu, &desk)?;
                 }
             }
+            self.watching.last = Some(desk);
             Ok(())
         })();
         if let Err(e) = done {
             // (Explorer restarted, or the graphics device is gone: both say so themselves.)
             log::warn!("liquid glass: bending its edges: {e}");
-            self.watching.watch = None;
+            (self.watching.watch, self.watching.last) = (None, None);
+        }
+        if !self.watching.colored {
+            self.watch_colors();
+        }
+    }
+
+    /// The desktop is not looked at any more (the live wallpaper is gone, or the graphics device).
+    pub fn watch_no_more(&mut self) {
+        if std::mem::take(&mut self.watching).colored {
+            *self.wall_grid.get_mut() = None;
+            self.screens.iter_mut().for_each(|s| *s.wall_grid.get_mut() = None);
+        }
+    }
+
+    /// The colors behind boxes and widgets, whose letters go by them, from what the live wallpaper shows now
+    /// (each second, when it changed).
+    fn watch_colors(&mut self) {
+        let Some(desk) = self.watching.last.take() else { return };
+        let (dw, dh, px) = match desk.colors(&self.gpu) {
+            Ok(c) => c,
+            Err(e) => return log::warn!("liquid glass: the live wallpaper's colors: {e}"),
+        };
+        let root = HWND(self.watching.root as _);
+        let mut all = RECT::default();
+        let _ = unsafe { GetWindowRect(root, &mut all) };
+        const SIDE: f32 = r::COLORS as f32;
+        let mut changed = false;
+        for k in 0..self.screens.len().max(1) {
+            let here = k == self.cur;
+            let s = self.screens.get(k);
+            let (surf, m, scale) = match s {
+                Some(s) if !here => (&s.surf, s.mon_rect, s.scale),
+                _ => (&self.surf, self.mon, self.scale),
+            };
+            let Some(surf) = surf.as_ref().filter(|s| s.bends()) else { continue };
+            let (w, h) = (((m.right - m.left) as u32).div_ceil(r::COLORS) as usize, ((m.bottom - m.top) as u32).div_ceil(r::COLORS) as usize);
+            let (x0, y0) = (((m.left - all.left) as f32 / SIDE).round() as usize, ((m.top - all.top) as f32 / SIDE).round() as usize);
+            let mut colors = vec![[0.0f32; 3]; w * h];
+            for (i, c) in colors.iter_mut().enumerate() {
+                let (x, y) = ((i % w + x0).min(dw as usize - 1), (i / w + y0).min(dh as usize - 1));
+                let p = &px[(y * dw as usize + x) * 4..][..3];
+                *c = [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])];
+            }
+            // What is ours is not the wallpaper (a little more of it: shadows).
+            let mut known = vec![true; w * h];
+            let cell = |v: f32, n: usize| ((v * scale / SIDE).max(0.0) as usize).min(n);
+            for d in surf.drawn() {
+                for y in cell(d.top - 8.0, h)..(cell(d.bottom + 8.0, h) + 1).min(h) {
+                    known[y * w..][cell(d.left - 8.0, w)..(cell(d.right + 8.0, w) + 1).min(w)].fill(false);
+                }
+            }
+            let Some(new) = whole(w, h, &colors, &known) else { continue };
+            let new: Vec<u8> = new.iter().flat_map(|c| [c[0] as u8, c[1] as u8, c[2] as u8, 255]).collect();
+            let grid = if here { &self.wall_grid } else { &self.screens[k].wall_grid };
+            // (Little changes are none: a light that flickers must not turn letters to and fro.)
+            let off = grid.borrow().as_ref().and_then(|g| g.as_ref()).filter(|g| self.watching.colored && g.2.len() == new.len()).is_none_or(|g| g.2.iter().zip(&new).any(|(a, b)| a.abs_diff(*b) > 14));
+            if off {
+                *grid.borrow_mut() = Some(Some((w as u32, h as u32, new, SIDE)));
+                changed = true;
+            }
+        }
+        self.watching.colored = true;
+        if changed {
+            self.invalidate();
         }
     }
 }

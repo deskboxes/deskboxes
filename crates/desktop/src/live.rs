@@ -273,7 +273,7 @@ impl App {
         // (After: one just found may be over ours.)
         self.live_follow();
         if changed {
-            self.watching.anew();
+            self.watch_no_more();
             // (Glass made anew where one is: on screen when the compositor says so.)
             self.glass_up = false;
             // (A question still out about the glass before: asked anew for this one.)

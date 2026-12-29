@@ -61,7 +61,9 @@ impl Watch {
             return Ok(None);
         }
         let t: ID3D11Texture2D = unsafe { f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
-        Desk::of(gpu, &t).map(Some)
+        let mut desk = Desk::of(gpu, &t)?;
+        desk.frame = Some(f);
+        Ok(Some(desk))
     }
 
     /// (Each edge drawn is a change of the desktop too: without this one picture led to the next without end.)

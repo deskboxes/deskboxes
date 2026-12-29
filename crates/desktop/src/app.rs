@@ -10040,6 +10040,8 @@ impl App {
         (self.quick, self.peek) = (None, None);
         self.set_above(false);
         self.live_stop();
+        // (Closed while COM is still up: at the very end it would never be.)
+        self.watch_no_more();
         crate::seen::unwatch_display();
         deskboxes_shell::icons::unwatch_types(std::mem::take(&mut self.types_watch));
         self.quitting = true;

@@ -71,14 +71,17 @@ impl Recipe {
     fn toward(&self, to: &Recipe, k: f32) -> Recipe {
         let (a, b) = (self, to);
         let two = |a: (f32, f32), b: (f32, f32)| (on(a.0, b.0, k), on(a.1, b.1, k));
+        // (A blur is seen by how often it doubles: each step of the slider takes as much detail as the one before.)
+        let wider = |a: f32, b: f32| if b > a && a > 0.0 { a * (b / a).powf(k) } else { on(a, b, k) };
+        let over = k * k;
         fn all<const N: usize>(a: [f32; N], b: [f32; N], k: f32) -> [f32; N] {
             std::array::from_fn(|i| on(a[i], b[i], k))
         }
         Recipe {
             inner: two(a.inner, b.inner),
             outer: (b.outer.0, b.outer.1, on(a.outer.2, b.outer.2, k)),
-            blur: all(a.blur, b.blur, k),
-            cloud: [b.cloud[0], on(a.cloud[1], b.cloud[1], k), on(a.cloud[2], b.cloud[2], k), on(a.cloud[3], b.cloud[3], k)],
+            blur: std::array::from_fn(|i| wider(a.blur[i], b.blur[i])),
+            cloud: [b.cloud[0], on(a.cloud[1], b.cloud[1], over), on(a.cloud[2], b.cloud[2], over), on(a.cloud[3], b.cloud[3], over)],
             face: all(a.face, b.face, k),
             wash: (b.wash.0, on(a.wash.1, b.wash.1, k)),
             bleed: (b.bleed.0, on(a.bleed.1, b.bleed.1, k)),
@@ -569,7 +572,12 @@ pub struct Desk {
     size: (u32, u32),
     /// Where our window is in it (px).
     pub at: (i32, i32),
+    /// (Its pixels stay what they are while this is held.)
+    pub(crate) frame: Option<windows::Graphics::Capture::Direct3D11CaptureFrame>,
 }
+
+/// How many pixels a side one of `Desk::colors` stands for.
+pub const COLORS: u32 = 16;
 
 impl Desk {
     pub(crate) fn of_pixels(gpu: &Gpu, bgra: &[u8], (w, h): (u32, u32)) -> R<Desk> {
@@ -581,7 +589,40 @@ impl Desk {
     pub(crate) fn of(gpu: &Gpu, t: &ID3D11Texture2D) -> R<Desk> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { t.GetDesc(&mut d) };
-        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0) })
+        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0), frame: None })
+    }
+
+    /// It in small: width, height, BGRA, each pixel the middle of `COLORS` x `COLORS`. (Waits for the graphics card.)
+    pub fn colors(&self, gpu: &Gpu) -> R<(u32, u32, Vec<u8>)> {
+        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+        let l = gpu.liquid()?;
+        let (mut from, mut size, mut last) = (self.view.clone(), self.size, None);
+        for _ in 0..COLORS.ilog2() {
+            let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+            let t = texture(&gpu.dev, half, 1, FORMAT)?;
+            l.put(&l.step, &[1.0 / half.0 as f32, 1.0 / half.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32]);
+            l.run(&l.down, &[Some(from)], &target(&gpu.dev, &t, 0, FORMAT)?, half);
+            from = view(&gpu.dev, &t, None)?;
+            (size, last) = (half, Some(t));
+        }
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        let t = last.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        unsafe {
+            t.GetDesc(&mut d);
+            (d.Usage, d.BindFlags, d.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            let mut read = None;
+            gpu.dev.CreateTexture2D(&d, None, Some(&mut read))?;
+            let read = read.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+            l.ctx.CopyResource(&read, &t);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            l.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let mut px = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+            for y in 0..size.1 {
+                px.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize), size.0 as usize * 4));
+            }
+            l.ctx.Unmap(&read, 0);
+            Ok((size.0, size.1, px))
+        }
     }
 }
 

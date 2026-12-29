@@ -32,7 +32,7 @@ mod watch;
 pub use pane::Pane;
 pub use glass::{after_commit, LiveGlass};
 use liquid::Covered;
-pub use liquid::{Behind, Desk, Recipe};
+pub use liquid::{COLORS, Behind, Desk, Recipe};
 pub use watch::Watch;
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
 pub use material::{Kind, Material};

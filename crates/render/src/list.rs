@@ -1704,6 +1704,15 @@ impl Surface {
         g.bend(gpu, desk, self.changes.get(), all, |glass| list.over_glass(glass))
     }
 
+    /// Where it shows anything (DIPs), but for what covers most of it.
+    pub fn drawn(&self) -> Vec<RectF> {
+        let shown = self.shown.borrow();
+        let Some((scale, list)) = shown.as_ref() else { return vec![] };
+        let all = (self.w as f32 / scale) * (self.h as f32 / scale);
+        let drawn = list.ops.iter().filter(|o| !matches!(o.what, What::Clip(_) | What::Layer(_) | What::EndClip | What::EndLayer));
+        drawn.map(|o| o.bounds).filter(|b| !empty(b) && (b.right - b.left) * (b.bottom - b.top) < 0.5 * all).collect()
+    }
+
     /// Where `bend` drew the last time (px).
     pub fn bent(&self) -> Vec<RECT> {
         self.live.borrow().as_ref().map(|g| g.bent.borrow().clone()).unwrap_or_default()
