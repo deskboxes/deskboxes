@@ -176,7 +176,7 @@ pub struct ScreenRt {
     pub frame_ok: bool,
     pub moved: crate::app::Motion,
     // Stepping rolls on one screen removes stale boxes from its map.
-    open_t: HashMap<u32, f32>,
+    open_t: HashMap<u32, crate::pace::Spring>,
     anim_last: Option<Instant>,
     anim_roll: bool,
     pub page_anim: Option<crate::pages::Slide>,

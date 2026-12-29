@@ -2150,7 +2150,7 @@ impl App {
         // Header: one title, or tabs, and + (add a tab) while the pointer is on the title.
         let editing = self.box_edit.as_ref().filter(|e| e.id == b.id).map(|e| e.tab);
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
-        let bt = self.button_alpha(b) * (1.0 - self.box_field_out(b.id));
+        let bt = self.button_alpha(b) * crate::glasstabs::field_for_buttons(self.box_field_out(b.id)).0;
         let glyph_color = |opacity| lettering(Color { a: title_c.a * opacity, ..title_c }, header, 4.5);
         let button = |opacity| {
             let c = glyph_color(opacity);

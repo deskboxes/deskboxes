@@ -213,8 +213,6 @@ pub(crate) fn privacy_weights(phase: f32) -> (f32, f32) {
 
 /// TrackMouseEvent's notification (winuser.h).
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// Roll-up / roll-down animation length, s.
-const ROLL_ANIM_S: f32 = crate::pace::NORMAL;
 /// Icons stepping aside for a box (and back), s.
 pub const GLIDE_S: f32 = crate::pace::NORMAL;
 /// A deleted icon shrinking and fading out, s.
@@ -980,7 +978,7 @@ pub struct App {
     /// A bottom title can slide away between the two clicks of a double-click.
     pressed_roll_header: Option<u32>,
     /// How far open each box is drawn, 0 (title only) .. 1 (animated toward its target).
-    pub open_t: HashMap<u32, f32>,
+    pub open_t: HashMap<u32, crate::pace::Spring>,
     pub anim_last: Option<Instant>,
     pub pending_reveal: Option<u32>,
     /// A box rolled up by a double-click on its title: it stays rolled up while the pointer is
@@ -3259,8 +3257,7 @@ impl App {
 
     /// How far open a box is drawn (eased), 0 = title only.
     pub fn openness(&self, b: &BoxModel) -> f32 {
-        let t = self.open_t.get(&b.id).copied().unwrap_or_else(|| if self.want_open(b) { 1.0 } else { 0.0 });
-        t * t * (3.0 - 2.0 * t)
+        self.open_t.get(&b.id).map_or_else(|| if self.want_open(b) { 1.0 } else { 0.0 }, |s| s.at)
     }
 
     pub fn fully_open(&self, b: &BoxModel) -> bool {
@@ -3308,12 +3305,9 @@ impl App {
         self.open_t.retain(|id, _| targets.iter().any(|(t, _)| t == id));
         let mut active = false;
         for (id, tgt) in targets {
-            let cur = *self.open_t.entry(id).or_insert(tgt);
-            if cur != tgt {
-                let step = dt / ROLL_ANIM_S;
-                let n = if tgt > cur { (cur + step).min(tgt) } else { (cur - step).max(tgt) };
-                self.open_t.insert(id, n);
-                active |= n != tgt;
+            let s = self.open_t.entry(id).or_insert(crate::pace::Spring::resting(tgt));
+            if s.at != tgt {
+                active |= s.step(tgt, dt);
             }
         }
         self.anim_last = if active { Some(now) } else { None };

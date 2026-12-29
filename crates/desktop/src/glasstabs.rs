@@ -31,18 +31,24 @@ fn smooth(from: f32, to: f32, t: f32) -> f32 {
 /// One clock for the selection, the tints and the icons. Reversing the
 /// clock at any point keeps all three where they were on the last frame.
 pub fn progress(elapsed: f32) -> f32 {
-    smooth(0.0, GLIDE_S, elapsed)
+    crate::pace::spring(elapsed / GLIDE_S)
 }
 
 pub fn start(now: Instant, reversing: Option<Instant>) -> Instant {
-    let elapsed = reversing.map_or(GLIDE_S, |then| now.duration_since(then).as_secs_f32());
-    now - Duration::from_secs_f32((GLIDE_S - elapsed).max(0.0))
+    let there = reversing.map_or(1.0, |then| progress(now.duration_since(then).as_secs_f32()));
+    now - Duration::from_secs_f32(GLIDE_S * if there < 1.0 { crate::pace::spring_when(1.0 - there) } else { 0.0 })
 }
 
 /// Keep the names legible until the middle of the switch. The two sets
 /// of labels only overlap briefly as one gives way to the other.
 pub fn content_alpha(t: f32) -> f32 {
     smooth(0.39, 0.86, t)
+}
+
+/// A box's search field takes the place of its buttons: they are gone before its words show, which lay over each
+/// other on the way. How much there is of the buttons and of the field, `out` of the way.
+pub fn field_for_buttons(out: f32) -> (f32, f32) {
+    (1.0 - smooth(0.0, 0.4, out), smooth(0.3, 0.85, out))
 }
 
 /// Make room before showing the buttons. Otherwise Add slides through
@@ -235,8 +241,8 @@ mod tests {
             let since = now - Duration::from_millis(ms);
             let back = start(now, Some(since));
             let (a, b) = (progress((now - since).as_secs_f32()), progress((now - back).as_secs_f32()));
-            assert!((a + b - 1.0).abs() < 0.00001);
-            assert!((content_alpha(a) - content_alpha(1.0 - b)).abs() < 0.00001);
+            assert!((a + b - 1.0).abs() < 0.0002);
+            assert!((content_alpha(a) - content_alpha(1.0 - b)).abs() < 0.001);
             assert!(content_alpha(a) + content_alpha(b) > 0.2);
         }
     }

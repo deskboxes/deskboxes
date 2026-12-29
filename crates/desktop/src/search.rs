@@ -430,13 +430,6 @@ fn eased(on: bool, t0: Instant, s: f32) -> f32 {
     }
 }
 
-/// From 0 to 1 as something heavy moves: it starts slowly and comes to rest without a jerk.
-fn swell(t: f32) -> f32 {
-    const K: f32 = 9.0;
-    let at = |t: f32| 1.0 - (1.0 + K * t) * (-K * t).exp();
-    at(t.clamp(0.0, 1.0)) / at(1.0)
-}
-
 /// Restart a reversible animation from where it is now.
 fn flip(t0: &mut Instant, s: f32) {
     let done = (t0.elapsed().as_secs_f32() / s).min(1.0);
@@ -594,12 +587,12 @@ impl App {
     fn pill_open(&self) -> f32 {
         let t = self.search.open_t.elapsed().as_secs_f32() / self.pill_s();
         let (from, to) = (self.search.open_from, if self.search.open { 1.0 } else { 0.0 });
-        from + (to - from) * if self.pill_glass() { swell(t) } else { ease_out(t) }
+        from + (to - from) * if self.pill_glass() { crate::pace::spring(t) } else { ease_out(t) }
     }
 
     /// How long that takes. (On glass longer: all of it is one piece that grows.)
     fn pill_s(&self) -> f32 {
-        if self.pill_glass() { crate::pace::SCREEN } else { PILL_ANIM_S }
+        if self.pill_glass() { crate::pace::LARGE } else { PILL_ANIM_S }
     }
 
     /// Its height now: on glass it grows as it is opened.
@@ -687,6 +680,13 @@ impl App {
     }
 
     /// A pill `w` wide around `c`, kept on the screen.
+    pub(crate) fn pill_rect_as(&self, c: Pt, w: f32, h: f32) -> Rect {
+        let k = self.work;
+        let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
+        let y = (c.y - h / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - h).max(k.y + 4.0));
+        Rect::new(x.round(), y.round(), w.round(), h)
+    }
+
     /// How wide it is when it is open. (On a smaller screen now: no wider than that.)
     fn pill_open_w(&self) -> f32 {
         self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W))
@@ -696,13 +696,6 @@ impl App {
     fn pill_rect_open(&self) -> Rect {
         let h = self.pill_h() * SHEET_FIELD;
         self.pill_rect_as(self.pill_center(h), self.pill_open_w(), h)
-    }
-
-    pub(crate) fn pill_rect_as(&self, c: Pt, w: f32, h: f32) -> Rect {
-        let k = self.work;
-        let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
-        let y = (c.y - h / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - h).max(k.y + 4.0));
-        Rect::new(x.round(), y.round(), w.round(), h)
     }
 
     /// The pill, where it is drawn now (its width eases between quiet and open).
@@ -1936,7 +1929,7 @@ impl App {
         let x = ((full.right() - w) * self.scale).round() / self.scale;
         let f = Rect::new(x, full.y, full.right() - x, full.h);
         if out < 1.0 {
-            r::push_layer(dc, rf(f.inflate(1.0)), out)?;
+            r::push_layer(dc, rf(f.inflate(1.0)), crate::glasstabs::field_for_buttons(out).1)?;
         }
         let res = self.paint_find_field(dc, &self.box_find(b, f, here), light);
         if out < 1.0 {
