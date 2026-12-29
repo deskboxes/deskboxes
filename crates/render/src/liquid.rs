@@ -800,6 +800,38 @@ mod tests {
     }
 
     #[test]
+    fn live_edges_bend_visible_stripes_but_not_covered_text_or_the_previous_edge() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let size = (320, 160);
+        let all = rect(0.0, 0.0, 400.0, 240.0);
+        let r = rect(40.0, 40.0, 320.0, 160.0);
+        let g = Glass { r, clip: all, rad: 22.0, blur: 16.0, mask: None, material: None, opacity: 1.0 };
+        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+        // Two bright stripes on a dark desktop. Only the left one belongs to the wallpaper.
+        // On the right a label hides it. The previous edge is bright across both halves.
+        let mut pixels = vec![0u8; 400 * 240 * 4];
+        for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+            let y = i / 400;
+            let bright = (40..56).contains(&y) || (64..76).contains(&y);
+            p.copy_from_slice(if bright { &[255; 4] } else { &[0, 0, 0, 255] });
+        }
+        let desk = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
+        let covered = gpu.covered((400.0, 240.0), 1.0, &[rect(200.0, 56.0, 150.0, 44.0)], &[g.clone()]).unwrap();
+        for frost in [0.0, 0.5, 1.0] {
+            let look = Recipe::new(160.0, false, frost);
+            let was = Was { r, rad: g.rad, look, gone: (0.0, 0.0), shades: vec![], soft: 0.0 };
+            gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
+            let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
+            let (_, _, px) = gpu.pixels_of(&b).unwrap();
+            let at = |x: usize, y: usize, channel: usize| px[(y * 320 + x) * 4 + channel];
+            assert!(at(80, 3, 0) > 160, "the visible stripe should bend at {frost}");
+            assert!(at(240, 3, 3) < 8, "show the compositor through the gap at {frost}");
+            assert!(at(80, 10, 0) < 12, "do not repeat the previous edge at {frost}");
+        }
+    }
+
+    #[test]
     fn one_layer_has_its_tone_where_it_lies() {
         for light in [false, true] {
             for a in [0.0, 0.05, 0.3, 0.5, 0.75, 1.0] {

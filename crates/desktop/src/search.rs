@@ -1687,6 +1687,9 @@ impl App {
         lk.radius = s.look_num("radius", if classic || lk.glass { SEARCH_RADIUS_MAX } else { lk.radius }, 0.0, SEARCH_RADIUS_MAX);
         lk.usual_line = s.look("outline").is_empty() && !classic && !lk.glass;
         lk.shadow = s.look("shadow") != "off";
+        if let Some(m) = lk.made.as_mut().filter(|m| m.kind == r::Kind::Liquid) {
+            m.shadow = lk.shadow;
+        }
         let w = s.look_num("outlineW", 1.0, 0.5, 4.0);
         let accent = lk.border.unwrap_or(lk.accent);
         lk.outline = match s.look("outline") {

@@ -1373,6 +1373,7 @@ impl List {
             match &op.what {
                 What::Layer(l) => layers.push(layers.last().copied().unwrap_or(1.0) * l.opacity),
                 What::EndLayer => drop(layers.pop()),
+                What::Glass { r, mask: None, .. } => out.first_shade.push((through(&op.xf, r), out.shades.len())),
                 _ => {}
             }
             if matches!(op.what, What::Glass { .. } | What::Clip(_) | What::Layer(_) | What::EndClip | What::EndLayer | What::Bitmap { own: true, .. }) {
@@ -2063,6 +2064,8 @@ mod tests {
     fn shades_over_glass_are_told_from_what_hides_it() {
         let gpu = warp();
         let l = List::new(&gpu.rdc, 400.0, 300.0, |dc| {
+            dc.fill(Shape::Round(rect(16.0, 16.0, 208.0, 108.0), 16.0), c(0, 0, 0, 0.1))?;
+            dc.glass(rect(20.0, 20.0, 200.0, 100.0), 12.0, 16.0)?;
             dc.fill(Shape::Round(rect(20.0, 20.0, 200.0, 100.0), 12.0), c(255, 255, 255, 0.1))?;
             push_layer(dc, rect(0.0, 0.0, 400.0, 300.0), 0.5)?;
             dc.fill(Shape::Round(rect(30.0, 26.0, 80.0, 28.0), 14.0), c(255, 255, 255, 0.2))?;
@@ -2072,13 +2075,13 @@ mod tests {
             dc.fill(Shape::Rect(rect(300.0, 200.0, 40.0, 40.0)), c(255, 255, 255, 0.2))
         })
         .unwrap();
-        let all = rect(0.0, 0.0, 400.0, 300.0);
-        let glass = Glass { mask: None, r: rect(20.0, 20.0, 200.0, 100.0), clip: all, rad: 12.0, blur: 0.0, material: None, opacity: 1.0 };
-        let over = l.over_glass(&[glass]);
-        // The shade over all of it and the one in the half faded layer. Not what hides it, a thin line, one elsewhere.
-        let seen: Vec<_> = over.shades.iter().map(|s| (s.r.left, s.rad, (s.color[3] * 100.0).round())).collect();
+        let glass = l.glasses();
+        let over = l.over_glass(&glass);
+        // Keep the tint and half faded layer. The shadow beneath the pane was cleared.
+        let shades = over.shades_on(glass[0].r);
+        let seen: Vec<_> = shades.iter().map(|s| (s.r.left, s.rad, (s.color[3] * 100.0).round())).collect();
         assert_eq!(seen, [(20.0, 12.0, 10.0), (30.0, 14.0, 10.0)]);
-        assert!(over.shades.iter().all(|s| (s.color[0] - s.color[3]).abs() < 0.01), "premultiplied");
+        assert!(shades.iter().all(|s| (s.color[0] - s.color[3]).abs() < 0.01), "premultiplied");
         assert!(over.on_it.iter().any(|r| r.left <= 40.0 && r.top <= 60.0 && r.bottom >= 90.0));
         assert!(!over.on_it.iter().any(|r| r.bottom - r.top > 99.0 && r.left < 200.0), "the shade over all of it is not left out");
     }

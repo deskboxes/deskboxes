@@ -295,6 +295,10 @@ float3 toned_flat(float3 c) {
     return tint.x > 0 ? lerp(v, saturate(float3(dot(tintR, w), dot(tintG, w), dot(tintB, w))), tint.x) : v;
 }
 
+// End the live edge before the innermost point it samples. The next frame
+// can then read those pixels without bending an already bent picture.
+static const float EDGE_END = 0.8;
+
 // First: the glass without its edge, what is on it left out (alpha: how much of a place is known). Beside it
 // the wallpaper, as this glass would show it.
 float4 clean(float4 at : SV_Position) : SV_Target {
@@ -312,35 +316,38 @@ float4 clean(float4 at : SV_Position) : SV_Target {
         c = saturate((c - paint.rgb * there) / max(1 - paint.a * there, 0.1));
     }
     float known = 1 - on_it.r;
-    if (d > -0.75 * bend.y) {
+    if (d > -EDGE_END * bend.y) {
         known *= d > 1.5 ? 1 - on_it.g : 0;
         c = toned_flat(c);
     }
     return float4(c * known, known);
 }
 
-// What is known around `p`: where that is too little, from further around.
-float3 seen(float2 p, float sigma) {
+// Fill small gaps from nearby pixels. Fade to the compositor's glass where
+// a label or icon hides the source. Normalizing even a tiny contribution
+// from far away used to stretch a dark patch across the whole label.
+float4 seen(float2 p, float sigma) {
     float4 c = behind4(p, sigma);
-    c += behind4(p, max(sigma * 3, 4)) * 0.2 * saturate(1 - c.a);
-    c += behind4(p, 14) * 0.02 + behind4(p, 45) * 0.0005;
-    return c.rgb / max(c.a, 1e-5);
+    // Use the neighborhood for coverage so gaps between letters don't sparkle.
+    float4 near = behind4(p, max(sigma, bend.y * 0.4));
+    c += near * saturate(1 - c.a);
+    return c * (smoothstep(0.06, 0.56, near.a) / max(c.a, 1e-5));
 }
 
 // Then: the edge, bent. It ends where the bending does.
 float4 edge(float4 at : SV_Position) : SV_Target {
     float2 p = at.xy * place.xy + place.zw, n;
     float d = outside(p, n), depth = max(-d, 0);
-    float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.62, 0.98, depth / max(bend.y, 0.01)));
+    float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.45, EDGE_END, depth / max(bend.y, 0.01)));
     if (a <= 0) return 0;
     float in_ = bent(depth, bend.x, bend.y);
     float pressed = pressed_at(depth, in_);
     // (`shade`, here: how much of what is around it is not blurred yet, as it was no glass in the picture.)
-    float3 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed + shade.x * shade.x));
+    float4 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed + shade.x * shade.x));
     if (bleedTone.w > 0 && d > -1) {
         c = lerp(c, seen(p + n * bent(depth, bend.z, bend.w), 2), bleedTone.w * smoothstep(-1, 0, d));
     }
-    return float4(c, 1) * a;
+    return c * a;
 }
 
 // Only its light, its line and its shadows, for over glass that something else draws. (What is behind them

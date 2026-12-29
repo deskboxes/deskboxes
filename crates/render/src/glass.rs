@@ -215,6 +215,16 @@ impl Pane {
 pub struct Over {
     pub on_it: Vec<RectF>,
     pub shades: Vec<Shade>,
+    /// Filling a pane clears everything inside it, including its drop shadow.
+    /// Only shades drawn after that point can be in the captured glass.
+    pub first_shade: Vec<(RectF, usize)>,
+}
+
+impl Over {
+    pub fn shades_on(&self, r: RectF) -> &[Shade] {
+        let start = self.first_shade.iter().rev().find(|(at, _)| *at == r).map_or(0, |(_, i)| *i);
+        &self.shades[start..]
+    }
 }
 
 /// The bent edge of a piece of Glass: a picture over it.
@@ -292,7 +302,7 @@ fn was_of(p: &Pane, t: Option<Instant>, over: &Over, look: Recipe) -> Was {
     };
     // (Those that reach its edge: what is further in is not bent.)
     const REACH: f32 = 48.0;
-    let shades = over.shades.iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
+    let shades = over.shades_on(r).iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
         .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH).copied().collect();
     let same = ((r.right - r.left) - (p.at.r.right - p.at.r.left)).abs() < 0.5 && ((r.bottom - r.top) - (p.at.r.bottom - p.at.r.top)).abs() < 0.5;
     if same {
@@ -435,7 +445,7 @@ impl LiveGlass {
     pub fn bend_from(&self, gpu: &Gpu, bgra: &[u8], size: (u32, u32), all: (f32, f32), (frame, taken): (u32, Option<Instant>), shades: &[Shade]) -> R<()> {
         let mut desk = Desk::of_pixels(gpu, bgra, size)?;
         desk.taken = taken;
-        self.bend(gpu, &desk, frame, all, false, |_| Over { on_it: vec![], shades: shades.to_vec() }).map(|_| ())
+        self.bend(gpu, &desk, frame, all, false, |_| Over { shades: shades.to_vec(), ..Default::default() }).map(|_| ())
     }
 
     /// Draw the edges of Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
