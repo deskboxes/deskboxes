@@ -53,6 +53,39 @@ fn slid(clear: f32, middle: f32, frosted: f32, amount: f32) -> f32 {
 }
 
 impl Recipe {
+    /// Glass `short` DIPs on its shorter side, `amount` along the slider: Apple's clear glass at 0,
+    /// its regular glass as it comes at a half, and as frosted as it goes there at 1. (Apple's slider
+    /// changes each of the two for itself: a large piece of its regular glass is never really clear.)
+    pub fn new(short: f32, light: bool, amount: f32) -> Recipe {
+        if amount >= 0.5 { Recipe::regular(short, light, amount) } else { Recipe::clear(short, 0.0).toward(&Recipe::regular(short, light, 0.5), amount.max(0.0) * 2.0) }
+    }
+
+    /// What lies between this one and `to`.
+    fn toward(&self, to: &Recipe, k: f32) -> Recipe {
+        let (a, b) = (self, to);
+        let two = |a: (f32, f32), b: (f32, f32)| (on(a.0, b.0, k), on(a.1, b.1, k));
+        fn all<const N: usize>(a: [f32; N], b: [f32; N], k: f32) -> [f32; N] {
+            std::array::from_fn(|i| on(a[i], b[i], k))
+        }
+        Recipe {
+            inner: two(a.inner, b.inner),
+            outer: (b.outer.0, b.outer.1, on(a.outer.2, b.outer.2, k)),
+            blur: all(a.blur, b.blur, k),
+            cloud: [b.cloud[0], on(a.cloud[1], b.cloud[1], k), on(a.cloud[2], b.cloud[2], k), on(a.cloud[3], b.cloud[3], k)],
+            face: all(a.face, b.face, k),
+            wash: (b.wash.0, on(a.wash.1, b.wash.1, k)),
+            bleed: (b.bleed.0, on(a.bleed.1, b.bleed.1, k)),
+            bleed_tone: b.bleed_tone,
+            line: on(a.line, b.line, k),
+            shine: on(a.shine, b.shine, k),
+            gleam: all(a.gleam, b.gleam, k),
+            ring: on(a.ring, b.ring, k),
+            shadow: (on(a.shadow.0, b.shadow.0, k), b.shadow.1),
+            oval: on(a.oval, b.oval, k),
+            early: a.early,
+        }
+    }
+
     /// Apple's regular glass, `short` DIPs on its shorter side.
     pub fn regular(short: f32, light: bool, amount: f32) -> Recipe {
         let m = short.max(1.0);

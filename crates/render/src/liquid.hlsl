@@ -252,7 +252,7 @@ float4 main(float4 at : SV_Position) : SV_Target {
     if (dark > 0) {
         // It takes light from what is beside the glass, or from the glass where that is darker.
         // (Read a little blurred, as there: over fine patterns it is one line, not dots.)
-        float3 c = behind(p, 1.5);
+        float3 c = behind(p, 0.6);
         c = lerp(c, min(c, saturate(faced(c))), dark) * (1 - o.a) + o.rgb;
         o = float4(c * (1 + line_.y * dark * (3 - 2 * c)), 1);
     }
