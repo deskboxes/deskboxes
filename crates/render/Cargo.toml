@@ -10,6 +10,7 @@ description = "Deskboxes rendering: D3D11 + Direct2D + DirectComposition surface
 deskboxes-core = { workspace = true }
 log = { workspace = true }
 windows-core = { workspace = true }
+windows-collections = "0.3"
 windows-numerics = "0.3"
 windows-future = "0.3"
 windows = { workspace = true, features = [

@@ -6,6 +6,8 @@
 //! `dark` or `clear` (`onlight`, `ondark`: the app's slider), the slider (0 to 1), where to write the picture with the glass on it,
 //! `liquid_lab live <jobs>`: the same as the compositor makes it over a live wallpaper, on a desktop nobody sees.
 //! `early` for corners as on iOS, a color (`RRGGBB`).
+//! For a live tab switch append `switch`, old tint, new frosting, new tint and fraction of the old tab left.
+//! A tint is RRGGBB or - for none. The desktop picture still shows the old tab.
 
 use deskboxes_render::*;
 use windows::core::{s, PCSTR};
@@ -72,14 +74,83 @@ fn live(jobs: &str) {
             let dc = GetDC(Some(top));
             SetDIBitsToDevice(dc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32, px.as_ptr() as _, &info, DIB_RGB_COLORS);
             ReleaseDC(Some(top), dc);
+            // ("steps": how long Windows' compositor takes to show a pane after each step of a motion.)
+            if f.get(12) == Some(&"steps") {
+                let live = LiveGlass::new(&gpu, child).unwrap();
+                let all = rect(0.0, 0.0, w as f32, h as f32);
+                let s = GetDC(None);
+                let mem = CreateCompatibleDC(Some(s));
+                let mut bits = std::ptr::null_mut();
+                let b = CreateDIBSection(Some(s), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                let old = SelectObject(mem, b.into());
+                let tab = |c: (u8, u8, u8), clear: f32| Material::new(Kind::Liquid, false, Some(c)).cleared(Some(clear)).for_box(244.0);
+                let (green, plain) = (tab((35, 107, 46), 0.3), Material::new(Kind::Liquid, false, None).cleared(Some(0.7)).for_box(244.0));
+                let run = |name: &str, k: &dyn Fn(f32) -> Glass| {
+                    let mut took = vec![];
+                    let mut colors = vec![];
+                    let pixel = || {
+                        let at = ((140 * w as usize) + 140) * 4;
+                        let p = std::slice::from_raw_parts((bits as *const u8).add(at), 3);
+                        [p[2], p[1], p[0]]
+                    };
+                    for i in 0..=24 {
+                        live.set(&[k(i as f32 / 24.0)], 1.0, all).unwrap();
+                        let t = std::time::Instant::now();
+                        pump(1);
+                        let _ = PrintWindow(top, mem, PRINT_WINDOW_FLAGS(3));
+                        took.push(t.elapsed().as_secs_f32() * 1000.0);
+                        if i % 6 == 0 {
+                            colors.push(pixel());
+                        }
+                    }
+                    // (How long until what was set last is there.)
+                    let (t, mut seen, mut at, mut same) = (std::time::Instant::now(), pixel(), 0.0, 0);
+                    while same < 12 {
+                        pump(1);
+                        let _ = PrintWindow(top, mem, PRINT_WINDOW_FLAGS(3));
+                        same = if pixel() == seen { same + 1 } else { at = t.elapsed().as_secs_f32() * 1000.0; 0 };
+                        seen = pixel();
+                    }
+                    println!("    {colors:?}, then {seen:?}, {at:.1} ms later");
+                    took.remove(0);
+                    let first = took[0];
+                    took.sort_by(f32::total_cmp);
+                    println!("{name:<42} middle {:5.1} ms, slowest {:5.1} ms, first {first:5.1} ms", took[took.len() / 2], took[took.len() - 1]);
+                };
+                let at = |r: RectF, m: Material, rad: f32| Glass { mask: None, r, clip: all, rad, blur: m.blur(), material: Some(m), opacity: 1.0 };
+                let still = rect(40.0, 40.0, 312.0, 244.0);
+                for _ in 0..2 {
+                    run("nothing changes", &|_| at(still, plain, 22.0));
+                    run("only moved", &|t| at(rect(40.0 + 60.0 * t, 40.0, 312.0, 244.0), plain, 22.0));
+                    run("a tab in another color", &|t| at(still, plain.fading_from(green, 1.0 - t), 22.0));
+                    run("and back", &|t| at(still, green.fading_from(plain, 1.0 - t), 22.0));
+                    run("the search opening", &|t| at(rect(40.0, 40.0, 220.0 + 200.0 * t, 32.0 + 16.0 * t), Material::new(Kind::Liquid, false, None), 16.0 + 8.0 * t));
+                }
+                SelectObject(mem, old);
+                let _ = DeleteObject(b.into());
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, s);
+                drop(live);
+                let _ = DestroyWindow(top);
+                continue;
+            }
+            if f.get(12) == Some(&"bench") {
+                bench(&gpu, child, &px, (w as u32, h as u32));
+                let _ = DestroyWindow(top);
+                continue;
+            }
             let glass = LiveGlass::new(&gpu, child).unwrap();
             let r = rect(n(4), n(5), n(6), n(7));
-            let m = Material::new(Kind::Liquid, f[9] == "onlight", None).cleared(Some(1.0 - n(10)));
+            let what = f.get(12).copied().unwrap_or("");
+            let tab = |color: &str, frost| {
+                let rgb = u32::from_str_radix(color, 16).ok().map(|x| ((x >> 16) as u8, (x >> 8) as u8, x as u8));
+                Material::new(Kind::Liquid, f[9] == "onlight", rgb).cleared(Some(1.0 - frost)).for_box(n(6).min(n(7)))
+            };
+            let m = if what == "switch" { tab(f[13], n(10)) } else { Material::new(Kind::Liquid, f[9] == "onlight", None).cleared(Some(1.0 - n(10))) };
             let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
             let show = |r: RectF, rad: f32| glass.set(&[Glass { mask: None, r, clip: all, rad, blur: m.blur(), material: Some(m), opacity: 1.0 }], scale, all).unwrap();
             // ("grow": from a smaller piece in its middle to the whole, bent from a picture of the smaller one. "late":
             // the same without being bent again.)
-            let what = f.get(12).copied().unwrap_or("");
             let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
             let small = if matches!(what, "grow" | "late") { rect(cx - n(6) * 0.3, cy - n(7) * 0.35, n(6) * 0.6, n(7) * 0.7) } else { r };
             show(small, n(8) * n(7).min(small.bottom - small.top) / n(7));
@@ -107,6 +178,13 @@ fn live(jobs: &str) {
             let taken = std::time::Instant::now();
             let mut before = shoot();
             pump(60);
+            if what == "switch" {
+                // (Less than none left: the new tab at rest.)
+                let next = if n(16) < 0.0 { tab(f[15], n(14)) } else { tab(f[15], n(14)).fading_from(m, n(16)) };
+                glass.set(&[Glass { mask: None, r, clip: all, rad: n(8), blur: next.blur(), material: Some(next), opacity: 1.0 }], scale, all).unwrap();
+                glass.bend_from(&gpu, &before, (w as u32, h as u32), (w as f32 / scale, h as f32 / scale), (1, Some(taken)), &[]).unwrap();
+                pump(100);
+            }
             if small != r {
                 show(r, n(8));
                 if what == "grow" {
@@ -146,6 +224,41 @@ fn live(jobs: &str) {
             println!("{}", f[11]);
         }
     }
+}
+
+/// How long one frame of each kind of motion takes, with as many boxes and widgets as somebody has.
+fn bench(gpu: &Gpu, hwnd: windows::Win32::Foundation::HWND, px: &[u8], size: (u32, u32)) {
+    let live = LiveGlass::new(gpu, hwnd).unwrap();
+    let mut desk = Desk::of_pixels(gpu, px, size).unwrap();
+    let all = rect(0.0, 0.0, size.0 as f32, size.1 as f32);
+    let made = |c: Option<(u8, u8, u8)>, short: f32| Material::new(Kind::Liquid, false, c).cleared(Some(0.7)).for_box(short);
+    let at = |x: f32, y: f32, w: f32, h: f32, m: Material, rad: f32| Glass { mask: None, r: rect(x, y, w, h), clip: all, rad, blur: m.blur(), material: Some(m), opacity: 1.0 };
+    let scene = |c: Option<(u8, u8, u8)>, tall: f32, pill: (f32, f32)| {
+        let small = Material::new(Kind::Liquid, false, None).cleared(Some(0.7));
+        vec![at(16.0, 8.0, 552.0, tall, made(c, 308.0), 22.0), at(1452.0, 8.0, 1092.0, 442.0, made(None, 442.0), 22.0), at(580.0, 8.0, 862.0, 424.0, made(None, 424.0), 22.0), at(858.0, 788.0, 312.0, 244.0, made(None, 244.0), 22.0),
+            at(2200.0, 500.0, 344.0, 164.0, small, 22.0), at(2200.0, 680.0, 344.0, 164.0, small, 22.0), at(2200.0, 860.0, 344.0, 344.0, small, 22.0), at(1840.0, 680.0, 344.0, 344.0, small, 22.0), at(1840.0, 500.0, 344.0, 164.0, small, 22.0),
+            at(1280.0 - pill.0 / 2.0, 1300.0, pill.0, pill.1, small, pill.1 / 2.0)]
+    };
+    let words: Vec<_> = (0..120).map(|i| rect(30.0 + (i % 30) as f32 * 84.0, 120.0 + (i / 30) as f32 * 100.0, 60.0, 30.0)).collect();
+    let mut frame = 0;
+    let mut run = |name: &str, only: bool, k: &dyn Fn(f32) -> Vec<Glass>| {
+        let mut got = vec![];
+        for i in 0..72 {
+            let t = (i % 36) as f32 / 35.0;
+            frame += 1;
+            desk.taken = Some(std::time::Instant::now() - std::time::Duration::from_millis(20));
+            got.push(live.timed(gpu, &desk, frame, &k(t), all, only, &words).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let mid = |mut v: Vec<f32>| { v.sort_by(f32::total_cmp); (v[v.len() / 2], v[v.len() * 95 / 100]) };
+        let (c, a) = (mid(got.iter().map(|g| g.0).collect()), mid(got.iter().map(|g| g.1).collect()));
+        println!("{name:<34} this thread {:5.2} ms (95%: {:5.2})   with the graphics card {:5.2} ms (95%: {:5.2})", c.0, c.1, a.0, a.1);
+    };
+    let mix = |t: f32| Some(((160.0 * t) as u8, 90, (150.0 * (1.0 - t)) as u8));
+    run("a tab in another color", true, &|t| scene(mix(t), 308.0, (220.0, 32.0)));
+    run("a box rolling up", true, &|t| scene(None, 308.0 - 268.0 * t, (220.0, 32.0)));
+    run("the search opening", true, &|t| scene(None, 308.0, (220.0 + 420.0 * t, 32.0 + 16.0 * t)));
+    run("a new picture of the wallpaper", false, &|_| scene(None, 308.0, (220.0, 32.0)));
 }
 
 fn main() {

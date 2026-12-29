@@ -284,11 +284,9 @@ float dither(float2 at) {
 // (a picture of the desktop's window), and Deskboxes knows what it drew on it: without that, the glass shows
 // all it takes to bend its edge.
 
-// Wallpaper newly under the glass gets the same color as the backdrop brush.
-float3 live_color(float3 c) {
-    float4 b = float4(c, 1);
-    float4 v = float4(dot(liveRows[0], b), dot(liveRows[1], b), dot(liveRows[2], b), 1);
-    return saturate(lerp(v.rgb, float3(dot(tintR, v), dot(tintG, v), dot(tintB, v)), tint.x));
+float3 transform_color(float3 c, float4 r, float4 g, float4 b) {
+    float4 v = float4(c, 1);
+    return saturate(float3(dot(r, v), dot(g, v), dot(b, v)));
 }
 
 // The shallowest source of an inward ray is the minimum of depth - bent(depth).
@@ -322,7 +320,11 @@ float4 clean(float4 at : SV_Position) : SV_Target {
     }
     if (d > -live_depth(shade.y)) {
         known *= d > 1.5 ? 1 - on_it.g : 0;
-        c = live_color(c);
+        c = transform_color(c, liveRows[0], liveRows[1], liveRows[2]);
+    } else if (tint.x > 0) {
+        // In the clean pass the tint registers hold the change since
+        // capture. The pane already has the previous frame's color.
+        c = transform_color(c, tintR, tintG, tintB);
     }
     return float4(c * known, known);
 }

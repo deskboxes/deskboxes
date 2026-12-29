@@ -48,6 +48,14 @@ const BEHIND: [f32; 6] = [0.08, 0.2, 0.35, 0.5, 0.7, 0.9];
 /// From this size on Glass has the tone of a large piece.
 const LARGE: f32 = 160.0;
 
+/// A blur (DIPs) and the rows of a color matrix.
+pub(crate) type Live = (f32, [[f32; 4]; 3]);
+
+/// The sizes the compositor's Glass is made for: a piece that grows takes few steps.
+pub(crate) fn live_size(short: f32) -> u32 {
+    ((short.clamp(0.0, LARGE) / 16.0).round() * 16.0) as u32
+}
+
 /// How much of a material's noise shows.
 pub(crate) const NOISE: f32 = 0.02;
 
@@ -101,6 +109,33 @@ impl Material {
                 None => glass,
             })
         })
+    }
+
+    /// The blur and the colors (rows of a color matrix) the compositor gives Glass `short` DIPs on its shorter side.
+    /// Between two tabs both are on the line from one's to the other's, so that one effect does for the whole fade:
+    /// with one for each step Windows built three dozen, 13 ms each, and the color came in long after the tab.
+    pub(crate) fn live(&self, short: f32) -> Option<Live> {
+        let [now, old] = self.live_ends(short)?;
+        let k = self.left();
+        Some((now.0 + (old.0 - now.0) * k, std::array::from_fn(|i| std::array::from_fn(|j| now.1[i][j] + (old.1[i][j] - now.1[i][j]) * k))))
+    }
+
+    /// `live` of this tab and of the one before.
+    pub(crate) fn live_ends(&self, short: f32) -> Option<[Live; 2]> {
+        let short = live_size(short) as f32;
+        let now = Material { tab_from: None, ..*self };
+        let old = self.tab_from.map_or(now, |f| Material { light: f.light, tint: f.tint.unwrap_or(self.tint), own: f.tint.is_some(), clear: f.clear, ..now });
+        Some([now.liquid(short)?.live_rows(self.behind()), old.liquid(short)?.live_rows(self.behind())])
+    }
+
+    /// How much of the tab before is left (0 to 1).
+    pub(crate) fn left(&self) -> f32 {
+        self.tab_from.map_or(0.0, |f| f32::from(f.left) / 255.0)
+    }
+
+    /// The same at the end of its fade: what an effect is made for.
+    pub(crate) fn any_time(self) -> Material {
+        Material { tab_from: self.tab_from.map(|f| TabGlass { left: 0, ..f }), ..self }
     }
 
     /// Glass for a box, measured when open.

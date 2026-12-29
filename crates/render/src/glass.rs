@@ -48,11 +48,20 @@ struct Graph(std::cell::Cell<u32>);
 impl Graph {
     fn effect(&self, id: GUID, props: Vec<Prop>, from: Vec<IGraphicsEffectSource>) -> IGraphicsEffectSource {
         self.0.set(self.0.get() + 1);
-        Effect { name: format!("e{}", self.0.get()).into(), id, props, from }.into()
+        Self::named(&format!("e{}", self.0.get()), id, props, from)
+    }
+
+    /// One whose first number can be changed later on, as `name`.Amount.
+    fn named(name: &str, id: GUID, props: Vec<Prop>, from: Vec<IGraphicsEffectSource>) -> IGraphicsEffectSource {
+        Effect { name: name.into(), id, props, from }.into()
     }
 
     fn blur(&self, of: IGraphicsEffectSource, sigma: f32) -> IGraphicsEffectSource {
-        self.effect(CLSID_D2D1GaussianBlur, vec![Prop::Float(sigma), Prop::Number(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32), Prop::Number(D2D1_BORDER_MODE_HARD.0 as u32)], vec![of])
+        self.effect(CLSID_D2D1GaussianBlur, Self::blurred(sigma), vec![of])
+    }
+
+    fn blurred(sigma: f32) -> Vec<Prop> {
+        vec![Prop::Float(sigma), Prop::Number(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32), Prop::Number(D2D1_BORDER_MODE_HARD.0 as u32)]
     }
 
     /// `m` over `behind`, blurred already (`material.rs` says how).
@@ -104,8 +113,13 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
     fn GetEffectId(&self) -> R<GUID> {
         Ok(self.id)
     }
-    fn GetNamedPropertyMapping(&self, _: &PCWSTR, _: *mut u32, _: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING) -> R<()> {
-        Err(E_INVALIDARG.into())
+    fn GetNamedPropertyMapping(&self, name: &PCWSTR, i: *mut u32, how: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING) -> R<()> {
+        // (`AMOUNT`: the first of a blur, how wide, and of a crossfade, how much of its second source.)
+        if i.is_null() || how.is_null() || name.is_null() || unsafe { name.to_string() }.ok().as_deref() != Some("Amount") {
+            return Err(E_INVALIDARG.into());
+        }
+        unsafe { (*i, *how) = (0, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT) };
+        Ok(())
     }
     fn GetPropertyCount(&self) -> R<u32> {
         Ok(self.props.len() as u32)
@@ -229,6 +243,8 @@ pub struct Over {
     /// Filling a pane clears everything inside it, including its drop shadow.
     /// Only shades drawn after that point can be in the captured glass.
     pub first_shade: Vec<(RectF, usize)>,
+    // The box colors the compositor used for this frame, before drawing its tabs.
+    boxes: Vec<(RectF, Material)>,
 }
 
 impl Over {
@@ -298,10 +314,33 @@ fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
 /// counts too, up to where it is a large one; else 0.)
 type Made = (f32, Option<Material>, u32);
 
+/// (Where in the fade from one tab to another it is does not count: `fade` sets that.)
 fn made(g: &Glass, scale: f32) -> Made {
-    let short = g.material.filter(|m| m.box_size > 0).map_or((g.r.right - g.r.left).min(g.r.bottom - g.r.top).clamp(0.0, 160.0), |m| f32::from(m.box_size));
+    let short = g.material.filter(|m| m.box_size > 0).map_or((g.r.right - g.r.left).min(g.r.bottom - g.r.top), |m| f32::from(m.box_size));
     let liquid = g.material.is_some_and(|m| m.kind == Kind::Liquid);
-    (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
+    (g.blur * scale, g.material.map(Material::any_time), if liquid { material::live_size(short) } else { 0 })
+}
+
+/// The numbers of the effect between two tabs that change on the way.
+const FADE: (&str, &str) = ("fade", "fade.Amount");
+const WIDTH: (&str, &str) = ("width", "width.Amount");
+/// A blur of less than this is none.
+const NO_BLUR: f32 = 0.3;
+/// So many brushes no pane has at the moment are kept: going back to a tab makes no effect anew.
+const SPARE: usize = 8;
+
+/// Two color matrices with all they can give moved to 0..1, and the one that moves both back.
+fn in_range(of: [[[f32; 4]; 3]; 2]) -> ([[[f32; 4]; 3]; 2], [[f32; 4]; 3]) {
+    let end = |r: &[f32; 4], more: fn(f32, f32) -> f32| r[3] + r[..3].iter().map(|v| more(*v, 0.0)).sum::<f32>();
+    let lo = of.iter().flatten().map(|r| end(r, f32::min)).fold(0.0, f32::min);
+    let hi = of.iter().flatten().map(|r| end(r, f32::max)).fold(1.0, f32::max);
+    let down = of.map(|rows| rows.map(|r| [r[0], r[1], r[2], r[3] - lo].map(|v| v / (hi - lo))));
+    let up = std::array::from_fn(|i| {
+        let mut r = [0.0, 0.0, 0.0, lo];
+        r[i] = hi - lo;
+        r
+    });
+    (down, up)
 }
 
 /// Only the common interior is certainly glass. The coverage mask excludes
@@ -318,7 +357,7 @@ fn was_of(p: &Pane, taken: Option<Instant>, frames: &[(u32, Instant, Over)], loo
         largest = largest.max(short(at));
     }
     if taken.is_some_and(|t| t < p.born + FRAME) || list::empty(&r) {
-        return Was { r: list::NOWHERE, rad: 0.0, look, shades: vec![] };
+        return Was { r: list::NOWHERE, rad: 0.0, look, shades: vec![], captured: None };
     }
     // A shadow drawn before the field is cleared by it. Match the shades to
     // the geometry from their own frame, even when the field is changing size.
@@ -331,7 +370,12 @@ fn was_of(p: &Pane, taken: Option<Instant>, frames: &[(u32, Instant, Over)], loo
     const REACH: f32 = 48.0;
     let shades = shades.iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
         .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH).copied().collect();
-    Was { r, rad, look: p.at.material.and_then(|m| m.liquid(largest)).unwrap_or(look), shades }
+    // A desktop capture can predate several steps of a tab switch. Its
+    // pixels have the tint of the frame we took the overlays from.
+    let captured = p.at.material.filter(|m| m.box_size > 0).and_then(|now| {
+        p.positions(taken).find_map(|(at, _)| over.boxes.iter().find(|(b, _)| *b == at).map(|(_, m)| *m)).filter(|m| *m != now)
+    });
+    Was { r, rad, look: p.at.material.and_then(|m| m.liquid(largest)).unwrap_or(look), shades, captured }
 }
 
 /// The look of a pane whose edge bends what is behind it.
@@ -399,16 +443,34 @@ impl LiveGlass {
         let source = |name: &HSTRING| -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(name)?.cast() };
         let mica = material.is_some_and(|m| m.kind == Kind::Mica);
         let g = Graph::default();
-        if let Some(l) = material.and_then(|m| m.liquid(short as f32)) {
-            let scale = sigma / material.map_or(1.0, |m| m.blur());
-            let (blur, rows) = l.in_one(material.map_or(0.35, |m| m.behind()));
-            let soft = if blur * scale < 0.3 { source(&behind)? } else { g.blur(source(&behind)?, blur * scale) };
-            let fx = g.matrix(rows, soft);
-            let fx = match l.tinted() {
-                Some(own) => g.matrix(own, fx),
-                None => fx,
+        if let Some(m) = material.filter(|m| m.kind == Kind::Liquid) {
+            let scale = sigma / m.blur();
+            let [now, old] = m.live_ends(short as f32).ok_or(E_INVALIDARG)?;
+            let widths = [now.0 * scale, old.0 * scale];
+            let mut change = vec![];
+            let mut soft = |of: IGraphicsEffectSource| {
+                if widths.iter().all(|w| *w < NO_BLUR) {
+                    of
+                } else if (widths[0] - widths[1]).abs() < 0.05 {
+                    g.blur(of, widths[0])
+                } else {
+                    change.push(HSTRING::from(WIDTH.1));
+                    Graph::named(WIDTH.0, CLSID_D2D1GaussianBlur, Graph::blurred(widths[0]), vec![of])
+                }
             };
-            let b = self.effect(&fx, &behind)?;
+            let fx = if m.tab_from.is_some() {
+                // (An effect may be the source of one other only. So the colors of both tabs come before the blur, which
+                // is the same, but that nothing may be darker than black or brighter than white there: those bright
+                // spots would jump as the fade begins and ends.)
+                let (down, up) = in_range([now.1, old.1]);
+                let both = down.map(|rows| Ok(g.matrix(rows, source(&behind)?))).into_iter().collect::<R<Vec<_>>>()?;
+                let fx = g.matrix(up, soft(Graph::named(FADE.0, CLSID_D2D1CrossFade, vec![Prop::Float(0.0)], both)));
+                change.push(HSTRING::from(FADE.1));
+                fx
+            } else {
+                g.matrix(now.1, soft(source(&behind)?))
+            };
+            let b = self.effect(&fx, &behind, &change)?;
             self.brushes.borrow_mut().push((of, b.clone()));
             return Ok(b);
         }
@@ -429,11 +491,30 @@ impl LiveGlass {
         Ok(b)
     }
 
-    /// `fx` of what is behind.
-    fn effect(&self, fx: &IGraphicsEffectSource, behind: &HSTRING) -> R<CompositionEffectBrush> {
+    /// Put the brush of a pane where its fade from one tab to another is.
+    fn fade(&self, g: &Glass, scale: f32) -> R<()> {
+        let Some(m) = g.material.filter(|m| m.tab_from.is_some() && m.kind == Kind::Liquid) else { return Ok(()) };
+        let of = made(g, scale);
+        let brushes = self.brushes.borrow();
+        let Some((_, b)) = brushes.iter().find(|b| b.0 == of) else { return Ok(()) };
+        let p = b.Properties()?;
+        p.InsertScalar(&HSTRING::from(FADE.1), m.left())?;
+        if let Some([now, old]) = m.live_ends(of.2 as f32).filter(|[now, old]| (now.0 - old.0).abs() * scale >= 0.05) {
+            p.InsertScalar(&HSTRING::from(WIDTH.1), (now.0 + (old.0 - now.0) * m.left()) * scale)?;
+        }
+        Ok(())
+    }
+
+    /// `fx` of what is behind. `change`: its numbers that can be changed.
+    fn effect(&self, fx: &IGraphicsEffectSource, behind: &HSTRING, change: &[HSTRING]) -> R<CompositionEffectBrush> {
         // (Nothing to do to it: the least there is.)
         let fx = fx.cast::<IGraphicsEffect>().or_else(|_| Graph::default().effect(CLSID_D2D1Opacity, vec![Prop::Float(1.0)], vec![fx.clone()]).cast())?;
-        let b = self.comp.CreateEffectFactory(&fx)?.CreateBrush()?;
+        let factory = if change.is_empty() {
+            self.comp.CreateEffectFactory(&fx)?
+        } else {
+            self.comp.CreateEffectFactoryWithProperties(&fx, &windows_collections::IIterable::<HSTRING>::from(change.to_vec()))?
+        };
+        let b = factory.CreateBrush()?;
         let under = if self.over_all { self.comp.CreateHostBackdropBrush()? } else { self.comp.CreateBackdropBrush()? };
         b.SetSourceParameter(behind, &under)?;
         Ok(b)
@@ -468,6 +549,33 @@ impl LiveGlass {
         self.bend(gpu, &desk, frame, all, false, |_| Over { shades: shades.to_vec(), ..Default::default() }).map(|_| ())
     }
 
+    /// (The workbench: how long the edges of `want` take, set and drawn from `desk`, until the graphics card is done.)
+    #[doc(hidden)]
+    pub fn timed(&self, gpu: &Gpu, desk: &Desk, frame: u32, want: &[Glass], within: RectF, only: bool, words: &[RectF]) -> R<(f32, f32)> {
+        let done = || unsafe {
+            let c = gpu.dev.GetImmediateContext()?;
+            let mut q = None;
+            gpu.dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut q))?;
+            let q = q.unwrap();
+            c.End(&q);
+            c.Flush();
+            while c.GetData(&q, None, 0, 0).is_ok() && c.GetData(&q, Some(&mut 0i32 as *mut _ as *mut _), 4, 0).is_err() {}
+            let mut ended = windows::core::BOOL(0);
+            while !ended.as_bool() {
+                let _ = c.GetData(&q, Some(&mut ended as *mut _ as *mut _), 4, 0);
+            }
+            R::Ok(())
+        };
+        done()?;
+        let t = Instant::now();
+        self.set(want, 1.0, within)?;
+        let on_it = words.to_vec();
+        self.bend(gpu, desk, frame, (within.right, within.bottom), only, |_| Over { on_it, ..Default::default() })?;
+        let cpu = t.elapsed().as_secs_f32() * 1000.0;
+        done()?;
+        Ok((cpu, t.elapsed().as_secs_f32() * 1000.0))
+    }
+
     /// Draw the edges of Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
     /// when `frame` is another one. `only`: just panes that moved or changed.
     pub(crate) fn bend(&self, gpu: &Gpu, desk: &Desk, frame: u32, all: (f32, f32), only: bool, over: impl FnOnce(&[Glass]) -> Over) -> R<Vec<RECT>> {
@@ -481,7 +589,10 @@ impl LiveGlass {
         };
         if last.last().is_none_or(|l| l.0 != frame) {
             let now = Instant::now();
-            last.push((frame, now, over(&flat(panes, None))));
+            let glass = flat(panes, None);
+            let mut layers = over(&glass);
+            layers.boxes = glass.iter().filter_map(|g| g.material.filter(|m| m.box_size > 0).map(|m| (g.r, m))).collect();
+            last.push((frame, now, layers));
             let gone = last.windows(2).take_while(|w| now.duration_since(w[1].1) > REMEMBERED).count();
             last.drain(..gone);
         }
@@ -645,6 +756,7 @@ impl LiveGlass {
         let v2 = |x: f32, y: f32| Vector2 { X: x, Y: y };
         if rebrush {
             let blur = self.brush(made(g, scale))?;
+            self.fade(g, scale)?;
             if let Some(icon) = &g.mask {
                 // A failed mask must never expose a rectangular patch, or
                 // disable the normal glass behind every box on this monitor.
@@ -752,6 +864,9 @@ impl LiveGlass {
             let mask_changed = x.at.mask != g.mask;
             prune_masks |= mask_changed;
             let rebrush = made(&x.at, 1.0) != made(g, 1.0) || scale_changed || mask_changed;
+            if !rebrush {
+                self.fade(g, scale)?;
+            }
             self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
             if x.at.r != g.r || x.at.rad != g.rad {
                 let now = Instant::now();
@@ -770,10 +885,16 @@ impl LiveGlass {
         }
         *cur_scale = scale;
         *cur_within = within;
-        // (What no pane has any more.)
+        // (What no pane has any more, but for the latest.)
         let mut b = self.brushes.borrow_mut();
-        if !b.is_empty() {
-            b.retain(|(of, _)| panes.iter().any(|x| made(&x.at, scale) == *of));
+        if b.len() > SPARE {
+            let used: Vec<Made> = panes.iter().map(|x| made(&x.at, scale)).collect();
+            let mut old = b.iter().filter(|(of, _)| !used.contains(of)).count().saturating_sub(SPARE);
+            b.retain(|(of, _)| {
+                let drop = old > 0 && !used.contains(of);
+                old -= usize::from(drop);
+                !drop
+            });
         }
         Ok(())
     }
@@ -818,6 +939,32 @@ mod tests {
         assert_eq!(cut(&low, &all, 1.0).1, [5.0; 4]);
     }
 
+    #[test]
+    fn a_fade_between_tabs_has_one_brush_and_ends_as_the_tabs() {
+        let all = rect(0.0, 0.0, 500.0, 500.0);
+        let green = Material::new(Kind::Liquid, false, Some((35, 107, 46))).for_box(300.0).cleared(Some(0.2));
+        let plain = Material::new(Kind::Liquid, false, None).for_box(300.0).cleared(Some(0.9));
+        let at = |left: f32| plain.fading_from(green, left);
+        let brush = |m: Material| made(&Glass { mask: None, material: Some(m), r: rect(0.0, 0.0, 400.0, 300.0), clip: all, rad: 22.0, blur: 16.0, opacity: 1.0 }, 1.0);
+        assert!((0..=100).all(|i| brush(at(i as f32 / 100.0)) == brush(at(0.5))));
+        assert_ne!(brush(at(0.5)), brush(plain));
+        for (m, end) in [(at(1.0), green), (at(0.0), plain)] {
+            let (a, b) = (m.live(300.0).unwrap(), end.live(300.0).unwrap());
+            assert!((a.0 - b.0).abs() < 1e-4 && a.1.iter().flatten().zip(b.1.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-5));
+        }
+        // Its colors through what the brush does to them: moved into 0..1, mixed, moved back.
+        let color = |m: [[f32; 4]; 3], c: [f32; 3]| m.map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3]);
+        let [now, old] = at(0.25).live_ends(300.0).unwrap();
+        let (down, up) = in_range([now.1, old.1]);
+        for c in [[0.0; 3], [1.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.3, 0.6, 0.1]] {
+            let [a, b] = down.map(|m| color(m, c));
+            assert!(a.iter().chain(&b).all(|v| (-1e-5..=1.00001).contains(v)), "{a:?} {b:?}");
+            let got = color(up, std::array::from_fn(|i| a[i] + (b[i] - a[i]) * at(0.25).left()));
+            let want = color(at(0.25).live(300.0).unwrap().1, c);
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-4), "{got:?} {want:?}");
+        }
+    }
+
     /// Each other brush is an effect the compositor builds anew: one for every few pixels of a box rolling up made
     /// that lag.
     #[test]
@@ -827,7 +974,7 @@ mod tests {
         let brushes = |m: Material| (24..=300).map(|h| made(&Glass { mask: None, material: Some(m), r: rect(0.0, 0.0, 400.0, h as f32), clip: all, rad: 22.0, blur: 10.0, opacity: 1.0 }, 1.0).2).collect::<std::collections::HashSet<_>>().len();
         assert_eq!(brushes(m.for_box(300.0)), 1);
         // (One without a size of its own goes by the piece.)
-        assert!(brushes(m) > 20);
+        assert!((2..=10).contains(&brushes(m)));
     }
 
     #[test]

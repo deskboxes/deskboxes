@@ -308,6 +308,16 @@ impl Recipe {
         })
     }
 
+    /// Fold the compositor's tone and optional tab tint into one RGB transform.
+    pub(crate) fn live_rows(&self, behind: f32) -> (f32, [[f32; 4]; 3]) {
+        let (blur, base) = self.in_one(behind);
+        let Some(tint) = self.tinted() else { return (blur, base) };
+        let rows = tint.map(|t| std::array::from_fn(|i| {
+            t[0] * base[0][i] + t[1] * base[1][i] + t[2] * base[2][i] + if i == 3 { t[3] } else { 0.0 }
+        }));
+        (blur, rows)
+    }
+
     /// Its blur in the middle and the wide one, how much of that as darken, lighten and normal.
     pub(crate) fn blurs(&self) -> (f32, f32, [f32; 3]) {
         (self.blur[0], self.cloud[0], [self.cloud[1], self.cloud[2], self.cloud[3]])
@@ -338,6 +348,31 @@ impl Recipe {
     pub fn reach(&self) -> f32 {
         (self.outer.0 + 2.0 * self.blur[3]).max(3.0 * self.cloud[0]).max(self.bleed.0)
     }
+}
+
+/// Map glass already colored by the captured frame to the current frame.
+/// Both matrices above have the form k * RGB + gain * luminance + bias.
+/// Keep the detail that was visible through the old tint. When the old
+/// tab was nearly opaque, use the local wallpaper brightness for the
+/// missing contrast instead of amplifying rounding errors in the capture.
+fn retint(old: [[f32; 4]; 3], now: [[f32; 4]; 3], behind: f32) -> [[f32; 4]; 3] {
+    let chroma = |m: &[[f32; 4]; 3]| m[0][0] - m[0][1] * LUMA[0] / LUMA[1];
+    let gray = |r: [f32; 4]| r[0] + r[1] + r[2];
+    let luma = |v: [f32; 3]| v[0] * LUMA[0] + v[1] * LUMA[1] + v[2] * LUMA[2];
+    let ratio = 1.0 + (chroma(&now) - chroma(&old)) / chroma(&old).max(0.12);
+    let slope = luma(old.map(gray));
+    let offset = luma(old.map(|r| r[3]));
+    let scale = slope / slope.abs().max(0.12).powi(2);
+    std::array::from_fn(|i| {
+        let change = gray(now[i]) - ratio * gray(old[i]);
+        let mut row = [0.0; 4];
+        for j in 0..3 {
+            row[j] = change * scale * LUMA[j];
+        }
+        row[i] += ratio;
+        row[3] = now[i][3] - ratio * old[i][3] + change * (behind - scale * (offset + slope * behind));
+        row
+    })
 }
 
 /// `liquid.hlsl`'s `Glass`.
@@ -625,10 +660,18 @@ impl Gpu {
             n.0[24 + i * 3] = s.color;
             n.0[25 + i * 3] = [s.rad, 0.0, 0.0, 0.0];
         }
-        // The newly covered wallpaper needs the same color and blur as the
-        // compositor brush. The captured interior already has both.
-        let (blur, rows) = look.in_one(g.material.map_or(0.35, |m| m.behind()));
+        // Bare wallpaper takes the full current transform. The old interior
+        // needs only the change in color, after removing the old controls.
+        let short = (g.r.right - g.r.left).min(g.r.bottom - g.r.top);
+        let (blur, rows) = g.material.and_then(|m| m.live(short)).unwrap_or_else(|| look.live_rows(0.35));
         n.0[LIVE..LIVE + 3].copy_from_slice(&rows);
+        n.0[19][0] = 0.0;
+        if let Some(m) = was.captured {
+            if let Some((_, before)) = m.live(0.0) {
+                n.0[16..19].copy_from_slice(&retint(before, rows, m.behind()));
+                n.0[19][0] = 1.0;
+            }
+        }
         l.put(&l.numbers, &n);
         l.run(&l.clean, &[Some(desk.view.clone()), Some(covered.view.clone())], &target(&self.dev, &t, 0, FORMAT)?, have);
         let b = self.behind_of(&t, have, fine, at)?;
@@ -657,6 +700,8 @@ pub(crate) struct Was {
     pub look: Recipe,
     /// What was drawn over it that can be seen through.
     pub shades: Vec<Shade>,
+    /// Earlier box material baked into the desktop picture, if it changed.
+    pub captured: Option<Material>,
 }
 
 /// A picture of Explorer's desktop window as it is on screen (`Watch`).
@@ -668,14 +713,16 @@ pub struct Desk {
     /// (Its pixels stay what they are while this is held.)
     pub(crate) frame: Option<windows::Graphics::Capture::Direct3D11CaptureFrame>,
     /// When it was so.
-    pub(crate) taken: Option<std::time::Instant>,
+    #[doc(hidden)]
+    pub taken: Option<std::time::Instant>,
 }
 
 /// How many pixels a side one of `Desk::colors` stands for.
 pub const COLORS: u32 = 16;
 
 impl Desk {
-    pub(crate) fn of_pixels(gpu: &Gpu, bgra: &[u8], (w, h): (u32, u32)) -> R<Desk> {
+    #[doc(hidden)]
+    pub fn of_pixels(gpu: &Gpu, bgra: &[u8], (w, h): (u32, u32)) -> R<Desk> {
         let t = texture(&gpu.dev, (w, h), 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         unsafe { gpu.dev.GetImmediateContext()?.UpdateSubresource(&t, 0, None, bgra.as_ptr() as *const _, w * 4, 0) };
         Desk::of(gpu, &t)
@@ -980,7 +1027,7 @@ mod tests {
         let covered = gpu.covered((400.0, 240.0), 1.0, &[rect(200.0, 56.0, 150.0, 44.0)], &[g.clone()]).unwrap();
         for frost in [0.0, 0.5, 1.0] {
             let look = Recipe::new(160.0, false, frost);
-            let was = Was { r, rad: g.rad, look, shades: vec![] };
+            let was = Was { r, rad: g.rad, look, shades: vec![], captured: None };
             gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
             let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
             let (_, _, px) = gpu.pixels_of(&b).unwrap();
@@ -988,6 +1035,48 @@ mod tests {
             assert!(at(80, 3, 0) > 160, "the visible stripe should bend at {frost}");
             assert!(at(240, 3, 3) < 8, "show the compositor through the gap at {frost}");
             assert!(at(80, 10, 0) < 12, "do not repeat the previous edge at {frost}");
+        }
+    }
+
+    #[test]
+    fn a_delayed_desktop_frame_does_not_leave_the_old_tab_color_on_the_rim() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let size = (312, 244);
+        let all = rect(0.0, 0.0, 400.0, 332.0);
+        let r = rect(44.0, 44.0, 312.0, 244.0);
+        let g = Glass { r, clip: all, rad: 22.0, blur: 16.0, mask: None, material: None, opacity: 1.0 };
+        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+        let covered = gpu.covered((400.0, 332.0), 1.0, &[], &[g.clone()]).unwrap();
+        let tab = |tint| Material::new(Kind::Liquid, false, tint).for_box(244.0);
+        let green = tab(Some((35, 107, 46)));
+        let plain = tab(None).cleared(Some(0.0));
+        // A uniform wallpaper isolates the tint. A refracted pixel must
+        // match the center, even if the capture predates the entire fade.
+        let color = |m: Material| {
+            let (_, rows) = m.live(244.0).unwrap();
+            rows.map(|[r, g, b, d]| (112.0 * r + 71.0 * g + 37.0 * b + 255.0 * d).round() as u8)
+        };
+        for (start, end) in [(green, plain), (plain, green), (tab(Some((153, 30, 42))), tab(Some((33, 54, 144))))] {
+            let [red, green, blue] = color(start);
+            let pixels = [blue, green, red, 255].repeat(400 * 332);
+            let desk = Desk::of_pixels(&gpu, &pixels, (400, 332)).unwrap();
+            for left in [1.0, 0.75, 0.5, 0.25, 0.0] {
+                let now = end.fading_from(start, left);
+                let pane = Glass { material: Some(now), ..g.clone() };
+                let look = now.liquid(244.0).unwrap();
+                let was = Was { r, rad: g.rad, look, shades: vec![], captured: Some(start) };
+                gpu.liquid_edge(&desk, &covered, &pane, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
+                let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
+                let pixels = gpu.pixels_of(&b).unwrap().2;
+                let [red, green, blue] = color(now);
+                for (x, y) in [(156, 4), (156, 239), (4, 122), (307, 122)] {
+                    let i = (y * 312 + x) * 4;
+                    let rim = &pixels[i..i + 4];
+                    let expected = [blue, green, red, 255];
+                    assert!(rim.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 2), "at {left}: {rim:?} vs {expected:?}");
+                }
+            }
         }
     }
 
@@ -1013,7 +1102,7 @@ mod tests {
             }).unwrap();
             let desk = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
             let shades = if overlay { vec![Shade { r: track, rad: 10.0, color: [0.45; 4] }] } else { vec![] };
-            let was = Was { r, rad: g.rad, look, shades };
+            let was = Was { r, rad: g.rad, look, shades, captured: None };
             gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
             let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
             gpu.pixels_of(&b).unwrap().2
@@ -1055,7 +1144,7 @@ mod tests {
                     p[3] = 255;
                 }
                 let desk = Desk::of_pixels(&gpu, &pixels, (640, 144)).unwrap();
-                let was = Was { r: old.r, rad: old.rad, look: m.liquid(old.rad * 2.0).unwrap(), shades: vec![] };
+                let was = Was { r: old.r, rad: old.rad, look: m.liquid(old.rad * 2.0).unwrap(), shades: vec![], captured: None };
                 let covered = gpu.covered((640.0, 144.0), 1.0, &[], &[old]).unwrap();
                 gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (g.r.left, g.r.top)).unwrap();
                 let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
