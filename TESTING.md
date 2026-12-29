@@ -604,3 +604,9 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
 111. Every widget in its three sizes, in both languages and themes, beside Windows' own widgets board (Win+W): no title
      or number cut off that has room, text no smaller than Windows' smallest, rows of a list lined up with the header.
      Now playing's buttons have no pill until **Playback button style** is Grouped or Individual buttons.
+112. Glass (Settings › Appearance › Desktop style): one click turns boxes, widgets, the search field and menus into glass, on every
+     page, and Undo there or Ctrl+Z on the desktop brings back each one's own look. Then with a still and a live wallpaper,
+     light and dark: **Frosting** from one end to the other changes it without a jump; the edges bend what is behind them,
+     also while a box is dragged; a tab clicked far away: the lens goes there over the names; a button held swells;
+     the search results grow out of the field. Each widget's own **Style** is another one than that of all.
+     Energy saver on: plain colors. `python tools\checks\options.py dark glass` tries every option in this style.

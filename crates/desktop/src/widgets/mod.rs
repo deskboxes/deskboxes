@@ -142,7 +142,8 @@ impl Look {
 
     /// The corners of something in a tile, `room` from its edge.
     pub fn in_tile(&self, room: f32) -> f32 {
-        (self.tile - room).max(self.tile * 0.5)
+        // (Not less than Windows' 4, where the tile has that.)
+        (self.tile - room).max(self.tile * 0.5).max(self.tile.min(4.0))
     }
 
     /// The corners of a button or a row: round with its height on glass, else as round as a tile as far as that

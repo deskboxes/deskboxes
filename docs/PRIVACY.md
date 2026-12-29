@@ -104,6 +104,10 @@ Turn off **Settings › Updates › Get beta versions**. That stops sending cras
 - A stock data key goes in a request header and only to its own source's server. Windows DPAPI encrypts it for your Windows account in `%APPDATA%\Deskboxes\settings.json` (a key typed in an older version is encrypted at the next start). It is never written to the logs and is left out of exports. Importing a layout keeps the keys you have.
 - Microsoft's, Twelve Data's, Finnhub's and Yahoo's own privacy policies apply to what they receive. MSN's weather, lrc.red's and NetEase's lyrics and Yahoo's stock data are not official services for apps and can stop working.
 
+## Glass over a live wallpaper
+
+The Glass material bends the wallpaper at its edges. Over a live wallpaper (Wallpaper Engine and others) Deskboxes gets pictures of the desktop from Windows for that. They show only the wallpaper and the desktop, never your windows. Each one stays on the graphics card until the next one replaces it. None is saved or sent, and there are none while a full-screen app covers the desktop.
+
 ## Widgets
 
 These widgets start their own work only while a widget of that kind exists, including on another desktop page.

@@ -426,6 +426,22 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   is what older versions still draw. `BoxStyle::surface` says which one a box is; `own_glass`, that the numbers are the
   user's own though they are a material's. A box that blends into the wallpaper has the copy over its blended look, as
   much of it as is left (`paint_box`).
+- **Glass** (`Kind::Liquid`; `render/src/liquid.rs`, `liquid.hlsl`): what is behind it, blurred, its colors stretched, bent at the
+  rim as by the round edge of a thick pane, a line of light around it and a wide soft shadow. The numbers go by the size of
+  the piece and the slider (`Recipe::new`). Up to 0.1 it is clear: averaged over 2 x 2 pixels, with a small blur laid
+  over more or less of it. From 0.5 on it is regular, and frosted at the end. In between one fades into the other.
+  `tools/checks/liquid.py` compares it with pictures of iOS.
+  - Over a still wallpaper a shader draws each piece once from the wallpaper's picture, and it is kept until something changes.
+  - Over a live one its middle is made by the compositor (`glass.rs`, up to three brushes on each other). The compositor cannot
+    bend, so the edge is drawn from pictures of the desktop's window (`render/src/watch.rs`, Windows.Graphics.Capture).
+    Those stay on the graphics card, one at a time, and there are none while the desktop cannot be seen.
+  - The menus have what one brush can do (`shellhost/MenuGlass.h`): no bent edge.
+  - Letters are dark or light by how bright the glass is there (`liquid::dark_letters`), with a soft halo on clear glass.
+- **Desktop style** (`core/src/deskstyle.rs`, `desktop/src/deskstyle.rs`): each of boxes, widgets, the search field and the menus is
+  glass or not. What a part looked like before is kept in `Settings.before_glass` and comes back with the usual style. A
+  widget can have a style of its own (its option "theme"). In the style Glass the shared controls (`widgets/win.rs`) have
+  other shapes (`Look::glass`), and so do a box's title (`glasstabs.rs`: the open tab goes to another as a lens, drawn by
+  `Gpu::liquid_lens` over the names) and the search field (`paint_glass_sheet`: the results on one sheet with it).
 - **Widgets in Windows' look** (`widgets/win.rs`): text sizes, colors, slider and button states from WinUI's source,
   the layout of Microsoft's guide for Windows widgets (a header 48 high, 16 at the edges, text from 44 on), icons
   from Fluent System Icons (`widgets/icons.rs`, made by `tools/art/fluent_icons.py`; filled only for what is on or
@@ -502,7 +518,8 @@ Automation; `tools/menu-dump.ps1` dumps ours with no UI and diffs the two. Verif
 feeds the menu.
 
 **Menu appearance.** `Settings.menu` stores the color palette, accents and overrides separately from the design
-values. Catppuccin Auto resolves against the Windows app theme when the core opens a menu. The core sends
+values. The design "liquid" is the one of the desktop style Glass: `MenuView.cpp` gives it other icons
+(`res/fonts/DeskboxesSymbols.ttf`), rows and order. Catppuccin Auto resolves against the Windows app theme when the core opens a menu. The core sends
 the resolved changes in `show.look`, including for a prefetched menu. The host applies them to the WinUI
 menu and its submenus. A default look omits `look`, and the classic menu path uses Explorer's own appearance.
 
