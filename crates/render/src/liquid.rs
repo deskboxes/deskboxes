@@ -170,7 +170,7 @@ impl Recipe {
             row[i] += 0.10 * through;
             row[3] = c[i] - (gain * (0.35 + c[i]) + 0.10 * through) * mid;
         }
-        self.tint.1 = 0.62 + 0.38 * frosted.min(0.7) / 0.7;
+        self.tint.1 = 0.5 + 0.5 * frosted;
         self
     }
 
