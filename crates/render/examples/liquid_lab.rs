@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 fn compile() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
     let source = std::fs::read(format!("{dir}liquid.hlsl")).unwrap();
-    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim"), (s!("clean"), s!("ps_4_0"), "clean"), (s!("edge"), s!("ps_4_0"), "edge")] {
+    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim"), (s!("clean"), s!("ps_4_0"), "clean"), (s!("edge"), s!("ps_4_0"), "edge"), (s!("lens"), s!("ps_4_0"), "lens")] {
         let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
         let done = unsafe { D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, kind, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &mut code, Some(&mut errors)) };
         let bytes = |b: &ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec() };

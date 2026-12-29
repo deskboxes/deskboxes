@@ -330,6 +330,23 @@ float4 edge(float4 at : SV_Position) : SV_Target {
     return float4(c, 1) * a;
 }
 
+// A lens over something flat (`sharp`, premultiplied): that, a little larger, bent at the rim, where its colors come
+// apart, and a thin line of light around it. `cover_`: how much larger, how far lifted (0: nothing of all this), how
+// far the colors come apart.
+float4 lens(float4 at : SV_Position) : SV_Target {
+    float2 p = at.xy * place.xy + place.zw, n;
+    float d = outside(p, n), cover = saturate(0.5 - d / texels.z);
+    if (cover <= 0) return 0;
+    float in_ = bent(max(-d, 0), bend.x, bend.y);
+    float2 q = p / cover_.x;
+    float4 r = sharp.SampleLevel(lin, (q + n * in_ * (1 + cover_.z)) * picture.xy + picture.zw, 0);
+    float4 g = sharp.SampleLevel(lin, (q + n * in_) * picture.xy + picture.zw, 0);
+    float4 b = sharp.SampleLevel(lin, (q + n * in_ * (1 - cover_.z)) * picture.xy + picture.zw, 0);
+    float4 c = float4(r.r, g.g, b.b, max(g.a, max(r.a, b.a)));
+    float light = saturate(1.5 + d / texels.z) * (0.34 + 0.3 * n.y * n.y) * cover_.y;
+    return (light + c * (1 - light)) * cover;
+}
+
 // Only its light, its line and its shadows, for over glass that something else draws. (What is behind them
 // is not known here: taken as a middle gray.)
 static const float MIDDLE = 0.45;

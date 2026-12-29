@@ -5,6 +5,7 @@
 //! (`App::widget_parts`).
 
 use crate::widgets::gfx;
+use crate::glasstabs::Pressed;
 use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
@@ -325,7 +326,8 @@ impl App {
         self.scrolls_settle();
         self.side_before_frame();
         self.update_glides();
-        if self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() >= TAB_ANIM_S).unwrap_or(false) {
+        self.glass_settle();
+        if self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() >= self.tab_anim_len()).unwrap_or(false) {
             self.tab_anim = None;
         }
         let cells = self.cells_in_view();
@@ -1970,14 +1972,15 @@ impl App {
         // (Its search field over all of the title: neither tabs nor name under it.)
         let searched_here = self.box_searched(b.id) && self.box_field(b).1;
         let line_tabs = self.line_tabs(b);
+        let glass_tabs = self.glass_tabs(b) && !searched_here;
         // The open tab as WinUI's TabView has it: a part of the page, or a pill in the title of a
         // box that is rolled up (on its way: its lower edge comes down to the page).
         let joined = self.tab_joined(b);
         let tab_top = crate::app::tab_radius(b);
-        let (pill_rad, foot) = (tab_top.min(6.0), tab_top.min(4.0) * ((joined - 0.7) / 0.3).clamp(0.0, 1.0));
+        let (pill_rad, foot) = (if glass_tabs { crate::glasstabs::TAB_H / 2.0 } else { tab_top.min(6.0) }, tab_top.min(4.0) * ((joined - 0.7) / 0.3).clamp(0.0, 1.0));
         let shape_top = pill_rad + (tab_top - pill_rad) * joined;
         let shape_bottom = pill_rad * (1.0 - joined / 0.7).max(0.0);
-        let open_tab = (n > 1 && !line_tabs && !searched_here)
+        let open_tab = (n > 1 && !line_tabs && !glass_tabs && !searched_here)
             .then(|| hl.tabs.get(b.active_tab).copied())
             .flatten()
             .filter(|t| t.w >= 12.0)
@@ -2124,6 +2127,7 @@ impl App {
             Color { a: c.a * bt, ..c }
         };
         let btn_rad = crate::app::control_radius(b);
+        let glass_title = self.glass_title(b);
         let (title_tf, title_tf_bold, title_line_h) = self.title_fonts(b);
         let (ar, ag, ab) = st.tab_accent.map(|c| (c.r, c.g, c.b)).unwrap_or_else(|| accent_on(light));
         let tab_accent = softened(rgba(ar, ag, ab, 1.0));
@@ -2142,17 +2146,33 @@ impl App {
             _ => None,
         };
         let lifted = matches!(self.drag, Drag::None) || matches!(self.drag, Drag::Tab { cur, .. } if self.tab_in_title(b, cur));
+        // On glass: the track, the pill in it, and that as a lens on its way from tab to tab: the names under it are
+        // drawn there (`lens`), not here.
+        let pill = if glass_tabs { self.glass_pill(b, &hl.tabs) } else { None };
+        let hidden = self.privacy_opacity(self.settings.privacy.titles).1 > 0.0;
+        let lens = pill.filter(|(_, lift)| *lift > 0.005 && editing.is_none() && !hidden).filter(|_| hdr_a > 0.99);
+        if let Some((at, _)) = lens {
+            let all = Rect::new(body.x - 16.0, body.y - 16.0, body.w + 32.0, header_of(b) + 32.0);
+            let around = gfx::with_hole(fac, all, 0.0, Some((at, at.h / 2.0, at.h / 2.0, 0.0)))?;
+            dc.push_layer(r::Layer { bounds: rf(all), opacity: 1.0, mask: Some(around), fade: None })?;
+        }
+        if let Some((at, lift)) = pill {
+            self.glass_track(dc, b, light, bk, lift)?;
+            if lens.is_none() {
+                self.glass_rest(dc, at, light, open_color, bk)?;
+            }
+        }
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
             if editing == Some(i) || searched_here {
                 continue;
             }
-            let active = i == b.active_tab || n == 1;
+            let active = i == b.active_tab && lens.is_none() || n == 1;
             let tc = tab_color(i);
             let hovered = pointed == Some(i);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
             let dragged = held.is_some_and(|h| h.0 == i);
-            let filled = active && n > 1 && !line_tabs;
+            let filled = active && n > 1 && !line_tabs && !glass_tabs;
             let mut tab_bg = if filled { mix(if page { surface } else { header }, open_fill, open_fill.a) } else { header };
             if let Some(c) = open_color.filter(|_| filled) {
                 tab_bg = mix(tab_bg, c, c.a);
@@ -2184,7 +2204,7 @@ impl App {
             }
             // A thin line between two tabs, neither open, pointed at nor colored.
             let plain = |j: usize| j != b.active_tab && pointed != Some(j) && tab_color(j).is_none();
-            if n > 1 && !line_tabs && tr.w > 8.0 && plain(i) && (i + 1 == n || plain(i + 1)) && (i + 1 < n || bt > 0.5) {
+            if n > 1 && !line_tabs && !glass_tabs && tr.w > 8.0 && plain(i) && (i + 1 == n || plain(i + 1)) && (i + 1 < n || bt > 0.5) {
                 let div = if light { rgba(0, 0, 0, 0.059 * bk) } else { rgba(255, 255, 255, 0.082 * bk) };
                 let x = ((tr.right() - 1.0) * self.scale).round() / self.scale;
                 r::fill_rect(dc, rf(Rect::new(x, mid - 8.0, 1.0, 16.0)), div)?;
@@ -2256,6 +2276,26 @@ impl App {
                 }
             }
         }
+        if let Some((at, lift)) = lens {
+            dc.pop_layer();
+            // (Each name as that of the open tab, over the track: what the lens shows of them.)
+            let mut names = vec![];
+            // (One that is moved along the title covers the others.)
+            let over = held.filter(|_| lifted && hl.tabs.windows(2).any(|w| w[0].right() - w[1].x > 0.5)).map(|h| h.0);
+            for (i, t) in hl.tabs.iter().enumerate().filter(|(i, _)| over.is_none_or(|o| o == *i)).filter(|(_, t)| t.w > 12.0 && t.right() > at.x - 12.0 && t.x < at.right() + 12.0) {
+                let pad = 8.0_f32.min(t.w / 6.0);
+                names.push((self.gpu.label(&title_tf_bold, &self.tab_label(b, i), (t.w - 2.0 * pad).floor(), title_line_h, 1, true).map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?, t.x + pad));
+            }
+            let (lens, to) = self.gpu.liquid_lens(rf(at), at.h / 2.0, lift, self.scale, |dc| {
+                self.glass_track(dc, b, light, bk, lift)?;
+                self.glass_rest(dc, at, light, open_color, bk * (1.0 - lift))?;
+                for (l, x) in &names {
+                    r::draw_text(dc, l, *x, mid - r::text_height(l) / 2.0, title_c)?;
+                }
+                Ok(())
+            })?;
+            dc.bitmap(&lens, to, None, 1.0);
+        }
         if editing.is_some() {
             self.paint_title_field(dc, light)?;
         }
@@ -2271,6 +2311,20 @@ impl App {
             self.title_glyph(dc, glyph, g, glyph_color(a))?;
         }
         let lk = self.locks(b);
+        // On glass the buttons at the right are on one capsule.
+        if glass_title && bt > 0.01 && editing.is_none() {
+            let first = [self.title_lock_rect(b), Some(self.title_search_rect(b)).filter(|r| r.w > 0.0), self.title_btn_rects(b).map(|r| r[0])];
+            let last = [Some(self.title_search_rect(b)).filter(|r| r.w > 0.0), self.title_lock_rect(b), self.title_btn_rects(b).map(|r| r[1])];
+            let add = Some(hl.add).filter(|_| !lk.tabs);
+            let x = first.iter().flatten().chain(add.iter().filter(|_| n == 1)).map(|r| r.x).fold(f32::MAX, f32::min);
+            let end = last.iter().flatten().chain(add.iter().filter(|_| n == 1)).map(|r| r.right()).fold(0.0, f32::max);
+            if end > x {
+                self.glass_group(dc, Rect { x, w: end - x, ..hl.add }, light, bt)?;
+            }
+            if let Some(a) = add.filter(|_| n > 1) {
+                self.glass_group(dc, a, light, bt)?;
+            }
+        }
         // A locked box shows a lock in its title while the pointer is on it.
         if let Some(a) = self.title_lock_rect(b).filter(|_| bt > 0.01 && editing.is_none()) {
             self.title_glyph(dc, "\u{E72E}", a, button(0.6))?;
@@ -2284,7 +2338,7 @@ impl App {
             let down = rolled != (d.bottom && !d.top && self.rolls_up(b));
             for (i, g) in btns.iter().enumerate() {
                 let hv = self.title_btn_hover == Some((b.id, i as u8));
-                if hv {
+                if hv && !glass_title {
                     r::fill_round(dc, rf(*g), btn_rad, hover_fill)?;
                 }
                 let glyph = match (i, down) {
@@ -2292,6 +2346,11 @@ impl App {
                     (0, true) => "\u{E70D}",
                     _ => "\u{E712}",
                 };
+                if glass_title {
+                    let on = (if hv { 1.0 } else { 0.0 }, self.glass_pressed(b.id, Pressed::Right(i as u8)));
+                    self.glass_button(dc, *g, light, on, glyph, button(1.0))?;
+                    continue;
+                }
                 self.title_glyph(dc, glyph, *g, button(1.0))?;
             }
         }
@@ -2299,19 +2358,27 @@ impl App {
         if bt > 0.01 && editing.is_none() && self.title_search_rect(b).w > 0.0 {
             let a = self.header_search_rect(b);
             let hv = self.btn_hover(b.id, 1);
-            if hv > 0.0 {
-                r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
+            if glass_title {
+                self.glass_button(dc, a, light, (hv, self.glass_pressed(b.id, Pressed::Title(1))), "\u{E721}", button(1.0))?;
+            } else {
+                if hv > 0.0 {
+                    r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
+                }
+                self.title_glyph(dc, "\u{E721}", a, button(1.0))?;
             }
-            self.title_glyph(dc, "\u{E721}", a, button(1.0))?;
         }
         self.paint_box_search(dc, b, light)?;
         if bt > 0.01 && editing.is_none() && !lk.tabs {
             let a = hl.add;
             let hv = self.btn_hover(b.id, 2);
-            if hv > 0.0 {
-                r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
+            if glass_title {
+                self.glass_button(dc, a, light, (hv, self.glass_pressed(b.id, Pressed::Title(2))), "\u{E710}", button(1.0))?;
+            } else {
+                if hv > 0.0 {
+                    r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
+                }
+                self.title_glyph(dc, "\u{E710}", a, button(1.0))?;
             }
-            self.title_glyph(dc, "\u{E710}", a, button(1.0))?;
         }
         if header_layer {
             r::pop_layer(dc);

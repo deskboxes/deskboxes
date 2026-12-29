@@ -1121,6 +1121,9 @@ pub struct App {
     pub no_glide: FastSet<ItemKey>,
     /// A tab just opened: (box, the active tab's rect before, when).
     pub tab_anim: Option<(u32, Instant)>,
+    /// The tab that was open before (`glasstabs.rs`).
+    pub tab_from: usize,
+    pub pressed: Option<crate::glasstabs::Press>,
     /// A roll animation is running.
     pub anim_roll: bool,
     /// The tooltip of the icon under the pointer: (icon, full name, Explorer's text, where, since).
@@ -2071,6 +2074,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         glide_at: Default::default(),
         no_glide: Default::default(),
         tab_anim: None,
+        tab_from: 0,
+        pressed: None,
         anim_roll: false,
         tip: None,
         tip_tf,
@@ -3442,7 +3447,7 @@ impl App {
     pub fn anim_why(&self) -> String {
         let v = [
             ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
-            ("tab", self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)),
+            ("tab", self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < self.tab_anim_len()).unwrap_or(false)),
             ("tabcolor", self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
             ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
@@ -3462,7 +3467,7 @@ impl App {
         self.anim_roll
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
-            || self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < TAB_ANIM_S).unwrap_or(false)
+            || self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < self.tab_anim_len()).unwrap_or(false)
             || self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)
             || self.search_animating()
             || self.az_animating()
@@ -3566,7 +3571,7 @@ impl App {
     /// How far the open tab is a part of the page (1), or a pill in the title (0).
     pub fn tab_joined(&self, b: &BoxModel) -> f32 {
         // (Liquid Glass is one sheet: the open tab is a pill on it.)
-        if self.look_of(b).title_bar == deskboxes_core::model::TitleBarStyle::Clear || b.style.surface() == deskboxes_core::model::Surface::Liquid {
+        if self.glass_tabs(b) || self.look_of(b).title_bar == deskboxes_core::model::TitleBarStyle::Clear || b.style.surface() == deskboxes_core::model::Surface::Liquid {
             return 0.0;
         }
         (self.openness(b) / TAB_JOINS).min(1.0)
@@ -3575,6 +3580,10 @@ impl App {
     /// A tab's top and bottom in the title.
     fn tab_span(&self, b: &BoxModel) -> (f32, f32) {
         let (h, k) = (header_of(b), self.tab_joined(b));
+        if self.glass_tabs(b) {
+            let tab = crate::glasstabs::TAB_H.min(h - 6.0);
+            return ((h - tab) / 2.0, (h + tab) / 2.0);
+        }
         let (rolled, open) = if h < 36.0 { (4.0, 4.0) } else { (6.0, 8.0) };
         (rolled + (open - rolled) * k, h - rolled * (1.0 - k))
     }
@@ -4203,6 +4212,13 @@ impl App {
         HeaderLayout { tabs, add: self.title_square(b, end + 6.0) }
     }
 
+    /// The strip the tabs of `b` are in, also while one of them is moved or they glide.
+    pub fn tabs_strip(&self, b: &BoxModel) -> Rect {
+        let hl = self.header_layout(b);
+        let x = self.shown_rect(b).x + TITLE_LEFT + if b.is_folder() { 28.0 } else { 0.0 };
+        hl.tabs.first().map_or_else(Rect::default, |t| Rect::new(x, t.y, hl.tabs.iter().map(|t| t.w).sum(), t.h))
+    }
+
     /// Where tab `m` (its number, where it was taken, where the pointer is) is as it is moved along its
     /// title: the tab, its left edge, and its place among the others. None: carried out of the title.
     fn tab_moved(&self, b: &BoxModel, (tab, start, cur): (usize, Pt, Pt), x0: f32, ws: &[f32]) -> Option<(usize, f32, usize)> {
@@ -4379,6 +4395,7 @@ impl App {
                 if before != after {
                     self.tab_color_from = Some((id, before, Instant::now()));
                 }
+                self.tab_from = b.active_tab;
                 b.active_tab = t;
                 self.tab_anim = crate::pages::windows_animates().then(|| (id, Instant::now()));
                 self.scroll.remove(&id);
@@ -4559,6 +4576,7 @@ impl App {
             || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
             || self.tab_grow.map(|(_, _, t0)| busy(t0, TAB_GROW_S)).unwrap_or(false)
             || self.tab_slide.as_ref().is_some_and(|s| busy(s.2, GLIDE_S))
+            || self.glass_moving()
     }
 
     /// A new tab in a box, its title being edited. A folder box's new tab shows the open tab's
@@ -6625,7 +6643,7 @@ impl App {
                     "hoverSwitch" => self.settings.tabs.hover_switch = val.as_bool().unwrap_or(false),
                     "combine" => self.settings.tabs.combine = val.as_bool().unwrap_or(true),
                     "fill" => self.settings.tabs.fill = val.as_bool().unwrap_or(false),
-                    _ => self.settings.tabs.style = if val.as_str() == Some("underline") { "underline" } else { "windows" }.to_string(),
+                    _ => self.settings.tabs.style = val.as_str().filter(|s| ["underline", "glass"].contains(s)).unwrap_or("windows").to_string(),
                 }
                 self.save_settings_soon();
                 self.invalidate();
@@ -8622,6 +8640,7 @@ impl App {
     fn on_lbutton_down(&mut self, p: Pt, dbl: bool) {
         let first_title = self.pressed_roll_header.take();
         self.hide_tip();
+        self.glass_down(p);
         if self.undo_bar_down(p) {
             return;
         }
@@ -9192,6 +9211,7 @@ impl App {
     }
 
     fn on_lbutton_up(&mut self, p: Pt) {
+        self.glass_up();
         if self.undo_bar_up(p) {
             return;
         }
@@ -10315,6 +10335,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             TEST_POINTER.store(l.0, std::sync::atomic::Ordering::Relaxed);
         }
         // (Input reaching the window: timed to the end of the frame that shows it.)
+        if is_surface && m == WM_MOUSEMOVE && w.0 & 1 == 0 && app.glass_held() {
+            app.glass_up();
+            app.invalidate();
+        }
         if is_surface && app.input_at.is_none() && matches!(m, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR) {
             app.input_at = Some((Instant::now(), crate::anim::requests()));
         }

@@ -354,6 +354,7 @@ pub(crate) struct Liquid {
     rim: ID3D11PixelShader,
     clean: ID3D11PixelShader,
     edge: ID3D11PixelShader,
+    lens: ID3D11PixelShader,
     numbers: ID3D11Buffer,
     step: ID3D11Buffer,
     lin: ID3D11SamplerState,
@@ -363,13 +364,14 @@ pub(crate) struct Liquid {
 impl Liquid {
     fn new(dev: &ID3D11Device) -> R<Liquid> {
         unsafe {
-            let (mut vs, mut down, mut glass, mut rim, mut clean, mut edge, mut lin, mut flat) = (None, None, None, None, None, None, None, None);
+            let (mut vs, mut down, mut glass, mut rim, mut clean, mut edge, mut lens, mut lin, mut flat) = (None, None, None, None, None, None, None, None, None);
             dev.CreateVertexShader(include_bytes!("liquid_vs.cso"), None, Some(&mut vs))?;
             dev.CreatePixelShader(include_bytes!("liquid_down.cso"), None, Some(&mut down))?;
             dev.CreatePixelShader(include_bytes!("liquid_glass.cso"), None, Some(&mut glass))?;
             dev.CreatePixelShader(include_bytes!("liquid_rim.cso"), None, Some(&mut rim))?;
             dev.CreatePixelShader(include_bytes!("liquid_clean.cso"), None, Some(&mut clean))?;
             dev.CreatePixelShader(include_bytes!("liquid_edge.cso"), None, Some(&mut edge))?;
+            dev.CreatePixelShader(include_bytes!("liquid_lens.cso"), None, Some(&mut lens))?;
             let buffer = |bytes: usize| -> R<ID3D11Buffer> {
                 let d = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 let mut b = None;
@@ -391,6 +393,7 @@ impl Liquid {
                 rim: rim.ok_or_else(|| got("no rim shader"))?,
                 clean: clean.ok_or_else(|| got("no shader for what it shows"))?,
                 edge: edge.ok_or_else(|| got("no edge shader"))?,
+                lens: lens.ok_or_else(|| got("no lens shader"))?,
                 numbers: buffer(std::mem::size_of::<Numbers>())?,
                 step: buffer(16)?,
                 lin: lin.ok_or_else(|| got("no sampler"))?,
@@ -555,6 +558,33 @@ impl Gpu {
         l.run(if behind.is_some() { &l.glass } else { &l.rim }, &from, &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, size);
         let b = unsafe { self.rdc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>()?, Some(&Self::props(false)))? };
         Ok((b, to))
+    }
+}
+
+impl Gpu {
+    /// A lens at `r` with corners `rad`, over what `f` draws (flat, in DIPs, as it lies there): `lift` how far it is
+    /// lifted off, from nothing to be seen of it (0) to all of it (1).
+    pub fn liquid_lens(&self, r: RectF, rad: f32, lift: f32, scale: f32, f: impl FnOnce(&Dc) -> R<()>) -> R<(Bitmap, RectF)> {
+        const AROUND: f32 = 4.0;
+        let on_px = |v: f32| (v * scale).floor() / scale;
+        let to = RectF { left: on_px(r.left - 1.0), top: on_px(r.top - 1.0), right: on_px(r.right + 2.0), bottom: on_px(r.bottom + 2.0) };
+        let from = RectF { left: on_px(to.left - AROUND), top: on_px(to.top - AROUND), right: on_px(to.right + AROUND), bottom: on_px(to.bottom + AROUND) };
+        // (Finer than the screen: letters made larger or bent stay sharp.)
+        let fine = if scale < 2.0 { 2.0 * scale } else { scale };
+        let (flat, size) = self.behind_texture(from, fine, f)?;
+        let seen = view(&self.dev, &flat, None)?;
+        let b = Behind { sharp: seen.clone(), soft: seen, size, fine, origin: (from.left, from.top), levels: 1 };
+        let high = (r.bottom - r.top).min(r.right - r.left);
+        // (As far as an iPhone's tab bar bends the labels under its own.)
+        let look = Recipe { inner: (-0.30 * high * lift, 0.24 * high), ..Default::default() };
+        let mut n = numbers(Some(&b), r, rad, &look, scale, (to.left, to.top));
+        n.0[20] = [1.0 + 0.06 * lift, lift, 0.05, 0.0];
+        let l = self.liquid()?;
+        l.put(&l.numbers, &n);
+        let out = (((to.right - to.left) * scale).round().max(1.0) as u32, ((to.bottom - to.top) * scale).round().max(1.0) as u32);
+        let t = texture(&self.dev, out, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        l.run(&l.lens, &[Some(b.sharp.clone()), None], &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, out);
+        Ok((unsafe { self.rdc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>()?, Some(&Self::props(false)))? }, to))
     }
 }
 

@@ -59,6 +59,7 @@ mod scrollbar;
 mod above;
 mod ahead;
 mod folderbox;
+mod glasstabs;
 mod glide;
 mod guard;
 mod update;
