@@ -1,0 +1,260 @@
+// Liquid Glass (docs/ARCHITECTURE.md section 10; `liquid.rs` works out the numbers). Compiled into the
+// .cso files beside it by `cargo run -p deskboxes-render --example liquid_lab -- compile`.
+//
+// The order of the steps and the shapes of the curves are those of Apple's `glassBackground` filter as
+// rebuilt in IPR (ktiays, MIT license, THIRD_PARTY_NOTICES.md); the tone of the face and the light that
+// bleeds in were fitted again to 130 colors photographed on iOS 27.
+//
+// Lengths are DIPs, from the middle of the glass.
+
+cbuffer Glass : register(b0) {
+    float4 place;     // a pixel's place: position * xy + zw
+    float4 shape;     // half its width and height, corner radius, how far its slope turns toward an ellipse's
+    float4 picture;   // a place in the picture of what is behind: p * xy + zw
+    float4 texels;    // its texels to a DIP, levels in `soft`, how fine one pixel is (DIPs), corners as on iOS
+    float4 bend;      // how far the edge bends (inner), over how much of it; the same for the outer light
+    float4 blurs;     // blur in the middle, near the edge, on it and outside
+    float4 cloud;     // the wide blur laid over: how wide, then as darken, lighten, normal
+    float4 face;      // black becomes, white becomes, color kept, how bright white may be
+    float4 wash;      // a color over it, and how much
+    float4 bleed;     // light from around: reach, blur, how much, 1: into light places (else dark)
+    float4 bleedTone; // black becomes, white becomes, color kept; how much of the outer light
+    float4 line_;     // the dark line around it: how much of it at the top and bottom, its darkness, its width
+    float4 shine;     // the light on the edge: cos of its spread, of the soft one's; how much; how high
+    float4 gleam;     // what that makes of a color: brightness kept, color kept, added
+    float4 ring;      // the shadow inside the edge: width, blur, offset, how much
+    float4 shadow;    // the shadow below: blur, offset, how much; how much of all of it shows
+    float4 tintR;     // the glass' own color: rows of a color matrix, and how much
+    float4 tintG;
+    float4 tintB;
+    float4 tint;      // x: how much
+};
+
+Texture2D sharp : register(t0); // what is behind
+Texture2D soft : register(t1);  // the same, each level half as big and blurred more (level 0 is half)
+SamplerState lin : register(s0);
+
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
+}
+
+// ---- What is behind, blurred ----
+
+// Half as big: the kernel 1 3 3 1 both ways, in four reads.
+cbuffer Down : register(b1) {
+    float4 step_; // 1 / size of the target, 1 / size of the source
+};
+float4 down(float4 at : SV_Position) : SV_Target {
+    float2 uv = at.xy * step_.xy, d = step_.zw * 0.75;
+    return 0.25 * (sharp.SampleLevel(lin, uv + d * float2(-1, -1), 0) + sharp.SampleLevel(lin, uv + d * float2(1, -1), 0)
+        + sharp.SampleLevel(lin, uv + d * float2(-1, 1), 0) + sharp.SampleLevel(lin, uv + d, 0));
+}
+
+// A smooth (B-spline) read: nothing of the small picture's pixels shows when it is drawn large.
+float4 smoothly(Texture2D t, float2 uv, float lod) {
+    float2 size, ignore;
+    float n;
+    t.GetDimensions(uint(lod), size.x, size.y, n);
+    float2 x = clamp(uv, 0.5 / size, 1 - 0.5 / size) * size - 0.5;
+    float2 i = floor(x), f = x - i;
+    float2 a = f * f, b = a * f;
+    float2 w0 = (1 - 3 * f + 3 * a - b) / 6, w1 = (4 - 6 * a + 3 * b) / 6, w2 = (1 + 3 * f + 3 * a - 3 * b) / 6, w3 = b / 6;
+    float2 g0 = w0 + w1, g1 = w2 + w3;
+    float2 p0 = (i - 0.5 + w1 / g0) / size, p1 = (i + 1.5 + w3 / g1) / size;
+    return (t.SampleLevel(lin, p0, lod) * g0.x + t.SampleLevel(lin, float2(p1.x, p0.y), lod) * g1.x) * g0.y
+        + (t.SampleLevel(lin, float2(p0.x, p1.y), lod) * g0.x + t.SampleLevel(lin, p1, lod) * g1.x) * g1.y;
+}
+
+// What is behind at `p`, blurred by `sigma`. Every width comes out as asked: the levels and the read
+// itself blur by known amounts (in level 0's texels, squared: 7/12 * 4^level - 1/4), and between two of
+// them the two are mixed.
+float3 behind(float2 p, float sigma) {
+    float2 uv = p * picture.xy + picture.zw;
+    float s = sigma * texels.x, v = s * s;
+    float3 a, b;
+    float k;
+    if (v < 1.0 / 3) {
+        a = sharp.SampleLevel(lin, uv, 0).rgb;
+        b = smoothly(sharp, uv, 0).rgb;
+        k = v * 3;
+    } else {
+        float level = clamp(0.5 * log2((v + 0.25) * 12 / 7), 0, texels.y);
+        float at = floor(level), up = min(at + 1, texels.y);
+        // (Mixed by how much blur each has, not by level: a sharp and a soft one are not half as soft.)
+        float va = 7.0 / 12 * exp2(2 * at) - 0.25, vb = 7.0 / 12 * exp2(2 * up) - 0.25;
+        k = up > at ? saturate((v - va) / (vb - va)) : 0;
+        if (at < 0.5) a = smoothly(sharp, uv, 0).rgb;
+        else a = smoothly(soft, uv, at - 1).rgb;
+        b = smoothly(soft, uv, max(up - 1, 0)).rgb;
+    }
+    return lerp(a, b, k);
+}
+
+// ---- The shape ----
+
+// Corners that begin early and turn slowly, as Apple's do.
+static const float EARLY = 1.51639;
+
+float2 length_and_dir(float2 q, out float2 n) {
+    float2 o = max(q, 0);
+    float l = length(o);
+    n = l > 1e-5 ? o / l : (q.x > q.y ? float2(1, 0) : float2(0, 1));
+    return float2(l, min(max(q.x, q.y), 0));
+}
+
+// How far `p` is outside (inside: below 0), and which way is out there.
+float outside(float2 p, out float2 n) {
+    float2 s = float2(p.x < 0 ? -1 : 1, p.y < 0 ? -1 : 1), h = shape.xy;
+    float r = shape.z;
+    p = abs(p);
+    // The slope is that of a rounder box, a little that of an ellipse: no creases at the corners.
+    float e = min(r * EARLY, min(h.x, h.y));
+    float2 round_, slope;
+    float2 l = length_and_dir(p - h + e, slope);
+    float d;
+    [branch] if (texels.w > 0.5 && e > r * 1.02) {
+        float2 u = max((p - h + e) / e, 0);
+        float hi = max(u.x, u.y), lo = min(u.x, u.y), t = hi > 0 ? lo / hi : 0, m = length(u);
+        float q = (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;
+        float early = m + 1 - 1 / (1 - t * t * saturate(m) * q);
+        // (Where a side is too short for that, the corner is an arc.)
+        float grow = saturate((e / r - 1) / (EARLY - 1));
+        float2 v = length_and_dir(p - h + r, round_);
+        d = lerp(v.x + v.y - r, l.y + e * (early - 1), grow);
+    } else {
+        float2 v = length_and_dir(p - h + r, round_);
+        d = v.x + v.y - r;
+    }
+    float2 o = float2(p.x, h.x * p.y / h.y);
+    float ol = length(o);
+    n = normalize(lerp(slope, ol > 1e-4 ? o / ol : slope, shape.w)) * s;
+    return d;
+}
+
+// ---- Curves ----
+
+// A quarter of a circle: how far the ray goes aside `depth` below the edge.
+float bent(float depth, float far, float over) {
+    float u = over > 0 ? saturate(depth / over) : 1;
+    return far * (1 - sqrt(max(0, u * (2 - u))));
+}
+
+// From 1 deep inside to 0 far outside a soft edge.
+float falloff(float z) {
+    z = clamp(z, -2, 2);
+    float x = abs(z), t = 1 / (1 + 0.3275911 * x);
+    float e = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);
+    return saturate(0.5 - 0.5023498 * (z < 0 ? -e : e));
+}
+
+float3 toned(float3 c, float black, float white, float chroma) {
+    float l = dot(c, LUMA);
+    return black + (white - black) * l + (c - l) * chroma;
+}
+
+float3 faced(float3 c) {
+    float l = dot(c, LUMA);
+    float up = face.x + (face.y - face.x) * l, to = face.x + (face.y - face.x) * l * (1 - (1 - face.w) * l);
+    return lerp(toned(c, face.x, face.y, face.z) * (to / max(up, 1e-4)), wash.rgb, wash.a);
+}
+
+float blur_at(float d) {
+    float deep = min(-min(shape.x, shape.y), -1.001);
+    return d <= deep ? blurs.x : d < -1 ? lerp(blurs.x, blurs.y, (d - deep) / (-1 - deep)) : d < 0 ? lerp(blurs.y, blurs.z, d + 1) : blurs.w;
+}
+
+// ---- The glass ----
+
+float3 glass(float2 p, float d, float2 n) {
+    float depth = max(-d, 0);
+    float in_ = bent(depth, bend.x, bend.y);
+    // (At the very edge much of the picture is pressed into one pixel.)
+    float pressed = bend.y > 0 && in_ != 0 ? abs(in_ - bent(depth + texels.z, bend.x, bend.y)) * 0.35 : 0;
+    float sigma = blur_at(d + in_);
+    float3 c = behind(p + n * in_, sqrt(sigma * sigma + pressed * pressed));
+    if (cloud.x > 0) {
+        float3 b = behind(p, cloud.x);
+        c = cloud.z * max(c, b) + cloud.y * min(c, b) + (1 - cloud.y - cloud.z) * c;
+        c = lerp(c, b, cloud.w);
+    }
+    if (bleedTone.w > 0 && d > -1) {
+        float out_ = bent(depth, bend.z, bend.w);
+        c = lerp(c, behind(p + n * out_, blur_at(d + out_)), bleedTone.w * smoothstep(-1, 0, d));
+    }
+    c = faced(c);
+    if (bleed.z > 0) {
+        float3 b = toned(behind(p + n * bent(depth, bleed.x, bleed.x), bleed.y), bleedTone.x, bleedTone.y, bleedTone.z);
+        float l = saturate(dot(saturate(c), LUMA));
+        l = bleed.w > 0.5 ? l : 1 - l;
+        c = lerp(c, b, l * l * l * l * bleed.z);
+    }
+    c = saturate(c);
+    if (tint.x > 0) {
+        float4 v = float4(c, 1);
+        c = lerp(c, saturate(float3(dot(tintR, v), dot(tintG, v), dot(tintB, v))), tint.x);
+    }
+    return c;
+}
+
+// One light on the edge, from `way`: how much of it falls on a place `depth` below.
+float lobe(float depth, float high, float spread, float along, bool hard, float bias) {
+    float t = saturate(depth / high);
+    float r = hard ? 0.25 * (t < 1 ? 1 : 0) + 0.75 * (1 - t) : 1 - t;
+    float px = texels.z;
+    float v = r * saturate(depth / px + 0.5) * saturate((high - depth) / px + 0.5) * saturate((along - spread) / max(1 - spread, 1e-4));
+    return v / max((1 - v) * bias + 1, 1e-4);
+}
+
+// (Light from above and from below: Apple's since iOS 27.)
+float shining(float d, float2 n) {
+    if (shine.z <= 0) return 0;
+    float along = abs(n.y);
+    return shine.z * (lobe(-d, shine.w, shine.x, along, true, 0) + lobe(-d, shine.w * 8, shine.y, along, false, 11.3333));
+}
+
+float3 lit(float3 c, float light) {
+    float l = dot(c, LUMA);
+    // (On the edge itself the two lights add up to more than one.)
+    return saturate(c + (gleam.x * l + (c - l) * gleam.y + gleam.z - c) * light);
+}
+
+// The dark line, just outside the edge and strongest at the sides.
+float lined(float d, float2 n, float cover) {
+    return line_.y >= 0 ? 0 : saturate((line_.z - d) / texels.z + 0.5) * (1 - cover) * lerp(line_.x, 1, n.x * n.x);
+}
+
+// (No steps in a dark, wide gradient.)
+float dither(float2 at) {
+    return (frac(52.9829189 * frac(dot(floor(at), float2(0.06711056, 0.00583715)))) - 0.5) / 255;
+}
+
+float4 main(float4 at : SV_Position) : SV_Target {
+    float2 p = at.xy * place.xy + place.zw, n, m;
+    float d = outside(p, n);
+    float cover = saturate(0.5 - d / texels.z);
+    float4 o = 0;
+    // The shadow it throws, only outside.
+    if (cover < 1 && shadow.z > 0) {
+        o.a = falloff(outside(p - float2(0, shadow.y), m) / shadow.x) * shadow.z;
+    }
+    if (cover > 0) {
+        float3 c = glass(p, d, n);
+        if (ring.w > 0) {
+            float r = outside(p - float2(0, ring.z), m) / ring.y;
+            c *= 1 - ring.w * saturate(falloff(r * 0.70710678) - falloff((r + ring.x / ring.y) * 0.70710678));
+        }
+        c = lit(c, shining(d, n));
+        o = lerp(o, float4(c + dither(at.xy), 1), cover);
+    }
+    float dark = lined(d, n, cover);
+    if (dark > 0) {
+        // It takes light from what is beside the glass, or from the glass where that is darker.
+        // (Read a little blurred, as there: over fine patterns it is one line, not dots.)
+        float3 c = behind(p, 1.5);
+        c = lerp(c, min(c, saturate(faced(c))), dark) * (1 - o.a) + o.rgb;
+        o = float4(c * (1 + line_.y * dark * (3 - 2 * c)), 1);
+    }
+    return o * shadow.w;
+}

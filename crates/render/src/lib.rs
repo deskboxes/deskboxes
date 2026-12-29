@@ -24,11 +24,13 @@ pub use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1 as Bitmap;
 pub use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout as TextLayout;
 
 mod glass;
+mod liquid;
 mod list;
 mod material;
 mod pane;
 pub use pane::Pane;
 pub use glass::{after_commit, LiveGlass};
+pub use liquid::{Behind, Recipe};
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
 pub use material::Material;
 
@@ -79,6 +81,8 @@ pub struct Gpu {
     /// Text layouts made by `label`, reused: titles, tabs and letters are drawn every frame and
     /// making a layout costs far more than drawing it.
     labels: std::cell::RefCell<std::collections::HashMap<(usize, String, u32, u32, u32, bool), (TextLayout, IDWriteTextFormat)>>,
+    /// What draws Liquid Glass, once there is some.
+    liquid: std::cell::RefCell<Option<std::rc::Rc<liquid::Liquid>>>,
 }
 
 pub struct DeviceRemovedRegistration {
@@ -249,6 +253,7 @@ impl Gpu {
                 wic,
                 dash,
                 labels: Default::default(),
+                liquid: Default::default(),
             })
         }
     }
