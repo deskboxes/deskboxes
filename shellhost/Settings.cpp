@@ -5801,15 +5801,15 @@ namespace dbx
             double width = outline == L"none" ? 0 : lk.GetNamedNumber(L"outlineW", 1);
             double radius = lk.GetNamedNumber(L"radius", 8), size = lk.GetNamedNumber(L"titleSize", 12);
             auto clear = brush(L"#00000000");
-            const bool own = IsHex(def.GetNamedString(L"color", L"").c_str()), flat = tabs == L"underline";
-            auto band = bar == L"clear" ? clear : bar == L"solid" ? brush(Argb(0.85, bg.c_str() + 1)) :
+            const bool own = IsHex(def.GetNamedString(L"color", L"").c_str()), flat = tabs == L"underline", round = tabs == L"glass";
+            auto band = bar == L"clear" || (round && bar == L"page") ? clear : bar == L"solid" ? brush(Argb(0.85, bg.c_str() + 1)) :
                         bar == L"band" ? brush(Argb(lk.GetNamedNumber(L"band", 0.22) * (light ? 0.45 : 1.0), L"000000")) :
                         own && !flat ? brush(Argb(light ? 0.07 : 0.16, L"000000")) : clear;
             // The page under the title, a little lighter (a box with a color keeps that), and its line.
-            bool page = bar == L"page";
+            bool page = bar == L"page" && !round;
             auto layer = page && !own ? brush(Argb(light ? 0.50 : 0.036, L"FFFFFF")) : clear;
             auto line1 = page && !flat ? brush(Argb(light ? 0.059 : 0.16, L"000000")) : clear;
-            bool compact = lk.GetNamedBoolean(L"compact", false), fill = tabData.GetNamedBoolean(L"fill", false), pill = bar == L"clear";
+            bool compact = lk.GetNamedBoolean(L"compact", false), fill = tabData.GetNamedBoolean(L"fill", false), pill = bar == L"clear" || round;
             double high = std::round(size + (compact ? 20 : 28));
             auto glass = brush(Argb(alpha, bg.c_str() + 1));
             // (Windows' own blur in a window has one strength: less of it shows for less.)
@@ -5891,10 +5891,10 @@ namespace dbx
             if (auto t = Find<muxc::Border>(root, L"SampleFill"))
             {
                 t.Margin({ 0, flat ? 0.0 : pill ? pillTop : top, 0, pill && !flat ? pillTop : 0.0 });
-                t.Background(flat ? clear : colored ? brush(Argb(0.24, accent.c_str() + 1)) : pill ? brush(Argb(light ? 0.70 : 0.075, L"FFFFFF")) : layer);
-                double at = std::min(radius, pill ? 6.0 : 8.0);
+                t.Background(flat ? clear : colored ? brush(Argb(0.24, accent.c_str() + 1)) : pill ? brush(Argb(light ? 0.70 : round ? 0.19 : 0.075, L"FFFFFF")) : layer);
+                double at = round ? std::max(0.0, high / 2 - pillTop) : std::min(radius, pill ? 6.0 : 8.0);
                 t.CornerRadius(pill ? mux::CornerRadius{ at, at, at, at } : mux::CornerRadius{ at, at, 0, 0 });
-                t.BorderBrush(page || pill ? brush(Argb(light ? 0.059 : 0.16, L"000000")) : clear);
+                t.BorderBrush(page || (pill && !round) ? brush(Argb(light ? 0.059 : 0.16, L"000000")) : clear);
                 t.BorderThickness(flat ? mux::Thickness{ 0, 0, 0, 0 } : mux::Thickness{ 1, 1, 1, pill ? 1.0 : 0.0 });
             }
             // Around the tab, where the title has its color too: the tab's place up to its top.
