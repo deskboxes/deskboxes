@@ -94,7 +94,7 @@ static void MarkRow(GlassRow& r, GlassMeasures const& m, bool on)
         if (auto i = r.picture.Child().try_as<muxc::IconElement>()) i.Foreground(ink);
 }
 
-static GlassSheet MakeSheet(std::vector<GlassRow>& rows, GlassMeasures const& m)
+static GlassSheet MakeSheet(std::vector<GlassRow>& rows, GlassMeasures const& m, double maxHeight)
 {
     GlassSheet s;
     // A check mark has its column in a menu with one in it; icons in a section with one in it.
@@ -218,17 +218,26 @@ static GlassSheet MakeSheet(std::vector<GlassRow>& rows, GlassMeasures const& m)
         s.h += m.row;
     }
     s.w = std::ceil(text + right + m.inset + 10);
+    s.h = (std::min)(s.h, maxHeight);
     s.root = muxc::Grid();
     // (The buttons are only there to be pressed: they show nothing of their own.)
     auto none = mux::Media::SolidColorBrush(winrt::Windows::UI::Color{ 0, 0, 0, 0 });
     for (auto k : { L"ButtonBackground", L"ButtonBackgroundPointerOver", L"ButtonBackgroundPressed", L"ButtonBackgroundDisabled", L"ButtonBorderBrush", L"ButtonBorderBrushPointerOver", L"ButtonBorderBrushPressed", L"ButtonBorderBrushDisabled" })
         s.root.Resources().Insert(winrt::box_value(k), none);
     auto round = mux::CornerRadiusHelper::FromUniformRadius(m.corner);
-    if (auto bg = LookBackground(); g_look.backdrop)
+    // ThemeShadow cuts its hole to the shape of the root that casts it.
+    s.root.CornerRadius(round);
+    if (auto bg = LookBackground(); g_look.glass.any)
     {
         muxc::SystemBackdropElement glass;
-        glass.CornerRadius(round);
-        glass.SystemBackdrop(g_look.backdrop);
+        // The backdrop clip has hard edges. Leave room for the brush's
+        // antialiased edge, retaining a round clip if the mask is unavailable.
+        glass.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius((std::max)(m.corner - 3.0, 0.0)));
+        auto look = g_look.glass;
+        look.radius = m.corner;
+        look.width = s.w;
+        look.height = s.h;
+        glass.SystemBackdrop(winrt::make<MenuGlass>(look).as<mux::Media::SystemBackdrop>());
         s.root.Children().Append(glass);
         muxc::Border tint;
         tint.CornerRadius(round);
@@ -475,11 +484,11 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         auto l = std::make_shared<Level>();
         l->rows = std::move(rows);
         l->from = from;
-        l->sheet = MakeSheet(l->rows, m);
+        const LONG edge = std::lround(6 * scale), room = work.bottom - work.top - 2 * edge;
+        l->sheet = MakeSheet(l->rows, m, room / scale);
         auto& s = l->sheet;
         const size_t level = levels.size();
-        const LONG edge = std::lround(6 * scale), room = work.bottom - work.top - 2 * edge;
-        LONG w = std::lround(s.w * scale), h = (std::min)((LONG)std::lround(s.h * scale), room);
+        LONG w = std::lround(s.w * scale), h = std::lround(s.h * scale);
         LONG x = at.x, y = at.y;
         if (x + w > work.right) { x = other.x - w; l->left = true; }
         x = (std::max)(work.left, (std::min)(x, work.right - w));

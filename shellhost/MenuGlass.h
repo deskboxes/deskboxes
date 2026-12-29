@@ -16,6 +16,7 @@ namespace dbx
     struct MenuGlassNumbers
     {
         bool any = false;
+        double radius = 0, width = 0, height = 0;   // visible menu, in DIPs
         double blur = 7.4;          // DIPs
         float rows[12] = {};        // a color matrix: three rows of red, green, blue and what is added
     };
@@ -90,9 +91,37 @@ namespace dbx
         {
             Graph make;
             auto fx = make.Matrix(g.rows, make.Blur(wuc::CompositionEffectSourceParameter(L"behind"), (float)(g.blur * scale)));
-            auto b = c.CreateEffectFactory(fx.as<wge::IGraphicsEffect>()).CreateBrush();
-            b.SetSourceParameter(L"behind", c.CreateHostBackdropBrush());
-            return b;
+            auto brush = [&](wge::IGraphicsEffectSource const& effect)
+            {
+                auto b = c.CreateEffectFactory(effect.as<wge::IGraphicsEffect>()).CreateBrush();
+                b.SetSourceParameter(L"behind", c.CreateHostBackdropBrush());
+                return b;
+            };
+            if (g.radius <= 0) return brush(fx);
+            try
+            {
+                // A fixed mask per popup, including a fraction of a physical
+                // pixel of softness where the curve crosses a pixel.
+                const float r = (float)(g.radius * scale) + 0.75f;
+                const float w = std::round((float)(g.width * scale)), h = std::round((float)(g.height * scale));
+                auto rect = c.CreateRoundedRectangleGeometry();
+                rect.Size({ w, h });
+                rect.CornerRadius({ r, r });
+                auto shape = c.CreateSpriteShape(rect);
+                shape.FillBrush(c.CreateColorBrush({ 255, 255, 255, 255 }));
+                auto mask = c.CreateShapeVisual();
+                mask.Size({ w, h });
+                mask.Shapes().Append(shape);
+                auto surface = c.CreateVisualSurface();
+                surface.SourceVisual(mask);
+                surface.SourceSize({ w, h });
+                auto edge = make.Blur(wuc::CompositionEffectSourceParameter(L"mask"), 0.55f);
+                auto masked = brush(make.Make(CLSID_D2D1AlphaMask, {}, { fx, edge }));
+                masked.SetSourceParameter(L"mask", c.CreateSurfaceBrush(surface));
+                return masked;
+            }
+            catch (winrt::hresult_error const& e) { Log(L"menu glass mask: 0x%08X %s", (unsigned)e.code().value, e.message().c_str()); }
+            return brush(fx);
         }
     }
 

@@ -585,12 +585,8 @@ namespace dbx
     {
         auto& L = g_look;
         if (L.background) return L.background;
-        if (L.glass.any)
-        {
-            // (Nothing over it but the color of a palette: the glass has its tone already.)
-            Guarded(L"menu look: glass", [&] { L.backdrop = winrt::make<MenuGlass>(L.glass).as<mux::Media::SystemBackdrop>(); });
-            if (L.backdrop) return L.background = mux::Media::SolidColorBrush(L.glassColor);
-        }
+        // Each Glass menu makes its own backdrop to fit the visible rows.
+        if (L.glass.any) return L.background = mux::Media::SolidColorBrush(L.glassColor);
         if (L.blur && L.opacity < 0 && !L.brush.contains(L"bg")) return nullptr;
         auto color = DarkTheme() ? winrt::Windows::UI::Color{ 255, 43, 43, 43 }
                                  : winrt::Windows::UI::Color{ 255, 249, 249, 249 };
@@ -794,14 +790,15 @@ namespace dbx
                     {
                         if (auto style = SubmenuStyle(); style && frame.Style() != style) frame.Style(style);
                         if (!g_look.shadow && frame.Shadow()) frame.Shadow(nullptr);
-                        // (Its glass from under the middle of the outline on: `CleanCorners`.)
                         if (g_look.border > 0 || g_look.Of(L"border"))
                         {
                             mux::DependencyObject top = frame;
                             for (auto up = mux::Media::VisualTreeHelper::GetParent(top); up; up = mux::Media::VisualTreeHelper::GetParent(up)) top = up;
-                            WalkTree(top, [](mux::DependencyObject const& o)
+                            const auto xaml = frame.XamlRoot();
+                            const double px = xaml ? 1.0 / xaml.RasterizationScale() : 1.0;
+                            WalkTree(top, [px](mux::DependencyObject const& o)
                             {
-                                if (winrt::get_class_name(o) == L"Microsoft.UI.Xaml.Controls.SystemBackdropElement") o.as<mux::FrameworkElement>().Margin(mux::ThicknessHelper::FromUniformLength(0.5));
+                                if (auto glass = o.try_as<muxc::SystemBackdropElement>()) glass.Margin(mux::ThicknessHelper::FromUniformLength(px));
                             });
                         }
                         break;
@@ -960,33 +957,67 @@ namespace dbx
         align(panel);
     }
 
-    // WinUI fills the list with a plain rectangle and cuts that round along the very curve of the outline:
-    // where a pixel of a corner is half outline, the other half was the menu's dark color, outside the line.
-    // Filled inside the outline instead, and with the glass from under the middle of the line on, there is
-    // nothing but the line at the edge.
-    static void CleanCorners(muxc::Primitives::CommandBarFlyoutCommandBar const& bar, muxc::CommandBarOverflowPresenter const& list)
+    // Desktop acrylic has a hard clip. Leave its outer pixel to XAML, which
+    // antialiases a Border. Windows supplies a transparent background over
+    // its acrylic, so paint that pixel in the acrylic's fallback color.
+    static void AcrylicEdge(muxc::Grid const& parent, mux::CornerRadius c, mux::Thickness w, double px)
+    {
+        for (auto const& child : parent.Children())
+            if (auto part = child.try_as<mux::FrameworkElement>(); part && part.Name() == L"AcrylicEdge") return;
+        auto ink = parent.ActualTheme() == mux::ElementTheme::Dark ? winrt::Windows::UI::Color{ 255, 44, 44, 44 }
+                                                                 : winrt::Windows::UI::Color{ 255, 249, 249, 249 };
+        muxc::Border edge;
+        edge.Name(L"AcrylicEdge");
+        edge.CornerRadius(c);
+        edge.UseLayoutRounding(false);
+        // Overlap the hard clip by half a pixel along the curve.
+        auto width = [px](double v) { return v > 0 ? 1.5 * px : 0.0; };
+        edge.BorderThickness(mux::ThicknessHelper::FromLengths(width(w.Left), width(w.Top), width(w.Right), width(w.Bottom)));
+        ink.A = 235;
+        edge.BorderBrush(mux::Media::SolidColorBrush(ink));
+        edge.IsHitTestVisible(false);
+        parent.Children().Append(edge);
+    }
+
+    // Keep the square background out of the corners. Only the outside
+    // corners are round where a quick-actions row joins a list.
+    static void CleanCorners(muxc::Primitives::CommandBarFlyoutCommandBar const& bar, muxc::CommandBarOverflowPresenter const& list, bool row)
     {
         muxc::Grid fill{ nullptr }, layout{ nullptr };
         muxc::Border line{ nullptr };
+        const auto xaml = bar.XamlRoot();
+        const double px = xaml ? 1.0 / xaml.RasterizationScale() : 1.0;
         WalkTree(bar, [&](mux::DependencyObject const& o)
         {
             if (auto g = o.try_as<muxc::Grid>())
             {
                 auto name = g.Name();
                 const bool under = name == L"OverflowPopupSystemBackdropRoot";
-                if (under || name == L"PrimaryItemsSystemBackdropRoot")
+                if (under || (row && name == L"PrimaryItemsSystemBackdropRoot"))
                 {
                     // (Not where the list and the quick actions meet: there is no outline.)
                     auto w = under && list ? list.BorderThickness() : mux::ThicknessHelper::FromUniformLength(1);
                     if (!under)
                         if (auto root = mux::Media::VisualTreeHelper::GetParent(g))
                             WalkTree(root, [&](mux::DependencyObject const& c) { if (auto row = c.try_as<muxc::Grid>(); row && row.Name() == L"PrimaryItemsRoot") w = row.BorderThickness(); });
-                    auto in = [](double v) { return v > 0 ? 0.5 : 0.0; };
+                    auto in = [px](double v) { return v > 0 ? px : 0.0; };
                     g.Margin(mux::ThicknessHelper::FromLengths(in(w.Left), in(w.Top), in(w.Right), in(w.Bottom)));
                     auto c = under && list ? list.CornerRadius() : bar.CornerRadius();
                     if (w.Top <= 0) c.TopLeft = c.TopRight = 0;
                     if (w.Bottom <= 0) c.BottomLeft = c.BottomRight = 0;
-                    g.CornerRadius(c);
+                    auto inner = [px](double r) { return (std::max)(r - px, 0.0); };
+                    g.CornerRadius({ inner(c.TopLeft), inner(c.TopRight), inner(c.BottomRight), inner(c.BottomLeft) });
+                    for (auto p = mux::Media::VisualTreeHelper::GetParent(g); p; p = mux::Media::VisualTreeHelper::GetParent(p))
+                    {
+                        auto outer = p.try_as<muxc::Grid>();
+                        if (outer && (outer.Name() == L"OuterOverflowContentRootV2" || outer.Name() == L"OuterContentRoot"))
+                        {
+                            outer.CornerRadius(c);
+                            if (auto bg = bar.Background().try_as<mux::Media::SolidColorBrush>(); bg && !bg.Color().A && !g_look.background && !g_look.Of(L"border"))
+                                AcrylicEdge(outer, c, w, px);
+                            break;
+                        }
+                    }
                 }
                 else if (name == L"OverflowContentRoot") fill = g;
                 else if (name == L"LayoutRoot" && !layout && mux::Media::VisualTreeHelper::GetParent(g) == list) layout = g;
@@ -994,7 +1025,7 @@ namespace dbx
             else if (auto b = o.try_as<muxc::Border>(); b && layout && !line && mux::Media::VisualTreeHelper::GetParent(b) == layout) line = b;
         });
         if (!fill || !line || !fill.Background()) return;
-        line.BackgroundSizing(muxc::BackgroundSizing::InnerBorderEdge);
+        line.BackgroundSizing(g_look.Of(L"border") ? muxc::BackgroundSizing::InnerBorderEdge : muxc::BackgroundSizing::OuterBorderEdge);
         line.Background(fill.Background());
         fill.Background(nullptr);
         layout.Background(nullptr);
@@ -1054,7 +1085,7 @@ namespace dbx
                 if (auto e = o.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
         });
         if (divider && primary && overflow) LookQuickActionsDivider(primary, overflow, divider, up);
-        if (rowReady && listReady && (L.border > 0 || L.Of(L"border"))) Guarded(L"menu corners", [&] { CleanCorners(bar, overflow); });
+        if (rowReady && listReady) Guarded(L"menu corners", [&] { CleanCorners(bar, overflow, row); });
         if (!L.shadow)
             for (mux::DependencyObject p = mux::Media::VisualTreeHelper::GetParent(bar); p; p = mux::Media::VisualTreeHelper::GetParent(p))
                 if (auto e = p.try_as<mux::UIElement>(); e && e.Shadow()) e.Shadow(nullptr);
