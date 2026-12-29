@@ -337,6 +337,8 @@ pub struct LiveGlass {
     /// that was), where the last ones were drawn (px).
     edges: RefCell<Option<CompositionGraphicsDevice>>,
     covered: RefCell<Option<(u32, Covered)>>,
+    /// What was drawn over the glass in each of the last frames, and since when.
+    over: RefCell<Vec<(std::time::Instant, Vec<RectF>)>>,
     pub(crate) bent: RefCell<Vec<RECT>>,
     /// (The scale and the window, in DIPs, they were placed for.)
     panes: RefCell<(f32, RectF, Vec<Pane>)>,
@@ -362,7 +364,7 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), layers: Default::default(), noise: Default::default(), edges: Default::default(), covered: Default::default(), bent: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), layers: Default::default(), noise: Default::default(), edges: Default::default(), covered: Default::default(), over: Default::default(), bent: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
     fn brush(&self, of: Made) -> R<CompositionEffectBrush> {
@@ -482,9 +484,23 @@ impl LiveGlass {
         let (scale, within, panes) = &mut *p;
         let (scale, within) = (*scale, *within);
         let mut covered = self.covered.borrow_mut();
-        if covered.as_ref().is_none_or(|c| c.0 != frame) {
+        // (The picture of the desktop is a moment old: it may still show the words from before, which are not to be
+        // seen bent at the edge. So what was drawn a moment ago covers it too.)
+        const OLD: std::time::Duration = std::time::Duration::from_millis(400);
+        let mut last = self.over.borrow_mut();
+        let another = covered.as_ref().is_none_or(|c| c.0 != frame);
+        let gone = last.windows(2).take_while(|w| w[1].0.elapsed() > OLD).count();
+        if another || gone > 0 {
+            last.drain(..gone);
             let glass: Vec<Glass> = panes.iter().filter(|p| p.at.mask.is_none()).map(|p| p.at.clone()).collect();
-            *covered = Some((frame, gpu.covered(all, scale, &over(&glass), &glass)?));
+            if another {
+                last.push((std::time::Instant::now(), over(&glass)));
+            }
+            let mut on_it: Vec<RectF> = last.iter().flat_map(|l| l.1.iter().copied()).collect();
+            let key = |r: &RectF| [r.left, r.top, r.right, r.bottom].map(|v| (v * 2.0).round() as i32);
+            on_it.sort_unstable_by_key(key);
+            on_it.dedup_by_key(|r| key(r));
+            *covered = Some((frame, gpu.covered(all, scale, &on_it, &glass)?));
         }
         let Some((_, covered)) = covered.as_ref() else { return Ok(vec![]) };
         let mut device = self.edges.borrow_mut();

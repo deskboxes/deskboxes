@@ -1774,6 +1774,8 @@ impl Surface {
         let parts = parts_of(&at, scale, self.w, self.h);
         let r = self.draw_list(gpu, scale, &list, parts);
         if r.is_ok() {
+            // (Another picture, for what goes by what is drawn: `bend`.)
+            self.changes.set(self.changes.get().wrapping_add(1));
             *self.shown.borrow_mut() = Some((scale, list));
         } else {
             self.forget();

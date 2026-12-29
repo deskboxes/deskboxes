@@ -2243,7 +2243,9 @@ impl App {
                 if dragged && !lifted {
                     c.a *= 0.45;
                 }
-                let covered = held.filter(|(h, _)| lifted && *h != i).map(|(_, o)| {
+                // (A name being typed on glass: what is under its field would show through.)
+                let field = if glass_title { editing.and_then(|e| Some((e, self.box_edit_layout()?.0))) } else { None };
+                let covered = held.filter(|_| lifted).or(field).filter(|(h, _)| *h != i).map(|(_, o)| {
                     let side = if tr.x + tr.w / 2.0 < o.x + o.w / 2.0 { Rect::new(tr.x, tr.y, (o.x - tr.x).max(0.0), tr.h) } else { Rect::new(o.right(), tr.y, (tr.right() - o.right()).max(0.0), tr.h) };
                     r::push_clip(dc, rf(side));
                 });
@@ -2516,10 +2518,12 @@ impl App {
         let (ar, ag, ab) = accent_on(light);
         let fg = if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) };
         let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
-        self.win_text_box(dc, field, 4.0, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
+        let glass = self.box_by_id(be.id).is_some_and(|b| self.glass_title(b));
+        let look = crate::widgets::Look { glass, ..look };
+        self.win_text_box(dc, field, if glass { field.h / 2.0 } else { 4.0 }, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
         r::push_clip(dc, rf(Rect::new(field.x + 4.0, field.y, field.w - 8.0, field.h)));
         let h = r::text_height(&l);
-        let y = (field.y + (field.h - 2.0 - h) / 2.0).round();
+        let y = (field.y + (field.h - if glass { 0.0 } else { 2.0 } - h) / 2.0).round();
         let (s0, s1) = be.ed.sel();
         if s0 != s1 {
             let (x0, x1) = (r::caret_x(&l, be.ed.utf16_pos(s0)), r::caret_x(&l, be.ed.utf16_pos(s1)));

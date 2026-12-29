@@ -606,7 +606,7 @@ impl Gpu {
             }
             // (A little more than what is drawn: soft edges, shadows under letters.)
             for r in on_it {
-                let r = RectF { left: r.left - 1.5, top: r.top - 1.5, right: r.right + 1.5, bottom: r.bottom + 1.5 };
+                let r = RectF { left: r.left - 3.0, top: r.top - 3.0, right: r.right + 3.0, bottom: r.bottom + 3.0 };
                 fill_rect(dc, r, rgba(255, 255, 0, 1.0))?;
             }
             Ok(())
