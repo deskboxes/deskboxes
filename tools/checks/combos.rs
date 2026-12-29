@@ -236,7 +236,7 @@ impl App {
     fn parts_differ(&mut self, r: &mut Rnd) -> Option<String> {
         let (w, h) = self.size_dip;
         self.at_rest();
-        (self.tip, self.tab_anim, self.tab_color_from) = (None, None, None);
+        (self.tip, self.tab_anim) = (None, None);
         for _ in 0..40 {
             self.draw();
             if !self.moved.any() {
