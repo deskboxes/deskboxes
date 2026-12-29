@@ -481,6 +481,29 @@ fn sky_symbol(dc: &Dc, mono: bool, f: &windows::Win32::Graphics::Direct2D::ID2D1
 mod tests {
     use super::*;
 
+    /// (`DBX_SKY` = a file: all of them, 8 beside each other, 160 px each, BGRA.)
+    #[test]
+    fn the_moon_is_behind_the_right_of_the_cloud() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); };
+        let gpu = r::Gpu::new().unwrap();
+        let shapes = gfx::Shapes::new(&gpu.factory).unwrap();
+        let all = [(0, true), (2, true), (3, true), (45, true), (63, true), (81, true), (73, true), (95, true), (0, false), (2, false), (3, false), (48, false), (61, false), (80, false), (85, false), (96, false)];
+        let (w, h) = (1280, 320);
+        let px = gpu.render_pixels(w, h, 1.0, (0.0, 0.0), |dc| {
+            r::fill_rect(dc, r::rect(0.0, 0.0, w as f32, h as f32), rgba(0x22, 0x26, 0x30, 1.0)).and_then(|_| {
+                all.iter().enumerate().try_for_each(|(i, (code, day))| sky_symbol(dc, false, &gpu.factory, &shapes.round, *code, *day, (i % 8) as f32 * 160.0 + 80.0, (i / 8) as f32 * 160.0 + 80.0, 100.0, rgba(255, 255, 255, 1.0)))
+            })
+        }).unwrap();
+        if let Some(f) = std::env::var_os("DBX_SKY") {
+            std::fs::write(f, &px).unwrap();
+        }
+        // The cloudy night: from its cloud up to the right there is a gap, then the moon, then its opening.
+        let at = |x: f32, y: f32| px[((240.0 + y) as usize * w as usize + (240.0 + x) as usize) * 4 + 1];
+        let along: Vec<bool> = (0..60).map(|i| at(8.0 + i as f32 * 0.75, 14.0 - i as f32 * 0.85) > 128).collect();
+        let changes = along.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(along[0] && !along[59] && changes == 3, "{along:?}");
+    }
+
     #[test]
     fn the_sky_is_dark_enough_for_white_letters() {
         for code in [0, 1, 2, 3, 45, 61, 71, 95] {
