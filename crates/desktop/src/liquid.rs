@@ -128,14 +128,9 @@ pub struct Watching {
     /// The last picture, and whether its colors are still to be read (`watch_colors`).
     last: Option<r::Desk>,
     unread: bool,
-    /// When some glass changed its size the last time.
-    shaped: Option<Instant>,
     /// The colors behind boxes and widgets are from it, not from Windows' wallpaper.
     colored: bool,
 }
-
-/// So long after glass changed its size pictures of the desktop may still show it on its way.
-const SHAPED: Duration = Duration::from_millis(100);
 
 /// A small picture `w` wide with holes (`known` false), filled from what is around them, and blurred.
 fn whole(w: usize, h: usize, px: &[[f32; 3]], known: &[bool]) -> Option<Vec<[f32; 3]>> {
@@ -474,14 +469,8 @@ impl App {
     pub fn bend_edges(&mut self) {
         self.watching.told.store(false, SeqCst);
         let root = HWND(self.watching.root as _);
-        // (Glass that grows or shrinks is bent with each frame (`bend_reshaped`), all the way from the last picture
-        // before that: those taken meanwhile show its edge where it no longer is.)
-        if self.watching.shaped.is_some_and(|t| t.elapsed() < SHAPED) {
-            if let Some(w) = &self.watching.watch {
-                let _ = w.look(&self.gpu, &[]);
-            }
-            return;
-        }
+        // Keep taking frames while a pane changes size. The compositor keeps its
+        // center live, so a frozen edge would drift away from it and jump at rest.
         // Where each screen's window is in the one looked at, and what of it changed because it was drawn here.
         let mut at = vec![];
         let mut ours = vec![];
@@ -521,7 +510,7 @@ impl App {
         }
     }
 
-    /// Before a frame is shown: the edges of its glass that is larger or smaller now, bent for that size at once.
+    /// Draw moving edges immediately, even between wallpaper frames.
     pub fn bend_reshaped(&mut self, surf: &r::Surface) {
         if !self.glass_up || !surf.reshaped() {
             return;
@@ -537,7 +526,6 @@ impl App {
         if let Err(e) = surf.bend(&self.gpu, desk, true) {
             log::warn!("glass: bending its edges on their way: {e}");
         }
-        self.watching.shaped = Some(Instant::now());
     }
 
     /// The desktop is not looked at any more (the live wallpaper is gone, or the graphics device).

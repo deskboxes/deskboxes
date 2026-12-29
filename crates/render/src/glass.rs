@@ -194,12 +194,23 @@ struct Pane {
 /// How long what was is remembered: longer than any picture of the desktop is late.
 const REMEMBERED: Duration = Duration::from_millis(500);
 
+// A capture can show a neighboring compositor frame. Use the same time
+// window for the pane, its overlays and the text and icons covering them.
+const FRAME: Duration = Duration::from_millis(12);
+
+/// Pane bounds that could be in this capture, oldest first. Include the
+/// last position even if the capture came after the last change.
+fn positions(was: &[(Instant, RectF, f32)], born: Instant, now: (RectF, f32), taken: Option<Instant>) -> impl Iterator<Item = (RectF, f32)> + '_ {
+    let end = taken.map(|t| t + FRAME);
+    let start = taken.and_then(|t| t.checked_sub(FRAME));
+    let first = start.map_or(was.len(), |t| was.partition_point(|w| w.0 <= t));
+    let last = end.map_or(was.len(), |t| was.partition_point(|w| w.0 <= t));
+    (first..=last).filter(move |_| end.is_none_or(|t| t >= born)).map(move |i| was.get(i).map_or(now, |w| (w.1, w.2)))
+}
+
 impl Pane {
-    /// Where it was at `t` and how round. None: it was not there yet.
-    fn at_time(&self, t: Instant) -> Option<(RectF, f32)> {
-        // (What is told to the compositor less than this before it draws is not in that picture yet. Tried out.)
-        let t = t.checked_sub(Duration::from_millis(4)).unwrap_or(t);
-        (self.born <= t).then(|| self.was.iter().find(|w| w.0 > t).map_or((self.at.r, self.at.rad), |w| (w.1, w.2)))
+    fn positions(&self, taken: Option<Instant>) -> impl Iterator<Item = (RectF, f32)> + '_ {
+        positions(&self.was, self.born, (self.at.r, self.at.rad), taken)
     }
 
     /// The size of its edge, in pixels.
@@ -221,9 +232,8 @@ pub struct Over {
 }
 
 impl Over {
-    pub fn shades_on(&self, r: RectF) -> &[Shade] {
-        let start = self.first_shade.iter().rev().find(|(at, _)| *at == r).map_or(0, |(_, i)| *i);
-        &self.shades[start..]
+    pub fn shades_on(&self, r: RectF) -> Option<&[Shade]> {
+        self.first_shade.iter().rev().find(|(at, _)| *at == r).map(|(_, i)| &self.shades[*i..])
     }
 }
 
@@ -232,6 +242,8 @@ struct Edge {
     sprite: SpriteVisual,
     surface: CompositionDrawingSurface,
     size: (u32, u32),
+    // A move or a change of radius may leave the surface the same size.
+    dirty: bool,
 }
 
 /// A rounded rectangle to keep a pane in.
@@ -292,25 +304,34 @@ fn made(g: &Glass, scale: f32) -> Made {
     (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
 }
 
-/// What `p` was in a picture taken at `t`, `over` being what was drawn then.
-fn was_of(p: &Pane, t: Option<Instant>, over: &Over, look: Recipe) -> Was {
-    // (Clear glass shows what is behind it as it is.)
-    let soft = p.at.blur * look.veil[2].clamp(0.0, 1.0).powi(4);
-    let Some((r, rad)) = t.map_or(Some((p.at.r, p.at.rad)), |t| p.at_time(t)) else {
-        // (It was not there yet: all of the picture is as it is without it.)
-        return Was { r: RectF { left: -9000.0, top: -9000.0, right: -8990.0, bottom: -8990.0 }, rad: 1.0, look, gone: (0.0, 0.0), shades: vec![], soft };
-    };
-    // (Those that reach its edge: what is further in is not bent.)
-    const REACH: f32 = 48.0;
-    let shades = over.shades_on(r).iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
-        .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH).copied().collect();
-    let same = ((r.right - r.left) - (p.at.r.right - p.at.r.left)).abs() < 0.5 && ((r.bottom - r.top) - (p.at.r.bottom - p.at.r.top)).abs() < 0.5;
-    if same {
-        // (On its way: bent is what was under it then, as far off as it has gone since.)
-        return Was { r: p.at.r, rad, look, gone: (r.left - p.at.r.left, r.top - p.at.r.top), shades, soft: 0.0 };
+/// Only the common interior is certainly glass. The coverage mask excludes
+/// the union of the same positions from the bare wallpaper. In between, the
+/// compositor supplies the color instead of us sampling a previous rim.
+fn was_of(p: &Pane, taken: Option<Instant>, frames: &[(u32, Instant, Over)], look: Recipe) -> Was {
+    let mut positions = p.positions(taken);
+    let (mut r, mut rad) = positions.next().unwrap_or_default();
+    let short = |r: RectF| (r.right - r.left).min(r.bottom - r.top);
+    let mut largest = short(r);
+    for (at, radius) in positions {
+        r = list::meet(&r, &at);
+        rad = rad.max(radius);
+        largest = largest.max(short(at));
     }
-    let then = bending(&Glass { r, rad, ..p.at.clone() }).unwrap_or(look);
-    Was { r, rad, look: then, gone: (0.0, 0.0), shades, soft }
+    if taken.is_some_and(|t| t < p.born + FRAME) || list::empty(&r) {
+        return Was { r: list::NOWHERE, rad: 0.0, look, shades: vec![] };
+    }
+    // A shadow drawn before the field is cleared by it. Match the shades to
+    // the geometry from their own frame, even when the field is changing size.
+    let (_, _, over) = frames.iter().rev().find(|f| taken.is_none_or(|t| f.1 <= t)).unwrap_or(&frames[0]);
+    let shades = if over.first_shade.is_empty() {
+        &over.shades[..] // The workbench supplies just the overlays.
+    } else {
+        p.positions(taken).find_map(|(at, _)| over.shades_on(at)).unwrap_or_default()
+    };
+    const REACH: f32 = 48.0;
+    let shades = shades.iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
+        .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH).copied().collect();
+    Was { r, rad, look: p.at.material.and_then(|m| m.liquid(largest)).unwrap_or(look), shades }
 }
 
 /// The look of a pane whose edge bends what is behind it.
@@ -433,11 +454,10 @@ impl LiveGlass {
         self.panes.borrow().2.iter().any(|p| bending(&p.at).is_some())
     }
 
-    /// Whether one is of another size than its edge was bent for (or has none yet): on its way, until the next picture
-    /// of what is behind.
+    /// Whether a pane needs a new edge before the next capture arrives.
     pub(crate) fn reshaped(&self) -> bool {
         let p = self.panes.borrow();
-        p.2.iter().any(|x| bending(&x.at).is_some() && x.px(&p.1, p.0).is_some_and(|(_, size)| x.edge.as_ref().is_none_or(|e| e.size != size)))
+        p.2.iter().any(|x| bending(&x.at).is_some() && x.px(&p.1, p.0).is_some_and(|(_, size)| x.edge.as_ref().is_none_or(|e| e.dirty || e.size != size)))
     }
 
     /// (The workbench: from pixels as they were at `taken`, each piece with `shades` over it then.)
@@ -449,14 +469,16 @@ impl LiveGlass {
     }
 
     /// Draw the edges of Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
-    /// when `frame` is another one. `only`: those of another size than their edge has.
+    /// when `frame` is another one. `only`: just panes that moved or changed.
     pub(crate) fn bend(&self, gpu: &Gpu, desk: &Desk, frame: u32, all: (f32, f32), only: bool, over: impl FnOnce(&[Glass]) -> Over) -> R<Vec<RECT>> {
         let mut p = self.panes.borrow_mut();
         let (scale, within, panes) = &mut *p;
         let (scale, within) = (*scale, *within);
         let mut covered = self.covered.borrow_mut();
         let mut last = self.over.borrow_mut();
-        let flat = |panes: &[Pane], t: Option<Instant>| -> Vec<Glass> { panes.iter().filter(|p| p.at.mask.is_none()).filter_map(|p| t.map_or(Some((p.at.r, p.at.rad)), |t| p.at_time(t)).map(|(r, rad)| Glass { r, rad, ..p.at.clone() })).collect() };
+        let flat = |panes: &[Pane], t: Option<Instant>| -> Vec<Glass> {
+            panes.iter().filter(|p| p.at.mask.is_none()).flat_map(|p| p.positions(t).map(move |(r, rad)| Glass { r, rad, ..p.at.clone() })).collect()
+        };
         if last.last().is_none_or(|l| l.0 != frame) {
             let now = Instant::now();
             last.push((frame, now, over(&flat(panes, None))));
@@ -465,15 +487,14 @@ impl LiveGlass {
         }
         // The picture is a moment old. What covers it is what was drawn then (a frame sooner or later), and the glass
         // is where it was then.
-        const FRAME: Duration = Duration::from_millis(12);
         let of = desk.taken;
         let from = of.map_or(last.len() - 1, |t| last.windows(2).take_while(|w| w[1].1 + FRAME < t).count());
         let to = of.map_or(last.len(), |t| last.iter().take_while(|l| l.1 < t + FRAME).count().max(from + 1));
-        let to_frame = to - 1;
+        let frames = &last[from..to];
         let glass = flat(panes, of);
-        let key = glass.iter().fold(Hash::new(7).u(last[from].0 as u64).u(last[to - 1].0 as u64), |h, g| h.rect(g.r)).done();
+        let key = glass.iter().fold(Hash::new(7).u(last[from].0 as u64).u(last[to - 1].0 as u64), |h, g| h.rect(g.r).f(g.rad)).done();
         if covered.as_ref().is_none_or(|c| c.0 != key) {
-            let mut on_it: Vec<RectF> = last[from..to].iter().flat_map(|l| l.2.on_it.iter().copied()).collect();
+            let mut on_it: Vec<RectF> = frames.iter().flat_map(|l| l.2.on_it.iter().copied()).collect();
             let px = |r: &RectF| [r.left, r.top, r.right, r.bottom].map(|v| (v * 2.0).round() as i32);
             on_it.sort_unstable_by_key(px);
             on_it.dedup_by_key(|r| px(r));
@@ -488,7 +509,7 @@ impl LiveGlass {
         let mut drawn = vec![];
         for p in panes.iter_mut() {
             let (Some(look), Some((m, size))) = (bending(&p.at), p.px(&within, scale)) else { continue };
-            if only && p.edge.as_ref().is_some_and(|e| e.size == size) {
+            if only && p.edge.as_ref().is_some_and(|e| !e.dirty && e.size == size) {
                 continue;
             }
             if p.edge.as_ref().is_none_or(|e| e.size != size) {
@@ -508,26 +529,29 @@ impl LiveGlass {
                 };
                 sprite.SetSize(Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
                 sprite.SetBrush(&brush)?;
-                p.edge = Some(Edge { sprite, surface, size });
+                p.edge = Some(Edge { sprite, surface, size, dirty: true });
             }
-            let Some(e) = p.edge.as_ref() else { continue };
+            let was = was_of(p, desk.taken, frames, look);
+            let Some(e) = p.edge.as_mut() else { continue };
             let draw = e.surface.cast::<ICompositionDrawingSurfaceInterop>()?;
             unsafe {
                 let mut off = POINT::default();
                 let to: ID3D11Texture2D = draw.BeginDraw(None, &mut off)?;
-                let made = gpu.liquid_edge(desk, covered, &p.at, &was_of(p, desk.taken, &last[to_frame].2, look), &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
+                let made = gpu.liquid_edge(desk, covered, &p.at, &was, &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
                 draw.EndDraw()?;
                 made?;
+                e.dirty = false;
             }
             let (x, y) = ((m.left * scale).floor() as i32, (m.top * scale).floor() as i32);
             drawn.push(RECT { left: x, top: y, right: x + size.0 as i32 + 1, bottom: y + size.1 as i32 + 1 });
         }
         let mut bent = self.bent.borrow_mut();
+        // After a move the next capture includes new wallpaper inside the
+        // pane's bounds. Only ignore our own redraws once it has arrived.
+        bent.clear();
         if !only {
-            bent.clear();
+            bent.extend(drawn.iter().copied());
         }
-        bent.extend(drawn.iter().copied());
-        drop(bent);
         Ok(drawn)
     }
 
@@ -734,6 +758,9 @@ impl LiveGlass {
                 x.was.retain(|w| now.duration_since(w.0) < REMEMBERED);
                 x.was.push((now, x.at.r, x.at.rad));
             }
+            if let Some(edge) = x.edge.as_mut() {
+                edge.dirty = true;
+            }
             x.at = g.clone();
             self.unbent(x)?;
         }
@@ -762,6 +789,22 @@ impl Drop for LiveGlass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_during_a_reversal_can_include_either_rim() {
+        let born = Instant::now();
+        let at = |ms| born + Duration::from_millis(ms);
+        let small = rect(170.0, 64.0, 220.0, 32.0);
+        let big = rect(0.0, 48.0, 560.0, 48.0);
+        let was = [(at(80), small, 16.0), (at(95), big, 24.0)];
+        let seen = |ms| positions(&was, born, (small, 16.0), Some(at(ms))).map(|(r, _)| r).collect::<Vec<_>>();
+        assert_eq!(seen(50), [small]);
+        assert_eq!(seen(77), [small, big]);
+        assert_eq!(seen(88), [small, big, small]);
+        assert_eq!(seen(103), [big, small]);
+        assert_eq!(seen(111), [small]);
+        assert_eq!(positions(&was, at(60), (small, 16.0), Some(at(20))).count(), 0);
+    }
 
     #[test]
     fn corners_are_round_but_where_cut_off() {

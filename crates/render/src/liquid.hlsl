@@ -35,6 +35,8 @@ cbuffer Glass : register(b0) {
     // `clean`: what is drawn over the glass in the picture of it and can be seen through, lowest first: for each the
     // middle and half the size, its color (premultiplied), its corner radius.
     float4 shades[24];
+    float4 liveRows[3]; // the compositor's color matrix
+    float4 captured;    // previous pane relative to this one: center, half size
 };
 
 Texture2D sharp : register(t0); // what is behind
@@ -282,22 +284,20 @@ float dither(float2 at) {
 // (a picture of the desktop's window), and Deskboxes knows what it drew on it: without that, the glass shows
 // all it takes to bend its edge.
 
-// Over plain colors, as `glass`.
-float3 toned_flat(float3 c) {
-    float3 v = faced(c);
-    if (bleed.z > 0) {
-        float l = saturate(dot(saturate(v), LUMA));
-        l = bleed.w > 0.5 ? l : 1 - l;
-        v = lerp(v, toned(c, bleedTone.x, bleedTone.y, bleedTone.z), l * l * l * l * bleed.z);
-    }
-    v = saturate(v);
-    float4 w = float4(v, 1);
-    return tint.x > 0 ? lerp(v, saturate(float3(dot(tintR, w), dot(tintG, w), dot(tintB, w))), tint.x) : v;
+// Wallpaper newly under the glass gets the same color as the backdrop brush.
+float3 live_color(float3 c) {
+    float4 b = float4(c, 1);
+    float4 v = float4(dot(liveRows[0], b), dot(liveRows[1], b), dot(liveRows[2], b), 1);
+    return saturate(lerp(v.rgb, float3(dot(tintR, v), dot(tintG, v), dot(tintB, v)), tint.x));
 }
 
-// End the live edge before the innermost point it samples. The next frame
-// can then read those pixels without bending an already bent picture.
-static const float EDGE_END = 0.8;
+// The shallowest source of an inward ray is the minimum of depth - bent(depth).
+// Leave a pixel for bilinear filtering. Otherwise the source of a bright
+// reflection disappears behind the reflection itself as a pane grows.
+float live_depth(float pixel) {
+    float nearest = bend.y + abs(bend.x) - length(bend.xy);
+    return clamp(nearest - pixel, 0.5 * bend.y, 0.8 * bend.y);
+}
 
 // First: the glass without its edge, what is on it left out (alpha: how much of a place is known). Beside it
 // the wallpaper, as this glass would show it.
@@ -316,9 +316,9 @@ float4 clean(float4 at : SV_Position) : SV_Target {
         c = saturate((c - paint.rgb * there) / max(1 - paint.a * there, 0.1));
     }
     float known = 1 - on_it.r;
-    if (d > -EDGE_END * bend.y) {
+    if (d > -live_depth(shade.y)) {
         known *= d > 1.5 ? 1 - on_it.g : 0;
-        c = toned_flat(c);
+        c = live_color(c);
     }
     return float4(c * known, known);
 }
@@ -327,6 +327,12 @@ float4 clean(float4 at : SV_Position) : SV_Target {
 // a label or icon hides the source. Normalizing even a tiny contribution
 // from far away used to stretch a dark patch across the whole label.
 float4 seen(float2 p, float sigma) {
+    // Only bare wallpaper needs the backdrop blur. Blurring the whole
+    // capture a second time made a dark band as the search field grew.
+    float2 q = abs(p - captured.xy) - captured.zw + shade.y;
+    float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - shade.y;
+    float raw = smoothstep(-1, 1, d);
+    sigma = sqrt(sigma * sigma + raw * shade.x * shade.x);
     float4 c = behind4(p, sigma);
     // Use the neighborhood for coverage so gaps between letters don't sparkle.
     float4 near = behind4(p, max(sigma, bend.y * 0.4));
@@ -338,12 +344,11 @@ float4 seen(float2 p, float sigma) {
 float4 edge(float4 at : SV_Position) : SV_Target {
     float2 p = at.xy * place.xy + place.zw, n;
     float d = outside(p, n), depth = max(-d, 0);
-    float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.45, EDGE_END, depth / max(bend.y, 0.01)));
+    float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.40 * bend.y, live_depth(texels.z), depth));
     if (a <= 0) return 0;
     float in_ = bent(depth, bend.x, bend.y);
     float pressed = pressed_at(depth, in_);
-    // (`shade`, here: how much of what is around it is not blurred yet, as it was no glass in the picture.)
-    float4 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed + shade.x * shade.x));
+    float4 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed));
     if (bleedTone.w > 0 && d > -1) {
         c = lerp(c, seen(p + n * bent(depth, bend.z, bend.w), 2), bleedTone.w * smoothstep(-1, 0, d));
     }

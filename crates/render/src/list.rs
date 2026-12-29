@@ -1734,13 +1734,13 @@ impl Surface {
         self.live.borrow().as_ref().is_some_and(|g| g.bends())
     }
 
-    /// Whether some of it is of another size than its edge was bent for.
+    /// Whether a pane needs a new edge before the next capture.
     pub fn reshaped(&self) -> bool {
         self.live.borrow().as_ref().is_some_and(|g| g.reshaped())
     }
 
-    /// Bend the edges of its Glass, from a picture of the window it is in (`only`: those of another size than their
-    /// edge was bent for). Returns where it drew (px).
+    /// Bend Glass edges from the captured desktop. With `only`, redraw just
+    /// the panes that moved or changed. Returns where it drew (px).
     pub fn bend(&self, gpu: &Gpu, desk: &Desk, only: bool) -> R<Vec<RECT>> {
         let (live, shown) = (self.live.borrow(), self.shown.borrow());
         let (Some(g), Some((scale, list))) = (live.as_ref(), shown.as_ref()) else { return Ok(vec![]) };
@@ -2078,7 +2078,7 @@ mod tests {
         let glass = l.glasses();
         let over = l.over_glass(&glass);
         // Keep the tint and half faded layer. The shadow beneath the pane was cleared.
-        let shades = over.shades_on(glass[0].r);
+        let shades = over.shades_on(glass[0].r).unwrap();
         let seen: Vec<_> = shades.iter().map(|s| (s.r.left, s.rad, (s.color[3] * 100.0).round())).collect();
         assert_eq!(seen, [(20.0, 12.0, 10.0), (30.0, 14.0, 10.0)]);
         assert!(shades.iter().all(|s| (s.color[0] - s.color[3]).abs() < 0.01), "premultiplied");
