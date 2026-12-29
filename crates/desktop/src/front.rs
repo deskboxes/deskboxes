@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -76,7 +76,7 @@ impl Window {
             // (As large as the screen: the taskbar would take it for a full-screen app's and go away.)
             let _ = SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK, &windows::core::BOOL(1) as *const _ as *const _, 4);
-            SetWindowPos(hwnd, Some(if test { HWND_TOP } else { HWND_BOTTOM }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+            SetWindowPos(hwnd, Some(if test { HWND_TOP } else { HWND_BOTTOM }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)?;
             Ok(window)
         }
     }
@@ -87,6 +87,34 @@ const TRIES: u32 = 20;
 
 /// How long the first picture of a live wallpaper is waited for at most.
 const FIRST: Duration = Duration::from_millis(200);
+
+impl Window {
+    /// Under every window that can be seen, and just over the desktop. (A program can put its window at the bottom, or
+    /// show it again without bringing it to the front: that would be under the boxes.)
+    fn stay_low(&self) {
+        unsafe {
+            let desk = GetWindow(self.hwnd, GW_OWNER).unwrap_or_default();
+            let mut at = self.hwnd;
+            // (A thousand windows are more than anybody has.)
+            for _ in 0..1000 {
+                at = GetWindow(at, GW_HWNDNEXT).unwrap_or_default();
+                if at.is_invalid() || at == desk {
+                    return;
+                }
+                if !IsWindowVisible(at).as_bool() || IsIconic(at).as_bool() {
+                    continue;
+                }
+                let (r, mut cloaked) = (place(at), 0u32);
+                let _ = DwmGetWindowAttribute(at, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+                if cloaked == 0 && r.right - r.left >= 32 && r.bottom - r.top >= 32 {
+                    // (Without `NOOWNERZORDER` Windows does nothing: the desktop, whose window this is, would have to go along.)
+                    let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                    return;
+                }
+            }
+        }
+    }
+}
 
 /// Where a window is on the screen.
 fn place(h: HWND) -> RECT {
@@ -304,6 +332,9 @@ impl App {
         self.watching.seen = Some(crate::beat::now());
         unsafe {
             SetTimer(Some(self.msg_hwnd), T_WATCH, 1000, None);
+        }
+        if self.desktop_mode {
+            self.front.iter().chain(self.screens.iter().flat_map(|s| &s.front)).flat_map(|f| &f.window).for_each(Window::stay_low);
         }
         let hwnds: Vec<HWND> = (0..self.screens.len().max(1)).map(|k| if k == self.cur { self.hwnd } else { self.screens[k].hwnd }).collect();
         if !self.args.watched && hwnds.iter().all(|h| crate::seen::unseen(*h)) {
