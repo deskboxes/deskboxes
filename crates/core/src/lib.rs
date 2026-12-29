@@ -16,6 +16,7 @@ pub mod rules;
 pub mod screens;
 pub mod find;
 pub mod cal;
+pub mod deskstyle;
 pub mod fast;
 pub mod tasks;
 

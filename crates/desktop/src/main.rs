@@ -35,6 +35,7 @@ mod app;
 mod appearance;
 mod az;
 mod covers;
+mod deskstyle;
 mod device;
 mod draw;
 mod droptarget;

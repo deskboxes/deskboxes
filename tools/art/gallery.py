@@ -212,8 +212,8 @@ def clip(kind, light):
 
 # The box looks and tab styles offered on Settings' Default box looks page.
 LOOKS = ("afterglow", "grass")
-PRESETS = ["mica", "acrylic", "classic", "frosted", "ink", "paper"]
-TABS = ["windows", "underline"]
+PRESETS = ["mica", "acrylic", "liquid", "classic", "frosted", "ink", "paper"]
+TABS = ["windows", "underline", "glass"]
 
 
 def look(preset, light, tab_style=None):
@@ -225,6 +225,15 @@ def look(preset, light, tab_style=None):
         box["tabs"].append({"id": 212, "title": p.tr("Games"), "items": ["Steam"]})
         box["tabs"][0]["items"] = ["Report", "Budget", "Pitch"]
     return dict(wall=photo(LOOKS[int(light)]), boxes=[box], widgets=[], zoom=zoom, preset=preset, tab_style=tab_style or "windows", accent=BLUE[int(light)])
+
+
+def style(glass, light):
+    """The two desktop styles: a box, a widget and the search field in each."""
+    zoom = 1.22
+    box = p.box("Work", "Report Budget Pitch", 20, 20, 292, 200)
+    box["tabs"].append({"id": 212, "title": p.tr("Games"), "items": ["Steam"]})
+    side = {"id": 1, "kind": "weather", "size": "s", "rect": {"x": 336, "y": 20, "w": 164, "h": 164}, "opts": {"lat": "46.02", "lon": "7.75", "place": "Zermatt", "units": "c"}}
+    return dict(wall=photo(("peaks", "lagoon")[int(light)]), boxes=[box], widgets=[side], zoom=zoom, glass=glass, query="", accent=BLUE[int(light)], gallery=True, t=0.0, picture="")
 
 
 # What is behind the samples that follow the settings while they are changed (Settings.cpp,
@@ -263,7 +272,8 @@ if __name__ == "__main__":
     for light in [False, True]:
         frames = {"w_" + kind: scene(kind, light) for kind in KINDS if p.LANG == "en" or kind not in WORDLESS}
         frames |= {"look_" + preset: look(preset, light) for preset in PRESETS}
-        frames |= {"tab_" + style: look("mica", light, style) for style in TABS}
+        frames |= {"tab_" + tabs: look("liquid" if tabs == "glass" else "mica", light, tabs) for tabs in TABS}
+        frames |= {"style_windows": style(False, light), "style_glass": style(True, light)}
         p.render(light, frames)
         for key in frames:
             im = Image.open(p.OUT / (key + p.ending(light) + ".png"))

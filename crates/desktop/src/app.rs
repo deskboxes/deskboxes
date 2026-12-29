@@ -135,6 +135,8 @@ pub enum SettingsUndo {
     Search(Box<deskboxes_core::model::SearchSettings>),
     /// The default look applied to every box.
     AllLooks,
+    /// The desktop style: the settings from before (`deskstyle.rs`).
+    Style(Box<Settings>),
     /// A sorting rule (the layout's own undo, while it is the next one).
     Rule,
     /// Box looks: the settings from before.
@@ -159,6 +161,7 @@ pub fn undo_names(what: &str) -> Option<(S, S, S)> {
         "tab" => (S::UndoBarTab, S::UndoRemoveTab, S::RedoRemoveTab),
         "rule" => (S::UndoBarRule, S::UndoRemoveRule, S::RedoRemoveRule),
         "looks" => (S::UndoBarLooks, S::UndoLooks, S::RedoLooks),
+        crate::deskstyle::STEP => (S::UndoBarStyle, S::UndoStyle, S::RedoStyle),
         "page" => (S::UndoBarPage, S::UndoDeletePage, S::RedoDeletePage),
         "done" => (S::UndoBarDone, S::UndoClearDone, S::RedoClearDone),
         _ => return None,
@@ -287,7 +290,7 @@ pub fn header_of(b: &BoxModel) -> f32 {
 }
 /// The corner radius of box `b`.
 pub fn radius_of(b: &BoxModel) -> f32 {
-    b.look.radius.unwrap_or_else(radius).clamp(0.0, 20.0)
+    b.look.radius.unwrap_or_else(radius).clamp(0.0, deskboxes_core::model::BOX_RADIUS_MAX)
 }
 /// All boxes' corner radius.
 pub fn radius() -> f32 {
@@ -409,7 +412,7 @@ pub(crate) fn set_look_metrics(settings: &Settings) {
     TITLE_BITS.store(l.title_size.to_bits(), std::sync::atomic::Ordering::Relaxed);
     COMPACT.store(l.compact, std::sync::atomic::Ordering::Relaxed);
     HEADER_BITS.store(h.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    RADIUS_BITS.store(l.radius.clamp(0.0, 20.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    RADIUS_BITS.store(l.radius.clamp(0.0, deskboxes_core::model::BOX_RADIUS_MAX).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 pub const PAD: f32 = 6.0;
 pub const EDGE: f32 = 10.0;
@@ -1124,6 +1127,8 @@ pub struct App {
     /// The tab that was open before (`glasstabs.rs`).
     pub tab_from: usize,
     pub pressed: Option<crate::glasstabs::Press>,
+    /// The settings before and after the last change of the desktop style, for its step in the undo history.
+    pub style_steps: Option<(Box<Settings>, Box<Settings>)>,
     /// A roll animation is running.
     pub anim_roll: bool,
     /// The tooltip of the icon under the pointer: (icon, full name, Explorer's text, where, since).
@@ -2076,6 +2081,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         tab_anim: None,
         tab_from: 0,
         pressed: None,
+        style_steps: None,
         anim_roll: false,
         tip: None,
         tip_tf,
@@ -5700,7 +5706,7 @@ impl App {
                 "outlineAlpha": lk.outline.map_or(0.0, |(c, _)| c.a),
                 "schemeOk": s.look("scheme").is_empty() || self.pill_scheme_ok(),
                 "opacity": (lk.opacity as f64 * 100.0).round() / 100.0, "opacityDef": (self.pill_opacity_default() as f64 * 100.0).round() / 100.0,
-                "rest": num("rest", 1.0, 0.2, 1.0), "radius": lk.radius, "radiusDef": if self.pill_classic() { 20 } else { 4 }, "usualLine": lk.usual_line,
+                "rest": num("rest", 1.0, 0.2, 1.0), "radius": lk.radius, "radiusDef": if self.pill_classic() || self.pill_glass() { 20 } else { 4 }, "usualLine": lk.usual_line,
                 "material": s.surface().name(), "clear": num("clear", s.surface().usual_clear(), 0.0, 1.0), "clearDef": usual(s.surface()), "blur": lk.blur, "shadow": s.look("shadow") != "off",
                 "outline": s.look("outline"), "outlineColor": s.look("outlineColor"), "outlineW": num("outlineW", 1.0, 0.5, 4.0),
                 "outlineRgb": lk.outline.map(|(c, _)| hexc(c)).unwrap_or_default(),
@@ -5989,6 +5995,7 @@ impl App {
                     "color": p.color.map(|(r, g, b)| format!("#{r:02X}{g:02X}{b:02X}")).unwrap_or_default(),
                 })).collect::<Vec<_>>(),
             },
+            "deskStyle": self.desk_style_json(),
             "default": style(&self.settings.default_style),
             // What the sliders' "Reset to default" goes to.
             "defaults": {
@@ -6080,7 +6087,7 @@ impl App {
         }
     }
 
-    fn box_defaults_changed(&mut self, old: BoxStyle) {
+    pub fn box_defaults_changed(&mut self, old: BoxStyle) {
         self.save_settings_soon();
         if self.settings.widget_match_boxes {
             self.widget_redraw();
@@ -6395,6 +6402,16 @@ impl App {
                         self.settings.search.width = val.as_f64().unwrap_or(0.0).max(0.0) as f32;
                         self.settings.search.collapsed = false;
                     }
+                    // (Glass brings its material and shape, and gives them back.)
+                    "look.style" if (val.as_str() == Some("glass")) != self.pill_glass() => {
+                        self.set_desk_style("search", val);
+                        if !self.pill_glass() {
+                            self.settings.search.set_look("style", val);
+                            self.save_settings_soon();
+                            self.send_settings(false, None);
+                        }
+                        return;
+                    }
                     k if k.starts_with("look.") => {
                         self.settings.search.set_look(&k[5..], val);
                         self.ensure_backdrops();
@@ -6474,6 +6491,7 @@ impl App {
                     self.send_settings(false, None);
                 }
             }
+            ("menu", "design") if val.as_str() == Some("liquid") => self.set_desk_style("menus", &json!("glass")),
             ("menu", k) => {
                 let before = (k == "reset").then(|| self.settings.menu.clone());
                 if self.settings.menu.apply(k, &val) {
@@ -6484,7 +6502,7 @@ impl App {
                     self.settings_sent = self.settings_sig();
                     // (A slider's steps are not echoed: the page shows them already. A preset or a
                     // color changes what the others come to, which the page has from here.)
-                    if !matches!(k, "radius" | "itemRadius" | "borderW" | "itemHeight" | "padding" | "fontSize" | "opacity") {
+                    if !matches!(k, "radius" | "itemRadius" | "borderW" | "itemHeight" | "padding" | "fontSize" | "opacity" | "clear") {
                         self.send_settings(false, None);
                     }
                 }
@@ -6648,6 +6666,7 @@ impl App {
                 self.save_settings_soon();
                 self.invalidate();
             }
+            ("style", k) => self.set_desk_style(k, val),
             ("look", "preset" | "reset") => {
                 let old = self.settings.default_style.clone();
                 if key == "reset" {
@@ -6671,7 +6690,7 @@ impl App {
                     "band" => lk.band = val.as_f64().unwrap_or(0.22).clamp(0.0, 1.0) as f32,
                     "compact" => lk.compact = val.as_bool().unwrap_or(false),
                     "titleSize" => lk.title_size = val.as_f64().unwrap_or(12.0).clamp(9.0, 24.0) as f32,
-                    "radius" => lk.radius = val.as_f64().unwrap_or(8.0).clamp(0.0, 20.0) as f32,
+                    "radius" => lk.radius = (val.as_f64().unwrap_or(8.0) as f32).clamp(0.0, deskboxes_core::model::BOX_RADIUS_MAX),
                     "titlesHover" => lk.titles_on_hover = val.as_bool().unwrap_or(false),
                     "scrollHover" => lk.scroll_on_hover = val.as_bool().unwrap_or(false),
                     "titleFont" => lk.title_font = val.as_str().unwrap_or("").to_string(),
@@ -8078,6 +8097,13 @@ impl App {
                     self.send_settings(false, None);
                 }
             }
+            SettingsUndo::Style(s) => {
+                if self.hist.next_label(true) == Some(crate::deskstyle::STEP) && self.style_steps.is_some() {
+                    self.undo();
+                } else {
+                    self.style_from(&s);
+                }
+            }
             SettingsUndo::Rule => {
                 if self.hist.next_label(true) == Some("rule") {
                     self.undo();
@@ -8121,16 +8147,29 @@ impl App {
 
     pub fn undo(&mut self) {
         self.undo_bar_go();
+        let style = self.hist.next_label(true) == Some(crate::deskstyle::STEP);
         match self.hist.undo(&mut self.layout) {
-            Some(Step::Layout) => self.layout_restored(),
+            Some(Step::Layout) => {
+                self.layout_restored();
+                // (What the layout has goes with the settings from then.)
+                if let Some((before, _)) = self.style_steps.clone().filter(|_| style) {
+                    self.style_from(&before);
+                }
+            }
             Some(Step::Files(s)) => self.run_file_step(s, true),
             None => {}
         }
     }
 
     fn redo(&mut self) {
+        let style = self.hist.next_label(false) == Some(crate::deskstyle::STEP);
         match self.hist.redo(&mut self.layout) {
-            Some(Step::Layout) => self.layout_restored(),
+            Some(Step::Layout) => {
+                self.layout_restored();
+                if let Some((_, after)) = self.style_steps.clone().filter(|_| style) {
+                    self.style_from(&after);
+                }
+            }
             Some(Step::Files(s)) => self.run_file_step(s, false),
             None => {}
         }

@@ -2912,6 +2912,7 @@ impl App {
                 self.save_settings_soon();
                 self.widget_redraw();
             }
+            "theme" => self.widget_own_style(id, &s),
             "matchBoxes" => {
                 self.settings.widget_match_boxes = s == "1";
                 crate::app::set_look_metrics(&self.settings);

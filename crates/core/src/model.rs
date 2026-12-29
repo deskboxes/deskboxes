@@ -553,7 +553,7 @@ impl BoxLook {
             "compact" => self.compact = on(all.compact),
             "titleFont" => self.title_font = word(&all.title_font),
             "titleWeight" => self.title_weight = word(&all.title_weight),
-            "radius" => self.radius = num(0.0, 20.0, all.radius),
+            "radius" => self.radius = num(0.0, BOX_RADIUS_MAX, all.radius),
             "outline" => self.outline = word(&all.outline),
             "outlineW" => self.outline_w = num(0.5, 4.0, all.outline_w),
             "titleButtons" => self.title_buttons = on(all.title_buttons),
@@ -1230,6 +1230,10 @@ pub struct Layout {
 
 pub const LAYOUT_SCHEMA: u32 = 1;
 
+fn is_usual<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1287,6 +1291,9 @@ pub struct Settings {
     pub widget_defaults: Option<WidgetDefaults>,
     /// The style of the widgets that have none of their own: "" as Windows' own, "glass".
     pub widget_theme: String,
+    /// How boxes, widgets, the search field and the menus looked before they became glass (`deskstyle.rs`).
+    #[serde(default, skip_serializing_if = "is_usual")]
+    pub before_glass: crate::deskstyle::BeforeGlass,
     /// The calendar widgets' events and holidays.
     pub calendar: CalendarSettings,
     /// Where the weather and stock widgets get what they show.
@@ -1713,6 +1720,7 @@ impl Default for Settings {
             widget_icons: String::new(),
             widget_defaults: None,
             widget_theme: String::new(),
+            before_glass: Default::default(),
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
             github_token: String::new(),
@@ -2214,7 +2222,7 @@ pub fn material(name: &str) -> Option<(f32, f32)> {
 pub const LOOK_PRESETS: &[LookPreset] = &[
     LookPreset { id: "mica", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: MICA.0, blur: MICA.1 },
     LookPreset { id: "acrylic", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: ACRYLIC.0, blur: ACRYLIC.1 },
-    LookPreset { id: "liquid", title_bar: TitleBarStyle::Page, band: 0.22, radius: 20.0, outline: "", outline_w: 1.0, color: None, opacity: LIQUID.0, blur: LIQUID.1 },
+    LookPreset { id: "liquid", title_bar: TitleBarStyle::Page, band: 0.22, radius: crate::deskstyle::GLASS_RADIUS, outline: "", outline_w: 1.0, color: None, opacity: LIQUID.0, blur: LIQUID.1 },
     LookPreset { id: "classic", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.60, blur: 60.0 },
     LookPreset { id: "frosted", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.45, blur: 45.0 },
     LookPreset { id: "ink", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: Some((0x15, 0x16, 0x1B)), opacity: 0.95, blur: 60.0 },
@@ -2389,12 +2397,15 @@ mod right_click_tests {
     }
 }
 
+/// How round a box's corners can be.
+pub const BOX_RADIUS_MAX: f32 = 24.0;
+
 /// Tabs in box titles.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabSettings {
     /// "windows" (as WinUI's TabView: the open tab is a part of the page) or "underline" (as its
-    /// SelectorBar: a short line under it).
+    /// SelectorBar: a short line under it) or "glass" (a pill on a track).
     pub style: String,
     /// The tabs share the whole title, instead of being as wide as their names.
     pub fill: bool,

@@ -59,7 +59,7 @@ impl Settings {
         self.default_style.tidy();
         within(&mut self.look.band, 0.0, 1.0, d.look.band);
         within(&mut self.look.title_size, 9.0, 24.0, d.look.title_size);
-        within(&mut self.look.radius, 0.0, 20.0, d.look.radius);
+        within(&mut self.look.radius, 0.0, crate::model::BOX_RADIUS_MAX, d.look.radius);
         within(&mut self.look.outline_w, 0.5, 4.0, d.look.outline_w);
         within(&mut self.icons.tint_strength, 0.0, 1.0, d.icons.tint_strength);
         within(&mut self.icons.blend_strength, 0.0, 1.0, d.icons.blend_strength);
@@ -90,6 +90,7 @@ impl crate::menulook::MenuLook {
         within(&mut self.padding, 0.0, 12.0, d.padding);
         within(&mut self.font_size, 10.0, 22.0, d.font_size);
         within(&mut self.opacity, 0.2, 1.0, d.opacity);
+        within(&mut self.clear, 0.0, 1.0, d.clear);
     }
 }
 

@@ -108,6 +108,19 @@ impl App {
                 self.liquid.forget();
                 crate::app::set_art_accent(f["accent"].as_u64().unwrap_or(0x60CDFF) as u32);
             }
+            // The desktop style: all of it glass, or as it comes.
+            if let Some(on) = f["glass"].as_bool() {
+                for (part, _) in deskboxes_core::deskstyle::PARTS {
+                    self.settings.set_glass(part, on);
+                }
+                for b in &mut self.layout.boxes {
+                    b.style = self.settings.default_style.clone();
+                }
+                self.apply_look();
+                self.backdrops.clear();
+                self.liquid.forget();
+                crate::app::set_art_accent(f["accent"].as_u64().unwrap_or(0x60CDFF) as u32);
+            }
             self.grid.cell_w = 80.;
             self.grid.cell_h = 94.;
             self.icon_dip = 48.;
