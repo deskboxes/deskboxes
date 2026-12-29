@@ -95,6 +95,18 @@ impl App {
         let Some(mut w) = self.widget_by_id(id).cloned() else { return };
         let was = w.opts.clone();
         deskstyle::widget_own(&mut w, style, self.settings.is_glass(Part::Widgets));
+        self.widget_new_opts(id, &was, &w);
+    }
+
+    /// Weather widget `id` in one of its looks ("" as all widgets, "windows", "real", "glass", "each").
+    pub fn weather_own_style(&mut self, id: u32, style: &str) {
+        let Some(mut w) = self.widget_by_id(id).cloned() else { return };
+        let was = w.opts.clone();
+        deskstyle::weather_own(&mut w, style, self.settings.is_glass(Part::Widgets));
+        self.widget_new_opts(id, &was, &w);
+    }
+
+    fn widget_new_opts(&mut self, id: u32, was: &std::collections::BTreeMap<String, String>, w: &deskboxes_core::Widget) {
         let keys: std::collections::BTreeSet<&String> = was.keys().chain(w.opts.keys()).collect();
         let set: Vec<(&str, &str)> = keys.into_iter().map(|k| (k.as_str(), w.opt(k))).collect();
         self.widget_set_opts(id, &set);

@@ -2050,7 +2050,6 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wDetailMore", s("Wind, humidity, sun", "Wiatr, wilgotność, słońce")),
         ("wSky", s("Weather colors", "Kolory pogody")),
         ("wSkyDesc", s("The background color depends on the weather", "Kolor tła zależy od pogody")),
-        ("wWxLook", s("Weather look", "Wygląd pogody")),
         ("wWxReal", s("Realistic", "Realistyczny")),
         ("wWxEach", s("Choose for each weather", "Wybierz dla każdej pogody")),
         ("wWx_lookClear", s("Clear", "Bezchmurnie")),

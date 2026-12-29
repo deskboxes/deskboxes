@@ -1965,6 +1965,9 @@ namespace dbx
             }
 
             x += Section(Str(L"pageLook"));
+            auto toneCard = [&]() {
+                return Card(L"&#xE790;", Str(L"widgetTone"), L"", Combo(p + L"Tone", opt(L"tone"), { { L"", Str(L"widgetToneAll") }, { L"clear", Str(L"widgetToneClear") }, { L"dark", Str(L"winThemeDark") }, { L"light", Str(L"winThemeLight") }, { L"auto", Str(L"widgetToneAuto") } }));
+            };
             // How it looks: its size, its own options, and (a photo frame's frame is its
             // background) a background as a box has, its color, transparency and blur under it.
             x += Card(L"&#xE740;", Str(L"wSize"), L"", Combo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
@@ -1988,16 +1991,23 @@ namespace dbx
             }
             else if (kind == L"weather")
             {
-                const std::wstring look = opt(L"look");
-                auto head = Card(L"&#xE753;", Str(L"wWxLook"), L"", Combo(p + L"WxLook", look, { { L"", Str(L"colorAuto") }, { L"real", Str(L"wWxReal") }, { L"each", Str(L"wWxEach") } }));
+                // One choice for all of how it looks: as the other widgets, Microsoft's card, a realistic sky, glass, or
+                // each weather by itself. Under it only what does something there.
+                const std::wstring style = onGlass ? std::wstring(opt(L"theme")) : each ? L"each" : !opt(L"look").empty() ? std::wstring(opt(L"look")) : std::wstring(opt(L"theme"));
+                Need ground(!background, NeedOn(L"wBg"));
+                auto head = Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"WxStyle", style, { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"real", Str(L"wWxReal") }, { L"glass", Str(L"style_glass") }, { L"each", Str(L"wWxEach") } }));
                 std::wstring picks;
-                if (each || g.indexing)
+                if ((each && !onGlass) || g.indexing)
                     for (size_t i = 0; i < std::size(kWeathers); i++)
                         picks += Card(WeatherIcon(i), Str((std::wstring(L"wWx_") + kWeathers[i]).c_str()), L"", Combo(p + kWeathers[i], opt(kWeathers[i]), { { L"", Str(L"colorAuto") }, { L"real", Str(L"wWxReal") } }));
-                // (Of the realistic sky only.)
+                if (onGlass || g.indexing) picks += toneCard();
                 {
-                    Need need(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
-                    Need drawn(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
+                    // (Clear glass has no sky behind it.)
+                    Need tone(clearGlass, NeedNot(L"widgetTone", Str(L"widgetToneClear")));
+                    picks += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
+                }
+                if ((skies && !onGlass) || g.indexing)
+                {
                     picks += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
                                   Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid", { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
                     picks += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
@@ -2103,12 +2113,14 @@ namespace dbx
                         x += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"), Toggle(p + L"ArtAccent", flag(L"artaccent", true)));
                     }
             }
+            // (The weather's is with its own looks.)
+            if (kind != L"weather")
             {
                 // (Without a background there is no glass.)
                 Need need(!background, NeedOn(L"wBg"));
                 x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"Theme", opt(L"theme"), { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
                 Need glassy(!onGlass, NeedPick(L"lookStyle", Str(L"style_glass")));
-                x += Card(L"&#xE790;", Str(L"widgetTone"), L"", Combo(p + L"Tone", opt(L"tone"), { { L"", Str(L"widgetToneAll") }, { L"clear", Str(L"widgetToneClear") }, { L"dark", Str(L"winThemeDark") }, { L"light", Str(L"winThemeLight") }, { L"auto", Str(L"widgetToneAuto") } }));
+                x += toneCard();
             }
             if (!photos)
             {
@@ -2118,13 +2130,7 @@ namespace dbx
                 {
                     Need need(!background, NeedOn(L"wBg"));
                     if (!sticky) surface += corners();
-                    // (Clear glass has no sky behind it.)
-                    const bool noSky = kind == L"weather" && clearGlass && !skies;
-                    if (kind == L"weather")
-                    {
-                        Need tone(noSky, NeedNot(L"widgetTone", Str(L"widgetToneClear")));
-                        surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
-                    }
+                    const bool noSky = kind == L"weather" && clearGlass;
                     // (Its color shows where no sky is over it. A cover is over it only while there is one: what the
                     // widget is without can be chosen all the same.)
                     bool cover = false;
@@ -2151,22 +2157,24 @@ namespace dbx
                     }
                     // (A card on the sidebar is made of nothing: only a color shows there.)
                     const bool onSide = flag(L"onSide", false);
-                    if (flag(L"canBlur", true))
+                    // (Microsoft's weather card is one color, with nothing behind it.)
+                    const bool solid = kind == L"weather" && flag(L"sky", true) && (!skies || onGlass) && !noSky;
+                    // (Under the weather's colors nothing of the glass can be seen.)
+                    const bool under = onGlass && solid && !g.indexing;
+                    if (flag(L"canBlur", true) && !under)
                     {
                         Need need2(!colorNeeds.empty() || onSide, onSide ? Str(L"wOnSide") : colorNeeds);
                         surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true, cover ? L"wMediaIdle" : L"materialDesc");
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
-                    // (Microsoft's weather card is one color, with nothing behind it.)
-                    const bool solid = kind == L"weather" && flag(L"sky", true) && !skies && !noSky;
                     const bool numbers = !solid && !onSide && (cover || !flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
                     if (!numbers && !solid)
                     {
                         Need need3(onSide, Str(L"wOnSide"));
                         surface += ClearCard(p + L"Clear", o);
                     }
-                    surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
+                    if (!under) surface += StyleCards(p, panelStyle, g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedObject(L"default", JsonObject()),
                                           true, numbers && flag(L"canBlur", true), colorNeeds, numbers, cover ? Str(L"wMediaIdle") : std::wstring());
                 }
                 x += WithOptions(std::move(header), std::move(surface));
@@ -6958,7 +6966,7 @@ namespace dbx
                                       P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" }, P{ L"Theme", L"theme" }, P{ L"Tone", L"opt.tone" },
                                       P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
-            OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });
+            OnCombo(root, p + L"WxStyle", [id](std::wstring v) { Send(L"widget", id, L"wxstyle", JsonValue::CreateStringValue(v)); });
             for (const wchar_t* k : kWeathers)
                 OnCombo(root, p + k, [id, key = std::wstring(L"opt.") + k](std::wstring v) { Send(L"widget", id, key.c_str(), JsonValue::CreateStringValue(v)); });
             for (auto [name, key] : { P{ L"Text", L"opt.text" }, P{ L"Accent", L"opt.accent" }, P{ L"IconColor", L"opt.iconcolor" }, P{ L"CpuColor", L"opt.cpucolor" }, P{ L"GpuColor", L"opt.gpucolor" }, P{ L"MemColor", L"opt.memcolor" }, P{ L"DiskColor", L"opt.diskcolor" }, P{ L"NetColor", L"opt.netcolor" } })

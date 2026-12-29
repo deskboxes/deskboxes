@@ -54,7 +54,7 @@ fn read(look: &Look, c: Color) -> Color {
 
 /// Whether the weather lies on the color of its sky, not on glass.
 pub fn sky_colored(w: &Widget) -> bool {
-    w.kind == "weather" && on(w, "sky", true) && is_glass(w) && bg_of(w) != Bg::None && tone_of(w) != Tone::Clear && gfx::hex(w.opt("color")).is_none()
+    w.kind == "weather" && weather::colors(w) && is_glass(w) && bg_of(w) != Bg::None && tone_of(w) != Tone::Clear && gfx::hex(w.opt("color")).is_none()
 }
 
 /// The sky, its top and its bottom.

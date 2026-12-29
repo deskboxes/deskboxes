@@ -22,8 +22,8 @@ use deskboxes_i18n::Lang;
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 
 pub(super) fn colors(w: &Widget) -> bool {
-    // (In the style "Glass" it is glass, as all of them, until chosen otherwise.)
-    on(w, "sky", !super::is_glass(w))
+    // (Clear glass has none.)
+    on(w, "sky", !super::is_glass(w) || super::tone_of(w) != super::Tone::Clear)
 }
 
 /// Which weathers have the realistic look where each is picked (option "look" = "each"), in `Sky`'s order.
@@ -280,7 +280,7 @@ impl App {
 
     /// Whether the weather moves: its effects on, it on glass, a place chosen, motion allowed.
     pub(super) fn weather_lives(&self, w: &Widget) -> bool {
-        w.kind == "weather" && bg_of(w) != Bg::None && self.moves(w) && self.weather_of(w).0.is_some()
+        w.kind == "weather" && !super::is_glass(w) && bg_of(w) != Bg::None && self.moves(w) && self.weather_of(w).0.is_some()
             // (Microsoft's plays while it is pointed at. The effects are the realistic sky's.)
             && (self.weather_real(w) && on(w, "effects", true) || colors(w) && self.wid.hover.current.is_some_and(|(id, _)| id == w.id) && self.weather_art_moves(w))
     }

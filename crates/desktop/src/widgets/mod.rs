@@ -799,8 +799,8 @@ impl App {
             }
             Bg::None => (auto, false, 0.0, 0.0),
         } };
-        // (As Microsoft's it is a widget as any other.)
-        let real = w.kind == "weather" && self.weather_real(w);
+        // (As Microsoft's it is a widget as any other. On glass it has neither look.)
+        let real = w.kind == "weather" && !is_glass(w) && self.weather_real(w);
         let weather = real && bg != Bg::None && self.weather_of(w).0.is_some();
         // (Without a place there is no sky yet: glass, as every other empty widget.)
         let sky = real && bg != Bg::None && weather::colors(w) && weather::key_of(w).is_some();
@@ -3002,6 +3002,7 @@ impl App {
                 self.settings.widget_match_boxes = s == "1";
                 crate::app::set_look_metrics(&self.settings);
                 self.save_settings_soon();
+            "wxstyle" => self.weather_own_style(id, &s),
                 self.widget_redraw();
                 if self.multi_screen() {
                     self.for_each_screen(|a| a.ensure_backdrops());

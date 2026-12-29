@@ -209,9 +209,56 @@ pub fn widget_own(w: &mut Widget, style: &str, all_glass: bool) {
     }
 }
 
+/// Weather widget `w` in one of its looks: "glass", a realistic sky ("real"), that for some weathers ("each"), Microsoft's
+/// card ("windows"), or "" as all widgets. What it is made of stays, but where it becomes glass or no longer is.
+pub fn weather_own(w: &mut Widget, look: &str, all_glass: bool) {
+    let of = |theme: &str| theme == "glass" || theme.is_empty() && all_glass;
+    let theme = match look {
+        "real" | "each" | "windows" => "windows",
+        "glass" => "glass",
+        _ => "",
+    };
+    if of(w.opt("theme")) != of(theme) {
+        widget_own(w, theme, all_glass);
+    } else if theme.is_empty() {
+        w.opts.remove("theme");
+    } else {
+        w.opts.insert("theme".into(), theme.into());
+    }
+    match look {
+        "real" | "each" => drop(w.opts.insert("look".into(), look.into())),
+        // (Glass has no such looks: the one it had is there again after it.)
+        "glass" => {}
+        _ => drop(w.opts.remove("look")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weather_has_one_look() {
+        let mut w = Widget { kind: "weather".into(), ..Default::default() };
+        let is = |w: &Widget| (w.opt("theme").to_string(), w.opt("look").to_string(), w.opt("material").to_string());
+        weather_own(&mut w, "real", false);
+        assert_eq!(is(&w), ("windows".into(), "real".into(), "".into()));
+        weather_own(&mut w, "glass", false);
+        assert_eq!(is(&w), ("glass".into(), "real".into(), "liquid".into()));
+        weather_own(&mut w, "windows", false);
+        assert_eq!(is(&w), ("windows".into(), "".into(), "".into()));
+        // (The user's own background stays when only the sky changes.)
+        w.opts.insert("bg".into(), "glass".into());
+        w.opts.insert("material".into(), "acrylic".into());
+        weather_own(&mut w, "each", false);
+        assert_eq!(is(&w), ("windows".into(), "each".into(), "acrylic".into()));
+        // Where all widgets are glass, a realistic one has to be told not to be.
+        let mut w = Widget { kind: "weather".into(), ..Default::default() };
+        weather_own(&mut w, "real", true);
+        assert_eq!((w.opt("theme"), w.opt("look")), ("windows", "real"));
+        weather_own(&mut w, "", true);
+        assert_eq!((w.opt("theme"), w.opt("look")), ("", ""));
+    }
 
     #[test]
     fn glass_and_back_is_what_it_was() {

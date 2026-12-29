@@ -141,14 +141,15 @@ def on_glass(kind, base, key, value, sizes):
         return NO if key in ("date", "numbers") else ALL if key == "font" else sizes
     if kind == "calendar" and key == "red":
         return L
+    if kind == "weather" and key.startswith("look"):
+        return NO   # (Settings has one choice for all: glass has no realistic sky.)
     if kind == "weather" and not dark:
-        real = base.get("look") == "real"
-        if key == "units" or key in ("effects", "textstyle") or key == "sky" and not real:
+        if key in ("units", "effects", "textstyle", "sky"):
             return NO
         if key == "detail":
             return ML
-        if not real and "sky" not in base and key in ("color", "opacity", "blur", "material"):
-            return ALL
+        if "sky" not in base and key in ("color", "opacity", "blur", "material"):
+            return ALL if key != "opacity" or base.get("material") == "custom" else NO
     if kind == "media" and not dark:
         if key in ("artaccent", "artstrength", "artblur") and base.get("artbackdrop", "") == "" or (key, value) == ("artbackdrop", "glass"):
             return NO
