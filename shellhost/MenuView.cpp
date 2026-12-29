@@ -1206,6 +1206,8 @@ namespace dbx
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer openCheck{ nullptr };
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer seenCheck{ nullptr };
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer layoutCheck{ nullptr };
+        winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer outside{ nullptr };  // see LookOutside
+        bool fading = false;    // Glass: what is still seen of it fades out
         int unseen = 0;         // seenCheck ticks that found nothing of it on a screen
         bool closed = false;    // its Closed came
         bool chosen = false;    // an entry was picked (closing)
@@ -1228,6 +1230,7 @@ namespace dbx
     // `done` never came, the host thought a menu was still open and parked every later "show"
     // until the process was replaced (menus dead after turning Deskboxes off and on; 2026-11-23).
     static void DropGlass(View& v);
+    static bool FadeGlass(std::shared_ptr<View> const& v, std::function<void()> then);
     static void AbortView(std::shared_ptr<View> const& v, const wchar_t* why)
     {
         if (!v || v->aborted || v->opened) return;
@@ -1295,6 +1298,50 @@ namespace dbx
             if (auto f = v->finish) Guarded(L"menu view: closing it", [&] { f(*v); });
         });
         v->closeCheck.Start();
+    }
+
+    // Neither the mouse hook nor the news of another window in front comes every time (on one PC a menu stayed for
+    // as long as only other apps were clicked). So as long as a menu is open it is looked at, too: a button
+    // that went down outside it, another app in front.
+    static void OnMouseButton(WPARAM w, POINT pt, void* over);
+    static void DismissSoon();
+    static void LookOutside(std::shared_ptr<View> const& v)
+    {
+        static constexpr struct { int key; WPARAM msg; } kButtons[] = { { VK_LBUTTON, WM_LBUTTONDOWN }, { VK_RBUTTON, WM_RBUTTONDOWN }, { VK_MBUTTON, WM_MBUTTONDOWN } };
+        // (What is down as it opens is what opened it.)
+        struct Seen { bool down[3]{}; HWND front = nullptr; } s;
+        for (int i = 0; i < 3; i++) s.down[i] = GetAsyncKeyState(kButtons[i].key) < 0;
+        s.front = GetForegroundWindow();
+        v->outside = v->window.DispatcherQueue().CreateTimer();
+        v->outside.Interval(std::chrono::milliseconds(30));
+        v->outside.IsRepeating(true);
+        v->outside.Tick([wv = std::weak_ptr<View>(v), s](auto&& t, auto&&) mutable
+        {
+            auto v = wv.lock();
+            if (!v || v->closed || v->aborted || v != g_view) { t.Stop(); return; }
+            for (int i = 0; i < 3; i++)
+            {
+                const bool down = GetAsyncKeyState(kButtons[i].key) < 0;
+                if (std::exchange(s.down[i], down) || !down) continue;
+                POINT pt{};
+                GetCursorPos(&pt);
+                if (!IsOurs(WindowFromPoint(pt)))
+                {
+                    Log(L"menu view: a button went down outside; closed without the hook");
+                    OnMouseButton(kButtons[i].msg, pt, nullptr);
+                    return;
+                }
+            }
+            HWND front = GetForegroundWindow();
+            if (front && front != s.front && !IsOurs(front))
+            {
+                Log(L"menu view: another app came to the front; closed without being told");
+                DismissSoon();
+            }
+            // (Ours came to the front after it opened: the one that was there before counts again.)
+            if (front && IsOurs(front)) s.front = nullptr;
+        });
+        v->outside.Start();
     }
 
     static void DismissSoon()
@@ -1480,7 +1527,7 @@ namespace dbx
         auto v = std::exchange(g_view, nullptr);
         if (!v) return;
         v->aborted = true;
-        for (auto const& t : { v->openCheck, v->seenCheck, v->layoutCheck, v->closeCheck })
+        for (auto const& t : { v->openCheck, v->seenCheck, v->layoutCheck, v->closeCheck, v->outside })
             if (t) t.Stop();
     }
 
@@ -1910,12 +1957,65 @@ namespace dbx
         v.glass->Drop(0);
     }
 
+    // What is still on the screen of a closed menu fades out, as macOS' do: gone after 0.2 s, more than half of that
+    // in the first 0.05. Clicks go through it. `then`: it is gone. False: it can't fade.
+    static bool FadeGlass(std::shared_ptr<View> const& v, std::function<void()> then)
+    {
+        struct Fade
+        {
+            std::vector<HWND> of;
+            winrt::event_token frame{};
+            double t0 = 0;
+        };
+        auto f = std::make_shared<Fade>();
+        for (auto const& l : v->glass->levels)
+        {
+            const POINT mid{ (l->px.left + l->px.right) / 2, (l->px.top + l->px.bottom) / 2 };
+            struct Find { POINT at; HWND host; std::vector<HWND>& of; } find{ mid, v->hwnd, f->of };
+            EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM lp) -> BOOL
+            {
+                auto& f = *reinterpret_cast<Find*>(lp);
+                wchar_t cls[64]{};
+                GetClassNameW(h, cls, 64);
+                RECT r{};
+                if (h != f.host && IsWindowVisible(h) && wcsstr(cls, L"PopupWindowSiteBridge") && GetWindowRect(h, &r) && PtInRect(&r, f.at) &&
+                    std::find(f.of.begin(), f.of.end(), h) == f.of.end()) f.of.push_back(h);
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&find));
+        }
+        if (f->of.empty()) return false;
+        for (HWND h : f->of)
+        {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+            if (!SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)) return false;
+        }
+        f->t0 = NowMs();
+        f->frame = mux::Media::CompositionTarget::Rendering([f, v, then](auto&&, auto&&)
+        {
+            const double left = 1 - (NowMs() - f->t0) / 200;
+            // (Another menu is open: this one is not to lie over it.)
+            if (left > 0 && (!g_view || g_view == v))
+            {
+                for (HWND h : f->of) SetLayeredWindowAttributes(h, 0, (BYTE)std::lround(255 * left * left), LWA_ALPHA);
+                return;
+            }
+            for (HWND h : f->of) SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+            mux::Media::CompositionTarget::Rendering(f->frame);
+            Guarded(L"glass menu: closing it", [&] { DropGlass(*v); });
+            then();
+        });
+        return true;
+    }
+
     static void CloseGlass(std::shared_ptr<View> const& v)
     {
         auto end = [v]
         {
             if (v->closed) return;
-            Guarded(L"glass menu: closing it", [&] { DropGlass(*v); });
+            // (A right-click elsewhere: the menu it asks for takes this one's place at once.)
+            v->fading = !v->quick && !v->classic && winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
+            if (!v->fading) Guarded(L"glass menu: closing it", [&] { DropGlass(*v); });
+            else if (v->glass->wait) v->glass->wait.Stop();
             if (auto f = v->finish) Guarded(L"menu view: closing it", [&] { f(*v); });
         };
         if (!v->chosen) end();
@@ -2248,7 +2348,7 @@ namespace dbx
             auto v = wv.lock();
             if (!v || v->aborted || v->closed) return;
             v->closed = true;
-            for (auto const& t : { v->openCheck, v->seenCheck, v->layoutCheck, v->closeCheck })
+            for (auto const& t : { v->openCheck, v->seenCheck, v->layoutCheck, v->closeCheck, v->outside })
                 if (t) t.Stop();
             WatchDismiss(false);
             // (Ours keeps the foreground when the window goes: a classic menu must have it.)
@@ -2266,7 +2366,7 @@ namespace dbx
                 try { mux::Input::AccessKeyManager::ExitDisplayMode(); }
                 catch (winrt::hresult_error const& e) { Log(L"KeyTips: ExitDisplayMode failed 0x%08X", (unsigned)e.code().value); }
             }
-            v->window.DispatcherQueue().TryEnqueue([v]
+            auto down = [v]
             {
                 // Tear the view down: the window, the flyout and its commands, the shell objects.
                 Guarded(L"closing menu window", [&] { if (v->window) v->window.Close(); });
@@ -2312,7 +2412,9 @@ namespace dbx
                     });
                     return;
                 }
-            });
+            };
+            // (One of Glass goes once it has faded out: it is closed for all others now.)
+            if (!v->fading || !FadeGlass(v, down)) v->window.DispatcherQueue().TryEnqueue(down);
             if (done && !v->classic) done(id);
         };
         v->flyout.Closed([wv](auto&&, auto&&)
@@ -2369,6 +2471,7 @@ namespace dbx
         v->window.Activate();
         SetForegroundWindow(v->hwnd);
         WatchDismiss(true);
+        LookOutside(v);
         // Not open 2 s after this (the model is built already, so it only has to draw): give up
         // on it, so the next right-click gets a menu. Counted in ticks of this thread, not by the
         // clock: one busy drawing it for that long (a slow PC, cold) is not one that failed.

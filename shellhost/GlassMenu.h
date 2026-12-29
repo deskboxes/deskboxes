@@ -12,6 +12,7 @@ struct GlassRow
 
     muxc::Button el{ nullptr };
     muxc::Border mark{ nullptr };
+    muxc::Border glow{ nullptr };                // light on the mark, where the pointer is
     std::vector<muxc::TextBlock> words;          // its text, its shortcut
     std::vector<mux::Shapes::Path> signs;        // its check mark, its chevron
     muxc::Viewbox picture{ nullptr };
@@ -88,10 +89,33 @@ static void MarkRow(GlassRow& r, GlassMeasures const& m, bool on)
     if (!r.mark) return;
     auto ink = on ? m.on : r.enabled ? m.text : m.off;
     r.mark.Background(on ? m.mark : nullptr);
+    if (!on) r.glow.Opacity(0);
     for (size_t i = 0; i < r.words.size(); i++) r.words[i].Foreground(i == 0 || on ? ink : r.enabled ? m.sub : m.off);
     for (auto& s : r.signs) s.Stroke(ink);
     if (r.picture)
         if (auto i = r.picture.Child().try_as<muxc::IconElement>()) i.Foreground(ink);
+}
+
+// The marked row is lit where the pointer is on it (`x`: from the left of the list, DIPs).
+static void LightRow(GlassRow& r, GlassMeasures const& m, double x)
+{
+    if (!r.glow || !r.enabled) return;
+    mux::Media::RadialGradientBrush light;
+    light.MappingMode(mux::Media::BrushMappingMode::Absolute);
+    const winrt::Windows::Foundation::Point at{ (float)(x - m.inset), (float)(m.row / 2) };
+    light.Center(at);
+    light.GradientOrigin(at);
+    light.RadiusX(44);
+    light.RadiusY(m.row * 0.9);
+    for (auto [a, to] : { std::pair<int, double>{ 0x59, 0.0 }, { 0x2B, 0.45 }, { 0x00, 1.0 } })
+    {
+        mux::Media::GradientStop s;
+        s.Color({ (uint8_t)a, 255, 255, 255 });
+        s.Offset(to);
+        light.GradientStops().Append(s);
+    }
+    r.glow.Background(light);
+    r.glow.Opacity(1);
 }
 
 static GlassSheet MakeSheet(std::vector<GlassRow>& rows, GlassMeasures const& m, double maxHeight)
@@ -149,6 +173,12 @@ static GlassSheet MakeSheet(std::vector<GlassRow>& rows, GlassMeasures const& m,
         r.mark.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(m.radius));
         r.mark.IsHitTestVisible(false);
         face.Children().Append(r.mark);
+        r.glow = muxc::Border();
+        r.glow.Margin(r.mark.Margin());
+        r.glow.CornerRadius(r.mark.CornerRadius());
+        r.glow.IsHitTestVisible(false);
+        r.glow.Opacity(0);
+        face.Children().Append(r.glow);
         double x = m.inset + left;
         if (r.checked)
         {
@@ -372,7 +402,7 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         if (level >= levels.size()) return;
         Mark(level, i);
         if (levels.size() > level + 1 && levels[level + 1]->from != i) Drop(level + 1);
-        if (i >= 0 && levels[level]->rows[i].sub) { nextOf = level; toOpen = i; Later(25, &GlassMenu::OpenMarked); }
+        if (i >= 0 && levels[level]->rows[i].sub) { nextOf = level; toOpen = i; Later(180, &GlassMenu::OpenMarked); }
     }
     int toOpen = -1;
     void OpenMarked() { if (nextOf < levels.size() && levels[nextOf]->at == toOpen) OpenSub(nextOf, toOpen, false); }
@@ -504,7 +534,12 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         }
         auto w_ = weak_from_this();
         auto safe = [w_](auto f) { return [w_, f](auto&& a, auto&& b) { if (auto g = w_.lock()) Guarded(L"glass menu", [&] { f(*g, a, b); }); }; };
-        s.root.PointerMoved(safe([](GlassMenu& g, auto&&, auto&&) { g.Moved(); }));
+        s.root.PointerMoved(safe([level](GlassMenu& g, auto&&, mux::Input::PointerRoutedEventArgs const& e)
+        {
+            g.Moved();
+            if (level < g.levels.size())
+                if (auto& l = *g.levels[level]; l.at >= 0) LightRow(l.rows[l.at], g.m, e.GetCurrentPoint(l.sheet.root).Position().X);
+        }));
         s.root.PointerExited(safe([level](GlassMenu& g, auto&&, auto&&)
         {
             // (Out of the menu: nothing is marked. What leads to an open submenu stays.)
