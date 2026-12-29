@@ -106,15 +106,6 @@ pub fn subtle(light: bool) -> Color {
     on(light, (255, 0.059), (0, 0.035))
 }
 
-/// A battery's ring on glass: full enough, or `low`. (Shapes this large need no contrast as letters do.)
-pub fn ring_color(light: bool, low: bool) -> Color {
-    match (low, light) {
-        (true, _) => rgba(0xFF, 0x4B, 0x42, 1.0),
-        (false, false) => rgba(0x3D, 0xD6, 0x65, 1.0),
-        (false, true) => rgba(0x22, 0xB0, 0x4B, 1.0),
-    }
-}
-
 /// `c` as it shows on this glass: a bar as orange as the wallpaper behind it would be gone.
 fn shown_on(look: &Look, c: Color) -> Color {
     crate::appearance::toward_text(c, look.fg, look.tint, 1.9)
