@@ -346,8 +346,9 @@ impl App {
         // (Its surface where it is now, not moved there: it shows what is behind that place. In the
         // layer with its shadow, which it cuts out: so the Acrylic fades with all of it.)
         let at_now = card.offset(0.0, dy);
-        let res = gfx::soft_shadow(dc, at_now, RADIUS, 14, 1.0)
-            .and_then(|_| self.material(dc, at_now, RADIUS, made(self.light)))
+        let rad = self.undo_bar_radius();
+        let res = gfx::soft_shadow(dc, at_now, rad, 14, 1.0)
+            .and_then(|_| self.material(dc, at_now, rad, self.undo_bar_made()))
             .and_then(|_| r::translated(dc, 0.0, dy, || self.paint_undo_card(dc, b, fonts, (&text, &button), card, at, now, animates)));
         if layer {
             r::pop_layer(dc);
@@ -355,14 +356,35 @@ impl App {
         res
     }
 
+    /// In the desktop style "Glass" it is a capsule of that, as the boxes are.
+    fn undo_bar_glass(&self) -> bool {
+        self.settings.is_glass(deskboxes_core::deskstyle::Part::Boxes)
+    }
+
+    pub fn undo_bar_made(&self) -> r::Material {
+        if self.undo_bar_glass() { r::Material::new(r::Kind::Liquid, self.light, None) } else { made(self.light) }
+    }
+
+    fn undo_bar_radius(&self) -> f32 {
+        if self.undo_bar_glass() { H / 2.0 } else { RADIUS }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn paint_undo_card(&self, dc: &Dc, b: &UndoBar, fonts: &Fonts, (text, button): (&r::TextLayout, &r::TextLayout), card: Rect, at: Rect, now: Instant, animates: bool) -> r::R<()> {
         let light = self.light;
-        let look = win::flyout_look(dc, card, RADIUS, light, self.material_color(made(light), Pt { x: card.x + card.w / 2.0, y: card.y + card.h / 2.0 }))?;
+        let rad = self.undo_bar_radius();
+        let ink = self.material_color(self.undo_bar_made(), Pt { x: card.x + card.w / 2.0, y: card.y + card.h / 2.0 });
+        let look = if self.undo_bar_glass() {
+            // (Its light is its edge.)
+            let accent = { let (r, g, b) = crate::app::accent_on(light); r::rgba(r, g, b, 1.0) };
+            Look { glass: true, ..crate::widgets::controls_look(light, ink, ink, accent, crate::appearance::ink(accent), false) }
+        } else {
+            win::flyout_look(dc, card, rad, light, ink)?
+        };
         // The time left, along the bottom inside the card's corners.
         if animates {
             let y = card.bottom() - LINE;
-            gfx::round_clipped(dc, &self.gpu.factory, card, RADIUS, || {
+            gfx::round_clipped(dc, &self.gpu.factory, card, rad, || {
                 r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w, LINE)), Color { a: 0.08, ..look.fg })?;
                 r::fill_rect(dc, gfx::rf(Rect::new(card.x, y, card.w * b.line(now), LINE)), look.accent)
             })?;

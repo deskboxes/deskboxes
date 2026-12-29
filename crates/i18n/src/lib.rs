@@ -1576,6 +1576,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("undoneLooks", s("Default box looks reset", "Przywrócono domyślny wygląd pól")),
         ("undoneApplyAll", s("Default look applied to all boxes", "Domyślny wygląd we wszystkich polach")),
         ("undoneSearch", s("Search field position reset", "Przywrócono położenie pola wyszukiwania")),
+        ("undoneStyle", s("Desktop style changed", "Zmieniono styl pulpitu")),
         ("undoneMenu", s("Menu looks reset", "Przywrócono domyślny wygląd menu")),
         ("undoneEvent", s("Event deleted", "Wydarzenie usunięte")),
         ("undoneDone", s("Completed tasks cleared", "Ukończone zadania usunięte")),

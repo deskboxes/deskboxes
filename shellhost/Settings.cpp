@@ -5748,6 +5748,15 @@ namespace dbx
             PaintMenu();
         }
 
+        // What it was is offered back on the Undo bar.
+        void SendStyle(const wchar_t* key, const wchar_t* to)
+        {
+            FlushWaiting();
+            g_undoKey = L"undoneStyle";
+            g_undoIn = g_cur;
+            Send(L"style", 0, key, JsonValue::CreateStringValue(to), false);
+        }
+
         void WireStyle(mux::FrameworkElement const& root)
         {
             auto st = g.data.GetNamedObject(L"deskStyle", JsonObject());
@@ -5757,13 +5766,13 @@ namespace dbx
                 if (auto b = Find<muxc::Button>(root, std::wstring(L"DeskStyle_") + id))
                 {
                     MarkTile(b, std::wstring_view(id) == L"glass" ? on == (int)std::size(kStyleParts) : !on);
-                    b.Click(Here([id](auto&&, auto&&) { FlushWaiting(); Send(L"style", 0, L"all", JsonValue::CreateStringValue(id), false); }));
+                    b.Click(Here([id](auto&&, auto&&) { SendStyle(L"all", id); }));
                 }
             for (auto const& part : kStyleParts)
                 if (auto t = Find<muxc::ToggleSwitch>(root, std::wstring(L"DeskPart_") + part.key))
                     t.Toggled(Here([key = part.key](auto&& sender, auto&&)
                     {
-                        if (!g.wiring) Send(L"style", 0, key, JsonValue::CreateStringValue(sender.template as<muxc::ToggleSwitch>().IsOn() ? L"glass" : L"windows"), false);
+                        if (!g.wiring) SendStyle(key, sender.template as<muxc::ToggleSwitch>().IsOn() ? L"glass" : L"windows");
                     }));
             OnSlider(root, L"DeskFrost", [](double v) { Send(L"style", 0, L"frost", JsonValue::CreateNumberValue(v / 100)); });
         }
@@ -6899,7 +6908,7 @@ namespace dbx
             OnToggle(root, L"WidgetMatchBoxes", L"widget", L"matchBoxes");
             WireColor(root, L"WidgetIconColor", [] { return g.data.GetNamedObject(L"widgets", JsonObject()); }, L"iconColor", [](std::wstring v) { Send(L"widget", 0, L"iconColor", JsonValue::CreateStringValue(v)); });
             OnToggle(root, L"WidgetAccentGlass", L"widget", L"accentGlass");
-            OnCombo(root, L"WidgetTheme", [](std::wstring v) { Send(L"style", 0, L"widgets", JsonValue::CreateStringValue(v), false); });
+            OnCombo(root, L"WidgetTheme", [](std::wstring v) { if (!g.wiring) SendStyle(L"widgets", v.c_str()); });
             OnCombo(root, L"WidgetMaterial", [](std::wstring v) { Send(L"widget", 0, L"defaultMaterial", JsonValue::CreateStringValue(v)); });
             OnSlider(root, L"WidgetClear", [](double v) { Send(L"widget", 0, L"defaultClear", JsonValue::CreateNumberValue(v / 100.0)); });
             OnSlider(root, L"WidgetClearFrost", [](double v) { Send(L"widget", 0, L"defaultClear", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });

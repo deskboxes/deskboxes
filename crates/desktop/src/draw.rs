@@ -219,7 +219,7 @@ impl App {
             all.extend(self.pill_look(self.light).made.filter(|m| !all.contains(m)));
         }
         // (Also while no bar is there: its copy has to be ready when one comes.)
-        all.extend(Some(crate::undobar::made(self.light)).filter(|m| !all.contains(m)));
+        all.extend(Some(self.undo_bar_made()).filter(|m| !all.contains(m)));
         all
     }
 

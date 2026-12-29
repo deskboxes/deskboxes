@@ -373,7 +373,7 @@ impl App {
         let res = q.win.draw(&self.gpu, |dc| {
             // The search field.
             let field = FIELD;
-            self.win_text_box(dc, field, 4.0, 0.0, true, false, BoxLine::Usual(1.0), &look)?;
+            self.win_text_box(dc, field, if look.glass { field.h / 2.0 } else { 4.0 }, 0.0, true, false, BoxLine::Usual(1.0), &look)?;
             self.glyph(dc, "\u{E721}", 12.0, field.right() - 20.0, field.y + 16.0, look.fg2)?;
             let (x, base) = (TEXT_X, field.y + 21.0);
             let text = ed.string();
