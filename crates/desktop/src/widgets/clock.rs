@@ -16,7 +16,7 @@ pub const ROLL_S: f32 = crate::pace::NORMAL;
 /// Marks the seconds' (and AM/PM's) roll apart from the time's, by widget.
 pub const TAIL: u32 = 1 << 31;
 /// How long the seconds hand takes to spring to its next second.
-const SPRING_S: f32 = crate::pace::LARGE;
+pub(super) const SPRING_S: f32 = crate::pace::LARGE;
 
 /// Whether an analog clock's seconds hand is springing to its second now.
 pub fn springing(w: &Widget) -> bool {

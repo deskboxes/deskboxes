@@ -87,12 +87,30 @@ pub struct TextCache {
     font: String,
 }
 
+/// Stands for the fonts of the style Glass, where they are on this PC. (They may not come with Deskboxes.)
+const GLASS_FONT: &str = "\u{1}glass";
+
+/// Whether they are.
+pub fn glass_fonts() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| ["SF Pro Text", "SF Pro Display"].into_iter().all(deskboxes_render::has_font))
+}
+
+fn family_in(font: &str, face: Face) -> String {
+    match face {
+        Face::Icons => face.family().to_string(),
+        _ if font.is_empty() => face.family().to_string(),
+        _ if font == GLASS_FONT => if face == Face::Display { "SF Pro Display" } else { "SF Pro Text" }.to_string(),
+        _ => font.to_string(),
+    }
+}
+
 impl App {
     /// `s` on one line in `face` at `size` DIPs and `weight` (400 regular, 600 semibold …),
     /// cut with an ellipsis past `max_w`.
     pub(super) fn line(&self, s: &str, face: Face, size: f32, weight: i32, max_w: f32) -> Option<Line> {
         let mut c = self.wid.text.borrow_mut();
-        let fam = if face == Face::Icons || c.font.is_empty() { face.family().to_string() } else { c.font.clone() };
+        let fam = family_in(&c.font, face);
         let key = (s.to_string(), fam, (size * 8.0).round() as u32, weight, max_w.max(0.0).round() as u32);
         if let Some(l) = c.lines.get(&key) {
             return Some(l.clone());
@@ -148,10 +166,15 @@ impl App {
     /// The font family text in `face` is laid out in now (the widget's own, else Windows').
     pub(super) fn family(&self, face: Face) -> String {
         let c = self.wid.text.borrow();
-        if face == Face::Icons || c.font.is_empty() { face.family().to_string() } else { c.font.clone() }
+        family_in(&c.font, face)
     }
 
     /// The font the next text is laid out in (a widget's own; "" for Windows').
+    /// The font of `w`: the one chosen for it, else its style's.
+    pub(super) fn set_font_of(&self, w: &deskboxes_core::Widget) {
+        self.set_font(if w.opt("font").is_empty() && super::is_glass(w) && glass_fonts() { GLASS_FONT } else { w.opt("font") });
+    }
+
     pub(crate) fn set_font(&self, font: &str) {
         let mut c = self.wid.text.borrow_mut();
         if c.font != font {
@@ -190,7 +213,7 @@ impl App {
     pub(super) fn para(&self, s: &str, size: f32, weight: i32, width: f32, line_h: f32, most: u32) -> Option<TextLayout> {
         let tf = {
             let mut c = self.wid.text.borrow_mut();
-            let fam = if c.font.is_empty() { Face::Text.family().to_string() } else { c.font.clone() };
+            let fam = family_in(&c.font, Face::Text);
             // (Apart from `line`'s, which do not wrap.)
             let key = (fam, (size * 8.0).round() as u32 | 1 << 31, weight);
             match c.formats.get(&key) {

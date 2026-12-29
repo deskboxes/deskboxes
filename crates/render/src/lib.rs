@@ -1261,3 +1261,20 @@ mod tests {
         }
     }
 }
+
+/// Whether a font of this name is on this PC.
+pub fn has_font(name: &str) -> bool {
+    let there = || -> R<bool> {
+        unsafe {
+            let f: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut all = None;
+            f.GetSystemFontCollection(&mut all, false)?;
+            let (mut i, mut there) = (0, windows::core::BOOL(0));
+            if let Some(all) = all {
+                all.FindFamilyName(&HSTRING::from(name), &mut i, &mut there)?;
+            }
+            Ok(there.as_bool())
+        }
+    };
+    there().unwrap_or(false)
+}

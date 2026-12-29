@@ -399,6 +399,13 @@ pub(crate) fn widget_default_radius() -> f32 {
 
 static WIDGET_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static WIDGET_TONE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The look of all widgets of the style Glass (`widgets::Tone`).
+pub(crate) fn widgets_tone() -> crate::widgets::Tone {
+    use crate::widgets::Tone::*;
+    [Clear, Dark, Light, Auto][usize::from(WIDGET_TONE.load(std::sync::atomic::Ordering::Relaxed)).min(3)]
+}
+
 /// Whether the widgets that have no style of their own have the style "Glass".
 pub(crate) fn widgets_glass() -> bool {
     WIDGET_GLASS.load(std::sync::atomic::Ordering::Relaxed)
@@ -406,6 +413,7 @@ pub(crate) fn widgets_glass() -> bool {
 
 pub(crate) fn set_look_metrics(settings: &Settings) {
     WIDGET_GLASS.store(settings.widget_theme == "glass", std::sync::atomic::Ordering::Relaxed);
+    WIDGET_TONE.store(crate::widgets::Tone::named(&settings.widget_tone) as u8, std::sync::atomic::Ordering::Relaxed);
     WIDGET_RADIUS_BITS.store(settings.widget_radius().clamp(0.0, 40.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
     let l = &settings.look;
     let h = deskboxes_core::model::title_height(l.title_size, l.compact);

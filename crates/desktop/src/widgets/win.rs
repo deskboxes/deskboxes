@@ -358,8 +358,8 @@ impl App {
         let rad = at.h / 2.0;
         if look.glass {
             // (A thumb wider than it is high, in a track without a line.)
-            r::fill_round(dc, super::rf(at), rad, mix(on(look.light, (255, 0.24), (0, 0.16)), look.accent, lit))?;
-            let (tw, room) = (at.h * 1.2, 2.0);
+            r::fill_round(dc, super::rf(at), rad, mix(on(look.light, (255, 0.24), (0, 0.16)), if look.mono { alpha(look.fg, 0.5) } else { super::glass::color(super::glass::GREEN, look.light) }, lit))?;
+            let (tw, room) = (at.h * 1.28, 2.0);
             let x = at.x + room + (at.w - tw - 2.0 * room) * lit;
             return self.glass_thumb(dc, Rect::new(x, at.y + room, tw, at.h - 2.0 * room));
         }
@@ -483,6 +483,13 @@ impl App {
     /// A button that is only an icon: nothing around it until it is pointed at, the accent color
     /// under it while what it stands for is on.
     pub(crate) fn win_button(&self, dc: &Dc, at: Rect, icon: &Icon, hot: f32, lit: bool, look: &Look) -> r::R<()> {
+        if look.glass && !lit {
+            // (A disc under it, always there.)
+            let rad = at.w.min(at.h) / 2.0 - 2.0;
+            let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+            r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, alpha(look.fg, 0.10 + 0.10 * hot))?;
+            return super::gfx::scaled(dc, cx, cy, 0.8, 0.8, || self.icon(dc, icon, cx, cy, look.fg));
+        }
         // (`AccentFillColorSecondary` pointed at: nine tenths of it.)
         let over = if look.glass { on(look.light, (255, 0.16), (0, 0.08)) } else { subtle(look.light) };
         let fill = if lit { alpha(look.accent, 1.0 - 0.1 * hot) } else { alpha(over, hot) };
@@ -506,13 +513,13 @@ impl App {
     pub(crate) fn win_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, held: f32, look: &Look) -> r::R<()> {
         let (cy, x) = (at.y + at.h / 2.0, thumb_x(at, value));
         if look.glass {
-            // (Thicker, the thumb a capsule: a little larger while it is held.)
-            const H: f32 = 6.0;
+            // (White as far as it goes, the thumb a capsule: a little larger while it is held.)
+            const H: f32 = 5.0;
             r::fill_round(dc, r::rect(at.x, cy - H / 2.0, at.w, H), H / 2.0, on(look.light, (255, 0.2), (0, 0.12)))?;
             if x > at.x {
-                r::fill_round(dc, r::rect(at.x, cy - H / 2.0, (x - at.x).max(H), H), H / 2.0, shown_on(look, look.accent))?;
+                r::fill_round(dc, r::rect(at.x, cy - H / 2.0, (x - at.x).max(H), H), H / 2.0, if look.light { alpha(look.fg, 0.78) } else { rgba(255, 255, 255, 1.0) })?;
             }
-            let (w, h) = (24.0 + 4.0 * held, 16.0 + 3.0 * held);
+            let (w, h) = (21.0 + 4.0 * held, 14.0 + 3.0 * held);
             let left = (x - w / 2.0).clamp(at.x - 3.0, at.right() - w + 3.0);
             return self.glass_thumb(dc, Rect::new(left, cy - h / 2.0, w, h));
         }

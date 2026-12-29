@@ -191,7 +191,7 @@ impl App {
     }
 
     /// What is coming up from day `from` (at most `n`, in the next 60 days).
-    fn upcoming(&self, from: i64, n: usize) -> Vec<(i64, Item)> {
+    pub(super) fn upcoming(&self, from: i64, n: usize) -> Vec<(i64, Item)> {
         let mut out = vec![];
         for z in from..from + 60 {
             for it in self.day_items(z) {
@@ -205,7 +205,7 @@ impl App {
     }
 
     /// "Today", "Tomorrow" or the day ("Fri, 4 Dec").
-    fn when(&self, z: i64, today: i64) -> String {
+    pub(super) fn when(&self, z: i64, today: i64) -> String {
         let l = self.lang;
         match z - today {
             0 => deskboxes_i18n::t(l, deskboxes_i18n::S::WToday).into(),
@@ -225,7 +225,7 @@ impl App {
         (x0, rc.y + HEAD, cw, rh)
     }
 
-    fn sunday_first(&self) -> bool {
+    pub(super) fn sunday_first(&self) -> bool {
         data::first_weekday() == 6
     }
 
@@ -502,6 +502,8 @@ impl App {
         match size_of(w) {
             "s" => self.cal_tile(dc, rc, look, &n),
             "m" => self.cal_week(dc, w, rc, look, &n),
+            // (Today is red there, unless a color was chosen for it.)
+            _ if look.glass && !look.mono && w.opt("accent").is_empty() => self.cal_month(dc, w, rc, &Look { accent: super::glass::color(super::glass::RED, look.light), on_accent: r::rgba(255, 255, 255, 1.0), ..look.clone() }, today),
             _ => self.cal_month(dc, w, rc, look, today),
         }
     }
@@ -543,6 +545,10 @@ impl App {
     }
 
     /// The day picked in the medium one's week.
+    pub(super) fn cal_picked(&self, id: u32) -> Option<i64> {
+        self.cal_view(id).1
+    }
+
     fn week_pick(&self, w: &Widget, today: i64) -> Option<i64> {
         self.cal_view(w.id).1.filter(|z| self.week_cells(Rect::new(0.0, 0.0, 344.0, 164.0), today).iter().any(|c| c.1 == *z))
     }

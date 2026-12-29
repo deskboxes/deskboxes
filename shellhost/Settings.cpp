@@ -2064,6 +2064,8 @@ namespace dbx
                 // (Without a background there is no glass.)
                 Need need(!background, NeedOn(L"wBg"));
                 x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"Theme", opt(L"theme"), { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
+                Need glassy(!onGlass, NeedPick(L"lookStyle", Str(L"style_glass")));
+                x += Card(L"&#xE790;", Str(L"widgetTone"), L"", Combo(p + L"Tone", opt(L"tone"), { { L"", Str(L"widgetToneAll") }, { L"clear", Str(L"widgetToneClear") }, { L"dark", Str(L"winThemeDark") }, { L"light", Str(L"winThemeLight") }, { L"auto", Str(L"widgetToneAuto") } }));
             }
             if (!photos)
             {
@@ -2481,6 +2483,10 @@ namespace dbx
             {
                 Need need(!any, NeedPick(L"pageStyle", Str(L"style_glass")));
                 x += Card(L"&#xE81E;", Str(L"frost"), L"", FrostSlider(L"DeskFrost", 1 - st.GetNamedNumber(L"frost", 0.5), 0.5));
+            }
+            {
+                Need need(!st.GetNamedBoolean(L"widgets", false), NeedOn(L"pageWidgets"));
+                x += Card(L"&#xE790;", Str(L"widgetTone"), L"", Combo(L"DeskTone", st.GetNamedString(L"tone", L"").c_str(), { { L"", Str(L"widgetToneClear") }, { L"dark", Str(L"winThemeDark") }, { L"light", Str(L"winThemeLight") }, { L"auto", Str(L"widgetToneAuto") } }));
             }
             x += Section(Str(L"styleParts"));
             for (auto const& part : kStyleParts) x += Card(part.glyph, Str(part.title), L"", Toggle(std::wstring(L"DeskPart_") + part.key, st.GetNamedBoolean(part.key, false)));
@@ -5794,6 +5800,7 @@ namespace dbx
                     {
                         if (!g.wiring) SendStyle(key, sender.template as<muxc::ToggleSwitch>().IsOn() ? L"glass" : L"windows");
                     }));
+            OnCombo(root, L"DeskTone", [](std::wstring v) { Send(L"style", 0, L"tone", JsonValue::CreateStringValue(v)); });
             OnSlider(root, L"DeskFrost", [](double v) { Send(L"style", 0, L"frost", JsonValue::CreateNumberValue(v / 100)); });
         }
 
@@ -6867,7 +6874,7 @@ namespace dbx
                                       P{ L"Marks", L"opt.marks" }, P{ L"Units", L"opt.units" }, P{ L"Detail", L"opt.detail" }, P{ L"Every", L"opt.every" }, P{ L"Frame", L"opt.frame" },
                                       P{ L"Fit", L"opt.fit" }, P{ L"Transition", L"opt.transition" }, P{ L"Font", L"opt.font" }, P{ L"TextStyle", L"opt.textstyle" },
                                       P{ L"NoteStyle", L"opt.notestyle" }, P{ L"Paper", L"opt.paper" }, P{ L"ArtBackdrop", L"opt.artbackdrop" },
-                                      P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" }, P{ L"Theme", L"theme" },
+                                      P{ L"ArtFit", L"opt.artfit" }, P{ L"Controls", L"opt.controls" }, P{ L"ButtonStyle", L"opt.buttonstyle" }, P{ L"Material", L"material" }, P{ L"Theme", L"theme" }, P{ L"Tone", L"opt.tone" },
                                       P{ L"BtView", L"opt.view" }, P{ L"BtDevice", L"opt.device" }, P{ L"GpuCard", L"opt.gpucard" } })
                 OnCombo(root, p + name, [id, key = key](std::wstring v) { Send(L"widget", id, key, JsonValue::CreateStringValue(v)); });
             OnCombo(root, p + L"WxLook", [id](std::wstring v) { Send(L"widget", id, L"opt.look", JsonValue::CreateStringValue(v)); });

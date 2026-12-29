@@ -1291,6 +1291,9 @@ pub struct Settings {
     pub widget_defaults: Option<WidgetDefaults>,
     /// The style of the widgets that have none of their own: "" as Windows' own, "glass".
     pub widget_theme: String,
+    /// How widgets of the style Glass look: "" clear (white on the glass, without color), "dark" or "light" (in color, on
+    /// a plain ground), "auto" (dark or light as Windows).
+    pub widget_tone: String,
     /// How boxes, widgets, the search field and the menus looked before they became glass (`deskstyle.rs`).
     #[serde(default, skip_serializing_if = "is_usual")]
     pub before_glass: crate::deskstyle::BeforeGlass,
@@ -1720,6 +1723,7 @@ impl Default for Settings {
             widget_icons: String::new(),
             widget_defaults: None,
             widget_theme: String::new(),
+            widget_tone: String::new(),
             before_glass: Default::default(),
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),

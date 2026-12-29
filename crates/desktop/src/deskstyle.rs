@@ -14,11 +14,18 @@ impl App {
     pub fn desk_style_json(&self) -> Value {
         let mut v: serde_json::Map<String, Value> = PARTS.iter().map(|(p, name)| (name.to_string(), json!(self.settings.is_glass(*p)))).collect();
         v.insert("frost".into(), json!(self.settings.glass_frost()));
+        v.insert("tone".into(), json!(self.settings.widget_tone));
         v.into()
     }
 
     /// A change on that page: "all" or a part to "glass" or "windows", or "frost" to a number.
     pub fn set_desk_style(&mut self, key: &str, val: &Value) {
+        if key == "tone" {
+            self.settings.widget_tone = val.as_str().filter(|v| matches!(*v, "dark" | "light" | "auto")).unwrap_or("").into();
+            crate::app::set_look_metrics(&self.settings);
+            self.style_shown();
+            return;
+        }
         if key == "frost" {
             let Some(v) = val.as_f64().filter(|v| v.is_finite()) else { return };
             let old = self.settings.default_style.clone();

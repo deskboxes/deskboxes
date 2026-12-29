@@ -18,6 +18,7 @@ pub mod data;
 mod edit;
 pub(crate) mod gfx;
 mod github;
+mod glass;
 mod icons;
 pub mod media;
 mod motion;
@@ -127,6 +128,8 @@ pub struct Look {
     pub tile: f32,
     /// Its parts look like glass ones (`is_glass`), not like WinUI's.
     pub glass: bool,
+    /// Nothing on it has a color (`Tone::Clear`).
+    pub mono: bool,
 }
 
 impl Look {
@@ -162,7 +165,7 @@ impl Look {
 /// that is no color of Windows', so the paler shades are made of it.
 pub(crate) fn controls_look(light: bool, bg: Color, fg: Color, accent: Color, on_accent: Color, own: bool) -> Look {
     let [a, b, c] = if own { [fg, Color { a: 0.77 * fg.a, ..fg }, Color { a: 0.55 * fg.a, ..fg }] } else { win::text_colors(light) };
-    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0, tile: 4.0, glass: false }
+    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0, tile: 4.0, glass: false, mono: false }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
@@ -618,6 +621,35 @@ pub fn widget_radius(w: &Widget) -> f32 {
     w.opt("radius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| widget_default_radius())
 }
 
+/// How a widget of the style Glass looks: without color on the glass itself, or in color on a plain dark or light ground.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tone {
+    Clear,
+    Dark,
+    Light,
+    /// Dark or light, as Windows is.
+    Auto,
+}
+
+impl Tone {
+    pub fn named(s: &str) -> Tone {
+        match s {
+            "dark" => Tone::Dark,
+            "light" => Tone::Light,
+            "auto" => Tone::Auto,
+            _ => Tone::Clear,
+        }
+    }
+}
+
+/// The look of `w`: its own, else that of all widgets.
+pub(crate) fn tone_of(w: &Widget) -> Tone {
+    match w.opt("tone") {
+        "" => crate::app::widgets_tone(),
+        s => Tone::named(s),
+    }
+}
+
 /// Whether `w` has the style "Glass": its own choice, else that of all widgets.
 pub(crate) fn is_glass(w: &Widget) -> bool {
     match w.opt("theme") {
@@ -787,6 +819,13 @@ impl App {
                 (Color { a: 1.0, ..mix(side.tint, fill, fill.a) }, true, 1.0)
             }
         };
+        // The style Glass in color is on a plain ground, unless it has a color of its own.
+        let tone = (is_glass(w) && bg != Bg::None && paper.is_none() && !album).then(|| tone_of(w));
+        let (tint, own, opacity, ground) = match tone {
+            Some(Tone::Clear) | None => (tint, own, opacity, ground),
+            Some(t) if !colored => (glass::ground(t == Tone::Light || (t == Tone::Auto && self.light)), true, 1.0, Ground::Glass),
+            _ => (tint, own, opacity, ground),
+        };
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
         // What its texts are on, with a veil of `tone` under the glass.
@@ -840,6 +879,7 @@ impl App {
                 shade,
                 tile,
                 glass,
+                mono: false,
             }
         } else {
             Look {
@@ -863,6 +903,7 @@ impl App {
                 shade,
                 tile,
                 glass,
+                mono: false,
             }
         };
         // Shared or individually tinted glass can land on either a light or a dark
@@ -936,6 +977,12 @@ impl App {
                     scheme_text(&mut lk, &c, surface);
                 }
             }
+        }
+        if tone == Some(Tone::Clear) || (is_glass(w) && bg == Bg::None && tone_of(w) == Tone::Clear) {
+            lk.mono = true;
+            let ink = if lk.light { black } else { white };
+            (lk.accent, lk.on_accent) = (gfx::alpha(ink, 0.92), if lk.light { white } else { rgba(0x1C, 0x1C, 0x1E, 1.0) });
+            (lk.up, lk.down, lk.red) = (ink, ink, ink);
         }
         if let Some(c) = gfx::hex(w.opt("accent")) {
             lk.accent = c;
@@ -1200,7 +1247,7 @@ impl App {
         let at = self.widget_rect(w);
         let look = self.look(w);
         let hov = self.hover_alpha(w.id);
-        self.set_font(w.opt("font"));
+        self.set_font_of(w);
         self.wid.shade.set(if look.light { -look.shade } else { look.shade });
         let shadow = on(w, "shadow", true);
         if w.kind == "photos" && !self.widget_hidden(w) {
@@ -1230,7 +1277,9 @@ impl App {
                 gfx::fill_c(dc, &g, paper)?;
                 gfx::masked(dc, &g, at, || self.glass_outline(dc, at, rad, &look))?;
             } else if w.kind == "weather" {
-                if self.weather_card_colors(w) {
+                if glass::sky_colored(w) && self.weather_of(w).0.is_some() {
+                    self.paint_glass_sky(dc, w, at, rad)?;
+                } else if self.weather_card_colors(w) {
                     self.paint_weather_art(dc, w, at, rad)?;
                 } else {
                     self.glass_backdrop(dc, at, rad, &look)?;
@@ -1324,6 +1373,11 @@ impl App {
     fn paint_kind_now(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         if self.widget_hidden(w) {
             return self.win_empty(dc, rc, &icons::EYE_OFF, self.widget_label("wPrivateHidden"), "", look);
+        }
+        if is_glass(w) {
+            if let Some(done) = self.paint_glass_kind(dc, w, rc, look) {
+                return done;
+            }
         }
         match w.kind.as_str() {
             "clock" if analog(w) => self.paint_analog(dc, w, rc, look),
@@ -1463,11 +1517,13 @@ impl App {
         if self.widget_hidden(w) {
             return None;
         }
-        self.set_font(w.opt("font"));
+        self.set_font_of(w);
         let inn = inner(w, at);
         let local = Pt { x: p.x - inn.x, y: p.y - inn.y };
         let rc = Rect::new(0.0, 0.0, inn.w, inn.h);
+        let laid = if is_glass(w) { self.glass_parts(w, rc) } else { None };
         let parts = match w.kind.as_str() {
+            _ if laid.is_some() => laid.unwrap_or_default(),
             "calendar" => self.calendar_parts(w, rc),
             "photos" => self.photos_parts(w, rc),
             "stocks" => self.stocks_parts(w, rc),

@@ -39,7 +39,7 @@ pub(super) fn hour_label(h: u32) -> String {
 }
 
 /// The hour over a column ("3PM", "15:00").
-fn column_hour(h: u32) -> String {
+pub(in crate::widgets) fn column_hour(h: u32) -> String {
     if data::h24() { format!("{h:02}:00") } else { format!("{}{}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" }) }
 }
 
@@ -77,7 +77,7 @@ struct Column {
 impl App {
     /// Whether it is Microsoft's card, in the weather's colors, now.
     pub(in crate::widgets) fn weather_card_colors(&self, w: &Widget) -> bool {
-        w.kind == "weather" && colors(w) && super::super::bg_of(w) != Bg::None && self.weather_of(w).0.is_some() && !self.weather_real(w)
+        w.kind == "weather" && !super::super::is_glass(w) && colors(w) && super::super::bg_of(w) != Bg::None && self.weather_of(w).0.is_some() && !self.weather_real(w)
     }
 
     /// How far down things fall on a card this large: to its forecast.

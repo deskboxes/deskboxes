@@ -189,7 +189,7 @@ pub fn condition(l: Lang, code: u32) -> &'static str {
     }
 }
 
-fn deg(t: f32) -> String {
+pub(super) fn deg(t: f32) -> String {
     if !t.is_finite() {
         return "—".into();
     }
@@ -218,7 +218,7 @@ pub(crate) fn clock_text(m: u32) -> String {
 }
 
 /// A temperature's color on the range bar (cold blue … hot orange), in °C.
-fn temp_color(c: f32) -> Color {
+pub(super) fn temp_color(c: f32) -> Color {
     let stops = [(-10.0, (0x6E, 0x9B, 0xFF)), (0.0, (0x5A, 0xC8, 0xFA)), (10.0, (0x4C, 0xD9, 0x9A)), (20.0, (0xFF, 0xD0, 0x4A)), (30.0, (0xFF, 0x8A, 0x4C))];
     let c = c.clamp(-10.0, 30.0);
     for w in stops.windows(2) {
@@ -259,7 +259,7 @@ impl App {
     }
 
     /// That, as it is said in `room`.
-    fn weather_old_words(&self, w: &Widget, room: f32) -> Option<String> {
+    pub(super) fn weather_old_words(&self, w: &Widget, room: f32) -> Option<String> {
         self.weather_old(w).map(|t| self.ai_sample_age(t, super::sources::now_ms() as u64, room))
     }
 
@@ -269,12 +269,12 @@ impl App {
     }
 
     pub(super) fn weather_has_scene(&self, w: &Widget) -> bool {
-        self.weather_real(w) && bg_of(w) != Bg::None && (colors(w) || on(w, "effects", true)) && self.weather_of(w).0.is_some()
+        !super::is_glass(w) && self.weather_real(w) && bg_of(w) != Bg::None && (colors(w) || on(w, "effects", true)) && self.weather_of(w).0.is_some()
     }
 
     /// What the sky is (code, day). (A layout's "testSky" = "code,day" stands in, for trying
     /// each one's picture and effects in a test.)
-    fn sky_of(w: &Widget, wx: &data::Weather) -> (u32, bool) {
+    pub(super) fn sky_of(w: &Widget, wx: &data::Weather) -> (u32, bool) {
         w.opt("testSky").split_once(',').and_then(|(c, d)| Some((c.parse().ok()?, d == "1"))).unwrap_or((wx.code, wx.day))
     }
 
@@ -474,7 +474,7 @@ impl App {
     }
 
     /// What the source says about now besides the temperature: (what, how much), six at most.
-    fn weather_facts(&self, w: &Widget, m: &data::Details) -> Vec<(&'static str, String)> {
+    pub(super) fn weather_facts(&self, w: &Widget, m: &data::Details) -> Vec<(&'static str, String)> {
         let speed = if units(w) == "f" { "mph" } else { "km/h" };
         let wind = m.wind.map(|v| match m.wind_from {
             Some(d) if v >= 0.5 => format!("{} {speed} {}", v.round(), compass(d)),
