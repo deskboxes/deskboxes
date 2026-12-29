@@ -466,6 +466,27 @@ mod damage_tests {
     }
 
     #[test]
+    fn glass_ignores_saved_materials_without_changing_other_styles() {
+        let mut settings = Settings::default();
+        let mut w = new_widget("calendar");
+        w.opts.insert("theme".into(), "glass".into());
+        assert_eq!(surface_of(&w, &settings), Surface::Liquid);
+        w.opts.insert("bg".into(), "glass".into());
+        w.opts.insert("material".into(), "acrylic".into());
+        assert_eq!(surface_of(&w, &settings), Surface::Liquid);
+        w.opts.insert("theme".into(), "windows".into());
+        assert_eq!(surface_of(&w, &settings), Surface::Acrylic);
+        w.opts.remove("bg");
+        settings.default_style.set_surface(Surface::Liquid);
+        assert_eq!(surface_of(&w, &settings), Surface::Liquid);
+        settings.widget_theme = "glass".into();
+        assert_eq!(surface_of(&w, &settings), Surface::Mica);
+        w.opts.remove("theme");
+        w.opts.insert("bg".into(), "glass".into());
+        assert_eq!(surface_of(&w, &settings), Surface::Liquid);
+    }
+
+    #[test]
     fn parked_widgets_only_repaint_on_their_visible_monitor() {
         let widget = |id| Widget { id, kind: "screentime".into(), ..Default::default() };
         let mut l = MonitorLayout { page: 1, widgets: vec![widget(1)], ..Default::default() };
@@ -656,10 +677,14 @@ pub(crate) fn tone_of(w: &Widget) -> Tone {
 
 /// Whether `w` has the style "Glass": its own choice, else that of all widgets.
 pub(crate) fn is_glass(w: &Widget) -> bool {
+    glass_style(w, crate::app::widgets_glass())
+}
+
+fn glass_style(w: &Widget, default: bool) -> bool {
     match w.opt("theme") {
         "glass" => true,
         "windows" => false,
-        _ => crate::app::widgets_glass(),
+        _ => default,
     }
 }
 
@@ -692,8 +717,16 @@ pub(super) fn inner_dims(w: &Widget) -> (f32, f32) {
     (dw - 2.0 * e, dh - 2.0 * e)
 }
 
-/// What `w`'s own glass is made of. (Before there were the materials it was only numbers.)
-fn own_surface(w: &Widget) -> Surface {
+/// Drawing and Settings use the same material, even for widgets saved with a different one.
+fn surface_of(w: &Widget, settings: &Settings) -> Surface {
+    if glass_style(w, settings.widget_theme == "glass") {
+        return Surface::Liquid;
+    }
+    if bg_of(w) != Bg::Glass {
+        // A widget set to Default can opt out of the shared Glass style.
+        return if settings.widget_theme == "glass" { Surface::Mica } else { settings.widget_surface() };
+    }
+    // Older layouts stored only the opacity and blur.
     let num = |k: &str, or: f32| w.opt(k).parse().unwrap_or(or);
     Surface::named(w.opt("material")).unwrap_or_else(|| Surface::of_glass(num("opacity", 0.6), num("blur", 60.0)))
 }
@@ -1040,12 +1073,12 @@ impl App {
                 return Ground::Card;
             }
         }
-        let (surface, color, clear) = match bg {
-            Bg::Boxes => (self.settings.widget_surface(), self.settings.widget_style().color.map(|c| (c.r, c.g, c.b)), self.settings.widget_style().clear),
-            Bg::Glass => (own_surface(w), gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into()), own_clear(w)),
+        let (color, clear) = match bg {
+            Bg::Boxes => (self.settings.widget_style().color.map(|c| (c.r, c.g, c.b)), self.settings.widget_style().clear),
+            Bg::Glass => (gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into()), own_clear(w)),
             Bg::None => return Ground::Glass,
         };
-        crate::liquid::made_of(surface, self.light, color, clear).map_or(Ground::Glass, |m| Ground::Made(r::Material { shadow: on(w, "shadow", true), ..m }))
+        crate::liquid::made_of(surface_of(w, &self.settings), self.light, color, clear).map_or(Ground::Glass, |m| Ground::Made(r::Material { shadow: on(w, "shadow", true), ..m }))
     }
 
     /// This screen's widgets, those of its pages beside too.
@@ -2889,7 +2922,7 @@ impl App {
                 // or use dark lettering that has no floating text shadow.
                 let sidebar = self.in_sidebar(w.id).then(|| self.look(w));
                 let folder = if w.opt("folder").is_empty() { data::pictures_dir().display().to_string() } else { w.opt("folder").to_string() };
-                let glass = if bg_of(w) == Bg::Glass { own_surface(w) } else { self.settings.widget_surface() };
+                let glass = surface_of(w, &self.settings);
                 let clear = if bg_of(w) == Bg::Glass { own_clear(w) } else { self.settings.widget_style().clear };
                 json!({
                     "material": glass.name(),
@@ -3126,10 +3159,11 @@ impl App {
             }
             // Start with the effective defaults when customizing a widget.
             "color" | "clear" | "opacity" | "blur" => {
-                if self.widget_by_id(id).map(bg_of) != Some(Bg::Glass) {
+                let Some(w) = self.widget_by_id(id) else { return };
+                if bg_of(w) != Bg::Glass {
                     let st = self.settings.widget_style();
                     // (Its transparency or blur moved: glass of its own numbers.)
-                    let made = if matches!(key, "color" | "clear") { self.settings.widget_surface() } else { Surface::Custom };
+                    let made = if matches!(key, "color" | "clear") { surface_of(w, &self.settings) } else { Surface::Custom };
                     let own = [("color", hex_of(st)), ("opacity", st.opacity.to_string()), ("blur", st.blur.to_string()), ("clear", st.clear.map(|c| c.to_string()).unwrap_or_default()), ("material", made.name().to_string()), ("bg", "glass".to_string())];
                     let all: Vec<(&str, &str)> = own.iter().map(|(k, v)| (*k, if *k == key { s.as_str() } else { v.as_str() })).collect();
                     self.widget_set_opts(id, &all);

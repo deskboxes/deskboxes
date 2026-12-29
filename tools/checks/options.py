@@ -136,6 +136,11 @@ if STYLE:
 def on_glass(kind, base, key, value, sizes):
     """The sizes an option changes in the style Glass, in its clear look: some have nothing to change there, some of
     those under a sky or a cover can be chosen, as clear glass has neither."""
+    # Glass ignores old materials and their custom blur and opacity. Frosting still applies.
+    if key in ("material", "opacity", "blur"):
+        return NO
+    if key == "clear" and base.get("material") == "custom":
+        return ALL
     dark = base.get("tone") == "dark"
     if kind == "clock" and base.get("face") == "analog":
         return NO if key in ("date", "numbers") else ALL if key == "font" else sizes
@@ -148,15 +153,13 @@ def on_glass(kind, base, key, value, sizes):
             return NO
         if key == "detail":
             return ML
-        if "sky" not in base and key in ("color", "opacity", "blur", "material"):
-            return ALL if key != "opacity" or base.get("material") == "custom" else NO
+        if "sky" not in base and key == "color":
+            return ALL
     if kind == "media" and not dark:
         if key in ("artaccent", "artstrength", "artblur") and base.get("artbackdrop", "") == "" or (key, value) == ("artbackdrop", "glass"):
             return NO
         if key == "color":
             return ALL
-        if key == "opacity" and "artbackdrop" not in base:
-            return NO
     return sizes
 
 
@@ -234,8 +237,8 @@ def check(light, kinds):
     frames, cases = {}, []
     for kind in kinds:
         for base, key, value, sizes in OPTIONS[kind]:
-            # (A clock and a player have nothing but their glass in that style. On glass no icon is beside a name.)
-            if key == "theme" and (STYLE or kind in ("clock", "media")) or STYLE and key == "iconcolor":
+            # Glass is already selected here and has no icon beside a name.
+            if STYLE and key in ("theme", "iconcolor"):
                 sizes = NO
             if STYLE:
                 sizes = on_glass(kind, base, key, value, sizes)

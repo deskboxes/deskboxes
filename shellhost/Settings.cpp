@@ -805,7 +805,7 @@ namespace dbx
         {
             std::wstring x = Opt(L"mica", Str(L"preset_mica"), now == L"mica") + Opt(L"acrylic", Str(L"preset_acrylic"), now == L"acrylic") + Opt(L"liquid", Str(L"preset_liquid"), now == L"liquid");
             if (own || now == L"custom") x += Opt(L"custom", Str(L"materialOwn"), now == L"custom");
-            return Card(L"&#xE81E;", Str(L"material"), desc ? Str(desc) : std::wstring(), ComboOf(name, x));
+            return Card(L"&#xE81E;", Str(L"material"), Str(desc), ComboOf(name, x));
         }
 
         // Glass from clear to frosted: the other way round than "clear", and without steps.
@@ -2155,10 +2155,10 @@ namespace dbx
                     const bool solid = kind == L"weather" && flag(L"sky", true) && (!skies || onGlass) && !noSky;
                     // (Under the weather's colors nothing of the glass can be seen.)
                     const bool under = onGlass && solid && !g.indexing;
-                    if (flag(L"canBlur", true) && !under)
+                    if (flag(L"canBlur", true) && plainOnly)
                     {
                         Need need2(!colorNeeds.empty() || onSide, onSide ? Str(L"wOnSide") : colorNeeds);
-                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true, cover ? L"wMediaIdle" : onGlass && !g.indexing ? nullptr : L"materialDesc");
+                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true, cover ? L"wMediaIdle" : L"materialDesc");
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
@@ -2285,12 +2285,13 @@ namespace dbx
             }
             {
                 Need need(wd.GetNamedBoolean(L"matchBoxes", false), NeedOff(L"wMatchBoxes"));
-                x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
+                if (!allGlass || g.indexing) x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
                 x += ClearCard(L"WidgetClear", wd);
             }
             // (It tints glass; Windows' materials are as they are.)
             bool anyGlass = wd.GetNamedString(L"material", L"") == L"custom";
             for (auto const& v : list) anyGlass |= v.GetObject().GetNamedString(L"material", L"") == L"custom";
+            if (!allGlass || anyGlass || g.indexing)
             {
                 Need glassy(!anyGlass, NeedPick(L"material", Str(L"materialOwn")));
                 x += Card(L"&#xE790;", Str(L"wAccentGlass"), L"", Toggle(L"WidgetAccentGlass", wd.GetNamedBoolean(L"accentGlass", false)));

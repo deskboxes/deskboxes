@@ -2132,8 +2132,11 @@ impl Settings {
         }
     }
 
-    /// What the glass widgets share is made of.
+    /// The shared widget material. Keep the saved choice intact for the default style.
     pub fn widget_surface(&self) -> Surface {
+        if self.widget_theme == "glass" {
+            return Surface::Liquid;
+        }
         match &self.widget_defaults {
             Some(d) if !self.widget_match_boxes => d.surface(),
             _ => self.default_style.surface(),
@@ -2507,6 +2510,10 @@ mod look_preset_tests {
         d(&mut s, &|d| d.style.opacity = 0.75);
         assert_eq!(s.widget_surface(), Surface::Custom);
         d(&mut s, &|d| (d.style.opacity, d.style.blur) = ACRYLIC);
+        assert_eq!(s.widget_surface(), Surface::Acrylic);
+        s.widget_theme = "glass".into();
+        assert_eq!(s.widget_surface(), Surface::Liquid);
+        s.widget_theme.clear();
         assert_eq!(s.widget_surface(), Surface::Acrylic);
         // Chosen: that, whatever the numbers.
         d(&mut s, &|d| (d.surface, d.style.opacity, d.style.blur) = ("custom".into(), 0.6, 60.0));
