@@ -10,6 +10,7 @@
 #include "MenuView.h"
 #include "Log.h"
 #include "MenuOpacity.h"
+#include "GlassFont.h"
 #include "MenuGlass.h"
 #include "MenuSymbols.h"
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>

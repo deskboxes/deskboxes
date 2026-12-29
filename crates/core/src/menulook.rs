@@ -464,6 +464,18 @@ impl MenuLook {
                 o.insert(role.into(), json!(c));
             }
         }
+        // On glass a plain color is that of the glass, all of it. (As dark as elsewhere it was gray there.)
+        if self.glass() && self.palette.starts_with("plain-") {
+            let p = self.palette_for(dark);
+            let (hue, base) = (color_of(p, p.accents[0]), color_of(p, "bg"));
+            let ink = if contrast("#000000", &hue) > contrast("#FFFFFF", &hue) { "#000000" } else { "#FFFFFF" };
+            let bg = between(&base, &hue, if p.dark { 0.42 } else { 0.24 });
+            for (role, c) in [("bg", bg.as_str()), ("hover", &hue), ("pressed", &hue), ("hoverText", ink)] {
+                if !self.colors.contains_key(role) {
+                    o.insert(role.into(), json!(c));
+                }
+            }
+        }
         // On glass a row is marked in the accent color, all over. (A palette has its own way.)
         if self.glass() && !o.contains_key("hover") {
             let accent = accent_or(&PALETTES[0], if self.accent.is_empty() { "windows" } else { &self.accent }, windows_accent(dark));
@@ -723,6 +735,13 @@ pub fn contrast(a: &str, b: &str) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+/// The color `t` of the way from `a` to `b`.
+fn between(a: &str, b: &str, t: f32) -> String {
+    let part = |c: &str, i: usize| u8::from_str_radix(c.get(i..i + 2).unwrap_or("0"), 16).unwrap_or(0) as f32;
+    let at = |i: usize| (part(a, i) + (part(b, i) - part(a, i)) * t).round() as u8;
+    format!("#{:02X}{:02X}{:02X}", at(1), at(3), at(5))
+}
+
 /// `c` moved toward `toward` in small steps until its contrast with `bg` reaches `floor` (at most
 /// 60% of the way: still the scheme's own color).
 fn apart_from(c: &str, bg: &str, toward: &str, floor: f32) -> String {
@@ -882,6 +901,23 @@ mod tests {
         assert_eq!(l.wire(false).unwrap()["radius"], json!(3.0));
         l.apply("reset", &Value::Null);
         assert_eq!(l, MenuLook::default());
+    }
+
+    #[test]
+    fn plain_colors_are_seen_on_glass() {
+        let mut l = MenuLook::default();
+        l.set_design(DESIGNS.iter().find(|d| d.glass).unwrap());
+        for id in COLOR_PRESETS.iter().filter(|p| p.starts_with("plain-")) {
+            l.set_palette(id);
+            for dark in [true, false] {
+                let c = l.menu_colors(dark);
+                let of = |k: &str| c[k].as_str().unwrap().to_string();
+                let bg = of("bg");
+                let ch: Vec<i32> = [1, 3, 5].map(|i| i32::from_str_radix(&bg[i..i + 2], 16).unwrap()).into();
+                assert!(ch.iter().max().unwrap() - ch.iter().min().unwrap() >= 40, "{id} {dark}: {bg} is nearly gray");
+                assert!(contrast(&of("text"), &bg) >= 4.4 && contrast(&of("hoverText"), &of("hover")) >= 4.4, "{id} {dark}");
+            }
+        }
     }
 
     #[test]

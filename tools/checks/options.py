@@ -76,6 +76,14 @@ OPTIONS = {
     "screentime": PANEL + ICONS,
     "github": PANEL + ICONS + [({}, "squares", "7", ALL), ({}, "squares", "10", ALL), ({}, "squaregap", "0", ALL), ({}, "squaregap", "3", ALL), ({}, "weeksback", "8", ALL), ({"squares": "8", "squaregap": "2"}, "weeksback", "4", ALL)],
 }
+if STYLE:
+    # Its three looks, and what only some of them have.
+    DARK = {"tone": "dark"}
+    for k in OPTIONS:
+        if k != "photos":
+            OPTIONS[k] = OPTIONS[k] + [({} if k != "clock" else {"bg": "boxes"}, "tone", "dark", ALL), (DARK if k != "clock" else {"bg": "boxes", **DARK}, "tone", "light", NO if k == "system" else ALL)]
+    OPTIONS["weather"] += [(DARK, "sky", "0", ALL)]
+    OPTIONS["media"] += [(DARK, "artbackdrop", "glass", ALL), (DARK, "artstrength", "20", ALL), (DARK, "artblur", "0", ALL)]
 
 
 # The desktop's: (settings before, the setting changed, whether that shows). Each as the Settings window sends it.
@@ -117,6 +125,38 @@ DESKTOP = [
 UNLIKE = {"style.all=glass", "style.boxes=glass", "style.search=glass", "style.frost=0.1", "tabs.style=glass", "search.look.style=glass", "box.look.tabStyle=glass", "look.preset=mica", "look.preset=liquid",
           "default.material=mica", "look.outline=none", "look.outlineW=4", "look.titleBar=clear", "tabs.style=windows", "search.look.material=mica", "search.look.opacity=0.4", "search.look.opacity=0.4 + search.look.blur=False",
           "search.look.outline=none", "search.look.outlineW=4", "box.material=mica", "box.look.outline=none", "box.look.outlineW=4", "box.look.titleBar=clear"}
+
+
+# (Its channel goes from side to side as it comes.)
+UNLIKE |= {"tabs.fill=True", "box.look.tabFill=True"}
+if STYLE:
+    DESKTOP += [([["tabs", "style", "glass"]], ["tabs", "fill", False], True), ([], ["box", "look.tabFill", False, 201], True)]
+
+
+def on_glass(kind, base, key, value, sizes):
+    """The sizes an option changes in the style Glass, in its clear look: some have nothing to change there, some of
+    those under a sky or a cover can be chosen, as clear glass has neither."""
+    dark = base.get("tone") == "dark"
+    if kind == "clock" and base.get("face") == "analog":
+        return NO if key in ("date", "numbers") else ALL if key == "font" else sizes
+    if kind == "calendar" and key == "red":
+        return L
+    if kind == "weather" and not dark:
+        real = base.get("look") == "real"
+        if key == "units" or key in ("effects", "textstyle") or key == "sky" and not real:
+            return NO
+        if key == "detail":
+            return ML
+        if not real and "sky" not in base and key in ("color", "opacity", "blur", "material"):
+            return ALL
+    if kind == "media" and not dark:
+        if key in ("artaccent", "artstrength", "artblur") and base.get("artbackdrop", "") == "" or (key, value) == ("artbackdrop", "glass"):
+            return NO
+        if key == "color":
+            return ALL
+        if key == "opacity" and "artbackdrop" not in base:
+            return NO
+    return sizes
 
 
 def desk(light, sets, more):
@@ -196,6 +236,8 @@ def check(light, kinds):
             # (A clock and a player have nothing but their glass in that style. On glass no icon is beside a name.)
             if key == "theme" and (STYLE or kind in ("clock", "media")) or STYLE and key == "iconcolor":
                 sizes = NO
+            if STYLE:
+                sizes = on_glass(kind, base, key, value, sizes)
             a, b = (repr((kind, sorted(o.items()))) for o in (base, {**base, key: value}))
             frames.setdefault(a, scene(kind, light, base))
             frames.setdefault(b, scene(kind, light, {**base, key: value}))

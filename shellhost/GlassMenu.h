@@ -25,26 +25,11 @@ struct GlassMeasures
     mux::Media::Brush text{ nullptr }, sub{ nullptr }, off{ nullptr }, mark{ nullptr }, on{ nullptr }, rule{ nullptr };
 };
 
-// The first of them that is on this PC.
-static std::wstring FontHere(std::initializer_list<const wchar_t*> names)
-{
-    winrt::com_ptr<IDWriteFactory> f;
-    winrt::com_ptr<IDWriteFontCollection> all;
-    if (SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(f.put()))) && SUCCEEDED(f->GetSystemFontCollection(all.put())))
-        for (auto n : names)
-        {
-            UINT32 i;
-            BOOL there = FALSE;
-            if (SUCCEEDED(all->FindFamilyName(n, &i, &there)) && there) return n;
-        }
-    return L"Segoe UI";
-}
-
 static GlassMeasures MeasuresNow()
 {
     auto& L = g_look;
     GlassMeasures m;
-    static const std::wstring font = FontHere({ L"SF Pro Text", L"SF Pro", L"SF Pro Display", L"Segoe UI Variable Text" });
+    const std::wstring& font = dbx::GlassFont();
     auto or_ = [](mux::Media::Brush const& b, winrt::Windows::UI::Color c) { return b ? b : mux::Media::Brush(mux::Media::SolidColorBrush(c)); };
     m.row = ListItemHeight();
     m.inset = 1.0 + (std::max)(0.0, L.padding);
@@ -55,8 +40,9 @@ static GlassMeasures MeasuresNow()
     m.text = or_(L.Of(L"text"), { 255, 255, 255, 255 });
     m.sub = or_(L.Of(L"subtext"), { 0x99, 255, 255, 255 });
     m.off = or_(L.Of(L"disabled"), { 0x55, 255, 255, 255 });
-    m.mark = or_(L.Of(L"hover"), winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent));
-    m.on = or_(L.Of(L"hoverText", L"text"), { 255, 255, 255, 255 });
+    const auto accent = winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent);
+    m.mark = or_(L.Of(L"hover"), accent);
+    m.on = L.Of(L"hover") ? or_(L.Of(L"hoverText", L"text"), { 255, 255, 255, 255 }) : or_(L.Of(L"hoverText"), dbx::InkOn(accent));
     m.rule = or_(L.Of(L"separator"), { 0x2E, 255, 255, 255 });
     return m;
 }

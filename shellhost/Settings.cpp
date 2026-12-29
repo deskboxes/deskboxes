@@ -6,6 +6,7 @@
 #include "pch.h"
 #include "Settings.h"
 #include "MenuOpacity.h"
+#include "GlassFont.h"
 #include "Ipc.h"
 #include "Log.h"
 #include "Clip.h"
@@ -1734,6 +1735,7 @@ namespace dbx
                         x += Card(L"&#xE823;", Str(L"wH24"), L"", Combo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
                     }
                     x += Card(L"&#xE916;", Str(analog ? L"wSecondsHand" : L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", analog)));
+                    Need face(onGlass && analog, NeedPick(L"lookStyle", Str(L"style_windows")));
                     x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
                 }
                 else if (kind == L"calendar")
@@ -1749,7 +1751,7 @@ namespace dbx
                     // (The large one always has the days, under the hours or the details.)
                     Need need(size == L"s", NeedPick(L"wSize", Either(Str(L"wSizeM"), Str(L"wSizeL"))));
                     const std::wstring detail = o.GetNamedString(L"detail", L"hours").c_str();
-                    if (size != L"l" || plain)
+                    if (size != L"l" || plain || onGlass)
                         x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", detail, { { L"daily", Str(L"wDetailDays") }, { L"hours", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
                     else
                         x += Card(L"&#xE8FD;", Str(L"wDetail"), L"", Combo(p + L"Detail", detail == L"details" ? L"details" : L"hours", { { L"hours", Str(L"wDetailHours") }, { L"details", Str(L"wDetailMore") } }));
@@ -1940,7 +1942,10 @@ namespace dbx
                 x += Card(L"&#xE823;", Str(L"wFace"), L"", Combo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
                 {
                     Need need(!analog, NeedPick(L"wFace", Str(L"wAnalog")));
-                    x += Card(L"&#xE8D2;", Str(L"wNumbers"), L"", Toggle(p + L"Numbers", flag(L"numbers", false)));
+                    {
+                        Need face(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
+                        x += Card(L"&#xE8D2;", Str(L"wNumbers"), L"", Toggle(p + L"Numbers", flag(L"numbers", false)));
+                    }
                     x += Card(L"&#xE7A8;", Str(L"wMarks"), L"", Combo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
                 }
                 {
@@ -1961,6 +1966,7 @@ namespace dbx
                 // (Of the realistic sky only.)
                 {
                     Need need(!skies, NeedPick(L"wWxLook", Str(L"wWxReal")));
+                    Need drawn(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
                     picks += Card(L"&#xE8D2;", Str(L"wTextStyle"), L"",
                                   Combo(p + L"TextStyle", opt(L"textstyle") == L"solid" ? L"solid" : L"liquid", { { L"solid", Str(L"wTextSolid") }, { L"liquid", Str(L"wTextLiquid") } }));
                     picks += Card(L"&#xE945;", Str(L"wEffects"), Str(L"wEffectsDesc"), Toggle(p + L"Effects", flag(L"effects", true)));
@@ -1970,6 +1976,7 @@ namespace dbx
             else if (kind == L"calendar")
             {
                 Need need(!month, NeedPick(L"wSize", Str(L"wSizeL")));
+                Need list(onGlass && size == L"m", NeedPick(L"wSize", Either(Str(L"wSizeS"), Str(L"wSizeL"))));
                 x += Card(L"&#xE790;", Str(L"wRed"), L"", Toggle(p + L"Red", flag(L"redDays", false)));
             }
             else if (photos)
@@ -2037,7 +2044,7 @@ namespace dbx
             if (kind != L"photos")
             {
                 {
-                    Need need(analog && !flag(L"numbers", false) && !flag(L"date", true) && opt(L"tz").empty(), NeedOn(L"wNumbers"));
+                    Need need(analog && !onGlass && !flag(L"numbers", false) && !flag(L"date", true) && opt(L"tz").empty(), NeedOn(L"wNumbers"));
                     x += Card(L"&#xE8D2;", Str(L"wFont"), L"", FontBox(p + L"Font", opt(L"font")));
                 }
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
@@ -2061,6 +2068,7 @@ namespace dbx
                     {
                         Need need(!mediaAccent, NeedOn(L"wShowProgress"));
                         Need need1(!opt(L"accent").empty(), NeedPick(L"wAccent", Str(L"colorAuto")));
+                        Need white(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
                         x += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"), Toggle(p + L"ArtAccent", flag(L"artaccent", true)));
                     }
             }
@@ -2079,12 +2087,17 @@ namespace dbx
                 {
                     Need need(!background, NeedOn(L"wBg"));
                     if (!sticky) surface += corners();
+                    // (Clear glass has no sky behind it.)
+                    const bool noSky = kind == L"weather" && clearGlass && !skies;
                     if (kind == L"weather")
+                    {
+                        Need tone(noSky, NeedNot(L"widgetTone", Str(L"widgetToneClear")));
                         surface += Card(L"&#xE706;", Str(L"wSky"), Str(L"wSkyDesc"), Toggle(p + L"Sky", flag(L"sky", true)));
+                    }
                     // (Its color shows where no sky is over it. A cover is over it only while there is one: what the
                     // widget is without can be chosen all the same.)
                     bool cover = false;
-                    std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
+                    std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) && !noSky ? NeedOff(L"wSky") : L"";
                     if (media)
                     {
                         const bool glass = mode == L"glass";
@@ -2115,7 +2128,7 @@ namespace dbx
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)
                     // (Microsoft's weather card is one color, with nothing behind it.)
-                    const bool solid = kind == L"weather" && flag(L"sky", true) && !skies;
+                    const bool solid = kind == L"weather" && flag(L"sky", true) && !skies && !noSky;
                     const bool numbers = !solid && !onSide && (cover || !flag(L"canBlur", true) || !colorNeeds.empty() || o.GetNamedString(L"material", L"") == L"custom");
                     if (!numbers && !solid)
                     {
@@ -3594,8 +3607,13 @@ namespace dbx
             constexpr double k = 0.75;
             auto opacity = preset.GetNamedBoolean(L"blur", true) ? preset.GetNamedNumber(L"opacity", 0.9) : 1.0;
             auto radius = Num(preset.GetNamedNumber(L"radius", 8) * k);
+            // (On Glass: its font, no icons, and the marked one in the accent color.)
+            const bool glass = preset.GetNamedBoolean(L"glass", false);
             auto row = [&](size_t i, const wchar_t* fill)
             {
+                if (glass)
+                    return L"<Border Background=\"" + std::wstring(i == 4 ? L"{ThemeResource AccentFillColorDefaultBrush}" : L"Transparent") + L"\" Height=\"18\" CornerRadius=\"6\"><TextBlock Margin=\"8,0\" VerticalAlignment=\"Center\" FontSize=\"10.5\" FontFamily=\"" +
+                           dbx::GlassFont() + L"\" TextTrimming=\"CharacterEllipsis\" Foreground=\"{ThemeResource " + (i == 4 ? L"TextOnAccentFillColorPrimaryBrush" : L"TextFillColorPrimaryBrush") + L"}\" Text=\"" + Str((L"menuS" + std::to_wstring(i + 1)).c_str()) + L"\"/></Border>";
                 return L"<Border Background=\"" + std::wstring(fill) + L"\" Height=\"" + Num(preset.GetNamedNumber(L"itemHeight", 32) * k) + L"\" CornerRadius=\"" + Num(preset.GetNamedNumber(L"itemRadius", 4) * k) +
                        L"\"><StackPanel Orientation=\"Horizontal\" Spacing=\"7\" Margin=\"8,0\" VerticalAlignment=\"Center\"><FontIcon Glyph=\"" + kMenuSampleIcons[i] + L"\" FontSize=\"11\" Foreground=\"{ThemeResource TextFillColorPrimaryBrush}\"/><TextBlock FontSize=\"10.5\" Text=\"" +
                        Str((L"menuS" + std::to_wstring(i + 1)).c_str()) + L"\"/></StackPanel></Border>";
@@ -3637,7 +3655,7 @@ namespace dbx
                            L"<Border.OpacityTransition><ScalarTransition Duration=\"0:0:0.083\"/></Border.OpacityTransition></Border>";
                 };
                 sample += L"<Border x:Name=\"MenuSampleRow" + n + L"\" Background=\"Transparent\"><Grid>" +
-                    overlay(L"Hover") + overlay(L"Press") + L"<Grid ColumnSpacing=\"9\" Padding=\"10,0\" IsHitTestVisible=\"False\">"
+                    overlay(L"Hover") + overlay(L"Press") + L"<Grid x:Name=\"MenuSampleIn" + n + L"\" ColumnSpacing=\"9\" Padding=\"10,0\" IsHitTestVisible=\"False\">"
                     L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
                     L"<FontIcon x:Name=\"MenuSampleIcon" + n + L"\" Glyph=\"" + kMenuSampleIcons[i] + L"\" FontSize=\"16\"/>"
                     L"<TextBlock x:Name=\"MenuSampleText" + n + L"\" Grid.Column=\"1\" VerticalAlignment=\"Center\" TextTrimming=\"CharacterEllipsis\" Text=\"" +
@@ -5525,12 +5543,14 @@ namespace dbx
                 muxc::Border frame{ nullptr }, hover{ nullptr }, pressed{ nullptr };
                 muxc::FontIcon icon{ nullptr }, hint{ nullptr };
                 muxc::TextBlock text{ nullptr }, key{ nullptr };
+                muxc::Grid in{ nullptr };
             };
             muxc::Border frame{ nullptr }, shadow{ nullptr }, rule{ nullptr }, frost{ nullptr };
             Row rows[std::size(kMenuSampleIcons)];
             Row* active = nullptr;
             bool pressing = false;
-            mux::Media::SolidColorBrush text{ nullptr }, hoverText{ nullptr };
+            mux::Media::SolidColorBrush text{ nullptr }, hoverText{ nullptr }, hint{ nullptr };
+            bool glass = false;
             std::vector<std::pair<std::wstring, muxc::Button>> designs;
             std::wstring design;
 
@@ -5540,6 +5560,8 @@ namespace dbx
                 row.hover.Opacity(over && !pressing ? 1 : 0);
                 row.pressed.Opacity(over && pressing ? 1 : 0);
                 row.text.Foreground(over ? hoverText : text);
+                // (On Glass all of the marked one is white.)
+                if (glass && row.key) row.key.Foreground(over ? hoverText : hint);
             }
         };
         PerWindow<std::unique_ptr<MenuPreview>> g_menuPreview_;
@@ -5561,6 +5583,9 @@ namespace dbx
             auto m = MenuData();
             auto colors = m.GetNamedObject(L"colors", JsonObject()), resolved = m.GetNamedObject(L"resolved", JsonObject());
             bool dark = m.GetNamedBoolean(L"dark", true), blur = m.GetNamedBoolean(L"blur", true);
+            // Drawn as `GlassMenu.h` does it.
+            const bool glass = m.GetNamedBoolean(L"glass", false);
+            view.glass = glass;
             auto rgb = [&](const wchar_t* role, const wchar_t* fallback) -> std::wstring
             {
                 auto c = colors.GetNamedString(role, L"");
@@ -5573,6 +5598,14 @@ namespace dbx
             auto hoverText = rgb(L"hoverText", text.c_str());
             auto icon = rgb(L"icon", text.c_str());
             auto hover = rgb(L"hover", dark ? L"#3A3A3A" : L"#E4E4E4");
+            if (glass && m.GetNamedString(L"palette", L"windows") == L"windows" && colors.GetNamedString(L"hover", L"").empty())
+            {
+                const auto a = winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent);
+                wchar_t s[8];
+                swprintf_s(s, L"#%02X%02X%02X", a.R, a.G, a.B);
+                hover = s;
+                if (colors.GetNamedString(L"hoverText", L"").empty()) hoverText = dbx::InkOn(a).R ? L"#FFFFFF" : L"#1A1A1A";
+            }
             auto bg = rgb(L"bg", L"");
             const bool paletteBackground = !bg.empty();
             if (!paletteBackground) bg = dark ? L"#2B2B2B" : L"#F9F9F9";
@@ -5594,28 +5627,39 @@ namespace dbx
             auto check = brush(rgb(L"check", text.c_str()));
             view.text = brush(text);
             view.hoverText = brush(hoverText);
+            view.hint = hint;
             auto symbol = brush(icon);
             double rounding = m.GetNamedNumber(L"radius", 8);
             auto radius = mux::CornerRadiusHelper::FromUniformRadius(rounding);
             view.frame.Background(surface(L"bg", bg));
+            if (glass)
+            {
+                // (Mostly what is behind it: the clearer, the less of a shade.)
+                auto c = ArgbColor(bg);
+                c.A = static_cast<uint8_t>(110 - 60 * std::clamp(m.GetNamedNumber(L"clear", 0.5), 0.0, 1.0) + (paletteBackground ? 60 : 0));
+                view.frame.Background(mux::Media::SolidColorBrush(c));
+                highlight = brush(hover);
+                pressed = brush(hover);
+            }
             view.frame.CornerRadius(radius);
             if (view.frost)
             {
                 view.frost.CornerRadius(radius);
                 view.frost.Opacity(blur ? 1.0 : 0.0);
             }
-            view.frame.BorderBrush(brush(rgb(L"border", dark ? L"#555555" : L"#CECECE")));
+            view.frame.BorderBrush(glass && colors.GetNamedString(L"border", L"").empty() ? mux::Media::SolidColorBrush({ 0x59, 255, 255, 255 }) : brush(rgb(L"border", dark ? L"#555555" : L"#CECECE")));
             view.frame.BorderThickness(mux::ThicknessHelper::FromUniformLength(m.GetNamedNumber(L"borderW", 1)));
-            view.frame.Padding(mux::ThicknessHelper::FromUniformLength(3 + m.GetNamedNumber(L"padding", 0)));
+            view.frame.Padding(mux::ThicknessHelper::FromUniformLength((glass ? 1 : 3) + m.GetNamedNumber(L"padding", 0)));
             // A short, soft shadow below the menu keeps the translucent part of the preview clear.
             double inset = std::max(6.0, rounding);
             view.shadow.Margin(mux::ThicknessHelper::FromLengths(inset, 0, inset, -8));
             view.shadow.Visibility(m.GetNamedBoolean(L"shadow", true) ? mux::Visibility::Visible : mux::Visibility::Collapsed);
             view.rule.Background(surface(L"separator", rgb(L"separator", dark ? L"#505050" : L"#D8D8D8")));
+            view.rule.Margin(glass ? mux::ThicknessHelper::FromLengths(10, 5, 10, 5) : mux::ThicknessHelper::FromLengths(5, 3, 5, 3));
 
             auto rowRadius = mux::CornerRadiusHelper::FromUniformRadius(m.GetNamedNumber(L"itemRadius", 4));
             auto font = m.GetNamedString(L"font", L"");
-            mux::Media::FontFamily family(font.empty() ? L"Segoe UI" : font);
+            mux::Media::FontFamily family(!font.empty() ? font : glass ? winrt::hstring(dbx::GlassFont()) : winrt::hstring(L"Segoe UI"));
             auto fs = m.GetNamedNumber(L"fontSize", 14);
             auto icons = m.GetNamedBoolean(L"icons", true) ? mux::Visibility::Visible : mux::Visibility::Collapsed;
             for (size_t i = 0; i < std::size(view.rows); ++i)
@@ -5631,13 +5675,15 @@ namespace dbx
                 row.text.FontFamily(family);
                 row.text.FontSize(fs);
                 row.icon.Visibility(icons);
+                // (Without its column nothing is left of the names.)
+                row.in.ColumnSpacing(glass && icons == mux::Visibility::Collapsed ? 0 : 9);
                 row.icon.Foreground(i == 3 ? dim : symbol);
                 if (row.hint) row.hint.Foreground(i == 5 ? check : hint);
                 if (row.key)
                 {
                     row.key.Foreground(i == 3 ? dim : hint);
                     row.key.FontFamily(family);
-                    row.key.FontSize(std::max(9.0, fs - 2));
+                    row.key.FontSize(glass ? fs : std::max(9.0, fs - 2));
                 }
             }
 
@@ -5682,6 +5728,7 @@ namespace dbx
                 row.frame = Find<muxc::Border>(root, L"MenuSampleRow" + n);
                 row.hover = Find<muxc::Border>(root, L"MenuSampleHover" + n);
                 row.pressed = Find<muxc::Border>(root, L"MenuSamplePress" + n);
+                row.in = Find<muxc::Grid>(root, L"MenuSampleIn" + n);
                 row.icon = Find<muxc::FontIcon>(root, L"MenuSampleIcon" + n);
                 row.text = Find<muxc::TextBlock>(root, L"MenuSampleText" + n);
                 row.hint = Find<muxc::FontIcon>(root, L"MenuSampleHint" + n);

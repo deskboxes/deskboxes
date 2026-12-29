@@ -384,7 +384,19 @@ impl App {
             Cell::Mem => "RAM".to_string(),
             _ => drive_of(w),
         };
-        let ink = |f: f32| tinted(if f >= 0.92 { RED } else if f >= 0.8 { ORANGE } else { GREEN }, look);
+        // (By how much is in use, unless one is given a color.)
+        let own = |c: Cell| {
+            let key = match c {
+                Cell::Cpu => "cpucolor",
+                Cell::Gpu => "gpucolor",
+                Cell::Mem => "memcolor",
+                Cell::Disk => "diskcolor",
+                Cell::Net if super::gfx::hex(w.opt("netcolor")).is_some() => "netcolor",
+                Cell::Net => "cpucolor",
+            };
+            super::gfx::hex(w.opt(key))
+        };
+        let ink = |c: Cell, f: f32| own(c).unwrap_or_else(|| tinted(if f >= 0.92 { RED } else if f >= 0.8 { ORANGE } else { GREEN }, look));
         let part = |c: Cell| self.sys_reading(w, c, look).2;
         let (down, up) = self.sys_rates();
         if size == "s" {
@@ -400,10 +412,19 @@ impl App {
                 let cx = if n == 1 { rc.w / 2.0 } else { rc.w / 2.0 + (col - 0.5) * 69.0 };
                 let cy = if n == 1 { rc.h / 2.0 } else if n == 2 { rc.h / 2.0 } else { rc.h / 2.0 + (row - 0.5) * 69.0 };
                 let f = part(*c);
-                self.glass_ring(dc, (cx, cy, rad), wide, f.unwrap_or(0.0), ink(f.unwrap_or(0.0)), look)?;
+                self.glass_ring(dc, (cx, cy, rad), wide, f.unwrap_or(0.0), ink(*c, f.unwrap_or(0.0)), look)?;
                 let k: f32 = if n == 1 { 1.9 } else { 1.0 };
                 say(&short(*c), 11.0 * k.min(1.3), 600, cx, cy - 7.0 * k, 0.5, rad * 1.6, quiet)?;
                 say(&pct(f), 13.0 * k, 700, cx, cy + 7.0 * k, 0.5, rad * 1.7, look.fg)?;
+            }
+            // (The network in the place that is left, or under two.)
+            if shown.net && n == 3 {
+                let cx = rc.w / 2.0 + 34.5;
+                say(&down, 11.0, 600, cx, rc.h / 2.0 + 27.0, 0.5, 64.0, look.fg)?;
+                say(&up, 11.0, 600, cx, rc.h / 2.0 + 43.0, 0.5, 64.0, quiet)?;
+            } else if shown.net && n == 2 {
+                say(&down, 11.0, 600, rc.w / 2.0, rc.h - 36.0, 0.5, rc.w - 2.0 * EDGE, look.fg)?;
+                say(&up, 11.0, 600, rc.w / 2.0, rc.h - 21.0, 0.5, rc.w - 2.0 * EDGE, quiet)?;
             }
             return Ok(());
         }
@@ -412,29 +433,43 @@ impl App {
         for (i, c) in meters.iter().enumerate() {
             let cx = rc.w / 2.0 + (i as f32 - (n - 1.0) / 2.0) * pitch;
             let f = part(*c);
-            self.glass_ring(dc, (cx, 63.5, 30.3), 5.6, f.unwrap_or(0.0), ink(f.unwrap_or(0.0)), look)?;
+            self.glass_ring(dc, (cx, 63.5, 30.3), 5.6, f.unwrap_or(0.0), ink(*c, f.unwrap_or(0.0)), look)?;
             say(&short(*c), 13.0, 600, cx, 63.5, 0.5, 50.0, look.fg)?;
             say(&pct(f), 20.0, 400, cx, 121.5, 0.5, pitch, look.fg)?;
         }
-        if size != "l" {
-            return if shown.net { say(&format!("{down}   {up}"), 11.0, 500, rc.w / 2.0, 146.0, 0.5, rc.w - 2.0 * EDGE, quiet).map(|_| ()) } else { Ok(()) };
-        }
         let s = &self.wid.sys;
         let (x, wide) = (EDGE, rc.w - 2.0 * EDGE);
+        let network = |y: f32, h: f32| -> r::R<()> {
+            say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNetwork), 13.0, 600, x, y + 18.0, 0.0, 100.0, look.fg)?;
+            say(&format!("{down}   {up}"), 12.0, 500, x + wide, y + 18.0, 1.0, wide - 100.0, quiet)?;
+            let got: Vec<f64> = s.down.iter().copied().collect();
+            self.graph(dc, &got, Some(got.iter().copied().fold(64_000.0f64, f64::max)), Rect::new(x, y + 32.0, wide, h - 40.0), own(Cell::Net).unwrap_or_else(|| tinted(super::glass::BLUE, look)))
+        };
+        if size != "l" {
+            return match (shown.net, meters.is_empty()) {
+                (false, _) => Ok(()),
+                (_, true) => network(8.0, rc.h - 12.0),
+                _ => say(&format!("{down}   {up}"), 11.0, 500, rc.w / 2.0, 146.0, 0.5, rc.w - 2.0 * EDGE, quiet).map(|_| ()),
+            };
+        }
         let line = |y: f32| r::fill_rect(dc, r::rect(x, y, wide, 1.0 / self.scale.max(1.0)), alpha(look.fg, 0.2));
-        line(152.0)?;
-        let (h, y0) = ((rc.h - 152.0 - 12.0) / if shown.net { 2.0 } else { 1.0 }, 152.0);
-        say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WProcessor), 13.0, 600, x, y0 + 18.0, 0.0, wide - 60.0, look.fg)?;
-        say(&pct(part(Cell::Cpu)), 13.0, 600, x + wide, y0 + 18.0, 1.0, 60.0, quiet)?;
-        let cpu: Vec<f64> = s.cpu.iter().map(|v| f64::from(*v)).collect();
-        self.graph(dc, &cpu, Some(1.0), Rect::new(x, y0 + 32.0, wide, h - 42.0), tinted(GREEN, look))?;
+        // (The processor's last minute too, when that is shown. Without any ring they have all of it.)
+        let (y0, graphs) = (if meters.is_empty() { 4.0 } else { 152.0 }, usize::from(shown.cpu) + usize::from(shown.net));
+        let h = (rc.h - y0 - 12.0) / graphs.max(1) as f32;
+        let mut y = y0;
+        if shown.cpu {
+            line(y)?;
+            say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WProcessor), 13.0, 600, x, y + 18.0, 0.0, wide - 60.0, look.fg)?;
+            say(&pct(part(Cell::Cpu)), 13.0, 600, x + wide, y + 18.0, 1.0, 60.0, quiet)?;
+            let cpu: Vec<f64> = s.cpu.iter().map(|v| f64::from(*v)).collect();
+            self.graph(dc, &cpu, Some(1.0), Rect::new(x, y + 32.0, wide, h - 42.0), own(Cell::Cpu).unwrap_or_else(|| tinted(GREEN, look)))?;
+            y += h;
+        }
         if shown.net {
-            let y1 = y0 + h;
-            line(y1)?;
-            say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNetwork), 13.0, 600, x, y1 + 18.0, 0.0, 100.0, look.fg)?;
-            say(&format!("{down}   {up}"), 12.0, 500, x + wide, y1 + 18.0, 1.0, wide - 100.0, quiet)?;
-            let down: Vec<f64> = s.down.iter().copied().collect();
-            self.graph(dc, &down, Some(down.iter().copied().fold(64_000.0f64, f64::max)), Rect::new(x, y1 + 32.0, wide, h - 40.0), tinted(super::glass::BLUE, look))?;
+            if !meters.is_empty() {
+                line(y)?;
+            }
+            network(y, h)?;
         }
         Ok(())
     }
