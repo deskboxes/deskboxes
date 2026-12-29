@@ -101,6 +101,24 @@ def main():
         step("Nothing pointed at, slow zoom", None, lambda: None, 1.0)
     finally:
         a.close()
+    # The desktop style Glass: the lens from tab to tab, a button that is pressed, the results out of the field.
+    out.write_text("")
+    glass = {"material": "Mica", "opacity": 0.22, "blur": 18.0, "color": None, "title_color": None, "tab_accent": None}
+    tabs = [{"id": 31 + i, "title": n, "items": []} for i, n in enumerate(("Work", "Games", "Media", "Documents"))]
+    a = W.App([], boxes=[{"id": 21, "rect": {"x": 24, "y": 24, "w": 440, "h": 300}, "style": glass, "tabs": tabs, "active_tab": 0}], args=["--screens", "1200x800"], env=env,
+              settings={"look_v": 1, "look": {"radius": 22}, "tabs": {"style": "glass"}, "search": {"look": {"style": "glass", "material": "liquid"}}})
+    try:
+        time.sleep(3)
+        a.mouse(0x200, 60, 44)
+        time.sleep(0.5)
+        step("Glass, the lens to another tab", None, lambda: click(222, 44))
+        step("Glass, a button pressed", None, lambda: click(440, 44))
+        click(600, 768)
+        time.sleep(0.6)
+        step("Glass, the results", None, lambda: W.u.PostMessageW(a.hwnd, 0x102, ord("a"), 0))
+        a.shot("rate-glass")
+    finally:
+        a.close()
     sys.exit(bool(bad))
 
 
