@@ -4,7 +4,7 @@
     python tools/checks/widgets.py [part ...]
 
 Pictures go to %TEMP%\\deskboxes-widgets: look at them yourself, the motion too."""
-import ctypes as ct, datetime, json, math, os, shutil, subprocess, sys, tempfile, time
+import ctypes as ct, datetime, json, math, mmap, os, shutil, subprocess, sys, tempfile, time
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -63,10 +63,25 @@ def lp(x, y):
     return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
 
 
+def check_devices(widgets, env):
+    """A hidden desktop still shares the user's volume, brightness and Bluetooth devices."""
+    if any(w["kind"] == "controls" for w in widgets) and not env.get("DBX_CONTROLS"):
+        raise RuntimeError("Quick controls tests require simulated devices.")
+    mocks = [key for key in ("DBX_CONTROLS", "DBX_BLUETOOTH") if key in env]
+    if not mocks:
+        return
+    # Release ignores the simulation files. Check the actual binary too, in case
+    # a build without debug assertions was copied into the Debug folder.
+    with EXE.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as app:
+        if CONFIG.lower() != "debug" or any(app.find(key.encode()) < 0 for key in mocks):
+            raise RuntimeError("Use a Debug build for simulated devices. This build could change real device settings.")
+
+
 class App:
     """The app on a page of `widgets`."""
 
     def __init__(self, widgets, settings=None, light=False, env=None, args=(), boxes=(), sidebar=None):
+        check_devices(widgets, env or {})
         self.prof = Path(tempfile.mkdtemp(prefix="dbx-widgets-"))
         (self.prof / "files").mkdir()
         (self.prof / "files/a.txt").write_text("x")
