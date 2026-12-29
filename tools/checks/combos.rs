@@ -779,7 +779,9 @@ impl App {
             let l = 0.2126 * mix(wall.r, look.r) + 0.7152 * mix(wall.g, look.g) + 0.0722 * mix(wall.b, look.b);
             let contrast = if self.box_is_light(b) { (l + 0.05) / 0.05 } else { 1.05 / (l + 0.05) };
             // (Blended into the wallpaper, the box is not its color and its texts are the wallpaper's.)
-            if contrast < 3.0 && !self.settings.icons.blend && b.blending() != "on" {
+            // (Light letters on bright glass have a soft shadow.)
+            let least = if made.is_some_and(|(m, _)| m.kind == deskboxes_render::Kind::Liquid) && !self.box_is_light(b) { 2.2 } else { 3.0 };
+            if contrast < least && !self.settings.icons.blend && b.blending() != "on" {
                 bad.push(("a box's text is hard to read", format!("{contrast:.1}:1, look {look:?}, wall {wall:?}, light {}, opacity {}, color {:?}", self.box_is_light(b), b.style.opacity, App::box_color(b))));
             }
         }

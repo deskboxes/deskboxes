@@ -133,6 +133,10 @@ pub fn made_of(surface: Surface, light: bool, own: Option<(u8, u8, u8)>, clear: 
 /// Whether letters on `m` are dark, where it is as bright as `on`. The theme's, as long as they can be
 /// read: pieces side by side on one wallpaper have the same.
 pub fn dark_letters(m: &Material, on: r::Color) -> bool {
+    // (In a color of the user's own: as on any other box in a color.)
+    if m.own {
+        return crate::appearance::ink(on).r == 0.0;
+    }
     crate::widgets::gfx::lum(on) > if m.light { 0.42 + 0.13 * see_through(m) } else { 0.74 }
 }
 
