@@ -46,6 +46,11 @@ pub fn display_off() -> bool {
     DISPLAY_OFF.load(Ordering::Relaxed)
 }
 
+/// (Tests: `DBX_DISPLAY_ON`, what moves on a desktop nobody sees moves while the display is off too.)
+fn tested_as_on() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("DBX_DISPLAY_ON").is_some()
+}
+
 /// PBT_POWERSETTINGCHANGE: `Some(off)` when the display went off or on (it was the other way before).
 pub fn display_setting(l: LPARAM) -> Option<bool> {
     if l.0 == 0 {
@@ -56,7 +61,7 @@ pub fn display_setting(l: LPARAM) -> Option<bool> {
         return None;
     }
     // (0 off, 1 on, 2 dimmed.)
-    let off = s.Data[0] == 0;
+    let off = s.Data[0] == 0 && !tested_as_on();
     let changed = DISPLAY_OFF.swap(off, Ordering::Relaxed) != off;
     if changed {
         log::info!("the display is {}", if off { "off" } else { "on" });

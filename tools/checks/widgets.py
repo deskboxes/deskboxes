@@ -75,7 +75,7 @@ class App:
         (self.prof / "layouts").mkdir()
         m = {"boxes": list(boxes), "widgets": list(widgets), "loose": {}, "next_id": 100, **({"look_v": 1} if s.get("look_v") else {}), **({"sidebar": sidebar} if sidebar else {})}
         (self.prof / "layouts/desktop.json").write_text(json.dumps({"schema": 1, "topology": "desktop", "monitor": m}), encoding="utf8")
-        env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), **(env or {}))
+        env = dict(os.environ, LOCALAPPDATA=str(self.prof), APPDATA=str(self.prof), DESKBOXES_THEME="light" if light else "dark", DBX_PROFILE=str(self.prof), DBX_DISPLAY_ON="1", **(env or {}))
         self.h, self.pid = run([EXE, "--window", "--desktop-dir", self.prof / "files", "--profile", self.prof, "--host", HOST, "--watched", *args], env)
         self.hwnd = self.wait(lambda: next(iter(self.windows()), None), "its window")
 
@@ -449,6 +449,35 @@ def part_glass():
         finally:
             a.close()
     im.save(OUT / "glass.png")
+
+
+def part_lens():
+    """On glass a slider's thumb is white, turns clear and larger while it is held, and its line is pulled past its end."""
+    look = {"theme": "glass", "tone": "dark", "bg": "glass", "material": "liquid", "radius": "22"}
+    a = App([widget(1, 24, 24, "m", "controls", **look)], env={"DBX_CONTROLS": str(controls())})
+    line, y = (24 + 60, 24 + 44, 24 + 300, 24 + 69), 24 + 56
+    pic = lambda: np.asarray(a.shot().crop(line)).astype(int).max(axis=2)
+    white = lambda p: int((p > 225).any(axis=1).sum())   # how high the white is: the line 4, the thumb 14
+    try:
+        time.sleep(1.8)
+        a.mouse(0x200, 24 + 180, y)
+        time.sleep(0.5)
+        rest = pic()
+        a.mouse(0x201, 24 + 180, y, 1)
+        time.sleep(0.6)
+        held = pic()
+        a.mouse(0x200, 24 + 344, y, 1)
+        time.sleep(0.4)
+        pulled = pic()
+        a.mouse(0x202, 24 + 344, y)
+        time.sleep(0.6)
+        after = pic()
+    finally:
+        a.close()
+    end = lambda p: int(np.flatnonzero(p[11:14].min(axis=0) > 200)[-1])
+    assert white(rest) >= 13, f"the thumb is {white(rest)} high"
+    assert white(held) <= 10, f"held it is still white, {white(held)} high"
+    assert end(pulled) >= end(after) + 3, f"the line ends at {end(pulled)} while it is pulled, at {end(after)} after"
 
 
 def part_undo():
