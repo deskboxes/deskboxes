@@ -681,6 +681,83 @@ fn steps_path(f: &ID2D1Factory1, key: u64, bounds: RectF, steps: &[Step], line: 
     })
 }
 
+/// The parts of a cloud 1 wide with its foot at 0, left of the middle negative: (x, y, radius) of its three bulges.
+const CLOUD: [(f32, f32, f32); 3] = [(-0.3125, -0.1875, 0.1875), (-0.045, -0.366, 0.307), (0.255, -0.2455, 0.2455)];
+
+/// The path of `parts` put together (`out` false: taken away) one after another.
+unsafe fn combined(f: &ID2D1Factory1, parts: &[(ID2D1Geometry, bool)]) -> R<ID2D1Geometry> {
+    let mut all: Option<ID2D1Geometry> = None;
+    for (g, add) in parts {
+        let Some(a) = all.take() else {
+            all = Some(g.clone());
+            continue;
+        };
+        let out = f.CreatePathGeometry()?;
+        let sink = out.Open()?;
+        a.CombineWithGeometry(g, if *add { D2D1_COMBINE_MODE_UNION } else { D2D1_COMBINE_MODE_EXCLUDE }, None, 0.01, &sink)?;
+        sink.Close()?;
+        all = Some(out.cast()?);
+    }
+    all.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))
+}
+
+unsafe fn disc_path(f: &ID2D1Factory1, x: f32, y: f32, r: f32) -> R<ID2D1Geometry> {
+    f.CreateEllipseGeometry(&D2D1_ELLIPSE { point: v2(x, y), radiusX: r, radiusY: r })?.cast()
+}
+
+/// A cloud `k` wide around `x` with its foot at `y`, `more` larger on all sides.
+unsafe fn cloud_parts(f: &ID2D1Factory1, x: f32, y: f32, k: f32, more: f32, add: bool) -> R<Vec<(ID2D1Geometry, bool)>> {
+    let mut all = vec![];
+    for (cx, cy, r) in CLOUD {
+        all.push((disc_path(f, x + cx * k, y + cy * k, r * k + more)?, add));
+    }
+    // (Between the outer two, down to the foot.)
+    let (l, r) = (CLOUD[0], CLOUD[2]);
+    let between = f.CreateRectangleGeometry(&RectF { left: x + l.0 * k, top: y - 0.25 * k, right: x + r.0 * k, bottom: y + more })?;
+    all.push((between.cast()?, add));
+    Ok(all)
+}
+
+/// A cloud `k` wide around `x` with its foot at `y`.
+pub fn cloud(f: &ID2D1Factory1, x: f32, y: f32, k: f32) -> R<Path> {
+    let bounds = RectF { left: x - k * 0.5, top: y - k * 0.68, right: x + k * 0.51, bottom: y };
+    Path::kept(f, Hash::new(21).f(x).f(y).f(k).done(), bounds, || unsafe { combined(f, &cloud_parts(f, x, y, k, 0.0, true)?) })
+}
+
+/// All around the same cloud, `room` far, with a gap at it.
+pub fn around_cloud(f: &ID2D1Factory1, x: f32, y: f32, k: f32, room: f32) -> R<Path> {
+    let all = RectF { left: x - k * 0.5 - room, top: y - k - room, right: x + k * 0.5 + room, bottom: y + room };
+    Path::kept(f, Hash::new(24).f(x).f(y).f(k).f(room).done(), all, || unsafe {
+        let mut parts: Vec<(ID2D1Geometry, bool)> = vec![(f.CreateRectangleGeometry(&all)?.cast()?, true)];
+        parts.extend(cloud_parts(f, x, y, k, 0.05 * k, false)?);
+        combined(f, &parts)
+    })
+}
+
+/// A crescent moon `d` across around (`x`, `y`), open to the upper right, its tips a little round. `behind`: the cloud
+/// (`cloud`'s x, y, k) it is behind, with a gap around that.
+pub fn moon(f: &ID2D1Factory1, x: f32, y: f32, d: f32, behind: Option<(f32, f32, f32)>) -> R<Path> {
+    let h = behind.map_or(Hash::new(22), |(a, b, c)| Hash::new(23).f(a).f(b).f(c)).f(x).f(y).f(d).done();
+    let bounds = RectF { left: x - d * 0.5, top: y - d * 0.5, right: x + d * 0.52, bottom: y + d * 0.5 };
+    Path::kept(f, h, bounds, || unsafe {
+        let tip = 0.036 * d;
+        let (cx, cy, cut) = (x + 0.282 * d, y - 0.288 * d, 0.364 * d);
+        let thin = combined(f, &[(disc_path(f, x, y, 0.5 * d - tip)?, true), (disc_path(f, cx, cy, cut + tip)?, false)])?;
+        // (Round tips: thinner by them, then with a round line around it.)
+        let line = f.CreatePathGeometry()?;
+        let sink = line.Open()?;
+        let round = D2D1_STROKE_STYLE_PROPERTIES1 { lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() };
+        let style: ID2D1StrokeStyle = f.CreateStrokeStyle(&round, None)?.cast()?;
+        thin.Widen(2.0 * tip, &style, None, 0.01, &sink)?;
+        sink.Close()?;
+        let mut parts = vec![(thin, true), (line.cast()?, true)];
+        if let Some((a, b, k)) = behind {
+            parts.extend(cloud_parts(f, a, b, k, 0.05 * k, false)?);
+        }
+        combined(f, &parts)
+    })
+}
+
 /// What `draw` draws, kept inside path `g` (in `bounds`).
 pub fn masked(dc: &Dc, g: &Path, bounds: Rect, draw: impl FnOnce() -> R<()>) -> R<()> {
     dc.push_layer(Layer { bounds: rf(bounds), opacity: 1.0, mask: Some(g.clone()), fade: None })?;

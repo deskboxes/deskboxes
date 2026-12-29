@@ -346,8 +346,8 @@ impl App {
                 (data::day_name(data::Now { y, mo, d: dd, ..Default::default() }.weekday(), false).to_string(), d.code, true, deg(d.max))
             }).collect()
         } else {
-            let hour = |i: usize, h: u32| if i == 0 { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNow).to_string() } else { weather::card::column_hour(h) };
-            wx.hours.iter().take(6).enumerate().map(|(i, h)| (hour(i, h.h), h.code, h.day, deg(h.temp))).collect()
+            // (From the next one on: now is over them.)
+            wx.hours.iter().skip(1).take(6).map(|h| (weather::card::column_hour(h.h), h.code, h.day, deg(h.temp))).collect()
         };
         // (The first begins and the last ends where all else does, with as much room between any two.)
         let wide: Vec<f32> = columns.iter().map(|(label, _, _, temp)| self.text_width(label, Face::Text, 12.5, 600).max(self.text_width(temp, Face::Text, 14.0, 600)).max(24.0)).collect();
@@ -423,20 +423,19 @@ fn sky_symbol(dc: &Dc, mono: bool, f: &windows::Win32::Graphics::Direct2D::ID2D1
         }
         Ok(())
     };
-    // (A moon: a disc without another one.)
-    let moon = |x: f32, y: f32, k: f32| -> r::R<()> {
-        let pts: Vec<(f32, f32)> = (0..=20)
-            .map(|i| (-60.0 + i as f32 * 12.0f32).to_radians())
-            .map(|a| (x + k * 0.4 * (a + 2.2).cos(), y + k * 0.4 * (a + 2.2).sin()))
-            .chain((0..=16).rev().map(|i| (-52.0 + i as f32 * 13.0f32).to_radians()).map(|a| (x + k * 0.17 + k * 0.31 * (a + 2.2).cos(), y - k * 0.13 + k * 0.31 * (a + 2.2).sin())))
-            .collect();
-        gfx::fill_c(dc, &gfx::polyline(f, &pts, true)?, if day { sun_ink } else { ink })
-    };
+    let moon = |x: f32, y: f32, d: f32, behind: Option<(f32, f32, f32)>| gfx::fill_c(dc, &gfx::moon(f, x, y, d, behind)?, if day { sun_ink } else { ink });
     // A cloud `k` wide with its foot at `y`.
-    let cloud = |x: f32, y: f32, k: f32, c: Color| -> r::R<()> {
-        r::fill_round(dc, r::rect(x - k * 0.5, y - k * 0.3, k, k * 0.3), k * 0.15, c)?;
-        disc(x - k * 0.2, y - k * 0.32, k * 0.17, c)?;
-        disc(x + k * 0.1, y - k * 0.38, k * 0.245, c)
+    let cloud = |x: f32, y: f32, k: f32, c: Color| gfx::fill_c(dc, &gfx::cloud(f, x, y, k)?, c);
+    // The sun or the moon behind the right of a cloud. (Measured on the iPhone's: the cloud 0.77 of the width.)
+    let peeks = |x: f32, foot: f32, k: f32| -> r::R<()> {
+        if day {
+            // (Its rays end at the gap around the cloud.)
+            let (sx, sy, d) = (x + 0.33 * k, foot - 0.56 * k, 0.40 * k);
+            gfx::masked(dc, &gfx::around_cloud(f, x, foot, k, 1.4 * k)?, Rect::new(x - k, foot - 1.6 * k, 2.4 * k, 1.7 * k), || sun(sx, sy, d / 0.54))?;
+        } else {
+            moon(x + 0.5 * k, foot - 0.545 * k, 0.59 * k, Some((x, foot, k)))?;
+        }
+        cloud(x, foot, k, ink)
     };
     let falls = |snow: bool, storm: bool| -> r::R<()> {
         cloud(cx, cy + s * 0.12, s, ink)?;
@@ -456,17 +455,22 @@ fn sky_symbol(dc: &Dc, mono: bool, f: &windows::Win32::Graphics::Direct2D::ID2D1
     };
     match code {
         0 if day => sun(cx, cy, s * 1.05),
-        0 => moon(cx, cy, s * 1.1),
-        1 | 2 => {
-            let (x, y) = (cx - s * 0.17, cy - s * 0.14);
-            if day { sun(x, y, s * 0.92)? } else { moon(x, y, s * 0.8)? }
-            cloud(cx + s * 0.12, cy + s * 0.42, s * 0.8, ink)
-        }
+        0 => moon(cx - s * 0.02, cy + s * 0.02, s * 0.92, None),
+        1 | 2 => peeks(cx - s * 0.12, cy + s * 0.40, s * 0.92),
         45 | 48 => {
             cloud(cx, cy + s * 0.12, s, ink)?;
             [0.26, 0.42].into_iter().try_for_each(|y| seg(dc, cx - s * 0.36, cy + s * y, cx + s * 0.36, cy + s * y, alpha(ink, 0.75), s * 0.075, round))
         }
-        51..=67 | 80..=82 => falls(false, false),
+        80..=82 => {
+            let (x, foot, k) = (cx - s * 0.12, cy + s * 0.14, s * 0.86);
+            peeks(x, foot, k)?;
+            // (Four drops, each other one lower.)
+            (0..4).try_for_each(|i| {
+                let (px, py) = (x + (i as f32 * 0.196 - 0.27) * k, foot + if i % 2 == 0 { 0.09 } else { 0.22 } * k);
+                seg(dc, px, py, px - 0.071 * k, py + 0.143 * k, drop, k * 0.057, round)
+            })
+        }
+        51..=67 => falls(false, false),
         71..=77 | 85 | 86 => falls(true, false),
         95..=99 => falls(false, true),
         _ => cloud(cx, cy + s * 0.32, s * 1.12, ink),
