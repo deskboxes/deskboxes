@@ -142,6 +142,29 @@ pub fn letter_shade(on: r::Color) -> f32 {
 }
 
 impl App {
+    /// How the menus look (Settings › Look › Menus), with the numbers of their glass; None: as Windows' own.
+    pub fn menu_look(&self) -> Option<serde_json::Value> {
+        let dark = !deskboxes_shell::reg::apps_use_light_theme();
+        let mut look = self.settings.menu.wire(dark)?;
+        if self.settings.menu.glass() {
+            let dark = look.get("dark").and_then(|d| d.as_bool()).unwrap_or(dark);
+            // (Windows' transparency effects off: a plain color, as everywhere.)
+            if self.glass_plain {
+                look.as_object_mut()?.remove("glass");
+                look.as_object_mut()?.insert("blur".into(), false.into());
+                return Some(look);
+            }
+            let own = look.get("bg").and_then(|c| crate::widgets::gfx::hex(c.as_str()?)).map(|c| <(u8, u8, u8)>::from([c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)));
+            let glass = r::Recipe::new(160.0, !dark, 1.0 - self.settings.menu.clear);
+            let (blur, rows) = glass.for_menus();
+            look["glass"] = serde_json::json!({ "blur": blur, "rows": rows.concat() });
+            if let Some(c) = own.map(|c| r::Material::new(r::Kind::Liquid, !dark, Some(c)).cleared(Some(self.settings.menu.clear)).over(r::rgba(110, 110, 110, 1.0))) {
+                look["glass"]["over"] = format!("#{:02X}{:02X}{:02X}", (c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8).into();
+            }
+        }
+        Some(look)
+    }
+
     /// How much smaller than on the screen the wallpaper may be for the Liquid Glass this screen has: a
     /// clear one shows every pixel of it, one that blurs needs no more than every other. None: there is none.
     pub fn liquid_down(&self) -> Option<u32> {

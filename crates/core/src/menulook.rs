@@ -43,6 +43,9 @@ pub struct MenuLook {
     pub opacity: f32,
     /// The desktop blurred behind the menu (Windows' acrylic); off: a solid background.
     pub blur: bool,
+    /// Made of the desktop's glass, and how clear that is (0..1).
+    pub glass: bool,
+    pub clear: f32,
     /// Skip the opening animation on Deskboxes menus.
     pub instant_open: bool,
     /// A shadow around the list.
@@ -84,18 +87,20 @@ pub struct Design {
     pub opacity: f32,
     pub blur: bool,
     pub shadow: bool,
+    pub glass: bool,
 }
 
 /// In the order Settings shows them. "windows" is the menu as Windows draws its own.
 pub const DESIGNS: &[Design] = &[
-    Design { id: "windows", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true },
-    Design { id: "square", radius: 0.0, item_radius: 0.0, border: 1.0, item_height: 30.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true },
-    Design { id: "rounded", radius: 14.0, item_radius: 8.0, border: 1.0, item_height: 34.0, padding: 4.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true },
-    Design { id: "compact", radius: 6.0, item_radius: 3.0, border: 1.0, item_height: 26.0, padding: 0.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true },
-    Design { id: "spacious", radius: 10.0, item_radius: 6.0, border: 1.0, item_height: 40.0, padding: 6.0, font_size: 15.0, opacity: 0.9, blur: true, shadow: true },
-    Design { id: "outlined", radius: 8.0, item_radius: 4.0, border: 2.0, item_height: 32.0, padding: 2.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: false },
-    Design { id: "solid", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 1.0, blur: false, shadow: true },
-    Design { id: "glass", radius: 12.0, item_radius: 6.0, border: 1.0, item_height: 32.0, padding: 2.0, font_size: 14.0, opacity: 0.6, blur: true, shadow: true },
+    Design { id: "windows", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true, glass: false },
+    Design { id: "liquid", radius: 12.0, item_radius: 7.0, border: 1.0, item_height: 24.0, padding: 2.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true, glass: true },
+    Design { id: "square", radius: 0.0, item_radius: 0.0, border: 1.0, item_height: 30.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true, glass: false },
+    Design { id: "rounded", radius: 14.0, item_radius: 8.0, border: 1.0, item_height: 34.0, padding: 4.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true, glass: false },
+    Design { id: "compact", radius: 6.0, item_radius: 3.0, border: 1.0, item_height: 26.0, padding: 0.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true, glass: false },
+    Design { id: "spacious", radius: 10.0, item_radius: 6.0, border: 1.0, item_height: 40.0, padding: 6.0, font_size: 15.0, opacity: 0.9, blur: true, shadow: true, glass: false },
+    Design { id: "outlined", radius: 8.0, item_radius: 4.0, border: 2.0, item_height: 32.0, padding: 2.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: false, glass: false },
+    Design { id: "solid", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 1.0, blur: false, shadow: true, glass: false },
+    Design { id: "glass", radius: 12.0, item_radius: 6.0, border: 1.0, item_height: 32.0, padding: 2.0, font_size: 14.0, opacity: 0.6, blur: true, shadow: true, glass: false },
 ];
 
 /// A color preset: named colors, and which of them each role takes.
@@ -281,6 +286,8 @@ impl Default for MenuLook {
             font_size: 0.0,
             opacity: 0.0,
             blur: true,
+            glass: false,
+            clear: 0.5,
             instant_open: true,
             shadow: true,
             icons: true,
@@ -403,6 +410,7 @@ impl MenuLook {
                     && near(d.opacity, self.opacity)
                     && d.blur == self.blur
                     && d.shadow == self.shadow
+                    && d.glass == self.glass
             })
             .map(|d| d.id)
     }
@@ -418,6 +426,7 @@ impl MenuLook {
         self.opacity = d.opacity;
         self.blur = d.blur;
         self.shadow = d.shadow;
+        self.glass = d.glass;
     }
 
     /// A color preset: its colors, none by hand. A Catppuccin accent stays when the next
@@ -434,12 +443,26 @@ impl MenuLook {
         }
     }
 
+    /// Whether it is made of glass. (Without a blur it is as solid as any.)
+    pub fn glass(&self) -> bool {
+        self.glass && self.blur
+    }
+
     /// Apply the same foreground contrast adjustments to the preview and live popups.
     fn menu_colors(&self, dark: bool) -> Map<String, Value> {
         let mut o = Map::new();
         for (role, c) in self.resolve(dark) {
             if !c.is_empty() {
                 o.insert(role.into(), json!(c));
+            }
+        }
+        // On glass a row is marked in the accent color, all over. (A palette has its own way.)
+        if self.glass() && !o.contains_key("hover") {
+            let accent = accent_or(&PALETTES[0], if self.accent.is_empty() { "windows" } else { &self.accent }, windows_accent(dark));
+            let accent = if is_hex(&accent) { accent } else { if dark { "#60CDFF" } else { "#005FB8" }.to_string() };
+            let ink = if contrast("#000000", &accent) > contrast("#FFFFFF", &accent) { "#000000" } else { "#FFFFFF" };
+            for (role, c) in [("hover", accent.as_str()), ("pressed", accent.as_str()), ("hoverText", ink)] {
+                o.entry(role).or_insert_with(|| json!(c));
             }
         }
         // A palette's decorative accent may be too faint for a check mark, especially
@@ -487,6 +510,10 @@ impl MenuLook {
         num(&mut o, "itemHeight", self.item_height, w.item_height);
         num(&mut o, "padding", self.padding, w.padding);
         num(&mut o, "fontSize", self.font_size, w.font_size);
+        // (The numbers of its glass come with it, from the desktop: `App::menu_look`.)
+        if self.glass() {
+            o.insert("glass".into(), json!({}));
+        }
         if self.blur && (o.contains_key("bg") || !near(self.opacity, w.opacity)) {
             o.insert("opacity".into(), json!((self.opacity.clamp(0.0, 1.0) as f64 * 100.0).round() / 100.0));
         }
@@ -579,7 +606,7 @@ impl MenuLook {
             .iter()
             .map(|d| {
                 json!({ "id": d.id, "radius": n(d.radius), "itemRadius": n(d.item_radius), "borderW": n(d.border), "itemHeight": n(d.item_height),
-                        "padding": n(d.padding), "fontSize": n(d.font_size), "opacity": n(d.opacity), "blur": d.blur, "shadow": d.shadow })
+                        "padding": n(d.padding), "fontSize": n(d.font_size), "opacity": n(d.opacity), "blur": d.blur, "shadow": d.shadow, "glass": d.glass })
             })
             .collect();
         json!({
@@ -589,7 +616,7 @@ impl MenuLook {
             "colors": self.colors,
             "radius": n(self.radius), "itemRadius": n(self.item_radius), "borderW": n(self.border), "itemHeight": n(self.item_height),
             "padding": n(self.padding), "font": self.font, "fontSize": n(self.font_size), "opacity": n(self.opacity),
-            "blur": self.blur, "shadow": self.shadow, "instantOpen": self.instant_open, "icons": self.icons, "iconAccent": self.icon_accent,
+            "blur": self.blur, "glass": self.glass, "clear": n(self.clear), "clearDef": 0.5, "shadow": self.shadow, "instantOpen": self.instant_open, "icons": self.icons, "iconAccent": self.icon_accent,
             "design": self.design().unwrap_or(""),
             "colorPreset": if self.colors.is_empty() { self.palette.as_str() } else { "" },
             "resolved": self.menu_colors(dark),
@@ -628,6 +655,8 @@ impl MenuLook {
             "opacity" => self.opacity = num(w.opacity, 0.2, 1.0),
             "font" => self.font = val.as_str().unwrap_or("").into(),
             "blur" => self.blur = val.as_bool().unwrap_or(true),
+            "glass" => self.glass = val.as_bool().unwrap_or(false),
+            "clear" => self.clear = num(0.5, 0.0, 1.0),
             "instantOpen" => self.instant_open = val.as_bool().unwrap_or(true),
             "shadow" => self.shadow = val.as_bool().unwrap_or(true),
             "icons" => self.icons = val.as_bool().unwrap_or(true),
@@ -731,6 +760,7 @@ mod tests {
                         look.shadow = flags & 2 != 0;
                         look.icons = flags & 4 != 0;
                         look.instant_open = flags & 8 != 0;
+                        let resolved = look.settings_json(dark)["resolved"].clone();
                         for percent in (20..=100).step_by(5) {
                             look.opacity = percent as f32 / 100.0;
                             let wire = look.wire(dark).unwrap_or_default();
@@ -740,9 +770,10 @@ mod tests {
                             assert_eq!(wire["shadow"].as_bool().unwrap_or(true), look.shadow);
                             assert_eq!(wire["icons"].as_bool().unwrap_or(true), look.icons);
                             assert_eq!(wire["instantOpen"].as_bool().unwrap_or(true), look.instant_open);
+                            assert_eq!(wire["glass"].is_object(), d.glass && look.blur);
                             assert_eq!(wire["radius"].as_f64().unwrap_or(8.0), d.radius as f64);
                             for role in ROLES {
-                                assert_eq!(wire[*role], preview["resolved"][*role], "{id} {role}");
+                                assert_eq!(wire[*role], resolved[*role], "{id} {role}");
                             }
                         }
                     }

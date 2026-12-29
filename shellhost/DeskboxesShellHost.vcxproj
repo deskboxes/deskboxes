@@ -91,6 +91,8 @@
     <ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon></ClInclude>
     <ClInclude Include="Log.h" />
     <ClInclude Include="MenuModel.h" />
+    <ClInclude Include="MenuGlass.h" />
+    <ClInclude Include="MenuSymbols.h" />
     <ClInclude Include="MenuOpacity.h" />
     <ClInclude Include="MenuView.h" />
     <ClInclude Include="Ipc.h" />
@@ -123,6 +125,8 @@
     <Copy SourceFiles="$(MSBuildThisFileDirectory)menu_policy.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(MSBuildThisFileDirectory)..\res\deskboxes-256.png" DestinationFiles="$(OutDir)deskboxes.png" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(MSBuildThisFileDirectory)..\res\deskboxes-small.png" DestinationFiles="$(OutDir)deskboxes-small.png" SkipUnchangedFiles="true" />
+    <!-- The symbols of menus on glass (tools/art/symbols.py). -->
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\res\fonts\DeskboxesSymbols.ttf" DestinationFolder="$(OutDir)fonts" SkipUnchangedFiles="true" />
     <!-- Pictures of each feature for Settings (ms-appx:///settings/NAME.jpg) and their clips (NAME.mp4);
          the folder is made afresh so a picture taken out of res\settings does not ship. -->
     <RemoveDir Directories="$(OutDir)settings" />

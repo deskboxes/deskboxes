@@ -260,6 +260,32 @@ impl Recipe {
         (rows, p[2], p[3])
     }
 
+    /// What another program's compositor needs for it (the menus): blur in DIPs and the rows of a color matrix. (One
+    /// brush holds no more: the line nearest to its brightness, not the curve. A curve for each color turned blue
+    /// into purple.)
+    pub fn for_menus(&self) -> (f32, [[f32; 4]; 3]) {
+        let plain = Recipe { tint: Default::default(), ..*self };
+        let at = |v: f32| plain.tone(Color { r: v, g: v, b: v, a: 1.0 }).g;
+        let n = 32;
+        let x = |i: i32| i as f32 / n as f32;
+        // (Least squares over the grays.)
+        let my = (0..=n).map(|i| at(x(i))).sum::<f32>() / (n + 1) as f32;
+        let up = (0..=n).map(|i| (x(i) - 0.5) * (at(x(i)) - my)).sum::<f32>() / (0..=n).map(|i| (x(i) - 0.5).powi(2)).sum::<f32>();
+        let d = 0.02;
+        let c = plain.tone(Color { r: 0.45 + d, g: 0.45 - d * LUMA[0] / LUMA[1], b: 0.45, a: 1.0 });
+        let stays = (c.r - c.b) / d;
+        let rows = std::array::from_fn(|i| {
+            let mut r = [LUMA[0], LUMA[1], LUMA[2], 0.0].map(|l| l * (up - stays));
+            r[i] += stays;
+            r[3] = my - up * 0.5;
+            r
+        });
+        let (soft, much, regular) = self.veiled();
+        let (near, wide, [_, _, normal]) = self.blurs();
+        // (Its own color lies on it as a plain one does: what is behind lights it up less there.)
+        (if regular < 1.0 { on(soft * much.sqrt(), near, regular) } else { on(near, wide, normal) }, rows)
+    }
+
     /// Its own color for the compositor: rows of a color matrix, and whether it has one.
     pub(crate) fn tinted(&self) -> Option<[[f32; 4]; 3]> {
         (self.tint.1 > 0.0).then(|| {

@@ -10,6 +10,8 @@
 #include "MenuView.h"
 #include "Log.h"
 #include "MenuOpacity.h"
+#include "MenuGlass.h"
+#include "MenuSymbols.h"
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
@@ -416,8 +418,12 @@ namespace dbx
         std::wstring font;
         std::wstring iconAccent; // "": Windows' accent color; "windows": its blue; "#RRGGBB"
         bool blur = true, shadow = true, icons = true, instantOpen = true;
+        MenuGlassNumbers glass;
+        winrt::Windows::UI::Color glassColor{ 0, 0, 0, 0 }; // the palette's, over the glass
+        mux::Media::Brush rim{ nullptr }; // the light on the edge of glass, in place of an outline
         mux::Media::Brush Of(const wchar_t* role) const
         {
+            if (rim && std::wstring_view(role) == L"border") return rim;
             auto it = brush.find(role);
             return it == brush.end() ? mux::Media::Brush{ nullptr } : mux::Media::Brush(it->second);
         }
@@ -448,6 +454,35 @@ namespace dbx
                 else c.A = MenuAlpha(l.blur, l.opacity, role);
                 it->second = mux::Media::SolidColorBrush(c);
             }
+    }
+
+    // The design "Glass": its numbers, and what lies on it. Whatever color was chosen for one of its parts stays.
+    static void GlassLook(Look& l, winrt::Windows::Data::Json::JsonObject const& g, bool ownSeparator)
+    {
+        l.glass.any = true;
+        l.glass.blur = g.GetNamedNumber(L"blur", l.glass.blur);
+        auto row = g.GetNamedArray(L"rows", winrt::Windows::Data::Json::JsonArray());
+        for (uint32_t i = 0; i < 12 && i < row.Size(); i++) l.glass.rows[i] = (float)row.GetNumberAt(i);
+        std::wstring over = g.GetNamedString(L"over", L"").c_str();
+        if (over.size() == 7) l.glassColor = HexColor(over, 0.62);
+        const bool dark = l.dark < 0 ? DarkTheme() : l.dark == 1;
+        const uint8_t v = dark ? 255 : 0;
+        auto put = [&](const wchar_t* role, winrt::Windows::UI::Color const& c) { l.brush.try_emplace(role, mux::Media::SolidColorBrush(c)); };
+        put(L"text", { (uint8_t)(dark ? 0xF5 : 0xDC), v, v, v });
+        put(L"check", { 0xF0, v, v, v });
+        put(L"subtext", { (uint8_t)(dark ? 0x99 : 0x80), v, v, v });
+        put(L"disabled", { 0x55, v, v, v });
+        // (A palette's line is made for its own background, not for what is behind glass.)
+        if (!ownSeparator) l.brush.erase(L"separator");
+        put(L"separator", { (uint8_t)(dark ? 0x2E : 0x26), v, v, v });
+        // Bright along the top and the bottom, faint at the sides.
+        mux::Media::LinearGradientBrush b;
+        b.StartPoint({ 0, 0 });
+        b.EndPoint({ 0, 1 });
+        auto stop = [&](double at, uint8_t a) { mux::Media::GradientStop s; s.Offset(at); s.Color({ a, 255, 255, 255 }); b.GradientStops().Append(s); };
+        const double k = dark ? 0.62 : 1.0;
+        stop(0, (uint8_t)(0xB0 * k)); stop(0.06, (uint8_t)(0x50 * k)); stop(0.5, (uint8_t)(0x30 * k)); stop(0.94, (uint8_t)(0x48 * k)); stop(1, (uint8_t)(0x90 * k));
+        l.rim = b;
     }
 
     static Look ParseLookNow(const std::wstring& json);
@@ -484,7 +519,8 @@ namespace dbx
         l.instantOpen = flag(L"instantOpen", true);
         l.shadow = flag(L"shadow", true);
         l.icons = flag(L"icons", true);
-        FitContrast(l, flag(L"customSeparator", false));
+        if (auto v = o.TryLookup(L"glass"); v && v.ValueType() == JT::Object) GlassLook(l, v.GetObject(), flag(L"customSeparator", false));
+        else FitContrast(l, flag(L"customSeparator", false));
         return l;
     }
 
@@ -543,6 +579,12 @@ namespace dbx
     {
         auto& L = g_look;
         if (L.background) return L.background;
+        if (L.glass.any)
+        {
+            // (Nothing over it but the color of a palette: the glass has its tone already.)
+            Guarded(L"menu look: glass", [&] { L.backdrop = winrt::make<MenuGlass>(L.glass).as<mux::Media::SystemBackdrop>(); });
+            if (L.backdrop) return L.background = mux::Media::SolidColorBrush(L.glassColor);
+        }
         if (L.blur && L.opacity < 0 && !L.brush.contains(L"bg")) return nullptr;
         auto color = DarkTheme() ? winrt::Windows::UI::Color{ 255, 43, 43, 43 }
                                  : winrt::Windows::UI::Color{ 255, 249, 249, 249 };
@@ -568,6 +610,17 @@ namespace dbx
         for (auto k : keys) r.Insert(winrt::box_value(k), b);
     }
 
+    // On glass a marked row is the accent color all over: its shortcut and its chevron take the color of its text.
+    static mux::Media::Brush OnMarked()
+    {
+        if (!g_look.glass.any) return nullptr;
+        auto b = g_look.Of(L"hoverText", L"text").try_as<mux::Media::SolidColorBrush>();
+        if (!b) return nullptr;
+        auto c = b.Color();
+        c.A = (uint8_t)(c.A * 0.78);
+        return mux::Media::SolidColorBrush(c);
+    }
+
     // The keys of an entry of the menu's row and list (CommandBarFlyoutAppBarButtonStyle).
     static void PutButtonBrushes(mux::ResourceDictionary const& r)
     {
@@ -578,10 +631,11 @@ namespace dbx
         PutBrush(r, { L"CommandBarFlyoutAppBarButtonForegroundPointerOver", L"CommandBarFlyoutAppBarButtonForegroundPressed", L"AppBarButtonForegroundPointerOver", L"AppBarButtonForegroundPressed" }, hoverText);
         PutBrush(r, { L"CommandBarFlyoutAppBarButtonBackgroundPointerOver", L"AppBarButtonBackgroundPointerOver" }, hover);
         PutBrush(r, { L"CommandBarFlyoutAppBarButtonBackgroundPressed", L"AppBarButtonBackgroundPressed" }, pressed);
-        PutBrush(r, { L"CommandBarFlyoutAppBarButtonKeyboardTextLabelForeground", L"CommandBarFlyoutAppBarButtonKeyboardTextLabelForegroundPointerOver", L"CommandBarFlyoutAppBarButtonKeyboardTextLabelForegroundPressed",
-                      L"CommandBarFlyoutAppBarButtonSubItemChevronForeground", L"CommandBarFlyoutAppBarButtonSubItemChevronPointerOverForeground", L"CommandBarFlyoutAppBarButtonSubItemChevronPressedForeground",
-                      L"CommandBarFlyoutAppBarButtonSubItemChevronSubMenuOpenedForeground", L"AppBarButtonKeyboardAcceleratorTextForeground", L"AppBarButtonKeyboardAcceleratorTextForegroundPointerOver",
-                      L"AppBarButtonKeyboardAcceleratorTextForegroundPressed", L"AppBarButtonSubItemChevronForeground" }, sub);
+        // (Each key once: a second value for one makes WinUI reject the rest of the styling.)
+        auto marked = OnMarked();
+        PutBrush(r, { L"CommandBarFlyoutAppBarButtonKeyboardTextLabelForeground", L"CommandBarFlyoutAppBarButtonSubItemChevronForeground", L"AppBarButtonKeyboardAcceleratorTextForeground", L"AppBarButtonSubItemChevronForeground" }, sub);
+        PutBrush(r, { L"CommandBarFlyoutAppBarButtonKeyboardTextLabelForegroundPointerOver", L"CommandBarFlyoutAppBarButtonKeyboardTextLabelForegroundPressed", L"CommandBarFlyoutAppBarButtonSubItemChevronPointerOverForeground",
+                      L"CommandBarFlyoutAppBarButtonSubItemChevronPressedForeground", L"CommandBarFlyoutAppBarButtonSubItemChevronSubMenuOpenedForeground", L"AppBarButtonKeyboardAcceleratorTextForegroundPointerOver", L"AppBarButtonKeyboardAcceleratorTextForegroundPressed" }, marked ? marked : sub);
         PutBrush(r, { L"CommandBarFlyoutAppBarButtonForegroundDisabled", L"CommandBarFlyoutAppBarButtonSubItemChevronDisabledForeground", L"AppBarButtonForegroundDisabled",
                       L"AppBarButtonKeyboardAcceleratorTextForegroundDisabled" }, dis);
         PutBrush(r, { L"AppBarSeparatorForeground" }, L.Of(L"separator"));
@@ -598,15 +652,18 @@ namespace dbx
                       L"MenuFlyoutSubItemForegroundSubMenuOpened", L"ToggleMenuFlyoutItemForegroundPointerOver", L"ToggleMenuFlyoutItemForegroundPressed" }, hoverText);
         PutBrush(r, { L"MenuFlyoutItemBackgroundPointerOver", L"MenuFlyoutSubItemBackgroundPointerOver", L"MenuFlyoutSubItemBackgroundSubMenuOpened", L"ToggleMenuFlyoutItemBackgroundPointerOver" }, hover);
         PutBrush(r, { L"MenuFlyoutItemBackgroundPressed", L"MenuFlyoutSubItemBackgroundPressed", L"ToggleMenuFlyoutItemBackgroundPressed" }, pressed);
-        PutBrush(r, { L"MenuFlyoutItemKeyboardAcceleratorTextForeground", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed",
-                      L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForeground", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" }, sub);
+        auto marked = OnMarked();
+        PutBrush(r, { L"MenuFlyoutItemKeyboardAcceleratorTextForeground", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForeground" }, sub);
+        PutBrush(r, { L"MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundPressed", L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver",
+                      L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPressed" }, marked ? marked : sub);
         // Radio items draw their check with the chevron resource. Inserting a
         // second value for this key makes WinUI reject the rest of the styling.
-        PutBrush(r, { L"MenuFlyoutSubItemChevron", L"MenuFlyoutSubItemChevronPointerOver", L"MenuFlyoutSubItemChevronPressed",
-                      L"MenuFlyoutSubItemChevronSubMenuOpened" }, radio && check ? check : sub);
+        PutBrush(r, { L"MenuFlyoutSubItemChevron" }, radio && check ? check : sub);
+        PutBrush(r, { L"MenuFlyoutSubItemChevronPointerOver", L"MenuFlyoutSubItemChevronPressed", L"MenuFlyoutSubItemChevronSubMenuOpened" }, marked ? marked : radio && check ? check : sub);
         PutBrush(r, { L"MenuFlyoutItemForegroundDisabled", L"MenuFlyoutSubItemForegroundDisabled", L"ToggleMenuFlyoutItemForegroundDisabled", L"MenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled",
                       L"ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundDisabled", L"MenuFlyoutSubItemChevronDisabled", L"ToggleMenuFlyoutItemCheckGlyphForegroundDisabled" }, dis);
-        PutBrush(r, { L"ToggleMenuFlyoutItemCheckGlyphForeground", L"ToggleMenuFlyoutItemCheckGlyphForegroundPointerOver", L"ToggleMenuFlyoutItemCheckGlyphForegroundPressed" }, check);
+        PutBrush(r, { L"ToggleMenuFlyoutItemCheckGlyphForeground" }, check);
+        PutBrush(r, { L"ToggleMenuFlyoutItemCheckGlyphForegroundPointerOver", L"ToggleMenuFlyoutItemCheckGlyphForegroundPressed" }, marked ? marked : check);
     }
 
     static void WalkTree(mux::DependencyObject const& o, std::function<void(mux::DependencyObject const&)> const& f)
@@ -619,13 +676,46 @@ namespace dbx
         for (int i = 0; i < n; i++) WalkTree(mux::Media::VisualTreeHelper::GetChild(o, i), f);
     }
 
+    // Tests (DBX_MENU_TREE=1): what an entry is made of, with its places, in the log.
+    static void LogTree(mux::DependencyObject const& o, int depth = 0)
+    {
+        static const bool on = GetEnvironmentVariableW(L"DBX_MENU_TREE", nullptr, 0) != 0;
+        if (!on || !o) return;
+        if (auto e = o.try_as<mux::FrameworkElement>())
+        {
+            auto m = e.Margin();
+            Log(L"tree %*s%s '%s' %.1f x %.1f margin %.1f,%.1f,%.1f,%.1f", depth * 2, L"", winrt::get_class_name(o).c_str(), e.Name().c_str(), e.ActualWidth(), e.ActualHeight(), m.Left, m.Top, m.Right, m.Bottom);
+        }
+        for (int i = 0, n = mux::Media::VisualTreeHelper::GetChildrenCount(o); i < n; i++) LogTree(mux::Media::VisualTreeHelper::GetChild(o, i), depth + 1);
+    }
+
+    // A row as a Mac has it: marked over its whole height, 5 in from the menu's edges, its icon and its text closer
+    // to the edge and to each other, its shortcut at the right.
+    static void FitGlassRow(mux::DependencyObject const& o, bool bare = false)
+    {
+        auto e = o.try_as<mux::FrameworkElement>();
+        if (!e) return;
+        auto name = e.Name();
+        auto aside = [&](float x) { e.Translation({ x, 0, 0 }); };
+        if (name == L"AppBarButtonInnerBorder" || (name == L"LayoutRoot" && o.try_as<muxc::Grid>())) e.Margin(mux::ThicknessHelper::FromLengths(2, 0, 2, 0));
+        // (A section with no icon in it begins where the others have theirs.)
+        else if (name == L"OverflowTextLabel") aside(bare ? -29.0f : -7.0f);
+        else if (name == L"KeyboardAcceleratorTextLabel" || name == L"KeyboardAcceleratorTextBlock")
+        {
+            e.HorizontalAlignment(mux::HorizontalAlignment::Right);
+            if (auto t = o.try_as<muxc::TextBlock>()) t.TextAlignment(mux::TextAlignment::Right);
+        }
+    }
+
     // An entry's text at the size asked for, centered in the height asked for (its template's
     // label has padding for Windows' 32 px rows).
     static void FitLabels(mux::FrameworkElement const& entry)
     {
         auto& L = g_look;
+        const bool bare = !!entry.Tag();
         WalkTree(entry, [&](mux::DependencyObject const& o)
         {
+            if (L.glass.any) FitGlassRow(o, bare);
             auto tb = o.try_as<muxc::TextBlock>();
             if (!tb) return;
             auto name = tb.Name();
@@ -636,7 +726,7 @@ namespace dbx
             }
             else if (name == L"KeyboardAcceleratorTextLabel" || name == L"KeyboardAcceleratorTextBlock")
             {
-                if (L.fontSize > 0) tb.FontSize((std::max)(9.0, L.fontSize - 2.0));
+                if (L.fontSize > 0) tb.FontSize((std::max)(9.0, L.fontSize - (L.glass.any ? 1.0 : 2.0)));
             }
         });
     }
@@ -666,7 +756,7 @@ namespace dbx
         if (inRow) return;
         if (L.itemHeight > 0 || L.fontSize > 0)
         {
-            b.Loaded([](auto&& s, auto&&) { Guarded(L"menu look: an entry", [&] { FitLabels(s.template as<mux::FrameworkElement>()); }); });
+            b.Loaded([](auto&& s, auto&&) { Guarded(L"menu look: an entry", [&] { FitLabels(s.template as<mux::FrameworkElement>()); LogTree(s.template as<mux::DependencyObject>()); }); });
         }
     }
 
@@ -689,6 +779,8 @@ namespace dbx
             {
                 auto c = s.template as<mux::DependencyObject>();
                 if (mux::Media::VisualTreeHelper::GetChildrenCount(c) < 1) return;
+                if (g_look.glass.any) WalkTree(c, [](mux::DependencyObject const& o) { FitGlassRow(o); });
+                LogTree(c);
                 auto root = mux::Media::VisualTreeHelper::GetChild(c, 0).try_as<muxc::Panel>();
                 if (!root || root.BackgroundTransition()) return;
                 mux::BrushTransition t;
@@ -734,6 +826,7 @@ namespace dbx
         if (auto sep = it.try_as<muxc::MenuFlyoutSeparator>())
         {
             if (auto b = L.Of(L"separator")) sep.Background(b);
+            if (L.glass.any) sep.Padding(mux::ThicknessHelper::FromLengths(13, 5, 13, 5));
             return;
         }
         PutItemBrushes(it.Resources(), !!it.try_as<muxc::RadioMenuFlyoutItem>());
@@ -751,6 +844,22 @@ namespace dbx
         // when the user has left the main list at the default 32 DIPs.
         it.Height(ListItemHeight());
         it.Padding(mux::ThicknessHelper::FromLengths(11, 0, 11, 0));
+        // Its template puts its own padding back (4 above, 5 below) as it opens, and cuts off what a low row has no
+        // room for then: the tails of g and p. A line no higher than that room is not cut.
+        if (const double left = ListItemHeight() - (L.glass.any ? 9.0 : 13.0); left < 19.0)
+            it.Loaded([left](auto&& s, auto&&)
+            {
+                Guarded(L"menu look: a low submenu entry", [&]
+                {
+                    WalkTree(s.template as<mux::DependencyObject>(), [&](mux::DependencyObject const& o)
+                    {
+                        auto t = o.try_as<muxc::TextBlock>();
+                        if (!t || (t.Name() != L"TextBlock" && t.Name() != L"KeyboardAcceleratorTextBlock")) return;
+                        t.LineStackingStrategy(mux::LineStackingStrategy::BlockLineHeight);
+                        t.LineHeight(left);
+                    });
+                });
+            });
     }
 
     // A submenu's frame (made once per menu: every submenu takes the same).
@@ -968,6 +1077,24 @@ namespace dbx
         return rowReady && listReady;
     }
 
+    // On glass: a thin symbol in the color of its row, for everything that is Windows' or ours. (An app's own entry
+    // keeps the app's icon.) 0: none for it.
+    static wchar_t SymbolFor(const MenuEntry& e)
+    {
+        auto at = [](std::wstring const& k) { auto it = kEntrySymbols.find(std::wstring_view(k)); return it == kEntrySymbols.end() ? wchar_t(0) : it->second; };
+        if (e.source == Source::Packaged) return 0;
+        if (auto s = at(Lower(e.id))) return s;
+        if (auto p = AssetPathFor(e.id); !p.empty())
+        {
+            std::wstring name = PathFindFileNameW(p.c_str());
+            name.resize(name.size() - (std::min)(name.size(), wcslen(PathFindExtensionW(name.c_str()))));
+            if (auto s = at(Lower(name))) return s;
+        }
+        if (e.glyph.size() == 1)
+            if (auto it = kGlyphSymbols.find(e.glyph[0]); it != kGlyphSymbols.end()) return it->second;
+        return 0;
+    }
+
     // `itemPath`: the primary item when `e` is the default verb of an item menu.
     static muxc::IconElement IconFor(const MenuEntry& e, int px, const std::wstring* itemPath = nullptr)
     {
@@ -981,6 +1108,16 @@ namespace dbx
             fi.Foreground(mux::Media::SolidColorBrush(c));
             return fi;
         }
+        if (g_look.glass.any)
+            if (auto s = SymbolFor(e))
+            {
+                static const mux::Media::FontFamily symbols(L"ms-appx:///fonts/DeskboxesSymbols.ttf#Deskboxes Symbols");
+                muxc::FontIcon fi;
+                fi.FontFamily(symbols);
+                fi.FontSize(16);
+                fi.Glyph(winrt::hstring(std::wstring_view(&s, 1)));
+                return fi;
+            }
         mux::Media::ImageSource src{ nullptr };
         // New > Folder: Explorer's context menu shows the folder icon itself (yellow, as on the
         // desktop); its outlined "newfolder" asset belongs to the toolbar.
@@ -1018,6 +1155,11 @@ namespace dbx
     // what the entry picks).
     static bool WantIcon(const MenuEntry& e, bool inRow)
     {
+        // (On glass there is none for what a Mac shows without: what opens an item, one of several choices, and what leads to
+        // more of the menu itself.)
+        if (g_look.glass.any)
+            for (auto id : { L"openas", L"Windows.ExtensionsFlyout", L"Windows.CustomizeMenu" })
+                if (e.radio || e.checkable || _wcsicmp(e.id.c_str(), id) == 0) return e.color.size() == 7;
         return inRow || g_look.icons || e.color.size() == 7;
     }
 
@@ -1715,7 +1857,7 @@ namespace dbx
 
         double list = 6.0 + 2.0 * (std::max)(0.0, g_look.padding) + 2.0 * (g_look.border < 0 ? 1.0 : g_look.border);
         const double item = ListItemHeight();
-        for (auto const& e : menu.list) list += e.separator ? 9.0 : item;
+        for (auto const& e : menu.list) list += e.separator ? (g_look.glass.any ? 11.0 : 9.0) : item;
         long height = (long)std::ceil((row + list) * scale);
         long above = anchor.y - top, below = bottom - anchor.y;
         v.up = below < height && (above >= height || above > below);
@@ -1756,7 +1898,58 @@ namespace dbx
     {
         muxc::AppBarSeparator sep;
         if (auto b = g_look.Of(L"separator")) Guarded(L"menu look: a divider", [&] { sep.Foreground(b); });
+        if (g_look.glass.any) sep.Margin(mux::ThicknessHelper::FromLengths(9, 1, 9, 1));
         return sep;
+    }
+
+    // On glass a menu is one list, in the order of a Mac's: what opens it; deleting it; what it is and what is made of
+    // it; copying and sharing; the rest as it comes. Only what Windows has for the item is there, only its place
+    // changes.
+    static void OrderForGlass(BuiltMenu& m)
+    {
+        if (!g_look.glass.any || m.row.empty()) return;
+        auto place = [](const MenuEntry& e)
+        {
+            static const std::map<std::wstring, int> known = {
+                { L"open", 0 }, { L"openas", 0 }, { L"explore", 0 }, { L"opennewwindow", 0 }, { L"opennewtab", 0 }, { L"dbx.opennewtab", 0 }, { L"edit", 0 }, { L"runas", 0 }, { L"opencontaining", 0 },
+                { L"delete", 1 },
+                { L"properties", 2 }, { L"rename", 2 }, { L"windows.compressto", 2 }, { L"copyaspath", 2 }, { L"pintohome", 2 }, { L"pintohomefile", 2 }, { L"unpinfromhome", 2 }, { L"pintostartscreen", 2 }, { L"unpinfromstartscreen", 2 },
+                { L"cut", 3 }, { L"copy", 3 }, { L"paste", 3 }, { L"windows.modernshare", 3 }, { L"sendto", 3 } };
+            auto it = known.find(Lower(e.id));
+            return e.isDefault ? 0 : it == known.end() ? -1 : it->second;
+        };
+        std::vector<MenuEntry> part[5];
+        std::vector<std::vector<MenuEntry>> rest(1);
+        for (auto* from : { &m.list, &m.row })
+            for (auto& e : *from)
+            {
+                if (e.separator) { if (!rest.back().empty()) rest.emplace_back(); continue; }
+                const int p = place(e);
+                if (p >= 0) part[p].push_back(std::move(e));
+                // (Its neighbors stay its neighbors; before the first of the known ones it is one of them.)
+                else if (part[1].empty() && part[2].empty() && part[3].empty() && rest.size() == 1 && rest[0].empty() && !part[0].empty() && e.id.starts_with(L"dbx.")) part[0].push_back(std::move(e));
+                else rest.back().push_back(std::move(e));
+            }
+        // What it is, its name, then the others as they were.
+        auto first = [](std::vector<MenuEntry>& v, std::initializer_list<const wchar_t*> ids)
+        {
+            size_t to = 0;
+            for (auto id : ids)
+                for (size_t i = to; i < v.size(); i++)
+                    if (_wcsicmp(v[i].id.c_str(), id) == 0) { std::rotate(v.begin() + to, v.begin() + i, v.begin() + i + 1); to++; break; }
+        };
+        first(part[2], { L"properties", L"rename" });
+        first(part[3], { L"cut", L"copy", L"paste" });
+        m.row.clear();
+        m.list.clear();
+        auto add = [&](std::vector<MenuEntry>& v)
+        {
+            if (v.empty()) return;
+            if (!m.list.empty()) { MenuEntry line; line.separator = true; m.list.push_back(std::move(line)); }
+            for (auto& e : v) m.list.push_back(std::move(e));
+        };
+        for (int i = 0; i < 4; i++) add(part[i]);
+        for (auto& v : rest) add(v);
     }
 
     static void OpenView(std::shared_ptr<View> const& v)
@@ -1768,6 +1961,7 @@ namespace dbx
         g_look = ParseLook(menu->req.look);
         g_subStyle = nullptr;
         g_themeOverride = g_look.dark;
+        OrderForGlass(*menu);
 
         // Host window: a 1x1 context-menu window at the anchor point, fully transparent.
         v->window = mux::Window();
@@ -1828,10 +2022,22 @@ namespace dbx
             if (v->flyout.PrimaryCommands().Size()) v->flyout.PrimaryCommands().Append(LookSeparator());
             v->flyout.PrimaryCommands().Append(MakeButton(&e, true));
         }
-        for (auto& e : menu->list)
+        for (size_t i = 0, section = 0; i < menu->list.size(); i++)
         {
-            if (e.separator) { v->flyout.SecondaryCommands().Append(LookSeparator()); continue; }
-            v->flyout.SecondaryCommands().Append(MakeButton(&e, false));
+            auto& e = menu->list[i];
+            if (e.separator) { v->flyout.SecondaryCommands().Append(LookSeparator()); section = v->flyout.SecondaryCommands().Size(); continue; }
+            auto b = MakeButton(&e, false);
+            v->flyout.SecondaryCommands().Append(b);
+            // (On glass a section where nothing has an icon begins further left: told by its tag, `FitLabels`.)
+            const bool last = i + 1 == menu->list.size() || menu->list[i + 1].separator;
+            if (!g_look.glass.any || !last) continue;
+            auto all = v->flyout.SecondaryCommands();
+            bool bare = true;
+            for (uint32_t k = (uint32_t)section; k < all.Size(); k++)
+                if (auto x = all.GetAt(k).try_as<muxc::AppBarButton>(); x && x.Icon()) bare = false;
+            if (bare)
+                for (uint32_t k = (uint32_t)section; k < all.Size(); k++)
+                    if (auto x = all.GetAt(k).try_as<muxc::AppBarButton>()) x.Tag(winrt::box_value(L"bare"));
         }
         v->msCommands = NowMs() - t0 - v->msWindow;
         // Handlers hold the view weakly: the view holds the flyout and the window, and a strong

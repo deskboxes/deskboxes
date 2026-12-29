@@ -7074,7 +7074,7 @@ impl App {
         let (x, y) = self.to_screen(at);
         if let Some(o) = req.as_object_mut() {
             // Settings › Look › Menus (nothing when it is Windows' own menu).
-            if let Some(look) = self.settings.menu.wire(!reg::apps_use_light_theme()) {
+            if let Some(look) = self.menu_look() {
                 o.insert("look".into(), look);
             }
             o.insert("x".into(), json!(x));
