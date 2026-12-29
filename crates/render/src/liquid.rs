@@ -297,27 +297,6 @@ impl Recipe {
         (gain / (1.0 - l).max(0.01)).clamp(0.0, 1.0)
     }
 
-    /// Its own color for the compositor: rows of a color matrix, and whether it has one.
-    pub(crate) fn tinted(&self) -> Option<[[f32; 4]; 3]> {
-        (self.tint.1 > 0.0).then(|| {
-            std::array::from_fn(|i| {
-                let mut r = self.tint.0[i].map(|v| v * self.tint.1);
-                r[i] += 1.0 - self.tint.1;
-                r
-            })
-        })
-    }
-
-    /// Fold the compositor's tone and optional tab tint into one RGB transform.
-    pub(crate) fn live_rows(&self, behind: f32) -> (f32, [[f32; 4]; 3]) {
-        let (blur, base) = self.in_one(behind);
-        let Some(tint) = self.tinted() else { return (blur, base) };
-        let rows = tint.map(|t| std::array::from_fn(|i| {
-            t[0] * base[0][i] + t[1] * base[1][i] + t[2] * base[2][i] + if i == 3 { t[3] } else { 0.0 }
-        }));
-        (blur, rows)
-    }
-
     /// Its blur in the middle and the wide one, how much of that as darken, lighten and normal.
     pub(crate) fn blurs(&self) -> (f32, f32, [f32; 3]) {
         (self.blur[0], self.cloud[0], [self.cloud[1], self.cloud[2], self.cloud[3]])
@@ -334,11 +313,6 @@ impl Recipe {
         on(80.0, 90.0, ((m - 96.0) / 96.0).clamp(0.0, 1.0))
     }
 
-    /// Whether its edge bends anything.
-    pub(crate) fn bends(&self) -> bool {
-        self.inner.0 != 0.0 && self.inner.1 > 0.0
-    }
-
     /// How far around the glass its picture reaches (the shadow, the line).
     pub fn margin(&self) -> f32 {
         if self.shadow.0 > 0.0 { self.shadow.1 * 2.0 + 8.0 } else { 2.0 }
@@ -350,60 +324,9 @@ impl Recipe {
     }
 }
 
-/// Map glass already colored by the captured frame to the current frame.
-/// Both matrices above have the form k * RGB + gain * luminance + bias.
-/// How much of a color comes through glass with these rows.
-#[cfg(test)]
-fn chroma(m: &[[f32; 4]; 3]) -> f32 {
-    m[0][0] - m[0][1] * LUMA[0] / LUMA[1]
-}
-
-/// How far a picture of glass made of `old` can be made one of `now` (0 to 1). One can hardly see through a dark or
-/// colorful tab: the little that is left of the wallpaper would be made much stronger, and its rounding with it.
-pub(crate) fn sure(old: Material, now: Material) -> f32 {
-    let (Some((_, old)), Some((_, now))) = (old.live(0.0), now.live(0.0)) else { return 1.0 };
-    if old == now {
-        return 1.0;
-    }
-    let Some(change) = retint(old, now) else { return 0.0 };
-    // (How much of a step of one level comes out of it.)
-    let gain = change.iter().map(|r| r[0].hypot(r[1]).hypot(r[2])).fold(0.0, f32::max);
-    // (Twice as strong still looks right, five times as strong is noise.)
-    let k = ((gain - 2.0) / 3.0).clamp(0.0, 1.0);
-    1.0 - k * k * (3.0 - 2.0 * k)
-}
-
-/// From colors as they are through glass of `old` to what they are through one of `now`: the first taken off, exactly,
-/// the other put on. (By their gray and one number for all color it was 26 of 255 off over a colorful light.)
-/// None: nothing comes through the old one.
-fn retint(old: [[f32; 4]; 3], now: [[f32; 4]; 3]) -> Option<[[f32; 4]; 3]> {
-    let cross = |i: usize, j: usize| {
-        let (a, b) = (old[(i + 1) % 3], old[(i + 2) % 3]);
-        a[(j + 1) % 3] * b[(j + 2) % 3] - a[(j + 2) % 3] * b[(j + 1) % 3]
-    };
-    let det = (0..3).map(|j| old[0][j] * cross(0, j)).sum::<f32>();
-    if det.abs() < 1e-7 {
-        return None;
-    }
-    Some(std::array::from_fn(|i| {
-        let mut row = [0.0; 4];
-        for k in 0..3 {
-            // (The inverse is that of the cofactors, turned round.)
-            row[k] = (0..3).map(|j| now[i][j] * cross(k, j)).sum::<f32>() / det;
-        }
-        row[3] = now[i][3] - (0..3).map(|k| row[k] * old[k][3]).sum::<f32>();
-        row
-    }))
-}
-
-/// `liquid.hlsl`'s `Glass`.
-/// So many shades over a piece of glass are taken off a picture of it.
-pub(crate) const SHADES: usize = 8;
-const LIVE: usize = 23 + 3 * SHADES;
-
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Numbers([[f32; 4]; LIVE + 4]);
+struct Numbers([[f32; 4]; 21]);
 
 /// A picture of what is behind glass, ready to be bent and blurred by any amount.
 pub struct Behind {
@@ -422,9 +345,7 @@ pub(crate) struct Liquid {
     vs: ID3D11VertexShader,
     down: ID3D11PixelShader,
     glass: ID3D11PixelShader,
-    rim: ID3D11PixelShader,
-    clean: ID3D11PixelShader,
-    edge: ID3D11PixelShader,
+    copied: ID3D11PixelShader,
     numbers: ID3D11Buffer,
     step: ID3D11Buffer,
     lin: ID3D11SamplerState,
@@ -434,13 +355,11 @@ pub(crate) struct Liquid {
 impl Liquid {
     fn new(dev: &ID3D11Device) -> R<Liquid> {
         unsafe {
-            let (mut vs, mut down, mut glass, mut rim, mut clean, mut edge, mut lin, mut flat) = (None, None, None, None, None, None, None, None);
+            let (mut vs, mut down, mut glass, mut copied, mut lin, mut flat) = (None, None, None, None, None, None);
             dev.CreateVertexShader(include_bytes!("liquid_vs.cso"), None, Some(&mut vs))?;
             dev.CreatePixelShader(include_bytes!("liquid_down.cso"), None, Some(&mut down))?;
             dev.CreatePixelShader(include_bytes!("liquid_glass.cso"), None, Some(&mut glass))?;
-            dev.CreatePixelShader(include_bytes!("liquid_rim.cso"), None, Some(&mut rim))?;
-            dev.CreatePixelShader(include_bytes!("liquid_clean.cso"), None, Some(&mut clean))?;
-            dev.CreatePixelShader(include_bytes!("liquid_edge.cso"), None, Some(&mut edge))?;
+            dev.CreatePixelShader(include_bytes!("liquid_copied.cso"), None, Some(&mut copied))?;
             let buffer = |bytes: usize| -> R<ID3D11Buffer> {
                 let d = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 let mut b = None;
@@ -459,9 +378,7 @@ impl Liquid {
                 vs: vs.ok_or_else(|| got("no vertex shader"))?,
                 down: down.ok_or_else(|| got("no blur shader"))?,
                 glass: glass.ok_or_else(|| got("no glass shader"))?,
-                rim: rim.ok_or_else(|| got("no rim shader"))?,
-                clean: clean.ok_or_else(|| got("no shader for what it shows"))?,
-                edge: edge.ok_or_else(|| got("no edge shader"))?,
+                copied: copied.ok_or_else(|| got("no shader for copies"))?,
                 numbers: buffer(std::mem::size_of::<Numbers>())?,
                 step: buffer(16)?,
                 lin: lin.ok_or_else(|| got("no sampler"))?,
@@ -472,18 +389,13 @@ impl Liquid {
 
     /// Draw one shader over all of `to` (`size` px).
     fn run(&self, shader: &ID3D11PixelShader, from: &[Option<ID3D11ShaderResourceView>], to: &ID3D11RenderTargetView, size: (u32, u32)) {
-        self.run_at(shader, from, to, (0, 0), size);
-    }
-
-    /// The same over a part of it, from `at` on.
-    fn run_at(&self, shader: &ID3D11PixelShader, from: &[Option<ID3D11ShaderResourceView>], to: &ID3D11RenderTargetView, at: (i32, i32), size: (u32, u32)) {
         unsafe {
             let c = &self.ctx;
             c.OMSetRenderTargets(Some(&[Some(to.clone())]), None);
             c.OMSetBlendState(None, None, u32::MAX);
             c.OMSetDepthStencilState(None, 0);
             c.RSSetState(&self.flat);
-            c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: at.0 as f32, TopLeftY: at.1 as f32, Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
             c.IASetInputLayout(None);
             c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.VSSetShader(&self.vs, None);
@@ -502,6 +414,22 @@ impl Liquid {
     fn put<T: Copy>(&self, b: &ID3D11Buffer, v: &T) {
         unsafe { self.ctx.UpdateSubresource(b, 0, None, v as *const T as *const _, 0, 0) };
     }
+}
+
+/// (Half floats: a wide blur of something dark has more steps than a byte.)
+const SOFT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+/// How many pixels a side one of `Gpu::colors` stands for.
+pub const COLORS: u32 = 16;
+
+fn half_float(v: u16) -> f32 {
+    let (e, m) = (i32::from(v >> 10 & 31), f32::from(v & 1023) / 1024.0);
+    let a = if e == 0 { m * 2f32.powi(-14) } else { (1.0 + m) * 2f32.powi(e - 15) };
+    if v >> 15 == 1 { -a } else { a }
+}
+
+fn half(v: u32) -> u32 {
+    (v / 2).max(1)
 }
 
 fn texture(dev: &ID3D11Device, (w, h): (u32, u32), levels: u32, format: DXGI_FORMAT) -> R<ID3D11Texture2D> {
@@ -577,177 +505,144 @@ impl Gpu {
 
     /// The same of a texture there is: `fine` texels to a DIP, its first at `origin` (DIPs).
     pub fn behind_of(&self, t: &ID3D11Texture2D, size: (u32, u32), fine: f32, origin: (f32, f32)) -> R<Behind> {
-        let l = self.liquid()?;
-        // (Half floats: a wide blur of something dark has more steps than a byte.)
-        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        let half = |v: u32| (v / 2).max(1);
         let first = (half(size.0), half(size.1));
         let levels = 32 - first.0.max(first.1).leading_zeros();
-        let soft = texture(&self.dev, first, levels, FORMAT)?;
-        let sharp = view(&self.dev, t, None)?;
-        let (mut from, mut have) = (sharp.clone(), size);
-        for level in 0..levels {
+        let soft = texture(&self.dev, first, levels, SOFT)?;
+        let b = Behind { sharp: view(&self.dev, t, None)?, soft: view(&self.dev, &soft, None)?, size, fine, origin, levels };
+        self.soften(&b)?;
+        Ok(b)
+    }
+
+    /// Blur what is behind anew, level by level.
+    fn soften(&self, b: &Behind) -> R<()> {
+        let l = self.liquid()?;
+        let soft: ID3D11Texture2D = unsafe { b.soft.GetResource()?.cast()? };
+        let (mut from, mut have) = (b.sharp.clone(), b.size);
+        for level in 0..b.levels {
             let want = (half(have.0), half(have.1));
             l.put(&l.step, &[1.0 / want.0 as f32, 1.0 / want.1 as f32, 1.0 / have.0 as f32, 1.0 / have.1 as f32]);
-            l.run(&l.down, &[Some(from), None], &target(&self.dev, &soft, level, FORMAT)?, want);
+            l.run(&l.down, &[Some(from), None], &target(&self.dev, &soft, level, SOFT)?, want);
             let d = D3D11_SHADER_RESOURCE_VIEW_DESC {
-                Format: FORMAT,
+                Format: SOFT,
                 ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: level, MipLevels: 1 } },
             };
             from = view(&self.dev, &soft, Some(&d))?;
             have = want;
         }
-        Ok(Behind { sharp, soft: view(&self.dev, &soft, None)?, size, fine, origin, levels })
+        Ok(())
+    }
+
+    /// A picture `size` pixels large for what a live wallpaper shows (`moved` puts it in).
+    pub fn moving(&self, size: (u32, u32)) -> R<Bitmap> {
+        self.picture_of(&texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?)
+    }
+
+    /// Such a picture, ready to be bent: `scale` of its pixels to a DIP.
+    pub fn behind_picture(&self, b: &Bitmap, scale: f32) -> R<Behind> {
+        let (t, size) = unsafe { (b.GetSurface()?.cast::<ID3D11Texture2D>()?, b.GetPixelSize()) };
+        self.behind_of(&t, (size.width, size.height), scale, (0.0, 0.0))
+    }
+
+    /// The live wallpaper goes on: what `desk` shows of it from pixel `at` on, in the place of what was there.
+    pub fn moved(&self, b: &Behind, desk: &Desk, at: (i32, i32)) -> R<()> {
+        let from = D3D11_BOX { left: at.0.max(0) as u32, top: at.1.max(0) as u32, front: 0, right: (at.0.max(0) as u32 + b.size.0).min(desk.size.0), bottom: (at.1.max(0) as u32 + b.size.1).min(desk.size.1), back: 1 };
+        if from.right > from.left && from.bottom > from.top {
+            unsafe { self.dev.GetImmediateContext()?.CopySubresourceRegion(&b.sharp.GetResource()?, 0, 0, 0, 0, &desk.view.GetResource()?, 0, Some(&from)) };
+        }
+        self.soften(b)
+    }
+
+    /// A blurred copy of what is behind, `1/down` as large, for `copy_again` to draw into.
+    pub fn copy_for(&self, b: &Behind, down: u32) -> R<Bitmap> {
+        self.picture_of(&texture(&self.dev, (b.size.0.div_ceil(down), b.size.1.div_ceil(down)), 1, DXGI_FORMAT_B8G8R8A8_UNORM)?)
+    }
+
+    /// Draw it: blurred by `sigma` DIPs, as `m` if it is a material (as `material_copy` does).
+    pub fn copy_again(&self, to: &Bitmap, b: &Behind, down: u32, sigma: f32, m: Option<&Material>) -> R<()> {
+        let l = self.liquid()?;
+        let (t, size) = unsafe { (to.GetSurface()?.cast::<ID3D11Texture2D>()?, to.GetPixelSize()) };
+        let mut n = Numbers([[0.0; 4]; 21]);
+        let step = down as f32 / b.fine;
+        let (iw, ih) = (b.fine / b.size.0 as f32, b.fine / b.size.1 as f32);
+        n.0[0] = [step, step, 0.0, 0.0];
+        n.0[2] = [iw, ih, -b.origin.0 * iw, -b.origin.1 * ih];
+        n.0[3] = [b.fine, b.levels as f32, 1.0 / b.fine, 0.0];
+        n.0[5] = [sigma; 4];
+        if let Some(m) = m {
+            let ((color, brightness), c) = (m.strengths(), m.color());
+            n.0[7] = [c.r, c.g, c.b, color];
+            n.0[8] = [brightness, 1.0, if m.kind == Kind::Mica { 0.0 } else { material::NOISE }, 0.0];
+        }
+        l.put(&l.numbers, &n);
+        l.run(&l.copied, &[Some(b.sharp.clone()), Some(b.soft.clone())], &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, (size.width, size.height));
+        Ok(())
+    }
+
+    /// The colors of it: width, height, BGRA, each the middle of `COLORS` x `COLORS` pixels. (Waits for the graphics card.)
+    pub fn colors(&self, b: &Behind) -> R<(u32, u32, Vec<u8>)> {
+        // (Level 0 is half as large.)
+        let level = (COLORS.ilog2() - 1).min(b.levels - 1);
+        let (w, h) = ((b.size.0 >> (level + 1)).max(1), (b.size.1 >> (level + 1)).max(1));
+        let d = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: SOFT, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_STAGING, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..Default::default() };
+        unsafe {
+            let ctx = self.dev.GetImmediateContext()?;
+            let mut read = None;
+            self.dev.CreateTexture2D(&d, None, Some(&mut read))?;
+            let read = read.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+            ctx.CopySubresourceRegion(&read, 0, 0, 0, 0, &b.soft.GetResource()?, level, None);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                let row = std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize) as *const [u16; 4], w as usize);
+                px.extend(row.iter().flat_map(|c| [(half_float(c[2]) * 255.0).round() as u8, (half_float(c[1]) * 255.0).round() as u8, (half_float(c[0]) * 255.0).round() as u8, 255]));
+            }
+            ctx.Unmap(&read, 0);
+            Ok((w, h, px))
+        }
+    }
+
+    /// A texture as a picture for Direct2D, which shows whatever becomes of it.
+    fn picture_of(&self, t: &ID3D11Texture2D) -> R<Bitmap> {
+        unsafe { self.rdc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>()?, Some(&Self::props(false))) }
     }
 
     /// Glass over `behind`: `r` (DIPs, corners rounded by `rad`) at `scale` pixels to a DIP. Returns its
     /// picture and where that goes (it has room for the shadow around it).
     pub fn liquid_glass(&self, behind: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<(Bitmap, RectF)> {
-        self.liquid_piece(Some(behind), r, rad, look, scale)
-    }
-
-    /// Only the light on it, the line around it and its shadows, for over glass the compositor makes.
-    pub fn liquid_rim(&self, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<(Bitmap, RectF)> {
-        self.liquid_piece(None, r, rad, look, scale)
-    }
-
-    fn liquid_piece(&self, behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<(Bitmap, RectF)> {
         let m = look.margin();
         // (On whole pixels: it is drawn as it is.)
         let at = |v: f32| (v * scale).floor() / scale;
         let up = |v: f32| (v * scale).ceil() / scale;
         let to = RectF { left: at(r.left - m), top: at(r.top - m), right: up(r.right + m), bottom: up(r.bottom + m) };
         let size = (((to.right - to.left) * scale).round().max(1.0) as u32, ((to.bottom - to.top) * scale).round().max(1.0) as u32);
-        let l = self.liquid()?;
-        l.put(&l.numbers, &numbers(behind, r, rad, look, scale, (to.left, to.top)));
-        let t = texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        let from = behind.map_or([None, None], |b| [Some(b.sharp.clone()), Some(b.soft.clone())]);
-        l.run(if behind.is_some() { &l.glass } else { &l.rim }, &from, &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, size);
-        let b = unsafe { self.rdc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>()?, Some(&Self::props(false)))? };
+        let b = self.picture_of(&texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?)?;
+        self.liquid_again(&b, &to, behind, r, rad, look, scale)?;
         Ok((b, to))
     }
-}
 
-
-/// What Deskboxes drew over its glass: where nothing is known of what that shows (red), and where glass is
-/// (green). A quarter as large as the window.
-#[derive(Clone)]
-pub struct Covered {
-    view: ID3D11ShaderResourceView,
-    size: (u32, u32),
-}
-
-const COVERED: f32 = 0.25;
-
-impl Gpu {
-    /// For a window of `w` x `h` DIPs.
-    pub(crate) fn covered(&self, (w, h): (f32, f32), scale: f32, on_it: &[RectF], glass: &[Glass]) -> R<Covered> {
-        let b = self.behind_texture(rect(0.0, 0.0, w, h), scale * COVERED, |dc| {
-            for g in glass {
-                fill_round(dc, g.r, g.rad, rgba(0, 255, 0, 1.0))?;
-            }
-            // (A little more than what is drawn: soft edges, shadows under letters.)
-            for r in on_it {
-                let r = RectF { left: r.left - 3.0, top: r.top - 3.0, right: r.right + 3.0, bottom: r.bottom + 3.0 };
-                fill_rect(dc, r, rgba(255, 255, 0, 1.0))?;
-            }
-            Ok(())
-        })?;
-        Ok(Covered { view: view(&self.dev, &b.0, None)?, size: b.1 })
-    }
-
-    /// The edge of glass at `r` over a live wallpaper, into `to` from its pixel `off` on (`size` px, the first at
-    /// `first` in DIPs). `desk`: a picture of the desktop's window, `size` and where the window is in it (px).
-    /// `was`: what the glass was in that picture.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, was: &Was, look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
+    /// The same into the picture it has (`to`: where that goes), as what is behind it moved.
+    pub fn liquid_again(&self, b: &Bitmap, to: &RectF, behind: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<()> {
         let l = self.liquid()?;
-        // The glass without what is on it, and some of what is around. (A clear one in full, one that blurs half as fine.)
-        let fine = scale * if look.veil[2] < 1.0 { 1.0 } else { 0.5 };
-        let at = (g.r.left - AROUND, g.r.top - AROUND);
-        let px = |v: f32| ((v + 2.0 * AROUND) * fine).ceil().max(2.0) as u32;
-        let have = (px(g.r.right - g.r.left), px(g.r.bottom - g.r.top));
-        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        let t = texture(&self.dev, have, 1, FORMAT)?;
-        let seen = Behind { sharp: desk.view.clone(), soft: covered.view.clone(), size: desk.size, fine: scale, origin: (-desk.at.0 as f32 / scale, -desk.at.1 as f32 / scale), levels: 1 };
-        let mut n = numbers(Some(&seen), was.r, was.rad, &was.look, fine, at);
-        let (cw, ch) = (scale * COVERED / covered.size.0 as f32, scale * COVERED / covered.size.1 as f32);
-        let mid = ((was.r.left + was.r.right) * 0.5, (was.r.top + was.r.bottom) * 0.5);
-        n.0[20] = [cw, ch, mid.0 * cw, mid.1 * ch];
-        n.0[22] = [was.shades.len().min(SHADES) as f32, 1.0 / scale, 0.0, 0.0];
-        for (i, s) in was.shades.iter().take(SHADES).enumerate() {
-            n.0[23 + i * 3] = [(s.r.left + s.r.right) * 0.5 - mid.0, (s.r.top + s.r.bottom) * 0.5 - mid.1, (s.r.right - s.r.left) * 0.5, (s.r.bottom - s.r.top) * 0.5];
-            n.0[24 + i * 3] = s.color;
-            n.0[25 + i * 3] = [s.rad, 0.0, 0.0, 0.0];
-        }
-        // Bare wallpaper takes the full current transform. The old interior
-        // needs only the change in color, after removing the old controls.
-        let short = (g.r.right - g.r.left).min(g.r.bottom - g.r.top);
-        let (blur, rows) = g.material.and_then(|m| m.live(short)).unwrap_or_else(|| look.live_rows(0.35));
-        n.0[LIVE..LIVE + 3].copy_from_slice(&rows);
-        n.0[19][0] = 0.0;
-        if let Some(m) = was.captured {
-            if let Some(change) = m.live(0.0).and_then(|(_, before)| retint(before, rows)) {
-                n.0[16..19].copy_from_slice(&change);
-                n.0[19][0] = 1.0;
-            }
-        }
-        l.put(&l.numbers, &n);
-        l.run(&l.clean, &[Some(desk.view.clone()), Some(covered.view.clone())], &target(&self.dev, &t, 0, FORMAT)?, have);
-        let b = self.behind_of(&t, have, fine, at)?;
-        let mut n = numbers(Some(&b), g.r, g.rad, look, scale, (first.0 - off.0 as f32 / scale, first.1 - off.1 as f32 / scale));
-        let before = was.captured.and_then(|m| m.live(0.0)).map_or(blur, |b| b.0);
-        n.0[22] = [blur, was.rad, (blur * blur - before * before).max(0.0).sqrt(), 0.0];
-        n.0[LIVE + 3] = [mid.0 - (g.r.left + g.r.right) * 0.5, mid.1 - (g.r.top + g.r.bottom) * 0.5, (was.r.right - was.r.left) * 0.5, (was.r.bottom - was.r.top) * 0.5];
-        l.put(&l.numbers, &n);
-        l.run_at(&l.edge, &[Some(b.sharp.clone()), Some(b.soft.clone())], &target(&self.dev, to, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, off, size);
+        let (t, size) = unsafe { (b.GetSurface()?.cast::<ID3D11Texture2D>()?, b.GetPixelSize()) };
+        l.put(&l.numbers, &numbers(behind, r, rad, look, scale, (to.left, to.top)));
+        l.run(&l.glass, &[Some(behind.sharp.clone()), Some(behind.soft.clone())], &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, (size.width, size.height));
         Ok(())
     }
-}
-
-/// A color over glass that can be seen through: where, how round, premultiplied.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shade {
-    pub r: RectF,
-    pub rad: f32,
-    pub color: [f32; 4],
-}
-
-/// What a piece of glass was in a picture of the desktop.
-#[derive(Clone)]
-pub(crate) struct Was {
-    /// The part that was certainly inside the pane, in desktop coordinates.
-    pub r: RectF,
-    pub rad: f32,
-    pub look: Recipe,
-    /// What was drawn over it that can be seen through.
-    pub shades: Vec<Shade>,
-    /// Earlier box material baked into the desktop picture, if it changed.
-    pub captured: Option<Material>,
 }
 
 /// A picture of Explorer's desktop window as it is on screen (`Watch`).
 pub struct Desk {
     view: ID3D11ShaderResourceView,
     size: (u32, u32),
-    /// Where our window is in it (px).
-    pub at: (i32, i32),
     /// (Its pixels stay what they are while this is held.)
     pub(crate) frame: Option<windows::Graphics::Capture::Direct3D11CaptureFrame>,
     /// When it was so.
-    #[doc(hidden)]
     pub taken: Option<std::time::Instant>,
     /// What changed since the picture before (px). None: not known.
-    #[doc(hidden)]
     pub changed: Option<Vec<RECT>>,
 }
-
-/// So much of what is around a piece of glass its edge can show (DIPs).
-const AROUND: f32 = 24.0;
-
-/// How many pixels a side one of `Desk::colors` stands for.
-pub const COLORS: u32 = 16;
 
 impl Desk {
     #[doc(hidden)]
@@ -760,73 +655,23 @@ impl Desk {
     pub(crate) fn of(gpu: &Gpu, t: &ID3D11Texture2D) -> R<Desk> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { t.GetDesc(&mut d) };
-        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0), frame: None, taken: None, changed: None })
-    }
-
-    /// Whether what a piece of glass at `r` (px of our window) can show changed.
-    pub(crate) fn changed_at(&self, r: &RECT, scale: f32) -> bool {
-        let around = (AROUND * scale).ceil() as i32;
-        let (x, y) = self.at;
-        self.changed.as_ref().is_none_or(|all| all.iter().any(|c| c.left < r.right + x + around && c.right > r.left + x - around && c.top < r.bottom + y + around && c.bottom > r.top + y - around))
-    }
-
-    /// A copy of it. (The picture itself may not be kept long: Windows makes no new ones meanwhile.)
-    pub(crate) fn copy(&self, gpu: &Gpu) -> R<Desk> {
-        let to = texture(&gpu.dev, self.size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        unsafe { gpu.dev.GetImmediateContext()?.CopySubresourceRegion(&to, 0, 0, 0, 0, &self.view.GetResource()?, 0, None) };
-        let mut desk = Desk::of(gpu, &to)?;
-        (desk.at, desk.taken) = (self.at, self.taken);
-        Ok(desk)
-    }
-
-    /// It in small: width, height, BGRA, each pixel the middle of `COLORS` x `COLORS`. (Waits for the graphics card.)
-    pub fn colors(&self, gpu: &Gpu) -> R<(u32, u32, Vec<u8>)> {
-        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
-        let l = gpu.liquid()?;
-        let (mut from, mut size, mut last) = (self.view.clone(), self.size, None);
-        for _ in 0..COLORS.ilog2() {
-            let half = (size.0.div_ceil(2), size.1.div_ceil(2));
-            let t = texture(&gpu.dev, half, 1, FORMAT)?;
-            l.put(&l.step, &[1.0 / half.0 as f32, 1.0 / half.1 as f32, 1.0 / size.0 as f32, 1.0 / size.1 as f32]);
-            l.run(&l.down, &[Some(from)], &target(&gpu.dev, &t, 0, FORMAT)?, half);
-            from = view(&gpu.dev, &t, None)?;
-            (size, last) = (half, Some(t));
-        }
-        let mut d = D3D11_TEXTURE2D_DESC::default();
-        let t = last.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-        unsafe {
-            t.GetDesc(&mut d);
-            (d.Usage, d.BindFlags, d.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
-            let mut read = None;
-            gpu.dev.CreateTexture2D(&d, None, Some(&mut read))?;
-            let read = read.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-            l.ctx.CopyResource(&read, &t);
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            l.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let mut px = Vec::with_capacity((size.0 * size.1 * 4) as usize);
-            for y in 0..size.1 {
-                px.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize), size.0 as usize * 4));
-            }
-            l.ctx.Unmap(&read, 0);
-            Ok((size.0, size.1, px))
-        }
+        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), frame: None, taken: None, changed: None })
     }
 }
 
 /// What the shader is told. `origin`: where its first pixel is (DIPs).
-fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f32, origin: (f32, f32)) -> Numbers {
+fn numbers(b: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32, origin: (f32, f32)) -> Numbers {
     let (w, h) = ((r.right - r.left).max(0.01), (r.bottom - r.top).max(0.01));
     let mid = (r.left + w * 0.5, r.top + h * 0.5);
     let px = 1.0 / scale;
-    let (fine, size, first, levels) = behind.map_or((1.0, (1, 1), (0.0, 0.0), 1), |b| (b.fine, b.size, b.origin, b.levels));
-    let (iw, ih) = (fine / size.0 as f32, fine / size.1 as f32);
+    let (iw, ih) = (b.fine / b.size.0 as f32, b.fine / b.size.1 as f32);
     let cos = |deg: f32| deg.to_radians().cos();
     let s = look;
-    let first_ones = [
+    Numbers([
         [px, px, origin.0 - mid.0, origin.1 - mid.1],
         [w * 0.5, h * 0.5, rad.min(w * 0.5).min(h * 0.5).max(0.01), s.oval],
-        [iw, ih, (mid.0 - first.0) * iw, (mid.1 - first.1) * ih],
-        [fine, levels as f32, px, if s.early { 1.0 } else { 0.0 }],
+        [iw, ih, (mid.0 - b.origin.0) * iw, (mid.1 - b.origin.1) * ih],
+        [b.fine, b.levels as f32, px, if s.early { 1.0 } else { 0.0 }],
         [s.inner.0, s.inner.1, s.outer.0, s.outer.1],
         s.blur,
         s.cloud,
@@ -837,20 +682,17 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
         // (Finer on screens with many pixels, as there.)
         [s.line.0, if px < 0.5 { -0.3 } else { -0.25 }, if px < 0.5 { 1.5 * px } else { px }, s.line.1],
         [cos(s.shine), cos(s.shine * 0.65), 1.0, 1.0],
-        [s.gleam[0], s.gleam[1], s.gleam[2], 0.0],
+        // (Over something dark the line is up to three times as dark: where it is finer than half a DIP. A whole one wide it
+        // was a black frame.)
+        [s.gleam[0], s.gleam[1], s.gleam[2], if px < 0.5 { 2.0 } else { 0.0 }],
         [4.0, 5.0, 8.0, s.ring],
         [s.shadow.1, 8.0, s.shadow.0, 1.0],
         s.tint.0[0],
         s.tint.0[1],
         s.tint.0[2],
         [s.tint.1, 0.0, 0.0, 0.0],
-        [0.0; 4],
         [s.veil[0], s.veil[1], s.veil[2], VEIL],
-        [0.0; 4],
-    ];
-    let mut n = Numbers([[0.0; 4]; LIVE + 4]);
-    n.0[..first_ones.len()].copy_from_slice(&first_ones);
-    n
+    ])
 }
 
 #[cfg(test)]
@@ -1019,16 +861,14 @@ mod tests {
     }
 
     #[test]
-    fn glass_is_lit_from_above_and_below_on_both_paths() {
+    fn glass_is_lit_from_above_and_below() {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
         let gpu = Gpu::new().unwrap();
         let gray = rgba(80, 80, 80, 1.0);
         let r = rect(80.0, 80.0, 320.0, 180.0);
         let bg = gpu.behind(rect(0.0, 0.0, 480.0, 340.0), 1.0, |dc| { unsafe { dc.d2d().Clear(Some(&gray)) }; Ok(()) }).unwrap();
         let look = Recipe::new(160.0, false, 0.5);
-        let live = gpu.liquid_rim(r, 22.0, &look, 1.0).unwrap();
-        let still = gpu.liquid_glass(&bg, r, 22.0, &look, 1.0).unwrap();
-        for (bmp, to) in [live, still] {
+        for (bmp, to) in [gpu.liquid_glass(&bg, r, 22.0, &look, 1.0).unwrap()] {
             let (w, _, px) = gpu.pixels_of(&bmp).unwrap();
             let at = |x: i32, y: i32| px[((y - to.top as i32) * w as i32 + x - to.left as i32) as usize * 4] as i32;
             for y in [80, 259] {
@@ -1041,6 +881,76 @@ mod tests {
     }
 
     #[test]
+    fn its_outline_is_no_black_frame() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        for (behind, light, frost) in [(rgba(42, 36, 29, 1.0), false, 0.0), (rgba(42, 36, 29, 1.0), true, 1.0), (rgba(90, 80, 60, 1.0), true, 0.5), (rgba(230, 230, 230, 1.0), false, 1.0)] {
+            let bg = gpu.behind(rect(0.0, 0.0, 300.0, 200.0), 1.0, |dc| { unsafe { dc.d2d().Clear(Some(&behind)) }; Ok(()) }).unwrap();
+            let (b, to) = gpu.liquid_glass(&bg, rect(50.0, 80.0, 200.0, 32.0), 16.0, &Recipe::new(32.0, light, frost), 1.0).unwrap();
+            let (w, _, px) = gpu.pixels_of(&b).unwrap();
+            // What is on screen beside its left end, and in it.
+            let seen: Vec<f32> = (0..20).map(|x| { let i = ((96 - to.top as i32) * w as i32 + x) as usize * 4; px[i + 1] as f32 + behind.g * (255.0 - px[i + 3] as f32) }).collect();
+            assert!((0..w as usize).all(|x| (0..px.len() / 4 / w as usize).all(|y| { let (x, y) = (x as f32 + to.left, y as f32 + to.top); (49.0..251.0).contains(&x) && (79.0..113.0).contains(&y) || px[((y - to.top) as usize * w as usize + (x - to.left) as usize) * 4 + 3] < 200 })), "something solid beside it");
+            assert!(seen.iter().all(|s| *s > 0.55 * seen[0].min(seen[19])), "{behind:?} light {light}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_wallpaper_that_moves_is_refreshed_in_the_same_pictures() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let (w, h) = (640u32, 400u32);
+        // (Two screens beside each other in one picture of the desktop: this is the right one.)
+        let shot = |k: usize| -> Vec<u8> { (0..w as usize * 2 * h as usize).flat_map(|i| { let (x, y) = (i % (w as usize * 2), i / (w as usize * 2)); if x < w as usize { [255, 0, 255, 255] } else { [((x * k) % 251) as u8, ((y * k) % 241) as u8, ((x + y * k) % 239) as u8, 255] } }).collect() };
+        let all = gpu.moving((w, h)).unwrap();
+        let behind = gpu.behind_picture(&all, 1.0).unwrap();
+        let (r, look) = (rect(100.0, 90.0, 300.0, 200.0), Recipe::new(200.0, false, 0.3));
+        let (b, to) = gpu.liquid_glass(&behind, r, 22.0, &look, 1.0).unwrap();
+        for k in [1, 3] {
+            let desk = Desk::of_pixels(&gpu, &shot(k), (w * 2, h)).unwrap();
+            gpu.moved(&behind, &desk, (w as i32, 0)).unwrap();
+            gpu.liquid_again(&b, &to, &behind, r, 22.0, &look, 1.0).unwrap();
+            let right: Vec<u8> = shot(k).chunks_exact(w as usize * 8).flat_map(|row| row[w as usize * 4..].to_vec()).collect();
+            let still = gpu.bitmap(&deskboxes_core::snapshot::IconImage { w, h, bgra: right.clone() }).unwrap();
+            let fresh = gpu.behind(rect(0.0, 0.0, w as f32, h as f32), 1.0, |dc| { dc.bitmap(&still, rect(0.0, 0.0, w as f32, h as f32), None, 1.0); Ok(()) }).unwrap();
+            let want = gpu.pixels_of(&gpu.liquid_glass(&fresh, r, 22.0, &look, 1.0).unwrap().0).unwrap().2;
+            let have = gpu.pixels_of(&b).unwrap().2;
+            assert!(have.iter().zip(&want).all(|(a, b)| a.abs_diff(*b) <= 1), "picture {k}");
+            assert_eq!(gpu.pixels_of(&all).unwrap().2, right);
+            // Its colors are the middle of what is there.
+            let (cw, _, colors) = gpu.colors(&behind).unwrap();
+            let mean = |c: usize| (0..256).map(|i| f32::from(right[((96 + i / 16) * w as usize + 160 + i % 16) * 4 + c])).sum::<f32>() / 256.0;
+            assert!((0..3).all(|c| (f32::from(colors[(6 * cw as usize + 10) * 4 + c]) - mean(c)).abs() < 14.0), "picture {k}: {:?}", &colors[(6 * cw as usize + 10) * 4..][..3]);
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_live_wallpaper_is_as_one_of_a_still_one() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let (w, h, down) = (800u32, 480u32, 4u32);
+        let px: Vec<u8> = (0..(w * h) as usize).flat_map(|i| { let (x, y) = (i % w as usize, i / w as usize); [(x * 255 / 800) as u8, if (x / 80 + y / 80) % 2 == 0 { 220 } else { 30 }, (y * 255 / 480) as u8, 255] }).collect();
+        let img = gpu.bitmap(&deskboxes_core::snapshot::IconImage { w, h, bgra: px.clone() }).unwrap();
+        let base = gpu.wallpaper_base(Some((&img, (w, h))), rgba(0, 0, 0, 1.0), 2, w, h, down).unwrap();
+        let all = gpu.moving((w, h)).unwrap();
+        let behind = gpu.behind_picture(&all, 1.0).unwrap();
+        gpu.moved(&behind, &Desk::of_pixels(&gpu, &px, (w, h)).unwrap(), (0, 0)).unwrap();
+        let to = gpu.copy_for(&behind, down).unwrap();
+        for m in [None, Some(Material::new(Kind::Mica, false, None)), Some(Material::new(Kind::Acrylic, true, None)), Some(Material::new(Kind::Acrylic, false, Some((160, 40, 110))))] {
+            let sigma = m.map_or(18.0, |m| m.blur());
+            let want = match m {
+                Some(m) => gpu.material_copy(&base, &m, sigma / down as f32).unwrap(),
+                None => gpu.blurred_bitmap(&base, sigma / down as f32).unwrap(),
+            };
+            gpu.copy_again(&to, &behind, down, sigma, m.as_ref()).unwrap();
+            let (a, b) = (gpu.pixels_of(&want).unwrap(), gpu.pixels_of(&to).unwrap());
+            assert_eq!((a.0, a.1), (b.0, b.1));
+            let most = a.2.iter().zip(&b.2).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(most <= 5, "{m:?}: {most} of 255 apart");
+        }
+    }
+
+    #[test]
     fn its_edge_bends_what_is_behind() {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
         let gpu = Gpu::new().unwrap();
@@ -1049,243 +959,6 @@ mod tests {
         let (px, w, to) = drawn(&gpu, &behind, rect(100.0, 100.0, 300.0, 200.0), &Recipe::new(200.0, false, 0.0));
         let row = |y: i32| px[((y as f32 - to.top) as usize * w + (250.0 - to.left) as usize) * 4];
         assert!(row(104) > 150 && row(112) < 60 && row(127) > 200 && row(140) < 60, "{:?}", (100..140).map(row).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn live_edges_bend_visible_stripes_but_not_covered_text_or_the_previous_edge() {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
-        let gpu = Gpu::new().unwrap();
-        let size = (320, 160);
-        let all = rect(0.0, 0.0, 400.0, 240.0);
-        let r = rect(40.0, 40.0, 320.0, 160.0);
-        let g = Glass { r, clip: all, rad: 22.0, blur: 16.0, mask: None, material: None, opacity: 1.0 };
-        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
-        // Two bright stripes on a dark desktop. Only the left one belongs to the wallpaper.
-        // On the right a label hides it. The previous edge is bright across both halves.
-        let mut pixels = vec![0u8; 400 * 240 * 4];
-        for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
-            let y = i / 400;
-            let bright = (40..56).contains(&y) || (64..76).contains(&y);
-            p.copy_from_slice(if bright { &[255; 4] } else { &[0, 0, 0, 255] });
-        }
-        let desk = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
-        let covered = gpu.covered((400.0, 240.0), 1.0, &[rect(200.0, 56.0, 150.0, 44.0)], &[g.clone()]).unwrap();
-        for frost in [0.0, 0.5, 1.0] {
-            let look = Recipe::new(160.0, false, frost);
-            let was = Was { r, rad: g.rad, look, shades: vec![], captured: None };
-            gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
-            let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
-            let (_, _, px) = gpu.pixels_of(&b).unwrap();
-            let at = |x: usize, y: usize, channel: usize| px[(y * 320 + x) * 4 + channel];
-            assert!(at(80, 3, 0) > 160, "the visible stripe should bend at {frost}");
-            assert!(at(240, 3, 3) < 8, "show the compositor through the gap at {frost}");
-            assert!(at(80, 10, 0) < 12, "do not repeat the previous edge at {frost}");
-        }
-        // A short word over the edge is a gap that what is beside it fills. (It broke the edge into dashes.)
-        let word = gpu.covered((400.0, 240.0), 1.0, &[rect(120.0, 40.0, 22.0, 60.0)], &[g.clone()]).unwrap();
-        let look = Recipe::new(160.0, false, 0.5);
-        let was = Was { r, rad: g.rad, look, shades: vec![], captured: None };
-        gpu.liquid_edge(&desk, &word, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
-        let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
-        let px = gpu.pixels_of(&b).unwrap().2;
-        let (open, under) = (&px[(3 * 320 + 40) * 4..][..4], &px[(3 * 320 + 91) * 4..][..4]);
-        assert!(under[3] as f32 > 0.6 * open[3] as f32 && under[0] as f32 > 0.25 * open[0] as f32, "{open:?} beside, {under:?} under the word");
-        // All of the glass covered (a selection being dragged over it): the plain glass shows, not the white around it.
-        let pixels = vec![255u8; 400 * 240 * 4];
-        let white = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
-        let all_of_it = gpu.covered((400.0, 240.0), 1.0, &[r], &[g.clone()]).unwrap();
-        gpu.liquid_edge(&white, &all_of_it, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
-        let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
-        let px = gpu.pixels_of(&b).unwrap().2;
-        // (But in the last pixel or two, which is beside it.)
-        let most = (3..157).flat_map(|y| (3..317).map(move |x| (y * 320 + x) * 4 + 3)).filter(|i| { let (x, y) = (i / 4 % 320, i / 4 / 320); (24..296).contains(&x) || (24..136).contains(&y) }).map(|i| px[i]).max().unwrap();
-        assert!(most < 26, "{most} of what is around shows");
-    }
-
-    #[test]
-    fn a_picture_of_one_tab_becomes_one_of_the_other() {
-        let tab = |tint, clear| Material::new(Kind::Liquid, false, tint).for_box(244.0).cleared(clear);
-        let through = |m: [[f32; 4]; 3], c: [f32; 3]| m.map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3]);
-        let lights = [[1.0, 0.55, 0.05], [0.9, 0.8, 0.2], [0.2, 0.3, 0.1], [0.05, 0.05, 0.05], [0.1, 0.2, 0.9], [0.8, 0.1, 0.3]];
-        let tabs = [tab(None, Some(0.0)), tab(None, Some(0.7)), tab(Some((35, 107, 46)), None), tab(Some((94, 46, 156)), None), tab(Some((163, 42, 110)), Some(0.6))];
-        for a in tabs {
-            for b in tabs {
-                let ((_, old), (_, now)) = (a.live(0.0).unwrap(), b.live(0.0).unwrap());
-                let change = retint(old, now).unwrap();
-                for w in lights {
-                    let (got, want) = (through(change, through(old, w)), through(now, w));
-                    assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.002), "{a:?} to {b:?} over {w:?}: {got:?}, not {want:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn little_seen_through_a_dark_tab_is_not_made_strong() {
-        let tab = |tint, clear| Material::new(Kind::Liquid, false, tint).for_box(244.0).cleared(Some(clear));
-        let (green, plain) = (tab(Some((35, 107, 46)), 0.0), tab(None, 0.7));
-        assert_eq!((sure(green, plain), sure(plain, green), sure(plain, plain)), (0.0, 1.0, 1.0));
-        // (As it was: whatever little is seen through it, nothing is made stronger.)
-        assert_eq!(sure(green, green), 1.0);
-        // On the way its edge gives way to the glass under it, and no step of that can be seen: how much of the
-        // wallpaper comes through by then, of 255 levels.
-        for start in [green, tab(Some((35, 107, 46)), 0.2), tab(Some((163, 42, 110)), 0.4)] {
-            let mut last = 1.0;
-            for i in 0..=100 {
-                let now = plain.fading_from(start, 1.0 - i as f32 / 100.0);
-                let k = sure(start, now);
-                let seen = (last - k) * chroma(&now.live(0.0).unwrap().1) * 255.0;
-                assert!(k <= last && seen < 6.0, "{i}: {last} to {k}, {seen} levels");
-                last = k;
-            }
-        }
-    }
-
-    #[test]
-    fn only_glass_near_what_changed_is_bent_anew() {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
-        let gpu = Gpu::new().unwrap();
-        let mut desk = Desk::of_pixels(&gpu, &vec![0; 400 * 300 * 4], (400, 300)).unwrap();
-        desk.at = (10, 0);
-        let px = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
-        let glass = px(100, 100, 200, 200);
-        assert!(desk.changed_at(&glass, 1.0), "not known what changed");
-        desk.changed = Some(vec![px(300, 0, 400, 50)]);
-        assert!(!desk.changed_at(&glass, 1.0));
-        // (Its edge shows some of what is around it.)
-        desk.changed = Some(vec![px(300, 0, 400, 50), px(220, 150, 260, 160)]);
-        assert!(desk.changed_at(&glass, 1.0));
-        // A copy of it that is kept is as large and in the same place.
-        let kept = desk.copy(&gpu).unwrap();
-        assert_eq!((kept.size, kept.at, kept.taken), (desk.size, desk.at, desk.taken));
-    }
-
-    #[test]
-    fn a_delayed_desktop_frame_does_not_leave_the_old_tab_color_on_the_rim() {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
-        let gpu = Gpu::new().unwrap();
-        let size = (312, 244);
-        let all = rect(0.0, 0.0, 400.0, 332.0);
-        let r = rect(44.0, 44.0, 312.0, 244.0);
-        let g = Glass { r, clip: all, rad: 22.0, blur: 16.0, mask: None, material: None, opacity: 1.0 };
-        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
-        let covered = gpu.covered((400.0, 332.0), 1.0, &[], &[g.clone()]).unwrap();
-        let tab = |tint| Material::new(Kind::Liquid, false, tint).for_box(244.0);
-        let green = tab(Some((35, 107, 46)));
-        let plain = tab(None).cleared(Some(0.0));
-        // A uniform wallpaper isolates the tint. A refracted pixel must
-        // match the center, even if the capture predates the entire fade.
-        let color = |m: Material| {
-            let (_, rows) = m.live(244.0).unwrap();
-            rows.map(|[r, g, b, d]| (112.0 * r + 71.0 * g + 37.0 * b + 255.0 * d).round() as u8)
-        };
-        for (start, end) in [(green, plain), (plain, green), (tab(Some((153, 30, 42))), tab(Some((33, 54, 144))))] {
-            let [red, green, blue] = color(start);
-            let pixels = [blue, green, red, 255].repeat(400 * 332);
-            let desk = Desk::of_pixels(&gpu, &pixels, (400, 332)).unwrap();
-            for left in [1.0, 0.75, 0.5, 0.25, 0.0] {
-                let now = end.fading_from(start, left);
-                let pane = Glass { material: Some(now), ..g.clone() };
-                let look = now.liquid(244.0).unwrap();
-                let was = Was { r, rad: g.rad, look, shades: vec![], captured: Some(start) };
-                gpu.liquid_edge(&desk, &covered, &pane, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
-                let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
-                let pixels = gpu.pixels_of(&b).unwrap().2;
-                let [red, green, blue] = color(now);
-                for (x, y) in [(156, 4), (156, 239), (4, 122), (307, 122)] {
-                    let i = (y * 312 + x) * 4;
-                    let rim = &pixels[i..i + 4];
-                    let expected = [blue, green, red, 255];
-                    assert!(rim.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 2), "at {left}: {rim:?} vs {expected:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn curved_translucent_controls_leave_no_dark_marks_in_live_edges() {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
-        let gpu = Gpu::new().unwrap();
-        let size = (320, 160);
-        let all = rect(0.0, 0.0, 400.0, 240.0);
-        let r = rect(40.0, 40.0, 320.0, 160.0);
-        let g = Glass { r, clip: all, rad: 22.0, blur: 16.0, mask: None, material: None, opacity: 1.0 };
-        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
-        let covered = gpu.covered((400.0, 240.0), 1.0, &[], &[g.clone()]).unwrap();
-        let look = Recipe::new(160.0, false, 0.5);
-        let capture = |overlay: bool| {
-            let track = rect(220.0, 52.0, 40.0, 20.0);
-            let pixels = gpu.render_pixels(400, 240, 1.0, (0.0, 0.0), |dc| {
-                fill_rect(dc, all, rgba(42, 42, 42, 1.0))?;
-                if overlay {
-                    fill_round(dc, track, 10.0, rgba(255, 255, 255, 0.45))?;
-                }
-                Ok(())
-            }).unwrap();
-            let desk = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
-            let shades = if overlay { vec![Shade { r: track, rad: 10.0, color: [0.45; 4] }] } else { vec![] };
-            let was = Was { r, rad: g.rad, look, shades, captured: None };
-            gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
-            let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
-            gpu.pixels_of(&b).unwrap().2
-        };
-        let (plain, with) = (capture(false), capture(true));
-        let worst = plain.chunks_exact(4).zip(with.chunks_exact(4)).enumerate().map(|(i, (a, b))| {
-            let over = |p: &[u8]| i32::from(p[0]) + (255 - i32::from(p[3])) * 42 / 255;
-            ((over(a) - over(b)).abs(), i % 320, i / 320)
-        }).max().unwrap();
-        assert!(worst.0 <= 3, "the curved end was refracted: {worst:?}");
-    }
-
-    #[test]
-    fn growing_search_keeps_the_same_light_at_the_edge() {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
-        let gpu = Gpu::new().unwrap();
-        let size = (560, 48);
-        let all = rect(0.0, 0.0, 640.0, 144.0);
-        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
-        for frost in [0.0, 0.5, 1.0] {
-            let m = Material::new(Kind::Liquid, false, None).cleared(Some(1.0 - frost));
-            let pane = |w: f32, h: f32| Glass { r: rect(320.0 - w / 2.0, 96.0 - h, w, h), clip: all, rad: h / 2.0, blur: m.blur(), mask: None, material: Some(m), opacity: 1.0 };
-            let g = pane(560.0, 48.0);
-            let look = m.liquid(48.0).unwrap();
-            let (blur, rows) = look.in_one(m.behind());
-            // A narrow light behind the right end. In the first capture that
-            // end is bare wallpaper. In the next, Windows has blurred it.
-            let capture = |old: Glass| {
-                let mut pixels = vec![0u8; 640 * 144 * 4];
-                for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
-                    let x = (i % 640) as f32 + 0.5;
-                    let y = (i / 640) as f32 + 0.5;
-                    let inside = x > old.r.left && x < old.r.right && y > old.r.top && y < old.r.bottom;
-                    let var = 100.0 + if inside { blur * blur } else { 0.0 };
-                    let d = (x - 524.0).powi(2) + (y - 85.0).powi(2);
-                    let light = 0.04 + 0.86 * 100.0 / var * (-0.5 * d / var).exp();
-                    let v = if inside { rows[0][..3].iter().sum::<f32>() * light + rows[0][3] } else { light };
-                    p.copy_from_slice(&[(v * 255.0).round() as u8; 4]);
-                    p[3] = 255;
-                }
-                let desk = Desk::of_pixels(&gpu, &pixels, (640, 144)).unwrap();
-                let was = Was { r: old.r, rad: old.rad, look: m.liquid(old.rad * 2.0).unwrap(), shades: vec![], captured: None };
-                let covered = gpu.covered((640.0, 144.0), 1.0, &[], &[old]).unwrap();
-                gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (g.r.left, g.r.top)).unwrap();
-                let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
-                let (_, _, px) = gpu.pixels_of(&b).unwrap();
-                // Composite the premultiplied edge over the same blurred light.
-                (0..12).map(|i| {
-                    let y = 95 - i;
-                    let offset = ((y - 48) * 560 + 484) * 4;
-                    let var = 100.0 + blur * blur;
-                    let light = 0.04 + 86.0 / var * (-0.5 * (y as f32 + 0.5 - 85.0).powi(2) / var).exp();
-                    let base = rows[0][..3].iter().sum::<f32>() * light + rows[0][3];
-                    f32::from(px[offset]) + base * f32::from(255 - px[offset + 3])
-                }).collect::<Vec<_>>()
-            };
-            let growing = capture(pane(220.0, 32.0));
-            let open = capture(g.clone());
-            let jump = growing.iter().zip(&open).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-            assert!(jump < 18.0, "frost {frost}: jump of {jump} from {growing:?} to {open:?}");
-        }
     }
 
     #[test]

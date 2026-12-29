@@ -370,6 +370,7 @@ impl App {
         }
         if on {
             let t0 = Instant::now();
+            self.front_back();
             // The windows behind, as they are now: the boxes' backdrop while above them (in place
             // of the wallpaper, which is not behind them now).
             self.above_backdrops();
@@ -513,14 +514,14 @@ impl App {
             return;
         };
         let Ok(cap) = self.gpu.bitmap(&cap) else { return };
-        let Some((img, bg, pos, _, _)) = self.wall_src.as_ref() else { return };
+        let Some((img, bg, pos, _, _)) = self.wall_from() else { return };
         // The wallpaper, then the windows over it, as small as they are blurred.
         let (bw, bh) = (mw.div_ceil(self.backdrop_down), mh.div_ceil(self.backdrop_down));
         let (k, all) = (1.0 / self.backdrop_down as f32, deskboxes_render::rect(0.0, 0.0, bw as f32, bh as f32));
         let Ok(behind) = self.gpu.offscreen(bw, bh, |dc| {
-            unsafe { dc.d2d().Clear(Some(bg)) };
-            if let Some((b, (ow, oh))) = img {
-                let d = deskboxes_render::wallpaper_rect(*pos, *ow as f32, *oh as f32, mw as f32, mh as f32);
+            unsafe { dc.d2d().Clear(Some(&bg)) };
+            if let Some((b, (ow, oh))) = &img {
+                let d = deskboxes_render::wallpaper_rect(pos, *ow as f32, *oh as f32, mw as f32, mh as f32);
                 deskboxes_render::draw_bitmap(dc, b, deskboxes_render::rect(d.left * k, d.top * k, (d.right - d.left) * k, (d.bottom - d.top) * k), 1.0);
             }
             deskboxes_render::draw_bitmap(dc, &cap, all, 1.0);

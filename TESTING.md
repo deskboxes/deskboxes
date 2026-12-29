@@ -485,6 +485,9 @@ raised in `Cargo.toml` (`tools\release.ps1 -Version X` without `-Publish` writes
     `its icons shown and hidden again`, and the live wallpaper shows, not the still one.
 91. Windows 11 before 24H2 (icon view in a `WorkerW`): the same as 88–90.
 92. Two monitors, the live wallpaper on one: only that one's glass is the live one.
+    With the style Glass and a live wallpaper, also: Win+D twice, Task View, another virtual desktop, a full-screen
+    game and back; the boxes are where they were, and clicks, drags and drops on them work. Quit the live wallpaper and
+    start it again: nothing blinks.
 
 ### B.21 Data sources for the weather and stocks widgets (2026-12-02)
 

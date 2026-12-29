@@ -94,7 +94,7 @@ DefView.
   - A live wallpaper under the icon view, with the icons hidden by us: they are shown and hidden again once for
     each such window (about 28 ms; Explorer's icons can show for a frame), as "Show desktop icons" on and off
     does, so that the case above cannot hide it.
-  - Over a live wallpaper, or a wallpaper file that cannot be read, a box's glass is the compositor's: a
+  - Over a live wallpaper, or a wallpaper file that cannot be read, a box's glass is the compositor's (but for the style Glass: §10): a
     `Windows.UI.Composition` backdrop brush with a Gaussian blur under each hole the surface has
     (`render/src/glass.rs`). It follows what moves behind it without the app drawing a frame. Elsewhere the
     blurred copy fills the hole, and no compositor objects are made (but for boxes and widgets that are Mica or Acrylic: §10).
@@ -431,12 +431,22 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   the piece and the slider (`Recipe::new`). Up to 0.1 it is clear: averaged over 2 x 2 pixels, with a small blur laid
   over more or less of it. From 0.5 on it is regular, and frosted at the end. In between one fades into the other.
   `tools/checks/liquid.py` compares it with pictures of iOS.
-  - Over a still wallpaper a shader draws each piece once from the wallpaper's picture, and it is kept until something changes.
-  - Over a live one its middle is made by the compositor (`glass.rs`, up to three brushes on each other). The compositor cannot
-    bend, so the edge is drawn from pictures of the desktop's window (`render/src/watch.rs`, Windows.Graphics.Capture).
-    In those is also what Deskboxes drew: colors one sees through are taken off again (`Over::shades`), all else is left
-    out. Glass that changes its size is bent with each frame, from the last picture before that (`App::bend_reshaped`).
-    Those stay on the graphics card, one at a time, and there are none while the desktop cannot be seen.
+  - A shader draws each piece from the wallpaper's picture, and it is kept until something changes.
+  - Over a live wallpaper it is the same, from a picture that is another many times a second (`desktop/src/front.rs`).
+    Windows.Graphics.Capture (`render/src/watch.rs`) makes none of the wallpaper's own window, a child of Progman, only of
+    Progman with all that is in it. So what the surface shows goes to a window of its own meanwhile (`Surface::move_to`):
+    a pop-up owned by the window our surface is in, not a child of it. It is always over that one and under all others,
+    and not in its picture. The pointer goes through it to our surface, which shows nothing and does all else as before.
+    Before 24H2 the live wallpaper is in another window than ours, and no such pop-up is needed.
+    Each new picture is copied over the one before (`Gpu::moved`). The pieces of glass and the blurred copies are drawn
+    again into the bitmaps they have, and the shown list is replayed where it has those (`Surface::again`). Nothing else
+    knows that the wallpaper moves: `App::glass_live` is false. With ten pieces that is 0.4 ms of the graphics card.
+    Both windows show the picture for a moment when it moves from one to the other: Windows does not always switch them in
+    the same frame. There are no pictures while the desktop cannot be seen. Windows 10 cannot make them without a yellow
+    frame: Glass is Acrylic there while the wallpaper moves (`Material::instead`).
+    (Until 2026-12-29 the compositor made the middle and the edge was bent from pictures that had the glass in them. What
+    was taken off again for that was late and never exact. Do not go back to that.)
+    `tools/checks/live_as_still.py` compares both ways, `tools/checks/moving.py` looks at each animation.
   - While the boxes are above other windows, a picture of those windows lies over the wallpaper's (`App::liquid_over_windows`).
   - The menus have what one brush can do (`shellhost/MenuGlass.h`): no bent edge.
   - Letters are dark or light by how bright the glass is there (`liquid::dark_letters`), with a soft halo on clear glass.

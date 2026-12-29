@@ -33,7 +33,7 @@ pub const WM_APP_DEVICE_LOST: u32 = WM_APP + 13;
 pub const WM_APP_LIVE: u32 = WM_APP + 14;
 /// The compositor has put the glass over a live wallpaper on screen (`App::frost`).
 pub const WM_APP_GLASS: u32 = WM_APP + 15;
-/// The desktop under Glass changed (`App::bend_edges`).
+/// The live wallpaper under Glass has a new picture (`App::wall_moved`).
 pub const WM_APP_LIQUID: u32 = WM_APP + 17;
 /// File types changed (`icons::watch_types`).
 pub const WM_APP_TYPES: u32 = WM_APP + 16;

@@ -409,8 +409,7 @@ enum What {
     Fill(Shape, Paint),
     Stroke(Shape, Paint, f32, Option<ID2D1StrokeStyle>),
     Masked { mask: Bitmap, dst: RectF, src: Option<RectF>, paint: Paint },
-    /// (`own`: the light and shadows of Glass, part of it.)
-    Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32, own: bool },
+    Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32 },
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>>, shadow: bool },
     /// Recorded drawing over soft dark shadows of itself.
     Shadowed(ID2D1CommandList),
@@ -423,6 +422,24 @@ enum What {
     EndLayer,
 }
 
+impl What {
+    /// The pictures it shows.
+    fn pictures(&self) -> [Option<&Bitmap>; 2] {
+        fn of(p: &Paint) -> Option<&Bitmap> {
+            match p {
+                Paint::Bitmap { b, .. } => Some(b),
+                _ => None,
+            }
+        }
+        match self {
+            What::Fill(_, p) | What::Stroke(_, p, ..) | What::Text { paint: p, .. } => [of(p), None],
+            What::Masked { mask, paint, .. } => [Some(mask), of(paint)],
+            What::Bitmap { b, .. } => [Some(b), None],
+            _ => [None, None],
+        }
+    }
+}
+
 struct Op {
     what: What,
     /// From what it was drawn in to the surface's DIPs.
@@ -433,28 +450,6 @@ struct Op {
     bounds: RectF,
     /// A clip's or layer's end.
     end: u32,
-}
-
-impl Op {
-    /// It as a color one sees through, `much` of it there. None: it is something else, or too thin or too strong for that.
-    fn shade(&self, much: f32) -> Option<liquid::Shade> {
-        let What::Fill(shape, Paint::Solid(c)) = &self.what else { return None };
-        let (m, a) = (&self.xf, (c.a * much).clamp(0.0, 1.0));
-        if m.M12 != 0.0 || m.M21 != 0.0 || a > 0.7 {
-            return None;
-        }
-        let (r, rad) = match shape {
-            Shape::Rect(r) => (*r, 0.0),
-            Shape::Round(r, rad) => (*r, *rad),
-            Shape::Circle(x, y, rad) => (RectF { left: x - rad, top: y - rad, right: x + rad, bottom: y + rad }, *rad),
-            _ => return None,
-        };
-        let r = RectF { left: r.left * m.M11 + m.M31, top: r.top * m.M22 + m.M32, right: r.right * m.M11 + m.M31, bottom: r.bottom * m.M22 + m.M32 };
-        // (One that is cut off is not all of its shape.)
-        let cut = self.bounds.left > r.left + 1.0 || self.bounds.top > r.top + 1.0 || self.bounds.right < r.right - 1.0 || self.bounds.bottom < r.bottom - 1.0;
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        (!cut && w >= 6.0 && h >= 6.0).then(|| liquid::Shade { r, rad: (rad * m.M11).min(w / 2.0).min(h / 2.0), color: [c.r * a, c.g * a, c.b * a, a] })
-    }
 }
 
 // ------------------------------------------------------------------ texts' extents
@@ -686,14 +681,7 @@ impl Dc {
 
     pub fn bitmap(&self, b: &Bitmap, dst: RectF, src: Option<RectF>, alpha: f32) {
         if alpha > 0.0 {
-            let _ = self.draw(What::Bitmap { b: b.clone(), dst, src, alpha, own: false });
-        }
-    }
-
-    /// The light and shadows of Glass, over the glass (`Gpu::liquid_rim`).
-    pub fn rim(&self, b: &Bitmap, dst: RectF, alpha: f32) {
-        if alpha > 0.0 {
-            let _ = self.draw(What::Bitmap { b: b.clone(), dst, src: None, alpha, own: true });
+            let _ = self.draw(What::Bitmap { b: b.clone(), dst, src, alpha });
         }
     }
 
@@ -779,7 +767,7 @@ impl What {
                     None => h,
                 }
             }
-            What::Bitmap { b, dst, src, alpha, .. } => {
+            What::Bitmap { b, dst, src, alpha } => {
                 let h = h.u(3).u(b.as_raw() as u64).rect(*dst).f(*alpha);
                 match src {
                     Some(s) => h.rect(*s),
@@ -863,7 +851,7 @@ impl What {
                     dc.FillOpacityMask(mask, &brush, Some(dst), src.as_ref().map(|r| r as *const _));
                     dc.SetAntialiasMode(aa);
                 }
-                What::Bitmap { b, dst, src, alpha, .. } => {
+                What::Bitmap { b, dst, src, alpha } => {
                     let mut m = Matrix3x2::identity();
                     dc.GetTransform(&mut m);
                     let sx = m.M11.hypot(m.M12);
@@ -1362,41 +1350,6 @@ impl List {
         out
     }
 
-    /// What is drawn over glass (`Desk`): each thing's place, but for the light and shadows of the glass itself, and the
-    /// colors one sees through. (Those that fill most of a piece of glass some other way count as part of it.)
-    pub fn over_glass(&self, glass: &[Glass]) -> glass::Over {
-        let area = |r: &RectF| (r.right - r.left).max(0.0) * (r.bottom - r.top).max(0.0);
-        let mut out = glass::Over::default();
-        // (How much of what is drawn there is, by the layers it is in.)
-        let mut layers = vec![1.0f32];
-        for op in &self.ops {
-            match &op.what {
-                What::Layer(l) => layers.push(layers.last().copied().unwrap_or(1.0) * l.opacity),
-                What::EndLayer => drop(layers.pop()),
-                What::Glass { r, mask: None, .. } => out.first_shade.push((through(&op.xf, r), out.shades.len())),
-                _ => {}
-            }
-            if matches!(op.what, What::Glass { .. } | What::Clip(_) | What::Layer(_) | What::EndClip | What::EndLayer | What::Bitmap { own: true, .. }) {
-                continue;
-            }
-            let b = op.bounds;
-            if empty(&b) {
-                continue;
-            }
-            if let Some(s) = op.shade(layers.last().copied().unwrap_or(1.0)) {
-                if s.color[3] > 0.0 && glass.iter().any(|g| area(&meet(&s.r, &g.r)) > 0.0) {
-                    out.shades.push(s);
-                }
-                continue;
-            }
-            // (Those not on any glass count too: they are not the wallpaper.)
-            if !glass.iter().any(|g| area(&meet(&b, &g.r)) > 0.6 * area(&g.r)) {
-                out.on_it.push(b);
-            }
-        }
-        out
-    }
-
     /// The same number for the same picture (in this process: pictures it has are known by where
     /// they are).
     pub fn sign(&self) -> u64 {
@@ -1723,34 +1676,7 @@ impl Surface {
         if r.is_ok() {
             *self.shown.borrow_mut() = Some((scale, list));
         }
-        if !matches!(r, Ok(Drawn::Nothing)) {
-            self.changes.set(self.changes.get().wrapping_add(1));
-        }
         r
-    }
-
-    /// Whether it shows Glass the compositor makes, whose edge has to be drawn (`bend`).
-    pub fn bends(&self) -> bool {
-        self.live.borrow().as_ref().is_some_and(|g| g.bends())
-    }
-
-    /// Whether a pane needs a new edge before the next capture.
-    pub fn reshaped(&self) -> bool {
-        self.live.borrow().as_ref().is_some_and(|g| g.reshaped())
-    }
-
-    /// Whether an edge is bent from an older picture until there is one of after its change of color.
-    pub fn edges_wait(&self) -> bool {
-        self.live.borrow().as_ref().is_some_and(|g| g.waits())
-    }
-
-    /// Bend Glass edges from the captured desktop. With `only`, redraw just
-    /// the panes that moved or changed. Returns where it drew (px).
-    pub fn bend(&self, gpu: &Gpu, desk: &Desk, only: bool) -> R<Vec<RECT>> {
-        let (live, shown) = (self.live.borrow(), self.shown.borrow());
-        let (Some(g), Some((scale, list))) = (live.as_ref(), shown.as_ref()) else { return Ok(vec![]) };
-        let all = (self.w as f32 / scale, self.h as f32 / scale);
-        g.bend(gpu, desk, self.changes.get(), all, only, |glass| list.over_glass(glass))
     }
 
     /// Where it shows anything (DIPs), but for what covers most of it.
@@ -1762,9 +1688,57 @@ impl Surface {
         drawn.map(|o| o.bounds).filter(|b| !empty(b) && (b.right - b.left) * (b.bottom - b.top) < 0.5 * all).collect()
     }
 
-    /// Where `bend` drew the last time (px).
-    pub fn bent(&self) -> Vec<RECT> {
-        self.live.borrow().as_ref().map(|g| g.bent.borrow().clone()).unwrap_or_default()
+    /// A picture of what it shows, for a window it leaves.
+    fn copied(&self, gpu: &Gpu) -> R<(IDCompositionVisual2, IDCompositionSurface)> {
+        let (v, s) = unsafe { (gpu.dcomp.CreateVisual()?, gpu.dcomp.CreateSurface(self.w, self.h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?) };
+        if let Some((scale, list)) = self.shown.borrow().as_ref() {
+            Self::draw_in(&s, None, *scale, |dc, base| list.draw(dc, base, None))?;
+        }
+        unsafe { v.SetContent(&s)? };
+        Ok((v, s))
+    }
+
+    /// To another window, just over its own, which is empty when this returns. (It keeps a copy until the other one is on
+    /// screen: Windows does not always show the one and hide the other in the same frame.)
+    pub fn move_to(&mut self, gpu: &Gpu, hwnd: HWND) -> R<()> {
+        let copy = match self.shown.borrow().is_some() {
+            true => Some(self.copied(gpu)?),
+            false => None,
+        };
+        self.retarget(gpu, Some(hwnd), (0, 0), None)?;
+        if let Some((v, _)) = &copy {
+            unsafe {
+                self._target.SetRoot(v)?;
+                gpu.commit_and_wait()?;
+                (0..2).for_each(|_| drop(windows::Win32::Graphics::Dwm::DwmFlush()));
+                self._target.SetRoot(None::<&IDCompositionVisual>)?;
+            }
+        }
+        gpu.commit_and_wait()
+    }
+
+    /// Back to its own window. The other one keeps a copy for as long as what is returned is there.
+    pub fn come_back(&mut self, gpu: &Gpu) -> R<Option<Copied>> {
+        let copy = self.elsewhere.take().map(|t| -> R<Copied> {
+            unsafe { t.SetRoot(&self.copied(gpu)?.0)? };
+            Ok(Copied(t))
+        });
+        self.retarget(gpu, None, (0, 0), None)?;
+        copy.transpose()
+    }
+
+    /// Some of the pictures it shows are others now (`changed`): draw what it shows of them again. (Where on them is
+    /// not asked: a live wallpaper is another one everywhere.)
+    pub fn again(&self, gpu: &Gpu, changed: &[Bitmap]) -> R<Drawn> {
+        let shown = self.shown.borrow_mut().take();
+        let Some((scale, list)) = shown.filter(|_| self.whole.get().is_some()) else { return Ok(Drawn::Nothing) };
+        let of = |b: &Bitmap| changed.iter().any(|c| c.as_raw() == b.as_raw());
+        let at: Vec<RectF> = list.ops.iter().filter(|o| !empty(&o.bounds) && o.what.pictures().into_iter().flatten().any(of)).map(|o| o.bounds).collect();
+        let r = self.draw_list(gpu, scale, &list, parts_of(&at, scale, self.w, self.h));
+        if r.is_ok() {
+            *self.shown.borrow_mut() = Some((scale, list));
+        }
+        r
     }
 
     /// Make the parts `keys` of what is shown again (`f` draws each as it did when the list was
@@ -1823,8 +1797,6 @@ impl Surface {
         let parts = parts_of(&at, scale, self.w, self.h);
         let r = self.draw_list(gpu, scale, &list, parts);
         if r.is_ok() {
-            // (Another picture, for what goes by what is drawn: `bend`.)
-            self.changes.set(self.changes.get().wrapping_add(1));
             *self.shown.borrow_mut() = Some((scale, list));
         } else {
             self.forget();
@@ -2063,33 +2035,6 @@ impl Check {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What one sees through is told by its color, to be taken off a picture of the glass. All else is only left out.
-    #[test]
-    fn shades_over_glass_are_told_from_what_hides_it() {
-        let gpu = warp();
-        let l = List::new(&gpu.rdc, 400.0, 300.0, |dc| {
-            dc.fill(Shape::Round(rect(16.0, 16.0, 208.0, 108.0), 16.0), c(0, 0, 0, 0.1))?;
-            dc.glass(rect(20.0, 20.0, 200.0, 100.0), 12.0, 16.0)?;
-            dc.fill(Shape::Round(rect(20.0, 20.0, 200.0, 100.0), 12.0), c(255, 255, 255, 0.1))?;
-            push_layer(dc, rect(0.0, 0.0, 400.0, 300.0), 0.5)?;
-            dc.fill(Shape::Round(rect(30.0, 26.0, 80.0, 28.0), 14.0), c(255, 255, 255, 0.2))?;
-            pop_layer(dc);
-            dc.fill(Shape::Rect(rect(40.0, 60.0, 30.0, 30.0)), c(255, 0, 0, 1.0))?;
-            dc.fill(Shape::Rect(rect(40.0, 100.0, 90.0, 1.0)), c(255, 255, 255, 0.2))?;
-            dc.fill(Shape::Rect(rect(300.0, 200.0, 40.0, 40.0)), c(255, 255, 255, 0.2))
-        })
-        .unwrap();
-        let glass = l.glasses();
-        let over = l.over_glass(&glass);
-        // Keep the tint and half faded layer. The shadow beneath the pane was cleared.
-        let shades = over.shades_on(glass[0].r).unwrap();
-        let seen: Vec<_> = shades.iter().map(|s| (s.r.left, s.rad, (s.color[3] * 100.0).round())).collect();
-        assert_eq!(seen, [(20.0, 12.0, 10.0), (30.0, 14.0, 10.0)]);
-        assert!(shades.iter().all(|s| (s.color[0] - s.color[3]).abs() < 0.01), "premultiplied");
-        assert!(over.on_it.iter().any(|r| r.left <= 40.0 && r.top <= 60.0 && r.bottom >= 90.0));
-        assert!(!over.on_it.iter().any(|r| r.bottom - r.top > 99.0 && r.left < 200.0), "the shade over all of it is not left out");
-    }
 
     #[test]
     fn glass_is_a_hole_in_what_was_drawn() {

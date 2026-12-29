@@ -693,12 +693,6 @@ impl App {
         self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W))
     }
 
-    /// Where it is when it is open, whatever it is on its way to.
-    fn pill_rect_open(&self) -> Rect {
-        let h = self.pill_h() * SHEET_FIELD;
-        self.pill_rect_as(self.pill_center(h), self.pill_open_w(), h)
-    }
-
     /// The pill, where it is drawn now (its width eases between quiet and open).
     pub fn pill_rect(&self) -> Rect {
         // (Moved onto a snap, or let go mid-glide: easing the last few DIPs in.)
@@ -1785,7 +1779,7 @@ impl App {
         match lk.made {
             // (Quiet, all of it fades, not only its letters.)
             Some(m) => {
-                self.material_fading(dc, p, rad, self.lit(m, self.pill_rect_open(), u32::MAX), a)?;
+                self.material_fading(dc, p, rad, m, a)?;
                 r::fill_round(dc, rf(p), rad, lk.more_color(a))?;
             }
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,

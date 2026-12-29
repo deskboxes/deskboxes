@@ -165,7 +165,8 @@ pub struct ScreenRt {
     pub backdrop_down: u32,
     pub liquid: crate::liquid::Liquid,
     pub wall_kept: u32,
-    pub wall_src: Option<(Option<(Bitmap, (u32, u32))>, deskboxes_render::Color, i32, u32, u32)>,
+    pub wall_src: crate::app::WallSrc,
+    pub front: Option<crate::front::Front>,
     pub wall_sig: String,
     pub wall_used: (String, i32, u32),
     pub wall_grid: std::cell::RefCell<Option<crate::app::WallGrid>>,
@@ -206,6 +207,7 @@ impl ScreenRt {
             liquid: Default::default(),
             wall_kept: 1,
             wall_src: None,
+            front: None,
             wall_sig: String::new(),
             wall_used: Default::default(),
             wall_grid: std::cell::RefCell::new(None),
@@ -252,6 +254,7 @@ impl App {
         std::mem::swap(&mut self.liquid, &mut s.liquid);
         std::mem::swap(&mut self.wall_kept, &mut s.wall_kept);
         std::mem::swap(&mut self.wall_src, &mut s.wall_src);
+        std::mem::swap(&mut self.front, &mut s.front);
         std::mem::swap(&mut self.wall_sig, &mut s.wall_sig);
         std::mem::swap(&mut self.wall_used, &mut s.wall_used);
         std::mem::swap(self.wall_grid.get_mut(), s.wall_grid.get_mut());

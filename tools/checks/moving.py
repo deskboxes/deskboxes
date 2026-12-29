@@ -90,7 +90,7 @@ def box(id, x, y, w, h, *tabs, clear=0.0, color=None):
 
 
 class Moving(W.App):
-    def __init__(self, boxes, widgets, env, settings=None):
+    def __init__(self, boxes, widgets, env, settings=None, light=False, start_still=False):
         self.note = str(Path(tempfile.gettempdir()) / f"deskboxes-moving-{os.getpid()}.txt")
         Path(self.note).unlink(missing_ok=True)
         self.painter, _ = W.run([sys.executable, __file__, "--paint", self.note])
@@ -99,7 +99,9 @@ class Moving(W.App):
             assert time.time() < end, "no wallpaper"
             time.sleep(0.05)
         self.desk = int(Path(self.note).read_text())
-        super().__init__(widgets, settings={**SETTINGS, **(settings or {})}, boxes=boxes, args=["--see-through"], env={**env, "DBX_OVER": str(self.desk)})
+        if start_still:
+            self.still(True)
+        super().__init__(widgets, settings={**SETTINGS, **(settings or {})}, boxes=boxes, args=["--see-through"], light=light, env={**env, "DBX_OVER": str(self.desk)})
 
     def windows(self):
         got = []
@@ -118,6 +120,20 @@ class Moving(W.App):
             return super().shot(name)
         finally:
             self.hwnd = mine
+
+    def painted(self):
+        """The wallpaper alone: what the window was painted with."""
+        g, dc = ct.WinDLL("gdi32"), ct.c_void_p(W.u.GetDC(ct.c_void_p(self.desk)))
+        g.CreateCompatibleDC.restype = g.CreateDIBSection.restype = g.SelectObject.restype = ct.c_void_p
+        mem = ct.c_void_p(g.CreateCompatibleDC(dc))
+        info, bits = (ct.c_uint32 * 10)(40, W_, 2 ** 32 - H_, 1 | 32 << 16, 0, 0, 0, 0, 0, 0), ct.c_void_p()
+        b = ct.c_void_p(g.CreateDIBSection(dc, info, 0, ct.byref(bits), None, 0))
+        old = ct.c_void_p(g.SelectObject(mem, b))
+        g.BitBlt(mem, 0, 0, W_, H_, dc, 0, 0, 0x00CC0020)
+        g.GdiFlush()
+        im = Image.frombytes("RGB", (W_, H_), ct.string_at(bits, W_ * H_ * 4), "raw", "BGRX")
+        g.SelectObject(mem, old), g.DeleteObject(b), g.DeleteDC(mem), W.u.ReleaseDC(ct.c_void_p(self.desk), dc)
+        return im
 
     def click(self, x, y):
         self.mouse(0x200, x, y), self.mouse(0x201, x, y), self.mouse(0x202, x, y)
@@ -147,8 +163,8 @@ def main():
     boxes = [box(1, 12, 8, 440, 300, ("Work", {"box_color": GREEN}), ("Games", plain), clear=0.0), box(2, 470, 8, 640, 420, ("Media", plain)),
              box(3, 1130, 8, 440, 300, ("Pink", plain), color=PINK), box(4, 12, 540, 312, 244, ("New box", plain), ("New box", {"settings": {"style": {"material": "Mica", "color": GREEN, "opacity": 0.22, "blur": 18.0}}}))]
     boxes.append({**box(6, 700, 820, 440, 170, ("Blends", plain)), "blend": "on", "rolled_up": True})
-    ws = [W.widget(5, 1130, 330, "l", "calendar", material="liquid", style="glass"), W.widget(6, 12, 330, "m", "weather", material="liquid", style="glass"), W.widget(7, 770, 450, "l", "clipboard", material="liquid", style="glass"),
-          W.widget(8, 400, 450, "l", "notes", material="liquid", style="glass", text="Milk"), W.widget(9, 1130, 690, "m", "clock", material="liquid", style="glass")]
+    ws = [W.widget(5, 1130, 330, "l", "calendar", theme="glass", bg="glass", material="liquid", radius="22"), W.widget(6, 12, 330, "m", "weather", theme="glass", bg="glass", material="liquid", radius="22"), W.widget(7, 770, 450, "l", "clipboard", theme="glass", bg="glass", material="liquid", radius="22"),
+          W.widget(8, 400, 450, "l", "notes", theme="glass", bg="glass", material="liquid", radius="22", text="Milk"), W.widget(9, 1130, 690, "m", "clock", theme="glass", bg="glass", material="liquid", radius="22")]
     a = Moving(boxes, ws, {"DBX_FRAME_TIMES": str(out)})
     bad = 0
 
@@ -180,7 +196,7 @@ def main():
     try:
         time.sleep(4)
         print(f"The screen: {hz} Hz")
-        print("  " + "\n  ".join(l for l in a.log().splitlines() if "glass:" in l))
+        print("  " + "\n  ".join(l for l in a.log().splitlines() if "glass over" in l))
         a.shot("moving")
         def drag(x, y, to, name):
             """Pressed at (x, y) and pulled to `to` in steps of 7 ms."""

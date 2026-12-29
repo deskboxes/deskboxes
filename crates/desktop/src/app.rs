@@ -90,10 +90,10 @@ pub const T_OVER_ICONS: usize = 46;
 pub const T_LIVE: usize = 47;
 /// The compositor was asked to say when the live glass shows, and has not yet (`glass_up`).
 pub const T_GLASS: usize = 48;
-/// Does anybody see the edges of Glass over a live wallpaper (`watch_desktop`)?
+/// What was shown in front of the desktop is on it again (`App::front_let_go`).
+pub const T_FRONT: usize = 75;
+/// Does anybody see the Glass over a live wallpaper (`watch_wallpaper`)?
 pub const T_WATCH: usize = 74;
-/// A pane's color has been the last one for a moment: its edge is bent from the desktop of now (`App::settle_edges`).
-pub const T_EDGES: usize = 75;
 /// At start over a live wallpaper: the picture still being read (`wallpaper_pending`).
 pub const T_WALL_PRE: usize = 49;
 /// How much smaller than the screen the wallpaper is blurred for the glass over it.
@@ -870,7 +870,10 @@ pub struct App {
     pub backdrop_down: u32,
     /// Glass (`liquid.rs`).
     pub liquid: crate::liquid::Liquid,
-    pub watching: crate::liquid::Watching,
+    pub watching: crate::front::Watching,
+    /// Its glass is drawn from the live wallpaper; one that was, until the next frame is there.
+    pub front: Option<crate::front::Front>,
+    pub front_gone: Option<(Option<deskboxes_render::Copied>, crate::front::Window)>,
     /// How much smaller than on the screen the wallpaper kept is (`wall_src`).
     pub wall_kept: u32,
     /// Explorer's wallpaper shows through the windows: not drawn here (`wall` stays empty).
@@ -896,7 +899,7 @@ pub struct App {
     pub live: crate::live::Live,
     /// The decoded wallpaper as laid out: (image and its original size, background color,
     /// position, monitor w, h), kept for making blur levels.
-    pub wall_src: Option<(Option<(Bitmap, (u32, u32))>, deskboxes_render::Color, i32, u32, u32)>,
+    pub wall_src: WallSrc,
     pub wall_sig: String,
     /// The wallpaper drawn: (file, position, color) for this monitor.
     pub wall_used: (String, i32, u32),
@@ -1485,6 +1488,9 @@ static WALL_PREFETCH: std::sync::Mutex<Option<std::thread::JoinHandle<WallPrefet
 /// A small blurred copy of the wallpaper as pixels: w, h, BGRA, monitor px per sample.
 pub type WallGrid = Option<(u32, u32, Vec<u8>, f32)>;
 
+/// A wallpaper: its picture and how large that is, the color around it, how it is laid out, the screen's size (px).
+pub type WallSrc = Option<(Option<(Bitmap, (u32, u32))>, deskboxes_render::Color, i32, u32, u32)>;
+
 /// A changed wallpaper being decoded off the UI thread (`start_wallpaper_change`), per monitor
 /// (its left, top): the change's number (a newer one replaces it), the signature it is for, and
 /// the result when it is ready (`wallpaper_ready` shows it; until then the old one stays).
@@ -1988,6 +1994,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         backdrop_down: BACKDROP_DOWN,
         liquid: Default::default(),
         watching: Default::default(),
+        front: None,
+        front_gone: None,
         wall_kept: 1,
         over_wallpaper,
         wall_unread: false,
@@ -2454,7 +2462,7 @@ impl App {
         }
         let t_fx = ms(t_draw);
         // (Tests: a `--see-through` window's wallpaper taken for a live one, its glass the compositor's.)
-        if self.over_wallpaper && !self.desktop_mode && (std::env::var_os("DESKBOXES_LIVE_GLASS").is_some() || test_desktop().is_some()) {
+        if self.over_wallpaper && !self.desktop_mode && (std::env::var_os("DESKBOXES_LIVE_GLASS").is_some() || test_desktop().is_some() && std::env::var_os("DBX_STILL").is_none()) {
             self.wall_live = true;
         }
         self.ensure_backdrops();
@@ -2498,10 +2506,10 @@ impl App {
         blurs.extend(self.widget_blurs());
         let mut want: Vec<Behind> = blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).collect();
         // (Glass is drawn piece by piece, from the wallpaper itself.)
-        want.extend(self.widget_materials().into_iter().chain(self.box_materials()).filter(|m| m.kind != deskboxes_render::Kind::Liquid).map(Behind::Made));
+        want.extend(self.widget_materials().into_iter().chain(self.box_materials()).map(|m| self.made(m)).filter(|m| m.kind != deskboxes_render::Kind::Liquid).map(Behind::Made));
         self.ensure_liquid();
         self.backdrops.retain(|k, _| want.contains(k));
-        let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
+        let Some((img, bg, pos, mw, mh)) = self.wall_from() else { return };
         let mut seen = std::collections::HashSet::new();
         want.retain(|k| !self.backdrops.contains_key(k) && seen.insert(*k));
         let (mut made, mut failed) = (false, false);
@@ -2509,9 +2517,21 @@ impl App {
         let mut base: Option<(u32, Bitmap)> = None;
         want.sort_by_key(|k| self.behind_down(*k));
         for k in &want {
+            match self.live_backdrop(*k) {
+                Some(Ok(b)) => {
+                    self.backdrops.insert(*k, b);
+                    continue;
+                }
+                Some(Err(e)) => {
+                    log::warn!("backdrop {k:?}: {e}");
+                    failed = true;
+                    continue;
+                }
+                None => {}
+            }
             let down = self.behind_down(*k);
             if base.as_ref().is_none_or(|(d, _)| *d != down) {
-                match self.gpu.wallpaper_base(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, down) {
+                match self.gpu.wallpaper_base(img.as_ref().map(|(b, o)| (b, *o)), bg, pos, mw, mh, down) {
                     Ok(b) => base = Some((down, b)),
                     Err(e) => {
                         log::warn!("wallpaper base: {e}");
@@ -2660,9 +2680,9 @@ impl App {
     /// The wallpaper's small blurred copy (`wall_grid`), made from the wallpaper kept.
     pub fn make_wall_grid(&self) -> WallGrid {
         const GRID: u32 = 16;
-        let (img, bg, pos, mw, mh) = self.wall_src.as_ref()?;
+        let (img, bg, pos, mw, mh) = self.wall_from()?;
         self.gpu
-            .blurred_wallpaper(img.as_ref().map(|(b, o)| (b, *o)), *bg, *pos, *mw, *mh, GRID, 40.0 * self.scale)
+            .blurred_wallpaper(img.as_ref().map(|(b, o)| (b, *o)), bg, pos, mw, mh, GRID, 40.0 * self.scale)
             .and_then(|b| self.gpu.pixels_of(&b))
             .map(|(w, h, px)| (w, h, px, GRID as f32))
             .map_err(|e| log::warn!("wallpaper colors: {e}"))
@@ -3486,7 +3506,7 @@ impl App {
     /// What is animating (for the log).
     pub fn anim_why(&self) -> String {
         let v = [
-            ("tone", self.toning()), ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
+            ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
             ("tab", self.tab_anim.map(|(_, t0)| t0.gone() < self.tab_anim_len()).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
             ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
@@ -3504,7 +3524,6 @@ impl App {
     /// Whether anything but widgets and icons, each by itself, is animating.
     fn animating_other(&self) -> bool {
         self.anim_roll
-            || self.toning()
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
             || self.tab_anim.map(|(_, t0)| t0.gone() < self.tab_anim_len()).unwrap_or(false)
@@ -10059,6 +10078,7 @@ impl App {
         self.live_soon(1000);
         log::info!("TaskbarCreated: Explorer restarted; recreating the surface");
         self.set_above(false);
+        self.front_forget();
         // (A frame drawn while the desktop was gone found no live glass: tried again on the new windows.)
         self.live.windows_anew(self.gpu.software);
         if self.multi_screen() || !self.screens.is_empty() {
@@ -10126,7 +10146,7 @@ impl App {
         // (It may have covered, or uncovered, what moves.)
         self.widgets_look();
         self.live_foreground();
-        self.watch_desktop_again();
+        self.watch_again();
         if desktop || fg.0.is_null() {
             return;
         }
@@ -10202,7 +10222,7 @@ impl App {
         self.set_above(false);
         self.live_stop();
         // (Closed while COM is still up: at the very end it would never be.)
-        self.watch_no_more();
+        self.front_forget();
         crate::seen::unwatch_display();
         deskboxes_shell::icons::unwatch_types(std::mem::take(&mut self.types_watch));
         self.quitting = true;
@@ -11041,11 +11061,11 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_LIVE => app.live_check(),
                     T_WATCH => {
                         let _ = KillTimer(Some(app.msg_hwnd), T_WATCH);
-                        app.watch_desktop();
+                        app.watch_wallpaper();
                     }
-                    T_EDGES => {
-                        let _ = KillTimer(Some(app.msg_hwnd), T_EDGES);
-                        app.settle_edges();
+                    T_FRONT => {
+                        let _ = KillTimer(Some(app.msg_hwnd), T_FRONT);
+                        app.front_gone = None;
                     }
                     T_GLASS => {
                         let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);
@@ -11122,10 +11142,17 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_LIQUID => {
-                app.bend_edges();
+                if w.0 == 1 { app.front_clear() } else { app.wall_moved() }
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_LIVE => {
+                #[cfg(debug_assertions)]
+                if w.0 == 9 && !app.desktop_mode {
+                    // (Tests: one comes, or goes.)
+                    app.wall_live = l.0 != 0;
+                    app.live_changed();
+                    return Some(LRESULT(0));
+                }
                 // (A few come together; what it does to the windows is done by then. Twice more after:
                 // a window shown small may be given the screen later.)
                 app.live.again = 2;

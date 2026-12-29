@@ -239,9 +239,9 @@ impl App {
         self.live.found.iter().any(|f| covers(&f.rect, m) >= COVERS)
     }
 
-    /// Whether all live wallpapers found are in window `root`.
-    pub fn live_in(&self, root: HWND) -> bool {
-        self.live.found.iter().all(|f| unsafe { GetAncestor(HWND(f.hwnd as _), GA_ROOT) } == root)
+    /// The window the live wallpaper found is in.
+    pub fn live_root(&self) -> Option<HWND> {
+        self.live.found.first().map(|f| unsafe { GetAncestor(HWND(f.hwnd as _), GA_ROOT) }).filter(|h| !h.is_invalid())
     }
 
     /// Look in `ms`.
@@ -273,21 +273,7 @@ impl App {
         // (After: one just found may be over ours.)
         self.live_follow();
         if changed {
-            self.watch_no_more();
-            // (Glass made anew where one is: on screen when the compositor says so.)
-            self.glass_up = false;
-            // (A question still out about the glass before: asked anew for this one.)
-            self.glass_asked = false;
-            self.glass_late_n = 0;
-            // The glass's blurred copies of the wallpaper: dropped while a live wallpaper is there
-            // (the compositor blurs it), needed again when it is gone, or the glass shows the
-            // wallpaper through its tint, not blurred.
-            if self.multi_screen() {
-                self.for_each_screen(|a| a.ensure_backdrops());
-            } else {
-                self.ensure_backdrops();
-            }
-            self.invalidate();
+            self.live_changed();
         }
         self.hide_if_shown();
         let now = crate::beat::now();
@@ -309,6 +295,25 @@ impl App {
             self.live.again -= 1;
             self.live_soon(1000);
         }
+    }
+
+    /// A live wallpaper came or went.
+    pub fn live_changed(&mut self) {
+        self.front_changed();
+        // (Glass made anew where one is: on screen when the compositor says so.)
+        self.glass_up = false;
+        // (A question still out about the glass before: asked anew for this one.)
+        self.glass_asked = false;
+        self.glass_late_n = 0;
+        // The glass's blurred copies of the wallpaper: dropped while a live wallpaper is there
+        // (the compositor blurs it), needed again when it is gone, or the glass shows the
+        // wallpaper through its tint, not blurred.
+        if self.multi_screen() {
+            self.for_each_screen(|a| a.ensure_backdrops());
+        } else {
+            self.ensure_backdrops();
+        }
+        self.invalidate();
     }
 
     /// Find the live wallpapers on the monitors `ms`; true when a screen has one now, or none any

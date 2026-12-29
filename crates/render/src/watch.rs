@@ -1,6 +1,6 @@
-//! What the desktop looks like, frame by frame (Windows.Graphics.Capture of Explorer's desktop window): needed for
-//! one thing, the bent edge of Glass over a live wallpaper (`liquid.hlsl`). The pictures stay on the
-//! graphics card and are gone with the next one.
+//! What a live wallpaper shows, picture by picture (Windows.Graphics.Capture of Explorer's desktop window): Glass over it
+//! is drawn from that as from a still wallpaper. What Deskboxes shows must not be in that window meanwhile
+//! (docs/ARCHITECTURE.md section 10). The pictures stay on the graphics card and are gone with the next one.
 
 use super::*;
 use windows::Foundation::TypedEventHandler;
@@ -32,20 +32,14 @@ impl Watch {
         Captured::new(gpu, hwnd, news).map(Watch::Windows)
     }
 
-    /// The newest picture, if there is one and more changed than what is in `ours` (px of the window).
-    pub fn look(&self, gpu: &Gpu, ours: &[RECT]) -> R<Option<Desk>> {
+    /// The newest picture, if there is one and something changed.
+    pub fn look(&self, gpu: &Gpu) -> R<Option<Desk>> {
         match self {
-            Watch::Windows(w) => w.look(gpu, ours),
+            Watch::Windows(w) => w.look(gpu),
             #[cfg(debug_assertions)]
-            Watch::Test(w) => w.look(gpu, ours),
+            Watch::Test(w) => w.look(gpu),
         }
     }
-}
-
-/// What changed (`all`) but for what is in `ours`. (Each edge drawn is a change of the desktop too: without this
-/// one picture led to the next without end.)
-fn others(all: impl IntoIterator<Item = RECT>, ours: &[RECT]) -> Vec<RECT> {
-    all.into_iter().filter(|r| !ours.iter().any(|o| r.left >= o.left - 2 && r.top >= o.top - 2 && r.right <= o.right + 2 && r.bottom <= o.bottom + 2)).collect()
 }
 
 pub struct Captured {
@@ -78,10 +72,10 @@ impl Captured {
         Ok(Captured { device, pool, session, size: std::cell::Cell::new(size), told })
     }
 
-    fn look(&self, gpu: &Gpu, ours: &[RECT]) -> R<Option<Desk>> {
+    fn look(&self, gpu: &Gpu) -> R<Option<Desk>> {
         let (mut last, mut changed) = (None, Some(vec![]));
         while let Ok(f) = self.pool.TryGetNextFrame() {
-            changed = changed.zip(self.changed(&f, ours)).map(|(mut all, more)| {
+            changed = changed.zip(self.changed(&f)).map(|(mut all, more)| {
                 all.extend(more);
                 all
             });
@@ -115,10 +109,9 @@ impl Captured {
     }
 
     /// (None: Windows does not tell.)
-    fn changed(&self, f: &Direct3D11CaptureFrame, ours: &[RECT]) -> Option<Vec<RECT>> {
+    fn changed(&self, f: &Direct3D11CaptureFrame) -> Option<Vec<RECT>> {
         let all = f.DirtyRegions().ok().filter(|_| self.told)?;
-        let all = (0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok()).map(|r| RECT { left: r.X, top: r.Y, right: r.X + r.Width, bottom: r.Y + r.Height });
-        Some(others(all, ours))
+        Some((0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok()).map(|r| RECT { left: r.X, top: r.Y, right: r.X + r.Width, bottom: r.Y + r.Height }).collect())
     }
 }
 
@@ -137,11 +130,6 @@ pub mod photographed {
     use std::sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Mutex};
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn PrintWindow(h: HWND, to: HDC, flags: u32) -> i32;
-    }
 
     /// (Direct3D makes textures on any thread.)
     struct Sent<T>(T);
@@ -194,7 +182,11 @@ pub mod photographed {
                 let mut before = vec![0u8; w * d * 4];
                 while !end.load(SeqCst) {
                     let taken = Instant::now();
-                    if PrintWindow(h, mem, 3) == 0 {
+                    // (What the window itself was painted with. What the compositor puts on it is not in that.)
+                    let from = GetDC(Some(h));
+                    let ok = BitBlt(mem, 0, 0, w as i32, d as i32, Some(from), 0, 0, SRCCOPY).is_ok();
+                    ReleaseDC(Some(h), from);
+                    if !ok {
                         break;
                     }
                     let _ = GdiFlush();
@@ -231,14 +223,10 @@ pub mod photographed {
             Photographed { last, gone }
         }
 
-        pub fn look(&self, gpu: &Gpu, ours: &[RECT]) -> R<Option<Desk>> {
+        pub fn look(&self, gpu: &Gpu) -> R<Option<Desk>> {
             let Some(s) = self.last.lock().unwrap().take() else { return Ok(None) };
-            let changed = others(s.changed, ours);
-            if changed.is_empty() {
-                return Ok(None);
-            }
             let mut desk = Desk::of(gpu, &s.px.0)?;
-            (desk.taken, desk.changed) = (Some(s.taken), Some(changed));
+            (desk.taken, desk.changed) = (Some(s.taken), Some(s.changed));
             Ok(Some(desk))
         }
     }

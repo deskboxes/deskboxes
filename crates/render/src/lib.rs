@@ -31,8 +31,7 @@ mod pane;
 mod watch;
 pub use pane::Pane;
 pub use glass::{after_commit, LiveGlass};
-use liquid::Covered;
-pub use liquid::{COLORS, Behind, Desk, Recipe, Shade};
+pub use liquid::{COLORS, Behind, Desk, Recipe};
 pub use watch::Watch;
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
 pub use material::{Kind, Material};
@@ -778,6 +777,9 @@ pub fn wallpaper_rect(position: i32, iw: f32, ih: f32, mw: f32, mh: f32) -> Rect
     }
 }
 
+/// A window still shows what a surface did when that left it (`Surface::come_back`).
+pub struct Copied(#[allow(dead_code)] IDCompositionTarget);
+
 pub struct Surface {
     _target: IDCompositionTarget,
     /// Another window showing the surface for now (boxes above windows).
@@ -799,8 +801,6 @@ pub struct Surface {
     /// Its window, and the blurred glass behind it there.
     hwnd: HWND,
     live: std::cell::RefCell<Option<LiveGlass>>,
-    /// Counts the frames that changed something.
-    changes: std::cell::Cell<u32>,
     /// (Tests: each frame's parts compared with it drawn whole.)
     check: Option<list::Check>,
     pub w: u32,
@@ -826,7 +826,6 @@ impl Surface {
                 shown: Default::default(),
                 hwnd,
                 live: Default::default(),
-                changes: Default::default(),
                 check: None,
                 w: 0,
                 h: 0,

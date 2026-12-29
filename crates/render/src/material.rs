@@ -20,8 +20,6 @@ pub struct TabGlass {
     tint: Option<(u8, u8, u8)>,
     clear: u8,
     left: u8,
-    /// As `Material::near` (0: as that).
-    pub near: u8,
 }
 
 /// One of them, on dark or light, in a color.
@@ -40,23 +38,10 @@ pub struct Material {
     /// A box keeps the glass of its open size as it rolls up. Zero for other surfaces.
     pub box_size: u8,
     pub tab_from: Option<TabGlass>,
-    /// How bright what is behind it is, where the compositor makes it: one of `BEHIND`, from 1 (0: not known).
-    pub near: u8,
 }
-
-/// How bright a wallpaper can be behind a piece of Glass, as far as it makes a difference (`Recipe::in_one`).
-const BEHIND: [f32; 6] = [0.08, 0.2, 0.35, 0.5, 0.7, 0.9];
 
 /// From this size on Glass has the tone of a large piece.
 const LARGE: f32 = 160.0;
-
-/// A blur (DIPs) and the rows of a color matrix.
-pub(crate) type Live = (f32, [[f32; 4]; 3]);
-
-/// The sizes the compositor's Glass is made for: a piece that grows takes few steps.
-pub(crate) fn live_size(short: f32) -> u32 {
-    ((short.clamp(0.0, LARGE) / 16.0).round() * 16.0) as u32
-}
 
 /// How much of a material's noise shows.
 pub(crate) const NOISE: f32 = 0.02;
@@ -74,7 +59,7 @@ impl Material {
             (Kind::Liquid, false) => (0x1C, 0x1C, 0x1E),
             (Kind::Liquid, true) => (0xF2, 0xF2, 0xF7),
         });
-        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true, box_size: 0, tab_from: None, near: 0 }
+        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true, box_size: 0, tab_from: None }
     }
 
     /// How clear one is until that is chosen, in percent.
@@ -91,7 +76,6 @@ impl Material {
             light: previous.light,
             tint: previous.own.then_some(previous.tint),
             clear: previous.clear,
-            near: previous.near,
             left: (left * 255.0).round() as u8,
         });
         self
@@ -114,49 +98,17 @@ impl Material {
         })
     }
 
-    /// The blur and the colors (rows of a color matrix) the compositor gives Glass `short` DIPs on its shorter side.
-    /// Between two tabs both are on the line from one's to the other's, so that one effect does for the whole fade:
-    /// with one for each step Windows built three dozen, 13 ms each, and the color came in long after the tab.
-    pub(crate) fn live(&self, short: f32) -> Option<Live> {
-        let [now, old] = self.live_ends(short)?;
-        let k = self.left();
-        Some((now.0 + (old.0 - now.0) * k, std::array::from_fn(|i| std::array::from_fn(|j| now.1[i][j] + (old.1[i][j] - now.1[i][j]) * k))))
-    }
-
-    /// `live` of this tab and of the one before.
-    pub(crate) fn live_ends(&self, short: f32) -> Option<[Live; 2]> {
-        let short = live_size(short) as f32;
-        let now = Material { tab_from: None, ..*self };
-        let old = self.tab_from.map_or(now, |f| Material { light: f.light, tint: f.tint.unwrap_or(self.tint), own: f.tint.is_some(), clear: f.clear, near: if f.near > 0 { f.near } else { self.near }, ..now });
-        Some([now.liquid(short)?.live_rows(self.behind()), old.liquid(short)?.live_rows(old.behind())])
-    }
-
-    /// How much of the tab before is left (0 to 1).
-    pub(crate) fn left(&self) -> f32 {
-        self.tab_from.map_or(0.0, |f| f32::from(f.left) / 255.0)
-    }
-
-    /// The same at the end of its fade: what an effect is made for.
-    pub(crate) fn any_time(self) -> Material {
-        Material { tab_from: self.tab_from.map(|f| TabGlass { left: 0, ..f }), ..self }
-    }
-
     /// Glass for a box, measured when open.
     pub fn for_box(self, short: f32) -> Material {
         Material { box_size: if self.kind == Kind::Liquid { ((short / 8.0).round() * 8.0).clamp(8.0, LARGE) as u8 } else { 0 }, ..self }
     }
 
-    /// The same where what is behind it is as bright as `lum`. `was`: its `near` before, which it keeps until
-    /// another is clearly nearer (a wallpaper that moved about the middle between two had the glass flicker).
-    pub fn over_bright(self, lum: f32, was: u8) -> Material {
-        let far = |i: usize| (BEHIND[i] - lum).abs();
-        let best = (0..BEHIND.len()).min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or(2);
-        let i = usize::from(was).checked_sub(1).filter(|w| *w < BEHIND.len() && far(*w) < far(best) + 0.05).unwrap_or(best);
-        Material { near: if self.kind == Kind::Liquid { i as u8 + 1 } else { 0 }, ..self }
-    }
-
-    pub(crate) fn behind(&self) -> f32 {
-        BEHIND[usize::from(self.near).checked_sub(1).unwrap_or(2)]
+    /// Where Glass can't be had: the nearest there is to it.
+    pub fn instead(self) -> Material {
+        if self.kind != Kind::Liquid {
+            return self;
+        }
+        Material { kind: Kind::Acrylic, clear: 50 + self.clear / 2, tab_from: None, box_size: 0, tint: if self.own { self.tint } else { Material::new(Kind::Acrylic, self.light, None).tint }, ..self }
     }
 
     /// As clear as chosen (0 to 1), if it was.
@@ -302,17 +254,6 @@ mod tests {
 
     fn near(a: Color, b: (u8, u8, u8), by: f32) -> bool {
         [(a.r, b.0), (a.g, b.1), (a.b, b.2)].iter().all(|(x, y)| (x * 255.0 - f32::from(*y)).abs() <= by)
-    }
-
-    #[test]
-    fn glass_keeps_its_tone_until_the_wallpaper_is_clearly_brighter() {
-        let m = Material::new(Kind::Liquid, false, None);
-        let near = |lum: f32, was: u8| m.over_bright(lum, was).near;
-        assert_eq!((near(0.08, 0), near(0.35, 0), near(1.0, 0)), (1, 3, 6));
-        // Between the second and the third: each stays what it was.
-        assert_eq!((near(0.28, 2), near(0.27, 3)), (2, 3));
-        assert_eq!((near(0.34, 2), near(0.21, 3)), (3, 2));
-        assert_eq!(near(0.35, 200), 3);
     }
 
     #[test]

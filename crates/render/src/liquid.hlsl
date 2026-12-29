@@ -21,22 +21,15 @@ cbuffer Glass : register(b0) {
     float4 bleedTone; // black becomes, white becomes, color kept; how much of the outer light
     float4 line_;     // the dark line around it: how much of it at the top and bottom, its darkness, width, blur
     float4 shine;     // the light on the edge: cos of its spread, of the soft one's; how much; how high
-    float4 gleam;     // what that makes of a color: brightness kept, color kept, added
+    float4 gleam;     // what that makes of a color: brightness kept, color kept, added; how much darker the line is over dark
     float4 ring;      // the shadow inside the edge: width, blur, offset, how much
     float4 shadow;    // the shadow below: blur, offset, how much; how much of all of it shows
     float4 tintR;     // the glass' own color: rows of a color matrix, and how much
     float4 tintG;
     float4 tintB;
     float4 tint;      // x: how much
-    float4 cover_;    // a place in `soft` where that says what is covered: p * xy + zw
     float4 veil;      // clear glass: how much of a small blur lies over the sharp picture, in the middle and at the
                       // edge; how much of all that `blurs` and `cloud` replace (1: regular glass); how wide the small blur is
-    float4 shade;     // `clean`: how many `shades` there are
-    // `clean`: what is drawn over the glass in the picture of it and can be seen through, lowest first: for each the
-    // middle and half the size, its color (premultiplied), its corner radius.
-    float4 shades[24];
-    float4 liveRows[3]; // the compositor's color matrix
-    float4 captured;    // previous pane relative to this one: center, half size
 };
 
 Texture2D sharp : register(t0); // what is behind
@@ -278,122 +271,6 @@ float dither(float2 at) {
     return (frac(52.9829189 * frac(dot(floor(at), float2(0.06711056, 0.00583715)))) - 0.5) / 255;
 }
 
-// ---- Its edge over a live wallpaper ----
-//
-// The compositor makes the glass and nothing else can see what is behind it. But what it made can be seen
-// (a picture of the desktop's window), and Deskboxes knows what it drew on it: without that, the glass shows
-// all it takes to bend its edge.
-
-float3 transform_color(float3 c, float4 r, float4 g, float4 b) {
-    float4 v = float4(c, 1);
-    return saturate(float3(dot(r, v), dot(g, v), dot(b, v)));
-}
-
-// The shallowest source of an inward ray is the minimum of depth - bent(depth).
-// Leave a pixel for bilinear filtering. Otherwise the source of a bright
-// reflection disappears behind the reflection itself as a pane grows.
-float live_depth(float pixel) {
-    float nearest = bend.y + abs(bend.x) - length(bend.xy);
-    return clamp(nearest - pixel, 0.5 * bend.y, 0.8 * bend.y);
-}
-
-// First: the glass without its edge, what is on it left out (alpha: how much of a place is known). Beside it
-// the wallpaper, as this glass would show it.
-float4 clean(float4 at : SV_Position) : SV_Target {
-    float2 p = at.xy * place.xy + place.zw, n;
-    float d = outside(p, n);
-    // (Red: something is drawn there. Green: other glass.)
-    float2 on_it = soft.SampleLevel(lin, p * cover_.xy + cover_.zw, 0).rg;
-    float3 c = sharp.SampleLevel(lin, p * picture.xy + picture.zw, 0).rgb;
-    float known = 1 - on_it.r;
-    // (Shades over it, as on what is pointed at, are taken off again: they are drawn over the edge too.)
-    for (int i = (int)shade.x - 1; i >= 0; i--) {
-        float4 at = shades[i * 3], paint = shades[i * 3 + 1];
-        float rad = shades[i * 3 + 2].x;
-        float2 q = abs(p - at.xy) - at.zw + rad;
-        float dist = length(max(q, 0)) + min(max(q.x, q.y), 0) - rad;
-        // A bilinear tap can mix four antialiased pixels. At the contour
-        // their exact coverage is unknown. Unpainting a whole pixel there
-        // leaves a black mark which the lens stretches along the rim.
-        known *= smoothstep(1.25, 2.0, abs(dist) / shade.y);
-        if (dist < 0) c = saturate((c - paint.rgb) / max(1 - paint.a, 0.1));
-    }
-    if (d > -live_depth(shade.y)) {
-        known *= d > 1.5 ? 1 - on_it.g : 0;
-        c = transform_color(c, liveRows[0], liveRows[1], liveRows[2]);
-    } else if (tint.x > 0) {
-        // In the clean pass the tint registers hold the change since
-        // capture. The pane already has the previous frame's color.
-        c = transform_color(c, tintR, tintG, tintB);
-    }
-    return float4(c * known, known);
-}
-
-// Fill small gaps from nearby pixels. Fade to the compositor's glass where
-// a label or icon hides the source. Normalizing even a tiny contribution
-// from far away used to stretch a dark patch across the whole label.
-float4 seen(float2 p, float sigma) {
-    // Only bare wallpaper needs the backdrop blur. Blurring the whole
-    // capture a second time made a dark band as the search field grew.
-    float2 q = abs(p - captured.xy) - captured.zw + shade.y;
-    float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - shade.y;
-    float raw = smoothstep(-1, 1, d);
-    // (And the glass of a clearer tab by as much as this one is more frosted.)
-    sigma = sqrt(sigma * sigma + raw * shade.x * shade.x + (1 - raw) * shade.z * shade.z);
-    float4 c = behind4(p, sigma);
-    // Use the neighborhood for coverage so gaps between letters don't sparkle.
-    // (Wide enough for a short word: one over the edge broke it into dashes. What is nearest comes first.)
-    // (Of what is inside: with all of it covered, by a selection, the wallpaper around filled the edge.)
-    float2 m;
-    float room = max(-outside(p, m), 0) * 0.6;
-    [branch] if (c.a < 0.999) c += behind4(p, max(sigma, min(bend.y * 0.4, room))) * saturate(1 - c.a);
-    float4 near = behind4(p, max(sigma, min(bend.y * 0.8, room)));
-    c += near * saturate(1 - c.a);
-    return c * (smoothstep(0.06, 0.56, near.a) / max(c.a, 1e-5));
-}
-
-// Then: the edge, bent. It ends where the bending does.
-float4 edge(float4 at : SV_Position) : SV_Target {
-    float2 p = at.xy * place.xy + place.zw, n;
-    float d = outside(p, n), depth = max(-d, 0);
-    float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.40 * bend.y, live_depth(texels.z), depth));
-    if (a <= 0) return 0;
-    float in_ = bent(depth, bend.x, bend.y);
-    float pressed = pressed_at(depth, in_);
-    float4 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed));
-    if (bleedTone.w > 0 && d > -1) {
-        c = lerp(c, seen(p + n * bent(depth, bend.z, bend.w), 2), bleedTone.w * smoothstep(-1, 0, d));
-    }
-    return c * a;
-}
-
-// Only its light, its line and its shadows, for over glass that something else draws. (What is behind them
-// is not known here: taken as a middle gray.)
-static const float MIDDLE = 0.45;
-float4 rim(float4 at : SV_Position) : SV_Target {
-    float2 p = at.xy * place.xy + place.zw, n, m;
-    float d = outside(p, n);
-    float cover = saturate(0.5 - d / texels.z);
-    float4 o = 0;
-    if (cover < 1 && shadow.z > 0) {
-        o.a = falloff(outside(p - float2(0, shadow.y), m) / shadow.x) * shadow.z;
-    }
-    if (cover > 0) {
-        float r = outside(p - float2(0, ring.z), m) / ring.y;
-        float left = 1 - ring.w * saturate(falloff(r * 0.70710678) - falloff((r + ring.x / ring.y) * 0.70710678));
-        float light = shining(d, n);
-        // (What it takes away and what it adds. Light alone has no alpha.)
-        left *= 1 - saturate((1 - gleam.x) * light);
-        o = lerp(o, float4((gleam.z + max(gleam.x - 1, 0) * MIDDLE).xxx * light, 1 - left), cover);
-    }
-    float dark = lined(d, n, cover);
-    if (dark > 0) {
-        float k = 1 + line_.y * dark * (3 - 2 * MIDDLE);
-        o = float4(o.rgb * k, 1 - (1 - o.a) * k);
-    }
-    return o * shadow.w;
-}
-
 float4 main(float4 at : SV_Position) : SV_Target {
     float2 p = at.xy * place.xy + place.zw, n, m;
     float d = outside(p, n);
@@ -413,12 +290,41 @@ float4 main(float4 at : SV_Position) : SV_Target {
         o = lerp(o, float4(c + dither(at.xy), 1), cover);
     }
     float dark = lined(d, n, cover);
-    if (dark > 0) {
+    if (dark > 0 && gleam.w <= 0) {
+        // Whatever it lies on, another box too, is that much darker.
+        float k = 1 + line_.y * dark;
+        o = float4(o.rgb * k, 1 - (1 - o.a) * k);
+    } else if (dark > 0) {
         // It takes light from what is there (read a little blurred, on clear glass a little further in),
         // or from the glass where that would be darker.
         float3 c = behind(p, 0), b = behind(p - n * max(1.2 - 0.9 * line_.w, 0), line_.w);
         c = lerp(c, min(b, saturate(faced(b))), dark) * (1 - o.a) + o.rgb;
-        o = float4(c * (1 + line_.y * dark * (3 - 2 * c)), 1);
+        o = float4(c * (1 + line_.y * dark * (1 + gleam.w * (1 - c))), 1);
     }
     return o * shadow.w;
+}
+
+// ---- The other materials ----
+
+float bright(float3 c) { return dot(c, float3(0.3, 0.59, 0.11)); }
+
+// `c` as bright as `to`, its hue kept.
+float3 with_brightness(float3 c, float to) {
+    c += to - bright(c);
+    float l = bright(c), lo = min(c.r, min(c.g, c.b)), hi = max(c.r, max(c.g, c.b));
+    if (lo < 0) c = l + (c - l) * (l / max(l - lo, 1e-6));
+    if (hi > 1) c = l + (c - l) * ((1 - l) / max(hi - l, 1e-6));
+    return c;
+}
+
+// A copy of what is behind, blurred by `blurs.x`; as a material where `wash.y` says so: `face` its color and how much of
+// that it takes on, `wash.x` how much of its brightness, `wash.z` how much gray (`Material::over`).
+float4 copied(float4 at : SV_Position) : SV_Target {
+    float3 c = behind(at.xy * place.xy, blurs.x);
+    if (wash.y > 0) {
+        float3 lit = lerp(c, with_brightness(c, bright(face.rgb)), wash.x);
+        c = lerp(lit, with_brightness(face.rgb, bright(lit)), face.a);
+        c = lerp(c, 128 / 255.0, wash.z);
+    }
+    return float4(saturate(c + dither(at.xy)), 1);
 }

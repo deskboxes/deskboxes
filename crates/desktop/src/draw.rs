@@ -731,6 +731,7 @@ impl App {
                 log::error!("CHECK: {e}");
             }
         }
+        self.front_follow(&mut surf);
         let (mut t_prep, mut t_beside) = (0.0, 0.0);
         *self.paint_memo.borrow_mut() = Some(std::collections::HashMap::new());
         let mut res = match &parts {
@@ -804,13 +805,11 @@ impl App {
             }
             Ok(()) => {}
         }
-        self.bend_reshaped(&surf);
         if let Some((n, wrong, worst)) = surf.checked() {
             let c = &mut self.stats.checked;
             *c = (n, wrong, worst);
         }
         self.surf = Some(surf);
-        self.watch_desktop();
         // (What is shown is what there is to show: nothing to hand over.)
         let nothing = matches!(res, Ok(Some(r::Drawn::Nothing)));
         self.stats.still_draws += nothing as usize;
@@ -822,6 +821,7 @@ impl App {
                 false
             }
         };
+        self.front_shown();
         #[cfg(debug_assertions)]
         self.record_frame();
         let first_frame = self.stats.draw_ms_last == 0.0;
@@ -896,6 +896,10 @@ impl App {
     /// Where the monitor's top-left is in what is being drawn (a page sliding by is moved: the
     /// wallpaper behind its boxes' glass is not).
     pub fn mon_offset(&self) -> (f32, f32) {
+        // (A live one's picture is what is behind our window, not all of the monitor.)
+        if self.front.as_ref().is_some_and(|m| m.wall.is_some()) {
+            return (-self.pages.paint_dx, 0.0);
+        }
         ((self.mon.left - self.origin_px.x) as f32 / self.scale - self.pages.paint_dx, (self.mon.top - self.origin_px.y) as f32 / self.scale)
     }
 
@@ -1694,6 +1698,7 @@ impl App {
     /// that is on screen, or where it can't be had
     /// (above the windows, on a PC without a GPU), a copy of the wallpaper made the same way.
     pub fn material(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material) -> r::R<()> {
+        let m = self.made(m);
         if self.glass_plain {
             return r::fill_round(dc, rf(rr), rad, m.plain());
         }
@@ -1719,6 +1724,7 @@ impl App {
         if a >= 0.999 {
             return self.material(dc, rr, rad, m);
         }
+        let m = self.made(m);
         if m.kind == r::Kind::Liquid && !self.glass_plain && self.liquid(dc, rr, rad, m, a)? {
             return Ok(());
         }
@@ -1732,8 +1738,14 @@ impl App {
         Ok(())
     }
 
+    /// `m` as it can be had here: Glass over a live wallpaper that can't be looked at is Acrylic.
+    pub fn made(&self, m: r::Material) -> r::Material {
+        if self.glass_live() { m.instead() } else { m }
+    }
+
     /// About the color `m` has around `p`.
     pub fn material_color(&self, m: r::Material, p: Pt) -> Color {
+        let m = self.made(m);
         if self.glass_plain {
             return m.plain();
         }
@@ -1743,13 +1755,13 @@ impl App {
     /// The compositor can put glass behind the desktop's window: Explorer's wallpaper shows through
     /// it. (Above the windows it is another window.)
     pub fn glass_can(&self) -> bool {
-        self.over_wallpaper && !self.live.no_glass && !self.is_above()
+        self.over_wallpaper && !self.live.no_glass && !self.is_above() && self.front.is_none()
     }
 
     /// The glass is what is behind the window, blurred by the compositor: the wallpaper moves. (Not
     /// above the windows: the wallpaper's blurred copy.)
     pub fn glass_live(&self) -> bool {
-        (self.wall_live || self.wall_unread) && !self.live.no_glass && !self.is_above()
+        (self.wall_live || self.wall_unread) && !self.live.no_glass && !self.is_above() && self.front.is_none()
     }
 
     /// Deleted (or moved away) icons shrinking and fading out where they were.
@@ -1929,9 +1941,6 @@ impl App {
         let made = made.map(|m| match previous {
             Some((old, left)) if m.kind == r::Kind::Liquid && !self.glass_plain => m.fading_from(old, left),
             _ => m,
-        }).map(|m| {
-            let o = self.snap_offset(b.id);
-            self.lit(m, self.sized_rect(b).offset(o.x, o.y), b.id)
         });
         let surface = match previous {
             Some((old, left)) => mix(self.box_surface(b, tone, tint), self.material_color(old, Self::title_spot(b)), left),
