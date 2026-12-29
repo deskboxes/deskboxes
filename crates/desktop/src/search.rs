@@ -69,9 +69,14 @@ const PANEL_GAP: f32 = 8.0;
 const PANEL_R: f32 = 8.0;
 const PANEL_R_MAX: f32 = 16.0;
 /// The corners of the sheet in the style "Glass".
-const SHEET_R: f32 = 22.0;
+const SHEET_R: f32 = 26.0;
 /// The least it is wide.
 const SHEET_W: f32 = 320.0;
+/// There the field is this much higher while it is typed into, and its letters as much larger.
+const SHEET_FIELD: f32 = 1.5;
+/// A result there: its icon, its name, and under that where it is.
+const SHEET_ROW: f32 = 54.0;
+const SHEET_ROWS: usize = 6;
 const PANEL_TOP: f32 = 13.0;
 /// From its sides to its text, to what ends it at the right, and to a row's background.
 const PANEL_TEXT: f32 = 17.0;
@@ -82,6 +87,8 @@ const CHIPS_H: f32 = 42.0;
 /// A filter's height, and the room between two.
 const CHIP_H: f32 = 28.0;
 const CHIP_GAP: f32 = 4.0;
+/// How far from the sides of the sheet of glass its text and buttons are.
+const SHEET_X: f32 = 20.0;
 const ROW_H: f32 = 40.0;
 /// The buttons under the list, and the room around them.
 const FOOT_H: f32 = 60.0;
@@ -207,6 +214,8 @@ pub struct Search {
     pub gen: u64,
     /// The panel is out; since when (sliding).
     pub panel: bool,
+    /// How high the results were on the sheet of glass when they were last there: from that it goes back in.
+    sheet_h: std::cell::Cell<f32>,
     pub panel_t: Instant,
     /// The list scrolled down by, DIPs (where it is going: see `search_scroll_shown`).
     pub scroll: f32,
@@ -276,6 +285,7 @@ impl Default for Search {
             chips: vec![],
             gen: 0,
             panel: false,
+            sheet_h: Default::default(),
             panel_t: past,
             scroll: 0.0,
             scroll_from: None,
@@ -570,8 +580,38 @@ impl App {
         }
     }
 
+    /// How far it is open (0..1, eased).
+    fn pill_open(&self) -> f32 {
+        let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
+        if self.search.open { t } else { 1.0 - t }
+    }
+
+    /// Its height now: on glass it grows as it is opened.
+    fn field_h(&self) -> f32 {
+        let h = self.pill_h();
+        if self.pill_glass() { (h * (1.0 + (SHEET_FIELD - 1.0) * self.pill_open()) * self.scale).round() / self.scale } else { h }
+    }
+
+    /// How much larger its letters are drawn than they are laid out, while it grows.
+    fn field_k(&self) -> f32 {
+        if self.pill_glass() { self.field_h() / (self.pill_h() * if self.search.open { SHEET_FIELD } else { 1.0 }) } else { 1.0 }
+    }
+
+    /// The height of one result.
+    fn row_h(&self) -> f32 {
+        if self.pill_glass() { SHEET_ROW } else { ROW_H }
+    }
+
     /// The text format of its words, for its size.
     fn pill_tf(&self) -> &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat {
+        if self.pill_glass() {
+            let size = match self.settings.search.look("size") {
+                "s" => 0,
+                "l" => 2,
+                _ => 1,
+            };
+            return &self.search_tf_glass[size + if self.search.open { 3 } else { 0 }];
+        }
         match self.settings.search.look("size") {
             "s" => &self.search_tf_small,
             "l" => &self.search_tf_large,
@@ -581,7 +621,7 @@ impl App {
 
     /// Where its words start.
     fn pill_text_x(&self) -> f32 {
-        if self.pill_front() { self.pill_h() + 4.0 } else { 11.0 }
+        if self.pill_front() { self.field_h() + 4.0 } else { 11.0 }
     }
 
     /// As it was until 0.3.0 beta 4 (Settings › Search › Style): round, the magnifier in front in the
@@ -616,24 +656,27 @@ impl App {
 
     fn pill_wide_w(&self) -> f32 {
         // (On glass what is found is in it: as wide as that needs.)
-        let least = if self.pill_glass() { SHEET_W } else { PILL_IDLE_W };
-        (self.work.w * 0.5).clamp(least, 440.0).max(self.pill_idle_w())
+        let (least, most) = if self.pill_glass() { (SHEET_W, 560.0) } else { (PILL_IDLE_W, 440.0) };
+        (self.work.w * 0.5).clamp(least, most).max(self.pill_idle_w())
     }
 
     /// The pill's middle: where it was dragged, or the middle of the bottom (top) of the screen.
-    fn pill_center(&self) -> Pt {
+    fn pill_center(&self, h: f32) -> Pt {
         let w = self.work;
         match self.settings.search.at {
             Some([fx, fy]) => Pt { x: w.x + fx * w.w, y: w.y + fy * w.h },
-            None if self.settings.search.position == "top" => Pt { x: w.x + w.w / 2.0, y: w.y + 14.0 + self.pill_h() / 2.0 },
-            None => Pt { x: w.x + w.w / 2.0, y: w.bottom() - 16.0 - self.pill_h() / 2.0 },
+            None if self.settings.search.position == "top" => Pt { x: w.x + w.w / 2.0, y: w.y + 14.0 + h / 2.0 },
+            None => Pt { x: w.x + w.w / 2.0, y: w.bottom() - 16.0 - h / 2.0 },
         }
     }
 
     /// A pill `w` wide around `c`, kept on the screen.
     pub(crate) fn pill_rect_at(&self, c: Pt, w: f32) -> Rect {
+        self.pill_rect_as(c, w, self.pill_h())
+    }
+
+    fn pill_rect_as(&self, c: Pt, w: f32, h: f32) -> Rect {
         let k = self.work;
-        let h = self.pill_h();
         let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
         let y = (c.y - h / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - h).max(k.y + 4.0));
         Rect::new(x.round(), y.round(), w.round(), h)
@@ -649,9 +692,8 @@ impl App {
         let idle = self.pill_idle_w();
         // (On a smaller screen now: no wider than it.)
         let wide = self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W));
-        let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
-        let (a, b) = if self.search.open { (idle, wide) } else { (wide, idle) };
-        self.pill_rect_at(self.pill_center(), a + (b - a) * t).offset(o.x, o.y)
+        let h = self.field_h();
+        self.pill_rect_as(self.pill_center(h), idle + (wide - idle) * self.pill_open(), h).offset(o.x, o.y)
     }
 
     pub fn pill_locked(&self) -> bool {
@@ -1472,11 +1514,11 @@ impl App {
                 if n > 0 {
                     let back = vk == VK_UP || (vk == VK_TAB && shift);
                     self.search.pick_cur = if back { (self.search.pick_cur + n - 1) % n } else { (self.search.pick_cur + 1) % n };
-                    let (top, rows) = (self.search.pick_cur as f32 * ROW_H, self.panel_layout().map(|p| p.rows).unwrap_or(1) as f32);
+                    let (top, rows) = (self.search.pick_cur as f32 * self.row_h(), self.panel_layout().map(|p| p.rows).unwrap_or(1) as f32);
                     if top < self.search.scroll {
                         self.search.scroll = top;
-                    } else if top + ROW_H > self.search.scroll + rows * ROW_H {
-                        self.search.scroll = top + ROW_H - rows * ROW_H;
+                    } else if top + self.row_h() > self.search.scroll + rows * self.row_h() {
+                        self.search.scroll = top + self.row_h() - rows * self.row_h();
                     }
                     self.search.scroll_from = None;
                 }
@@ -1736,7 +1778,12 @@ impl App {
         let Some(pl) = self.panel_layout() else { return Ok(()) };
         let lk = self.pill_look(self.light);
         let top = self.search_on_top();
-        let h = pl.frame.h * out;
+        // (What was typed is gone before the sheet is: it goes back in as high as it was, and empty.)
+        let gone = !self.search.panel && self.search.matches.is_empty();
+        if !gone {
+            self.search.sheet_h.set(pl.frame.h);
+        }
+        let h = self.search.sheet_h.get() * out;
         let snap = |v: f32| (v * self.scale).round() / self.scale;
         let y = if top { p.y } else { snap(p.y - h) };
         let sheet = Rect::new(p.x, y, p.w, if top { snap(p.bottom() + h) - y } else { p.bottom() - y });
@@ -1749,8 +1796,11 @@ impl App {
             r::stroke_round(dc, rf(sheet.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
         }
         let line = if top { p.bottom() } else { p.y - 1.0 };
-        r::fill_rect(dc, rf(Rect::new(p.x + PANEL_TEXT, line, p.w - 2.0 * PANEL_TEXT, 1.0)), Color { a: 0.14 * out * look.fg.a, ..look.fg })?;
+        r::fill_rect(dc, rf(Rect::new(p.x + SHEET_X, line, p.w - 2.0 * SHEET_X, 1.0)), Color { a: 0.14 * out * look.fg.a, ..look.fg })?;
         // (As far as there is glass under it.)
+        if gone {
+            return self.paint_field(dc, p, small, 0.0, &PillLook { outline: None, ..lk });
+        }
         let shown = if top { Rect::new(sheet.x, p.bottom(), sheet.w, sheet.bottom() - p.bottom()) } else { Rect::new(sheet.x, sheet.y, sheet.w, p.y - sheet.y) };
         r::push_layer(dc, rf(shown), out)?;
         let res = self.paint_results(dc, &pl, pl.frame, 0.0, rad, &PillLook { outline: None, ..lk }, &look);
@@ -1766,6 +1816,8 @@ impl App {
         let typing = global && s.focused;
         let look = lk.controls();
         let classic = self.pill_classic();
+        let k = self.field_k();
+        self.set_font_glass(lk.glass);
         if classic {
             if hot > 0.0 {
                 r::fill_round(dc, rf(p), rad, Color { a: 0.05 * hot, ..look.fg })?;
@@ -1793,10 +1845,14 @@ impl App {
         // The magnifier: in the middle of a field that is only that, else at its end (or in front).
         let glass = if classic { lk.accent } else { look.fg2 };
         if p.w <= p.h + 0.5 {
-            return self.glyph(dc, "\u{E721}", 14.0, p.x + p.w / 2.0, p.y + p.h / 2.0, if classic { glass } else { look.fg });
+            return self.glyph(dc, "\u{E721}", 14.0 * if lk.glass { p.h / self.pill_h() } else { 1.0 }, p.x + p.w / 2.0, p.y + p.h / 2.0, if classic { glass } else { look.fg });
         }
         let g = self.pill_glyph_rect();
-        self.glyph_centered(dc, "\u{E721}", Pt { x: g.x + g.w / 2.0, y: p.y + p.h / 2.0 }, glass)?;
+        if lk.glass {
+            self.glyph(dc, "\u{E721}", 14.0 * (p.h / self.pill_h()).min(1.4), g.x + g.w / 2.0, p.y + p.h / 2.0, glass)?;
+        } else {
+            self.glyph_centered(dc, "\u{E721}", Pt { x: g.x + g.w / 2.0, y: p.y + p.h / 2.0 }, glass)?;
+        }
         let tx = p.x + self.pill_text_x();
         let searching = global && self.searching();
         let end = if searching { self.pill_clear_rect().x - 4.0 } else if self.pill_front() { p.right() - 14.0 } else { g.x };
@@ -1809,14 +1865,15 @@ impl App {
             if let Some((l, x)) = self.pill_text_layout() {
                 let h = r::text_height(&l);
                 r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (end - cw - 8.0 - (tx - 4.0)).max(0.0), p.h)));
-                self.draw_query(dc, &s.ed, &l, x, p.y + (p.h - h) / 2.0, h, look.fg, look.accent, s.focused && s.caret_on)?;
+                let mid = p.y + p.h / 2.0;
+                crate::widgets::gfx::scaled(dc, tx, mid, k, k, || self.draw_query(dc, &s.ed, &l, x, mid - h / 2.0, h, look.fg, look.accent, s.focused && s.caret_on))?;
                 r::pop_clip(dc);
             }
             self.win_text(dc, &count, Type::Caption, end, p.y + p.h / 2.0, 1.0, 120.0, look.fg2)?;
         } else {
             let ph = self.gpu.label(self.pill_tf(), t(self.lang, S::SearchDesktop), (end - tx).max(1.0).floor(), 20.0, 1, false)?;
             let y = p.y + (p.h - r::text_height(&ph)) / 2.0;
-            r::draw_text(dc, &ph, tx, y, look.fg2)?;
+            crate::widgets::gfx::scaled(dc, tx, p.y + p.h / 2.0, k, k, || r::draw_text(dc, &ph, tx, y, look.fg2))?;
             if typing && s.caret_on {
                 r::fill_rect(dc, rf(Rect::new((tx * self.scale).round() / self.scale, y, 1.0, r::text_height(&ph))), look.fg)?;
             }
@@ -1883,7 +1940,7 @@ impl App {
     /// What is typed in a header's field, laid out, and the x it starts at (None: nothing is).
     pub(crate) fn find_text(&self, q: &FindField) -> Option<(r::TextLayout, f32)> {
         let ed = q.ed.filter(|e| !e.text.is_empty())?;
-        let l = self.gpu.label(&self.search_tf, &ed.string(), 10_000.0, 20.0, 1, false).ok()?;
+        let l = self.gpu.label(if q.glass { &self.search_tf_glass[1] } else { &self.search_tf }, &ed.string(), 10_000.0, 20.0, 1, false).ok()?;
         let left = ed.follow(r::caret_x(&l, ed.utf16_pos(ed.caret)), r::text_width(&l), self.find_room(q) - 4.0);
         Some((l, q.at.x + FIND_LEFT - left))
     }
@@ -1903,7 +1960,7 @@ impl App {
         let (x0, mid, end) = (f.x + FIND_LEFT, f.y + f.h / 2.0, close.x - 4.0);
         r::push_clip(dc, rf(Rect::new(x0 - 2.0, f.y, (end - x0 + 2.0).max(0.0), f.h)));
         if q.ed.is_none_or(|e| e.text.is_empty()) {
-            let ph = self.gpu.label(&self.search_tf, q.hint, 400.0, 20.0, 1, false)?;
+            let ph = self.gpu.label(if q.glass { &self.search_tf_glass[1] } else { &self.search_tf }, q.hint, 400.0, 20.0, 1, false)?;
             let y = f.y + (f.h - r::text_height(&ph)) / 2.0;
             r::draw_text(dc, &ph, x0, y, look.fg2)?;
             if q.caret {
@@ -1989,6 +2046,7 @@ impl App {
 
     /// Where the panel's parts are (None: not out).
     pub fn panel_layout(&self) -> Option<Panel> {
+        self.set_font_glass(self.pill_glass());
         if !self.search.panel && eased(false, self.search.panel_t, PANEL_S) <= 0.01 {
             return None;
         }
@@ -1997,6 +2055,7 @@ impl App {
         let pill = self.pill_rect();
         // (On glass it is a part of the field's sheet.)
         let glass = self.pill_glass();
+        let (text_in, end_in) = if glass { (SHEET_X, SHEET_X) } else { (PANEL_TEXT, PANEL_END) };
         let gap = if glass { 0.0 } else { PANEL_GAP };
         let w = if glass { pill.w } else { self.pill_wide_w().max(300.0).min(self.pill_max_w()) };
         let x = if glass { pill.x } else { (pill.x + pill.w / 2.0 - w / 2.0).clamp(self.work.x + 8.0, (self.work.right() - 8.0 - w).max(self.work.x + 8.0)).round() };
@@ -2005,12 +2064,13 @@ impl App {
         let chips_on = s.results && !picking && !self.search.chips.is_empty();
         let here = s.results && !picking && !self.movable_matches().is_empty();
         let foot = s.results && (picking || here);
+        let (row_h, most) = if glass { (SHEET_ROW, SHEET_ROWS) } else { (ROW_H, MAX_ROWS) };
         // (Without filters or buttons, some room in their place.)
         let under_head = if chips_on { CHIPS_H } else if s.results { 4.0 } else { 0.0 };
         let fixed = PANEL_TOP + HEAD_H + under_head + if foot { FOOT_H } else if s.results { PANEL_ROW } else { PANEL_TOP };
         let room = if top { self.work.bottom() - 8.0 - (pill.bottom() + gap) } else { pill.y - gap - (self.work.y + 8.0) };
-        let rows = if s.results { count.min(MAX_ROWS).min(((room - fixed) / ROW_H).floor().max(1.0) as usize) } else { 0 };
-        let h = fixed + rows as f32 * ROW_H;
+        let rows = if s.results { count.min(most).min(((room - fixed) / row_h).floor().max(1.0) as usize) } else { 0 };
+        let h = fixed + rows as f32 * row_h;
         // (On a small screen there can be no room for one row on that side: kept on the screen.)
         let y = if top { pill.bottom() + gap } else { pill.y - gap - h };
         let y = y.min(self.work.bottom() - 4.0 - h).max(self.work.y + 4.0);
@@ -2018,38 +2078,44 @@ impl App {
         let mut y = frame.y + PANEL_TOP;
         let toggle = (s.hide_toggle && !picking).then(|| {
             let tw = (self.win_width(t(self.lang, S::SearchHideOthers), Type::Body) + 12.0 + 40.0).ceil();
-            Rect::new(frame.right() - PANEL_END - tw, y, tw, HEAD_H)
+            Rect::new(frame.right() - end_in - tw, y, tw, HEAD_H)
         });
         y += HEAD_H;
         let mut chips = vec![];
         if chips_on {
-            let mut cx = x + PANEL_END;
+            let (mut cx, end, gap) = (x + end_in, frame.right() - end_in, if glass { 8.0 } else { CHIP_GAP });
             let all = std::iter::once((None, 0)).chain(self.search.chips.iter().map(|(c, n)| (Some(*c), *n)));
             for (cat, n) in all {
                 let text = self.chip_text(cat, n);
                 let cw = (self.win_width(&text, Type::Body) + 24.0).ceil();
-                if cx + cw > frame.right() - PANEL_END {
+                if cx + cw > end {
                     break;
                 }
-                chips.push((cat, text, Rect::new(cx, y + 6.0, cw, CHIP_H)));
-                cx += cw + CHIP_GAP;
+                chips.push((cat, text, Rect::new(cx, y + 6.0, cw, if glass { 24.0 } else { CHIP_H })));
+                cx += cw + gap;
+            }
+            // (On glass all are as wide as each other, as far as there is room.)
+            let (n, widest) = (chips.len() as f32, chips.iter().map(|c| c.2.w).fold(0.0, f32::max));
+            let each = ((end - x - SHEET_X - gap * (n - 1.0)) / n).min(144.0).floor();
+            if glass && each >= widest {
+                chips.iter_mut().enumerate().for_each(|(i, c)| (c.2.x, c.2.w) = (x + SHEET_X + i as f32 * (each + gap), each));
             }
         }
         y += under_head;
-        let list = (rows > 0).then(|| Rect::new(x + 1.0, y, w - 2.0, rows as f32 * ROW_H));
-        y += rows as f32 * ROW_H;
+        let list = (rows > 0).then(|| Rect::new(x + 1.0, y, w - 2.0, rows as f32 * row_h));
+        y += rows as f32 * row_h;
         let (mut make, mut mv, mut cancel) = (None, None, None);
         if foot {
             let by = y + FOOT_TOP;
             let wide = |s| self.win_button_w(t(self.lang, s)).ceil();
             if picking {
                 let cw = wide(S::Cancel);
-                cancel = Some(Rect::new(frame.right() - PANEL_TEXT - cw, by, cw, FOOT_BTN));
+                cancel = Some(Rect::new(frame.right() - text_in - cw, by, cw, FOOT_BTN));
             } else {
                 let mw = wide(S::SearchMakeBox);
-                make = Some(Rect::new(x + PANEL_TEXT, by, mw, FOOT_BTN));
+                make = Some(Rect::new(x + text_in, by, mw, FOOT_BTN));
                 if !self.move_targets().is_empty() {
-                    mv = Some(Rect::new(x + PANEL_TEXT + mw + 8.0, by, wide(S::SearchMoveToBox), FOOT_BTN));
+                    mv = Some(Rect::new(x + text_in + mw + 8.0, by, wide(S::SearchMoveToBox), FOOT_BTN));
                 }
             }
         }
@@ -2076,7 +2142,7 @@ impl App {
             return Some(PanelCtl::Chip(*cat));
         }
         if let Some(l) = pl.list.filter(|l| l.contains(p)) {
-            let i = ((p.y - l.y + self.search_scroll_shown()) / ROW_H).floor() as usize;
+            let i = ((p.y - l.y + self.search_scroll_shown()) / self.row_h()).floor() as usize;
             return (i < pl.count).then_some(PanelCtl::Row(i));
         }
         for (r, c) in [(pl.make, PanelCtl::Make), (pl.mv, PanelCtl::Move), (pl.cancel, PanelCtl::Cancel)] {
@@ -2148,9 +2214,9 @@ impl App {
             return false;
         }
         if let Some(pl) = self.panel_layout() {
-            let max = (pl.count.saturating_sub(pl.rows)) as f32 * ROW_H;
+            let max = (pl.count.saturating_sub(pl.rows)) as f32 * self.row_h();
             // (From where it is going, so quick turns of the wheel add up.)
-            self.set_search_scroll((self.search.scroll - delta as f32 / 120.0 * ROW_H * 1.5).clamp(0.0, max));
+            self.set_search_scroll((self.search.scroll - delta as f32 / 120.0 * self.row_h() * 1.5).clamp(0.0, max));
             self.search_hover(p);
             self.invalidate();
         }
@@ -2161,7 +2227,7 @@ impl App {
     pub fn search_track(&self) -> Option<crate::scrollbar::Track> {
         let pl = self.panel_layout()?;
         let l = pl.list?;
-        let max = (pl.count.saturating_sub(pl.rows)) as f32 * ROW_H;
+        let max = (pl.count.saturating_sub(pl.rows)) as f32 * self.row_h();
         crate::scrollbar::Track::right(l.right() - 1.0, l.y, l.h, l.h, max, self.search_scroll_shown())
     }
 
@@ -2177,12 +2243,12 @@ impl App {
         if pl.rows == 0 || self.search.picking {
             return;
         }
-        let y = self.search.cur as f32 * ROW_H;
-        let h = pl.rows as f32 * ROW_H;
+        let y = self.search.cur as f32 * self.row_h();
+        let h = pl.rows as f32 * self.row_h();
         if y < self.search.scroll {
             self.set_search_scroll(y);
-        } else if y + ROW_H > self.search.scroll + h {
-            self.set_search_scroll(y + ROW_H - h);
+        } else if y + self.row_h() > self.search.scroll + h {
+            self.set_search_scroll(y + self.row_h() - h);
         }
     }
 
@@ -2383,6 +2449,9 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn paint_results(&self, dc: &Dc, pl: &Panel, f: Rect, dy: f32, pr: f32, lk: &PillLook, look: &crate::widgets::Look) -> r::R<()> {
         let o = |x: Rect| x.offset(0.0, dy);
+        let row_h = self.row_h();
+        let text_in = if look.glass { SHEET_X } else { PANEL_TEXT };
+        self.set_font_glass(look.glass);
         // (`SurfaceStrokeColorFlyout`, or the field's own.)
         let line = lk.outline.map(|(c, w)| if lk.usual_line { (crate::widgets::win::flyout_line(look.light), w) } else { (c, w) });
         if let Some((c, w)) = line {
@@ -2398,8 +2467,8 @@ impl App {
         } else {
             t(self.lang, S::SearchFound).replace("{n}", &pl.count.to_string())
         };
-        let head_end = pl.toggle.map_or(f.right() - PANEL_TEXT, |r| r.x - 12.0);
-        self.win_text(dc, &head, Type::Strong, f.x + PANEL_TEXT, f.y + PANEL_TOP + HEAD_H / 2.0, 0.0, head_end - f.x - PANEL_TEXT, look.fg)?;
+        let head_end = pl.toggle.map_or(f.right() - text_in, |r| r.x - 12.0);
+        self.win_text(dc, &head, Type::Strong, f.x + text_in, f.y + PANEL_TOP + HEAD_H / 2.0, 0.0, head_end - f.x - text_in, look.fg)?;
         // "Hide the others": a label and a switch.
         if let Some(tr) = pl.toggle.map(o) {
             let mid = tr.y + tr.h / 2.0;
@@ -2410,30 +2479,39 @@ impl App {
         // Type filters.
         let grown = crate::app::ease_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);
         for (cat, text, cr) in &pl.chips {
-            self.win_pill(dc, text, o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat, grown, look)?;
+            let (cr, hot, chosen) = (o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat);
+            if look.glass {
+                // (Lighter plates on the sheet, no color: the chosen one the lightest.)
+                let k = 0.10 + if hot { 0.05 } else { 0.0 } + if chosen { 0.16 * grown } else { 0.0 };
+                r::fill_round(dc, rf(cr), 7.0, rgba(255, 255, 255, k * if look.light { 2.6 } else { 1.0 }))?;
+                self.win_text(dc, text, Type::Body, cr.x + cr.w / 2.0, cr.y + cr.h / 2.0, 0.5, cr.w - 8.0, if chosen { look.fg } else { look.fg2 })?;
+                continue;
+            }
+            self.win_pill(dc, text, cr, hot, chosen, grown, look)?;
         }
         // The list.
         if let Some(lr) = pl.list.map(o) {
             r::push_clip(dc, rf(lr));
             let scroll = self.search_scroll_shown();
-            let first = (scroll / ROW_H).floor() as usize;
+            let first = (scroll / row_h).floor() as usize;
             let targets = if self.search.picking { self.move_targets() } else { vec![] };
-            let mid = |row: &Rect| row.y + ROW_H / 2.0;
+            let mid = |row: &Rect| row.y + row_h / 2.0;
             for i in first..pl.count.min(first + pl.rows + 1) {
-                let row = Rect::new(f.x + PANEL_ROW, lr.y + i as f32 * ROW_H - scroll, f.w - 2.0 * PANEL_ROW, ROW_H);
+                let inset = if look.glass { 10.0 } else { PANEL_ROW };
+                let row = Rect::new(f.x + inset, lr.y + i as f32 * row_h - scroll, f.w - 2.0 * inset, row_h);
                 let chosen = if self.search.picking { i == self.search.pick_cur } else { i == self.search.cur };
-                let at = Rect::new(row.x, row.y + 2.0, row.w, ROW_H - 4.0);
+                let at = if look.glass { Rect::new(row.x, row.y + 1.0, row.w, row_h - 2.0) } else { Rect::new(row.x, row.y + 2.0, row.w, row_h - 4.0) };
                 if look.glass {
                     // (Gray, as Spotlight's: the color of the letters over the glass.)
                     let k = if chosen { 0.17 } else { 0.07 * hot(PanelCtl::Row(i)) };
-                    r::fill_round(dc, rf(at), look.tile_rad(at), Color { a: k * look.fg.a * if look.light { 0.6 } else { 1.0 }, ..look.fg })?;
+                    r::fill_round(dc, rf(at), 12.0, Color { a: k * look.fg.a * if look.light { 0.6 } else { 1.0 }, ..look.fg })?;
                 } else {
                     self.win_row(dc, at, hot(PanelCtl::Row(i)), chosen, look)?;
                 }
-                let (tx, end) = (f.x + 53.0, f.right() - PANEL_END);
+                let (tx, end, icon_x) = if look.glass { (f.x + 66.0, f.right() - SHEET_X, f.x + 38.0) } else { (f.x + 53.0, f.right() - PANEL_END, f.x + 29.0) };
                 if self.search.picking {
                     let Some(tab) = targets.get(i).and_then(|(id, ix)| self.box_by_id(*id)?.tabs.get(*ix)) else { continue };
-                    self.glyph(dc, "\u{E8A9}", 16.0, f.x + 29.0, mid(&row), look.fg)?;
+                    self.glyph(dc, "\u{E8A9}", 16.0, icon_x, mid(&row), look.fg)?;
                     let cw = self.win_text(dc, &tab.items.len().to_string(), Type::Caption, end, mid(&row), 1.0, 80.0, look.fg2)?;
                     self.win_text(dc, &tab.title, Type::Body, tx, mid(&row), 0.0, (end - cw - 12.0 - tx).max(20.0), look.fg)?;
                     continue;
@@ -2442,14 +2520,21 @@ impl App {
                 let Some(it) = self.items.get(k) else { continue };
                 if let Some((_, bmp)) = self.icon_bitmap(it, &self.metrics(None)) {
                     let sz = unsafe { bmp.GetSize() };
-                    let sc = 24.0 / sz.width.max(sz.height).max(1.0);
+                    let sc = if look.glass { 32.0 } else { 24.0 } / sz.width.max(sz.height).max(1.0);
                     let (bw, bh) = (sz.width * sc, sz.height * sc);
-                    r::draw_bitmap(dc, bmp, rf(Rect::new(f.x + 29.0 - bw / 2.0, row.y + (ROW_H - bh) / 2.0, bw, bh)), 1.0);
+                    r::draw_bitmap(dc, bmp, rf(Rect::new(icon_x - bw / 2.0, row.y + (row_h - bh) / 2.0, bw, bh)), 1.0);
                 }
                 let place = self.place_of(k);
+                if look.glass {
+                    // (Its name, and under that where it is.)
+                    let room = (end - tx).max(20.0);
+                    self.text(dc, &it.display_name, crate::widgets::gfx::Face::Text, 14.0, 500, tx, row.y + 24.0, 0.0, room, look.fg)?;
+                    self.text(dc, &place, crate::widgets::gfx::Face::Text, 12.0, 400, tx, row.y + 41.0, 0.0, room, look.fg2)?;
+                    continue;
+                }
                 let pw = self.win_text(dc, &place, Type::Caption, end, mid(&row), 1.0, f.w * 0.4, look.fg2)?;
                 let nl = self.gpu.label(&self.search_tf, &it.display_name, (end - pw - 12.0 - tx).max(20.0).floor(), 20.0, 1, false)?;
-                let ty = row.y + (ROW_H - r::text_height(&nl)) / 2.0;
+                let ty = row.y + (row_h - r::text_height(&nl)) / 2.0;
                 self.paint_search_hits(dc, k, &nl, tx, ty, look.fg, lk.accent)?;
                 r::draw_text(dc, &nl, tx, ty, look.fg)?;
             }
@@ -2463,7 +2548,7 @@ impl App {
         // Buttons.
         for (at, ctl, s) in [(pl.make, PanelCtl::Make, S::SearchMakeBox), (pl.mv, PanelCtl::Move, S::SearchMoveToBox), (pl.cancel, PanelCtl::Cancel, S::Cancel)] {
             let Some(at) = at.map(o) else { continue };
-            if ctl == PanelCtl::Make {
+            if ctl == PanelCtl::Make && !look.glass {
                 self.win_accent_button(dc, t(self.lang, s), at, hot(ctl), look)?;
             } else {
                 self.win_text_button(dc, t(self.lang, s), at, hot(ctl), look)?;

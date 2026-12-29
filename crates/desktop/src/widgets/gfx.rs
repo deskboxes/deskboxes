@@ -175,6 +175,11 @@ impl App {
         self.set_font(if w.opt("font").is_empty() && super::is_glass(w) && glass_fonts() { GLASS_FONT } else { w.opt("font") });
     }
 
+    /// The next text is that of something in the style Glass, or Windows'.
+    pub(crate) fn set_font_glass(&self, glass: bool) {
+        self.set_font(if glass && glass_fonts() { GLASS_FONT } else { "" });
+    }
+
     pub(crate) fn set_font(&self, font: &str) {
         let mut c = self.wid.text.borrow_mut();
         if c.font != font {

@@ -1206,6 +1206,8 @@ pub struct App {
     /// The search field's words when it is small or large (Appearance › Search bar › Size).
     pub search_tf_small: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub search_tf_large: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    /// The same on glass: small, medium and large, as it is until it is typed into, and then.
+    pub search_tf_glass: [windows::Win32::Graphics::DirectWrite::IDWriteTextFormat; 6],
     /// The pointer leaving our window is being tracked (WM_MOUSELEAVE).
     pub tracking_leave: bool,
     /// Selection (and focus) the last selection prefetch was scheduled for.
@@ -1804,6 +1806,15 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let search_tf = gpu.text_format("Segoe UI Variable Text", 14.0, false).expect("text format");
     let search_tf_small = gpu.text_format("Segoe UI Variable Small", 12.0, false).expect("text format");
     let search_tf_large = gpu.text_format("Segoe UI Variable Text", 16.0, false).expect("text format");
+    let search_tf_glass = [12.0_f32, 13.0, 15.0, 17.0, 20.0, 24.0].map(|size| {
+        let family = match (crate::widgets::gfx::glass_fonts(), size > 16.0) {
+            (true, false) => "SF Pro Text",
+            (true, true) => "SF Pro Display",
+            (_, false) => "Segoe UI Variable Text",
+            _ => "Segoe UI Variable Display",
+        };
+        gpu.text_format(family, size, false).expect("text format")
+    });
     let az_tf = gpu.text_format("Segoe UI", 10.5, true).expect("text format");
     let az_bar_tf = gpu.text_format("Segoe UI", 11.5, false).expect("text format");
     let az_bar_on_tf = gpu.text_format("Segoe UI", 11.5, true).expect("text format");
@@ -2125,6 +2136,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         search_tf,
         search_tf_small,
         search_tf_large,
+        search_tf_glass,
         tracking_leave: false,
         prefetched_sel: (BTreeSet::new(), None),
         host_prefetch: None,
