@@ -117,8 +117,14 @@ fn without(text: &str, gone: &[u32]) -> String {
     text.chars().filter(|c| { let at = n; n += c.len_utf16() as u32; !gone.contains(&at) }).collect()
 }
 
+/// Some files have the backslash before a quote that whoever wrote them down needed: "\'til".
+fn quotes(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('\\') { s.replace(r"\'", "'").replace(r#"\""#, "\"").into() } else { s.into() }
+}
+
 /// A line of words as it is written, its apostrophes where they belong.
 pub fn written(text: &str) -> String {
+    let text = &*quotes(text);
     without(text, &apart(text))
 }
 
@@ -156,6 +162,7 @@ fn next_word(s: &str) -> usize {
 /// NetEase's: lines of "[start,length](start,length,0)word (start,length,0)word".
 /// `credit`: a line that only says who wrote it.
 pub fn netease(text: &str, credit: &dyn Fn(&str) -> bool) -> Sung {
+    let text = &*quotes(text);
     let line = |l: &str| {
         let (start, _, mut rest) = stamp(l.trim(), '[', ']')?;
         let mut b = Build::default();
@@ -220,6 +227,7 @@ fn plain(s: &str) -> String {
 /// TTML, as lrc.red has it: a paragraph a line, a span a word (or a part of one), and a span
 /// around what others sing behind it.
 pub fn ttml(s: &str) -> Sung {
+    let s = &*quotes(s);
     #[derive(Clone, Copy, PartialEq)]
     enum Who {
         Main,
@@ -362,6 +370,12 @@ pub fn right_to_left(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quote_has_no_backslash_before_it() {
+        assert_eq!(written(r#"wait \'til I get my \"money\" right"#), "wait 'til I get my \"money\" right");
+        assert_eq!(written(r"AC\DC"), r"AC\DC");
+    }
 
     #[test]
     fn apostrophes_have_no_room_around_them() {

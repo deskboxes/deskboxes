@@ -6,6 +6,7 @@
 //! for another version of the song (a remix, a radio edit) are shown too, but no line is lit: when
 //! it is sung is a guess.
 
+use crate::beat::Gone;
 use super::super::data::{enc, post_widget, Got};
 use super::super::gfx::{alpha, faded, Face, FADE};
 use super::super::{icons, win};
@@ -150,7 +151,7 @@ struct Place {
 }
 
 /// What a sheet was laid out from, and it.
-pub(in crate::widgets) type KeptSheet = ((usize, usize, u32, String), std::rc::Rc<Sheet>);
+pub(in crate::widgets) type KeptSheet = ((u64, u32, u32), std::rc::Rc<Sheet>);
 
 /// The lines as laid out in a widget: each one's top and height, and all of them.
 pub(in crate::widgets) struct Sheet {
@@ -819,7 +820,7 @@ impl App {
                     };
                     let res = ask(&title, &artist, seconds, words, &mut ahead(&title, &artist, seconds, words), &mut soon).unwrap_or_else(|e| {
                         log::warn!("lyrics: {e}");
-                        Words::Failed(Instant::now())
+                        Words::Failed(crate::beat::now())
                     });
                     let what = match &res {
                         Words::Sung(s) => format!("{} lines, word by word", s.lines.len()),
@@ -921,7 +922,7 @@ impl App {
 
     /// Whether words light up as they are sung: that goes on for as long as the music does.
     pub(crate) fn lyrics_sing(&self) -> bool {
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.wid.anims.borrow().iter().any(|((_, what), a)| *what == SING && a.running(now))
     }
 
@@ -933,7 +934,7 @@ impl App {
         if !self.wheel_widget(w.id, notches * 48.0, most) {
             return false;
         }
-        self.wid.media.lyrics.places.entry(w.id).or_default().look = Some(Instant::now());
+        self.wid.media.lyrics.places.entry(w.id).or_default().look = Some(crate::beat::now());
         self.widget_changed();
         true
     }
@@ -999,13 +1000,21 @@ impl App {
     /// The lines laid out `width` wide in widget `w`'s font: kept until either changes.
     fn lyric_sheet(&self, words: &Words, width: f32, w: &Widget) -> std::rc::Rc<Sheet> {
         let Some((lines, _)) = words.sheet() else { return std::rc::Rc::new(Sheet::new(std::iter::empty())) };
-        // (Which words: the list itself, as long as it is kept.)
-        let sig = (Arc::as_ptr(lines) as usize, lines.len(), width.to_bits(), w.opt("font").to_string());
+        self.set_font(w.opt("font"));
+        // (Which words, and the font as it comes out: another style of the widget has another, and with the heights of
+        // the last one long lines lay over each other.)
+        let words_of = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            lines.iter().for_each(|l| l.1.hash(&mut h));
+            h.finish()
+        };
+        let font = self.para("Hamburgefonts 123", 16.0, 600, 4000.0, 0.0, 0).map_or(0.0, |l| r::text_width(&l));
+        let sig = (words_of, width.to_bits(), font.to_bits());
         let mut sheets = self.wid.lyric_sheets.borrow_mut();
         if let Some((_, sheet)) = sheets.get(&w.id).filter(|s| s.0 == sig) {
             return sheet.clone();
         }
-        self.set_font(w.opt("font"));
         let tall = lines.iter().enumerate().map(|(i, line)| {
             let (main, back) = self.lyric_text(words, line, i, width);
             main.map_or(20.0, |l| r::text_height(&l)) + back.map_or(0.0, |b| BEHIND + r::text_height(&b))
@@ -1064,7 +1073,7 @@ impl App {
         let Some(n) = self.wid.media.now.as_ref() else { return Ok(()) };
         let words = self.words();
         let Some((lines, loose)) = words.and_then(Words::sheet) else {
-            let since = self.wid.media.lyrics.song.as_ref().filter(|s| s.0 == n.track_key).map_or(0.0, |s| s.1.elapsed().as_secs_f32());
+            let since = self.wid.media.lyrics.song.as_ref().filter(|s| s.0 == n.track_key).map_or(0.0, |s| s.1.gone());
             let key = match words {
                 Some(Words::Failed(_)) => "wLyricsFailed",
                 // (Mostly there in a moment: nothing flashes by before each song's.)
