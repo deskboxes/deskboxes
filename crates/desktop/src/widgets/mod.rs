@@ -241,11 +241,18 @@ struct Press {
     part: Option<Part>,
     /// The timeline pointer while previewing a seek.
     scrub_x: Option<f32>,
+    /// A switch that is dragged, not clicked.
+    slid: bool,
     moving: Option<Instant>,
     /// Held by an edge: resizing (`resize.rs`).
     resize: Option<resize::Resize>,
     /// A to-do list's task dragged to another place in the list (`notes.rs`).
     task: Option<notes::TaskDrag>,
+}
+
+/// Whether `part` of `w` is a switch, which can be dragged.
+fn is_switch(w: &Widget, part: Option<Part>) -> bool {
+    w.kind == "bluetooth" && part == Some(Part::Tool(0))
 }
 
 #[derive(Default)]
@@ -1630,16 +1637,20 @@ impl App {
         self.set_widget_hover(Some((w.id, part)));
         let part = part.filter(|_| seen);
         self.todo_aim(&w, part);
-        if dbl && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline | Part::Slider(_))) {
+        let switch = is_switch(&w, part);
+        if dbl && !switch && !matches!(part, Some(Part::Prev | Part::Next | Part::Timeline | Part::Slider(_))) {
             self.widget_double(&w, part);
             return true;
         }
         let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
-        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
+        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, slid: false, moving: None, resize: None, task: None });
         self.widget_pressed_on(w.id, part);
         if let Some(Part::Slider(slider)) = part {
             self.control_held(w.id, slider, true);
             self.control_slide(w.id, slider, inner(&w, at), p.x);
+        }
+        if switch {
+            self.bluetooth_hold();
         }
         self.invalidate_local();
         true
@@ -1669,6 +1680,14 @@ impl App {
         if let Some((Part::Slider(slider), at, id)) = self.wid.press.as_ref().and_then(|pr| Some((pr.part?, pr.rect, pr.id))) {
             let at = self.widget_by_id(id).map_or(at, |w| inner(w, at));
             self.control_slide(id, slider, at, p.x);
+            return true;
+        }
+        // A switch: its thumb goes along, not the widget.
+        if let Some(pr) = self.wid.press.as_ref().filter(|pr| self.widget_by_id(pr.id).is_some_and(|w| is_switch(w, pr.part))) {
+            let (id, by) = (pr.id, p.x - pr.start.x);
+            let slid = pr.slid || by.abs() > 4.0;
+            self.wid.press.as_mut().unwrap().slid = slid;
+            self.bluetooth_drag(id, by);
             return true;
         }
         // A task held and moved: it goes up or down the list (the widget stays).
@@ -1726,6 +1745,9 @@ impl App {
     pub fn widget_press_lost(&mut self) {
         self.widget_let_go();
         let Some(pr) = self.wid.press.take() else { return };
+        if self.widget_by_id(pr.id).is_some_and(|w| is_switch(w, pr.part)) {
+            self.bluetooth_lost();
+        }
         self.set_widget_hover(None);
         self.preview_loose = None;
         self.wid.side.slot = None;
@@ -1758,6 +1780,11 @@ impl App {
             let at = self.widget_by_id(pr.id).map_or(pr.rect, |w| inner(w, pr.rect));
             self.control_slide(pr.id, slider, at, p.x);
             self.control_held(pr.id, slider, false);
+            self.widget_move(p);
+            return true;
+        }
+        if self.widget_by_id(pr.id).is_some_and(|w| is_switch(w, pr.part)) {
+            self.bluetooth_let_go(pr.slid);
             self.widget_move(p);
             return true;
         }

@@ -499,6 +499,48 @@ def part_lens():
     assert end(pulled) >= end(after) + 3, f"the line ends at {end(pulled)} while it is pulled, at {end(after)} after"
 
 
+def part_switch():
+    """The switch of the Bluetooth widget is dragged: its thumb goes along and the widget stays. Bluetooth turns once, when it is let go on the other side."""
+    glass = {"theme": "glass", "tone": "dark", "bg": "glass", "material": "liquid", "radius": "22"}
+    a = App([widget(1, 24, 24, "m", "bluetooth"), widget(2, 24, 224, "m", "bluetooth", **glass)], env={"DBX_BLUETOOTH": str(bluetooth())})
+    x, bad = 24 + 344 - 16 - 20, []
+    whole = lambda: np.asarray(a.shot().crop((0, 0, 420, 420))).astype(int)
+    off_by = lambda p, q, area: int((np.abs(p - q).max(axis=2)[area[1]:area[3], area[0]:area[2]] > 24).sum())
+
+    def go(m, px, py, keys, s=0.45):
+        a.mouse(m, px, py, keys)
+        time.sleep(s)
+        return whole()
+
+    try:
+        time.sleep(1.8)
+        for name, top, way in (("windows", 24, 20), ("glass", 224, 10)):
+            y, sign = top + 22, (24 + 344 - 70, top + 4, 24 + 344 - 4, top + 40)
+            title, rows = (30, top + 8, 170, top + 36), (30, top + 50, 24 + 340, top + 160)
+            say = lambda ok, what: ok or bad.append(f"{name}: {what}")
+            rest = go(0x200, x, y, 0)
+            go(0x201, x, y, 1)
+            half = go(0x200, x - way // 2, y, 1)
+            far = go(0x200, x - 60, y + 50, 1)
+            Image.fromarray(np.hstack([rest, half, far]).astype("uint8")).save(OUT / f"switch-{name}.png")
+            say(off_by(rest, far, title) == 0, "the widget goes along with the pointer")
+            say(off_by(rest, half, sign) > 20 and off_by(half, far, sign) > 20, "the thumb does not go along with the pointer")
+            say(off_by(rest, far, rows) == 0, "Bluetooth is turned off before the switch is let go")
+            go(0x200, x, y, 1)
+            back = go(0x202, x, y, 0, 0.9)
+            say(off_by(rest, back, rows) == 0 and off_by(rest, back, sign) == 0, "dragged there and back it is not as before")
+            go(0x201, x, y, 1, 0.1), go(0x200, x - 40, y, 1, 0.1)
+            off = go(0x202, x - 40, y, 0, 0.9)
+            say(off_by(rest, off, rows) > 200, "let go on the other side it does not turn off")
+            go(0x201, x - 6, y, 1, 0.1), go(0x202, x - 5, y, 0, 0.9)
+            on = go(0x200, x, y, 0, 0.6)
+            say(off_by(rest, on, rows) == 0 and off_by(rest, on, title) == 0, "a click does not turn it on again")
+            go(0x200, 700, 400, 0)
+    finally:
+        a.close()
+    assert not bad, "; ".join(bad)
+
+
 def part_undo():
     """The message with Undo is Acrylic: what is behind it shows through."""
     acrylic = {"bg": "glass", "material": "acrylic", "clear": "0.5"}

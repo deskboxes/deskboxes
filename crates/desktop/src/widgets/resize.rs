@@ -89,6 +89,7 @@ impl App {
             rect: at,
             part: None,
             scrub_x: None,
+            slid: false,
             moving: None,
             resize: Some(Resize { edges, orig: w.rect, orig_size: w.size, side_scroll }),
             task: None,

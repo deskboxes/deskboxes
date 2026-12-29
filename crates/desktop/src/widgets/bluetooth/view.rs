@@ -137,6 +137,43 @@ fn adds(s: &Snapshot) -> bool {
 }
 
 impl State {
+    /// Whether the switch is on: as Windows says, or as it was just turned.
+    fn is_on(&self) -> bool {
+        self.wanted.unwrap_or(self.now.power == Power::On)
+    }
+
+    /// The switch goes to `on` from where it is. True: that turns it.
+    fn turn(&mut self, on: bool, now: Instant, seconds: f32) -> bool {
+        self.held = None;
+        if let Some(lit) = &mut self.lit {
+            lit.retarget(f32::from(u8::from(on)), now, seconds);
+        }
+        let turns = on != self.is_on();
+        if turns {
+            self.wanted = Some(on);
+        }
+        turns
+    }
+
+    /// The switch is held: it stays where it is.
+    fn hold(&mut self, now: Instant) {
+        self.held = self.lit.map(|l| l.at(now));
+        self.drag(0.0, now);
+    }
+
+    /// It is dragged `by` as much of its way.
+    fn drag(&mut self, by: f32, now: Instant) {
+        if let Some(from) = self.held {
+            let at = (from + by).clamp(0.0, 1.0);
+            self.lit = Some(Tween::new(at, at, now, 0.0));
+        }
+    }
+
+    /// Where it goes when it is let go: to the nearer side, or after a click to the other one.
+    fn goes_to(&self, dragged: bool) -> bool {
+        if dragged { self.lit.is_some_and(|l| l.to >= 0.5) } else { !self.is_on() }
+    }
+
     /// What a click on a device does (`widget_text`).
     pub(in crate::widgets) fn click_does(&self, k: u64) -> Option<&'static str> {
         let d = self.now.devices.iter().find(|d| key(d) == k && d.busy.is_none())?;
@@ -149,7 +186,15 @@ impl State {
         // (Not at the first look: they are there.)
         let seconds = if self.now.known { seconds } else { 0.0 };
         let v = |b: bool| f32::from(u8::from(b));
-        self.lit.get_or_insert(Tween::new(v(s.power == Power::On), v(s.power == Power::On), now, 0.0)).retarget(v(s.power == Power::On), now, seconds);
+        let on = s.power == Power::On;
+        if self.wanted == Some(on) || s.power == Power::Missing || s.refused != self.now.refused {
+            self.wanted = None;
+        }
+        let to = v(self.wanted.unwrap_or(on));
+        let lit = self.lit.get_or_insert(Tween::new(to, to, now, 0.0));
+        if self.held.is_none() {
+            lit.retarget(to, now, seconds);
+        }
         self.marks.retain(|m| m.here.to > 0.0 || m.here.phase(now) < 1.0);
         for m in &mut self.marks {
             if !s.devices.iter().any(|d| d.id == m.d.id) {
@@ -277,6 +322,39 @@ impl App {
         }
     }
 
+    /// Bluetooth is turned on or off with the switch, or with the button for it.
+    fn bluetooth_turn(&mut self, on: bool) {
+        let seconds = if crate::pages::windows_animates() { MOVE_S } else { 0.0 };
+        if self.wid.bluetooth.turn(on, Instant::now(), seconds) {
+            self.wid.bluetooth.ask(Do::Radio(on));
+        }
+        let ids: Vec<u32> = self.shown_widgets().filter(|w| w.kind == "bluetooth" && self.moves(w)).map(|w| w.id).collect();
+        for id in ids {
+            self.anim_start(id, "btlit", seconds + 0.02);
+        }
+        self.widget_redraw();
+    }
+
+    /// The switch is held, dragged (how far, in DIPs) or let go. The widget stays where it is meanwhile.
+    pub(in crate::widgets) fn bluetooth_hold(&mut self) {
+        self.wid.bluetooth.hold(Instant::now());
+    }
+
+    pub(in crate::widgets) fn bluetooth_drag(&mut self, id: u32, by: f32) {
+        let glass = self.widget_by_id(id).is_some_and(super::super::is_glass);
+        self.wid.bluetooth.drag(by / win::switch_way(power_rect(Rect::default()), glass), Instant::now());
+        self.widget_redraw();
+    }
+
+    pub(in crate::widgets) fn bluetooth_let_go(&mut self, dragged: bool) {
+        self.bluetooth_turn(self.wid.bluetooth.goes_to(dragged));
+    }
+
+    /// It is no longer held, but not let go either (Esc): it is as it was.
+    pub(in crate::widgets) fn bluetooth_lost(&mut self) {
+        self.bluetooth_turn(self.wid.bluetooth.is_on());
+    }
+
     fn bluetooth_plan(&self, w: &Widget, rc: Rect) -> Plan {
         Plan::new(w, rc, self.wid.bluetooth.now.devices.len())
     }
@@ -339,8 +417,8 @@ impl App {
     pub(in crate::widgets) fn bluetooth_click(&mut self, part: Part) {
         let s = &self.wid.bluetooth.now;
         match part {
-            Part::Tool(0) => self.wid.bluetooth.ask(Do::Radio(s.power != Power::On)),
-            Part::Setup if s.power == Power::Off => self.wid.bluetooth.ask(Do::Radio(true)),
+            Part::Tool(0) => self.bluetooth_let_go(false),
+            Part::Setup if s.power == Power::Off => self.bluetooth_turn(true),
             Part::Tool(1) | Part::Setup => super::super::data::open_file(std::path::Path::new("ms-settings:bluetooth")),
             Part::Device(k) => {
                 let mut s = s.clone();
@@ -630,7 +708,43 @@ mod tests {
     }
 
     fn shown(devices: Vec<Device>) -> Snapshot {
-        Snapshot { power: Power::On, known: true, devices }
+        Snapshot { power: Power::On, known: true, devices, refused: 0 }
+    }
+
+    #[test]
+    fn the_switch_goes_where_it_is_dragged_and_turns_once() {
+        let mut s = State::default();
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let on = shown(vec![]);
+        s.moved(&on, t, MOVE_S);
+        s.now = on.clone();
+        let at = |s: &State, n: u64| s.lit.unwrap().at(ms(n));
+        // Dragged there and back: nothing to turn.
+        s.hold(t);
+        s.drag(-0.7, t);
+        assert!((at(&s, 0) - 0.3).abs() < 0.001);
+        // (What Windows says meanwhile does not take it out of the hand.)
+        s.moved(&shown(vec![device("a", true)]), ms(10), MOVE_S);
+        assert!((at(&s, 400) - 0.3).abs() < 0.001);
+        s.drag(-0.2, t);
+        assert!(s.goes_to(true) && !s.turn(true, t, MOVE_S));
+        assert_eq!(at(&s, 400), 1.0);
+        // Let go beyond the middle: off, once, and it stays there until Windows has done it.
+        s.hold(ms(500));
+        s.drag(-3.0, ms(500));
+        assert_eq!(at(&s, 500), 0.0);
+        assert!(!s.goes_to(true) && s.turn(false, ms(500), MOVE_S) && !s.turn(false, ms(501), MOVE_S));
+        s.moved(&on, ms(520), MOVE_S);
+        assert_eq!(at(&s, 900), 0.0);
+        let off = Snapshot { power: Power::Off, ..on.clone() };
+        s.moved(&off, ms(900), MOVE_S);
+        s.now = off.clone();
+        assert!(!s.is_on() && s.wanted.is_none());
+        // A click, and Windows would not: back.
+        assert!(s.goes_to(false) && s.turn(true, ms(1000), MOVE_S) && s.is_on());
+        s.moved(&Snapshot { refused: 1, ..off }, ms(1300), MOVE_S);
+        assert_eq!((at(&s, 1300), at(&s, 1700)), (1.0, 0.0));
     }
 
     #[test]

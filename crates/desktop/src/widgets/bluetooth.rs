@@ -23,7 +23,7 @@ use windows::core::{h, Interface, GUID, HSTRING, PCWSTR};
 use windows::Devices::Bluetooth::GenericAttributeProfile::{GattCharacteristicUuids, GattCommunicationStatus, GattServiceUuids};
 use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher};
-use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 use windows::Foundation::{IPropertyValue, TypedEventHandler};
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
@@ -79,6 +79,8 @@ pub(crate) struct Snapshot {
     /// The devices are known (the first look is done).
     pub known: bool,
     pub devices: Vec<Device>,
+    /// How often Windows would not turn Bluetooth on or off.
+    pub refused: u32,
 }
 
 /// What the widget asks for.
@@ -122,6 +124,10 @@ pub(super) struct State {
     marks: Vec<view::Mark>,
     /// Its switch, on its way over.
     lit: Option<super::motion::Tween>,
+    /// It is held: how far on it was when it was grabbed.
+    held: Option<f32>,
+    /// Which way it was turned, until Windows says the same.
+    wanted: Option<bool>,
 }
 
 impl State {
@@ -182,7 +188,7 @@ fn made_up(gen: u64, file: std::path::PathBuf) -> Sender<Told> {
                         failed: d["failed"] == true,
                     };
                     let power = if v["power"] == "on" { Power::On } else if v["power"] == "off" { Power::Off } else { Power::Missing };
-                    s = Snapshot { power, known: true, devices: v["devices"].as_array().map(|a| a.iter().map(one).collect()).unwrap_or_default() };
+                    s = Snapshot { power, known: true, devices: v["devices"].as_array().map(|a| a.iter().map(one).collect()).unwrap_or_default(), refused: 0 };
                     post_widget(Got::Bluetooth(gen, s.clone()));
                 }
                 had = text;
@@ -523,6 +529,7 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
     let mut failed: BTreeMap<String, Instant> = BTreeMap::new();
     let mut ask_battery: Vec<Instant> = vec![];
     let mut shown: Option<Snapshot> = None;
+    let mut refused = 0;
     'told: loop {
         // What came of what was asked for, and what is due next.
         let now = crate::beat::now();
@@ -572,6 +579,7 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
                     failed: failed.contains_key(&d.id),
                 })
                 .collect(),
+            refused,
         };
         if shown.as_ref() != Some(&s) {
             post_widget(Got::Bluetooth(gen, s.clone()));
@@ -611,9 +619,11 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
                 Told::Radio | Told::Sound => {}
                 Told::Stop => break 'told,
                 Told::Do(Do::Radio(on)) => {
-                    if let Some(r) = &radio {
-                        let r = r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|a| a.join());
-                        log::info!("bluetooth: turned {}: {r:?}", if on { "on" } else { "off" });
+                    let r = radio.as_ref().map(|r| r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|a| a.join()));
+                    log::info!("bluetooth: turned {}: {r:?}", if on { "on" } else { "off" });
+                    // (The switch goes back.)
+                    if !matches!(r, Some(Ok(RadioAccessStatus::Allowed))) {
+                        refused += 1;
                     }
                 }
                 Told::Do(Do::Connect(id, on)) => {

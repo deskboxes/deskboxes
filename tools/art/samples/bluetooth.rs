@@ -7,7 +7,7 @@ impl State {
         let one = |i: usize, kind, connected, battery, can| Device { id: i.to_string(), name: names[i].into(), kind, connected, battery, can, ..Default::default() };
         let (phones, mouse) = (one(0, "headphones", true, Some(80), true), one(1, "mouse", true, Some(60), false));
         let speaker = |connected, busy| Device { busy, ..one(2, "speaker", connected, None, true) };
-        let shown = |devices| Snapshot { power: Power::On, known: true, devices };
+        let shown = |devices| Snapshot { power: Power::On, known: true, devices, refused: 0 };
         let mut s = State::default();
         let mut to = |v: Vec<Device>, when: Instant| {
             let v = shown(v);

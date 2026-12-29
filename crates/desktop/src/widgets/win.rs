@@ -217,6 +217,15 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How wide the thumb of a switch on glass is, for its height, and how far it is from the edge.
+const SWITCH_THUMB: f32 = 1.28;
+const SWITCH_ROOM: f32 = 2.0;
+
+/// How far the thumb of the switch `at` goes from one side to the other.
+pub fn switch_way(at: Rect, glass: bool) -> f32 {
+    at.w - if glass { at.h * SWITCH_THUMB + 2.0 * SWITCH_ROOM } else { at.h }
+}
+
 /// How large a thumb on glass is.
 const GLASS_THUMB: (f32, f32) = (21.5, 14.0);
 
@@ -475,14 +484,14 @@ impl App {
         if look.glass {
             // (A thumb wider than it is high, in a track without a line.)
             r::fill_round(dc, super::rf(at), rad, mix(on(look.light, (255, 0.24), (0, 0.16)), if look.mono { alpha(look.fg, 0.5) } else { super::glass::color(super::glass::GREEN, look.light) }, lit))?;
-            let (tw, room) = (at.h * 1.28, 2.0);
-            let x = at.x + room + (at.w - tw - 2.0 * room) * lit;
+            let (tw, room) = (at.h * SWITCH_THUMB, SWITCH_ROOM);
+            let x = at.x + room + switch_way(at, true) * lit;
             return self.glass_thumb(dc, (x + tw / 2.0, at.y + rad), (tw, at.h - 2.0 * room), Lens { grown: down, clear: down }, look);
         }
         r::fill_round(dc, super::rf(at), rad, alpha(on(look.light, (0, 0.1), (0, 0.024)), 1.0 - lit))?;
         r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, alpha(strong(look.light), 1.0 - lit), 1.0)?;
         r::fill_round(dc, super::rf(at), rad, alpha(look.accent, lit * (1.0 - 0.1 * hot)))?;
-        let x = at.x + rad + (at.w - 2.0 * rad) * lit;
+        let x = at.x + rad + switch_way(at, false) * lit;
         dc.fill(Shape::Circle(x, at.y + rad, 6.0 + hot), mix(look.fg2, look.on_accent, lit))
     }
 
