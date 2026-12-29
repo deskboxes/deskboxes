@@ -62,10 +62,6 @@ pub fn button_alpha(k: f32) -> f32 {
     smooth(0.62, 1.0, k)
 }
 
-fn on_its_way(a: Rect, b: Rect, e: f32) -> Rect {
-    Rect::new(a.x + (b.x - a.x) * e, b.y, a.w + (b.w - a.w) * e, b.h)
-}
-
 /// Something of glass that is pressed: a button of a box's title, a tab.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Press {
@@ -184,10 +180,10 @@ impl App {
         if glass { GLIDE_S } else { TAB_ANIM_S }
     }
 
-    /// Where the pill of `b` is among its `tabs`.
-    pub fn glass_pill(&self, b: &BoxModel, tabs: &[Rect], t: f32) -> Option<Rect> {
-        let to = *tabs.get(b.active_tab)?;
-        Some(tabs.get(self.tab_from).map_or(to, |&from| on_its_way(from, to, t)))
+    /// Where the pill of `b` is among its `tabs`, and how far it is lifted (`lens.rs`).
+    pub fn glass_pill(&self, b: &BoxModel, tabs: &[Rect]) -> Option<(Rect, f32)> {
+        let at = *tabs.get(b.active_tab)?;
+        Some(self.lens_of(b, at).unwrap_or((at, 0.0)))
     }
 
     /// The channel the tabs of `b` are in.
@@ -255,18 +251,5 @@ mod tests {
             assert!(button_alpha(k) == 0.0 || button_room(k) == 1.0);
         }
         assert_eq!((button_alpha(1.0), button_room(0.0)), (1.0, 0.0));
-    }
-
-    #[test]
-    fn the_pill_glides_from_tab_to_tab() {
-        let (a, b) = (Rect::new(10.0, 6.0, 60.0, 24.0), Rect::new(150.0, 6.0, 80.0, 24.0));
-        assert_eq!((on_its_way(a, b, 0.0), on_its_way(a, b, 1.0)), (a, b));
-        // Always on, never beyond either, never in a jump.
-        let mut was = a;
-        for i in 1..=100 {
-            let at = on_its_way(a, b, progress(GLIDE_S * i as f32 / 100.0));
-            assert!(at.x >= was.x && at.x - was.x < 6.0 && at.right() <= b.right() + 0.01, "{i}: {was:?} {at:?}");
-            was = at;
-        }
     }
 }

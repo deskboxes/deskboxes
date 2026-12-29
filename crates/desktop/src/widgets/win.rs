@@ -187,12 +187,6 @@ pub struct Grip {
     moves: bool,
 }
 
-/// From 0 to 1, a tenth further on the way.
-fn over(t: f32) -> f32 {
-    let u = t.clamp(0.0, 1.0) - 1.0;
-    1.0 + u * u * (2.7 * u + 1.7)
-}
-
 impl Grip {
     pub fn new(held: bool, was: Option<Grip>, moves: bool) -> Grip {
         Grip { since: std::time::Instant::now(), from: was.map(|g| g.lens()).unwrap_or_default(), held, moves }
@@ -207,16 +201,14 @@ impl Grip {
     }
 
     fn lens_after(&self, s: f32) -> Lens {
-        use crate::pace::{LARGE, NORMAL, QUICK};
-        let to = if self.held { 1.0 } else { 0.0 };
-        // (Clear at once. White again a little slower, as it shrinks.)
-        let clear = smooth(s / if self.held { QUICK } else { NORMAL });
-        Lens { grown: self.from.grown + (to - self.from.grown) * over(s / LARGE), clear: self.from.clear + (to - self.from.clear) * clear }
+        use crate::pace::{swing, LENS_DOWN, THUMB_DOWN, THUMB_UP};
+        let (to, large, white) = if self.held { (1.0, THUMB_UP, THUMB_UP) } else { (0.0, THUMB_DOWN, LENS_DOWN) };
+        Lens { grown: self.from.grown + (to - self.from.grown) * swing(s, large), clear: self.from.clear + (to - self.from.clear) * swing(s, white).min(1.0) }
     }
 
     /// What is left of how far it was pulled past the end.
     pub fn pulled(&self, by: f32) -> f32 {
-        if self.held { by } else { by * (1.0 - over(self.passed() / crate::pace::LARGE)) }
+        if self.held { by } else { by * (1.0 - crate::pace::swing(self.passed(), crate::pace::THUMB_DOWN)) }
     }
 }
 
@@ -224,19 +216,6 @@ fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
-
-/// The line a thumb of glass is on: from where to where, how far it is filled, how thick, its two colors.
-struct Line {
-    from: f32,
-    to: f32,
-    at: f32,
-    h: f32,
-    full: Color,
-    rest: Color,
-}
-
-/// How much of a clear thumb's width bends what is under it, at each end.
-const LENS_END: f32 = 0.15;
 
 /// How large a thumb on glass is.
 const GLASS_THUMB: (f32, f32) = (21.5, 14.0);
@@ -498,7 +477,7 @@ impl App {
             r::fill_round(dc, super::rf(at), rad, mix(on(look.light, (255, 0.24), (0, 0.16)), if look.mono { alpha(look.fg, 0.5) } else { super::glass::color(super::glass::GREEN, look.light) }, lit))?;
             let (tw, room) = (at.h * 1.28, 2.0);
             let x = at.x + room + (at.w - tw - 2.0 * room) * lit;
-            return self.glass_thumb(dc, (x + tw / 2.0, at.y + rad), (tw, at.h - 2.0 * room), 1.0, Lens { grown: down, clear: down }, None, look);
+            return self.glass_thumb(dc, (x + tw / 2.0, at.y + rad), (tw, at.h - 2.0 * room), Lens { grown: down, clear: down }, look);
         }
         r::fill_round(dc, super::rf(at), rad, alpha(on(look.light, (0, 0.1), (0, 0.024)), 1.0 - lit))?;
         r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, alpha(strong(look.light), 1.0 - lit), 1.0)?;
@@ -507,73 +486,17 @@ impl App {
         dc.fill(Shape::Circle(x, at.y + rad, 6.0 + hot), mix(look.fg2, look.on_accent, lit))
     }
 
-    /// The white thumb of a switch or a slider on glass, `size` large around (`cx`, `cy`), with the shadow it throws
-    /// (`there`: how far it is there). While it is held it is half as large again and clear: what is under it shows
-    /// through, the ends of the line it is on go out along its edge, in blue and orange as through any thick lens.
-    #[allow(clippy::too_many_arguments)]
-    fn glass_thumb(&self, dc: &Dc, (cx, cy): (f32, f32), size: (f32, f32), there: f32, lens: Lens, line: Option<Line>, look: &Look) -> r::R<()> {
-        let k = (0.55 + 0.45 * there) * (1.0 + 0.54 * lens.grown);
+    /// The white thumb of a switch or a slider on glass, `size` large around (`cx`, `cy`), with the shadow it throws.
+    /// While it is held it is half as large again and a clear lens over what is under it.
+    fn glass_thumb(&self, dc: &Dc, (cx, cy): (f32, f32), size: (f32, f32), lens: Lens, look: &Look) -> r::R<()> {
+        let k = 1.0 + 0.55 * lens.grown;
         let (w, h, clear) = (size.0 * k, size.1 * k, lens.clear.clamp(0.0, 1.0));
         let (at, rad) = (Rect::new(cx - w / 2.0, cy - h / 2.0, w, h), h / 2.0);
         for (grow, down, a) in [(1.5, 1.5, 0.06), (0.75, 1.0, 0.10)] {
-            r::fill_round(dc, super::rf(Rect::new(at.x - grow, at.y - grow + down, at.w + 2.0 * grow, at.h + 2.0 * grow)), rad + grow, rgba(0, 0, 0, a * there * (1.0 - 0.7 * clear)))?;
+            r::fill_round(dc, super::rf(Rect::new(at.x - grow, at.y - grow + down, at.w + 2.0 * grow, at.h + 2.0 * grow)), rad + grow, rgba(0, 0, 0, a * (1.0 - clear)))?;
         }
-        if clear > 0.0 {
-            let glass = |top: f32, foot: f32| Paint::linear(cx, at.y, cx, at.bottom(), &[(0.0, rgba(255, 255, 255, top * clear)), (1.0, rgba(255, 255, 255, foot * clear))]);
-            super::gfx::fill_round_b(dc, at, rad, &if look.light { glass(0.45, 0.25) } else if look.mono { glass(0.08, 0.15) } else { glass(0.05, 0.08) })?;
-            if let Some(l) = &line {
-                // (In the middle of the lens the line is as it is.)
-                let deep = at.w * LENS_END;
-                r::push_clip(dc, r::rect(at.x + deep, cy - l.h, at.w - 2.0 * deep, 2.0 * l.h));
-                let inside = if l.at > l.from + 0.5 { r::fill_round(dc, r::rect(l.from, cy - l.h / 2.0, (l.at - l.from).max(l.h), l.h), l.h / 2.0, alpha(l.full, l.full.a * clear)) } else { Ok(()) };
-                r::pop_clip(dc);
-                inside?;
-                for side in [-1.0, 1.0] {
-                    self.lens_end(dc, at, side, l, clear)?;
-                }
-            }
-        }
-        r::fill_round(dc, super::rf(at), rad, rgba(255, 255, 255, there * (1.0 - clear)))?;
-        if clear <= 0.0 {
-            return Ok(());
-        }
-        // (Its edge is brightest below, and as thin as a line can be.)
-        let thin = 1.0 / self.scale.max(1.0);
-        let rim = |a: f32| if look.light { rgba(0, 0, 0, 0.45 * a * clear) } else { rgba(255, 255, 255, a * clear) };
-        let edge = Paint::linear(cx, at.y, cx, at.bottom(), &[(0.0, rim(0.2)), (0.5, rim(0.45)), (1.0, rim(0.62))]);
-        dc.stroke(Shape::Round(super::rf(at.inflate(-thin / 2.0)), rad - thin / 2.0), edge, thin, None)
-    }
-
-    /// Where line `l` goes into the lens `at` on one `side` (-1 left, 1 right).
-    fn lens_end(&self, dc: &Dc, at: Rect, side: f32, l: &Line, clear: f32) -> r::R<()> {
-        let rim = at.x + at.w / 2.0 + side * at.w / 2.0;
-        if (side < 0.0 && rim < l.from + 1.0) || (side > 0.0 && rim > l.to - 1.0) {
-            return Ok(());
-        }
-        const N: usize = 8;
-        let (rad, deep) = (at.h / 2.0, at.w * LENS_END);
-        // (From the edge in: how high the line is there, never more than the lens. Around the middle of the edge: the
-        // same shapes wherever the lens is.)
-        let half = |i: usize, more: f32| {
-            let u = i as f32 / N as f32;
-            let d = u * deep;
-            (l.h / 2.0 * (1.0 + 1.7 * more * (1.0 - u).powf(2.2))).min(((rad * rad - (rad - d).powi(2)).max(0.0)).sqrt() - 0.3).max(0.0)
-        };
-        let x = |i: usize| -side * i as f32 / N as f32 * deep;
-        let shape = |a: &dyn Fn(usize) -> f32, b: &dyn Fn(usize) -> f32| -> r::R<_> {
-            let pts: Vec<(f32, f32)> = (0..=N).map(|i| (x(i), a(i))).chain((0..=N).rev().map(|i| (x(i), b(i)))).collect();
-            super::gfx::polyline(&self.gpu.factory, &pts, true)
-        };
-        // (What is left of a faint line there is a little lighter than it, and its colors are faint too.)
-        let filled = l.at > rim;
-        let (c, much) = if filled { (l.full, 0.8) } else { (alpha(l.rest, (l.rest.a * 2.2).min(1.0)), 0.3) };
-        let (blue, orange) = (rgba(0x3A, 0x9B, 0xFF, much * clear), rgba(0xFF, 0xA8, 0x3A, much * clear));
-        let (above, below) = if side < 0.0 { (blue, orange) } else { (orange, blue) };
-        r::translated(dc, rim, at.y + rad, || {
-            super::gfx::fill_c(dc, &shape(&|i| -half(i, 1.7), &|i| -half(i, 1.0))?, above)?;
-            super::gfx::fill_c(dc, &shape(&|i| half(i, 1.0), &|i| half(i, 1.7))?, below)?;
-            super::gfx::fill_c(dc, &shape(&|i| -half(i, 1.0), &|i| half(i, 1.0))?, alpha(c, c.a * clear))
-        })
+        r::fill_round(dc, super::rf(at), rad, rgba(255, 255, 255, 1.0 - clear))?;
+        dc.lens(&self.gpu, super::rf(at), rad, r::LensLook { lift: clear, thumb: true, light: look.light })
     }
 
     /// A slider on glass: white as far as it goes, the rest a little darker than the glass. Pulled `pull` past an end, the line goes along and gets thinner.
@@ -589,7 +512,7 @@ impl App {
         }
         // (Never past the ends of the line at rest.)
         let cx = x.clamp(from + w / 2.0, to - w / 2.0);
-        self.glass_thumb(dc, (cx, cy), GLASS_THUMB, 1.0, lens, Some(Line { from, to, at: x, h, full, rest }), look)
+        self.glass_thumb(dc, (cx, cy), GLASS_THUMB, lens, look)
     }
 
     /// WinUI's button with words on it.
@@ -798,7 +721,7 @@ mod tests {
         assert_eq!(held.lens_after(0.0), Lens::default());
         assert_eq!(held.lens_after(1.0), Lens { grown: 1.0, clear: 1.0 });
         let most = (0..100).map(|i| held.lens_after(i as f32 / 200.0).grown).fold(0.0, f32::max);
-        assert!((1.05..1.15).contains(&most), "a little further on the way: {most}");
+        assert!((1.02..1.15).contains(&most), "a little further on the way: {most}");
         let gone = Grip { from: Lens { grown: 0.4, clear: 0.7 }, held: false, ..held };
         assert_eq!(gone.lens_after(0.0), Lens { grown: 0.4, clear: 0.7 });
         assert_eq!(gone.lens_after(1.0), Lens::default());

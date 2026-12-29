@@ -447,6 +447,9 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
     (Until 2026-12-29 the compositor made the middle and the edge was bent from pictures that had the glass in them. What
     was taken off again for that was late and never exact. Do not go back to that.)
     `tools/checks/live_as_still.py` compares both ways, `tools/checks/moving.py` looks at each animation.
+  - A lens (`Dc::lens`) bends whatever was drawn under it so far: the replayer copies that part of the surface, the shader
+    bends it, and it goes back in its place. The pill of the open tab is one while it moves or is held (`desktop/src/lens.rs`),
+    and the thumb of a slider or a switch while it is held. Not inside a layer: what is in that is not on the surface yet.
   - While the boxes are above other windows, a picture of those windows lies over the wallpaper's (`App::liquid_over_windows`).
   - The menus have what one brush can do (`shellhost/MenuGlass.h`): no bent edge.
   - Letters are dark or light by how bright the glass is there (`liquid::dark_letters`), with a soft halo on clear glass.

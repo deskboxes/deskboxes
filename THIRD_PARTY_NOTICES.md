@@ -136,7 +136,8 @@ Parts of the desktop widgets adapt code from [Lucent](https://github.com/Ayoub-Y
 
 ## Glass
 
-The Glass material (`crates/render/src/liquid.rs`, `liquid.hlsl`) uses steps and numbers from
+The Glass material and its lens (`crates/render/src/liquid.rs`, `liquid.hlsl`, `crates/desktop/src/lens.rs`,
+`pace.rs`) use steps, sizes and springs from
 [UiUi](https://github.com/ktiays/UiUi), Copyright (c) 2026 ktiays, and
 [liquid_glass_widgets](https://github.com/sdegenaar/liquid_glass_widgets), Copyright (c) 2024–2026 Sebastian
 Degenaar. Both are under the MIT License.

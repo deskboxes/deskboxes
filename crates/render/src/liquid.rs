@@ -45,9 +45,24 @@ pub struct Recipe {
     oval: f32,
     /// Its own color (0 to 1) as rows of a color matrix, and how much of it.
     tint: ([[f32; 4]; 3], f32),
+    /// How far red and blue come apart at the edge of a lens (DIPs).
+    split: f32,
     /// Corners that begin early and turn slowly, as Apple's; else arcs, as Windows'.
     pub early: bool,
 }
+
+/// A lens that lies on something and bends it (`Dc::lens`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LensLook {
+    /// How far it is lifted, from 0 (it is not there) to 1.
+    pub lift: f32,
+    /// The thumb of a slider or a switch; else what marks the open one of some tabs.
+    pub thumb: bool,
+    pub light: bool,
+}
+
+/// How far beside a lens its picture reaches (its shadow).
+pub(crate) const LENS_ROOM: f32 = 12.0;
 
 /// How wide a Gaussian a "blur radius" of 1 is there (measured: 1.8 to 1.95).
 const SIGMA: f32 = 1.85;
@@ -119,6 +134,7 @@ impl Recipe {
             shadow: (on(a.shadow.0, b.shadow.0, k), b.shadow.1),
             oval: on(a.oval, b.oval, k),
             tint: b.tint,
+            split: b.split,
             early: a.early,
         }
     }
@@ -147,6 +163,24 @@ impl Recipe {
             ring: 0.06,
             shadow: (0.3 * on(0.04, if light { 0.4 } else { 0.6 }, t), on(4.0, 24.0, t)),
             oval: if t > 0.0 { 0.5 } else { 0.0 },
+            ..Default::default()
+        }
+    }
+
+    /// Such a lens, `short` DIPs on its shorter side.
+    pub(crate) fn lens(short: f32, look: &LensLook) -> Recipe {
+        let (m, k) = (short.max(1.0), look.lift.clamp(0.0, 1.0));
+        let was = [1.0, 1.0, 0.0];
+        let light: [f32; 3] = [1.2666, 1.3334, 0.2];
+        Recipe {
+            // (Tabs: 17.5 over 11.2 there, where it is 44 high.)
+            inner: if look.thumb { (-0.3 * m * k, 0.18 * m) } else { (-0.4 * m * k, 0.255 * m) },
+            face: [if look.thumb { 0.1 * k } else { 0.0 }, 1.0, 1.0, 1.0],
+            shine: Recipe::shine(m),
+            gleam: std::array::from_fn(|i| on(was[i], light[i], k)),
+            ring: k * if !look.thumb { 0.1 } else if look.light { 0.15 } else { 0.4 },
+            shadow: (0.14 * k, 5.0),
+            split: if look.thumb { 0.0 } else { m / 42.0 * k },
             ..Default::default()
         }
     }
@@ -346,6 +380,8 @@ pub(crate) struct Liquid {
     down: ID3D11PixelShader,
     glass: ID3D11PixelShader,
     copied: ID3D11PixelShader,
+    lens: ID3D11PixelShader,
+    dev: ID3D11Device,
     numbers: ID3D11Buffer,
     step: ID3D11Buffer,
     lin: ID3D11SamplerState,
@@ -355,11 +391,12 @@ pub(crate) struct Liquid {
 impl Liquid {
     fn new(dev: &ID3D11Device) -> R<Liquid> {
         unsafe {
-            let (mut vs, mut down, mut glass, mut copied, mut lin, mut flat) = (None, None, None, None, None, None);
+            let (mut vs, mut down, mut glass, mut copied, mut lens, mut lin, mut flat) = (None, None, None, None, None, None, None);
             dev.CreateVertexShader(include_bytes!("liquid_vs.cso"), None, Some(&mut vs))?;
             dev.CreatePixelShader(include_bytes!("liquid_down.cso"), None, Some(&mut down))?;
             dev.CreatePixelShader(include_bytes!("liquid_glass.cso"), None, Some(&mut glass))?;
             dev.CreatePixelShader(include_bytes!("liquid_copied.cso"), None, Some(&mut copied))?;
+            dev.CreatePixelShader(include_bytes!("liquid_lens.cso"), None, Some(&mut lens))?;
             let buffer = |bytes: usize| -> R<ID3D11Buffer> {
                 let d = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 let mut b = None;
@@ -379,6 +416,8 @@ impl Liquid {
                 down: down.ok_or_else(|| got("no blur shader"))?,
                 glass: glass.ok_or_else(|| got("no glass shader"))?,
                 copied: copied.ok_or_else(|| got("no shader for copies"))?,
+                lens: lens.ok_or_else(|| got("no lens shader"))?,
+                dev: dev.clone(),
                 numbers: buffer(std::mem::size_of::<Numbers>())?,
                 step: buffer(16)?,
                 lin: lin.ok_or_else(|| got("no sampler"))?,
@@ -409,6 +448,79 @@ impl Liquid {
             c.PSSetShaderResources(0, Some(&[None, None]));
             c.OMSetRenderTargets(Some(&[None]), None);
         }
+    }
+
+    /// `Gpu::behind_of`.
+    fn behind_of(&self, t: &ID3D11Texture2D, size: (u32, u32), fine: f32, origin: (f32, f32)) -> R<Behind> {
+        let first = (half(size.0), half(size.1));
+        let levels = 32 - first.0.max(first.1).leading_zeros();
+        let soft = texture(&self.dev, first, levels, SOFT)?;
+        let b = Behind { sharp: view(&self.dev, t, None)?, soft: view(&self.dev, &soft, None)?, size, fine, origin, levels };
+        self.soften(&b)?;
+        Ok(b)
+    }
+
+    /// Blur what is behind anew, level by level.
+    fn soften(&self, b: &Behind) -> R<()> {
+        let soft: ID3D11Texture2D = unsafe { b.soft.GetResource()?.cast()? };
+        let (mut from, mut have) = (b.sharp.clone(), b.size);
+        for level in 0..b.levels {
+            let want = (half(have.0), half(have.1));
+            self.put(&self.step, &[1.0 / want.0 as f32, 1.0 / want.1 as f32, 1.0 / have.0 as f32, 1.0 / have.1 as f32]);
+            self.run(&self.down, &[Some(from), None], &target(&self.dev, &soft, level, SOFT)?, want);
+            let d = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: SOFT,
+                ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: level, MipLevels: 1 } },
+            };
+            from = view(&self.dev, &soft, Some(&d))?;
+            have = want;
+        }
+        Ok(())
+    }
+
+    /// Bend what `dc` has drawn so far by a lens at `r` (DIPs, corners rounded by `rad`), of it only what is in `part`.
+    /// `xf`: from DIPs to the pixels of what is drawn on. (Not inside a layer: what is in that is not there yet.)
+    pub(crate) fn bend_drawn(&self, dc: &ID2D1DeviceContext, xf: &Matrix3x2, part: &RectF, r: RectF, rad: f32, look: &LensLook) -> R<()> {
+        let scale = xf.M11;
+        let to = |v: f32, by: f32| v * scale + by;
+        let all = list::meet(&RectF { left: r.left - LENS_ROOM, top: r.top - LENS_ROOM, right: r.right + LENS_ROOM, bottom: r.bottom + LENS_ROOM }, part);
+        unsafe {
+            dc.Flush(None, None)?;
+            let on: IDXGISurface2 = dc.GetTarget()?.cast::<ID2D1Bitmap1>()?.GetSurface()?.cast()?;
+            let mut sub = 0;
+            let from: ID3D11Texture2D = on.GetResource(&mut sub)?;
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            from.GetDesc(&mut d);
+            let (x, y) = (to(all.left, xf.M31).ceil().max(0.0) as u32, to(all.top, xf.M32).ceil().max(0.0) as u32);
+            let (right, bottom) = ((to(all.right, xf.M31).floor().max(0.0) as u32).min(d.Width), (to(all.bottom, xf.M32).floor().max(0.0) as u32).min(d.Height));
+            if right <= x + 2 || bottom <= y + 2 {
+                return Ok(());
+            }
+            let size = (right - x, bottom - y);
+            let under = texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+            self.ctx.CopySubresourceRegion(&under, 0, 0, 0, 0, &from, sub, Some(&D3D11_BOX { left: x, top: y, front: 0, right, bottom, back: 1 }));
+            let first = ((x as f32 - xf.M31) / scale, (y as f32 - xf.M32) / scale);
+            let b = self.behind_of(&under, size, scale, first)?;
+            let bent = texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+            self.put(&self.numbers, &numbers(&b, r, rad, &Recipe::lens((r.right - r.left).min(r.bottom - r.top), look), scale, first));
+            self.run(&self.lens, &[Some(b.sharp.clone()), Some(b.soft.clone())], &target(&self.dev, &bent, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, size);
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let bent = dc.CreateBitmapFromDxgiSurface(&bent.cast::<IDXGISurface>()?, Some(&props))?;
+            let at = RectF { left: x as f32, top: y as f32, right: right as f32, bottom: bottom as f32 };
+            let brush = dc.CreateBitmapBrush(&bent, None, Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: at.left, M32: at.top } }))?;
+            let mut was = Matrix3x2::default();
+            dc.GetTransform(&mut was);
+            let aa = dc.GetAntialiasMode();
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc.FillRectangle(&at, &brush);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            dc.SetAntialiasMode(aa);
+            dc.SetTransform(&was);
+        }
+        Ok(())
     }
 
     fn put<T: Copy>(&self, b: &ID3D11Buffer, v: &T) {
@@ -467,7 +579,7 @@ fn target(dev: &ID3D11Device, t: &ID3D11Texture2D, level: u32, format: DXGI_FORM
 }
 
 impl Gpu {
-    fn liquid(&self) -> R<std::rc::Rc<Liquid>> {
+    pub(crate) fn liquid(&self) -> R<std::rc::Rc<Liquid>> {
         if let Some(l) = &*self.liquid.borrow() {
             return Ok(l.clone());
         }
@@ -505,32 +617,7 @@ impl Gpu {
 
     /// The same of a texture there is: `fine` texels to a DIP, its first at `origin` (DIPs).
     pub fn behind_of(&self, t: &ID3D11Texture2D, size: (u32, u32), fine: f32, origin: (f32, f32)) -> R<Behind> {
-        let first = (half(size.0), half(size.1));
-        let levels = 32 - first.0.max(first.1).leading_zeros();
-        let soft = texture(&self.dev, first, levels, SOFT)?;
-        let b = Behind { sharp: view(&self.dev, t, None)?, soft: view(&self.dev, &soft, None)?, size, fine, origin, levels };
-        self.soften(&b)?;
-        Ok(b)
-    }
-
-    /// Blur what is behind anew, level by level.
-    fn soften(&self, b: &Behind) -> R<()> {
-        let l = self.liquid()?;
-        let soft: ID3D11Texture2D = unsafe { b.soft.GetResource()?.cast()? };
-        let (mut from, mut have) = (b.sharp.clone(), b.size);
-        for level in 0..b.levels {
-            let want = (half(have.0), half(have.1));
-            l.put(&l.step, &[1.0 / want.0 as f32, 1.0 / want.1 as f32, 1.0 / have.0 as f32, 1.0 / have.1 as f32]);
-            l.run(&l.down, &[Some(from), None], &target(&self.dev, &soft, level, SOFT)?, want);
-            let d = D3D11_SHADER_RESOURCE_VIEW_DESC {
-                Format: SOFT,
-                ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: level, MipLevels: 1 } },
-            };
-            from = view(&self.dev, &soft, Some(&d))?;
-            have = want;
-        }
-        Ok(())
+        self.liquid()?.behind_of(t, size, fine, origin)
     }
 
     /// A picture `size` pixels large for what a live wallpaper shows (`moved` puts it in).
@@ -550,7 +637,7 @@ impl Gpu {
         if from.right > from.left && from.bottom > from.top {
             unsafe { self.dev.GetImmediateContext()?.CopySubresourceRegion(&b.sharp.GetResource()?, 0, 0, 0, 0, &desk.view.GetResource()?, 0, Some(&from)) };
         }
-        self.soften(b)
+        self.liquid()?.soften(b)
     }
 
     /// A blurred copy of what is behind, `1/down` as large, for `copy_again` to draw into.
@@ -690,7 +777,7 @@ fn numbers(b: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32, origin: (f
         s.tint.0[0],
         s.tint.0[1],
         s.tint.0[2],
-        [s.tint.1, 0.0, 0.0, 0.0],
+        [s.tint.1, s.split, 0.0, 0.0],
         [s.veil[0], s.veil[1], s.veil[2], VEIL],
     ])
 }

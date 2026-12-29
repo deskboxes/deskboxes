@@ -27,7 +27,7 @@ cbuffer Glass : register(b0) {
     float4 tintR;     // the glass' own color: rows of a color matrix, and how much
     float4 tintG;
     float4 tintB;
-    float4 tint;      // x: how much
+    float4 tint;      // x: how much; `lens`: y: how far red and blue come apart at the edge
     float4 veil;      // clear glass: how much of a small blur lies over the sharp picture, in the middle and at the
                       // edge; how much of all that `blurs` and `cloud` replace (1: regular glass); how wide the small blur is
 };
@@ -327,4 +327,38 @@ float4 copied(float4 at : SV_Position) : SV_Target {
         c = lerp(c, 128 / 255.0, wash.z);
     }
     return float4(saturate(c + dither(at.xy)), 1);
+}
+
+// ---- A lens over what is drawn already ----
+
+// As UiUi's LiquidLensView (ktiays, MIT license, THIRD_PARTY_NOTICES.md). `sharp`: what is there, with its alpha. All of
+// the picture is given back, also what is beside the lens: it takes the place of what was there.
+float4 lens(float4 at : SV_Position) : SV_Target {
+    float2 p = at.xy * place.xy + place.zw, n, m;
+    float d = outside(p, n), depth = max(-d, 0);
+    float cover = saturate(0.5 - d / texels.z);
+    float4 o = sharp.SampleLevel(lin, p * picture.xy + picture.zw, 0);
+    if (cover < 1 && shadow.z > 0) {
+        float s = falloff(outside(p - float2(0, shadow.y), m) / shadow.x) * shadow.z;
+        o = float4(o.rgb * (1 - s), 1 - (1 - o.a) * (1 - s));
+    }
+    if (cover <= 0) return o;
+    float in_ = bent(depth, bend.x, bend.y), pressed = pressed_at(depth, in_);
+    float2 q = p + n * in_;
+    // (Letters pressed into the last pixels: a little softer than what is there, not dots.)
+    float sigma = sqrt(blurs.x * blurs.x + 2.6 * pressed * pressed);
+    float4 c = behind4(q, sigma);
+    if (tint.y > 0) {
+        float2 apart = n * tint.y * saturate(1 + d / 14);
+        c.r = behind4(q - apart, sigma).r;
+        c.b = behind4(q + apart, sigma).b;
+    }
+    c.rgb = c.rgb * (face.y - face.x) + face.x * c.a;
+    if (ring.w > 0) {
+        float r = outside(p - float2(0, ring.z), m) / ring.y;
+        c.rgb *= 1 - ring.w * saturate(falloff(r * 0.70710678) - falloff((r + ring.x / ring.y) * 0.70710678));
+    }
+    c.rgb = lit(c.rgb, shining(d, n));
+    c.a = max(c.a, max(c.r, max(c.g, c.b)));
+    return lerp(o, c, cover);
 }

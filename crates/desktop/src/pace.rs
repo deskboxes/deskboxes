@@ -45,6 +45,56 @@ impl Spring {
     }
 }
 
+/// How the lenses of Glass move (`lens.rs`), as UiUi's do (ktiays, MIT license, THIRD_PARTY_NOTICES.md): how long a swing
+/// takes, and how much of it is damped away (1: it never goes past its end).
+pub const LENS: (f32, f32) = (0.25, 1.0);
+pub const LENS_DOWN: (f32, f32) = (0.4, 1.0);
+pub const LENS_OVER: (f32, f32) = (0.4, 0.85);
+pub const THUMB_UP: (f32, f32) = (0.27, 0.625);
+pub const THUMB_DOWN: (f32, f32) = (0.5, 0.7);
+/// Until a thumb is still.
+pub const THUMB: f32 = 0.7;
+
+/// Something that swings to its place, a little past it if it is damped less than wholly.
+#[derive(Clone, Copy, Debug)]
+pub struct Swing {
+    pub at: f32,
+    speed: f32,
+}
+
+impl Swing {
+    pub fn resting(at: f32) -> Swing {
+        Swing { at, speed: 0.0 }
+    }
+
+    /// `dt` seconds on, towards `to`. False: it is there (to a five-hundredth of `size`).
+    pub fn step(&mut self, to: f32, (time, damped): (f32, f32), dt: f32, size: f32) -> bool {
+        let w = std::f32::consts::TAU / time;
+        let (d, v) = (self.at - to, self.speed);
+        (self.at, self.speed) = if damped < 1.0 {
+            let (e, wd) = ((-damped * w * dt).exp(), w * (1.0 - damped * damped).sqrt());
+            let c = (v + damped * w * d) / wd;
+            let (sin, cos) = (wd * dt).sin_cos();
+            (to + e * (d * cos + c * sin), e * ((c * wd - damped * w * d) * cos - (d * wd + damped * w * c) * sin))
+        } else {
+            let (e, c) = ((-w * dt).exp(), v + w * d);
+            (to + (d + c * dt) * e, (v - w * c * dt) * e)
+        };
+        let moving = (self.at - to).abs() > size / 500.0 || self.speed.abs() > size / 20.0;
+        if !moving {
+            *self = Swing::resting(to);
+        }
+        moving
+    }
+}
+
+/// The same from 0 to 1 by the clock, `t` seconds in.
+pub fn swing(t: f32, how: (f32, f32)) -> f32 {
+    let mut s = Swing::resting(0.0);
+    s.step(1.0, how, t.max(0.0), 1.0);
+    s.at
+}
+
 /// The same from 0 to 1 by the clock, `t` of `LARGE` in.
 pub fn spring(t: f32) -> f32 {
     let at = |t: f32| 1.0 - (1.0 + STIFF * LARGE * t) * (-STIFF * LARGE * t).exp();
@@ -81,6 +131,25 @@ mod tests {
         assert!(spring(0.05 / LARGE) > 0.4 && spring(0.16 / LARGE) > 0.94);
         assert_eq!((spring(0.0), spring(1.0)), (0.0, 1.0));
         assert!([0.0, 0.1, 0.5, 0.9, 1.0].iter().all(|v| (spring(spring_when(*v)) - v).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_swing_goes_a_little_past_its_end_whatever_the_refresh_rate() {
+        for how in [LENS, LENS_DOWN, LENS_OVER, THUMB_UP, THUMB_DOWN] {
+            let mut ends = vec![];
+            for hz in [30.0, 60.0, 144.0, 240.0] {
+                let (mut s, mut t, mut most) = (Swing::resting(0.0), 0.0f32, 0.0f32);
+                while s.step(1.0, how, 1.0 / hz, 1.0) {
+                    t += 1.0 / hz;
+                    most = most.max(s.at);
+                    assert!((swing(t, how) - s.at).abs() < 0.004, "{how:?} at {hz}: {} {}", swing(t, how), s.at);
+                }
+                assert!((if how.1 < 1.0 { 1.001..1.1 } else { 0.9..1.0001 }).contains(&most), "{how:?}: {most}");
+                ends.push(t);
+            }
+            assert!(ends.iter().all(|t| (0.2..0.75).contains(t)), "{how:?}: {ends:?}");
+        }
+        assert_eq!(swing(0.0, LENS_OVER), 0.0);
     }
 
     #[test]

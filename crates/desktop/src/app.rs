@@ -1132,6 +1132,7 @@ pub struct App {
     pub no_glide: FastSet<ItemKey>,
     /// A tab just opened (box, start of the transition).
     pub tab_anim: Option<(u32, Instant)>,
+    pub tab_lens: Option<crate::lens::TabLens>,
     /// The tab that was open before (`glasstabs.rs`).
     pub tab_from: usize,
     /// The outgoing color and material, before switching to the new tab's settings.
@@ -2123,6 +2124,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         glide_at: Default::default(),
         no_glide: Default::default(),
         tab_anim: None,
+        tab_lens: None,
         tab_from: 0,
         tab_background: (None, None),
         tab_departing: Vec::new(),
@@ -3507,6 +3509,7 @@ impl App {
     pub fn anim_why(&self) -> String {
         let v = [
             ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
+            ("lens", self.tab_lens.is_some()),
             ("tab", self.tab_anim.map(|(_, t0)| t0.gone() < self.tab_anim_len()).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
             ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
@@ -3527,6 +3530,7 @@ impl App {
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
             || self.tab_anim.map(|(_, t0)| t0.gone() < self.tab_anim_len()).unwrap_or(false)
+            || self.tab_lens.is_some()
             || self.search_animating()
             || self.az_animating()
             || self.snap_animating()
@@ -4498,6 +4502,10 @@ impl App {
         let animate = crate::pages::windows_animates();
         let glass = self.glass_tabs(b);
         self.tab_background = (b.background(b.active_tab), self.box_made(b));
+        if animate && glass {
+            self.lens_lift(id);
+        }
+        let b = &self.layout.boxes[index];
         let reverse = self.tab_anim.filter(|(owner, _)| glass && *owner == id && self.tab_from == t);
         // Keep only the visible cells, before the tab and its scroll position change.
         self.tab_departing = if animate && glass {

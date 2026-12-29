@@ -1074,7 +1074,7 @@ impl App {
         let moves = self.moves(&w);
         self.wid.controls.grip = Some(win::Grip::new(down, was, moves));
         if moves {
-            self.anim_start(id, "thumb", if super::is_glass(&w) { crate::pace::LARGE } else { crate::pace::NORMAL });
+            self.anim_start(id, "thumb", if super::is_glass(&w) { crate::pace::THUMB } else { crate::pace::NORMAL });
         }
         self.widget_redraw();
     }

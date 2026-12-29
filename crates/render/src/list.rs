@@ -416,6 +416,8 @@ enum What {
     /// What is behind the window shows here, blurred by this much (DIPs; none: as it is), or as a
     /// material.
     Glass { r: RectF, rad: f32, blur: f32, material: Option<Material>, mask: Option<(Bitmap, f32)> },
+    /// A lens over what was drawn so far (`Gpu::liquid`: what bends it).
+    Lens { l: Rc<liquid::Liquid>, r: RectF, rad: f32, look: liquid::LensLook },
     Clip(RectF),
     Layer(Box<Layer>),
     EndClip,
@@ -728,6 +730,14 @@ impl Dc {
         self.draw(What::Glass { r, rad: 0.0, blur, material: None, mask: Some((icon.clone(), unit(opacity))) })
     }
 
+    /// A lens at `r` (rounded by `rad`) that bends what was drawn there so far. (Not in a layer, nor turned.)
+    pub fn lens(&self, gpu: &Gpu, r: RectF, rad: f32, look: liquid::LensLook) -> R<()> {
+        if look.lift <= 0.004 {
+            return Ok(());
+        }
+        self.draw(What::Lens { l: gpu.liquid()?, r, rad, look })
+    }
+
     pub fn push_clip(&self, r: RectF) {
         let _ = self.group(What::Clip(r), r);
     }
@@ -787,6 +797,7 @@ impl What {
             // (The blur is not drawn here: the same hole.)
             What::Glass { mask: Some(_), r, .. } => h.u(12).rect(*r),
             What::Glass { r, rad, .. } => h.u(10).rect(*r).f(*rad),
+            What::Lens { r, rad, look, .. } => h.u(13).rect(*r).fs(&[*rad, look.lift]).u(u64::from(look.thumb) | u64::from(look.light) << 1),
             What::Clip(r) => h.u(6).rect(*r),
             What::Layer(l) => {
                 let h = h.u(7).rect(l.bounds).f(l.opacity).u(l.mask.as_ref().map_or(0, |m| m.hash));
@@ -807,6 +818,7 @@ impl What {
             What::Stroke(s, _, w, _) => grown(&s.bounds(), w * 0.5),
             What::Bitmap { dst, .. } | What::Masked { dst, .. } => *dst,
             What::Glass { r, .. } => *r,
+            What::Lens { r, .. } => grown(r, liquid::LENS_ROOM),
             What::Text { l, x, y, .. } => {
                 let i = ink(l);
                 RectF { left: i.left + x - 1.0, top: i.top + y - 1.0, right: i.right + x + 1.0, bottom: i.bottom + y + 1.0 }
@@ -932,6 +944,8 @@ impl What {
                     dc.DrawImage(cl, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                 }
                 What::Glass { mask: Some(_), .. } => {}
+                // (`Onto` does it.)
+                What::Lens { .. } => {}
                 What::Glass { r, rad, .. } => {
                     let b = brush(dc, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })?;
                     dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -1165,6 +1179,9 @@ struct Onto<'a> {
     st: TextMode,
     xf: Option<Matrix3x2>,
     first: R<()>,
+    /// How many layers it is in, and what of the list is drawn.
+    layers: usize,
+    part: Option<RectF>,
 }
 
 impl Onto<'_> {
@@ -1174,7 +1191,19 @@ impl Onto<'_> {
             unsafe { self.dc.SetTransform(&(op.xf * *self.base)) };
             self.xf = Some(op.xf);
         }
-        match op.what.draw(self.dc, &mut self.st) {
+        match op.what {
+            What::Layer(_) => self.layers += 1,
+            What::EndLayer => self.layers = self.layers.saturating_sub(1),
+            _ => {}
+        }
+        let drawn = match &op.what {
+            What::Lens { l, r, rad, look } if self.layers == 0 && op.xf.M12 == 0.0 && op.xf.M11 > 0.0 => {
+                let own = through(&op.xf, r);
+                l.bend_drawn(self.dc, self.base, self.part.as_ref().unwrap_or(&op.bounds), own, rad * op.xf.M11, look)
+            }
+            what => what.draw(self.dc, &mut self.st),
+        };
+        match drawn {
             Ok(()) => Ok(true),
             Err(e) if device_lost(&e) => Err(e),
             Err(e) => {
@@ -1255,7 +1284,7 @@ impl List {
         }
         let _restore = Restore(dc, base);
         unsafe { dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
-        let mut to = Onto { dc, base, st: TextMode::ClearType(false), xf: None, first: Ok(()) };
+        let mut to = Onto { dc, base, st: TextMode::ClearType(false), xf: None, first: Ok(()), layers: 0, part: part.copied() };
         let mut waiting: Vec<&Op> = vec![];
         let mut i = 0;
         while i < self.ops.len() {
@@ -1372,6 +1401,15 @@ impl List {
             bottom: (y + h as i32) as f32 / scale,
         };
         gpu.render_pixels(w, h, scale, (x as f32 / scale, y as f32 / scale), |dc| self.draw(dc.d2d(), &base, Some(&clip)))
+    }
+
+    /// Where something is another picture (`at`) under a lens, all of the lens is.
+    fn with_lenses(&self, at: &mut Vec<RectF>) {
+        for o in self.ops.iter().filter(|o| matches!(o.what, What::Lens { .. })) {
+            if at.iter().any(|a| overlap(a, &o.bounds)) {
+                at.push(o.bounds);
+            }
+        }
     }
 
     /// Where `new` draws otherwise than this one (DIPs), each changed entry's reach.
@@ -1669,6 +1707,7 @@ impl Surface {
         let parts = old.as_ref().and_then(|(_, o)| {
             let mut at = vec![];
             o.changes(&list, &mut at);
+            list.with_lenses(&mut at);
             parts_of(&at, scale, self.w, self.h)
         });
         drop(old);
@@ -1733,7 +1772,8 @@ impl Surface {
         let shown = self.shown.borrow_mut().take();
         let Some((scale, list)) = shown.filter(|_| self.whole.get().is_some()) else { return Ok(Drawn::Nothing) };
         let of = |b: &Bitmap| changed.iter().any(|c| c.as_raw() == b.as_raw());
-        let at: Vec<RectF> = list.ops.iter().filter(|o| !empty(&o.bounds) && o.what.pictures().into_iter().flatten().any(of)).map(|o| o.bounds).collect();
+        let mut at: Vec<RectF> = list.ops.iter().filter(|o| !empty(&o.bounds) && o.what.pictures().into_iter().flatten().any(of)).map(|o| o.bounds).collect();
+        list.with_lenses(&mut at);
         let r = self.draw_list(gpu, scale, &list, parts_of(&at, scale, self.w, self.h));
         if r.is_ok() {
             *self.shown.borrow_mut() = Some((scale, list));
@@ -1794,6 +1834,7 @@ impl Surface {
             }
         }
         list.finish();
+        list.with_lenses(&mut at);
         let parts = parts_of(&at, scale, self.w, self.h);
         let r = self.draw_list(gpu, scale, &list, parts);
         if r.is_ok() {
@@ -2535,6 +2576,48 @@ mod tests {
                 shown = Some(list);
             }
         }
+    }
+
+    #[test]
+    fn a_lens_bends_what_is_drawn_under_it() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let (w, h) = (240u32, 100u32);
+        // Stripes, and nothing below them.
+        let scene = |lift: f32, thumb: bool| {
+            List::new(&gpu.rdc, w as f32, h as f32, |dc| {
+                fill_rect(dc, rect(0.0, 0.0, 240.0, 60.0), rgba(30, 60, 90, 1.0))?;
+                (0..24).try_for_each(|i| fill_rect(dc, rect(i as f32 * 10.0, 0.0, 4.0, 60.0), rgba(200, 180, 60, 1.0)))?;
+                dc.lens(&gpu, rect(40.0, 20.0, 120.0, 60.0), 30.0, LensLook { lift, thumb, light: false })
+            })
+            .unwrap()
+        };
+        let px = |l: &List| l.pixels(&gpu, 1.0, w, h).unwrap();
+        let at = |p: &[u8], x: usize, y: usize| -> [i32; 4] { std::array::from_fn(|c| p[(y * w as usize + x) * 4 + c] as i32) };
+        let (plain, gone) = (px(&scene(0.0, false)), px(&scene(0.002, false)));
+        assert_eq!(plain, gone);
+        for thumb in [false, true] {
+            let bent = px(&scene(1.0, thumb));
+            let far = |a: [i32; 4], b: [i32; 4]| (0..4).map(|c| (a[c] - b[c]).abs()).max().unwrap();
+            // Beside it, farther than its shadow.
+            assert!((0..h as usize).all(|y| (0..26).chain(176..240).all(|x| at(&bent, x, y) == at(&plain, x, y))));
+            // In the middle it is as it was (a thumb is a little white), at the ends it is another picture.
+            assert!((90..110).all(|x| far(at(&bent, x, 40), at(&plain, x, 40)) < if thumb { 30 } else { 6 }), "{thumb}: {:?}", (84..116).map(|x| (at(&bent, x, 40), at(&plain, x, 40))).collect::<Vec<_>>());
+            assert!((42..56).filter(|x| far(at(&bent, *x, 45), at(&plain, *x, 45)) > 30).count() >= 3, "{thumb}: {:?}", (40..58).map(|x| (at(&bent, x, 45), at(&plain, x, 45))).collect::<Vec<_>>());
+            // Below the stripes there is nothing: only its light and its shadow.
+            assert!((90..110).all(|x| at(&bent, x, 70)[3] < 30), "{:?}", at(&bent, 100, 70));
+            // Half as strong, it is between.
+            assert_ne!(px(&scene(0.5, thumb)), bent);
+        }
+        // A part of it that is drawn again: the same as all of it.
+        let l = scene(1.0, false);
+        let mut at = vec![rect(100.0, 30.0, 4.0, 4.0)];
+        l.with_lenses(&mut at);
+        assert_eq!(at.len(), 2);
+        assert!(at[1].left <= 28.0 && at[1].right >= 172.0);
+        let part = l.pixels_rect(&gpu, 1.0, 26, 6, 150, 88).unwrap();
+        let whole = px(&l);
+        assert!((0..88usize).all(|y| (0..150usize).all(|x| (0..4).all(|c| part[(y * 150 + x) * 4 + c].abs_diff(whole[((y + 6) * 240 + x + 26) * 4 + c]) <= 2))));
     }
 
     #[test]

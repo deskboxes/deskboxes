@@ -180,8 +180,13 @@ const FAINT_GLASS: f32 = 0.2;
 
 impl App {
     fn box_theme(&self, b: &BoxModel) -> Theme {
+        self.theme_on(b, self.box_is_light(b))
+    }
+
+    /// The same where it is `light` now, as on the way from one tab to another.
+    fn theme_on(&self, b: &BoxModel, light: bool) -> Theme {
         // (Selected, its outline, pointed at.)
-        if self.box_is_light(b) {
+        if light {
             let grays = [rgba(0, 0, 0, 0.09), rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.05)];
             let text = if self.light_letters(b) { rgba(255, 255, 255, 1.0) } else { rgba(0, 0, 0, 0.9) };
             Theme { text, mark: self.mark_for(grays, Some(b)) }
@@ -592,6 +597,7 @@ impl App {
         self.step_privacy(t);
         self.step_search_change();
         self.step_blend(t);
+        self.lens_step();
         self.update_highlights(t);
         self.widgets_before_frame();
         self.undo_bar_step();
@@ -2154,7 +2160,7 @@ impl App {
         if header_layer {
             r::push_layer(dc, header_bounds, hdr_a)?;
         }
-        let th = self.box_theme(b);
+        let th = if previous.is_some() && liquid { self.theme_on(b, light) } else { self.box_theme(b) };
         let preferred = st.title_color.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(th.text);
         let lettering = |fg: Color, bg: Color, floor| {
             if light_titles {
@@ -2197,7 +2203,9 @@ impl App {
         };
         let lifted = matches!(self.drag, Drag::None) || matches!(self.drag, Drag::Tab { cur, .. } if self.tab_in_title(b, cur));
         // On glass: the channel, and the pill of the open one. (While its name is typed, the field is that.)
-        let pill = if glass_tabs { self.glass_pill(b, &hl.tabs, glass_t) } else { None };
+        let (pill, lift) = if glass_tabs { self.glass_pill(b, &hl.tabs).unzip() } else { (None, None) };
+        // (On its way into the wallpaper the title is on a layer, where nothing can be bent.)
+        let lift = lift.filter(|_| moving.is_none()).unwrap_or(0.0) * bk;
         let selected = |i| if i == b.active_tab { glass_t } else if i == self.tab_from { 1.0 - glass_t } else { 0.0 };
         // Color belongs to a tab, even as the clear selection glides over it.
         // A page already carries its own color until the box rolls up.
@@ -2220,7 +2228,7 @@ impl App {
             }
         }
         if let Some(at) = pill.filter(|_| editing != Some(b.active_tab)) {
-            self.glass_rest(dc, at, light, bk)?;
+            self.glass_rest(dc, at, light, bk * (1.0 - lift))?;
         }
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
@@ -2352,6 +2360,9 @@ impl App {
                     r::pop_clip(dc);
                 }
             }
+        }
+        if let Some(at) = pill.filter(|_| editing != Some(b.active_tab)) {
+            dc.lens(&self.gpu, rf(at), at.h / 2.0, r::LensLook { lift, thumb: false, light })?;
         }
         if editing.is_some() {
             self.paint_title_field(dc, light)?;
