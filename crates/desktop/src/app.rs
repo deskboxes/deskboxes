@@ -855,6 +855,8 @@ pub struct App {
     /// Boxes' own views: icons at other sizes, type names, Details texts.
     pub views: crate::views::ViewState,
     pub label_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    /// The same in Glass boxes, if their font is there.
+    pub label_tf_glass: Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
     pub title_tf: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub title_tf_bold: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     pub font: (String, f32),
@@ -1790,11 +1792,13 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let grid = Grid::new(work, cell_px.0 as f32 / scale, cell_px.1 as f32 / scale);
     let font = icon_title_font();
     let label_tf = gpu.text_format(&font.0, font.1, false).expect("text format");
+    // (In Glass boxes the names are in the font of their titles, a little stronger: they have less of a shadow there.)
+    let label_tf_glass = crate::widgets::gfx::glass_fonts().then(|| gpu.text_format_weight("SF Pro Text", font.1, 500).ok()).flatten();
     // Explorer's label lines are 1.25 em apart (15 px for the 12 px default font).
-    unsafe {
+    for tf in [Some(&label_tf), label_tf_glass.as_ref()].into_iter().flatten() {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_SPACING_METHOD_UNIFORM;
         let sp = (font.1 * 1.25 * scale).round() / scale;
-        let _ = label_tf.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, sp, sp * 0.8);
+        let _ = unsafe { tf.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, sp, sp * 0.8) };
     }
     set_look_metrics(&settings);
     let title_fam = if settings.look.title_font.is_empty() { font.0.clone() } else { settings.look.title_font.clone() };
@@ -1951,6 +1955,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         shadow_queued: Default::default(),
         views: Default::default(),
         label_tf,
+        label_tf_glass,
         title_tf,
         title_tf_bold,
         font,
@@ -3093,7 +3098,7 @@ impl App {
 
     /// Icon rect and label rect of an item in a cell (of a box with metrics `m`).
     pub fn item_parts(&self, key: &ItemKey, cell: Rect, full: bool, m: &crate::views::Metrics) -> (Rect, Rect) {
-        self.item_parts_with(cell, m, || self.label_height(key, cell.w - 4.0, full))
+        self.item_parts_with(cell, m, || self.label_height(key, cell.w - 4.0, full, m.glass))
     }
 
     /// The same, `height` being its name's under the icon (not asked for in the row views).
@@ -3111,8 +3116,8 @@ impl App {
         (icon, Rect::new(cell.x + 2.0, icon.bottom() + 3.0, lw, height()))
     }
 
-    pub fn label_height(&self, key: &ItemKey, w: f32, full: bool) -> f32 {
-        self.height_of(self.labels.get(&(key.clone(), full, w as i32)), full)
+    pub fn label_height(&self, key: &ItemKey, w: f32, full: bool, glass: bool) -> f32 {
+        self.height_of(self.labels.get(&App::lkey(key, w, full, crate::views::Line { row: false, glass })), full)
     }
 
     /// The height of a name under its icon (`l` None: not laid out yet).
@@ -3121,21 +3126,21 @@ impl App {
     }
 
     /// The name's layout as `label_spec` says (a row view's one line, or under the icon).
-    pub fn label_for(&mut self, key: &ItemKey, w: f32, full: bool, row: bool) -> Option<TextLayout> {
-        if row {
-            self.row_label(key, w)
+    pub fn label_for(&mut self, key: &ItemKey, w: f32, full: bool, line: crate::views::Line) -> Option<TextLayout> {
+        if line.row {
+            self.row_label(key, w, line)
         } else {
-            self.label_layout(key, w, full)
+            self.label_layout(key, w, full, line)
         }
     }
 
-    pub fn label_layout(&mut self, key: &ItemKey, w: f32, full: bool) -> Option<TextLayout> {
-        let k = (key.clone(), full, w as i32);
+    pub fn label_layout(&mut self, key: &ItemKey, w: f32, full: bool, line: crate::views::Line) -> Option<TextLayout> {
+        let k = App::lkey(key, w, full, line);
         if let Some(l) = self.labels.get(&k) {
             return Some(l.l.clone());
         }
         let text = self.items.get(key)?.display_name.clone();
-        let l = self.gpu.label(&self.label_tf, &text, w, self.line_h, if full { 0 } else { 2 }, true).ok()?;
+        let l = self.gpu.label(self.name_tf(line), &text, w, self.line_h, if full { 0 } else { 2 }, true).ok()?;
         self.remember_label(k, l.clone());
         Some(l)
     }

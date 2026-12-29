@@ -174,6 +174,8 @@ const MANY_ITEMS: usize = 48;
 
 /// How much of a shadow there is under light letters on a box, of the one they have on the wallpaper.
 const FAINT: f32 = 0.4;
+/// The same on glass.
+const FAINT_GLASS: f32 = 0.2;
 
 impl App {
     fn box_theme(&self, b: &BoxModel) -> Theme {
@@ -445,8 +447,8 @@ impl App {
             }
         }
         let _ = self.label_for(k, w, full, row);
-        if !row && full {
-            let _ = self.label_layout(k, w, false);
+        if !row.row && full {
+            let _ = self.label_layout(k, w, false, row);
         }
         if !shadows {
             return;
@@ -1539,7 +1541,7 @@ impl App {
             (name, Color { a: name.a * shade.a * opacity, ..shade })
         } else {
             // (On a box: faint. All of it is for the wallpaper, as Explorer's own.)
-            (th.text, rgba(0, 0, 0, opacity * if on_wall { 1.0 } else { FAINT }))
+            (th.text, rgba(0, 0, 0, opacity * if on_wall { 1.0 } else if m.glass { FAINT_GLASS } else { FAINT }))
         };
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {

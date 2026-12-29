@@ -47,6 +47,17 @@ pub struct Metrics {
     /// Icon size in DIPs, and in pixels (the bitmap wanted).
     pub icon: f32,
     pub px: u32,
+    /// Its names are in the font of the style Glass.
+    pub glass: bool,
+}
+
+/// How a name is laid out.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Line {
+    /// On one line, from the left.
+    pub row: bool,
+    /// In the font of the style Glass.
+    pub glass: bool,
 }
 
 impl Metrics {
@@ -93,7 +104,7 @@ pub struct ViewState {
     texts: RefCell<HashMap<(ItemKey, u8), String>>,
     /// Those texts (and Details' column names) laid out: (text, width, lines) -> the layout, made
     /// once instead of on every paint (a wide Details box laid out three per row per frame).
-    layouts: RefCell<HashMap<(String, i32, u32), TextLayout>>,
+    layouts: RefCell<HashMap<(String, i32, u32, bool), TextLayout>>,
     /// Ctrl+wheel over a box: the turn not used yet (a notch is 120; touchpads send less).
     pub wheel: i32,
     // Temporary, only between the first and last thumbnail batches of a scan.
@@ -155,7 +166,8 @@ impl App {
 
     /// The cells, view and icon size of box `b` (None: the desktop's grid).
     pub fn metrics(&self, b: Option<&BoxModel>) -> Metrics {
-        let desk = Metrics { view: View::Icons, cell_w: self.grid.cell_w, cell_h: self.grid.cell_h, icon: self.icon_dip, px: self.icon_px };
+        let glass = self.label_tf_glass.is_some() && b.is_some_and(|b| b.style.surface() == deskboxes_core::model::Surface::Liquid);
+        let desk = Metrics { view: View::Icons, cell_w: self.grid.cell_w, cell_h: self.grid.cell_h, icon: self.icon_dip, px: self.icon_px, glass };
         let Some(b) = b else { return desk };
         let avail = (b.rect.w - 2.0 * PAD).max(40.0);
         let px = |dip: f32| (dip * self.scale).round().max(1.0) as u32;
@@ -165,22 +177,22 @@ impl App {
                 let icon = b.icon_size as f32;
                 // Explorer's spacing (75 × 100 DIPs around a 48 DIP icon): the name keeps its two
                 // lines and room to the sides grows with the icon.
-                Metrics { view: View::Icons, cell_w: (icon + 28.0).max(self.grid.cell_w), cell_h: icon + 20.0 + 2.0 * self.line_h, icon, px: px(icon) }
+                Metrics { view: View::Icons, cell_w: (icon + 28.0).max(self.grid.cell_w), cell_h: icon + 20.0 + 2.0 * self.line_h, icon, px: px(icon), glass }
             }
             View::List => {
                 let cols = (avail / LIST_COL).floor().max(1.0);
-                Metrics { view: View::List, cell_w: (avail / cols).floor(), cell_h: ROW_H, icon: 16.0, px: px(16.0) }
+                Metrics { view: View::List, cell_w: (avail / cols).floor(), cell_h: ROW_H, icon: 16.0, px: px(16.0), glass }
             }
-            View::Details => Metrics { view: View::Details, cell_w: avail.floor(), cell_h: ROW_H, icon: 16.0, px: px(16.0) },
+            View::Details => Metrics { view: View::Details, cell_w: avail.floor(), cell_h: ROW_H, icon: 16.0, px: px(16.0), glass },
             View::Tiles => {
                 let cols = (avail / TILE_COL).floor().max(1.0);
-                Metrics { view: View::Tiles, cell_w: (avail / cols).floor(), cell_h: TILE_H, icon: 48.0, px: px(48.0) }
+                Metrics { view: View::Tiles, cell_w: (avail / cols).floor(), cell_h: TILE_H, icon: 48.0, px: px(48.0), glass }
             }
             View::Covers => {
                 // Columns of covers spread over the box's width (as Tiles fill it).
                 let (cw, ch) = crate::covers::cell_size(self.line_h);
                 let cols = (avail / cw).floor().max(1.0);
-                Metrics { view: View::Covers, cell_w: (avail / cols).floor().max(cw), cell_h: ch, icon: 48.0, px: px(48.0) }
+                Metrics { view: View::Covers, cell_w: (avail / cols).floor().max(cw), cell_h: ch, icon: 48.0, px: px(48.0), glass }
             }
         }
     }
@@ -204,28 +216,35 @@ impl App {
     }
 
     /// The name's layout key: width, whole name (two lines else), one line to the right.
-    pub fn label_spec(&self, k: &ItemKey, cell: Rect, m: &Metrics) -> (f32, bool, bool) {
+    pub fn label_spec(&self, k: &ItemKey, cell: Rect, m: &Metrics) -> (f32, bool, Line) {
         if m.row() {
             let (_, l) = self.row_parts(cell, m);
-            (l.w, false, true)
+            (l.w, false, Line { row: true, glass: m.glass })
         } else {
-            (cell.w - 4.0, self.is_full_label(k), false)
+            (cell.w - 4.0, self.is_full_label(k), Line { row: false, glass: m.glass })
         }
     }
 
-    /// Key of a label in `labels` / `label_bmps`: a one-line name (row views) has a negative width.
-    pub fn lkey(k: &ItemKey, w: f32, full: bool, row: bool) -> (ItemKey, bool, i32) {
-        (k.clone(), full, if row { -(w as i32) - 1 } else { w as i32 })
+    /// Key of a label in `labels` / `label_bmps`: a one-line name (row views) has a negative width, one in the font of
+    /// the style Glass a width no cell has.
+    pub fn lkey(k: &ItemKey, w: f32, full: bool, line: Line) -> (ItemKey, bool, i32) {
+        let w = w as i32 + if line.glass { 1 << 20 } else { 0 };
+        (k.clone(), full, if line.row { -w - 1 } else { w })
+    }
+
+    /// The font of names laid out like that.
+    pub fn name_tf(&self, line: Line) -> &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat {
+        self.label_tf_glass.as_ref().filter(|_| line.glass).unwrap_or(&self.label_tf)
     }
 
     /// A one-line name, left-aligned and cut with an ellipsis (List, Details, Tiles).
-    pub fn row_label(&mut self, key: &ItemKey, w: f32) -> Option<TextLayout> {
-        let k = Self::lkey(key, w, false, true);
+    pub fn row_label(&mut self, key: &ItemKey, w: f32, line: Line) -> Option<TextLayout> {
+        let k = Self::lkey(key, w, false, line);
         if let Some(l) = self.labels.get(&k) {
             return Some(l.l.clone());
         }
         let text = self.items.get(key)?.display_name.clone();
-        let l = self.gpu.label(&self.label_tf, &text, w, self.line_h, 1, false).ok()?;
+        let l = self.gpu.label(self.name_tf(line), &text, w, self.line_h, 1, false).ok()?;
         self.remember_label(k, l.clone());
         Some(l)
     }
@@ -521,16 +540,16 @@ fn rf(x: Rect) -> deskboxes_render::RectF {
 }
 
 impl App {
-    fn text_at(&self, dc: &deskboxes_render::Dc, text: &str, x: f32, y: f32, w: f32, lines: u32, right: bool, c: deskboxes_render::Color, shadow: Option<deskboxes_render::Color>) -> deskboxes_render::R<()> {
+    fn text_at(&self, dc: &deskboxes_render::Dc, text: &str, x: f32, y: f32, w: f32, (lines, glass): (u32, bool), right: bool, c: deskboxes_render::Color, shadow: Option<deskboxes_render::Color>) -> deskboxes_render::R<()> {
         if text.is_empty() || w < 8.0 {
             return Ok(());
         }
-        let key = (text.to_string(), (w * 4.0) as i32, lines);
+        let key = (text.to_string(), (w * 4.0) as i32, lines, glass);
         let kept = self.views.layouts.borrow().get(&key).cloned();
         let l = match kept {
             Some(l) => l,
             None => {
-                let l = self.gpu.label(&self.label_tf, text, w, self.line_h, lines, false)?;
+                let l = self.gpu.label(self.name_tf(Line { row: true, glass }), text, w, self.line_h, lines, false)?;
                 let mut m = self.views.layouts.borrow_mut();
                 if m.len() >= 4000 {
                     m.clear();
@@ -554,17 +573,17 @@ impl App {
             return Ok(());
         }
         if m.view == View::Tiles {
-            return self.text_at(dc, &self.item_text(k, 3), label.x, label.y + self.line_h, label.w, 2, false, c, shadow);
+            return self.text_at(dc, &self.item_text(k, 3), label.x, label.y + self.line_h, label.w, (2, m.glass), false, c, shadow);
         }
         let cols = details_cols(cell.w);
         if let Some(x) = cols.date {
-            self.text_at(dc, &self.item_text(k, 0), cell.x + x, label.y, COL_DATE - 10.0, 1, false, c, shadow)?;
+            self.text_at(dc, &self.item_text(k, 0), cell.x + x, label.y, COL_DATE - 10.0, (1, m.glass), false, c, shadow)?;
         }
         if let Some(x) = cols.kind {
-            self.text_at(dc, &self.item_text(k, 1), cell.x + x, label.y, COL_TYPE - 10.0, 1, false, c, shadow)?;
+            self.text_at(dc, &self.item_text(k, 1), cell.x + x, label.y, COL_TYPE - 10.0, (1, m.glass), false, c, shadow)?;
         }
         if let Some(x) = cols.size {
-            self.text_at(dc, &self.item_text(k, 2), cell.x + x, label.y, COL_SIZE - 10.0, 1, true, c, shadow)?;
+            self.text_at(dc, &self.item_text(k, 2), cell.x + x, label.y, COL_SIZE - 10.0, (1, m.glass), true, c, shadow)?;
         }
         Ok(())
     }
@@ -578,15 +597,15 @@ impl App {
         let ty = y + (DETAILS_HEAD - self.line_h) / 2.0 - 1.0;
         let cols = details_cols(m.cell_w);
         let l = self.lang;
-        self.text_at(dc, t(l, S::ColName), x0 + 28.0, ty, cols.name_w, 1, false, c, None)?;
+        self.text_at(dc, t(l, S::ColName), x0 + 28.0, ty, cols.name_w, (1, m.glass), false, c, None)?;
         if let Some(x) = cols.date {
-            self.text_at(dc, t(l, S::ColModified), x0 + x, ty, COL_DATE - 10.0, 1, false, c, None)?;
+            self.text_at(dc, t(l, S::ColModified), x0 + x, ty, COL_DATE - 10.0, (1, m.glass), false, c, None)?;
         }
         if let Some(x) = cols.kind {
-            self.text_at(dc, t(l, S::ColType), x0 + x, ty, COL_TYPE - 10.0, 1, false, c, None)?;
+            self.text_at(dc, t(l, S::ColType), x0 + x, ty, COL_TYPE - 10.0, (1, m.glass), false, c, None)?;
         }
         if let Some(x) = cols.size {
-            self.text_at(dc, t(l, S::ColSize), x0 + x, ty, COL_SIZE - 10.0, 1, true, c, None)?;
+            self.text_at(dc, t(l, S::ColSize), x0 + x, ty, COL_SIZE - 10.0, (1, m.glass), true, c, None)?;
         }
         let sep = deskboxes_render::Color { a: text.a * 0.14 * a, ..text };
         deskboxes_render::fill_rect(dc, rf(Rect::new(b.rect.x + 8.0, y + DETAILS_HEAD - 1.0, b.rect.w - 16.0, 1.0)), sep)
