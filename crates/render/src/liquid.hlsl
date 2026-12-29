@@ -1,7 +1,7 @@
 // Glass (docs/ARCHITECTURE.md section 10; `liquid.rs` works out the numbers). Compiled into the
 // .cso files beside it by `cargo run -p deskboxes-render --example liquid_lab -- compile`.
 //
-// The order of the steps and the shapes of the curves are those of Apple's `glassBackground` filter as
+// The order of the steps and the shapes of the curves are those of the `glassBackground` filter as
 // rebuilt in IPR (ktiays, MIT license, THIRD_PARTY_NOTICES.md); the tone of the face and the light that
 // bleeds in were fitted again to 130 colors photographed on iOS 27.
 //
@@ -101,7 +101,7 @@ float3 behind(float2 p, float sigma) {
 
 // ---- The shape ----
 
-// Corners that begin early and turn slowly, as Apple's do.
+// Corners that begin early and turn slowly.
 static const float EARLY = 1.51639;
 
 float2 length_and_dir(float2 q, out float2 n) {
@@ -148,7 +148,7 @@ float bent(float depth, float far, float over) {
     return far * (1 - sqrt(max(0, u * (2 - u))));
 }
 
-// At the very edge much of the picture is pressed into one pixel: how much there is to blur. (Apple does not, on
+// At the very edge much of the picture is pressed into one pixel: how much there is to blur. (The reference does not, on
 // screens where nobody sees single pixels: three to a DIP.)
 float pressed_at(float depth, float in_) {
     if (bend.y <= 0 || in_ == 0) return 0;
@@ -181,7 +181,7 @@ float blur_at(float d) {
 
 // ---- The glass ----
 
-// What is behind, as sharp as Apple shows it: a picture half as fine as an iPhone's screen, spread out again.
+// What is behind, a picture half as fine as the screen, spread out again.
 // (On a screen as fine as that, texel for texel. Else what that comes to.)
 float3 crisp(float2 p, float pressed) {
     float3 c = behind(p, sqrt(0.111 + pressed * pressed));
@@ -248,7 +248,7 @@ float lobe(float depth, float high, float spread, float along, bool hard, float 
     return v / max((1 - v) * bias + 1, 1e-4);
 }
 
-// (Light from above and from below: Apple's since iOS 27.)
+// (Light from above and from below.)
 float shining(float d, float2 n) {
     if (shine.z <= 0) return 0;
     float along = abs(n.y);

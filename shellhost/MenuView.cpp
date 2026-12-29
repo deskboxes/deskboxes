@@ -1957,7 +1957,7 @@ namespace dbx
         v.glass->Drop(0);
     }
 
-    // What is still on the screen of a closed menu fades out, as macOS' do: gone after 0.2 s, more than half of that
+    // What is still on the screen of a closed menu fades out: gone after 0.2 s, more than half of that
     // in the first 0.05. A chosen row blinks before that. Clicks go through it. All of this is only to be seen: what was
     // chosen is done already. `then`: it is gone. False: it can't fade.
     static bool FadeGlass(std::shared_ptr<View> const& v, std::function<void()> then)

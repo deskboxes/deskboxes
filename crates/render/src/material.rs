@@ -2,7 +2,7 @@
 //! MIT license: `MicaController`, `SystemBackdropBrushFactory`, `AcrylicBrush`). What is behind is
 //! blurred, given the brightness of the tint, then its color; Acrylic has a little noise on top.
 //! Where the compositor can be had it makes them (`glass.rs`); else a copy of the wallpaper goes through the same steps here (`Gpu::material_copy`).
-//! Glass is Apple's (`liquid.rs`).
+//! Glass is ours (`liquid.rs`).
 
 use super::*;
 

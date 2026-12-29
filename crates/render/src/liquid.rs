@@ -1,8 +1,8 @@
-//! Glass, as Apple's systems have it since iOS 27: what is behind is blurred, bent at the
+//! Glass: what is behind is blurred, bent at the
 //! edge as by a thick lens, given a tone that keeps things on it readable, and lit from above and
 //! below. A slider goes from clear to frosted as the one in iOS' Settings.
 //!
-//! The numbers (`Recipe`) are those Apple's own glass is drawn with, as other people read them out of
+//! The numbers (`Recipe`) are those of the reference pictures, as other people read them out of
 //! iOS 27: UiUi (ktiays) by size and slider, liquid_glass_widgets (Sebastian Degenaar) and
 //! liquid_prism (rehmatsg) for the checks; all MIT license, THIRD_PARTY_NOTICES.md. The steps are in
 //! `liquid.hlsl`. `tools/checks/liquid.py` compares pictures of it with photographs of iOS' glass.
@@ -47,7 +47,7 @@ pub struct Recipe {
     tint: ([[f32; 4]; 3], f32),
     /// How far red and blue come apart at the edge of a lens (DIPs).
     split: f32,
-    /// Corners that begin early and turn slowly, as Apple's; else arcs, as Windows'.
+    /// Corners that begin early and turn slowly; else arcs, as Windows'.
     pub early: bool,
 }
 
@@ -139,7 +139,7 @@ impl Recipe {
         }
     }
 
-    /// Apple's regular glass, `short` DIPs on its shorter side.
+    /// Regular glass, `short` DIPs on its shorter side.
     pub fn regular(short: f32, light: bool, amount: f32) -> Recipe {
         let m = short.max(1.0);
         // Small things (buttons) and large ones (cards, menus) differ; between them it goes from one to the other.
@@ -185,11 +185,11 @@ impl Recipe {
         }
     }
 
-    /// Apple's clear glass, the same on light and dark: hardly any tone, the edge bends more.
+    /// Clear glass, the same on light and dark: hardly any tone, the edge bends more.
     pub fn clear(short: f32, amount: f32) -> Recipe {
         let m = short.max(1.0);
         let a = amount.clamp(0.0, 1.0);
-        // (Beyond the middle a wide blur fades in: with Apple's slider only, not with ours.)
+        // (Beyond the middle a wide blur fades in: with the slider of the reference only, not with ours.)
         let (veil, wide) = ((2.0 * a).min(1.0), slid(0.0, 0.0, 1.0, a));
         Recipe {
             inner: (-(0.65 * m).min(60.0), (0.36 * m).min(20.0)),
@@ -789,7 +789,7 @@ mod tests {
     /// What is behind, light glass, dark glass.
     type Seen = ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8));
     /// Large pieces of iOS 27's own glass over plain colors (simulator, captures of flutter_liquid_glass),
-    /// at two places of Apple's slider.
+    /// at two places of the reference's slider.
     const SEEN: &[(f32, &[Seen])] = &[
         (0.5, &[
             ((239, 68, 68), (255, 155, 155), (244, 68, 68)), ((234, 179, 8), (255, 226, 56), (173, 128, 0)), ((34, 197, 94), (96, 255, 155), (17, 161, 70)),
@@ -816,7 +816,7 @@ mod tests {
                 }
             }
         }
-        // Clear glass: the same on light and dark, wherever Apple's slider is.
+        // Clear glass: the same on light and dark, wherever the slider is.
         for (behind, want) in [((239, 68, 68), (255, 93, 93)), ((34, 197, 94), (52, 224, 115)), ((0, 0, 0), (32, 32, 32)), ((153, 153, 153), (178, 178, 178))] {
             let c = Recipe::new(150.0, true, 0.0).tone(rgba(behind.0, behind.1, behind.2, 1.0));
             assert!([(c.r, want.0), (c.g, want.1), (c.b, want.2)].iter().all(|(h, w): &(f32, u8)| (h * 255.0 - f32::from(*w)).abs() <= 1.0), "{behind:?}: {c:?}");

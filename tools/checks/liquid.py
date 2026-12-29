@@ -1,4 +1,4 @@
-"""Our glass beside Apple's: the same scenes, pixel by pixel.
+"""Our glass beside the reference pictures: the same scenes, pixel by pixel.
 
     cargo build -p deskboxes-render --example liquid_lab
     python tools/checks/liquid.py <folder> [scene ...]
@@ -6,7 +6,7 @@
 `folder`: `packages/liquid_glass_renderer/example/tool/apple_match` of github.com/whynotmake-it/flutter_liquid_glass, with
 its pictures of iOS 27 (scenes/, references/; they are not ours and never go into this repository). Draws each scene with our shader at each position
 of the slider and prints how far a pixel is off, of 255, on average: inside, where the edge bends what is behind it,
-and on the line of light around it. Pictures side by side, Apple's first, in %TEMP%\\deskboxes-liquid.
+and on the line of light around it. Pictures side by side, the reference first, in %TEMP%\\deskboxes-liquid.
 
 When it was made: inside 0.1-0.9, bent 0.4-1.5, rim 0.8-2.7."""
 import json
@@ -56,19 +56,19 @@ def main():
             bg = OUT / f"{name}_{probe['id']}.bgra"
             bg.write_bytes(behind(probe["background"]).convert("RGBA").tobytes("raw", "BGRA"))
             for at in ("000", "025", "050", "075", "100"):
-                apple = folder / f"references/ios27-iphone17pro-reduce-motion-off/slider-{at}/{name}/{probe['id']}.png"
-                if apple.exists():
+                ref = folder / f"references/ios27-iphone17pro-reduce-motion-off/slider-{at}/{name}/{probe['id']}.png"
+                if ref.exists():
                     ours = OUT / f"{name}_{at}_{probe['id']}.bgra"
                     jobs.append((bg, W * K, H * K, K, x, y, w, h, shape["cornerRadius"], kind, int(at) / 100, ours, "early" if shape["kind"] == "roundedSuperellipse" else "", ""))
-                    pairs.append((at, probe["id"], ours, apple))
+                    pairs.append((at, probe["id"], ours, ref))
         if not jobs:
             print(f"{name}: no pictures of it")
             continue
         (OUT / "jobs.txt").write_text("\n".join("\t".join(map(str, j)) for j in jobs))
         subprocess.run([LAB, "render", OUT / "jobs.txt"], check=True, capture_output=True)
         got, sheet = {}, []
-        for at, probe, ours, apple in pairs:
-            a = Image.open(apple).convert("RGB").crop(box)
+        for at, probe, ours, ref in pairs:
+            a = Image.open(ref).convert("RGB").crop(box)
             o = Image.frombytes("RGBA", (W * K, H * K), ours.read_bytes(), "raw", "BGRA").convert("RGB").crop(box)
             off = np.abs(np.asarray(o).astype(float) - np.asarray(a).astype(float)).mean(2)
             py, px = np.mgrid[0 : off.shape[0], 0 : off.shape[1]]

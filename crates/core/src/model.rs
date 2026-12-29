@@ -2019,7 +2019,7 @@ impl Default for LookSettings {
     }
 }
 
-/// What a box's or a widget's glass is made of: one of Windows' two materials, Apple's Glass,
+/// What a box's or a widget's glass is made of: one of Windows' two materials, Glass,
 /// or the user's own transparency and blur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
