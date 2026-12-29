@@ -190,7 +190,7 @@ impl App {
         self.revealed = if r.on() { self.layout.boxes.iter().map(|b| b.id).collect() } else { vec![] };
         for b in &self.layout.boxes {
             let open = if !self.rolls_up(b) || self.revealed.contains(&b.id) { 1.0 } else { 0.0 };
-            self.open_t.insert(b.id, open);
+            self.open_t.insert(b.id, crate::pace::Spring::resting(open));
         }
         self.sel = Selection::default();
         let query = r.of(&["", "", "a", "zzzz"]);
@@ -227,7 +227,7 @@ impl App {
     fn rolled(&mut self) {
         let open: Vec<(u32, bool)> = self.layout.boxes.iter().map(|b| (b.id, self.want_open(b))).collect();
         for (id, o) in open {
-            self.open_t.insert(id, if o { 1.0 } else { 0.0 });
+            self.open_t.insert(id, crate::pace::Spring::resting(if o { 1.0 } else { 0.0 }));
         }
     }
 
@@ -1067,7 +1067,7 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(120));
             let open: Vec<u32> = s.layout.boxes.iter().map(|b| b.id).collect();
             for id in open {
-                s.open_t.insert(id, 1.0);
+                s.open_t.insert(id, crate::pace::Spring::resting(1.0));
             }
             // (What is made on the way, shadows and texts, cannot be made into a picture: then again.)
             for _ in 0..8 {

@@ -174,7 +174,8 @@ impl App {
                 self.settings.select.anim = "none".into();
             }
             if let Some(t) = f["open"].as_f64() {
-                self.open_t.insert(201, t as f32);
+                let t = t as f32;
+                self.open_t.insert(201, crate::pace::Spring::resting(t * t * (3.0 - 2.0 * t)));
             }
             self.ensure_backdrops();
             let query = f["query"].as_str().unwrap_or("");

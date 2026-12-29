@@ -358,10 +358,11 @@ fn chroma(m: &[[f32; 4]; 3]) -> f32 {
 }
 
 /// How far a picture of glass made of `old` can be made one of `now` (0 to 1). One can hardly see through a dark or
-/// colorful tab: the little that is left of the wallpaper would be made four times as strong, and its rounding with it.
+/// colorful tab: the little that is left of the wallpaper would be made much stronger, and its rounding with it.
 pub(crate) fn sure(old: Material, now: Material) -> f32 {
     let (Some((_, old)), Some((_, now))) = (old.live(0.0), now.live(0.0)) else { return 1.0 };
-    let k = ((chroma(&now) / chroma(&old).max(0.001) - 1.25) / 1.25).clamp(0.0, 1.0);
+    // (Twice as strong still looks right, six times as strong is noise.)
+    let k = ((chroma(&now) / chroma(&old).max(0.001) - 2.0) / 4.0).clamp(0.0, 1.0);
     1.0 - k * k * (3.0 - 2.0 * k)
 }
 
@@ -1086,12 +1087,17 @@ mod tests {
         let tab = |tint, clear| Material::new(Kind::Liquid, false, tint).for_box(244.0).cleared(Some(clear));
         let (green, plain) = (tab(Some((35, 107, 46)), 0.0), tab(None, 0.7));
         assert_eq!((sure(green, plain), sure(plain, green), sure(plain, plain), sure(green, green)), (0.0, 1.0, 1.0, 1.0));
-        // On the way its edge gives way to the glass under it, without a jump.
-        let mut last = 1.0;
-        for i in 0..=100 {
-            let k = sure(green, plain.fading_from(green, 1.0 - i as f32 / 100.0));
-            assert!(k <= last && last - k < 0.15, "{i}: {last} to {k}");
-            last = k;
+        // On the way its edge gives way to the glass under it, and no step of that can be seen: how much of the
+        // wallpaper comes through by then, of 255 levels.
+        for start in [green, tab(Some((35, 107, 46)), 0.2), tab(Some((163, 42, 110)), 0.4)] {
+            let mut last = 1.0;
+            for i in 0..=100 {
+                let now = plain.fading_from(start, 1.0 - i as f32 / 100.0);
+                let k = sure(start, now);
+                let seen = (last - k) * chroma(&now.live(0.0).unwrap().1) * 255.0;
+                assert!(k <= last && seen < 4.0, "{i}: {last} to {k}, {seen} levels");
+                last = k;
+            }
         }
     }
 
