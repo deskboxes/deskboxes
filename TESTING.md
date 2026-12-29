@@ -607,6 +607,7 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
 112. Glass (Settings › Appearance › Desktop style): one click turns boxes, widgets, the search field and menus into glass, on every
      page, and Undo there or Ctrl+Z on the desktop brings back each one's own look. Then with a still and a live wallpaper,
      light and dark: **Frosting** from one end to the other changes it without a jump; the edges bend what is behind them,
-     also while a box is dragged; a tab clicked far away: the lens goes there over the names; a button held swells;
-     the search results grow out of the field. Each widget's own **Style** is another one than that of all.
+     also while a box is dragged; a tab clicked far away: the pill glides there under the names; a button held swells;
+     a full title still has room between + and the magnifier to move the box by; the field grows as it is opened, the
+     results grow out of it and go back in without a jump. Every widget in the looks clear, dark and light (**Widget colors**). Each widget's own **Style** is another one than that of all.
      Energy saver on: plain colors. `python tools\checks\options.py dark glass` tries every option in this style.

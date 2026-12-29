@@ -101,7 +101,7 @@ def main():
         step("Nothing pointed at, slow zoom", None, lambda: None, 1.0)
     finally:
         a.close()
-    # The desktop style Glass: the lens from tab to tab, a button that is pressed, the results out of the field.
+    # The desktop style Glass: the pill from tab to tab, a button that is pressed, the results out of the field.
     out.write_text("")
     glass = {"material": "Mica", "opacity": 0.22, "blur": 18.0, "color": None, "title_color": None, "tab_accent": None}
     tabs = [{"id": 31 + i, "title": n, "items": []} for i, n in enumerate(("Work", "Games", "Media", "Documents"))]
@@ -111,7 +111,7 @@ def main():
         time.sleep(3)
         a.mouse(0x200, 60, 44)
         time.sleep(0.5)
-        step("Glass, the lens to another tab", None, lambda: click(222, 44))
+        step("Glass, the pill to another tab", None, lambda: click(222, 44))
         step("Glass, a button pressed", None, lambda: click(440, 44))
         click(600, 768)
         time.sleep(0.6)
