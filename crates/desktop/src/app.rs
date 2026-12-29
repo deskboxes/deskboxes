@@ -625,10 +625,6 @@ pub struct MenuCtx {
 }
 
 /// The place left of a title button.
-fn before(r: Rect) -> Rect {
-    r.offset(-r.w, 0.0)
-}
-
 /// A context menu as asked for (`App::show_menu`'s arguments).
 #[derive(Clone, Debug)]
 pub struct MenuAsk {
@@ -3597,7 +3593,7 @@ impl App {
     fn tab_span(&self, b: &BoxModel) -> (f32, f32) {
         let (h, k) = (header_of(b), self.tab_joined(b));
         if self.glass_tabs(b) {
-            let tab = crate::glasstabs::TAB_H.min(h - 6.0);
+            let tab = title_btn(b).0 - 2.0 * crate::glasstabs::INSET;
             return ((h - tab) / 2.0, (h + tab) / 2.0);
         }
         let (rolled, open) = if h < 36.0 { (4.0, 4.0) } else { (6.0, 8.0) };
@@ -3619,14 +3615,24 @@ impl App {
         Rect::new(snap(x), snap(self.title_mid(b) - s / 2.0), s, s)
     }
 
+    /// The button to the left of `r`. (On glass each is on a circle of its own, a little apart.)
+    fn title_before(&self, b: &BoxModel, r: Rect) -> Rect {
+        r.offset(-r.w - self.title_gap(b), 0.0)
+    }
+
+    /// The room between two buttons of a box's title.
+    fn title_gap(&self, b: &BoxModel) -> f32 {
+        if self.glass_title(b) { crate::glasstabs::GAP } else { 0.0 }
+    }
+
     /// The roll-up and menu buttons in a box's title (Settings › Styles › Title-bar buttons), at its
     /// right, left of + on a box without tabs (with some, + follows the last tab).
     pub fn title_btn_rects(&self, b: &BoxModel) -> Option<[Rect; 2]> {
         if !self.title_room(b).0 {
             return None;
         }
-        let last = if b.tabs.len() > 1 { self.title_slot(b) } else { before(self.title_slot(b)) };
-        Some([before(last), last])
+        let last = if b.tabs.len() > 1 { self.title_slot(b) } else { self.title_before(b, self.title_slot(b)) };
+        Some([self.title_before(b, last), last])
     }
 
     /// Which buttons a box's title has room for, besides + and some of its name: the roll-up and menu
@@ -3634,6 +3640,7 @@ impl App {
     fn title_room(&self, b: &BoxModel) -> (bool, bool, bool) {
         const NAME: f32 = 40.0;
         let (s, side) = title_btn(b);
+        let s = s + self.title_gap(b);
         let mut free = ((self.shown_rect(b).w - TITLE_LEFT - side - NAME) / s).floor() as i32 - 1;
         let mut take = |wanted: bool, n: i32| {
             let fits = wanted && free >= n;
@@ -3653,14 +3660,14 @@ impl App {
         if self.locks(b).tabs {
             return Some(self.header_add_rect(b));
         }
-        self.title_room(b).1.then(|| before(self.title_first(b)))
+        self.title_room(b).1.then(|| self.title_before(b, self.title_first(b)))
     }
 
     /// The leftmost of the buttons at the right that are always there (or the place after them all).
     fn title_first(&self, b: &BoxModel) -> Rect {
         match self.title_btn_rects(b) {
             Some([first, _]) => first,
-            None if b.tabs.len() > 1 => { let r = self.title_slot(b); r.offset(r.w, 0.0) }
+            None if b.tabs.len() > 1 => { let r = self.title_slot(b); r.offset(r.w + self.title_gap(b), 0.0) }
             None => self.title_slot(b),
         }
     }
@@ -3669,8 +3676,8 @@ impl App {
     /// room for it: no width.
     pub fn title_search_rect(&self, b: &BoxModel) -> Rect {
         let ((_, locked, search), first) = (self.title_room(b), self.title_first(b));
-        let next = if locked { before(first) } else { first };
-        if search { before(next) } else { Rect { w: 0.0, ..next } }
+        let next = if locked { self.title_before(b, first) } else { first };
+        if search { self.title_before(b, next) } else { Rect { w: 0.0, ..next } }
     }
 
     /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
@@ -4225,13 +4232,13 @@ impl App {
         }
         let (top, bottom) = if self.line_tabs(b) { (0.0, header_of(b)) } else { self.tab_span(b) };
         let tabs = xs.iter().zip(&ws).map(|(x, w)| Rect::new(*x, r.y + top, *w, bottom - top)).collect();
-        HeaderLayout { tabs, add: self.title_square(b, end + 6.0) }
+        HeaderLayout { tabs, add: self.title_square(b, end + if self.glass_tabs(b) { crate::glasstabs::INSET + crate::glasstabs::GAP } else { 6.0 }) }
     }
 
     /// The strip the tabs of `b` are in, also while one of them is moved or they glide.
     pub fn tabs_strip(&self, b: &BoxModel) -> Rect {
         let hl = self.header_layout(b);
-        let x = self.shown_rect(b).x + TITLE_LEFT + if b.is_folder() { 28.0 } else { 0.0 };
+        let x = self.shown_rect(b).x + self.tabs_left(b) + if b.is_folder() { 28.0 } else { 0.0 };
         hl.tabs.first().map_or_else(Rect::default, |t| Rect::new(x, t.y, hl.tabs.iter().map(|t| t.w).sum(), t.h))
     }
 
@@ -4275,6 +4282,17 @@ impl App {
         self.tab_slide = Some((id, from, Instant::now()));
     }
 
+    /// How far from the box's side its tabs begin. (On glass: the channel as far as from its top.)
+    fn tabs_left(&self, b: &BoxModel) -> f32 {
+        if self.line_tabs(b) {
+            4.0
+        } else if self.glass_tabs(b) {
+            title_btn(b).1 + crate::glasstabs::INSET
+        } else {
+            TITLE_LEFT
+        }
+    }
+
     /// Where a box's tabs begin, and how wide each is (`right`: what they end before, `k`: how much
     /// of the + is there).
     fn tab_widths(&self, b: &BoxModel, r: Rect, lead: f32, right: f32, k: f32) -> (f32, Vec<f32>) {
@@ -4282,14 +4300,24 @@ impl App {
         let (_, bold, line) = self.title_fonts(b);
         let wide = |i: usize| self.gpu.label(&bold, &self.tab_label(b, i), 10_000.0, line, 1, false).map(|l| deskboxes_render::text_width(&l)).unwrap_or(60.0);
         let line_tabs = self.line_tabs(b);
-        let (left, pad) = if line_tabs { (4.0, LINE_TAB_PAD) } else { (TITLE_LEFT, TAB_PAD) };
-        let x0 = r.x + left + lead;
-        let plus = 6.0 + title_btn(b).0;
-        let room = (right - x0 - plus * k).max(0.0);
+        let glass = self.glass_tabs(b);
+        let pad = if line_tabs { LINE_TAB_PAD } else if glass { crate::glasstabs::PAD } else { TAB_PAD };
+        let x0 = r.x + self.tabs_left(b) + lead;
+        let mut room = right - x0 - (title_btn(b).0 + if glass { crate::glasstabs::GAP } else { 6.0 }) * k;
+        if glass {
+            // (It fills the title: some of that stays free between the buttons, to move the box by.)
+            room -= crate::glasstabs::INSET;
+            room -= (room - 40.0 * n as f32).clamp(0.0, crate::glasstabs::GRAB) * k;
+        }
+        let room = room.max(0.0);
         let mut ws: Vec<f32> = (0..n).map(|i| wide(i).min(180.0) + pad).collect();
         // Never let their widths push the last tabs under the buttons: equal parts that can still
         // be hit first, then the rest by the length of the names.
-        if ws.iter().sum::<f32>() > room || self.tab_fill_of(b) {
+        let widest = ws.iter().copied().fold(0.0, f32::max) - crate::glasstabs::PAD + crate::glasstabs::SNUG;
+        if glass && self.tab_fill_of(b) && widest * n as f32 <= room {
+            // (All as wide as each other, as long as every name fits.)
+            ws.fill(room / n as f32);
+        } else if ws.iter().sum::<f32>() > room || self.tab_fill_of(b) {
             fit_tab_widths(&mut ws, room);
         }
         // A tab just added grows in from nothing; the others make room as it does.
@@ -4307,7 +4335,7 @@ impl App {
 
     /// Its tabs share the whole title.
     pub fn tab_fill_of(&self, b: &BoxModel) -> bool {
-        b.look.tab_fill.unwrap_or(self.settings.tabs.fill)
+        b.look.tab_fill.unwrap_or(self.settings.tabs.fills(&self.tab_style_of(b)))
     }
 
     /// The + (add a tab) button: at the right of a box's title, or after its last tab.
@@ -5951,7 +5979,7 @@ impl App {
             "styleClip": self.style_clip.is_some(),
             "app": { "autostart": Self::autostart_on(), "language": self.settings.language, "version": crate::update::version_text(), "beta": crate::update::beta(), "lockAll": self.settings.lock_all, "welcomed": self.settings.welcomed, "setupOffered": self.settings.setup_offered, "privacy": self.settings.privacy.on, "privacyMenu": self.settings.privacy.in_menu, "privacyFade": self.settings.privacy.fade, "privacyNames": self.settings.privacy.names, "privacyTitles": self.settings.privacy.titles, "privacyPlace": self.settings.privacy.place, "privacyWidgets": self.settings.privacy.widgets, "explorerMenus": self.settings.explorer_menus, "nilesoftInstalled": nilesoft::installed(), "iconCacheStep": self.icons_rebuilding },
             "rollup": { "edges": self.settings.rollup.edges, "reveal": self.settings.rollup.reveal, "doubleClick": self.settings.rollup.double_click },
-            "tabs": { "style": self.settings.tabs.style, "fill": self.settings.tabs.fill, "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
+            "tabs": { "style": self.settings.tabs.style, "fill": self.settings.tabs.fills(&self.settings.tabs.style), "hoverSwitch": self.settings.tabs.hover_switch, "combine": self.settings.tabs.combine },
             "az": { "letterBar": self.settings.az.letter_bar, "letterTags": self.settings.az.letter_tags },
             "icons": { "tint": self.settings.icons.tint, "tintStrength": self.settings.icons.tint_strength, "blend": self.settings.icons.blend, "blendStrength": self.settings.icons.blend_strength, "desktop": self.settings.icons.desktop, "blendBoxes": self.settings.icons.blend_boxes, "fullHover": self.settings.icons.full_on_hover, "fullActive": self.settings.icons.full_when_active,
                 // (On any page: what the strengths are for.)
@@ -6670,6 +6698,7 @@ impl App {
                 match k {
                     "hoverSwitch" => self.settings.tabs.hover_switch = val.as_bool().unwrap_or(false),
                     "combine" => self.settings.tabs.combine = val.as_bool().unwrap_or(true),
+                    "fill" if self.settings.tabs.style == "glass" => self.settings.tabs.fill_glass = val.as_bool().unwrap_or(true),
                     "fill" => self.settings.tabs.fill = val.as_bool().unwrap_or(false),
                     _ => self.settings.tabs.style = val.as_str().filter(|s| ["underline", "glass"].contains(s)).unwrap_or("windows").to_string(),
                 }
@@ -6683,7 +6712,7 @@ impl App {
                     self.offer_settings_undo(SettingsUndo::Looks(Box::new(self.settings.clone())));
                     self.settings.look = LookSettings::default();
                     self.settings.default_style = BoxStyle::default();
-                    (self.settings.tabs.style, self.settings.tabs.fill) = (TabSettings::default().style, false);
+                    (self.settings.tabs.style, self.settings.tabs.fill, self.settings.tabs.fill_glass) = (TabSettings::default().style, false, true);
                     self.apply_look();
                 } else {
                     let Some(p) = LOOK_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) else { return };

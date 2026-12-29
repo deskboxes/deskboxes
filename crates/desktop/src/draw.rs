@@ -1980,7 +1980,7 @@ impl App {
         // box that is rolled up (on its way: its lower edge comes down to the page).
         let joined = self.tab_joined(b);
         let tab_top = crate::app::tab_radius(b);
-        let (pill_rad, foot) = (if glass_tabs { crate::glasstabs::TAB_H / 2.0 } else { tab_top.min(6.0) }, tab_top.min(4.0) * ((joined - 0.7) / 0.3).clamp(0.0, 1.0));
+        let (pill_rad, foot) = (if glass_tabs { hl.tabs.first().map_or(0.0, |t| t.h / 2.0) } else { tab_top.min(6.0) }, tab_top.min(4.0) * ((joined - 0.7) / 0.3).clamp(0.0, 1.0));
         let shape_top = pill_rad + (tab_top - pill_rad) * joined;
         let shape_bottom = pill_rad * (1.0 - joined / 0.7).max(0.0);
         let open_tab = (n > 1 && !line_tabs && !glass_tabs && !searched_here)
@@ -2149,8 +2149,11 @@ impl App {
             _ => None,
         };
         let lifted = matches!(self.drag, Drag::None) || matches!(self.drag, Drag::Tab { cur, .. } if self.tab_in_title(b, cur));
-        // On glass: the capsule the open one is on. (While its name is typed, the field is that.)
+        // On glass: the channel, and the pill of the open one. (While its name is typed, the field is that.)
         let pill = if glass_tabs { self.glass_pill(b, &hl.tabs) } else { None };
+        if pill.is_some() {
+            self.glass_channel(dc, b, light, bk)?;
+        }
         if let Some(at) = pill.filter(|_| editing != Some(b.active_tab)) {
             self.glass_rest(dc, at, light, open_color, bk)?;
         }
@@ -2185,7 +2188,7 @@ impl App {
             // (Tabs are only a shade off the title: their letters keep the title's color as long as they can.)
             let floor = if n > 1 { 3.4 } else { 4.5 };
             // Windows' two shades of text: the open tab (and every one with a line) the full one.
-            let dim = if light_titles { 0.84 } else if light { 0.62 } else { 0.77 };
+            let dim = if light_titles { 0.84 } else if light { 0.62 } else if glass_tabs { 0.68 } else { 0.77 };
             let shade = if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
             let faded = Color { a: preferred.a * shade, ..preferred };
             let mut c = lettering(if n > 1 { crate::appearance::stronger(faded, tab_bg, floor) } else { faded }, tab_bg, floor);
@@ -2196,8 +2199,10 @@ impl App {
             }
             // A thin line between two tabs, neither open, pointed at nor colored.
             let plain = |j: usize| j != b.active_tab && pointed != Some(j) && tab_color(j).is_none();
-            if n > 1 && !line_tabs && !glass_tabs && tr.w > 8.0 && plain(i) && (i + 1 == n || plain(i + 1)) && (i + 1 < n || bt > 0.5) {
-                let div = if light { rgba(0, 0, 0, 0.059 * bk) } else { rgba(255, 255, 255, 0.082 * bk) };
+            // (On glass none at the end, and none where the pill is on its way.)
+            let shown = if glass_tabs { i + 1 < n && !dragged && pill.is_none_or(|p| tr.right() < p.x - 1.0 || tr.right() > p.right() + 1.0) } else { i + 1 < n || bt > 0.5 };
+            if n > 1 && !line_tabs && tr.w > 8.0 && plain(i) && (i + 1 == n || plain(i + 1)) && shown {
+                let div = if glass_tabs { crate::glasstabs::line(light, bk) } else if light { rgba(0, 0, 0, 0.059 * bk) } else { rgba(255, 255, 255, 0.082 * bk) };
                 let x = ((tr.right() - 1.0) * self.scale).round() / self.scale;
                 r::fill_rect(dc, rf(Rect::new(x, mid - 8.0, 1.0, 16.0)), div)?;
             }
@@ -2278,11 +2283,15 @@ impl App {
             let g = self.folder_sign_rect(b);
             let back = b.tab_in_sub(b.active_tab);
             let hv = back && self.folder_back_hover == Some(b.id) && matches!(self.drag, Drag::None);
-            if hv {
+            if hv && !glass_title {
                 r::fill_round(dc, rf(g), btn_rad, hover_fill)?;
             }
             let (glyph, a) = if back { ("\u{E72B}", if hv { 1.0 } else { 0.85 }) } else { ("\u{E8B7}", 0.6) };
-            self.title_glyph(dc, glyph, g, glyph_color(a))?;
+            if glass_title && back {
+                self.glass_button(dc, g, light, (if hv { 1.0 } else { 0.0 }, 0.0), glyph, glyph_color(1.0))?;
+            } else {
+                self.title_glyph(dc, glyph, g, glyph_color(a))?;
+            }
         }
         let lk = self.locks(b);
         // A locked box shows a lock in its title while the pointer is on it.
@@ -2296,6 +2305,9 @@ impl App {
             let d = self.dock(b);
             let rolled = !self.want_open(b);
             let down = rolled != (d.bottom && !d.top && self.rolls_up(b));
+            if glass_title {
+                self.glass_pair(dc, btns, light, bt)?;
+            }
             for (i, g) in btns.iter().enumerate() {
                 let hv = self.title_btn_hover == Some((b.id, i as u8));
                 if hv && !glass_title {
@@ -2308,7 +2320,7 @@ impl App {
                 };
                 if glass_title {
                     let on = (if hv { 1.0 } else { 0.0 }, self.glass_pressed(b.id, Pressed::Right(i as u8)));
-                    self.glass_button(dc, *g, light, on, glyph, button(1.0))?;
+                    self.glass_sign(dc, *g, light, on, glyph, button(1.0))?;
                     continue;
                 }
                 self.title_glyph(dc, glyph, *g, button(1.0))?;

@@ -561,7 +561,7 @@ impl BoxLook {
             "titlesHover" => self.titles_hover = on(all.titles_on_hover),
             "scrollHover" => self.scroll_hover = on(all.scroll_on_hover),
             "tabStyle" => self.tab_style = word(&tabs.style),
-            "tabFill" => self.tab_fill = on(tabs.fill),
+            "tabFill" => self.tab_fill = on(tabs.fills(self.tab_style.as_deref().unwrap_or(&tabs.style))),
             "reset" => *self = BoxLook::default(),
             _ => return false,
         }
@@ -2409,14 +2409,23 @@ pub const BOX_RADIUS_MAX: f32 = 24.0;
 #[serde(default)]
 pub struct TabSettings {
     /// "windows" (as WinUI's TabView: the open tab is a part of the page) or "underline" (as its
-    /// SelectorBar: a short line under it) or "glass" (a pill on a track).
+    /// SelectorBar: a short line under it) or "glass" (a pill in a channel).
     pub style: String,
     /// The tabs share the whole title, instead of being as wide as their names.
     pub fill: bool,
+    /// As `fill`, for the style "glass": its channel goes from side to side, unless it is turned off.
+    pub fill_glass: bool,
     /// Pointing at a tab for a moment opens it.
     pub hover_switch: bool,
     /// A box dropped by its title onto another box's title becomes a tab there.
     pub combine: bool,
+}
+
+impl TabSettings {
+    /// Whether tabs in the style `style` share the whole title.
+    pub fn fills(&self, style: &str) -> bool {
+        if style == "glass" { self.fill_glass } else { self.fill }
+    }
 }
 
 impl Default for TabSettings {
@@ -2424,6 +2433,7 @@ impl Default for TabSettings {
         TabSettings {
             style: "windows".into(),
             fill: false,
+            fill_glass: true,
             hover_switch: false,
             combine: true,
         }
