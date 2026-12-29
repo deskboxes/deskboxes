@@ -264,6 +264,20 @@ namespace dbx
             Log(L"settings: %s, \"%s\" was in front; now %s", when, cls, now == hwnd ? L"they are" : left);
         }
 
+        // Whether any of a window is on the screen for somebody to see: not hidden, minimized, seen through, on
+        // another desktop, or under others.
+        bool InSight(HWND hwnd)
+        {
+            RECT r{};
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetWindowRect(hwnd, &r)) return false;
+            for (int i = 0; i < 25; i++)
+            {
+                POINT p{ r.left + (r.right - r.left) * (i % 5 * 2 + 1) / 10, r.top + (r.bottom - r.top) * (i / 5 * 2 + 1) / 10 };
+                if (HWND at = WindowFromPoint(p); at && GetAncestor(at, GA_ROOT) == hwnd) return true;
+            }
+            return false;
+        }
+
         // The window itself instead of its stand-in, if it has one (see OpenDrawn).
         void EndStandIn(HWND hwnd)
         {
@@ -10817,6 +10831,20 @@ namespace dbx
             if (GetPropW(g.hwnd, kDrawing)) RemovePropW(g.hwnd, kLeaving);
             else CloseNow(g.window);
         }
+        // Asked for while there is one already that nobody can see: a new one, which always comes to the front. (The
+        // old one was brought up to the data, and it took a second click until a window showed.)
+        std::wstring stay;
+        if (open && g.window && !GetPropW(g.hwnd, kDrawing) && GetForegroundWindow() != g.hwnd && !InSight(g.hwnd))
+        {
+            DWORD cloaked = 0;
+            DwmGetWindowAttribute(g.hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+            BYTE alpha = 255;
+            GetLayeredWindowAttributes(g.hwnd, nullptr, &alpha, nullptr);
+            Log(L"settings: the open window is not in sight (%s%s, cloaked %lu, alpha %u, %s); a new one instead", IsWindow(g.hwnd) ? L"" : L"gone, ",
+                IsWindowVisible(g.hwnd) ? L"visible" : L"hidden", cloaked, alpha, IsIconic(g.hwnd) ? L"minimized" : L"under others");
+            if (!IsFace(g.page)) stay = g.page;
+            CloseNow(g.window);
+        }
         // A refresh leaves out the fixed texts (strings, color and category names, known folders):
         // the ones had so far stay. A new table (an open, another language) is read anew.
         bool newStrings = data.HasKey(L"strings");
@@ -10898,7 +10926,7 @@ namespace dbx
         if (fresh) MakeWindow();
         if (open)
         {
-            if (fresh || IsFace(g.page)) g.page = L"home";
+            if (fresh || IsFace(g.page)) g.page = stay.empty() ? L"home" : stay;
             // Opened for a page (Sorting rules...), a face (box or widget settings, the gallery, setup)
             // or a box.
             bool boxFace = false;
