@@ -341,7 +341,9 @@ float4 seen(float2 p, float sigma) {
     sigma = sqrt(sigma * sigma + raw * shade.x * shade.x);
     float4 c = behind4(p, sigma);
     // Use the neighborhood for coverage so gaps between letters don't sparkle.
-    float4 near = behind4(p, max(sigma, bend.y * 0.4));
+    // (Wide enough for a short word: one over the edge broke it into dashes. What is nearest comes first.)
+    [branch] if (c.a < 0.999) c += behind4(p, max(sigma, bend.y * 0.4)) * saturate(1 - c.a);
+    float4 near = behind4(p, max(sigma, bend.y * 0.8));
     c += near * saturate(1 - c.a);
     return c * (smoothstep(0.06, 0.56, near.a) / max(c.a, 1e-5));
 }

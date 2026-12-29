@@ -1080,6 +1080,15 @@ mod tests {
             assert!(at(240, 3, 3) < 8, "show the compositor through the gap at {frost}");
             assert!(at(80, 10, 0) < 12, "do not repeat the previous edge at {frost}");
         }
+        // A short word over the edge is a gap that what is beside it fills. (It broke the edge into dashes.)
+        let word = gpu.covered((400.0, 240.0), 1.0, &[rect(120.0, 40.0, 22.0, 60.0)], &[g.clone()]).unwrap();
+        let look = Recipe::new(160.0, false, 0.5);
+        let was = Was { r, rad: g.rad, look, shades: vec![], captured: None };
+        gpu.liquid_edge(&desk, &word, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
+        let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
+        let px = gpu.pixels_of(&b).unwrap().2;
+        let (open, under) = (&px[(3 * 320 + 40) * 4..][..4], &px[(3 * 320 + 91) * 4..][..4]);
+        assert!(under[3] as f32 > 0.6 * open[3] as f32 && under[0] as f32 > 0.25 * open[0] as f32, "{open:?} beside, {under:?} under the word");
     }
 
     #[test]
