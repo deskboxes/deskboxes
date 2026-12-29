@@ -8,6 +8,7 @@
 
 use super::*;
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 use windows::core::{implement, GUID, HRESULT};
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -242,6 +243,20 @@ struct Pane {
     more: Vec<SpriteVisual>,
     /// Its edge, bent (`bend`).
     edge: Option<Edge>,
+    /// Where it was, and until when.
+    was: Vec<(Instant, RectF)>,
+}
+
+/// How long what was is remembered: longer than any picture of the desktop is late.
+const REMEMBERED: Duration = Duration::from_millis(500);
+
+impl Pane {
+    /// Where it was at `t`.
+    fn at_time(&self, t: Instant) -> RectF {
+        // (What is told to the compositor less than this before it draws is not in that picture yet. Tried out.)
+        let t = t.checked_sub(Duration::from_millis(4)).unwrap_or(t);
+        self.was.iter().find(|(until, _)| *until > t).map_or(self.at.r, |w| w.1)
+    }
 }
 
 /// The bent edge of a piece of Glass: a picture over it.
@@ -336,9 +351,9 @@ pub struct LiveGlass {
     /// For the edges of Glass: what makes their pictures, what is drawn over the glass (and for which frame
     /// that was), where the last ones were drawn (px).
     edges: RefCell<Option<CompositionGraphicsDevice>>,
-    covered: RefCell<Option<(u32, Covered)>>,
-    /// What was drawn over the glass in each of the last frames, and since when.
-    over: RefCell<Vec<(std::time::Instant, Vec<RectF>)>>,
+    covered: RefCell<Option<(u64, Covered)>>,
+    /// What was drawn over the glass in each of the last frames: which one, since when.
+    over: RefCell<Vec<(u32, Instant, Vec<RectF>)>>,
     pub(crate) bent: RefCell<Vec<RECT>>,
     /// (The scale and the window, in DIPs, they were placed for.)
     panes: RefCell<(f32, RectF, Vec<Pane>)>,
@@ -484,23 +499,28 @@ impl LiveGlass {
         let (scale, within, panes) = &mut *p;
         let (scale, within) = (*scale, *within);
         let mut covered = self.covered.borrow_mut();
-        // (The picture of the desktop is a moment old: it may still show the words from before, which are not to be
-        // seen bent at the edge. So what was drawn a moment ago covers it too.)
-        const OLD: std::time::Duration = std::time::Duration::from_millis(400);
         let mut last = self.over.borrow_mut();
-        let another = covered.as_ref().is_none_or(|c| c.0 != frame);
-        let gone = last.windows(2).take_while(|w| w[1].0.elapsed() > OLD).count();
-        if another || gone > 0 {
+        let flat = |panes: &[Pane], t: Option<Instant>| -> Vec<Glass> { panes.iter().filter(|p| p.at.mask.is_none()).map(|p| Glass { r: t.map_or(p.at.r, |t| p.at_time(t)), ..p.at.clone() }).collect() };
+        if last.last().is_none_or(|l| l.0 != frame) {
+            let now = Instant::now();
+            last.push((frame, now, over(&flat(panes, None))));
+            let gone = last.windows(2).take_while(|w| now.duration_since(w[1].1) > REMEMBERED).count();
             last.drain(..gone);
-            let glass: Vec<Glass> = panes.iter().filter(|p| p.at.mask.is_none()).map(|p| p.at.clone()).collect();
-            if another {
-                last.push((std::time::Instant::now(), over(&glass)));
-            }
-            let mut on_it: Vec<RectF> = last.iter().flat_map(|l| l.1.iter().copied()).collect();
-            let key = |r: &RectF| [r.left, r.top, r.right, r.bottom].map(|v| (v * 2.0).round() as i32);
-            on_it.sort_unstable_by_key(key);
-            on_it.dedup_by_key(|r| key(r));
-            *covered = Some((frame, gpu.covered(all, scale, &on_it, &glass)?));
+        }
+        // The picture is a moment old. What covers it is what was drawn then (a frame sooner or later), and the glass
+        // is where it was then.
+        const FRAME: Duration = Duration::from_millis(12);
+        let of = desk.taken;
+        let from = of.map_or(last.len() - 1, |t| last.windows(2).take_while(|w| w[1].1 + FRAME < t).count());
+        let to = of.map_or(last.len(), |t| last.iter().take_while(|l| l.1 < t + FRAME).count().max(from + 1));
+        let glass = flat(panes, of);
+        let key = glass.iter().fold(Hash::new(7).u(last[from].0 as u64).u(last[to - 1].0 as u64), |h, g| h.rect(g.r)).done();
+        if covered.as_ref().is_none_or(|c| c.0 != key) {
+            let mut on_it: Vec<RectF> = last[from..to].iter().flat_map(|l| l.2.iter().copied()).collect();
+            let px = |r: &RectF| [r.left, r.top, r.right, r.bottom].map(|v| (v * 2.0).round() as i32);
+            on_it.sort_unstable_by_key(px);
+            on_it.dedup_by_key(|r| px(r));
+            *covered = Some((key, gpu.covered(all, scale, &on_it, &glass)?));
         }
         let Some((_, covered)) = covered.as_ref() else { return Ok(vec![]) };
         let mut device = self.edges.borrow_mut();
@@ -541,7 +561,11 @@ impl LiveGlass {
             unsafe {
                 let mut off = POINT::default();
                 let to: ID3D11Texture2D = draw.BeginDraw(None, &mut off)?;
-                let made = gpu.liquid_edge(desk, covered, &p.at, &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
+                // (On its way: bent is what was under it then, as far off as it has gone since.)
+                let was = desk.taken.map_or(p.at.r, |t| p.at_time(t));
+                let same = ((was.right - was.left) - (p.at.r.right - p.at.r.left)).abs() < 0.5 && ((was.bottom - was.top) - (p.at.r.bottom - p.at.r.top)).abs() < 0.5;
+                let gone = if same { (was.left - p.at.r.left, was.top - p.at.r.top) } else { (0.0, 0.0) };
+                let made = gpu.liquid_edge(desk, covered, &p.at, gone, &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
                 draw.EndDraw()?;
                 made?;
             }
@@ -709,7 +733,7 @@ impl LiveGlass {
                 None => {
                     let (sprite, clip) = self.pane()?;
                     self.apply(&sprite, &clip, g, scale, within, true)?;
-                    let mut p = Pane { at: g.clone(), sprite, clip, more: vec![], edge: None };
+                    let mut p = Pane { at: g.clone(), sprite, clip, more: vec![], edge: None, was: vec![] };
                     self.layered(&mut p, scale)?;
                     (p, false)
                 }
@@ -751,6 +775,11 @@ impl LiveGlass {
             prune_masks |= mask_changed;
             let rebrush = made(&x.at, 1.0) != made(g, 1.0) || scale_changed || mask_changed;
             self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
+            if x.at.r != g.r {
+                let now = Instant::now();
+                x.was.retain(|w| now.duration_since(w.0) < REMEMBERED);
+                x.was.push((now, x.at.r));
+            }
             x.at = g.clone();
             self.layered(x, scale)?;
         }

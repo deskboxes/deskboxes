@@ -8,7 +8,9 @@ use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use std::time::{Duration, Instant};
 
 pub struct Watch {
     device: IDirect3DDevice,
@@ -62,6 +64,16 @@ impl Watch {
         }
         let t: ID3D11Texture2D = unsafe { f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
         let mut desk = Desk::of(gpu, &t)?;
+        // (Its time counts as `QueryPerformanceCounter` does, in tenths of a microsecond.)
+        desk.taken = f.SystemRelativeTime().ok().and_then(|t| {
+            let (mut now, mut second) = (0i64, 0i64);
+            unsafe {
+                QueryPerformanceCounter(&mut now).ok()?;
+                QueryPerformanceFrequency(&mut second).ok()?;
+            }
+            let ago = (now as i128 * 10_000_000 / second as i128 - t.Duration as i128).clamp(0, 5_000_000) as u64;
+            Instant::now().checked_sub(Duration::from_nanos(ago * 100))
+        });
         desk.frame = Some(f);
         Ok(Some(desk))
     }

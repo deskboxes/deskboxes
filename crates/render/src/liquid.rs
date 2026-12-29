@@ -616,8 +616,9 @@ impl Gpu {
 
     /// The edge of glass at `r` over a live wallpaper, into `to` from its pixel `off` on (`size` px, the first at
     /// `first` in DIPs). `desk`: a picture of the desktop's window, `size` and where the window is in it (px).
+    /// `was`: how far from here the glass was in that picture.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
+    pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, was: (f32, f32), look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
         let l = self.liquid()?;
         // The glass without what is on it, and some of what is around. (A clear one in full, one that blurs half as fine.)
         let fine = scale * if look.veil[2] < 1.0 { 1.0 } else { 0.5 };
@@ -627,10 +628,10 @@ impl Gpu {
         let have = (px(g.r.right - g.r.left), px(g.r.bottom - g.r.top));
         const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
         let t = texture(&self.dev, have, 1, FORMAT)?;
-        let seen = Behind { sharp: desk.view.clone(), soft: covered.view.clone(), size: desk.size, fine: scale, origin: (-desk.at.0 as f32 / scale, -desk.at.1 as f32 / scale), levels: 1 };
+        let seen = Behind { sharp: desk.view.clone(), soft: covered.view.clone(), size: desk.size, fine: scale, origin: (-desk.at.0 as f32 / scale - was.0, -desk.at.1 as f32 / scale - was.1), levels: 1 };
         let mut n = numbers(Some(&seen), g.r, g.rad, look, fine, at);
         let (cw, ch) = (scale * COVERED / covered.size.0 as f32, scale * COVERED / covered.size.1 as f32);
-        n.0[20] = [cw, ch, (g.r.left + g.r.right) * 0.5 * cw, (g.r.top + g.r.bottom) * 0.5 * ch];
+        n.0[20] = [cw, ch, ((g.r.left + g.r.right) * 0.5 + was.0) * cw, ((g.r.top + g.r.bottom) * 0.5 + was.1) * ch];
         l.put(&l.numbers, &n);
         l.run(&l.clean, &[Some(desk.view.clone()), Some(covered.view.clone())], &target(&self.dev, &t, 0, FORMAT)?, have);
         let b = self.behind_of(&t, have, fine, at)?;
@@ -648,6 +649,8 @@ pub struct Desk {
     pub at: (i32, i32),
     /// (Its pixels stay what they are while this is held.)
     pub(crate) frame: Option<windows::Graphics::Capture::Direct3D11CaptureFrame>,
+    /// When it was so.
+    pub(crate) taken: Option<std::time::Instant>,
 }
 
 /// How many pixels a side one of `Desk::colors` stands for.
@@ -663,7 +666,7 @@ impl Desk {
     pub(crate) fn of(gpu: &Gpu, t: &ID3D11Texture2D) -> R<Desk> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { t.GetDesc(&mut d) };
-        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0), frame: None })
+        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0), frame: None, taken: None })
     }
 
     /// It in small: width, height, BGRA, each pixel the middle of `COLORS` x `COLORS`. (Waits for the graphics card.)
