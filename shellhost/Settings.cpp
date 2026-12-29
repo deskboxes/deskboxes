@@ -228,12 +228,40 @@ namespace dbx
         constexpr const wchar_t* kLeaving = L"DeskboxesLeaving";
         constexpr const wchar_t* kDrawing = L"DeskboxesDrawing";  // unseen, its first picture not done
         constexpr const wchar_t* kStandIn = L"DeskboxesStandIn";
+        constexpr const wchar_t* kOpenedAt = L"DeskboxesOpenedAt";  // (GetTickCount)
 
         // Whether all of a window can be seen through (0) or none of it (255).
         bool SeenThrough(HWND hwnd, BYTE alpha)
         {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED);
             return SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA) != 0;
+        }
+
+        // Whether anybody clicked or typed since `since` (GetTickCount).
+        bool TouchedSince(DWORD since)
+        {
+            LASTINPUTINFO in{ sizeof(in) };
+            return GetLastInputInfo(&in) && static_cast<LONG>(in.dwTime - since) > 0;
+        }
+
+        // Puts a window that was asked for in front. Windows refuses that when another process had the last input,
+        // and it stayed behind the desktop, unseen: joined to the input of what is in front, it is allowed.
+        void ComeForward(HWND hwnd, const wchar_t* when)
+        {
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            HWND now = GetForegroundWindow();
+            if (now == hwnd) return;
+            DWORD other = now ? GetWindowThreadProcessId(now, nullptr) : 0, me = GetCurrentThreadId();
+            bool joined = other && other != me && AttachThreadInput(me, other, TRUE);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            if (joined) AttachThreadInput(me, other, FALSE);
+            wchar_t cls[64]{}, left[64]{};
+            if (now) GetClassNameW(now, cls, 64);
+            now = GetForegroundWindow();
+            if (now) GetClassNameW(now, left, 64);
+            Log(L"settings: %s, \"%s\" was in front; now %s", when, cls, now == hwnd ? L"they are" : left);
         }
 
         // The window itself instead of its stand-in, if it has one (see OpenDrawn).
@@ -284,6 +312,8 @@ namespace dbx
             if (msg == WM_TIMER && wp == kStandInTimer)
             {
                 EndStandIn(hwnd);
+                // (Something took its place meanwhile that nobody clicked on.)
+                if (!TouchedSince(static_cast<DWORD>(reinterpret_cast<UINT_PTR>(GetPropW(hwnd, kOpenedAt))))) ComeForward(hwnd, L"open for a moment");
                 return 0;
             }
             if (msg == WM_NCDESTROY)
@@ -291,6 +321,7 @@ namespace dbx
                 if (HWND standIn = static_cast<HWND>(RemovePropW(hwnd, kStandIn))) DestroyWindow(standIn);
                 RemovePropW(hwnd, kLeaving);
                 RemovePropW(hwnd, kDrawing);
+                RemovePropW(hwnd, kOpenedAt);
                 RemoveWindowSubclass(hwnd, LeaveProc, id);
             }
             return DefSubclassProc(hwnd, msg, wp, lp);
@@ -10227,7 +10258,7 @@ namespace dbx
             if (IsWindowVisible(hwnd) || !root || FAILED(DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on, sizeof(on))))
             {
                 window.Activate();
-                SetForegroundWindow(hwnd);
+                ComeForward(hwnd, L"open already");
                 return;
             }
             struct Wait
@@ -10253,7 +10284,8 @@ namespace dbx
                     return;
                 }
                 window.Activate();
-                SetForegroundWindow(hwnd);
+                ComeForward(hwnd, L"opening");
+                SetPropW(hwnd, kOpenedAt, reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(GetTickCount())));
                 HWND s = MakeStandIn(hwnd);
                 if (s && !SeenThrough(hwnd, 0))
                 {
