@@ -368,7 +368,81 @@ impl App {
         }
     }
 
+    /// On glass: a ring for each, how much of it is in use under that. Large: the processor's last minute and the network's
+    /// below.
+    fn paint_glass_system(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        use super::gfx::Face;
+        use super::glass::{tinted, GREEN, ORANGE, RED};
+        let size = size_of(w);
+        let shown = self.sys_shown(w).fitting(size);
+        let meters: Vec<Cell> = [(Cell::Cpu, shown.cpu), (Cell::Gpu, shown.gpu), (Cell::Mem, shown.mem), (Cell::Disk, shown.disk)].into_iter().filter(|c| c.1).map(|c| c.0).collect();
+        let say = |s: &str, size: f32, weight: i32, x: f32, cy: f32, align: f32, wide: f32, c: Color| self.text(dc, s, if size >= 20.0 { Face::Display } else { Face::Text }, size, weight, x, cy + size * 0.352, align, wide, c);
+        let quiet = alpha(look.fg, 0.6);
+        let short = |c: Cell| match c {
+            Cell::Cpu => "CPU".to_string(),
+            Cell::Gpu => "GPU".to_string(),
+            Cell::Mem => "RAM".to_string(),
+            _ => drive_of(w),
+        };
+        let ink = |f: f32| tinted(if f >= 0.92 { RED } else if f >= 0.8 { ORANGE } else { GREEN }, look);
+        let part = |c: Cell| self.sys_reading(w, c, look).2;
+        let (down, up) = self.sys_rates();
+        if size == "s" {
+            let n = meters.len();
+            if n == 0 {
+                say(&down, 20.0, 500, EDGE, rc.h / 2.0 - 13.0, 0.0, rc.w - 2.0 * EDGE, look.fg)?;
+                return say(&up, 20.0, 500, EDGE, rc.h / 2.0 + 13.0, 0.0, rc.w - 2.0 * EDGE, look.fg).map(|_| ());
+            }
+            // (One is large, up to four share the square.)
+            let (rad, wide) = if n == 1 { (52.0, 9.0) } else { (28.5, 5.6) };
+            for (i, c) in meters.iter().enumerate() {
+                let (col, row) = ((i % 2) as f32, (i / 2) as f32);
+                let cx = if n == 1 { rc.w / 2.0 } else { rc.w / 2.0 + (col - 0.5) * 69.0 };
+                let cy = if n == 1 { rc.h / 2.0 } else if n == 2 { rc.h / 2.0 } else { rc.h / 2.0 + (row - 0.5) * 69.0 };
+                let f = part(*c);
+                self.glass_ring(dc, (cx, cy, rad), wide, f.unwrap_or(0.0), ink(f.unwrap_or(0.0)), look)?;
+                let k: f32 = if n == 1 { 1.9 } else { 1.0 };
+                say(&short(*c), 11.0 * k.min(1.3), 600, cx, cy - 7.0 * k, 0.5, rad * 1.6, quiet)?;
+                say(&pct(f), 13.0 * k, 700, cx, cy + 7.0 * k, 0.5, rad * 1.7, look.fg)?;
+            }
+            return Ok(());
+        }
+        let n = meters.len().max(1) as f32;
+        let pitch = if n > 3.0 { 81.6 } else { 96.0 };
+        for (i, c) in meters.iter().enumerate() {
+            let cx = rc.w / 2.0 + (i as f32 - (n - 1.0) / 2.0) * pitch;
+            let f = part(*c);
+            self.glass_ring(dc, (cx, 63.5, 30.3), 5.6, f.unwrap_or(0.0), ink(f.unwrap_or(0.0)), look)?;
+            say(&short(*c), 13.0, 600, cx, 63.5, 0.5, 50.0, look.fg)?;
+            say(&pct(f), 20.0, 400, cx, 121.5, 0.5, pitch, look.fg)?;
+        }
+        if size != "l" {
+            return if shown.net { say(&format!("{down}   {up}"), 11.0, 500, rc.w / 2.0, 146.0, 0.5, rc.w - 2.0 * EDGE, quiet).map(|_| ()) } else { Ok(()) };
+        }
+        let s = &self.wid.sys;
+        let (x, wide) = (EDGE, rc.w - 2.0 * EDGE);
+        let line = |y: f32| r::fill_rect(dc, r::rect(x, y, wide, 1.0 / self.scale.max(1.0)), alpha(look.fg, 0.2));
+        line(152.0)?;
+        let (h, y0) = ((rc.h - 152.0 - 12.0) / if shown.net { 2.0 } else { 1.0 }, 152.0);
+        say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WProcessor), 13.0, 600, x, y0 + 18.0, 0.0, wide - 60.0, look.fg)?;
+        say(&pct(part(Cell::Cpu)), 13.0, 600, x + wide, y0 + 18.0, 1.0, 60.0, quiet)?;
+        let cpu: Vec<f64> = s.cpu.iter().map(|v| f64::from(*v)).collect();
+        self.graph(dc, &cpu, Some(1.0), Rect::new(x, y0 + 32.0, wide, h - 42.0), tinted(GREEN, look))?;
+        if shown.net {
+            let y1 = y0 + h;
+            line(y1)?;
+            say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNetwork), 13.0, 600, x, y1 + 18.0, 0.0, 100.0, look.fg)?;
+            say(&format!("{down}   {up}"), 12.0, 500, x + wide, y1 + 18.0, 1.0, wide - 100.0, quiet)?;
+            let down: Vec<f64> = s.down.iter().copied().collect();
+            self.graph(dc, &down, Some(down.iter().copied().fold(64_000.0f64, f64::max)), Rect::new(x, y1 + 32.0, wide, h - 40.0), tinted(super::glass::BLUE, look))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn paint_system(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
+        if look.glass {
+            return self.paint_glass_system(dc, w, rc, look);
+        }
         let size = size_of(w);
         let shown = self.sys_shown(w).fitting(size);
         let of = |cells: &[(Cell, bool)]| cells.iter().filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>();

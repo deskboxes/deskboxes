@@ -130,6 +130,8 @@ pub struct Look {
     pub glass: bool,
     /// Nothing on it has a color (`Tone::Clear`).
     pub mono: bool,
+    /// It is on the plain ground of that style in color.
+    pub plain: bool,
 }
 
 impl Look {
@@ -165,7 +167,7 @@ impl Look {
 /// that is no color of Windows', so the paler shades are made of it.
 pub(crate) fn controls_look(light: bool, bg: Color, fg: Color, accent: Color, on_accent: Color, own: bool) -> Look {
     let [a, b, c] = if own { [fg, Color { a: 0.77 * fg.a, ..fg }, Color { a: 0.55 * fg.a, ..fg }] } else { win::text_colors(light) };
-    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0, tile: 4.0, glass: false, mono: false }
+    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0, tile: 4.0, glass: false, mono: false, plain: false }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
@@ -823,9 +825,11 @@ impl App {
         let tone = (is_glass(w) && bg != Bg::None && paper.is_none() && !album).then(|| tone_of(w));
         let (tint, own, opacity, ground) = match tone {
             Some(Tone::Clear) | None => (tint, own, opacity, ground),
-            Some(t) if !colored => (glass::ground(t == Tone::Light || (t == Tone::Auto && self.light)), true, 1.0, Ground::Glass),
+            // (The rings of System monitor are on glass in every look.)
+            Some(t) if !colored && w.kind != "system" => (glass::ground(t == Tone::Light || (t == Tone::Auto && self.light)), true, 1.0, Ground::Glass),
             _ => (tint, own, opacity, ground),
         };
+        let plain = matches!(tone, Some(t) if t != Tone::Clear) && !colored && w.kind != "system";
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
         // What its texts are on, with a veil of `tone` under the glass.
@@ -880,6 +884,7 @@ impl App {
                 tile,
                 glass,
                 mono: false,
+                plain,
             }
         } else {
             Look {
@@ -904,6 +909,7 @@ impl App {
                 tile,
                 glass,
                 mono: false,
+                plain,
             }
         };
         // Shared or individually tinted glass can land on either a light or a dark
@@ -1292,6 +1298,9 @@ impl App {
                 self.glass_outline(dc, at, rad, &look)?;
             } else if w.kind == "media" {
                 self.paint_media_surface(dc, w, at, rad, &look)?;
+            } else if look.plain && !look.light {
+                glass::shade(dc, at, rad)?;
+                self.glass_outline(dc, at, rad, &look)?;
             } else {
                 self.glass(dc, at, rad, &look)?;
             }

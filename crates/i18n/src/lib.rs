@@ -968,6 +968,7 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wAi", "AI usage", "Limity AI"),
     ("wAiDesc", "Claude, Codex and Antigravity usage limits", "Limity użycia Claude, Codex i Antigravity"),
     ("wControlsShort", "Controls", "Sterowanie"),
+    ("wNoEventsToday", "No events today", "Dziś brak wydarzeń"),
     ("wSound", "Sound", "Dźwięk"),
     ("wScreen", "Display", "Ekran"),
     ("wHighShort", "H:", "Maks. "),

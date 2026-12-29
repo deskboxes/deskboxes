@@ -45,6 +45,25 @@ pub(super) fn ink_color(ink: Ink, light: bool) -> Color {
 }
 
 const PAD: f32 = EDGE;
+/// The plus of a list.
+fn add_at(w: &Widget, rc: Rect) -> Rect {
+    match size_of(w) {
+        "m" if super::is_glass(w) => Rect::new(EDGE + 38.0, 19.0, BUTTON, BUTTON),
+        "l" if super::is_glass(w) => Rect::new(rc.w - EDGE - 31.0 - 8.0 - BUTTON, 19.0, BUTTON, BUTTON),
+        _ => win::head_button(rc, 0),
+    }
+}
+
+/// Where the tasks of a list begin, from the left and from the top: under its header, or on glass beside its name
+/// (medium) or under that (large).
+fn list_at(w: &Widget) -> (f32, f32) {
+    match size_of(w) {
+        "m" if super::is_glass(w) => (110.0, 8.0),
+        "l" if super::is_glass(w) => (0.0, 82.0),
+        _ => (0.0, HEADER),
+    }
+}
+
 /// A note's text begins this far under its header.
 pub(super) const NOTE_TOP: f32 = 8.0;
 const CHANGE_S: f32 = crate::pace::NORMAL;
@@ -268,7 +287,7 @@ pub const HEAD_H: f32 = HEADER;
 
 /// Where a note's title begins and how it is written: after its icon, or on glass, which has none, at the edge.
 fn note_title_at(w: &Widget) -> (f32, Type) {
-    if super::is_glass(w) { (EDGE, Type::Strong) } else { (TEXT, Type::Caption) }
+    if super::is_glass(w) && paper(w).is_none() && super::bg_of(w) != super::Bg::None { (TEXT + 4.0, Type::Strong) } else if super::is_glass(w) { (EDGE, Type::Strong) } else { (TEXT, Type::Caption) }
 }
 
 /// A sticky note's paper, when the note is one.
@@ -548,6 +567,25 @@ impl App {
             None if look.bg == super::Bg::None || look.glass => None,
             None => Some((alpha(look.fg, 0.05), Some(alpha(look.fg, 0.08)))),
         };
+        // On glass a bar over it, yellow where there is color: a folder and the name, in white.
+        let bar = look.glass && paper.is_none() && look.bg != super::Bg::None;
+        if bar {
+            let at = Rect::new(0.0, 0.0, rc.w, HEAD_H);
+            super::gfx::round_clipped(dc, &self.gpu.factory, rc, super::widget_radius(w), || {
+                if look.mono {
+                    r::fill_rect(dc, super::gfx::rf(at), alpha(look.fg, 0.17))
+                } else {
+                    let (a, b) = (rgba(0xFC, 0xCC, 0x00, 1.0), rgba(0xF8, 0xB2, 0x00, 1.0));
+                    super::gfx::fill_round_b(dc, at, 0.0, &Paint::linear(0.0, 0.0, 0.0, HEAD_H, &[(0.0, a), (1.0, b)]))
+                }
+            })?;
+            let mut x = 8.0;
+            while x < rc.w - 6.0 {
+                r::fill_rect(dc, r::rect(x, HEAD_H + 4.0, 1.0, 1.0), alpha(look.fg, 0.28))?;
+                x += 4.0;
+            }
+        }
+        let on_bar = if bar && !look.mono { rgba(255, 255, 255, 1.0) } else { look.fg };
         if let Some((fill, line)) = strip {
             super::gfx::round_clipped(dc, &self.gpu.factory, rc, super::widget_radius(w), || {
                 r::fill_rect(dc, r::rect(0.0, 0.0, rc.w, HEAD_H), fill)?;
@@ -573,6 +611,12 @@ impl App {
         if !look.glass {
             self.head_icon(dc, &icons::NOTE, HEAD_H / 2.0, &Look { icon: Some(alpha(look.icon.unwrap_or(look.fg), reveal)), ..look.clone() })?;
         }
+        if bar {
+            let (x, y, c) = (EDGE + 11.0, HEAD_H / 2.0, alpha(on_bar, reveal));
+            let pts = [(-10.0, 7.5), (-10.0, -6.0), (-8.5, -7.5), (-3.5, -7.5), (-1.5, -5.2), (8.5, -5.2), (10.0, -3.7), (10.0, 6.0), (8.5, 7.5)].map(|(a, b)| (x + a, y + b));
+            dc.stroke(r::Shape::Path(polyline(&self.gpu.factory, &pts, true)?), c, 1.5, Some(&sh.round))?;
+            seg(dc, x - 10.0, y - 1.6, x + 10.0, y - 1.6, c, 1.5, &sh.round)?;
+        }
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
             if hot > 0.0 {
@@ -583,22 +627,22 @@ impl App {
             let whole = self.win_width(title, head_type);
             let more = rc.w - PAD - head_x - self.note_stamp_in(w, rc.w / 2.0 - PAD).map_or(0.0, |t| self.win_width(&t, Type::Caption).min(rc.w / 2.0 - PAD) + 8.0);
             if whole > less && more > less && hovered < 1.0 {
-                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, more, alpha(look.fg, reveal * (1.0 - hovered)))?;
-                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal * hovered))?;
+                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, more, alpha(on_bar, reveal * (1.0 - hovered)))?;
+                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, less, alpha(on_bar, reveal * hovered))?;
             } else {
-                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal))?;
+                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, less, alpha(on_bar, reveal))?;
             }
         }
         if hovered > 0.0 {
             for (b, k, g) in Self::note_tools(rc) {
                 let hot = self.widget_hot(w.id, Part::Tool(k)) * hovered;
                 r::fill_round(dc, super::gfx::rf(b), look.button_rad(b), alpha(look.fg, 0.06 * hot * reveal))?;
-                self.icon(dc, g, b.x + b.w / 2.0, b.y + b.h / 2.0, alpha(look.fg, hovered * reveal))?;
+                self.icon(dc, g, b.x + b.w / 2.0, b.y + b.h / 2.0, alpha(on_bar, hovered * reveal))?;
             }
         }
         if hovered < 1.0 {
             if let Some(t) = self.note_stamp_in(w, rc.w / 2.0 - PAD) {
-                self.win_text(dc, &t, Type::Caption, rc.w - PAD, HEAD_H / 2.0, 1.0, rc.w / 2.0 - PAD, alpha(look.fg2, reveal * (1.0 - hovered)))?;
+                self.win_text(dc, &t, Type::Caption, rc.w - PAD, HEAD_H / 2.0, 1.0, rc.w / 2.0 - PAD, alpha(if bar { alpha(on_bar, 0.8) } else { look.fg2 }, reveal * (1.0 - hovered)))?;
             }
         }
         if editing == Some(EditWhat::Note) {
@@ -835,7 +879,8 @@ impl App {
     /// Where its rows show.
     fn todo_view(&self, w: &Widget) -> Rect {
         let (width, h) = super::dims(w);
-        Rect::new(0.0, HEADER, width, h - HEADER - EDGE)
+        let top = list_at(w).1;
+        Rect::new(0.0, top, width, h - top - if top < HEADER { 8.0 } else { EDGE })
     }
 
     /// The task dragged in this list, if one is.
@@ -866,7 +911,7 @@ impl App {
             let shift = drag.filter(|(slot, _)| i.is_some() && *slot != k)
                 .map_or(0.0, |(slot, gap)| gap_offset(k, slot, gap))
                 + i.and_then(|i| self.task_from(w, i)).map_or(0.0, |(from, left)| (from as f32 - k as f32) * left);
-            (HEADER + (k as f32 + shift) * rh - off, i)
+            (list_at(w).1 + (k as f32 + shift) * rh - off, i)
         }).filter(|(y, _)| y + rh > view.y + 0.01 && *y < view.bottom() - 0.01).collect()
     }
 
@@ -899,7 +944,7 @@ impl App {
     }
 
     pub(super) fn todo_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        let rh = row_h(w);
+        let (rh, lx) = (row_h(w), list_at(w).0);
         let mut v = vec![];
         let end = self.todo_right(w, rc);
         let rows = self.todo_rows(w);
@@ -907,17 +952,59 @@ impl App {
         for (y, i) in rows {
             match i {
                 Some(i) => {
-                    v.push((Rect::new(4.0, y, TEXT - 8.0, rh), Part::Check(i)));
+                    v.push((Rect::new(lx + 4.0, y, TEXT - 8.0, rh), Part::Check(i)));
                     v.push((Rect::new(end - DEL_W + 8.0, y, DEL_W + 4.0, rh), Part::Del(i)));
-                    v.push((Rect::new(TEXT - 4.0, y, end - TEXT - DEL_W + 12.0, rh), Part::Row(i)));
+                    v.push((Rect::new(lx + TEXT - 4.0, y, end - lx - TEXT - DEL_W + 12.0, rh), Part::Row(i)));
                 }
                 // (Written in: no button.)
                 None => {}
             }
         }
         let mut v: Vec<_> = v.into_iter().filter_map(|(r, p)| in_view(r, view).map(|r| (r, p))).collect();
-        v.push((win::head_button(rc, 0), Part::Setup));
+        v.push((add_at(w, rc), Part::Setup));
         v
+    }
+
+    /// On glass: the list's name in its color, how many tasks are open, large, and its sign.
+    fn paint_list_head(&self, dc: &Dc, w: &Widget, rc: Rect, title: &str, left: usize, look: &Look) -> r::R<()> {
+        use super::gfx::Face;
+        let c = super::glass::list_color(w, look);
+        let say = |s: &str, size: f32, weight: i32, x: f32, cy: f32, align: f32, wide: f32, c: Color| self.text(dc, s, if size > 20.0 { Face::Display } else { Face::Text }, size, weight, x, cy + size * 0.352, align, wide, c);
+        let sign = |x: f32, y: f32| -> r::R<()> {
+            r::fill_round(dc, r::rect(x - 15.5, y - 15.5, 31.0, 31.0), 15.5, if look.mono { alpha(look.fg, 0.16) } else { c })?;
+            let ink = if look.mono { look.fg } else { rgba(255, 255, 255, 1.0) };
+            let round = &self.shapes()?.round;
+            for i in 0..3 {
+                let yy = y - 4.8 + i as f32 * 4.8;
+                r::fill_round(dc, r::rect(x - 7.6, yy - 1.1, 2.2, 2.2), 1.1, ink)?;
+                seg(dc, x - 2.8, yy, x + 6.6, yy, ink, 1.8, round)?;
+            }
+            Ok(())
+        };
+        let n = left.to_string();
+        let count = on(w, "count", true);
+        match size_of(w) {
+            "s" => {
+                let here = self.hover_alpha(w.id);
+                let used = if count { say(&n, 20.0, 700, rc.w - EDGE, HEADER / 2.0, 1.0, 50.0, alpha(look.fg, 1.0 - here))? } else { 0.0 };
+                say(title, 15.0, 600, EDGE, HEADER / 2.0, 0.0, rc.w - 2.0 * EDGE - used.max(26.0) - 6.0, c).map(|_| ())
+            }
+            "m" => {
+                sign(EDGE + 15.5, 33.0)?;
+                if count {
+                    say(&n, 28.0, 700, EDGE, rc.h - 48.0, 0.0, 80.0, look.fg)?;
+                }
+                say(title, 15.0, 600, EDGE, rc.h - 23.0, 0.0, list_at(w).0 - EDGE + 6.0, c).map(|_| ())
+            }
+            _ => {
+                sign(rc.w - EDGE - 15.5, 33.0)?;
+                if count {
+                    say(&n, 28.0, 700, EDGE, 30.0, 0.0, 120.0, look.fg)?;
+                }
+                say(title, 15.0, 600, EDGE, 56.0, 0.0, rc.w - 120.0, c)?;
+                r::fill_rect(dc, r::rect(EDGE, 74.0, rc.w - 2.0 * EDGE, 1.0 / self.scale.max(1.0)), alpha(look.fg, 0.2))
+            }
+        }
     }
 
     pub(super) fn paint_todo(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
@@ -938,10 +1025,13 @@ impl App {
         let meter = self.wid.feedback.get(&w.id).and_then(|f| f.meter)
             .filter(|m| m.after == count && m.fill.phase(now) < 1.0 && self.moves(w));
         let (old, phase) = meter.map_or((count, 1.0), |m| (m.before, m.badge_phase(now)));
-        let add = win::head_button(rc, 0);
+        let add = add_at(w, rc);
+        if look.glass {
+            self.paint_list_head(dc, w, rc, title, left, look)?;
+        }
         let mut right = add.x - 4.0;
         // How many are done: the numbers before roll away as these come.
-        if on(w, "count", true) && (count.total > 0 || old.total > 0) {
+        if !look.glass && on(w, "count", true) && (count.total > 0 || old.total > 0) {
             let say = |c: Count| match c.total {
                 0 => String::new(),
                 n if size_of(w) == "s" => format!("{}/{n}", n - c.left),
@@ -958,8 +1048,17 @@ impl App {
             }
             right -= self.win_width(&label, Type::Caption) + 8.0;
         }
-        self.win_button(dc, add, &icons::ADD, if self.todo_adds(w.id) { 0.0 } else { self.widget_hot(w.id, Part::Setup) }, false, look)?;
-        self.win_header(dc, &icons::TASKS, title, right, look)?;
+        // (On glass the plus is there while the list is pointed at.)
+        let here = if look.glass { self.hover_alpha(w.id) } else { 1.0 };
+        if here > 0.0 {
+            r::push_layer(dc, super::gfx::rf(add.inflate(4.0)), here)?;
+            let done = self.win_button(dc, add, &icons::ADD, if self.todo_adds(w.id) { 0.0 } else { self.widget_hot(w.id, Part::Setup) }, false, look);
+            r::pop_layer(dc);
+            done?;
+        }
+        if !look.glass {
+            self.win_header(dc, &icons::TASKS, title, right, look)?;
+        }
         let rh = row_h(w);
         let editing = self.editing(w.id);
         let sh = self.shapes()?;
@@ -972,14 +1071,17 @@ impl App {
         let (view, max) = (self.todo_view(w), self.todo_max(w.id));
         let off = self.scrolled(w.id, max);
         // (A dragged task goes no lower than the last one's place.)
-        let lowest = (HEADER + self.todo_shown(w.id).len().saturating_sub(1) as f32 * rh - off).min(view.bottom() - rh);
+        let (lx, ly) = list_at(w);
+        let whole = rc;
+        let (rc, end) = (Rect::new(rc.x, rc.y, rc.w - lx, rc.h), end - lx);
+        let lowest = (ly + self.todo_shown(w.id).len().saturating_sub(1) as f32 * rh - off).min(view.bottom() - rh);
         let draw: Vec<(f32, Option<usize>, bool)> = rows
             .iter()
             .filter(|(_, i)| dragged.as_ref().is_none_or(|t| *i != Some(t.from)))
             .map(|(y, i)| (*y, *i, false))
-            .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(HEADER, lowest.max(HEADER)), Some(t.from), true)))
+            .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(ly, lowest.max(ly)), Some(t.from), true)))
             .collect();
-        super::gfx::cut_off(dc, to_edge(view, super::dims(w).1), || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
+        r::translated(dc, lx, 0.0, || super::gfx::cut_off(dc, to_edge(view, super::dims(w).1), || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(4.0, y + 1.0, rc.w - 8.0, rh - 2.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };
@@ -1045,8 +1147,8 @@ impl App {
                 }
             }
             Ok(())
-        }))?;
-        self.paint_notes_bar(dc, w, rc, look)
+        })))?;
+        self.paint_notes_bar(dc, w, whole, look)
     }
 
     pub(super) fn todo_click(&mut self, w: &Widget, part: Part) {
@@ -1258,12 +1360,13 @@ impl App {
         if off != was {
             self.scroll_widget(id, off);
         }
-        let y = HEADER + top - off;
+        let (lx, ly) = list_at(&w);
+        let y = ly + top - off;
         let at = self.widget_rect(&w);
         let look = self.look(&w);
         let text = i.and_then(|i| items(&w).get(i).map(|t| t.text.clone())).unwrap_or_default();
         // Keep the text baseline and leading edge in place, leaving the check visible.
-        let field = Rect::new(at.x + TEXT - 6.0, at.y + y + 1.0, at.w - TEXT + 6.0 - PAD / 2.0, row_h(&w) - 2.0);
+        let field = Rect::new(at.x + lx + TEXT - 6.0, at.y + y + 1.0, at.w - lx - TEXT + 6.0 - PAD / 2.0, row_h(&w) - 2.0);
         self.widget_edit_open(&w, EditWhat::Task(i), field, (6.0, 0.0), &text, 14.0, &look);
     }
 
@@ -1297,7 +1400,7 @@ impl App {
         let shown = self.todo_shown(w.id);
         let others = shown.len().saturating_sub(1);
         let off = self.scrolled(w.id, self.todo_max(w.id));
-        let slot = (((y - HEADER).max(0.0) + off) / rh).round().max(0.0) as usize;
+        let slot = (((y - list_at(&w).1).max(0.0) + off) / rh).round().max(0.0) as usize;
         let slot = slot.min(others);
         if slot != task.slot {
             let duration = if self.moves(&w) { super::HOVER_S } else { 0.0 };

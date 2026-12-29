@@ -10,7 +10,9 @@ use r::Paint;
 pub const RED: [(u8, u8, u8); 2] = [(0xFF, 0x45, 0x3A), (0xFF, 0x3B, 0x30)];
 pub const ORANGE: [(u8, u8, u8); 2] = [(0xFF, 0x9F, 0x0A), (0xFF, 0x95, 0x00)];
 pub const GREEN: [(u8, u8, u8); 2] = [(0x30, 0xD1, 0x58), (0x34, 0xC7, 0x59)];
-pub const BLUE: [(u8, u8, u8); 2] = [(0x0A, 0x84, 0xFF), (0x00, 0x7A, 0xFF)];
+pub const BLUE: [(u8, u8, u8); 2] = [(0x00, 0x6E, 0xFF), (0x00, 0x6D, 0xFE)];
+/// Holidays.
+pub const PURPLE: [(u8, u8, u8); 2] = [(0xCB, 0x30, 0xDF), (0xBB, 0x2A, 0xD9)];
 pub const YELLOW: [(u8, u8, u8); 2] = [(0xFF, 0xD6, 0x0A), (0xFF, 0xCC, 0x00)];
 
 pub fn color(c: [(u8, u8, u8); 2], light: bool) -> Color {
@@ -18,9 +20,20 @@ pub fn color(c: [(u8, u8, u8); 2], light: bool) -> Color {
     rgba(r, g, b, 1.0)
 }
 
+/// The color of a list of tasks: the one chosen for it, else blue.
+pub fn list_color(w: &Widget, look: &Look) -> Color {
+    accent(w, if look.mono { look.fg } else { color(BLUE, look.light) })
+}
+
+/// Its dark ground is a little lighter at the top, down to two fifths of its height.
+pub fn shade(dc: &Dc, at: Rect, rad: f32) -> r::R<()> {
+    let (a, b) = (rgba(0x2C, 0x2B, 0x2D, 1.0), ground(false));
+    gfx::fill_round_b(dc, at, rad, &Paint::linear(at.x, at.y, at.x, at.y + at.h * 0.66, &[(0.0, a), (1.0, b)]))
+}
+
 /// The plain ground of the look in color.
 pub fn ground(light: bool) -> Color {
-    if light { rgba(255, 255, 255, 1.0) } else { rgba(0x1C, 0x1C, 0x1E, 1.0) }
+    if light { rgba(255, 255, 255, 1.0) } else { rgba(0x1A, 0x19, 0x1B, 1.0) }
 }
 
 /// The same color where there are colors, else that of the text.
@@ -82,9 +95,9 @@ impl App {
     }
 
     /// The parts of those laid out here that can be pressed, if `w` is one of them.
-    pub(super) fn glass_parts(&self, w: &Widget, rc: Rect) -> Option<Vec<(Rect, Part)>> {
+    pub(super) fn glass_parts(&self, w: &Widget, _: Rect) -> Option<Vec<(Rect, Part)>> {
         match w.kind.as_str() {
-            "calendar" if size_of(w) == "m" => Some(self.month_cells(Self::beside(rc), data::now_in("").day()).into_iter().map(|(at, z, _)| (at, Part::Day(z))).collect()),
+            "calendar" if size_of(w) == "m" => Some(vec![]),
             _ => None,
         }
     }
@@ -105,11 +118,6 @@ impl App {
 
     // ---- calendar --------------------------------------------------------------------------
 
-    /// The right half of a medium one.
-    fn beside(rc: Rect) -> Rect {
-        Rect::new(rc.x + rc.w / 2.0 - 2.0, rc.y, rc.w / 2.0 + 2.0, rc.h)
-    }
-
     /// The days of the month of `today` in a small calendar at `rc`: where, which, its number.
     fn month_cells(&self, rc: Rect, today: i64) -> Vec<(Rect, i64, u32)> {
         let (y, m, _) = cal::date(today);
@@ -124,7 +132,7 @@ impl App {
     }
 
     /// The month: its name, the letters of the weekdays, the days, today in a disc.
-    fn month_at(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look, picked: Option<i64>) -> r::R<()> {
+    fn month_at(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let pen = self.pen(dc);
         let today = data::now_in("").day();
         let (_, m, _) = cal::date(today);
@@ -153,47 +161,72 @@ impl App {
             } else {
                 look.fg
             };
-            if picked == Some(z) && z != today {
-                disc(dc, cx, cy, (at.h.min(at.w) / 2.0 - 0.2).min(9.5), alpha(look.fg, 0.16))?;
-            }
             pen.say(&n.to_string(), 11.0, 600, cx, cy, 0.5, cw, ink)?;
         }
         Ok(())
     }
 
     fn month_small(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        self.month_at(dc, w, rc, look, None)
+        self.month_at(dc, w, rc, look)
     }
 
-    /// Medium: the weekday, the day, what is on it or comes next; beside it the month.
+    /// An event as a pill: its sign on a disc, its name.
+    #[allow(clippy::too_many_arguments)]
+    fn event_pill(&self, dc: &Dc, it: &calendar::Item, x: f32, cy: f32, wide: f32, look: &Look) -> r::R<()> {
+        let c = tinted(if it.holiday { PURPLE } else { BLUE }, look);
+        r::fill_round(dc, r::rect(x, cy - 9.25, wide, 18.5), 9.25, alpha(c, if look.mono { 0.18 } else if look.light { 0.10 } else { 0.12 }))?;
+        disc(dc, x + 9.25, cy, 8.6, c)?;
+        if !look.mono {
+            // (A star for a holiday, a dot for what one wrote oneself.)
+            let hole = if look.light { rgba(255, 255, 255, 1.0) } else { ground(false) };
+            if it.holiday {
+                let pts: Vec<(f32, f32)> = (0..10).map(|i| ((i as f32 * 36.0f32).to_radians(), if i % 2 == 0 { 5.6 } else { 2.5 })).map(|(a, r)| (x + 9.25 + r * a.sin(), cy + 0.4 - r * a.cos())).collect();
+                gfx::fill_c(dc, &gfx::polyline(&self.gpu.factory, &pts, true)?, hole)?;
+            } else {
+                disc(dc, x + 9.25, cy, 2.6, hole)?;
+            }
+        }
+        let ink = if look.mono { look.fg } else if look.light { gfx::mix(c, rgba(0, 0, 0, 1.0), 0.74) } else { gfx::mix(c, rgba(255, 255, 255, 1.0), 0.06) };
+        self.pen(dc).say(&it.title, 14.0, 600, x + 20.5, cy, 0.0, wide - 26.0, ink).map(|_| ())
+    }
+
+    /// Medium: the weekday, the day and what is on it; beside that the next days with something on them.
     fn up_next(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let pen = self.pen(dc);
         let today = data::now_in("").day();
-        let picked = self.cal_picked(w.id);
-        let z = picked.unwrap_or(today);
-        let (y, mo, d) = cal::date(z);
-        let red = accent(w, tinted(RED, look));
-        let (x, wide) = (rc.x + EDGE_IN, rc.w / 2.0 - EDGE_IN - 10.0);
-        pen.say(&data::date_text(&data::Now { y, mo, d, ..Default::default() }, "dddd").to_uppercase(), 11.0, 700, x, rc.y + 23.0, 0.0, wide, read(look, red))?;
-        pen.say(&d.to_string(), 34.0, 400, x - 1.0, rc.y + 50.0, 0.0, wide, look.fg)?;
-        let mut all: Vec<(i64, calendar::Item)> = self.day_items(z).into_iter().map(|i| (z, i)).collect();
-        let empty = all.is_empty();
-        if picked.is_none() {
-            all.extend(self.upcoming(today + 1, 3));
+        let day = |z: i64| {
+            let (y, mo, d) = cal::date(z);
+            data::Now { y, mo, d, ..Default::default() }
+        };
+        let quiet = alpha(look.fg, 0.56);
+        let x = rc.x + EDGE_IN + 1.0;
+        let wide = rc.w * 0.5 - 24.0;
+        pen.say(&data::date_text(&day(today), "dddd").to_uppercase(), 12.5, 600, x, rc.y + 24.5, 0.0, wide, read(look, accent(w, tinted(RED, look))))?;
+        pen.say(&day(today).d.to_string(), 33.0, 400, x - 1.0, rc.y + 48.5, 0.0, wide, look.fg)?;
+        let own = self.day_items(today);
+        if own.is_empty() {
+            pen.say(self.widget_label("wNoEventsToday"), 15.0, 400, x, rc.y + 109.0, 0.0, wide + 14.0, quiet)?;
         }
-        let mut yy = rc.y + 84.0;
-        if empty && all.is_empty() {
-            pen.say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNoEvents), 12.0, 400, x, rc.bottom() - 24.0, 0.0, wide, alpha(look.fg, 0.6))?;
+        for (i, it) in own.iter().take(3).enumerate() {
+            self.event_pill(dc, it, x, rc.y + 88.0 + i as f32 * 23.0, wide, look)?;
         }
-        for (day, it) in all.iter().take(2) {
-            let c = if it.holiday { red } else { tinted(BLUE, look) };
-            r::fill_round(dc, r::rect(x, yy - 7.0, 3.0, 28.0), 1.5, c)?;
-            pen.say(&it.title, 12.0, 600, x + 9.0, yy, 0.0, wide - 9.0, look.fg)?;
-            let when = if *day == today && !it.time.is_empty() { it.time.clone() } else if it.time.is_empty() { self.when(*day, today) } else { format!("{}, {}", self.when(*day, today), it.time) };
-            pen.say(&when, 11.0, 400, x + 9.0, yy + 15.0, 0.0, wide - 9.0, alpha(look.fg, 0.6))?;
-            yy += 36.0;
+        // (Each day once, over what is on it.)
+        let (rx, right) = (rc.x + rc.w * 0.5 + 13.0, rc.right() - 6.5);
+        let (mut y, mut last) = (rc.y + 24.5, 0);
+        for (z, it) in self.upcoming(today + 1, 6) {
+            let new = z != last;
+            if y + if new { 20.5 } else { 0.0 } > rc.bottom() - 12.0 {
+                break;
+            }
+            if new {
+                pen.say(&data::date_text(&day(z), "dddd, MMM d").to_uppercase(), 12.0, 600, rx, y, 0.0, right - rx, quiet)?;
+                y += 20.5;
+                last = z;
+            }
+            self.event_pill(dc, &it, rx, y, right - rx, look)?;
+            y += 24.0;
         }
-        self.month_at(dc, w, Self::beside(rc), look, picked)
+        Ok(())
     }
 
     // ---- clock -----------------------------------------------------------------------------
@@ -277,7 +310,7 @@ impl App {
                 crate::draw::paint_private_bar(dc, crate::draw::private_bar(x, rc.y + 22.0, name.chars().count(), wide), fg, masked)?;
             }
             if seen > 0.0 {
-                pen.say(name, 13.0, 600, x, rc.y + 22.0, 0.0, wide, alpha(fg, seen))?;
+                pen.say(name, 15.0, 600, x, rc.y + 22.5, 0.0, wide, alpha(fg, seen))?;
             }
             Ok(())
         };
@@ -286,15 +319,15 @@ impl App {
             pen.say(&deg(wx.temp), 42.0, 300, x - 1.0, rc.y + 53.0, 0.0, rc.w - 2.0 * EDGE_IN, fg)?;
             sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, x + 8.5, rc.bottom() - 62.0, 17.0, fg)?;
             let old = self.weather_old_words(w, rc.w - 2.0 * EDGE_IN);
-            pen.say(old.as_deref().unwrap_or(cond), 12.0, 600, x, rc.bottom() - 41.0, 0.0, rc.w - 2.0 * EDGE_IN, fg)?;
-            return pen.say(&hl, 12.0, 600, x, rc.bottom() - 23.0, 0.0, rc.w - 2.0 * EDGE_IN, fg).map(|_| ());
+            pen.say(old.as_deref().unwrap_or(cond), 14.0, 500, x, rc.bottom() - 41.0, 0.0, rc.w - 2.0 * EDGE_IN, fg)?;
+            return pen.say(&hl, 14.0, 500, x, rc.bottom() - 23.0, 0.0, rc.w - 2.0 * EDGE_IN, fg).map(|_| ());
         }
         place(rc.w * 0.5)?;
         pen.say(&deg(wx.temp), 42.0, 300, x - 1.0, rc.y + 53.0, 0.0, rc.w * 0.5, fg)?;
         sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, right - 9.0, rc.y + 22.0, 18.0, fg)?;
         let old = self.weather_old_words(w, rc.w * 0.45);
-        pen.say(old.as_deref().unwrap_or(cond), 12.0, 600, right, rc.y + 44.0, 1.0, rc.w * 0.5, fg)?;
-        pen.say(&hl, 12.0, 600, right, rc.y + 61.0, 1.0, rc.w * 0.5, fg)?;
+        pen.say(old.as_deref().unwrap_or(cond), 14.0, 500, right, rc.y + 46.0, 1.0, rc.w * 0.5, fg)?;
+        pen.say(&hl, 14.0, 500, right, rc.y + 62.5, 1.0, rc.w * 0.5, fg)?;
         // The next hours, the days or what else there is to say about now, as chosen.
         let cw = (rc.w - 2.0 * EDGE_IN + 14.0) / 6.0;
         let top = rc.y + 92.0;
@@ -316,9 +349,9 @@ impl App {
             };
             let c = x - 7.0 + (i as f32 + 0.5) * cw;
             self.coming_in(dc, Rect::new(c - cw / 2.0, top, cw, 62.0), step(i + 1), 0.0, 8.0, || {
-                pen.say(&label, 11.0, 600, c, top + 7.0, 0.5, cw, quiet)?;
-                sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, c, top + 28.0, 17.0, fg)?;
-                pen.say(&deg(temp), 13.0, 600, c + 1.5, top + 50.0, 0.5, cw, fg).map(|_| ())
+                pen.say(&label, 12.5, 600, c, top - 2.0, 0.5, cw, quiet)?;
+                sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, c, top + 21.5, 20.0, fg)?;
+                pen.say(&deg(temp), 14.0, 600, c + 1.5, top + 46.0, 0.5, cw, fg).map(|_| ())
             })?;
         }
         if size_of(w) != "l" {
