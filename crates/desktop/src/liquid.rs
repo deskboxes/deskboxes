@@ -125,11 +125,17 @@ pub struct Watching {
     told: Arc<AtomicBool>,
     /// When it was looked at last whether anybody sees the desktop.
     seen: Option<Instant>,
-    /// The last picture, until its colors are read (`watch_colors`).
+    /// The last picture, and whether its colors are still to be read (`watch_colors`).
     last: Option<r::Desk>,
+    unread: bool,
+    /// When some glass changed its size the last time.
+    shaped: Option<Instant>,
     /// The colors behind boxes and widgets are from it, not from Windows' wallpaper.
     colored: bool,
 }
+
+/// So long after glass changed its size pictures of the desktop may still show it on its way.
+const SHAPED: Duration = Duration::from_millis(100);
 
 /// A small picture `w` wide with holes (`known` false), filled from what is around them, and blurred.
 fn whole(w: usize, h: usize, px: &[[f32; 3]], known: &[bool]) -> Option<Vec<[f32; 3]>> {
@@ -468,6 +474,14 @@ impl App {
     pub fn bend_edges(&mut self) {
         self.watching.told.store(false, SeqCst);
         let root = HWND(self.watching.root as _);
+        // (Glass that grows or shrinks is bent with each frame (`bend_reshaped`), all the way from the last picture
+        // before that: those taken meanwhile show its edge where it no longer is.)
+        if self.watching.shaped.is_some_and(|t| t.elapsed() < SHAPED) {
+            if let Some(w) = &self.watching.watch {
+                let _ = w.look(&self.gpu, &[]);
+            }
+            return;
+        }
         // Where each screen's window is in the one looked at, and what of it changed because it was drawn here.
         let mut at = vec![];
         let mut ours = vec![];
@@ -490,10 +504,11 @@ impl App {
                 let surf = if k == self.cur { &self.surf } else { &self.screens[k].surf };
                 if let Some(s) = surf.as_ref().filter(|s| s.bends()) {
                     desk.at = *at;
-                    s.bend(&self.gpu, &desk)?;
+                    s.bend(&self.gpu, &desk, false)?;
                 }
             }
             self.watching.last = Some(desk);
+            self.watching.unread = true;
             Ok(())
         })();
         if let Err(e) = done {
@@ -504,6 +519,25 @@ impl App {
         if !self.watching.colored {
             self.watch_colors();
         }
+    }
+
+    /// Before a frame is shown: the edges of its glass that is larger or smaller now, bent for that size at once.
+    pub fn bend_reshaped(&mut self, surf: &r::Surface) {
+        if !self.glass_up || !surf.reshaped() {
+            return;
+        }
+        let root = HWND(self.watching.root as _);
+        let Some(desk) = self.watching.last.as_mut() else { return };
+        let (mut all, mut p) = (RECT::default(), POINT::default());
+        unsafe {
+            let _ = GetWindowRect(root, &mut all);
+            let _ = ClientToScreen(self.hwnd, &mut p);
+        }
+        desk.at = (p.x - all.left, p.y - all.top);
+        if let Err(e) = surf.bend(&self.gpu, desk, true) {
+            log::warn!("glass: bending its edges on their way: {e}");
+        }
+        self.watching.shaped = Some(Instant::now());
     }
 
     /// The desktop is not looked at any more (the live wallpaper is gone, or the graphics device).
@@ -517,7 +551,10 @@ impl App {
     /// The colors behind boxes and widgets, whose letters go by them, from what the live wallpaper shows now
     /// (each second, when it changed).
     fn watch_colors(&mut self) {
-        let Some(desk) = self.watching.last.take() else { return };
+        if !std::mem::take(&mut self.watching.unread) {
+            return;
+        }
+        let Some(desk) = &self.watching.last else { return };
         let (dw, dh, px) = match desk.colors(&self.gpu) {
             Ok(c) => c,
             Err(e) => return log::warn!("glass: the live wallpaper's colors: {e}"),

@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 fn compile() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
     let source = std::fs::read(format!("{dir}liquid.hlsl")).unwrap();
-    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim"), (s!("clean"), s!("ps_4_0"), "clean"), (s!("edge"), s!("ps_4_0"), "edge"), (s!("lens"), s!("ps_4_0"), "lens")] {
+    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim"), (s!("clean"), s!("ps_4_0"), "clean"), (s!("edge"), s!("ps_4_0"), "edge")] {
         let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
         let done = unsafe { D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, kind, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &mut code, Some(&mut errors)) };
         let bytes = |b: &ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec() };
@@ -76,7 +76,13 @@ fn live(jobs: &str) {
             let r = rect(n(4), n(5), n(6), n(7));
             let m = Material::new(Kind::Liquid, f[9] == "onlight", None).cleared(Some(1.0 - n(10)));
             let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
-            glass.set(&[Glass { mask: None, r, clip: all, rad: n(8), blur: m.blur(), material: Some(m), opacity: 1.0 }], scale, all).unwrap();
+            let show = |r: RectF, rad: f32| glass.set(&[Glass { mask: None, r, clip: all, rad, blur: m.blur(), material: Some(m), opacity: 1.0 }], scale, all).unwrap();
+            // ("grow": from a smaller piece in its middle to the whole, bent from a picture of the smaller one. "late":
+            // the same without being bent again.)
+            let what = f.get(12).copied().unwrap_or("");
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            let small = if matches!(what, "grow" | "late") { rect(cx - n(6) * 0.3, cy - n(7) * 0.35, n(6) * 0.6, n(7) * 0.7) } else { r };
+            show(small, n(8) * n(7).min(small.bottom - small.top) / n(7));
             pump(500);
             let shoot = || {
                 let s = GetDC(None);
@@ -95,8 +101,33 @@ fn live(jobs: &str) {
             };
             // (Twice: the second time from a picture that has an edge already.)
             for _ in 0..2 {
-                glass.bend_from(&gpu, &shoot(), (w as u32, h as u32), (w as f32 / scale, h as f32 / scale)).unwrap();
+                glass.bend_from(&gpu, &shoot(), (w as u32, h as u32), (w as f32 / scale, h as f32 / scale), (0, None), &[]).unwrap();
                 pump(200);
+            }
+            let taken = std::time::Instant::now();
+            let mut before = shoot();
+            pump(60);
+            if small != r {
+                show(r, n(8));
+                if what == "grow" {
+                    glass.bend_from(&gpu, &before, (w as u32, h as u32), (w as f32 / scale, h as f32 / scale), (1, Some(taken)), &[]).unwrap();
+                }
+                pump(60);
+            }
+            // ("shade", "shaded": a light color over it in the picture, told or not. "part", "parted": over a part of it.)
+            if let "shade" | "shaded" | "part" | "parted" = what {
+                let at = if what.starts_with("part") { rect(r.left + 24.0, r.top + 5.0, 170.0, 32.0) } else { r };
+                let rad = (at.bottom - at.top).min(n(8) * 2.0) / 2.0;
+                for (i, p) in before.chunks_exact_mut(4).enumerate() {
+                    let (x, y) = ((i as i32 % w) as f32 / scale + 0.5, (i as i32 / w) as f32 / scale + 0.5);
+                    let (qx, qy) = ((x - (at.left + at.right) / 2.0).abs() - (at.right - at.left) / 2.0 + rad, (y - (at.top + at.bottom) / 2.0).abs() - (at.bottom - at.top) / 2.0 + rad);
+                    let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad;
+                    let a = 0.15 * (0.5 - d * scale).clamp(0.0, 1.0);
+                    p[..3].iter_mut().for_each(|v| *v = (*v as f32 * (1.0 - a) + 255.0 * a).round() as u8);
+                }
+                let shades: &[Shade] = if matches!(what, "shade" | "part") { &[Shade { r: at, rad, color: [0.15; 4] }] } else { &[] };
+                glass.bend_from(&gpu, &before, (w as u32, h as u32), (w as f32 / scale, h as f32 / scale), (2, None), shades).unwrap();
+                pump(60);
             }
             let s = GetDC(None);
             let mem = CreateCompatibleDC(Some(s));

@@ -31,6 +31,10 @@ cbuffer Glass : register(b0) {
     float4 cover_;    // a place in `soft` where that says what is covered: p * xy + zw
     float4 veil;      // clear glass: how much of a small blur lies over the sharp picture, in the middle and at the
                       // edge; how much of all that `blurs` and `cloud` replace (1: regular glass); how wide the small blur is
+    float4 shade;     // `clean`: how many `shades` there are
+    // `clean`: what is drawn over the glass in the picture of it and can be seen through, lowest first: for each the
+    // middle and half the size, its color (premultiplied), its corner radius.
+    float4 shades[24];
 };
 
 Texture2D sharp : register(t0); // what is behind
@@ -299,6 +303,14 @@ float4 clean(float4 at : SV_Position) : SV_Target {
     // (Red: something is drawn there. Green: other glass.)
     float2 on_it = soft.SampleLevel(lin, p * cover_.xy + cover_.zw, 0).rg;
     float3 c = sharp.SampleLevel(lin, p * picture.xy + picture.zw, 0).rgb;
+    // (Shades over it, as on what is pointed at, are taken off again: they are drawn over the edge too.)
+    for (int i = (int)shade.x - 1; i >= 0; i--) {
+        float4 at = shades[i * 3], paint = shades[i * 3 + 1];
+        float rad = shades[i * 3 + 2].x;
+        float2 q = abs(p - at.xy) - at.zw + rad;
+        float there = saturate(0.5 - (length(max(q, 0)) + min(max(q.x, q.y), 0) - rad) / shade.y);
+        c = saturate((c - paint.rgb * there) / max(1 - paint.a * there, 0.1));
+    }
     float known = 1 - on_it.r;
     if (d > -0.75 * bend.y) {
         known *= d > 1.5 ? 1 - on_it.g : 0;
@@ -323,7 +335,8 @@ float4 edge(float4 at : SV_Position) : SV_Target {
     if (a <= 0) return 0;
     float in_ = bent(depth, bend.x, bend.y);
     float pressed = pressed_at(depth, in_);
-    float3 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed));
+    // (`shade`, here: how much of what is around it is not blurred yet, as it was no glass in the picture.)
+    float3 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed + shade.x * shade.x));
     if (bleedTone.w > 0 && d > -1) {
         c = lerp(c, seen(p + n * bent(depth, bend.z, bend.w), 2), bleedTone.w * smoothstep(-1, 0, d));
     }

@@ -434,6 +434,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   - Over a still wallpaper a shader draws each piece once from the wallpaper's picture, and it is kept until something changes.
   - Over a live one its middle is made by the compositor (`glass.rs`, up to three brushes on each other). The compositor cannot
     bend, so the edge is drawn from pictures of the desktop's window (`render/src/watch.rs`, Windows.Graphics.Capture).
+    In those is also what Deskboxes drew: colors one sees through are taken off again (`Over::shades`), all else is left
+    out. Glass that changes its size is bent with each frame, from the last picture before that (`App::bend_reshaped`).
     Those stay on the graphics card, one at a time, and there are none while the desktop cannot be seen.
   - While the boxes are above other windows, a picture of those windows lies over the wallpaper's (`App::liquid_over_windows`).
   - The menus have what one brush can do (`shellhost/MenuGlass.h`): no bent edge.

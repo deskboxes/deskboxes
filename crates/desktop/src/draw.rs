@@ -792,6 +792,7 @@ impl App {
             }
             Ok(()) => {}
         }
+        self.bend_reshaped(&surf);
         if let Some((n, wrong, worst)) = surf.checked() {
             let c = &mut self.stats.checked;
             *c = (n, wrong, worst);

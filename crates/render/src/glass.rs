@@ -7,6 +7,7 @@
 //! where a wallpaper moves.
 
 use super::*;
+use liquid::{Shade, Was};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::core::{implement, GUID, HRESULT};
@@ -184,20 +185,36 @@ struct Pane {
     clip: Round,
     /// Its edge, bent (`bend`).
     edge: Option<Edge>,
-    /// Where it was, and until when.
-    was: Vec<(Instant, RectF)>,
+    /// Where it was and how round, and until when.
+    was: Vec<(Instant, RectF, f32)>,
+    /// Since when it is there.
+    born: Instant,
 }
 
 /// How long what was is remembered: longer than any picture of the desktop is late.
 const REMEMBERED: Duration = Duration::from_millis(500);
 
 impl Pane {
-    /// Where it was at `t`.
-    fn at_time(&self, t: Instant) -> RectF {
+    /// Where it was at `t` and how round. None: it was not there yet.
+    fn at_time(&self, t: Instant) -> Option<(RectF, f32)> {
         // (What is told to the compositor less than this before it draws is not in that picture yet. Tried out.)
         let t = t.checked_sub(Duration::from_millis(4)).unwrap_or(t);
-        self.was.iter().find(|(until, _)| *until > t).map_or(self.at.r, |w| w.1)
+        (self.born <= t).then(|| self.was.iter().find(|w| w.0 > t).map_or((self.at.r, self.at.rad), |w| (w.1, w.2)))
     }
+
+    /// The size of its edge, in pixels.
+    fn px(&self, within: &RectF, scale: f32) -> Option<(RectF, (u32, u32))> {
+        let (m, _) = cut(&self.at, within, scale);
+        let size = (((m.right - m.left) * scale).round(), ((m.bottom - m.top) * scale).round());
+        (size.0 >= 1.0 && size.1 >= 1.0 && self.at.opacity >= 0.01).then_some((m, (size.0 as u32, size.1 as u32)))
+    }
+}
+
+/// What is drawn over glass: where each thing is, and the colors one sees through, lowest first.
+#[derive(Clone, Default)]
+pub struct Over {
+    pub on_it: Vec<RectF>,
+    pub shades: Vec<Shade>,
 }
 
 /// The bent edge of a piece of Glass: a picture over it.
@@ -265,6 +282,27 @@ fn made(g: &Glass, scale: f32) -> Made {
     (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
 }
 
+/// What `p` was in a picture taken at `t`, `over` being what was drawn then.
+fn was_of(p: &Pane, t: Option<Instant>, over: &Over, look: Recipe) -> Was {
+    // (Clear glass shows what is behind it as it is.)
+    let soft = p.at.blur * look.veil[2].clamp(0.0, 1.0).powi(4);
+    let Some((r, rad)) = t.map_or(Some((p.at.r, p.at.rad)), |t| p.at_time(t)) else {
+        // (It was not there yet: all of the picture is as it is without it.)
+        return Was { r: RectF { left: -9000.0, top: -9000.0, right: -8990.0, bottom: -8990.0 }, rad: 1.0, look, gone: (0.0, 0.0), shades: vec![], soft };
+    };
+    // (Those that reach its edge: what is further in is not bent.)
+    const REACH: f32 = 48.0;
+    let shades = over.shades.iter().filter(|s| s.r.left < r.right && s.r.right > r.left && s.r.top < r.bottom && s.r.bottom > r.top)
+        .filter(|s| s.r.left < r.left + REACH || s.r.right > r.right - REACH || s.r.top < r.top + REACH || s.r.bottom > r.bottom - REACH).copied().collect();
+    let same = ((r.right - r.left) - (p.at.r.right - p.at.r.left)).abs() < 0.5 && ((r.bottom - r.top) - (p.at.r.bottom - p.at.r.top)).abs() < 0.5;
+    if same {
+        // (On its way: bent is what was under it then, as far off as it has gone since.)
+        return Was { r: p.at.r, rad, look, gone: (r.left - p.at.r.left, r.top - p.at.r.top), shades, soft: 0.0 };
+    }
+    let then = bending(&Glass { r, rad, ..p.at.clone() }).unwrap_or(look);
+    Was { r, rad, look: then, gone: (0.0, 0.0), shades, soft }
+}
+
 /// The look of a pane whose edge bends what is behind it.
 fn bending(g: &Glass) -> Option<Recipe> {
     let short = (g.r.right - g.r.left).min(g.r.bottom - g.r.top);
@@ -292,7 +330,7 @@ pub struct LiveGlass {
     edges: RefCell<Option<CompositionGraphicsDevice>>,
     covered: RefCell<Option<(u64, Covered)>>,
     /// What was drawn over the glass in each of the last frames: which one, since when.
-    over: RefCell<Vec<(u32, Instant, Vec<RectF>)>>,
+    over: RefCell<Vec<(u32, Instant, Over)>>,
     pub(crate) bent: RefCell<Vec<RECT>>,
     /// (The scale and the window, in DIPs, they were placed for.)
     panes: RefCell<(f32, RectF, Vec<Pane>)>,
@@ -385,21 +423,30 @@ impl LiveGlass {
         self.panes.borrow().2.iter().any(|p| bending(&p.at).is_some())
     }
 
-    /// (The workbench: from pixels, with nothing drawn on the glass.)
+    /// Whether one is of another size than its edge was bent for (or has none yet): on its way, until the next picture
+    /// of what is behind.
+    pub(crate) fn reshaped(&self) -> bool {
+        let p = self.panes.borrow();
+        p.2.iter().any(|x| bending(&x.at).is_some() && x.px(&p.1, p.0).is_some_and(|(_, size)| x.edge.as_ref().is_none_or(|e| e.size != size)))
+    }
+
+    /// (The workbench: from pixels as they were at `taken`, each piece with `shades` over it then.)
     #[doc(hidden)]
-    pub fn bend_from(&self, gpu: &Gpu, bgra: &[u8], size: (u32, u32), all: (f32, f32)) -> R<()> {
-        self.bend(gpu, &Desk::of_pixels(gpu, bgra, size)?, 0, all, |_| vec![]).map(|_| ())
+    pub fn bend_from(&self, gpu: &Gpu, bgra: &[u8], size: (u32, u32), all: (f32, f32), (frame, taken): (u32, Option<Instant>), shades: &[Shade]) -> R<()> {
+        let mut desk = Desk::of_pixels(gpu, bgra, size)?;
+        desk.taken = taken;
+        self.bend(gpu, &desk, frame, all, false, |_| Over { on_it: vec![], shades: shades.to_vec() }).map(|_| ())
     }
 
     /// Draw the edges of Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
-    /// when `frame` is another one.
-    pub(crate) fn bend(&self, gpu: &Gpu, desk: &Desk, frame: u32, all: (f32, f32), over: impl FnOnce(&[Glass]) -> Vec<RectF>) -> R<Vec<RECT>> {
+    /// when `frame` is another one. `only`: those of another size than their edge has.
+    pub(crate) fn bend(&self, gpu: &Gpu, desk: &Desk, frame: u32, all: (f32, f32), only: bool, over: impl FnOnce(&[Glass]) -> Over) -> R<Vec<RECT>> {
         let mut p = self.panes.borrow_mut();
         let (scale, within, panes) = &mut *p;
         let (scale, within) = (*scale, *within);
         let mut covered = self.covered.borrow_mut();
         let mut last = self.over.borrow_mut();
-        let flat = |panes: &[Pane], t: Option<Instant>| -> Vec<Glass> { panes.iter().filter(|p| p.at.mask.is_none()).map(|p| Glass { r: t.map_or(p.at.r, |t| p.at_time(t)), ..p.at.clone() }).collect() };
+        let flat = |panes: &[Pane], t: Option<Instant>| -> Vec<Glass> { panes.iter().filter(|p| p.at.mask.is_none()).filter_map(|p| t.map_or(Some((p.at.r, p.at.rad)), |t| p.at_time(t)).map(|(r, rad)| Glass { r, rad, ..p.at.clone() })).collect() };
         if last.last().is_none_or(|l| l.0 != frame) {
             let now = Instant::now();
             last.push((frame, now, over(&flat(panes, None))));
@@ -412,10 +459,11 @@ impl LiveGlass {
         let of = desk.taken;
         let from = of.map_or(last.len() - 1, |t| last.windows(2).take_while(|w| w[1].1 + FRAME < t).count());
         let to = of.map_or(last.len(), |t| last.iter().take_while(|l| l.1 < t + FRAME).count().max(from + 1));
+        let to_frame = to - 1;
         let glass = flat(panes, of);
         let key = glass.iter().fold(Hash::new(7).u(last[from].0 as u64).u(last[to - 1].0 as u64), |h, g| h.rect(g.r)).done();
         if covered.as_ref().is_none_or(|c| c.0 != key) {
-            let mut on_it: Vec<RectF> = last[from..to].iter().flat_map(|l| l.2.iter().copied()).collect();
+            let mut on_it: Vec<RectF> = last[from..to].iter().flat_map(|l| l.2.on_it.iter().copied()).collect();
             let px = |r: &RectF| [r.left, r.top, r.right, r.bottom].map(|v| (v * 2.0).round() as i32);
             on_it.sort_unstable_by_key(px);
             on_it.dedup_by_key(|r| px(r));
@@ -429,13 +477,10 @@ impl LiveGlass {
         let Some(device) = device.as_ref() else { return Ok(vec![]) };
         let mut drawn = vec![];
         for p in panes.iter_mut() {
-            let Some(look) = bending(&p.at) else { continue };
-            let (m, _) = cut(&p.at, &within, scale);
-            let size = (((m.right - m.left) * scale).round(), ((m.bottom - m.top) * scale).round());
-            if size.0 < 1.0 || size.1 < 1.0 || p.at.opacity < 0.01 {
+            let (Some(look), Some((m, size))) = (bending(&p.at), p.px(&within, scale)) else { continue };
+            if only && p.edge.as_ref().is_some_and(|e| e.size == size) {
                 continue;
             }
-            let size = (size.0 as u32, size.1 as u32);
             if p.edge.as_ref().is_none_or(|e| e.size != size) {
                 let all = windows::Foundation::Size { Width: size.0 as f32, Height: size.1 as f32 };
                 let surface = device.CreateDrawingSurface(all, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
@@ -460,18 +505,19 @@ impl LiveGlass {
             unsafe {
                 let mut off = POINT::default();
                 let to: ID3D11Texture2D = draw.BeginDraw(None, &mut off)?;
-                // (On its way: bent is what was under it then, as far off as it has gone since.)
-                let was = desk.taken.map_or(p.at.r, |t| p.at_time(t));
-                let same = ((was.right - was.left) - (p.at.r.right - p.at.r.left)).abs() < 0.5 && ((was.bottom - was.top) - (p.at.r.bottom - p.at.r.top)).abs() < 0.5;
-                let gone = if same { (was.left - p.at.r.left, was.top - p.at.r.top) } else { (0.0, 0.0) };
-                let made = gpu.liquid_edge(desk, covered, &p.at, gone, &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
+                let made = gpu.liquid_edge(desk, covered, &p.at, &was_of(p, desk.taken, &last[to_frame].2, look), &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
                 draw.EndDraw()?;
                 made?;
             }
             let (x, y) = ((m.left * scale).floor() as i32, (m.top * scale).floor() as i32);
             drawn.push(RECT { left: x, top: y, right: x + size.0 as i32 + 1, bottom: y + size.1 as i32 + 1 });
         }
-        *self.bent.borrow_mut() = drawn.clone();
+        let mut bent = self.bent.borrow_mut();
+        if !only {
+            bent.clear();
+        }
+        bent.extend(drawn.iter().copied());
+        drop(bent);
         Ok(drawn)
     }
 
@@ -632,7 +678,7 @@ impl LiveGlass {
                 None => {
                     let (sprite, clip) = self.pane()?;
                     self.apply(&sprite, &clip, g, scale, within, true)?;
-                    let p = Pane { at: g.clone(), sprite, clip, edge: None, was: vec![] };
+                    let p = Pane { at: g.clone(), sprite, clip, edge: None, was: vec![], born: Instant::now() };
                     (p, false)
                 }
             };
@@ -673,10 +719,10 @@ impl LiveGlass {
             prune_masks |= mask_changed;
             let rebrush = made(&x.at, 1.0) != made(g, 1.0) || scale_changed || mask_changed;
             self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
-            if x.at.r != g.r {
+            if x.at.r != g.r || x.at.rad != g.rad {
                 let now = Instant::now();
                 x.was.retain(|w| now.duration_since(w.0) < REMEMBERED);
-                x.was.push((now, x.at.r));
+                x.was.push((now, x.at.r, x.at.rad));
             }
             x.at = g.clone();
             self.unbent(x)?;

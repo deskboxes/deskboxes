@@ -19,7 +19,7 @@ pub struct Recipe {
     outer: (f32, f32, f32),
     /// Clear glass shows what is behind it sharp, with a small blur over that: how much of it (0 to 1) in the middle
     /// and at the edge; how much `blur` and `cloud` take the place of all that (1: regular glass).
-    veil: [f32; 3],
+    pub(crate) veil: [f32; 3],
     /// Blur in the middle, near the edge, on it, outside.
     blur: [f32; 4],
     /// A wide blur laid over it: how wide, how much as darken, lighten and normal.
@@ -280,9 +280,12 @@ impl Recipe {
 }
 
 /// `liquid.hlsl`'s `Glass`.
+/// So many shades over a piece of glass are taken off a picture of it.
+pub(crate) const SHADES: usize = 8;
+
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Numbers([[f32; 4]; 22]);
+#[derive(Clone, Copy)]
+struct Numbers([[f32; 4]; 23 + 3 * SHADES]);
 
 /// A picture of what is behind glass, ready to be bent and blurred by any amount.
 pub struct Behind {
@@ -537,9 +540,9 @@ impl Gpu {
 
     /// The edge of glass at `r` over a live wallpaper, into `to` from its pixel `off` on (`size` px, the first at
     /// `first` in DIPs). `desk`: a picture of the desktop's window, `size` and where the window is in it (px).
-    /// `was`: how far from here the glass was in that picture.
+    /// `was`: what the glass was in that picture.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, was: (f32, f32), look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
+    pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, was: &Was, look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
         let l = self.liquid()?;
         // The glass without what is on it, and some of what is around. (A clear one in full, one that blurs half as fine.)
         let fine = scale * if look.veil[2] < 1.0 { 1.0 } else { 0.5 };
@@ -549,17 +552,47 @@ impl Gpu {
         let have = (px(g.r.right - g.r.left), px(g.r.bottom - g.r.top));
         const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
         let t = texture(&self.dev, have, 1, FORMAT)?;
-        let seen = Behind { sharp: desk.view.clone(), soft: covered.view.clone(), size: desk.size, fine: scale, origin: (-desk.at.0 as f32 / scale - was.0, -desk.at.1 as f32 / scale - was.1), levels: 1 };
-        let mut n = numbers(Some(&seen), g.r, g.rad, look, fine, at);
+        let seen = Behind { sharp: desk.view.clone(), soft: covered.view.clone(), size: desk.size, fine: scale, origin: (-desk.at.0 as f32 / scale - was.gone.0, -desk.at.1 as f32 / scale - was.gone.1), levels: 1 };
+        let mut n = numbers(Some(&seen), was.r, was.rad, &was.look, fine, at);
         let (cw, ch) = (scale * COVERED / covered.size.0 as f32, scale * COVERED / covered.size.1 as f32);
-        n.0[20] = [cw, ch, ((g.r.left + g.r.right) * 0.5 + was.0) * cw, ((g.r.top + g.r.bottom) * 0.5 + was.1) * ch];
+        n.0[20] = [cw, ch, ((was.r.left + was.r.right) * 0.5 + was.gone.0) * cw, ((was.r.top + was.r.bottom) * 0.5 + was.gone.1) * ch];
+        n.0[22] = [was.shades.len().min(SHADES) as f32, 1.0 / scale, 0.0, 0.0];
+        let mid = ((was.r.left + was.r.right) * 0.5 + was.gone.0, (was.r.top + was.r.bottom) * 0.5 + was.gone.1);
+        for (i, s) in was.shades.iter().take(SHADES).enumerate() {
+            n.0[23 + i * 3] = [(s.r.left + s.r.right) * 0.5 - mid.0, (s.r.top + s.r.bottom) * 0.5 - mid.1, (s.r.right - s.r.left) * 0.5, (s.r.bottom - s.r.top) * 0.5];
+            n.0[24 + i * 3] = s.color;
+            n.0[25 + i * 3] = [s.rad, 0.0, 0.0, 0.0];
+        }
         l.put(&l.numbers, &n);
         l.run(&l.clean, &[Some(desk.view.clone()), Some(covered.view.clone())], &target(&self.dev, &t, 0, FORMAT)?, have);
         let b = self.behind_of(&t, have, fine, at)?;
-        l.put(&l.numbers, &numbers(Some(&b), g.r, g.rad, look, scale, (first.0 - off.0 as f32 / scale, first.1 - off.1 as f32 / scale)));
+        let mut n = numbers(Some(&b), g.r, g.rad, look, scale, (first.0 - off.0 as f32 / scale, first.1 - off.1 as f32 / scale));
+        n.0[22][0] = was.soft;
+        l.put(&l.numbers, &n);
         l.run_at(&l.edge, &[Some(b.sharp.clone()), Some(b.soft.clone())], &target(&self.dev, to, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, off, size);
         Ok(())
     }
+}
+
+/// A color over glass that can be seen through: where, how round, premultiplied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub r: RectF,
+    pub rad: f32,
+    pub color: [f32; 4],
+}
+
+/// What a piece of glass was in a picture of the desktop.
+pub(crate) struct Was {
+    /// Where, as far off as it has gone since (`gone`).
+    pub r: RectF,
+    pub rad: f32,
+    pub look: Recipe,
+    pub gone: (f32, f32),
+    /// What was drawn over it that can be seen through.
+    pub shades: Vec<Shade>,
+    /// How much what is around it there is to be blurred, for some of that is under the glass now.
+    pub soft: f32,
 }
 
 /// A picture of Explorer's desktop window as it is on screen (`Watch`).
@@ -633,7 +666,7 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
     let (iw, ih) = (fine / size.0 as f32, fine / size.1 as f32);
     let cos = |deg: f32| deg.to_radians().cos();
     let s = look;
-    Numbers([
+    let first_ones = [
         [px, px, origin.0 - mid.0, origin.1 - mid.1],
         [w * 0.5, h * 0.5, rad.min(w * 0.5).min(h * 0.5).max(0.01), s.oval],
         [iw, ih, (mid.0 - first.0) * iw, (mid.1 - first.1) * ih],
@@ -657,7 +690,11 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
         [s.tint.1, 0.0, 0.0, 0.0],
         [0.0; 4],
         [s.veil[0], s.veil[1], s.veil[2], VEIL],
-    ])
+        [0.0; 4],
+    ];
+    let mut n = Numbers([[0.0; 4]; 23 + 3 * SHADES]);
+    n.0[..first_ones.len()].copy_from_slice(&first_ones);
+    n
 }
 
 #[cfg(test)]

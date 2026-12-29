@@ -435,6 +435,28 @@ struct Op {
     end: u32,
 }
 
+impl Op {
+    /// It as a color one sees through, `much` of it there. None: it is something else, or too thin or too strong for that.
+    fn shade(&self, much: f32) -> Option<liquid::Shade> {
+        let What::Fill(shape, Paint::Solid(c)) = &self.what else { return None };
+        let (m, a) = (&self.xf, (c.a * much).clamp(0.0, 1.0));
+        if m.M12 != 0.0 || m.M21 != 0.0 || a > 0.7 {
+            return None;
+        }
+        let (r, rad) = match shape {
+            Shape::Rect(r) => (*r, 0.0),
+            Shape::Round(r, rad) => (*r, *rad),
+            Shape::Circle(x, y, rad) => (RectF { left: x - rad, top: y - rad, right: x + rad, bottom: y + rad }, *rad),
+            _ => return None,
+        };
+        let r = RectF { left: r.left * m.M11 + m.M31, top: r.top * m.M22 + m.M32, right: r.right * m.M11 + m.M31, bottom: r.bottom * m.M22 + m.M32 };
+        // (One that is cut off is not all of its shape.)
+        let cut = self.bounds.left > r.left + 1.0 || self.bounds.top > r.top + 1.0 || self.bounds.right < r.right - 1.0 || self.bounds.bottom < r.bottom - 1.0;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        (!cut && w >= 6.0 && h >= 6.0).then(|| liquid::Shade { r, rad: (rad * m.M11).min(w / 2.0).min(h / 2.0), color: [c.r * a, c.g * a, c.b * a, a] })
+    }
+}
+
 // ------------------------------------------------------------------ texts' extents
 
 /// The box around a text's ink, from where it is drawn. Kept while it is being drawn (measured
@@ -1340,21 +1362,36 @@ impl List {
         out
     }
 
-    /// Where something is drawn over glass (`Desk`): each thing's place, but for those that fill most of a piece of
-    /// glass (a shade over all of it) and the light and shadows of the glass itself.
-    pub fn over_glass(&self, glass: &[Glass]) -> Vec<RectF> {
+    /// What is drawn over glass (`Desk`): each thing's place, but for the light and shadows of the glass itself, and the
+    /// colors one sees through. (Those that fill most of a piece of glass some other way count as part of it.)
+    pub fn over_glass(&self, glass: &[Glass]) -> glass::Over {
         let area = |r: &RectF| (r.right - r.left).max(0.0) * (r.bottom - r.top).max(0.0);
-        let mut out: Vec<RectF> = vec![];
+        let mut out = glass::Over::default();
+        // (How much of what is drawn there is, by the layers it is in.)
+        let mut layers = vec![1.0f32];
         for op in &self.ops {
+            match &op.what {
+                What::Layer(l) => layers.push(layers.last().copied().unwrap_or(1.0) * l.opacity),
+                What::EndLayer => drop(layers.pop()),
+                _ => {}
+            }
             if matches!(op.what, What::Glass { .. } | What::Clip(_) | What::Layer(_) | What::EndClip | What::EndLayer | What::Bitmap { own: true, .. }) {
                 continue;
             }
             let b = op.bounds;
-            if empty(&b) || glass.iter().any(|g| area(&meet(&b, &g.r)) > 0.6 * area(&g.r)) {
+            if empty(&b) {
+                continue;
+            }
+            if let Some(s) = op.shade(layers.last().copied().unwrap_or(1.0)) {
+                if s.color[3] > 0.0 && glass.iter().any(|g| area(&meet(&s.r, &g.r)) > 0.0) {
+                    out.shades.push(s);
+                }
                 continue;
             }
             // (Those not on any glass count too: they are not the wallpaper.)
-            out.push(b);
+            if !glass.iter().any(|g| area(&meet(&b, &g.r)) > 0.6 * area(&g.r)) {
+                out.on_it.push(b);
+            }
         }
         out
     }
@@ -1696,12 +1733,18 @@ impl Surface {
         self.live.borrow().as_ref().is_some_and(|g| g.bends())
     }
 
-    /// Bend the edges of its Glass, from a picture of the window it is in. Returns where it drew (px).
-    pub fn bend(&self, gpu: &Gpu, desk: &Desk) -> R<Vec<RECT>> {
+    /// Whether some of it is of another size than its edge was bent for.
+    pub fn reshaped(&self) -> bool {
+        self.live.borrow().as_ref().is_some_and(|g| g.reshaped())
+    }
+
+    /// Bend the edges of its Glass, from a picture of the window it is in (`only`: those of another size than their
+    /// edge was bent for). Returns where it drew (px).
+    pub fn bend(&self, gpu: &Gpu, desk: &Desk, only: bool) -> R<Vec<RECT>> {
         let (live, shown) = (self.live.borrow(), self.shown.borrow());
         let (Some(g), Some((scale, list))) = (live.as_ref(), shown.as_ref()) else { return Ok(vec![]) };
         let all = (self.w as f32 / scale, self.h as f32 / scale);
-        g.bend(gpu, desk, self.changes.get(), all, |glass| list.over_glass(glass))
+        g.bend(gpu, desk, self.changes.get(), all, only, |glass| list.over_glass(glass))
     }
 
     /// Where it shows anything (DIPs), but for what covers most of it.
@@ -2014,6 +2057,31 @@ impl Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What one sees through is told by its color, to be taken off a picture of the glass. All else is only left out.
+    #[test]
+    fn shades_over_glass_are_told_from_what_hides_it() {
+        let gpu = warp();
+        let l = List::new(&gpu.rdc, 400.0, 300.0, |dc| {
+            dc.fill(Shape::Round(rect(20.0, 20.0, 200.0, 100.0), 12.0), c(255, 255, 255, 0.1))?;
+            push_layer(dc, rect(0.0, 0.0, 400.0, 300.0), 0.5)?;
+            dc.fill(Shape::Round(rect(30.0, 26.0, 80.0, 28.0), 14.0), c(255, 255, 255, 0.2))?;
+            pop_layer(dc);
+            dc.fill(Shape::Rect(rect(40.0, 60.0, 30.0, 30.0)), c(255, 0, 0, 1.0))?;
+            dc.fill(Shape::Rect(rect(40.0, 100.0, 90.0, 1.0)), c(255, 255, 255, 0.2))?;
+            dc.fill(Shape::Rect(rect(300.0, 200.0, 40.0, 40.0)), c(255, 255, 255, 0.2))
+        })
+        .unwrap();
+        let all = rect(0.0, 0.0, 400.0, 300.0);
+        let glass = Glass { mask: None, r: rect(20.0, 20.0, 200.0, 100.0), clip: all, rad: 12.0, blur: 0.0, material: None, opacity: 1.0 };
+        let over = l.over_glass(&[glass]);
+        // The shade over all of it and the one in the half faded layer. Not what hides it, a thin line, one elsewhere.
+        let seen: Vec<_> = over.shades.iter().map(|s| (s.r.left, s.rad, (s.color[3] * 100.0).round())).collect();
+        assert_eq!(seen, [(20.0, 12.0, 10.0), (30.0, 14.0, 10.0)]);
+        assert!(over.shades.iter().all(|s| (s.color[0] - s.color[3]).abs() < 0.01), "premultiplied");
+        assert!(over.on_it.iter().any(|r| r.left <= 40.0 && r.top <= 60.0 && r.bottom >= 90.0));
+        assert!(!over.on_it.iter().any(|r| r.bottom - r.top > 99.0 && r.left < 200.0), "the shade over all of it is not left out");
+    }
 
     #[test]
     fn glass_is_a_hole_in_what_was_drawn() {
