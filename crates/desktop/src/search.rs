@@ -687,11 +687,7 @@ impl App {
     }
 
     /// A pill `w` wide around `c`, kept on the screen.
-    pub(crate) fn pill_rect_at(&self, c: Pt, w: f32) -> Rect {
-        self.pill_rect_as(c, w, self.pill_h())
-    }
-
-    fn pill_rect_as(&self, c: Pt, w: f32, h: f32) -> Rect {
+    pub(crate) fn pill_rect_as(&self, c: Pt, w: f32, h: f32) -> Rect {
         let k = self.work;
         let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
         let y = (c.y - h / 2.0).clamp(k.y + 4.0, (k.bottom() - 4.0 - h).max(k.y + 4.0));
@@ -702,14 +698,19 @@ impl App {
     pub fn pill_rect(&self) -> Rect {
         // (Moved onto a snap, or let go mid-glide: easing the last few DIPs in.)
         let o = self.moving.offset(Moved::Search);
-        if let Drag::Pill { preview: Some(r), .. } = self.drag {
-            return r.offset(o.x, o.y);
-        }
         let idle = self.pill_idle_w();
         // (On a smaller screen now: no wider than it.)
         let wide = self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W));
         let h = self.field_h();
-        self.pill_rect_as(self.pill_center(h), idle + (wide - idle) * self.pill_open(), h).offset(o.x, o.y)
+        let w = idle + (wide - idle) * self.pill_open();
+        if let Drag::Pill { preview: Some(r), end, .. } = self.drag {
+            // Keep growing around the dragged center if the press came
+            // before the opening animation finished.
+            let c = Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 };
+            let width = if matches!(end, 0 | PILL_PRESS) { w } else { r.w };
+            return self.pill_rect_as(c, width, h).offset(o.x, o.y);
+        }
+        self.pill_rect_as(self.pill_center(h), w, h).offset(o.x, o.y)
     }
 
     pub fn pill_locked(&self) -> bool {
@@ -837,7 +838,7 @@ impl App {
                 raw
             };
             let w = if collapse { self.pill_h() } else { raw.clamp(PILL_MIN_W, self.pill_max_w()) };
-            self.pill_rect_at(Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w)
+            self.pill_rect_as(Pt { x: if end > 0 { orig.x + w / 2.0 } else { orig.right() - w / 2.0 }, y: orig.y + orig.h / 2.0 }, w, self.field_h())
         };
         self.drag = Drag::Pill { start, orig, end, preview: Some(r) };
         self.invalidate();
@@ -865,7 +866,7 @@ impl App {
             let s = &mut self.settings.search;
             s.at = Some([((r.x + r.w / 2.0 - k.x) / k.w.max(1.0)).clamp(0.0, 1.0), ((r.y + r.h / 2.0 - k.y) / k.h.max(1.0)).clamp(0.0, 1.0)]);
             if !moved {
-                s.collapsed = r.w <= r.h + 0.5;
+                s.collapsed = r.w < PILL_COLLAPSE_W;
                 if !s.collapsed {
                     s.width = r.w;
                 }

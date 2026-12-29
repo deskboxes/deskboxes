@@ -113,7 +113,7 @@ impl App {
         let scene = self.snap_scene(who);
         let (r, on) = if free { (raw, [false, false]) } else { scene.snap(&raw, self.moving.held) };
         self.moving.held = [on[0].then_some(r.x), on[1].then_some(r.y)];
-        let r = if who == Moved::Search { self.pill_rect_at(Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, r.w) } else { r.clamp_into(&scene.bounds) };
+        let r = if who == Moved::Search { self.pill_rect_as(Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, r.w, r.h) } else { r.clamp_into(&scene.bounds) };
         self.moving.guides = if free { vec![] } else { scene.guides(&r) };
         self.moving.ease.follow(raw, r);
         r

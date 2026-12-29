@@ -705,6 +705,58 @@ def part_behind():
         a.close()
 
 
+def part_glass_motion():
+    """Switching tabs keeps the old frosting until it fades. An open search field stays tall during a drag."""
+    style = {"material": "Mica", "opacity": 0.22, "blur": 18}
+    green = dict(r=35, g=107, b=46, a=255)
+    tabs = [dict(id=11, title="Plain", items=[]), dict(id=12, title="Green", items=[], settings={"style": dict(style, color=green)})]
+    box = dict(id=1, rect=dict(x=32, y=22, w=312, h=244), style=dict(style, clear=0.0), tabs=tabs, active_tab=0)
+    settings = {"look_v": 1, "look": {"radius": 22, "buttons_always": True}, "tabs": {"style": "glass"},
+                "search": {"field": True, "locked": False, "look": {"style": "glass", "material": "liquid"}}}
+    with tempfile.TemporaryDirectory() as tmp:
+        wall = Path(tmp) / "background.png"
+        Image.new("RGB", (1200, 800), "#70694c").save(wall)
+        a = App([], env={"DESKBOXES_WALLPAPER": str(wall)}, args=["--screens", "1200x800"], boxes=[box], settings=settings)
+        try:
+            def click(x, y):
+                a.mouse(0x200, x, y)
+                a.mouse(0x201, x, y, 1)
+                a.mouse(0x202, x, y)
+
+            time.sleep(1.5)
+            for x in (201, 92):
+                area = (55, 96, 310, 238)
+                before = a.shot().crop(area)
+                click(x, 42)
+                film = a.film(0.48, area)
+                values = np.array([np.asarray(im).mean(axis=(0, 1)) for im in [before, *(frame for _, frame in film)]])
+                ends = values[[0, -1]]
+                assert np.abs(ends[1] - ends[0]).max() > 5, "tab did not change"
+                assert (values <= ends.max(axis=0) + 5).all() and (values >= ends.min(axis=0) - 5).all(), "color flash"
+
+            click(600, 768)
+            time.sleep(0.5)
+            a.mouse(0x200, 600, 757)
+            a.mouse(0x201, 600, 757, 1)
+            for y in range(752, 556, -5):
+                a.mouse(0x200, 600, y, 1)
+                time.sleep(0.005)
+            time.sleep(0.4)
+            held = a.shot()
+            a.mouse(0x202, 600, 557)
+            time.sleep(0.4)
+            dropped = a.shot()
+            # A column away from the caret, the letters and the snap guide.
+            def height(im):
+                column = np.asarray(im)[510:610, 668].astype(float)
+                rows = np.flatnonzero(np.abs(column - column[0]).max(axis=1) > 18)
+                return int(rows[-1] - rows[0] + 1) if rows.size else 0
+
+            assert height(dropped) >= 44 and abs(height(held) - height(dropped)) <= 1, (height(held), height(dropped))
+        finally:
+            a.close()
+
+
 def part_rolledtabs():
     """Rolled up, the open tab is filled with its box's color."""
     green = {"r": 46, "g": 125, "b": 50, "a": 255}
