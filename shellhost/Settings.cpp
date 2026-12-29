@@ -805,7 +805,7 @@ namespace dbx
         {
             std::wstring x = Opt(L"mica", Str(L"preset_mica"), now == L"mica") + Opt(L"acrylic", Str(L"preset_acrylic"), now == L"acrylic") + Opt(L"liquid", Str(L"preset_liquid"), now == L"liquid");
             if (own || now == L"custom") x += Opt(L"custom", Str(L"materialOwn"), now == L"custom");
-            return Card(L"&#xE81E;", Str(L"material"), Str(desc), ComboOf(name, x));
+            return Card(L"&#xE81E;", Str(L"material"), desc ? Str(desc) : std::wstring(), ComboOf(name, x));
         }
 
         // Glass from clear to frosted: the other way round than "clear", and without steps.
@@ -1734,6 +1734,8 @@ namespace dbx
             const bool each = opt(L"look") == L"each";
             const bool skies = opt(L"look") == L"real" || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k) == L"real"; }));
             const bool plain = opt(L"look").empty() || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k).empty(); }));
+            // (What does nothing in the style chosen is not there. Settings' search knows all of it.)
+            const bool plainOnly = !onGlass || g.indexing, glassOnly = onGlass || g.indexing;
             const bool disk = kind == L"system" && size != L"s";
             // (A System monitor's readings, as it shows them, and the PC's graphics cards.)
             const auto sys = kind == L"system" ? o.GetNamedObject(L"sys", JsonObject()) : JsonObject();
@@ -1766,8 +1768,7 @@ namespace dbx
                         x += Card(L"&#xE823;", Str(L"wH24"), L"", Combo(p + L"H24", opt(L"h24"), { { L"", Str(L"wH24Auto") }, { L"0", Str(L"wH12") }, { L"1", Str(L"wH24On") } }));
                     }
                     x += Card(L"&#xE916;", Str(analog ? L"wSecondsHand" : L"wSeconds"), L"", Toggle(p + L"Seconds", flag(L"seconds", analog)));
-                    Need face(onGlass && analog, NeedPick(L"lookStyle", Str(L"style_windows")));
-                    x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
+                    if (plainOnly || !analog) x += Card(L"&#xE787;", Str(L"wDate"), L"", Toggle(p + L"Date", flag(L"date", true)));
                 }
                 else if (kind == L"calendar")
                 {
@@ -1971,15 +1972,21 @@ namespace dbx
             // How it looks: its size, its own options, and (a photo frame's frame is its
             // background) a background as a box has, its color, transparency and blur under it.
             x += Card(L"&#xE740;", Str(L"wSize"), L"", Combo(p + L"Size", size, { { L"s", Str(L"wSizeS") }, { L"m", Str(L"wSizeM") }, { L"l", Str(L"wSizeL") } }));
+            // Then its style, on which all else depends.
+            // (The weather's is with its own looks.)
+            if (kind != L"weather")
+            {
+                // (Without a background there is no glass.)
+                Need need(!background, NeedOn(L"wBg"));
+                x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"Theme", opt(L"theme"), { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
+                if (glassOnly) x += toneCard();
+            }
             if (kind == L"clock")
             {
                 x += Card(L"&#xE823;", Str(L"wFace"), L"", Combo(p + L"Face", analog ? L"analog" : L"", { { L"", Str(L"wDigital") }, { L"analog", Str(L"wAnalog") } }));
                 {
                     Need need(!analog, NeedPick(L"wFace", Str(L"wAnalog")));
-                    {
-                        Need face(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
-                        x += Card(L"&#xE8D2;", Str(L"wNumbers"), L"", Toggle(p + L"Numbers", flag(L"numbers", false)));
-                    }
+                    if (plainOnly) x += Card(L"&#xE8D2;", Str(L"wNumbers"), L"", Toggle(p + L"Numbers", flag(L"numbers", false)));
                     x += Card(L"&#xE7A8;", Str(L"wMarks"), L"", Combo(p + L"Marks", opt(L"marks"), { { L"", Str(L"wMarksAll") }, { L"hours", Str(L"wMarksHours") }, { L"none", Str(L"wMarksNone") } }));
                 }
                 {
@@ -2091,11 +2098,8 @@ namespace dbx
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
                 // (The others have no icon beside a name.)
                 for (auto k : { L"ai", L"bluetooth", L"controls", L"clipboard", L"screentime", L"github", L"stocks", L"system", L"notes", L"todo" })
-                    if (kind == k)
-                    {
-                        Need need(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
+                    if (kind == k && plainOnly)
                         x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(p + L"IconColor", opt(L"iconcolor"), true));
-                    }
                 const bool dialAccent = analog && (flag(L"seconds", true) || opt(L"marks") != L"none" || accentGlass);
                 // (The others have nothing in it.)
                 if (kind == L"calendar" || kind == L"clock" || kind == L"todo" || media)
@@ -2105,22 +2109,12 @@ namespace dbx
                     Need bar(media && !mediaAccent, NeedOn(L"wShowProgress"));
                     x += Card(L"&#xE790;", Str(L"wAccent"), L"", PaletteBox(p + L"Accent", opt(L"accent")));
                 }
-                if (media)
+                if (media && plainOnly)
                     {
                         Need need(!mediaAccent, NeedOn(L"wShowProgress"));
                         Need need1(!opt(L"accent").empty(), NeedPick(L"wAccent", Str(L"colorAuto")));
-                        Need white(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
                         x += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"), Toggle(p + L"ArtAccent", flag(L"artaccent", true)));
                     }
-            }
-            // (The weather's is with its own looks.)
-            if (kind != L"weather")
-            {
-                // (Without a background there is no glass.)
-                Need need(!background, NeedOn(L"wBg"));
-                x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"Theme", opt(L"theme"), { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
-                Need glassy(!onGlass, NeedPick(L"lookStyle", Str(L"style_glass")));
-                x += toneCard();
             }
             if (!photos)
             {
@@ -2164,7 +2158,7 @@ namespace dbx
                     if (flag(L"canBlur", true) && !under)
                     {
                         Need need2(!colorNeeds.empty() || onSide, onSide ? Str(L"wOnSide") : colorNeeds);
-                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true, cover ? L"wMediaIdle" : L"materialDesc");
+                        surface += MaterialCard(p + L"Material", o.GetNamedString(L"material", L"").c_str(), true, cover ? L"wMediaIdle" : onGlass && !g.indexing ? nullptr : L"materialDesc");
                     }
                     // (Windows' materials have no transparency or blur to choose. Under a sky or a cover there
                     // is glass whatever is chosen.)

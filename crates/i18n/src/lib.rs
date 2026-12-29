@@ -2009,7 +2009,7 @@ pub fn settings_strings(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ("wLocked", s("Locked", "Zablokowany")),
         ("wRemove", s("Remove widget", "Usuń widżet")),
         ("wRemoveButton", s("Remove", "Usuń")),
-        ("wFace", s("Style", "Styl")),
+        ("wFace", s("Clock face", "Tarcza zegara")),
         ("wDigital", s("Digital", "Cyfrowy")),
         ("wAnalog", s("Analog", "Analogowy")),
         ("wZone", s("Time zone", "Strefa czasowa")),
