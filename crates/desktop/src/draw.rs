@@ -641,16 +641,24 @@ impl App {
     /// moved in it. tools/checks/rate.py reads it.)
     fn note_frame(&self, began: Instant) {
         #[cfg(debug_assertions)]
+        self.note_time(began, &self.widgets_moving_names());
+        #[cfg(not(debug_assertions))]
+        let _ = began;
+    }
+
+    /// (The same for `what`.)
+    pub(crate) fn note_time(&self, began: Instant, what: &str) {
+        #[cfg(debug_assertions)]
         {
             use std::io::Write;
             static OUT: std::sync::OnceLock<Option<(std::fs::File, Instant)>> = std::sync::OnceLock::new();
             let out = OUT.get_or_init(|| std::env::var_os("DBX_FRAME_TIMES").and_then(|p| std::fs::File::create(p).ok()).map(|f| (f, began)));
             if let Some((mut f, start)) = out.as_ref().map(|(f, s)| (f, *s)) {
-                let _ = writeln!(f, "{:.3} {:.3} {}", began.duration_since(start).as_secs_f64() * 1000.0, began.elapsed().as_secs_f64() * 1000.0, self.widgets_moving_names());
+                let _ = writeln!(f, "{:.3} {:.3} {}", began.duration_since(start).as_secs_f64() * 1000.0, began.elapsed().as_secs_f64() * 1000.0, what);
             }
         }
         #[cfg(not(debug_assertions))]
-        let _ = began;
+        let _ = (began, what);
     }
 
     /// Frames at the refresh rate for half a minute on end are a stuck animation (a screen's held

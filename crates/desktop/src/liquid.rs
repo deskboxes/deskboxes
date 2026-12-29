@@ -415,7 +415,8 @@ impl App {
     /// another window is in front, and each second while nobody does).
     pub fn watch_desktop(&mut self) {
         use crate::app::T_WATCH;
-        if !self.desktop_mode || self.quitting || self.watching.never || !self.bends() {
+        let tested = crate::app::test_desktop().is_some();
+        if !(self.desktop_mode || tested) || self.quitting || self.watching.never || !self.bends() {
             self.watching.seen = None;
             if self.watching.watch.is_some() {
                 log::info!("glass: no edges to bend");
@@ -441,14 +442,14 @@ impl App {
             return;
         }
         // (Before Windows 11 24H2 the wallpaper is in another window than ours.)
-        if !self.live_in(root) {
+        if !tested && !self.live_in(root) {
             log::info!("glass: the live wallpaper is in another window; its edges are not bent");
             self.watching.never = true;
             return;
         }
         let (told, to) = (self.watching.told.clone(), self.msg_hwnd.0 as isize);
         told.store(false, SeqCst);
-        let made = r::Watch::new(&self.gpu, root, move || {
+        let made = r::Watch::new(&self.gpu, root, tested, move || {
             if !told.swap(true, SeqCst) {
                 let _ = unsafe { PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_LIQUID, WPARAM(0), LPARAM(0)) };
             }
@@ -468,6 +469,7 @@ impl App {
 
     /// The desktop changed (`WM_APP_LIQUID`): bend the edges over it anew.
     pub fn bend_edges(&mut self) {
+        let began = Instant::now();
         self.watching.told.store(false, SeqCst);
         let root = HWND(self.watching.root as _);
         // Keep taking frames while a pane changes size. The compositor keeps its
@@ -501,6 +503,7 @@ impl App {
             self.watching.unread = true;
             Ok(())
         })();
+        self.note_time(began, "glass");
         if let Err(e) = done {
             // (Explorer restarted, or the graphics device is gone: both say so themselves.)
             log::warn!("glass: bending its edges: {e}");

@@ -1402,6 +1402,14 @@ unsafe fn register_classes() {
 /// On the desktop it is a layered window: what lies behind one that is not (the wallpaper) is not
 /// drawn under it, and shows black through what is see-through in it (seen on 26300). Its own pixels
 /// are the compositor's, each with its own opacity; the layer's is full.
+/// (Tests: `DBX_OVER` = a window that stands for Explorer's desktop, whose picture may move. tools/checks/moving.py)
+pub(crate) fn test_desktop() -> Option<HWND> {
+    #[cfg(debug_assertions)]
+    return std::env::var("DBX_OVER").ok().and_then(|v| v.parse::<isize>().ok()).map(|h| HWND(h as _));
+    #[cfg(not(debug_assertions))]
+    None
+}
+
 pub(crate) unsafe fn create_surface_window(desktop: bool, mon: RECT, test: Option<RECT>) -> windows::core::Result<(HWND, POINT)> {
     let hinst = GetModuleHandleW(None)?;
     if desktop {
@@ -1427,6 +1435,14 @@ pub(crate) unsafe fn create_surface_window(desktop: bool, mon: RECT, test: Optio
         Ok((h, POINT { x: mon.left, y: mon.top }))
     } else {
         let r = test.unwrap_or(RECT { left: mon.left + 80, top: mon.top + 60, right: mon.left + 80 + 1600, bottom: mon.top + 60 + 1000 });
+        if let Some(over) = test_desktop() {
+            // (As above, in a window that stands for Explorer's.)
+            let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, class_name(true), w!("Deskboxes (fixture)"), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, r.right - r.left, r.bottom - r.top, Some(over), None, Some(hinst.into()), None)?;
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            let mut pt = POINT::default();
+            let _ = ClientToScreen(h, &mut pt);
+            return Ok((h, pt));
+        }
         // The harness brings it to the foreground before screenshots and input. Not topmost:
         // the shell host's menus must open above it, as they do above the desktop.
         let hw = CreateWindowExW(
@@ -2437,7 +2453,7 @@ impl App {
         }
         let t_fx = ms(t_draw);
         // (Tests: a `--see-through` window's wallpaper taken for a live one, its glass the compositor's.)
-        if self.over_wallpaper && !self.desktop_mode && std::env::var_os("DESKBOXES_LIVE_GLASS").is_some() {
+        if self.over_wallpaper && !self.desktop_mode && (std::env::var_os("DESKBOXES_LIVE_GLASS").is_some() || test_desktop().is_some()) {
             self.wall_live = true;
         }
         self.ensure_backdrops();
