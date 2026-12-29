@@ -1016,7 +1016,13 @@ impl App {
         if plan.row > 0.0 {
             if plan.glass.is_some() {
                 parts.push((plan.disc(1), Part::Tool(1)));
-                parts.push((plan.disc(0), self.sound_disc(rc)));
+                let sound = self.sound_disc(rc);
+                parts.push((plan.disc(0), sound));
+                if sound == Part::Tool(2) {
+                    // (The name of the output does the same.)
+                    let line = plan.slider_row(0);
+                    parts.push((Rect::new(rc.w / 2.0, line.y, rc.w / 2.0 - EDGE, 20.0), sound));
+                }
             } else {
                 parts.push((mode_rect(rc), Part::Tool(1)));
             }
