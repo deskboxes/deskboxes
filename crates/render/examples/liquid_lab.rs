@@ -4,7 +4,7 @@
 //! `liquid_lab render <jobs>`: draw glass over pictures. One job a line, fields apart by tabs: picture
 //! (raw BGRA), its width and height, pixels to a DIP, the glass' x y w h and corner radius (DIPs), `light`,
 //! `dark` or `clear` (`onlight`, `ondark`: the app's slider), the slider (0 to 1), where to write the picture with the glass on it,
-//! `early` for corners as on iOS.
+//! `early` for corners as on iOS, a color (`RRGGBB`).
 
 use deskboxes_render::*;
 use windows::core::{s, PCSTR};
@@ -48,10 +48,10 @@ fn main() {
                     "light" | "dark" => Recipe::regular(short, f[9] == "light", n(10)),
                     k => Recipe::new(short, k == "onlight", n(10)),
                 };
-                look.early = f.get(12) == Some(&"early");
-                for (k, v) in f.get(13).into_iter().flat_map(|t| t.split(',')).filter_map(|t| t.split_once('=')) {
-                    look.tweak(k, v.parse().unwrap());
+                if let Some(c) = f.get(13).and_then(|c| u32::from_str_radix(c, 16).ok()) {
+                    look = look.colored(Some(((c >> 16) as u8, (c >> 8) as u8, c as u8)));
                 }
+                look.early = f.get(12) == Some(&"early");
                 let t = std::time::Instant::now();
                 let behind = gpu.behind(all, scale, |dc| { dc.bitmap(&img, all, None, 1.0); Ok(()) }).unwrap();
                 let (glass, to) = gpu.liquid_glass(&behind, r, n(8), &look, scale).unwrap();

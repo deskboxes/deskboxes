@@ -28,8 +28,9 @@ pub struct Recipe {
     /// Light that comes in from all around: from how far, how strong; black becomes, white becomes, color kept.
     bleed: (f32, f32),
     bleed_tone: [f32; 3],
-    /// The dark line around it, strongest at the sides: how much of it at the top and bottom.
-    line: f32,
+    /// The dark line around it, strongest at the sides: how much of it at the top and bottom,
+    /// and how much what it takes its light from is blurred.
+    line: (f32, f32),
     /// The light on its edge: how far it goes around from the top and bottom (degrees).
     shine: f32,
     /// What that light makes of a color: brightness kept, color kept, added.
@@ -39,9 +40,15 @@ pub struct Recipe {
     shadow: (f32, f32),
     /// Its slope is so much an ellipse's.
     oval: f32,
+    /// Its own color (0 to 1) as rows of a color matrix, and how much of it.
+    tint: ([[f32; 4]; 3], f32),
     /// Corners that begin early and turn slowly, as Apple's; else arcs, as Windows'.
     pub early: bool,
 }
+
+/// How wide a Gaussian a "blur radius" of 1 is there (measured: 1.8 to 1.95).
+const SIGMA: f32 = 1.85;
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 fn on(a: f32, b: f32, k: f32) -> f32 {
     a + (b - a) * k
@@ -76,12 +83,13 @@ impl Recipe {
             wash: (b.wash.0, on(a.wash.1, b.wash.1, k)),
             bleed: (b.bleed.0, on(a.bleed.1, b.bleed.1, k)),
             bleed_tone: b.bleed_tone,
-            line: on(a.line, b.line, k),
+            line: two(a.line, b.line),
             shine: on(a.shine, b.shine, k),
             gleam: all(a.gleam, b.gleam, k),
             ring: on(a.ring, b.ring, k),
             shadow: (on(a.shadow.0, b.shadow.0, k), b.shadow.1),
             oval: on(a.oval, b.oval, k),
+            tint: b.tint,
             early: a.early,
         }
     }
@@ -97,19 +105,19 @@ impl Recipe {
         Recipe {
             inner: (-(m / 2.0).min(60.0), (m / 4.0).min(20.0)),
             outer: ((m / 4.0).max(16.0), (m / 5.0).max(16.0), 0.6),
-            blur: [8.4 * t, 4.2 * t, 5.2, 10.5],
-            cloud: [16.0, if light { 0.0 } else { held }, if light { held } else { 0.0 }, a],
+            blur: [0.8 * t, 0.45 * t, 0.5, 1.0].map(|v| v * 5.0 * SIGMA),
+            cloud: [8.0 * SIGMA, if light { 0.0 } else { held }, if light { held } else { 0.0 }, a],
             face: if light { [0.4, 1.03, 1.2, 0.94] } else { [0.125, 1.125, 1.3, on(0.6, slid(0.45, 0.35, 0.35, a), large)] },
-            wash: if light { (1.0, slid(0.0, 0.2, 0.5, a)) } else { (0.125, slid(0.0, 0.0, 0.5, a)) },
+            wash: if light { (1.0, slid(0.0, 0.2, 0.5, a)) } else { (slid(0.125, 0.0, 0.125, a), slid(0.0, 0.0, 0.5, a)) },
             bleed: (0.35 * m, if light { 0.5 } else { 0.8 } * t),
             bleed_tone: if light { [0.9, 1.0, 1.2] } else { [0.125, 0.5, 1.0] },
-            line: if light { 0.314 } else { 0.0 },
+            line: (if light { 0.314 } else { 0.0 }, 1.33),
             shine: Recipe::shine(m),
             gleam: [0.912, 1.1765, 0.147],
             ring: 0.06,
             shadow: (0.3 * on(0.04, if light { 0.4 } else { 0.6 }, t), on(4.0, 24.0, t)),
             oval: if t > 0.0 { 0.5 } else { 0.0 },
-            early: false,
+            ..Default::default()
         }
     }
 
@@ -117,36 +125,69 @@ impl Recipe {
     pub fn clear(short: f32, amount: f32) -> Recipe {
         let m = short.max(1.0);
         let a = amount.clamp(0.0, 1.0);
-        let sigma = 2.0 * slid(0.0, 0.75, 0.75, a);
+        // (Apple's is never quite sharp: it is made from a smaller picture of what is behind.)
+        let sigma = 0.34f32.hypot(slid(0.0, 1.29, 1.29, a));
         Recipe {
             inner: (-(0.65 * m).min(60.0), (0.36 * m).min(20.0)),
             outer: (0.0, 0.0, 0.0),
-            blur: [sigma, sigma * 0.5, sigma * 0.5, sigma],
-            cloud: [if a > 0.5 { 16.0 } else { 0.0 }, 0.0, 0.0, slid(0.0, 0.0, 1.0, a)],
+            blur: [sigma, sigma * 0.63, sigma * 0.63, sigma],
+            cloud: [if a > 0.5 { 8.0 * SIGMA } else { 0.0 }, 0.0, 0.0, slid(0.0, 0.0, 1.0, a)],
             face: [0.125, 1.08, 1.06, 1.0],
             shine: Recipe::shine(m),
+            line: (0.0, 0.33),
             gleam: [1.2666, 1.3334, 0.2],
             ..Default::default()
         }
     }
 
-    fn shine(m: f32) -> f32 {
-        on(80.0, 90.0, ((m - 96.0) / 96.0).clamp(0.0, 1.0))
+    /// The same glass in a color. What is behind lights that up, as it does stained glass.
+    pub fn colored(mut self, own: Option<(u8, u8, u8)>) -> Recipe {
+        let Some((r, g, b)) = own else { return self };
+        let c = [r, g, b].map(|v| f32::from(v) / 255.0);
+        let (most, least) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        let light = most * 0.5 + least * 0.5 > 0.6;
+        // As much of what is behind as the glass lets through: a clear one is stained, a frosted one painted.
+        let through = 1.0 - self.cloud[3];
+        let gain = 0.16 + 0.34 * through;
+        for (i, row) in self.tint.0.iter_mut().enumerate() {
+            // (Its brightness, in this color; the middle gray leaves the color as it was chosen.)
+            let mid = if light { 0.62 } else { 0.36 };
+            *row = [LUMA[0], LUMA[1], LUMA[2], 0.0].map(|l| l * gain * (0.35 + c[i]));
+            row[i] += 0.10 * through;
+            row[3] = c[i] - (gain * (0.35 + c[i]) + 0.10 * through) * mid;
+        }
+        self.tint.1 = 0.62 + 0.38 * self.cloud[3].min(0.7) / 0.7;
+        self
     }
 
-    #[doc(hidden)]
-    pub fn tweak(&mut self, name: &str, v: f32) {
-        match name {
-            "sigma" => self.blur = self.blur.map(|b| b * v),
-            "cloud" => self.cloud[0] *= v,
-            "ring" => self.ring *= v,
-            "line" => self.line *= v,
-            "bent" => self.inner.0 *= v,
-            "over" => self.inner.1 *= v,
-            "oval" => self.oval = v,
-            "outer" => self.outer.2 *= v,
-            _ => panic!("{name}"),
+    /// The color it has over `c`, wherever nothing is bent.
+    pub fn tone(&self, c: Color) -> Color {
+        let clamp = |v: [f32; 3]| v.map(|v| v.clamp(0.0, 1.0));
+        let luma = |v: [f32; 3]| v[0] * LUMA[0] + v[1] * LUMA[1] + v[2] * LUMA[2];
+        let toned = |v: [f32; 3], black: f32, white: f32, chroma: f32| {
+            let l = luma(v);
+            v.map(|x| black + (white - black) * l + (x - l) * chroma)
+        };
+        let c = [c.r, c.g, c.b];
+        let ([black, white, chroma, most], l) = (self.face, luma(c));
+        let k = (black + (white - black) * l * (1.0 - (1.0 - most) * l)) / (black + (white - black) * l).max(1e-4);
+        let mut v = toned(c, black, white, chroma).map(|x| on(x * k, self.wash.0, self.wash.1));
+        if self.bleed.1 > 0.0 {
+            let b = toned(c, self.bleed_tone[0], self.bleed_tone[1], self.bleed_tone[2]);
+            let l = luma(clamp(v)).clamp(0.0, 1.0);
+            let w = (if self.bleed_tone[0] > 0.5 { l } else { 1.0 - l }).powi(4) * self.bleed.1;
+            v = std::array::from_fn(|i| on(v[i], b[i], w));
         }
+        v = clamp(v);
+        if self.tint.1 > 0.0 {
+            let t = clamp(self.tint.0.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]));
+            v = std::array::from_fn(|i| on(v[i], t[i], self.tint.1));
+        }
+        Color { r: v[0], g: v[1], b: v[2], a: 1.0 }
+    }
+
+    fn shine(m: f32) -> f32 {
+        on(80.0, 90.0, ((m - 96.0) / 96.0).clamp(0.0, 1.0))
     }
 
     /// How far around the glass its picture reaches (the shadow, the line).
@@ -381,14 +422,117 @@ fn numbers(behind: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32, origi
         [s.bleed.0, s.bleed.0.min(160.0), s.bleed.1, if s.bleed_tone[0] > 0.5 { 1.0 } else { 0.0 }],
         [s.bleed_tone[0], s.bleed_tone[1], s.bleed_tone[2], s.outer.2],
         // (Finer on screens with many pixels, as there.)
-        [s.line, if px < 0.5 { -0.3 } else { -0.25 }, if px < 0.5 { 1.5 * px } else { px }, 0.0],
+        [s.line.0, if px < 0.5 { -0.3 } else { -0.25 }, if px < 0.5 { 1.5 * px } else { px }, s.line.1],
         [cos(s.shine), cos(s.shine * 0.65), 1.0, 1.0],
         [s.gleam[0], s.gleam[1], s.gleam[2], 0.0],
         [4.0, 5.0, 8.0, s.ring],
         [s.shadow.1, 8.0, s.shadow.0, 1.0],
-        [0.0; 4],
-        [0.0; 4],
-        [0.0; 4],
-        [0.0; 4],
+        s.tint.0[0],
+        s.tint.0[1],
+        s.tint.0[2],
+        [s.tint.1, 0.0, 0.0, 0.0],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is behind, light glass, dark glass.
+    type Seen = ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8));
+    /// Large pieces of iOS 27's own glass over plain colors (simulator, captures of flutter_liquid_glass),
+    /// at two places of Apple's slider.
+    const SEEN: &[(f32, &[Seen])] = &[
+        (0.5, &[
+            ((239, 68, 68), (255, 155, 155), (244, 68, 68)), ((234, 179, 8), (255, 226, 56), (173, 128, 0)), ((34, 197, 94), (96, 255, 155), (17, 161, 70)),
+            ((59, 130, 246), (137, 207, 255), (51, 121, 234)), ((168, 85, 247), (248, 167, 255), (164, 81, 243)), ((0, 0, 0), (136, 136, 136), (32, 32, 32)),
+            ((115, 115, 115), (196, 196, 196), (111, 111, 111)), ((221, 221, 221), (243, 243, 243), (128, 128, 128)), ((255, 255, 255), (254, 254, 254), (121, 122, 121)),
+        ]),
+        (1.0, &[
+            ((239, 68, 68), (255, 191, 191), (153, 48, 48)), ((234, 179, 8), (255, 238, 105), (111, 84, 0)), ((34, 197, 94), (140, 255, 185), (16, 103, 48)),
+            ((59, 130, 246), (175, 227, 255), (38, 79, 146)), ((0, 0, 0), (184, 184, 184), (32, 32, 32)), ((255, 255, 255), (255, 254, 254), (85, 85, 85)),
+        ]),
+    ];
+
+    #[test]
+    fn it_has_the_colors_of_apples_glass() {
+        // (Those were 150 points high.)
+        for (amount, colors) in SEEN {
+            for (behind, light, dark) in *colors {
+                for (on_light, want) in [(true, light), (false, dark)] {
+                    let c = Recipe::regular(150.0, on_light, *amount).tone(rgba(behind.0, behind.1, behind.2, 1.0));
+                    for (have, want) in [(c.r, want.0), (c.g, want.1), (c.b, want.2)] {
+                        let want: u8 = want;
+                        assert!((have * 255.0 - f32::from(want)).abs() <= 2.6, "{behind:?} light {on_light} at {amount}: {:?}, not {want}", (c.r * 255.0, c.g * 255.0, c.b * 255.0));
+                    }
+                }
+            }
+        }
+        // Clear glass: the same on light and dark, wherever Apple's slider is.
+        for (behind, want) in [((239, 68, 68), (255, 93, 93)), ((34, 197, 94), (52, 224, 115)), ((0, 0, 0), (32, 32, 32)), ((153, 153, 153), (178, 178, 178))] {
+            let c = Recipe::new(150.0, true, 0.0).tone(rgba(behind.0, behind.1, behind.2, 1.0));
+            assert!([(c.r, want.0), (c.g, want.1), (c.b, want.2)].iter().all(|(h, w): &(f32, u8)| (h * 255.0 - f32::from(*w)).abs() <= 1.0), "{behind:?}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn the_slider_has_no_steps() {
+        for (light, own) in [(true, None), (false, None), (false, Some((160, 30, 40)))] {
+            for behind in [rgba(0, 0, 0, 1.0), rgba(255, 255, 255, 1.0), rgba(200, 120, 20, 1.0)] {
+                let at = |i: i32| Recipe::new(200.0, light, i as f32 / 100.0).colored(own).tone(behind);
+                for i in 0..100 {
+                    let (a, b) = (at(i), at(i + 1));
+                    let step = (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) * 255.0;
+                    assert!(step < 4.0, "light {light} {own:?} over {behind:?}: {step} at {i} %");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frosted_shows_less() {
+        for light in [true, false] {
+            let apart = |a: f32| {
+                let r = Recipe::new(200.0, light, a);
+                let (x, y) = (r.tone(rgba(220, 160, 40, 1.0)), r.tone(rgba(20, 30, 90, 1.0)));
+                (x.r - y.r).abs() + (x.g - y.g).abs() + (x.b - y.b).abs()
+            };
+            assert!(apart(0.0) > apart(0.5) && apart(0.5) > apart(1.0) * 1.3, "{} {} {}", apart(0.0), apart(0.5), apart(1.0));
+        }
+    }
+
+    fn drawn(gpu: &Gpu, behind: &Behind, r: RectF, look: &Recipe) -> (Vec<u8>, usize, RectF) {
+        let (b, to) = gpu.liquid_glass(behind, r, 20.0, look, 1.0).unwrap();
+        let (w, _, px) = gpu.pixels_of(&b).unwrap();
+        (px, w as usize, to)
+    }
+
+    #[test]
+    fn it_is_drawn_as_worked_out() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let c = rgba(90, 140, 60, 1.0);
+        let behind = gpu.behind(rect(0.0, 0.0, 500.0, 400.0), 1.0, |dc| { unsafe { dc.d2d().Clear(Some(&c)) }; Ok(()) }).unwrap();
+        for look in [Recipe::new(200.0, false, 0.0), Recipe::new(200.0, false, 0.5), Recipe::new(200.0, true, 1.0), Recipe::new(200.0, false, 0.3).colored(Some((150, 20, 30)))] {
+            let r = rect(100.0, 100.0, 300.0, 200.0);
+            let (px, w, to) = drawn(&gpu, &behind, r, &look);
+            let at = |x: f32, y: f32| { let i = ((y - to.top) as usize * w + (x - to.left) as usize) * 4; [px[i + 2], px[i + 1], px[i], px[i + 3]] };
+            let (mid, want) = (at(250.0, 200.0), look.tone(c));
+            assert!([(mid[0], want.r), (mid[1], want.g), (mid[2], want.b)].iter().all(|(h, w)| (f32::from(*h) - w * 255.0).abs() <= 1.6) && mid[3] == 255, "{mid:?}, not {want:?}");
+            // Nothing far outside, and light along the upper edge.
+            assert_eq!(at(to.left, to.top)[3], 0);
+            assert!(at(250.0, 100.0)[1] > mid[1] + 8, "{:?} at the edge, {mid:?} in the middle", at(250.0, 100.0));
+        }
+    }
+
+    #[test]
+    fn its_edge_bends_what_is_behind() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        // A white band 24 to 30 below the glass' upper edge: it is seen there, and once more close to the edge.
+        let behind = gpu.behind(rect(0.0, 0.0, 500.0, 400.0), 1.0, |dc| { unsafe { dc.d2d().Clear(Some(&rgba(0, 0, 0, 1.0))) }; fill_rect(dc, rect(0.0, 124.0, 500.0, 6.0), rgba(255, 255, 255, 1.0)) }).unwrap();
+        let (px, w, to) = drawn(&gpu, &behind, rect(100.0, 100.0, 300.0, 200.0), &Recipe::new(200.0, false, 0.0));
+        let row = |y: i32| px[((y as f32 - to.top) as usize * w + (250.0 - to.left) as usize) * 4];
+        assert!(row(104) > 150 && row(112) < 60 && row(127) > 200 && row(140) < 60, "{:?}", (100..140).map(row).collect::<Vec<_>>());
+    }
 }

@@ -206,11 +206,13 @@ impl App {
         self.wall = None;
         self.wall_src = None;
         self.backdrops.clear();
+        self.liquid.forget();
         for s in &mut self.screens {
             s.surf = None;
             s.wall = None;
             s.wall_src = None;
             s.backdrops.clear();
+            s.liquid.forget();
         }
         self.saved_backdrops = None;
         self.clear_label_bmps_all();

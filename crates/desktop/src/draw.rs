@@ -193,13 +193,9 @@ impl App {
         })
     }
 
-    /// Which of Windows' materials a box is made of, if one.
+    /// Which material a box is made of, if one.
     pub fn box_made(&self, b: &BoxModel) -> Option<r::Material> {
-        use deskboxes_core::model::Surface;
-        match b.style.surface() {
-            Surface::Custom => None,
-            s => Some(r::Material::new(s == Surface::Mica, self.light, App::box_color(b).map(|c| (c.r, c.g, c.b))).cleared(b.style.clear)),
-        }
+        crate::liquid::made_of(b.style.surface(), self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)), b.style.clear)
     }
 
     /// The wallpaper shows through it so much that light lettering needs a shadow. On a surface it
@@ -725,6 +721,7 @@ impl App {
         };
         if let Ok(None) = res {
             self.stats.whole_lists += 1;
+            self.liquid.next_frame();
             *self.paint_memo.borrow_mut() = None;
             self.prepare();
             t_prep = t.elapsed().as_secs_f64() * 1000.0;
@@ -1660,12 +1657,15 @@ impl App {
         Ok(true)
     }
 
-    /// One of Windows' materials at `rr`, not what was drawn there so far: the compositor's own.
-    /// Until that is on screen, or where it can't be had
+    /// A material at `rr`, not what was drawn there so far. Windows' are the compositor's own; until
+    /// that is on screen, or where it can't be had
     /// (above the windows, on a PC without a GPU), a copy of the wallpaper made the same way.
     pub fn material(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material) -> r::R<()> {
         if self.glass_plain {
             return r::fill_round(dc, rf(rr), rad, m.plain());
+        }
+        if m.kind == r::Kind::Liquid && self.liquid(dc, rr, rad, m, 1.0)? {
+            return Ok(());
         }
         if self.glass_can() {
             dc.material(rf(rr), rad, m)?;
@@ -1685,6 +1685,9 @@ impl App {
     pub fn material_fading(&self, dc: &Dc, rr: Rect, rad: f32, m: r::Material, a: f32) -> r::R<()> {
         if a >= 0.999 {
             return self.material(dc, rr, rad, m);
+        }
+        if m.kind == r::Kind::Liquid && !self.glass_plain && self.liquid(dc, rr, rad, m, a)? {
+            return Ok(());
         }
         let k = Behind::Made(m);
         r::push_layer(dc, rf(rr), a)?;
@@ -1814,7 +1817,8 @@ impl App {
 
     /// A box's material is the compositor's, while what it blends into is a picture of the wallpaper.
     fn box_made_under(&self, b: &BoxModel) -> bool {
-        self.box_made(b).is_some() && self.glass_can() && !self.glass_live() && !self.glass_plain
+        // (Liquid Glass is drawn here, not by the compositor.)
+        self.box_made(b).is_some_and(|m| m.kind != r::Kind::Liquid) && self.glass_can() && !self.glass_live() && !self.glass_plain
     }
 
     /// The blur behind a box that has blended in, over a live wallpaper.
@@ -1877,7 +1881,7 @@ impl App {
         let made = self.box_made(b);
         // (On its way from another tab's color: what is seen of it now, so the letters turn with it.)
         let surface = match (made, was) {
-            (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material { clear: m.clear, ..r::Material::new(m.mica, self.light, from) }, Self::title_spot(b)), left),
+            (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material { clear: m.clear, ..r::Material::new(m.kind, self.light, from) }, Self::title_spot(b)), left),
             _ => self.box_surface(b, tone, tint),
         };
         let light = ink(surface).r == 0.0;
@@ -1912,6 +1916,8 @@ impl App {
             let copy = Behind::Made(m);
             if blend <= 0.0 && (moving.is_none() || self.glass_live()) {
                 self.material(dc, body, radius, m)?;
+            } else if m.kind == r::Kind::Liquid && !self.glass_plain && self.liquid(dc, body, radius, m, bk)? {
+                // (As much of it as is left.)
             } else if blend <= 0.0 && self.box_made_under(b) {
                 // (Under both looks.)
             } else if blend > 0.0 && self.glass_live() {
@@ -1930,7 +1936,7 @@ impl App {
                 r::fill_round(dc, rf(body), radius, Color { a: bk, ..m.plain() })?;
             }
             if let Some((from, left)) = was {
-                let from = r::Material { clear: m.clear, ..r::Material::new(m.mica, self.light, from) };
+                let from = r::Material { clear: m.clear, ..r::Material::new(m.kind, self.light, from) };
                 r::fill_round(dc, rf(body), radius, Color { a: left * bk, ..self.material_color(from, Self::title_spot(b)) })?;
             }
         }

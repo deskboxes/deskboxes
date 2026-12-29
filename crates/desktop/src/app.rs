@@ -850,6 +850,10 @@ pub struct App {
     pub wall: Option<Bitmap>,
     pub backdrops: HashMap<Behind, Bitmap>,
     pub backdrop_down: u32,
+    /// Liquid Glass (`liquid.rs`).
+    pub liquid: crate::liquid::Liquid,
+    /// How much smaller than on the screen the wallpaper kept is (`wall_src`).
+    pub wall_kept: u32,
     /// Explorer's wallpaper shows through the windows: not drawn here (`wall` stays empty).
     pub over_wallpaper: bool,
     /// The wallpaper is something we cannot read (a video).
@@ -1427,6 +1431,8 @@ struct WallPrefetch {
     color: u32,
     img: Option<(IconImage, (u32, u32))>,
     ms: f64,
+    /// How much smaller than on the screen `img` is.
+    down: u32,
     /// Read from `wallcache` (not decoded).
     cached: bool,
 }
@@ -1483,7 +1489,7 @@ pub fn start_wallpaper_prefetch(cache: std::path::PathBuf, down: u32) {
         // As decoded at the last start, if the picture and the screen are the same.
         let key = if path.is_empty() { None } else { crate::wallcache::key(&path, pos, mw, mh, down) };
         if let Some(img) = key.as_deref().and_then(|k| crate::wallcache::read(&cache, k)) {
-            return WallPrefetch { path, pos, color, img: Some(img), ms: t.elapsed().as_secs_f64() * 1000.0, cached: true };
+            return WallPrefetch { path, pos, color, img: Some(img), down, ms: t.elapsed().as_secs_f64() * 1000.0, cached: true };
         }
         let init = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let img = decode_wallpaper(&path, pos, mw, mh, down);
@@ -1493,7 +1499,7 @@ pub fn start_wallpaper_prefetch(cache: std::path::PathBuf, down: u32) {
         if let (Some(k), Some((im, orig))) = (key, &img) {
             crate::wallcache::write_later(cache, k, im.clone(), *orig);
         }
-        WallPrefetch { path, pos, color, img, ms: t.elapsed().as_secs_f64() * 1000.0, cached: false }
+        WallPrefetch { path, pos, color, img, down, ms: t.elapsed().as_secs_f64() * 1000.0, cached: false }
     });
     if let Ok(mut g) = WALL_PREFETCH.lock() {
         *g = Some(h);
@@ -1925,6 +1931,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         glass_late_n: 0,
         wall_pending: None,
         backdrop_down: BACKDROP_DOWN,
+        liquid: Default::default(),
+        wall_kept: 1,
         over_wallpaper,
         wall_unread: false,
         wall_live: false,
@@ -2245,7 +2253,7 @@ impl App {
     /// How much smaller than on the screen the wallpaper is kept.
     fn wall_down(&self) -> u32 {
         if self.over_wallpaper {
-            self.backdrop_down
+            self.liquid_down().unwrap_or(self.backdrop_down)
         } else {
             1
         }
@@ -2315,6 +2323,7 @@ impl App {
         let mut mons_read = None;
         let (path, pos, color, img, how) = match pre {
             Some(p) => {
+                self.wall_kept = p.down;
                 let img = p.img.and_then(|(im, o)| self.gpu.bitmap(&im).map_err(|e| log::warn!("wallpaper upload: {e}")).ok().map(|b| (b, o)));
                 let how = format!("{} in {:.0} ms, waited {:.0} ms", if p.cached { "read from the cache" } else { "prefetched" }, p.ms, ms(t));
                 (p.path, p.pos, p.color, img, how)
@@ -2325,6 +2334,7 @@ impl App {
                 mons_read = Some(mons);
                 let t_info = ms(t);
                 // Decoded at its on-screen size, never larger (or as small as the glass needs it).
+                self.wall_kept = self.wall_down();
                 let img = if path.is_empty() {
                     None
                 } else {
@@ -2356,6 +2366,7 @@ impl App {
                 .ok();
         }
         self.backdrops.clear();
+        self.liquid.forget();
         *self.wall_grid.get_mut() = None;
         self.fx_cache.borrow_mut().clear();
         self.views.covers.fx.borrow_mut().clear();
@@ -2425,7 +2436,9 @@ impl App {
         blurs.push(self.settings.default_style.blur as i32);
         blurs.extend(self.widget_blurs());
         let mut want: Vec<Behind> = blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).collect();
-        want.extend(self.widget_materials().into_iter().chain(self.box_materials()).map(Behind::Made));
+        // (Liquid Glass is drawn piece by piece, from the wallpaper itself.)
+        want.extend(self.widget_materials().into_iter().chain(self.box_materials()).filter(|m| m.kind != deskboxes_render::Kind::Liquid).map(Behind::Made));
+        self.ensure_liquid();
         self.backdrops.retain(|k, _| want.contains(k));
         let Some((img, bg, pos, mw, mh)) = &self.wall_src else { return };
         let mut seen = std::collections::HashSet::new();
@@ -2469,7 +2482,7 @@ impl App {
 
     /// How much smaller than on the screen the copy `k` is. (Mica's shows no detail at all.)
     pub fn behind_down(&self, k: Behind) -> u32 {
-        self.backdrop_down * if matches!(k, Behind::Made(m) if m.mica) { 4 } else { 1 }
+        self.backdrop_down * if matches!(k, Behind::Made(m) if m.kind == deskboxes_render::Kind::Mica) { 4 } else { 1 }
     }
 
     /// The copy `k`, from what is behind as small as it is to be.
@@ -2510,6 +2523,13 @@ impl App {
         self.start_wallpaper_change(want, sig);
     }
 
+    /// The same wallpaper read again, larger or smaller (`wall_down`).
+    pub fn wallpaper_again(&mut self) {
+        if !self.wall_used.0.is_empty() {
+            self.start_wallpaper_change(self.wall_used.clone(), self.wall_sig.clone());
+        }
+    }
+
     /// Decode this monitor's new wallpaper on a thread of its own (`wallpaper_ready` shows it).
     fn start_wallpaper_change(&mut self, (path, pos, color): (String, i32, u32), sig: String) {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2536,7 +2556,7 @@ impl App {
                 if init.is_ok() {
                     unsafe { windows::Win32::System::Com::CoUninitialize() };
                 }
-                let p = WallPrefetch { path, pos, color, img, ms: t.elapsed().as_secs_f64() * 1000.0, cached: false };
+                let p = WallPrefetch { path, pos, color, img, down, ms: t.elapsed().as_secs_f64() * 1000.0, cached: false };
                 let mut g = WALL_CHANGES.lock().unwrap_or_else(|p| p.into_inner());
                 // (Dropped when a newer change for this monitor came meanwhile.)
                 if let Some(c) = g.iter_mut().find(|c| c.at == at && c.n == n) {

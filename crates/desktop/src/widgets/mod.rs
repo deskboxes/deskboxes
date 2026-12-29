@@ -911,10 +911,7 @@ impl App {
             Bg::Glass => (own_surface(w), gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into()), own_clear(w)),
             Bg::None => return Ground::Glass,
         };
-        match surface {
-            Surface::Custom => Ground::Glass,
-            s => Ground::Made(r::Material::new(s == Surface::Mica, self.light, color).cleared(clear)),
-        }
+        crate::liquid::made_of(surface, self.light, color, clear).map_or(Ground::Glass, Ground::Made)
     }
 
     /// This screen's widgets, those of its pages beside too.

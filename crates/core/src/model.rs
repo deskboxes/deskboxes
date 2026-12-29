@@ -236,7 +236,8 @@ pub struct BoxStyle {
     /// was Windows' own (`surface`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_glass: bool,
-    /// How much of the wallpaper Mica or Acrylic lets through (0 to 1). None: as much as each does.
+    /// How much of the wallpaper Mica, Acrylic or Liquid Glass lets through (0 to 1). None: as much as
+    /// each does.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::tidy::share")]
     pub clear: Option<f32>,
     /// Title text color; `None` = theme.
@@ -1816,7 +1817,7 @@ pub struct SearchSettings {
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
 /// - "material": `Surface`'s name; without one Mica, or Custom where "opacity" or "blur" is set;
-/// - of Mica and Acrylic: "clear" how much they let through (0–1);
+/// - of Mica, Acrylic and Liquid Glass: "clear" how much they let through (0–1);
 /// - of Custom: "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
 ///   "radius" its corners in DIPs (4, as Windows' text boxes; 20 makes a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
@@ -2003,24 +2004,26 @@ impl Default for LookSettings {
     }
 }
 
-/// What a box's or a widget's glass is made of: one of Windows' two materials, or the user's own
-/// transparency and blur.
+/// What a box's or a widget's glass is made of: one of Windows' two materials, Apple's Liquid Glass,
+/// or the user's own transparency and blur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Mica,
     Acrylic,
+    Liquid,
     Custom,
 }
 
 impl Surface {
     pub fn named(name: &str) -> Option<Surface> {
-        [Surface::Mica, Surface::Acrylic, Surface::Custom].into_iter().find(|s| s.name() == name)
+        [Surface::Mica, Surface::Acrylic, Surface::Liquid, Surface::Custom].into_iter().find(|s| s.name() == name)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Surface::Mica => "mica",
             Surface::Acrylic => "acrylic",
+            Surface::Liquid => "liquid",
             Surface::Custom => "custom",
         }
     }
@@ -2028,7 +2031,7 @@ impl Surface {
     /// How much of the wallpaper it lets through until that is chosen (`Material::usual` in render).
     pub fn usual_clear(self) -> f32 {
         match self {
-            Surface::Mica => 0.5,
+            Surface::Mica | Surface::Liquid => 0.5,
             Surface::Acrylic => 0.65,
             Surface::Custom => 0.0,
         }
@@ -2171,11 +2174,12 @@ pub struct LookPreset {
     pub blur: f32,
 }
 
-/// Windows' two materials as they are saved, as an (opacity, blur) of our glass. Before 0.3.0 beta 3
-/// they were only that; it is still what older versions, and a box as it blends into the wallpaper,
-/// draw in their place.
+/// The materials as they are saved, as an (opacity, blur) of our glass. Before 0.3.0 beta 3 Windows' two
+/// were only that; it is still what older versions, and a box as it blends into the wallpaper, draw in
+/// their place.
 pub const MICA: (f32, f32) = (0.80, 80.0);
 pub const ACRYLIC: (f32, f32) = (0.30, 30.0);
+pub const LIQUID: (f32, f32) = (0.22, 18.0);
 /// The glass boxes came with until 0.3.0 beta 4, and what "Custom" starts from.
 pub const GLASS: (f32, f32) = (0.60, 60.0);
 
@@ -2186,6 +2190,8 @@ pub fn material_of(opacity: f32, blur: f32) -> &'static str {
         "mica"
     } else if is(ACRYLIC) {
         "acrylic"
+    } else if is(LIQUID) {
+        "liquid"
     } else {
         ""
     }
@@ -2196,6 +2202,7 @@ pub fn material(name: &str) -> Option<(f32, f32)> {
     match name {
         "mica" => Some(MICA),
         "acrylic" => Some(ACRYLIC),
+        "liquid" => Some(LIQUID),
         _ => None,
     }
 }
@@ -2204,6 +2211,7 @@ pub fn material(name: &str) -> Option<(f32, f32)> {
 pub const LOOK_PRESETS: &[LookPreset] = &[
     LookPreset { id: "mica", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: MICA.0, blur: MICA.1 },
     LookPreset { id: "acrylic", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: ACRYLIC.0, blur: ACRYLIC.1 },
+    LookPreset { id: "liquid", title_bar: TitleBarStyle::Page, band: 0.22, radius: 20.0, outline: "", outline_w: 1.0, color: None, opacity: LIQUID.0, blur: LIQUID.1 },
     LookPreset { id: "classic", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.60, blur: 60.0 },
     LookPreset { id: "frosted", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: None, opacity: 0.45, blur: 45.0 },
     LookPreset { id: "ink", title_bar: TitleBarStyle::Page, band: 0.22, radius: 8.0, outline: "", outline_w: 1.0, color: Some((0x15, 0x16, 0x1B)), opacity: 0.95, blur: 60.0 },
@@ -2450,6 +2458,7 @@ mod look_preset_tests {
         }
         assert_eq!(material_of(MICA.0, MICA.1), "mica");
         assert_eq!(material(material_of(ACRYLIC.0, ACRYLIC.1)), Some(ACRYLIC));
+        assert_eq!(material(material_of(LIQUID.0, LIQUID.1)), Some(LIQUID));
         assert_eq!(material_of(GLASS.0, GLASS.1), "");
         assert_eq!(material_of(BoxStyle::default().opacity, BoxStyle::default().blur), "mica");
         s.use_original_palette();

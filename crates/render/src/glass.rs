@@ -271,7 +271,7 @@ impl LiveGlass {
         let (sigma, material) = of;
         let (behind, noise) = (HSTRING::from("behind"), HSTRING::from("noise"));
         let source = |name: &HSTRING| -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(name)?.cast() };
-        let mica = material.is_some_and(|m| m.mica);
+        let mica = material.is_some_and(|m| m.kind == Kind::Mica);
         let g = Graph::default();
         let mut fx = g.blur(source(&behind)?, sigma);
         if let Some(m) = &material {

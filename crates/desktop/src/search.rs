@@ -1595,16 +1595,10 @@ impl App {
         lk.on_accent = ink(lk.accent);
         lk.opacity = s.look_num("opacity", lk.opacity, 0.3, 1.0);
         lk.blur = s.look("blur") != "off";
-        let mica = match s.surface() {
-            Surface::Mica => Some(true),
-            Surface::Acrylic => Some(false),
-            Surface::Custom => None,
-        };
-        if let Some(mica) = mica {
-            let own = lk.scheme.then(|| [lk.bg.r, lk.bg.g, lk.bg.b].map(|v| (v * 255.0).round() as u8).into());
-            let m = r::Material::new(mica, lk.light, own).cleared(s.look("clear").parse().ok().filter(|c: &f32| c.is_finite()));
+        let own = lk.scheme.then(|| [lk.bg.r, lk.bg.g, lk.bg.b].map(|v| (v * 255.0).round() as u8).into());
+        if let Some(m) = crate::liquid::made_of(s.surface(), lk.light, own, s.look("clear").parse().ok().filter(|c: &f32| c.is_finite())) {
             // (`bg` and `opacity` for where it can't be one: over a box's title, in Settings.)
-            lk = PillLook { made: Some(m), bg: m.plain(), opacity: if mica { 0.92 } else { 0.85 }, blur: true, ..lk };
+            lk = PillLook { made: Some(m), bg: m.plain(), opacity: if m.kind == r::Kind::Mica { 0.92 } else { 0.85 }, blur: true, ..lk };
         }
         lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
         let classic = self.pill_classic();

@@ -514,7 +514,7 @@ impl App {
         blurs.push(self.settings.default_style.blur as i32);
         blurs.sort();
         blurs.dedup();
-        let mut fresh: std::collections::HashMap<Behind, r::Bitmap> = self.backdrops.iter().filter(|(k, _)| matches!(k, Behind::Made(m) if m.mica)).map(|(k, b)| (*k, b.clone())).collect();
+        let mut fresh: std::collections::HashMap<Behind, r::Bitmap> = self.backdrops.iter().filter(|(k, _)| matches!(k, Behind::Made(m) if m.kind == r::Kind::Mica)).map(|(k, b)| (*k, b.clone())).collect();
         if blurs.iter().any(|b| *b >= 1) || !made.is_empty() {
             let black = deskboxes_render::rgba(0, 0, 0, 1.0);
             if let Ok(base) = self.gpu.wallpaper_base(Some((&behind, (mw, mh))), black, 2, mw, mh, self.backdrop_down) {

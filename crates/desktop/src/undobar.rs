@@ -31,7 +31,7 @@ const CLEAR: f32 = 0.5;
 
 /// What it is made of.
 pub fn made(light: bool) -> r::Material {
-    r::Material::new(false, light, None).cleared(Some(CLEAR))
+    r::Material::new(r::Kind::Acrylic, light, None).cleared(Some(CLEAR))
 }
 
 /// The bar's state, by the clock it is told.

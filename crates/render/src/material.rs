@@ -1,22 +1,33 @@
-//! Windows' materials, Mica and Acrylic, by the recipe and with the numbers of WinUI (Microsoft,
+//! What glass is made of. Windows' materials, Mica and Acrylic, by the recipe and with the numbers of WinUI (Microsoft,
 //! MIT license: `MicaController`, `SystemBackdropBrushFactory`, `AcrylicBrush`). What is behind is
 //! blurred, given the brightness of the tint, then its color; Acrylic has a little noise on top.
 //! Where the compositor can be had it makes them (`glass.rs`); else a copy of the wallpaper goes through the same steps here (`Gpu::material_copy`).
+//! Liquid Glass is Apple's (`liquid.rs`).
 
 use super::*;
 
-/// Mica or Acrylic, on dark or light, in a color.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    Mica,
+    Acrylic,
+    Liquid,
+}
+
+/// One of them, on dark or light, in a color.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Material {
-    /// Else Acrylic.
-    pub mica: bool,
+    pub kind: Kind,
     pub light: bool,
     pub tint: (u8, u8, u8),
     /// The tint was chosen, it is not Windows'.
     pub own: bool,
-    /// How much of what is behind shows, in percent (0: only the tint).
+    /// How much of what is behind shows, in percent (0: only the tint; of Liquid Glass the slider
+    /// the other way round, 0 its most frosted).
     pub clear: u8,
 }
+
+/// From this size on Liquid Glass has the tone of a large piece.
+const LARGE: f32 = 160.0;
 
 /// How much of a material's noise shows.
 pub(crate) const NOISE: f32 = 0.02;
@@ -24,20 +35,30 @@ pub(crate) const NOISE: f32 = 0.02;
 impl Material {
     /// `own`: a color in place of Windows'. (Dark and light have other strengths: whichever its
     /// color is.)
-    pub fn new(mica: bool, light: bool, own: Option<(u8, u8, u8)>) -> Material {
+    pub fn new(kind: Kind, light: bool, own: Option<(u8, u8, u8)>) -> Material {
         let light = own.map_or(light, |(r, g, b)| bright(rgba(r, g, b, 1.0)) > 0.55);
-        let tint = own.unwrap_or(match (mica, light) {
-            (true, false) => (0x20, 0x20, 0x20),
-            (true, true) => (0xF3, 0xF3, 0xF3),
-            (false, false) => (0x2C, 0x2C, 0x2C),
-            (false, true) => (0xFC, 0xFC, 0xFC),
+        let tint = own.unwrap_or(match (kind, light) {
+            (Kind::Mica, false) => (0x20, 0x20, 0x20),
+            (Kind::Mica, true) => (0xF3, 0xF3, 0xF3),
+            (Kind::Acrylic, false) => (0x2C, 0x2C, 0x2C),
+            (Kind::Acrylic, true) => (0xFC, 0xFC, 0xFC),
+            (Kind::Liquid, false) => (0x1C, 0x1C, 0x1E),
+            (Kind::Liquid, true) => (0xF2, 0xF2, 0xF7),
         });
-        Material { mica, light, tint, own: own.is_some(), clear: Material::usual(mica) }
+        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind) }
     }
 
     /// How clear one is until that is chosen, in percent.
-    pub fn usual(mica: bool) -> u8 {
-        if mica { 50 } else { 65 }
+    pub fn usual(kind: Kind) -> u8 {
+        match kind {
+            Kind::Mica | Kind::Liquid => 50,
+            Kind::Acrylic => 65,
+        }
+    }
+
+    /// Glass `short` DIPs on its shorter side, if it is Liquid Glass.
+    pub fn liquid(&self, short: f32) -> Option<Recipe> {
+        (self.kind == Kind::Liquid).then(|| Recipe::new(short, self.light, 1.0 - f32::from(self.clear.min(100)) / 100.0).colored(self.own.then_some(self.tint)))
     }
 
     /// As clear as chosen (0 to 1), if it was.
@@ -50,7 +71,7 @@ impl Material {
     /// (An Acrylic at 50 is the taskbar's: `AcrylicBackgroundFillColorBase`, compared with a real one.)
     fn parts(&self) -> (f32, f32, f32) {
         let t = |v: u8| f32::from(v);
-        let all: &[(f32, f32, f32, f32)] = &match (self.mica, self.light, self.own) {
+        let all: &[(f32, f32, f32, f32)] = &match (self.kind == Kind::Mica, self.light, self.own) {
             // (Windows' own Mica takes on all of the brightness, and 0.8 and 0.5 of the color. Over
             // a box's worth of wallpaper nothing was left to see of it.)
             (true, false, false) => [(0.0, t(0x20), 1.0, 1.0), (50.0, t(0x20), 0.4, 0.8), (50.0, t(0x20), 0.4, 0.8), (100.0, t(0x20), 0.1, 0.4)],
@@ -74,7 +95,11 @@ impl Material {
     /// How far what is behind is blurred (DIPs). Windows blurs Mica's by about 120, for windows that
     /// fill the screen: a box is so small that it was one flat color.
     pub fn blur(&self) -> f32 {
-        if self.mica { 50.0 } else { 30.0 }
+        match self.kind {
+            Kind::Mica => 50.0,
+            Kind::Acrylic => 30.0,
+            Kind::Liquid => 16.0,
+        }
     }
 
     /// How much of the tint's color and of its brightness it takes on.
@@ -84,7 +109,7 @@ impl Material {
     }
 
     pub(crate) fn color(&self) -> Color {
-        if self.own {
+        if self.own || self.kind == Kind::Liquid {
             return rgba(self.tint.0, self.tint.1, self.tint.2, 1.0);
         }
         let gray = self.parts().0 / 255.0;
@@ -93,16 +118,19 @@ impl Material {
 
     /// The plain color in its place, as Windows shows with its transparency effects off.
     pub fn plain(&self) -> Color {
-        if !self.own && !self.mica && self.light { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { self.color() }
+        if !self.own && self.kind == Kind::Acrylic && self.light { rgba(0xF9, 0xF9, 0xF9, 1.0) } else { self.color() }
     }
 
     /// The color it has over `behind` (blurred already).
     pub fn over(&self, behind: Color) -> Color {
+        if let Some(l) = self.liquid(LARGE) {
+            return l.tone(behind);
+        }
         let (color, brightness) = self.strengths();
         let tint = self.color();
         let lit = blend(behind, with_brightness(behind, bright(tint)), brightness);
         let c = blend(lit, with_brightness(tint, bright(lit)), color);
-        if self.mica { c } else { blend(c, rgba(128, 128, 128, 1.0), NOISE) }
+        if self.kind == Kind::Mica { c } else { blend(c, rgba(128, 128, 128, 1.0), NOISE) }
     }
 }
 
@@ -183,7 +211,7 @@ mod tests {
         // Two places of one wallpaper are two colors, also in a color of one's own.
         for own in [None, Some((0xA3, 0x2A, 0x6E)), Some((0xF7, 0xE1, 0xC5))] {
             for light in [true, false] {
-                let m = Material::new(true, light, own);
+                let m = Material::new(Kind::Mica, light, own);
                 let (a, b) = (m.over(rgba(90, 60, 20, 1.0)), m.over(rgba(20, 30, 90, 1.0)));
                 let apart = (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) * 255.0;
                 assert!(apart > 12.0, "{m:?}: {apart}");
@@ -193,45 +221,45 @@ mod tests {
 
     #[test]
     fn clearer_shows_more() {
-        for (mica, light, own) in [(true, false), (true, true), (false, false), (false, true)].into_iter().flat_map(|(m, l)| [(m, l, None), (m, l, Some((0x7A, 0x1E, 0x1E)))]) {
+        for (mica, light, own) in [(Kind::Mica, false), (Kind::Mica, true), (Kind::Acrylic, false), (Kind::Acrylic, true)].into_iter().flat_map(|(m, l)| [(m, l, None), (m, l, Some((0x7A, 0x1E, 0x1E)))]) {
             let apart = |c: u8| {
                 let m = Material::new(mica, light, own).cleared(Some(f32::from(c) / 100.0));
                 let (a, b) = (m.over(rgba(200, 150, 40, 1.0)), m.over(rgba(20, 30, 90, 1.0)));
                 (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()
             };
             let all: Vec<f32> = (0..=20).map(|i| apart(i * 5)).collect();
-            assert!(all[0] < 0.02, "{mica} {light} {own:?}: {all:?}");
-            assert!(all.windows(2).all(|w| w[1] >= w[0] - 0.004), "{mica} {light} {own:?}: {all:?}");
-            assert!(all[20] > all[10] * 1.3, "{mica} {light} {own:?}: {all:?}");
+            assert!(all[0] < 0.02, "{mica:?} {light} {own:?}: {all:?}");
+            assert!(all.windows(2).all(|w| w[1] >= w[0] - 0.004), "{mica:?} {light} {own:?}: {all:?}");
+            assert!(all[20] > all[10] * 1.3, "{mica:?} {light} {own:?}: {all:?}");
         }
     }
 
     #[test]
     fn half_clear_acrylic_is_the_taskbars() {
-        let m = Material::new(false, false, None).cleared(Some(0.5));
+        let m = Material::new(Kind::Acrylic, false, None).cleared(Some(0.5));
         assert_eq!((m.color(), m.strengths()), (rgba(0x20, 0x20, 0x20, 1.0), (0.5, 0.96)));
     }
 
     #[test]
     fn mica_stays_light_or_dark() {
         for wall in [rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0), rgba(0, 0, 255, 1.0)] {
-            assert!(bright(Material::new(true, true, None).over(wall)) > 0.7);
-            assert!(bright(Material::new(true, false, None).over(wall)) < 0.35);
+            assert!(bright(Material::new(Kind::Mica, true, None).over(wall)) > 0.7);
+            assert!(bright(Material::new(Kind::Mica, false, None).over(wall)) < 0.35);
         }
     }
 
     #[test]
     fn acrylic_stays_light_or_dark() {
         for wall in [rgba(255, 255, 255, 1.0), rgba(0, 0, 0, 1.0), rgba(0, 0, 255, 1.0)] {
-            assert!(bright(Material::new(false, true, None).over(wall)) > 0.78);
-            assert!(bright(Material::new(false, false, None).over(wall)) < 0.25);
+            assert!(bright(Material::new(Kind::Acrylic, true, None).over(wall)) > 0.78);
+            assert!(bright(Material::new(Kind::Acrylic, false, None).over(wall)) < 0.25);
         }
     }
 
     #[test]
     fn a_color_of_ones_own_says_whether_it_is_light() {
-        assert!(Material::new(true, false, Some((0xF7, 0xF1, 0xE5))).light);
-        assert!(!Material::new(true, true, Some((0x15, 0x16, 0x1B))).light);
+        assert!(Material::new(Kind::Mica, false, Some((0xF7, 0xF1, 0xE5))).light);
+        assert!(!Material::new(Kind::Mica, true, Some((0x15, 0x16, 0x1B))).light);
     }
 
     #[test]
@@ -240,7 +268,7 @@ mod tests {
         let gpu = Gpu::new().unwrap();
         let behind = rgba(120, 60, 200, 1.0);
         let base = gpu.offscreen(16, 16, |dc| unsafe { dc.d2d().Clear(Some(&behind)); Ok(()) }).unwrap();
-        for m in [Material::new(true, false, None), Material::new(true, true, None), Material::new(false, false, None), Material::new(false, true, None), Material::new(true, false, Some((40, 20, 70)))] {
+        for m in [Material::new(Kind::Mica, false, None), Material::new(Kind::Mica, true, None), Material::new(Kind::Acrylic, false, None), Material::new(Kind::Acrylic, true, None), Material::new(Kind::Mica, false, Some((40, 20, 70)))] {
             let copy = gpu.material_copy(&base, &m, 2.0).unwrap();
             let px = gpu.render_pixels(16, 16, 1.0, (0.0, 0.0), |dc| { dc.bitmap(&copy, rect(0.0, 0.0, 16.0, 16.0), None, 1.0); Ok(()) }).unwrap();
             let at = &px[(8 * 16 + 8) * 4..][..4];

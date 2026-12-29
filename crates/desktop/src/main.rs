@@ -41,6 +41,7 @@ mod droptarget;
 mod events;
 mod highlight;
 mod iconfx;
+mod liquid;
 mod live;
 mod logger;
 mod moving;

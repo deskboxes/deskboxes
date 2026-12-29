@@ -32,7 +32,7 @@ pub use pane::Pane;
 pub use glass::{after_commit, LiveGlass};
 pub use liquid::{Behind, Recipe};
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
-pub use material::Material;
+pub use material::{Kind, Material};
 
 pub type R<T> = windows::core::Result<T>;
 

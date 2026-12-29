@@ -19,7 +19,7 @@ cbuffer Glass : register(b0) {
     float4 wash;      // a color over it, and how much
     float4 bleed;     // light from around: reach, blur, how much, 1: into light places (else dark)
     float4 bleedTone; // black becomes, white becomes, color kept; how much of the outer light
-    float4 line_;     // the dark line around it: how much of it at the top and bottom, its darkness, its width
+    float4 line_;     // the dark line around it: how much of it at the top and bottom, its darkness, width, blur
     float4 shine;     // the light on the edge: cos of its spread, of the soft one's; how much; how high
     float4 gleam;     // what that makes of a color: brightness kept, color kept, added
     float4 ring;      // the shadow inside the edge: width, blur, offset, how much
@@ -52,44 +52,46 @@ float4 down(float4 at : SV_Position) : SV_Target {
         + sharp.SampleLevel(lin, uv + d * float2(-1, 1), 0) + sharp.SampleLevel(lin, uv + d, 0));
 }
 
-// A smooth (B-spline) read: nothing of the small picture's pixels shows when it is drawn large.
-float4 smoothly(Texture2D t, float2 uv, float lod) {
-    float2 size, ignore;
+// A Gaussian read of one level: four reads each way, of two texels each. `v`: its width squared, in
+// that level's texels (0.4 to 2.4: eight texels hold it).
+float3 round_read(Texture2D t, float2 uv, float level, float v) {
+    float2 size;
     float n;
-    t.GetDimensions(uint(lod), size.x, size.y, n);
+    t.GetDimensions(uint(level), size.x, size.y, n);
     float2 x = clamp(uv, 0.5 / size, 1 - 0.5 / size) * size - 0.5;
     float2 i = floor(x), f = x - i;
-    float2 a = f * f, b = a * f;
-    float2 w0 = (1 - 3 * f + 3 * a - b) / 6, w1 = (4 - 6 * a + 3 * b) / 6, w2 = (1 + 3 * f + 3 * a - 3 * b) / 6, w3 = b / 6;
-    float2 g0 = w0 + w1, g1 = w2 + w3;
-    float2 p0 = (i - 0.5 + w1 / g0) / size, p1 = (i + 1.5 + w3 / g1) / size;
-    return (t.SampleLevel(lin, p0, lod) * g0.x + t.SampleLevel(lin, float2(p1.x, p0.y), lod) * g1.x) * g0.y
-        + (t.SampleLevel(lin, float2(p0.x, p1.y), lod) * g0.x + t.SampleLevel(lin, p1, lod) * g1.x) * g1.y;
+    float2 weight[4], at[4], all = 0;
+    [unroll] for (int k = 0; k < 4; k++) {
+        float2 a = 2 * k - 3 - f, b = a + 1;
+        float2 wa = exp(-a * a / (2 * v)), wb = exp(-b * b / (2 * v));
+        weight[k] = wa + wb;
+        at[k] = (i + 2 * k - 2.5 + wb / weight[k]) / size;
+        all += weight[k];
+    }
+    float3 c = 0;
+    [unroll] for (int y = 0; y < 4; y++) {
+        [unroll] for (int q = 0; q < 4; q++) {
+            c += t.SampleLevel(lin, float2(at[q].x, at[y].y), level).rgb * (weight[q].x * weight[y].y);
+        }
+    }
+    return c / (all.x * all.y);
 }
 
-// What is behind at `p`, blurred by `sigma`. Every width comes out as asked: the levels and the read
-// itself blur by known amounts (in level 0's texels, squared: 7/12 * 4^level - 1/4), and between two of
-// them the two are mixed.
+// What is behind at `p`, blurred by `sigma`: a true Gaussian of that width. (The levels are blurred
+// by known amounts already, in level 0's texels, squared: (4^level - 1) / 4. The read adds the rest.)
 float3 behind(float2 p, float sigma) {
     float2 uv = p * picture.xy + picture.zw;
     float s = sigma * texels.x, v = s * s;
-    float3 a, b;
-    float k;
-    if (v < 1.0 / 3) {
-        a = sharp.SampleLevel(lin, uv, 0).rgb;
-        b = smoothly(sharp, uv, 0).rgb;
-        k = v * 3;
-    } else {
-        float level = clamp(0.5 * log2((v + 0.25) * 12 / 7), 0, texels.y);
-        float at = floor(level), up = min(at + 1, texels.y);
-        // (Mixed by how much blur each has, not by level: a sharp and a soft one are not half as soft.)
-        float va = 7.0 / 12 * exp2(2 * at) - 0.25, vb = 7.0 / 12 * exp2(2 * up) - 0.25;
-        k = up > at ? saturate((v - va) / (vb - va)) : 0;
-        if (at < 0.5) a = smoothly(sharp, uv, 0).rgb;
-        else a = smoothly(soft, uv, at - 1).rgb;
-        b = smoothly(soft, uv, max(up - 1, 0)).rgb;
+    if (v < 0.4) {
+        // (Hardly at all: from the picture as it is.)
+        return lerp(sharp.SampleLevel(lin, uv, 0).rgb, round_read(sharp, uv, 0, 0.4), v * 2.5);
     }
-    return lerp(a, b, k);
+    float level = clamp(floor(0.5 * log2((v + 0.25) / 0.65)), 0, texels.y);
+    float rest = clamp((v + 0.25) * exp2(-2 * level) - 0.25, 0.4, 6);
+    float3 c;
+    if (level < 0.5) c = round_read(sharp, uv, 0, rest);
+    else c = round_read(soft, uv, level - 1, rest);
+    return c;
 }
 
 // ---- The shape ----
@@ -250,10 +252,10 @@ float4 main(float4 at : SV_Position) : SV_Target {
     }
     float dark = lined(d, n, cover);
     if (dark > 0) {
-        // It takes light from what is beside the glass, or from the glass where that is darker.
-        // (Read a little blurred, as there: over fine patterns it is one line, not dots.)
-        float3 c = behind(p, 0.6);
-        c = lerp(c, min(c, saturate(faced(c))), dark) * (1 - o.a) + o.rgb;
+        // It takes light from what is there (read a little blurred, on clear glass a little further in),
+        // or from the glass where that would be darker.
+        float3 c = behind(p, 0), b = behind(p - n * max(1.2 - 0.9 * line_.w, 0), line_.w);
+        c = lerp(c, min(b, saturate(faced(b))), dark) * (1 - o.a) + o.rgb;
         o = float4(c * (1 + line_.y * dark * (3 - 2 * c)), 1);
     }
     return o * shadow.w;
