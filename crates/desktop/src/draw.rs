@@ -198,7 +198,7 @@ impl App {
 
     /// Which material a box is made of, if one.
     pub fn box_made(&self, b: &BoxModel) -> Option<r::Material> {
-        crate::liquid::made_of(b.style.surface(), self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)), b.style.clear).map(|m| m.sized(b.rect.w.min(b.rect.h)))
+        crate::liquid::made_of(b.style.surface(), self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)), b.style.clear).map(|m| m.for_box(b.rect.w.min(b.rect.h)))
     }
 
     /// The wallpaper shows through it so much that light lettering needs a shadow. On a surface it
@@ -1896,10 +1896,21 @@ impl App {
             }
         }
         let made = self.box_made(b);
-        // (On its way from another tab's color: what is seen of it now, so the letters turn with it.)
-        let surface = match (made, was) {
-            (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material { clear: m.clear, ..r::Material::new(m.kind, self.light, from) }, Self::title_spot(b)), left),
-            _ => self.box_surface(b, tone, tint),
+        // Tint the glass itself during a tab switch. Painting the previous
+        // tab as a solid color hid the wallpaper and the rim on every switch.
+        let previous = made.zip(was).map(|(m, (from, left))| {
+            let old = r::Material { clear: m.clear, box_size: m.box_size, ..r::Material::new(m.kind, self.light, from) };
+            (old, left)
+        });
+        let made = made.map(|mut m| {
+            if let Some((old, left)) = previous.filter(|_| m.kind == r::Kind::Liquid && !self.glass_plain) {
+                m.tab_from = Some((old.light, old.own.then_some(old.tint), (left * 255.0).round() as u8));
+            }
+            m
+        });
+        let surface = match previous {
+            Some((old, left)) => mix(self.box_surface(b, tone, tint), self.material_color(old, Self::title_spot(b)), left),
+            None => self.box_surface(b, tone, tint),
         };
         let light = self.dark_on(b, surface);
         let liquid = made.is_some_and(|m| m.kind == r::Kind::Liquid);
@@ -1953,8 +1964,7 @@ impl App {
             } else {
                 r::fill_round(dc, rf(body), radius, Color { a: bk, ..m.plain() })?;
             }
-            if let Some((from, left)) = was {
-                let from = r::Material { clear: m.clear, ..r::Material::new(m.kind, self.light, from) };
+            if let Some((from, left)) = previous.filter(|_| m.tab_from.is_none()) {
                 r::fill_round(dc, rf(body), radius, Color { a: left * bk, ..self.material_color(from, Self::title_spot(b)) })?;
             }
         }
@@ -2172,7 +2182,13 @@ impl App {
             let dragged = held.is_some_and(|h| h.0 == i);
             let filled = active && n > 1 && !line_tabs && !glass_tabs;
             let mut tab_bg = if filled { mix(if page { surface } else { header }, open_fill, open_fill.a) } else { header };
-            if let Some(c) = open_color.filter(|_| filled) {
+            if glass_tabs {
+                tab_bg = mix(tab_bg, rgba(0, 0, 0, 1.0), crate::glasstabs::channel_alpha(light) * bk);
+                if active {
+                    tab_bg = mix(tab_bg, rgba(255, 255, 255, 1.0), if light { 0.71 } else { 0.19 } * bk);
+                }
+            }
+            if let Some(c) = open_color.filter(|_| filled || (glass_tabs && active)) {
                 tab_bg = mix(tab_bg, c, c.a);
             }
             // (Down to the page: a pixel left out there was a line under it. Two colors beside each other: a
@@ -2191,10 +2207,16 @@ impl App {
             // (Tabs are only a shade off the title: their letters keep the title's color as long as they can.)
             let floor = if n > 1 { 3.4 } else { 4.5 };
             // Windows' two shades of text: the open tab (and every one with a line) the full one.
-            let dim = if light_titles { 0.84 } else if light { 0.62 } else if glass_tabs { 0.68 } else { 0.77 };
+            let dim = if light_titles { 0.84 } else if glass_tabs { if light { 0.74 } else { 0.80 } } else if light { 0.62 } else { 0.77 };
             let shade = if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
             let faded = Color { a: preferred.a * shade, ..preferred };
-            let mut c = lettering(if n > 1 { crate::appearance::stronger(faded, tab_bg, floor) } else { faded }, tab_bg, floor);
+            // A pale accent can put a dark label on an otherwise dark sheet.
+            let colored = if active { open_color.is_some() } else { tc.is_some() };
+            let mut c = if glass_tabs && colored {
+                readable(faded, tab_bg, floor)
+            } else {
+                lettering(if n > 1 { crate::appearance::stronger(faded, tab_bg, floor) } else { faded }, tab_bg, floor)
+            };
             if hovered && !active && !line_tabs && tr.w > 0.0 {
                 // (A colored one shows more of its color: from 50% to 70%.)
                 let veil = tab_hover(c, tab_bg, tc.map(|c| Color { a: 0.20 / 0.50, ..c }).unwrap_or(hover_fill), floor);
@@ -2418,8 +2440,15 @@ impl App {
         let m = *m;
         self.paint_az_dividers(dc, b, vis, dy, th.text, shadow, a)?;
         let fx = self.box_icon_fx(b);
+        // Glass also stores 0.22 in opacity to identify its material. Only
+        // clear glass needs the full desktop shadow and selection contrast.
+        let on_wall = if b.style.surface() == deskboxes_core::model::Surface::Liquid {
+            b.style.clear.is_some_and(|c| c > 0.8)
+        } else {
+            b.style.opacity < 0.3
+        };
         for (k, cell, alpha) in self.search_departing(b) {
-            self.paint_item(dc, k, cell.offset(0.0, dy), th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+            self.paint_item(dc, k, cell.offset(0.0, dy), th, shadow, on_wall, a * alpha, fx, &m)?;
         }
         // The selected icon's whole name over the icons below it: drawn last.
         let mut last = None;
@@ -2435,11 +2464,11 @@ impl App {
             if self.is_full_label(&k) && !m.row() {
                 last = Some((k.clone(), cell, alpha));
             } else {
-                self.paint_item(dc, &k, cell, th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+                self.paint_item(dc, &k, cell, th, shadow, on_wall, a * alpha, fx, &m)?;
             }
         }
         if let Some((k, cell, alpha)) = last {
-            self.paint_item(dc, &k, cell, th, shadow, b.style.opacity < 0.3, a * alpha, fx, &m)?;
+            self.paint_item(dc, &k, cell, th, shadow, on_wall, a * alpha, fx, &m)?;
         }
         self.paint_vanishing(dc, Some(b.id), th, shadow)
     }

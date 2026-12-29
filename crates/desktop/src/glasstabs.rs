@@ -168,7 +168,7 @@ impl App {
         }
         let at = at.inflate(INSET);
         // Only the active tab has an outline. The fill keeps the full height of the strip visible.
-        r::fill_round(dc, rf(at), at.h / 2.0, if light { rgba(0, 0, 0, 0.105 * much) } else { rgba(255, 255, 255, 0.11 * much) })
+        r::fill_round(dc, rf(at), at.h / 2.0, rgba(0, 0, 0, channel_alpha(light) * much))
     }
 
     /// The pill of the open tab, in the color of the tab if it has one.
@@ -176,6 +176,10 @@ impl App {
         raised(dc, at, light, much)?;
         own.map_or(Ok(()), |c| r::fill_round(dc, rf(at), at.h / 2.0, Color { a: c.a * much, ..c }))
     }
+}
+
+pub fn channel_alpha(light: bool) -> f32 {
+    if light { 0.10 } else { 0.18 }
 }
 
 /// The thin line between two closed tabs, and between two buttons on one capsule.
@@ -187,19 +191,20 @@ pub fn line(light: bool, much: f32) -> Color {
 /// comes from the top left and goes out at the bottom right: there the edge is brightest.
 fn raised(dc: &Dc, at: Rect, light: bool, much: f32) -> r::R<()> {
     let (rad, white) = (at.h.min(at.w) / 2.0, |a: f32| rgba(255, 255, 255, a * much));
-    let (body, near, side, far) = if light { (0.70, 1.0, 0.35, 0.9) } else { (0.15, 0.40, 0.10, 0.32) };
+    let (top, bottom, near, side, far) = if light { (0.84, 0.58, 0.88, 0.05, 0.58) } else { (0.24, 0.135, 0.34, 0.015, 0.23) };
     if light {
         // (On white only its shadow tells it from what is around it.)
         r::fill_round(dc, rf(at.inflate(0.5).offset(0.0, 0.5)), rad + 0.5, rgba(0, 0, 0, 0.05 * much))?;
     }
-    r::fill_round(dc, rf(at), rad, white(body))?;
-    // Scale the diagonal to the capsule. A fixed gradient only covered the
-    // middle of a wide tab, leaving a bright vertical break in its outline.
+    let fill = Paint::linear(at.x, at.y, at.x, at.bottom(), &[(0.0, white(top)), (1.0, white(bottom))]);
+    dc.fill(Shape::Round(rf(at), rad), fill)?;
+    // Across the entire diagonal, even on a wide tab. The reflection fades
+    // before it reaches the opposite corners.
     let (mx, my) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-    let span = std::f32::consts::FRAC_1_SQRT_2 * at.w * at.h / (at.w * at.w + at.h * at.h).max(1.0);
+    let span = at.w * at.h / (at.w * at.w + at.h * at.h).max(1.0);
     let (dx, dy) = (span * at.h, span * at.w);
     let edge = Paint::linear(mx - dx, my - dy, mx + dx, my + dy, &[(0.0, white(near)), (0.42, white(side)), (0.58, white(side)), (1.0, white(far))]);
-    dc.stroke(Shape::Round(rf(at.inflate(-0.5)), rad - 0.5), edge, 1.0, None)
+    dc.stroke(Shape::Round(rf(at.inflate(-0.375)), rad - 0.375), edge, 0.75, None)
 }
 
 #[cfg(test)]

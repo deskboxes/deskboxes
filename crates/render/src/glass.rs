@@ -299,7 +299,7 @@ fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
 type Made = (f32, Option<Material>, u32);
 
 fn made(g: &Glass, scale: f32) -> Made {
-    let short = g.material.filter(|m| m.size > 0).map_or((g.r.right - g.r.left).min(g.r.bottom - g.r.top).clamp(0.0, 160.0), |m| f32::from(m.size));
+    let short = g.material.filter(|m| m.box_size > 0).map_or((g.r.right - g.r.left).min(g.r.bottom - g.r.top).clamp(0.0, 160.0), |m| f32::from(m.box_size));
     let liquid = g.material.is_some_and(|m| m.kind == Kind::Liquid);
     (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
 }
@@ -825,7 +825,7 @@ mod tests {
         let all = rect(0.0, 0.0, 500.0, 500.0);
         let m = Material::new(Kind::Liquid, false, None);
         let brushes = |m: Material| (24..=300).map(|h| made(&Glass { mask: None, material: Some(m), r: rect(0.0, 0.0, 400.0, h as f32), clip: all, rad: 22.0, blur: 10.0, opacity: 1.0 }, 1.0).2).collect::<std::collections::HashSet<_>>().len();
-        assert_eq!(brushes(m.sized(300.0)), 1);
+        assert_eq!(brushes(m.for_box(300.0)), 1);
         // (One without a size of its own goes by the piece.)
         assert!(brushes(m) > 20);
     }

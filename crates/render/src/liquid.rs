@@ -47,6 +47,8 @@ pub struct Recipe {
     tint: ([[f32; 4]; 3], f32),
     /// Corners that begin early and turn slowly, as Apple's; else arcs, as Windows'.
     pub early: bool,
+    /// The broad face and directional reflections of a desktop box.
+    panel: bool,
 }
 
 /// How wide a Gaussian a "blur radius" of 1 is there (measured: 1.8 to 1.95).
@@ -78,6 +80,35 @@ impl Recipe {
         }
     }
 
+    /// A desktop box needs to keep the wallpaper legible as a picture, even
+    /// between rows of icons. Diffuse the small details under the labels but
+    /// keep the clearer, bent image near the edge. Leave both ends of the
+    /// frosting slider intact.
+    pub(crate) fn for_box(short: f32, light: bool, frost: f32) -> Recipe {
+        // Below the midpoint only the share of the frosted picture changes.
+        // Changing its blur at the same time made the slider run backwards.
+        let mut r = Self::regular(short, light, frost.max(0.5));
+        let k = (2.0 * (1.0 - frost)).min(1.0);
+        let middle = [4.8, 1.7, 1.1, 2.8];
+        r.blur = std::array::from_fn(|i| on(r.blur[i].max(middle[i]), middle[i], k));
+        r.cloud[0] = on(r.cloud[0], 9.0, k);
+        r.cloud[1] *= 1.0 - 0.84 * k;
+        r.cloud[2] *= 1.0 - 0.84 * k;
+        r.cloud[3] *= 1.0 - 0.72 * k;
+        r.bleed.1 *= 1.0 - 0.56 * k;
+        let face = if light { [0.41, 1.0, 0.96, 0.95] } else { [0.065, 0.59, 0.91, 0.81] };
+        r.face = std::array::from_fn(|i| on(r.face[i], face[i], k));
+        r.wash.1 *= 1.0 - 0.62 * k;
+        if frost < 0.5 {
+            let clear = Self::clear(short, (5.0 * frost).min(0.5));
+            r = clear.toward(&r, ((frost - 0.1) / 0.4).max(0.0));
+        }
+        r.shadow = (if light { 0.19 } else { 0.27 }, 18.0);
+        r.line.0 = 0.32;
+        r.panel = true;
+        r
+    }
+
     /// What lies between this one and `to`.
     fn toward(&self, to: &Recipe, k: f32) -> Recipe {
         let (a, b) = (self, to);
@@ -103,6 +134,7 @@ impl Recipe {
             oval: on(a.oval, b.oval, k),
             tint: b.tint,
             early: a.early,
+            panel: a.panel,
         }
     }
 
@@ -174,6 +206,26 @@ impl Recipe {
         self
     }
 
+    /// Blend the two color transforms, keeping the wallpaper and reflections
+    /// visible. An untinted page contributes no color to the other page's tint.
+    pub(crate) fn between_tabs(&self, old: &Recipe, left: f32) -> Recipe {
+        let mut r = self.toward(old, left);
+        let weight = on(self.tint.1, old.tint.1, left);
+        let k = left * old.tint.1 / weight.max(f32::EPSILON);
+        r.tint = (std::array::from_fn(|i| std::array::from_fn(|j| on(self.tint.0[i][j], old.tint.0[i][j], k))), weight);
+        // A pale tab and a dark one use different clouds and washes.
+        r.cloud = std::array::from_fn(|i| on(self.cloud[i], old.cloud[i], left));
+        r.wash.0 = on(self.wash.0, old.wash.0, left);
+        // Dark glass scatters light into the shadows, pale glass into
+        // highlights. Fade one out before the direction changes.
+        if self.bleed_tone != old.bleed_tone {
+            let from = if left > 0.5 { old } else { self };
+            r.bleed_tone = from.bleed_tone;
+            r.bleed.1 = from.bleed.1 * (2.0 * left - 1.0).abs();
+        }
+        r
+    }
+
     /// Without the shadow it throws.
     pub fn flat(self) -> Recipe {
         Recipe { shadow: (0.0, self.shadow.1), ..self }
@@ -233,7 +285,10 @@ impl Recipe {
         });
         let (soft, much, regular) = self.veiled();
         let (near, wide, [_, _, normal]) = self.blurs();
-        (if regular < 1.0 { on(soft * much.sqrt(), near, regular) } else { on(near, wide, normal) }, rows)
+        // Blend up to the same blur on both sides of the slider's midpoint.
+        let full = on(near, wide, normal);
+        let blur = if regular < 1.0 { on(soft * much.sqrt(), if self.panel { full } else { near }, regular) } else { full };
+        (blur, rows)
     }
 
     /// Its own color for the compositor: rows of a color matrix, and whether it has one.
@@ -684,7 +739,7 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
         // (Finer on screens with many pixels, as there.)
         [s.line.0, if px < 0.5 { -0.3 } else { -0.25 }, if px < 0.5 { 1.5 * px } else { px }, s.line.1],
         [cos(s.shine), cos(s.shine * 0.65), 1.0, 1.0],
-        [s.gleam[0], s.gleam[1], s.gleam[2], 0.0],
+        [s.gleam[0], s.gleam[1], s.gleam[2], if s.panel { 1.0 } else { 0.0 }],
         [4.0, 5.0, 8.0, s.ring],
         [s.shadow.1, 8.0, s.shadow.0, 1.0],
         s.tint.0[0],
@@ -788,6 +843,62 @@ mod tests {
             // Nothing far outside, and light along the upper edge.
             assert_eq!(at(to.left, to.top)[3], 0);
             assert!(at(250.0, 100.0)[1] > mid[1] + 8, "{:?} at the edge, {mid:?} in the middle", at(250.0, 100.0));
+        }
+    }
+
+    #[test]
+    fn box_frosting_increases_continuously() {
+        for short in [48.0, 112.0, 160.0] {
+            let mut last = 0.0;
+            for step in 0..=100 {
+                let r = Recipe::for_box(short, false, step as f32 / 100.0);
+                let blur = r.in_one(0.35).0;
+                assert!((last..=last + 0.5).contains(&blur), "{short} at {step}%: {last} to {blur}");
+                last = blur;
+            }
+        }
+    }
+
+    #[test]
+    fn switching_glass_tabs_keeps_the_picture_and_the_open_size() {
+        let start = Material::new(Kind::Liquid, false, Some((94, 46, 156))).for_box(240.0);
+        let dark = rgba(20, 32, 54, 1.0);
+        let bright = rgba(180, 216, 226, 1.0);
+        for tint in [None, Some((35, 107, 46)), Some((215, 232, 248))] {
+            let end = Material::new(Kind::Liquid, false, tint).for_box(240.0);
+            let at = |left| Material { tab_from: Some((start.light, Some(start.tint), left)), ..end }.liquid(36.0).unwrap();
+            let blur = start.liquid(240.0).unwrap().in_one(0.35).0;
+            let mut last = end.liquid(240.0).unwrap().tone(bright);
+            let delta = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
+            for left in 0..=255 {
+                let r = at(left);
+                let c = r.tone(bright);
+                assert!(delta(c, r.tone(dark)) > 0.12, "wallpaper lost at {left}");
+                assert!(delta(c, last) < 0.012, "jump at {left}: {last:?} to {c:?}");
+                assert!((r.in_one(0.35).0 - blur).abs() < 0.001);
+                last = c;
+            }
+            assert!(delta(last, start.liquid(240.0).unwrap().tone(bright)) < 0.001);
+        }
+    }
+
+    #[test]
+    fn the_box_highlight_fades_into_the_edge_on_both_paths() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let gray = rgba(80, 80, 80, 1.0);
+        let r = rect(80.0, 80.0, 320.0, 180.0);
+        let bg = gpu.behind(rect(0.0, 0.0, 480.0, 340.0), 1.0, |dc| { unsafe { dc.d2d().Clear(Some(&gray)) }; Ok(()) }).unwrap();
+        let look = Recipe::for_box(160.0, false, 0.5);
+        let live = gpu.liquid_rim(r, 22.0, &look, 1.0).unwrap();
+        let still = gpu.liquid_glass(&bg, r, 22.0, &look, 1.0).unwrap();
+        for (bmp, to) in [live, still] {
+            let (w, _, px) = gpu.pixels_of(&bmp).unwrap();
+            let at = |x: i32, y: i32| px[((y - to.top as i32) * w as i32 + x - to.left as i32) as usize * 4] as i32;
+            assert!(at(128, 80) > at(352, 80) + 10);
+            assert!(at(352, 259) > at(128, 259) + 10);
+            assert!(at(128, 80) > at(128, 82) + 40);
+            assert!((at(128, 92) - at(128, 150)).abs() < 3);
         }
     }
 

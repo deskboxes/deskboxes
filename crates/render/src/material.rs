@@ -26,9 +26,10 @@ pub struct Material {
     pub clear: u8,
     /// It throws a shadow (Glass, whose own that is).
     pub shadow: bool,
-    /// Glass is made as for a piece this many DIPs on its shorter side, whatever size it has now (0: by its size). A box
-    /// that rolls up stays the glass it is.
-    pub size: u8,
+    /// A box keeps the glass of its open size as it rolls up. Zero for other surfaces.
+    pub box_size: u8,
+    /// Previous tab's theme, optional tint, and remaining fraction out of 255.
+    pub tab_from: Option<(bool, Option<(u8, u8, u8)>, u8)>,
     /// How bright what is behind it is, where the compositor makes it: one of `BEHIND`, from 1 (0: not known).
     pub near: u8,
 }
@@ -55,7 +56,7 @@ impl Material {
             (Kind::Liquid, false) => (0x1C, 0x1C, 0x1E),
             (Kind::Liquid, true) => (0xF2, 0xF2, 0xF7),
         });
-        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true, size: 0, near: 0 }
+        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true, box_size: 0, tab_from: None, near: 0 }
     }
 
     /// How clear one is until that is chosen, in percent.
@@ -69,13 +70,26 @@ impl Material {
     /// Glass `short` DIPs on its shorter side, if it is Glass.
     pub fn liquid(&self, short: f32) -> Option<Recipe> {
         let flat = |r: Recipe| if self.shadow { r } else { r.flat() };
-        let short = if self.size > 0 { f32::from(self.size) } else { short };
-        (self.kind == Kind::Liquid).then(|| flat(Recipe::new(short, self.light, 1.0 - f32::from(self.clear.min(100)) / 100.0).colored(self.own.then_some(self.tint))))
+        (self.kind == Kind::Liquid).then(|| {
+            let frost = 1.0 - f32::from(self.clear.min(100)) / 100.0;
+            let glass = match self.box_size {
+                0 => Recipe::new(short, self.light, frost),
+                size => Recipe::for_box(f32::from(size), self.light, frost),
+            };
+            let glass = glass.colored(self.own.then_some(self.tint));
+            flat(match self.tab_from {
+                Some((light, tint, left)) => {
+                    let old = Recipe::for_box(f32::from(self.box_size), light, frost).colored(tint);
+                    glass.between_tabs(&old, f32::from(left) / 255.0)
+                }
+                None => glass,
+            })
+        })
     }
 
-    /// Glass for a piece `short` DIPs on its shorter side.
-    pub fn sized(self, short: f32) -> Material {
-        Material { size: if self.kind == Kind::Liquid { ((short / 8.0).round() * 8.0).clamp(8.0, LARGE) as u8 } else { 0 }, ..self }
+    /// Glass for a box, measured when open.
+    pub fn for_box(self, short: f32) -> Material {
+        Material { box_size: if self.kind == Kind::Liquid { ((short / 8.0).round() * 8.0).clamp(8.0, LARGE) as u8 } else { 0 }, ..self }
     }
 
     /// The same where what is behind it is as bright as `lum`.
