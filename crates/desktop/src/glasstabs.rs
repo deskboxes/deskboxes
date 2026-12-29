@@ -167,13 +167,8 @@ impl App {
             at.w = at.w.max(field.right() - at.x);
         }
         let at = at.inflate(INSET);
-        // (On dark glass lighter than that, with a faint edge: it has to be seen that it is as high as the buttons.)
-        r::fill_round(dc, rf(at), at.h / 2.0, if light { rgba(0, 0, 0, 0.105 * much) } else { rgba(255, 255, 255, 0.09 * much) })?;
-        if light {
-            return Ok(());
-        }
-        let edge = Paint::linear(at.x, at.y, at.x, at.bottom(), &[(0.0, rgba(255, 255, 255, 0.17 * much)), (0.5, rgba(255, 255, 255, 0.07 * much)), (1.0, rgba(255, 255, 255, 0.15 * much))]);
-        dc.stroke(Shape::Round(rf(at.inflate(-0.5)), at.h / 2.0 - 0.5), edge, 1.0, None)
+        // Only the active tab has an outline. The fill keeps the full height of the strip visible.
+        r::fill_round(dc, rf(at), at.h / 2.0, if light { rgba(0, 0, 0, 0.105 * much) } else { rgba(255, 255, 255, 0.11 * much) })
     }
 
     /// The pill of the open tab, in the color of the tab if it has one.
@@ -192,15 +187,18 @@ pub fn line(light: bool, much: f32) -> Color {
 /// comes from the top left and goes out at the bottom right: there the edge is brightest.
 fn raised(dc: &Dc, at: Rect, light: bool, much: f32) -> r::R<()> {
     let (rad, white) = (at.h.min(at.w) / 2.0, |a: f32| rgba(255, 255, 255, a * much));
-    let (body, near, side, far) = if light { (0.70, 1.0, 0.35, 0.9) } else { (0.15, 0.46, 0.09, 0.36) };
+    let (body, near, side, far) = if light { (0.70, 1.0, 0.35, 0.9) } else { (0.15, 0.40, 0.10, 0.32) };
     if light {
         // (On white only its shadow tells it from what is around it.)
         r::fill_round(dc, rf(at.inflate(0.5).offset(0.0, 0.5)), rad + 0.5, rgba(0, 0, 0, 0.05 * much))?;
     }
     r::fill_round(dc, rf(at), rad, white(body))?;
-    // (Along the diagonal of the round ends, whatever is between them: the long sides are as bright as those ends.)
-    let (mx, my, half) = (at.x + at.w / 2.0, at.y + at.h / 2.0, at.h * 0.36);
-    let edge = Paint::linear(mx - half, my - half, mx + half, my + half, &[(0.0, white(near)), (0.42, white(side)), (0.58, white(side)), (1.0, white(far))]);
+    // Scale the diagonal to the capsule. A fixed gradient only covered the
+    // middle of a wide tab, leaving a bright vertical break in its outline.
+    let (mx, my) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
+    let span = std::f32::consts::FRAC_1_SQRT_2 * at.w * at.h / (at.w * at.w + at.h * at.h).max(1.0);
+    let (dx, dy) = (span * at.h, span * at.w);
+    let edge = Paint::linear(mx - dx, my - dy, mx + dx, my + dy, &[(0.0, white(near)), (0.42, white(side)), (0.58, white(side)), (1.0, white(far))]);
     dc.stroke(Shape::Round(rf(at.inflate(-0.5)), rad - 0.5), edge, 1.0, None)
 }
 
