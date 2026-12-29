@@ -344,7 +344,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
     let mut dirty = before != history.len();
     let mut message = None;
     post_widget(Got::Screentime(gen, snapshot(&history, previous.day, message, true)));
-    let (mut shown, mut saved) = (Instant::now(), Instant::now());
+    let (mut shown, mut saved) = (Instant::now(), crate::beat::now());
     let mut msg = MSG::default();
 
     while matches!(stop.recv_timeout(Duration::from_millis(250)), Err(mpsc::RecvTimeoutError::Timeout)) {

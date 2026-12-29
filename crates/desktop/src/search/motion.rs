@@ -1,6 +1,7 @@
 //! Search keeps the logical layout and hit testing on the new results. For a short time
 //! the painter also knows where the old results were, including icons already fading out.
 
+use crate::beat::Gone;
 use crate::app::{lerp_rect, App};
 use deskboxes_core::{BoxModel, ItemKey, Rect};
 use std::collections::HashMap;
@@ -86,7 +87,7 @@ impl App {
 
     pub fn step_search_change(&mut self) {
         if let Some(m) = &mut self.search.motion {
-            m.progress = progress(m.start.elapsed().as_secs_f32());
+            m.progress = progress(m.start.gone());
             if m.progress >= 1.0 {
                 self.search.motion = None;
             }

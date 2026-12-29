@@ -1,6 +1,7 @@
 //! How the Bluetooth widget looks and moves. Small shows one device, the others all of them, as a list
 //! or as tiles (option "view"). A click connects or disconnects one that can be from here.
 
+use crate::beat::Gone;
 use super::super::gfx::{alpha, faded_by, mix, polyline, Face};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
@@ -363,7 +364,7 @@ impl App {
         let right = if !tools { rc.w - EDGE } else if small { power_rect(rc).x } else { add_rect(rc).x };
         self.win_header(dc, &icons::BLUETOOTH, self.widget_label("wBluetooth"), right - 2.0, look)?;
         if tools {
-            let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(Instant::now()) } else { t.to });
+            let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(crate::beat::now()) } else { t.to });
             self.win_switch(dc, power_rect(rc), lit, (self.widget_hot(w.id, Part::Tool(0)), self.widget_pressed(w.id, Part::Tool(0))), look)?;
             if !small && adds(s) {
                 if look.glass {
@@ -419,7 +420,7 @@ impl App {
     /// The arc around a device's icon while it connects.
     fn paint_turning(&self, dc: &Dc, (cx, cy, rad): (f32, f32, f32), m: &Mark, wide: f32, c: Color) -> r::R<()> {
         use std::f32::consts::TAU;
-        let t = m.turns.elapsed().as_secs_f32();
+        let t = m.turns.gone();
         // (It grows and shrinks as it goes round, neither end ever back.)
         let (from, long) = (TAU * (t * 0.9 - 0.25), TAU * (0.1 + 0.4 * (0.5 - 0.5 * (TAU * t / 1.6).cos())));
         let n = (long * 9.0).ceil().max(3.0);

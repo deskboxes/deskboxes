@@ -190,7 +190,7 @@ fn made_up(gen: u64, file: std::path::PathBuf) -> Sender<Told> {
             match receive.recv_timeout(Duration::from_millis(100)) {
                 Ok(Told::Do(Do::Connect(id, on))) => {
                     s.devices.iter_mut().filter(|d| d.id == id).for_each(|d| d.busy = Some(on));
-                    asked = Some((id, on, Instant::now()));
+                    asked = Some((id, on, crate::beat::now()));
                     post_widget(Got::Bluetooth(gen, s.clone()));
                 }
                 Ok(Told::Do(Do::Radio(on))) => {
@@ -525,7 +525,7 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
     let mut shown: Option<Snapshot> = None;
     'told: loop {
         // What came of what was asked for, and what is due next.
-        let now = Instant::now();
+        let now = crate::beat::now();
         let audio = if found.is_empty() { vec![] } else { Audio::all().unwrap_or_default() };
         let devices = list(&found, |f| Audio::plays(&audio, f));
         asked.retain(|id, (on, since)| {
@@ -579,7 +579,7 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
         }
         let due = ask_battery.iter().copied().chain(asked.values().map(|(_, t)| *t + PATIENCE)).chain(failed.values().map(|t| *t + SAY_FAILED)).min();
         let first = match due {
-            Some(t) => told.recv_timeout(t.saturating_duration_since(Instant::now()) + Duration::from_millis(5)),
+            Some(t) => told.recv_timeout(t.saturating_duration_since(crate::beat::now()) + Duration::from_millis(5)),
             None => told.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let mut next = match first {
@@ -622,9 +622,9 @@ fn run(gen: u64, me: Sender<Told>, told: Receiver<Told>) {
                         let took: Vec<_> = audio.iter().filter(|a| a.of(d)).map(|a| a.connect(on)).collect();
                         log::info!("bluetooth: a {} asked to {}: {took:?}", if d.kind.is_empty() { "device" } else { d.kind }, if on { "connect" } else { "disconnect" });
                         if took.iter().any(|r| r.is_ok()) {
-                            asked.insert(id, (on, Instant::now()));
+                            asked.insert(id, (on, crate::beat::now()));
                         } else {
-                            failed.insert(id, Instant::now());
+                            failed.insert(id, crate::beat::now());
                         }
                     }
                 }

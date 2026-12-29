@@ -290,7 +290,7 @@ impl App {
             self.invalidate();
         }
         self.hide_if_shown();
-        let now = Instant::now();
+        let now = crate::beat::now();
         if let Some(due) = self.live.later_at {
             if now + std::time::Duration::from_millis(50) >= due {
                 if let Some(ms) = self.live.later.pop() {
@@ -314,7 +314,7 @@ impl App {
     /// Find the live wallpapers on the monitors `ms`; true when a screen has one now, or none any
     /// more.
     fn live_look(&mut self, ms: &[RECT]) -> bool {
-        self.live.at = Some(Instant::now());
+        self.live.at = Some(crate::beat::now());
         let found = find(ms);
         if found != self.live.found {
             let what: Vec<String> = found.iter().map(|f| format!("{} of {} at {:?}", unsafe { class(HWND(f.hwnd as _)) }, f.pid, (f.rect.left, f.rect.top, f.rect.right, f.rect.bottom))).collect();

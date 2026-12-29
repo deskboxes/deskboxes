@@ -39,6 +39,7 @@ pub(crate) use weather::clock_text;
 pub use data::Got;
 pub use sidebar::T_SIDEBAR;
 
+use crate::beat::Gone;
 use crate::appearance::{ink, readable};
 use crate::moving::Moved;
 use crate::app::{accent_on, ease_out, widget_default_radius, App, Drag, Hit};
@@ -1148,7 +1149,7 @@ impl App {
 
     /// How far along (0…1) animation `what` of widget `id` is: 1 when it isn't running.
     pub(super) fn anim_t(&self, id: u32, what: &'static str) -> f32 {
-        self.wid.anims.borrow().get(&(id, what)).map(|a| (a.start.elapsed().as_secs_f32() / a.seconds).min(1.0)).unwrap_or(1.0)
+        self.wid.anims.borrow().get(&(id, what)).map(|a| (a.start.gone() / a.seconds).min(1.0)).unwrap_or(1.0)
     }
 
     /// What `f` draws, coming in (`e` 0…1): fading in from (`dx`, `dy`) away, kept to `at`.
@@ -1167,18 +1168,18 @@ impl App {
 
     /// Whether a digital clock's digits are rolling now.
     fn rolling(&self, id: u32) -> bool {
-        self.wid.shown.borrow().iter().any(|(k, (_, _, t0))| (*k & !clock::TAIL) == id && t0.elapsed().as_secs_f32() < clock::ROLL_S)
+        self.wid.shown.borrow().iter().any(|(k, (_, _, t0))| (*k & !clock::TAIL) == id && t0.gone() < clock::ROLL_S)
     }
 
     fn anim_running(&self, id: u32) -> bool {
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.wid.anims.borrow().iter().any(|((i, _), a)| *i == id && a.running(now))
     }
 
     /// (Tests: the animations of widgets that run now, by name.)
     #[cfg(debug_assertions)]
     pub fn widgets_moving_names(&self) -> String {
-        let now = Instant::now();
+        let now = crate::beat::now();
         let mut names: Vec<_> = self.wid.anims.borrow().iter().filter(|(_, a)| a.running(now)).map(|((_, n), _)| *n).collect();
         names.sort_unstable();
         names.join(",")
@@ -1186,14 +1187,14 @@ impl App {
 
     /// This screen's widgets that move now, each only itself.
     pub fn widgets_moving(&self) -> Vec<u32> {
-        let flashing = self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+        let flashing = self.wid.flash.values().any(|(t0, _)| t0.gone() < FLASH_S);
         self.drawn_widgets()
             .filter(|w| {
                 self.wid.live_frames.contains(&(self.cur, w.id))
                     || self.anim_running(w.id)
                     || (flashing && w.kind == "stocks")
                     || (w.kind == "clock" && ((self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w))))
-                    || (w.kind == "photos" && self.wid.photos.get(&(self.cur, w.id)).is_some_and(|p| p.prev.is_some() && p.shown_at.is_some_and(|t| t.elapsed().as_secs_f32() < photos::FADE_S)))
+                    || (w.kind == "photos" && self.wid.photos.get(&(self.cur, w.id)).is_some_and(|p| p.prev.is_some() && p.shown_at.is_some_and(|t| t.gone() < photos::FADE_S)))
             })
             .map(|w| w.id)
             .collect()
@@ -1220,7 +1221,7 @@ impl App {
         }
         // (Those removed, on their way out.)
         for (w, t0) in &self.wid.gone {
-            let left = 1.0 - ease_out(t0.elapsed().as_secs_f32() / crate::pace::NORMAL);
+            let left = 1.0 - ease_out(t0.gone() / crate::pace::NORMAL);
             let (at, k) = (self.widget_rest(w), 0.95 + 0.05 * left);
             if left > 0.002 {
                 r::push_layer(dc, rf(at.inflate(40.0)), left)?;
@@ -1500,10 +1501,10 @@ impl App {
         let part = self.wid.hover.current.filter(|(h, _)| *h == w.id).and_then(|(_, part)| part);
         let stocks_anim = w.kind == "stocks"
             && !self.effects_paused(w.id)
-            && self.wid.flash.values().any(|(t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+            && self.wid.flash.values().any(|(t0, _)| t0.gone() < FLASH_S);
         // (Moving: drawn again each frame.)
         let t = if self.anim_running(w.id) || (self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w)) || stocks_anim || self.privacy_animating() {
-            format!("{t}|{:?}", Instant::now())
+            format!("{t}|{:?}", crate::beat::now())
         } else {
             t
         };
@@ -1679,7 +1680,7 @@ impl App {
             let locked = self.settings.lock_all || self.widget_by_id(id).map(|w| w.locked && !self.in_sidebar(id)).unwrap_or(true);
             let far = (p.x - pr.start.x).abs().max((p.y - pr.start.y).abs()) > 4.0;
             if pr.moving.is_none() && far && !locked {
-                self.wid.press.as_mut().unwrap().moving = Some(Instant::now());
+                self.wid.press.as_mut().unwrap().moving = Some(crate::beat::now());
                 self.set_widget_hover(Some((id, None)));
                 self.move_start(Moved::Widget(id));
             }
@@ -1782,7 +1783,7 @@ impl App {
             // (Let go mid-glide: it settles from where it was drawn.)
             let o = self.moving.offset(Moved::Widget(pr.id));
             if o.x.abs() > 0.5 || o.y.abs() > 0.5 {
-                self.wid.glide = Some((pr.id, to.offset(o.x, o.y), Instant::now()));
+                self.wid.glide = Some((pr.id, to.offset(o.x, o.y), crate::beat::now()));
                 crate::anim::set(true);
             }
             self.moving.settle();
@@ -2396,7 +2397,7 @@ impl App {
         let at = n.day() * 86_400 + (n.h * 3600 + n.mi * 60 + n.s) as i64;
         let (minute, second) = (at.div_euclid(60) != self.wid.drawn_at.div_euclid(60), at != self.wid.drawn_at);
         self.wid.drawn_at = at;
-        let now = Instant::now();
+        let now = crate::beat::now();
         // (The song's seconds, not the PC's: its time was drawn up to one late.)
         let song = self.media_second().map(|s| s.0);
         let song_second = std::mem::replace(&mut self.wid.media.second, song) != song;
@@ -2489,7 +2490,7 @@ impl App {
         }
         self.media_release_previous();
         self.release_faded_photos(now);
-        self.wid.flash.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < FLASH_S);
+        self.wid.flash.retain(|_, (t0, _)| t0.gone() < FLASH_S);
         // (The desktop behind the boxes above windows: its clocks go on by the minute.)
         if minute && self.is_above() {
             self.redraw_still();
@@ -2640,7 +2641,7 @@ impl App {
         if widgets.iter().any(|w| matches!(w.kind.as_str(), "weather" | "stocks")) {
             data::watch_network();
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         for w in &widgets {
             match w.kind.as_str() {
                 "weather" => {
@@ -2772,7 +2773,7 @@ impl App {
                 let first = e.got.is_none();
                 match res {
                     Ok(q) => {
-                        let now = Instant::now();
+                        let now = crate::beat::now();
                         for n in &q {
                             if let Some(o) = e.got.as_ref().and_then(|v| v.iter().find(|o| o.symbol == n.symbol)).filter(|o| (o.price - n.price).abs() > 1e-9) {
                                 self.wid.flash.insert(n.symbol.clone(), (now, n.price > o.price));
@@ -3317,7 +3318,7 @@ impl App {
 
     pub fn stop_widget_services(&mut self) {
         self.wid.clip.ending = true;
-        self.widget_services(WidgetServices::default(), Instant::now());
+        self.widget_services(WidgetServices::default(), crate::beat::now());
         self.wid.clip.ending = false;
         self.wid.screentime.wait_written(std::time::Duration::from_millis(800));
         self.wid.clip.wait_written(std::time::Duration::from_millis(1500));

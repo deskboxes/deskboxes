@@ -5,6 +5,7 @@
 //! A widget is a header 48 high (its icon and its name, small and plain), then what it shows, 16 in
 //! from its edges. All text begins at `TEXT`. The accent color is for what is on, never for words.
 
+use crate::beat::Gone;
 use super::{
     gfx::{alpha, mix, Face},
     icons::Icon,
@@ -198,7 +199,7 @@ impl Grip {
     }
 
     fn passed(&self) -> f32 {
-        if self.moves { self.since.elapsed().as_secs_f32() } else { 1.0 }
+        if self.moves { self.since.gone() } else { 1.0 }
     }
 
     pub fn lens(&self) -> Lens {

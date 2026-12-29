@@ -200,7 +200,7 @@ pub fn watch(on: bool) -> bool {
                 // after a command: the app has not done it yet, and what it still says would show.)
                 let mut until = (Instant::now() + LOOK_EVERY).min(w.due());
                 loop {
-                    match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    match rx.recv_timeout(until.saturating_duration_since(crate::beat::now())) {
                         Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break 'watch,
                         Ok(Cmd::Look { props: p }) => {
                             props |= p;

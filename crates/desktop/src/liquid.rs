@@ -1,6 +1,7 @@
 //! Glass on the desktop (`deskboxes_render::Recipe`): each piece of it is one picture, drawn
 //! again when it moves, changes or what is behind it does, and only then.
 
+use crate::beat::Gone;
 use crate::app::App;
 use deskboxes_core::model::Surface;
 use deskboxes_core::{Pt, Rect};
@@ -33,12 +34,21 @@ pub struct Liquid {
     behind: Option<(r::Behind, f32)>,
     pieces: RefCell<HashMap<Key, Piece>>,
     turn: Cell<u32>,
-    /// How bright the live wallpaper was taken to be behind each piece (`lit`).
-    near: RefCell<HashMap<[i32; 4], u8>>,
+    /// How bright the live wallpaper is taken to be behind each piece, and before, until when (`lit`).
+    near: RefCell<HashMap<[i32; 4], Near>>,
+    /// Since when one of them goes from one tone to the next.
+    toning: Cell<Option<Instant>>,
     /// The colors of the windows behind (boxes above them), None on the desktop.
     windows: Option<Colors>,
     /// What the desktop has of all that, while the boxes are above other windows.
     desk: Option<Box<Liquid>>,
+}
+
+/// `Material::near` of a piece, and the one of before while it fades to this one.
+#[derive(Clone, Copy)]
+struct Near {
+    now: u8,
+    before: Option<(u8, Instant)>,
 }
 
 /// The colors of the windows behind the boxes: a small grid of them (how much of each cell they cover last),
@@ -353,28 +363,49 @@ impl App {
     }
 
     /// Glass for where the live wallpaper is as bright as at `rr` (`Recipe::in_one`). What grows gives where it is
-    /// when it is open: its tone would jump on the way.
-    pub fn lit(&self, m: Material, rr: Rect) -> Material {
+    /// when it is open: its tone would jump on the way. `who`: the box it is of (0: go by where it is), which keeps
+    /// its tone while it is moved and resized.
+    pub fn lit(&self, m: Material, rr: Rect, who: u32) -> Material {
         if m.kind != Kind::Liquid || !self.glass_live() {
             return m;
         }
-        let there = [(0.2, 0.25), (0.5, 0.25), (0.8, 0.25), (0.2, 0.75), (0.5, 0.75), (0.8, 0.75)].map(|(x, y)| crate::widgets::gfx::lum(self.wall_color_at(Pt { x: rr.x + rr.w * x, y: rr.y + rr.h * y })));
+        // (The middle one of twelve spots. By their average one lamp behind a box made all of it gray.)
+        let mut there: Vec<f32> = (0..12).map(|i| Pt { x: rr.x + rr.w * (0.125 + 0.25 * (i % 4) as f32), y: rr.y + rr.h * (0.17 + 0.33 * (i / 4) as f32) }).map(|p| crate::widgets::gfx::lum(self.wall_color_at(p))).collect();
+        there.sort_unstable_by(f32::total_cmp);
+        let lum = (there[5] + there[6]) / 2.0;
         let mut near = self.liquid.near.borrow_mut();
         if near.len() > 64 {
             // (One that is moved leaves many.)
             near.clear();
         }
-        let k = [rr.x, rr.y, rr.w, rr.h].map(|v| v.round() as i32);
-        let m = m.over_bright(there.iter().sum::<f32>() / 6.0, near.get(&k).copied().unwrap_or(0));
-        near.insert(k, m.near);
-        m
+        let k = if who > 0 { [who as i32, i32::MIN, 0, 0] } else { [rr.x, rr.y, rr.w, rr.h].map(|v| v.round() as i32) };
+        let was = near.get(&k).copied();
+        let m = m.over_bright(lum, was.map_or(0, |w| w.now));
+        let n = match was {
+            Some(w) if w.now != m.near => Near { now: m.near, before: Some((w.now, crate::beat::now())) },
+            Some(w) => Near { before: w.before.filter(|b| b.1.gone() < crate::pace::LARGE), ..w },
+            None => Near { now: m.near, before: None },
+        };
+        near.insert(k, n);
+        match n.before {
+            Some((old, t0)) if m.tab_from.is_none() => {
+                self.liquid.toning.set(Some(t0));
+                m.fading_from(Material { near: old, ..m }, 1.0 - crate::app::ease_out(t0.gone() / crate::pace::LARGE))
+            }
+            _ => m,
+        }
+    }
+
+    /// Whether glass is going from one tone to another.
+    pub fn toning(&self) -> bool {
+        self.liquid.toning.get().is_some_and(|t| t.gone() < crate::pace::LARGE)
     }
 
     /// Glass at `rr`, `a` of it there, over what was drawn so far. False: there is none to be had.
     pub fn liquid(&self, dc: &Dc, rr: Rect, rad: f32, m: Material, a: f32) -> r::R<bool> {
         // Over a live wallpaper the compositor makes the glass, and only its edge is drawn here.
         if self.glass_live() && a >= 0.999 {
-            dc.material(crate::widgets::gfx::rf(rr), rad, if m.near == 0 { self.lit(m, rr) } else { m })?;
+            dc.material(crate::widgets::gfx::rf(rr), rad, if m.near == 0 { self.lit(m, rr, 0) } else { m })?;
             if self.glass_up {
                 return self.liquid_piece(dc, rr, rad, m, a, true);
             }
@@ -445,7 +476,7 @@ impl App {
         if self.watching.seen.is_some_and(|t| t.elapsed() < Duration::from_millis(900)) {
             return;
         }
-        self.watching.seen = Some(Instant::now());
+        self.watching.seen = Some(crate::beat::now());
         self.watch_colors();
         unsafe {
             SetTimer(Some(self.msg_hwnd), T_WATCH, 1000, None);
@@ -548,6 +579,35 @@ impl App {
         if let Err(e) = surf.bend(&self.gpu, desk, true) {
             log::warn!("glass: bending its edges on their way: {e}");
         }
+        if surf.edges_wait() {
+            // (The next picture has it, if there is one: over a wallpaper that stands still none comes.)
+            unsafe {
+                SetTimer(Some(self.msg_hwnd), crate::app::T_EDGES, 70, None);
+            }
+        }
+    }
+
+    /// Edges still bent from the desktop of before a change of color: from the last picture, which shows it as it is
+    /// now, or there would be another.
+    pub fn settle_edges(&mut self) {
+        self.bend_edges();
+        let Some(desk) = self.watching.last.as_mut() else { return };
+        let was = (desk.taken, desk.changed.take(), desk.at);
+        (desk.taken, desk.changed) = (Some(Instant::now()), Some(vec![]));
+        let root = HWND(self.watching.root as _);
+        let mut all = RECT::default();
+        let _ = unsafe { GetWindowRect(root, &mut all) };
+        for k in 0..self.screens.len().max(1) {
+            let (h, surf) = if k == self.cur { (self.hwnd, &self.surf) } else { (self.screens[k].hwnd, &self.screens[k].surf) };
+            let Some(s) = surf.as_ref().filter(|s| s.edges_wait()) else { continue };
+            let mut p = POINT::default();
+            let _ = unsafe { ClientToScreen(h, &mut p) };
+            desk.at = (p.x - all.left, p.y - all.top);
+            if let Err(e) = s.bend(&self.gpu, desk, false) {
+                log::warn!("glass: bending its edges at rest: {e}");
+            }
+        }
+        (desk.taken, desk.changed, desk.at) = was;
     }
 
     /// The desktop is not looked at any more (the live wallpaper is gone, or the graphics device).

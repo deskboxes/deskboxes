@@ -685,7 +685,7 @@ fn hardware_worker(gen: u64, receive: Receiver<HardwareCommand>, stop: &AtomicBo
                     (backlight, value) = probe.map_or((None, None), |(light, value)| (Some(light), Some(value)));
                 }
             }
-            scanned = Some(Instant::now());
+            scanned = Some(crate::beat::now());
         }
         let state = (value, list.clone(), seq, message);
         if prior.as_ref() != Some(&state) {

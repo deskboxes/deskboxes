@@ -2,6 +2,7 @@
 //! the middle, thin lines between those that are closed. The open one is a lighter pill, 2 inside the channel, with a
 //! bright edge. The buttons beside it are on circles of their own, as high as the channel and 4 apart.
 
+use crate::beat::Gone;
 use crate::app::{ease_out, App, Hit, TAB_ANIM_S};
 use crate::pace::{LARGE, NORMAL, QUICK};
 use crate::widgets::gfx::rf;
@@ -85,7 +86,7 @@ pub enum Pressed {
 
 /// How far something of glass is lifted that is pressed since `since`, and was let go at `until`.
 pub fn lifted(since: Instant, until: Option<Instant>) -> f32 {
-    let up = ease_out(since.elapsed().as_secs_f32() / NORMAL);
+    let up = ease_out(since.gone() / NORMAL);
     let down = until.map_or(0.0, |t| {
         let from = t.max(since + Duration::from_secs_f32(QUICK));
         smooth(0.0, 1.0, Instant::now().saturating_duration_since(from).as_secs_f32() / LARGE)
@@ -100,7 +101,7 @@ impl Press {
     }
 
     fn over(&self) -> bool {
-        self.until.is_some_and(|t| t.elapsed().as_secs_f32() > LARGE + QUICK)
+        self.until.is_some_and(|t| t.gone() > LARGE + QUICK)
     }
 }
 
@@ -120,7 +121,7 @@ impl App {
     /// It is let go. (Also when the pointer moves with no button down: let go where nobody told.)
     pub fn glass_up(&mut self) {
         if let Some(p) = self.pressed.as_mut().filter(|p| p.until.is_none()) {
-            p.until = Some(Instant::now());
+            p.until = Some(crate::beat::now());
         }
     }
 
@@ -134,7 +135,7 @@ impl App {
     }
 
     pub fn glass_moving(&self) -> bool {
-        self.pressed.is_some_and(|p| p.until.is_some() || p.since.elapsed().as_secs_f32() < NORMAL)
+        self.pressed.is_some_and(|p| p.until.is_some() || p.since.gone() < NORMAL)
     }
 
     pub fn glass_pressed(&self, id: u32, what: Pressed) -> f32 {

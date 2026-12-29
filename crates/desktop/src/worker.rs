@@ -839,7 +839,7 @@ fn run(cfg: Config, rx: Receiver<Req>, ev: isize, own: WorkerTx) {
                 batch.push(Req::ScanDirs(vec![]));
                 continue;
             }
-            let wait = [retry_at, away_at].into_iter().flatten().min().map_or(INFINITE, |t| t.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 1) as u32);
+            let wait = [retry_at, away_at].into_iter().flatten().min().map_or(INFINITE, |t| t.saturating_duration_since(crate::beat::now()).as_millis().min(u32::MAX as u128 - 1) as u32);
             let h = [HANDLE(ev as _)];
             if unsafe { MsgWaitForMultipleObjectsEx(Some(&h), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } == WAIT_FAILED {
                 log::error!("worker wait failed");

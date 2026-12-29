@@ -107,7 +107,7 @@ impl App {
     /// while. (Nothing else may ask for a frame for hours, and what is on screen lacks it.)
     pub fn draw_later(&mut self) {
         let n = self.device.failed.filter(|(_, t)| t.elapsed() < REDRAW_OVER).map_or(0, |(n, _)| n);
-        self.device.failed = Some((n + 1, std::time::Instant::now()));
+        self.device.failed = Some((n + 1, crate::beat::now()));
         let wait = REDRAW[n.min(REDRAW.len() - 1)];
         log::info!("draw: again in {wait:?}");
         unsafe {

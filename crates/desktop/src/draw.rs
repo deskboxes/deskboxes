@@ -4,6 +4,7 @@
 //! (a clock's second, a raindrop) or icons pointed at, just their parts of the list are made again
 //! (`App::widget_parts`).
 
+use crate::beat::Gone;
 use crate::widgets::gfx;
 use crate::glasstabs::Pressed;
 use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S};
@@ -329,7 +330,7 @@ impl App {
         self.side_before_frame();
         self.update_glides();
         self.glass_settle();
-        if self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() >= self.tab_anim_len()).unwrap_or(false) {
+        if self.tab_anim.map(|(_, t0)| t0.gone() >= self.tab_anim_len()).unwrap_or(false) {
             self.tab_anim = None;
             self.tab_departing.clear();
         }
@@ -1252,7 +1253,7 @@ impl App {
         }
         // (Those removed, on their way out.)
         for (b, t0) in &self.box_gone {
-            let left = 1.0 - ease_out(t0.elapsed().as_secs_f32() / crate::pace::NORMAL);
+            let left = 1.0 - ease_out(t0.gone() / crate::pace::NORMAL);
             if left > 0.002 {
                 r::push_layer(dc, all, left)?;
                 let res = self.paint_coming(dc, b, left);
@@ -1313,16 +1314,25 @@ impl App {
             Drag::Rubber { scope: Some(id), .. } | Drag::RightRubber { scope: Some(id), .. } => self.box_by_id(*id),
             _ => None,
         };
-        let clip = scope.map(App::content_rect);
-        if let Some(c) = clip {
-            r::push_clip(dc, rf(c));
-        }
         let th = scope.map_or_else(|| self.desktop_theme(), |b| self.box_theme(b));
-        self.paint_band_mark(dc, band, &th, scope)?;
-        if clip.is_some() {
-            r::pop_clip(dc);
+        match scope {
+            Some(b) => self.in_box(dc, b, b.rect, App::content_rect(b), || self.paint_band_mark(dc, band, &th, scope)),
+            None => self.paint_band_mark(dc, band, &th, scope),
         }
-        Ok(())
+    }
+
+    /// What `f` draws in `part` of a box that is at `at` now, kept inside its round corners as well.
+    fn in_box(&self, dc: &Dc, b: &BoxModel, at: Rect, part: Rect, f: impl FnOnce() -> r::R<()>) -> r::R<()> {
+        r::push_clip(dc, rf(part));
+        let rad = crate::app::radius_of(b).min(at.h / 2.0);
+        // (Corners this small hold next to nothing.)
+        let done = if rad > 4.0 {
+            gfx::with_hole(&self.gpu.factory, at, rad, None).and_then(|round| gfx::masked(dc, &round, at, f))
+        } else {
+            f()
+        };
+        r::pop_clip(dc);
+        done
     }
 
     /// Our icons dragged over a folder box: "Move to <folder>" (Ctrl: "Copy to") under the
@@ -1748,7 +1758,7 @@ impl App {
             return Ok(());
         }
         for v in self.vanishing.iter().filter(|v| v.in_box == in_box) {
-            let t = (v.t0.elapsed().as_secs_f32() / crate::app::VANISH_S).min(1.0);
+            let t = (v.t0.gone() / crate::app::VANISH_S).min(1.0);
             let a = 1.0 - crate::app::ease_out(t);
             if a <= 0.0 {
                 continue;
@@ -1896,7 +1906,7 @@ impl App {
         let shown_c = App::box_color(b);
         let made = self.box_made(b);
         let switching = self.tab_anim.filter(|(id, _)| *id == b.id);
-        let elapsed = switching.map(|(_, t0)| t0.elapsed().as_secs_f32());
+        let elapsed = switching.map(|(_, t0)| t0.gone());
         let glass_t = elapsed.filter(|_| self.glass_tabs(b)).map_or(1.0, crate::glasstabs::progress);
         let tab_t = if self.glass_tabs(b) { glass_t } else { elapsed.map_or(1.0, |t| ease_out(t / TAB_ANIM_S)) };
         let (from, old) = self.tab_background;
@@ -1921,7 +1931,7 @@ impl App {
             _ => m,
         }).map(|m| {
             let o = self.snap_offset(b.id);
-            self.lit(m, self.sized_rect(b).offset(o.x, o.y))
+            self.lit(m, self.sized_rect(b).offset(o.x, o.y), b.id)
         });
         let surface = match previous {
             Some((old, left)) => mix(self.box_surface(b, tone, tint), self.material_color(old, Self::title_spot(b)), left),
@@ -1966,7 +1976,8 @@ impl App {
                 // (Under both looks.)
             } else if blend > 0.0 && self.glass_live() {
                 if bk > 0.004 {
-                    r::push_layer(dc, rf(body), bk)?;
+                    // (With the shadow of it: cut off at the box, that showed square corners around the round ones.)
+                    r::push_layer(dc, rf(body.inflate(64.0)), bk)?;
                     let r = self.material(dc, body, radius, m);
                     r::pop_layer(dc);
                     r?;
@@ -2210,7 +2221,7 @@ impl App {
             let active = i == b.active_tab || n == 1;
             let tc = if glass_tabs { glass_color(i).filter(|c| c.a > 0.0) } else { tab_color(i) };
             let hovered = pointed == Some(i);
-            let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
+            let hf = if hovered { ease_out(self.hdr_hover_t0.gone() / crate::app::HOVER_FADE_S) } else { 0.0 };
             let dragged = held.is_some_and(|h| h.0 == i);
             let filled = active && n > 1 && !line_tabs && !glass_tabs;
             let mut tab_bg = if filled { mix(if page { surface } else { header }, open_fill, open_fill.a) } else { header };
@@ -2429,11 +2440,18 @@ impl App {
         let top = header_of(b) + crate::az::bar_h(b) + head;
         let vis = Rect::new(rect.x, rect.y + top, rect.w, (rect.bottom() - rect.y - top - 2.0).max(0.0));
         let fade = if open { 1.0 } else { o };
-        r::push_clip(dc, rf(vis));
         let a = grown * fade;
         let shadow = shaded || self.light_letters(b);
-        r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a, crate::glasstabs::content_alpha(1.0 - glass_t) * fade))?;
-        r::pop_clip(dc);
+        let icons = || r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a, crate::glasstabs::content_alpha(1.0 - glass_t) * fade));
+        // (Only a box with more in it than there is room for, or one on its way, has anything in its lower corners.)
+        if !open || self.max_scroll(b) > 0.0 {
+            self.in_box(dc, b, rect, vis, icons)?;
+        } else {
+            r::push_clip(dc, rf(vis));
+            let done = icons();
+            r::pop_clip(dc);
+            done?;
+        }
         let narrow = rect.w < b.rect.w - 0.5;
         if m.view == deskboxes_core::model::View::Details {
             if narrow {
@@ -2573,7 +2591,12 @@ impl App {
         let (s0, s1) = be.ed.sel();
         if s0 != s1 {
             let (x0, x1) = (r::caret_x(&l, be.ed.utf16_pos(s0)), r::caret_x(&l, be.ed.utf16_pos(s1)));
-            r::fill_rect(dc, rf(Rect::new(x + x0, y, x1 - x0, h)), rgba(ar, ag, ab, if light { 0.45 } else { 0.7 }))?;
+            let mark = Rect::new(x + x0, y, x1 - x0, h);
+            if glass {
+                r::fill_round(dc, rf(mark.inflate(1.0)), 4.0, rgba(ar, ag, ab, 0.45))?;
+            } else {
+                r::fill_rect(dc, rf(mark), rgba(ar, ag, ab, if light { 0.45 } else { 0.7 }))?;
+            }
         }
         r::draw_text(dc, &l, x, y, fg)?;
         if be.caret_on {

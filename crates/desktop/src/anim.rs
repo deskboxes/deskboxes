@@ -229,6 +229,8 @@ pub fn start(target: HWND) {
                 let unpaced = !paced.waited(t.elapsed());
                 if unpaced {
                     std::thread::sleep(UNPACED);
+                } else {
+                    crate::beat::tick(rate_of(monitor));
                 }
                 if (!ok || unpaced) && looked.elapsed().as_secs() >= 2 {
                     looked = std::time::Instant::now();

@@ -1,10 +1,10 @@
 //! The clock: digital (the time large, the date under it; another city's name over it) or
 //! analog (a dial of ticks, hands with round ends, an accent seconds hand).
 
+use crate::beat::Gone;
 use super::gfx::{alpha, seg, Face};
 use super::{analog, data, on, size_of, Bg, Look};
 use crate::app::{ease_out, App};
-use std::time::Instant;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, rgba, Dc};
 
@@ -125,13 +125,13 @@ impl App {
     fn rolled_text(&self, dc: &Dc, mv: bool, key: u32, now: &str, size: f32, weight: i32, x: f32, y: f32, max_w: f32, c: deskboxes_render::Color) -> r::R<()> {
         let old = if mv {
             let mut m = self.wid.shown.borrow_mut();
-            let e = m.entry(key).or_insert_with(|| (now.to_string(), now.to_string(), Instant::now()));
+            let e = m.entry(key).or_insert_with(|| (now.to_string(), now.to_string(), crate::beat::now()));
             if e.1 != now {
                 // (Rolling, it keeps frames coming: `widgets_moving`.)
-                *e = (std::mem::take(&mut e.1), now.to_string(), Instant::now());
+                *e = (std::mem::take(&mut e.1), now.to_string(), crate::beat::now());
                 crate::anim::request_widgets();
             }
-            let t = e.2.elapsed().as_secs_f32() / ROLL_S;
+            let t = e.2.gone() / ROLL_S;
             (t < 1.0 && e.0 != e.1).then(|| (e.0.clone(), t))
         } else {
             None

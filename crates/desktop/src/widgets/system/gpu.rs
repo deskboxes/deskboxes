@@ -172,7 +172,7 @@ fn worker(asked: Receiver<()>, got: &Mutex<Got>) {
         Ok(c) => c,
         Err(e) => {
             log::warn!("graphics card usage: no counters ({e:#x})");
-            got.lock().unwrap().failed = Some(Instant::now());
+            got.lock().unwrap().failed = Some(crate::beat::now());
             return;
         }
     };

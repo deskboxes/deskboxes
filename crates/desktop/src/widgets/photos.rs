@@ -3,6 +3,7 @@
 //! soft shadow, as a print on white paper, or on glass; the picture filling the frame or whole
 //! in it. Arrows on its sides when pointed at, the wheel, and a double-click opens the picture.
 
+use crate::beat::Gone;
 use super::icons;
 use super::gfx::{self, hash01, rf, Face};
 use super::{data, dims, ease_in_out, on, widget_radius, Look, Part, Photos};
@@ -144,7 +145,7 @@ impl App {
             Change::KenBurns => FADE_S,
             _ => 0.7,
         };
-        let since = st.shown_at.map(|t| t.elapsed().as_secs_f32()).unwrap_or(f32::MAX);
+        let since = st.shown_at.map(|t| t.gone()).unwrap_or(f32::MAX);
         let raw = if change == Change::Cut { 1.0 } else { (since / dur).min(1.0) };
         let t = ease_out(raw);
         // The paper or glass it is on, and where the picture goes on it.
@@ -389,7 +390,7 @@ impl App {
         }
         let opaque = img.as_ref().is_some_and(|i| i.bgra.chunks_exact(4).all(|p| p[3] == 255));
         let bmp = img.and_then(|i| self.gpu.bitmap(&i).map_err(|e| log::warn!("picture bitmap: {e}")).ok());
-        let now = Instant::now();
+        let now = crate::beat::now();
         match bmp {
             Some(b) => {
                 st.prev = st.cur.take().map(|(_, b)| b);
@@ -397,7 +398,7 @@ impl App {
                 st.opaque = opaque;
                 st.failed = 0;
                 st.seeds = (st.seeds.1, st.pos as u32 ^ (st.gen as u32).wrapping_mul(7919));
-                st.prev_k = st.shown_at.map(|t| (t.elapsed().as_secs_f32() / st.every.max(1) as f32).min(1.2)).unwrap_or(1.0);
+                st.prev_k = st.shown_at.map(|t| (t.gone() / st.every.max(1) as f32).min(1.2)).unwrap_or(1.0);
                 st.shown_at = Some(now);
                 st.next_at = Some(now + Duration::from_secs(st.every));
             }

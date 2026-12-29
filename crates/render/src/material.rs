@@ -20,6 +20,8 @@ pub struct TabGlass {
     tint: Option<(u8, u8, u8)>,
     clear: u8,
     left: u8,
+    /// As `Material::near` (0: as that).
+    pub near: u8,
 }
 
 /// One of them, on dark or light, in a color.
@@ -89,6 +91,7 @@ impl Material {
             light: previous.light,
             tint: previous.own.then_some(previous.tint),
             clear: previous.clear,
+            near: previous.near,
             left: (left * 255.0).round() as u8,
         });
         self
@@ -124,8 +127,8 @@ impl Material {
     pub(crate) fn live_ends(&self, short: f32) -> Option<[Live; 2]> {
         let short = live_size(short) as f32;
         let now = Material { tab_from: None, ..*self };
-        let old = self.tab_from.map_or(now, |f| Material { light: f.light, tint: f.tint.unwrap_or(self.tint), own: f.tint.is_some(), clear: f.clear, ..now });
-        Some([now.liquid(short)?.live_rows(self.behind()), old.liquid(short)?.live_rows(self.behind())])
+        let old = self.tab_from.map_or(now, |f| Material { light: f.light, tint: f.tint.unwrap_or(self.tint), own: f.tint.is_some(), clear: f.clear, near: if f.near > 0 { f.near } else { self.near }, ..now });
+        Some([now.liquid(short)?.live_rows(self.behind()), old.liquid(short)?.live_rows(old.behind())])
     }
 
     /// How much of the tab before is left (0 to 1).

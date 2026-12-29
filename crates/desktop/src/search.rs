@@ -15,6 +15,7 @@
 
 pub(crate) mod motion;
 
+use crate::beat::Gone;
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::moving::Moved;
 use crate::textedit::TextEdit;
@@ -422,7 +423,7 @@ fn rf(x: Rect) -> RectF {
 
 /// From `from` to 1 over `s` seconds since `t0` (`on`), or back to 0.
 fn eased(on: bool, t0: Instant, s: f32) -> f32 {
-    let e = ease_out(t0.elapsed().as_secs_f32() / s);
+    let e = ease_out(t0.gone() / s);
     if on {
         e
     } else {
@@ -432,7 +433,7 @@ fn eased(on: bool, t0: Instant, s: f32) -> f32 {
 
 /// Restart a reversible animation from where it is now.
 fn flip(t0: &mut Instant, s: f32) {
-    let done = (t0.elapsed().as_secs_f32() / s).min(1.0);
+    let done = (t0.gone() / s).min(1.0);
     *t0 = Instant::now() - Duration::from_secs_f32((1.0 - done) * s);
     crate::anim::set(true);
 }
@@ -585,7 +586,7 @@ impl App {
 
     /// How far it is open (0..1, eased).
     fn pill_open(&self) -> f32 {
-        let t = self.search.open_t.elapsed().as_secs_f32() / self.pill_s();
+        let t = self.search.open_t.gone() / self.pill_s();
         let (from, to) = (self.search.open_from, if self.search.open { 1.0 } else { 0.0 });
         from + (to - from) * if self.pill_glass() { crate::pace::spring(t) } else { ease_out(t) }
     }
@@ -990,19 +991,19 @@ impl App {
     pub fn box_field_out(&self, id: u32) -> f32 {
         self.search.in_boxes.get(&id).map_or(0.0, |(out, from, t0)| {
             let to = f32::from(*out);
-            from + (to - from) * crate::app::ease_out(t0.elapsed().as_secs_f32() / crate::app::HDR_ROOM_S)
+            from + (to - from) * crate::app::ease_out(t0.gone() / crate::app::HDR_ROOM_S)
         })
     }
 
     /// The fields come out and go back in as boxes begin and end being searched.
     fn sync_box_fields(&mut self) {
         let now = self.box_search_field().map(|(id, _)| id);
-        self.search.in_boxes.retain(|_, (out, _, t0)| *out || t0.elapsed().as_secs_f32() < crate::app::HDR_ROOM_S);
+        self.search.in_boxes.retain(|_, (out, _, t0)| *out || t0.gone() < crate::app::HDR_ROOM_S);
         let mut turned: Vec<(u32, bool)> = self.search.in_boxes.iter().filter(|(id, s)| s.0 != (now == Some(**id))).map(|(id, s)| (*id, !s.0)).collect();
         turned.extend(now.filter(|id| !self.search.in_boxes.contains_key(id)).map(|id| (id, true)));
         for (id, out) in turned {
             let from = if crate::pages::windows_animates() { self.box_field_out(id) } else { f32::from(out) };
-            self.search.in_boxes.insert(id, (out, from, Instant::now()));
+            self.search.in_boxes.insert(id, (out, from, crate::beat::now()));
             crate::anim::set(true);
         }
     }
@@ -1107,7 +1108,7 @@ impl App {
             return;
         }
         if self.search.dim_t.is_none() {
-            self.search.dim_t = Some(Instant::now());
+            self.search.dim_t = Some(crate::beat::now());
             crate::anim::set(true);
         }
         // Names are folded once per icon (again when its name changes), and a file name that
@@ -1274,7 +1275,7 @@ impl App {
         if self.search_hiding() {
             return if self.search_hides(k) { 0.0 } else { 1.0 };
         }
-        let t = ease_out(t0.elapsed().as_secs_f32() / DIM_S);
+        let t = ease_out(t0.gone() / DIM_S);
         1.0 + (DIM_ALPHA - 1.0) * t
     }
 
@@ -1302,7 +1303,7 @@ impl App {
     /// blending into the wallpaper meanwhile, so the matches stand out.
     pub fn search_unblend(&self) -> f32 {
         match self.search.dim_t {
-            Some(t0) => ease_out(t0.elapsed().as_secs_f32() / DIM_S),
+            Some(t0) => ease_out(t0.gone() / DIM_S),
             None => 0.0,
         }
     }
@@ -1354,20 +1355,20 @@ impl App {
 
     pub fn search_animating(&self) -> bool {
         self.search.motion.is_some()
-            || self.search.panel_t.elapsed().as_secs_f32() < PANEL_S
-            || self.search.hide_t.elapsed().as_secs_f32() < HIDE_S
-            || self.search.open_t.elapsed().as_secs_f32() < self.pill_s()
-            || self.search.in_boxes.values().any(|(.., t0)| t0.elapsed().as_secs_f32() < crate::app::HDR_ROOM_S)
-            || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
-            || self.search.dim_t.map(|t| t.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
-            || self.search.scroll_from.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < crate::app::SCROLL_S)
+            || self.search.panel_t.gone() < PANEL_S
+            || self.search.hide_t.gone() < HIDE_S
+            || self.search.open_t.gone() < self.pill_s()
+            || self.search.in_boxes.values().any(|(.., t0)| t0.gone() < crate::app::HDR_ROOM_S)
+            || self.search.hover_t.gone() < PILL_FADE_S
+            || self.search.dim_t.map(|t| t.gone() < DIM_S).unwrap_or(false)
+            || self.search.scroll_from.is_some_and(|(_, t0)| t0.gone() < crate::app::SCROLL_S)
     }
 
     /// Where the results list is scrolled to as drawn: gliding to `scroll`, as a box's list does.
     pub fn search_scroll_shown(&self) -> f32 {
         let to = self.search.scroll;
         match self.search.scroll_from {
-            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * crate::app::ease_out(t0.elapsed().as_secs_f32() / crate::app::SCROLL_S),
+            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * crate::app::ease_out(t0.gone() / crate::app::SCROLL_S),
             _ => to,
         }
     }
@@ -1377,7 +1378,7 @@ impl App {
         let from = self.search_scroll_shown();
         self.search.scroll = s;
         if self.settings.extras.smooth_scroll && (from - s).abs() > 0.5 {
-            self.search.scroll_from = Some((from, Instant::now()));
+            self.search.scroll_from = Some((from, crate::beat::now()));
             crate::anim::set(true);
         } else {
             self.search.scroll_from = None;
@@ -1394,7 +1395,7 @@ impl App {
         let on = self.on_field(p);
         let on_x = on && self.searching() && self.search.scope.is_none() && self.pill_clear_rect().contains(p);
         if on != self.search.hover {
-            let done = (self.search.hover_t.elapsed().as_secs_f32() / PILL_FADE_S).min(1.0);
+            let done = (self.search.hover_t.gone() / PILL_FADE_S).min(1.0);
             self.search.hover = on;
             self.search.hover_t = Instant::now() - Duration::from_secs_f32((1.0 - done) * PILL_FADE_S);
             crate::anim::set(true);
@@ -1751,7 +1752,7 @@ impl App {
         let lk = self.pill_look(self.light);
         let global = s.scope.is_none();
         let awake = s.hover || (global && (s.focused || self.searching()));
-        let ft = ease_out(s.hover_t.elapsed().as_secs_f32() / PILL_FADE_S);
+        let ft = ease_out(s.hover_t.gone() / PILL_FADE_S);
         let a = if awake { lk.rest + (1.0 - lk.rest) * ft } else { 1.0 + (lk.rest - 1.0) * ft };
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
         let rad = lk.radius.min(p.h / 2.0);
@@ -1784,7 +1785,7 @@ impl App {
         match lk.made {
             // (Quiet, all of it fades, not only its letters.)
             Some(m) => {
-                self.material_fading(dc, p, rad, self.lit(m, self.pill_rect_open()), a)?;
+                self.material_fading(dc, p, rad, self.lit(m, self.pill_rect_open(), u32::MAX), a)?;
                 r::fill_round(dc, rf(p), rad, lk.more_color(a))?;
             }
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,
@@ -2430,7 +2431,7 @@ impl App {
         }
         let Some(pl) = self.panel_layout() else { return Ok(()) };
         // Sliding out of the field, as a flyout of Windows' does: quick at first, then coming to rest.
-        let gone = (self.search.panel_t.elapsed().as_secs_f32() / PANEL_S).min(1.0);
+        let gone = (self.search.panel_t.gone() / PANEL_S).min(1.0);
         let way = if self.search.panel { 1.0 - crate::app::ease_out(gone) } else { crate::app::ease_out(gone) };
         let dy = way * 24.0 * if self.search_on_top() { -1.0 } else { 1.0 };
         let o = |x: Rect| x.offset(0.0, dy);
@@ -2504,7 +2505,7 @@ impl App {
             self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, (hot(PanelCtl::Toggle), 0.0), look)?;
         }
         // Type filters.
-        let grown = crate::app::ease_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);
+        let grown = crate::app::ease_out(self.search.filter_t.gone() / FILTER_S);
         for (cat, text, cr) in &pl.chips {
             let (cr, hot, chosen) = (o(*cr), hov == Some(PanelCtl::Chip(*cat)), self.search.filter == *cat);
             if look.glass {

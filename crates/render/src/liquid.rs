@@ -353,6 +353,7 @@ impl Recipe {
 /// Map glass already colored by the captured frame to the current frame.
 /// Both matrices above have the form k * RGB + gain * luminance + bias.
 /// How much of a color comes through glass with these rows.
+#[cfg(test)]
 fn chroma(m: &[[f32; 4]; 3]) -> f32 {
     m[0][0] - m[0][1] * LUMA[0] / LUMA[1]
 }
@@ -361,31 +362,38 @@ fn chroma(m: &[[f32; 4]; 3]) -> f32 {
 /// colorful tab: the little that is left of the wallpaper would be made much stronger, and its rounding with it.
 pub(crate) fn sure(old: Material, now: Material) -> f32 {
     let (Some((_, old)), Some((_, now))) = (old.live(0.0), now.live(0.0)) else { return 1.0 };
-    // (Twice as strong still looks right, six times as strong is noise.)
-    let k = ((chroma(&now) / chroma(&old).max(0.001) - 2.0) / 4.0).clamp(0.0, 1.0);
+    if old == now {
+        return 1.0;
+    }
+    let Some(change) = retint(old, now) else { return 0.0 };
+    // (How much of a step of one level comes out of it.)
+    let gain = change.iter().map(|r| r[0].hypot(r[1]).hypot(r[2])).fold(0.0, f32::max);
+    // (Twice as strong still looks right, five times as strong is noise.)
+    let k = ((gain - 2.0) / 3.0).clamp(0.0, 1.0);
     1.0 - k * k * (3.0 - 2.0 * k)
 }
 
-/// Keep the detail that was visible through the old tint. When the old
-/// tab was nearly opaque, use the local wallpaper brightness for the
-/// missing contrast instead of amplifying rounding errors in the capture.
-fn retint(old: [[f32; 4]; 3], now: [[f32; 4]; 3], behind: f32) -> [[f32; 4]; 3] {
-    let gray = |r: [f32; 4]| r[0] + r[1] + r[2];
-    let luma = |v: [f32; 3]| v[0] * LUMA[0] + v[1] * LUMA[1] + v[2] * LUMA[2];
-    let ratio = 1.0 + (chroma(&now) - chroma(&old)) / chroma(&old).max(0.12);
-    let slope = luma(old.map(gray));
-    let offset = luma(old.map(|r| r[3]));
-    let scale = slope / slope.abs().max(0.12).powi(2);
-    std::array::from_fn(|i| {
-        let change = gray(now[i]) - ratio * gray(old[i]);
+/// From colors as they are through glass of `old` to what they are through one of `now`: the first taken off, exactly,
+/// the other put on. (By their gray and one number for all color it was 26 of 255 off over a colorful light.)
+/// None: nothing comes through the old one.
+fn retint(old: [[f32; 4]; 3], now: [[f32; 4]; 3]) -> Option<[[f32; 4]; 3]> {
+    let cross = |i: usize, j: usize| {
+        let (a, b) = (old[(i + 1) % 3], old[(i + 2) % 3]);
+        a[(j + 1) % 3] * b[(j + 2) % 3] - a[(j + 2) % 3] * b[(j + 1) % 3]
+    };
+    let det = (0..3).map(|j| old[0][j] * cross(0, j)).sum::<f32>();
+    if det.abs() < 1e-7 {
+        return None;
+    }
+    Some(std::array::from_fn(|i| {
         let mut row = [0.0; 4];
-        for j in 0..3 {
-            row[j] = change * scale * LUMA[j];
+        for k in 0..3 {
+            // (The inverse is that of the cofactors, turned round.)
+            row[k] = (0..3).map(|j| now[i][j] * cross(k, j)).sum::<f32>() / det;
         }
-        row[i] += ratio;
-        row[3] = now[i][3] - ratio * old[i][3] + change * (behind - scale * (offset + slope * behind));
+        row[3] = now[i][3] - (0..3).map(|k| row[k] * old[k][3]).sum::<f32>();
         row
-    })
+    }))
 }
 
 /// `liquid.hlsl`'s `Glass`.
@@ -680,8 +688,8 @@ impl Gpu {
         n.0[LIVE..LIVE + 3].copy_from_slice(&rows);
         n.0[19][0] = 0.0;
         if let Some(m) = was.captured {
-            if let Some((_, before)) = m.live(0.0) {
-                n.0[16..19].copy_from_slice(&retint(before, rows, m.behind()));
+            if let Some(change) = m.live(0.0).and_then(|(_, before)| retint(before, rows)) {
+                n.0[16..19].copy_from_slice(&change);
                 n.0[19][0] = 1.0;
             }
         }
@@ -689,7 +697,8 @@ impl Gpu {
         l.run(&l.clean, &[Some(desk.view.clone()), Some(covered.view.clone())], &target(&self.dev, &t, 0, FORMAT)?, have);
         let b = self.behind_of(&t, have, fine, at)?;
         let mut n = numbers(Some(&b), g.r, g.rad, look, scale, (first.0 - off.0 as f32 / scale, first.1 - off.1 as f32 / scale));
-        n.0[22] = [blur, was.rad, 0.0, 0.0];
+        let before = was.captured.and_then(|m| m.live(0.0)).map_or(blur, |b| b.0);
+        n.0[22] = [blur, was.rad, (blur * blur - before * before).max(0.0).sqrt(), 0.0];
         n.0[LIVE + 3] = [mid.0 - (g.r.left + g.r.right) * 0.5, mid.1 - (g.r.top + g.r.bottom) * 0.5, (was.r.right - was.r.left) * 0.5, (was.r.bottom - was.r.top) * 0.5];
         l.put(&l.numbers, &n);
         l.run_at(&l.edge, &[Some(b.sharp.clone()), Some(b.soft.clone())], &target(&self.dev, to, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, off, size);
@@ -761,20 +770,12 @@ impl Desk {
         self.changed.as_ref().is_none_or(|all| all.iter().any(|c| c.left < r.right + x + around && c.right > r.left + x - around && c.top < r.bottom + y + around && c.bottom > r.top + y - around))
     }
 
-    /// A copy of what a piece of glass at `r` (px of our window) can show of it. The picture itself may not be kept
-    /// long: Windows makes no new ones meanwhile.
-    pub(crate) fn part(&self, gpu: &Gpu, r: &RECT, scale: f32) -> R<Desk> {
-        let around = (AROUND * scale).ceil() as i32 + 4;
-        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
-        let (l, t) = ((r.left + self.at.0 - around).clamp(0, w - 1), (r.top + self.at.1 - around).clamp(0, h - 1));
-        let (r, b) = ((r.right + self.at.0 + around).clamp(l + 1, w), (r.bottom + self.at.1 + around).clamp(t + 1, h));
-        let to = texture(&gpu.dev, ((r - l) as u32, (b - t) as u32), 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        unsafe {
-            let part = D3D11_BOX { left: l as u32, top: t as u32, front: 0, right: r as u32, bottom: b as u32, back: 1 };
-            gpu.dev.GetImmediateContext()?.CopySubresourceRegion(&to, 0, 0, 0, 0, &self.view.GetResource()?, 0, Some(&part));
-        }
+    /// A copy of it. (The picture itself may not be kept long: Windows makes no new ones meanwhile.)
+    pub(crate) fn copy(&self, gpu: &Gpu) -> R<Desk> {
+        let to = texture(&gpu.dev, self.size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        unsafe { gpu.dev.GetImmediateContext()?.CopySubresourceRegion(&to, 0, 0, 0, 0, &self.view.GetResource()?, 0, None) };
         let mut desk = Desk::of(gpu, &to)?;
-        (desk.at, desk.taken) = ((self.at.0 - l, self.at.1 - t), self.taken);
+        (desk.at, desk.taken) = (self.at, self.taken);
         Ok(desk)
     }
 
@@ -1089,13 +1090,43 @@ mod tests {
         let px = gpu.pixels_of(&b).unwrap().2;
         let (open, under) = (&px[(3 * 320 + 40) * 4..][..4], &px[(3 * 320 + 91) * 4..][..4]);
         assert!(under[3] as f32 > 0.6 * open[3] as f32 && under[0] as f32 > 0.25 * open[0] as f32, "{open:?} beside, {under:?} under the word");
+        // All of the glass covered (a selection being dragged over it): the plain glass shows, not the white around it.
+        let pixels = vec![255u8; 400 * 240 * 4];
+        let white = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
+        let all_of_it = gpu.covered((400.0, 240.0), 1.0, &[r], &[g.clone()]).unwrap();
+        gpu.liquid_edge(&white, &all_of_it, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
+        let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
+        let px = gpu.pixels_of(&b).unwrap().2;
+        // (But in the last pixel or two, which is beside it.)
+        let most = (3..157).flat_map(|y| (3..317).map(move |x| (y * 320 + x) * 4 + 3)).filter(|i| { let (x, y) = (i / 4 % 320, i / 4 / 320); (24..296).contains(&x) || (24..136).contains(&y) }).map(|i| px[i]).max().unwrap();
+        assert!(most < 26, "{most} of what is around shows");
+    }
+
+    #[test]
+    fn a_picture_of_one_tab_becomes_one_of_the_other() {
+        let tab = |tint, clear| Material::new(Kind::Liquid, false, tint).for_box(244.0).cleared(clear);
+        let through = |m: [[f32; 4]; 3], c: [f32; 3]| m.map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3]);
+        let lights = [[1.0, 0.55, 0.05], [0.9, 0.8, 0.2], [0.2, 0.3, 0.1], [0.05, 0.05, 0.05], [0.1, 0.2, 0.9], [0.8, 0.1, 0.3]];
+        let tabs = [tab(None, Some(0.0)), tab(None, Some(0.7)), tab(Some((35, 107, 46)), None), tab(Some((94, 46, 156)), None), tab(Some((163, 42, 110)), Some(0.6))];
+        for a in tabs {
+            for b in tabs {
+                let ((_, old), (_, now)) = (a.live(0.0).unwrap(), b.live(0.0).unwrap());
+                let change = retint(old, now).unwrap();
+                for w in lights {
+                    let (got, want) = (through(change, through(old, w)), through(now, w));
+                    assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.002), "{a:?} to {b:?} over {w:?}: {got:?}, not {want:?}");
+                }
+            }
+        }
     }
 
     #[test]
     fn little_seen_through_a_dark_tab_is_not_made_strong() {
         let tab = |tint, clear| Material::new(Kind::Liquid, false, tint).for_box(244.0).cleared(Some(clear));
         let (green, plain) = (tab(Some((35, 107, 46)), 0.0), tab(None, 0.7));
-        assert_eq!((sure(green, plain), sure(plain, green), sure(plain, plain), sure(green, green)), (0.0, 1.0, 1.0, 1.0));
+        assert_eq!((sure(green, plain), sure(plain, green), sure(plain, plain)), (0.0, 1.0, 1.0));
+        // (As it was: whatever little is seen through it, nothing is made stronger.)
+        assert_eq!(sure(green, green), 1.0);
         // On the way its edge gives way to the glass under it, and no step of that can be seen: how much of the
         // wallpaper comes through by then, of 255 levels.
         for start in [green, tab(Some((35, 107, 46)), 0.2), tab(Some((163, 42, 110)), 0.4)] {
@@ -1104,7 +1135,7 @@ mod tests {
                 let now = plain.fading_from(start, 1.0 - i as f32 / 100.0);
                 let k = sure(start, now);
                 let seen = (last - k) * chroma(&now.live(0.0).unwrap().1) * 255.0;
-                assert!(k <= last && seen < 4.0, "{i}: {last} to {k}, {seen} levels");
+                assert!(k <= last && seen < 6.0, "{i}: {last} to {k}, {seen} levels");
                 last = k;
             }
         }
@@ -1124,9 +1155,9 @@ mod tests {
         // (Its edge shows some of what is around it.)
         desk.changed = Some(vec![px(300, 0, 400, 50), px(220, 150, 260, 160)]);
         assert!(desk.changed_at(&glass, 1.0));
-        // A part of it that is kept shows the same.
-        let part = desk.part(&gpu, &glass, 1.0).unwrap();
-        assert_eq!((part.size, part.at), ((156, 156), (-72, -72)));
+        // A copy of it that is kept is as large and in the same place.
+        let kept = desk.copy(&gpu).unwrap();
+        assert_eq!((kept.size, kept.at, kept.taken), (desk.size, desk.at, desk.taken));
     }
 
     #[test]

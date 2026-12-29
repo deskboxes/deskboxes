@@ -4,6 +4,7 @@
 //! a little closer together: the widget is as high as that without its foot. Events are kept in the settings (Settings › Widgets);
 //! public holidays come from `cal::holidays` (the Windows region's, or one chosen).
 
+use crate::beat::Gone;
 use super::gfx::{alpha, mix};
 use super::win::{self, Type, EDGE, HEADER};
 use super::{data, icons, on, size_of, Look, Part};
@@ -561,7 +562,7 @@ impl App {
         self.win_text(dc, &data::long_date(n), Type::Strong, rc.x + EDGE, rc.y + HEADER / 2.0, 0.0, rc.w - 2.0 * EDGE, look.fg)?;
         let sel = self.week_pick(w, today);
         let (was, pick) = match self.wid.cal_anim.get(&w.id).and_then(|a| a.sel).filter(|_| self.moves(w)) {
-            Some((old, t0)) => (old, (t0.elapsed().as_secs_f32() / PICK_S).min(1.0)),
+            Some((old, t0)) => (old, (t0.gone() / PICK_S).min(1.0)),
             None => (sel, 1.0),
         };
         let red_days = on(w, "red", false);
@@ -629,7 +630,7 @@ impl App {
         let moves = self.moves(w);
         let anim = self.wid.cal_anim.get(&w.id).filter(|a| moves && a.mode == s.mode && a.scroll.to == s.row as f64);
         let pos = anim.map(|a| a.scroll.now()).unwrap_or(s.row as f64);
-        let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.elapsed().as_secs_f32())).filter(|z| z.2 < ZOOM_S);
+        let zoom = anim.and_then(|a| a.zoom).map(|(m, p, t0)| (m, p, t0.gone())).filter(|z| z.2 < ZOOM_S);
         let pos = if (pos - s.row as f64).abs() < 0.012 { s.row as f64 } else { pos };
         // The title (opens the year's months), and the arrows to the months before and after.
         // (Farther out than the years there is nothing: that title is not a button.)
@@ -781,7 +782,7 @@ impl App {
     fn cal_foot(&self, dc: &Dc, rc: Rect, look: &Look, sel: Option<i64>, today: i64, was: Option<(Option<i64>, Instant)>) -> r::R<()> {
         let fy = rc.bottom() - FOOT;
         let z = sel.unwrap_or(today);
-        let was = was.map(|(old, t0)| (old.unwrap_or(today), t0.elapsed().as_secs_f32() / PICK_S)).filter(|(old, t)| *t < 1.0 && *old != z);
+        let was = was.map(|(old, t0)| (old.unwrap_or(today), t0.gone() / PICK_S)).filter(|(old, t)| *t < 1.0 && *old != z);
         let Some((_, t)) = was else { return self.cal_foot_line(dc, rc, look, z, today) };
         let at = Rect::new(rc.x, fy + 1.0, rc.w, FOOT - 1.0);
         self.coming_in(dc, at, crate::app::ease_out(t), 0.0, 6.0, || self.cal_foot_line(dc, rc, look, z, today))

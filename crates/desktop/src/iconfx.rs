@@ -418,7 +418,7 @@ impl App {
             if self.settings.icons.full_when_active && (self.blends(None) || self.layout.boxes.iter().any(|b| self.blends(Some(b)))) {
                 self.invalidate();
             } else {
-                self.blend_motion.focus = Some(Soft::at(if on { 1.0 } else { 0.0 }, Instant::now()));
+                self.blend_motion.focus = Some(Soft::at(if on { 1.0 } else { 0.0 }, crate::beat::now()));
             }
         }
     }

@@ -156,7 +156,7 @@ impl App {
         if !self.make_undo_fonts() {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         match self.undo_bar.as_mut().filter(|b| b.going.is_none()) {
             Some(b) => b.takes(what, now),
             None => self.undo_bar = Some(UndoBar::new(what, now)),
@@ -175,7 +175,7 @@ impl App {
 
     /// Its timer: when its time is up, or it is all gone.
     fn undo_bar_clock(&self) {
-        let now = Instant::now();
+        let now = crate::beat::now();
         let after = self.undo_bar.as_ref().and_then(|b| match b.going {
             Some(t0) => Some(OUT_S - UndoBar::since(t0, now)),
             None => b.runs.map(|_| b.left(now)),
@@ -207,7 +207,7 @@ impl App {
         let Some(b) = self.undo_bar.as_mut().filter(|b| b.going.is_none()) else { return };
         b.down = false;
         if animates {
-            b.going = Some(Instant::now());
+            b.going = Some(crate::beat::now());
         } else {
             self.undo_bar = None;
         }
@@ -223,12 +223,12 @@ impl App {
     }
 
     pub fn undo_bar_moving(&self) -> bool {
-        self.settings.show_icons && crate::pages::windows_animates() && self.undo_bar.as_ref().is_some_and(|b| b.moving(Instant::now()))
+        self.settings.show_icons && crate::pages::windows_animates() && self.undo_bar.as_ref().is_some_and(|b| b.moving(crate::beat::now()))
     }
 
     /// Coming or going (more than its line moves).
     pub fn undo_bar_sliding(&self) -> bool {
-        self.undo_bar.as_ref().is_some_and(|b| b.sliding(Instant::now()))
+        self.undo_bar.as_ref().is_some_and(|b| b.sliding(crate::beat::now()))
     }
 
     fn undo_bar_texts(&self, what: &str) -> Option<(r::TextLayout, r::TextLayout)> {
@@ -270,7 +270,7 @@ impl App {
         let spot = p.and_then(|_| self.undo_bar_live());
         let on = |x: fn(&Spot) -> &Rect| p.zip(spot.as_ref()).is_some_and(|(p, s)| x(s).contains(p));
         let (over, hot) = (on(|s| &s.card), on(|s| &s.button));
-        let now = Instant::now();
+        let now = crate::beat::now();
         let Some(b) = self.undo_bar.as_mut() else { return false };
         let held = b.runs.is_none();
         b.hold(over || b.down, now);
@@ -332,7 +332,7 @@ impl App {
     pub fn paint_undo_bar_now(&self, dc: &Dc) -> r::R<()> {
         let (Some(b), Some(fonts)) = (self.undo_bar.as_ref(), self.undo_fonts.as_ref()) else { return Ok(()) };
         let Some((text, button)) = self.undo_bar_texts(b.what) else { return Ok(()) };
-        let now = Instant::now();
+        let now = crate::beat::now();
         let animates = crate::pages::windows_animates();
         let (a, dy) = if animates { b.slide(now) } else { (1.0, 0.0) };
         if a <= 0.002 {

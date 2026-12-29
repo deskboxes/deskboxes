@@ -338,12 +338,16 @@ float4 seen(float2 p, float sigma) {
     float2 q = abs(p - captured.xy) - captured.zw + shade.y;
     float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - shade.y;
     float raw = smoothstep(-1, 1, d);
-    sigma = sqrt(sigma * sigma + raw * shade.x * shade.x);
+    // (And the glass of a clearer tab by as much as this one is more frosted.)
+    sigma = sqrt(sigma * sigma + raw * shade.x * shade.x + (1 - raw) * shade.z * shade.z);
     float4 c = behind4(p, sigma);
     // Use the neighborhood for coverage so gaps between letters don't sparkle.
     // (Wide enough for a short word: one over the edge broke it into dashes. What is nearest comes first.)
-    [branch] if (c.a < 0.999) c += behind4(p, max(sigma, bend.y * 0.4)) * saturate(1 - c.a);
-    float4 near = behind4(p, max(sigma, bend.y * 0.8));
+    // (Of what is inside: with all of it covered, by a selection, the wallpaper around filled the edge.)
+    float2 m;
+    float room = max(-outside(p, m), 0) * 0.6;
+    [branch] if (c.a < 0.999) c += behind4(p, max(sigma, min(bend.y * 0.4, room))) * saturate(1 - c.a);
+    float4 near = behind4(p, max(sigma, min(bend.y * 0.8, room)));
     c += near * saturate(1 - c.a);
     return c * (smoothstep(0.06, 0.56, near.a) / max(c.a, 1e-5));
 }

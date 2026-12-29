@@ -77,7 +77,7 @@ fn net_totals() -> Option<(u64, u64)> {
 impl Sys {
     /// Look at `drive` again (at most once every 30 seconds).
     fn sample_disk(&mut self, drive: &str) {
-        let now = Instant::now();
+        let now = crate::beat::now();
         let last = self.disks.get(drive).copied();
         if last.is_some_and(|(t, _)| now.duration_since(t).as_millis() < 30_000) {
             return;
@@ -95,7 +95,7 @@ impl Sys {
 
     /// Look again (at most once a second).
     pub fn sample(&mut self, need_net: bool, need_gpu: bool) -> bool {
-        let now = Instant::now();
+        let now = crate::beat::now();
         if self.at.map(|t| now.duration_since(t).as_millis() < 900).unwrap_or(false) {
             return false;
         }
@@ -169,7 +169,7 @@ impl Sys {
         if let Some(most) = cards.iter().map(|c| c.1.len()).max().filter(|n| *n > 0) {
             self.gpus.insert(String::new(), (0..most).map(|i| cards.iter().filter_map(|c| c.1.get(i)).fold(0.0, |a: f64, b| a.max(*b)) as f32).collect());
         }
-        self.at = Some(Instant::now());
+        self.at = Some(crate::beat::now());
         true
     }
 }

@@ -143,14 +143,14 @@ impl App {
         let before = Count::read(w.opt("items"));
         let after = Count::read(items);
         if before != after {
-            self.wid.feedback.entry(id).or_default().update(before, after, Instant::now());
+            self.wid.feedback.entry(id).or_default().update(before, after, crate::beat::now());
             self.anim_start(id, "meter", CHANGE_S);
         }
     }
 
     fn animate_check(&mut self, id: u32, index: usize, done: bool) {
         if self.widget_by_id(id).is_some_and(|w| self.moves(w)) {
-            self.wid.feedback.entry(id).or_default().check(index, done, Instant::now());
+            self.wid.feedback.entry(id).or_default().check(index, done, crate::beat::now());
             self.anim_start(id, "check", CHANGE_S);
         }
     }
@@ -165,7 +165,7 @@ impl App {
     fn check_amount(&self, id: u32, index: usize, done: bool) -> f32 {
         let target = if done { 1.0 } else { 0.0 };
         self.wid.feedback.get(&id).and_then(|f| f.checks.get(&index))
-            .filter(|t| t.to == target).map_or(target, |t| t.at(Instant::now()))
+            .filter(|t| t.to == target).map_or(target, |t| t.at(crate::beat::now()))
     }
 
     // The outline remains visible as the fill contracts. Both shapes use the
@@ -923,7 +923,7 @@ impl App {
     fn todo_rows(&self, w: &Widget) -> Vec<(f32, Option<usize>)> {
         let (rh, view) = (row_h(w), to_edge(self.todo_view(w), super::dims(w).1));
         let off = self.scrolled(w.id, self.todo_max(w.id));
-        let drag = self.todo_dragged(w.id).map(|d| (d.slot, d.gap.at(Instant::now())));
+        let drag = self.todo_dragged(w.id).map(|d| (d.slot, d.gap.at(crate::beat::now())));
         let all = self.todo_order(w.id).into_iter().map(Some).chain(self.todo_adds(w.id).then_some(None));
         all.enumerate().map(|(k, i)| {
             let shift = drag.filter(|(slot, _)| i.is_some() && *slot != k)
@@ -1039,7 +1039,7 @@ impl App {
         };
         let count = Count { left, total: all.len() };
         let end = self.todo_right(w, rc);
-        let now = Instant::now();
+        let now = crate::beat::now();
         let meter = self.wid.feedback.get(&w.id).and_then(|f| f.meter)
             .filter(|m| m.after == count && m.fill.phase(now) < 1.0 && self.moves(w));
         let (old, phase) = meter.map_or((count, 1.0), |m| (m.before, m.badge_phase(now)));

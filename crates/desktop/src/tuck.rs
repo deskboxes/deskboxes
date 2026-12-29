@@ -3,9 +3,9 @@
 //! again (or starting a search) brings them back. A box can stay visible (Box settings › Stay
 //! visible when hiding all). Nothing is moved: it is only how the desktop is drawn.
 
+use crate::beat::Gone;
 use crate::app::{ease_out, App};
 use deskboxes_core::*;
-use std::time::Instant;
 
 /// Fading away or back, s.
 const TUCK_S: f32 = crate::pace::LARGE;
@@ -23,7 +23,7 @@ impl App {
         }
         let (on, t0) = self.tucked;
         // (Windows' Animation effects off: at once.)
-        let t = if crate::pages::windows_animates() { ease_out(t0.elapsed().as_secs_f32() / TUCK_S) } else { 1.0 };
+        let t = if crate::pages::windows_animates() { ease_out(t0.gone() / TUCK_S) } else { 1.0 };
         if on {
             1.0 - t
         } else {
@@ -36,7 +36,7 @@ impl App {
         if self.tucked.0 == on {
             return;
         }
-        self.tucked = (on, Instant::now());
+        self.tucked = (on, crate::beat::now());
         if on {
             self.sel.clear();
             self.end_rename(true);
@@ -46,6 +46,6 @@ impl App {
     }
 
     pub fn tuck_animating(&self) -> bool {
-        self.tucked.1.elapsed().as_secs_f32() < TUCK_S
+        self.tucked.1.gone() < TUCK_S
     }
 }

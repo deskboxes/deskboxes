@@ -1,5 +1,6 @@
 //! The core's UI thread: windows, state, input, menus, boxes, persistence (ARCHITECTURE §2–§10).
 
+use crate::beat::Gone;
 use crate::moving::Moved;
 use crate::events::{self, Ev, WM_APP_DRAW, WM_APP_EVENTS, WM_APP_REFOCUS, WM_APP_RENAME_END};
 use crate::textedit::TextEdit;
@@ -91,6 +92,8 @@ pub const T_LIVE: usize = 47;
 pub const T_GLASS: usize = 48;
 /// Does anybody see the edges of Glass over a live wallpaper (`watch_desktop`)?
 pub const T_WATCH: usize = 74;
+/// A pane's color has been the last one for a moment: its edge is bent from the desktop of now (`App::settle_edges`).
+pub const T_EDGES: usize = 75;
 /// At start over a live wallpaper: the picture still being read (`wallpaper_pending`).
 pub const T_WALL_PRE: usize = 49;
 /// How much smaller than the screen the wallpaper is blurred for the glass over it.
@@ -2331,7 +2334,7 @@ impl App {
         }
         if busy() {
             log::info!("wallpaper at start: the first frame does not wait for the wallpaper's picture (live: {})", self.wall_live);
-            self.wall_pending = Some(Instant::now());
+            self.wall_pending = Some(crate::beat::now());
             unsafe {
                 let _ = SetTimer(Some(self.msg_hwnd), T_WALL_PRE, 100, None);
             }
@@ -2959,7 +2962,7 @@ impl App {
     pub fn shown_scroll(&self, id: u32) -> f32 {
         let to = self.scroll.get(&id).copied().unwrap_or(0.0);
         let s = match self.scroll_from.get(&id) {
-            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * ease_out(t0.elapsed().as_secs_f32() / SCROLL_S),
+            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * ease_out(t0.gone() / SCROLL_S),
             _ => to,
         };
         // "Hide the others" leaves fewer rows: never scrolled past them.
@@ -2974,7 +2977,7 @@ impl App {
         let from = self.shown_scroll(id);
         self.scroll.insert(id, s);
         if self.settings.extras.smooth_scroll && (from - s).abs() > 0.5 {
-            self.scroll_from.insert(id, (from, Instant::now()));
+            self.scroll_from.insert(id, (from, crate::beat::now()));
             crate::anim::set(true);
         } else {
             self.scroll_from.remove(&id);
@@ -2983,7 +2986,7 @@ impl App {
     }
 
     pub fn scroll_animating(&self) -> bool {
-        self.scroll_from.values().any(|(_, t0)| t0.elapsed().as_secs_f32() < SCROLL_S)
+        self.scroll_from.values().any(|(_, t0)| t0.gone() < SCROLL_S)
     }
 
     pub fn max_scroll(&self, b: &BoxModel) -> f32 {
@@ -3282,7 +3285,7 @@ impl App {
     /// A box's rect as drawn while it is resized: gliding from the last size to the new one.
     pub fn sized_rect(&self, b: &BoxModel) -> Rect {
         match self.size_glide {
-            Some((id, from, t0)) if id == b.id => lerp_rect(from, b.rect, ease_out(t0.elapsed().as_secs_f32() / SIZE_GLIDE_S)),
+            Some((id, from, t0)) if id == b.id => lerp_rect(from, b.rect, ease_out(t0.gone() / SIZE_GLIDE_S)),
             _ => b.rect,
         }
     }
@@ -3294,12 +3297,12 @@ impl App {
 
     pub fn snap_animating(&self) -> bool {
         self.moving.animating()
-            || self.size_glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SIZE_GLIDE_S).unwrap_or(false)
+            || self.size_glide.map(|(_, _, t0)| t0.gone() < SIZE_GLIDE_S).unwrap_or(false)
     }
 
     /// Advance the roll animations (called per frame); keeps frames coming while one runs.
     pub fn step_roll_anim(&mut self) {
-        let now = Instant::now();
+        let now = crate::beat::now();
         let dt = self.anim_last.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0).min(0.05);
         let targets: Vec<(u32, f32)> = self.layout.boxes.iter().map(|b| (b.id, if self.want_open(b) { 1.0 } else { 0.0 })).collect();
         self.open_t.retain(|id, _| targets.iter().any(|(t, _)| t == id));
@@ -3322,7 +3325,7 @@ impl App {
     /// Start glides for loose icons whose cell changed since the last frame (not ones the user
     /// just dropped, nor new ones), and drop finished glides.
     pub fn update_glides(&mut self) {
-        let now = Instant::now();
+        let now = crate::beat::now();
         let mut at = std::mem::take(&mut self.glide_at);
         let mut glide = std::mem::take(&mut self.glide);
         let mut n = 0;
@@ -3361,7 +3364,7 @@ impl App {
     /// Glides of the icons in boxes icons are being dragged in (see `glide_boxes`): where each
     /// is in its box's content, unscrolled (scrolling moves them all, not one).
     fn track_box_glides(&mut self) {
-        let now = Instant::now();
+        let now = crate::beat::now();
         let mut at = std::mem::take(&mut self.box_glide_at);
         let mut glide = std::mem::take(&mut self.box_glide);
         for id in self.glide_boxes.clone() {
@@ -3397,7 +3400,7 @@ impl App {
         let Some(g) = self.box_glide.get(k) else { return r };
         let c = Self::content_rect(b);
         let tgt = Pt { x: r.x - c.x, y: r.y - c.y + self.shown_scroll(b.id) };
-        let p = glide_pos(Some(g), tgt, Instant::now());
+        let p = glide_pos(Some(g), tgt, crate::beat::now());
         r.offset(p.x - tgt.x, p.y - tgt.y)
     }
 
@@ -3409,7 +3412,7 @@ impl App {
 
     /// A loose icon's cell rect as drawn now (mid-glide: on its way to `cell`).
     pub fn glided(&self, k: &ItemKey, cell: Rect) -> Rect {
-        let p = glide_pos(self.glide.get(k), Pt { x: cell.x, y: cell.y }, Instant::now());
+        let p = glide_pos(self.glide.get(k), Pt { x: cell.x, y: cell.y }, crate::beat::now());
         Rect::new(p.x, p.y, cell.w, cell.h)
     }
 
@@ -3483,8 +3486,8 @@ impl App {
     /// What is animating (for the log).
     pub fn anim_why(&self) -> String {
         let v = [
-            ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
-            ("tab", self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < self.tab_anim_len()).unwrap_or(false)),
+            ("tone", self.toning()), ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
+            ("tab", self.tab_anim.map(|(_, t0)| t0.gone() < self.tab_anim_len()).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
             ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
             ("scroll", self.scroll_animating()), ("bars", self.bars_animating()), ("vanish", !self.vanishing.is_empty()), ("appear", !self.appearing.is_empty()),
@@ -3501,9 +3504,10 @@ impl App {
     /// Whether anything but widgets and icons, each by itself, is animating.
     fn animating_other(&self) -> bool {
         self.anim_roll
+            || self.toning()
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
-            || self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < self.tab_anim_len()).unwrap_or(false)
+            || self.tab_anim.map(|(_, t0)| t0.gone() < self.tab_anim_len()).unwrap_or(false)
             || self.search_animating()
             || self.az_animating()
             || self.snap_animating()
@@ -3899,14 +3903,14 @@ impl App {
 
     /// The tooltip shown fades out: an icon's, a button's.
     fn close_tips(&mut self, icon: bool, button: bool) {
-        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
+        let shown = |t0: Instant| (t0.gone() / TIP_FADE_S).min(1.0);
         let was = if let Some((text, at, t0)) = self.btn_tip.take_if(|_| button) {
             Some((text, String::new(), at, shown(t0)))
         } else {
             self.tip.take_if(|_| icon).map(|(_, name, text, at, t0)| (name, text, at, shown(t0)))
         };
         if let Some((name, text, at, a)) = was {
-            self.tip_out = Some((name, text, at, a, Instant::now()));
+            self.tip_out = Some((name, text, at, a, crate::beat::now()));
             self.tip_changed();
         }
     }
@@ -3929,7 +3933,7 @@ impl App {
             return;
         }
         let Some(name) = self.items.get(&key).map(|i| i.display_name.clone()) else { return };
-        self.tip = Some((key, name, text, crate::tip::Spot { at: self.cursor_dip(), of: None }, Instant::now()));
+        self.tip = Some((key, name, text, crate::tip::Spot { at: self.cursor_dip(), of: None }, crate::beat::now()));
         self.tip_changed();
     }
 
@@ -4249,7 +4253,7 @@ impl App {
             xs[tab] = x;
         }
         if let Some((_, from, t0)) = self.tab_slide.as_ref().filter(|s| s.0 == b.id) {
-            let p = ease_out(t0.elapsed().as_secs_f32() / GLIDE_S);
+            let p = ease_out(t0.gone() / GLIDE_S);
             for (i, t) in b.tabs.iter().enumerate().filter(|(i, _)| p < 1.0 && moved.is_none_or(|m| m.0 != *i)) {
                 if let Some((_, was)) = from.iter().find(|f| f.0 == t.id) {
                     xs[i] = was + (xs[i] - was) * p;
@@ -4287,7 +4291,7 @@ impl App {
 
     /// Box `id`'s tabs are on their way to other places.
     pub fn tabs_gliding(&self, id: u32) -> bool {
-        self.tab_slide.as_ref().is_some_and(|s| s.0 == id && s.2.elapsed().as_secs_f32() < GLIDE_S)
+        self.tab_slide.as_ref().is_some_and(|s| s.0 == id && s.2.gone() < GLIDE_S)
     }
 
     /// A tab at `p` is still being put in order, not carried away.
@@ -4305,7 +4309,7 @@ impl App {
     fn tabs_glide(&mut self, id: u32, m: (usize, Pt, Pt)) {
         let Some(b) = self.box_by_id(id).filter(|_| crate::pages::windows_animates()) else { return };
         let from = b.tabs.iter().zip(&self.header_layout_with(b, Some(m)).tabs).map(|(t, r)| (t.id, r.x)).collect();
-        self.tab_slide = Some((id, from, Instant::now()));
+        self.tab_slide = Some((id, from, crate::beat::now()));
     }
 
     /// How far from the box's side its tabs begin. (On glass: the channel as far as from its top.)
@@ -4348,7 +4352,7 @@ impl App {
         }
         // A tab just added grows in from nothing; the others make room as it does.
         if let Some((_, gi, t0)) = self.tab_grow.filter(|(id, i, _)| *id == b.id && *i < n) {
-            let g = ws[gi] * ease_out(t0.elapsed().as_secs_f32() / TAB_GROW_S).max(0.05);
+            let g = ws[gi] * ease_out(t0.gone() / TAB_GROW_S).max(0.05);
             let (all, rest) = (ws.iter().sum::<f32>(), ws.iter().sum::<f32>() - ws[gi]);
             if self.tab_fill_of(b) && rest > 0.0 {
                 let k = (all - g) / rest;
@@ -4409,7 +4413,7 @@ impl App {
         match self.hdr_rooms.get(&id) {
             Some((on, from, t0)) => {
                 let to = if *on { 1.0 } else { 0.0 };
-                from + (to - from) * ease_out(t0.elapsed().as_secs_f32() / HDR_ROOM_S)
+                from + (to - from) * ease_out(t0.gone() / HDR_ROOM_S)
             }
             None => 0.0,
         }
@@ -4423,12 +4427,12 @@ impl App {
         if was == now {
             return;
         }
-        self.hdr_rooms.retain(|_, (on, _, t0)| *on || t0.elapsed().as_secs_f32() < HDR_ROOM_S);
+        self.hdr_rooms.retain(|_, (on, _, t0)| *on || t0.gone() < HDR_ROOM_S);
         let animates = crate::pages::windows_animates();
         for (id, on) in [(was, false), (now, true)] {
             if let Some(id) = id {
                 let from = if animates { self.hdr_room(id) } else if on { 1.0 } else { 0.0 };
-                self.hdr_rooms.insert(id, (on, from, Instant::now()));
+                self.hdr_rooms.insert(id, (on, from, crate::beat::now()));
             }
         }
         crate::anim::set(true);
@@ -4524,7 +4528,7 @@ impl App {
         if btn == self.hdr_btn.map(|(id, k, _)| (id, k)) {
             return;
         }
-        self.hdr_btn = btn.map(|(id, k)| (id, k, Instant::now()));
+        self.hdr_btn = btn.map(|(id, k)| (id, k, crate::beat::now()));
         self.close_tips(false, true);
         unsafe {
             let _ = KillTimer(Some(self.msg_hwnd), T_BTNTIP);
@@ -4626,7 +4630,7 @@ impl App {
     fn btn_tip_due(&mut self) {
         // An icon in a widget, or a name there that is cut off.
         if let Some(text) = self.wid.tip.clone().filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.widget_held()) {
-            self.btn_tip = Some((text, crate::tip::Spot { at: self.cursor_dip(), of: self.wid.tip_of }, Instant::now()));
+            self.btn_tip = Some((text, crate::tip::Spot { at: self.cursor_dip(), of: self.wid.tip_of }, crate::beat::now()));
             self.tip_changed();
             return;
         }
@@ -4635,7 +4639,7 @@ impl App {
             let path = self.folder_title_hover.and_then(|id| self.folder_box_path(id));
             if let Some(path) = path.filter(|_| matches!(self.drag, Drag::None) && self.menu.is_none() && !self.hides_titles()) {
                 let title = self.folder_title_hover.and_then(|id| self.box_by_id(id)).map(|b| Rect { h: header_of(b), ..self.shown_rect(b) });
-                self.btn_tip = Some((path, crate::tip::Spot { at: self.cursor_dip(), of: title }, Instant::now()));
+                self.btn_tip = Some((path, crate::tip::Spot { at: self.cursor_dip(), of: title }, crate::beat::now()));
                 self.tip_changed();
             }
             return;
@@ -4646,20 +4650,20 @@ impl App {
         }
         let text = t(self.lang, match k { 1 => S::SearchBox, 3 => S::Close, _ => S::AddTab });
         let of = self.box_by_id(id).map(|b| match k { 1 => self.header_search_rect(b), 3 => self.box_field_x(b), _ => self.header_add_rect(b) });
-        self.btn_tip = Some((text.to_string(), crate::tip::Spot { at: self.cursor_dip(), of }, Instant::now()));
+        self.btn_tip = Some((text.to_string(), crate::tip::Spot { at: self.cursor_dip(), of }, crate::beat::now()));
         self.tip_changed();
     }
 
     /// A title button's hover highlight (0..1, fading in).
     pub fn btn_hover(&self, id: u32, k: u8) -> f32 {
         match self.hdr_btn {
-            Some((h, kk, t0)) if h == id && kk == k => ease_out(t0.elapsed().as_secs_f32() / HOVER_FADE_S),
+            Some((h, kk, t0)) if h == id && kk == k => ease_out(t0.gone() / HOVER_FADE_S),
             _ => 0.0,
         }
     }
 
     pub fn header_animating(&self) -> bool {
-        let busy = |t0: Instant, s: f32| t0.elapsed().as_secs_f32() < s;
+        let busy = |t0: Instant, s: f32| t0.gone() < s;
         self.hdr_btn.map(|(_, _, t0)| busy(t0, HOVER_FADE_S)).unwrap_or(false)
             || busy(self.hdr_hover_t0, HOVER_FADE_S)
             || self.hdr_rooms.values().any(|(_, _, t0)| busy(*t0, HDR_ROOM_S))
@@ -4684,7 +4688,7 @@ impl App {
         self.change_layout(|l, _| ix = layout::add_tab(l, id, &title, style));
         if let Some(tab) = ix {
             self.scroll.remove(&id);
-            self.tab_grow = Some((id, tab, Instant::now()));
+            self.tab_grow = Some((id, tab, crate::beat::now()));
             crate::anim::set(true);
             if folder.is_some() {
                 self.folder_moved(id);
@@ -4925,7 +4929,7 @@ impl App {
         if !crate::pages::windows_animates() || before.page != self.layout.page || !matches!(self.drag, Drag::None) || !self.scanned_once {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         let tab_in = |l: &MonitorLayout, b: &BoxModel| b.tabs.iter().any(|t| l.boxes.iter().any(|x| x.tabs.iter().any(|y| y.id == t.id)));
         let mut gone: Vec<BoxModel> = before.boxes.iter().filter(|b| self.box_by_id(b.id).is_none() && !tab_in(&self.layout, b)).cloned().collect();
         // (Their icons are on the desktop already.)
@@ -4946,7 +4950,7 @@ impl App {
 
     /// How much there is of box `id` as it comes (0..1).
     pub fn box_come(&self, id: u32) -> f32 {
-        self.box_new.iter().find(|n| n.0 == id).map_or(1.0, |n| ease_out(n.1.elapsed().as_secs_f32() / crate::pace::NORMAL))
+        self.box_new.iter().find(|n| n.0 == id).map_or(1.0, |n| ease_out(n.1.gone() / crate::pace::NORMAL))
     }
 
     /// Tell the layout which boxes roll up (`RollCtx`): loose icons may sit in their roll-down
@@ -5093,7 +5097,7 @@ impl App {
         if removed.is_empty() || items.iter().any(|i| !self.items.contains_key(&i.key)) || removed.len() > 64 {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         for (k, cell, bx) in self.visible_cells() {
             if !removed.contains(&k) {
                 continue;
@@ -5119,9 +5123,9 @@ impl App {
     }
 
     pub fn vanish_animating(&mut self) -> bool {
-        self.vanishing.retain(|v| v.t0.elapsed().as_secs_f32() < VANISH_S);
-        self.appearing.retain(|_, t0| t0.elapsed().as_secs_f32() < APPEAR_S);
-        let on = |t0: &Instant| t0.elapsed().as_secs_f32() < crate::pace::NORMAL;
+        self.vanishing.retain(|v| v.t0.gone() < VANISH_S);
+        self.appearing.retain(|_, t0| t0.gone() < APPEAR_S);
+        let on = |t0: &Instant| t0.gone() < crate::pace::NORMAL;
         self.box_gone.retain(|(_, t0)| on(t0));
         self.box_new.retain(|(_, t0)| on(t0));
         self.wid.gone.retain(|(_, t0)| on(t0));
@@ -5142,7 +5146,7 @@ impl App {
         if added.is_empty() || added.len() > 64 {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         for k in added {
             self.appearing.insert(k, now);
         }
@@ -5153,7 +5157,7 @@ impl App {
     /// How far an appearing icon is (eased 0..1; 1 = there, or not appearing).
     pub fn appear_t(&self, k: &ItemKey) -> f32 {
         match self.appearing.get(k) {
-            Some(t0) => ease_out(t0.elapsed().as_secs_f32() / APPEAR_S),
+            Some(t0) => ease_out(t0.gone() / APPEAR_S),
             None => 1.0,
         }
     }
@@ -5510,7 +5514,7 @@ impl App {
             }
             return;
         }
-        self.host_starts.push(Instant::now());
+        self.host_starts.push(crate::beat::now());
         // One host at a time: one that never connected (a slow start) is ended, not left to
         // hold on (its pipe name is its own too).
         let old = self.host_child.take();
@@ -7177,7 +7181,7 @@ impl App {
             // (The host failing again and again, paused: said at the pointer, not a menu that
             // never comes.)
             if self.host_backoff.is_some_and(|t| t > Instant::now()) {
-                self.btn_tip = Some((t(self.lang, S::MenusPaused).to_string(), crate::tip::Spot { at, of: None }, Instant::now()));
+                self.btn_tip = Some((t(self.lang, S::MenusPaused).to_string(), crate::tip::Spot { at, of: None }, crate::beat::now()));
                 self.tip_changed();
             }
             self.menu_replay = Some((Instant::now(), MenuAsk { hit, at, keyboard, new_rect, screen: self.cur }));
@@ -7830,7 +7834,7 @@ impl App {
                     let style = self.settings.default_style.clone();
                     self.change_layout(|l, _| ix = layout::open_in_new_tab(l, id, &path, style));
                     if let Some(tab) = ix {
-                        self.tab_grow = Some((id, tab, Instant::now()));
+                        self.tab_grow = Some((id, tab, crate::beat::now()));
                         crate::anim::set(true);
                         self.folder_moved(id);
                     }
@@ -8579,7 +8583,12 @@ impl App {
         if b.tabs.len() < 2 {
             return r;
         }
-        let t = self.header_layout(b).tabs.get(tab).copied().unwrap_or(Rect::new(r.x, r.y, 160.0, r.h));
+        let t = self.header_layout(b).tabs.get(tab).copied();
+        // (Tabs of glass are as wide as each other: the one being named stays that.)
+        if let Some(t) = t.filter(|_| self.glass_tabs(b)) {
+            return t;
+        }
+        let t = t.unwrap_or(Rect::new(r.x, r.y, 160.0, r.h));
         let w = t.w.max(160.0).min(r.w);
         let x = t.x.min(r.right() - w).max(r.x);
         Rect::new(x, r.y, w, r.h)
@@ -9166,7 +9175,7 @@ impl App {
                     let old = bx.rect;
                     if (old.x - n.x).abs() > 0.5 || (old.y - n.y).abs() > 0.5 || (old.w - n.w).abs() > 0.5 || (old.h - n.h).abs() > 0.5 {
                         let from = self.sized_rect(bx);
-                        self.size_glide = Some((id, from, Instant::now()));
+                        self.size_glide = Some((id, from, crate::beat::now()));
                         crate::anim::set(true);
                     }
                 }
@@ -9691,7 +9700,7 @@ impl App {
         if let_go.is_empty() || !crate::pages::windows_animates() {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         let cells = self.visible_cells();
         let mut any = false;
         for (k, p) in let_go {
@@ -10367,6 +10376,7 @@ extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 /// `None` = App busy (re-entered) or unhandled → DefWindowProc.
 unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESULT>> {
     // A native editor frame can arrive inside a modal loop, while App is borrowed.
+    let _frame = (m == WM_APP_DRAW).then(crate::beat::frame);
     if m == WM_APP_DRAW && w.0 == crate::anim::EDITOR {
         if crate::anim::take_editor_frame() {
             crate::widgets::widget_edit_frame();
@@ -11032,6 +11042,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_WATCH => {
                         let _ = KillTimer(Some(app.msg_hwnd), T_WATCH);
                         app.watch_desktop();
+                    }
+                    T_EDGES => {
+                        let _ = KillTimer(Some(app.msg_hwnd), T_EDGES);
+                        app.settle_edges();
                     }
                     T_GLASS => {
                         let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);

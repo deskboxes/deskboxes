@@ -431,7 +431,7 @@ fn ask_agy(agy: &Path, most: Duration, stop: &AtomicBool) -> Result<Usage, Faile
     // (A program it left running can hold its output open: what is there by then is all.)
     let text = |from: Option<mpsc::Receiver<Vec<u8>>>| {
         let (mut all, end) = (Vec::new(), Instant::now() + Duration::from_secs(1));
-        while let Some(part) = from.as_ref().and_then(|f| f.recv_timeout(end.saturating_duration_since(Instant::now())).ok()) {
+        while let Some(part) = from.as_ref().and_then(|f| f.recv_timeout(end.saturating_duration_since(crate::beat::now())).ok()) {
             all.extend(part);
         }
         all

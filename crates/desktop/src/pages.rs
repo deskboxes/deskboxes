@@ -4,6 +4,7 @@
 //! at the top of the screen. The pages themselves are the core's (`deskboxes_core::pages`); both
 //! pages of a slide are drawn in `draw.rs` (`paint_frame`).
 
+use crate::beat::Gone;
 use crate::app::{ease_out, App, Drag, Hit};
 use deskboxes_core::pages as pg;
 use deskboxes_core::*;
@@ -81,7 +82,7 @@ pub struct Slide {
 
 impl Slide {
     fn t(&self) -> f32 {
-        (self.t0.elapsed().as_secs_f32() / self.dur).min(1.0)
+        (self.t0.gone() / self.dur).min(1.0)
     }
     pub fn done(&self) -> bool {
         self.t() >= 1.0
@@ -107,15 +108,15 @@ pub struct Pill {
 impl Pill {
     fn alpha(&self) -> f32 {
         match self.out {
-            Some(o) => 1.0 - ease_out(o.elapsed().as_secs_f32() / PILL_OUT_S),
-            None => self.a0 + (1.0 - self.a0) * ease_out(self.t0.elapsed().as_secs_f32() / PILL_IN_S),
+            Some(o) => 1.0 - ease_out(o.gone() / PILL_OUT_S),
+            None => self.a0 + (1.0 - self.a0) * ease_out(self.t0.gone() / PILL_IN_S),
         }
     }
     fn animating(&self) -> bool {
         self.out.is_some()
-            || self.t0.elapsed().as_secs_f32() < PILL_IN_S
-            || self.name_from.as_ref().is_some_and(|n| n.3.elapsed().as_secs_f32() < NAME_S)
-            || self.dot_from.is_some_and(|d| d.1.elapsed().as_secs_f32() < DOT_S)
+            || self.t0.gone() < PILL_IN_S
+            || self.name_from.as_ref().is_some_and(|n| n.3.gone() < NAME_S)
+            || self.dot_from.is_some_and(|d| d.1.gone() < DOT_S)
     }
 }
 
@@ -306,13 +307,13 @@ impl App {
             self.pages.anim = None;
             self.pages.other = None;
         }
-        if self.pages.pill.as_ref().is_some_and(|p| p.out.is_some_and(|o| o.elapsed().as_secs_f32() >= PILL_OUT_S)) {
+        if self.pages.pill.as_ref().is_some_and(|p| p.out.is_some_and(|o| o.gone() >= PILL_OUT_S)) {
             self.pages.pill = None;
         }
         // Held at the edge long enough (or let go): its timer is due. While the edge's hint is
         // drawn the frames keep the queue busy, and Windows' drag loop never gets round to a
         // timer (WM_TIMER comes only when nothing else is waiting), so the frame posts it.
-        if self.pages.edge.is_some_and(|(_, since)| since.elapsed().as_secs_f32() >= EDGE_HOLD_S) || (self.pages.edge.is_some() && !button_held()) {
+        if self.pages.edge.is_some_and(|(_, since)| since.gone() >= EDGE_HOLD_S) || (self.pages.edge.is_some() && !button_held()) {
             unsafe {
                 let _ = PostMessageW(Some(self.msg_hwnd), WM_TIMER, windows::Win32::Foundation::WPARAM(T_PAGE_EDGE), windows::Win32::Foundation::LPARAM(0));
             }
@@ -340,7 +341,7 @@ impl App {
         let l = self.pill_title(&title)?;
         let now_w = (r::text_width(&l).ceil().max(dots_width(pg::count(&self.layout))) + 44.0).max(128.0);
         let w = match &p.name_from {
-            Some((_, _, w0, t0)) => lerp(*w0, now_w, ease_out(t0.elapsed().as_secs_f32() / NAME_S)),
+            Some((_, _, w0, t0)) => lerp(*w0, now_w, ease_out(t0.gone() / NAME_S)),
             None => now_w,
         };
         let cx = self.work.x + self.work.w / 2.0;
@@ -371,8 +372,8 @@ impl App {
             r::push_clip(dc, rf(rect.inflate(-6.0)));
             let nx = |l: &r::TextLayout| rect.x + (rect.w - r::text_width(l)) / 2.0;
             match &p.name_from {
-                Some((old, dir, _, t0)) if t0.elapsed().as_secs_f32() < NAME_S => {
-                    let e = ease_out(t0.elapsed().as_secs_f32() / NAME_S);
+                Some((old, dir, _, t0)) if t0.gone() < NAME_S => {
+                    let e = ease_out(t0.gone() / NAME_S);
                     let d = 28.0;
                     // (Staggered: the old name is gone before the new one is clear, so the two
                     // never read as one smudge.)
@@ -397,7 +398,7 @@ impl App {
                 return Ok(());
             }
             let pos = match p.dot_from {
-                Some((from, t0)) => lerp(from, i, ease_out(t0.elapsed().as_secs_f32() / DOT_S)),
+                Some((from, t0)) => lerp(from, i, ease_out(t0.gone() / DOT_S)),
                 None => i,
             };
             for k in 0..n {
@@ -429,8 +430,8 @@ impl App {
     /// or a + past the last page.
     pub fn paint_page_edge(&self, dc: &Dc) -> r::R<()> {
         let Some((dir, since)) = self.pages.edge else { return Ok(()) };
-        let k = (since.elapsed().as_secs_f32() / EDGE_HOLD_S).min(1.0);
-        let e = ease_out((since.elapsed().as_secs_f32() / FADE_S).min(1.0));
+        let k = (since.gone() / EDGE_HOLD_S).min(1.0);
+        let e = ease_out((since.gone() / FADE_S).min(1.0));
         let x_edge = if dir < 0.0 { self.work.x } else { self.work.right() };
         // The arrow (or +) on a round button, a ring around it filling as the hold goes on.
         let c = Pt { x: if dir < 0.0 { x_edge + 36.0 } else { x_edge - 36.0 }, y: self.work.y + self.work.h / 2.0 };
@@ -609,7 +610,7 @@ impl App {
         let p = self.pages.pill.as_ref()?;
         let i = pg::current_index(&self.layout) as f32;
         Some(match p.dot_from {
-            Some((from, t0)) => lerp(from, i, ease_out(t0.elapsed().as_secs_f32() / DOT_S)),
+            Some((from, t0)) => lerp(from, i, ease_out(t0.gone() / DOT_S)),
             None => i,
         })
     }
@@ -620,7 +621,7 @@ impl App {
         if !self.settings.pages.show_name || !self.pages_on() {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         let i = pg::current_index(&self.layout) as f32;
         match self.pages.pill.as_mut() {
             Some(p) => {
@@ -655,7 +656,7 @@ impl App {
             return;
         }
         if p.out.is_none() {
-            p.out = Some(Instant::now());
+            p.out = Some(crate::beat::now());
             crate::anim::set(true);
             self.invalidate();
         }
@@ -716,7 +717,7 @@ impl App {
         if self.pages.step_at.is_some_and(|t| t.elapsed().as_millis() < 220) {
             return true;
         }
-        self.pages.step_at = Some(Instant::now());
+        self.pages.step_at = Some(crate::beat::now());
         self.page_step(if delta < 0 { 1 } else { -1 });
         true
     }
@@ -731,7 +732,7 @@ impl App {
             if self.pages.step_at.is_some_and(|t| t.elapsed().as_millis() < 300) {
                 return;
             }
-            self.pages.step_at = Some(Instant::now());
+            self.pages.step_at = Some(crate::beat::now());
             self.page_step(if delta > 0 { 1 } else { -1 });
             return;
         }
@@ -876,7 +877,7 @@ impl App {
         self.pages.anim = None;
         self.pages.other = None;
         self.hide_tip();
-        self.pages.gesture = Some(Gesture { by, x0: x - off, raw: off, last: (off, Instant::now()), vel: 0.0, off });
+        self.pages.gesture = Some(Gesture { by, x0: x - off, raw: off, last: (off, crate::beat::now()), vel: 0.0, off });
         crate::anim::set(true);
     }
 
@@ -894,7 +895,7 @@ impl App {
             raw.signum() * d * (1.0 - 1.0 / (raw.abs() * 0.55 / d + 1.0))
         };
         let Some(g) = self.pages.gesture.as_mut() else { return };
-        let now = Instant::now();
+        let now = crate::beat::now();
         let dt = now.duration_since(g.last.1).as_secs_f32();
         if dt > 0.004 {
             let v = (raw - g.last.0) / dt;
@@ -916,7 +917,7 @@ impl App {
         // (A flick that has stopped is no flick.)
         // (A swipe is over only once its events have stopped for a moment: its last speed counts.)
         let stale = if g.by == By::Swipe { 0.3 } else { 0.12 };
-        let vel = if g.last.1.elapsed().as_secs_f32() > stale { 0.0 } else { g.vel };
+        let vel = if g.last.1.gone() > stale { 0.0 } else { g.vel };
         let off = g.off;
         let next = (off < -0.25 * w || (vel < -FLING && off < 0.0)) && i + 1 < n;
         let prev = (off > 0.25 * w || (vel > FLING && off > 0.0)) && i > 0;
@@ -963,7 +964,7 @@ impl App {
                 self.invalidate();
             }
             (d, _) => {
-                self.pages.edge = Some((d, Instant::now()));
+                self.pages.edge = Some((d, crate::beat::now()));
                 crate::anim::set(true);
                 unsafe {
                     SetTimer(Some(self.msg_hwnd), T_PAGE_EDGE, 60, None);
@@ -981,7 +982,7 @@ impl App {
         }
         if let Some((dir, since)) = self.pages.edge {
             let sliding = self.pages.anim.as_ref().is_some_and(|a| !a.done());
-            if since.elapsed().as_secs_f32() >= EDGE_HOLD_S && !sliding {
+            if since.gone() >= EDGE_HOLD_S && !sliding {
                 self.page_flip(dir);
                 // Held on: another page after a longer wait (the slide, then the hold again), so
                 // a hand that lingers a moment doesn't go two pages.

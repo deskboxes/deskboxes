@@ -7,6 +7,7 @@
 //! the focus or Esc is pressed. A to-do row or a note's title gets a one-line box: kept on
 //! Enter (and a new task opens after a new one), dropped on Esc.
 
+use crate::beat::Gone;
 use super::motion::Tween;
 use super::notefmt::{Ink, Kind, Line, Run};
 use super::{Look, Widget};
@@ -947,7 +948,7 @@ impl Bar {
     }
 
     unsafe fn paint(&mut self, dc: HDC, edit: HWND, c: &Colors) -> render::R<bool> {
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.sync_buttons(edit, c, now);
         if self.target.is_none() {
             self.target = Some(self.factory.CreateDCRenderTarget(&d2::D2D1_RENDER_TARGET_PROPERTIES {
@@ -968,7 +969,7 @@ impl Bar {
         brush.SetColor(&rgb(mixref(c.head, c.fg, 0.12)));
         rt.FillRectangle(&render::rect(0.0, (self.head - 1) as f32, self.width as f32, 1.0), &brush);
         // Start after the render target and text layouts are ready.
-        let phase = if c.motion { self.reveal.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / OPEN_S } else { 1.0 };
+        let phase = if c.motion { self.reveal.get_or_insert_with(Instant::now).gone() / OPEN_S } else { 1.0 };
         let mut moving = phase < 1.0;
         for (i, (r, btn)) in self.btns.iter().enumerate() {
             let (offset, opacity) = tool_entry(phase, i, self.btns.len());

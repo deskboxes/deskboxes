@@ -2,6 +2,7 @@
 //! the same way (`deskboxes_core::snap`), ease onto a line instead of jumping, and show the lines
 //! they are on. Nothing has snapping of its own.
 
+use crate::beat::Gone;
 use crate::app::{accent, ease_out, header_of, App, Drag};
 use deskboxes_core::snap::{Guide, Scene};
 use deskboxes_core::*;
@@ -54,7 +55,7 @@ impl SnapEase {
         if gx || gy {
             let now = self.offset();
             let step = |g: bool, was: f32, is: f32| if g { was - is } else { 0.0 };
-            self.glide = Some((Pt { x: now.x + step(gx, self.delta.x, delta.x), y: now.y + step(gy, self.delta.y, delta.y) }, Instant::now()));
+            self.glide = Some((Pt { x: now.x + step(gx, self.delta.x, delta.x), y: now.y + step(gy, self.delta.y, delta.y) }, crate::beat::now()));
             crate::anim::set(true);
         }
         self.delta = delta;
@@ -65,7 +66,7 @@ impl SnapEase {
     fn offset(&self) -> Pt {
         match self.glide {
             Some((from, t0)) => {
-                let k = 1.0 - ease_out((t0.elapsed().as_secs_f32() / SNAP_GLIDE_S).min(1.0));
+                let k = 1.0 - ease_out((t0.gone() / SNAP_GLIDE_S).min(1.0));
                 Pt { x: from.x * k, y: from.y * k }
             }
             None => Pt { x: 0.0, y: 0.0 },
@@ -73,7 +74,7 @@ impl SnapEase {
     }
 
     fn animating(&self) -> bool {
-        self.glide.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < SNAP_GLIDE_S)
+        self.glide.is_some_and(|(_, t0)| t0.gone() < SNAP_GLIDE_S)
     }
 }
 

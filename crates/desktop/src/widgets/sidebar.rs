@@ -15,6 +15,7 @@
 //! carried over it the others make way where it would go, and close up behind one carried out;
 //! each glides to its place (`side_pos`).
 
+use crate::beat::Gone;
 use super::{dims, Bg, Look, KINDS};
 use crate::app::{ease_out, lerp_rect, widget_default_radius, App, Drag, Hit, SCROLL_S};
 use crate::scrollbar::{Bar, Track, ZONE_W};
@@ -180,7 +181,7 @@ impl App {
             return 1.0;
         }
         let e = match self.wid.side.t0 {
-            Some(t0) if crate::pages::windows_animates() => ease_out(t0.elapsed().as_secs_f32() / SLIDE_S),
+            Some(t0) if crate::pages::windows_animates() => ease_out(t0.gone() / SLIDE_S),
             _ => 1.0,
         };
         if self.wid.side.open {
@@ -351,23 +352,23 @@ impl App {
         let s = self.wid.side.scroll;
         let to0 = to.offset(0.0, s);
         let mut g = self.wid.side.glide.borrow_mut();
-        let now = Instant::now();
+        let now = crate::beat::now();
         let done = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
         let e = g.entry(id).or_insert((to0, to0, done));
         if e.1 != to0 {
-            let cur = lerp_rect(e.0, e.1, ease_out(e.2.elapsed().as_secs_f32() / GLIDE_S));
+            let cur = lerp_rect(e.0, e.1, ease_out(e.2.gone() / GLIDE_S));
             let far = (cur.x - to0.x).abs().max((cur.y - to0.y).abs()) > 900.0;
             *e = if far || !crate::pages::windows_animates() { (to0, to0, done) } else { (cur, to0, now) };
             crate::anim::set(true);
         }
-        lerp_rect(e.0, e.1, ease_out(e.2.elapsed().as_secs_f32() / GLIDE_S)).offset(0.0, -s)
+        lerp_rect(e.0, e.1, ease_out(e.2.gone() / GLIDE_S)).offset(0.0, -s)
     }
 
     /// Where it is scrolled as drawn now.
     fn side_scroll_shown(&self) -> f32 {
         let to = self.wid.side.scroll;
         match self.wid.side.scroll_from {
-            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * ease_out(t0.elapsed().as_secs_f32() / SCROLL_S),
+            Some((from, t0)) if self.settings.extras.smooth_scroll => from + (to - from) * ease_out(t0.gone() / SCROLL_S),
             _ => to,
         }
     }
@@ -379,14 +380,14 @@ impl App {
     }
 
     fn side_scrolling(&self) -> bool {
-        self.wid.side.scroll_from.is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() < SCROLL_S)
+        self.wid.side.scroll_from.is_some_and(|(_, t0)| t0.gone() < SCROLL_S)
     }
 
     /// Scrolled to `s`, gliding there from where it is drawn now.
     pub(super) fn side_glide_to(&mut self, s: f32) {
         let from = self.side_scroll_shown();
         self.wid.side.scroll = s;
-        self.wid.side.scroll_from = (self.settings.extras.smooth_scroll && (from - s).abs() > 0.5).then(|| (from, Instant::now()));
+        self.wid.side.scroll_from = (self.settings.extras.smooth_scroll && (from - s).abs() > 0.5).then(|| (from, crate::beat::now()));
         if self.wid.side.scroll_from.is_some() {
             crate::anim::set(true);
         }
@@ -438,7 +439,7 @@ impl App {
     }
 
     fn side_gliding(&self) -> bool {
-        self.wid.side.glide.borrow().values().any(|(a, b, t0)| a != b && t0.elapsed().as_secs_f32() < GLIDE_S)
+        self.wid.side.glide.borrow().values().any(|(a, b, t0)| a != b && t0.gone() < GLIDE_S)
     }
 
     /// An always-visible sidebar's strip cleared on the page shown: what it covers moves beside
@@ -489,7 +490,7 @@ impl App {
         let out = self.side_out();
         self.wid.side.open = open;
         let e = if open { out } else { 1.0 - out };
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.wid.side.t0 = Some(now.checked_sub(Duration::from_secs_f32(ease_out_inv(e) * SLIDE_S)).unwrap_or(now));
         if !open && self.wid.hover.current.is_some_and(|(id, _)| self.in_sidebar(id)) {
             self.set_widget_hover(None);
@@ -500,7 +501,7 @@ impl App {
     }
 
     pub fn side_animating(&self) -> bool {
-        let running = |t: Option<Instant>, s: f32| t.is_some_and(|t0| t0.elapsed().as_secs_f32() < s);
+        let running = |t: Option<Instant>, s: f32| t.is_some_and(|t0| t0.gone() < s);
         running(self.wid.side.t0, SLIDE_S) || running(self.wid.side.hot, HOT_S) || running(self.wid.side.cold, HOT_S) || self.side_gliding() || self.side_scrolling()
     }
 
@@ -545,11 +546,11 @@ impl App {
         let on_handle = !self.wid.side.open && self.side_handle_zone().is_some_and(|z| z.contains(p));
         if on_handle != self.wid.side.hot.is_some() {
             if on_handle {
-                self.wid.side.hot = Some(Instant::now());
+                self.wid.side.hot = Some(crate::beat::now());
                 self.wid.side.cold = None;
             } else {
                 self.wid.side.hot = None;
-                self.wid.side.cold = Some(Instant::now());
+                self.wid.side.cold = Some(crate::beat::now());
             }
             crate::anim::set(true);
             self.invalidate_local();
@@ -563,7 +564,7 @@ impl App {
             }
             if on_handle && !self.layout.sidebar.click && matches!(self.drag, Drag::None) && self.wid.press.is_none() {
                 if self.wid.side.point_since.is_none() {
-                    self.wid.side.point_since = Some(Instant::now());
+                    self.wid.side.point_since = Some(crate::beat::now());
                     self.side_arm(OPEN_MS);
                 }
             } else {
@@ -579,7 +580,7 @@ impl App {
         if near {
             self.wid.side.away_since = None;
         } else if self.wid.side.away_since.is_none() {
-            self.wid.side.away_since = Some(Instant::now());
+            self.wid.side.away_since = Some(crate::beat::now());
             self.side_arm(CLOSE_MS);
         }
     }
@@ -587,11 +588,11 @@ impl App {
     /// The pointer left the screen's window: a sidebar opened by pointing rolls back soon.
     pub fn side_leave(&mut self) {
         if self.wid.side.open && !self.layout.sidebar.click && !self.side_stays() && self.wid.side.away_since.is_none() {
-            self.wid.side.away_since = Some(Instant::now());
+            self.wid.side.away_since = Some(crate::beat::now());
             self.side_arm(CLOSE_MS);
         }
         if self.wid.side.hot.take().is_some() {
-            self.wid.side.cold = Some(Instant::now());
+            self.wid.side.cold = Some(crate::beat::now());
             self.invalidate_local();
         }
     }
@@ -732,8 +733,8 @@ impl App {
         if !self.side_covers(p) {
             return false;
         }
-        let (max, now) = (self.side_max_scroll(), Instant::now());
-        let going = self.wid.side.wheel.filter(|(_, t)| t.elapsed().as_secs_f32() < WHEEL_S).map(|(what, _)| what);
+        let (max, now) = (self.side_max_scroll(), crate::beat::now());
+        let going = self.wid.side.wheel.filter(|(_, t)| t.gone() < WHEEL_S).map(|(what, _)| what);
         let at = self.widget_at(p);
         // (Going on: on the same note to its end and no further, or on the sidebar.)
         if !ctrl && going != Some(None) {
@@ -768,7 +769,7 @@ impl App {
             // Where the others made way for it; it glides there from where it was let go.
             let i = slot.unwrap_or_else(|| self.layout.sidebar.widgets.iter().filter(|w| w.id != id && w.rect.y + w.rect.h / 2.0 < p.y).count());
             let at = to.offset(0.0, self.side_scroll_shown());
-            self.wid.side.glide.borrow_mut().insert(id, (at, at, Instant::now()));
+            self.wid.side.glide.borrow_mut().insert(id, (at, at, crate::beat::now()));
             self.change_layout(|l, _| {
                 if let Some(w) = l.remove_widget(id) {
                     let i = i.min(l.sidebar.widgets.len());
@@ -964,8 +965,8 @@ impl App {
     fn paint_side_tab(&self, dc: &Dc, h: Rect, out: f32, a: f32) -> r::R<()> {
         let left = self.layout.sidebar.left;
         let hot = match (self.wid.side.hot, self.wid.side.cold) {
-            (Some(t0), _) => ease_out(t0.elapsed().as_secs_f32() / HOT_S),
-            (None, Some(t0)) => 1.0 - ease_out(t0.elapsed().as_secs_f32() / HOT_S),
+            (Some(t0), _) => ease_out(t0.gone() / HOT_S),
+            (None, Some(t0)) => 1.0 - ease_out(t0.gone() / HOT_S),
             _ => 0.0,
         };
         // Showing from the edge: its width, more pointed at, less as it slides away.
@@ -1104,7 +1105,7 @@ impl App {
         let s = self.layout.sidebar.clone();
         log::info!("sidebar: on {} pinned {} left {} click {} screen '{}' ({} widgets)", s.on, s.pinned, s.left, s.click, s.screen, s.widgets.len());
         self.wid.side.open = false;
-        self.wid.side.t0 = if s.pinned != was_pinned { Some(Instant::now()) } else { None };
+        self.wid.side.t0 = if s.pinned != was_pinned { Some(crate::beat::now()) } else { None };
         // Always visible: what it covers makes room on each page of its screen (another
         // screen's too).
         let mut moved = false;

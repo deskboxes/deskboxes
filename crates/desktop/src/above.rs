@@ -11,6 +11,7 @@
 //! so outside them the drag reaches the app below (a file dropped into it), or the desktop where
 //! no window is; over a box, the box takes it. Back to the whole screen when the drag ends.
 
+use crate::beat::Gone;
 use crate::app::{ease_out, App, Behind};
 use deskboxes_core::*;
 use deskboxes_render as r;
@@ -191,19 +192,19 @@ impl App {
     /// How far the windows behind are dimmed (0..dim).
     pub fn above_dim(&self) -> f32 {
         let undim = match self.above_undim {
-            Some((true, t0)) => 1.0 - ease_out(t0.elapsed().as_secs_f32() / DIM_S),
-            Some((false, t0)) => ease_out(t0.elapsed().as_secs_f32() / DIM_S),
+            Some((true, t0)) => 1.0 - ease_out(t0.gone() / DIM_S),
+            Some((false, t0)) => ease_out(t0.gone() / DIM_S),
             None => 1.0,
         };
         match &self.above {
-            Some((_, _, t0)) if self.settings.above.dim => 0.24 * ease_out(t0.elapsed().as_secs_f32() / DIM_S) * undim,
+            Some((_, _, t0)) if self.settings.above.dim => 0.24 * ease_out(t0.gone() / DIM_S) * undim,
             _ => 0.0,
         }
     }
 
     pub fn above_animating(&self) -> bool {
-        self.above.as_ref().map(|(_, _, t0)| t0.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
-            || self.above_undim.map(|(_, t0)| t0.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
+        self.above.as_ref().map(|(_, _, t0)| t0.gone() < DIM_S).unwrap_or(false)
+            || self.above_undim.map(|(_, t0)| t0.gone() < DIM_S).unwrap_or(false)
     }
 
     /// The desktop is in front (it, or our surface, has the focus), or no app window is open on
@@ -238,8 +239,8 @@ impl App {
             return;
         }
         log::info!("boxes above windows: drag; the windows behind take drops outside the boxes");
-        self.above_drag = Some(Instant::now());
-        self.above_undim = Some((true, Instant::now()));
+        self.above_drag = Some(crate::beat::now());
+        self.above_undim = Some((true, crate::beat::now()));
         unsafe {
             SetTimer(Some(self.msg_hwnd), crate::app::T_ABOVE_DRAG, 40, None);
         }
@@ -258,7 +259,7 @@ impl App {
         }
         self.set_above_region(vec![]);
         if self.is_above() {
-            self.above_undim = Some((false, Instant::now()));
+            self.above_undim = Some((false, crate::beat::now()));
             self.redraw_still();
         } else {
             self.above_undim = None;
@@ -282,7 +283,7 @@ impl App {
             self.above_drag_end();
             return;
         }
-        if t0.elapsed().as_secs_f32() >= DIM_S {
+        if t0.gone() >= DIM_S {
             let s = self.scale;
             let (ox, oy) = self.above_off;
             let rects: Vec<(i32, i32, i32, i32)> = self
@@ -431,7 +432,7 @@ impl App {
                 return;
             }
             self.above_off = off;
-            self.above = Some((hw, self.hwnd, Instant::now()));
+            self.above = Some((hw, self.hwnd, crate::beat::now()));
             self.above_had_front = false;
             self.above_drag = None;
             self.above_undim = None;
@@ -620,7 +621,7 @@ impl App {
             return;
         }
         match self.corner_since {
-            None => self.corner_since = Some(Instant::now()),
+            None => self.corner_since = Some(crate::beat::now()),
             Some(t0) if t0.elapsed().as_millis() >= CORNER_MS && !self.is_above() => {
                 self.corner_since = Some(Instant::now() + std::time::Duration::from_secs(3600));
                 if self.desktop_in_front() {

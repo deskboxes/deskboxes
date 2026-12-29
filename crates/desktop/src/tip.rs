@@ -2,6 +2,7 @@
 //! them, a widget too. (In the desktop's window it could show the wallpaper only: over a widget that was a
 //! hole, which could not fade and had rough corners.) The glass, the shadow and the words fade as one.
 
+use crate::beat::Gone;
 use crate::app::{App, TIP_FADE_S, TIP_OUT_S};
 use crate::panes::{Kind, PaneWin};
 use crate::widgets::{gfx, win};
@@ -60,7 +61,7 @@ pub struct TipWin {
 impl App {
     /// The tooltip there is now: its texts, its place, how much of it shows.
     fn tip_now(&self) -> Option<(&str, &str, Spot, f32)> {
-        let shown = |t0: Instant| (t0.elapsed().as_secs_f32() / TIP_FADE_S).min(1.0);
+        let shown = |t0: Instant| (t0.gone() / TIP_FADE_S).min(1.0);
         if let Some((text, at, t0)) = &self.btn_tip {
             return Some((text, "", *at, shown(*t0)));
         }
@@ -69,13 +70,13 @@ impl App {
         }
         // (The last one, on its way out.)
         let (name, text, at, a, t0) = self.tip_out.as_ref()?;
-        let left = a * (1.0 - t0.elapsed().as_secs_f32() / TIP_OUT_S);
+        let left = a * (1.0 - t0.gone() / TIP_OUT_S);
         (left > 0.0).then_some((name, text, *at, left))
     }
 
     /// One fades in or out.
     pub(crate) fn tip_moving(&self) -> bool {
-        let busy = |t0: Instant, s: f32| t0.elapsed().as_secs_f32() < s;
+        let busy = |t0: Instant, s: f32| t0.gone() < s;
         match (&self.btn_tip, &self.tip) {
             (Some(t), _) => busy(t.2, TIP_FADE_S),
             (_, Some(t)) => busy(t.4, TIP_FADE_S),

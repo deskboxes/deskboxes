@@ -127,7 +127,7 @@ pub fn flush(limit: Duration) -> bool {
     let until = Instant::now() + limit;
     let mut q = lock();
     while q.started && (q.busy || q.layout.is_some() || q.snapshot.is_some()) {
-        let left = until.saturating_duration_since(Instant::now());
+        let left = until.saturating_duration_since(crate::beat::now());
         if left.is_zero() {
             log::warn!("saver: still writing after {} ms", limit.as_millis());
             return false;

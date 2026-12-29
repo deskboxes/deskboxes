@@ -2,6 +2,7 @@
 //! and what is under the pointer found, by `shown`; the wheel and the keys count on from `to`.
 //! (Never by a row's number: such a list can only jump.)
 
+use crate::beat::Gone;
 use crate::app::ease_out;
 use std::time::Instant;
 
@@ -25,7 +26,7 @@ impl Glide {
 
     /// Where it is now.
     pub fn shown(&self) -> f32 {
-        self.shown_at(Instant::now())
+        self.shown_at(crate::beat::now())
     }
 
     fn shown_at(&self, now: Instant) -> f32 {
@@ -37,7 +38,7 @@ impl Glide {
 
     /// On to `to` from where it is now, in `seconds` (0: at once).
     pub fn go(&mut self, to: f32, seconds: f32) {
-        self.go_at(to, seconds, Instant::now());
+        self.go_at(to, seconds, crate::beat::now());
     }
 
     fn go_at(&mut self, to: f32, seconds: f32, now: Instant) {
@@ -48,7 +49,7 @@ impl Glide {
     }
 
     pub fn moving(&self) -> bool {
-        self.from.is_some_and(|(_, t0, s)| t0.elapsed().as_secs_f32() < s)
+        self.from.is_some_and(|(_, t0, s)| t0.gone() < s)
     }
 }
 

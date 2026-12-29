@@ -4,6 +4,7 @@
 //! after another); a price that changes flashes green or red; an open market's line ends in a
 //! pulsing dot.
 
+use crate::beat::Gone;
 use super::gfx::{alpha, cut_off, polyline, Face};
 use super::sources::{self, StocksFrom};
 use super::win::{self, Type, EDGE};
@@ -389,7 +390,7 @@ impl App {
     /// A price that just changed: a glow of its color behind it, fading.
     fn flash_behind(&self, dc: &Dc, q: &data::Quote, at: Rect, look: &Look) -> r::R<()> {
         let Some((t0, up)) = self.wid.flash.get(&q.symbol) else { return Ok(()) };
-        let t = t0.elapsed().as_secs_f32() / FLASH_S;
+        let t = t0.gone() / FLASH_S;
         if t >= 1.0 {
             return Ok(());
         }

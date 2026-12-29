@@ -242,7 +242,7 @@ fn slot(src: &'static str, per_min: usize) {
     loop {
         let wait = {
             let mut c = CALLS.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
+            let now = crate::beat::now();
             c.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(60));
             let first = c.iter().filter(|(s, _)| *s == src).map(|x| x.1).min();
             if c.iter().filter(|(s, _)| *s == src).count() < per_min {
@@ -824,7 +824,7 @@ pub fn td_day(v: &Value, date: &str) -> Result<TdDay, String> {
         prev: num("previous_close").ok_or("no close before")?,
         close: if open { None } else { num("close") },
         open,
-        asked: Some(Instant::now()),
+        asked: Some(crate::beat::now()),
         name: v["name"].as_str().unwrap_or("").to_string(),
         currency: v["currency"].as_str().unwrap_or("").to_string(),
     })

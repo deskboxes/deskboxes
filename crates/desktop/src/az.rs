@@ -10,11 +10,11 @@
 //! The icons keep the box's full width and even grid. Only the display is sorted: the box's own
 //! order is kept for when A–Z is turned off.
 
+use crate::beat::Gone;
 use crate::app::{accent_on, ease_out, header_of, App, PAD};
 use deskboxes_core::*;
 use deskboxes_render::{self as r, rgba, Color, Dc, RectF};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 /// Height of the letter bar.
 pub const AZ_BAR_H: f32 = 22.0;
@@ -280,7 +280,7 @@ impl App {
         }
         let from = self.box_by_id(id).and_then(|b| self.az_ind_x(b));
         self.az_at = Some((id, c));
-        self.az_ind = from.map(|x| (id, x, Instant::now()));
+        self.az_ind = from.map(|x| (id, x, crate::beat::now()));
         crate::anim::set(true);
     }
 
@@ -312,7 +312,7 @@ impl App {
         let cur = self.az_current(b.id)?;
         let to = self.az_letters(b).iter().find(|l| l.0 == cur).map(|l| l.2.x + l.2.w / 2.0)?;
         Some(match self.az_ind {
-            Some((id, from, t0)) if id == b.id => from + (to - from) * ease_out(t0.elapsed().as_secs_f32() / IND_SLIDE_S),
+            Some((id, from, t0)) if id == b.id => from + (to - from) * ease_out(t0.gone() / IND_SLIDE_S),
             _ => to,
         })
     }
@@ -328,7 +328,7 @@ impl App {
     }
 
     pub fn az_animating(&self) -> bool {
-        self.az_ind.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < IND_SLIDE_S).unwrap_or(false)
+        self.az_ind.map(|(_, _, t0)| t0.gone() < IND_SLIDE_S).unwrap_or(false)
     }
 
     /// The letter bar, `dy` below where the box is laid out (a box rolling open), at `alpha`.

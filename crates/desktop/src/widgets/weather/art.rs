@@ -304,7 +304,7 @@ impl App {
         // How far it is, on from where it stopped.
         let mut played = self.wid.weather_played.borrow_mut();
         let p = played.entry(w.id).or_default();
-        let now = Instant::now();
+        let now = crate::beat::now();
         if self.weather_lives(w) {
             p.0 += p.1.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.1));
         } else {

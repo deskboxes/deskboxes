@@ -2,11 +2,11 @@
 //! medium, large) as the pointer goes, the side across from the one held staying put, and each
 //! step glides there. Sidebar widgets reflow with the other widgets in the strip.
 
+use crate::beat::Gone;
 use super::sidebar::side_fits;
 use super::{analog, dims, size_of, Press};
 use crate::app::{ease_out, lerp_rect, App, Hit, SIZE_GLIDE_S};
 use deskboxes_core::*;
-use std::time::Instant;
 
 /// How far in from a widget's edge the pointer takes the edge.
 const EDGE_IN: f32 = 6.0;
@@ -143,7 +143,7 @@ impl App {
             let x = if l { o.right() - sw } else { o.x };
             let y = if t { o.bottom() - sh } else { o.y };
             let to = Rect::new(x, y, sw, sh).clamp_into(&self.room());
-            self.wid.glide = Some((id, self.widget_rect(&w), Instant::now()));
+            self.wid.glide = Some((id, self.widget_rect(&w), crate::beat::now()));
             let Some(lw) = self.layout.widget_mut(id) else { return };
             lw.size = size;
             lw.rect = to;
@@ -197,7 +197,7 @@ impl App {
     pub(super) fn widget_glide(&self, w: &Widget, to: Rect) -> (Rect, f32) {
         match self.wid.glide {
             Some((id, from, t0)) if id == w.id => {
-                let t = ease_out(t0.elapsed().as_secs_f32() / SIZE_GLIDE_S);
+                let t = ease_out(t0.gone() / SIZE_GLIDE_S);
                 (lerp_rect(from, to, t), t)
             }
             _ => (to, 1.0),
@@ -205,6 +205,6 @@ impl App {
     }
 
     pub(super) fn widget_gliding(&self) -> bool {
-        self.wid.glide.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < SIZE_GLIDE_S).unwrap_or(false)
+        self.wid.glide.map(|(_, _, t0)| t0.gone() < SIZE_GLIDE_S).unwrap_or(false)
     }
 }

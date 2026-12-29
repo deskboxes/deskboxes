@@ -1739,6 +1739,11 @@ impl Surface {
         self.live.borrow().as_ref().is_some_and(|g| g.reshaped())
     }
 
+    /// Whether an edge is bent from an older picture until there is one of after its change of color.
+    pub fn edges_wait(&self) -> bool {
+        self.live.borrow().as_ref().is_some_and(|g| g.waits())
+    }
+
     /// Bend Glass edges from the captured desktop. With `only`, redraw just
     /// the panes that moved or changed. Returns where it drew (px).
     pub fn bend(&self, gpu: &Gpu, desk: &Desk, only: bool) -> R<Vec<RECT>> {

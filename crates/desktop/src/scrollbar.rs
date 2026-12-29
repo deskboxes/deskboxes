@@ -184,7 +184,7 @@ impl PaneBar {
     /// The pointer is at `p` (None: away). True: it came onto the bar or left it.
     pub fn hover(&mut self, t: Option<Track>, p: Option<Pt>) -> bool {
         let over = self.grab.is_some() || t.zip(p).is_some_and(|(t, p)| t.zone.contains(p));
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.grow.get_or_insert_with(|| Grow::new(now)).turn(over, self.grab.is_some(), now)
     }
 
@@ -216,11 +216,11 @@ impl PaneBar {
     }
 
     pub fn grown(&self) -> Grown {
-        self.grow.map_or(Grown::default(), |g| g.grown(Instant::now()))
+        self.grow.map_or(Grown::default(), |g| g.grown(crate::beat::now()))
     }
 
     pub fn moving(&self) -> bool {
-        self.grow.is_some_and(|g| g.moving(Instant::now()))
+        self.grow.is_some_and(|g| g.moving(crate::beat::now()))
     }
 }
 
@@ -276,7 +276,7 @@ impl App {
             let _ = SetFocus(Some(self.hwnd));
             SetCapture(self.hwnd);
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.bar_grow(bar).turn(true, true, now);
         if let Some(way) = t.arrow_at(p) {
             self.drag = Drag::Bar { bar, grab: 0.0, step: way, at: p };
@@ -342,7 +342,7 @@ impl App {
 
     fn bar_grow(&mut self, bar: Bar) -> &mut Grow {
         let i = self.bars.0.iter().position(|b| b.0 == bar).unwrap_or_else(|| {
-            self.bars.0.push((bar, Grow::new(Instant::now())));
+            self.bars.0.push((bar, Grow::new(crate::beat::now())));
             self.bars.0.len() - 1
         });
         &mut self.bars.0[i].1
@@ -354,7 +354,7 @@ impl App {
             Drag::Bar { bar, .. } => Some(bar),
             _ => p.and_then(|p| self.bar_at(p)),
         };
-        let now = Instant::now();
+        let now = crate::beat::now();
         let mut turned = at.is_some_and(|bar| self.bar_grow(bar).turn(true, false, now));
         for (_, g) in self.bars.0.iter_mut().filter(|b| Some(b.0) != at) {
             turned |= g.turn(false, false, now);
@@ -367,17 +367,17 @@ impl App {
     }
 
     pub fn bars_animating(&self) -> bool {
-        let now = Instant::now();
+        let now = crate::beat::now();
         self.bars.0.iter().any(|b| b.1.moving(now))
     }
 
     /// How far a scroll bar is on its way (0 thin, 1 grown): something to draw again when it changes.
     pub(crate) fn bar_hot(&self, bar: Bar) -> f32 {
-        self.bars.0.iter().find(|b| b.0 == bar).map_or(0.0, |b| b.1.phase(Instant::now()))
+        self.bars.0.iter().find(|b| b.0 == bar).map_or(0.0, |b| b.1.phase(crate::beat::now()))
     }
 
     pub(crate) fn bar_grown(&self, bar: Bar) -> Grown {
-        self.bars.0.iter().find(|b| b.0 == bar).map_or(Grown::default(), |b| b.1.grown(Instant::now()))
+        self.bars.0.iter().find(|b| b.0 == bar).map_or(Grown::default(), |b| b.1.grown(crate::beat::now()))
     }
 
     /// The bar `t`, over what is written in `c`, at `a`, `dy` below where it is laid out.

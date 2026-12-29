@@ -463,7 +463,7 @@ impl State {
             self.asked.get_mut().clear();
         }
         if !self.ending && self.unused.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
-            self.unused = Some(Instant::now());
+            self.unused = Some(crate::beat::now());
             let (writer, dir) = (self.writer.get_or_insert_default().clone(), dir.to_path_buf());
             std::thread::spawn(move || {
                 let _writes = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -1016,7 +1016,7 @@ impl History {
             }
             (Keep::Session, _) => {
                 self.items.iter_mut().for_each(|i| Self::put(&self.store, i));
-                self.dirty = Some(Instant::now());
+                self.dirty = Some(crate::beat::now());
             }
             _ => {}
         }

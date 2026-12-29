@@ -199,7 +199,7 @@ impl App {
         if old == next {
             return;
         }
-        let now = Instant::now();
+        let now = crate::beat::now();
         let leaving = old.filter(|(id, _)| next.is_none_or(|(n, _)| n != *id));
         for (id, _) in leaving.into_iter().chain(next) {
             let duration = match self.widget_by_id(id).filter(|w| self.moves(w)) {
@@ -252,7 +252,7 @@ impl App {
     /// It is let go.
     pub(super) fn widget_let_go(&mut self) {
         if let Some(d) = self.wid.down.as_mut().filter(|d| d.until.is_none()) {
-            d.until = Some(Instant::now());
+            d.until = Some(crate::beat::now());
             let id = d.id;
             self.anim_start(id, "down", crate::pace::LARGE + crate::pace::QUICK);
         }

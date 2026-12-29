@@ -43,6 +43,10 @@ def paint(out):
     for _ in range(90):
         x, y, r = rng.integers(0, W_ + 400), rng.integers(0, H_), rng.integers(3, 40)
         d.ellipse((x - r, y - r, x + r, y + r), fill=(255, int(rng.integers(110, 256)), int(rng.integers(0, 190))))
+    # (Big ones where the edges of the smaller box are, whatever part of the picture shows.)
+    for x in range(-20, W_ + 400, 95):
+        for y, c in ((590, (255, 140, 20)), (690, (255, 214, 90)), (780, (230, 60, 30))):
+            d.ellipse((x - 26, y - 26, x + 26, y + 26), fill=c)
     h = u.CreateWindowExW(0, "MovingWallpaper", "wallpaper", ct.c_ulong(0x80000000 | 0x10000000 | 0x02000000), 80, 60, W_, H_, None, None, None, None)
     dc = ct.c_void_p(u.GetDC(ct.c_void_p(h)))
     mem = ct.c_void_p(g.CreateCompatibleDC(dc))
@@ -58,7 +62,8 @@ def paint(out):
     while Path(out).exists():
         while u.PeekMessageW(ct.byref(msg), None, 0, 0, 1):
             u.DispatchMessageW(ct.byref(msg))
-        n += 0 if still.exists() else 1
+        # (Standing still, always at the same place.)
+        n = 37 if still.exists() else n + 1
         g.BitBlt(dc, 0, 0, W_, H_, mem, abs(n % 400 - 200) * 2, 0, 0x00CC0020)
         g.GdiFlush()
         time.sleep(max(0.001, 1 / 30 - (time.perf_counter() - t0)))
@@ -140,7 +145,8 @@ def main():
     out = Path(tempfile.gettempdir()) / f"deskboxes-moving-frames-{os.getpid()}.txt"
     plain = {"box_color": None}
     boxes = [box(1, 12, 8, 440, 300, ("Work", {"box_color": GREEN}), ("Games", plain), clear=0.0), box(2, 470, 8, 640, 420, ("Media", plain)),
-             box(3, 1130, 8, 440, 300, ("Pink", plain), color=PINK), box(4, 12, 540, 312, 244, ("New box", plain), ("New box", {"box_color": GREEN}))]
+             box(3, 1130, 8, 440, 300, ("Pink", plain), color=PINK), box(4, 12, 540, 312, 244, ("New box", plain), ("New box", {"settings": {"style": {"material": "Mica", "color": GREEN, "opacity": 0.22, "blur": 18.0}}}))]
+    boxes.append({**box(6, 700, 820, 440, 170, ("Blends", plain)), "blend": "on", "rolled_up": True})
     ws = [W.widget(5, 1130, 330, "l", "calendar", material="liquid", style="glass"), W.widget(6, 12, 330, "m", "weather", material="liquid", style="glass"), W.widget(7, 770, 450, "l", "clipboard", material="liquid", style="glass"),
           W.widget(8, 400, 450, "l", "notes", material="liquid", style="glass", text="Milk"), W.widget(9, 1130, 690, "m", "clock", material="liquid", style="glass")]
     a = Moving(boxes, ws, {"DBX_FRAME_TIMES": str(out)})
@@ -219,6 +225,58 @@ def main():
                 one_color(a.film(0.4, (0, 0, 470, 320)))
             a.still(False)
 
+        def two_tabs():
+            """The tabs of the smaller box, one with a color and a clearness of its own, over bright lights: once the
+            color is there, so is the edge."""
+            nonlocal bad
+            there, back = lambda: a.click(176, 560), lambda: a.click(72, 560)
+            area = (12, 540, 324, 784)
+            filmed("Two tabs", there, area, back)
+            a.still(True)
+            for i in range(8):
+                (back if i % 2 else there)()
+                film = a.film(0.62, area)
+                q = [(t, np.asarray(p).astype(int)) for t, p in film]
+                last = q[-1][1]
+                ring = np.ones(last.shape[:2], bool)
+                ring[20:-20, 20:-20] = False
+                ring[:44] = False   # (The tabs.)
+                # (Then only softly to what the wallpaper is now: no step that can be seen.)
+                late = [(t2, np.percentile(np.abs(p - o)[ring].max(axis=1), 98), o, p) for (_, o), (t2, p) in zip(q, q[1:]) if t2 > 0.24]
+                at, much, o, p = max(late, key=lambda x: x[1])
+                ok = much <= 20 and np.percentile(np.abs(q[-2][1] - last)[ring].max(axis=1), 98) <= 3
+                bad += not ok
+                if not ok:
+                    Image.fromarray(np.hstack([o, p]).astype("uint8")).save(W.OUT / "moving-worst.png")
+                print(f"  {'ok  ' if ok else 'BAD '} once the color is there the edge goes in steps of at most {much:.0f} of 255 (after {at * 1000:.0f} ms)")
+            a.still(False)
+
+        def select():
+            """A selection drawn in the smaller box, kept in its round corners."""
+            a.mouse(0x200, 300, 600), a.mouse(0x201, 300, 600, 1)
+            film = []
+            for i in range(14):
+                a.mouse(0x200, 300 - i * 22, 600 + i * 14, 1)
+                film += a.film(0.02, (0, 530, 340, 800))
+            time.sleep(0.3)
+            film += a.film(0.02, (0, 530, 340, 800))
+            a.mouse(0x202, 14, 782)
+            strip("select", film, 8)
+
+        def naming():
+            """A new tab, being named."""
+            a.click(248, 560)
+            time.sleep(0.5)
+            a.shot().crop((0, 530, 340, 600)).resize((1020, 210)).save(W.OUT / "moving-naming.png")
+            W.u.PostMessageW(a.hwnd, 0x100, 0x1B, 0)
+            time.sleep(0.4)
+
+        def blend():
+            """A rolled-up box that blends into the wallpaper, opened by pointing at it, and closed again."""
+            area = (680, 800, 1160, 1000)
+            strip("blend", step("Out of the wallpaper", lambda: a.mouse(0x200, 760, 836), 0.7, area), 16, 4)
+            strip("blend-back", step("and back into it", lambda: a.mouse(0x200, 1300, 940), 0.7, area), 16, 4)
+
         def hover(name, x, y, area):
             a.mouse(0x200, 780, 800)
             time.sleep(0.5)
@@ -226,6 +284,10 @@ def main():
 
         parts = {
             "tab": tabs,
+            "two": two_tabs,
+            "select": select,
+            "naming": naming,
+            "blend": blend,
             "hover": lambda: (hover("the-month", 1196, 352, (1125, 325, 1480, 400)), hover("a-button", 1090, 28, (930, 0, 1120, 70))),
             "turned": lambda: (a.click(330, 26), time.sleep(0.06), strip("turned", step("Another tab, turned round", lambda: a.click(110, 26), 0.35, (0, 0, 470, 60)), 12, 2)),
             "roll": lambda: filmed("Rolling up", lambda: a.double(800, 26), (440, 0, 1130, 450), lambda: a.double(800, 26)),
