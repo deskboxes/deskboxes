@@ -191,8 +191,10 @@ impl App {
         };
         let paper = if look.light { rgba(250, 248, 253, 1.0) } else { rgba(14, 14, 21, 1.0) };
         let tone = if look.light && look.glass { 0.87 } else if look.light { 0.68 } else { 0.46 };
-        let top = mix(look.tint, mix(p.accent, paper, tone), strength);
-        let bottom = mix(look.tint, mix(p.base, paper, 0.88), strength);
+        // (The light look of Glass is on white, not on the shade the wallpaper gives other glass.)
+        let ground = if look.light && look.glass { paper } else { look.tint };
+        let top = mix(ground, mix(p.accent, paper, tone), strength);
+        let bottom = mix(ground, mix(p.base, paper, 0.88), strength);
         let colors = Paint::linear(at.x, at.y, at.right(), at.bottom(), &[(0.0, top), (1.0, bottom)]);
         dc.fill(Shape::Rect(rf(at)), colors)?;
         if mode == Backdrop::Cover {
