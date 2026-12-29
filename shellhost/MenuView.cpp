@@ -12,6 +12,10 @@
 #include "MenuOpacity.h"
 #include "MenuGlass.h"
 #include "MenuSymbols.h"
+#include <winrt/Microsoft.UI.Xaml.Shapes.h>
+#include <winrt/Microsoft.UI.Text.h>
+#include <dwrite.h>
+#pragma comment(lib, "dwrite.lib")
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Microsoft.UI.Xaml.Automation.h>
@@ -689,34 +693,13 @@ namespace dbx
         for (int i = 0, n = mux::Media::VisualTreeHelper::GetChildrenCount(o); i < n; i++) LogTree(mux::Media::VisualTreeHelper::GetChild(o, i), depth + 1);
     }
 
-    // A row as a Mac has it: marked over its whole height, 5 in from the menu's edges, its icon and its text closer
-    // to the edge and to each other, its shortcut at the right.
-    static void FitGlassRow(mux::DependencyObject const& o, bool bare = false)
-    {
-        auto e = o.try_as<mux::FrameworkElement>();
-        if (!e) return;
-        auto name = e.Name();
-        auto aside = [&](float x) { e.Translation({ x, 0, 0 }); };
-        if (name == L"AppBarButtonInnerBorder" || (name == L"LayoutRoot" && o.try_as<muxc::Grid>())) e.Margin(mux::ThicknessHelper::FromLengths(2, 0, 2, 0));
-        // (A section with no icon in it begins where the others have theirs.)
-        // (With no icons at all WinUI leaves no room for them: a check mark's, if one has that.)
-        else if (name == L"OverflowTextLabel") aside(g_look.icons ? (bare ? -29.0f : -7.0f) : e.Margin().Left > 20 ? -7.0f : float(9 - e.Margin().Left));
-        else if (name == L"KeyboardAcceleratorTextLabel" || name == L"KeyboardAcceleratorTextBlock")
-        {
-            e.HorizontalAlignment(mux::HorizontalAlignment::Right);
-            if (auto t = o.try_as<muxc::TextBlock>()) t.TextAlignment(mux::TextAlignment::Right);
-        }
-    }
-
     // An entry's text at the size asked for, centered in the height asked for (its template's
     // label has padding for Windows' 32 px rows).
     static void FitLabels(mux::FrameworkElement const& entry)
     {
         auto& L = g_look;
-        const bool bare = !!entry.Tag();
         WalkTree(entry, [&](mux::DependencyObject const& o)
         {
-            if (L.glass.any) FitGlassRow(o, bare);
             auto tb = o.try_as<muxc::TextBlock>();
             if (!tb) return;
             auto name = tb.Name();
@@ -727,7 +710,7 @@ namespace dbx
             }
             else if (name == L"KeyboardAcceleratorTextLabel" || name == L"KeyboardAcceleratorTextBlock")
             {
-                if (L.fontSize > 0) tb.FontSize((std::max)(9.0, L.fontSize - (L.glass.any ? 1.0 : 2.0)));
+                if (L.fontSize > 0) tb.FontSize((std::max)(9.0, L.fontSize - 2.0));
             }
         });
     }
@@ -780,7 +763,6 @@ namespace dbx
             {
                 auto c = s.template as<mux::DependencyObject>();
                 if (mux::Media::VisualTreeHelper::GetChildrenCount(c) < 1) return;
-                if (g_look.glass.any) WalkTree(c, [](mux::DependencyObject const& o) { FitGlassRow(o); });
                 LogTree(c);
                 auto root = mux::Media::VisualTreeHelper::GetChild(c, 0).try_as<muxc::Panel>();
                 if (!root || root.BackgroundTransition()) return;
@@ -827,7 +809,6 @@ namespace dbx
         if (auto sep = it.try_as<muxc::MenuFlyoutSeparator>())
         {
             if (auto b = L.Of(L"separator")) sep.Background(b);
-            if (L.glass.any) sep.Padding(mux::ThicknessHelper::FromLengths(13, 5, 13, 5));
             return;
         }
         PutItemBrushes(it.Resources(), !!it.try_as<muxc::RadioMenuFlyoutItem>());
@@ -847,7 +828,7 @@ namespace dbx
         it.Padding(mux::ThicknessHelper::FromLengths(11, 0, 11, 0));
         // Its template puts its own padding back (4 above, 5 below) as it opens, and cuts off what a low row has no
         // room for then: the tails of g and p. A line no higher than that room is not cut.
-        if (const double left = ListItemHeight() - (L.glass.any ? 9.0 : 13.0); left < 19.0)
+        if (const double left = ListItemHeight() - 13.0; left < 19.0)
             it.Loaded([left](auto&& s, auto&&)
             {
                 Guarded(L"menu look: a low submenu entry", [&]
@@ -1156,17 +1137,23 @@ namespace dbx
     // what the entry picks).
     static bool WantIcon(const MenuEntry& e, bool inRow)
     {
-        // (On glass there is none for what a Mac shows without: what opens an item, one of several choices, and what leads to
-        // more of the menu itself.)
+        // (On glass only what is handed on or printed has one, until icons are turned on. Never one of several choices,
+        // nor what leads to more of the menu itself.)
         if (g_look.glass.any)
+        {
+            if (e.color.size() == 7) return true;
             for (auto id : { L"openas", L"Windows.ExtensionsFlyout", L"Windows.CustomizeMenu" })
-                if (e.radio || e.checkable || _wcsicmp(e.id.c_str(), id) == 0) return e.color.size() == 7;
+                if (e.radio || e.checkable || _wcsicmp(e.id.c_str(), id) == 0) return false;
+            return g_look.icons || _wcsicmp(e.id.c_str(), L"Windows.ModernShare") == 0 || _wcsicmp(e.id.c_str(), L"print") == 0;
+        }
         return inRow || g_look.icons || e.color.size() == 7;
     }
 
     // ---- view state --------------------------------------------------------------------
+    struct GlassMenu;
     struct View
     {
+        std::shared_ptr<GlassMenu> glass;  // the menu of the design Glass
         std::shared_ptr<BuiltMenu> m;
         mux::Window window{ nullptr };
         HWND hwnd = nullptr;
@@ -1207,6 +1194,7 @@ namespace dbx
     // A menu that never opened (its flyout failed to show, or ShowAt threw): without this its
     // `done` never came, the host thought a menu was still open and parked every later "show"
     // until the process was replaced (menus dead after turning Deskboxes off and on; 2026-11-23).
+    static void DropGlass(View& v);
     static void AbortView(std::shared_ptr<View> const& v, const wchar_t* why)
     {
         if (!v || v->aborted || v->opened) return;
@@ -1215,7 +1203,7 @@ namespace dbx
         WatchDismiss(false);
         auto done = v->ev.done;
         v->ev = {};
-        Guarded(L"menu view: hiding it", [&] { if (v->openCheck) v->openCheck.Stop(); if (v->flyout) v->flyout.Hide(); });
+        Guarded(L"menu view: hiding it", [&] { if (v->openCheck) v->openCheck.Stop(); if (v->glass) DropGlass(*v); else if (v->flyout) v->flyout.Hide(); });
         Guarded(L"menu view: closing it", [&] { if (v->window) v->window.Close(); });
         v->flyout = nullptr;
         v->window = nullptr;
@@ -1242,9 +1230,11 @@ namespace dbx
     // Close the flyout, and see that it does: with a submenu closing at the same time, or its
     // closing animation held up, its Closed did not always come, and what was picked was not done
     // until it was clicked again (a slower PC needed two or three clicks; 2026-11-28).
+    static void CloseGlass(std::shared_ptr<View> const& v);
     static void CloseView(std::shared_ptr<View> const& v)
     {
         if (!v || v->closed || v->aborted || !v->flyout) return;
+        if (v->glass) { CloseGlass(v); return; }
         if (v->quick)
             try { v->flyout.AreOpenCloseAnimationsEnabled(false); } catch (winrt::hresult_error const&) {}
         try { v->flyout.Hide(); } catch (winrt::hresult_error const&) {}
@@ -1784,6 +1774,137 @@ namespace dbx
         return b;
     }
 
+#include "GlassMenu.h"
+
+    static std::function<muxc::IconElement()> IconMaker(const MenuEntry& e, const std::wstring* item = nullptr)
+    {
+        auto v = g_view;
+        if (!v || !WantIcon(e, false)) return nullptr;
+        return [&e, px = v->iconPx, item] { return IconFor(e, px, item); };
+    }
+
+    static std::vector<GlassRow> GlassRows(std::vector<MenuEntry>& entries)
+    {
+        auto v = g_view;
+        std::vector<GlassRow> rows;
+        if (!v) return rows;
+        std::vector<MenuEntry*> order;
+        for (auto& c : entries) order.push_back(&c);
+        AssignAccessKeys(order);
+        const bool fresh = v->newMenu && !v->newMenu->items.empty() && !entries.empty() && &entries.front() == &v->newMenu->items.front();
+        for (auto& c : entries)
+        {
+            MenuEntry* e = &c;
+            GlassRow r;
+            r.line = e->separator;
+            if (r.line) { rows.push_back(std::move(r)); continue; }
+            r.text = e->text; r.accel = e->accel; r.id = e->id; r.key = KeyOf(e);
+            r.enabled = !e->disabled; r.checked = (e->checkable || e->radio) && e->checked; r.sub = e->hasSubmenu; r.e = e;
+            r.icon = IconMaker(*e);
+            if (fresh) r.act = [e, owner = ClassicOwner()] { if (auto vv = g_view) Choose(L"new", [vv, e, owner] { InvokeNewMenu(*vv->newMenu, *e, owner); }); };
+            else if (!r.sub) r.act = [e] { Invoke(e); };
+            rows.push_back(std::move(r));
+        }
+        return rows;
+    }
+
+    // What a submenu holds, as `FillSubmenu` fills Windows' one.
+    static std::vector<GlassRow> GlassSub(MenuEntry* e)
+    {
+        auto v = g_view;
+        if (!v || !v->m || !e) return {};
+        auto& m = *v->m;
+        if (VerbIn(GetPolicy().alwaysSubmenu, e->id) && _wcsicmp(e->id.c_str(), L"openas") == 0)
+        {
+            std::vector<GlassRow> rows;
+            v->openWith = OpenWithHandlers(m);
+            std::stable_sort(v->openWith.begin(), v->openWith.end(), [](const OpenWithEntry& x, const OpenWithEntry& y)
+            {
+                return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE, x.name.c_str(), -1, y.name.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
+            });
+            auto mp = v->m;
+            HWND owner = ClassicOwner();
+            for (auto& h : v->openWith)
+            {
+                GlassRow r;
+                r.text = h.name;
+                // (Apps are known by their icons: these always have them.)
+                r.icon = [ref = h.iconRef, px = v->iconPx] { MenuEntry app; app.iconRef = ref; return IconFor(app, px); };
+                r.act = [hp = h.handler.get(), mp] { Choose(L"openwith", [hp, mp] { InvokeOpenWith(*mp, hp); }); };
+                rows.push_back(std::move(r));
+            }
+            auto line = [&] { if (!rows.empty() && !rows.back().line) { GlassRow l; l.line = true; rows.push_back(std::move(l)); } };
+            auto labeled = [&](const wchar_t* key, std::function<void()> act)
+            {
+                GlassRow r;
+                r.text = StripMnemonic(PolicyString(key, L""), &r.key);
+                r.act = std::move(act);
+                rows.push_back(std::move(r));
+            };
+            line();
+            const wchar_t* ext = m.req.items.empty() ? L"" : PathFindExtensionW(m.req.items.front().c_str());
+            if (!StoreOpenWithDisabled() && ext && *ext)
+            {
+                std::wstring uri = PolicyRaw(L"openWithStoreUri");
+                if (auto at = uri.find(L"{ext}"); at != std::wstring::npos) uri.replace(at, 5, ext + 1);
+                labeled(L"openWithStore", [uri] { Choose(L"openwithstore", [uri] { LaunchUri(uri); }); });
+            }
+            labeled(L"chooseAnotherApp", [mp, owner] { Choose(L"openas", [mp, owner] { InvokeClassicVerb(*mp, L"openas", owner, mp->req.pt); }); });
+            return rows;
+        }
+        if (!m.req.background && _wcsicmp(e->id.c_str(), L"New") == 0 && e->source == Source::Classic)
+        {
+            v->newMenu = BuildNewMenu(m.siteFolder.get(), v->hwnd);
+            DropSeparators(v->newMenu->items);
+            return GlassRows(v->newMenu->items);
+        }
+        if (e->children.empty())
+            switch (e->source)
+            {
+            case Source::Classic: LoadClassicSubmenu(m, *e); break;
+            case Source::Packaged:
+            case Source::CommandStore: LoadChildren(*e, m.items.get(), m.siteFolder.get()); break;
+            default: break;
+            }
+        if (_wcsicmp(e->id.c_str(), L"New") == 0) DropSeparators(e->children);
+        return GlassRows(e->children);
+    }
+
+    static void DropGlass(View& v)
+    {
+        if (!v.glass) return;
+        if (v.glass->wait) v.glass->wait.Stop();
+        v.glass->Drop(0);
+    }
+
+    static void CloseGlass(std::shared_ptr<View> const& v)
+    {
+        auto end = [v]
+        {
+            if (v->closed) return;
+            Guarded(L"glass menu: closing it", [&] { DropGlass(*v); });
+            if (auto f = v->finish) Guarded(L"menu view: closing it", [&] { f(*v); });
+        };
+        if (!v->chosen) end();
+        else if (!Guarded(L"glass menu: the chosen row", [&] { v->glass->Blink(end); })) end();
+    }
+
+    static void OpenGlass(std::shared_ptr<View> const& v, mux::XamlRoot const& xaml)
+    {
+        auto g = v->glass = std::make_shared<GlassMenu>();
+        g->xaml = xaml;
+        const POINT pt = v->m->req.pt;
+        MONITORINFO mi{ sizeof(mi) };
+        GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+        g->work = mi.rcWork;
+        g->scale = xaml.RasterizationScale();
+        ClientToScreen(v->hwnd, &g->origin);
+        g->Open(GlassRows(v->m->list), pt, pt, -1, false);
+        if (v->m->req.keyboard) g->Mark(0, g->Next(*g->levels[0], -1, 1), true);
+        // (The keys go to the list from the start, with nothing marked yet.)
+        else for (auto& r : g->levels[0]->rows) if (!r.line && r.enabled) { r.el.Focus(mux::FocusState::Programmatic); break; }
+    }
+
     // KeyTips (menu opened from the keyboard), as Explorer shows them: row and list together.
     // The list lives in the CommandBar's overflow presenter, a separate popup; KeyTip display mode
     // only covers the access-key scope that holds focus (the row's popup root), so the row's root
@@ -1791,7 +1912,7 @@ namespace dbx
     // Runs after the popups are in the tree (XamlRoot is null while Opened is raised).
     static void ShowKeyTips(View& v)
     {
-        if (v.closed || !v.flyout) return;
+        if (v.closed || !v.flyout || v.glass) return;
         mux::DependencyObject rowRoot{ nullptr };
         auto primary = v.flyout.PrimaryCommands();
         auto secondary = v.flyout.SecondaryCommands();
@@ -1808,6 +1929,7 @@ namespace dbx
 
     static bool FinishMenuLayout(View& v)
     {
+        if (v.glass) return true;
         auto primary = v.flyout.PrimaryCommands();
         if (!v.bar)
         {
@@ -1865,7 +1987,7 @@ namespace dbx
 
         double list = 6.0 + 2.0 * (std::max)(0.0, g_look.padding) + 2.0 * (g_look.border < 0 ? 1.0 : g_look.border);
         const double item = ListItemHeight();
-        for (auto const& e : menu.list) list += e.separator ? (g_look.glass.any ? 11.0 : 9.0) : item;
+        for (auto const& e : menu.list) list += e.separator ? 9.0 : item;
         long height = (long)std::ceil((row + list) * scale);
         long above = anchor.y - top, below = bottom - anchor.y;
         v.up = below < height && (above >= height || above > below);
@@ -1906,7 +2028,6 @@ namespace dbx
     {
         muxc::AppBarSeparator sep;
         if (auto b = g_look.Of(L"separator")) Guarded(L"menu look: a divider", [&] { sep.Foreground(b); });
-        if (g_look.glass.any) sep.Margin(mux::ThicknessHelper::FromLengths(9, 1, 9, 1));
         return sep;
     }
 
@@ -1922,11 +2043,11 @@ namespace dbx
                 { L"open", 0 }, { L"openas", 0 }, { L"explore", 0 }, { L"opennewwindow", 0 }, { L"opennewtab", 0 }, { L"dbx.opennewtab", 0 }, { L"edit", 0 }, { L"runas", 0 }, { L"opencontaining", 0 },
                 { L"delete", 1 },
                 { L"properties", 2 }, { L"rename", 2 }, { L"windows.compressto", 2 }, { L"copyaspath", 2 }, { L"pintohome", 2 }, { L"pintohomefile", 2 }, { L"unpinfromhome", 2 }, { L"pintostartscreen", 2 }, { L"unpinfromstartscreen", 2 },
-                { L"cut", 3 }, { L"copy", 3 }, { L"paste", 3 }, { L"windows.modernshare", 3 }, { L"sendto", 3 } };
+                { L"cut", 3 }, { L"copy", 3 }, { L"paste", 3 }, { L"sendto", 3 }, { L"windows.modernshare", 4 } };
             auto it = known.find(Lower(e.id));
             return e.isDefault ? 0 : it == known.end() ? -1 : it->second;
         };
-        std::vector<MenuEntry> part[5];
+        std::vector<MenuEntry> part[5]; // (The last: sharing it, whose icon needs a section of its own.)
         std::vector<std::vector<MenuEntry>> rest(1);
         for (auto* from : { &m.list, &m.row })
             for (auto& e : *from)
@@ -1956,7 +2077,7 @@ namespace dbx
             if (!m.list.empty()) { MenuEntry line; line.separator = true; m.list.push_back(std::move(line)); }
             for (auto& e : v) m.list.push_back(std::move(e));
         };
-        for (int i = 0; i < 4; i++) add(part[i]);
+        for (auto& v : part) add(v);
         for (auto& v : rest) add(v);
     }
 
@@ -2000,7 +2121,8 @@ namespace dbx
         aw.MoveAndResize({ pt.x, pt.y, 1, 1 });
         v->msWindow = NowMs() - t0;
 
-        // The flyout.
+        // The flyout. (Of Glass, whose menu is its own, only something to ask whether there is one.)
+        const bool glass = g_look.glass.any;
         v->flyout = muxc::CommandBarFlyout();
         if (NowMs() < g_quickUntil)
         {
@@ -2030,29 +2152,18 @@ namespace dbx
             if (v->flyout.PrimaryCommands().Size()) v->flyout.PrimaryCommands().Append(LookSeparator());
             v->flyout.PrimaryCommands().Append(MakeButton(&e, true));
         }
-        for (size_t i = 0, section = 0; i < menu->list.size(); i++)
-        {
-            auto& e = menu->list[i];
-            if (e.separator) { v->flyout.SecondaryCommands().Append(LookSeparator()); section = v->flyout.SecondaryCommands().Size(); continue; }
-            auto b = MakeButton(&e, false);
-            v->flyout.SecondaryCommands().Append(b);
-            // (On glass a section where nothing has an icon begins further left: told by its tag, `FitLabels`.)
-            const bool last = i + 1 == menu->list.size() || menu->list[i + 1].separator;
-            if (!g_look.glass.any || !last) continue;
-            auto all = v->flyout.SecondaryCommands();
-            bool bare = true;
-            for (uint32_t k = (uint32_t)section; k < all.Size(); k++)
-                if (auto x = all.GetAt(k).try_as<muxc::AppBarButton>(); x && x.Icon()) bare = false;
-            if (bare)
-                for (uint32_t k = (uint32_t)section; k < all.Size(); k++)
-                    if (auto x = all.GetAt(k).try_as<muxc::AppBarButton>()) x.Tag(winrt::box_value(L"bare"));
-        }
+        if (!glass)
+            for (auto& e : menu->list)
+            {
+                if (e.separator) v->flyout.SecondaryCommands().Append(LookSeparator());
+                else v->flyout.SecondaryCommands().Append(MakeButton(&e, false));
+            }
         v->msCommands = NowMs() - t0 - v->msWindow;
         // Handlers hold the view weakly: the view holds the flyout and the window, and a strong
         // capture kept every closed menu alive with its XAML tree and shell handlers (the host
         // grew by tens of MB per menu; 2026-11-19).
         std::weak_ptr<View> wv = v;
-        v->flyout.Opened([wv, t0, restoreClose](auto&&, auto&&)
+        auto opened = [wv, t0, restoreClose]
         {
             auto v = wv.lock();
             if (!v || v->aborted) return;
@@ -2096,7 +2207,8 @@ namespace dbx
             FinishMenuLayoutSoon(v);
             if (v->m->req.keyboard)
                 v->window.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [v] { ShowKeyTips(*v); });
-        });
+        };
+        if (!glass) v->flyout.Opened([opened](auto&&, auto&&) { opened(); });
         v->finish = [wv](View&)
         {
             auto v = wv.lock();
@@ -2133,6 +2245,7 @@ namespace dbx
                     }
                 }
                 catch (winrt::hresult_error const&) {}
+                v->glass = nullptr;
                 v->flyout = nullptr;
                 v->window = nullptr;
                 v->bar = nullptr;
@@ -2176,12 +2289,18 @@ namespace dbx
         // Show once the root is in the live tree (it has a XamlRoot then); Window.Activated can
         // arrive earlier and ShowAt fails with "This element does not have a XamlRoot".
         bool shown = false;
-        root.Loaded([wv, shown, anchor, place](auto&&, auto&&) mutable
+        root.Loaded([wv, shown, anchor, place, glass, opened](auto&&, auto&&) mutable
         {
             auto v = wv.lock();
             if (shown || !v || v->aborted || (v->ev.cancelled && v->ev.cancelled())) return;
             shown = true;
             v->msLoaded = NowMs() - v->t0;
+            if (glass)
+            {
+                if (Guarded(L"glass menu: opening it", [&] { OpenGlass(v, anchor.XamlRoot()); })) opened();
+                else AbortView(v, L"the glass menu could not be made");
+                return;
+            }
             mux::Controls::Primitives::FlyoutShowOptions o;
             o.Placement(place);
             o.Position(winrt::Windows::Foundation::Point{ 0, 0 });

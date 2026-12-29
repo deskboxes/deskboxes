@@ -52,6 +52,8 @@ pub struct MenuLook {
     pub shadow: bool,
     /// Icons beside the entries.
     pub icons: bool,
+    /// The same for the design Glass, whose entries have none until they are asked for.
+    pub glass_icons: bool,
     /// The accent in Windows' own menu icons (the blue plus of New): "" follows the accent
     /// (the palette's, else Windows' accent color), "windows" keeps Windows' blue, "#RRGGBB".
     pub icon_accent: String,
@@ -93,7 +95,7 @@ pub struct Design {
 /// In the order Settings shows them. "windows" is the menu as Windows draws its own.
 pub const DESIGNS: &[Design] = &[
     Design { id: "windows", radius: 8.0, item_radius: 4.0, border: 1.0, item_height: 32.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true, glass: false },
-    Design { id: "liquid", radius: 12.0, item_radius: 7.0, border: 1.0, item_height: 24.0, padding: 2.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true, glass: true },
+    Design { id: "liquid", radius: 13.0, item_radius: 8.0, border: 1.0, item_height: 24.0, padding: 4.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true, glass: true },
     Design { id: "square", radius: 0.0, item_radius: 0.0, border: 1.0, item_height: 30.0, padding: 0.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true, glass: false },
     Design { id: "rounded", radius: 14.0, item_radius: 8.0, border: 1.0, item_height: 34.0, padding: 4.0, font_size: 14.0, opacity: 0.9, blur: true, shadow: true, glass: false },
     Design { id: "compact", radius: 6.0, item_radius: 3.0, border: 1.0, item_height: 26.0, padding: 0.0, font_size: 13.0, opacity: 0.9, blur: true, shadow: true, glass: false },
@@ -291,6 +293,7 @@ impl Default for MenuLook {
             instant_open: true,
             shadow: true,
             icons: true,
+            glass_icons: false,
             icon_accent: String::new(),
         };
         l.set_design(&DESIGNS[0]);
@@ -415,6 +418,11 @@ impl MenuLook {
             .map(|d| d.id)
     }
 
+    /// Whether entries have icons in the design there is.
+    pub fn shows_icons(&self) -> bool {
+        if self.glass() { self.glass_icons } else { self.icons }
+    }
+
     /// A design preset's shape (the font and the icons stay as they are).
     pub fn set_design(&mut self, d: &Design) {
         self.radius = d.radius;
@@ -529,7 +537,7 @@ impl MenuLook {
         if !self.shadow {
             o.insert("shadow".into(), json!(false));
         }
-        if !self.icons {
+        if !self.shows_icons() {
             o.insert("icons".into(), json!(false));
         }
         // (Nothing: the host gives the icons Windows' accent color.)
@@ -616,7 +624,7 @@ impl MenuLook {
             "colors": self.colors,
             "radius": n(self.radius), "itemRadius": n(self.item_radius), "borderW": n(self.border), "itemHeight": n(self.item_height),
             "padding": n(self.padding), "font": self.font, "fontSize": n(self.font_size), "opacity": n(self.opacity),
-            "blur": self.blur, "glass": self.glass, "clear": n(self.clear), "clearDef": 0.5, "shadow": self.shadow, "instantOpen": self.instant_open, "icons": self.icons, "iconAccent": self.icon_accent,
+            "blur": self.blur, "glass": self.glass, "clear": n(self.clear), "clearDef": 0.5, "shadow": self.shadow, "instantOpen": self.instant_open, "icons": self.shows_icons(), "iconAccent": self.icon_accent,
             "design": self.design().unwrap_or(""),
             "colorPreset": if self.colors.is_empty() { self.palette.as_str() } else { "" },
             "resolved": self.menu_colors(dark),
@@ -659,6 +667,7 @@ impl MenuLook {
             "clear" => self.clear = num(0.5, 0.0, 1.0),
             "instantOpen" => self.instant_open = val.as_bool().unwrap_or(true),
             "shadow" => self.shadow = val.as_bool().unwrap_or(true),
+            "icons" if self.glass() => self.glass_icons = val.as_bool().unwrap_or(false),
             "icons" => self.icons = val.as_bool().unwrap_or(true),
             "iconAccent" => {
                 let a = val.as_str().unwrap_or("");
@@ -758,7 +767,7 @@ mod tests {
                     for flags in 0..16 {
                         look.blur = flags & 1 != 0;
                         look.shadow = flags & 2 != 0;
-                        look.icons = flags & 4 != 0;
+                        (look.icons, look.glass_icons) = (flags & 4 != 0, flags & 4 != 0);
                         look.instant_open = flags & 8 != 0;
                         let resolved = look.settings_json(dark)["resolved"].clone();
                         for percent in (20..=100).step_by(5) {
@@ -768,7 +777,7 @@ mod tests {
                             assert_eq!(alpha, if look.blur { percent as f64 / 100.0 } else { 1.0 });
                             assert_eq!(wire["dark"].as_bool().unwrap_or(dark), preview["dark"]);
                             assert_eq!(wire["shadow"].as_bool().unwrap_or(true), look.shadow);
-                            assert_eq!(wire["icons"].as_bool().unwrap_or(true), look.icons);
+                            assert_eq!(wire["icons"].as_bool().unwrap_or(true), look.shows_icons());
                             assert_eq!(wire["instantOpen"].as_bool().unwrap_or(true), look.instant_open);
                             assert_eq!(wire["glass"].is_object(), d.glass && look.blur);
                             assert_eq!(wire["radius"].as_f64().unwrap_or(8.0), d.radius as f64);

@@ -92,6 +92,7 @@
     <ClInclude Include="Log.h" />
     <ClInclude Include="MenuModel.h" />
     <ClInclude Include="MenuGlass.h" />
+    <ClInclude Include="GlassMenu.h" />
     <ClInclude Include="MenuSymbols.h" />
     <ClInclude Include="MenuOpacity.h" />
     <ClInclude Include="MenuView.h" />
