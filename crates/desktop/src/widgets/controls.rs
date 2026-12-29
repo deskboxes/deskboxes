@@ -1235,7 +1235,7 @@ impl App {
         let Some(pct) = state.percent(slider) else { return Ok(()) };
         let at = plan.slider(slider as usize);
         if look.glass {
-            return self.glass_slider(dc, at, f32::from(pct) / 100.0, self.widget_hot(w.id, Part::Slider(slider)), self.slider_grip(w.id, slider), look);
+            return self.glass_slider(dc, at, f32::from(pct) / 100.0, self.slider_grip(w.id, slider), look);
         }
         let down = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.part == Some(Part::Slider(slider)));
         let e = if state.held == Some((w.id, slider)) { crate::app::ease_out(self.anim_t(w.id, "thumb")) } else { 1.0 };

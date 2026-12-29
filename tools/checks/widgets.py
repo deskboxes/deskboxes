@@ -467,7 +467,7 @@ def part_glass():
 
 
 def part_lens():
-    """On glass a slider's thumb is white, turns clear and larger while it is held, and its line is pulled past its end."""
+    """On glass a slider's thumb is always there, white, turns clear and larger while it is held, and its line is pulled past its end."""
     look = {"theme": "glass", "tone": "dark", "bg": "glass", "material": "liquid", "radius": "22"}
     a = App([widget(1, 24, 24, "m", "controls", **look)], env={"DBX_CONTROLS": str(controls())})
     line, y = (24 + 60, 24 + 44, 24 + 300, 24 + 69), 24 + 56
@@ -475,6 +475,7 @@ def part_lens():
     white = lambda p: int((p > 225).any(axis=1).sum())   # how high the white is: the line 4, the thumb 14
     try:
         time.sleep(1.8)
+        alone = pic()
         a.mouse(0x200, 24 + 180, y)
         time.sleep(0.5)
         rest = pic()
@@ -490,6 +491,7 @@ def part_lens():
     finally:
         a.close()
     end = lambda p: int(np.flatnonzero(p[11:14].min(axis=0) > 200)[-1])
+    assert white(alone) >= 13, f"not pointed at the thumb is {white(alone)} high"
     assert white(rest) >= 13, f"the thumb is {white(rest)} high"
     assert white(held) <= 10, f"held it is still white, {white(held)} high"
     assert end(pulled) >= end(after) + 3, f"the line ends at {end(pulled)} while it is pulled, at {end(after)} after"

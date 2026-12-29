@@ -576,9 +576,8 @@ impl App {
         })
     }
 
-    /// A slider on glass: white as far as it goes, the rest a little darker than the glass. Its thumb is there only
-    /// while it is pointed at or held. Pulled `pull` past an end, the line goes along and gets thinner.
-    pub(crate) fn glass_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, (lens, pull): (Lens, f32), look: &Look) -> r::R<()> {
+    /// A slider on glass: white as far as it goes, the rest a little darker than the glass. Pulled `pull` past an end, the line goes along and gets thinner.
+    pub(crate) fn glass_slider(&self, dc: &Dc, at: Rect, value: f32, (lens, pull): (Lens, f32), look: &Look) -> r::R<()> {
         let (from, to) = pulled_line(at, pull);
         let (cy, h, w) = (at.y + at.h / 2.0, 4.0 * (1.0 - 0.04 * pull.abs().min(8.0)), GLASS_THUMB.0);
         let x = from + (to - from) * value.clamp(0.0, 1.0);
@@ -588,13 +587,9 @@ impl App {
         if x > from + 0.5 {
             r::fill_round(dc, r::rect(from, cy - h / 2.0, (x - from).max(h), h), h / 2.0, full)?;
         }
-        let there = hot.max(lens.clear).max(lens.grown).min(1.0);
-        if there <= 0.01 {
-            return Ok(());
-        }
         // (Never past the ends of the line at rest.)
         let cx = x.clamp(from + w / 2.0, to - w / 2.0);
-        self.glass_thumb(dc, (cx, cy), GLASS_THUMB, there, lens, Some(Line { from, to, at: x, h, full, rest }), look)
+        self.glass_thumb(dc, (cx, cy), GLASS_THUMB, 1.0, lens, Some(Line { from, to, at: x, h, full, rest }), look)
     }
 
     /// WinUI's button with words on it.
