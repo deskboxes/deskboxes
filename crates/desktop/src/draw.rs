@@ -2149,29 +2149,17 @@ impl App {
             _ => None,
         };
         let lifted = matches!(self.drag, Drag::None) || matches!(self.drag, Drag::Tab { cur, .. } if self.tab_in_title(b, cur));
-        // On glass: the track, the pill in it, and that as a lens on its way from tab to tab: the names under it are
-        // drawn there (`lens`), not here.
+        // On glass: the capsule the open one is on. (While its name is typed, the field is that.)
         let pill = if glass_tabs { self.glass_pill(b, &hl.tabs) } else { None };
-        let hidden = self.privacy_opacity(self.settings.privacy.titles).1 > 0.0;
-        let lens = pill.filter(|(_, lift)| *lift > 0.005 && editing.is_none() && !hidden).filter(|_| hdr_a > 0.99);
-        if let Some((at, _)) = lens {
-            let all = Rect::new(body.x - 16.0, body.y - 16.0, body.w + 32.0, header_of(b) + 32.0);
-            let around = gfx::with_hole(fac, all, 0.0, Some((at, at.h / 2.0, at.h / 2.0, 0.0)))?;
-            dc.push_layer(r::Layer { bounds: rf(all), opacity: 1.0, mask: Some(around), fade: None })?;
-        }
-        if let Some((at, lift)) = pill {
-            self.glass_track(dc, b, light, bk, lift)?;
-            // (While its name is typed, the field is the pill.)
-            if lens.is_none() && editing != Some(b.active_tab) {
-                self.glass_rest(dc, at, light, open_color, bk)?;
-            }
+        if let Some(at) = pill.filter(|_| editing != Some(b.active_tab)) {
+            self.glass_rest(dc, at, light, open_color, bk)?;
         }
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
             if editing == Some(i) || searched_here {
                 continue;
             }
-            let active = i == b.active_tab && lens.is_none() || n == 1;
+            let active = i == b.active_tab || n == 1;
             let tc = tab_color(i);
             let hovered = pointed == Some(i);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
@@ -2282,26 +2270,6 @@ impl App {
                 }
             }
         }
-        if let Some((at, lift)) = lens {
-            dc.pop_layer();
-            // (Each name as that of the open tab, over the track: what the lens shows of them.)
-            let mut names = vec![];
-            // (One that is moved along the title covers the others.)
-            let over = held.filter(|_| lifted && hl.tabs.windows(2).any(|w| w[0].right() - w[1].x > 0.5)).map(|h| h.0);
-            for (i, t) in hl.tabs.iter().enumerate().filter(|(i, _)| over.is_none_or(|o| o == *i)).filter(|(_, t)| t.w > 12.0 && t.right() > at.x - 12.0 && t.x < at.right() + 12.0) {
-                let pad = 8.0_f32.min(t.w / 6.0);
-                names.push((self.gpu.label(&title_tf_bold, &self.tab_label(b, i), (t.w - 2.0 * pad).floor(), title_line_h, 1, true).map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?, t.x + pad));
-            }
-            let (lens, to) = self.gpu.liquid_lens(rf(at), at.h / 2.0, lift, self.scale, |dc| {
-                self.glass_track(dc, b, light, bk, lift)?;
-                self.glass_rest(dc, at, light, open_color, bk * (1.0 - lift))?;
-                for (l, x) in &names {
-                    r::draw_text(dc, l, *x, mid - r::text_height(l) / 2.0, title_c)?;
-                }
-                Ok(())
-            })?;
-            dc.bitmap(&lens, to, None, 1.0);
-        }
         if editing.is_some() {
             self.paint_title_field(dc, light)?;
         }
@@ -2317,20 +2285,6 @@ impl App {
             self.title_glyph(dc, glyph, g, glyph_color(a))?;
         }
         let lk = self.locks(b);
-        // On glass the buttons at the right are on one capsule.
-        if glass_title && bt > 0.01 && editing.is_none() {
-            let first = [self.title_lock_rect(b), Some(self.title_search_rect(b)).filter(|r| r.w > 0.0), self.title_btn_rects(b).map(|r| r[0])];
-            let last = [Some(self.title_search_rect(b)).filter(|r| r.w > 0.0), self.title_lock_rect(b), self.title_btn_rects(b).map(|r| r[1])];
-            let add = Some(hl.add).filter(|_| !lk.tabs);
-            let x = first.iter().flatten().chain(add.iter().filter(|_| n == 1)).map(|r| r.x).fold(f32::MAX, f32::min);
-            let end = last.iter().flatten().chain(add.iter().filter(|_| n == 1)).map(|r| r.right()).fold(0.0, f32::max);
-            if end > x {
-                self.glass_group(dc, Rect { x, w: end - x, ..hl.add }, light, bt)?;
-            }
-            if let Some(a) = add.filter(|_| n > 1) {
-                self.glass_group(dc, a, light, bt)?;
-            }
-        }
         // A locked box shows a lock in its title while the pointer is on it.
         if let Some(a) = self.title_lock_rect(b).filter(|_| bt > 0.01 && editing.is_none()) {
             self.title_glyph(dc, "\u{E72E}", a, button(0.6))?;
@@ -2526,7 +2480,7 @@ impl App {
         let look = crate::widgets::Look { glass, ..look };
         // (Among tabs of glass it is the pill of its own.)
         if self.box_by_id(be.id).is_some_and(|b| self.glass_tabs(b)) {
-            self.glass_rest(dc, field.inflate(-crate::glasstabs::TRACK), light, None, 1.0)?;
+            self.glass_rest(dc, field, light, None, 1.0)?;
         } else {
             self.win_text_box(dc, field, if glass { field.h / 2.0 } else { 4.0 }, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
         }

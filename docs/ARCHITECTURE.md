@@ -441,8 +441,8 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
 - **Desktop style** (`core/src/deskstyle.rs`, `desktop/src/deskstyle.rs`): each of boxes, widgets, the search field and the menus is
   glass or not. What a part looked like before is kept in `Settings.before_glass` and comes back with the usual style. A
   widget can have a style of its own (its option "theme"). In the style Glass the shared controls (`widgets/win.rs`) have
-  other shapes (`Look::glass`), and so do a box's title (`glasstabs.rs`: the open tab goes to another as a lens, drawn by
-  `Gpu::liquid_lens` over the names) and the search field (`paint_glass_sheet`: the results on one sheet with it).
+  other shapes (`Look::glass`), and so do a box's title (`glasstabs.rs`: the open tab on a soft capsule that glides to
+  another, nothing under the others) and the search field (`paint_glass_sheet`: the results on one sheet with it).
 - **Widgets in Windows' look** (`widgets/win.rs`): text sizes, colors, slider and button states from WinUI's source,
   the layout of Microsoft's guide for Windows widgets (a header 48 high, 16 at the edges, text from 44 on), icons
   from Fluent System Icons (`widgets/icons.rs`, made by `tools/art/fluent_icons.py`; filled only for what is on or

@@ -3535,13 +3535,15 @@ impl App {
         let shared = || (self.title_tf.clone(), self.title_tf_bold.clone(), self.title_line_h);
         // (WinUI's SelectorBar has larger letters than its TabView, and no heavier ones.)
         let line_tabs = b.tabs.len() > 1 && self.line_tabs(b);
-        if !line_tabs && own.title_size.is_none() && own.title_font.is_none() && own.title_weight.is_none() {
+        // (The style Glass has its own font, where that is on this PC.)
+        let glass = self.glass_title(b) && crate::widgets::gfx::glass_fonts();
+        if !line_tabs && !glass && own.title_size.is_none() && own.title_font.is_none() && own.title_weight.is_none() {
             return shared();
         }
         let look = self.look_of(b);
         let (sz, w) = (look.title_size.clamp(9.0, 24.0) + if line_tabs { 2.0 } else { 0.0 }, title_weight(&look.title_weight));
         let w = if line_tabs && w == 600 { 400 } else { w };
-        let fam = if look.title_font.is_empty() { self.font.0.clone() } else { look.title_font.clone() };
+        let fam = if !look.title_font.is_empty() { look.title_font.clone() } else if glass { "SF Pro Text".to_string() } else { self.font.0.clone() };
         let line = (sz * 1.4).ceil();
         let mut kept = self.title_fonts_own.borrow_mut();
         // (Kept for good: a layout is found by its format's address, which must not be used again.)
