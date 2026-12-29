@@ -24,6 +24,8 @@ use windows::UI::Composition::*;
 enum Prop {
     Float(f32),
     Number(u32),
+    Flag(bool),
+    Floats(Vec<f32>),
     Color([f32; 4]),
 }
 
@@ -63,6 +65,64 @@ impl Graph {
         on(material::COMP_BLEND_COLOR, on(material::COMP_BLEND_BRIGHTNESS, behind, tint(brightness)), tint(color))
     }
 
+    /// k1 a b + k2 a + k3 b + k4. (Not cut off at white: what comes next may bring it back.)
+    fn sum(&self, k: [f32; 4], a: IGraphicsEffectSource, b: IGraphicsEffectSource) -> IGraphicsEffectSource {
+        self.effect(CLSID_D2D1ArithmeticComposite, vec![Prop::Floats(k.to_vec()), Prop::Flag(false)], vec![a, b])
+    }
+
+    fn matrix(&self, rows: [[f32; 4]; 3], of: IGraphicsEffectSource) -> IGraphicsEffectSource {
+        // (Direct2D has a row for each channel that goes in, a column for each that comes out.)
+        let mut m = vec![0.0; 20];
+        for (out, r) in rows.iter().enumerate() {
+            for (from, v) in [r[0], r[1], r[2]].into_iter().enumerate() {
+                m[from * 4 + out] = v;
+            }
+            m[16 + out] = r[3];
+        }
+        m[15] = 1.0;
+        self.effect(CLSID_D2D1ColorMatrix, vec![Prop::Floats(m), Prop::Number(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0 as u32), Prop::Flag(false)], vec![of])
+    }
+
+    fn over(&self, under: IGraphicsEffectSource, top: IGraphicsEffectSource) -> IGraphicsEffectSource {
+        self.effect(CLSID_D2D1Composite, vec![Prop::Number(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32)], vec![under, top])
+    }
+
+    /// Liquid Glass, first part: what is behind (`src`), blurred as `l` has it in the middle.
+    fn liquid_blur(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<IGraphicsEffectSource> {
+        let (near, wide, [_, _, normal]) = l.blurs();
+        let sigma = if normal >= 0.995 { wide } else { near } * scale;
+        Ok(if sigma < 0.3 { src()? } else { self.blur(src()?, sigma) })
+    }
+
+    /// The second, over that (`src`): the wide blur, if there is any of it. (Of what is blurred already: as much
+    /// more as is missing.)
+    fn liquid_cloud(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<Option<IGraphicsEffectSource>> {
+        let (near, wide, [darken, lighten, normal]) = l.blurs();
+        if normal >= 0.995 || darken + lighten + normal < 0.004 {
+            return Ok(None);
+        }
+        let more = (wide * wide - near * near).max(0.0).sqrt() * scale;
+        let part = |a: f32| -> R<IGraphicsEffectSource> { Ok(self.effect(CLSID_D2D1Opacity, vec![Prop::Float(a)], vec![self.blur(src()?, more)])) };
+        let mode = if darken > lighten { D2D1_BLEND_MODE_DARKEN } else { D2D1_BLEND_MODE_LIGHTEN };
+        let fx = self.effect(CLSID_D2D1Blend, vec![Prop::Number(mode.0 as u32)], vec![src()?, part(darken.max(lighten))?]);
+        Ok(Some(if normal > 0.004 { self.over(fx, part(normal)?) } else { fx }))
+    }
+
+    /// The third: its tone, over what the others left there (`src`).
+    fn liquid_tone(&self, l: &Recipe, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<IGraphicsEffectSource> {
+        let (rows, a, b) = l.for_compositor();
+        let gray = || -> R<IGraphicsEffectSource> { Ok(self.matrix([[0.2126, 0.7152, 0.0722, 0.0]; 3], src()?)) };
+        let less = self.sum([-a, -b, 0.0, 1.0], gray()?, gray()?);
+        let toned = self.sum([1.0, 0.0, 0.0, 0.0], self.matrix(rows, src()?), less);
+        // (Its alpha went through the same: opaque again.)
+        let black = self.effect(CLSID_D2D1Flood, vec![Prop::Color([0.0, 0.0, 0.0, 1.0])], vec![]);
+        let fx = self.over(black, toned);
+        Ok(match l.tinted() {
+            Some(rows) => self.matrix(rows, fx),
+            None => fx,
+        })
+    }
+
     /// `noise`, side by side without end, faintly over `under`.
     fn noisy(&self, under: IGraphicsEffectSource, noise: IGraphicsEffectSource) -> IGraphicsEffectSource {
         let wrap = || Prop::Number(D2D1_BORDER_EDGE_MODE_WRAP.0 as u32);
@@ -97,6 +157,8 @@ impl IGraphicsEffectD2D1Interop_Impl for Effect_Impl {
         match self.props.get(i as usize).ok_or(E_BOUNDS)? {
             Prop::Float(v) => PropertyValue::CreateSingle(*v)?.cast(),
             Prop::Number(v) => PropertyValue::CreateUInt32(*v)?.cast(),
+            Prop::Flag(v) => PropertyValue::CreateBoolean(*v)?.cast(),
+            Prop::Floats(v) => PropertyValue::CreateSingleArray(v)?.cast(),
             Prop::Color(v) => PropertyValue::CreateSingleArray(v)?.cast(),
         }
     }
@@ -164,6 +226,8 @@ struct Pane {
     at: Glass,
     sprite: SpriteVisual,
     clip: Round,
+    /// The other layers of Liquid Glass, in the first one: each has behind it what those below it drew.
+    more: Vec<SpriteVisual>,
 }
 
 /// A rounded rectangle to keep a pane in.
@@ -214,11 +278,14 @@ fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
     (have.len() != want.len() || pick.iter().enumerate().any(|(a, b)| Some(a) != *b)).then_some(pick)
 }
 
-/// What a pane's brush shows: a blur (px), or a material at a scale.
-type Made = (f32, Option<Material>);
+/// What a pane's brush shows: a blur (px), or a material at a scale. (How large a piece of Liquid Glass is
+/// counts too, up to where it is a large one; else 0.)
+type Made = (f32, Option<Material>, u32);
 
 fn made(g: &Glass, scale: f32) -> Made {
-    (g.blur * scale, g.material)
+    let short = (g.r.right - g.r.left).min(g.r.bottom - g.r.top).clamp(0.0, 160.0);
+    let liquid = g.material.is_some_and(|m| m.kind == Kind::Liquid);
+    (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
 }
 
 /// The blurred panes behind a window's surface.
@@ -235,6 +302,8 @@ pub struct LiveGlass {
     pub(crate) icon_batches: RefCell<Vec<list::IconBatch>>,
     /// A brush for each strength of blur (px) and each material in use.
     brushes: RefCell<Vec<(Made, CompositionEffectBrush)>>,
+    /// Those of Liquid Glass' other layers.
+    layers: RefCell<Vec<(Made, Vec<CompositionEffectBrush>)>>,
     /// Acrylic's noise.
     noise: RefCell<Option<CompositionSurfaceBrush>>,
     /// (The scale and the window, in DIPs, they were placed for.)
@@ -261,18 +330,24 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), noise: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), layers: Default::default(), noise: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
     fn brush(&self, of: Made) -> R<CompositionEffectBrush> {
         if let Some((_, b)) = self.brushes.borrow().iter().find(|b| b.0 == of) {
             return Ok(b.clone());
         }
-        let (sigma, material) = of;
+        let (sigma, material, short) = of;
         let (behind, noise) = (HSTRING::from("behind"), HSTRING::from("noise"));
         let source = |name: &HSTRING| -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(name)?.cast() };
         let mica = material.is_some_and(|m| m.kind == Kind::Mica);
         let g = Graph::default();
+        if let Some(l) = material.and_then(|m| m.liquid(short as f32)) {
+            let scale = sigma / material.map_or(1.0, |m| m.blur());
+            let b = self.effect(&g.liquid_blur(&l, scale, || source(&behind))?, &behind)?;
+            self.brushes.borrow_mut().push((of, b.clone()));
+            return Ok(b);
+        }
         let mut fx = g.blur(source(&behind)?, sigma);
         if let Some(m) = &material {
             fx = g.material(m, fx);
@@ -288,6 +363,61 @@ impl LiveGlass {
         }
         self.brushes.borrow_mut().push((of, b.clone()));
         Ok(b)
+    }
+
+    /// `fx` of what is behind.
+    fn effect(&self, fx: &IGraphicsEffectSource, behind: &HSTRING) -> R<CompositionEffectBrush> {
+        // (Nothing to do to it: the least there is.)
+        let fx = fx.cast::<IGraphicsEffect>().or_else(|_| Graph::default().effect(CLSID_D2D1Opacity, vec![Prop::Float(1.0)], vec![fx.clone()]).cast())?;
+        let b = self.comp.CreateEffectFactory(&fx)?.CreateBrush()?;
+        let under = if self.over_all { self.comp.CreateHostBackdropBrush()? } else { self.comp.CreateBackdropBrush()? };
+        b.SetSourceParameter(behind, &under)?;
+        Ok(b)
+    }
+
+    /// The brushes of Liquid Glass' other layers: its wide blur, its tone.
+    fn layers(&self, of: Made) -> R<Vec<CompositionEffectBrush>> {
+        let (Some(m), sigma) = (of.1, of.0) else { return Ok(vec![]) };
+        let Some(l) = m.liquid(of.2 as f32) else { return Ok(vec![]) };
+        if let Some((_, b)) = self.layers.borrow().iter().find(|b| b.0 == of) {
+            return Ok(b.clone());
+        }
+        let behind = HSTRING::from("behind");
+        let src = || -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(&behind)?.cast() };
+        let mut all = vec![];
+        for fx in [Graph::default().liquid_cloud(&l, sigma / m.blur(), src)?, Some(Graph::default().liquid_tone(&l, src)?)].into_iter().flatten() {
+            let b = self.comp.CreateEffectFactory(&fx.cast::<IGraphicsEffect>()?)?.CreateBrush()?;
+            // (What is behind them is what the first one drew: always in the same window.)
+            b.SetSourceParameter(&behind, &self.comp.CreateBackdropBrush()?)?;
+            all.push(b);
+        }
+        self.layers.borrow_mut().push((of, all.clone()));
+        Ok(all)
+    }
+
+    /// The pane's other sprites as it needs them now.
+    fn layered(&self, p: &mut Pane, scale: f32) -> R<()> {
+        let brushes = self.layers(made(&p.at, scale))?;
+        if brushes.is_empty() && p.more.is_empty() {
+            return Ok(());
+        }
+        let children = p.sprite.Children()?;
+        while p.more.len() > brushes.len() {
+            if let Some(s) = p.more.pop() {
+                children.Remove(&s)?;
+            }
+        }
+        while p.more.len() < brushes.len() {
+            let s = self.comp.CreateSpriteVisual()?;
+            children.InsertAtTop(&s)?;
+            p.more.push(s);
+        }
+        let size = p.sprite.Size()?;
+        for (s, b) in p.more.iter().zip(&brushes) {
+            s.SetSize(size)?;
+            s.SetBrush(b)?;
+        }
+        Ok(())
     }
 
     fn noise(&self) -> R<CompositionSurfaceBrush> {
@@ -447,7 +577,9 @@ impl LiveGlass {
                 None => {
                     let (sprite, clip) = self.pane()?;
                     self.apply(&sprite, &clip, g, scale, within, true)?;
-                    (Pane { at: g.clone(), sprite, clip }, false)
+                    let mut p = Pane { at: g.clone(), sprite, clip, more: vec![] };
+                    self.layered(&mut p, scale)?;
+                    (p, false)
                 }
             };
             match panes.last() {
@@ -464,7 +596,7 @@ impl LiveGlass {
     }
 
     /// Show `want` (DIPs at `scale`, in a window `within`), lowest first, and no others.
-    pub(crate) fn set(&self, want: &[Glass], scale: f32, within: RectF) -> R<()> {
+    pub fn set(&self, want: &[Glass], scale: f32, within: RectF) -> R<()> {
         let mut p = self.panes.borrow_mut();
         let (cur_scale, cur_within, panes) = &mut *p;
         let scale_changed = *cur_scale != scale;
@@ -488,6 +620,7 @@ impl LiveGlass {
             let rebrush = made(&x.at, 1.0) != made(g, 1.0) || scale_changed || mask_changed;
             self.apply(&x.sprite, &x.clip, g, scale, within, rebrush)?;
             x.at = g.clone();
+            self.layered(x, scale)?;
         }
         if prune_masks && !self.masks.borrow().is_empty() {
             let visible: std::collections::HashSet<_> = want.iter().filter_map(|g| g.mask.as_ref().map(|b| b.as_raw() as usize)).collect();
@@ -499,6 +632,7 @@ impl LiveGlass {
         let mut b = self.brushes.borrow_mut();
         if !b.is_empty() {
             b.retain(|(of, _)| panes.iter().any(|x| made(&x.at, scale) == *of));
+            self.layers.borrow_mut().retain(|(of, _)| panes.iter().any(|x| made(&x.at, scale) == *of));
         }
         Ok(())
     }

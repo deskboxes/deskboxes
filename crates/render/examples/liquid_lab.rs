@@ -4,6 +4,7 @@
 //! `liquid_lab render <jobs>`: draw glass over pictures. One job a line, fields apart by tabs: picture
 //! (raw BGRA), its width and height, pixels to a DIP, the glass' x y w h and corner radius (DIPs), `light`,
 //! `dark` or `clear` (`onlight`, `ondark`: the app's slider), the slider (0 to 1), where to write the picture with the glass on it,
+//! `liquid_lab live <jobs>`: the same as the compositor makes it over a live wallpaper, on a desktop nobody sees.
 //! `early` for corners as on iOS, a color (`RRGGBB`).
 
 use deskboxes_render::*;
@@ -14,7 +15,7 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 fn compile() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
     let source = std::fs::read(format!("{dir}liquid.hlsl")).unwrap();
-    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass")] {
+    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim")] {
         let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
         let done = unsafe { D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, kind, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &mut code, Some(&mut errors)) };
         let bytes = |b: &ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec() };
@@ -25,6 +26,74 @@ fn compile() {
         let code = bytes(&code.unwrap());
         println!("liquid_{out}.cso: {} bytes", code.len());
         std::fs::write(format!("{dir}liquid_{out}.cso"), code).unwrap();
+    }
+}
+
+/// A window with the picture, and in it a child of our kind with the glass.
+fn live(jobs: &str) {
+    use windows::Win32::Foundation::*;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    use windows::Win32::System::StationsAndDesktops::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+    extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    fn pump(ms: u64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut m = MSG::default();
+        while std::time::Instant::now() < end {
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+    unsafe {
+        let desk = CreateDesktopW(w!("LiquidLab"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1FF, None).unwrap();
+        SetThreadDesktop(desk).unwrap();
+        windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED).ok().unwrap();
+        let gpu = Gpu::new().unwrap();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: w!("LiquidLab"), ..Default::default() });
+        for line in std::fs::read_to_string(jobs).unwrap().lines().filter(|l| !l.is_empty()) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let n = |i: usize| f[i].parse::<f32>().unwrap();
+            let (w, h, scale) = (n(1) as i32, n(2) as i32, n(3));
+            let px = std::fs::read(f[0]).unwrap();
+            let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+            let top = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LiquidLab"), w!(""), WS_POPUP, 0, 0, w, h, None, None, None, None).unwrap();
+            let _ = ShowWindow(top, SW_SHOWNOACTIVATE);
+            let child = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP, w!("LiquidLab"), w!(""), WS_CHILD | WS_VISIBLE, 0, 0, w, h, Some(top), None, None, None).unwrap();
+            SetLayeredWindowAttributes(child, COLORREF(0), 255, LWA_ALPHA).unwrap();
+            let dc = GetDC(Some(top));
+            SetDIBitsToDevice(dc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32, px.as_ptr() as _, &info, DIB_RGB_COLORS);
+            ReleaseDC(Some(top), dc);
+            let glass = LiveGlass::new(&gpu, child).unwrap();
+            let r = rect(n(4), n(5), n(6), n(7));
+            let m = Material::new(Kind::Liquid, f[9] == "onlight", None).cleared(Some(1.0 - n(10)));
+            let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+            glass.set(&[Glass { mask: None, r, clip: all, rad: n(8), blur: m.blur(), material: Some(m), opacity: 1.0 }], scale, all).unwrap();
+            pump(500);
+            let s = GetDC(None);
+            let mem = CreateCompatibleDC(Some(s));
+            let mut bits = std::ptr::null_mut();
+            let b = CreateDIBSection(Some(s), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(mem, b.into());
+            let _ = PrintWindow(top, mem, PRINT_WINDOW_FLAGS(3));
+            let _ = GdiFlush();
+            std::fs::write(f[11], std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize)).unwrap();
+            SelectObject(mem, old);
+            let _ = DeleteObject(b.into());
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, s);
+            drop(glass);
+            let _ = DestroyWindow(top);
+            println!("{}", f[11]);
+        }
     }
 }
 
@@ -61,6 +130,7 @@ fn main() {
                 println!("{} {took:?}", f[11]);
             }
         }
-        _ => println!("compile, or render <jobs>"),
+        Some("live") => live(&args[2]),
+        _ => println!("compile, render <jobs> or live <jobs>"),
     }
 }

@@ -9,8 +9,9 @@ use r::{Bitmap, Dc, Kind, Material, RectF};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-/// A piece: where it is on the screen (1/16 px), its corners, what it is made of.
-type Key = ([i32; 5], Material);
+/// A piece: where it is on the screen (1/16 px), its corners, what it is made of; whether it is only its
+/// edge (over glass the compositor makes).
+type Key = ([i32; 5], Material, bool);
 
 struct Piece {
     b: Bitmap,
@@ -109,17 +110,34 @@ impl App {
 
     /// Liquid Glass at `rr`, `a` of it there, over what was drawn so far. False: there is none to be had.
     pub fn liquid(&self, dc: &Dc, rr: Rect, rad: f32, m: Material, a: f32) -> r::R<bool> {
-        let Some((behind, _)) = &self.liquid.behind else { return Ok(false) };
+        // Over a live wallpaper the compositor makes the glass, and only its edge is drawn here.
+        if self.glass_live() && a >= 0.999 {
+            dc.material(crate::widgets::gfx::rf(rr), rad, m)?;
+            if self.glass_up {
+                return self.liquid_piece(dc, rr, rad, m, a, true);
+            }
+        }
+        self.liquid_piece(dc, rr, rad, m, a, false)
+    }
+
+    fn liquid_piece(&self, dc: &Dc, rr: Rect, rad: f32, m: Material, a: f32, edge: bool) -> r::R<bool> {
+        let behind = self.liquid.behind.as_ref().map(|b| &b.0).filter(|_| !edge);
+        if behind.is_none() && !edge {
+            return Ok(false);
+        }
         let (ox, oy) = self.mon_offset();
         let on_wall = r::rect(rr.x - ox, rr.y - oy, rr.w, rr.h);
         let part = |v: f32| (v * self.scale * 16.0).round() as i32;
-        let key = ([part(on_wall.left), part(on_wall.top), part(rr.w), part(rr.h), part(rad)], m);
+        let key = ([part(on_wall.left), part(on_wall.top), part(rr.w), part(rr.h), part(rad)], m, edge);
         let mut pieces = self.liquid.pieces.borrow_mut();
         let p = match pieces.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 let Some(look) = m.liquid(rr.w.min(rr.h)) else { return Ok(false) };
-                let (b, to) = self.gpu.liquid_glass(behind, on_wall, rad, &look, self.scale)?;
+                let (b, to) = match behind {
+                    Some(behind) => self.gpu.liquid_glass(behind, on_wall, rad, &look, self.scale)?,
+                    None => self.gpu.liquid_rim(on_wall, rad, &look, self.scale)?,
+                };
                 e.insert(Piece { b, to, turn: Cell::new(0) })
             }
         };

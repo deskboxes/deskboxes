@@ -191,6 +191,77 @@ impl Recipe {
         Color { r: v[0], g: v[1], b: v[2], a: 1.0 }
     }
 
+    /// `tone` as the compositor can work it out: rows of a color matrix, times 1 - a l² - b l (`l` how
+    /// bright it was). Nearest to it over all grays and, as well as that goes, over colors.
+    pub(crate) fn for_compositor(&self) -> ([[f32; 4]; 3], f32, f32) {
+        let n = 32;
+        let at = |i: i32| i as f32 / n as f32;
+        let plain = Recipe { tint: Default::default(), ..*self };
+        let gray = |v: f32| plain.tone(Color { r: v, g: v, b: v, a: 1.0 }).g;
+        let made = |p: &[f32; 4], l: f32| ((p[0] + p[1] * l) * (1.0 - p[2] * l * l - p[3] * l)).min(1.0);
+        let want: Vec<f32> = (0..=n).map(|i| gray(at(i))).collect();
+        let off = |p: &[f32; 4]| want.iter().enumerate().map(|(i, w)| (w - made(p, at(i as i32))).abs()).fold(0.0, f32::max);
+        // (From the numbers it is made of, one after the other a little up or down as long as that brings it closer.)
+        let mut p = [self.face[0], self.face[1] - self.face[0], 0.3 * (1.0 - self.face[3]), 0.3 * (1.0 - self.face[3])];
+        let (mut best, mut step) = (off(&p), 0.1);
+        while step > 2e-4 {
+            let was = best;
+            for (a, b) in [(0, 0), (1, 1), (2, 2), (3, 3), (0, 1), (1, 2), (1, 3), (2, 3)] {
+                for (x, y) in [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+                    let mut q = p;
+                    q[a] += x * step;
+                    if a != b {
+                        q[b] += y * step;
+                    }
+                    let o = off(&q);
+                    if o < best {
+                        (p, best) = (q, o);
+                    }
+                }
+            }
+            if best > was - step * 0.01 {
+                step *= 0.6;
+            }
+        }
+        // How much of a color stays: that of a faint one, at every brightness.
+        let (mut up, mut down) = (0.0, 0.0);
+        for i in 2..=n - 2 {
+            let l = at(i);
+            let e = 0.02;
+            let c = plain.tone(Color { r: l + e, g: l - e * LUMA[0] / LUMA[1], b: l, a: 1.0 });
+            let (stays, q) = ((c.r - c.b) / e, 1.0 - p[2] * l * l - p[3] * l);
+            // (Where it is as bright as can be, all colors end.)
+            if c.r < 0.999 {
+                up += stays * q;
+                down += q * q;
+            }
+        }
+        let chroma = up / down.max(1e-6);
+        let rows = std::array::from_fn(|i| {
+            let mut r = [LUMA[0], LUMA[1], LUMA[2], 0.0].map(|l| l * (p[1] - chroma));
+            r[i] += chroma;
+            r[3] = p[0];
+            r
+        });
+        (rows, p[2], p[3])
+    }
+
+    /// Its own color for the compositor: rows of a color matrix, and whether it has one.
+    pub(crate) fn tinted(&self) -> Option<[[f32; 4]; 3]> {
+        (self.tint.1 > 0.0).then(|| {
+            std::array::from_fn(|i| {
+                let mut r = self.tint.0[i].map(|v| v * self.tint.1);
+                r[i] += 1.0 - self.tint.1;
+                r
+            })
+        })
+    }
+
+    /// Its blur in the middle and the wide one, how much of that as darken, lighten and normal.
+    pub(crate) fn blurs(&self) -> (f32, f32, [f32; 3]) {
+        (self.blur[0], self.cloud[0], [self.cloud[1], self.cloud[2], self.cloud[3]])
+    }
+
     fn shine(m: f32) -> f32 {
         on(80.0, 90.0, ((m - 96.0) / 96.0).clamp(0.0, 1.0))
     }
@@ -228,6 +299,7 @@ pub(crate) struct Liquid {
     vs: ID3D11VertexShader,
     down: ID3D11PixelShader,
     glass: ID3D11PixelShader,
+    rim: ID3D11PixelShader,
     numbers: ID3D11Buffer,
     step: ID3D11Buffer,
     lin: ID3D11SamplerState,
@@ -237,10 +309,11 @@ pub(crate) struct Liquid {
 impl Liquid {
     fn new(dev: &ID3D11Device) -> R<Liquid> {
         unsafe {
-            let (mut vs, mut down, mut glass, mut lin, mut flat) = (None, None, None, None, None);
+            let (mut vs, mut down, mut glass, mut rim, mut lin, mut flat) = (None, None, None, None, None, None);
             dev.CreateVertexShader(include_bytes!("liquid_vs.cso"), None, Some(&mut vs))?;
             dev.CreatePixelShader(include_bytes!("liquid_down.cso"), None, Some(&mut down))?;
             dev.CreatePixelShader(include_bytes!("liquid_glass.cso"), None, Some(&mut glass))?;
+            dev.CreatePixelShader(include_bytes!("liquid_rim.cso"), None, Some(&mut rim))?;
             let buffer = |bytes: usize| -> R<ID3D11Buffer> {
                 let d = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 let mut b = None;
@@ -259,6 +332,7 @@ impl Liquid {
                 vs: vs.ok_or_else(|| got("no vertex shader"))?,
                 down: down.ok_or_else(|| got("no blur shader"))?,
                 glass: glass.ok_or_else(|| got("no glass shader"))?,
+                rim: rim.ok_or_else(|| got("no rim shader"))?,
                 numbers: buffer(std::mem::size_of::<Numbers>())?,
                 step: buffer(16)?,
                 lin: lin.ok_or_else(|| got("no sampler"))?,
@@ -391,6 +465,15 @@ impl Gpu {
     /// Glass over `behind`: `r` (DIPs, corners rounded by `rad`) at `scale` pixels to a DIP. Returns its
     /// picture and where that goes (it has room for the shadow around it).
     pub fn liquid_glass(&self, behind: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<(Bitmap, RectF)> {
+        self.liquid_piece(Some(behind), r, rad, look, scale)
+    }
+
+    /// Only the light on it, the line around it and its shadows, for over glass the compositor makes.
+    pub fn liquid_rim(&self, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<(Bitmap, RectF)> {
+        self.liquid_piece(None, r, rad, look, scale)
+    }
+
+    fn liquid_piece(&self, behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f32) -> R<(Bitmap, RectF)> {
         let m = look.margin();
         // (On whole pixels: it is drawn as it is.)
         let at = |v: f32| (v * scale).floor() / scale;
@@ -400,25 +483,27 @@ impl Gpu {
         let l = self.liquid()?;
         l.put(&l.numbers, &numbers(behind, r, rad, look, scale, (to.left, to.top)));
         let t = texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-        l.run(&l.glass, &[Some(behind.sharp.clone()), Some(behind.soft.clone())], &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, size);
+        let from = behind.map_or([None, None], |b| [Some(b.sharp.clone()), Some(b.soft.clone())]);
+        l.run(if behind.is_some() { &l.glass } else { &l.rim }, &from, &target(&self.dev, &t, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, size);
         let b = unsafe { self.rdc.CreateBitmapFromDxgiSurface(&t.cast::<IDXGISurface>()?, Some(&Self::props(false)))? };
         Ok((b, to))
     }
 }
 
 /// What the shader is told. `origin`: where its first pixel is (DIPs).
-fn numbers(behind: &Behind, r: RectF, rad: f32, look: &Recipe, scale: f32, origin: (f32, f32)) -> Numbers {
+fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f32, origin: (f32, f32)) -> Numbers {
     let (w, h) = ((r.right - r.left).max(0.01), (r.bottom - r.top).max(0.01));
     let mid = (r.left + w * 0.5, r.top + h * 0.5);
     let px = 1.0 / scale;
-    let (iw, ih) = (behind.fine / behind.size.0 as f32, behind.fine / behind.size.1 as f32);
+    let (fine, size, first, levels) = behind.map_or((1.0, (1, 1), (0.0, 0.0), 1), |b| (b.fine, b.size, b.origin, b.levels));
+    let (iw, ih) = (fine / size.0 as f32, fine / size.1 as f32);
     let cos = |deg: f32| deg.to_radians().cos();
     let s = look;
     Numbers([
         [px, px, origin.0 - mid.0, origin.1 - mid.1],
         [w * 0.5, h * 0.5, rad.min(w * 0.5).min(h * 0.5).max(0.01), s.oval],
-        [iw, ih, (mid.0 - behind.origin.0) * iw, (mid.1 - behind.origin.1) * ih],
-        [behind.fine, behind.levels as f32, px, if s.early { 1.0 } else { 0.0 }],
+        [iw, ih, (mid.0 - first.0) * iw, (mid.1 - first.1) * ih],
+        [fine, levels as f32, px, if s.early { 1.0 } else { 0.0 }],
         [s.inner.0, s.inner.1, s.outer.0, s.outer.1],
         s.blur,
         s.cloud,
@@ -478,6 +563,27 @@ mod tests {
             let c = Recipe::new(150.0, true, 0.0).tone(rgba(behind.0, behind.1, behind.2, 1.0));
             assert!([(c.r, want.0), (c.g, want.1), (c.b, want.2)].iter().all(|(h, w): &(f32, u8)| (h * 255.0 - f32::from(*w)).abs() <= 1.0), "{behind:?}: {c:?}");
         }
+    }
+
+    #[test]
+    fn the_compositor_gives_the_same_colors() {
+        let mut worst = 0.0f32;
+        for light in [true, false] {
+            for amount in [0.0, 0.2, 0.4, 0.5, 0.7, 1.0] {
+                let r = Recipe::new(200.0, light, amount);
+                let (rows, a, b) = r.for_compositor();
+                for c in [(0, 0, 0), (60, 60, 60), (128, 128, 128), (200, 200, 200), (255, 255, 255), (120, 60, 30), (40, 90, 60), (90, 120, 170), (190, 150, 90)] {
+                    let c = rgba(c.0, c.1, c.2, 1.0);
+                    let l = LUMA[0] * c.r + LUMA[1] * c.g + LUMA[2] * c.b;
+                    let have: [f32; 3] = std::array::from_fn(|i| ((rows[i][0] * c.r + rows[i][1] * c.g + rows[i][2] * c.b + rows[i][3]) * (1.0 - a * l * l - b * l)).clamp(0.0, 1.0));
+                    let want = r.tone(c);
+                    let off = (have[0] - want.r).abs().max((have[1] - want.g).abs()).max((have[2] - want.b).abs()) * 255.0;
+                    worst = worst.max(off);
+                    println!("light {light} at {amount} over {:.0} {:.0} {:.0}: {off:.1}", c.r * 255.0, c.g * 255.0, c.b * 255.0);
+                }
+            }
+        }
+        assert!(worst < 6.0, "{worst}");
     }
 
     #[test]

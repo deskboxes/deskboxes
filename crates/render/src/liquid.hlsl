@@ -232,6 +232,33 @@ float dither(float2 at) {
     return (frac(52.9829189 * frac(dot(floor(at), float2(0.06711056, 0.00583715)))) - 0.5) / 255;
 }
 
+// Only its light, its line and its shadows, for over glass that something else draws. (What is behind them
+// is not known here: taken as a middle gray.)
+static const float MIDDLE = 0.45;
+float4 rim(float4 at : SV_Position) : SV_Target {
+    float2 p = at.xy * place.xy + place.zw, n, m;
+    float d = outside(p, n);
+    float cover = saturate(0.5 - d / texels.z);
+    float4 o = 0;
+    if (cover < 1 && shadow.z > 0) {
+        o.a = falloff(outside(p - float2(0, shadow.y), m) / shadow.x) * shadow.z;
+    }
+    if (cover > 0) {
+        float r = outside(p - float2(0, ring.z), m) / ring.y;
+        float left = 1 - ring.w * saturate(falloff(r * 0.70710678) - falloff((r + ring.x / ring.y) * 0.70710678));
+        float light = shining(d, n);
+        // (What it takes away and what it adds. Light alone has no alpha.)
+        left *= 1 - saturate((1 - gleam.x) * light);
+        o = lerp(o, float4((gleam.z + max(gleam.x - 1, 0) * MIDDLE).xxx * light, 1 - left), cover);
+    }
+    float dark = lined(d, n, cover);
+    if (dark > 0) {
+        float k = 1 + line_.y * dark * (3 - 2 * MIDDLE);
+        o = float4(o.rgb * k, 1 - (1 - o.a) * k);
+    }
+    return o * shadow.w;
+}
+
 float4 main(float4 at : SV_Position) : SV_Target {
     float2 p = at.xy * place.xy + place.zw, n, m;
     float d = outside(p, n);
