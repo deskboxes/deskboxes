@@ -302,8 +302,9 @@ impl App {
     pub(crate) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
         if look.glass {
             // (A lighter shade of the glass, no line around it.)
-            r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.10), (255, 0.34)))?;
-            return if hot > 0.0 { r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.07 * hot), (255, 0.2 * hot))) } else { Ok(()) };
+            let (rest, more) = if look.white() { ((0, 0.045), (0, 0.035 * hot)) } else { ((255, 0.34), (255, 0.2 * hot)) };
+            r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.10), rest))?;
+            return if hot > 0.0 { r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.07 * hot), more)) } else { Ok(()) };
         }
         let (fill, line) = super::card(look.light);
         // (On Glass as much of a card as keeps it glass.)
@@ -492,7 +493,7 @@ impl App {
     /// What is behind a row pointed at, and one that is chosen (with the accent's line before it).
     pub(crate) fn win_row(&self, dc: &Dc, row: Rect, hot: f32, chosen: bool, look: &Look) -> r::R<()> {
         let k = if chosen { 1.0 } else { hot };
-        let over = if look.glass { on(look.light, (255, 0.11), (255, 0.4)) } else { subtle(look.light) };
+        let over = if look.glass { on(look.light, (255, 0.11), if look.white() { (0, 0.05) } else { (255, 0.4) }) } else { subtle(look.light) };
         r::fill_round(dc, super::rf(row), if look.glass { look.tile_rad(row) } else { look.button_rad(row) }, alpha(over, k))?;
         if chosen && !look.glass {
             r::fill_round(dc, r::rect(row.x, row.y + row.h / 2.0 - 8.0, 3.0, 16.0), 1.5, look.accent)?;

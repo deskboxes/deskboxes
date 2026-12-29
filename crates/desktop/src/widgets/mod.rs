@@ -135,6 +135,11 @@ impl Look {
         Color { a: if self.ground == Ground::Glass { self.opacity.clamp(0.0, 1.0) } else { 0.0 }, ..self.tint }
     }
 
+    /// As good as white (light glass with Windows' transparency effects off): a lighter shade does not show on it.
+    pub fn white(&self) -> bool {
+        self.light && gfx::lum(self.tint) > 0.93
+    }
+
     /// The corners of tile `at`.
     pub fn tile_rad(&self, at: Rect) -> f32 {
         self.tile.min(at.h.min(at.w) * 0.5)
