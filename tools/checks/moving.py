@@ -120,7 +120,14 @@ class Moving(W.App):
     def double(self, x, y):
         self.mouse(0x200, x, y), self.mouse(0x203, x, y), self.mouse(0x202, x, y), self.mouse(0x200, 1590, 990)
 
+    def still(self, on):
+        """The wallpaper stops, or goes on."""
+        f = Path(self.note + ".still")
+        f.write_text("") if on else f.unlink(missing_ok=True)
+        time.sleep(0.3)
+
     def close(self):
+        self.still(False)
         try:
             super().close()
         finally:
@@ -169,21 +176,65 @@ def main():
         print(f"The screen: {hz} Hz")
         print("  " + "\n  ".join(l for l in a.log().splitlines() if "glass:" in l))
         a.shot("moving")
-        steps = {
-            "tab": lambda: (step("Another tab", lambda: a.click(330, 26)), step("and back", lambda: a.click(110, 26))),
-            "roll": lambda: (step("Rolling up", lambda: a.double(800, 26)), step("and down", lambda: a.double(800, 26))),
-            "search": lambda: (step("The search opening", lambda: a.click(800, 960)), step("and closing", lambda: a.click(700, 900))),
+        def drag(x, y, to, name):
+            """Pressed at (x, y) and pulled to `to` in steps of 7 ms."""
+            def go():
+                a.mouse(0x200, x, y), a.mouse(0x201, x, y, 1)
+                for i in range(40):
+                    k = (1 - np.cos(np.pi * i / 39)) / 2
+                    a.mouse(0x200, x + (to[0] - x) * k, y + (to[1] - y) * k, 1)
+                    time.sleep(0.007)
+            step(name, go, 0.0)
+            step(f"{name}, let go", lambda: a.mouse(0x202, *to))
+
+        def filmed(name, do, area, back, columns=4):
+            """How fast it is, then once more photographed (which slows it), then back."""
+            step(name, do)
+            step(f"{name}, back", back)
+            strip(name.replace(" ", "-").lower(), step(f"{name}, photographed", do, 0.4, area), 12, columns)
+            back()
+            time.sleep(0.5)
+
+        def one_color(film, x0=12, x1=452, rows=(110, 200)):
+            """The glass has one color from its edge to its middle, all the way through a change of color."""
+            nonlocal bad
+            q = [np.asarray(p).astype(int)[rows[0]:rows[1]] for _, p in film]
+            off = lambda p, edge, inner: np.median(p[:, edge], axis=(0, 1)) - np.median(p[:, inner], axis=(0, 1))
+            sides = ((slice(x0 + 3, x0 + 8), slice(x0 + 24, x0 + 32)), (slice(x1 - 8, x1 - 3), slice(x1 - 32, x1 - 24)))
+            much = [max(np.abs(off(p, *s)).max() for s in sides) for p in q]
+            i = int(np.argmax(much))
+            ok = much[i] <= max(much[0], much[-1]) + 8
+            bad += not ok
+            if not ok:
+                film[i][1].save(W.OUT / "moving-worst.png")
+            print(f"  {'ok  ' if ok else 'BAD '} the edge is at most {much[i]:.0f} of 255 off the middle (after {film[i][0] * 1000:.0f} ms; {much[0]:.0f} and {much[-1]:.0f} at rest)")
+
+        def tabs():
+            there, back = lambda: a.click(330, 26), lambda: a.click(110, 26)
+            filmed("Another tab", there, (0, 0, 470, 320), back)
+            a.still(True)
+            for i in range(8):
+                (back if i % 2 else there)()
+                time.sleep(0.003 * i)
+                one_color(a.film(0.4, (0, 0, 470, 320)))
+            a.still(False)
+
+        def hover(name, x, y, area):
+            a.mouse(0x200, 780, 800)
+            time.sleep(0.5)
+            strip(name, step(f"Pointing at {name}", lambda: a.mouse(0x200, x, y), 0.4, area), 8, 2)
+
+        parts = {
+            "tab": tabs,
+            "hover": lambda: (hover("the-month", 1196, 352, (1125, 325, 1480, 400)), hover("a-button", 1090, 28, (930, 0, 1120, 70))),
+            "turned": lambda: (a.click(330, 26), time.sleep(0.06), strip("turned", step("Another tab, turned round", lambda: a.click(110, 26), 0.35, (0, 0, 470, 60)), 12, 2)),
+            "roll": lambda: filmed("Rolling up", lambda: a.double(800, 26), (440, 0, 1130, 450), lambda: a.double(800, 26)),
+            "search": lambda: filmed("Search", lambda: a.click(800, 960), (400, 850, 1200, 1000), lambda: a.click(700, 900), 2),
+            "find": lambda: filmed("Search in a box", lambda: a.click(1058, 28), (780, 0, 1130, 60), lambda: a.click(1090, 28)),
+            "drag": lambda: (drag(800, 26, (760, 60), "Dragging a box"), drag(200, 400, (240, 440), "Dragging a widget")),
         }
-        for n in sys.argv[1:] or steps:
-            steps[n]()
-        a.click(330, 26)
-        time.sleep(0.6)
-        strip("tab", step("A tab, photographed", lambda: a.click(110, 26), 0.5, (0, 0, 470, 320)))
-        strip("search", step("The search, photographed", lambda: a.click(800, 960), 0.5, (400, 850, 1200, 1000)), columns=2)
-        a.click(700, 900)
-        strip("roll", step("Rolling up, photographed", lambda: a.double(800, 26), 0.5, (440, 0, 1130, 450)))
-        time.sleep(0.4)
-        strip("unroll", step("and down, photographed", lambda: a.double(800, 26), 0.5, (440, 0, 1130, 450)))
+        for n in sys.argv[1:] or parts:
+            parts[n]()
     finally:
         a.close()
     sys.exit(bool(bad))
