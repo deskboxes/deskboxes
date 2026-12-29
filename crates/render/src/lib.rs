@@ -28,9 +28,12 @@ mod liquid;
 mod list;
 mod material;
 mod pane;
+mod watch;
 pub use pane::Pane;
 pub use glass::{after_commit, LiveGlass};
-pub use liquid::{Behind, Recipe};
+use liquid::Covered;
+pub use liquid::{Behind, Desk, Recipe};
+pub use watch::Watch;
 pub use list::{Dc, Drawn, Glass, Hash, Layer, List, Paint, Path, Recolored, Shape};
 pub use material::{Kind, Material};
 
@@ -796,6 +799,8 @@ pub struct Surface {
     /// Its window, and the blurred glass behind it there.
     hwnd: HWND,
     live: std::cell::RefCell<Option<LiveGlass>>,
+    /// Counts the frames that changed something.
+    changes: std::cell::Cell<u32>,
     /// (Tests: each frame's parts compared with it drawn whole.)
     check: Option<list::Check>,
     pub w: u32,
@@ -821,6 +826,7 @@ impl Surface {
                 shown: Default::default(),
                 hwnd,
                 live: Default::default(),
+                changes: Default::default(),
                 check: None,
                 w: 0,
                 h: 0,

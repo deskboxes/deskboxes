@@ -207,6 +207,7 @@ impl App {
         self.wall_src = None;
         self.backdrops.clear();
         self.liquid.forget();
+        self.watching.anew();
         for s in &mut self.screens {
             s.surf = None;
             s.wall = None;

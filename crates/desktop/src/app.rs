@@ -89,6 +89,8 @@ pub const T_OVER_ICONS: usize = 46;
 pub const T_LIVE: usize = 47;
 /// The compositor was asked to say when the live glass shows, and has not yet (`glass_up`).
 pub const T_GLASS: usize = 48;
+/// Does anybody see the edges of Liquid Glass over a live wallpaper (`watch_desktop`)?
+pub const T_WATCH: usize = 74;
 /// At start over a live wallpaper: the picture still being read (`wallpaper_pending`).
 pub const T_WALL_PRE: usize = 49;
 /// How much smaller than the screen the wallpaper is blurred for the glass over it.
@@ -852,6 +854,7 @@ pub struct App {
     pub backdrop_down: u32,
     /// Liquid Glass (`liquid.rs`).
     pub liquid: crate::liquid::Liquid,
+    pub watching: crate::liquid::Watching,
     /// How much smaller than on the screen the wallpaper kept is (`wall_src`).
     pub wall_kept: u32,
     /// Explorer's wallpaper shows through the windows: not drawn here (`wall` stays empty).
@@ -1932,6 +1935,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         wall_pending: None,
         backdrop_down: BACKDROP_DOWN,
         liquid: Default::default(),
+        watching: Default::default(),
         wall_kept: 1,
         over_wallpaper,
         wall_unread: false,
@@ -9961,6 +9965,7 @@ impl App {
         // (It may have covered, or uncovered, what moves.)
         self.widgets_look();
         self.live_foreground();
+        self.watch_desktop_again();
         if desktop || fg.0.is_null() {
             return;
         }
@@ -10866,6 +10871,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     T_TASKBAR => keep_taskbar_on_top(),
                     T_OVER_ICONS => app.over_icons(),
                     T_LIVE => app.live_check(),
+                    T_WATCH => {
+                        let _ = KillTimer(Some(app.msg_hwnd), T_WATCH);
+                        app.watch_desktop();
+                    }
                     T_GLASS => {
                         let _ = KillTimer(Some(app.msg_hwnd), T_GLASS);
                         app.glass_late();
@@ -10938,6 +10947,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     app.invalidate();
                 }
+                Some(LRESULT(0))
+            }
+            crate::events::WM_APP_LIQUID => {
+                app.bend_edges();
                 Some(LRESULT(0))
             }
             crate::events::WM_APP_LIVE => {

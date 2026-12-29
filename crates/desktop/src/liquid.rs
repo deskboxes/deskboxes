@@ -8,6 +8,12 @@ use deskboxes_render as r;
 use r::{Bitmap, Dc, Kind, Material, RectF};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// A piece: where it is on the screen (1/16 px), its corners, what it is made of; whether it is only its
 /// edge (over glass the compositor makes).
@@ -42,6 +48,34 @@ impl Liquid {
         self.turn.set(now);
         self.pieces.borrow_mut().retain(|_, p| now.wrapping_sub(p.turn.get()) <= 2);
     }
+}
+
+/// The bent edges of Liquid Glass over a live wallpaper: Explorer's desktop window is looked at while there
+/// are any on screen (`r::Watch`), as the compositor blurs what is behind a window but can't bend it.
+#[derive(Default)]
+pub struct Watching {
+    watch: Option<r::Watch>,
+    /// The window looked at.
+    root: isize,
+    /// It can't be had (Windows 10; the wallpaper in a window of its own, before 24H2): edges with their
+    /// light and shadow, not bent.
+    never: bool,
+    /// A new picture is there and the message about it still out.
+    told: Arc<AtomicBool>,
+    /// When it was looked at last whether anybody sees the desktop.
+    seen: Option<Instant>,
+}
+
+impl Watching {
+    /// Another graphics device, or other windows of Explorer's.
+    pub fn anew(&mut self) {
+        *self = Watching::default();
+    }
+}
+
+/// The window `h` is in, itself not in another.
+fn root_of(h: HWND) -> HWND {
+    unsafe { GetAncestor(h, GA_ROOT) }
 }
 
 /// The material of `surface` (none: glass of the user's own).
@@ -142,7 +176,119 @@ impl App {
             }
         };
         p.turn.set(self.liquid.turn.get());
-        dc.bitmap(&p.b, RectF { left: p.to.left + ox, top: p.to.top + oy, right: p.to.right + ox, bottom: p.to.bottom + oy }, None, a);
+        let to = RectF { left: p.to.left + ox, top: p.to.top + oy, right: p.to.right + ox, bottom: p.to.bottom + oy };
+        if edge {
+            dc.rim(&p.b, to, a);
+        } else {
+            dc.bitmap(&p.b, to, None, a);
+        }
         Ok(true)
+    }
+
+    /// Whether there are edges to bend, on any screen.
+    fn bends(&self) -> bool {
+        let here = |live: bool, surf: &Option<r::Surface>| live && surf.as_ref().is_some_and(|s| s.bends());
+        self.glass_up
+            && !self.glass_plain
+            && !self.live.no_glass
+            && !self.is_above()
+            && (here(self.wall_live || self.wall_unread, &self.surf) || self.screens.iter().enumerate().any(|(k, s)| k != self.cur && here(s.wall_live || s.wall_unread, &s.surf)))
+    }
+
+    /// Another window is in front: the desktop may be covered now, or no longer.
+    pub fn watch_desktop_again(&mut self) {
+        self.watching.seen = None;
+        self.watch_desktop();
+    }
+
+    /// Look at the desktop while there are edges to bend and somebody sees them (asked after each frame, when
+    /// another window is in front, and each second while nobody does).
+    pub fn watch_desktop(&mut self) {
+        use crate::app::T_WATCH;
+        if !self.desktop_mode || self.quitting || self.watching.never || !self.bends() {
+            self.watching.seen = None;
+            if self.watching.watch.take().is_some() {
+                log::info!("liquid glass: no edges to bend");
+            }
+            return;
+        }
+        if self.watching.seen.is_some_and(|t| t.elapsed() < Duration::from_millis(900)) {
+            return;
+        }
+        self.watching.seen = Some(Instant::now());
+        unsafe {
+            SetTimer(Some(self.msg_hwnd), T_WATCH, 1000, None);
+        }
+        let hwnds: Vec<HWND> = (0..self.screens.len().max(1)).map(|k| if k == self.cur { self.hwnd } else { self.screens[k].hwnd }).collect();
+        if hwnds.iter().all(|h| crate::seen::unseen(*h)) {
+            self.watching.watch = None;
+            return;
+        }
+        let root = root_of(self.hwnd);
+        if self.watching.watch.is_some() && self.watching.root == root.0 as isize {
+            return;
+        }
+        // (Before Windows 11 24H2 the wallpaper is in another window than ours.)
+        if !self.live_in(root) {
+            log::info!("liquid glass: the live wallpaper is in another window; its edges are not bent");
+            self.watching.never = true;
+            return;
+        }
+        let (told, to) = (self.watching.told.clone(), self.msg_hwnd.0 as isize);
+        told.store(false, SeqCst);
+        let made = r::Watch::new(&self.gpu, root, move || {
+            if !told.swap(true, SeqCst) {
+                let _ = unsafe { PostMessageW(Some(HWND(to as _)), crate::events::WM_APP_LIQUID, WPARAM(0), LPARAM(0)) };
+            }
+        });
+        match made {
+            Ok(w) => {
+                log::info!("liquid glass: bending its edges over the live wallpaper");
+                self.watching.watch = Some(w);
+                self.watching.root = root.0 as isize;
+            }
+            Err(e) => {
+                log::warn!("liquid glass: the desktop can't be looked at ({e}); its edges are not bent");
+                self.watching.never = true;
+            }
+        }
+    }
+
+    /// The desktop changed (`WM_APP_LIQUID`): bend the edges over it anew.
+    pub fn bend_edges(&mut self) {
+        self.watching.told.store(false, SeqCst);
+        let root = HWND(self.watching.root as _);
+        // Where each screen's window is in the one looked at, and what of it changed because it was drawn here.
+        let mut at = vec![];
+        let mut ours = vec![];
+        unsafe {
+            let mut all = RECT::default();
+            let _ = GetWindowRect(root, &mut all);
+            for k in 0..self.screens.len().max(1) {
+                let (h, surf) = if k == self.cur { (self.hwnd, &self.surf) } else { (self.screens[k].hwnd, &self.screens[k].surf) };
+                let mut p = POINT::default();
+                let _ = ClientToScreen(h, &mut p);
+                let (x, y) = (p.x - all.left, p.y - all.top);
+                at.push((x, y));
+                ours.extend(surf.iter().flat_map(|s| s.bent()).map(|r| RECT { left: r.left + x, top: r.top + y, right: r.right + x, bottom: r.bottom + y }));
+            }
+        }
+        let Some(watch) = &self.watching.watch else { return };
+        let done = (|| -> r::R<()> {
+            let Some(mut desk) = watch.look(&self.gpu, &ours)? else { return Ok(()) };
+            for (k, at) in at.iter().enumerate() {
+                let surf = if k == self.cur { &self.surf } else { &self.screens[k].surf };
+                if let Some(s) = surf.as_ref().filter(|s| s.bends()) {
+                    desk.at = *at;
+                    s.bend(&self.gpu, &desk)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = done {
+            // (Explorer restarted, or the graphics device is gone: both say so themselves.)
+            log::warn!("liquid glass: bending its edges: {e}");
+            self.watching.watch = None;
+        }
     }
 }

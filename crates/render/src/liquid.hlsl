@@ -28,6 +28,7 @@ cbuffer Glass : register(b0) {
     float4 tintG;
     float4 tintB;
     float4 tint;      // x: how much
+    float4 cover_;    // a place in `soft` where that says what is covered: p * xy + zw
 };
 
 Texture2D sharp : register(t0); // what is behind
@@ -54,7 +55,7 @@ float4 down(float4 at : SV_Position) : SV_Target {
 
 // A Gaussian read of one level: four reads each way, of two texels each. `v`: its width squared, in
 // that level's texels (0.4 to 2.4: eight texels hold it).
-float3 round_read(Texture2D t, float2 uv, float level, float v) {
+float4 round_read(Texture2D t, float2 uv, float level, float v) {
     float2 size;
     float n;
     t.GetDimensions(uint(level), size.x, size.y, n);
@@ -68,10 +69,10 @@ float3 round_read(Texture2D t, float2 uv, float level, float v) {
         at[k] = (i + 2 * k - 2.5 + wb / weight[k]) / size;
         all += weight[k];
     }
-    float3 c = 0;
+    float4 c = 0;
     [unroll] for (int y = 0; y < 4; y++) {
         [unroll] for (int q = 0; q < 4; q++) {
-            c += t.SampleLevel(lin, float2(at[q].x, at[y].y), level).rgb * (weight[q].x * weight[y].y);
+            c += t.SampleLevel(lin, float2(at[q].x, at[y].y), level) * (weight[q].x * weight[y].y);
         }
     }
     return c / (all.x * all.y);
@@ -79,19 +80,22 @@ float3 round_read(Texture2D t, float2 uv, float level, float v) {
 
 // What is behind at `p`, blurred by `sigma`: a true Gaussian of that width. (The levels are blurred
 // by known amounts already, in level 0's texels, squared: (4^level - 1) / 4. The read adds the rest.)
-float3 behind(float2 p, float sigma) {
+float4 behind4(float2 p, float sigma) {
     float2 uv = p * picture.xy + picture.zw;
     float s = sigma * texels.x, v = s * s;
     if (v < 0.4) {
         // (Hardly at all: from the picture as it is.)
-        return lerp(sharp.SampleLevel(lin, uv, 0).rgb, round_read(sharp, uv, 0, 0.4), v * 2.5);
+        return lerp(sharp.SampleLevel(lin, uv, 0), round_read(sharp, uv, 0, 0.4), v * 2.5);
     }
     float level = clamp(floor(0.5 * log2((v + 0.25) / 0.65)), 0, texels.y);
     float rest = clamp((v + 0.25) * exp2(-2 * level) - 0.25, 0.4, 6);
-    float3 c;
+    float4 c;
     if (level < 0.5) c = round_read(sharp, uv, 0, rest);
     else c = round_read(soft, uv, level - 1, rest);
     return c;
+}
+float3 behind(float2 p, float sigma) {
+    return behind4(p, sigma).rgb;
 }
 
 // ---- The shape ----
@@ -230,6 +234,64 @@ float lined(float d, float2 n, float cover) {
 // (No steps in a dark, wide gradient.)
 float dither(float2 at) {
     return (frac(52.9829189 * frac(dot(floor(at), float2(0.06711056, 0.00583715)))) - 0.5) / 255;
+}
+
+// ---- Its edge over a live wallpaper ----
+//
+// The compositor makes the glass and nothing else can see what is behind it. But what it made can be seen
+// (a picture of the desktop's window), and Deskboxes knows what it drew on it: without that, the glass shows
+// all it takes to bend its edge.
+
+// Over plain colors, as `glass`.
+float3 toned_flat(float3 c) {
+    float3 v = faced(c);
+    if (bleed.z > 0) {
+        float l = saturate(dot(saturate(v), LUMA));
+        l = bleed.w > 0.5 ? l : 1 - l;
+        v = lerp(v, toned(c, bleedTone.x, bleedTone.y, bleedTone.z), l * l * l * l * bleed.z);
+    }
+    v = saturate(v);
+    float4 w = float4(v, 1);
+    return tint.x > 0 ? lerp(v, saturate(float3(dot(tintR, w), dot(tintG, w), dot(tintB, w))), tint.x) : v;
+}
+
+// First: the glass without its edge, what is on it left out (alpha: how much of a place is known). Beside it
+// the wallpaper, as this glass would show it.
+float4 clean(float4 at : SV_Position) : SV_Target {
+    float2 p = at.xy * place.xy + place.zw, n;
+    float d = outside(p, n);
+    // (Red: something is drawn there. Green: other glass.)
+    float2 on_it = soft.SampleLevel(lin, p * cover_.xy + cover_.zw, 0).rg;
+    float3 c = sharp.SampleLevel(lin, p * picture.xy + picture.zw, 0).rgb;
+    float known = 1 - on_it.r;
+    if (d > -0.75 * bend.y) {
+        known *= d > 1.5 ? 1 - on_it.g : 0;
+        c = toned_flat(c);
+    }
+    return float4(c * known, known);
+}
+
+// What is known around `p`: where that is too little, from further around.
+float3 seen(float2 p, float sigma) {
+    float4 c = behind4(p, sigma);
+    c += behind4(p, max(sigma * 3, 4)) * 0.2 * saturate(1 - c.a);
+    c += behind4(p, 14) * 0.02 + behind4(p, 45) * 0.0005;
+    return c.rgb / max(c.a, 1e-5);
+}
+
+// Then: the edge, bent. It ends where the bending does.
+float4 edge(float4 at : SV_Position) : SV_Target {
+    float2 p = at.xy * place.xy + place.zw, n;
+    float d = outside(p, n), depth = max(-d, 0);
+    float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.62, 0.98, depth / max(bend.y, 0.01)));
+    if (a <= 0) return 0;
+    float in_ = bent(depth, bend.x, bend.y);
+    float pressed = abs(in_ - bent(depth + texels.z, bend.x, bend.y)) * 0.35;
+    float3 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed));
+    if (bleedTone.w > 0 && d > -1) {
+        c = lerp(c, seen(p + n * bent(depth, bend.z, bend.w), 2), bleedTone.w * smoothstep(-1, 0, d));
+    }
+    return float4(c, 1) * a;
 }
 
 // Only its light, its line and its shadows, for over glass that something else draws. (What is behind them

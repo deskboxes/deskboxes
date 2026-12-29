@@ -795,6 +795,7 @@ impl App {
             *c = (n, wrong, worst);
         }
         self.surf = Some(surf);
+        self.watch_desktop();
         // (What is shown is what there is to show: nothing to hand over.)
         let nothing = matches!(res, Ok(Some(r::Drawn::Nothing)));
         self.stats.still_draws += nothing as usize;

@@ -239,6 +239,11 @@ impl App {
         self.live.found.iter().any(|f| covers(&f.rect, m) >= COVERS)
     }
 
+    /// Whether all live wallpapers found are in window `root`.
+    pub fn live_in(&self, root: HWND) -> bool {
+        self.live.found.iter().all(|f| unsafe { GetAncestor(HWND(f.hwnd as _), GA_ROOT) } == root)
+    }
+
     /// Look in `ms`.
     pub fn live_soon(&self, ms: u32) {
         if self.over_wallpaper && self.desktop_mode && !self.quitting {
@@ -268,6 +273,7 @@ impl App {
         // (After: one just found may be over ours.)
         self.live_follow();
         if changed {
+            self.watching.anew();
             // (Glass made anew where one is: on screen when the compositor says so.)
             self.glass_up = false;
             // (A question still out about the glass before: asked anew for this one.)

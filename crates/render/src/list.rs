@@ -409,7 +409,8 @@ enum What {
     Fill(Shape, Paint),
     Stroke(Shape, Paint, f32, Option<ID2D1StrokeStyle>),
     Masked { mask: Bitmap, dst: RectF, src: Option<RectF>, paint: Paint },
-    Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32 },
+    /// (`own`: the light and shadows of Liquid Glass, part of it.)
+    Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32, own: bool },
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>>, shadow: bool },
     /// Recorded drawing over soft dark shadows of itself.
     Shadowed(ID2D1CommandList),
@@ -663,7 +664,14 @@ impl Dc {
 
     pub fn bitmap(&self, b: &Bitmap, dst: RectF, src: Option<RectF>, alpha: f32) {
         if alpha > 0.0 {
-            let _ = self.draw(What::Bitmap { b: b.clone(), dst, src, alpha });
+            let _ = self.draw(What::Bitmap { b: b.clone(), dst, src, alpha, own: false });
+        }
+    }
+
+    /// The light and shadows of Liquid Glass, over the glass (`Gpu::liquid_rim`).
+    pub fn rim(&self, b: &Bitmap, dst: RectF, alpha: f32) {
+        if alpha > 0.0 {
+            let _ = self.draw(What::Bitmap { b: b.clone(), dst, src: None, alpha, own: true });
         }
     }
 
@@ -749,7 +757,7 @@ impl What {
                     None => h,
                 }
             }
-            What::Bitmap { b, dst, src, alpha } => {
+            What::Bitmap { b, dst, src, alpha, .. } => {
                 let h = h.u(3).u(b.as_raw() as u64).rect(*dst).f(*alpha);
                 match src {
                     Some(s) => h.rect(*s),
@@ -833,7 +841,7 @@ impl What {
                     dc.FillOpacityMask(mask, &brush, Some(dst), src.as_ref().map(|r| r as *const _));
                     dc.SetAntialiasMode(aa);
                 }
-                What::Bitmap { b, dst, src, alpha } => {
+                What::Bitmap { b, dst, src, alpha, .. } => {
                     let mut m = Matrix3x2::identity();
                     dc.GetTransform(&mut m);
                     let sx = m.M11.hypot(m.M12);
@@ -1332,6 +1340,25 @@ impl List {
         out
     }
 
+    /// Where something is drawn over glass (`Desk`): each thing's place, but for those that fill most of a piece of
+    /// glass (a shade over all of it) and the light and shadows of the glass itself.
+    pub fn over_glass(&self, glass: &[Glass]) -> Vec<RectF> {
+        let area = |r: &RectF| (r.right - r.left).max(0.0) * (r.bottom - r.top).max(0.0);
+        let mut out: Vec<RectF> = vec![];
+        for op in &self.ops {
+            if matches!(op.what, What::Glass { .. } | What::Clip(_) | What::Layer(_) | What::EndClip | What::EndLayer | What::Bitmap { own: true, .. }) {
+                continue;
+            }
+            let b = op.bounds;
+            if empty(&b) || glass.iter().any(|g| area(&meet(&b, &g.r)) > 0.6 * area(&g.r)) {
+                continue;
+            }
+            // (Those not on any glass count too: they are not the wallpaper.)
+            out.push(b);
+        }
+        out
+    }
+
     /// The same number for the same picture (in this process: pictures it has are known by where
     /// they are).
     pub fn sign(&self) -> u64 {
@@ -1658,7 +1685,28 @@ impl Surface {
         if r.is_ok() {
             *self.shown.borrow_mut() = Some((scale, list));
         }
+        if !matches!(r, Ok(Drawn::Nothing)) {
+            self.changes.set(self.changes.get().wrapping_add(1));
+        }
         r
+    }
+
+    /// Whether it shows Liquid Glass the compositor makes, whose edge has to be drawn (`bend`).
+    pub fn bends(&self) -> bool {
+        self.live.borrow().as_ref().is_some_and(|g| g.bends())
+    }
+
+    /// Bend the edges of its Liquid Glass, from a picture of the window it is in. Returns where it drew (px).
+    pub fn bend(&self, gpu: &Gpu, desk: &Desk) -> R<Vec<RECT>> {
+        let (live, shown) = (self.live.borrow(), self.shown.borrow());
+        let (Some(g), Some((scale, list))) = (live.as_ref(), shown.as_ref()) else { return Ok(vec![]) };
+        let all = (self.w as f32 / scale, self.h as f32 / scale);
+        g.bend(gpu, desk, self.changes.get(), all, |glass| list.over_glass(glass))
+    }
+
+    /// Where `bend` drew the last time (px).
+    pub fn bent(&self) -> Vec<RECT> {
+        self.live.borrow().as_ref().map(|g| g.bent.borrow().clone()).unwrap_or_default()
     }
 
     /// Make the parts `keys` of what is shown again (`f` draws each as it did when the list was

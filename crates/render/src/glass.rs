@@ -228,6 +228,15 @@ struct Pane {
     clip: Round,
     /// The other layers of Liquid Glass, in the first one: each has behind it what those below it drew.
     more: Vec<SpriteVisual>,
+    /// Its edge, bent (`bend`).
+    edge: Option<Edge>,
+}
+
+/// The bent edge of a piece of Liquid Glass: a picture over it.
+struct Edge {
+    sprite: SpriteVisual,
+    surface: CompositionDrawingSurface,
+    size: (u32, u32),
 }
 
 /// A rounded rectangle to keep a pane in.
@@ -288,6 +297,12 @@ fn made(g: &Glass, scale: f32) -> Made {
     (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
 }
 
+/// The look of a pane whose edge bends what is behind it.
+fn bending(g: &Glass) -> Option<Recipe> {
+    let short = (g.r.right - g.r.left).min(g.r.bottom - g.r.top);
+    g.material.and_then(|m| m.liquid(short)).filter(|l| l.bends())
+}
+
 /// The blurred panes behind a window's surface.
 pub struct LiveGlass {
     comp: Compositor,
@@ -306,6 +321,11 @@ pub struct LiveGlass {
     layers: RefCell<Vec<(Made, Vec<CompositionEffectBrush>)>>,
     /// Acrylic's noise.
     noise: RefCell<Option<CompositionSurfaceBrush>>,
+    /// For the edges of Liquid Glass: what makes their pictures, what is drawn over the glass (and for which frame
+    /// that was), where the last ones were drawn (px).
+    edges: RefCell<Option<CompositionGraphicsDevice>>,
+    covered: RefCell<Option<(u32, Covered)>>,
+    pub(crate) bent: RefCell<Vec<RECT>>,
     /// (The scale and the window, in DIPs, they were placed for.)
     panes: RefCell<(f32, RectF, Vec<Pane>)>,
 }
@@ -330,7 +350,7 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), layers: Default::default(), noise: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), layers: Default::default(), noise: Default::default(), edges: Default::default(), covered: Default::default(), bent: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
     fn brush(&self, of: Made) -> R<CompositionEffectBrush> {
@@ -402,6 +422,12 @@ impl LiveGlass {
             return Ok(());
         }
         let children = p.sprite.Children()?;
+        // (Another material, or nothing to bend.)
+        if brushes.is_empty() {
+            if let Some(e) = p.edge.take() {
+                children.Remove(&e.sprite)?;
+            }
+        }
         while p.more.len() > brushes.len() {
             if let Some(s) = p.more.pop() {
                 children.Remove(&s)?;
@@ -409,7 +435,10 @@ impl LiveGlass {
         }
         while p.more.len() < brushes.len() {
             let s = self.comp.CreateSpriteVisual()?;
-            children.InsertAtTop(&s)?;
+            match &p.edge {
+                Some(e) => children.InsertBelow(&s, &e.sprite)?,
+                None => children.InsertAtTop(&s)?,
+            }
             p.more.push(s);
         }
         let size = p.sprite.Size()?;
@@ -418,6 +447,78 @@ impl LiveGlass {
             s.SetBrush(b)?;
         }
         Ok(())
+    }
+
+    /// Whether a pane has an edge to bend.
+    pub(crate) fn bends(&self) -> bool {
+        self.panes.borrow().2.iter().any(|p| bending(&p.at).is_some())
+    }
+
+    /// (The workbench: from pixels, with nothing drawn on the glass.)
+    #[doc(hidden)]
+    pub fn bend_from(&self, gpu: &Gpu, bgra: &[u8], size: (u32, u32), all: (f32, f32)) -> R<()> {
+        self.bend(gpu, &Desk::of_pixels(gpu, bgra, size)?, 0, all, |_| vec![]).map(|_| ())
+    }
+
+    /// Draw the edges of Liquid Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
+    /// when `frame` is another one.
+    pub(crate) fn bend(&self, gpu: &Gpu, desk: &Desk, frame: u32, all: (f32, f32), over: impl FnOnce(&[Glass]) -> Vec<RectF>) -> R<Vec<RECT>> {
+        let mut p = self.panes.borrow_mut();
+        let (scale, within, panes) = &mut *p;
+        let (scale, within) = (*scale, *within);
+        let mut covered = self.covered.borrow_mut();
+        if covered.as_ref().is_none_or(|c| c.0 != frame) {
+            let glass: Vec<Glass> = panes.iter().filter(|p| p.at.mask.is_none()).map(|p| p.at.clone()).collect();
+            *covered = Some((frame, gpu.covered(all, scale, &over(&glass), &glass)?));
+        }
+        let Some((_, covered)) = covered.as_ref() else { return Ok(vec![]) };
+        let mut device = self.edges.borrow_mut();
+        if device.is_none() {
+            *device = Some(unsafe { self.comp.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&gpu.dev)? });
+        }
+        let Some(device) = device.as_ref() else { return Ok(vec![]) };
+        let mut drawn = vec![];
+        for p in panes.iter_mut() {
+            let Some(look) = bending(&p.at) else { continue };
+            let (m, _) = cut(&p.at, &within, scale);
+            let size = (((m.right - m.left) * scale).round(), ((m.bottom - m.top) * scale).round());
+            if size.0 < 1.0 || size.1 < 1.0 || p.at.opacity < 0.01 {
+                continue;
+            }
+            let size = (size.0 as u32, size.1 as u32);
+            if p.edge.as_ref().is_none_or(|e| e.size != size) {
+                let all = windows::Foundation::Size { Width: size.0 as f32, Height: size.1 as f32 };
+                let surface = device.CreateDrawingSurface(all, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+                let brush = self.comp.CreateSurfaceBrushWithSurface(&surface)?;
+                brush.SetStretch(CompositionStretch::None)?;
+                brush.SetHorizontalAlignmentRatio(0.0)?;
+                brush.SetVerticalAlignmentRatio(0.0)?;
+                let sprite = match p.edge.take() {
+                    Some(e) => e.sprite,
+                    None => {
+                        let s = self.comp.CreateSpriteVisual()?;
+                        p.sprite.Children()?.InsertAtTop(&s)?;
+                        s
+                    }
+                };
+                sprite.SetSize(Vector2 { X: size.0 as f32, Y: size.1 as f32 })?;
+                sprite.SetBrush(&brush)?;
+                p.edge = Some(Edge { sprite, surface, size });
+            }
+            let Some(e) = p.edge.as_ref() else { continue };
+            let draw = e.surface.cast::<ICompositionDrawingSurfaceInterop>()?;
+            unsafe {
+                let mut off = POINT::default();
+                let to: ID3D11Texture2D = draw.BeginDraw(None, &mut off)?;
+                let made = gpu.liquid_edge(desk, covered, &p.at, &look, scale, &to, (off.x, off.y), size, (m.left, m.top));
+                draw.EndDraw()?;
+                made?;
+            }
+            let (x, y) = ((m.left * scale).floor() as i32, (m.top * scale).floor() as i32);
+            drawn.push(RECT { left: x, top: y, right: x + size.0 as i32 + 1, bottom: y + size.1 as i32 + 1 });
+        }
+        *self.bent.borrow_mut() = drawn.clone();
+        Ok(drawn)
     }
 
     fn noise(&self) -> R<CompositionSurfaceBrush> {
@@ -577,7 +678,7 @@ impl LiveGlass {
                 None => {
                     let (sprite, clip) = self.pane()?;
                     self.apply(&sprite, &clip, g, scale, within, true)?;
-                    let mut p = Pane { at: g.clone(), sprite, clip, more: vec![] };
+                    let mut p = Pane { at: g.clone(), sprite, clip, more: vec![], edge: None };
                     self.layered(&mut p, scale)?;
                     (p, false)
                 }

@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D::ID3DBlob;
 fn compile() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
     let source = std::fs::read(format!("{dir}liquid.hlsl")).unwrap();
-    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim")] {
+    for (entry, kind, out) in [(s!("vs"), s!("vs_4_0"), "vs"), (s!("down"), s!("ps_4_0"), "down"), (s!("main"), s!("ps_4_0"), "glass"), (s!("rim"), s!("ps_4_0"), "rim"), (s!("clean"), s!("ps_4_0"), "clean"), (s!("edge"), s!("ps_4_0"), "edge")] {
         let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
         let done = unsafe { D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, kind, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS, 0, &mut code, Some(&mut errors)) };
         let bytes = |b: &ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec() };
@@ -78,6 +78,26 @@ fn live(jobs: &str) {
             let all = rect(0.0, 0.0, w as f32 / scale, h as f32 / scale);
             glass.set(&[Glass { mask: None, r, clip: all, rad: n(8), blur: m.blur(), material: Some(m), opacity: 1.0 }], scale, all).unwrap();
             pump(500);
+            let shoot = || {
+                let s = GetDC(None);
+                let mem = CreateCompatibleDC(Some(s));
+                let mut bits = std::ptr::null_mut();
+                let b = CreateDIBSection(Some(s), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                let old = SelectObject(mem, b.into());
+                let _ = PrintWindow(top, mem, PRINT_WINDOW_FLAGS(3));
+                let _ = GdiFlush();
+                let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
+                SelectObject(mem, old);
+                let _ = DeleteObject(b.into());
+                let _ = DeleteDC(mem);
+                ReleaseDC(None, s);
+                px
+            };
+            // (Twice: the second time from a picture that has an edge already.)
+            for _ in 0..2 {
+                glass.bend_from(&gpu, &shoot(), (w as u32, h as u32), (w as f32 / scale, h as f32 / scale)).unwrap();
+                pump(200);
+            }
             let s = GetDC(None);
             let mem = CreateCompatibleDC(Some(s));
             let mut bits = std::ptr::null_mut();

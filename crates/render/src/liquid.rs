@@ -266,6 +266,11 @@ impl Recipe {
         on(80.0, 90.0, ((m - 96.0) / 96.0).clamp(0.0, 1.0))
     }
 
+    /// Whether its edge bends anything.
+    pub(crate) fn bends(&self) -> bool {
+        self.inner.0 != 0.0 && self.inner.1 > 0.0
+    }
+
     /// How far around the glass its picture reaches (the shadow, the line).
     pub fn margin(&self) -> f32 {
         if self.shadow.0 > 0.0 { self.shadow.1 * 2.0 + 8.0 } else { 2.0 }
@@ -280,7 +285,7 @@ impl Recipe {
 /// `liquid.hlsl`'s `Glass`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Numbers([[f32; 4]; 20]);
+struct Numbers([[f32; 4]; 21]);
 
 /// A picture of what is behind glass, ready to be bent and blurred by any amount.
 pub struct Behind {
@@ -300,6 +305,8 @@ pub(crate) struct Liquid {
     down: ID3D11PixelShader,
     glass: ID3D11PixelShader,
     rim: ID3D11PixelShader,
+    clean: ID3D11PixelShader,
+    edge: ID3D11PixelShader,
     numbers: ID3D11Buffer,
     step: ID3D11Buffer,
     lin: ID3D11SamplerState,
@@ -309,20 +316,22 @@ pub(crate) struct Liquid {
 impl Liquid {
     fn new(dev: &ID3D11Device) -> R<Liquid> {
         unsafe {
-            let (mut vs, mut down, mut glass, mut rim, mut lin, mut flat) = (None, None, None, None, None, None);
+            let (mut vs, mut down, mut glass, mut rim, mut clean, mut edge, mut lin, mut flat) = (None, None, None, None, None, None, None, None);
             dev.CreateVertexShader(include_bytes!("liquid_vs.cso"), None, Some(&mut vs))?;
             dev.CreatePixelShader(include_bytes!("liquid_down.cso"), None, Some(&mut down))?;
             dev.CreatePixelShader(include_bytes!("liquid_glass.cso"), None, Some(&mut glass))?;
             dev.CreatePixelShader(include_bytes!("liquid_rim.cso"), None, Some(&mut rim))?;
+            dev.CreatePixelShader(include_bytes!("liquid_clean.cso"), None, Some(&mut clean))?;
+            dev.CreatePixelShader(include_bytes!("liquid_edge.cso"), None, Some(&mut edge))?;
             let buffer = |bytes: usize| -> R<ID3D11Buffer> {
                 let d = D3D11_BUFFER_DESC { ByteWidth: bytes as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 let mut b = None;
                 dev.CreateBuffer(&d, None, Some(&mut b))?;
                 b.ok_or_else(|| E_FAIL.into())
             };
-            let edge = D3D11_TEXTURE_ADDRESS_CLAMP;
+            let hold = D3D11_TEXTURE_ADDRESS_CLAMP;
             dev.CreateSamplerState(
-                &D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: edge, AddressV: edge, AddressW: edge, MaxLOD: f32::MAX, ..Default::default() },
+                &D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, AddressU: hold, AddressV: hold, AddressW: hold, MaxLOD: f32::MAX, ..Default::default() },
                 Some(&mut lin),
             )?;
             dev.CreateRasterizerState(&D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: true.into(), ..Default::default() }, Some(&mut flat))?;
@@ -333,6 +342,8 @@ impl Liquid {
                 down: down.ok_or_else(|| got("no blur shader"))?,
                 glass: glass.ok_or_else(|| got("no glass shader"))?,
                 rim: rim.ok_or_else(|| got("no rim shader"))?,
+                clean: clean.ok_or_else(|| got("no shader for what it shows"))?,
+                edge: edge.ok_or_else(|| got("no edge shader"))?,
                 numbers: buffer(std::mem::size_of::<Numbers>())?,
                 step: buffer(16)?,
                 lin: lin.ok_or_else(|| got("no sampler"))?,
@@ -343,13 +354,18 @@ impl Liquid {
 
     /// Draw one shader over all of `to` (`size` px).
     fn run(&self, shader: &ID3D11PixelShader, from: &[Option<ID3D11ShaderResourceView>], to: &ID3D11RenderTargetView, size: (u32, u32)) {
+        self.run_at(shader, from, to, (0, 0), size);
+    }
+
+    /// The same over a part of it, from `at` on.
+    fn run_at(&self, shader: &ID3D11PixelShader, from: &[Option<ID3D11ShaderResourceView>], to: &ID3D11RenderTargetView, at: (i32, i32), size: (u32, u32)) {
         unsafe {
             let c = &self.ctx;
             c.OMSetRenderTargets(Some(&[Some(to.clone())]), None);
             c.OMSetBlendState(None, None, u32::MAX);
             c.OMSetDepthStencilState(None, 0);
             c.RSSetState(&self.flat);
-            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: at.0 as f32, TopLeftY: at.1 as f32, Width: size.0 as f32, Height: size.1 as f32, MaxDepth: 1.0, ..Default::default() }]));
             c.IASetInputLayout(None);
             c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.VSSetShader(&self.vs, None);
@@ -416,6 +432,11 @@ impl Gpu {
 
     /// A picture of what is behind glass, drawn by `f` (in DIPs): `r` of it, `fine` texels to a DIP.
     pub fn behind(&self, r: RectF, fine: f32, f: impl FnOnce(&Dc) -> R<()>) -> R<Behind> {
+        let (t, size) = self.behind_texture(r, fine, f)?;
+        self.behind_of(&t, size, fine, (r.left, r.top))
+    }
+
+    fn behind_texture(&self, r: RectF, fine: f32, f: impl FnOnce(&Dc) -> R<()>) -> R<(ID3D11Texture2D, (u32, u32))> {
         let size = (((r.right - r.left) * fine).ceil().max(2.0) as u32, ((r.bottom - r.top) * fine).ceil().max(2.0) as u32);
         let t = texture(&self.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
         unsafe {
@@ -433,7 +454,7 @@ impl Gpu {
             drawn?;
             e?;
         }
-        self.behind_of(&t, size, fine, (r.left, r.top))
+        Ok((t, size))
     }
 
     /// The same of a texture there is: `fine` texels to a DIP, its first at `origin` (DIPs).
@@ -490,6 +511,80 @@ impl Gpu {
     }
 }
 
+/// What Deskboxes drew over its glass: where nothing is known of what that shows (red), and where glass is
+/// (green). A quarter as large as the window.
+pub struct Covered {
+    view: ID3D11ShaderResourceView,
+    size: (u32, u32),
+}
+
+const COVERED: f32 = 0.25;
+
+impl Gpu {
+    /// For a window of `w` x `h` DIPs.
+    pub(crate) fn covered(&self, (w, h): (f32, f32), scale: f32, on_it: &[RectF], glass: &[Glass]) -> R<Covered> {
+        let b = self.behind_texture(rect(0.0, 0.0, w, h), scale * COVERED, |dc| {
+            for g in glass {
+                fill_round(dc, g.r, g.rad, rgba(0, 255, 0, 1.0))?;
+            }
+            // (A little more than what is drawn: soft edges, shadows under letters.)
+            for r in on_it {
+                let r = RectF { left: r.left - 1.5, top: r.top - 1.5, right: r.right + 1.5, bottom: r.bottom + 1.5 };
+                fill_rect(dc, r, rgba(255, 255, 0, 1.0))?;
+            }
+            Ok(())
+        })?;
+        Ok(Covered { view: view(&self.dev, &b.0, None)?, size: b.1 })
+    }
+
+    /// The edge of glass at `r` over a live wallpaper, into `to` from its pixel `off` on (`size` px, the first at
+    /// `first` in DIPs). `desk`: a picture of the desktop's window, `size` and where the window is in it (px).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
+        let l = self.liquid()?;
+        // The glass without what is on it, and some of what is around. (A clear one in full, one that blurs half as fine.)
+        let fine = scale * if look.cloud[3] < 0.35 { 1.0 } else { 0.5 };
+        const AROUND: f32 = 24.0;
+        let at = (g.r.left - AROUND, g.r.top - AROUND);
+        let px = |v: f32| ((v + 2.0 * AROUND) * fine).ceil().max(2.0) as u32;
+        let have = (px(g.r.right - g.r.left), px(g.r.bottom - g.r.top));
+        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let t = texture(&self.dev, have, 1, FORMAT)?;
+        let seen = Behind { sharp: desk.view.clone(), soft: covered.view.clone(), size: desk.size, fine: scale, origin: (-desk.at.0 as f32 / scale, -desk.at.1 as f32 / scale), levels: 1 };
+        let mut n = numbers(Some(&seen), g.r, g.rad, look, fine, at);
+        let (cw, ch) = (scale * COVERED / covered.size.0 as f32, scale * COVERED / covered.size.1 as f32);
+        n.0[20] = [cw, ch, (g.r.left + g.r.right) * 0.5 * cw, (g.r.top + g.r.bottom) * 0.5 * ch];
+        l.put(&l.numbers, &n);
+        l.run(&l.clean, &[Some(desk.view.clone()), Some(covered.view.clone())], &target(&self.dev, &t, 0, FORMAT)?, have);
+        let b = self.behind_of(&t, have, fine, at)?;
+        l.put(&l.numbers, &numbers(Some(&b), g.r, g.rad, look, scale, (first.0 - off.0 as f32 / scale, first.1 - off.1 as f32 / scale)));
+        l.run_at(&l.edge, &[Some(b.sharp.clone()), Some(b.soft.clone())], &target(&self.dev, to, 0, DXGI_FORMAT_B8G8R8A8_UNORM)?, off, size);
+        Ok(())
+    }
+}
+
+/// A picture of Explorer's desktop window as it is on screen (`Watch`).
+pub struct Desk {
+    view: ID3D11ShaderResourceView,
+    size: (u32, u32),
+    /// Where our window is in it (px).
+    pub at: (i32, i32),
+}
+
+impl Desk {
+    pub(crate) fn of_pixels(gpu: &Gpu, bgra: &[u8], (w, h): (u32, u32)) -> R<Desk> {
+        let t = texture(&gpu.dev, (w, h), 1, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        unsafe { gpu.dev.GetImmediateContext()?.UpdateSubresource(&t, 0, None, bgra.as_ptr() as *const _, w * 4, 0) };
+        Desk::of(gpu, &t)
+    }
+
+    pub(crate) fn of(gpu: &Gpu, t: &ID3D11Texture2D) -> R<Desk> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { t.GetDesc(&mut d) };
+        Ok(Desk { view: view(&gpu.dev, t, None)?, size: (d.Width, d.Height), at: (0, 0) })
+    }
+}
+
 /// What the shader is told. `origin`: where its first pixel is (DIPs).
 fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f32, origin: (f32, f32)) -> Numbers {
     let (w, h) = ((r.right - r.left).max(0.01), (r.bottom - r.top).max(0.01));
@@ -521,6 +616,7 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
         s.tint.0[1],
         s.tint.0[2],
         [s.tint.1, 0.0, 0.0, 0.0],
+        [0.0; 4],
     ])
 }
 
