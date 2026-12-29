@@ -1816,7 +1816,7 @@ pub struct SearchSettings {
 
 /// The keys of `SearchSettings::look`:
 /// - "style": "" as Windows' search boxes, "classic" as it was until 0.3.0 beta 4: round, the
-///   magnifier in front;
+///   magnifier in front; "glass": what is found on one sheet with the field;
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
 /// - "material": `Surface`'s name; without one Mica, or Custom where "opacity" or "blur" is set;

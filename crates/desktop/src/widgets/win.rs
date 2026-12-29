@@ -390,6 +390,10 @@ impl App {
 
     /// The same for what is most likely wanted: filled with the accent color (`AccentButtonStyle`).
     pub(crate) fn win_accent_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
+        if look.glass {
+            r::fill_round(dc, super::rf(at), look.button_rad(at), alpha(look.accent, 1.0 - 0.1 * hot))?;
+            return self.win_text(dc, text, Type::Strong, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w - 16.0, look.on_accent).map(|_| ());
+        }
         r::fill_round(dc, super::rf(at), 4.0, alpha(look.accent, 1.0 - 0.1 * hot))?;
         let (near, far) = (rgba(0, 0, 0, if look.light { 0.4 } else { 0.137 }), rgba(255, 255, 255, 0.078));
         dc.stroke(Shape::Round(super::rf(at.inflate(-0.5)), 3.5), Paint::linear(at.x, at.bottom(), at.x, at.bottom() - 3.0, &[(0.33, near), (1.0, far)]), 1.0, None)?;
@@ -402,6 +406,10 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn win_text_box(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, focused: bool, own: bool, line: BoxLine, look: &Look) -> r::R<()> {
         let light = look.light;
+        if look.glass {
+            // (A shade of its own on the glass, no line: what is typed and the caret say that it is typed into.)
+            return r::fill_round(dc, super::rf(at), rad, on(light, (255, 0.10 + 0.04 * hot), (0, 0.075 + 0.03 * hot)));
+        }
         let fill = match (focused, own) {
             (false, false) => control(light, hot),
             // (In a color scheme, a shade of its colors: white or gray would take them out of it.)

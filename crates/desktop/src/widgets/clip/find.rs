@@ -328,7 +328,8 @@ impl App {
         FindField {
             at,
             close: self.find_close(rc),
-            rad: 4.0,
+            rad: if crate::widgets::is_glass(w) { at.h / 2.0 } else { 4.0 },
+            glass: crate::widgets::is_glass(w),
             ed: find.map(|f| &f.ed),
             typing: find.is_none_or(|f| f.typing),
             caret: find.is_some_and(|f| f.typing && f.caret),

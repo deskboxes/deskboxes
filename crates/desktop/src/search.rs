@@ -68,6 +68,8 @@ const PANEL_GAP: f32 = 8.0;
 /// Its corners (`OverlayCornerRadius`), the most they are rounded, and the room above its head.
 const PANEL_R: f32 = 8.0;
 const PANEL_R_MAX: f32 = 16.0;
+/// The corners of the sheet in the style "Glass".
+const SHEET_R: f32 = 22.0;
 const PANEL_TOP: f32 = 13.0;
 /// From its sides to its text, to what ends it at the right, and to a row's background.
 const PANEL_TEXT: f32 = 17.0;
@@ -313,6 +315,8 @@ pub(crate) struct PillLook {
     pub blur: bool,
     pub shadow: bool,
     pub outline: Option<(Color, f32)>,
+    /// In the style "Glass" (`App::pill_glass`).
+    pub glass: bool,
     /// `outline` is what Windows' own have.
     pub usual_line: bool,
 }
@@ -336,6 +340,7 @@ impl PillLook {
             blur: true,
             shadow: true,
             outline: None,
+            glass: false,
             usual_line: true,
         }
     }
@@ -371,7 +376,8 @@ impl PillLook {
     /// Its colors for WinUI's controls: Windows' own, unless a scheme or what is behind it takes others.
     fn controls(&self) -> crate::widgets::Look {
         let dark_text = self.fg.r + self.fg.g + self.fg.b < 1.5;
-        crate::widgets::controls_look(dark_text, self.bg, self.fg, self.accent, self.on_accent, self.scheme || dark_text != self.light)
+        let look = crate::widgets::controls_look(dark_text, self.bg, self.fg, self.accent, self.on_accent, self.scheme || dark_text != self.light);
+        if self.glass { crate::widgets::Look { glass: true, tile: 12.0, ..look } } else { look }
     }
 
     fn line(&self) -> BoxLine {
@@ -475,6 +481,8 @@ pub(crate) struct FindField<'a> {
     pub at: Rect,
     pub close: Rect,
     pub rad: f32,
+    /// In the style "Glass".
+    pub glass: bool,
     /// (None: it is on its way back in, empty.)
     pub ed: Option<&'a TextEdit>,
     /// It has the keyboard, and its caret shows now.
@@ -571,7 +579,7 @@ impl App {
 
     /// Where its words start.
     fn pill_text_x(&self) -> f32 {
-        if self.pill_classic() { self.pill_h() + 4.0 } else { 11.0 }
+        if self.pill_front() { self.pill_h() + 4.0 } else { 11.0 }
     }
 
     /// As it was until 0.3.0 beta 4 (Settings › Search › Style): round, the magnifier in front in the
@@ -580,10 +588,21 @@ impl App {
         self.settings.search.look("style") == "classic"
     }
 
+    /// In the style "Glass": the magnifier in front too, and what is found on the same sheet of glass, that
+    /// grows out of the field, as Spotlight's does.
+    pub(crate) fn pill_glass(&self) -> bool {
+        self.settings.search.look("style") == "glass"
+    }
+
+    /// Its magnifier is in front.
+    fn pill_front(&self) -> bool {
+        self.pill_classic() || self.pill_glass()
+    }
+
     /// The magnifier's place: at its end, or in front.
     fn pill_glyph_rect(&self) -> Rect {
         let p = self.pill_rect();
-        if self.pill_classic() {
+        if self.pill_front() {
             return Rect::new(p.x + 2.0, p.y, p.h, p.h);
         }
         Rect::new(p.right() - PILL_BTN_EDGE - PILL_BTN, p.y + 2.0, PILL_BTN, p.h - 4.0)
@@ -834,7 +853,7 @@ impl App {
     }
 
     pub(crate) fn pill_clear_rect(&self) -> Rect {
-        if self.pill_classic() {
+        if self.pill_front() {
             let p = self.pill_rect();
             return Rect::new(p.right() - 5.0 - PILL_BTN, p.y + 2.0, PILL_BTN, p.h - 4.0);
         }
@@ -1531,7 +1550,7 @@ impl App {
         let x = p.x + self.pill_text_x();
         let text = if self.search.scope.is_none() { self.search_query() } else { String::new() };
         let l = self.gpu.label(self.pill_tf(), &text, 10_000.0, 20.0, 1, false).ok()?;
-        let room = p.right() - x - if self.pill_classic() { 1.0 } else { 2.0 } * PILL_BTN - 72.0;
+        let room = p.right() - x - if self.pill_front() { 1.0 } else { 2.0 } * PILL_BTN - 72.0;
         let cx = r::caret_x(&l, self.search.ed.utf16_pos(self.search.ed.caret));
         let left = self.search.ed.follow(cx, r::text_width(&l), room - 4.0);
         Some((l, x - left))
@@ -1602,8 +1621,9 @@ impl App {
         }
         lk.rest = s.look_num("rest", IDLE_ALPHA, 0.2, 1.0);
         let classic = self.pill_classic();
-        lk.radius = s.look_num("radius", if classic { SEARCH_RADIUS_MAX } else { lk.radius }, 0.0, SEARCH_RADIUS_MAX);
-        lk.usual_line = s.look("outline").is_empty() && !classic;
+        lk.glass = self.pill_glass();
+        lk.radius = s.look_num("radius", if classic || lk.glass { SEARCH_RADIUS_MAX } else { lk.radius }, 0.0, SEARCH_RADIUS_MAX);
+        lk.usual_line = s.look("outline").is_empty() && !classic && !lk.glass;
         lk.shadow = s.look("shadow") != "off";
         let w = s.look_num("outlineW", 1.0, 0.5, 4.0);
         let accent = lk.border.unwrap_or(lk.accent);
@@ -1613,6 +1633,8 @@ impl App {
             "white" => Some((rgba(255, 255, 255, 0.6), w)),
             "black" => Some((rgba(0, 0, 0, 0.5), w)),
             "custom" => Some((hex(s.look("outlineColor")).unwrap_or(accent), w)),
+            // (Glass has light around its edge, no line.)
+            "" if lk.glass && lk.made.is_some_and(|m| m.kind == r::Kind::Liquid) => None,
             // (The old one in a palette: a line in its color.)
             _ if classic && lk.scheme => Some((Color { a: 0.55, ..accent }, w)),
             _ => Some((Color { a: if lk.light { 0.09 } else { 0.11 }, ..lk.fg }, w)),
@@ -1651,8 +1673,12 @@ impl App {
         if !self.pill_shown() {
             return Ok(());
         }
-        self.paint_panel(dc)?;
         let p = self.pill_rect();
+        let out = eased(self.search.panel, self.search.panel_t, PANEL_S);
+        if self.pill_glass() && out > 0.01 {
+            return self.paint_glass_sheet(dc, p, out);
+        }
+        self.paint_panel(dc)?;
         let s = &self.search;
         let lk = self.pill_look(self.light);
         let global = s.scope.is_none();
@@ -1661,8 +1687,21 @@ impl App {
         let a = if awake { lk.rest + (1.0 - lk.rest) * ft } else { 1.0 + (lk.rest - 1.0) * ft };
         let a = if global && (s.focused || self.searching()) { 1.0 } else { a };
         let rad = lk.radius.min(p.h / 2.0);
+        let lk = self.paint_sheet(dc, p, rad, a, 6, &lk)?;
+        if a < 0.999 {
+            r::push_layer(dc, rf(p.inflate(1.0)), a)?;
+        }
+        let res = self.paint_field(dc, p, rad, if s.hover { ft } else { 1.0 - ft }, &lk);
+        if a < 0.999 {
+            r::pop_layer(dc);
+        }
+        res
+    }
+
+    /// What the field is on, at `p`: as far there as `a`. Its look on that.
+    fn paint_sheet(&self, dc: &Dc, p: Rect, rad: f32, a: f32, shadow: usize, lk: &PillLook) -> r::R<PillLook> {
         if lk.shadow {
-            crate::widgets::gfx::soft_shadow(dc, p, rad, 6, a)?;
+            crate::widgets::gfx::soft_shadow(dc, p, rad, shadow, a)?;
         }
         // Frosted like the boxes when their blurred wallpaper is at hand.
         let frosted = lk.made.is_none() && lk.blur && {
@@ -1682,18 +1721,38 @@ impl App {
             }
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,
         }
-        let lk = match lk.made {
+        Ok(match lk.made {
             Some(m) => lk.on_material(self, p, m),
             None => lk.on_glass(self, p, bg_a),
-        };
-        if a < 0.999 {
-            r::push_layer(dc, rf(p.inflate(1.0)), a)?;
+        })
+    }
+
+    /// The field and what is found on one sheet, `out` of the way out of the field.
+    fn paint_glass_sheet(&self, dc: &Dc, p: Rect, out: f32) -> r::R<()> {
+        let Some(pl) = self.panel_layout() else { return Ok(()) };
+        let lk = self.pill_look(self.light);
+        let top = self.search_on_top();
+        let h = pl.frame.h * out;
+        let snap = |v: f32| (v * self.scale).round() / self.scale;
+        let y = if top { p.y } else { snap(p.y - h) };
+        let sheet = Rect::new(p.x, y, p.w, if top { snap(p.bottom() + h) - y } else { p.bottom() - y });
+        // (From the field's corners to those of a sheet.)
+        let small = lk.radius.min(p.h / 2.0);
+        let rad = small + ((SHEET_R * lk.radius / SEARCH_RADIUS_MAX) - small) * out;
+        let lk = self.paint_sheet(dc, sheet, rad, 1.0, 14, &lk)?;
+        let look = lk.controls();
+        if let Some((c, w)) = lk.outline {
+            r::stroke_round(dc, rf(sheet.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
         }
-        let res = self.paint_field(dc, p, rad, if s.hover { ft } else { 1.0 - ft }, &lk);
-        if a < 0.999 {
-            r::pop_layer(dc);
-        }
-        res
+        let line = if top { p.bottom() } else { p.y - 1.0 };
+        r::fill_rect(dc, rf(Rect::new(p.x + PANEL_TEXT, line, p.w - 2.0 * PANEL_TEXT, 1.0)), Color { a: 0.14 * out * look.fg.a, ..look.fg })?;
+        // (As far as there is glass under it.)
+        let shown = if top { Rect::new(sheet.x, p.bottom(), sheet.w, sheet.bottom() - p.bottom()) } else { Rect::new(sheet.x, sheet.y, sheet.w, p.y - sheet.y) };
+        r::push_layer(dc, rf(shown), out)?;
+        let res = self.paint_results(dc, &pl, pl.frame, 0.0, rad, &PillLook { outline: None, ..lk }, &look);
+        r::pop_layer(dc);
+        res?;
+        self.paint_field(dc, p, small, 0.0, &PillLook { outline: None, ..lk })
     }
 
     /// The field on its material: WinUI's AutoSuggestBox (`p`; `hot`: how far it is pointed at).
@@ -1717,6 +1776,13 @@ impl App {
                 r::pop_clip(dc);
                 res?;
             }
+        } else if lk.glass {
+            if hot > 0.0 && !typing {
+                r::fill_round(dc, rf(p), rad, Color { a: 0.05 * hot, ..look.fg })?;
+            }
+            if let Some((c, w)) = lk.outline {
+                r::stroke_round(dc, rf(p.inflate(-w / 2.0)), (rad - w / 2.0).max(0.0), c, w)?;
+            }
         } else {
             self.win_text_box(dc, p, rad, hot, typing, lk.scheme, lk.line(), &look)?;
         }
@@ -1729,7 +1795,7 @@ impl App {
         self.glyph_centered(dc, "\u{E721}", Pt { x: g.x + g.w / 2.0, y: p.y + p.h / 2.0 }, glass)?;
         let tx = p.x + self.pill_text_x();
         let searching = global && self.searching();
-        let end = if searching { self.pill_clear_rect().x - 4.0 } else if classic { p.right() - 14.0 } else { g.x };
+        let end = if searching { self.pill_clear_rect().x - 4.0 } else if self.pill_front() { p.right() - 14.0 } else { g.x };
         r::push_clip(dc, rf(Rect::new(tx - 4.0, p.y, (end - (tx - 4.0)).max(0.0), p.h)));
         if searching {
             // The query, then how many were found.
@@ -1759,7 +1825,8 @@ impl App {
         if searching {
             let c = self.pill_clear_rect();
             if s.hover_x {
-                r::fill_round(dc, rf(c.inflate(-1.0)), 4.0_f32.min(rad), crate::widgets::win::subtle(look.light))?;
+                let c = if lk.glass { Rect::new(c.x + (c.w - c.w.min(c.h)) / 2.0, c.y + (c.h - c.w.min(c.h)) / 2.0, c.w.min(c.h), c.w.min(c.h)) } else { c };
+                r::fill_round(dc, rf(c.inflate(-1.0)), if lk.glass { c.h / 2.0 } else { 4.0_f32.min(rad) }, crate::widgets::win::subtle(look.light))?;
             }
             self.glyph_centered(dc, "\u{E711}", Pt { x: c.x + c.w / 2.0, y: p.y + p.h / 2.0 }, look.fg2)?;
         }
@@ -1793,7 +1860,8 @@ impl App {
         FindField {
             at: f,
             close: self.box_field_x(b),
-            rad: crate::app::control_radius(b),
+            rad: if self.glass_title(b) { f.h / 2.0 } else { crate::app::control_radius(b) },
+            glass: self.glass_title(b),
             ed: here.then_some(&self.search.ed),
             typing: self.search.focused || !here,
             caret: here && self.search.focused && self.search.caret_on,
@@ -1825,7 +1893,7 @@ impl App {
     pub(crate) fn paint_find_field(&self, dc: &Dc, q: &FindField, light: bool) -> r::R<()> {
         let (ar, ag, ab) = crate::app::accent_on(light);
         let fg = if light { rgba(0, 0, 0, 0.9) } else { rgba(255, 255, 255, 1.0) };
-        let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
+        let look = crate::widgets::Look { glass: q.glass, ..crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false) };
         let (f, close) = (q.at, q.close);
         self.win_text_box(dc, f, q.rad, 0.0, q.typing, false, BoxLine::Usual(1.0), &look)?;
         let (x0, mid, end) = (f.x + FIND_LEFT, f.y + f.h / 2.0, close.x - 4.0);
@@ -1849,7 +1917,7 @@ impl App {
         r::pop_clip(dc);
         if q.hot > 0.0 {
             let c = if light { rgba(0, 0, 0, 0.039) } else { rgba(255, 255, 255, 0.059) };
-            r::fill_round(dc, rf(close), q.rad, Color { a: c.a * q.hot, ..c })?;
+            r::fill_round(dc, rf(close), q.rad.min(close.h / 2.0), Color { a: c.a * q.hot, ..c })?;
         }
         self.title_glyph(dc, "\u{E711}", close, look.fg2)
     }
@@ -1923,8 +1991,11 @@ impl App {
         let s = &self.settings.search;
         let top = self.search_on_top();
         let pill = self.pill_rect();
-        let w = self.pill_wide_w().max(300.0).min(self.pill_max_w());
-        let x = (pill.x + pill.w / 2.0 - w / 2.0).clamp(self.work.x + 8.0, (self.work.right() - 8.0 - w).max(self.work.x + 8.0)).round();
+        // (On glass it is a part of the field's sheet.)
+        let glass = self.pill_glass();
+        let gap = if glass { 0.0 } else { PANEL_GAP };
+        let w = if glass { pill.w } else { self.pill_wide_w().max(300.0).min(self.pill_max_w()) };
+        let x = if glass { pill.x } else { (pill.x + pill.w / 2.0 - w / 2.0).clamp(self.work.x + 8.0, (self.work.right() - 8.0 - w).max(self.work.x + 8.0)).round() };
         let picking = self.search.picking;
         let count = if picking { self.move_targets().len() } else { self.search.matches.len() };
         let chips_on = s.results && !picking && !self.search.chips.is_empty();
@@ -1933,11 +2004,11 @@ impl App {
         // (Without filters or buttons, some room in their place.)
         let under_head = if chips_on { CHIPS_H } else if s.results { 4.0 } else { 0.0 };
         let fixed = PANEL_TOP + HEAD_H + under_head + if foot { FOOT_H } else if s.results { PANEL_ROW } else { PANEL_TOP };
-        let room = if top { self.work.bottom() - 8.0 - (pill.bottom() + PANEL_GAP) } else { pill.y - PANEL_GAP - (self.work.y + 8.0) };
+        let room = if top { self.work.bottom() - 8.0 - (pill.bottom() + gap) } else { pill.y - gap - (self.work.y + 8.0) };
         let rows = if s.results { count.min(MAX_ROWS).min(((room - fixed) / ROW_H).floor().max(1.0) as usize) } else { 0 };
         let h = fixed + rows as f32 * ROW_H;
         // (On a small screen there can be no room for one row on that side: kept on the screen.)
-        let y = if top { pill.bottom() + PANEL_GAP } else { pill.y - PANEL_GAP - h };
+        let y = if top { pill.bottom() + gap } else { pill.y - gap - h };
         let y = y.min(self.work.bottom() - 4.0 - h).max(self.work.y + 4.0);
         let frame = Rect::new(x, y, w, h);
         let mut y = frame.y + PANEL_TOP;
@@ -2347,7 +2418,14 @@ impl App {
             for i in first..pl.count.min(first + pl.rows + 1) {
                 let row = Rect::new(f.x + PANEL_ROW, lr.y + i as f32 * ROW_H - scroll, f.w - 2.0 * PANEL_ROW, ROW_H);
                 let chosen = if self.search.picking { i == self.search.pick_cur } else { i == self.search.cur };
-                self.win_row(dc, Rect::new(row.x, row.y + 2.0, row.w, ROW_H - 4.0), hot(PanelCtl::Row(i)), chosen, look)?;
+                let at = Rect::new(row.x, row.y + 2.0, row.w, ROW_H - 4.0);
+                if look.glass {
+                    // (Gray, as Spotlight's: the color of the letters over the glass.)
+                    let k = if chosen { 0.17 } else { 0.07 * hot(PanelCtl::Row(i)) };
+                    r::fill_round(dc, rf(at), look.tile_rad(at), Color { a: k * look.fg.a * if look.light { 0.6 } else { 1.0 }, ..look.fg })?;
+                } else {
+                    self.win_row(dc, at, hot(PanelCtl::Row(i)), chosen, look)?;
+                }
                 let (tx, end) = (f.x + 53.0, f.right() - PANEL_END);
                 if self.search.picking {
                     let Some(tab) = targets.get(i).and_then(|(id, ix)| self.box_by_id(*id)?.tabs.get(*ix)) else { continue };
