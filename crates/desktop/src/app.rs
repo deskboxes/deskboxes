@@ -89,7 +89,7 @@ pub const T_OVER_ICONS: usize = 46;
 pub const T_LIVE: usize = 47;
 /// The compositor was asked to say when the live glass shows, and has not yet (`glass_up`).
 pub const T_GLASS: usize = 48;
-/// Does anybody see the edges of Liquid Glass over a live wallpaper (`watch_desktop`)?
+/// Does anybody see the edges of Glass over a live wallpaper (`watch_desktop`)?
 pub const T_WATCH: usize = 74;
 /// At start over a live wallpaper: the picture still being read (`wallpaper_pending`).
 pub const T_WALL_PRE: usize = 49;
@@ -863,7 +863,7 @@ pub struct App {
     pub wall: Option<Bitmap>,
     pub backdrops: HashMap<Behind, Bitmap>,
     pub backdrop_down: u32,
-    /// Liquid Glass (`liquid.rs`).
+    /// Glass (`liquid.rs`).
     pub liquid: crate::liquid::Liquid,
     pub watching: crate::liquid::Watching,
     /// How much smaller than on the screen the wallpaper kept is (`wall_src`).
@@ -2459,7 +2459,7 @@ impl App {
         blurs.push(self.settings.default_style.blur as i32);
         blurs.extend(self.widget_blurs());
         let mut want: Vec<Behind> = blurs.into_iter().filter(|b| *b >= 1).map(Behind::Blur).collect();
-        // (Liquid Glass is drawn piece by piece, from the wallpaper itself.)
+        // (Glass is drawn piece by piece, from the wallpaper itself.)
         want.extend(self.widget_materials().into_iter().chain(self.box_materials()).filter(|m| m.kind != deskboxes_render::Kind::Liquid).map(Behind::Made));
         self.ensure_liquid();
         self.backdrops.retain(|k, _| want.contains(k));
@@ -3576,7 +3576,7 @@ impl App {
 
     /// How far the open tab is a part of the page (1), or a pill in the title (0).
     pub fn tab_joined(&self, b: &BoxModel) -> f32 {
-        // (Liquid Glass is one sheet: the open tab is a pill on it.)
+        // (Glass is one sheet: the open tab is a pill on it.)
         if self.glass_tabs(b) || self.look_of(b).title_bar == deskboxes_core::model::TitleBarStyle::Clear || b.style.surface() == deskboxes_core::model::Surface::Liquid {
             return 0.0;
         }

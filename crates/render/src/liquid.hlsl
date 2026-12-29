@@ -1,4 +1,4 @@
-// Liquid Glass (docs/ARCHITECTURE.md section 10; `liquid.rs` works out the numbers). Compiled into the
+// Glass (docs/ARCHITECTURE.md section 10; `liquid.rs` works out the numbers). Compiled into the
 // .cso files beside it by `cargo run -p deskboxes-render --example liquid_lab -- compile`.
 //
 // The order of the steps and the shapes of the curves are those of Apple's `glassBackground` filter as

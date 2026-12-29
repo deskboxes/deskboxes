@@ -755,7 +755,7 @@ impl App {
         let line = match look.ground {
             // (WinUI's `SurfaceStrokeColorDefault`, around its windows and flyouts.)
             // (Around a card in the sidebar too: the line of WinUI's cards is black, and not there on a dark one.)
-            // (Liquid Glass has an edge.)
+            // (Glass has an edge.)
             Ground::Made(m) if m.kind == r::Kind::Liquid => return Ok(()),
             Ground::Made(_) | Ground::Card => Some(rgba(0x75, 0x75, 0x75, 0.4)),
             Ground::Glass => None,

@@ -1,4 +1,4 @@
-//! Liquid Glass on the desktop (`deskboxes_render::Recipe`): each piece of it is one picture, drawn
+//! Glass on the desktop (`deskboxes_render::Recipe`): each piece of it is one picture, drawn
 //! again when it moves, changes or what is behind it does, and only then.
 
 use crate::app::App;
@@ -50,7 +50,7 @@ impl Liquid {
     }
 }
 
-/// The bent edges of Liquid Glass over a live wallpaper: Explorer's desktop window is looked at while there
+/// The bent edges of Glass over a live wallpaper: Explorer's desktop window is looked at while there
 /// are any on screen (`r::Watch`), as the compositor blurs what is behind a window but can't bend it.
 #[derive(Default)]
 pub struct Watching {
@@ -173,7 +173,7 @@ impl App {
         Some(look)
     }
 
-    /// How much smaller than on the screen the wallpaper may be for the Liquid Glass this screen has: a
+    /// How much smaller than on the screen the wallpaper may be for the Glass this screen has: a
     /// clear one shows every pixel of it, one that blurs needs no more than every other. None: there is none.
     pub fn liquid_down(&self) -> Option<u32> {
         if self.glass_plain {
@@ -183,7 +183,7 @@ impl App {
         Some(if clearest > 50 { 1 } else { 2 })
     }
 
-    /// The wallpaper made ready for the Liquid Glass there is (`ensure_backdrops`).
+    /// The wallpaper made ready for the Glass there is (`ensure_backdrops`).
     pub fn ensure_liquid(&mut self) {
         let Some(down) = self.liquid_down() else {
             self.liquid.forget();
@@ -210,11 +210,11 @@ impl App {
         self.liquid.forget();
         match made {
             Ok(b) => self.liquid.behind = Some((b, fine)),
-            Err(e) => log::warn!("liquid glass: the wallpaper: {e}"),
+            Err(e) => log::warn!("glass: the wallpaper: {e}"),
         }
     }
 
-    /// Liquid Glass at `rr`, `a` of it there, over what was drawn so far. False: there is none to be had.
+    /// Glass at `rr`, `a` of it there, over what was drawn so far. False: there is none to be had.
     pub fn liquid(&self, dc: &Dc, rr: Rect, rad: f32, m: Material, a: f32) -> r::R<bool> {
         // Over a live wallpaper the compositor makes the glass, and only its edge is drawn here.
         if self.glass_live() && a >= 0.999 {
@@ -280,7 +280,7 @@ impl App {
         if !self.desktop_mode || self.quitting || self.watching.never || !self.bends() {
             self.watching.seen = None;
             if self.watching.watch.is_some() {
-                log::info!("liquid glass: no edges to bend");
+                log::info!("glass: no edges to bend");
                 self.watch_no_more();
             }
             return;
@@ -304,7 +304,7 @@ impl App {
         }
         // (Before Windows 11 24H2 the wallpaper is in another window than ours.)
         if !self.live_in(root) {
-            log::info!("liquid glass: the live wallpaper is in another window; its edges are not bent");
+            log::info!("glass: the live wallpaper is in another window; its edges are not bent");
             self.watching.never = true;
             return;
         }
@@ -317,12 +317,12 @@ impl App {
         });
         match made {
             Ok(w) => {
-                log::info!("liquid glass: bending its edges over the live wallpaper");
+                log::info!("glass: bending its edges over the live wallpaper");
                 self.watching.watch = Some(w);
                 self.watching.root = root.0 as isize;
             }
             Err(e) => {
-                log::warn!("liquid glass: the desktop can't be looked at ({e}); its edges are not bent");
+                log::warn!("glass: the desktop can't be looked at ({e}); its edges are not bent");
                 self.watching.never = true;
             }
         }
@@ -362,7 +362,7 @@ impl App {
         })();
         if let Err(e) = done {
             // (Explorer restarted, or the graphics device is gone: both say so themselves.)
-            log::warn!("liquid glass: bending its edges: {e}");
+            log::warn!("glass: bending its edges: {e}");
             (self.watching.watch, self.watching.last) = (None, None);
         }
         if !self.watching.colored {
@@ -384,7 +384,7 @@ impl App {
         let Some(desk) = self.watching.last.take() else { return };
         let (dw, dh, px) = match desk.colors(&self.gpu) {
             Ok(c) => c,
-            Err(e) => return log::warn!("liquid glass: the live wallpaper's colors: {e}"),
+            Err(e) => return log::warn!("glass: the live wallpaper's colors: {e}"),
         };
         let root = HWND(self.watching.root as _);
         let mut all = RECT::default();

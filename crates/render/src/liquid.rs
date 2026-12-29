@@ -1,4 +1,4 @@
-//! Liquid Glass, as Apple's systems have it since iOS 27: what is behind is blurred, bent at the
+//! Glass, as Apple's systems have it since iOS 27: what is behind is blurred, bent at the
 //! edge as by a thick lens, given a tone that keeps things on it readable, and lit from above and
 //! below. A slider goes from clear to frosted as the one in iOS' Settings.
 //!

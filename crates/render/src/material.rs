@@ -2,7 +2,7 @@
 //! MIT license: `MicaController`, `SystemBackdropBrushFactory`, `AcrylicBrush`). What is behind is
 //! blurred, given the brightness of the tint, then its color; Acrylic has a little noise on top.
 //! Where the compositor can be had it makes them (`glass.rs`); else a copy of the wallpaper goes through the same steps here (`Gpu::material_copy`).
-//! Liquid Glass is Apple's (`liquid.rs`).
+//! Glass is Apple's (`liquid.rs`).
 
 use super::*;
 
@@ -21,14 +21,14 @@ pub struct Material {
     pub tint: (u8, u8, u8),
     /// The tint was chosen, it is not Windows'.
     pub own: bool,
-    /// How much of what is behind shows, in percent (0: only the tint; of Liquid Glass the slider
+    /// How much of what is behind shows, in percent (0: only the tint; of Glass the slider
     /// the other way round, 0 its most frosted).
     pub clear: u8,
-    /// It throws a shadow (Liquid Glass, whose own that is).
+    /// It throws a shadow (Glass, whose own that is).
     pub shadow: bool,
 }
 
-/// From this size on Liquid Glass has the tone of a large piece.
+/// From this size on Glass has the tone of a large piece.
 const LARGE: f32 = 160.0;
 
 /// How much of a material's noise shows.
@@ -58,7 +58,7 @@ impl Material {
         }
     }
 
-    /// Glass `short` DIPs on its shorter side, if it is Liquid Glass.
+    /// Glass `short` DIPs on its shorter side, if it is Glass.
     pub fn liquid(&self, short: f32) -> Option<Recipe> {
         let flat = |r: Recipe| if self.shadow { r } else { r.flat() };
         (self.kind == Kind::Liquid).then(|| flat(Recipe::new(short, self.light, 1.0 - f32::from(self.clear.min(100)) / 100.0).colored(self.own.then_some(self.tint))))

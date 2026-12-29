@@ -84,7 +84,7 @@ pub struct Gpu {
     /// Text layouts made by `label`, reused: titles, tabs and letters are drawn every frame and
     /// making a layout costs far more than drawing it.
     labels: std::cell::RefCell<std::collections::HashMap<(usize, String, u32, u32, u32, bool), (TextLayout, IDWriteTextFormat)>>,
-    /// What draws Liquid Glass, once there is some.
+    /// What draws Glass, once there is some.
     liquid: std::cell::RefCell<Option<std::rc::Rc<liquid::Liquid>>>,
 }
 

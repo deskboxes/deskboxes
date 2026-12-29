@@ -87,7 +87,7 @@ impl Graph {
         self.effect(CLSID_D2D1Composite, vec![Prop::Number(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32)], vec![under, top])
     }
 
-    /// Liquid Glass, first part: what is behind (`src`), blurred as `l` has it in the middle.
+    /// Glass, first part: what is behind (`src`), blurred as `l` has it in the middle.
     fn liquid_blur(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<IGraphicsEffectSource> {
         let (soft, much, regular) = l.veiled();
         if regular < 1.0 {
@@ -238,13 +238,13 @@ struct Pane {
     at: Glass,
     sprite: SpriteVisual,
     clip: Round,
-    /// The other layers of Liquid Glass, in the first one: each has behind it what those below it drew.
+    /// The other layers of Glass, in the first one: each has behind it what those below it drew.
     more: Vec<SpriteVisual>,
     /// Its edge, bent (`bend`).
     edge: Option<Edge>,
 }
 
-/// The bent edge of a piece of Liquid Glass: a picture over it.
+/// The bent edge of a piece of Glass: a picture over it.
 struct Edge {
     sprite: SpriteVisual,
     surface: CompositionDrawingSurface,
@@ -299,7 +299,7 @@ fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
     (have.len() != want.len() || pick.iter().enumerate().any(|(a, b)| Some(a) != *b)).then_some(pick)
 }
 
-/// What a pane's brush shows: a blur (px), or a material at a scale. (How large a piece of Liquid Glass is
+/// What a pane's brush shows: a blur (px), or a material at a scale. (How large a piece of Glass is
 /// counts too, up to where it is a large one; else 0.)
 type Made = (f32, Option<Material>, u32);
 
@@ -329,11 +329,11 @@ pub struct LiveGlass {
     pub(crate) icon_batches: RefCell<Vec<list::IconBatch>>,
     /// A brush for each strength of blur (px) and each material in use.
     brushes: RefCell<Vec<(Made, CompositionEffectBrush)>>,
-    /// Those of Liquid Glass' other layers.
+    /// Those of Glass' other layers.
     layers: RefCell<Vec<(Made, Vec<(CompositionEffectBrush, f32)>)>>,
     /// Acrylic's noise.
     noise: RefCell<Option<CompositionSurfaceBrush>>,
-    /// For the edges of Liquid Glass: what makes their pictures, what is drawn over the glass (and for which frame
+    /// For the edges of Glass: what makes their pictures, what is drawn over the glass (and for which frame
     /// that was), where the last ones were drawn (px).
     edges: RefCell<Option<CompositionGraphicsDevice>>,
     covered: RefCell<Option<(u32, Covered)>>,
@@ -407,7 +407,7 @@ impl LiveGlass {
         Ok(b)
     }
 
-    /// The brushes of Liquid Glass' other layers, and how much of each shows: its wide blur, its tone.
+    /// The brushes of Glass' other layers, and how much of each shows: its wide blur, its tone.
     fn layers(&self, of: Made) -> R<Vec<(CompositionEffectBrush, f32)>> {
         let (Some(m), sigma) = (of.1, of.0) else { return Ok(vec![]) };
         let Some(l) = m.liquid(of.2 as f32) else { return Ok(vec![]) };
@@ -475,7 +475,7 @@ impl LiveGlass {
         self.bend(gpu, &Desk::of_pixels(gpu, bgra, size)?, 0, all, |_| vec![]).map(|_| ())
     }
 
-    /// Draw the edges of Liquid Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
+    /// Draw the edges of Glass from `desk` (`Surface::bend`). `over`: what is drawn over the panes; asked for
     /// when `frame` is another one.
     pub(crate) fn bend(&self, gpu: &Gpu, desk: &Desk, frame: u32, all: (f32, f32), over: impl FnOnce(&[Glass]) -> Vec<RectF>) -> R<Vec<RECT>> {
         let mut p = self.panes.borrow_mut();

@@ -1,4 +1,4 @@
-//! Liquid Glass on a workbench.
+//! Glass on a workbench.
 //!
 //! `liquid_lab compile`: compile `src/liquid.hlsl` into the files the app holds.
 //! `liquid_lab render <jobs>`: draw glass over pictures. One job a line, fields apart by tabs: picture

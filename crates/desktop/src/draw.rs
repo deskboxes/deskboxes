@@ -1828,7 +1828,7 @@ impl App {
 
     /// A box's material is the compositor's, while what it blends into is a picture of the wallpaper.
     fn box_made_under(&self, b: &BoxModel) -> bool {
-        // (Liquid Glass is drawn here, not by the compositor.)
+        // (Glass is drawn here, not by the compositor.)
         self.box_made(b).is_some_and(|m| m.kind != r::Kind::Liquid) && self.glass_can() && !self.glass_live() && !self.glass_plain
     }
 
@@ -1990,7 +1990,7 @@ impl App {
         let own = |c: bool| if c { 1.0 } else { 0.0 };
         let own = was.map_or(own(shown_c.is_some()), |(from, left)| own(shown_c.is_some()) * (1.0 - left) + own(from.is_some()) * left);
         let layer = if light { rgba(255, 255, 255, 0.50 * bk * (1.0 - own)) } else { rgba(255, 255, 255, 0.036 * bk * (1.0 - own)) };
-        // (Liquid Glass is one sheet.)
+        // (Glass is one sheet.)
         let layer = if liquid { Color { a: 0.0, ..layer } } else { layer };
         // (Tabs with a line under them are on the page, as WinUI's.)
         let flat = line_tabs && n > 1;
@@ -2081,7 +2081,7 @@ impl App {
         let faint = rgba(0x75, 0x75, 0x75, 0.40 * bk);
         let border = match look.outline.as_str() {
             "none" => None,
-            // (Liquid Glass has an edge.)
+            // (Glass has an edge.)
             "" if liquid => None,
             "accent" => {
                 let (ar, ag, ab) = accent();

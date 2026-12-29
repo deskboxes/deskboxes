@@ -1,5 +1,5 @@
 //! What the desktop looks like, frame by frame (Windows.Graphics.Capture of Explorer's desktop window): needed for
-//! one thing, the bent edge of Liquid Glass over a live wallpaper (`liquid.hlsl`). The pictures stay on the
+//! one thing, the bent edge of Glass over a live wallpaper (`liquid.hlsl`). The pictures stay on the
 //! graphics card and are gone with the next one.
 
 use super::*;

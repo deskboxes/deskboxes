@@ -409,7 +409,7 @@ enum What {
     Fill(Shape, Paint),
     Stroke(Shape, Paint, f32, Option<ID2D1StrokeStyle>),
     Masked { mask: Bitmap, dst: RectF, src: Option<RectF>, paint: Paint },
-    /// (`own`: the light and shadows of Liquid Glass, part of it.)
+    /// (`own`: the light and shadows of Glass, part of it.)
     Bitmap { b: Bitmap, dst: RectF, src: Option<RectF>, alpha: f32, own: bool },
     Text { l: TextLayout, x: f32, y: f32, paint: Paint, clear_type: bool, recolored: Option<Rc<Recolored>>, shadow: bool },
     /// Recorded drawing over soft dark shadows of itself.
@@ -668,7 +668,7 @@ impl Dc {
         }
     }
 
-    /// The light and shadows of Liquid Glass, over the glass (`Gpu::liquid_rim`).
+    /// The light and shadows of Glass, over the glass (`Gpu::liquid_rim`).
     pub fn rim(&self, b: &Bitmap, dst: RectF, alpha: f32) {
         if alpha > 0.0 {
             let _ = self.draw(What::Bitmap { b: b.clone(), dst, src: None, alpha, own: true });
@@ -1691,12 +1691,12 @@ impl Surface {
         r
     }
 
-    /// Whether it shows Liquid Glass the compositor makes, whose edge has to be drawn (`bend`).
+    /// Whether it shows Glass the compositor makes, whose edge has to be drawn (`bend`).
     pub fn bends(&self) -> bool {
         self.live.borrow().as_ref().is_some_and(|g| g.bends())
     }
 
-    /// Bend the edges of its Liquid Glass, from a picture of the window it is in. Returns where it drew (px).
+    /// Bend the edges of its Glass, from a picture of the window it is in. Returns where it drew (px).
     pub fn bend(&self, gpu: &Gpu, desk: &Desk) -> R<Vec<RECT>> {
         let (live, shown) = (self.live.borrow(), self.shown.borrow());
         let (Some(g), Some((scale, list))) = (live.as_ref(), shown.as_ref()) else { return Ok(vec![]) };

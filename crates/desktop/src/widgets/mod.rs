@@ -78,7 +78,7 @@ pub enum Bg {
 pub enum Ground {
     /// Glass of the user's own: `tint` over what is behind it, as `opacity` and `blur` say.
     Glass,
-    /// Mica, Acrylic or Liquid Glass. (`tint` is about the color it has here, `opacity` 1.)
+    /// Mica, Acrylic or Glass. (`tint` is about the color it has here, `opacity` 1.)
     Made(r::Material),
     /// In a sidebar that is Mica or Acrylic: a card on it, as Windows does not put one material on
     /// another.
@@ -86,7 +86,7 @@ pub enum Ground {
 }
 
 impl Ground {
-    /// Liquid Glass, if it is that.
+    /// Glass, if it is that.
     pub fn liquid(&self) -> Option<r::Material> {
         match self {
             Ground::Made(m) if m.kind == r::Kind::Liquid => Some(*m),
@@ -121,7 +121,7 @@ pub struct Look {
     pub red: Color,
     /// The icon beside its name (None: as its text).
     pub icon: Option<Color>,
-    /// How much of a soft shadow its letters have (light ones on bright Liquid Glass).
+    /// How much of a soft shadow its letters have (light ones on bright Glass).
     pub shade: f32,
     /// The corners of a tile in it: beside the widget's own, as its album cover's (`tile_radius`).
     pub tile: f32,
@@ -1217,7 +1217,7 @@ impl App {
             }
         } else {
             // (The same moving and at rest.)
-            // (Liquid Glass has a shadow of its own.)
+            // (Glass has a shadow of its own.)
             gfx::card_shadow(dc, at, rad, if shadow && look.ground != Ground::Card && look.ground.liquid().is_none() { REST_SHADOW } else { 0.0 })?;
             if let Some(paper) = notes::paper(w) {
                 let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;

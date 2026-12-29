@@ -306,7 +306,7 @@ impl App {
             return if hot > 0.0 { r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.07 * hot), (255, 0.2 * hot))) } else { Ok(()) };
         }
         let (fill, line) = super::card(look.light);
-        // (On Liquid Glass as much of a card as keeps it glass.)
+        // (On Glass as much of a card as keeps it glass.)
         let fill = if look.ground.liquid().is_some() { Color { a: if look.light { 0.26 } else { 0.085 }, ..fill } } else { fill };
         r::fill_round(dc, super::rf(at), rad, fill)?;
         if hot > 0.0 {

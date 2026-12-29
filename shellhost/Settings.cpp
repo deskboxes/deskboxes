@@ -776,7 +776,7 @@ namespace dbx
             return Card(L"&#xE81E;", Str(L"material"), Str(desc), ComboOf(name, x));
         }
 
-        // Liquid Glass from clear to frosted: the other way round than "clear", and without steps.
+        // Glass from clear to frosted: the other way round than "clear", and without steps.
         std::wstring FrostSlider(const std::wstring& name, double clear, double def)
         {
             auto end = [](const wchar_t* key, const wchar_t* at) { return L"<TextBlock Text=\"" + Str(key) + L"\" HorizontalAlignment=\"" + at + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" AutomationProperties.AccessibilityView=\"Raw\"/>"; };
@@ -785,7 +785,7 @@ namespace dbx
         }
 
         // How much of the wallpaper Mica or Acrylic lets through (`o`: which one it is, "clear", "clearDef"), or
-        // how frosted Liquid Glass is (`name` + "Frost"). Glass of one's own has its cards from `StyleCards`.
+        // how frosted Glass is (`name` + "Frost"). Glass of one's own has its cards from `StyleCards`.
         std::wstring ClearCard(const std::wstring& name, JsonObject const& o)
         {
             std::wstring_view now = o.GetNamedString(L"material", L"");

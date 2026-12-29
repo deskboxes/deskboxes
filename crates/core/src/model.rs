@@ -236,7 +236,7 @@ pub struct BoxStyle {
     /// was Windows' own (`surface`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub own_glass: bool,
-    /// How much of the wallpaper Mica, Acrylic or Liquid Glass lets through (0 to 1). None: as much as
+    /// How much of the wallpaper Mica, Acrylic or Glass lets through (0 to 1). None: as much as
     /// each does.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::tidy::share")]
     pub clear: Option<f32>,
@@ -1828,7 +1828,7 @@ pub struct SearchSettings {
 /// - "scheme": "" Windows' colors, "window" the Settings window's, "menus" the menus', or a color
 ///   preset's id; "schemeAccent" its accent's name;
 /// - "material": `Surface`'s name; without one Mica, or Custom where "opacity" or "blur" is set;
-/// - of Mica, Acrylic and Liquid Glass: "clear" how much they let through (0–1);
+/// - of Mica, Acrylic and Glass: "clear" how much they let through (0–1);
 /// - of Custom: "opacity" its background (0.3–1), "rest" how much it shows at rest (0.2–1), "blur" "off",
 ///   "radius" its corners in DIPs (4, as Windows' text boxes; 20 makes a pill), "shadow" "off";
 /// - "outline": "" faint, "none", "accent", "white", "black", "custom" ("outlineColor"),
@@ -2015,7 +2015,7 @@ impl Default for LookSettings {
     }
 }
 
-/// What a box's or a widget's glass is made of: one of Windows' two materials, Apple's Liquid Glass,
+/// What a box's or a widget's glass is made of: one of Windows' two materials, Apple's Glass,
 /// or the user's own transparency and blur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
