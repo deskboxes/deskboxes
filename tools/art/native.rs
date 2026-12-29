@@ -62,6 +62,7 @@ impl App {
             self.work = Rect::new(0., 0., cw, ch);
             if zoom != zoomed {
                 self.backdrops.clear();
+                self.liquid.forget();
                 *self.wall_grid.get_mut() = None;
                 // (The labels' shadows are pictures at the scale they were made for.)
                 self.labels.clear();
@@ -79,6 +80,7 @@ impl App {
                     );
                 self.wall_src = Some((Some((bmp, sz)), bg, 2, 1280, 720));
                 self.backdrops.clear();
+                self.liquid.forget();
                 *self.wall_grid.get_mut() = None;
                 last = path;
             }
@@ -103,6 +105,7 @@ impl App {
                 }
                 self.apply_look();
                 self.backdrops.clear();
+                self.liquid.forget();
                 crate::app::set_art_accent(f["accent"].as_u64().unwrap_or(0x60CDFF) as u32);
             }
             self.grid.cell_w = 80.;

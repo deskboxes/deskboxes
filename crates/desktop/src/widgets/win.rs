@@ -53,6 +53,8 @@ pub enum Type {
     Subtitle,
     Title,
     Display,
+    /// 64 light: the same on glass.
+    Large,
 }
 
 impl Type {
@@ -66,6 +68,7 @@ impl Type {
             Type::Subtitle => (Face::Display, 20.0, 600),
             Type::Title => (Face::Display, 28.0, 600),
             Type::Display => (Face::Display, 68.0, 600),
+            Type::Large => (Face::Display, 64.0, 300),
         }
     }
 
@@ -101,6 +104,15 @@ pub fn strong(light: bool) -> Color {
 /// `SubtleFillColorSecondary`: a row or an icon button pointed at.
 pub fn subtle(light: bool) -> Color {
     on(light, (255, 0.059), (0, 0.035))
+}
+
+/// A battery's ring on glass: full enough, or `low`. (Shapes this large need no contrast as letters do.)
+pub fn ring_color(light: bool, low: bool) -> Color {
+    match (low, light) {
+        (true, _) => rgba(0xFF, 0x4B, 0x42, 1.0),
+        (false, false) => rgba(0x3D, 0xD6, 0x65, 1.0),
+        (false, true) => rgba(0x22, 0xB0, 0x4B, 1.0),
+    }
 }
 
 /// The line around a text box: Windows' (as wide as said), one of the user's own (its width), or none.
@@ -278,11 +290,16 @@ impl App {
 
     /// Something that belongs together, on a card.
     pub(crate) fn win_card(&self, dc: &Dc, at: Rect, hot: f32, look: &Look) -> r::R<()> {
-        self.win_card_round(dc, at, 4.0, hot, look)
+        self.win_card_round(dc, at, look.tile_rad(at), hot, look)
     }
 
     /// The same with corners of its own.
     pub(crate) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
+        if look.glass {
+            // (A lighter shade of the glass, no line around it.)
+            r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.10), (255, 0.34)))?;
+            return if hot > 0.0 { r::fill_round(dc, super::rf(at), rad, on(look.light, (255, 0.07 * hot), (255, 0.2 * hot))) } else { Ok(()) };
+        }
         let (fill, line) = super::card(look.light);
         // (On Liquid Glass as much of a card as keeps it glass.)
         let fill = if look.ground.liquid().is_some() { Color { a: if look.light { 0.26 } else { 0.085 }, ..fill } } else { fill };
@@ -297,6 +314,11 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn win_bar(&self, dc: &Dc, x: f32, cy: f32, w: f32, part: f32, c: Color, look: &Look) -> r::R<()> {
         let (snap, wide) = (|v: f32| (v * self.scale).round() / self.scale, w * part.clamp(0.0, 1.0));
+        if look.glass {
+            const H: f32 = 5.0;
+            r::fill_round(dc, r::rect(x, cy - H / 2.0, w, H), H / 2.0, on(look.light, (255, 0.2), (0, 0.12)))?;
+            return if wide > 0.0 { r::fill_round(dc, r::rect(x, cy - H / 2.0, wide.max(H), H), H / 2.0, c) } else { Ok(()) };
+        }
         let y = snap(cy - 0.5);
         if w - wide > 0.5 {
             r::fill_rect(dc, r::rect(x + wide, y, w - wide, snap(1.0).max(1.0 / self.scale)), strong(look.light))?;
@@ -308,9 +330,33 @@ impl App {
         Ok(())
     }
 
+    /// How much of something there is, as a ring around `(cx, cy)`: from the top, the way a clock goes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn glass_ring(&self, dc: &Dc, (cx, cy, rad): (f32, f32, f32), wide: f32, part: f32, c: Color, look: &Look) -> r::R<()> {
+        use std::f32::consts::TAU;
+        dc.stroke(Shape::Circle(cx, cy, rad), on(look.light, (255, 0.2), (0, 0.12)), wide, None)?;
+        let part = part.clamp(0.0, 1.0);
+        if part >= 0.999 {
+            return dc.stroke(Shape::Circle(cx, cy, rad), c, wide, None);
+        }
+        if part <= 0.0 {
+            return Ok(());
+        }
+        let n = (part * (rad * 2.2).max(24.0)).ceil().max(2.0);
+        let pts: Vec<(f32, f32)> = (0..=n as usize).map(|i| TAU * (part * i as f32 / n - 0.25)).map(|a| (cx + rad * a.cos(), cy + rad * a.sin())).collect();
+        dc.stroke(Shape::Path(super::gfx::polyline(&self.gpu.factory, &pts, false)?), c, wide, Some(&self.shapes()?.round))
+    }
+
     /// WinUI's switch, 40 by 20. `lit`: how far it is on.
     pub(crate) fn win_switch(&self, dc: &Dc, at: Rect, lit: f32, hot: f32, look: &Look) -> r::R<()> {
         let rad = at.h / 2.0;
+        if look.glass {
+            // (A thumb wider than it is high, in a track without a line.)
+            r::fill_round(dc, super::rf(at), rad, mix(on(look.light, (255, 0.24), (0, 0.16)), look.accent, lit))?;
+            let (tw, room) = (at.h * 1.2, 2.0);
+            let x = at.x + room + (at.w - tw - 2.0 * room) * lit;
+            return self.glass_thumb(dc, Rect::new(x, at.y + room, tw, at.h - 2.0 * room));
+        }
         r::fill_round(dc, super::rf(at), rad, alpha(on(look.light, (0, 0.1), (0, 0.024)), 1.0 - lit))?;
         r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, alpha(strong(look.light), 1.0 - lit), 1.0)?;
         r::fill_round(dc, super::rf(at), rad, alpha(look.accent, lit * (1.0 - 0.1 * hot)))?;
@@ -318,13 +364,27 @@ impl App {
         dc.fill(Shape::Circle(x, at.y + rad, 6.0 + hot), mix(look.fg2, look.on_accent, lit))
     }
 
+    /// The white thumb of a switch or a slider on glass, with the shadow it throws.
+    fn glass_thumb(&self, dc: &Dc, at: Rect) -> r::R<()> {
+        let rad = at.h / 2.0;
+        for (grow, down, a) in [(1.5, 1.5, 0.06), (0.75, 1.0, 0.10)] {
+            r::fill_round(dc, super::rf(Rect::new(at.x - grow, at.y - grow + down, at.w + 2.0 * grow, at.h + 2.0 * grow)), rad + grow, rgba(0, 0, 0, a))?;
+        }
+        r::fill_round(dc, super::rf(at), rad, rgba(255, 255, 255, 1.0))
+    }
+
     /// WinUI's button with words on it.
     pub(crate) fn win_text_button(&self, dc: &Dc, text: &str, at: Rect, hot: f32, look: &Look) -> r::R<()> {
         let light = look.light;
-        r::fill_round(dc, super::rf(at), 4.0, control(light, hot))?;
+        let rad = look.button_rad(at);
+        if look.glass {
+            r::fill_round(dc, super::rf(at), rad, on(light, (255, 0.16 + 0.08 * hot), (0, 0.08 + 0.05 * hot)))?;
+            return self.win_text(dc, text, Type::Strong, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w - 16.0, look.fg).map(|_| ());
+        }
+        r::fill_round(dc, super::rf(at), rad, control(light, hot))?;
         let (near, far) = (on(light, (255, 0.094), (0, 0.161)), on(light, (255, 0.071), (0, 0.059)));
         let edge = if light { Paint::linear(at.x, at.bottom(), at.x, at.bottom() - 3.0, &[(0.33, near), (1.0, far)]) } else { Paint::linear(at.x, at.y, at.x, at.y + 3.0, &[(0.33, near), (1.0, far)]) };
-        dc.stroke(Shape::Round(super::rf(at.inflate(-0.5)), 3.5), edge, 1.0, None)?;
+        dc.stroke(Shape::Round(super::rf(at.inflate(-0.5)), (rad - 0.5).max(0.0)), edge, 1.0, None)?;
         self.win_text(dc, text, Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w - 16.0, look.fg).map(|_| ())
     }
 
@@ -372,8 +432,12 @@ impl App {
     /// A filter of Windows Search: a pill, `at` its place; the chosen one in the accent color, coming in by `part`.
     pub(crate) fn win_pill(&self, dc: &Dc, text: &str, at: Rect, hot: bool, chosen: bool, part: f32, look: &Look) -> r::R<()> {
         let (light, rad, hot) = (look.light, at.h / 2.0, f32::from(hot));
-        r::fill_round(dc, super::rf(at), rad, control(light, hot))?;
-        r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, on(light, (255, 0.071), (0, 0.078)), 1.0)?;
+        if look.glass {
+            r::fill_round(dc, super::rf(at), rad, on(light, (255, 0.12 + 0.07 * hot), (0, 0.06 + 0.04 * hot)))?;
+        } else {
+            r::fill_round(dc, super::rf(at), rad, control(light, hot))?;
+            r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, on(light, (255, 0.071), (0, 0.078)), 1.0)?;
+        }
         if chosen {
             r::fill_round(dc, super::rf(at), rad, alpha(look.accent, (1.0 - 0.1 * hot) * part))?;
         }
@@ -388,6 +452,10 @@ impl App {
 
     /// A widget's icon and its name, up to `right`.
     pub(crate) fn win_header(&self, dc: &Dc, icon: &Icon, title: &str, right: f32, look: &Look) -> r::R<()> {
+        if look.glass {
+            // (Its name alone, where everything else begins.)
+            return self.win_text(dc, title, Type::Strong, EDGE, HEADER / 2.0, 0.0, right - EDGE, look.fg).map(|_| ());
+        }
         self.head_icon(dc, icon, HEADER / 2.0, look)?;
         self.win_text(dc, title, Type::Caption, TEXT, HEADER / 2.0, 0.0, right - TEXT, look.fg).map(|_| ())
     }
@@ -402,16 +470,18 @@ impl App {
     /// under it while what it stands for is on.
     pub(crate) fn win_button(&self, dc: &Dc, at: Rect, icon: &Icon, hot: f32, lit: bool, look: &Look) -> r::R<()> {
         // (`AccentFillColorSecondary` pointed at: nine tenths of it.)
-        let fill = if lit { alpha(look.accent, 1.0 - 0.1 * hot) } else { alpha(subtle(look.light), hot) };
-        r::fill_round(dc, super::rf(at), 4.0, fill)?;
+        let over = if look.glass { on(look.light, (255, 0.16), (0, 0.08)) } else { subtle(look.light) };
+        let fill = if lit { alpha(look.accent, 1.0 - 0.1 * hot) } else { alpha(over, hot) };
+        r::fill_round(dc, super::rf(at), look.button_rad(at), fill)?;
         self.icon(dc, icon, at.x + at.w / 2.0, at.y + at.h / 2.0, if lit { look.on_accent } else { look.fg })
     }
 
     /// What is behind a row pointed at, and one that is chosen (with the accent's line before it).
     pub(crate) fn win_row(&self, dc: &Dc, row: Rect, hot: f32, chosen: bool, look: &Look) -> r::R<()> {
         let k = if chosen { 1.0 } else { hot };
-        r::fill_round(dc, super::rf(row), 4.0, alpha(subtle(look.light), k))?;
-        if chosen {
+        let over = if look.glass { on(look.light, (255, 0.11), (255, 0.4)) } else { subtle(look.light) };
+        r::fill_round(dc, super::rf(row), if look.glass { look.tile_rad(row) } else { look.button_rad(row) }, alpha(over, k))?;
+        if chosen && !look.glass {
             r::fill_round(dc, r::rect(row.x, row.y + row.h / 2.0 - 8.0, 3.0, 16.0), 1.5, look.accent)?;
         }
         Ok(())
@@ -421,6 +491,17 @@ impl App {
     /// held.
     pub(crate) fn win_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, held: f32, look: &Look) -> r::R<()> {
         let (cy, x) = (at.y + at.h / 2.0, thumb_x(at, value));
+        if look.glass {
+            // (Thicker, the thumb a capsule: a little larger while it is held.)
+            const H: f32 = 6.0;
+            r::fill_round(dc, r::rect(at.x, cy - H / 2.0, at.w, H), H / 2.0, on(look.light, (255, 0.2), (0, 0.12)))?;
+            if x > at.x {
+                r::fill_round(dc, r::rect(at.x, cy - H / 2.0, (x - at.x).max(H), H), H / 2.0, look.accent)?;
+            }
+            let (w, h) = (24.0 + 4.0 * held, 16.0 + 3.0 * held);
+            let left = (x - w / 2.0).clamp(at.x - 3.0, at.right() - w + 3.0);
+            return self.glass_thumb(dc, Rect::new(left, cy - h / 2.0, w, h));
+        }
         // (The accent color a little fainter as it is pointed at and held.)
         let accent = alpha(look.accent, 1.0 - 0.1 * hot.max(held) - 0.1 * held);
         let track = |x0: f32, x1: f32, c: Color| if x1 - x0 > 0.5 { r::fill_round(dc, r::rect(x0, cy - 2.0, x1 - x0, 4.0), 2.0, c) } else { Ok(()) };

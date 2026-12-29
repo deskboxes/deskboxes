@@ -482,7 +482,7 @@ impl App {
             // (A day without any still has a line to stand on.)
             let height = ((at.h - 20.0) * (ms as f32 / peak as f32)).max(2.0);
             let color = if i == 6 { look.accent } else { super::gfx::alpha(look.fg, 0.22) };
-            r::fill_round(dc, r::rect(x - width / 2.0, at.bottom() - 20.0 - height, width, height), 3.0f32.min(height / 2.0), color)?;
+            r::fill_round(dc, r::rect(x - width / 2.0, at.bottom() - 20.0 - height, width, height), if look.glass { 6.0f32 } else { 3.0 }.min(height / 2.0).min(width / 2.0), color)?;
             let (y, m, d) = cal::date(day - 6 + i as i64);
             let name = data::day_name(cal::weekday(y, m, d), true);
             let name = if short { name.chars().take(2).collect() } else { name };

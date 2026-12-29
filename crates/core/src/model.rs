@@ -1285,6 +1285,8 @@ pub struct Settings {
     pub widget_icons: String,
     /// Snapshot of the former shared defaults, taken once when upgrading.
     pub widget_defaults: Option<WidgetDefaults>,
+    /// The style of the widgets that have none of their own: "" as Windows' own, "glass".
+    pub widget_theme: String,
     /// The calendar widgets' events and holidays.
     pub calendar: CalendarSettings,
     /// Where the weather and stock widgets get what they show.
@@ -1710,6 +1712,7 @@ impl Default for Settings {
             widget_match_boxes: false,
             widget_icons: String::new(),
             widget_defaults: None,
+            widget_theme: String::new(),
             calendar: CalendarSettings::default(),
             sources: SourceSettings::default(),
             github_token: String::new(),

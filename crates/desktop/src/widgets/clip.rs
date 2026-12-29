@@ -1567,7 +1567,8 @@ impl App {
 
     /// All of a picture in `at`, as large as fits (never larger than it is), on a darker ground.
     fn clip_preview(&self, dc: &Dc, row: &Row, at: Rect, look: &Look) -> r::R<()> {
-        r::fill_round(dc, super::rf(at), 4.0, if look.light { r::rgba(0, 0, 0, 0.05) } else { r::rgba(0, 0, 0, 0.22) })?;
+        let rad = look.in_tile(PAD);
+        r::fill_round(dc, super::rf(at), rad, if look.light { r::rgba(0, 0, 0, 0.05) } else { r::rgba(0, 0, 0, 0.22) })?;
         let Some(b) = self.clip_thumb(row) else {
             return self.icon(dc, &icons::IMAGE, at.x + at.w / 2.0, at.y + at.h / 2.0, look.fg3);
         };
@@ -1577,7 +1578,7 @@ impl App {
         let k = (at.w / iw).min(at.h / ih).min(whole.max(1.0 / self.scale));
         let (w, h) = (iw * k, ih * k);
         let to = Rect::new(at.x + (at.w - w) / 2.0, at.y + (at.h - h) / 2.0, w, h);
-        super::gfx::round_clipped(dc, &self.gpu.factory, to, 4.0, || {
+        super::gfx::round_clipped(dc, &self.gpu.factory, to, rad.min(w.min(h) * 0.5), || {
             r::draw_bitmap(dc, &b, super::rf(to), 1.0);
             Ok(())
         })
@@ -1800,8 +1801,12 @@ impl App {
             if row.link {
                 let tag = self.widget_label("wClipLink");
                 let chip = Rect::new(x, cy - 8.0, self.win_width(tag, Type::Caption).ceil() + 10.0, 16.0);
-                r::fill_round(dc, super::rf(chip), 3.0, win::control(look.light, 0.0))?;
-                r::stroke_round(dc, super::rf(chip.inflate(-0.5)), 2.5, look.line, 1.0)?;
+                if look.glass {
+                    r::fill_round(dc, super::rf(chip), 8.0, super::gfx::alpha(look.fg, 0.14))?;
+                } else {
+                    r::fill_round(dc, super::rf(chip), 3.0, win::control(look.light, 0.0))?;
+                    r::stroke_round(dc, super::rf(chip.inflate(-0.5)), 2.5, look.line, 1.0)?;
+                }
                 self.win_text(dc, tag, Type::Caption, chip.x + 5.0, cy, 0.0, chip.w, look.fg)?;
                 x = chip.right() + 6.0;
             }
@@ -1838,12 +1843,15 @@ impl App {
         let now = self.clip_shows(w.id);
         for (s, at) in self.clip_show_rects(w.id) {
             let hot = self.widget_hot(w.id, Part::Tool(SHOWS + s as u8));
-            self.win_row(dc, at, hot, false, look)?;
+            // (On glass the chosen one has a pill of its own in place of the line.)
+            self.win_row(dc, if look.glass { Rect::new(at.x, at.y + 1.0, at.w, at.h - 4.0) } else { at }, hot, look.glass && s == now, look)?;
             let (cx, cy) = (at.x + 17.0, at.y + at.h / 2.0 - 1.0);
             self.icon(dc, s.icon(), cx, cy, if s == now { look.fg } else { look.fg2 })?;
             if s == now {
                 self.win_text(dc, self.widget_label(s.label()), Type::Body, at.x + 32.0, cy, 0.0, at.w, look.fg)?;
-                r::fill_round(dc, super::rf(Rect::new(at.x + at.w / 2.0 - 8.0, at.bottom() - 3.0, 16.0, 3.0)), 1.5, look.accent)?;
+                if !look.glass {
+                    r::fill_round(dc, super::rf(Rect::new(at.x + at.w / 2.0 - 8.0, at.bottom() - 3.0, 16.0, 3.0)), 1.5, look.accent)?;
+                }
             }
         }
         Ok(())

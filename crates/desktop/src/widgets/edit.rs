@@ -311,7 +311,7 @@ impl App {
                 (EditWhat::Note, "light") => 300,
                 (EditWhat::Note, "semibold") => 600,
                 (EditWhat::Note, "bold") => 700,
-                (EditWhat::Title, _) => 400,
+                (EditWhat::Title, _) => if size > 13.0 { 600 } else { 400 },
                 _ => 400,
             };
             let font = CreateFontW(-((size * s).round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, &HSTRING::from(fam.as_str()));

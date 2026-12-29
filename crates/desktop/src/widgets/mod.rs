@@ -123,6 +123,10 @@ pub struct Look {
     pub icon: Option<Color>,
     /// How much of a soft shadow its letters have (light ones on bright Liquid Glass).
     pub shade: f32,
+    /// The corners of a tile in it: beside the widget's own, as its album cover's (`tile_radius`).
+    pub tile: f32,
+    /// Its parts look like glass ones (`is_glass`), not like WinUI's.
+    pub glass: bool,
 }
 
 impl Look {
@@ -130,13 +134,29 @@ impl Look {
     pub fn fill(&self) -> Color {
         Color { a: if self.ground == Ground::Glass { self.opacity.clamp(0.0, 1.0) } else { 0.0 }, ..self.tint }
     }
+
+    /// The corners of tile `at`.
+    pub fn tile_rad(&self, at: Rect) -> f32 {
+        self.tile.min(at.h.min(at.w) * 0.5)
+    }
+
+    /// The corners of something in a tile, `room` from its edge.
+    pub fn in_tile(&self, room: f32) -> f32 {
+        (self.tile - room).max(self.tile * 0.5)
+    }
+
+    /// The corners of a button or a row: round with its height on glass, else as round as a tile as far as that
+    /// suits something so low.
+    pub fn button_rad(&self, at: Rect) -> f32 {
+        if self.glass { at.h.min(at.w) * 0.5 } else { self.tile.min(at.h.min(at.w) * 0.36) }
+    }
 }
 
 /// WinUI's colors for its controls outside of a widget (the search): `fg` its text there; `own`:
 /// that is no color of Windows', so the paler shades are made of it.
 pub(crate) fn controls_look(light: bool, bg: Color, fg: Color, accent: Color, on_accent: Color, own: bool) -> Look {
     let [a, b, c] = if own { [fg, Color { a: 0.77 * fg.a, ..fg }, Color { a: 0.55 * fg.a, ..fg }] } else { win::text_colors(light) };
-    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0 }
+    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0, tile: 4.0, glass: false }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
@@ -592,6 +612,22 @@ pub fn widget_radius(w: &Widget) -> f32 {
     w.opt("radius").parse::<f32>().map(|r| r.clamp(0.0, 40.0)).unwrap_or_else(|_| widget_default_radius())
 }
 
+/// Whether `w` has the style "Glass": its own choice, else that of all widgets.
+pub(crate) fn is_glass(w: &Widget) -> bool {
+    match w.opt("theme") {
+        "glass" => true,
+        "windows" => false,
+        _ => crate::app::widgets_glass(),
+    }
+}
+
+/// The corners of the tiles in it. Two round corners, one in the other, run side by side where the inner radius is
+/// the outer one less the room between them. (And not less than half: Windows has 4 in 8.)
+pub fn tile_radius(w: &Widget) -> f32 {
+    let r = widget_radius(w);
+    (r - win::TILE).max(r * 0.5)
+}
+
 /// How far the widgets laid out from their edges (a heading 12 DIPs in, rows under it) move in
 /// from a round corner: nothing at Windows' 8, more as the corners grow (14 at the most).
 pub(super) fn corner_inset(w: &Widget) -> f32 {
@@ -775,6 +811,7 @@ impl App {
         let on_accent = if gfx::lum(acc) > if light { 0.6 } else { 0.4 } { black } else { white };
         let (up, down) = status_colors(light);
         let shade = if ground.liquid().is_some() && !light { crate::liquid::letter_shade(tint) } else { 0.0 };
+        let (tile, glass) = (tile_radius(w), is_glass(w));
         let mut lk = if light {
             Look {
                 bg,
@@ -795,6 +832,8 @@ impl App {
                 red: down,
                 icon: None,
                 shade,
+                tile,
+                glass,
             }
         } else {
             Look {
@@ -816,6 +855,8 @@ impl App {
                 red: down,
                 icon: None,
                 shade,
+                tile,
+                glass,
             }
         };
         // Shared or individually tinted glass can land on either a light or a dark

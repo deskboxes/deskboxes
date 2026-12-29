@@ -187,6 +187,8 @@ impl State {
 #[derive(Clone, Copy)]
 struct Plan {
     tiles: bool,
+    /// Beside each other, each a large ring of how full its battery is (the medium one, on glass).
+    rings: bool,
     columns: usize,
     rows: usize,
     w: f32,
@@ -198,10 +200,12 @@ struct Plan {
 impl Plan {
     fn new(w: &Widget, rc: Rect, n: usize) -> Plan {
         let tiles = w.opt("view") == "tiles";
-        let columns = if tiles { n.clamp(1, 2) } else { 1 };
-        let mut plan = Plan { tiles, columns, rows: n.div_ceil(columns), w: rc.w, room: if tiles { win::tiles(rc) } else { win::content(rc) }.h, step: if tiles { TILE.0 + TILE.1 } else { win::row_h(rc) } };
+        let rings = !tiles && size_of(w) == "m" && super::super::is_glass(w);
+        let columns = if tiles { n.clamp(1, 2) } else if rings { 4 } else { 1 };
+        let room = if tiles || rings { win::tiles(rc) } else { win::content(rc) }.h;
+        let mut plan = Plan { tiles, rings, columns, rows: n.div_ceil(columns), w: rc.w, room, step: if tiles { TILE.0 + TILE.1 } else if rings { room } else { win::row_h(rc) } };
         // (Rows end before the scroll bar; it lies on the tiles.)
-        if !tiles && plan.stops().len() > 1 {
+        if !tiles && !rings && plan.stops().len() > 1 {
             plan.w -= win::BAR_ROOM;
         }
         plan
@@ -209,6 +213,10 @@ impl Plan {
 
     fn at(&self, i: usize) -> Rect {
         let y = HEADER + (i / self.columns) as f32 * self.step;
+        if self.rings {
+            let w = (self.w - 2.0 * win::TILE) / self.columns as f32;
+            return Rect::new(win::TILE + (i % self.columns) as f32 * w, y, w, self.step);
+        }
         if !self.tiles {
             return Rect::new(4.0, y, self.w - 8.0, self.step);
         }
@@ -394,11 +402,11 @@ impl App {
                     let (at, here) = m.drawn(&plan, now, moves);
                     let at = at.offset(0.0, -off);
                     if !m.jumping(&plan, now, moves) {
-                        return self.paint_device(dc, w, at, here, m, plan.tiles, &v, look);
+                        return self.paint_device(dc, w, at, here, m, &plan, &v, look);
                     }
                     // (Here it is as it was, there as it is.)
                     let was = m.place.phase(now) < 0.45;
-                    self.paint_device(dc, w, at, here, m, plan.tiles, &|t| if was { t.from } else { t.to }, look)
+                    self.paint_device(dc, w, at, here, m, &plan, &|t| if was { t.from } else { t.to }, look)
                 })
             })?;
             match self.bluetooth_track(w, rc) {
@@ -447,19 +455,27 @@ impl App {
 
     /// The same on a square that lights up while it is connected, as a button of Windows' Quick Settings:
     /// that is seen without reading.
-    fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, size: f32, on: f32, busy: f32, look: &Look) -> r::R<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn device_square(&self, dc: &Dc, m: &Mark, cy: f32, size: f32, on: f32, busy: f32, full: f32, look: &Look) -> r::R<()> {
         let at = Rect::new(EDGE, cy - size / 2.0, size, size);
+        if look.glass && m.d.battery.is_some() {
+            // (Around it how full its battery is: that it is connected, that says too.)
+            let c = win::ring_color(look.light, m.d.battery.is_some_and(|b| b <= LOW));
+            self.glass_ring(dc, (EDGE + size / 2.0, cy, size / 2.0 - 1.0), 2.5, full * on * (1.0 - busy), c, look)?;
+            let ink = mix(look.fg2, look.fg, on);
+            return super::super::gfx::scaled(dc, EDGE + size / 2.0, cy, 0.72, 0.72, || self.device_mark(dc, m, EDGE + size / 2.0, cy, busy, ink, ink));
+        }
         if on < 1.0 {
             self.win_card(dc, at, 0.0, look)?;
         }
-        r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on))?;
+        r::fill_round(dc, rf(at), look.tile_rad(at), alpha(look.accent, on))?;
         // (The ink turns over in the middle, as what is under it does.)
         let ink = mix(look.fg2, look.on_accent, ((on - 0.4) / 0.2).clamp(0.0, 1.0));
         self.device_mark(dc, m, EDGE + size / 2.0, cy, busy, ink, ink)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_device(&self, dc: &Dc, w: &Widget, at: Rect, here: f32, m: &Mark, tile: bool, v: &impl Fn(Tween) -> f32, look: &Look) -> r::R<()> {
+    fn paint_device(&self, dc: &Dc, w: &Widget, at: Rect, here: f32, m: &Mark, plan: &Plan, v: &impl Fn(Tween) -> f32, look: &Look) -> r::R<()> {
         let (on, busy) = (v(m.on), v(m.busy));
         if here <= 0.0 {
             return Ok(());
@@ -471,11 +487,16 @@ impl App {
             let cy = at.y + at.h / 2.0;
             let ink = mix(look.fg2, look.fg, on);
             // (Clear of the ones above and below it in the lowest rows.)
-            self.device_square(dc, m, cy, SQUARE.min(at.h - 4.0), on, busy, look)?;
+            self.device_square(dc, m, cy, SQUARE.min(at.h - 4.0), on, busy, v(m.battery), look)?;
             let mut right = at.right() + 4.0 - EDGE;
             if let Some(b) = m.d.battery.filter(|_| m.d.connected) {
                 let c = alpha(if b <= LOW { look.down } else { look.fg2 }, on);
                 let said = self.win_text(dc, &format!("{b}%"), Type::Caption, right, cy, 1.0, 40.0, c)?;
+                if look.glass {
+                    // (The ring says the rest, and that it is connected.)
+                    let words = 1.0 - on;
+                    return if words > 0.0 { self.device_name_and_words(dc, m, right - (said + 12.0) * on, cy, ink, bad, words, look) } else { self.win_text(dc, &m.d.name, Type::Body, NAME, cy, 0.0, right - said - 12.0 - NAME, ink).map(|_| ()) };
+                }
                 self.icon(dc, battery_icon(b), right - said - 14.0, cy, c)?;
                 right -= (said + 36.0) * on;
             }
@@ -493,7 +514,7 @@ impl App {
                 self.win_card(dc, at, hot, look)?;
             }
             // As a tile of Windows' Quick Settings that is on.
-            r::fill_round(dc, rf(at), 4.0, alpha(look.accent, on * (1.0 - 0.1 * hot)))?;
+            r::fill_round(dc, rf(at), look.tile_rad(at), alpha(look.accent, on * (1.0 - 0.1 * hot)))?;
             let ink = mix(look.fg, look.on_accent, lit);
             self.device_mark(dc, m, at.x + 17.0, at.y + at.h / 2.0, busy, ink, ink)?;
             let (x, room) = (at.x + 36.0, at.right() - 8.0 - at.x - 36.0);
@@ -515,7 +536,30 @@ impl App {
             }
             self.paint_words(dc, m, x, at.y + 37.0, 0.0, end, soft, v(m.said.1))
         };
-        let draw = || if tile { square() } else { row() };
+        // Beside each other: a ring with its icon in it, how full it is and its name under that.
+        let ring = || -> r::R<()> {
+            let (cx, cy) = (at.x + at.w / 2.0, at.y + 33.0);
+            const RAD: f32 = 26.0;
+            if hot > 0.0 {
+                self.win_row(dc, Rect::new(at.x + 2.0, at.y, at.w - 4.0, at.h), hot, false, &Look { tile: look.tile.min(14.0), ..look.clone() })?;
+            }
+            let ink = mix(look.fg3, look.fg, on);
+            let low = m.d.battery.is_some_and(|b| b <= LOW);
+            let part = if m.d.battery.is_some() { v(m.battery) } else { 1.0 };
+            let c = if m.d.battery.is_some() { win::ring_color(look.light, low) } else { look.fg };
+            self.glass_ring(dc, (cx, cy, RAD), 5.5, part * on, alpha(c, 1.0 - 0.6 * busy), look)?;
+            self.device_mark(dc, m, cx, cy, busy, ink, ink)?;
+            let room = at.w - 8.0;
+            let said = if let Some(b) = m.d.battery.filter(|_| m.d.connected && busy < 0.5) { format!("{b}%") } else { String::new() };
+            if said.is_empty() {
+                self.win_text(dc, &m.d.name, Type::Caption, cx, at.y + 74.0, 0.5, room, ink)?;
+                let more = if m.d.connected || m.d.failed || busy >= 0.5 { self.widget_label(says(&m.d)) } else { "" };
+                return self.win_text(dc, more, Type::Caption, cx, at.y + 91.0, 0.5, room, bad).map(|_| ());
+            }
+            self.win_text(dc, &said, Type::Strong, cx, at.y + 74.0, 0.5, room, if low { win::ring_color(look.light, true) } else { look.fg })?;
+            self.win_text(dc, &m.d.name, Type::Caption, cx, at.y + 91.0, 0.5, room, look.fg2).map(|_| ())
+        };
+        let draw = || if plan.rings { ring() } else if plan.tiles { square() } else { row() };
         if here >= 1.0 {
             return draw();
         }
@@ -525,14 +569,44 @@ impl App {
         res
     }
 
+    /// A device's name and, as far as `words`, what it says about itself, up to `right`.
+    #[allow(clippy::too_many_arguments)]
+    fn device_name_and_words(&self, dc: &Dc, m: &Mark, right: f32, cy: f32, ink: Color, bad: Color, words: f32, _: &Look) -> r::R<()> {
+        let name = self.win_width(&m.d.name, Type::Body);
+        let said = self.win_width(self.widget_label(says(&m.d)), Type::Caption);
+        let room = (right - NAME - 12.0 - said.min(110.0) * words).max(40.0);
+        self.win_text(dc, &m.d.name, Type::Body, NAME, cy, 0.0, room, ink)?;
+        self.paint_words(dc, m, right, cy, 1.0, right - NAME - 12.0 - name.min(room), alpha(bad, words), 1.0)
+    }
+
     /// Small: one device, how it is and how full its battery.
     fn paint_device_alone(&self, dc: &Dc, w: &Widget, rc: Rect, m: &Mark, v: &impl Fn(Tween) -> f32, look: &Look) -> r::R<()> {
         let (on, busy) = (v(m.on), v(m.busy));
         let hot = if m.d.can { self.widget_hot(w.id, Part::Device(key(&m.d))) } else { 0.0 };
+        if look.glass {
+            // (One large ring in the middle, under it how full it is and what it is.)
+            let (cx, cy, low) = (rc.w / 2.0, HEADER + 34.0, m.d.battery.is_some_and(|b| b <= LOW));
+            if hot > 0.0 {
+                let at = Rect::new(win::TILE, HEADER - 4.0, rc.w - 2.0 * win::TILE, rc.h - HEADER + 4.0 - win::TILE);
+                self.win_row(dc, at, hot, false, look)?;
+            }
+            let c = if m.d.battery.is_some() { win::ring_color(look.light, low) } else { look.fg };
+            let part = if m.d.battery.is_some() { v(m.battery) } else { 1.0 };
+            self.glass_ring(dc, (cx, cy, 31.0), 6.5, part * on, alpha(c, 1.0 - 0.6 * busy), look)?;
+            let ink = mix(look.fg3, look.fg, on);
+            super::super::gfx::scaled(dc, cx, cy, 1.25, 1.25, || self.device_mark(dc, m, cx, cy, busy, ink, ink))?;
+            let room = rc.w - 2.0 * EDGE;
+            let (top, bottom) = match m.d.battery.filter(|_| m.d.connected && busy < 0.5) {
+                Some(b) => (format!("{b}%"), m.d.name.as_str()),
+                None => (m.d.name.clone(), self.widget_label(says(&m.d))),
+            };
+            self.win_text(dc, &top, Type::Strong, cx, rc.h - 37.0, 0.5, room, if low && on > 0.5 { win::ring_color(look.light, true) } else { look.fg })?;
+            return self.win_text(dc, bottom, Type::Caption, cx, rc.h - 20.0, 0.5, room, if m.d.failed { look.down } else { look.fg2 }).map(|_| ());
+        }
         self.win_row(dc, alone_rect(rc), hot, false, look)?;
         let (ink, room) = (mix(look.fg2, look.fg, on), rc.w - 2.0 * EDGE);
         let beside = rc.w - EDGE / 2.0 - NAME;
-        self.device_square(dc, m, HEADER + 17.0, SQUARE, on, busy, look)?;
+        self.device_square(dc, m, HEADER + 17.0, SQUARE, on, busy, v(m.battery), look)?;
         self.win_text(dc, &m.d.name, Type::Body, NAME, HEADER + 8.0, 0.0, beside, ink)?;
         self.paint_words(dc, m, NAME, HEADER + 26.0, 0.0, beside, if m.d.failed { look.down } else { look.fg2 }, v(m.said.1))?;
         let Some(b) = m.d.battery else { return Ok(()) };

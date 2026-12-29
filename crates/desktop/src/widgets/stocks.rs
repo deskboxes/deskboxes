@@ -300,7 +300,7 @@ impl App {
         }
         let a = if t < 0.08 { t / 0.08 } else { 1.0 - ease_out((t - 0.08) / 0.92) };
         let c = if *up { look.up } else { look.down };
-        r::fill_round(dc, super::gfx::rf(at), 4.0, alpha(c, 0.3 * a))
+        r::fill_round(dc, super::gfx::rf(at), look.button_rad(at), alpha(c, 0.3 * a))
     }
 
     /// A row: the symbol and name on the left (under each other where there is room), the day's line, the price and how it changed.

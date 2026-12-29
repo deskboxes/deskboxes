@@ -22,7 +22,8 @@ use deskboxes_i18n::Lang;
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint};
 
 pub(super) fn colors(w: &Widget) -> bool {
-    on(w, "sky", true)
+    // (In the style "Glass" it is glass, as all of them, until chosen otherwise.)
+    on(w, "sky", !super::is_glass(w))
 }
 
 /// Which weathers have the realistic look where each is picked (option "look" = "each"), in `Sky`'s order.

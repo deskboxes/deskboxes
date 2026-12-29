@@ -143,6 +143,12 @@ fn hm_text(t: &str) -> String {
     }
 }
 
+/// A day of the week over its column: on glass one letter is enough.
+fn day_letters(wd: u32, look: &Look) -> String {
+    let name = data::day_name(wd, true);
+    if look.glass { name.chars().take(1).collect::<String>().to_uppercase() } else { name }
+}
+
 impl App {
     /// The month a calendar shows and the day picked in it.
     fn cal_view(&self, id: u32) -> ((i32, u32), Option<i64>) {
@@ -507,7 +513,7 @@ impl App {
         let card = Rect::new(rc.x + win::TILE, rc.bottom() - win::TILE - CARD, rc.w - 2.0 * win::TILE, CARD);
         let first = self.day_items(n.day()).into_iter().next();
         let under = if first.is_some() { card.y } else { rc.bottom() - 34.0 };
-        self.win_text(dc, &n.d.to_string(), Type::Display, x - 3.0, (rc.y + 32.0 + under) / 2.0, 0.0, w, look.fg)?;
+        self.win_text(dc, &n.d.to_string(), if look.glass { Type::Large } else { Type::Display }, x - 3.0, (rc.y + 32.0 + under) / 2.0, 0.0, w, look.fg)?;
         match first {
             Some(it) => self.cal_card(dc, card, &it, &it.time, look),
             None => self.win_text(dc, &format!("{} {}", data::month_name(n.mo), n.y), Type::Caption, x, rc.bottom() - 22.0, 0.0, w, look.fg2).map(|_| ()),
@@ -558,7 +564,7 @@ impl App {
             let (cx, cy, wd) = (at.x + at.w / 2.0, at.y + 36.0, cal::weekday(y, m, d));
             let items = self.day_items(z);
             let red = red_days && (wd == 6 || items.iter().any(|it| it.off));
-            self.win_text(dc, &data::day_name(wd, true), Type::Label, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { look.red } else { look.fg })?;
+            self.win_text(dc, &day_letters(wd, look), Type::Label, cx, at.y + 9.0, 0.5, at.w, if red_days && wd == 6 { look.red } else if look.glass { look.fg2 } else { look.fg })?;
             let disc = |rad: f32, c| r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, c);
             if z == today {
                 disc(DAY, alpha(look.accent, 1.0 - 0.1 * self.widget_hot(w.id, Part::Day(z))))?;
@@ -569,7 +575,7 @@ impl App {
             if sel == Some(z) {
                 ink = self.cal_ring(dc, cx, cy, DAY, z == today, look)?;
             }
-            self.win_text(dc, &d.to_string(), Type::Body, cx, cy, 0.5, at.w, ink)?;
+            self.win_text(dc, &d.to_string(), if look.glass { Type::Strong } else { Type::Body }, cx, cy, 0.5, at.w, ink)?;
             // (What is on it: a dot, as in the month. Today's is on a card already.)
             if let Some(it) = items.iter().find(|it| !it.holiday).or(items.first()).filter(|_| z != today) {
                 r::fill_round(dc, r::rect(cx - 2.0, cy + DAY - 5.0, 4.0, 4.0), 2.0, if it.holiday { look.red } else { look.accent })?;
@@ -694,8 +700,8 @@ impl App {
         let red_days = on(w, "red", false);
         for i in 0..7u32 {
             let wd = if sunday_first { (i + 6) % 7 } else { i };
-            let c = if red_days && wd == 6 { look.red } else { look.fg };
-            self.win_text(dc, &data::day_name(wd, true), Type::Label, x0 + (i as f32 + 0.5) * cw, rc.y + 60.0, 0.5, cw, c)?;
+            let c = if red_days && wd == 6 { look.red } else if look.glass { look.fg2 } else { look.fg };
+            self.win_text(dc, &day_letters(wd, look), Type::Label, x0 + (i as f32 + 0.5) * cw, rc.y + 60.0, 0.5, cw, c)?;
         }
         let (start, down) = (self.week_start(pos.floor() as i64), (pos - pos.floor()) as f32);
         let sel = self.cal_view(w.id).1;
@@ -732,7 +738,7 @@ impl App {
                     if sel == Some(z) {
                         tc = self.cal_ring(dc, cx, cy, rad, is_today, look)?;
                     }
-                    self.win_text(dc, &dd.to_string(), Type::Body, cx, cy, 0.5, cw, tc)?;
+                    self.win_text(dc, &dd.to_string(), if look.glass { Type::Strong } else { Type::Body }, cx, cy, 0.5, cw, tc)?;
                     // A dot for events (accent) and holidays (red).
                     let ev = items.iter().any(|it| !it.holiday);
                     let hol = items.iter().any(|it| it.holiday);

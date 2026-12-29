@@ -155,7 +155,7 @@ impl App {
         let (cx, cy) = center;
         let (side, corner) = match shape {
             CheckShape::Task => (20.0, 10.0),
-            CheckShape::Note(side) => (side, 4.0),
+            CheckShape::Note(side) => (side, if look.glass { side * 0.5 } else { 4.0 }),
         };
         let half = side * 0.5;
         if amount < 1.0 {
@@ -265,6 +265,11 @@ fn reordered(mut v: Vec<Task>, from: usize, shown: &[usize], slot: usize) -> Opt
 pub const EAR: f32 = 18.0;
 /// A note's header (its title, its buttons).
 pub const HEAD_H: f32 = HEADER;
+
+/// Where a note's title begins and how it is written: after its icon, or on glass, which has none, at the edge.
+fn note_title_at(w: &Widget) -> (f32, Type) {
+    if super::is_glass(w) { (EDGE, Type::Strong) } else { (TEXT, Type::Caption) }
+}
 
 /// A sticky note's paper, when the note is one.
 pub fn paper(w: &Widget) -> Option<Color> {
@@ -521,8 +526,9 @@ impl App {
 
     /// Where its title is (`Part::Title`), as wide as it takes.
     fn note_title_rect(&self, w: &Widget, rc: Rect) -> Rect {
-        let room = win::head_button(rc, 1).x - 4.0 - (TEXT - 8.0);
-        Rect::new(TEXT - 8.0, (HEAD_H - BUTTON) / 2.0, (self.win_width(self.note_title(w), Type::Caption) + 16.0).min(room), BUTTON)
+        let (x, t) = note_title_at(w);
+        let room = win::head_button(rc, 1).x - 4.0 - (x - 8.0);
+        Rect::new(x - 8.0, (HEAD_H - BUTTON) / 2.0, (self.win_width(self.note_title(w), t) + 16.0).min(room), BUTTON)
     }
 
     fn note_title<'a>(&self, w: &'a Widget) -> &'a str {
@@ -536,9 +542,10 @@ impl App {
         // Its header is a strip of its own, as a Sticky Notes window's title bar and the date over the
         // calendar under Windows' clock: the title is not read as part of the note. (While it is
         // written in, the same: `edit::Colors::head`.)
+        let (head_x, head_type) = note_title_at(w);
         let strip = match paper {
             Some(p) => Some((mix(p, black, 0.055), None)),
-            None if look.bg == super::Bg::None => None,
+            None if look.bg == super::Bg::None || look.glass => None,
             None => Some((alpha(look.fg, 0.05), Some(alpha(look.fg, 0.08)))),
         };
         if let Some((fill, line)) = strip {
@@ -563,27 +570,29 @@ impl App {
         let hovered = self.hover_alpha(w.id);
         // Its title, after a note's icon; on the right, while pointed at, its buttons, else when
         // it was edited.
-        self.head_icon(dc, &icons::NOTE, HEAD_H / 2.0, &Look { icon: Some(alpha(look.icon.unwrap_or(look.fg), reveal)), ..look.clone() })?;
+        if !look.glass {
+            self.head_icon(dc, &icons::NOTE, HEAD_H / 2.0, &Look { icon: Some(alpha(look.icon.unwrap_or(look.fg), reveal)), ..look.clone() })?;
+        }
         if editing != Some(EditWhat::Title) {
             let hot = self.widget_hot(w.id, Part::Title);
             if hot > 0.0 {
-                r::fill_round(dc, super::gfx::rf(self.note_title_rect(w, rc)), 4.0, alpha(look.fg, 0.06 * hot * reveal))?;
+                r::fill_round(dc, super::gfx::rf(self.note_title_rect(w, rc)), look.button_rad(self.note_title_rect(w, rc)), alpha(look.fg, 0.06 * hot * reveal))?;
             }
             // (As much of it as there is room for: less of it while its buttons are there.)
             let (title, less) = (self.note_title(w), self.note_title_rect(w, rc).w - 12.0);
-            let whole = self.win_width(title, Type::Caption);
-            let more = rc.w - PAD - TEXT - self.note_stamp_in(w, rc.w / 2.0 - PAD).map_or(0.0, |t| self.win_width(&t, Type::Caption).min(rc.w / 2.0 - PAD) + 8.0);
+            let whole = self.win_width(title, head_type);
+            let more = rc.w - PAD - head_x - self.note_stamp_in(w, rc.w / 2.0 - PAD).map_or(0.0, |t| self.win_width(&t, Type::Caption).min(rc.w / 2.0 - PAD) + 8.0);
             if whole > less && more > less && hovered < 1.0 {
-                self.win_text(dc, title, Type::Caption, TEXT, HEAD_H / 2.0, 0.0, more, alpha(look.fg, reveal * (1.0 - hovered)))?;
-                self.win_text(dc, title, Type::Caption, TEXT, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal * hovered))?;
+                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, more, alpha(look.fg, reveal * (1.0 - hovered)))?;
+                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal * hovered))?;
             } else {
-                self.win_text(dc, title, Type::Caption, TEXT, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal))?;
+                self.win_text(dc, title, head_type, head_x, HEAD_H / 2.0, 0.0, less, alpha(look.fg, reveal))?;
             }
         }
         if hovered > 0.0 {
             for (b, k, g) in Self::note_tools(rc) {
                 let hot = self.widget_hot(w.id, Part::Tool(k)) * hovered;
-                r::fill_round(dc, super::gfx::rf(b), 4.0, alpha(look.fg, 0.06 * hot * reveal))?;
+                r::fill_round(dc, super::gfx::rf(b), look.button_rad(b), alpha(look.fg, 0.06 * hot * reveal))?;
                 self.icon(dc, g, b.x + b.w / 2.0, b.y + b.h / 2.0, alpha(look.fg, hovered * reveal))?;
             }
         }
@@ -696,9 +705,10 @@ impl App {
         let at = self.widget_rect(&w);
         let look = self.look(&w);
         let right = win::head_button(Rect::new(0.0, 0.0, at.w, at.h), 1).x - 4.0;
-        let field = Rect::new(at.x + TEXT - 6.0, at.y + (HEAD_H - 28.0) / 2.0, right - TEXT + 6.0, 28.0);
+        let (x, t) = note_title_at(&w);
+        let field = Rect::new(at.x + x - 6.0, at.y + (HEAD_H - 28.0) / 2.0, right - x + 6.0, 28.0);
         let title = w.opt("title").to_string();
-        self.widget_edit_open(&w, EditWhat::Title, field, (6.0, 0.0), &title, 12.0, &look);
+        self.widget_edit_open(&w, EditWhat::Title, field, (6.0, 0.0), &title, if t == Type::Strong { 14.0 } else { 12.0 }, &look);
     }
 
     /// The wheel over a long note: it scrolls. False: it can't (any further).
@@ -976,8 +986,9 @@ impl App {
             if *held {
                 // Lifted: a card of the list's own glass, a little lighter, with a hairline.
                 let base = Color { a: 0.97, ..look.tint };
-                r::fill_round(dc, super::gfx::rf(row), 4.0, if look.light { mix(base, rgba(255, 255, 255, 0.97), 0.7) } else { mix(base, rgba(255, 255, 255, 0.97), 0.1) })?;
-                r::stroke_round(dc, super::gfx::rf(row.inflate(-0.5)), 3.5, rgba(0x75, 0x75, 0x75, 0.4), 1.0)?;
+                let rad = look.button_rad(row);
+                r::fill_round(dc, super::gfx::rf(row), rad, if look.light { mix(base, rgba(255, 255, 255, 0.97), 0.7) } else { mix(base, rgba(255, 255, 255, 0.97), 0.1) })?;
+                r::stroke_round(dc, super::gfx::rf(row.inflate(-0.5)), (rad - 0.5).max(0.0), rgba(0x75, 0x75, 0x75, 0.4), 1.0)?;
             } else if hot > 0.0 {
                 self.win_row(dc, row, hot, false, look)?;
             }
@@ -1028,7 +1039,7 @@ impl App {
                     if hot > 0.0 {
                         let cross = self.widget_hot(w.id, Part::Del(*i));
                         let b = Rect::new(end - DEL_W + 12.0, mid - 12.0, 24.0, 24.0);
-                        r::fill_round(dc, super::gfx::rf(b), 4.0, alpha(look.fg, 0.06 * cross * hot))?;
+                        r::fill_round(dc, super::gfx::rf(b), look.button_rad(b), alpha(look.fg, 0.06 * cross * hot))?;
                         self.icon(dc, &icons::DISMISS, b.x + 12.0, mid, alpha(look.fg2, hot))?;
                     }
                 }

@@ -101,6 +101,10 @@ impl App {
             // (Beside the temperature: the sun and the moon are on the right.)
             let x = self.weather_figure(dc, wx, look)? + 12.0;
             self.text(dc, cond, Face::Text, 14.0, 600, x, NOW - 9.0 + 4.9, 0.0, (rc.w - EDGE - x).min(170.0), look.fg)?;
+            if look.glass {
+                // (On glass there is no sky to say it.)
+                self.weather_icon(dc, code, wx.day, rc.w - EDGE - 21.0, NOW - 6.0, 46.0, look)?;
+            }
             self.win_text(dc, &range, Type::Body, x, NOW + 11.0, 0.0, 170.0, look.fg).map(|_| ())
         })?;
         let (what, large) = (detail(w), size == "l");
@@ -134,8 +138,9 @@ impl App {
     fn weather_figure(&self, dc: &Dc, wx: &data::Weather, look: &Look) -> r::R<f32> {
         // (The degree mark stands apart, half as large, at the figures' top.)
         let figure = deg(wx.temp).trim_end_matches('\u{B0}').to_string();
-        let wide = self.text(dc, &figure, Face::Display, FIGURE, 600, EDGE - FIGURE * 0.04, NOW + FIGURE * 0.35, 0.0, 160.0, look.fg)?;
-        let mark = self.text(dc, "\u{B0}", Face::Display, FIGURE * 0.5, 600, EDGE + wide - FIGURE * 0.08, NOW + FIGURE * 0.01, 0.0, 30.0, look.fg)?;
+        let bold = if look.glass { 300 } else { 600 };
+        let wide = self.text(dc, &figure, Face::Display, FIGURE, bold, EDGE - FIGURE * 0.04, NOW + FIGURE * 0.35, 0.0, 160.0, look.fg)?;
+        let mark = self.text(dc, "\u{B0}", Face::Display, FIGURE * 0.5, bold, EDGE + wide - FIGURE * 0.08, NOW + FIGURE * 0.01, 0.0, 30.0, look.fg)?;
         Ok(EDGE + wide - FIGURE * 0.08 + mark)
     }
 
@@ -155,6 +160,9 @@ impl App {
                     Some(l) if lines.len() == 2 || self.text_width(&l, Face::Text, 14.0, 600) <= room => *lines.last_mut().unwrap() = l,
                     _ => lines.push(word.into()),
                 }
+            }
+            if look.glass && lines.len() < 2 {
+                self.weather_icon(dc, Self::sky_of(w, wx).0, wx.day, left + 12.0, rc.h - EDGE - 50.0, 28.0, look)?;
             }
             for (i, s) in lines.iter().rev().enumerate() {
                 strong(s, 14.0, rc.h - EDGE - 26.0 - 18.0 * i as f32, look.fg)?;
@@ -207,13 +215,19 @@ impl App {
         let at = |t: f32| x + ((t - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0) * wide;
         let (a, b) = (at(d.min.min(d.max)).min(x + wide - 3.0), at(d.min.max(d.max)));
         let y = (cy * self.scale - 0.5).round() / self.scale;
+        if look.glass {
+            r::fill_round(dc, r::rect(x, cy - 2.0, wide, 4.0), 2.0, alpha(look.fg, 0.2))?;
+        }
         for (from, to) in [(x, a), (b.max(a + 3.0), x + wide)] {
-            if to - from > 0.5 {
+            if to - from > 0.5 && !look.glass {
                 r::fill_rect(dc, r::rect(from, y, to - from, 1.0), win::strong(look.light))?;
             }
         }
         let color = |t: f32| temp_color(if units(w) == "f" { (t - 32.0) / 1.8 } else { t });
         let b = b.max(a + 3.0);
+        if look.glass {
+            return fill_round_b(dc, Rect::new(a, cy - 2.0, (b - a).max(4.0), 4.0), 2.0, &Paint::linear(a, y, b, y, &[(0.0, color(d.min.min(d.max))), (1.0, color(d.min.max(d.max)))]));
+        }
         fill_round_b(dc, Rect::new(a, y - 1.0, b - a, 3.0), 1.5, &Paint::linear(a, y, b, y, &[(0.0, color(d.min.min(d.max))), (1.0, color(d.min.max(d.max)))]))
     }
 
