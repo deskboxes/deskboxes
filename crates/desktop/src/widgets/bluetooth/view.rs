@@ -556,7 +556,7 @@ impl App {
                 let more = if m.d.connected || m.d.failed || busy >= 0.5 { self.widget_label(says(&m.d)) } else { "" };
                 return self.win_text(dc, more, Type::Caption, cx, at.y + 91.0, 0.5, room, bad).map(|_| ());
             }
-            self.win_text(dc, &said, Type::Strong, cx, at.y + 74.0, 0.5, room, if low { win::ring_color(look.light, true) } else { look.fg })?;
+            self.win_text(dc, &said, Type::Strong, cx, at.y + 74.0, 0.5, room, if low { look.down } else { look.fg })?;
             self.win_text(dc, &m.d.name, Type::Caption, cx, at.y + 91.0, 0.5, room, look.fg2).map(|_| ())
         };
         let draw = || if plan.rings { ring() } else if plan.tiles { square() } else { row() };
@@ -600,7 +600,7 @@ impl App {
                 Some(b) => (format!("{b}%"), m.d.name.as_str()),
                 None => (m.d.name.clone(), self.widget_label(says(&m.d))),
             };
-            self.win_text(dc, &top, Type::Strong, cx, rc.h - 37.0, 0.5, room, if low && on > 0.5 { win::ring_color(look.light, true) } else { look.fg })?;
+            self.win_text(dc, &top, Type::Strong, cx, rc.h - 37.0, 0.5, room, if low && on > 0.5 { look.down } else { look.fg })?;
             return self.win_text(dc, bottom, Type::Caption, cx, rc.h - 20.0, 0.5, room, if m.d.failed { look.down } else { look.fg2 }).map(|_| ());
         }
         self.win_row(dc, alone_rect(rc), hot, false, look)?;
