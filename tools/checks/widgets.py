@@ -529,7 +529,8 @@ def part_boxes():
 
     def box(id, x, y, look, blend=""):
         o, b = looks[look]
-        style = {"material": "Mica", "color": None, "opacity": o, "blur": b, "title_color": None, "tab_accent": None}
+        # Otherwise the old 60% / 60 DIP default is upgraded to Mica when the layout opens.
+        style = {"material": "Mica", "own_glass": look == "Custom", "color": None, "opacity": o, "blur": b, "title_color": None, "tab_accent": None}
         return {"id": id, "rect": {"x": x, "y": y, "w": 344, "h": 164}, "style": style, "tabs": [{"id": id + 50, "title": look, "items": []}], "active_tab": 0, "blend": blend}
 
     bs = [box(1, 24, 24, "Mica"), box(2, 384, 24, "Acrylic"), box(3, 744, 24, "Custom"), box(4, 24, 384, "Mica", "on"), box(5, 384, 384, "Acrylic", "on")]
