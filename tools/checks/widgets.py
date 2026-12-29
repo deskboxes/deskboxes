@@ -484,13 +484,15 @@ def part_lens():
         held = pic()
         a.mouse(0x200, 24 + 344, y, 1)
         time.sleep(0.4)
+        a.shot().crop(line).save(OUT / "lens-pulled.png")
         pulled = pic()
         a.mouse(0x202, 24 + 344, y)
         time.sleep(0.6)
         after = pic()
     finally:
         a.close()
-    end = lambda p: int(np.flatnonzero(p[11:14].min(axis=0) > 200)[-1])
+    # (Under the lens the line is a little darker.)
+    end = lambda p: int(np.flatnonzero(p[11:14].min(axis=0) > 130)[-1])
     assert white(alone) >= 13, f"not pointed at the thumb is {white(alone)} high"
     assert white(rest) >= 13, f"the thumb is {white(rest)} high"
     assert white(held) <= 10, f"held it is still white, {white(held)} high"
