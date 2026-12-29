@@ -3703,6 +3703,9 @@ namespace dbx
                     std::wstring rgb = pair.GetStringAt(1).c_str();
                     v.push_back({ rgb, Dot(rgb), PaletteColor(pair.GetStringAt(0).c_str()) });
                 }
+                // (On glass they are in the color of the text.)
+                Need need(m.GetNamedBoolean(L"glass", false), NeedNot(L"lookStyle", Str(L"mdes_liquid")));
+                Need shown(!m.GetNamedBoolean(L"icons", true), NeedOn(L"menuIcons"));
                 x += Card(L"&#xE790;", Str(L"menuIconAccent"), Str(L"menuIconAccentDesc"), ColorField(L"MenuIconAccent", m.GetNamedString(L"iconAccent", L"").c_str(), v));
             }
             layout.Customize(L"MenuSurfaceGrp", L"&#xE81E;", L"menuSecSurface");

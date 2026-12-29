@@ -699,7 +699,8 @@ namespace dbx
         auto aside = [&](float x) { e.Translation({ x, 0, 0 }); };
         if (name == L"AppBarButtonInnerBorder" || (name == L"LayoutRoot" && o.try_as<muxc::Grid>())) e.Margin(mux::ThicknessHelper::FromLengths(2, 0, 2, 0));
         // (A section with no icon in it begins where the others have theirs.)
-        else if (name == L"OverflowTextLabel") aside(bare ? -29.0f : -7.0f);
+        // (With no icons at all WinUI leaves no room for them: a check mark's, if one has that.)
+        else if (name == L"OverflowTextLabel") aside(g_look.icons ? (bare ? -29.0f : -7.0f) : e.Margin().Left > 20 ? -7.0f : float(9 - e.Margin().Left));
         else if (name == L"KeyboardAcceleratorTextLabel" || name == L"KeyboardAcceleratorTextBlock")
         {
             e.HorizontalAlignment(mux::HorizontalAlignment::Right);
@@ -1747,7 +1748,14 @@ namespace dbx
         b.Label(e->text);
         if (!v || !v->m) return b;
         const std::wstring* item = v->m->req.background || v->m->req.items.empty() ? nullptr : &v->m->req.items.front();
-        if (WantIcon(*e, inRow))
+        // (What is on says so with a check mark: WinUI's own is only in submenus.)
+        if (!inRow && e->checkable && e->checked)
+        {
+            MenuEntry on;
+            on.glyph = L"\uE73E";
+            b.Icon(IconFor(on, v->iconPx));
+        }
+        else if (WantIcon(*e, inRow))
             if (auto ic = IconFor(*e, v->iconPx, item)) b.Icon(ic);
         if (!inRow) b.Height(ListItemHeight());
         LookButton(b, inRow);
