@@ -15,6 +15,7 @@ use crate::beat::Gone;
 use deskboxes_render as r;
 use deskboxes_shell::hide;
 use r::Bitmap;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +24,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXCLUDED_FROM_PEEK};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// A screen whose glass is drawn from the live wallpaper.
@@ -41,11 +43,32 @@ pub struct Front {
 pub struct Window {
     hwnd: HWND,
     at: RECT,
+    /// Explorer moved a window over or under others (`on_order`).
+    order: HWINEVENTHOOK,
 }
 
 impl Drop for Window {
     fn drop(&mut self) {
+        if !self.order.is_invalid() {
+            ORDERS.with_borrow_mut(|o| o.retain(|(hook, _)| *hook != self.order));
+            let _ = unsafe { UnhookWinEvent(self.order) };
+        }
         let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+thread_local! {
+    /// The windows there are, each with its hook.
+    static ORDERS: RefCell<Vec<(HWINEVENTHOOK, HWND)>> = const { RefCell::new(vec![]) };
+}
+
+/// Explorer changed the order of the windows on the screen. For Win+D it puts the desktop over the others, and under
+/// them again for the next one; the front does not always go along.
+unsafe extern "system" fn on_order(hook: HWINEVENTHOOK, _: u32, of: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if of == GetDesktopWindow() {
+        if let Some(front) = ORDERS.with_borrow(|o| o.iter().find(|(h, _)| *h == hook).map(|(_, f)| *f)) {
+            stay_low(front);
+        }
     }
 }
 
@@ -71,12 +94,24 @@ impl Window {
             }
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
             let hwnd = CreateWindowExW(ex, class.lpszClassName, w!("Deskboxes"), if test { WS_CHILD | WS_CLIPSIBLINGS } else { WS_POPUP }, p.x, p.y, at.right - at.left, at.bottom - at.top, Some(desk), None, Some(instance.into()), None)?;
-            let window = Window { hwnd, at };
+            let mut window = Window { hwnd, at, order: HWINEVENTHOOK::default() };
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
             // (As large as the screen: the taskbar would take it for a full-screen app's and go away.)
             let _ = SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK, &windows::core::BOOL(1) as *const _ as *const _, 4);
+            // (Under the others until it has its place.)
             SetWindowPos(hwnd, Some(if test { HWND_TOP } else { HWND_BOTTOM }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)?;
+            if !test {
+                stay_low(hwnd);
+                let mut explorer = 0u32;
+                GetWindowThreadProcessId(desk, Some(&mut explorer));
+                window.order = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, None, Some(on_order), explorer, 0, WINEVENT_OUTOFCONTEXT);
+                if window.order.is_invalid() {
+                    log::warn!("glass over the live wallpaper: not told when the desktop is moved over other windows");
+                } else {
+                    ORDERS.with_borrow_mut(|o| o.push((window.order, hwnd)));
+                }
+            }
             Ok(window)
         }
     }
@@ -88,30 +123,41 @@ const TRIES: u32 = 20;
 /// How long the first picture of a live wallpaper is waited for at most.
 const FIRST: Duration = Duration::from_millis(200);
 
-impl Window {
-    /// Under every window that can be seen, and just over the desktop. (A program can put its window at the bottom, or
-    /// show it again without bringing it to the front: that would be under the boxes.)
-    fn stay_low(&self) {
-        unsafe {
-            let desk = GetWindow(self.hwnd, GW_OWNER).unwrap_or_default();
-            let mut at = self.hwnd;
-            // (A thousand windows are more than anybody has.)
-            for _ in 0..1000 {
-                at = GetWindow(at, GW_HWNDNEXT).unwrap_or_default();
-                if at.is_invalid() || at == desk {
-                    return;
-                }
-                if !IsWindowVisible(at).as_bool() || IsIconic(at).as_bool() {
-                    continue;
-                }
-                let (r, mut cloaked) = (place(at), 0u32);
-                let _ = DwmGetWindowAttribute(at, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
-                if cloaked == 0 && r.right - r.left >= 32 && r.bottom - r.top >= 32 {
-                    // (Without `NOOWNERZORDER` Windows does nothing: the desktop, whose window this is, would have to go along.)
-                    let _ = SetWindowPos(self.hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                    return;
-                }
+/// `front` goes just over the desktop, wherever that is: under every window over the desktop that can be seen, and never
+/// behind the wallpaper. (A program can also put its window at the bottom, or show it again without bringing it to the
+/// front: that would be under the boxes.)
+fn stay_low(front: HWND) {
+    unsafe {
+        let desk = GetWindow(front, GW_OWNER).unwrap_or_default();
+        if desk.is_invalid() {
+            return;
+        }
+        let mut at = front;
+        // (A thousand windows are more than anybody has.)
+        for _ in 0..1000 {
+            at = GetWindow(at, GW_HWNDNEXT).unwrap_or_default();
+            if at == desk {
+                return;
             }
+            if at.is_invalid() {
+                break;
+            }
+            // (The front of another screen is as good a neighbor.)
+            if !IsWindowVisible(at).as_bool() || IsIconic(at).as_bool() || GetWindow(at, GW_OWNER).is_ok_and(|o| o == desk) {
+                continue;
+            }
+            let (r, mut cloaked) = (place(at), 0u32);
+            let _ = DwmGetWindowAttribute(at, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+            if cloaked == 0 && r.right - r.left >= 32 && r.bottom - r.top >= 32 {
+                break;
+            }
+        }
+        // (Never `HWND_BOTTOM`: while Win+D shows the desktop, that is behind it.)
+        let over = GetWindow(desk, GW_HWNDPREV).unwrap_or_default();
+        let after = if over.is_invalid() || GetWindowLongW(over, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 { HWND_TOP } else { over };
+        if over != front {
+            // (Without `NOOWNERZORDER` Windows does nothing: the desktop, whose window this is, would have to go along.)
+            let _ = SetWindowPos(front, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
     }
 }
@@ -334,7 +380,7 @@ impl App {
             SetTimer(Some(self.msg_hwnd), T_WATCH, 1000, None);
         }
         if self.desktop_mode {
-            self.front.iter().chain(self.screens.iter().flat_map(|s| &s.front)).flat_map(|f| &f.window).for_each(Window::stay_low);
+            self.front.iter().chain(self.screens.iter().flat_map(|s| &s.front)).flat_map(|f| &f.window).for_each(|w| stay_low(w.hwnd));
         }
         let hwnds: Vec<HWND> = (0..self.screens.len().max(1)).map(|k| if k == self.cur { self.hwnd } else { self.screens[k].hwnd }).collect();
         if !self.args.watched && hwnds.iter().all(|h| crate::seen::unseen(*h)) {
