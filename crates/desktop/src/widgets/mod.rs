@@ -872,8 +872,9 @@ impl App {
             lk.fg = readable(lk.fg, surface, 4.5);
             lk.fg2 = readable(lk.fg2, surface, 4.0);
             lk.fg3 = readable(lk.fg3, surface, 3.5);
-            lk.up = readable(lk.up, surface, 4.0);
-            lk.down = readable(lk.down, surface, 4.0);
+            // (On Glass toward its letters, which have a soft shadow: a dark red beside white ones looked like a stain.)
+            let toned = |c: Color| if ground.liquid().is_some() { crate::appearance::toward_letters(c, if light { black } else { white }, surface, 3.0) } else { readable(c, surface, 4.0) };
+            (lk.up, lk.down) = (toned(lk.up), toned(lk.down));
             lk.red = lk.down;
             // (A blue accent on a blue of its own would hardly show. Only on a solid one: on glass what is
             // behind it changes with every step of its transparency, and the accent jumped to white.)

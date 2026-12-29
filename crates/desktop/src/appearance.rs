@@ -65,6 +65,11 @@ pub fn toward_text(c: Color, text: Color, bg: Color, floor: f32) -> Color {
     (0..=8).map(|i| mix(c, mix(bg, text, text.a), i as f32 / 8.0)).find(|c| fits(*c, bg, floor)).unwrap_or(c)
 }
 
+/// The same, and all the way where nothing before that shows.
+pub fn toward_letters(c: Color, text: Color, bg: Color, floor: f32) -> Color {
+    (0..=8).map(|i| mix(c, text, i as f32 / 8.0)).find(|c| fits(*c, bg, floor)).unwrap_or(text)
+}
+
 /// Preserve a readable foreground. Otherwise strengthen it toward black or white,
 /// including its opacity, until it clears the requested contrast on the actual fill.
 pub fn readable(fg: Color, bg: Color, floor: f32) -> Color {
