@@ -292,7 +292,10 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
     POINT origin{};       // where (0, 0) of the window is
     double scale = 1;
     RECT work{};
-    float x0 = 0, x1 = 0; // where the pointer was and is
+    POINT apex{};         // where the pointer was last on the row whose submenu is open
+    int next = -1;        // the row it is on now, while it is on its way to that submenu
+    size_t nextOf = 0;
+    std::map<MenuEntry*, std::vector<GlassRow>> ready; // what is in submenus, asked for ahead
     std::wstring typed;
     double typedAt = 0;
 
@@ -334,32 +337,80 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         }
     }
 
-    // The pointer is on row `i` of `level`: what it opens comes soon, what another opened goes. (Not while the
-    // pointer is on its way there, across other rows.)
-    void Point(size_t level, int i)
+    // The pointer is on its way to the open submenu of `level`: between where it left its row and the two near corners.
+    // (Only there does it cross other rows without changing anything.)
+    bool Aims(size_t level) const
     {
-        if (level >= levels.size()) return;
-        for (size_t k = 0; k < level; k++) Mark(k, levels[k + 1]->from);
-        if (!levels[level]->rows[i].enabled) i = -1;
-        const bool open = levels.size() > level + 1;
-        if (wait) wait.Stop();
-        if (open && levels[level + 1]->from == i) { Mark(level, i); return; }
-        const bool aims = open && (levels[level + 1]->left ? x1 < x0 - 0.5f : x1 > x0 + 0.5f);
-        if (!aims) { Mark(level, i); if (open) Drop(level + 1); }
+        if (levels.size() <= level + 1) return false;
+        POINT p{};
+        GetCursorPos(&p);
+        auto const& s = *levels[level + 1];
+        const LONG x = s.left ? s.px.right : s.px.left, off = (LONG)std::lround(6 * scale);
+        const POINT a = apex, b{ x, s.px.top - off }, c{ x, s.px.bottom + off };
+        if (s.left ? p.x >= a.x : p.x <= a.x) return false;
+        auto side = [](POINT p, POINT q, POINT r) { return (long long)(q.x - p.x) * (r.y - p.y) - (long long)(q.y - p.y) * (r.x - p.x); };
+        const auto u = side(a, b, p), v = side(b, c, p), w = side(c, a, p);
+        return (u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0);
+    }
+
+    void Later(int ms, void (GlassMenu::*what)())
+    {
         if (!wait)
         {
             wait = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().CreateTimer();
             wait.IsRepeating(false);
         }
-        wait.Interval(std::chrono::milliseconds(aims ? 260 : 80));
+        wait.Stop();
         if (token) wait.Tick(token);
-        token = wait.Tick([w = weak_from_this(), level, i](auto&&, auto&&)
-        {
-            auto g = w.lock();
-            if (!g || level >= g->levels.size()) return;
-            Guarded(L"glass menu: a submenu", [&] { g->Mark(level, i); g->Drop(level + 1); if (i >= 0 && g->levels[level]->rows[i].sub) g->OpenSub(level, i, false); });
-        });
+        wait.Interval(std::chrono::milliseconds(ms));
+        token = wait.Tick([w = weak_from_this(), what](auto&&, auto&&) { if (auto g = w.lock()) Guarded(L"glass menu: a submenu", [&] { ((*g).*what)(); }); });
         wait.Start();
+    }
+
+    // The row the pointer is on is the marked one, and only its submenu is open.
+    void Settle()
+    {
+        const size_t level = nextOf;
+        const int i = next;
+        if (wait) wait.Stop();
+        next = -1;
+        if (level >= levels.size()) return;
+        Mark(level, i);
+        if (levels.size() > level + 1 && levels[level + 1]->from != i) Drop(level + 1);
+        if (i >= 0 && levels[level]->rows[i].sub) { nextOf = level; toOpen = i; Later(25, &GlassMenu::OpenMarked); }
+    }
+    int toOpen = -1;
+    void OpenMarked() { if (nextOf < levels.size() && levels[nextOf]->at == toOpen) OpenSub(nextOf, toOpen, false); }
+
+    void Point(size_t level, int i)
+    {
+        if (level >= levels.size()) return;
+        for (size_t k = 0; k < level; k++) Mark(k, levels[k + 1]->from);
+        if (!levels[level]->rows[i].enabled) i = -1;
+        next = i;
+        nextOf = level;
+        if (i >= 0 && levels.size() > level + 1 && levels[level + 1]->from == i) { if (wait) wait.Stop(); next = -1; Mark(level, i); return; }
+        // (It rests on the way: then this is the row that is meant.)
+        if (Aims(level)) Later(110, &GlassMenu::Settle);
+        else Settle();
+    }
+
+    void Moved()
+    {
+        const size_t last = levels.size();
+        if (last > 1)
+        {
+            // (On the row that opened it.)
+            auto const& parent = *levels[last - 2];
+            POINT p{};
+            GetCursorPos(&p);
+            double top = parent.px.top + (m.inset - parent.sheet.scroll.VerticalOffset()) * scale;
+            for (int k = 0; k < levels[last - 1]->from; k++) top += (parent.rows[k].line ? m.line : m.row) * scale;
+            if (PtInRect(&parent.px, p) && p.y >= top && p.y < top + m.row * scale) apex = p;
+        }
+        if (next < 0) return;
+        if (Aims(nextOf)) Later(110, &GlassMenu::Settle);
+        else Settle();
     }
     winrt::event_token token{};
 
@@ -368,7 +419,8 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         if (levels.size() > level + 1 && levels[level + 1]->from == i) { if (keys) Mark(level + 1, Next(*levels[level + 1], -1, 1), true); return; }
         Drop(level + 1);
         auto parent = levels[level];
-        auto rows = GlassSub(parent->rows[i].e);
+        auto e = parent->rows[i].e;
+        auto rows = ready.contains(e) ? ready[e] : GlassSub(e);
         if (rows.empty()) return;
         double top = m.inset - parent->sheet.scroll.VerticalOffset();
         for (int k = 0; k < i; k++) top += parent->rows[k].line ? m.line : m.row;
@@ -457,15 +509,11 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         }
         auto w_ = weak_from_this();
         auto safe = [w_](auto f) { return [w_, f](auto&& a, auto&& b) { if (auto g = w_.lock()) Guarded(L"glass menu", [&] { f(*g, a, b); }); }; };
-        s.root.PointerMoved(safe([](GlassMenu& g, auto&&, mux::Input::PointerRoutedEventArgs const& e)
-        {
-            auto x = e.GetCurrentPoint(nullptr).Position().X;
-            if (std::abs(x - g.x1) >= 1) { g.x0 = g.x1; g.x1 = x; }
-        }));
+        s.root.PointerMoved(safe([](GlassMenu& g, auto&&, auto&&) { g.Moved(); }));
         s.root.PointerExited(safe([level](GlassMenu& g, auto&&, auto&&)
         {
             // (Out of the menu: nothing is marked. What leads to an open submenu stays.)
-            if (g.levels.size() == level + 1) { if (g.wait) g.wait.Stop(); g.Mark(level, -1); }
+            if (g.levels.size() == level + 1) { if (g.wait) g.wait.Stop(); g.next = -1; g.Mark(level, -1); }
         }));
         s.root.PreviewKeyDown(safe([](GlassMenu& g, auto&&, mux::Input::KeyRoutedEventArgs const& e) { if (g.Key(e.Key())) e.Handled(true); }));
         s.root.CharacterReceived(safe([](GlassMenu& g, auto&&, mux::Input::CharacterReceivedRoutedEventArgs const& e) { g.Typed(e.Character()); }));
@@ -486,6 +534,26 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         l->popup.Child(s.root);
         levels.push_back(l);
         l->popup.IsOpen(true);
+    }
+
+    // What is in the submenus of the first list, one after another while nothing else is to do: each is there at once
+    // then. (Shell handlers take up to 0.1 s for one.)
+    void Prepare(size_t from = 0)
+    {
+        if (levels.empty()) return;
+        auto& rows = levels[0]->rows;
+        while (from < rows.size() && (!rows[from].sub || !rows[from].enabled)) from++;
+        if (from >= rows.size()) return;
+        winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [w = weak_from_this(), from]
+        {
+            auto g = w.lock();
+            if (!g || g->levels.empty()) return;
+            auto e = g->levels[0]->rows[from].e;
+            const double t0 = NowMs();
+            if (e && !g->ready.contains(e)) Guarded(L"glass menu: what is in a submenu", [&] { g->ready[e] = GlassSub(e); });
+            if (NowMs() - t0 > 30) Log(L"glass menu: %s took %.0f ms to fill", e ? e->id.c_str() : L"", NowMs() - t0);
+            g->Prepare(from + 1);
+        });
     }
 
     // The chosen row blinks, then it is all gone.

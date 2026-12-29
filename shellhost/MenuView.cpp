@@ -1903,6 +1903,7 @@ namespace dbx
         if (v->m->req.keyboard) g->Mark(0, g->Next(*g->levels[0], -1, 1), true);
         // (The keys go to the list from the start, with nothing marked yet.)
         else for (auto& r : g->levels[0]->rows) if (!r.line && r.enabled) { r.el.Focus(mux::FocusState::Programmatic); break; }
+        g->Prepare();
     }
 
     // KeyTips (menu opened from the keyboard), as Explorer shows them: row and list together.
