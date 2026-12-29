@@ -133,12 +133,20 @@ pub fn made_of(surface: Surface, light: bool, own: Option<(u8, u8, u8)>, clear: 
 /// Whether letters on `m` are dark, where it is as bright as `on`. The theme's, as long as they can be
 /// read: pieces side by side on one wallpaper have the same.
 pub fn dark_letters(m: &Material, on: r::Color) -> bool {
-    crate::widgets::gfx::lum(on) > if m.light { 0.42 } else { 0.74 }
+    crate::widgets::gfx::lum(on) > if m.light { 0.42 + 0.13 * see_through(m) } else { 0.74 }
 }
 
-/// How much of a soft shadow light letters need on glass as bright as `on`.
-pub fn letter_shade(on: r::Color) -> f32 {
-    ((crate::widgets::gfx::lum(on) - 0.3) / 0.35).clamp(0.0, 1.0) * 0.75
+/// How far `m` is on its way from regular (0) to clear (1): what is behind it shows as it is, bright and dark
+/// side by side.
+pub fn see_through(m: &Material) -> f32 {
+    ((m.clear as f32 / 255.0 - 0.5) * 2.0).clamp(0.0, 1.0)
+}
+
+/// How much of a soft shadow letters need on `m`, where it is as bright as `on`: light ones where that is bright,
+/// all of them where it is clear (dark ones a light one).
+pub fn letter_shade(m: &Material, on: r::Color, dark: bool) -> f32 {
+    let bright = if dark { 0.0 } else { ((crate::widgets::gfx::lum(on) - 0.3) / 0.35).clamp(0.0, 1.0) * 0.75 };
+    bright.max(see_through(m) * if dark { 0.9 } else { 0.65 })
 }
 
 impl App {

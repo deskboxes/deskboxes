@@ -115,6 +115,11 @@ pub fn ring_color(light: bool, low: bool) -> Color {
     }
 }
 
+/// `c` as it shows on this glass: a bar as orange as the wallpaper behind it would be gone.
+fn shown_on(look: &Look, c: Color) -> Color {
+    crate::appearance::toward_text(c, look.fg, look.tint, 1.9)
+}
+
 /// The line around a text box: Windows' (as wide as said), one of the user's own (its width), or none.
 #[derive(Clone, Copy)]
 pub enum BoxLine {
@@ -317,7 +322,7 @@ impl App {
         if look.glass {
             const H: f32 = 5.0;
             r::fill_round(dc, r::rect(x, cy - H / 2.0, w, H), H / 2.0, on(look.light, (255, 0.2), (0, 0.12)))?;
-            return if wide > 0.0 { r::fill_round(dc, r::rect(x, cy - H / 2.0, wide.max(H), H), H / 2.0, c) } else { Ok(()) };
+            return if wide > 0.0 { r::fill_round(dc, r::rect(x, cy - H / 2.0, wide.max(H), H), H / 2.0, shown_on(look, c)) } else { Ok(()) };
         }
         let y = snap(cy - 0.5);
         if w - wide > 0.5 {
@@ -335,7 +340,7 @@ impl App {
     pub(crate) fn glass_ring(&self, dc: &Dc, (cx, cy, rad): (f32, f32, f32), wide: f32, part: f32, c: Color, look: &Look) -> r::R<()> {
         use std::f32::consts::TAU;
         dc.stroke(Shape::Circle(cx, cy, rad), on(look.light, (255, 0.2), (0, 0.12)), wide, None)?;
-        let part = part.clamp(0.0, 1.0);
+        let (part, c) = (part.clamp(0.0, 1.0), shown_on(look, c));
         if part >= 0.999 {
             return dc.stroke(Shape::Circle(cx, cy, rad), c, wide, None);
         }
@@ -504,7 +509,7 @@ impl App {
             const H: f32 = 6.0;
             r::fill_round(dc, r::rect(at.x, cy - H / 2.0, at.w, H), H / 2.0, on(look.light, (255, 0.2), (0, 0.12)))?;
             if x > at.x {
-                r::fill_round(dc, r::rect(at.x, cy - H / 2.0, (x - at.x).max(H), H), H / 2.0, look.accent)?;
+                r::fill_round(dc, r::rect(at.x, cy - H / 2.0, (x - at.x).max(H), H), H / 2.0, shown_on(look, look.accent))?;
             }
             let (w, h) = (24.0 + 4.0 * held, 16.0 + 3.0 * held);
             let left = (x - w / 2.0).clamp(at.x - 3.0, at.right() - w + 3.0);

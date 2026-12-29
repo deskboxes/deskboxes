@@ -168,8 +168,11 @@ impl App {
         }
         let Some(l) = self.line(s, face, size, weight, max_w) else { return Ok(0.0) };
         let (left, top, shade) = (x - l.w * align, r::on_pixel(y, self.scale) - l.base, self.wid.shade.get());
-        if shade > 0.0 && c.r + c.g + c.b > 1.5 {
-            r::draw_text_soft_color(dc, &l.l, left, top, c, rgba(0, 0, 0, shade))?;
+        // (Only the letters on the glass itself, light or dark as they are there: not those on a button.)
+        let light = c.r + c.g + c.b > 1.5;
+        if shade.abs() > 0.0 && light == (shade > 0.0) {
+            let shade = shade.abs();
+            r::draw_text_soft_color(dc, &l.l, left, top, c, if light { rgba(0, 0, 0, shade) } else { rgba(255, 255, 255, shade) })?;
         } else {
             r::draw_text(dc, &l.l, left, top, c)?;
         }

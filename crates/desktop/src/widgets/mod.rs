@@ -362,7 +362,7 @@ pub struct WidState {
     /// Texts that did not fit, whole, and where they are in their widget; and the widget being drawn now.
     cut: RefCell<HashMap<u32, Vec<(Rect, String)>>>,
     cut_in: std::cell::Cell<Option<(u32, windows_numerics::Matrix3x2)>>,
-    /// `Look::shade` of the widget being drawn.
+    /// `Look::shade` of the widget being drawn, below zero where its letters are dark.
     shade: std::cell::Cell<f32>,
     /// Widgets fading out, as they were, since when.
     pub(crate) gone: Vec<(Widget, Instant)>,
@@ -810,7 +810,7 @@ impl App {
         let acc = rgba(ar, ag, ab, 1.0);
         let on_accent = if gfx::lum(acc) > if light { 0.6 } else { 0.4 } { black } else { white };
         let (up, down) = status_colors(light);
-        let shade = if ground.liquid().is_some() && !light { crate::liquid::letter_shade(tint) } else { 0.0 };
+        let shade = ground.liquid().map_or(0.0, |m| crate::liquid::letter_shade(&m, tint, light));
         let (tile, glass) = (tile_radius(w), is_glass(w));
         let mut lk = if light {
             Look {
@@ -878,6 +878,11 @@ impl App {
         }
         lk.panel = under_it;
         win::set_text(&mut lk);
+        // (Quiet words are lost over a photo that shows as it is.)
+        if let Some(k) = ground.liquid().map(|m| crate::liquid::see_through(&m)).filter(|k| *k > 0.0) {
+            lk.fg2.a += (0.9 - lk.fg2.a).max(0.0) * k;
+            lk.fg3.a += (0.7 - lk.fg3.a).max(0.0) * k;
+        }
         // Microsoft's weather card is as light as the theme, whatever it would stand on.
         if self.weather_card_colors(w) {
             lk.light = self.light;
@@ -1189,7 +1194,7 @@ impl App {
         let look = self.look(w);
         let hov = self.hover_alpha(w.id);
         self.set_font(w.opt("font"));
-        self.wid.shade.set(look.shade);
+        self.wid.shade.set(if look.light { -look.shade } else { look.shade });
         let shadow = on(w, "shadow", true);
         if w.kind == "photos" && !self.widget_hidden(w) {
             return self.paint_photos(dc, w, at, &look, hov);

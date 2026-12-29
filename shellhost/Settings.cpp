@@ -1697,6 +1697,7 @@ namespace dbx
             const bool playback = media && opt(L"controls") != L"none";
             const bool progress = media && flag(L"progress", true);
             const bool month = kind == L"calendar" && size == L"l";
+            const bool onGlass = opt(L"theme") == L"glass" || (opt(L"theme").empty() && g.data.GetNamedObject(L"deskStyle", JsonObject()).GetNamedBoolean(L"widgets", false));
             // Whether some weather is a realistic sky, and whether some is not.
             const bool each = opt(L"look") == L"each";
             const bool skies = opt(L"look") == L"real" || (each && std::ranges::any_of(kWeathers, [&](auto k) { return opt(k) == L"real"; }));
@@ -2038,7 +2039,11 @@ namespace dbx
                 x += Card(L"&#xE8D3;", Str(L"wTextColor"), L"", PaletteBox(p + L"Text", opt(L"text")));
                 // (The others have no icon beside a name.)
                 for (auto k : { L"ai", L"bluetooth", L"controls", L"clipboard", L"screentime", L"github", L"stocks", L"system", L"notes", L"todo" })
-                    if (kind == k) x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(p + L"IconColor", opt(L"iconcolor"), true));
+                    if (kind == k)
+                    {
+                        Need need(onGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
+                        x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(p + L"IconColor", opt(L"iconcolor"), true));
+                    }
                 const bool dialAccent = analog && (flag(L"seconds", true) || opt(L"marks") != L"none" || accentGlass);
                 // (The others have nothing in it.)
                 if (kind == L"calendar" || kind == L"clock" || kind == L"todo" || media)
@@ -2055,7 +2060,11 @@ namespace dbx
                         x += Card(L"&#xE790;", Str(L"wMediaArtAccent"), Str(L"wMediaArtAccentDesc"), Toggle(p + L"ArtAccent", flag(L"artaccent", true)));
                     }
             }
-            x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"Theme", opt(L"theme"), { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
+            {
+                // (Without a background there is no glass.)
+                Need need(!background, NeedOn(L"wBg"));
+                x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(p + L"Theme", opt(L"theme"), { { L"", Str(L"wStyleAll") }, { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
+            }
             if (!photos)
             {
                 Need paper(sticky, NeedNot(L"wNoteStyle", Str(L"wNoteSticky")));
@@ -2214,10 +2223,15 @@ namespace dbx
                 x += WidgetCards(o, false);
             }
             x += Section(Str(L"wDefaults"));
-            x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(L"WidgetTheme", g.data.GetNamedObject(L"deskStyle", JsonObject()).GetNamedBoolean(L"widgets", false) ? L"glass" : L"windows",
+            const bool allGlass = g.data.GetNamedObject(L"deskStyle", JsonObject()).GetNamedBoolean(L"widgets", false);
+            x += Card(L"&#xE771;", Str(L"lookStyle"), L"", Combo(L"WidgetTheme", allGlass ? L"glass" : L"windows",
                                                                 { { L"windows", Str(L"style_windows") }, { L"glass", Str(L"style_glass") } }));
             x += Card(L"&#xE8A9;", Str(L"wMatchBoxes"), Str(L"wMatchBoxesDesc"), Toggle(L"WidgetMatchBoxes", wd.GetNamedBoolean(L"matchBoxes", false)));
-            x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(L"WidgetIconColor", wd.GetNamedString(L"iconColor", L"").c_str(), false));
+            {
+                // (Glass has no icons beside the names.)
+                Need need(allGlass, NeedPick(L"lookStyle", Str(L"style_windows")));
+                x += Card(L"&#xE790;", Str(L"wIconColor"), L"", IconColorBox(L"WidgetIconColor", wd.GetNamedString(L"iconColor", L"").c_str(), false));
+            }
             {
                 Need need(wd.GetNamedBoolean(L"matchBoxes", false), NeedOff(L"wMatchBoxes"));
                 x += MaterialCard(L"WidgetMaterial", wd.GetNamedString(L"material", L"").c_str(), false);
@@ -2408,7 +2422,7 @@ namespace dbx
         }
 
         // What a box has as all boxes do until it is changed here: its border, corners, title and tabs.
-        std::wstring BoxLookCards(JsonObject const& lk, bool multi)
+        std::wstring BoxLookCards(JsonObject const& lk, bool multi, bool liquid)
         {
             auto all = g.data.GetNamedObject(L"look", JsonObject());
             auto def = [&](const wchar_t* key, double d) { return all.GetNamedNumber(key, d); };
@@ -2420,6 +2434,7 @@ namespace dbx
             x += Card(L"&#xE739;", Str(L"outline"), L"", OutlineBox(L"BsOutline", ol));
             {
                 Need need(ol == L"none", NeedNot(L"outline", Str(L"outlineNone")));
+                Need rim(ol.empty() && liquid, NeedNot(L"outline", Str(L"outlineFaint")));
                 x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", NumSlider(L"BsOutlineW", lk.GetNamedNumber(L"outlineW", 1.0), 0.5, 4, 0.5, L"px", def(L"outlineW", 1)));
             }
             layout.Customize(L"BsLookTitles", L"&#xE8E9;", L"boxTitleGroup");
@@ -2499,6 +2514,7 @@ namespace dbx
                       OutlineBox(L"LookOutline", ol));
             {
                 Need need(ol == L"none", NeedNot(L"outline", Str(L"outlineNone")));
+                Need rim(ol.empty() && def.GetNamedString(L"material", L"") == L"liquid", NeedNot(L"outline", Str(L"outlineFaint")));
                 x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", NumSlider(L"LookOutlineW", lk.GetNamedNumber(L"outlineW", 1.0), 0.5, 4, 0.5, L"px", Def(L"look", L"outlineW", 1)));
             }
             layout.Customize(L"LookTitles", L"&#xE8E9;", L"boxTitleGroup");
@@ -3063,6 +3079,7 @@ namespace dbx
             }
             {
                 Need need(ol == L"none", NeedNot(L"outline", Str(L"outlineNone")));
+                Need rim(ol.empty() && lk.GetNamedString(L"style", L"") == L"glass" && lk.GetNamedString(L"material", L"") == L"liquid", NeedNot(L"outline", Str(L"outlineFaint")));
                 x += Card(L"&#xE7A8;", Str(L"outlineWidth"), L"", NumSlider(L"SearchOutlineW", lk.GetNamedNumber(L"outlineW", 1), 0.5, 4, 0.5, L"px", 1));
             }
             return layout.Finish();
@@ -3834,7 +3851,7 @@ namespace dbx
                 blending += Card(L"&#xE706;", Str(L"blendStrength"), L"", Percent(L"BlendS" + n, o.GetNamedNumber(L"blendStrength", all), all, 10));
             }
             if (!multi) x += blending;
-            x += BoxLookCards(o.GetNamedObject(L"look", JsonObject()), multi);
+            x += BoxLookCards(o.GetNamedObject(L"look", JsonObject()), multi, style.GetNamedString(L"material", L"") == L"liquid");
             x += Card(L"&#xE8C8;", Str(L"bsCopyLook"), Str(L"bsCopyLookDesc"),
                       Buttons(Btn(L"BsCopy", Str(L"bsCopy")) + Btn(L"BsPaste", Str(L"bsPaste"), g.data.GetNamedBoolean(L"styleClip", false))));
 

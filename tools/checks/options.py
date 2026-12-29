@@ -2,7 +2,7 @@
 grays out does not.
 
     cargo build -p deskboxes --features settings-art
-    python tools/checks/options.py [dark | light] [desktop | KIND ...]
+    python tools/checks/options.py [dark | light] [glass] [desktop | KIND ...]
 
 Uses the made-up data of the widget gallery (tools/art). Pictures in %TEMP%\\deskboxes-options: one sheet for each widget,
 every option in all three sizes. Look at them yourself: here only whether something changes is known, not how it looks."""
@@ -18,7 +18,9 @@ sys.path.insert(0, str(ROOT / "tools/art"))
 import gallery as g  # noqa: E402
 import previews as p  # noqa: E402
 
-OUT = Path(tempfile.gettempdir()) / "deskboxes-options"
+# ("glass": all of it in the style Glass, where some of them do less.)
+STYLE = "glass" in sys.argv
+OUT = Path(tempfile.gettempdir()) / ("deskboxes-options-glass" if STYLE else "deskboxes-options")
 OUT.mkdir(exist_ok=True)
 p.OUT.mkdir(exist_ok=True)
 ZOOM, RED, PINK = 0.7, "#E03030", "#FF40C0"
@@ -28,7 +30,7 @@ GLASS, OWN = {"bg": "glass"}, {"bg": "glass", "material": "custom", "opacity": "
 SHEER, ANALOG, STICKY, REAL = {**OWN, "opacity": "0.3"}, {"face": "analog"}, {"notestyle": "sticky"}, {"look": "real"}
 
 # What every widget with a panel has: (what it is with, the option, its value, the sizes it changes).
-PANEL = [({}, "font", "Georgia", ALL), ({}, "text", RED, ALL), ({}, "bg", "none", ALL), ({}, "radius", "24", ALL), ({}, "shadow", "0", ALL),
+PANEL = [({}, "theme", "glass", ALL), ({}, "theme", "windows", NO), ({}, "font", "Georgia", ALL), ({}, "text", RED, ALL), ({}, "bg", "none", ALL), ({}, "radius", "24", ALL), ({}, "shadow", "0", ALL),
          (GLASS, "material", "acrylic", ALL), ({**GLASS, "material": "mica"}, "material", "custom", ALL), ({**GLASS, "material": "mica"}, "clear", "1", ALL), ({**GLASS, "material": "acrylic"}, "clear", "0.2", ALL), ({**GLASS, "material": "mica", "color": "#204080"}, "clear", "0", ALL), (OWN, "clear", "1", NO), (GLASS, "color", "#204080", ALL), (OWN, "color", "#204080", ALL), (OWN, "opacity", "0.1", ALL), (SHEER, "blur", "5", ALL)]
 # (Not here: a song's words, the source of prices and the folder of photos, which have no made-up data; and the units of
 # the weather, which are asked for: only the week's colors follow them.)
@@ -82,7 +84,9 @@ TINT, BLEND = [["icons", "tint", "#3080FF"]], [["icons", "blend", True]]
 EDGE, LIT = [["search", "look.outline", "custom"], ["search", "look.outlineColor", "#FF40C0"]], [["select", "outline", "always"]]
 OVER = {"pointer": [100, 100]}
 DESKTOP = [
-    *[([], ["look", "preset", v], v != "mica") for v in ("mica", "acrylic", "classic", "frosted", "ink", "paper")],
+    *[([], ["style", part, "glass"], part != "menus") for part in ("all", "boxes", "widgets", "search", "menus") if part != "widgets"], ([["style", "all", "glass"]], ["style", "all", "windows"], True), ([["style", "all", "glass"]], ["style", "frost", 0.1], True), ([["style", "all", "glass"]], ["style", "frost", 0.9], True), ([], ["style", "frost", 0.1], False),
+    ([], ["tabs", "style", "glass"], True), ([], ["search", "look.style", "glass"], True), ([], ["box", "look.tabStyle", "glass", 201], True),
+    *[([], ["look", "preset", v], v != "mica") for v in ("mica", "acrylic", "liquid", "classic", "frosted", "ink", "paper")],
     ([], ["default", "material", "mica"], False), ([], ["default", "material", "acrylic"], True), ([["default", "material", "acrylic"]], ["default", "material", "mica"], True), (MICA, ["default", "material", "custom"], True), (MICA, ["default", "clear", 1], True), (MICA, ["default", "clear", 0.5], False), ([["default", "material", "acrylic"]], ["default", "clear", 0.5], True), ([["default", "clear", 1]], ["default", "material", "acrylic"], True), ([["default", "opacity", 0.2]], ["default", "clear", 0.5], False), ([], ["default", "opacity", 0.1], True), ([["default", "opacity", 0.2]], ["default", "blur", 5], True),
     ([], ["default", "color", "#204080"], True), (MICA, ["default", "color", "#204080"], True), ([], ["default", "theme", {"color": "#1E1E2E", "title": "#F5C2E7", "accent": "#A6E3A1"}], True),
     ([], ["look", "radius", 18], True), *[([], ["look", "outline", v], True) for v in ("none", "accent", "white", "black")], ([["default", "color", "#C04080"]], ["look", "outline", "box"], True), ([], ["look", "outlineW", 4], True), ([["look", "outline", "none"]], ["look", "outlineW", 4], False),
@@ -109,6 +113,12 @@ DESKTOP = [
 ]
 
 
+# In the style Glass: what is so already or has no numbers there does nothing, what was so already changes something.
+UNLIKE = {"style.all=glass", "style.boxes=glass", "style.search=glass", "style.frost=0.1", "tabs.style=glass", "search.look.style=glass", "box.look.tabStyle=glass", "look.preset=mica", "look.preset=liquid",
+          "default.material=mica", "look.outline=none", "look.outlineW=4", "look.titleBar=clear", "tabs.style=windows", "search.look.material=mica", "search.look.opacity=0.4", "search.look.opacity=0.4 + search.look.blur=False",
+          "search.look.outline=none", "search.look.outlineW=4", "box.material=mica", "box.look.outline=none", "box.look.outlineW=4", "box.look.titleBar=clear"}
+
+
 def desk(light, sets, more):
     """Two boxes with icons, one with tabs and one that scrolls, icons beside them, and the search field."""
     tabs = lambda id, title, items: {"id": id, "title": title, "items": items.split()}
@@ -116,6 +126,7 @@ def desk(light, sets, more):
     a = box(201, 24, 24, 264, 176, tabs(211, "Work", "Report Budget Pitch Meeting"), tabs(212, "Games", "Xbox"), tabs(213, "Media", "Music"))
     b = box(202, 312, 24, 264, 176, tabs(221, "Studio", p.CREATE))
     c = box(203, 600, 24, 200, 176, tabs(231, "Library", p.AZ))
+    sets = [["style", "all", "glass"]] + sets if STYLE else sets
     return dict(wall=g.photo("lagoon" if light else "ridge"), boxes=[a, b, c], widgets=[], zoom=0.75, accent=g.BLUE[int(light)], query="", loose={"Discord": {"col": 1, "row": 3}, "Code": {"col": 2, "row": 3}}, **{"item_hover": "Budget", "item_selected": "Report", **more, "set": sets + more.get("set", [])})
 
 
@@ -144,6 +155,7 @@ def desktop(light):
         d = np.abs(np.asarray(pics[a]).astype(int) - np.asarray(pics[b])).max(axis=2)
         changed = int((d > 2).sum()) > 12
         name = " + ".join(f"{s[0]}.{s[1]}={s[2]}" for s in before + [change])
+        shows = shows != (STYLE and name in UNLIKE)
         put(i, pics[b], name, changed != shows)
         if changed != shows:
             wrong.append(f"{name}: {'changes though it is grayed out' if changed else 'changes nothing'}")
@@ -168,6 +180,8 @@ def scene(kind, light, opts):
     walls, accent, sample = g.KINDS[kind]
     own = {} if kind == "clock" else {k: g.words(v) for k, v in sample[-1][1].items()}
     all_ = {k: v for k, v in {**own, **opts}.items() if v}
+    if STYLE:
+        all_ = {"radius": "22", **({} if all_.get("bg") == "none" or kind == "clock" and "bg" not in all_ else {"bg": "glass", "material": "liquid"}), **({"sky": "1"} if kind == "weather" else {}), **all_, "theme": "glass"}
     ws = [dict(id=301 + i, kind=kind, rect=dict(x=x, y=y, w=w, h=h), size=s, opts=all_, locked=False) for i, (s, x, y, w, h) in enumerate(places(kind))]
     pic = g.photo(g.PICTURES[kind][int(light)]) if kind in g.PICTURES else ""
     # (The gallery's pictures have no Antigravity.)
@@ -179,6 +193,9 @@ def check(light, kinds):
     frames, cases = {}, []
     for kind in kinds:
         for base, key, value, sizes in OPTIONS[kind]:
+            # (A clock and a player have nothing but their glass in that style. On glass no icon is beside a name.)
+            if key == "theme" and (STYLE or kind in ("clock", "media")) or STYLE and key == "iconcolor":
+                sizes = NO
             a, b = (repr((kind, sorted(o.items()))) for o in (base, {**base, key: value}))
             frames.setdefault(a, scene(kind, light, base))
             frames.setdefault(b, scene(kind, light, {**base, key: value}))
@@ -220,7 +237,7 @@ def check(light, kinds):
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
+    args = [a for a in sys.argv[1:] if a != "glass"]
     themes = [t == "light" for t in ("dark", "light") if t in args] or [False, True]
     kinds = [a for a in args if a not in ("dark", "light")] or ["desktop", *OPTIONS]
     of = [k for k in kinds if k != "desktop"]

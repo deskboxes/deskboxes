@@ -39,7 +39,7 @@ impl App {
         s.look.align = r.of(&["left", "center"]).into();
         s.look.title_size = r.of(&[10.0, 12.0, 17.0, 24.0]);
         s.look.compact = r.on();
-        s.look.radius = r.of(&[0.0, 8.0, 20.0]);
+        s.look.radius = r.of(&[0.0, 8.0, 24.0]);
         s.look.title_weight = r.of(&["", "bold", "light"]).into();
         s.look.titles_on_hover = r.on();
         s.look.scroll_on_hover = r.on();
@@ -47,7 +47,7 @@ impl App {
         s.look.buttons_always = r.on();
         s.look.outline = r.of(&["", "none", "accent", "white"]).into();
         s.look.outline_w = r.of(&[0.5, 1.0, 4.0]);
-        s.tabs.style = r.of(&["windows", "underline"]).into();
+        s.tabs.style = r.of(&["windows", "underline", "glass"]).into();
         s.tabs.fill = r.on();
         s.rollup.edges = r.on();
         s.icons.tint = r.of(&["", "box", "#75F08A"]).into();
@@ -79,6 +79,15 @@ impl App {
         s.pages.enabled = r.on();
         s.default_style.opacity = r.of(&[0.0, 0.2, 0.6, 1.0]);
         s.default_style.blur = r.of(&[0.0, 60.0]);
+        // (Some of it glass, by its own switches.)
+        for (part, _) in deskboxes_core::deskstyle::PARTS {
+            s.set_glass(part, r.n(3) == 0);
+        }
+        s.set_glass_frost(r.of(&[0.0, 0.3, 0.5, 1.0]));
+        if s.search.look("style").is_empty() && r.n(3) == 0 {
+            s.search.look.insert("style".into(), "classic".into());
+        }
+        s.search.look.insert("size".into(), r.of(&["s", "m", "l"]).into());
         self.settings = s;
         self.light = r.on();
         self.lang = r.of(&[Lang::En, Lang::Pl]);
@@ -133,10 +142,10 @@ impl App {
                 b.tint = r.of(&["", "off", "box", "#C9A8FF"]).into();
                 let (all, tabs) = (self.settings.look.clone(), self.settings.tabs.clone());
                 for (key, values) in [
-                    ("radius", vec![json!(0), json!(8), json!(20)]), ("outline", vec![json!(""), json!("none"), json!("accent"), json!("box"), json!("white")]), ("outlineW", vec![json!(0.5), json!(4)]),
+                    ("radius", vec![json!(0), json!(8), json!(24)]), ("outline", vec![json!(""), json!("none"), json!("accent"), json!("box"), json!("white")]), ("outlineW", vec![json!(0.5), json!(4)]),
                     ("titleBar", vec![json!("page"), json!("band"), json!("solid"), json!("clear")]), ("compact", vec![json!(true), json!(false)]), ("tabFill", vec![json!(true), json!(false)]), ("titleSize", vec![json!(10), json!(13), json!(22)]), ("titleFont", vec![json!(""), json!("Georgia")]), ("titleWeight", vec![json!("light"), json!("bold")]),
                     ("align", vec![json!("left"), json!("center")]), ("titleButtons", vec![json!(true), json!(false)]), ("buttonsAlways", vec![json!(true), json!(false)]), ("titlesHover", vec![json!(true), json!(false)]),
-                    ("scrollHover", vec![json!(true), json!(false)]), ("tabStyle", vec![json!("windows"), json!("underline")]),
+                    ("scrollHover", vec![json!(true), json!(false)]), ("tabStyle", vec![json!("windows"), json!("underline"), json!("glass")]),
                 ] {
                     if r.of(&[true, false, false]) {
                         let i = r.of(&[0usize, 1, 2, 3, 4]) % values.len();
@@ -759,6 +768,13 @@ impl App {
             let at = Pt { x: b.rect.x + b.rect.w * 0.5, y: b.rect.y + crate::app::header_of(b) * 0.5 };
             let wall = self.wall_color_at(at);
             let lum = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            // (One of Windows' materials, or glass, is what it comes to there.)
+            let made = self.box_made(b).map(|m| (m, self.material_color(m, at)));
+            let (look, wall) = made.map_or((look, wall), |(_, c)| (deskboxes_render::Color { a: 1.0, ..c }, c));
+            // (Clear glass is as hard to read on as what is behind it: its letters have a shadow.)
+            if made.is_some_and(|(m, _)| m.kind == deskboxes_render::Kind::Liquid && m.clear > 128) {
+                continue;
+            }
             let mix = |a: f32, b: f32| lum(a + (b - a) * look.a);
             let l = 0.2126 * mix(wall.r, look.r) + 0.7152 * mix(wall.g, look.g) + 0.0722 * mix(wall.b, look.b);
             let contrast = if self.box_is_light(b) { (l + 0.05) / 0.05 } else { 1.05 / (l + 0.05) };

@@ -70,6 +70,8 @@ const PANEL_R: f32 = 8.0;
 const PANEL_R_MAX: f32 = 16.0;
 /// The corners of the sheet in the style "Glass".
 const SHEET_R: f32 = 22.0;
+/// The least it is wide.
+const SHEET_W: f32 = 320.0;
 const PANEL_TOP: f32 = 13.0;
 /// From its sides to its text, to what ends it at the right, and to a row's background.
 const PANEL_TEXT: f32 = 17.0;
@@ -613,7 +615,9 @@ impl App {
     }
 
     fn pill_wide_w(&self) -> f32 {
-        (self.work.w * 0.5).clamp(PILL_IDLE_W, 440.0).max(self.pill_idle_w())
+        // (On glass what is found is in it: as wide as that needs.)
+        let least = if self.pill_glass() { SHEET_W } else { PILL_IDLE_W };
+        (self.work.w * 0.5).clamp(least, 440.0).max(self.pill_idle_w())
     }
 
     /// The pill's middle: where it was dragged, or the middle of the bottom (top) of the screen.
@@ -644,7 +648,7 @@ impl App {
         }
         let idle = self.pill_idle_w();
         // (On a smaller screen now: no wider than it.)
-        let wide = self.search.open_width.unwrap_or_else(|| self.pill_wide_w()).min(self.pill_max_w().max(PILL_IDLE_W));
+        let wide = self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W));
         let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
         let (a, b) = if self.search.open { (idle, wide) } else { (wide, idle) };
         self.pill_rect_at(self.pill_center(), a + (b - a) * t).offset(o.x, o.y)
