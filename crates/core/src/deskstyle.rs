@@ -84,7 +84,11 @@ impl Settings {
                 self.search.look.insert("style".into(), "glass".into());
                 self.search.look.insert("material".into(), Surface::Liquid.name().into());
             }
-            Part::Search => self.search.look = self.before_glass.search.take().unwrap_or_default(),
+            Part::Search => {
+                self.search.look = self.before_glass.search.take().unwrap_or_default();
+                // (Its older look is a choice on its own page: "Default" is Windows'.)
+                self.search.look.remove("style");
+            }
             Part::Menus if on => {
                 self.before_glass.menus = Some(self.menu.clone());
                 self.menu.apply("design", &"liquid".into());
