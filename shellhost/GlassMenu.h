@@ -388,7 +388,7 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         wait.Stop();
         if (token) wait.Tick(token);
         wait.Interval(std::chrono::milliseconds(ms));
-        token = wait.Tick([w = weak_from_this(), what](auto&&, auto&&) { if (auto g = w.lock()) Guarded(L"glass menu: a submenu", [&] { ((*g).*what)(); }); });
+        token = wait.Tick([w = weak_from_this(), what](auto&&, auto&&) { if (auto g = w.lock(); g && !g->over) Guarded(L"glass menu: a submenu", [&] { ((*g).*what)(); }); });
         wait.Start();
     }
 
@@ -402,7 +402,7 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         if (level >= levels.size()) return;
         Mark(level, i);
         if (levels.size() > level + 1 && levels[level + 1]->from != i) Drop(level + 1);
-        if (i >= 0 && levels[level]->rows[i].sub) { nextOf = level; toOpen = i; Later(180, &GlassMenu::OpenMarked); }
+        if (i >= 0 && levels[level]->rows[i].sub) { nextOf = level; toOpen = i; Later(60, &GlassMenu::OpenMarked); }
     }
     int toOpen = -1;
     void OpenMarked() { if (nextOf < levels.size() && levels[nextOf]->at == toOpen) OpenSub(nextOf, toOpen, false); }
@@ -533,7 +533,7 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
             s.root.Translation({ 0, 0, 32 });
         }
         auto w_ = weak_from_this();
-        auto safe = [w_](auto f) { return [w_, f](auto&& a, auto&& b) { if (auto g = w_.lock()) Guarded(L"glass menu", [&] { f(*g, a, b); }); }; };
+        auto safe = [w_](auto f) { return [w_, f](auto&& a, auto&& b) { if (auto g = w_.lock(); g && !g->over) Guarded(L"glass menu", [&] { f(*g, a, b); }); }; };
         s.root.PointerMoved(safe([level](GlassMenu& g, auto&&, mux::Input::PointerRoutedEventArgs const& e)
         {
             g.Moved();
@@ -586,23 +586,15 @@ struct GlassMenu : std::enable_shared_from_this<GlassMenu>
         });
     }
 
-    // The chosen row blinks, then it is all gone.
-    void Blink(std::function<void()> then)
+    // Something was chosen, or it is closed: what is still seen of it does nothing any more. (The row chosen: to blink.)
+    std::pair<std::shared_ptr<Level>, int> Over()
     {
-        auto l = levels.empty() ? nullptr : levels.back();
-        for (auto& x : levels) if (x->at >= 0 && !x->rows[x->at].sub) l = x;
-        if (!l || l->at < 0) { then(); return; }
-        MarkRow(l->rows[l->at], m, false);
+        over = true;
+        next = -1;
         if (wait) wait.Stop();
-        wait = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().CreateTimer();
-        wait.Interval(std::chrono::milliseconds(45));
-        wait.IsRepeating(true);
-        wait.Tick([self = shared_from_this(), l, then, n = 0](auto&& t, auto&&) mutable
-        {
-            if (++n == 1) { MarkRow(l->rows[l->at], self->m, true); return; }
-            t.Stop();
-            then();
-        });
-        wait.Start();
+        for (auto l = levels.rbegin(); l != levels.rend(); ++l)
+            if ((*l)->at >= 0 && !(*l)->rows[(*l)->at].sub) return { *l, (*l)->at };
+        return {};
     }
+    bool over = false;
 };

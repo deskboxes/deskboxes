@@ -1958,7 +1958,8 @@ namespace dbx
     }
 
     // What is still on the screen of a closed menu fades out, as macOS' do: gone after 0.2 s, more than half of that
-    // in the first 0.05. Clicks go through it. `then`: it is gone. False: it can't fade.
+    // in the first 0.05. A chosen row blinks before that. Clicks go through it. All of this is only to be seen: what was
+    // chosen is done already. `then`: it is gone. False: it can't fade.
     static bool FadeGlass(std::shared_ptr<View> const& v, std::function<void()> then)
     {
         struct Fade
@@ -1966,8 +1967,13 @@ namespace dbx
             std::vector<HWND> of;
             winrt::event_token frame{};
             double t0 = 0;
+            std::shared_ptr<GlassMenu::Level> list;
+            int row = -1;
+            bool marked = true;
         };
         auto f = std::make_shared<Fade>();
+        std::tie(f->list, f->row) = v->glass->Over();
+        if (!v->chosen) f->list = nullptr;
         for (auto const& l : v->glass->levels)
         {
             const POINT mid{ (l->px.left + l->px.right) / 2, (l->px.top + l->px.bottom) / 2 };
@@ -1992,7 +1998,14 @@ namespace dbx
         f->t0 = NowMs();
         f->frame = mux::Media::CompositionTarget::Rendering([f, v, then](auto&&, auto&&)
         {
-            const double left = 1 - (NowMs() - f->t0) / 200;
+            constexpr double kBlink = 45;
+            const double t = NowMs() - f->t0;
+            if (const bool on = t >= kBlink; f->list && on != f->marked)
+            {
+                f->marked = on;
+                Guarded(L"glass menu: the chosen row", [&] { MarkRow(f->list->rows[f->row], v->glass->m, on); });
+            }
+            const double left = (std::min)(1.0, 1 - (t - (f->list ? 2 * kBlink : 0)) / 200);
             // (Another menu is open: this one is not to lie over it.)
             if (left > 0 && (!g_view || g_view == v))
             {
@@ -2009,17 +2022,19 @@ namespace dbx
 
     static void CloseGlass(std::shared_ptr<View> const& v)
     {
+        // (Nothing that is drawn, and no timer, is waited for: a timer of the menu's own was stopped by the pointer
+        // moving on, and what was clicked was done at the next click only.)
         auto end = [v]
         {
             if (v->closed) return;
+            v->glass->Over();
             // (A right-click elsewhere: the menu it asks for takes this one's place at once.)
             v->fading = !v->quick && !v->classic && winrt::Windows::UI::ViewManagement::UISettings().AnimationsEnabled();
             if (!v->fading) Guarded(L"glass menu: closing it", [&] { DropGlass(*v); });
-            else if (v->glass->wait) v->glass->wait.Stop();
             if (auto f = v->finish) Guarded(L"menu view: closing it", [&] { f(*v); });
         };
-        if (!v->chosen) end();
-        else if (!Guarded(L"glass menu: the chosen row", [&] { v->glass->Blink(end); })) end();
+        // (Not inside the row's own Click.)
+        if (!v->chosen || !v->window.DispatcherQueue().TryEnqueue(winrt::Microsoft::UI::Dispatching::DispatcherQueuePriority::High, [end] { end(); })) end();
     }
 
     static void OpenGlass(std::shared_ptr<View> const& v, mux::XamlRoot const& xaml)
@@ -2037,6 +2052,31 @@ namespace dbx
         // (The keys go to the list from the start, with nothing marked yet.)
         else for (auto& r : g->levels[0]->rows) if (!r.line && r.enabled) { r.el.Focus(mux::FocusState::Programmatic); break; }
         g->Prepare();
+#ifdef _DEBUG
+        // (tools/checks/glassmenu.py: Refresh is clicked, and the pointer goes on to the next row so many ms later. No
+        // pointer reaches a window on a desktop nobody sees.)
+        if (wchar_t ms[8]{}; GetEnvironmentVariableW(L"DBX_MENU_CLICK", ms, 8))
+        {
+            auto soon = [w = std::weak_ptr<GlassMenu>(g)](int ms, auto f)
+            {
+                auto t = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().CreateTimer();
+                t.Interval(std::chrono::milliseconds(ms));
+                t.IsRepeating(false);
+                t.Tick([w, f, t](auto&&, auto&&) { if (auto g = w.lock(); g && !g->over && !g->levels.empty()) f(*g); });
+                t.Start();
+            };
+            soon(300, [soon, ms = _wtoi(ms)](GlassMenu& g)
+            {
+                int i = 0;
+                while (i < (int)g.levels[0]->rows.size() && g.levels[0]->rows[i].text != L"Refresh") i++;
+                if (i == (int)g.levels[0]->rows.size()) return;
+                g.Point(0, i);
+                Log(L"glass menu: clicked for a test");
+                g.Act(0, i);
+                if (ms >= 0) soon(ms, [i](GlassMenu& g) { g.Point(0, i + 2); });
+            });
+        }
+#endif
     }
 
     // KeyTips (menu opened from the keyboard), as Explorer shows them: row and list together.
