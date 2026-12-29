@@ -82,6 +82,9 @@ impl Window {
     }
 }
 
+/// How many times on end the live wallpaper is asked for, a second apart, before it is taken as not to be had.
+const TRIES: u32 = 20;
+
 /// How long the first picture of a live wallpaper is waited for at most.
 const FIRST: Duration = Duration::from_millis(200);
 
@@ -105,6 +108,8 @@ pub struct Watching {
     root: isize,
     /// It can't be had (Windows 10): there is Acrylic in place of Glass.
     never: bool,
+    /// So many times on end it could not be looked at.
+    failed: u32,
     /// A new picture is there and the message about it still out.
     told: Arc<AtomicBool>,
     /// When it was looked at last whether anybody sees the desktop.
@@ -273,6 +278,11 @@ impl App {
     /// Another window is in front: the desktop may be covered now, or no longer.
     pub fn watch_again(&mut self) {
         self.watching.seen = None;
+        // (Not to be had for twenty seconds, but it is not that Windows can't.)
+        if self.watching.never && self.watching.failed >= TRIES {
+            (self.watching.never, self.watching.failed) = (false, TRIES - 1);
+            self.invalidate();
+        }
         self.watch_wallpaper();
     }
 
@@ -316,11 +326,17 @@ impl App {
                 log::info!("glass over the live wallpaper: looking at it");
                 self.watching.watch = Some(w);
                 self.watching.root = root.0 as isize;
+                self.watching.failed = 0;
             }
             Err(e) => {
-                log::warn!("glass over the live wallpaper: it can't be looked at ({e}); Acrylic in its place");
-                self.watching.never = true;
-                self.invalidate();
+                // (Explorer's window is another one for a moment, now and then: asked again each second. Until then there
+                // is the wallpaper as it was.)
+                self.watching.failed += 1;
+                self.watching.never = e.code() == E_ACCESSDENIED || self.watching.failed >= TRIES;
+                log::warn!("glass over the live wallpaper: it can't be looked at ({e}){}", if self.watching.never { "; Acrylic in its place" } else { "; again in a second" });
+                if self.watching.never {
+                    self.invalidate();
+                }
             }
         }
     }

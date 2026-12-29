@@ -26,6 +26,12 @@ impl Watch {
     pub fn new(gpu: &Gpu, hwnd: HWND, test: bool, news: impl Fn() + Send + 'static) -> R<Watch> {
         #[cfg(debug_assertions)]
         if test {
+            // (`DBX_NO_WATCH` = so many times it is refused.)
+            static REFUSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let many = std::env::var("DBX_NO_WATCH").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            if REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < many {
+                return Err(E_INVALIDARG.into());
+            }
             return Ok(Watch::Test(photographed::Photographed::new(gpu, hwnd, news)));
         }
         let _ = test;
