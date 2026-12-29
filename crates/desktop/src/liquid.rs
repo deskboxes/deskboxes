@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use deskboxes_core::model::Surface;
-use deskboxes_core::Rect;
+use deskboxes_core::{Pt, Rect};
 use deskboxes_render as r;
 use r::{Bitmap, Dc, Kind, Material, RectF};
 use std::cell::{Cell, RefCell};
@@ -151,9 +151,14 @@ pub fn letter_shade(m: &Material, on: r::Color, dark: bool) -> f32 {
 
 impl App {
     /// How the menus look (Settings › Look › Menus), with the numbers of their glass; None: as Windows' own.
-    pub fn menu_look(&self) -> Option<serde_json::Value> {
-        let dark = !deskboxes_shell::reg::apps_use_light_theme();
+    /// `at`: where the menu opens.
+    pub fn menu_look(&self, at: Pt) -> Option<serde_json::Value> {
+        let theme = !deskboxes_shell::reg::apps_use_light_theme();
+        let dark = self.menu_dark(theme, at);
         let mut look = self.settings.menu.wire(dark)?;
+        if dark != theme {
+            look["dark"] = dark.into();
+        }
         if self.settings.menu.glass() {
             let dark = look.get("dark").and_then(|d| d.as_bool()).unwrap_or(dark);
             // (Windows' transparency effects off: a plain color, as everywhere.)
@@ -171,6 +176,30 @@ impl App {
             }
         }
         Some(look)
+    }
+
+    /// Whether a menu at `at` is a dark one: as Windows is, but on glass so clear that its letters would be lost on
+    /// the wallpaper there. (With colors of the user's own it stays as they made it. A live wallpaper's colors are
+    /// known only while there is glass on it.)
+    fn menu_dark(&self, theme: bool, at: Pt) -> bool {
+        let menu = &self.settings.menu;
+        if (self.wall_live || self.wall_unread) && !self.watching.colored {
+            return theme;
+        }
+        if !menu.glass() || self.glass_plain || menu.palette != "windows" || ["bg", "text"].iter().any(|k| menu.colors.contains_key(*k)) {
+            return theme;
+        }
+        // How well dark and light letters are read where they are read worst. (About where it will be: a menu is some
+        // 260 wide and 300 high.)
+        let m = Material::new(Kind::Liquid, !theme, None).cleared(Some(menu.clear));
+        let (mut dark, mut light) = (f32::MAX, f32::MAX);
+        for (x, y) in [(40.0, 40.0), (220.0, 40.0), (130.0, 150.0), (40.0, 260.0), (220.0, 260.0)] {
+            let c = m.over(self.wall_color_at(Pt { x: (at.x + x).min(self.size_dip.0 - 1.0), y: (at.y + y).min(self.size_dip.1 - 1.0) }));
+            let l = 0.2126 * c.r.powf(2.2) + 0.7152 * c.g.powf(2.2) + 0.0722 * c.b.powf(2.2) + 0.05;
+            (dark, light) = (dark.min(l / 0.05), light.min(1.05 / l));
+        }
+        const READ: f32 = 2.6;
+        if theme { light >= READ || light >= dark } else { dark < READ && dark < light }
     }
 
     /// How much smaller than on the screen the wallpaper may be for the Glass this screen has: a
