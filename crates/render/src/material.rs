@@ -72,14 +72,11 @@ impl Material {
         let flat = |r: Recipe| if self.shadow { r } else { r.flat() };
         (self.kind == Kind::Liquid).then(|| {
             let frost = 1.0 - f32::from(self.clear.min(100)) / 100.0;
-            let glass = match self.box_size {
-                0 => Recipe::new(short, self.light, frost),
-                size => Recipe::for_box(f32::from(size), self.light, frost),
-            };
-            let glass = glass.colored(self.own.then_some(self.tint));
+            let short = if self.box_size == 0 { short } else { f32::from(self.box_size) };
+            let glass = Recipe::new(short, self.light, frost).colored(self.own.then_some(self.tint));
             flat(match self.tab_from {
                 Some((light, tint, left)) => {
-                    let old = Recipe::for_box(f32::from(self.box_size), light, frost).colored(tint);
+                    let old = Recipe::new(short, light, frost).colored(tint);
                     glass.between_tabs(&old, f32::from(left) / 255.0)
                 }
                 None => glass,

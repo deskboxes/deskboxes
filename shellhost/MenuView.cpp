@@ -485,8 +485,9 @@ namespace dbx
         b.StartPoint({ 0, 0 });
         b.EndPoint({ 0, 1 });
         auto stop = [&](double at, uint8_t a) { mux::Media::GradientStop s; s.Offset(at); s.Color({ a, 255, 255, 255 }); b.GradientStops().Append(s); };
-        const double k = dark ? 0.62 : 1.0;
-        stop(0, (uint8_t)(0xB0 * k)); stop(0.06, (uint8_t)(0x50 * k)); stop(0.5, (uint8_t)(0x30 * k)); stop(0.94, (uint8_t)(0x48 * k)); stop(1, (uint8_t)(0x90 * k));
+        // The desktop measures the reflection over the same background as the blur.
+        const auto top = (uint8_t)std::lround(255 * std::clamp(g.GetNamedNumber(L"rim", dark ? 0.20 : 0.36), 0.0, 1.0));
+        stop(0, top); stop(0.06, 0); stop(0.94, 0); stop(1, top);
         l.rim = b;
     }
 

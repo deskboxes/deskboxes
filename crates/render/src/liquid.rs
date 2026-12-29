@@ -47,8 +47,6 @@ pub struct Recipe {
     tint: ([[f32; 4]; 3], f32),
     /// Corners that begin early and turn slowly, as Apple's; else arcs, as Windows'.
     pub early: bool,
-    /// The broad face and directional reflections of a desktop box.
-    panel: bool,
 }
 
 /// How wide a Gaussian a "blur radius" of 1 is there (measured: 1.8 to 1.95).
@@ -67,45 +65,33 @@ fn slid(clear: f32, middle: f32, frosted: f32, amount: f32) -> f32 {
 }
 
 impl Recipe {
-    /// Glass `short` DIPs on its shorter side, `amount` along the slider. Apple has two kinds of glass, and a
-    /// slider that changes each for itself (a large piece of its regular glass is never really clear). Here one
-    /// goes through both: over its first 10 % it is Apple's clear glass, from its slider's start to its middle, and
-    /// from a half on its regular glass, from the middle to the end. Between them one fades into the other, as looks do
-    /// along Apple's slider: what is sharp stays sharp and gets fainter.
-    pub fn new(short: f32, light: bool, amount: f32) -> Recipe {
-        match amount {
-            a if a >= 0.5 => Recipe::regular(short, light, a),
-            a if a <= 0.1 => Recipe::clear(short, a.max(0.0) * 5.0),
-            a => Recipe::clear(short, 0.5).toward(&Recipe::regular(short, light, 0.5), (a - 0.1) / 0.4),
+    /// One slider for every surface. The first tenth covers clear glass
+    /// up to its midpoint. From there it mixes into regular glass, reaching
+    /// the middle of that slider at 50%. Large surfaces keep the wallpaper
+    /// visible between icons. The lighting is the same at every size.
+    pub fn new(short: f32, light: bool, frost: f32) -> Recipe {
+        let frost = frost.clamp(0.0, 1.0);
+        if frost <= 0.1 {
+            return Self::clear(short, frost * 5.0);
         }
-    }
-
-    /// A desktop box needs to keep the wallpaper legible as a picture, even
-    /// between rows of icons. Diffuse the small details under the labels but
-    /// keep the clearer, bent image near the edge. Leave both ends of the
-    /// frosting slider intact.
-    pub(crate) fn for_box(short: f32, light: bool, frost: f32) -> Recipe {
         // Below the midpoint only the share of the frosted picture changes.
         // Changing its blur at the same time made the slider run backwards.
         let mut r = Self::regular(short, light, frost.max(0.5));
-        let k = (2.0 * (1.0 - frost)).min(1.0);
+        let large = ((short - 64.0) / 96.0).clamp(0.0, 1.0);
+        let k = large * (2.0 * (1.0 - frost)).min(1.0);
         let middle = [4.8, 1.7, 1.1, 2.8];
-        r.blur = std::array::from_fn(|i| on(r.blur[i].max(middle[i]), middle[i], k));
+        r.blur = std::array::from_fn(|i| on(r.blur[i], middle[i], k));
         r.cloud[0] = on(r.cloud[0], 9.0, k);
         r.cloud[1] *= 1.0 - 0.84 * k;
         r.cloud[2] *= 1.0 - 0.84 * k;
         r.cloud[3] *= 1.0 - 0.72 * k;
         r.bleed.1 *= 1.0 - 0.56 * k;
-        let face = if light { [0.41, 1.0, 0.96, 0.95] } else { [0.065, 0.59, 0.91, 0.81] };
+        let face = if light { [0.41, 1.0, 0.96, 0.95] } else { [0.065, 0.59, 0.91, 0.88] };
         r.face = std::array::from_fn(|i| on(r.face[i], face[i], k));
         r.wash.1 *= 1.0 - 0.62 * k;
         if frost < 0.5 {
-            let clear = Self::clear(short, (5.0 * frost).min(0.5));
-            r = clear.toward(&r, ((frost - 0.1) / 0.4).max(0.0));
+            r = Self::clear(short, 0.5).toward(&r, (frost - 0.1) / 0.4);
         }
-        r.shadow = (if light { 0.19 } else { 0.27 }, 18.0);
-        r.line.0 = 0.32;
-        r.panel = true;
         r
     }
 
@@ -134,7 +120,6 @@ impl Recipe {
             oval: on(a.oval, b.oval, k),
             tint: b.tint,
             early: a.early,
-            panel: a.panel,
         }
     }
 
@@ -287,8 +272,18 @@ impl Recipe {
         let (near, wide, [_, _, normal]) = self.blurs();
         // Blend up to the same blur on both sides of the slider's midpoint.
         let full = on(near, wide, normal);
-        let blur = if regular < 1.0 { on(soft * much.sqrt(), if self.panel { full } else { near }, regular) } else { full };
+        let blur = if regular < 1.0 { on(soft * much.sqrt(), full, regular) } else { full };
         (blur, rows)
+    }
+
+    /// A white stroke over a WinUI backdrop. Match the gain of the shader's
+    /// two lights halfway into the first DIP (shining and lit in liquid.hlsl).
+    pub fn rim_alpha(&self, behind: f32) -> f32 {
+        let gray = behind.clamp(0.0, 1.0);
+        let l = self.tone(Color { r: gray, g: gray, b: gray, a: 1.0 }).g;
+        let light = 0.625 + 0.9375 / (1.0 + 0.0625 * 11.3333);
+        let gain = (self.gleam[2] + (self.gleam[0] - 1.0) * l) * light;
+        (gain / (1.0 - l).max(0.01)).clamp(0.0, 1.0)
     }
 
     /// Its own color for the compositor: rows of a color matrix, and whether it has one.
@@ -739,7 +734,7 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
         // (Finer on screens with many pixels, as there.)
         [s.line.0, if px < 0.5 { -0.3 } else { -0.25 }, if px < 0.5 { 1.5 * px } else { px }, s.line.1],
         [cos(s.shine), cos(s.shine * 0.65), 1.0, 1.0],
-        [s.gleam[0], s.gleam[1], s.gleam[2], if s.panel { 1.0 } else { 0.0 }],
+        [s.gleam[0], s.gleam[1], s.gleam[2], 0.0],
         [4.0, 5.0, 8.0, s.ring],
         [s.shadow.1, 8.0, s.shadow.0, 1.0],
         s.tint.0[0],
@@ -847,14 +842,26 @@ mod tests {
     }
 
     #[test]
-    fn box_frosting_increases_continuously() {
+    fn frosting_increases_continuously() {
         for short in [48.0, 112.0, 160.0] {
             let mut last = 0.0;
             for step in 0..=100 {
-                let r = Recipe::for_box(short, false, step as f32 / 100.0);
+                let r = Recipe::new(short, false, step as f32 / 100.0);
                 let blur = r.in_one(0.35).0;
                 assert!((last..=last + 0.5).contains(&blur), "{short} at {step}%: {last} to {blur}");
                 last = blur;
+            }
+        }
+    }
+
+    #[test]
+    fn a_rolling_box_keeps_the_same_glass_as_an_open_surface_of_its_size() {
+        for light in [true, false] {
+            for clear in [0, 25, 50, 75, 100] {
+                let glass = Material { clear, ..Material::new(Kind::Liquid, light, None) };
+                let card = glass.liquid(160.0);
+                assert_eq!(glass.for_box(240.0).liquid(36.0), card);
+                assert_eq!(glass.for_box(240.0).liquid(240.0), card);
             }
         }
     }
@@ -883,21 +890,23 @@ mod tests {
     }
 
     #[test]
-    fn the_box_highlight_fades_into_the_edge_on_both_paths() {
+    fn glass_is_lit_from_above_and_below_on_both_paths() {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
         let gpu = Gpu::new().unwrap();
         let gray = rgba(80, 80, 80, 1.0);
         let r = rect(80.0, 80.0, 320.0, 180.0);
         let bg = gpu.behind(rect(0.0, 0.0, 480.0, 340.0), 1.0, |dc| { unsafe { dc.d2d().Clear(Some(&gray)) }; Ok(()) }).unwrap();
-        let look = Recipe::for_box(160.0, false, 0.5);
+        let look = Recipe::new(160.0, false, 0.5);
         let live = gpu.liquid_rim(r, 22.0, &look, 1.0).unwrap();
         let still = gpu.liquid_glass(&bg, r, 22.0, &look, 1.0).unwrap();
         for (bmp, to) in [live, still] {
             let (w, _, px) = gpu.pixels_of(&bmp).unwrap();
             let at = |x: i32, y: i32| px[((y - to.top as i32) * w as i32 + x - to.left as i32) as usize * 4] as i32;
-            assert!(at(128, 80) > at(352, 80) + 10);
-            assert!(at(352, 259) > at(128, 259) + 10);
-            assert!(at(128, 80) > at(128, 82) + 40);
+            for y in [80, 259] {
+                assert!((at(128, y) - at(352, y)).abs() <= 2);
+                let gain = at(128, y) - at(128, 150);
+                assert!((14..=52).contains(&gain), "rim brightness changed by {gain} at {y}");
+            }
             assert!((at(128, 92) - at(128, 150)).abs() < 3);
         }
     }

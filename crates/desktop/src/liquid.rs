@@ -235,8 +235,9 @@ impl App {
             }
             let own = look.get("bg").and_then(|c| crate::widgets::gfx::hex(c.as_str()?)).map(|c| <(u8, u8, u8)>::from([c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)));
             let glass = r::Recipe::new(160.0, !dark, 1.0 - self.settings.menu.clear);
-            let (blur, rows) = glass.in_one(crate::widgets::gfx::lum(self.wall_color_at(Pt { x: at.x + 130.0, y: at.y + 150.0 })));
-            look["glass"] = serde_json::json!({ "blur": blur, "rows": rows.concat() });
+            let behind = crate::widgets::gfx::lum(self.wall_color_at(Pt { x: at.x + 130.0, y: at.y + 150.0 }));
+            let (blur, rows) = glass.in_one(behind);
+            look["glass"] = serde_json::json!({ "blur": blur, "rows": rows.concat(), "rim": glass.rim_alpha(behind) });
             if let Some(c) = own.map(|c| r::Material::new(r::Kind::Liquid, !dark, Some(c)).cleared(Some(self.settings.menu.clear)).over(r::rgba(110, 110, 110, 1.0))) {
                 look["glass"]["over"] = format!("#{:02X}{:02X}{:02X}", (c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8).into();
             }
