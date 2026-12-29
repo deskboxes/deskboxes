@@ -771,17 +771,26 @@ namespace dbx
         // sliders for that here (else it is only listed while it is that).
         std::wstring MaterialCard(const std::wstring& name, const std::wstring& now, bool own = true, const wchar_t* desc = L"materialDesc")
         {
-            std::wstring x = Opt(L"mica", Str(L"preset_mica"), now == L"mica") + Opt(L"acrylic", Str(L"preset_acrylic"), now == L"acrylic");
+            std::wstring x = Opt(L"mica", Str(L"preset_mica"), now == L"mica") + Opt(L"acrylic", Str(L"preset_acrylic"), now == L"acrylic") + Opt(L"liquid", Str(L"preset_liquid"), now == L"liquid");
             if (own || now == L"custom") x += Opt(L"custom", Str(L"materialOwn"), now == L"custom");
             return Card(L"&#xE81E;", Str(L"material"), Str(desc), ComboOf(name, x));
         }
 
-        // How much of the wallpaper Mica or Acrylic lets through (`o`: which one it is, "clear", "clearDef").
-        // Glass of one's own has its cards from `StyleCards`.
+        // Liquid Glass from clear to frosted: the other way round than "clear", and without steps.
+        std::wstring FrostSlider(const std::wstring& name, double clear, double def)
+        {
+            auto end = [](const wchar_t* key, const wchar_t* at) { return L"<TextBlock Text=\"" + Str(key) + L"\" HorizontalAlignment=\"" + at + L"\" Style=\"{StaticResource CaptionTextBlockStyle}\" Foreground=\"{ThemeResource TextFillColorSecondaryBrush}\" AutomationProperties.AccessibilityView=\"Raw\"/>"; };
+            return L"<StackPanel HorizontalAlignment=\"Right\">" + Percent(name, 1 - clear, 1 - def, 0, 100, 1) +
+                   L"<Grid Margin=\"96,-6,0,0\">" + end(L"frostClear", L"Left") + end(L"frostFull", L"Right") + L"</Grid></StackPanel>";
+        }
+
+        // How much of the wallpaper Mica or Acrylic lets through (`o`: which one it is, "clear", "clearDef"), or
+        // how frosted Liquid Glass is (`name` + "Frost"). Glass of one's own has its cards from `StyleCards`.
         std::wstring ClearCard(const std::wstring& name, JsonObject const& o)
         {
             std::wstring_view now = o.GetNamedString(L"material", L"");
             if (now == L"custom") return {};
+            if (now == L"liquid") return Card(L"&#xE81E;", Str(L"frost"), L"", FrostSlider(name + L"Frost", o.GetNamedNumber(L"clear", 0.5), o.GetNamedNumber(L"clearDef", 0.5)));
             return Card(L"&#xE81E;", Str(L"transparency"), now == L"acrylic" ? Str(L"clearTaskbar") : L"", Percent(name, o.GetNamedNumber(L"clear", 0.5), o.GetNamedNumber(L"clearDef", 0.5)));
         }
 
@@ -5231,6 +5240,7 @@ namespace dbx
                       [sc, id](std::wstring v) { Send(sc.c_str(), id, L"color", JsonValue::CreateStringValue(v)); });
             OnSlider(root, prefix + L"Opacity", [sc, id](double v) { Send(sc.c_str(), id, L"opacity", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });
             OnSlider(root, prefix + L"Clear", [sc, id](double v) { Send(sc.c_str(), id, L"clear", JsonValue::CreateNumberValue(v / 100.0)); });
+            OnSlider(root, prefix + L"ClearFrost", [sc, id](double v) { Send(sc.c_str(), id, L"clear", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });
             OnSlider(root, prefix + L"Blur", [sc, id](double v) { Send(sc.c_str(), id, L"blur", JsonValue::CreateNumberValue(v)); });
         }
 
@@ -6833,6 +6843,7 @@ namespace dbx
             OnToggle(root, L"WidgetAccentGlass", L"widget", L"accentGlass");
             OnCombo(root, L"WidgetMaterial", [](std::wstring v) { Send(L"widget", 0, L"defaultMaterial", JsonValue::CreateStringValue(v)); });
             OnSlider(root, L"WidgetClear", [](double v) { Send(L"widget", 0, L"defaultClear", JsonValue::CreateNumberValue(v / 100.0)); });
+            OnSlider(root, L"WidgetClearFrost", [](double v) { Send(L"widget", 0, L"defaultClear", JsonValue::CreateNumberValue(1.0 - v / 100.0)); });
             // The sidebar.
             OnToggle(root, L"SideOn", L"widget", L"sidebar.on");
             OnToggle(root, L"SidePinned", L"widget", L"sidebar.pinned");
@@ -7860,12 +7871,12 @@ namespace dbx
                             return;
                         }
                     }, [] { return std::wstring(g.data.GetNamedObject(L"default").GetNamedString(L"color", L"").c_str()); });
-                auto num = [&](const wchar_t* name, const wchar_t* key, double per, bool surface = false)
+                auto num = [&](const wchar_t* name, const wchar_t* key, double per, bool surface = false, bool turned = false)
                 {
-                    OnSlider(root, name, [key, per, surface](double v)
+                    OnSlider(root, name, [key, per, surface, turned](double v)
                     {
                         const wchar_t* scope = surface ? L"default" : L"look";
-                        auto value = JsonValue::CreateNumberValue(std::wstring_view(key) == L"opacity" ? 1 - v / per : v / per);
+                        auto value = JsonValue::CreateNumberValue(turned || std::wstring_view(key) == L"opacity" ? 1 - v / per : v / per);
                         g.data.GetNamedObject(scope).SetNamedValue(key, value);
                         Send(scope, 0, key, value);
                         PaintPresets(std::wstring_view(key) != L"titleSize");
@@ -7873,6 +7884,7 @@ namespace dbx
                 };
                 OnCombo(root, L"DefMaterial", [](std::wstring v) { Send(L"default", 0, L"material", JsonValue::CreateStringValue(v)); });
                 num(L"DefClear", L"clear", 100, true);
+                num(L"DefClearFrost", L"clear", 100, true, true);
                 num(L"DefOpacity", L"opacity", 100, true);
                 num(L"DefBlur", L"blur", 1, true);
                 num(L"LookBand", L"band", 100);
@@ -8102,6 +8114,7 @@ namespace dbx
                 OnCombo(root, L"SearchSchemeAccent", [](std::wstring v) { Send(L"search", 0, L"look.schemeAccent", JsonValue::CreateStringValue(v)); });
                 OnCombo(root, L"SearchMaterial", [](std::wstring v) { Send(L"search", 0, L"look.material", JsonValue::CreateStringValue(v)); });
                 SampleSlider(root, L"SearchClear", L"look.clear", SampleUnit::Percent);
+                SampleSlider(root, L"SearchClearFrost", L"look.clear", SampleUnit::Transparency);
                 SampleSlider(root, L"SearchOpacity", L"look.opacity", SampleUnit::Transparency);
                 SampleSlider(root, L"SearchRest", L"look.rest", SampleUnit::Percent);
                 OnToggle(root, L"SearchBlur", L"search", L"look.blur");

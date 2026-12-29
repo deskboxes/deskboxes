@@ -53,8 +53,7 @@ impl Material {
     /// How clear one is until that is chosen, in percent.
     pub fn usual(kind: Kind) -> u8 {
         match kind {
-            Kind::Mica => 50,
-            Kind::Liquid => 70,
+            Kind::Mica | Kind::Liquid => 50,
             Kind::Acrylic => 65,
         }
     }

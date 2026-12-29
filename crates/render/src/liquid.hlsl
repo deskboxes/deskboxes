@@ -29,6 +29,8 @@ cbuffer Glass : register(b0) {
     float4 tintB;
     float4 tint;      // x: how much
     float4 cover_;    // a place in `soft` where that says what is covered: p * xy + zw
+    float4 veil;      // clear glass: how much of a small blur lies over the sharp picture, in the middle and at the
+                      // edge; how much of all that `blurs` and `cloud` replace (1: regular glass); how wide the small blur is
 };
 
 Texture2D sharp : register(t0); // what is behind
@@ -147,6 +149,13 @@ float bent(float depth, float far, float over) {
     return far * (1 - sqrt(max(0, u * (2 - u))));
 }
 
+// At the very edge much of the picture is pressed into one pixel: how much there is to blur. (Apple does not, on
+// screens where nobody sees single pixels: three to a DIP.)
+float pressed_at(float depth, float in_) {
+    if (bend.y <= 0 || in_ == 0) return 0;
+    return abs(in_ - bent(depth + texels.z, bend.x, bend.y)) * 0.35 * saturate(1.5 * texels.z - 0.5);
+}
+
 // From 1 deep inside to 0 far outside a soft edge.
 float falloff(float z) {
     z = clamp(z, -2, 2);
@@ -173,18 +182,45 @@ float blur_at(float d) {
 
 // ---- The glass ----
 
+// What is behind, as sharp as Apple shows it: a picture half as fine as an iPhone's screen, spread out again.
+// (On a screen as fine as that, texel for texel. Else what that comes to.)
+float3 crisp(float2 p, float pressed) {
+    float3 c = behind(p, sqrt(0.111 + pressed * pressed));
+    [branch] if (abs(texels.x - 3) < 0.01 && pressed < 0.25) {
+        float2 size;
+        sharp.GetDimensions(size.x, size.y);
+        float2 u = (p * picture.xy + picture.zw) * size * 0.5 - 0.5, i = floor(u), f = u - i;
+        float2 a = (i * 2 + 1) / size, b = (i * 2 + 3) / size;
+        float3 e = lerp(lerp(sharp.SampleLevel(lin, a, 0).rgb, sharp.SampleLevel(lin, float2(b.x, a.y), 0).rgb, f.x),
+            lerp(sharp.SampleLevel(lin, float2(a.x, b.y), 0).rgb, sharp.SampleLevel(lin, b, 0).rgb, f.x), f.y);
+        c = lerp(e, c, pressed * 4);
+    }
+    return c;
+}
+
+// Clear glass at `q`, `d` outside: the small blur lies over the sharp picture, twice as much in the middle as at the edge.
+float3 veiled(float2 q, float d, float pressed) {
+    float r = lerp(veil.x, veil.y, saturate(1 + d / max(min(shape.x, shape.y), 0.01)));
+    float much = r * (1.16 - 0.24 * r);
+    float3 c = crisp(q, pressed);
+    return much > 0 ? lerp(c, behind(q, sqrt(veil.w * veil.w + pressed * pressed)), much) : c;
+}
+
 float3 glass(float2 p, float d, float2 n) {
     float depth = max(-d, 0);
     float in_ = bent(depth, bend.x, bend.y);
-    // (At the very edge much of the picture is pressed into one pixel.)
-    float pressed = bend.y > 0 && in_ != 0 ? abs(in_ - bent(depth + texels.z, bend.x, bend.y)) * 0.35 : 0;
-    float sigma = blur_at(d + in_);
-    float3 c = behind(p + n * in_, sqrt(sigma * sigma + pressed * pressed));
-    if (cloud.x > 0) {
-        float3 b = behind(p, cloud.x);
-        c = cloud.z * max(c, b) + cloud.y * min(c, b) + (1 - cloud.y - cloud.z) * c;
-        c = lerp(c, b, cloud.w);
+    float pressed = pressed_at(depth, in_);
+    float3 c = 0;
+    if (veil.z > 0) {
+        float sigma = blur_at(d + in_);
+        c = behind(p + n * in_, sqrt(sigma * sigma + pressed * pressed));
+        if (cloud.x > 0) {
+            float3 b = behind(p, cloud.x);
+            c = cloud.z * max(c, b) + cloud.y * min(c, b) + (1 - cloud.y - cloud.z) * c;
+            c = lerp(c, b, cloud.w);
+        }
     }
+    if (veil.z < 1) c = lerp(veiled(p + n * in_, d + in_, pressed), c, veil.z);
     if (bleedTone.w > 0 && d > -1) {
         float out_ = bent(depth, bend.z, bend.w);
         c = lerp(c, behind(p + n * out_, blur_at(d + out_)), bleedTone.w * smoothstep(-1, 0, d));
@@ -286,7 +322,7 @@ float4 edge(float4 at : SV_Position) : SV_Target {
     float a = saturate(0.5 - d / texels.z) * (1 - smoothstep(0.62, 0.98, depth / max(bend.y, 0.01)));
     if (a <= 0) return 0;
     float in_ = bent(depth, bend.x, bend.y);
-    float pressed = abs(in_ - bent(depth + texels.z, bend.x, bend.y)) * 0.35;
+    float pressed = pressed_at(depth, in_);
     float3 c = seen(p + n * in_, sqrt(0.25 + pressed * pressed));
     if (bleedTone.w > 0 && d > -1) {
         c = lerp(c, seen(p + n * bent(depth, bend.z, bend.w), 2), bleedTone.w * smoothstep(-1, 0, d));

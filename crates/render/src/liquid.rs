@@ -17,6 +17,9 @@ pub struct Recipe {
     inner: (f32, f32),
     /// Light from beside it on the outermost edge: from how far, over how much of it, how strong.
     outer: (f32, f32, f32),
+    /// Clear glass shows what is behind it sharp, with a small blur over that: how much of it (0 to 1) in the middle
+    /// and at the edge; how much `blur` and `cloud` take the place of all that (1: regular glass).
+    veil: [f32; 3],
     /// Blur in the middle, near the edge, on it, outside.
     blur: [f32; 4],
     /// A wide blur laid over it: how wide, how much as darken, lighten and normal.
@@ -48,6 +51,8 @@ pub struct Recipe {
 
 /// How wide a Gaussian a "blur radius" of 1 is there (measured: 1.8 to 1.95).
 const SIGMA: f32 = 1.85;
+/// The small blur of clear glass (`Recipe::veil`).
+const VEIL: f32 = 1.487;
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 fn on(a: f32, b: f32, k: f32) -> f32 {
@@ -60,28 +65,32 @@ fn slid(clear: f32, middle: f32, frosted: f32, amount: f32) -> f32 {
 }
 
 impl Recipe {
-    /// Glass `short` DIPs on its shorter side, `amount` along the slider: Apple's clear glass at 0,
-    /// its regular glass as it comes at a half, and as frosted as it goes there at 1. (Apple's slider
-    /// changes each of the two for itself: a large piece of its regular glass is never really clear.)
+    /// Glass `short` DIPs on its shorter side, `amount` along the slider. Apple has two kinds of glass, and a
+    /// slider that changes each for itself (a large piece of its regular glass is never really clear). Here one
+    /// goes through both: over its first 10 % it is Apple's clear glass, from its slider's start to its middle, and
+    /// from a half on its regular glass, from the middle to the end. Between them one fades into the other, as looks do
+    /// along Apple's slider: what is sharp stays sharp and gets fainter.
     pub fn new(short: f32, light: bool, amount: f32) -> Recipe {
-        if amount >= 0.5 { Recipe::regular(short, light, amount) } else { Recipe::clear(short, 0.0).toward(&Recipe::regular(short, light, 0.5), amount.max(0.0) * 2.0) }
+        match amount {
+            a if a >= 0.5 => Recipe::regular(short, light, a),
+            a if a <= 0.1 => Recipe::clear(short, a.max(0.0) * 5.0),
+            a => Recipe::clear(short, 0.5).toward(&Recipe::regular(short, light, 0.5), (a - 0.1) / 0.4),
+        }
     }
 
     /// What lies between this one and `to`.
     fn toward(&self, to: &Recipe, k: f32) -> Recipe {
         let (a, b) = (self, to);
         let two = |a: (f32, f32), b: (f32, f32)| (on(a.0, b.0, k), on(a.1, b.1, k));
-        // (A blur is seen by how often it doubles: each step of the slider takes as much detail as the one before.)
-        let wider = |a: f32, b: f32| if b > a && a > 0.0 { a * (b / a).powf(k) } else { on(a, b, k) };
-        let over = k * k;
         fn all<const N: usize>(a: [f32; N], b: [f32; N], k: f32) -> [f32; N] {
             std::array::from_fn(|i| on(a[i], b[i], k))
         }
         Recipe {
             inner: two(a.inner, b.inner),
             outer: (b.outer.0, b.outer.1, on(a.outer.2, b.outer.2, k)),
-            blur: std::array::from_fn(|i| wider(a.blur[i], b.blur[i])),
-            cloud: [b.cloud[0], on(a.cloud[1], b.cloud[1], over), on(a.cloud[2], b.cloud[2], over), on(a.cloud[3], b.cloud[3], over)],
+            veil: [a.veil[0], a.veil[1], on(a.veil[2], b.veil[2], k)],
+            blur: b.blur,
+            cloud: b.cloud,
             face: all(a.face, b.face, k),
             wash: (b.wash.0, on(a.wash.1, b.wash.1, k)),
             bleed: (b.bleed.0, on(a.bleed.1, b.bleed.1, k)),
@@ -108,6 +117,7 @@ impl Recipe {
         Recipe {
             inner: (-(m / 2.0).min(60.0), (m / 4.0).min(20.0)),
             outer: ((m / 4.0).max(16.0), (m / 5.0).max(16.0), 0.6),
+            veil: [1.0, 0.5, 1.0],
             blur: [0.8 * t, 0.45 * t, 0.5, 1.0].map(|v| v * 5.0 * SIGMA),
             cloud: [8.0 * SIGMA, if light { 0.0 } else { held }, if light { held } else { 0.0 }, a],
             face: if light { [0.4, 1.03, 1.2, 0.94] } else { [0.125, 1.125, 1.3, on(0.6, slid(0.45, 0.35, 0.35, a), large)] },
@@ -128,13 +138,13 @@ impl Recipe {
     pub fn clear(short: f32, amount: f32) -> Recipe {
         let m = short.max(1.0);
         let a = amount.clamp(0.0, 1.0);
-        // (Apple's is never quite sharp: it is made from a smaller picture of what is behind.)
-        let sigma = 0.34f32.hypot(slid(0.0, 1.29, 1.29, a));
+        // (Beyond the middle a wide blur fades in: with Apple's slider only, not with ours.)
+        let (veil, wide) = ((2.0 * a).min(1.0), slid(0.0, 0.0, 1.0, a));
         Recipe {
             inner: (-(0.65 * m).min(60.0), (0.36 * m).min(20.0)),
             outer: (0.0, 0.0, 0.0),
-            blur: [sigma, sigma * 0.63, sigma * 0.63, sigma],
-            cloud: [if a > 0.5 { 8.0 * SIGMA } else { 0.0 }, 0.0, 0.0, slid(0.0, 0.0, 1.0, a)],
+            veil: [veil, veil * 0.5, wide],
+            blur: [8.0 * SIGMA; 4],
             face: [0.125, 1.08, 1.06, 1.0],
             shine: Recipe::shine(m),
             line: (0.0, 0.33),
@@ -150,7 +160,8 @@ impl Recipe {
         let (most, least) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
         let light = most * 0.5 + least * 0.5 > 0.6;
         // As much of what is behind as the glass lets through: a clear one is stained, a frosted one painted.
-        let through = 1.0 - self.cloud[3];
+        let frosted = self.cloud[3] * self.veil[2];
+        let through = 1.0 - frosted;
         let gain = 0.16 + 0.34 * through;
         for (i, row) in self.tint.0.iter_mut().enumerate() {
             // (Its brightness, in this color; the middle gray leaves the color as it was chosen.)
@@ -159,7 +170,7 @@ impl Recipe {
             row[i] += 0.10 * through;
             row[3] = c[i] - (gain * (0.35 + c[i]) + 0.10 * through) * mid;
         }
-        self.tint.1 = 0.62 + 0.38 * self.cloud[3].min(0.7) / 0.7;
+        self.tint.1 = 0.62 + 0.38 * frosted.min(0.7) / 0.7;
         self
     }
 
@@ -265,6 +276,13 @@ impl Recipe {
         (self.blur[0], self.cloud[0], [self.cloud[1], self.cloud[2], self.cloud[3]])
     }
 
+    /// Of clear glass in the middle: the small blur, how much of it, and how much is regular glass' in place of that.
+    /// (The compositor has one number for all of a piece: that of its larger part.)
+    pub(crate) fn veiled(&self) -> (f32, f32, f32) {
+        let r = on(self.veil[1], self.veil[0], 0.45);
+        (VEIL, r * (1.16 - 0.24 * r), self.veil[2])
+    }
+
     fn shine(m: f32) -> f32 {
         on(80.0, 90.0, ((m - 96.0) / 96.0).clamp(0.0, 1.0))
     }
@@ -288,7 +306,7 @@ impl Recipe {
 /// `liquid.hlsl`'s `Glass`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Numbers([[f32; 4]; 21]);
+struct Numbers([[f32; 4]; 22]);
 
 /// A picture of what is behind glass, ready to be bent and blurred by any amount.
 pub struct Behind {
@@ -546,7 +564,7 @@ impl Gpu {
     pub(crate) fn liquid_edge(&self, desk: &Desk, covered: &Covered, g: &Glass, look: &Recipe, scale: f32, to: &ID3D11Texture2D, off: (i32, i32), size: (u32, u32), first: (f32, f32)) -> R<()> {
         let l = self.liquid()?;
         // The glass without what is on it, and some of what is around. (A clear one in full, one that blurs half as fine.)
-        let fine = scale * if look.cloud[3] < 0.35 { 1.0 } else { 0.5 };
+        let fine = scale * if look.veil[2] < 1.0 { 1.0 } else { 0.5 };
         const AROUND: f32 = 24.0;
         let at = (g.r.left - AROUND, g.r.top - AROUND);
         let px = |v: f32| ((v + 2.0 * AROUND) * fine).ceil().max(2.0) as u32;
@@ -658,6 +676,7 @@ fn numbers(behind: Option<&Behind>, r: RectF, rad: f32, look: &Recipe, scale: f3
         s.tint.0[2],
         [s.tint.1, 0.0, 0.0, 0.0],
         [0.0; 4],
+        [s.veil[0], s.veil[1], s.veil[2], VEIL],
     ])
 }
 

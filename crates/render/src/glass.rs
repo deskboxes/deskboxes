@@ -89,16 +89,28 @@ impl Graph {
 
     /// Liquid Glass, first part: what is behind (`src`), blurred as `l` has it in the middle.
     fn liquid_blur(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<IGraphicsEffectSource> {
+        let (soft, much, regular) = l.veiled();
+        if regular < 1.0 {
+            // (Clear glass: a small blur over what is sharp.)
+            return if much < 0.004 { src() } else { Ok(self.sum([0.0, much, 1.0 - much, 0.0], self.blur(src()?, soft * scale), src()?)) };
+        }
         let (near, wide, [_, _, normal]) = l.blurs();
         let sigma = if normal >= 0.995 { wide } else { near } * scale;
         Ok(if sigma < 0.3 { src()? } else { self.blur(src()?, sigma) })
+    }
+
+    /// On the way from clear to regular glass: that one's blur, over the clear one (`src`).
+    fn liquid_more(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<Option<IGraphicsEffectSource>> {
+        let (soft, _, regular) = l.veiled();
+        let more = (l.blurs().0.powi(2) - soft * soft).max(0.0).sqrt() * scale;
+        Ok(if regular >= 1.0 || regular < 0.004 || more < 0.3 { None } else { Some(self.blur(src()?, more)) })
     }
 
     /// The second, over that (`src`): the wide blur, if there is any of it. (Of what is blurred already: as much
     /// more as is missing.)
     fn liquid_cloud(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<Option<IGraphicsEffectSource>> {
         let (near, wide, [darken, lighten, normal]) = l.blurs();
-        if normal >= 0.995 || darken + lighten + normal < 0.004 {
+        if normal >= 0.995 || darken + lighten + normal < 0.004 || l.veiled().2 < 0.004 {
             return Ok(None);
         }
         let more = (wide * wide - near * near).max(0.0).sqrt() * scale;
@@ -318,7 +330,7 @@ pub struct LiveGlass {
     /// A brush for each strength of blur (px) and each material in use.
     brushes: RefCell<Vec<(Made, CompositionEffectBrush)>>,
     /// Those of Liquid Glass' other layers.
-    layers: RefCell<Vec<(Made, Vec<CompositionEffectBrush>)>>,
+    layers: RefCell<Vec<(Made, Vec<(CompositionEffectBrush, f32)>)>>,
     /// Acrylic's noise.
     noise: RefCell<Option<CompositionSurfaceBrush>>,
     /// For the edges of Liquid Glass: what makes their pictures, what is drawn over the glass (and for which frame
@@ -395,8 +407,8 @@ impl LiveGlass {
         Ok(b)
     }
 
-    /// The brushes of Liquid Glass' other layers: its wide blur, its tone.
-    fn layers(&self, of: Made) -> R<Vec<CompositionEffectBrush>> {
+    /// The brushes of Liquid Glass' other layers, and how much of each shows: its wide blur, its tone.
+    fn layers(&self, of: Made) -> R<Vec<(CompositionEffectBrush, f32)>> {
         let (Some(m), sigma) = (of.1, of.0) else { return Ok(vec![]) };
         let Some(l) = m.liquid(of.2 as f32) else { return Ok(vec![]) };
         if let Some((_, b)) = self.layers.borrow().iter().find(|b| b.0 == of) {
@@ -405,11 +417,13 @@ impl LiveGlass {
         let behind = HSTRING::from("behind");
         let src = || -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(&behind)?.cast() };
         let mut all = vec![];
-        for fx in [Graph::default().liquid_cloud(&l, sigma / m.blur(), src)?, Some(Graph::default().liquid_tone(&l, src)?)].into_iter().flatten() {
+        let (scale, regular) = (sigma / m.blur(), l.veiled().2);
+        let (more, cloud, tone) = (Graph::default().liquid_more(&l, scale, src)?, Graph::default().liquid_cloud(&l, scale, src)?, Graph::default().liquid_tone(&l, src)?);
+        for (fx, much) in [more.map(|f| (f, regular)), cloud.map(|f| (f, regular)), Some((tone, 1.0))].into_iter().flatten() {
             let b = self.comp.CreateEffectFactory(&fx.cast::<IGraphicsEffect>()?)?.CreateBrush()?;
             // (What is behind them is what the first one drew: always in the same window.)
             b.SetSourceParameter(&behind, &self.comp.CreateBackdropBrush()?)?;
-            all.push(b);
+            all.push((b, much));
         }
         self.layers.borrow_mut().push((of, all.clone()));
         Ok(all)
@@ -442,9 +456,10 @@ impl LiveGlass {
             p.more.push(s);
         }
         let size = p.sprite.Size()?;
-        for (s, b) in p.more.iter().zip(&brushes) {
+        for (s, (b, much)) in p.more.iter().zip(&brushes) {
             s.SetSize(size)?;
             s.SetBrush(b)?;
+            s.SetOpacity(*much)?;
         }
         Ok(())
     }

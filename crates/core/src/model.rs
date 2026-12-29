@@ -2031,8 +2031,7 @@ impl Surface {
     /// How much of the wallpaper it lets through until that is chosen (`Material::usual` in render).
     pub fn usual_clear(self) -> f32 {
         match self {
-            Surface::Mica => 0.5,
-            Surface::Liquid => 0.7,
+            Surface::Mica | Surface::Liquid => 0.5,
             Surface::Acrylic => 0.65,
             Surface::Custom => 0.0,
         }

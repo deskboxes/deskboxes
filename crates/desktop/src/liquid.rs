@@ -149,7 +149,7 @@ impl App {
             return None;
         }
         let clearest = self.widget_materials().into_iter().chain(self.box_materials()).filter(|m| m.kind == Kind::Liquid).map(|m| m.clear).max()?;
-        Some(if clearest > 55 { 1 } else { 2 })
+        Some(if clearest > 50 { 1 } else { 2 })
     }
 
     /// The wallpaper made ready for the Liquid Glass there is (`ensure_backdrops`).
