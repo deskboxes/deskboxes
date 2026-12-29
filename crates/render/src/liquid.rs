@@ -205,84 +205,34 @@ impl Recipe {
         Color { r: v[0], g: v[1], b: v[2], a: 1.0 }
     }
 
-    /// `tone` as the compositor can work it out: rows of a color matrix, times 1 - a l² - b l (`l` how
-    /// bright it was). Nearest to it over all grays and, as well as that goes, over colors.
-    pub(crate) fn for_compositor(&self) -> ([[f32; 4]; 3], f32, f32) {
-        let n = 32;
-        let at = |i: i32| i as f32 / n as f32;
-        let plain = Recipe { tint: Default::default(), ..*self };
-        let gray = |v: f32| plain.tone(Color { r: v, g: v, b: v, a: 1.0 }).g;
-        let made = |p: &[f32; 4], l: f32| ((p[0] + p[1] * l) * (1.0 - p[2] * l * l - p[3] * l)).min(1.0);
-        let want: Vec<f32> = (0..=n).map(|i| gray(at(i))).collect();
-        let off = |p: &[f32; 4]| want.iter().enumerate().map(|(i, w)| (w - made(p, at(i as i32))).abs()).fold(0.0, f32::max);
-        // (From the numbers it is made of, one after the other a little up or down as long as that brings it closer.)
-        let mut p = [self.face[0], self.face[1] - self.face[0], 0.3 * (1.0 - self.face[3]), 0.3 * (1.0 - self.face[3])];
-        let (mut best, mut step) = (off(&p), 0.1);
-        while step > 2e-4 {
-            let was = best;
-            for (a, b) in [(0, 0), (1, 1), (2, 2), (3, 3), (0, 1), (1, 2), (1, 3), (2, 3)] {
-                for (x, y) in [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
-                    let mut q = p;
-                    q[a] += x * step;
-                    if a != b {
-                        q[b] += y * step;
-                    }
-                    let o = off(&q);
-                    if o < best {
-                        (p, best) = (q, o);
-                    }
-                }
-            }
-            if best > was - step * 0.01 {
-                step *= 0.6;
-            }
-        }
-        // How much of a color stays: that of a faint one, at every brightness.
-        let (mut up, mut down) = (0.0, 0.0);
-        for i in 2..=n - 2 {
-            let l = at(i);
-            let e = 0.02;
-            let c = plain.tone(Color { r: l + e, g: l - e * LUMA[0] / LUMA[1], b: l, a: 1.0 });
-            let (stays, q) = ((c.r - c.b) / e, 1.0 - p[2] * l * l - p[3] * l);
-            // (Where it is as bright as can be, all colors end.)
-            if c.r < 0.999 {
-                up += stays * q;
-                down += q * q;
-            }
-        }
-        let chroma = up / down.max(1e-6);
-        let rows = std::array::from_fn(|i| {
-            let mut r = [LUMA[0], LUMA[1], LUMA[2], 0.0].map(|l| l * (p[1] - chroma));
-            r[i] += chroma;
-            r[3] = p[0];
-            r
-        });
-        (rows, p[2], p[3])
-    }
-
-    /// What another program's compositor needs for it (the menus): blur in DIPs and the rows of a color matrix. (One
-    /// brush holds no more: the line nearest to its brightness, not the curve. A curve for each color turned blue
-    /// into purple.)
-    pub fn for_menus(&self) -> (f32, [[f32; 4]; 3]) {
+    /// What a compositor needs for it, in one layer: blur in DIPs and the rows of a color matrix. A matrix holds a line,
+    /// and its tone is a curve: the line that lies on it around `behind`, as bright as what is behind this piece (1 to
+    /// 6 of 255 off there; one line for everything was up to 26 off). Exact in more layers, but each has the compositor
+    /// read what is behind once more, for each piece and with each frame of a live wallpaper: with three of them a
+    /// fast PC lost a third of its frames.
+    pub fn in_one(&self, behind: f32) -> (f32, [[f32; 4]; 3]) {
         let plain = Recipe { tint: Default::default(), ..*self };
         let at = |v: f32| plain.tone(Color { r: v, g: v, b: v, a: 1.0 }).g;
-        let n = 32;
-        let x = |i: i32| i as f32 / n as f32;
-        // (Least squares over the grays.)
-        let my = (0..=n).map(|i| at(x(i))).sum::<f32>() / (n + 1) as f32;
-        let up = (0..=n).map(|i| (x(i) - 0.5) * (at(x(i)) - my)).sum::<f32>() / (0..=n).map(|i| (x(i) - 0.5).powi(2)).sum::<f32>();
-        let d = 0.02;
-        let c = plain.tone(Color { r: 0.45 + d, g: 0.45 - d * LUMA[0] / LUMA[1], b: 0.45, a: 1.0 });
+        const N: i32 = 48;
+        // (Least squares over the grays, those near it first.)
+        let near = |v: f32| (-((v - behind) / 0.16).powi(2) / 2.0).exp() + 0.004;
+        let xs: Vec<(f32, f32, f32)> = (0..=N).map(|i| i as f32 / N as f32).map(|v| (v, at(v), near(v))).collect();
+        let sum = |f: &dyn Fn(&(f32, f32, f32)) -> f32| xs.iter().map(|p| f(p) * p.2).sum::<f32>();
+        let n = sum(&|_| 1.0);
+        let (mx, my) = (sum(&|p| p.0) / n, sum(&|p| p.1) / n);
+        let up = sum(&|p| (p.0 - mx) * (p.1 - my)) / sum(&|p| (p.0 - mx).powi(2));
+        // (How much of a color's own is left.)
+        let (d, mid) = (0.02, behind.clamp(0.12, 0.88));
+        let c = plain.tone(Color { r: mid + d, g: mid - d * LUMA[0] / LUMA[1], b: mid, a: 1.0 });
         let stays = (c.r - c.b) / d;
         let rows = std::array::from_fn(|i| {
             let mut r = [LUMA[0], LUMA[1], LUMA[2], 0.0].map(|l| l * (up - stays));
             r[i] += stays;
-            r[3] = my - up * 0.5;
+            r[3] = my - up * mx;
             r
         });
         let (soft, much, regular) = self.veiled();
         let (near, wide, [_, _, normal]) = self.blurs();
-        // (Its own color lies on it as a plain one does: what is behind lights it up less there.)
         (if regular < 1.0 { on(soft * much.sqrt(), near, regular) } else { on(near, wide, normal) }, rows)
     }
 
@@ -781,27 +731,6 @@ mod tests {
     }
 
     #[test]
-    fn the_compositor_gives_the_same_colors() {
-        let mut worst = 0.0f32;
-        for light in [true, false] {
-            for amount in [0.0, 0.2, 0.4, 0.5, 0.7, 1.0] {
-                let r = Recipe::new(200.0, light, amount);
-                let (rows, a, b) = r.for_compositor();
-                for c in [(0, 0, 0), (60, 60, 60), (128, 128, 128), (200, 200, 200), (255, 255, 255), (120, 60, 30), (40, 90, 60), (90, 120, 170), (190, 150, 90)] {
-                    let c = rgba(c.0, c.1, c.2, 1.0);
-                    let l = LUMA[0] * c.r + LUMA[1] * c.g + LUMA[2] * c.b;
-                    let have: [f32; 3] = std::array::from_fn(|i| ((rows[i][0] * c.r + rows[i][1] * c.g + rows[i][2] * c.b + rows[i][3]) * (1.0 - a * l * l - b * l)).clamp(0.0, 1.0));
-                    let want = r.tone(c);
-                    let off = (have[0] - want.r).abs().max((have[1] - want.g).abs()).max((have[2] - want.b).abs()) * 255.0;
-                    worst = worst.max(off);
-                    println!("light {light} at {amount} over {:.0} {:.0} {:.0}: {off:.1}", c.r * 255.0, c.g * 255.0, c.b * 255.0);
-                }
-            }
-        }
-        assert!(worst < 6.0, "{worst}");
-    }
-
-    #[test]
     fn the_slider_has_no_steps() {
         for (light, own) in [(true, None), (false, None), (false, Some((160, 30, 40)))] {
             for behind in [rgba(0, 0, 0, 1.0), rgba(255, 255, 255, 1.0), rgba(200, 120, 20, 1.0)] {
@@ -860,5 +789,28 @@ mod tests {
         let (px, w, to) = drawn(&gpu, &behind, rect(100.0, 100.0, 300.0, 200.0), &Recipe::new(200.0, false, 0.0));
         let row = |y: i32| px[((y as f32 - to.top) as usize * w + (250.0 - to.left) as usize) * 4];
         assert!(row(104) > 150 && row(112) < 60 && row(127) > 200 && row(140) < 60, "{:?}", (100..140).map(row).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn one_layer_has_its_tone_where_it_lies() {
+        for light in [false, true] {
+            for a in [0.0, 0.05, 0.3, 0.5, 0.75, 1.0] {
+                let l = Recipe::new(164.0, light, a);
+                for behind in [0.08, 0.2, 0.35, 0.5, 0.7, 0.9] {
+                    let (_, rows) = l.in_one(behind);
+                    let mut off = vec![];
+                    for i in -3..=3 {
+                        let v = (behind + i as f32 * 0.045).clamp(0.0, 1.0);
+                        for c in [[v, v, v], [v * 1.15, v * 0.95, v * 0.8], [v * 0.8, v, v * 1.2]].map(|c| c.map(|x| x.min(1.0))) {
+                            let want = l.tone(Color { r: c[0], g: c[1], b: c[2], a: 1.0 });
+                            let got = rows.map(|k| (k[0] * c[0] + k[1] * c[1] + k[2] * c[2] + k[3]).clamp(0.0, 1.0));
+                            off.push([want.r - got[0], want.g - got[1], want.b - got[2]].iter().map(|d| d.abs() * 85.0).sum::<f32>());
+                        }
+                    }
+                    let mean = off.iter().sum::<f32>() / off.len() as f32;
+                    assert!(mean < 7.0, "light {light}, slider {a}, behind {behind}: {mean:.1} of 255 off");
+                }
+            }
+        }
     }
 }

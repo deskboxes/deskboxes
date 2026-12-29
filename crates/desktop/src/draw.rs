@@ -196,7 +196,7 @@ impl App {
 
     /// Which material a box is made of, if one.
     pub fn box_made(&self, b: &BoxModel) -> Option<r::Material> {
-        crate::liquid::made_of(b.style.surface(), self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)), b.style.clear)
+        crate::liquid::made_of(b.style.surface(), self.light, App::box_color(b).map(|c| (c.r, c.g, c.b)), b.style.clear).map(|m| m.sized(b.rect.w.min(b.rect.h)))
     }
 
     /// The wallpaper shows through it so much that light lettering needs a shadow. On a surface it

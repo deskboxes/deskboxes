@@ -66,11 +66,6 @@ impl Graph {
         on(material::COMP_BLEND_COLOR, on(material::COMP_BLEND_BRIGHTNESS, behind, tint(brightness)), tint(color))
     }
 
-    /// k1 a b + k2 a + k3 b + k4. (Not cut off at white: what comes next may bring it back.)
-    fn sum(&self, k: [f32; 4], a: IGraphicsEffectSource, b: IGraphicsEffectSource) -> IGraphicsEffectSource {
-        self.effect(CLSID_D2D1ArithmeticComposite, vec![Prop::Floats(k.to_vec()), Prop::Flag(false)], vec![a, b])
-    }
-
     fn matrix(&self, rows: [[f32; 4]; 3], of: IGraphicsEffectSource) -> IGraphicsEffectSource {
         // (Direct2D has a row for each channel that goes in, a column for each that comes out.)
         let mut m = vec![0.0; 20];
@@ -82,58 +77,6 @@ impl Graph {
         }
         m[15] = 1.0;
         self.effect(CLSID_D2D1ColorMatrix, vec![Prop::Floats(m), Prop::Number(D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED.0 as u32), Prop::Flag(false)], vec![of])
-    }
-
-    fn over(&self, under: IGraphicsEffectSource, top: IGraphicsEffectSource) -> IGraphicsEffectSource {
-        self.effect(CLSID_D2D1Composite, vec![Prop::Number(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32)], vec![under, top])
-    }
-
-    /// Glass, first part: what is behind (`src`), blurred as `l` has it in the middle.
-    fn liquid_blur(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<IGraphicsEffectSource> {
-        let (soft, much, regular) = l.veiled();
-        if regular < 1.0 {
-            // (Clear glass: a small blur over what is sharp.)
-            return if much < 0.004 { src() } else { Ok(self.sum([0.0, much, 1.0 - much, 0.0], self.blur(src()?, soft * scale), src()?)) };
-        }
-        let (near, wide, [_, _, normal]) = l.blurs();
-        let sigma = if normal >= 0.995 { wide } else { near } * scale;
-        Ok(if sigma < 0.3 { src()? } else { self.blur(src()?, sigma) })
-    }
-
-    /// On the way from clear to regular glass: that one's blur, over the clear one (`src`).
-    fn liquid_more(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<Option<IGraphicsEffectSource>> {
-        let (soft, _, regular) = l.veiled();
-        let more = (l.blurs().0.powi(2) - soft * soft).max(0.0).sqrt() * scale;
-        Ok(if regular >= 1.0 || regular < 0.004 || more < 0.3 { None } else { Some(self.blur(src()?, more)) })
-    }
-
-    /// The second, over that (`src`): the wide blur, if there is any of it. (Of what is blurred already: as much
-    /// more as is missing.)
-    fn liquid_cloud(&self, l: &Recipe, scale: f32, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<Option<IGraphicsEffectSource>> {
-        let (near, wide, [darken, lighten, normal]) = l.blurs();
-        if normal >= 0.995 || darken + lighten + normal < 0.004 || l.veiled().2 < 0.004 {
-            return Ok(None);
-        }
-        let more = (wide * wide - near * near).max(0.0).sqrt() * scale;
-        let part = |a: f32| -> R<IGraphicsEffectSource> { Ok(self.effect(CLSID_D2D1Opacity, vec![Prop::Float(a)], vec![self.blur(src()?, more)])) };
-        let mode = if darken > lighten { D2D1_BLEND_MODE_DARKEN } else { D2D1_BLEND_MODE_LIGHTEN };
-        let fx = self.effect(CLSID_D2D1Blend, vec![Prop::Number(mode.0 as u32)], vec![src()?, part(darken.max(lighten))?]);
-        Ok(Some(if normal > 0.004 { self.over(fx, part(normal)?) } else { fx }))
-    }
-
-    /// The third: its tone, over what the others left there (`src`).
-    fn liquid_tone(&self, l: &Recipe, src: impl Fn() -> R<IGraphicsEffectSource>) -> R<IGraphicsEffectSource> {
-        let (rows, a, b) = l.for_compositor();
-        let gray = || -> R<IGraphicsEffectSource> { Ok(self.matrix([[0.2126, 0.7152, 0.0722, 0.0]; 3], src()?)) };
-        let less = self.sum([-a, -b, 0.0, 1.0], gray()?, gray()?);
-        let toned = self.sum([1.0, 0.0, 0.0, 0.0], self.matrix(rows, src()?), less);
-        // (Its alpha went through the same: opaque again.)
-        let black = self.effect(CLSID_D2D1Flood, vec![Prop::Color([0.0, 0.0, 0.0, 1.0])], vec![]);
-        let fx = self.over(black, toned);
-        Ok(match l.tinted() {
-            Some(rows) => self.matrix(rows, fx),
-            None => fx,
-        })
     }
 
     /// `noise`, side by side without end, faintly over `under`.
@@ -239,8 +182,6 @@ struct Pane {
     at: Glass,
     sprite: SpriteVisual,
     clip: Round,
-    /// The other layers of Glass, in the first one: each has behind it what those below it drew.
-    more: Vec<SpriteVisual>,
     /// Its edge, bent (`bend`).
     edge: Option<Edge>,
     /// Where it was, and until when.
@@ -319,7 +260,7 @@ fn same_first(have: &[&Glass], want: &[Glass]) -> Option<Vec<Option<usize>>> {
 type Made = (f32, Option<Material>, u32);
 
 fn made(g: &Glass, scale: f32) -> Made {
-    let short = (g.r.right - g.r.left).min(g.r.bottom - g.r.top).clamp(0.0, 160.0);
+    let short = g.material.filter(|m| m.size > 0).map_or((g.r.right - g.r.left).min(g.r.bottom - g.r.top).clamp(0.0, 160.0), |m| f32::from(m.size));
     let liquid = g.material.is_some_and(|m| m.kind == Kind::Liquid);
     (g.blur * scale, g.material, if liquid { ((short / 4.0).round() * 4.0) as u32 } else { 0 })
 }
@@ -344,8 +285,6 @@ pub struct LiveGlass {
     pub(crate) icon_batches: RefCell<Vec<list::IconBatch>>,
     /// A brush for each strength of blur (px) and each material in use.
     brushes: RefCell<Vec<(Made, CompositionEffectBrush)>>,
-    /// Those of Glass' other layers.
-    layers: RefCell<Vec<(Made, Vec<(CompositionEffectBrush, f32)>)>>,
     /// Acrylic's noise.
     noise: RefCell<Option<CompositionSurfaceBrush>>,
     /// For the edges of Glass: what makes their pictures, what is drawn over the glass (and for which frame
@@ -379,7 +318,7 @@ impl LiveGlass {
         let root = comp.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let graphics = comp.cast::<ICompositorInterop>().and_then(|i| unsafe { i.CreateGraphicsDevice(&gpu.d2d) }).ok();
-        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), layers: Default::default(), noise: Default::default(), edges: Default::default(), covered: Default::default(), over: Default::default(), bent: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
+        Ok(LiveGlass { comp, over_all: false, graphics, masks: Default::default(), icon_batches: Default::default(), _target: target, root, brushes: Default::default(), noise: Default::default(), edges: Default::default(), covered: Default::default(), over: Default::default(), bent: Default::default(), panes: RefCell::new((1.0, RectF::default(), vec![])) })
     }
 
     fn brush(&self, of: Made) -> R<CompositionEffectBrush> {
@@ -393,7 +332,14 @@ impl LiveGlass {
         let g = Graph::default();
         if let Some(l) = material.and_then(|m| m.liquid(short as f32)) {
             let scale = sigma / material.map_or(1.0, |m| m.blur());
-            let b = self.effect(&g.liquid_blur(&l, scale, || source(&behind))?, &behind)?;
+            let (blur, rows) = l.in_one(material.map_or(0.35, |m| m.behind()));
+            let soft = if blur * scale < 0.3 { source(&behind)? } else { g.blur(source(&behind)?, blur * scale) };
+            let fx = g.matrix(rows, soft);
+            let fx = match l.tinted() {
+                Some(own) => g.matrix(own, fx),
+                None => fx,
+            };
+            let b = self.effect(&fx, &behind)?;
             self.brushes.borrow_mut().push((of, b.clone()));
             return Ok(b);
         }
@@ -424,59 +370,12 @@ impl LiveGlass {
         Ok(b)
     }
 
-    /// The brushes of Glass' other layers, and how much of each shows: its wide blur, its tone.
-    fn layers(&self, of: Made) -> R<Vec<(CompositionEffectBrush, f32)>> {
-        let (Some(m), sigma) = (of.1, of.0) else { return Ok(vec![]) };
-        let Some(l) = m.liquid(of.2 as f32) else { return Ok(vec![]) };
-        if let Some((_, b)) = self.layers.borrow().iter().find(|b| b.0 == of) {
-            return Ok(b.clone());
-        }
-        let behind = HSTRING::from("behind");
-        let src = || -> R<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(&behind)?.cast() };
-        let mut all = vec![];
-        let (scale, regular) = (sigma / m.blur(), l.veiled().2);
-        let (more, cloud, tone) = (Graph::default().liquid_more(&l, scale, src)?, Graph::default().liquid_cloud(&l, scale, src)?, Graph::default().liquid_tone(&l, src)?);
-        for (fx, much) in [more.map(|f| (f, regular)), cloud.map(|f| (f, regular)), Some((tone, 1.0))].into_iter().flatten() {
-            let b = self.comp.CreateEffectFactory(&fx.cast::<IGraphicsEffect>()?)?.CreateBrush()?;
-            // (What is behind them is what the first one drew: always in the same window.)
-            b.SetSourceParameter(&behind, &self.comp.CreateBackdropBrush()?)?;
-            all.push((b, much));
-        }
-        self.layers.borrow_mut().push((of, all.clone()));
-        Ok(all)
-    }
-
-    /// The pane's other sprites as it needs them now.
-    fn layered(&self, p: &mut Pane, scale: f32) -> R<()> {
-        let brushes = self.layers(made(&p.at, scale))?;
-        if brushes.is_empty() && p.more.is_empty() {
-            return Ok(());
-        }
-        let children = p.sprite.Children()?;
-        // (Another material, or nothing to bend.)
-        if brushes.is_empty() {
+    /// A pane that is no Glass any more has no bent edge.
+    fn unbent(&self, p: &mut Pane) -> R<()> {
+        if p.at.material.is_none_or(|m| m.kind != Kind::Liquid) {
             if let Some(e) = p.edge.take() {
-                children.Remove(&e.sprite)?;
+                p.sprite.Children()?.Remove(&e.sprite)?;
             }
-        }
-        while p.more.len() > brushes.len() {
-            if let Some(s) = p.more.pop() {
-                children.Remove(&s)?;
-            }
-        }
-        while p.more.len() < brushes.len() {
-            let s = self.comp.CreateSpriteVisual()?;
-            match &p.edge {
-                Some(e) => children.InsertBelow(&s, &e.sprite)?,
-                None => children.InsertAtTop(&s)?,
-            }
-            p.more.push(s);
-        }
-        let size = p.sprite.Size()?;
-        for (s, (b, much)) in p.more.iter().zip(&brushes) {
-            s.SetSize(size)?;
-            s.SetBrush(b)?;
-            s.SetOpacity(*much)?;
         }
         Ok(())
     }
@@ -733,8 +632,7 @@ impl LiveGlass {
                 None => {
                     let (sprite, clip) = self.pane()?;
                     self.apply(&sprite, &clip, g, scale, within, true)?;
-                    let mut p = Pane { at: g.clone(), sprite, clip, more: vec![], edge: None, was: vec![] };
-                    self.layered(&mut p, scale)?;
+                    let p = Pane { at: g.clone(), sprite, clip, edge: None, was: vec![] };
                     (p, false)
                 }
             };
@@ -781,7 +679,7 @@ impl LiveGlass {
                 x.was.push((now, x.at.r));
             }
             x.at = g.clone();
-            self.layered(x, scale)?;
+            self.unbent(x)?;
         }
         if prune_masks && !self.masks.borrow().is_empty() {
             let visible: std::collections::HashSet<_> = want.iter().filter_map(|g| g.mask.as_ref().map(|b| b.as_raw() as usize)).collect();
@@ -793,7 +691,6 @@ impl LiveGlass {
         let mut b = self.brushes.borrow_mut();
         if !b.is_empty() {
             b.retain(|(of, _)| panes.iter().any(|x| made(&x.at, scale) == *of));
-            self.layers.borrow_mut().retain(|(of, _)| panes.iter().any(|x| made(&x.at, scale) == *of));
         }
         Ok(())
     }
@@ -820,6 +717,18 @@ mod tests {
         // No rounder than half its height.
         let low = Glass { r: rect(0.0, 0.0, 50.0, 10.0), ..g(all) };
         assert_eq!(cut(&low, &all, 1.0).1, [5.0; 4]);
+    }
+
+    /// Each other brush is an effect the compositor builds anew: one for every few pixels of a box rolling up made
+    /// that lag.
+    #[test]
+    fn a_box_rolling_up_keeps_its_brushes() {
+        let all = rect(0.0, 0.0, 500.0, 500.0);
+        let m = Material::new(Kind::Liquid, false, None);
+        let brushes = |m: Material| (24..=300).map(|h| made(&Glass { mask: None, material: Some(m), r: rect(0.0, 0.0, 400.0, h as f32), clip: all, rad: 22.0, blur: 10.0, opacity: 1.0 }, 1.0).2).collect::<std::collections::HashSet<_>>().len();
+        assert_eq!(brushes(m.sized(300.0)), 1);
+        // (One without a size of its own goes by the piece.)
+        assert!(brushes(m) > 20);
     }
 
     #[test]

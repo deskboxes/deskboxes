@@ -26,7 +26,15 @@ pub struct Material {
     pub clear: u8,
     /// It throws a shadow (Glass, whose own that is).
     pub shadow: bool,
+    /// Glass is made as for a piece this many DIPs on its shorter side, whatever size it has now (0: by its size). A box
+    /// that rolls up stays the glass it is.
+    pub size: u8,
+    /// How bright what is behind it is, where the compositor makes it: one of `BEHIND`, from 1 (0: not known).
+    pub near: u8,
 }
+
+/// How bright a wallpaper can be behind a piece of Glass, as far as it makes a difference (`Recipe::in_one`).
+const BEHIND: [f32; 6] = [0.08, 0.2, 0.35, 0.5, 0.7, 0.9];
 
 /// From this size on Glass has the tone of a large piece.
 const LARGE: f32 = 160.0;
@@ -47,7 +55,7 @@ impl Material {
             (Kind::Liquid, false) => (0x1C, 0x1C, 0x1E),
             (Kind::Liquid, true) => (0xF2, 0xF2, 0xF7),
         });
-        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true }
+        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true, size: 0, near: 0 }
     }
 
     /// How clear one is until that is chosen, in percent.
@@ -61,7 +69,23 @@ impl Material {
     /// Glass `short` DIPs on its shorter side, if it is Glass.
     pub fn liquid(&self, short: f32) -> Option<Recipe> {
         let flat = |r: Recipe| if self.shadow { r } else { r.flat() };
+        let short = if self.size > 0 { f32::from(self.size) } else { short };
         (self.kind == Kind::Liquid).then(|| flat(Recipe::new(short, self.light, 1.0 - f32::from(self.clear.min(100)) / 100.0).colored(self.own.then_some(self.tint))))
+    }
+
+    /// Glass for a piece `short` DIPs on its shorter side.
+    pub fn sized(self, short: f32) -> Material {
+        Material { size: if self.kind == Kind::Liquid { ((short / 8.0).round() * 8.0).clamp(8.0, LARGE) as u8 } else { 0 }, ..self }
+    }
+
+    /// The same where what is behind it is as bright as `lum`.
+    pub fn over_bright(self, lum: f32) -> Material {
+        let i = (0..BEHIND.len()).min_by(|a, b| (BEHIND[*a] - lum).abs().total_cmp(&(BEHIND[*b] - lum).abs())).unwrap_or(2);
+        Material { near: if self.kind == Kind::Liquid { i as u8 + 1 } else { 0 }, ..self }
+    }
+
+    pub(crate) fn behind(&self) -> f32 {
+        BEHIND[usize::from(self.near).checked_sub(1).unwrap_or(2)]
     }
 
     /// As clear as chosen (0 to 1), if it was.

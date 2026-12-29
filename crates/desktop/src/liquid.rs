@@ -234,7 +234,7 @@ impl App {
             }
             let own = look.get("bg").and_then(|c| crate::widgets::gfx::hex(c.as_str()?)).map(|c| <(u8, u8, u8)>::from([c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)));
             let glass = r::Recipe::new(160.0, !dark, 1.0 - self.settings.menu.clear);
-            let (blur, rows) = glass.for_menus();
+            let (blur, rows) = glass.in_one(crate::widgets::gfx::lum(self.wall_color_at(Pt { x: at.x + 130.0, y: at.y + 150.0 })));
             look["glass"] = serde_json::json!({ "blur": blur, "rows": rows.concat() });
             if let Some(c) = own.map(|c| r::Material::new(r::Kind::Liquid, !dark, Some(c)).cleared(Some(self.settings.menu.clear)).over(r::rgba(110, 110, 110, 1.0))) {
                 look["glass"]["over"] = format!("#{:02X}{:02X}{:02X}", (c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8).into();
@@ -352,7 +352,9 @@ impl App {
     pub fn liquid(&self, dc: &Dc, rr: Rect, rad: f32, m: Material, a: f32) -> r::R<bool> {
         // Over a live wallpaper the compositor makes the glass, and only its edge is drawn here.
         if self.glass_live() && a >= 0.999 {
-            dc.material(crate::widgets::gfx::rf(rr), rad, m)?;
+            // (As bright as the wallpaper is there: `Recipe::in_one`.)
+            let there = [(0.2, 0.25), (0.5, 0.25), (0.8, 0.25), (0.2, 0.75), (0.5, 0.75), (0.8, 0.75)].map(|(x, y)| crate::widgets::gfx::lum(self.wall_color_at(Pt { x: rr.x + rr.w * x, y: rr.y + rr.h * y })));
+            dc.material(crate::widgets::gfx::rf(rr), rad, m.over_bright(there.iter().sum::<f32>() / 6.0))?;
             if self.glass_up {
                 return self.liquid_piece(dc, rr, rad, m, a, true);
             }
