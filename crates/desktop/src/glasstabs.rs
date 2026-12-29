@@ -158,7 +158,12 @@ impl App {
 
     /// The track of the tabs of `b`: a little larger and lighter while the pill in it is lifted.
     pub fn glass_track(&self, dc: &Dc, b: &BoxModel, light: bool, much: f32, lift: f32) -> r::R<()> {
-        self.glass_group(dc, self.tabs_strip(b).inflate(TRACK + 0.8 * lift), light, much * (1.0 + 0.4 * lift))
+        let mut strip = self.tabs_strip(b);
+        // (A name being typed takes more room than its tab.)
+        if let Some((field, ..)) = self.box_edit.as_ref().filter(|e| e.id == b.id).and_then(|_| self.box_edit_layout()) {
+            strip.w = strip.w.max(field.right() - TRACK - strip.x);
+        }
+        self.glass_group(dc, strip.inflate(TRACK + 0.8 * lift), light, much * (1.0 + 0.4 * lift))
     }
 
     /// The pill at rest: what of it is no lens.

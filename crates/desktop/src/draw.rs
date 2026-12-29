@@ -2158,7 +2158,8 @@ impl App {
         }
         if let Some((at, lift)) = pill {
             self.glass_track(dc, b, light, bk, lift)?;
-            if lens.is_none() {
+            // (While its name is typed, the field is the pill.)
+            if lens.is_none() && editing != Some(b.active_tab) {
                 self.glass_rest(dc, at, light, open_color, bk)?;
             }
         }
@@ -2520,7 +2521,12 @@ impl App {
         let look = crate::widgets::controls_look(light, fg, fg, rgba(ar, ag, ab, 1.0), fg, false);
         let glass = self.box_by_id(be.id).is_some_and(|b| self.glass_title(b));
         let look = crate::widgets::Look { glass, ..look };
-        self.win_text_box(dc, field, if glass { field.h / 2.0 } else { 4.0 }, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
+        // (Among tabs of glass it is the pill of its own.)
+        if self.box_by_id(be.id).is_some_and(|b| self.glass_tabs(b)) {
+            self.glass_rest(dc, field.inflate(-crate::glasstabs::TRACK), light, None, 1.0)?;
+        } else {
+            self.win_text_box(dc, field, if glass { field.h / 2.0 } else { 4.0 }, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
+        }
         r::push_clip(dc, rf(Rect::new(field.x + 4.0, field.y, field.w - 8.0, field.h)));
         let h = r::text_height(&l);
         let y = (field.y + (field.h - if glass { 0.0 } else { 2.0 } - h) / 2.0).round();
