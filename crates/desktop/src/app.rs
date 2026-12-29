@@ -3553,7 +3553,8 @@ impl App {
 
     /// How far the open tab is a part of the page (1), or a pill in the title (0).
     pub fn tab_joined(&self, b: &BoxModel) -> f32 {
-        if self.look_of(b).title_bar == deskboxes_core::model::TitleBarStyle::Clear {
+        // (Liquid Glass is one sheet: the open tab is a pill on it.)
+        if self.look_of(b).title_bar == deskboxes_core::model::TitleBarStyle::Clear || b.style.surface() == deskboxes_core::model::Surface::Liquid {
             return 0.0;
         }
         (self.openness(b) / TAB_JOINS).min(1.0)

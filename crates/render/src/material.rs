@@ -24,6 +24,8 @@ pub struct Material {
     /// How much of what is behind shows, in percent (0: only the tint; of Liquid Glass the slider
     /// the other way round, 0 its most frosted).
     pub clear: u8,
+    /// It throws a shadow (Liquid Glass, whose own that is).
+    pub shadow: bool,
 }
 
 /// From this size on Liquid Glass has the tone of a large piece.
@@ -45,7 +47,7 @@ impl Material {
             (Kind::Liquid, false) => (0x1C, 0x1C, 0x1E),
             (Kind::Liquid, true) => (0xF2, 0xF2, 0xF7),
         });
-        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind) }
+        Material { kind, light, tint, own: own.is_some(), clear: Material::usual(kind), shadow: true }
     }
 
     /// How clear one is until that is chosen, in percent.
@@ -58,7 +60,8 @@ impl Material {
 
     /// Glass `short` DIPs on its shorter side, if it is Liquid Glass.
     pub fn liquid(&self, short: f32) -> Option<Recipe> {
-        (self.kind == Kind::Liquid).then(|| Recipe::new(short, self.light, 1.0 - f32::from(self.clear.min(100)) / 100.0).colored(self.own.then_some(self.tint)))
+        let flat = |r: Recipe| if self.shadow { r } else { r.flat() };
+        (self.kind == Kind::Liquid).then(|| flat(Recipe::new(short, self.light, 1.0 - f32::from(self.clear.min(100)) / 100.0).colored(self.own.then_some(self.tint))))
     }
 
     /// As clear as chosen (0 to 1), if it was.

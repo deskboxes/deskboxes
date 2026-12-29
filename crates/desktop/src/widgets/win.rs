@@ -284,6 +284,8 @@ impl App {
     /// The same with corners of its own.
     pub(crate) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
         let (fill, line) = super::card(look.light);
+        // (On Liquid Glass as much of a card as keeps it glass.)
+        let fill = if look.ground.liquid().is_some() { Color { a: if look.light { 0.26 } else { 0.085 }, ..fill } } else { fill };
         r::fill_round(dc, super::rf(at), rad, fill)?;
         if hot > 0.0 {
             r::fill_round(dc, super::rf(at), rad, alpha(subtle(look.light), hot))?;

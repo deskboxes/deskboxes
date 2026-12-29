@@ -285,7 +285,15 @@ impl App {
 
     pub fn box_is_light(&self, b: &BoxModel) -> bool {
         let (tone, tint, _) = self.box_layers(b, self.box_blend(b));
-        ink(self.box_surface(b, tone, tint)).r == 0.0
+        self.dark_on(b, self.box_surface(b, tone, tint))
+    }
+
+    /// Whether a box as bright as `surface` has dark letters.
+    fn dark_on(&self, b: &BoxModel, surface: Color) -> bool {
+        match self.box_made(b) {
+            Some(m) if m.kind == r::Kind::Liquid && !self.glass_plain => crate::liquid::dark_letters(&m, surface),
+            _ => ink(surface).r == 0.0,
+        }
     }
 
     /// Explorer's desktop colors (white text with a shadow, translucent white selection).
@@ -1884,7 +1892,8 @@ impl App {
             (Some(m), Some((from, left))) => mix(self.box_surface(b, tone, tint), self.material_color(r::Material { clear: m.clear, ..r::Material::new(m.kind, self.light, from) }, Self::title_spot(b)), left),
             _ => self.box_surface(b, tone, tint),
         };
-        let light = ink(surface).r == 0.0;
+        let light = self.dark_on(b, surface);
+        let liquid = made.is_some_and(|m| m.kind == r::Kind::Liquid);
         // White letters have a shadow, as on the desktop, wherever one can be seen: not on plain dark Mica.
         let shaded = !light && (self.box_is_clear(b) || crate::appearance::luminance(surface) > 0.03);
         // A soft copy aligned to the monitor replaces the normal material as the
@@ -1977,6 +1986,8 @@ impl App {
         let own = |c: bool| if c { 1.0 } else { 0.0 };
         let own = was.map_or(own(shown_c.is_some()), |(from, left)| own(shown_c.is_some()) * (1.0 - left) + own(from.is_some()) * left);
         let layer = if light { rgba(255, 255, 255, 0.50 * bk * (1.0 - own)) } else { rgba(255, 255, 255, 0.036 * bk * (1.0 - own)) };
+        // (Liquid Glass is one sheet.)
+        let layer = if liquid { Color { a: 0.0, ..layer } } else { layer };
         // (Tabs with a line under them are on the page, as WinUI's.)
         let flat = line_tabs && n > 1;
         let card_edge = if light { rgba(0, 0, 0, 0.059 * bk) } else { rgba(0, 0, 0, 0.16 * bk) };
@@ -2028,6 +2039,7 @@ impl App {
         }
         // (A pill stands out a little more than a page does.)
         let pill = if light { rgba(255, 255, 255, (0.70 - 0.6 * own * (1.0 - (surface.r * 0.3 + surface.g * 0.59 + surface.b * 0.11))) * bk) } else { rgba(255, 255, 255, 0.075 * bk) };
+        let pill = if liquid { rgba(255, 255, 255, if light { 0.38 } else { 0.16 } * bk) } else { pill };
         let open_fill = Color { a: pill.a + (layer.a - pill.a) * joined, ..pill };
         let softened = |c: Color| Color { a: c.a, ..mix(c, ink(header), 1.0 - bk) };
         // A tab has its box's color, or one of its own (Tab accent), also while another is open: then half
@@ -2065,6 +2077,8 @@ impl App {
         let faint = rgba(0x75, 0x75, 0x75, 0.40 * bk);
         let border = match look.outline.as_str() {
             "none" => None,
+            // (Liquid Glass has an edge.)
+            "" if liquid => None,
             "accent" => {
                 let (ar, ag, ab) = accent();
                 Some(rgba(ar, ag, ab, 0.9 * bk))
@@ -2090,6 +2104,9 @@ impl App {
         let lettering = |fg: Color, bg: Color, floor| {
             if light_titles {
                 Color { a: fg.a, ..crate::iconfx::blend_text(bg, fade) }
+            } else if liquid {
+                // (Light or dark is settled; on glass this clear no gray between them would read better.)
+                fg
             } else {
                 readable(fg, bg, floor)
             }

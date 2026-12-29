@@ -54,6 +54,17 @@ pub fn made_of(surface: Surface, light: bool, own: Option<(u8, u8, u8)>, clear: 
     Some(Material::new(kind, light, own).cleared(clear))
 }
 
+/// Whether letters on `m` are dark, where it is as bright as `on`. The theme's, as long as they can be
+/// read: pieces side by side on one wallpaper have the same.
+pub fn dark_letters(m: &Material, on: r::Color) -> bool {
+    crate::widgets::gfx::lum(on) > if m.light { 0.42 } else { 0.74 }
+}
+
+/// How much of a soft shadow light letters need on glass as bright as `on`.
+pub fn letter_shade(on: r::Color) -> f32 {
+    ((crate::widgets::gfx::lum(on) - 0.3) / 0.35).clamp(0.0, 1.0) * 0.75
+}
+
 impl App {
     /// How much smaller than on the screen the wallpaper may be for the Liquid Glass this screen has: a
     /// clear one shows every pixel of it, one that blurs needs no more than every other. None: there is none.

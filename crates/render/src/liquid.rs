@@ -160,6 +160,11 @@ impl Recipe {
         self
     }
 
+    /// Without the shadow it throws.
+    pub fn flat(self) -> Recipe {
+        Recipe { shadow: (0.0, self.shadow.1), ..self }
+    }
+
     /// The color it has over `c`, wherever nothing is bent.
     pub fn tone(&self, c: Color) -> Color {
         let clamp = |v: [f32; 3]| v.map(|v| v.clamp(0.0, 1.0));

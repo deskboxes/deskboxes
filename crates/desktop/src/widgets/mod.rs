@@ -78,11 +78,21 @@ pub enum Bg {
 pub enum Ground {
     /// Glass of the user's own: `tint` over what is behind it, as `opacity` and `blur` say.
     Glass,
-    /// Mica or Acrylic. (`tint` is about the color it has here, `opacity` 1.)
+    /// Mica, Acrylic or Liquid Glass. (`tint` is about the color it has here, `opacity` 1.)
     Made(r::Material),
     /// In a sidebar that is Mica or Acrylic: a card on it, as Windows does not put one material on
     /// another.
     Card,
+}
+
+impl Ground {
+    /// Liquid Glass, if it is that.
+    pub fn liquid(&self) -> Option<r::Material> {
+        match self {
+            Ground::Made(m) if m.kind == r::Kind::Liquid => Some(*m),
+            _ => None,
+        }
+    }
 }
 
 /// A widget's colors on what it sits on.
@@ -111,6 +121,8 @@ pub struct Look {
     pub red: Color,
     /// The icon beside its name (None: as its text).
     pub icon: Option<Color>,
+    /// How much of a soft shadow its letters have (light ones on bright Liquid Glass).
+    pub shade: f32,
 }
 
 impl Look {
@@ -124,7 +136,7 @@ impl Look {
 /// that is no color of Windows', so the paler shades are made of it.
 pub(crate) fn controls_look(light: bool, bg: Color, fg: Color, accent: Color, on_accent: Color, own: bool) -> Look {
     let [a, b, c] = if own { [fg, Color { a: 0.77 * fg.a, ..fg }, Color { a: 0.55 * fg.a, ..fg }] } else { win::text_colors(light) };
-    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None }
+    Look { bg: Bg::Glass, ground: Ground::Card, tint: bg, panel: None, opacity: 1.0, blur: 0.0, light, fg: a, fg2: b, fg3: c, line: gfx::alpha(a, 0.14), accent, on_accent, up: accent, down: accent, red: accent, icon: None, shade: 0.0 }
 }
 
 /// A color scheme's text, lines and accent on a look (the widget sidebar's scheme).
@@ -330,6 +342,8 @@ pub struct WidState {
     /// Texts that did not fit, whole, and where they are in their widget; and the widget being drawn now.
     cut: RefCell<HashMap<u32, Vec<(Rect, String)>>>,
     cut_in: std::cell::Cell<Option<(u32, windows_numerics::Matrix3x2)>>,
+    /// `Look::shade` of the widget being drawn.
+    shade: std::cell::Cell<f32>,
     /// Widgets fading out, as they were, since when.
     pub(crate) gone: Vec<(Widget, Instant)>,
     /// Where the tasks of a list were (by their text) before some came or went.
@@ -749,6 +763,8 @@ impl App {
         } else if opacity < 0.35 {
             // (Glass this clear is as bright as what is behind it, whatever the theme.)
             ink(surface(black)).r == 0.0
+        } else if let Some(m) = ground.liquid() {
+            crate::liquid::dark_letters(&m, tint)
         } else if own {
             gfx::lum(tint) > 0.6
         } else {
@@ -758,6 +774,7 @@ impl App {
         let acc = rgba(ar, ag, ab, 1.0);
         let on_accent = if gfx::lum(acc) > if light { 0.6 } else { 0.4 } { black } else { white };
         let (up, down) = status_colors(light);
+        let shade = if ground.liquid().is_some() && !light { crate::liquid::letter_shade(tint) } else { 0.0 };
         let mut lk = if light {
             Look {
                 bg,
@@ -777,6 +794,7 @@ impl App {
                 down,
                 red: down,
                 icon: None,
+                shade,
             }
         } else {
             Look {
@@ -797,6 +815,7 @@ impl App {
                 down,
                 red: down,
                 icon: None,
+                shade,
             }
         };
         // Shared or individually tinted glass can land on either a light or a dark
@@ -911,7 +930,7 @@ impl App {
             Bg::Glass => (own_surface(w), gfx::hex(w.opt("color")).map(|c| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8).into()), own_clear(w)),
             Bg::None => return Ground::Glass,
         };
-        crate::liquid::made_of(surface, self.light, color, clear).map_or(Ground::Glass, Ground::Made)
+        crate::liquid::made_of(surface, self.light, color, clear).map_or(Ground::Glass, |m| Ground::Made(r::Material { shadow: on(w, "shadow", true), ..m }))
     }
 
     /// This screen's widgets, those of its pages beside too.
@@ -1129,6 +1148,7 @@ impl App {
         let look = self.look(w);
         let hov = self.hover_alpha(w.id);
         self.set_font(w.opt("font"));
+        self.wid.shade.set(look.shade);
         let shadow = on(w, "shadow", true);
         if w.kind == "photos" && !self.widget_hidden(w) {
             return self.paint_photos(dc, w, at, &look, hov);
@@ -1150,7 +1170,8 @@ impl App {
             }
         } else {
             // (The same moving and at rest.)
-            gfx::card_shadow(dc, at, rad, if shadow && look.ground != Ground::Card { REST_SHADOW } else { 0.0 })?;
+            // (Liquid Glass has a shadow of its own.)
+            gfx::card_shadow(dc, at, rad, if shadow && look.ground != Ground::Card && look.ground.liquid().is_none() { REST_SHADOW } else { 0.0 })?;
             if let Some(paper) = notes::paper(w) {
                 let g = gfx::dog_eared(&self.gpu.factory, at, rad, notes::EAR)?;
                 gfx::fill_c(dc, &g, paper)?;
