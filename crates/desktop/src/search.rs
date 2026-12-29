@@ -931,7 +931,7 @@ impl App {
     /// The pointer is on it.
     pub fn on_title_search(&self, b: &BoxModel, p: Pt) -> bool {
         let r = self.header_search_rect(b);
-        r.w > 0.0 && r.inflate(1.0).contains(p)
+        r.w > 0.0 && self.buttons_visible(b) && r.inflate(1.0).contains(p)
     }
 
     /// The pill or its panel takes the pointer here (nothing under it does).

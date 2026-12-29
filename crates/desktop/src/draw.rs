@@ -331,6 +331,7 @@ impl App {
         self.glass_settle();
         if self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() >= self.tab_anim_len()).unwrap_or(false) {
             self.tab_anim = None;
+            self.tab_departing.clear();
         }
         let cells = self.cells_in_view();
         self.upload_in_view(&cells);
@@ -1887,8 +1888,10 @@ impl App {
         let shown_c = App::box_color(b);
         // Another tab just opened with its own color: the background crossfades.
         let mut was = None;
+        let switching = self.tab_anim.filter(|(id, _)| *id == b.id);
+        let glass_t = switching.filter(|_| self.glass_tabs(b)).map_or(1.0, |(_, t0)| crate::glasstabs::progress(t0.elapsed().as_secs_f32()));
         if let Some((_, from, t0)) = self.tab_color_from.filter(|(id, _, _)| *id == b.id) {
-            let t = ease_out(t0.elapsed().as_secs_f32() / crate::app::TAB_COLOR_S);
+            let t = if self.glass_tabs(b) { glass_t } else { ease_out(t0.elapsed().as_secs_f32() / crate::app::TAB_COLOR_S) };
             if t < 1.0 {
                 was = Some((from.map(|c| (c.r, c.g, c.b)), 1.0 - t));
                 let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
@@ -2135,8 +2138,7 @@ impl App {
         // Header: one title, or tabs, and + (add a tab) while the pointer is on the title.
         let editing = self.box_edit.as_ref().filter(|e| e.id == b.id).map(|e| e.tab);
         let hov = self.hover_hdr.filter(|h| h.0 == b.id && matches!(self.drag, Drag::None));
-        // The title's buttons fade in as its tabs make room for them.
-        let bt = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b)) * (1.0 - self.box_field_out(b.id));
+        let bt = self.button_alpha(b) * (1.0 - self.box_field_out(b.id));
         let glyph_color = |opacity| lettering(Color { a: title_c.a * opacity, ..title_c }, header, 4.5);
         let button = |opacity| {
             let c = glyph_color(opacity);
@@ -2149,7 +2151,7 @@ impl App {
         let tab_accent = softened(rgba(ar, ag, ab, 1.0));
         let hover_fill = if light { rgba(0, 0, 0, 0.039) } else { rgba(255, 255, 255, 0.059) };
         // The line under the open tab grows out to its width there, as WinUI's does.
-        let grown = self.tab_anim.filter(|(id, _)| *id == b.id).map_or(1.0, |(_, t0)| ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S));
+        let grown = if glass_tabs { crate::glasstabs::content_alpha(glass_t) } else { switching.map_or(1.0, |(_, t0)| ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S)) };
         let mid = self.title_mid(b);
         let clear = self.box_is_clear(b) && look.title_bar != TitleBarStyle::Solid;
         let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);
@@ -2163,12 +2165,30 @@ impl App {
         };
         let lifted = matches!(self.drag, Drag::None) || matches!(self.drag, Drag::Tab { cur, .. } if self.tab_in_title(b, cur));
         // On glass: the channel, and the pill of the open one. (While its name is typed, the field is that.)
-        let pill = if glass_tabs { self.glass_pill(b, &hl.tabs) } else { None };
+        let pill = if glass_tabs { self.glass_pill(b, &hl.tabs, glass_t) } else { None };
+        let selected = |i| if i == b.active_tab { glass_t } else if i == self.tab_from { 1.0 - glass_t } else { 0.0 };
+        // Color belongs to a tab, even as the clear selection glides over it.
+        // A page already carries its own color until the box rolls up.
+        let glass_color = |i: usize| {
+            let page = b.background(i);
+            let accent = b.tabs[i].color;
+            let k = selected(i);
+            let Some(c) = accent.or(page) else { return accented.map(|c| Color { a: c.a * k, ..c }) };
+            let shown = if accent.is_some() && accent != page { 1.0 } else { shut };
+            let a = 0.50 * bk * (1.0 - k) + (0.18 + 0.67 * bk) * shown * k;
+            Some(Color { a, ..softened(rgba(c.r, c.g, c.b, 1.0)) })
+        };
         if pill.is_some() {
             self.glass_channel(dc, b, light, bk)?;
+            for (i, tr) in hl.tabs.iter().enumerate() {
+                if let Some(c) = glass_color(i).filter(|c| c.a > 0.0 && editing != Some(i) && tr.w > 4.0) {
+                    let at = Rect::new(tr.x + 1.0, tr.y, tr.w - 2.0, tr.h);
+                    r::fill_round(dc, rf(at), at.h / 2.0, c)?;
+                }
+            }
         }
         if let Some(at) = pill.filter(|_| editing != Some(b.active_tab)) {
-            self.glass_rest(dc, at, light, open_color, bk)?;
+            self.glass_rest(dc, at, light, bk)?;
         }
         for (i, tab) in b.tabs.iter().enumerate() {
             let Some(tr) = hl.tabs.get(i).copied() else { continue };
@@ -2176,7 +2196,7 @@ impl App {
                 continue;
             }
             let active = i == b.active_tab || n == 1;
-            let tc = tab_color(i);
+            let tc = if glass_tabs { glass_color(i).filter(|c| c.a > 0.0) } else { tab_color(i) };
             let hovered = pointed == Some(i);
             let hf = if hovered { ease_out(self.hdr_hover_t0.elapsed().as_secs_f32() / crate::app::HOVER_FADE_S) } else { 0.0 };
             let dragged = held.is_some_and(|h| h.0 == i);
@@ -2184,11 +2204,12 @@ impl App {
             let mut tab_bg = if filled { mix(if page { surface } else { header }, open_fill, open_fill.a) } else { header };
             if glass_tabs {
                 tab_bg = mix(tab_bg, rgba(0, 0, 0, 1.0), crate::glasstabs::channel_alpha(light) * bk);
-                if active {
-                    tab_bg = mix(tab_bg, rgba(255, 255, 255, 1.0), if light { 0.71 } else { 0.19 } * bk);
+                if let Some(c) = tc {
+                    tab_bg = mix(tab_bg, c, c.a);
                 }
+                tab_bg = mix(tab_bg, rgba(255, 255, 255, 1.0), if light { 0.71 } else { 0.19 } * bk * selected(i));
             }
-            if let Some(c) = open_color.filter(|_| filled || (glass_tabs && active)) {
+            if let Some(c) = open_color.filter(|_| filled) {
                 tab_bg = mix(tab_bg, c, c.a);
             }
             // (Down to the page: a pixel left out there was a line under it. Two colors beside each other: a
@@ -2199,7 +2220,7 @@ impl App {
                 gfx::tab_beside(fac, at, shape_top, shape_bottom, open_tab.map(|t| (t, shape_top, shape_bottom, foot)))
             };
             let apart = if tc.is_some() { 1.0 } else { 0.0 };
-            if let Some(c) = tc.filter(|_| !active && !line_tabs && tr.w > 4.0) {
+            if let Some(c) = tc.filter(|_| !active && !line_tabs && !glass_tabs && tr.w > 4.0) {
                 let c = Color { a: 0.50 * bk, ..c };
                 gfx::fill_c(dc, &shape(apart)?, c)?;
                 tab_bg = mix(tab_bg, c, c.a);
@@ -2208,11 +2229,10 @@ impl App {
             let floor = if n > 1 { 3.4 } else { 4.5 };
             // Windows' two shades of text: the open tab (and every one with a line) the full one.
             let dim = if light_titles { 0.84 } else if glass_tabs { if light { 0.74 } else { 0.80 } } else if light { 0.62 } else { 0.77 };
-            let shade = if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
+            let shade = if glass_tabs { dim + (1.0 - dim) * selected(i) } else if n == 1 || (active && !line_tabs) { 1.0 } else if line_tabs { 1.0 - (1.0 - dim) * hf } else { dim };
             let faded = Color { a: preferred.a * shade, ..preferred };
             // A pale accent can put a dark label on an otherwise dark sheet.
-            let colored = if active { open_color.is_some() } else { tc.is_some() };
-            let mut c = if glass_tabs && colored {
+            let mut c = if glass_tabs && tc.is_some() {
                 readable(faded, tab_bg, floor)
             } else {
                 lettering(if n > 1 { crate::appearance::stronger(faded, tab_bg, floor) } else { faded }, tab_bg, floor)
@@ -2238,7 +2258,8 @@ impl App {
                 let y = edge_y - if header_of(b) < 36.0 { 5.0 } else { 7.0 };
                 r::fill_round(dc, rf(Rect::new(tr.x + (tr.w - w) / 2.0, y, w, 3.0)), 1.5, readable(lc, tab_bg, 3.0))?;
             }
-            let tf = if active { &title_tf_bold } else { &title_tf };
+            let bold = if glass_tabs { selected(i) >= 0.5 } else { active };
+            let tf = if bold { &title_tf_bold } else { &title_tf };
             let center = n > 1 || look.align != "left";
             // A folder box's tab in a subfolder says which.
             let mut title = self.tab_label(b, i);
@@ -2399,7 +2420,7 @@ impl App {
         r::push_clip(dc, rf(vis));
         let a = grown * fade;
         let shadow = shaded || self.light_letters(b);
-        r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a))?;
+        r::translated(dc, dx, 0.0, || self.paint_box_icons(dc, b, vis.offset(-dx, 0.0), dy, &m, &th, shadow, a, crate::glasstabs::content_alpha(1.0 - glass_t) * fade))?;
         r::pop_clip(dc);
         let narrow = rect.w < b.rect.w - 0.5;
         if m.view == deskboxes_core::model::View::Details {
@@ -2436,7 +2457,7 @@ impl App {
 
     /// A box's icons (and A–Z dividers) in `vis`, `dy` below where the box is laid out.
     #[allow(clippy::too_many_arguments)]
-    fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, shadow: bool, a: f32) -> r::R<()> {
+    fn paint_box_icons(&self, dc: &Dc, b: &BoxModel, vis: Rect, dy: f32, m: &crate::views::Metrics, th: &Theme, shadow: bool, a: f32, leaving: f32) -> r::R<()> {
         let m = *m;
         self.paint_az_dividers(dc, b, vis, dy, th.text, shadow, a)?;
         let fx = self.box_icon_fx(b);
@@ -2447,6 +2468,12 @@ impl App {
         } else {
             b.style.opacity < 0.3
         };
+        // The departing icons no longer belong to the hit-tested list.
+        if leaving > 0.0 {
+            for (k, cell, alpha) in &self.tab_departing {
+                self.paint_item_now(dc, k, cell.offset(0.0, dy), th, shadow, on_wall, leaving * alpha, fx, &m)?;
+            }
+        }
         for (k, cell, alpha) in self.search_departing(b) {
             self.paint_item(dc, k, cell.offset(0.0, dy), th, shadow, on_wall, a * alpha, fx, &m)?;
         }
@@ -2524,7 +2551,7 @@ impl App {
         let look = crate::widgets::Look { glass, ..look };
         // (Among tabs of glass it is the pill of its own.)
         if self.box_by_id(be.id).is_some_and(|b| self.glass_tabs(b)) {
-            self.glass_rest(dc, field, light, None, 1.0)?;
+            self.glass_rest(dc, field, light, 1.0)?;
         } else {
             self.win_text_box(dc, field, if glass { field.h / 2.0 } else { 4.0 }, 0.0, true, false, crate::widgets::win::BoxLine::Usual(1.0), &look)?;
         }

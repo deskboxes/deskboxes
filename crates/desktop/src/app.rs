@@ -1128,10 +1128,12 @@ pub struct App {
     pub glide_at: FastMap<ItemKey, Pt>,
     /// Icons placed by the user's own drop: no glide (they go exactly where dropped).
     pub no_glide: FastSet<ItemKey>,
-    /// A tab just opened: (box, the active tab's rect before, when).
+    /// A tab just opened (box, start of the transition).
     pub tab_anim: Option<(u32, Instant)>,
     /// The tab that was open before (`glasstabs.rs`).
     pub tab_from: usize,
+    /// Visible icons of the outgoing tab, in the box's layout coordinates.
+    pub tab_departing: Vec<(ItemKey, Rect, f32)>,
     pub pressed: Option<crate::glasstabs::Press>,
     /// The settings before and after the last change of the desktop style, for its step in the undo history.
     pub style_steps: Option<(Box<Settings>, Box<Settings>)>,
@@ -2100,6 +2102,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         no_glide: Default::default(),
         tab_anim: None,
         tab_from: 0,
+        tab_departing: Vec::new(),
         pressed: None,
         style_steps: None,
         anim_roll: false,
@@ -3700,7 +3703,7 @@ impl App {
     /// The title button under `p` (shown while the pointer is on that title, or always when kept): 0 roll, 1 menu.
     pub fn title_btn_at(&self, p: Pt) -> Option<(u32, u8)> {
         let (b, _) = self.box_at(p, 1.0, None)?;
-        if self.box_searched(b.id) {
+        if self.box_searched(b.id) || !self.buttons_visible(b) {
             return None;
         }
         if self.hover_hdr.is_some_and(|h| h.0 == b.id) || self.hdr_kept(b) > 0.5 {
@@ -4204,6 +4207,7 @@ impl App {
         let n = b.tabs.len();
         let lead = if b.is_folder() { 28.0 } else { 0.0 };
         let k = self.hdr_room(b.id).max(self.hdr_kept(b));
+        let k = if self.glass_tabs(b) { crate::glasstabs::button_room(k) } else { k };
         let side = title_btn(b).1;
         let right = r.right() - side;
         let btns = if k > 0.0 { (right - self.header_buttons_x(b) + side).max(0.0) * k } else { 0.0 };
@@ -4386,6 +4390,15 @@ impl App {
         }
     }
 
+    pub fn button_alpha(&self, b: &BoxModel) -> f32 {
+        let k = if matches!(self.drag, Drag::None) { self.hdr_room(b.id) } else { 0.0 }.max(self.hdr_kept(b));
+        if self.glass_tabs(b) { crate::glasstabs::button_alpha(k) } else { k }
+    }
+
+    pub fn buttons_visible(&self, b: &BoxModel) -> bool {
+        !self.glass_tabs(b) || self.button_alpha(b) > 0.01
+    }
+
     /// How far a title's tabs have made room for its buttons (0..1, eased).
     pub fn hdr_room(&self, id: u32) -> f32 {
         match self.hdr_rooms.get(&id) {
@@ -4449,20 +4462,32 @@ impl App {
 
     /// Show another tab (not an undo step).
     pub fn set_active_tab(&mut self, id: u32, t: usize) {
-        if let Some(b) = self.layout.boxes.iter_mut().find(|b| b.id == id) {
-            if b.active_tab != t && t < b.tabs.len() {
-                let before = b.background(b.active_tab);
-                let after = b.background(t);
-                if before != after {
-                    self.tab_color_from = Some((id, before, Instant::now()));
-                }
-                self.tab_from = b.active_tab;
-                b.active_tab = t;
-                self.tab_anim = crate::pages::windows_animates().then(|| (id, Instant::now()));
-                self.scroll.remove(&id);
-                self.layout_changed();
-            }
+        let Some(index) = self.layout.boxes.iter().position(|b| b.id == id) else { return };
+        let b = &self.layout.boxes[index];
+        if b.active_tab == t || t >= b.tabs.len() {
+            return;
         }
+        let animate = crate::pages::windows_animates();
+        let glass = self.glass_tabs(b);
+        let before = b.background(b.active_tab);
+        let after = b.background(t);
+        let reverse = self.tab_anim.filter(|(owner, _)| glass && *owner == id && self.tab_from == t);
+        // Keep only the visible cells, before the tab and its scroll position change.
+        self.tab_departing = if animate && glass {
+            self.box_cells_in(b, b.rect.y, b.rect.bottom()).into_iter().map(|(_, key, cell)| {
+                let (cell, alpha) = self.search_cell(b, &key, self.box_glided(b, &key, cell));
+                (key, cell, alpha)
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        let now = crate::glasstabs::start(Instant::now(), reverse.map(|(_, t0)| t0));
+        self.tab_color_from = (animate && before != after).then_some((id, before, now));
+        self.tab_from = b.active_tab;
+        self.layout.boxes[index].active_tab = t;
+        self.tab_anim = animate.then_some((id, now));
+        self.scroll.remove(&id);
+        self.layout_changed();
     }
 
     fn hdr_check(&mut self) {
@@ -4725,7 +4750,8 @@ impl App {
                 }
                 // (Something dragged over the title: no buttons there, its tabs fill it.)
                 let dragging = self.drop_at.is_some() || self.own_drag.is_some() || matches!(self.drag, Drag::Items { .. });
-                if !searched && hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
+                let buttons = self.buttons_visible(b);
+                if buttons && !searched && hl.add.inflate(2.0).contains(p) && !lk.tabs && !(dragging && b.tabs.len() > 1) {
                     return Hit::Header { id: b.id, tab: None, add: true };
                 }
                 if (self.hover_hdr.map(|h| h.0 == b.id).unwrap_or(false) || self.hdr_kept(b) > 0.5) && self.on_title_search(b, p) {

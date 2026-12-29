@@ -28,9 +28,34 @@ fn smooth(from: f32, to: f32, t: f32) -> f32 {
     k * k * (3.0 - 2.0 * k)
 }
 
-/// The pill at `t` (0 to 1) of its way from `a` to `b`: it starts and arrives softly.
-fn on_its_way(a: Rect, b: Rect, t: f32) -> Rect {
-    let e = smooth(0.0, 1.0, t.clamp(0.0, 1.0).powf(0.72));
+/// One clock for the selection, the tints and the icons. Reversing the
+/// clock at any point keeps all three where they were on the last frame.
+pub fn progress(elapsed: f32) -> f32 {
+    smooth(0.0, GLIDE_S, elapsed)
+}
+
+pub fn start(now: Instant, reversing: Option<Instant>) -> Instant {
+    let elapsed = reversing.map_or(GLIDE_S, |then| now.duration_since(then).as_secs_f32());
+    now - Duration::from_secs_f32((GLIDE_S - elapsed).max(0.0))
+}
+
+/// Keep the names legible until the middle of the switch. The two sets
+/// of labels only overlap briefly as one gives way to the other.
+pub fn content_alpha(t: f32) -> f32 {
+    smooth(0.39, 0.86, t)
+}
+
+/// Make room before showing the buttons. Otherwise Add slides through
+/// Search as the strip expands to fill the rolled-up box.
+pub fn button_room(k: f32) -> f32 {
+    smooth(0.0, 0.62, k)
+}
+
+pub fn button_alpha(k: f32) -> f32 {
+    smooth(0.62, 1.0, k)
+}
+
+fn on_its_way(a: Rect, b: Rect, e: f32) -> Rect {
     Rect::new(a.x + (b.x - a.x) * e, b.y, a.w + (b.w - a.w) * e, b.h)
 }
 
@@ -153,10 +178,9 @@ impl App {
     }
 
     /// Where the pill of `b` is among its `tabs`.
-    pub fn glass_pill(&self, b: &BoxModel, tabs: &[Rect]) -> Option<Rect> {
+    pub fn glass_pill(&self, b: &BoxModel, tabs: &[Rect], t: f32) -> Option<Rect> {
         let to = *tabs.get(b.active_tab)?;
-        let way = self.tab_anim.filter(|(id, _)| *id == b.id).and_then(|(_, t0)| Some((*tabs.get(self.tab_from)?, t0.elapsed().as_secs_f32() / GLIDE_S)));
-        Some(way.map_or(to, |(from, t)| on_its_way(from, to, t)))
+        Some(tabs.get(self.tab_from).map_or(to, |&from| on_its_way(from, to, t)))
     }
 
     /// The channel the tabs of `b` are in.
@@ -171,10 +195,9 @@ impl App {
         r::fill_round(dc, rf(at), at.h / 2.0, rgba(0, 0, 0, channel_alpha(light) * much))
     }
 
-    /// The pill of the open tab, in the color of the tab if it has one.
-    pub fn glass_rest(&self, dc: &Dc, at: Rect, light: bool, own: Option<Color>, much: f32) -> r::R<()> {
-        raised(dc, at, light, much)?;
-        own.map_or(Ok(()), |c| r::fill_round(dc, rf(at), at.h / 2.0, Color { a: c.a * much, ..c }))
+    /// The clear selection above the tabs' own colors.
+    pub fn glass_rest(&self, dc: &Dc, at: Rect, light: bool, much: f32) -> r::R<()> {
+        raised(dc, at, light, much)
     }
 }
 
@@ -187,23 +210,17 @@ pub fn line(light: bool, much: f32) -> Color {
     if light { rgba(0, 0, 0, 0.12 * much) } else { rgba(255, 255, 255, 0.13 * much) }
 }
 
-/// What lies on the glass of a title, the pill and the buttons: lighter than it, with a thin bright edge. The light
-/// comes from the top left and goes out at the bottom right: there the edge is brightest.
+/// Raised controls catch the same light from above and below as the sheet.
 fn raised(dc: &Dc, at: Rect, light: bool, much: f32) -> r::R<()> {
     let (rad, white) = (at.h.min(at.w) / 2.0, |a: f32| rgba(255, 255, 255, a * much));
-    let (top, bottom, near, side, far) = if light { (0.84, 0.58, 0.88, 0.05, 0.58) } else { (0.24, 0.135, 0.34, 0.015, 0.23) };
+    let (top, bottom, rim) = if light { (0.84, 0.58, 0.36) } else { (0.24, 0.135, 0.20) };
     if light {
         // (On white only its shadow tells it from what is around it.)
         r::fill_round(dc, rf(at.inflate(0.5).offset(0.0, 0.5)), rad + 0.5, rgba(0, 0, 0, 0.05 * much))?;
     }
     let fill = Paint::linear(at.x, at.y, at.x, at.bottom(), &[(0.0, white(top)), (1.0, white(bottom))]);
     dc.fill(Shape::Round(rf(at), rad), fill)?;
-    // Across the entire diagonal, even on a wide tab. The reflection fades
-    // before it reaches the opposite corners.
-    let (mx, my) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-    let span = at.w * at.h / (at.w * at.w + at.h * at.h).max(1.0);
-    let (dx, dy) = (span * at.h, span * at.w);
-    let edge = Paint::linear(mx - dx, my - dy, mx + dx, my + dy, &[(0.0, white(near)), (0.42, white(side)), (0.58, white(side)), (1.0, white(far))]);
+    let edge = Paint::linear(at.x, at.y, at.x, at.bottom(), &[(0.0, white(rim)), (0.42, white(0.0)), (0.58, white(0.0)), (1.0, white(rim))]);
     dc.stroke(Shape::Round(rf(at.inflate(-0.375)), rad - 0.375), edge, 0.75, None)
 }
 
@@ -212,13 +229,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reversing_a_switch_keeps_the_selection_and_icons_in_place() {
+        let now = Instant::now();
+        for ms in 0..=250 {
+            let since = now - Duration::from_millis(ms);
+            let back = start(now, Some(since));
+            let (a, b) = (progress((now - since).as_secs_f32()), progress((now - back).as_secs_f32()));
+            assert!((a + b - 1.0).abs() < 0.00001);
+            assert!((content_alpha(a) - content_alpha(1.0 - b)).abs() < 0.00001);
+            assert!(content_alpha(a) + content_alpha(b) > 0.2);
+        }
+    }
+
+    #[test]
+    fn add_and_search_only_show_when_both_fit() {
+        for step in 0..=100 {
+            let k = step as f32 / 100.0;
+            assert!(button_alpha(k) == 0.0 || button_room(k) == 1.0);
+        }
+        assert_eq!((button_alpha(1.0), button_room(0.0)), (1.0, 0.0));
+    }
+
+    #[test]
     fn the_pill_glides_from_tab_to_tab() {
         let (a, b) = (Rect::new(10.0, 6.0, 60.0, 24.0), Rect::new(150.0, 6.0, 80.0, 24.0));
         assert_eq!((on_its_way(a, b, 0.0), on_its_way(a, b, 1.0)), (a, b));
         // Always on, never beyond either, never in a jump.
         let mut was = a;
         for i in 1..=100 {
-            let at = on_its_way(a, b, i as f32 / 100.0);
+            let at = on_its_way(a, b, progress(GLIDE_S * i as f32 / 100.0));
             assert!(at.x >= was.x && at.x - was.x < 6.0 && at.right() <= b.right() + 0.01, "{i}: {was:?} {at:?}");
             was = at;
         }
