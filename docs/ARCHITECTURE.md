@@ -435,6 +435,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   - Over a live one its middle is made by the compositor (`glass.rs`, up to three brushes on each other). The compositor cannot
     bend, so the edge is drawn from pictures of the desktop's window (`render/src/watch.rs`, Windows.Graphics.Capture).
     Those stay on the graphics card, one at a time, and there are none while the desktop cannot be seen.
+  - While the boxes are above other windows, a picture of those windows lies over the wallpaper's (`App::liquid_over_windows`).
   - The menus have what one brush can do (`shellhost/MenuGlass.h`): no bent edge.
   - Letters are dark or light by how bright the glass is there (`liquid::dark_letters`), with a soft halo on clear glass.
 - **Desktop style** (`core/src/deskstyle.rs`, `desktop/src/deskstyle.rs`): each of boxes, widgets, the search field and the menus is
