@@ -1712,7 +1712,11 @@ namespace dbx
             const bool accentGlass = background && opacity > 0 && g.data.GetNamedObject(L"widgets", JsonObject()).GetNamedBoolean(L"accentGlass", false);
             // Media falls back to glass when the cover's strength is zero.
             const double strength = o.GetNamedNumber(L"artstrength", 80);
-            const bool mediaAccent = progress || playback || (media && accentGlass && (opt(L"artbackdrop") == L"glass" || strength == 0));
+            // (Its clear look on Glass has no cover behind it until one is chosen.)
+            const auto toneAll = g.data.GetNamedObject(L"deskStyle", JsonObject()).GetNamedString(L"tone", L"");
+            const bool clearGlass = onGlass && (opt(L"tone") == L"clear" || (opt(L"tone").empty() && toneAll.empty()));
+            const std::wstring mode = !opt(L"artbackdrop").empty() ? std::wstring(opt(L"artbackdrop")) : clearGlass ? L"glass" : L"cover";
+            const bool mediaAccent = progress || playback || (media && accentGlass && (mode == L"glass" || strength == 0));
             auto corners = [&]() {
                 Need round(analog, NeedPick(L"wFace", Str(L"wDigital")));
                 auto r = opt(L"radius");
@@ -2083,11 +2087,10 @@ namespace dbx
                     std::wstring colorNeeds = kind == L"weather" && flag(L"sky", true) ? NeedOff(L"wSky") : L"";
                     if (media)
                     {
-                        const std::wstring mode = opt(L"artbackdrop");
                         const bool glass = mode == L"glass";
                         cover = !glass;
                         surface += Card(L"&#xEB9F;", Str(L"wMediaBackdrop"), L"", Combo(p + L"ArtBackdrop", mode,
-                                   { { L"", Str(L"wMediaBackdropBlur") }, { L"colors", Str(L"wMediaBackdropColors") }, { L"glass", Str(L"wMediaBackdropGlass") } }));
+                                   { { L"cover", Str(L"wMediaBackdropBlur") }, { L"colors", Str(L"wMediaBackdropColors") }, { L"glass", Str(L"wMediaBackdropGlass") } }));
                         {
                             Need cover(glass, NeedNot(L"wMediaBackdrop", Str(L"wMediaBackdropGlass")));
                             Need clear(opacity <= 0, NeedBelow(L"transparency"));
@@ -2095,7 +2098,7 @@ namespace dbx
                                             0, 100, 5, L"%", o.GetNamedNumber(L"artstrengthDef", 80)));
                         }
                         {
-                            Need cover(!mode.empty(), NeedPick(L"wMediaBackdrop", Str(L"wMediaBackdropBlur")));
+                            Need cover(mode != L"cover", NeedPick(L"wMediaBackdrop", Str(L"wMediaBackdropBlur")));
                             Need clear(opacity <= 0, NeedBelow(L"transparency"));
                             Need faint(strength <= 0, NeedAbove(L"wMediaArtStrength"));
                             surface += Card(L"&#xE8B9;", Str(L"wMediaArtBlur"), L"", NumSlider(p + L"ArtBlur", o.GetNamedNumber(L"artblur", 25),

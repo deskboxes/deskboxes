@@ -109,6 +109,10 @@ impl Service {
     }
 
     fn bar_color(self, percent: f64, look: &Look) -> Color {
+        // (No color on clear glass.)
+        if look.mono {
+            return look.accent;
+        }
         // (Not `look.down`: that is a color for small numbers, nearly white as a thick line.)
         if percent >= 90.0 {
             if look.light { rgba(196, 43, 28, 1.0) } else { rgba(255, 99, 88, 1.0) }
@@ -781,7 +785,7 @@ impl App {
             let alone = count == 1;
             // (One alone in the medium one needs no card, and three have no air in theirs.)
             if !bare {
-                self.win_card(dc, row, 0.0, look)?;
+                self.win_list_card(dc, row, 0.0, i == 0, look)?;
             }
             let (who, area) = row_parts(if bare { bare_row(row) } else { row }, large);
             let beside = usage.ok().and_then(|u| u.limits.iter().find(|l| large && !fits(l)));
@@ -845,7 +849,7 @@ impl App {
     fn ai_who(&self, dc: &Dc, service: Service, usage: Option<&Usage>, beside: Option<String>, now_ms: u64, at: Rect, line: bool, look: &Look) -> r::R<()> {
         let mid = at.y + at.h / 2.0;
         // (Its logo starts where the text in the other rows does.)
-        self.ai_mark(dc, service, (at.x + 9.9, mid), 9.0, look.fg)?;
+        self.ai_mark(dc, service, (at.x + 9.9, mid), 9.0, look)?;
         let (x, w) = (at.x + 28.0, at.w - 28.0);
         let name = self.widget_label(service.name());
         // (On a line: what the name leaves.)
@@ -942,32 +946,44 @@ impl App {
         let radius = 9.0;
         for (i, &service) in services.iter().enumerate() {
             let from_middle = i as f32 - (services.len() as f32 - 1.0) / 2.0;
-            self.ai_mark(dc, service, (cx + from_middle * 2.0 * (radius + 5.0), cy), radius, look.fg)?;
+            self.ai_mark(dc, service, (cx + from_middle * 2.0 * (radius + 5.0), cy), radius, look)?;
         }
         Ok(())
     }
 
     /// The service's own logo, about `2 × radius` across, around (`x`, `y`).
-    fn ai_mark(&self, dc: &Dc, service: Service, (x, y): (f32, f32), radius: f32, fg: Color) -> r::R<()> {
-        let a = fg.a.max(0.6);
+    fn ai_mark(&self, dc: &Dc, service: Service, (x, y): (f32, f32), radius: f32, look: &Look) -> r::R<()> {
+        let (a, mono) = (look.fg.a.max(0.6), look.mono);
+        let one = Color { a, ..look.fg };
         // (Each fills `2.2 × radius` with as much of its 24-square as its drawing takes: the spark
         // all of it, the cloud 3…21.)
         let f = &self.gpu.factory;
         let fill = |d, span: f32, paint: &Paint| gfx::svg_fill(dc, f, d, 24.0, (12.0, 12.0), (x, y), radius * 2.2 / span, paint);
         match service {
-            Service::Claude => fill(CLAUDE_LOGO, 24.0, &Paint::Solid(gfx::alpha(CLAUDE_CLAY, a))),
+            Service::Claude => fill(CLAUDE_LOGO, 24.0, &Paint::Solid(if mono { one } else { gfx::alpha(CLAUDE_CLAY, a) })),
             Service::Codex => {
                 let stops = [(0.0, rgba(177, 167, 255, a)), (0.5, rgba(122, 157, 255, a)), (1.0, rgba(57, 65, 255, a))];
-                fill(CODEX_CLOUD, 18.0, &Paint::linear(12.0, 3.0, 12.0, 21.0, &stops))?;
-                fill(CODEX_PROMPT, 18.0, &Paint::Solid(rgba(255, 255, 255, a)))
+                fill(CODEX_CLOUD, 18.0, &if mono { Paint::Solid(one) } else { Paint::linear(12.0, 3.0, 12.0, 21.0, &stops) })?;
+                fill(CODEX_PROMPT, 18.0, &Paint::Solid(if mono { look.on_accent } else { rgba(255, 255, 255, a) }))
             }
             Service::Antigravity => {
                 // (As many pixels as it is shown with, on whole ones: sharp at any scaling.)
                 let px = (radius * 2.2 * self.scale).round().max(8.0) as u32;
                 let mut kept = self.wid.ai_logos.borrow_mut();
-                let logo = match kept.entry(px) {
+                let logo = match kept.entry((px, mono.then_some(look.light))) {
                     Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(self.gpu.bitmap(&super::data::decode_bytes(ANTIGRAVITY_LOGO, (px, px))?)?),
+                    Entry::Vacant(e) => {
+                        let mut img = super::data::decode_bytes(ANTIGRAVITY_LOGO, (px, px))?;
+                        if mono {
+                            // (Its shape in the color of the letters.)
+                            let ink = if look.light { 0 } else { 255 };
+                            img.bgra.chunks_exact_mut(4).for_each(|p| {
+                                let c = p[3].min(ink);
+                                p[..3].fill(c);
+                            });
+                        }
+                        e.insert(self.gpu.bitmap(&img)?)
+                    }
                 };
                 let s = px as f32 / self.scale;
                 let whole = |v: f32| ((v - s / 2.0) * self.scale).round() / self.scale;
@@ -1058,7 +1074,7 @@ impl App {
         let name = self.widget_label(service.name());
         let value = if fullest.is_some() && self.win_width(name, Type::Body) > room(&value) { self.ai_percent(fullest) } else { value };
         let vw = self.win_width(&value, Type::Caption).ceil() + 2.0;
-        self.ai_mark(dc, service, (at.x + 7.7, at.y + 9.0), 7.0, look.fg)?;
+        self.ai_mark(dc, service, (at.x + 7.7, at.y + 9.0), 7.0, look)?;
         self.win_text(dc, name, Type::Body, at.x + 20.0, at.y + 9.0, 0.0, room(&value), look.fg)?;
         let usage = match usage {
             Ok(usage) => usage,

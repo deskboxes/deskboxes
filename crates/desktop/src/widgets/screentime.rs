@@ -8,7 +8,8 @@ use super::{
 };
 use crate::app::App;
 use deskboxes_core::{cal, persist, Rect, Widget};
-use deskboxes_render::{self as r, Dc};
+use super::gfx::{alpha, Face};
+use deskboxes_render::{self as r, rgba, Dc};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -83,6 +84,25 @@ fn elapsed(from: Sample, to: Sample) -> [(i64, u64); 2] {
 struct AppTotal {
     name: String,
     millis: u64,
+    /// Its icon (only of those that are shown).
+    #[serde(skip)]
+    app: Option<Shown>,
+}
+
+/// (Two are the same as long as the names and times are.)
+#[derive(Clone)]
+struct Shown(Arc<super::clip::AppInfo>);
+
+impl PartialEq for Shown {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Shown")
+    }
 }
 
 type Apps = BTreeMap<String, AppTotal>;
@@ -93,6 +113,8 @@ pub(crate) struct Snapshot {
     today: u64,
     top: Vec<AppTotal>,
     days: [u64; 7],
+    /// Of each of those days: today's first three apps, and all others.
+    parts: [[u64; 4]; 7],
     message: Option<&'static str>,
 }
 
@@ -103,6 +125,7 @@ pub(super) struct State {
     // The old worker writes its final tally before a restarted worker reads the file again.
     writer: Option<Arc<Mutex<()>>>,
     snapshot: Option<Snapshot>,
+    icons: std::cell::RefCell<std::collections::HashMap<String, r::Bitmap>>,
 }
 
 impl State {
@@ -164,15 +187,23 @@ fn as_shown(ms: u64) -> u64 {
     ms / unit * unit
 }
 
-fn snapshot(history: &History, today: i64, message: Option<&'static str>) -> Snapshot {
+fn snapshot(history: &History, today: i64, message: Option<&'static str>, icons: bool) -> Snapshot {
     let days = std::array::from_fn(|i| {
         as_shown(history.get(&date(today - 6 + i as i64)).map_or(0, |apps| apps.values().fold(0u64, |sum, a| sum.saturating_add(a.millis))))
     });
-    let mut top: Vec<_> = history.get(&date(today)).into_iter().flat_map(|apps| apps.values().cloned()).collect();
-    top.sort_by(|a, b| b.millis.cmp(&a.millis).then_with(|| a.name.cmp(&b.name)));
+    let mut top: Vec<_> = history.get(&date(today)).into_iter().flatten().map(|(path, a)| (path, a.clone())).collect();
+    top.sort_by(|(_, a), (_, b)| b.millis.cmp(&a.millis).then_with(|| a.name.cmp(&b.name)));
     top.truncate(8);
-    top.iter_mut().for_each(|a| a.millis = as_shown(a.millis));
-    Snapshot { today: days[6], top, days, message }
+    let parts = std::array::from_fn(|i| {
+        let mut of = [0; 4];
+        for (path, a) in history.get(&date(today - 6 + i as i64)).into_iter().flatten() {
+            let k = top.iter().take(3).position(|t| t.0 == path).unwrap_or(3);
+            of[k] = as_shown(a.millis).saturating_add(of[k]);
+        }
+        of
+    });
+    let top = top.into_iter().map(|(path, a)| AppTotal { millis: as_shown(a.millis), app: icons.then(|| Shown(super::clip::app_info_at(path, Some(&a.name), 48))), name: a.name }).collect();
+    Snapshot { today: days[6], top, days, parts, message }
 }
 
 pub(super) fn process_path(pid: u32) -> Option<String> {
@@ -290,6 +321,8 @@ impl Drop for SessionWindow {
 }
 
 fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
+    // (For the icons of the apps.)
+    let _com = deskboxes_shell::com_mta();
     let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
     if hook.is_invalid() {
         post_widget(Got::Screentime(gen, Snapshot { message: Some("wScreenUnavailable"), ..Snapshot::default() }));
@@ -309,7 +342,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
     prune(&mut history, previous.day);
     let mut dirty = before != history.len();
     let mut message = None;
-    post_widget(Got::Screentime(gen, snapshot(&history, previous.day, message)));
+    post_widget(Got::Screentime(gen, snapshot(&history, previous.day, message, true)));
     let (mut shown, mut saved) = (Instant::now(), Instant::now());
     let mut msg = MSG::default();
 
@@ -329,7 +362,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
             if let Some((path, name)) = &previous_app {
                 for (day, millis) in elapsed(previous, sample).into_iter().filter(|(_, millis)| *millis != 0) {
                     let total =
-                        history.entry(date(day)).or_default().entry(path.clone()).or_insert_with(|| AppTotal { name: name.clone(), millis: 0 });
+                        history.entry(date(day)).or_default().entry(path.clone()).or_insert_with(|| AppTotal { name: name.clone(), millis: 0, app: None });
                     total.millis = total.millis.saturating_add(millis);
                     dirty = true;
                 }
@@ -359,7 +392,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
             saved = Instant::now();
         }
         if shown.elapsed() >= Duration::from_secs(2) {
-            post_widget(Got::Screentime(gen, snapshot(&history, sample.day, message)));
+            post_widget(Got::Screentime(gen, snapshot(&history, sample.day, message, true)));
             shown = Instant::now();
         }
     }
@@ -395,9 +428,36 @@ fn duration(ms: u64) -> String {
     }
 }
 
+/// The same where there is little room: "1 h 58 m".
+fn brief(ms: u64) -> String {
+    match ms / 60_000 {
+        0 => format!("{} s", ms / 1000),
+        m @ 1..=59 => format!("{m} m"),
+        m if m % 60 == 0 => format!("{} h", m / 60),
+        m => format!("{} h {} m", m / 60, m % 60),
+    }
+}
+
+/// The color of the app in place `i` of today's (3: all others).
+fn app_color(i: usize, look: &Look) -> r::Color {
+    use super::glass::{color, BLUE, ORANGE, TEAL};
+    if look.mono {
+        return alpha(look.fg, [0.95, 0.68, 0.46, 0.26][i] * look.fg.a);
+    }
+    match i {
+        0 => color(BLUE, look.light),
+        1 => color(TEAL, look.light),
+        2 => color(ORANGE, look.light),
+        _ => alpha(look.fg, 0.26 * look.fg.a),
+    }
+}
+
 impl App {
     pub(super) fn paint_screentime(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let (small, medium) = (size_of(w) == "s", size_of(w) == "m");
+        if let Some(s) = self.wid.screentime.snapshot.as_ref().filter(|s| look.glass && s.message != Some("wScreenUnavailable")) {
+            return self.glass_screentime(dc, w, rc, s, look);
+        }
         // (The week beside today's time on the medium one, with its name in the header.)
         let half = rc.w / 2.0 + 8.0;
         self.win_header(dc, &icons::CLOCK, self.widget_label("wScreentime"), if medium { half - 8.0 } else { rc.w - EDGE }, look)?;
@@ -469,6 +529,127 @@ impl App {
         Ok(())
     }
 
+    /// On glass: the day's time, large and thin, the week's days as bars of the apps used most, and those with their
+    /// icons on a lighter strip, at the right (medium) or at the foot (large).
+    fn glass_screentime(&self, dc: &Dc, w: &Widget, rc: Rect, s: &Snapshot, look: &Look) -> r::R<()> {
+        let size = size_of(w);
+        let strip = match size {
+            "s" => None,
+            "m" => Some(Rect::new(rc.w - 104.0, 0.0, 104.0, rc.h)),
+            _ => Some(Rect::new(0.0, rc.h - 148.0, rc.w, 148.0)),
+        };
+        let (right, foot) = match (size, strip) {
+            ("m", Some(p)) => (p.x - 14.0, rc.h),
+            (_, Some(p)) => (rc.w - EDGE, p.y),
+            _ => (rc.w - EDGE, rc.h),
+        };
+        let said = duration(s.today);
+        let big = 30.0_f32.min(30.0 * (right - EDGE) / self.text_width(&said, Face::Display, 30.0, 400).max(1.0));
+        self.text(dc, &said, Face::Display, big, 400, EDGE, 43.0, 0.0, right - EDGE + 2.0, look.fg)?;
+        let note = s.message.or(s.top.is_empty().then_some("wScreenEmpty"));
+        if let Some(key) = note {
+            self.text(dc, self.widget_label(key), Face::Text, 12.0, 400, EDGE, 61.0, 0.0, right - EDGE, look.fg2)?;
+        }
+        let top = if note.is_some() { 76.0 } else { 62.0 };
+        self.screen_bars(dc, Rect::new(EDGE, top, right - EDGE, foot - 14.0 - top), s, look)?;
+        let Some(strip) = strip else { return Ok(()) };
+        let wash = if look.light { rgba(0, 0, 0, 0.045) } else { rgba(255, 255, 255, 0.085) };
+        super::gfx::cut_off(dc, strip, || r::fill_round(dc, super::gfx::rf(rc), super::widget_radius(w), wash))?;
+        // Four of them, the first and the last as far from the ends as from each other's middle.
+        let (n, step) = (4, if size == "m" { (strip.h - 26.0) / 4.0 } else { (strip.h - 16.0) / 4.0 });
+        for (i, a) in s.top.iter().take(n).enumerate() {
+            let cy = strip.y + (strip.h - step * n as f32) / 2.0 + (i as f32 + 0.5) * step;
+            let x = strip.x + if size == "m" { 14.0 } else { EDGE };
+            self.screen_icon(dc, a, x, cy, look)?;
+            let spent = brief(a.millis);
+            if size == "m" {
+                self.text(dc, &spent, Face::Text, 12.0, 400, x + 28.0, cy + 4.3, 0.0, strip.right() - x - 28.0 - 6.0, look.fg2)?;
+                continue;
+            }
+            // (Its share of the day, in the color it has in the bars.)
+            let (x0, x1) = (strip.x + 164.0, strip.right() - EDGE - 62.0);
+            self.text(dc, &a.name, Face::Text, 13.0, 500, x + 30.0, cy + 4.6, 0.0, x0 - x - 42.0, look.fg)?;
+            let part = (a.millis as f32 / s.today.max(1) as f32).clamp(0.0, 1.0);
+            r::fill_round(dc, super::gfx::rf(Rect::new(x0, cy - 2.5, x1 - x0, 5.0)), 2.5, alpha(look.fg, 0.13 * look.fg.a))?;
+            r::fill_round(dc, super::gfx::rf(Rect::new(x0, cy - 2.5, ((x1 - x0) * part).max(5.0), 5.0)), 2.5, app_color(i.min(3), look))?;
+            self.text(dc, &spent, Face::Text, 12.0, 400, strip.right() - EDGE, cy + 4.3, 1.0, 58.0, look.fg2)?;
+        }
+        Ok(())
+    }
+
+    /// An app's icon, 20 large; without one the first letter of its name on a disc.
+    fn screen_icon(&self, dc: &Dc, a: &AppTotal, x: f32, cy: f32, look: &Look) -> r::R<()> {
+        let at = r::rect(x, r::on_pixel(cy - 10.0, self.scale), 20.0, 20.0);
+        if let Some((app, img)) = a.app.as_ref().and_then(|s| Some((&s.0, s.0.icon.as_ref()?))) {
+            let known = self.wid.screentime.icons.borrow().get(&app.path).cloned();
+            let b = match known {
+                Some(b) => b,
+                None => {
+                    let b = self.gpu.bitmap(img)?;
+                    self.wid.screentime.icons.borrow_mut().insert(app.path.clone(), b.clone());
+                    b
+                }
+            };
+            r::draw_bitmap(dc, &b, at, 1.0);
+            return Ok(());
+        }
+        r::fill_round(dc, at, 10.0, alpha(look.fg, 0.30 * look.fg.a))?;
+        let first: String = a.name.chars().take(1).flat_map(char::to_uppercase).collect();
+        self.text(dc, &first, Face::Text, 11.0, 600, x + 10.0, cy + 4.0, 0.5, 20.0, look.fg).map(|_| ())
+    }
+
+    /// The week's days as bars between three lines that say how long: the apps used most in their colors, on top of
+    /// each other, then all others in gray.
+    fn screen_bars(&self, dc: &Dc, at: Rect, s: &Snapshot, look: &Look) -> r::R<()> {
+        // (Up to a whole number of hours that halves well; under an hour, to minutes.)
+        const HOUR: u64 = 3_600_000;
+        let most = s.days.iter().copied().max().unwrap_or(0);
+        let upto = [HOUR / 2, HOUR, 2 * HOUR, 4 * HOUR, 6 * HOUR, 8 * HOUR, 12 * HOUR, 16 * HOUR, 24 * HOUR].into_iter().find(|h| *h >= most).unwrap_or(24 * HOUR);
+        let mark = |ms: u64| if ms == 0 { "0".into() } else if ms % HOUR == 0 { format!("{} h", ms / HOUR) } else { format!("{} m", ms / 60_000) };
+        let room = [upto, upto / 2].map(|m| self.text_width(&mark(m), Face::Text, 11.0, 400)).into_iter().fold(0.0, f32::max).ceil() + 6.0;
+        let field = Rect::new(at.x, at.y, at.w - room, at.h - 16.0);
+        for (k, ms) in [upto, upto / 2, 0].into_iter().enumerate() {
+            let y = r::on_pixel(field.y + field.h * k as f32 / 2.0, self.scale);
+            r::fill_rect(dc, super::gfx::rf(Rect::new(field.x, y, field.w, 1.0)), alpha(look.fg, 0.16 * look.fg.a))?;
+            self.text(dc, &mark(ms), Face::Text, 11.0, 400, at.right(), y + 4.0, 1.0, room, look.fg3)?;
+        }
+        let slot = field.w / 7.0;
+        let width = (slot * 0.52).clamp(5.0, 16.0);
+        let day = data::now_in("").day();
+        for (i, parts) in s.parts.iter().enumerate() {
+            let x = field.x + (i as f32 + 0.5) * slot - width / 2.0;
+            let sum = parts.iter().sum::<u64>().max(1);
+            let h = field.h * (s.days[i] as f32 / upto as f32).min(1.0);
+            if h >= 1.0 {
+                // (Round at its top, straight where it stands.)
+                let bar = Rect::new(x, field.bottom() - h, width, h);
+                let round = (width * 0.28).min(h);
+                super::gfx::cut_off(dc, bar, || {
+                    let mut y = bar.bottom();
+                    for (k, ms) in parts.iter().enumerate().filter(|(_, ms)| **ms > 0) {
+                        let part = h * *ms as f32 / sum as f32;
+                        y -= part;
+                        let last = y <= bar.y + 0.5;
+                        let piece = Rect::new(x, y, width, part);
+                        let c = app_color(k, look);
+                        if last {
+                            super::gfx::cut_off(dc, piece, || r::fill_round(dc, super::gfx::rf(Rect { h: part + round, ..piece }), round, c))?;
+                        } else {
+                            r::fill_rect(dc, super::gfx::rf(piece), c)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            let (y, m, d) = cal::date(day - 6 + i as i64);
+            let name = data::day_name(cal::weekday(y, m, d), true);
+            let letters = if slot < 30.0 { 1 } else { 3 };
+            let name: String = name.chars().take(letters).collect();
+            self.text(dc, &name, Face::Text, 11.0, if i == 6 { 700 } else { 400 }, x + width / 2.0, at.bottom() - 1.0, 0.5, slot + 4.0, if i == 6 { look.fg } else { look.fg3 })?;
+        }
+        Ok(())
+    }
+
     /// The last seven days, today's in the accent color.
     fn screen_week(&self, dc: &Dc, at: Rect, days: &[u64; 7], look: &Look) -> r::R<()> {
         let peak = days.iter().copied().max().unwrap_or(0).max(1);
@@ -513,9 +694,9 @@ mod tests {
         let (mut state, mut frames) = (State::default(), 0);
         for s in 0..30 * 30 {
             // (Ten minutes in, then half an hour, told every two seconds: two programs by turns.)
-            let apps = [("a", 600_000 + s * 2_000 / 2), ("b", 540_000 + s * 2_000 / 2)].map(|(n, ms)| (n.to_string(), AppTotal { name: n.into(), millis: ms }));
+            let apps = [("a", 600_000 + s * 2_000 / 2), ("b", 540_000 + s * 2_000 / 2)].map(|(n, ms)| (n.to_string(), AppTotal { name: n.into(), millis: ms, app: None }));
             let history = History::from([(date(50), Apps::from(apps))]);
-            let told = snapshot(&history, 50, None);
+            let told = snapshot(&history, 50, None, false);
             assert_eq!((duration(told.today), told.top[0].name.as_str()), (duration(1_140_000 + s * 2_000), "a"));
             frames += state.got(0, told) as u32;
         }
@@ -541,7 +722,7 @@ mod tests {
             let Ok(mut h) = serde_json::from_slice::<History>(b) else { return };
             prune(&mut h, today);
             assert!(h.len() <= 7, "{} days kept", h.len());
-            let s = snapshot(&h, today, None);
+            let s = snapshot(&h, today, None, false);
             assert!(s.top.len() <= 8);
             duration(s.today);
         });

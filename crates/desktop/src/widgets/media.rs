@@ -617,6 +617,10 @@ struct Lay {
     words: Option<Rect>,
     /// How large the title is.
     title: f32,
+    /// Title and artist are in the middle, the times beside the bar.
+    middle: bool,
+    /// How large the buttons are (0: as Windows').
+    signs: f32,
 }
 
 impl Lay {
@@ -672,6 +676,8 @@ fn lay_words(w: &Widget, rc: Rect, n: &Playing) -> Lay {
         ctl: (rc.w / 2.0, cy, radius * f32::from(button_scale(w)) / 100.0, 52.0),
         words: Some(Rect::new(P, head + 10.0, rc.w - 2.0 * P, end - head - 10.0)),
         title: 18.0,
+        middle: false,
+        signs: 0.0,
     }
 }
 
@@ -681,6 +687,11 @@ pub(super) fn show_times(w: &Widget) -> bool {
 
 /// `words`: with room for the song's words.
 fn lay(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
+    let ly = lay_usual(w, rc, n, words);
+    if super::is_glass(w) { on_glass(ly, w, rc) } else { ly }
+}
+
+fn lay_usual(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
     let art = on(w, "art", true);
     let artist = on(w, "artist", true) && !n.artist.is_empty();
     let app = on(w, "appname", true) && !n.app.is_empty();
@@ -733,6 +744,40 @@ fn lay(w: &Widget, rc: Rect, n: &Playing, words: bool) -> Lay {
         ctl: (x + text_w / 2.0, cy, radius * scale, gap),
         words: None,
         title: match s { "s" => 14.0, "m" => 18.0, _ => 20.0 },
+        middle: false,
+        signs: 0.0,
+    }
+}
+
+/// The same on glass: a thick bar, large buttons without a frame, and in the large one all of the cover, everything
+/// under it in the middle.
+fn on_glass(ly: Lay, w: &Widget, rc: Rect) -> Lay {
+    let (p, scale) = (super::win::EDGE, f32::from(button_scale(w)) / 100.0);
+    let bar = |b: Rect, h: f32| Rect { h, ..b };
+    let (cx, cy, radius, _) = ly.ctl;
+    match size_of(w) {
+        _ if ly.words.is_some() => Lay { bar: ly.bar.map(|b| bar(b, 6.0)), ctl: (cx, cy, radius, 70.0), signs: 28.0 * scale, ..ly },
+        // (Whose it is at the right, not beside the cover.)
+        "s" => Lay { app: ly.app.map(|(x, _, room)| (if ly.art.is_some() { x } else { p }, p + 11.0, room)), bar: ly.bar.map(|b| bar(b, 5.0)), ctl: (cx, cy + 1.0, radius, 44.0), signs: 20.0 * scale, ..ly },
+        "m" => Lay { bar: ly.bar.map(|b| bar(b, 6.0)), ctl: (cx, cy + 1.0, radius, 54.0), signs: 24.0 * scale, ..ly },
+        _ => {
+            let side = 184.0;
+            let base = if ly.art.is_some() { 226.0 } else { 140.0 };
+            let artist_y = ly.artist_y.map(|_| base + 20.0);
+            let under = artist_y.unwrap_or(base);
+            let inset = if ly.times { 46.0 } else { 0.0 };
+            Lay {
+                art: ly.art.map(|_| Rect::new((rc.w - side) / 2.0, p, side, side)),
+                app: ly.app.map(|(x, _, room)| if ly.art.is_some() { (x, p + 11.0, (rc.w - side) / 2.0 - 2.0 * p + 8.0) } else { (x, base - 26.0, room) }),
+                title_y: base,
+                artist_y,
+                bar: ly.bar.map(|_| Rect::new(p + inset, under + 19.0, rc.w - 2.0 * (p + inset), 6.0)),
+                ctl: (rc.w / 2.0, if ly.bar.is_some() { under + 62.0 } else { under + 46.0 }, radius, 78.0),
+                middle: true,
+                signs: 30.0 * scale,
+                ..ly
+            }
+        }
     }
 }
 
@@ -959,6 +1004,8 @@ impl App {
             r::stroke_round(dc, rf(a.inflate(-0.5)), (radius - 0.5).max(0.0), alpha(look.fg, 0.14), 1.0)?;
         }
         let app = |ly: &Lay, n: &Playing, opacity: f32| match ly.app {
+            Some((_, y, width)) if look.glass && (size_of(w) == "s" || ly.middle) && ly.art.is_some() => self.text(dc, &n.app, Face::Small, 12.0, 400, rc.w - super::win::EDGE, y, 1.0, width, alpha(look.fg2, opacity)).map(|_| ()),
+            Some((_, y, width)) if ly.middle && ly.art.is_none() => self.text(dc, &n.app, Face::Small, 12.0, 400, rc.w / 2.0, y, 0.5, width, alpha(look.fg2, opacity)).map(|_| ()),
             Some((x, y, width)) => self.text(dc, &n.app, Face::Small, 12.0, 400, x, y, 0.0, width, alpha(look.fg2, opacity)).map(|_| ()),
             None => Ok(()),
         };
@@ -985,11 +1032,13 @@ impl App {
             let track = hovered_track(bar, hot);
             let radius = track.h * 0.5;
             let filled = bar.w * (pos as f32 / n.end as f32).clamp(0.0, 1.0);
-            r::fill_round(dc, rf(track), radius, alpha(look.fg, 0.18 + 0.09 * hot))?;
+            // (On glass white as everything else, until it is given a color.)
+            let ink = if look.glass && w.opt("accent").is_empty() { alpha(look.fg, 0.92) } else { look.accent };
+            r::fill_round(dc, rf(track), radius, alpha(look.fg, if look.glass { 0.24 } else { 0.18 } + 0.09 * hot))?;
             if filled > 0.0 {
-                r::fill_round(dc, r::rect(track.x, track.y, filled, track.h), radius.min(filled / 2.0), look.accent)?;
+                r::fill_round(dc, r::rect(track.x, track.y, filled, track.h), radius.min(filled / 2.0), ink)?;
             }
-            if hot > 0.0 {
+            if hot > 0.0 && !look.glass {
                 let x = bar.x + filled.clamp(3.0, bar.w - 3.0);
                 let mid = track.y + radius;
                 let knob = 2.0 + 2.5 * hot;
@@ -997,6 +1046,7 @@ impl App {
                 dc.fill(r::Shape::Circle(x, mid, knob), alpha(look.accent, hot))?;
             }
             if ly.times {
+                let small = small || ly.middle;
                 let y = if small { bar.y + bar.h / 2.0 + 4.2 } else { bar.bottom() + 14.0 };
                 let width = if small { bar.x - ly.x - 3.0 } else { 65.0 };
                 // (The small one's are beside the bar, the others' under its ends.)
@@ -1010,9 +1060,10 @@ impl App {
 
     fn paint_media_text(&self, dc: &Dc, w: &Widget, ly: &Lay, n: &Playing, opacity: f32, dy: f32, look: &Look) -> r::R<()> {
         let title = if n.title.is_empty() { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WUntitled) } else { &n.title };
-        self.text(dc, title, if ly.title < 18.0 { Face::Text } else { Face::Display }, ly.title, 600, ly.x, ly.title_y + dy, 0.0, ly.text_w, alpha(look.fg, opacity))?;
+        let (x, align) = if ly.middle { (ly.x + ly.text_w / 2.0, 0.5) } else { (ly.x, 0.0) };
+        self.text(dc, title, if ly.title < 18.0 { Face::Text } else { Face::Display }, ly.title, 600, x, ly.title_y + dy, align, ly.text_w, alpha(look.fg, opacity))?;
         if let Some(y) = ly.artist_y {
-            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 400, ly.x, y + dy, 0.0, ly.text_w, alpha(look.fg2, opacity))?;
+            self.text(dc, &n.artist, Face::Text, if size_of(w) == "s" { 12.0 } else { 14.0 }, 400, x, y + dy, align, ly.text_w, alpha(look.fg2, opacity))?;
         }
         Ok(())
     }
@@ -1042,7 +1093,7 @@ impl App {
             } else {
                 alpha(look.fg, if tiles { 0.07 + 0.05 * hot } else { 0.09 * hot })
             };
-            r::fill_round(dc, r::rect(x - hw, cy - hh, 2.0 * hw, 2.0 * hh), if pill { hh } else { 4.0 }, back)?;
+            r::fill_round(dc, r::rect(x - hw, cy - hh, 2.0 * hw, 2.0 * hh), if pill || look.glass { hh } else { 4.0 }, back)?;
             let color = match (available, primary) {
                 (true, true) => style::on_fill(look.accent),
                 (true, false) => look.fg,
@@ -1051,10 +1102,13 @@ impl App {
             let icon = match part {
                 Part::Play if n.shows_playing() => &icons::PAUSE,
                 Part::Play => &icons::PLAY,
+                Part::Prev if ly.signs > 0.0 => &icons::BACKWARD,
+                _ if ly.signs > 0.0 => &icons::FORWARD,
                 Part::Prev => &icons::PREVIOUS,
                 _ => &icons::NEXT,
             };
             let size = if size_of(w) == "l" { 20.0 } else { 16.0 } * f32::from(button_scale(w)) / 100.0;
+            let size = if ly.signs > 0.0 { ly.signs * if play { 1.12 } else { 1.0 } } else { size };
             self.icon_sized(dc, icon, size, x, cy, color)?;
         }
         Ok(())
@@ -1264,14 +1318,14 @@ mod tests {
     fn seeking_does_not_overlap_the_largest_playback_buttons() {
         let n = Playing { end: 9_000_000, artist: "Artist".into(), ..Default::default() };
         for size in ["s", "m", "l"] {
-            for (art, words) in [("0", false), ("1", false), ("0", true), ("1", true)] {
+            for (art, words, theme) in [("0", false), ("1", false), ("0", true), ("1", true)].into_iter().flat_map(|(a, w)| ["windows", "glass"].map(|t| (a, w, t))) {
                 if words && size != "l" {
                     continue;
                 }
                 let w = Widget {
                     kind: "media".into(),
                     size: size.into(),
-                    opts: [("art".into(), art.into()), ("buttonscale".into(), "120".into()), ("timestamps".into(), "1".into())].into(),
+                    opts: [("art".into(), art.into()), ("buttonscale".into(), "120".into()), ("timestamps".into(), "1".into()), ("theme".into(), theme.into())].into(),
                     ..Default::default()
                 };
                 let (width, height) = super::super::dims(&w);

@@ -548,7 +548,7 @@ impl App {
         }
         for (i, n) in inbox.iter().flat_map(|x| &x.latest).take(plan.cards).enumerate() {
             let row = plan.card(rc, i);
-            self.win_card(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), look)?;
+            self.win_list_card(dc, row, self.widget_hot(w.id, Part::Notify(n.id)), i == 0, look)?;
             let (x, width, mid) = (row.x + win::TILE, row.w - 2.0 * win::TILE, row.y + row.h / 2.0);
             // (Large squares, or the roundest corners, leave a card of one line.)
             if row.h < 31.0 {

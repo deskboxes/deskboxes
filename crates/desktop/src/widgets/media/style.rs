@@ -1,5 +1,5 @@
 use super::super::gfx::{alpha, lum, mix, rf, round_clipped};
-use super::super::{on, Look};
+use super::super::{is_glass, on, tone_of, Look, Tone};
 use crate::app::App;
 use deskboxes_core::{snapshot::IconImage, Rect, Widget};
 use deskboxes_render::{self as r, rgba, Bitmap, Color, Dc, Paint, Shape};
@@ -27,6 +27,8 @@ fn backdrop(w: &Widget) -> Backdrop {
     match w.opt("artbackdrop") {
         "glass" => Backdrop::Glass,
         "colors" => Backdrop::Colors,
+        // (The clear look of the style Glass has no color, until one is asked for.)
+        "" if is_glass(w) && tone_of(w) == Tone::Clear => Backdrop::Glass,
         _ => Backdrop::Cover,
     }
 }
@@ -140,7 +142,7 @@ pub(super) fn on_fill(c: Color) -> Color {
 
 impl App {
     pub(in crate::widgets) fn media_accent(&self, w: &Widget, look: &mut Look) {
-        if !on(w, "artaccent", true) {
+        if !on(w, "artaccent", true) || look.mono {
             return;
         }
         let accent = |art: Option<&Artwork>| art.and_then(|a| a.palette.as_ref()).map(|p| p.accent);
@@ -188,14 +190,14 @@ impl App {
             return r::fill_rect(dc, rf(at), look.tint);
         };
         let paper = if look.light { rgba(250, 248, 253, 1.0) } else { rgba(14, 14, 21, 1.0) };
-        let tone = if look.light { 0.68 } else { 0.46 };
+        let tone = if look.light && look.glass { 0.87 } else if look.light { 0.68 } else { 0.46 };
         let top = mix(look.tint, mix(p.accent, paper, tone), strength);
         let bottom = mix(look.tint, mix(p.base, paper, 0.88), strength);
         let colors = Paint::linear(at.x, at.y, at.right(), at.bottom(), &[(0.0, top), (1.0, bottom)]);
         dc.fill(Shape::Rect(rf(at)), colors)?;
         if mode == Backdrop::Cover {
             let bitmap = art.blurred(&self.gpu, blur)?;
-            r::draw_bitmap(dc, &bitmap, rf(position_art(&bitmap, at, false)), 0.85 * strength);
+            r::draw_bitmap(dc, &bitmap, rf(position_art(&bitmap, at, false)), if look.light && look.glass { 0.13 } else { 0.85 } * strength);
             let veil = Paint::linear(at.x, at.y, at.x, at.bottom(),
                 &[(0.0, alpha(top, 0.39)), (0.55, alpha(bottom, 0.72)), (1.0, alpha(bottom, 0.91))]);
             dc.fill(Shape::Rect(rf(at)), veil)?;

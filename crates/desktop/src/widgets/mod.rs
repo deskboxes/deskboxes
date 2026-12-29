@@ -410,7 +410,8 @@ pub struct WidState {
     pub media: media::MediaState,
     ai: ai::State,
     /// Antigravity's logo, by its width in pixels.
-    ai_logos: RefCell<HashMap<u32, r::Bitmap>>,
+    /// By size, and for clear glass whether that is light.
+    ai_logos: RefCell<HashMap<(u32, Option<bool>), r::Bitmap>>,
     clip: clip::State,
     controls: controls::State,
     screentime: screentime::State,
@@ -829,6 +830,8 @@ impl App {
             Some(t) if !colored && w.kind != "system" => (glass::ground(t == Tone::Light || (t == Tone::Auto && self.light)), true, 1.0, Ground::Glass),
             _ => (tint, own, opacity, ground),
         };
+        // (A cover's colors in the dark or light look: nothing of the wallpaper in them.)
+        let opacity = if album && is_glass(w) && tone_of(w) != Tone::Clear { 1.0 } else { opacity };
         let plain = matches!(tone, Some(t) if t != Tone::Clear) && !colored && w.kind != "system";
         let white = rgba(255, 255, 255, 1.0);
         let black = rgba(0, 0, 0, 1.0);
@@ -841,6 +844,9 @@ impl App {
         };
         let light = if floating {
             self.side_look().light
+        } else if album && is_glass(w) && tone_of(w) != Tone::Clear {
+            let t = tone_of(w);
+            t == Tone::Light || (t == Tone::Auto && self.light)
         } else if sky || bg == Bg::None {
             false
         } else if album {
@@ -989,6 +995,8 @@ impl App {
             let ink = if lk.light { black } else { white };
             (lk.accent, lk.on_accent) = (gfx::alpha(ink, 0.92), if lk.light { white } else { rgba(0x1C, 0x1C, 0x1E, 1.0) });
             (lk.up, lk.down, lk.red) = (ink, ink, ink);
+        } else if lk.plain {
+            (lk.up, lk.down) = (glass::color(glass::GREEN, lk.light), glass::color(glass::RED, lk.light));
         }
         if let Some(c) = gfx::hex(w.opt("accent")) {
             lk.accent = c;

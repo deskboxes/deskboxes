@@ -298,6 +298,23 @@ impl App {
         self.win_card_round(dc, at, look.tile_rad(at), hot, look)
     }
 
+    /// One of several under each other: a card, or on glass only a thin line over it (not over the `first`), to the
+    /// widget's edge.
+    pub(crate) fn win_list_card(&self, dc: &Dc, at: Rect, hot: f32, first: bool, look: &Look) -> r::R<()> {
+        if !look.glass {
+            return self.win_card(dc, at, hot, look);
+        }
+        if !first {
+            self.glass_line(dc, at.x + TILE, at.right() + TILE, at.y - 2.0, look)?;
+        }
+        if hot > 0.0 { r::fill_round(dc, super::rf(at), look.tile_rad(at), alpha(look.fg, 0.08 * hot * look.fg.a)) } else { Ok(()) }
+    }
+
+    /// The thin line between two things on glass.
+    pub(crate) fn glass_line(&self, dc: &Dc, x: f32, right: f32, y: f32, look: &Look) -> r::R<()> {
+        r::fill_rect(dc, super::rf(Rect::new(x, r::on_pixel(y, self.scale), right - x, 1.0)), alpha(look.fg, 0.14 * look.fg.a))
+    }
+
     /// The same with corners of its own.
     pub(crate) fn win_card_round(&self, dc: &Dc, at: Rect, rad: f32, hot: f32, look: &Look) -> r::R<()> {
         if look.glass {

@@ -130,9 +130,9 @@ fn is_link(t: &str) -> bool {
 
 /// The app something was copied in.
 pub(crate) struct AppInfo {
-    path: String,
+    pub(super) path: String,
     name: String,
-    icon: Option<IconImage>,
+    pub(super) icon: Option<IconImage>,
 }
 
 impl AppInfo {
@@ -158,12 +158,17 @@ fn spoken(name: &str) -> String {
 
 /// The app at `path`, called `name` when it was saved. (Looked up once by the listener's thread.)
 fn app_info(path: &str, name: Option<&str>) -> Arc<AppInfo> {
+    app_info_at(path, name, 32)
+}
+
+/// The same with its icon `px` large. (Each thread asks for one size.)
+pub(super) fn app_info_at(path: &str, name: Option<&str>, px: u32) -> Arc<AppInfo> {
     thread_local!(static KNOWN: RefCell<HashMap<String, Arc<AppInfo>>> = RefCell::default());
     KNOWN.with_borrow_mut(|k| {
         k.entry(path.to_string())
             .or_insert_with(|| {
                 let own = || super::screentime::friendly_name(path).or_else(|| Some(Path::new(path).file_stem()?.to_string_lossy().into_owned()));
-                Arc::new(AppInfo { path: path.into(), name: spoken(&name.map(Into::into).or_else(own).unwrap_or_default()), icon: deskboxes_shell::icons::item_icon(path, 32) })
+                Arc::new(AppInfo { path: path.into(), name: spoken(&name.map(Into::into).or_else(own).unwrap_or_default()), icon: deskboxes_shell::icons::item_icon(path, px as _) })
             })
             .clone()
     })
@@ -1764,11 +1769,11 @@ impl App {
 
     fn paint_clip_rows(&self, dc: &Dc, w: &Widget, rc: Rect, off: f32, room: f32, look: &Look) -> r::R<()> {
         let list = self.clip_list(w.id);
-        for (row, at, a) in self.clip_rows_at(w.id, &list, rc, off, room) {
+        for (n, (row, at, a)) in self.clip_rows_at(w.id, &list, rc, off, room).into_iter().enumerate() {
             if a < 0.998 {
                 r::push_layer(dc, super::rf(at.inflate(1.0)), a)?;
             }
-            let res = self.paint_clip_row(dc, w, row, at, is_small(rc), look);
+            let res = self.paint_clip_row(dc, w, row, at, (is_small(rc), n == 0), look);
             if a < 0.998 {
                 r::pop_layer(dc);
             }
@@ -1778,11 +1783,11 @@ impl App {
     }
 
     /// Where it is from and how old it is, and under that what was copied, as wide as the row.
-    fn paint_clip_row(&self, dc: &Dc, w: &Widget, row: &Row, at: Rect, small: bool, look: &Look) -> r::R<()> {
+    fn paint_clip_row(&self, dc: &Dc, w: &Widget, row: &Row, at: Rect, (small, first): (bool, bool), look: &Look) -> r::R<()> {
         let hot = self.widget_hot(w.id, Part::Clip(row.id, true));
         // (Only a pinned one keeps its pin: the others show theirs while they are pointed at.)
         let near = hot.max(self.widget_hot(w.id, Part::Clip(row.id, false)));
-        self.win_card(dc, at, near.max(f32::from(self.clip_chosen(w.id) == Some(row.id))), look)?;
+        self.win_list_card(dc, at, near.max(f32::from(self.clip_chosen(w.id) == Some(row.id))), first, look)?;
         if self.clip_chosen(w.id) == Some(row.id) {
             // (As Windows marks the chosen row of a list.)
             r::fill_round(dc, super::rf(Rect::new(at.x, at.y + at.h / 2.0 - 8.0, 3.0, 16.0)), 1.5, look.accent)?;

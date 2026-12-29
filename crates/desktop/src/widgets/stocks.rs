@@ -4,7 +4,7 @@
 //! after another); a price that changes flashes green or red; an open market's line ends in a
 //! pulsing dot.
 
-use super::gfx::{alpha, cut_off, polyline};
+use super::gfx::{alpha, cut_off, polyline, Face};
 use super::sources::{self, StocksFrom};
 use super::win::{self, Type, EDGE};
 use super::motion::{in_view, list_stops};
@@ -77,6 +77,12 @@ fn rows_top(n: usize, h: f32) -> f32 {
     h - 12.0 - n.saturating_sub(1).min(3) as f32 * ROW_L
 }
 
+/// The same in the style Glass, where the rows are higher and end nearer to the bottom.
+const ROW_GLASS: f32 = 50.0;
+fn glass_rows_top(n: usize, h: f32) -> f32 {
+    h - 5.0 - n.saturating_sub(1).min(3) as f32 * ROW_GLASS
+}
+
 /// The list of a widget: where it shows, how high its rows are, and which quotes they are.
 struct List {
     view: Rect,
@@ -86,9 +92,15 @@ struct List {
 
 impl List {
     /// Of `n` quotes, `sel` the large one: all of them (medium), the others (large).
-    fn new(size: &str, rc: Rect, n: usize, sel: usize) -> Option<List> {
+    fn new(size: &str, rc: Rect, n: usize, sel: usize, glass: bool) -> Option<List> {
         match size {
             "s" => None,
+            "l" if glass => {
+                let top = glass_rows_top(n, rc.h);
+                Some(List { view: Rect::new(0.0, top, rc.w, rc.h - 5.0 - top), row: ROW_GLASS, of: (0..n).filter(|i| *i != sel).collect() })
+            }
+            // (No name of its own over them: three rows are the whole of it.)
+            _ if glass => Some(List { view: Rect::new(0.0, 5.0, rc.w, rc.h - 10.0), row: (rc.h - 10.0) / 3.0, of: (0..n).collect() }),
             "l" => {
                 let top = rows_top(n, rc.h);
                 Some(List { view: Rect::new(0.0, top, rc.w, rc.h - 12.0 - top), row: ROW_L, of: (0..n).filter(|i| *i != sel).collect() })
@@ -154,7 +166,7 @@ impl App {
         }
         let (Some(q), _) = self.quotes_of(w) else { return vec![] };
         // (Those of the medium one are only read.)
-        let Some(list) = List::new(size_of(w), rc, q.len(), self.picked(w, q.len())).filter(|_| size_of(w) == "l") else { return vec![] };
+        let Some(list) = List::new(size_of(w), rc, q.len(), self.picked(w, q.len()), super::is_glass(w)).filter(|_| size_of(w) == "l") else { return vec![] };
         let off = self.scrolled(w.id, list.max());
         list.of.iter().enumerate().filter_map(|(k, i)| Some((in_view(list.at(k, off), list.view)?, Part::Row(*i)))).collect()
     }
@@ -162,7 +174,7 @@ impl App {
     /// The list it shows, once there is one.
     fn stocks_list(&self, w: &Widget, rc: Rect) -> Option<List> {
         let n = self.quotes_of(w).0.map(|q| q.len()).filter(|n| *n > 0 && self.stocks_wants(w).is_none())?;
-        List::new(size_of(w), rc, n, self.picked(w, n))
+        List::new(size_of(w), rc, n, self.picked(w, n), super::is_glass(w))
     }
 
     pub(super) fn stocks_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
@@ -184,8 +196,10 @@ impl App {
     /// The rows of its list, and the scroll bar.
     #[allow(clippy::too_many_arguments)]
     fn paint_quotes(&self, dc: &Dc, w: &Widget, rc: Rect, qs: &[data::Quote], k: f32, look: &Look) -> r::R<()> {
-        let Some(list) = List::new(size_of(w), rc, qs.len(), self.picked(w, qs.len())) else { return Ok(()) };
+        let Some(list) = List::new(size_of(w), rc, qs.len(), self.picked(w, qs.len()), look.glass) else { return Ok(()) };
         let off = self.scrolled(w.id, list.max());
+        // (On glass the first row says when old prices are from.)
+        let age = self.stocks_old(w).filter(|_| look.glass && size_of(w) == "m").map(|t| self.ai_sample_age(t, sources::now_ms() as u64, 120.0));
         cut_off(dc, list.view, || {
             for (n, i) in list.of.iter().enumerate() {
                 let row = list.at(n, off);
@@ -195,7 +209,7 @@ impl App {
                 if size_of(w) == "l" {
                     self.win_row(dc, row, self.widget_hot(w.id, Part::Row(*i)), false, look)?;
                 }
-                self.row_in(dc, row, k, || self.quote_row(dc, &qs[*i], row, look))?;
+                self.row_in(dc, row, k, || if look.glass { self.glass_quote_row(dc, &qs[*i], row, n > 0 || size_of(w) == "l", age.as_deref().filter(|_| n == 0), look) } else { self.quote_row(dc, &qs[*i], row, look) })?;
             }
             Ok(())
         })?;
@@ -211,11 +225,15 @@ impl App {
         // (Old, as the last ones did not come: it says when they are from.)
         let (title, mut right) = (self.widget_label("wStocks"), rc.w - EDGE);
         let old = self.stocks_old(w);
-        if let Some(t) = old {
+        if let Some(t) = old.filter(|_| !look.glass || got.is_none_or(|q| q.is_empty())) {
             let room = right - win::TEXT - self.win_width(title, Type::Caption) - 12.0;
             right -= self.win_text(dc, &self.ai_sample_age(t, sources::now_ms() as u64, room), Type::Caption, right, win::HEADER / 2.0, 1.0, room, look.fg2)? + 8.0;
         }
-        self.win_header(dc, &icons::CHART, title, right, look)?;
+        // (On glass the prices are all of it: its name is there only while there are none.)
+        let ready = got.is_some_and(|q| !q.is_empty()) && self.stocks_wants(w).is_none();
+        if !(look.glass && ready) {
+            self.win_header(dc, &icons::CHART, title, right, look)?;
+        }
         if let Some(wants) = self.stocks_wants(w) {
             return self.win_ask(dc, win::under_header(rc), &icons::CHART, wants, self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
         }
@@ -238,6 +256,17 @@ impl App {
         let t = if mv { self.anim_t(w.id, "chart") } else { 1.0 };
         let k = crate::app::ease_out(t);
         let color = |q: &data::Quote| if q.change() >= 0.0 { look.up } else { look.down };
+        if look.glass {
+            let age = old.map(|t| self.ai_sample_age(t, sources::now_ms() as u64, 80.0));
+            return match size_of(w) {
+                "m" => self.paint_quotes(dc, w, rc, qs, k, look),
+                size => {
+                    let q = &qs[self.picked(w, qs.len())];
+                    self.glass_quote(dc, w, q, rc, size == "l", (k, if size == "l" { glass_rows_top(qs.len(), rc.h) } else { rc.h }), age, look)?;
+                    if size == "l" { self.paint_quotes(dc, w, rc, qs, k, look) } else { Ok(()) }
+                }
+            };
+        }
         match size_of(w) {
             "s" => {
                 let q = &qs[self.picked(w, qs.len())];
@@ -267,6 +296,68 @@ impl App {
                 self.paint_quotes(dc, w, rc, qs, k, look)
             }
         }
+    }
+
+    /// Whether it rose or fell: a small triangle, its foot on the line `y`. The room it takes.
+    fn way_sign(&self, dc: &Dc, up: bool, x: f32, y: f32, c: Color) -> r::R<f32> {
+        let (top, foot) = if up { (y - 8.0, y - 0.5) } else { (y - 0.5, y - 8.0) };
+        super::gfx::fill_c(dc, &polyline(&self.gpu.factory, &[(x, foot), (x + 4.5, top), (x + 9.0, foot)], true)?, c)?;
+        Ok(13.0)
+    }
+
+    /// How much it changed, in its currency.
+    fn changed(q: &data::Quote) -> String {
+        format!("{}{}", if q.change() >= 0.0 { "+" } else { "\u{2212}" }, price(q.change().abs()))
+    }
+
+    /// One symbol on glass (small, or the top of a large one, down to `end`): its name and how it changed over the
+    /// chart, the price large and thin.
+    #[allow(clippy::too_many_arguments)]
+    fn glass_quote(&self, dc: &Dc, w: &Widget, q: &data::Quote, rc: Rect, large: bool, (k, end): (f32, f32), old: Option<String>, look: &Look) -> r::R<()> {
+        let c = if q.change() >= 0.0 { look.up } else { look.down };
+        let (x, right) = (EDGE, rc.w - EDGE);
+        let h = if large && self.moves(w) { ease_out(self.anim_t(w.id, "head")) } else { 1.0 };
+        self.row_in(dc, Rect::new(0.0, 0.0, rc.w, 100.0), h, || {
+            let ch = self.text(dc, &Self::changed(q), Face::Text, 13.0, 600, right, 27.0, 1.0, 72.0, c)?;
+            self.text(dc, &pct(q), Face::Text, 13.0, 600, right, 44.0, 1.0, 72.0, c)?;
+            let s = self.way_sign(dc, q.change() >= 0.0, x, 27.0, c)?;
+            self.text(dc, title(q), Face::Text, 14.0, 600, x + s, 27.0, 0.0, right - ch - 6.0 - x - s, look.fg)?;
+            let under = old.as_deref().unwrap_or(if q.symbol.starts_with('^') { &q.symbol } else { &q.name });
+            self.text(dc, under, Face::Text, 12.0, 400, x, 44.0, 0.0, right - x - 58.0, look.fg2)?;
+            let said = price(q.price);
+            // (As large as there is room for it.)
+            let size = (40.0_f32).min(40.0 * (right - x) / self.text_width(&said, Face::Display, 40.0, 300).max(1.0));
+            let (at, base, align) = if large { (x, 90.0, 0.0) } else { (right, rc.h - 17.0, 1.0) };
+            let pw = self.text_width(&said, Face::Display, size, 300);
+            self.flash_behind(dc, q, Rect::new(at - pw * align - 4.0, base - size * 0.8, pw + 8.0, size * 0.9), look)?;
+            self.text(dc, &said, Face::Display, size, 300, at, base, align, right - x, look.fg)?;
+            if large {
+                self.text(dc, &q.currency, Face::Text, 12.0, 400, x + pw + 8.0, base, 0.0, 60.0, look.fg2)?;
+            }
+            Ok(())
+        })?;
+        let chart = if large { Rect::new(x, 108.0, right - x, end - 122.0) } else { Rect::new(x, 58.0, right - x, rc.h - 58.0 - 58.0) };
+        self.row_in(dc, chart, k, || self.spark(dc, q, chart, c, true, look))
+    }
+
+    /// A row of several on glass: `line`, a thin one over it, to the edge.
+    fn glass_quote_row(&self, dc: &Dc, q: &data::Quote, row: Rect, line: bool, old: Option<&str>, look: &Look) -> r::R<()> {
+        let c = if q.change() >= 0.0 { look.up } else { look.down };
+        let (x, right, mid) = (row.x + EDGE / 2.0, row.right() - EDGE / 2.0, row.y + row.h / 2.0);
+        if line {
+            self.glass_line(dc, x, row.right() + EDGE / 2.0, row.y, look)?;
+        }
+        let s = self.way_sign(dc, q.change() >= 0.0, x, mid - 3.5, c)?;
+        let chart = Rect::new(x + (right - x) * 0.56, mid - 11.0, 64.0, 22.0);
+        self.text(dc, title(q), Face::Text, 14.0, 600, x + s, mid - 3.5, 0.0, chart.x - 10.0 - x - s, look.fg)?;
+        let under = old.unwrap_or(if q.symbol.starts_with('^') { &q.symbol } else { &q.name });
+        self.text(dc, under, Face::Text, 12.0, 400, x, mid + 13.5, 0.0, chart.x - 10.0 - x, look.fg2)?;
+        self.spark(dc, q, chart, c, false, look)?;
+        let said = price(q.price);
+        let pw = self.text_width(&said, Face::Text, 14.0, 600);
+        self.flash_behind(dc, q, Rect::new(right - pw - 4.0, mid - 18.0, pw + 8.0, 20.0), look)?;
+        self.text(dc, &said, Face::Text, 14.0, 600, right, mid - 3.5, 1.0, 72.0, look.fg)?;
+        self.text(dc, &pct(q), Face::Text, 12.0, 600, right, mid + 13.5, 1.0, 72.0, c).map(|_| ())
     }
 
     /// The price as the widget's figure, in the middle of the line `cy`. Its width.
@@ -333,7 +424,8 @@ impl App {
         }
         // (The glow of the dot at its end stays inside too.)
         let dot = if area { 3.0 } else { 2.2 };
-        let at = Rect::new(at.x, at.y, at.w - dot * GLOW, at.h);
+        // (On glass it has none: its line ends where the day is.)
+        let at = if look.glass { at } else { Rect::new(at.x, at.y, at.w - dot * GLOW, at.h) };
         let prev = q.prev as f32;
         let lo = s.iter().copied().fold(prev, f32::min);
         let hi = s.iter().copied().fold(prev, f32::max);
@@ -344,19 +436,22 @@ impl App {
         let pts: Vec<(f32, f32)> = s.iter().enumerate().map(|(i, v)| pt(i, *v)).collect();
         let f = &self.gpu.factory;
         let py = pt(0, prev).1;
-        dc.stroke(Shape::Line(at.x, py, at.right(), py), alpha(look.fg3, 0.8), 1.0, Some(&self.gpu.dash))?;
+        dc.stroke(Shape::Line(at.x, py, at.right(), py), if look.glass { alpha(c, 0.55) } else { alpha(look.fg3, 0.8) }, 1.0, Some(&self.gpu.dash))?;
         let end = pts.last().copied().unwrap_or((at.x, at.y));
-        if area {
+        if area || look.glass {
             let mut poly = pts.clone();
             poly.push((end.0, at.bottom()));
             poly.push((at.x, at.bottom()));
             let g = polyline(f, &poly, true)?;
-            let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, 0.28)), (1.0, alpha(c, 0.0))]);
+            let br = Paint::linear(0.0, at.y, 0.0, at.bottom(), &[(0.0, alpha(c, if look.glass { 0.55 } else { 0.28 })), (1.0, alpha(c, 0.0))]);
             super::gfx::fill(dc, &g, &br)?;
         }
         let g = polyline(f, &pts, false)?;
         super::gfx::stroke_c(dc, &g, c, if area { 1.8 } else { 1.5 }, &self.shapes()?.round)?;
         // (Its market open: a dot at its end, with a glow.)
+        if look.glass {
+            return Ok(());
+        }
         if q.live {
             fill_circle(dc, end.0, end.1, dot * GLOW, alpha(c, 0.25))?;
             fill_circle(dc, end.0, end.1, dot, c)?;
@@ -377,10 +472,10 @@ mod tests {
 
     #[test]
     fn every_symbol_can_be_scrolled_to() {
-        for (size, h) in [("m", 164.0), ("l", 344.0)] {
+        for (size, h, glass) in [("m", 164.0, false), ("l", 344.0, false), ("m", 164.0, true), ("l", 344.0, true)] {
             for n in 1..=8 {
                 let rc = Rect::new(0.0, 0.0, 344.0, h);
-                let list = List::new(size, rc, n, 0).unwrap();
+                let list = List::new(size, rc, n, 0, glass).unwrap();
                 assert_eq!(list.of.len(), if size == "l" { n - 1 } else { n });
                 let Some(last) = list.of.len().checked_sub(1) else { continue };
                 let row = list.at(last, list.max());
