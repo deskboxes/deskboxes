@@ -307,15 +307,19 @@ float4 clean(float4 at : SV_Position) : SV_Target {
     // (Red: something is drawn there. Green: other glass.)
     float2 on_it = soft.SampleLevel(lin, p * cover_.xy + cover_.zw, 0).rg;
     float3 c = sharp.SampleLevel(lin, p * picture.xy + picture.zw, 0).rgb;
+    float known = 1 - on_it.r;
     // (Shades over it, as on what is pointed at, are taken off again: they are drawn over the edge too.)
     for (int i = (int)shade.x - 1; i >= 0; i--) {
         float4 at = shades[i * 3], paint = shades[i * 3 + 1];
         float rad = shades[i * 3 + 2].x;
         float2 q = abs(p - at.xy) - at.zw + rad;
-        float there = saturate(0.5 - (length(max(q, 0)) + min(max(q.x, q.y), 0) - rad) / shade.y);
-        c = saturate((c - paint.rgb * there) / max(1 - paint.a * there, 0.1));
+        float dist = length(max(q, 0)) + min(max(q.x, q.y), 0) - rad;
+        // A bilinear tap can mix four antialiased pixels. At the contour
+        // their exact coverage is unknown. Unpainting a whole pixel there
+        // leaves a black mark which the lens stretches along the rim.
+        known *= smoothstep(1.25, 2.0, abs(dist) / shade.y);
+        if (dist < 0) c = saturate((c - paint.rgb) / max(1 - paint.a, 0.1));
     }
-    float known = 1 - on_it.r;
     if (d > -live_depth(shade.y)) {
         known *= d > 1.5 ? 1 - on_it.g : 0;
         c = live_color(c);

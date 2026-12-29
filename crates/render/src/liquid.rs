@@ -194,7 +194,18 @@ impl Recipe {
     /// Blend the two color transforms, keeping the wallpaper and reflections
     /// visible. An untinted page contributes no color to the other page's tint.
     pub(crate) fn between_tabs(&self, old: &Recipe, left: f32) -> Recipe {
+        if left <= 0.0 { return *self; }
+        if left >= 1.0 { return *old; }
         let mut r = self.toward(old, left);
+        // The slider mixes a sharp image into a fixed frosted image. Two
+        // tabs can each have their own blur, veil and amount of frosting.
+        let mix = |a, b| on(a, b, left);
+        r.blur = std::array::from_fn(|i| mix(self.blur[i], old.blur[i]));
+        r.veil = std::array::from_fn(|i| mix(self.veil[i], old.veil[i]));
+        r.outer.0 = mix(self.outer.0, old.outer.0);
+        r.outer.1 = mix(self.outer.1, old.outer.1);
+        r.bleed.0 = mix(self.bleed.0, old.bleed.0);
+        r.shadow.1 = mix(self.shadow.1, old.shadow.1);
         let weight = on(self.tint.1, old.tint.1, left);
         let k = left * old.tint.1 / weight.max(f32::EPSILON);
         r.tint = (std::array::from_fn(|i| std::array::from_fn(|j| on(self.tint.0[i][j], old.tint.0[i][j], k))), weight);
@@ -873,7 +884,7 @@ mod tests {
         let bright = rgba(180, 216, 226, 1.0);
         for tint in [None, Some((35, 107, 46)), Some((215, 232, 248))] {
             let end = Material::new(Kind::Liquid, false, tint).for_box(240.0);
-            let at = |left| Material { tab_from: Some((start.light, Some(start.tint), left)), ..end }.liquid(36.0).unwrap();
+            let at = |left: u8| end.fading_from(start, f32::from(left) / 255.0).liquid(36.0).unwrap();
             let blur = start.liquid(240.0).unwrap().in_one(0.35).0;
             let mut last = end.liquid(240.0).unwrap().tone(bright);
             let delta = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
@@ -886,6 +897,32 @@ mod tests {
                 last = c;
             }
             assert!(delta(last, start.liquid(240.0).unwrap().tone(bright)) < 0.001);
+        }
+    }
+
+    #[test]
+    fn switching_frosting_never_repaints_the_old_tab_with_the_new_blur() {
+        let frosted = Material::new(Kind::Liquid, false, None).for_box(244.0).cleared(Some(0.0));
+        for tint in [None, Some((35, 107, 46))] {
+            let other = Material::new(Kind::Liquid, false, tint).for_box(244.0);
+            let behind = rgba(104, 81, 26, 1.0);
+            for (start, end) in [(other, frosted), (frosted, other)] {
+                let frame = |left| end.fading_from(start, left).liquid(244.0).unwrap();
+                assert_eq!(frame(1.0), start.liquid(244.0).unwrap());
+                assert_eq!(frame(0.0), end.liquid(244.0).unwrap());
+                let mut last = frame(1.0);
+                for i in 1..=255 {
+                    let t = i as f32 / 255.0;
+                    let r = frame(1.0 - t);
+                    let back = start.fading_from(end, t).liquid(244.0).unwrap();
+                    let delta = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
+                    assert!(delta(r.tone(behind), last.tone(behind)) < 0.01);
+                    assert!(delta(r.tone(behind), back.tone(behind)) < 0.0001);
+                    assert!((r.in_one(0.35).0 - last.in_one(0.35).0).abs() < 0.1);
+                    assert!((r.blur[0] - last.blur[0]).abs() < 0.1);
+                    last = r;
+                }
+            }
         }
     }
 
@@ -952,6 +989,41 @@ mod tests {
             assert!(at(240, 3, 3) < 8, "show the compositor through the gap at {frost}");
             assert!(at(80, 10, 0) < 12, "do not repeat the previous edge at {frost}");
         }
+    }
+
+    #[test]
+    fn curved_translucent_controls_leave_no_dark_marks_in_live_edges() {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); };
+        let gpu = Gpu::new().unwrap();
+        let size = (320, 160);
+        let all = rect(0.0, 0.0, 400.0, 240.0);
+        let r = rect(40.0, 40.0, 320.0, 160.0);
+        let g = Glass { r, clip: all, rad: 22.0, blur: 16.0, mask: None, material: None, opacity: 1.0 };
+        let to = texture(&gpu.dev, size, 1, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+        let covered = gpu.covered((400.0, 240.0), 1.0, &[], &[g.clone()]).unwrap();
+        let look = Recipe::new(160.0, false, 0.5);
+        let capture = |overlay: bool| {
+            let track = rect(220.0, 52.0, 40.0, 20.0);
+            let pixels = gpu.render_pixels(400, 240, 1.0, (0.0, 0.0), |dc| {
+                fill_rect(dc, all, rgba(42, 42, 42, 1.0))?;
+                if overlay {
+                    fill_round(dc, track, 10.0, rgba(255, 255, 255, 0.45))?;
+                }
+                Ok(())
+            }).unwrap();
+            let desk = Desk::of_pixels(&gpu, &pixels, (400, 240)).unwrap();
+            let shades = if overlay { vec![Shade { r: track, rad: 10.0, color: [0.45; 4] }] } else { vec![] };
+            let was = Was { r, rad: g.rad, look, shades };
+            gpu.liquid_edge(&desk, &covered, &g, &was, &look, 1.0, &to, (0, 0), size, (r.left, r.top)).unwrap();
+            let b = unsafe { gpu.rdc.CreateBitmapFromDxgiSurface(&to.cast::<IDXGISurface>().unwrap(), Some(&Gpu::props(false))).unwrap() };
+            gpu.pixels_of(&b).unwrap().2
+        };
+        let (plain, with) = (capture(false), capture(true));
+        let worst = plain.chunks_exact(4).zip(with.chunks_exact(4)).enumerate().map(|(i, (a, b))| {
+            let over = |p: &[u8]| i32::from(p[0]) + (255 - i32::from(p[3])) * 42 / 255;
+            ((over(a) - over(b)).abs(), i % 320, i / 320)
+        }).max().unwrap();
+        assert!(worst.0 <= 3, "the curved end was refracted: {worst:?}");
     }
 
     #[test]

@@ -13,6 +13,15 @@ pub enum Kind {
     Liquid,
 }
 
+/// The glass at the start of a tab switch and how much of it is still visible.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TabGlass {
+    light: bool,
+    tint: Option<(u8, u8, u8)>,
+    clear: u8,
+    left: u8,
+}
+
 /// One of them, on dark or light, in a color.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Material {
@@ -28,8 +37,7 @@ pub struct Material {
     pub shadow: bool,
     /// A box keeps the glass of its open size as it rolls up. Zero for other surfaces.
     pub box_size: u8,
-    /// Previous tab's theme, optional tint, and remaining fraction out of 255.
-    pub tab_from: Option<(bool, Option<(u8, u8, u8)>, u8)>,
+    pub tab_from: Option<TabGlass>,
     /// How bright what is behind it is, where the compositor makes it: one of `BEHIND`, from 1 (0: not known).
     pub near: u8,
 }
@@ -67,17 +75,28 @@ impl Material {
         }
     }
 
+    /// Crossfade from the glass as it actually appeared on the previous tab.
+    pub fn fading_from(mut self, previous: Material, left: f32) -> Self {
+        self.tab_from = Some(TabGlass {
+            light: previous.light,
+            tint: previous.own.then_some(previous.tint),
+            clear: previous.clear,
+            left: (left * 255.0).round() as u8,
+        });
+        self
+    }
+
     /// Glass `short` DIPs on its shorter side, if it is Glass.
     pub fn liquid(&self, short: f32) -> Option<Recipe> {
         let flat = |r: Recipe| if self.shadow { r } else { r.flat() };
         (self.kind == Kind::Liquid).then(|| {
-            let frost = 1.0 - f32::from(self.clear.min(100)) / 100.0;
+            let frost = |clear: u8| 1.0 - f32::from(clear.min(100)) / 100.0;
             let short = if self.box_size == 0 { short } else { f32::from(self.box_size) };
-            let glass = Recipe::new(short, self.light, frost).colored(self.own.then_some(self.tint));
+            let glass = Recipe::new(short, self.light, frost(self.clear)).colored(self.own.then_some(self.tint));
             flat(match self.tab_from {
-                Some((light, tint, left)) => {
-                    let old = Recipe::new(short, light, frost).colored(tint);
-                    glass.between_tabs(&old, f32::from(left) / 255.0)
+                Some(from) => {
+                    let old = Recipe::new(short, from.light, frost(from.clear)).colored(from.tint);
+                    glass.between_tabs(&old, f32::from(from.left) / 255.0)
                 }
                 None => glass,
             })

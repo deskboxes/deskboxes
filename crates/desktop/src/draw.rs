@@ -1886,30 +1886,31 @@ impl App {
         let (tone, mut tint, frost) = self.box_layers(b, fade);
         let auto_tint = if self.light { rgba(0xF3, 0xF3, 0xF3, 1.0) } else { rgba(0x20, 0x20, 0x20, 1.0) };
         let shown_c = App::box_color(b);
-        // Another tab just opened with its own color: the background crossfades.
-        let mut was = None;
-        let switching = self.tab_anim.filter(|(id, _)| *id == b.id);
-        let glass_t = switching.filter(|_| self.glass_tabs(b)).map_or(1.0, |(_, t0)| crate::glasstabs::progress(t0.elapsed().as_secs_f32()));
-        if let Some((_, from, t0)) = self.tab_color_from.filter(|(id, _, _)| *id == b.id) {
-            let t = if self.glass_tabs(b) { glass_t } else { ease_out(t0.elapsed().as_secs_f32() / crate::app::TAB_COLOR_S) };
-            if t < 1.0 {
-                was = Some((from.map(|c| (c.r, c.g, c.b)), 1.0 - t));
-                let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
-                tint = Color { r: f.r + (tint.r - f.r) * t, g: f.g + (tint.g - f.g) * t, b: f.b + (tint.b - f.b) * t, a: tint.a };
-            }
-        }
         let made = self.box_made(b);
-        // Tint the glass itself during a tab switch. Painting the previous
-        // tab as a solid color hid the wallpaper and the rim on every switch.
-        let previous = made.zip(was).map(|(m, (from, left))| {
-            let old = r::Material { clear: m.clear, box_size: m.box_size, ..r::Material::new(m.kind, self.light, from) };
-            (old, left)
-        });
-        let made = made.map(|mut m| {
-            if let Some((old, left)) = previous.filter(|_| m.kind == r::Kind::Liquid && !self.glass_plain) {
-                m.tab_from = Some((old.light, old.own.then_some(old.tint), (left * 255.0).round() as u8));
+        let switching = self.tab_anim.filter(|(id, _)| *id == b.id);
+        let elapsed = switching.map(|(_, t0)| t0.elapsed().as_secs_f32());
+        let glass_t = elapsed.filter(|_| self.glass_tabs(b)).map_or(1.0, crate::glasstabs::progress);
+        let tab_t = if self.glass_tabs(b) { glass_t } else { elapsed.map_or(1.0, |t| ease_out(t / TAB_ANIM_S)) };
+        let (from, old) = self.tab_background;
+        if tab_t < 1.0 && from != shown_c {
+            let f = from.map(|c| rgba(c.r, c.g, c.b, 1.0)).unwrap_or(auto_tint);
+            tint = Color { a: tint.a, ..mix(f, tint, tab_t) };
+        }
+        // A tab can change the frosting without changing the color. Rebuilding
+        // the old glass with the new frosting made its tint flash solid.
+        let previous = made.filter(|_| tab_t < 1.0).and_then(|m| {
+            let liquid = m.kind == r::Kind::Liquid;
+            if let Some(old) = old.filter(|old| liquid && old.kind == r::Kind::Liquid) {
+                return (old != m).then_some((old, 1.0 - tab_t));
             }
-            m
+            (from != shown_c).then(|| {
+                let rgb = from.map(|c| (c.r, c.g, c.b));
+                (r::Material { clear: m.clear, box_size: m.box_size, ..r::Material::new(m.kind, self.light, rgb) }, 1.0 - tab_t)
+            })
+        });
+        let made = made.map(|m| match previous {
+            Some((old, left)) if m.kind == r::Kind::Liquid && !self.glass_plain => m.fading_from(old, left),
+            _ => m,
         });
         let surface = match previous {
             Some((old, left)) => mix(self.box_surface(b, tone, tint), self.material_color(old, Self::title_spot(b)), left),
@@ -2007,7 +2008,7 @@ impl App {
         // Windows' layer over the material: a little lighter, on a dark box and on a light one. A box
         // with a color of its own keeps exactly that on its page: its title is a little darker.
         let own = |c: bool| if c { 1.0 } else { 0.0 };
-        let own = was.map_or(own(shown_c.is_some()), |(from, left)| own(shown_c.is_some()) * (1.0 - left) + own(from.is_some()) * left);
+        let own = own(shown_c.is_some()) * tab_t + own(from.is_some()) * (1.0 - tab_t);
         let layer = if light { rgba(255, 255, 255, 0.50 * bk * (1.0 - own)) } else { rgba(255, 255, 255, 0.036 * bk * (1.0 - own)) };
         // (Glass is one sheet.)
         let layer = if liquid { Color { a: 0.0, ..layer } } else { layer };
@@ -2151,7 +2152,7 @@ impl App {
         let tab_accent = softened(rgba(ar, ag, ab, 1.0));
         let hover_fill = if light { rgba(0, 0, 0, 0.039) } else { rgba(255, 255, 255, 0.059) };
         // The line under the open tab grows out to its width there, as WinUI's does.
-        let grown = if glass_tabs { crate::glasstabs::content_alpha(glass_t) } else { switching.map_or(1.0, |(_, t0)| ease_out(t0.elapsed().as_secs_f32() / TAB_ANIM_S)) };
+        let grown = if glass_tabs { crate::glasstabs::content_alpha(glass_t) } else { tab_t };
         let mid = self.title_mid(b);
         let clear = self.box_is_clear(b) && look.title_bar != TitleBarStyle::Solid;
         let on_search = matches!(self.hdr_btn, Some((h, 1, _)) if h == b.id);

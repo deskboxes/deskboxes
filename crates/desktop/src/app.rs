@@ -254,8 +254,6 @@ fn roll_prep_bottom(title: f32, bounds: Rect, height: f32, open: f32, row_h: f32
 
 /// A tab opening: its icons fade in, and the line under it grows, s.
 pub const TAB_ANIM_S: f32 = crate::pace::NORMAL;
-/// The box background crossfading to another tab's color, s.
-pub const TAB_COLOR_S: f32 = crate::pace::NORMAL;
 /// A hover prefetch: once the pointer has stood on an item this long (ms), or been on it so long at
 /// all. (One only passing over builds nothing: each is a tenth of a second of the shell's work.)
 const HOVER_STILL_MS: u32 = 40;
@@ -1132,6 +1130,8 @@ pub struct App {
     pub tab_anim: Option<(u32, Instant)>,
     /// The tab that was open before (`glasstabs.rs`).
     pub tab_from: usize,
+    /// The outgoing color and material, before switching to the new tab's settings.
+    pub tab_background: (Option<Rgba>, Option<deskboxes_render::Material>),
     /// Visible icons of the outgoing tab, in the box's layout coordinates.
     pub tab_departing: Vec<(ItemKey, Rect, f32)>,
     pub pressed: Option<crate::glasstabs::Press>,
@@ -1151,9 +1151,6 @@ pub struct App {
     /// The accent picker follows a stable box identifier across tab switches.
     color_pick: Option<(u32, Option<Rgba>)>,
     color_pick_pending: Option<(Instant, u32)>,
-    /// A tab just opened in a box whose tabs have their own colors: box, the color it had
-    /// (None = automatic), since (the background crossfades).
-    pub tab_color_from: Option<(u32, Option<Rgba>, Instant)>,
     /// The letter an A–Z box is at (the last one jumped or scrolled to): box, letter.
     pub az_at: Option<(u32, char)>,
     pub blend_motion: crate::iconfx::BlendMotion,
@@ -2102,6 +2099,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         no_glide: Default::default(),
         tab_anim: None,
         tab_from: 0,
+        tab_background: (None, None),
         tab_departing: Vec::new(),
         pressed: None,
         style_steps: None,
@@ -2112,7 +2110,6 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         search: Default::default(),
         color_pick: None,
         color_pick_pending: None,
-        tab_color_from: None,
         az_at: None,
         blend_motion: Default::default(),
         tucked: (false, Instant::now() - std::time::Duration::from_secs(5)),
@@ -3478,7 +3475,6 @@ impl App {
         let v = [
             ("roll", self.anim_roll), ("glide", !self.glide.is_empty()), ("box_glide", !self.box_glide.is_empty()),
             ("tab", self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < self.tab_anim_len()).unwrap_or(false)),
-            ("tabcolor", self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)),
             ("search", self.search_animating()), ("az", self.az_animating()), ("snap", self.snap_animating()), ("header", self.header_animating()),
             ("blend", self.blend_animating()), ("highlight", self.highlight_animating()), ("tuck", self.tuck_animating()), ("privacy", self.privacy_animating()), ("above", self.above_animating()), ("pages", self.pages_animating()),
             ("scroll", self.scroll_animating()), ("bars", self.bars_animating()), ("vanish", !self.vanishing.is_empty()), ("appear", !self.appearing.is_empty()),
@@ -3498,7 +3494,6 @@ impl App {
             || !self.glide.is_empty()
             || !self.box_glide.is_empty()
             || self.tab_anim.map(|(_, t0)| t0.elapsed().as_secs_f32() < self.tab_anim_len()).unwrap_or(false)
-            || self.tab_color_from.map(|(_, _, t0)| t0.elapsed().as_secs_f32() < TAB_COLOR_S).unwrap_or(false)
             || self.search_animating()
             || self.az_animating()
             || self.snap_animating()
@@ -4469,8 +4464,7 @@ impl App {
         }
         let animate = crate::pages::windows_animates();
         let glass = self.glass_tabs(b);
-        let before = b.background(b.active_tab);
-        let after = b.background(t);
+        self.tab_background = (b.background(b.active_tab), self.box_made(b));
         let reverse = self.tab_anim.filter(|(owner, _)| glass && *owner == id && self.tab_from == t);
         // Keep only the visible cells, before the tab and its scroll position change.
         self.tab_departing = if animate && glass {
@@ -4482,7 +4476,6 @@ impl App {
             Vec::new()
         };
         let now = crate::glasstabs::start(Instant::now(), reverse.map(|(_, t0)| t0));
-        self.tab_color_from = (animate && before != after).then_some((id, before, now));
         self.tab_from = b.active_tab;
         self.layout.boxes[index].active_tab = t;
         self.tab_anim = animate.then_some((id, now));
