@@ -312,7 +312,7 @@ fn ask(from: &WeatherFrom, lat: f64, lon: f64, f: bool, tz: &str, lang: &str) ->
         WeatherFrom::Msn => {
             let (units, locale) = (if f { "F" } else { "C" }, if lang == "pl" { "pl-pl" } else { "en-us" });
             let v = get(&format!("https://{MSN}/weather/overview?apikey={MSN_KEY}&lat={lat:.4}&lon={lon:.4}&units={units}&locale={locale}"), MSN, "")?;
-            msn(&v)
+            msn(&v, now_ms())
         }
         WeatherFrom::OpenMeteo(base) => open_meteo(base, lat, lon, f),
         WeatherFrom::MetNo => {
@@ -442,8 +442,21 @@ fn msn_code(symbol: &str, words: &str) -> u32 {
     }
 }
 
-/// MSN's overview as the widget's weather.
-pub fn msn(v: &Value) -> Result<Weather, String> {
+/// The hour it is where `valid` is the time ("2026-12-29T14:00:00-05:00"), if that is the hour after it. `now`: UTC, ms.
+fn hour_before(valid: &str, now: i64) -> Option<u32> {
+    let (y, m, d) = cal::parse_date(valid.get(..10)?)?;
+    let first = cal::days(y, m, d) * 24 + valid.get(11..13)?.parse::<i64>().ok()?;
+    let zone = valid.get(19..)?;
+    let off = match zone.get(..1)? {
+        "Z" => 0,
+        s => (zone.get(1..3)?.parse::<i64>().ok()? * 60 + zone.get(4..6)?.parse::<i64>().ok()?) * if s == "-" { -1 } else { 1 },
+    };
+    let here = (now / 60_000 + off).div_euclid(60);
+    (first == here + 1).then(|| here.rem_euclid(24) as u32)
+}
+
+/// MSN's overview as the widget's weather. `now`: UTC, ms.
+pub fn msn(v: &Value, now: i64) -> Result<Weather, String> {
     let w = &v["value"][0]["responses"][0]["weather"][0];
     let c = &w["current"];
     let (temp, symbol) = (num(&c["temp"]).ok_or("no current weather")?, c["symbol"].as_str().unwrap_or(""));
@@ -451,7 +464,7 @@ pub fn msn(v: &Value) -> Result<Weather, String> {
     let words = |x: &Value| x["cap"].as_str().unwrap_or("").split('/').next().unwrap_or("").trim().to_string();
     let list = w["forecast"]["days"].as_array().ok_or("no forecast")?;
     let chance = |x: &Value| num(&x["precip"]).unwrap_or(0.0).clamp(0.0, 100.0);
-    let hours: Vec<Hour> = list
+    let mut hours: Vec<Hour> = list
         .iter()
         .flat_map(|d| d["hourly"].as_array().into_iter().flatten())
         .take(24)
@@ -460,6 +473,11 @@ pub fn msn(v: &Value) -> Result<Weather, String> {
             Some(Hour { h: clock(&h["valid"])? / 60, temp: num(&h["temp"])?, code: msn_code(s, &words(h)), day: !s.starts_with('n'), rain: chance(h), symbol: s.to_string() })
         })
         .collect();
+    // (Its hours begin with the next one. The others' begin with this one, which the widget calls "Now".)
+    if let Some(h) = list.iter().find_map(|d| d["hourly"][0]["valid"].as_str()).and_then(|first| hour_before(first, now)) {
+        let rain = hours.first().map_or(0.0, |h| h.rain);
+        hours.insert(0, Hour { h, temp, code: msn_code(symbol, &words(c)), day: !symbol.starts_with('n'), rain, symbol: symbol.to_string() });
+    }
     let days: Vec<Day> = list
         .iter()
         .take(7)
@@ -953,14 +971,21 @@ mod tests {
             "current": { "temp": 5.0, "feels": 3.0, "rh": 87.0, "windSpd": 8.0, "windDir": 256, "symbol": "n4001", "cap": "Cloudy/Wind" },
             "forecast": { "days": [day(23, "night"), day(24, "day")] }
         }] }] }] });
-        let w = msn(&v).unwrap();
+        // (2026-12-23, 22:30 there: its list begins with this hour.)
+        const NOW: i64 = 1_798_061_400_000;
+        let w = msn(&v, NOW).unwrap();
         assert_eq!((w.temp, w.code, w.day, w.text.as_str()), (5.0, 3, false, "Cloudy"));
         assert_eq!(w.more, Details { feels: Some(3.0), humidity: Some(87.0), wind: Some(8.0), wind_from: Some(256.0), uv: Some(1.0), sunrise: Some(463), sunset: Some(926) });
         assert_eq!((w.hours.len(), w.hours[0].h, w.hours[0].rain), (4, 22, 40.0));
+        // At 21:18 the list begins with the hour after: now comes before it.
+        let w = msn(&v, NOW - 72 * 60_000).unwrap();
+        assert_eq!((w.hours.len(), w.hours[0].h, w.hours[0].temp, w.hours[0].code, w.hours[1].h), (5, 21, 5.0, 3, 22));
+        assert_eq!(hour_before("2026-12-24T00:00:00-05:00", NOW + 7 * 3_600_000), Some(23));
+        assert_eq!((hour_before("2026-12-23T22:00:00", NOW), hour_before("x", NOW), hour_before("2026-12-23T21:00:00Z", NOW - 3_600_000)), (None, None, Some(20)));
         assert_eq!((w.days.len(), w.days[0].date, w.days[0].rain, w.days[1].code), (2, (2026, 12, 23), 46.0, 61));
         // (An empty answer is a failure: Open-Meteo is asked instead.)
-        assert!(msn(&json!({ "value": [] })).is_err());
-        assert!(msn(&json!({ "value": [{ "responses": [{ "weather": [{ "current": { "temp": 5.0 }, "forecast": { "days": [] } }] }] }] })).is_err());
+        assert!(msn(&json!({ "value": [] }), NOW).is_err());
+        assert!(msn(&json!({ "value": [{ "responses": [{ "weather": [{ "current": { "temp": 5.0 }, "forecast": { "days": [] } }] }] }] }), NOW).is_err());
     }
 
     #[test]
@@ -1084,7 +1109,7 @@ mod tests {
         let msn_ = r#"{"value":[{"responses":[{"weather":[{"current":{"temp":5,"feels":3,"rh":87,"windSpd":8,"windDir":256,"symbol":"n4001","cap":"Cloudy/Wind"},"forecast":{"days":[{"hourly":[{"valid":"2026-12-23T22:00:00+01:00","temp":4,"symbol":"n4000","cap":"Light rain","precip":40}],"daily":{"valid":"2026-12-23T00:00:00+01:00","tempHi":6,"tempLo":4,"uv":1,"night":{"symbol":"d4100","cap":"Light rain","precip":46}},"almanac":{"sunrise":"2026-12-23T07:43:47+01:00","sunset":"2026-12-23T15:26:04+01:00"}}]}}]}]}]}"#;
         deskboxes_fuzz::Fuzz::json("weather_answers").seed(om).seed(met).seed(msn_).seed(r#"{"error":true,"reason":"x"}"#).words(&["9999-12-31T23:59:59Z", "0000-01-01T00:00", "heavysleet_day", "time", "data"]).run(|b| {
             let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
-            for w in [msn(&v), open_meteo_parse(&v), metno(&v, &|_| 3_600_000, true), metno(&v, &|_| -43_200_000, false)].into_iter().flatten() {
+            for w in [msn(&v, 1_798_061_400_000), open_meteo_parse(&v), metno(&v, &|_| 3_600_000, true), metno(&v, &|_| -43_200_000, false)].into_iter().flatten() {
                 assert!(w.hours.len() <= 24 && w.days.len() <= 7);
                 assert!(w.hours.iter().all(|h| h.h < 24), "an hour past the day's end");
                 assert!(w.temp.is_finite() && w.hours.iter().all(|h| h.temp.is_finite()) && w.days.iter().all(|d| d.max.is_finite() && d.min.is_finite() && d.rain.is_finite()), "no temperature");
