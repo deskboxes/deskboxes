@@ -687,6 +687,17 @@ impl App {
     }
 
     /// A pill `w` wide around `c`, kept on the screen.
+    /// How wide it is when it is open. (On a smaller screen now: no wider than that.)
+    fn pill_open_w(&self) -> f32 {
+        self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W))
+    }
+
+    /// Where it is when it is open, whatever it is on its way to.
+    fn pill_rect_open(&self) -> Rect {
+        let h = self.pill_h() * SHEET_FIELD;
+        self.pill_rect_as(self.pill_center(h), self.pill_open_w(), h)
+    }
+
     pub(crate) fn pill_rect_as(&self, c: Pt, w: f32, h: f32) -> Rect {
         let k = self.work;
         let x = (c.x - w / 2.0).clamp(k.x + 4.0, (k.right() - 4.0 - w).max(k.x + 4.0));
@@ -698,9 +709,7 @@ impl App {
     pub fn pill_rect(&self) -> Rect {
         // (Moved onto a snap, or let go mid-glide: easing the last few DIPs in.)
         let o = self.moving.offset(Moved::Search);
-        let idle = self.pill_idle_w();
-        // (On a smaller screen now: no wider than it.)
-        let wide = self.search.open_width.map_or_else(|| self.pill_wide_w(), |w| if self.pill_glass() { w.max(SHEET_W) } else { w }).min(self.pill_max_w().max(PILL_IDLE_W));
+        let (idle, wide) = (self.pill_idle_w(), self.pill_open_w());
         let h = self.field_h();
         let w = idle + (wide - idle) * self.pill_open();
         if let Drag::Pill { preview: Some(r), end, .. } = self.drag {
@@ -1782,7 +1791,7 @@ impl App {
         match lk.made {
             // (Quiet, all of it fades, not only its letters.)
             Some(m) => {
-                self.material_fading(dc, p, rad, m, a)?;
+                self.material_fading(dc, p, rad, self.lit(m, self.pill_rect_open()), a)?;
                 r::fill_round(dc, rf(p), rad, lk.more_color(a))?;
             }
             None => r::fill_round(dc, rf(p), rad, Color { a: bg_a, ..lk.bg })?,

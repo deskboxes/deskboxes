@@ -143,9 +143,12 @@ impl Material {
         Material { box_size: if self.kind == Kind::Liquid { ((short / 8.0).round() * 8.0).clamp(8.0, LARGE) as u8 } else { 0 }, ..self }
     }
 
-    /// The same where what is behind it is as bright as `lum`.
-    pub fn over_bright(self, lum: f32) -> Material {
-        let i = (0..BEHIND.len()).min_by(|a, b| (BEHIND[*a] - lum).abs().total_cmp(&(BEHIND[*b] - lum).abs())).unwrap_or(2);
+    /// The same where what is behind it is as bright as `lum`. `was`: its `near` before, which it keeps until
+    /// another is clearly nearer (a wallpaper that moved about the middle between two had the glass flicker).
+    pub fn over_bright(self, lum: f32, was: u8) -> Material {
+        let far = |i: usize| (BEHIND[i] - lum).abs();
+        let best = (0..BEHIND.len()).min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or(2);
+        let i = usize::from(was).checked_sub(1).filter(|w| *w < BEHIND.len() && far(*w) < far(best) + 0.05).unwrap_or(best);
         Material { near: if self.kind == Kind::Liquid { i as u8 + 1 } else { 0 }, ..self }
     }
 
@@ -296,6 +299,17 @@ mod tests {
 
     fn near(a: Color, b: (u8, u8, u8), by: f32) -> bool {
         [(a.r, b.0), (a.g, b.1), (a.b, b.2)].iter().all(|(x, y)| (x * 255.0 - f32::from(*y)).abs() <= by)
+    }
+
+    #[test]
+    fn glass_keeps_its_tone_until_the_wallpaper_is_clearly_brighter() {
+        let m = Material::new(Kind::Liquid, false, None);
+        let near = |lum: f32, was: u8| m.over_bright(lum, was).near;
+        assert_eq!((near(0.08, 0), near(0.35, 0), near(1.0, 0)), (1, 3, 6));
+        // Between the second and the third: each stays what it was.
+        assert_eq!((near(0.28, 2), near(0.27, 3)), (2, 3));
+        assert_eq!((near(0.34, 2), near(0.21, 3)), (3, 2));
+        assert_eq!(near(0.35, 200), 3);
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub struct Liquid {
     behind: Option<(r::Behind, f32)>,
     pieces: RefCell<HashMap<Key, Piece>>,
     turn: Cell<u32>,
+    /// How bright the live wallpaper was taken to be behind each piece (`lit`).
+    near: RefCell<HashMap<[i32; 4], u8>>,
     /// The colors of the windows behind (boxes above them), None on the desktop.
     windows: Option<Colors>,
     /// What the desktop has of all that, while the boxes are above other windows.
@@ -350,13 +352,29 @@ impl App {
         }))
     }
 
+    /// Glass for where the live wallpaper is as bright as at `rr` (`Recipe::in_one`). What grows gives where it is
+    /// when it is open: its tone would jump on the way.
+    pub fn lit(&self, m: Material, rr: Rect) -> Material {
+        if m.kind != Kind::Liquid || !self.glass_live() {
+            return m;
+        }
+        let there = [(0.2, 0.25), (0.5, 0.25), (0.8, 0.25), (0.2, 0.75), (0.5, 0.75), (0.8, 0.75)].map(|(x, y)| crate::widgets::gfx::lum(self.wall_color_at(Pt { x: rr.x + rr.w * x, y: rr.y + rr.h * y })));
+        let mut near = self.liquid.near.borrow_mut();
+        if near.len() > 64 {
+            // (One that is moved leaves many.)
+            near.clear();
+        }
+        let k = [rr.x, rr.y, rr.w, rr.h].map(|v| v.round() as i32);
+        let m = m.over_bright(there.iter().sum::<f32>() / 6.0, near.get(&k).copied().unwrap_or(0));
+        near.insert(k, m.near);
+        m
+    }
+
     /// Glass at `rr`, `a` of it there, over what was drawn so far. False: there is none to be had.
     pub fn liquid(&self, dc: &Dc, rr: Rect, rad: f32, m: Material, a: f32) -> r::R<bool> {
         // Over a live wallpaper the compositor makes the glass, and only its edge is drawn here.
         if self.glass_live() && a >= 0.999 {
-            // (As bright as the wallpaper is there: `Recipe::in_one`.)
-            let there = [(0.2, 0.25), (0.5, 0.25), (0.8, 0.25), (0.2, 0.75), (0.5, 0.75), (0.8, 0.75)].map(|(x, y)| crate::widgets::gfx::lum(self.wall_color_at(Pt { x: rr.x + rr.w * x, y: rr.y + rr.h * y })));
-            dc.material(crate::widgets::gfx::rf(rr), rad, m.over_bright(there.iter().sum::<f32>() / 6.0))?;
+            dc.material(crate::widgets::gfx::rf(rr), rad, if m.near == 0 { self.lit(m, rr) } else { m })?;
             if self.glass_up {
                 return self.liquid_piece(dc, rr, rad, m, a, true);
             }

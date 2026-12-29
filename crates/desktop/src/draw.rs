@@ -1919,6 +1919,9 @@ impl App {
         let made = made.map(|m| match previous {
             Some((old, left)) if m.kind == r::Kind::Liquid && !self.glass_plain => m.fading_from(old, left),
             _ => m,
+        }).map(|m| {
+            let o = self.snap_offset(b.id);
+            self.lit(m, self.sized_rect(b).offset(o.x, o.y))
         });
         let surface = match previous {
             Some((old, left)) => mix(self.box_surface(b, tone, tint), self.material_color(old, Self::title_spot(b)), left),
