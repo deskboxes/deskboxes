@@ -434,7 +434,7 @@ impl App {
         let edge = if left { panel.x + 4.0 } else { panel.right() - 4.0 };
         let zone = if left { Rect::new(strip.x, panel.y, edge + ZONE_W - strip.x, panel.h) } else { Rect::new(edge - ZONE_W, panel.y, strip.right() - edge + ZONE_W, panel.h) };
         let inset = widget_default_radius();
-        Some(Track { zone, y: panel.y + inset, h: (panel.h - 2.0 * inset).max(1.0), view: panel.h, max, s: self.side_scroll_shown(), edge, at_right: !left })
+        Some(Track { zone, y: panel.y + inset, h: (panel.h - 2.0 * inset).max(1.0), view: panel.h, max, s: self.side_scroll_shown(), edge, at_right: !left, glass: crate::app::widgets_glass() })
     }
 
     fn side_gliding(&self) -> bool {

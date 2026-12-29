@@ -88,6 +88,8 @@ struct List {
     view: Rect,
     row: f32,
     of: Vec<usize>,
+    /// Its scroll bar lies over it, beside its text.
+    over: bool,
 }
 
 impl List {
@@ -97,15 +99,15 @@ impl List {
             "s" => None,
             "l" if glass => {
                 let top = glass_rows_top(n, rc.h);
-                Some(List { view: Rect::new(0.0, top, rc.w, rc.h - 5.0 - top), row: ROW_GLASS, of: (0..n).filter(|i| *i != sel).collect() })
+                Some(List { view: Rect::new(0.0, top, rc.w, rc.h - 5.0 - top), row: ROW_GLASS, of: (0..n).filter(|i| *i != sel).collect(), over: true })
             }
             // (No name of its own over them: three rows are the whole of it.)
-            _ if glass => Some(List { view: Rect::new(0.0, 5.0, rc.w, rc.h - 10.0), row: (rc.h - 10.0) / 3.0, of: (0..n).collect() }),
+            _ if glass => Some(List { view: Rect::new(0.0, 5.0, rc.w, rc.h - 10.0), row: (rc.h - 10.0) / 3.0, of: (0..n).collect(), over: true }),
             "l" => {
                 let top = rows_top(n, rc.h);
-                Some(List { view: Rect::new(0.0, top, rc.w, rc.h - 12.0 - top), row: ROW_L, of: (0..n).filter(|i| *i != sel).collect() })
+                Some(List { view: Rect::new(0.0, top, rc.w, rc.h - 12.0 - top), row: ROW_L, of: (0..n).filter(|i| *i != sel).collect(), over: false })
             }
-            _ => Some(List { view: Rect { x: 0.0, w: rc.w, ..win::content(rc) }, row: win::row_h(rc), of: (0..n).collect() }),
+            _ => Some(List { view: Rect { x: 0.0, w: rc.w, ..win::content(rc) }, row: win::row_h(rc), of: (0..n).collect(), over: false }),
         }
     }
 
@@ -119,7 +121,7 @@ impl List {
 
     /// Row `k`, scrolled by `off`. (It ends before the scroll bar.)
     fn at(&self, k: usize, off: f32) -> Rect {
-        let bar = if self.max() > 0.0 { win::BAR_ROOM } else { 0.0 };
+        let bar = if self.max() > 0.0 && !self.over { win::BAR_ROOM } else { 0.0 };
         Rect::new(EDGE / 2.0, self.view.y + k as f32 * self.row - off, self.view.w - EDGE - bar, self.row)
     }
 }
@@ -179,7 +181,7 @@ impl App {
 
     pub(super) fn stocks_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
         let list = self.stocks_list(w, rc).filter(|_| !self.widget_hidden(w))?;
-        Track::right(win::bar_edge(rc, false), list.view.y, list.view.h, list.view.h, list.max(), self.scrolled(w.id, list.max()))
+        win::track(w, rc, false, (list.view.y, list.view.h), list.max(), self.scrolled(w.id, list.max()))
     }
 
     pub(super) fn stocks_wheel(&mut self, w: &Widget, notches: f32) -> bool {
@@ -214,7 +216,7 @@ impl App {
             Ok(())
         })?;
         match self.stocks_track(w, rc) {
-            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, self.bar_there(w.id, look), 0.0),
             None => Ok(()),
         }
     }
@@ -330,13 +332,15 @@ impl App {
             let (at, base, align) = if large { (x, 90.0, 0.0) } else { (right, rc.h - 17.0, 1.0) };
             let pw = self.text_width(&said, Face::Display, size, 300);
             self.flash_behind(dc, q, Rect::new(at - pw * align - 4.0, base - size * 0.8, pw + 8.0, size * 0.9), look)?;
-            self.text(dc, &said, Face::Display, size, 300, at, base, align, right - x, look.fg)?;
+            self.figure(dc, &said, size, 300, at, base, align, right - x + 1.0, look.fg)?;
             if large {
                 self.text(dc, &q.currency, Face::Text, 12.0, 400, x + pw + 8.0, base, 0.0, 60.0, look.fg2)?;
             }
             Ok(())
         })?;
-        let chart = if large { Rect::new(x, 108.0, right - x, end - 122.0) } else { Rect::new(x, 58.0, right - x, rc.h - 58.0 - 58.0) };
+        // (Its line is 2 wide.)
+        let (cx, wide) = (x + 1.0, right - x - 2.0);
+        let chart = if large { Rect::new(cx, 108.0, wide, end - 122.0) } else { Rect::new(cx, 58.0, wide, rc.h - 58.0 - 58.0) };
         self.row_in(dc, chart, k, || self.spark(dc, q, chart, c, true, look))
     }
 
@@ -481,7 +485,7 @@ mod tests {
                 let row = list.at(last, list.max());
                 assert!(row.bottom() <= list.view.bottom() + 0.01 && row.y >= list.view.y - 0.01, "{size} {n}: {row:?} in {:?}", list.view);
                 // The rows leave room for the scroll bar once there is one.
-                assert_eq!(row.right() < rc.w - EDGE, list.max() > 0.0, "{size} {n}");
+                assert_eq!(row.right() < rc.w - EDGE, list.max() > 0.0 && !glass, "{size} {n}");
             }
         }
     }

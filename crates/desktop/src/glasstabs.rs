@@ -52,15 +52,20 @@ pub enum Pressed {
     Tab,
 }
 
+/// How far something of glass is lifted that is pressed since `since`, and was let go at `until`.
+pub fn lifted(since: Instant, until: Option<Instant>) -> f32 {
+    let up = ease_out(since.elapsed().as_secs_f32() / NORMAL);
+    let down = until.map_or(0.0, |t| {
+        let from = t.max(since + Duration::from_secs_f32(QUICK));
+        smooth(0.0, 1.0, Instant::now().saturating_duration_since(from).as_secs_f32() / LARGE)
+    });
+    up * (1.0 - down)
+}
+
 impl Press {
     /// How far it is lifted. (A quick click shows all of it, too.)
     fn much(&self) -> f32 {
-        let up = ease_out(self.since.elapsed().as_secs_f32() / NORMAL);
-        let down = self.until.map_or(0.0, |t| {
-            let from = t.max(self.since + Duration::from_secs_f32(QUICK));
-            smooth(0.0, 1.0, Instant::now().saturating_duration_since(from).as_secs_f32() / LARGE)
-        });
-        up * (1.0 - down)
+        lifted(self.since, self.until)
     }
 
     fn over(&self) -> bool {
@@ -162,7 +167,13 @@ impl App {
             at.w = at.w.max(field.right() - at.x);
         }
         let at = at.inflate(INSET);
-        r::fill_round(dc, rf(at), at.h / 2.0, if light { rgba(0, 0, 0, 0.105 * much) } else { rgba(0, 0, 0, 0.17 * much) })
+        // (On dark glass lighter than that, with a faint edge: it has to be seen that it is as high as the buttons.)
+        r::fill_round(dc, rf(at), at.h / 2.0, if light { rgba(0, 0, 0, 0.105 * much) } else { rgba(255, 255, 255, 0.09 * much) })?;
+        if light {
+            return Ok(());
+        }
+        let edge = Paint::linear(at.x, at.y, at.x, at.bottom(), &[(0.0, rgba(255, 255, 255, 0.17 * much)), (0.5, rgba(255, 255, 255, 0.07 * much)), (1.0, rgba(255, 255, 255, 0.15 * much))]);
+        dc.stroke(Shape::Round(rf(at.inflate(-0.5)), at.h / 2.0 - 0.5), edge, 1.0, None)
     }
 
     /// The pill of the open tab, in the color of the tab if it has one.
@@ -177,16 +188,19 @@ pub fn line(light: bool, much: f32) -> Color {
     if light { rgba(0, 0, 0, 0.12 * much) } else { rgba(255, 255, 255, 0.13 * much) }
 }
 
-/// What lies on the glass of a title, the pill and the buttons: lighter than it, its edge brightest at the top.
+/// What lies on the glass of a title, the pill and the buttons: lighter than it, with a thin bright edge. The light
+/// comes from the top left and goes out at the bottom right: there the edge is brightest.
 fn raised(dc: &Dc, at: Rect, light: bool, much: f32) -> r::R<()> {
     let (rad, white) = (at.h.min(at.w) / 2.0, |a: f32| rgba(255, 255, 255, a * much));
-    let (body, top, side, foot) = if light { (0.72, 1.0, 0.55, 0.85) } else { (0.17, 0.26, 0.05, 0.13) };
+    let (body, near, side, far) = if light { (0.70, 1.0, 0.35, 0.9) } else { (0.15, 0.46, 0.09, 0.36) };
     if light {
         // (On white only its shadow tells it from what is around it.)
         r::fill_round(dc, rf(at.inflate(0.5).offset(0.0, 0.5)), rad + 0.5, rgba(0, 0, 0, 0.05 * much))?;
     }
     r::fill_round(dc, rf(at), rad, white(body))?;
-    let edge = Paint::linear(at.x, at.y, at.x, at.bottom(), &[(0.0, white(top)), (0.35, white(side)), (0.7, white(side)), (1.0, white(foot))]);
+    // (Along the diagonal of the round ends, whatever is between them: the long sides are as bright as those ends.)
+    let (mx, my, half) = (at.x + at.w / 2.0, at.y + at.h / 2.0, at.h * 0.36);
+    let edge = Paint::linear(mx - half, my - half, mx + half, my + half, &[(0.0, white(near)), (0.42, white(side)), (0.58, white(side)), (1.0, white(far))]);
     dc.stroke(Shape::Round(rf(at.inflate(-0.5)), rad - 0.5), edge, 1.0, None)
 }
 

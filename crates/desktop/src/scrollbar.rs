@@ -112,13 +112,23 @@ pub struct Track {
     pub s: f32,
     pub edge: f32,
     pub at_right: bool,
+    /// As on glass: over the list, a round thumb and nothing else.
+    pub glass: bool,
 }
+
+/// Such a thumb: at rest, pointed at.
+const ROUND: (f32, f32) = (5.0, 7.0);
 
 impl Track {
     /// The bar of a list that shows `view` of itself, from `y` for `h`, its thumb's right edge at `edge`.
     pub fn right(edge: f32, y: f32, h: f32, view: f32, max: f32, s: f32) -> Option<Track> {
         let (y, h) = (y + MARGIN, h - 2.0 * MARGIN);
-        (max > 0.0 && h > 4.0).then(|| Track { zone: Rect::new(edge + INSET - ZONE_W, y, ZONE_W, h), y, h, view, max, s, edge, at_right: true })
+        (max > 0.0 && h > 4.0).then(|| Track { zone: Rect::new(edge + INSET - ZONE_W, y, ZONE_W, h), y, h, view, max, s, edge, at_right: true, glass: false })
+    }
+
+    /// The same as on glass.
+    pub fn over(edge: f32, y: f32, h: f32, view: f32, max: f32, s: f32) -> Option<Track> {
+        Some(Track { glass: true, ..Track::right(edge, y, h, view, max, s)? })
     }
 
     /// Its track: all of it.
@@ -128,7 +138,7 @@ impl Track {
 
     /// How high its arrows are. (None in one too low for them and a thumb.)
     fn arrows(&self) -> f32 {
-        if self.h >= 2.0 * ARROW + LEAST { ARROW } else { 0.0 }
+        if !self.glass && self.h >= 2.0 * ARROW + LEAST { ARROW } else { 0.0 }
     }
 
     /// The arrow under `p`: up (-1), down (1).
@@ -230,7 +240,8 @@ impl App {
                 // (Its end stays clear of a round corner.)
                 let rad = crate::app::radius_of(b);
                 let corner = (rad - (rad * rad - (rad - 2.0).max(0.0).powi(2)).sqrt()).max(0.0);
-                Track::right(c.right() - MARGIN - INSET, c.y, c.h - corner, c.h, max, self.shown_scroll(id))
+                let of = if b.style.surface() == deskboxes_core::model::Surface::Liquid { Track::over } else { Track::right };
+                of(c.right() - MARGIN - INSET, c.y, c.h - corner, c.h, max, self.shown_scroll(id))
             }
             Bar::Side => self.side_track(),
             Bar::Results => self.search_track(),
@@ -374,6 +385,12 @@ impl App {
         // (`AcrylicInAppFillColorDefault`'s solid one, and `ControlStrongFillColorDefault`: on dark, on light.)
         let light = crate::widgets::gfx::lum(c) < 0.5;
         let strong = Color { a: if light { 0.447 } else { 0.545 } * a, ..c };
+        if t.glass {
+            let w = ROUND.0 + (ROUND.1 - ROUND.0) * k.wide;
+            let (y, h) = t.thumb();
+            let x = if t.at_right { t.edge - w } else { t.edge };
+            return r::fill_round(dc, RectF { left: x, top: y + dy, right: x + w, bottom: y + dy + h }, w / 2.0, Color { a: (0.45 + 0.15 * k.wide) * a, ..c });
+        }
         let all = t.all().offset(0.0, dy);
         if k.track > 0.0 {
             let ground = if light { r::rgba(0xF9, 0xF9, 0xF9, 1.0) } else { r::rgba(0x2C, 0x2C, 0x2C, 1.0) };
@@ -431,7 +448,7 @@ mod tests {
     use super::*;
 
     fn track(max: f32, s: f32) -> Track {
-        Track { zone: Rect::new(0.0, 10.0, ZONE_W, 200.0), y: 10.0, h: 200.0, view: 200.0, max, s, edge: ZONE_W, at_right: true }
+        Track { zone: Rect::new(0.0, 10.0, ZONE_W, 200.0), y: 10.0, h: 200.0, view: 200.0, max, s, edge: ZONE_W, at_right: true, glass: false }
     }
 
     #[test]

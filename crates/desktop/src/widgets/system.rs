@@ -430,12 +430,14 @@ impl App {
         }
         let n = meters.len().max(1) as f32;
         let pitch = if n > 3.0 { 81.6 } else { 96.0 };
+        // (The medium one with the network under them: all of it a little higher, as much room over it as under it.)
+        let cy = if size == "m" && shown.net { 54.0 } else { 63.5 };
         for (i, c) in meters.iter().enumerate() {
             let cx = rc.w / 2.0 + (i as f32 - (n - 1.0) / 2.0) * pitch;
             let f = part(*c);
-            self.glass_ring(dc, (cx, 63.5, 30.3), 5.6, f.unwrap_or(0.0), ink(*c, f.unwrap_or(0.0)), look)?;
-            say(&short(*c), 13.0, 600, cx, 63.5, 0.5, 50.0, look.fg)?;
-            say(&pct(f), 20.0, 400, cx, 121.5, 0.5, pitch, look.fg)?;
+            self.glass_ring(dc, (cx, cy, 30.3), 5.6, f.unwrap_or(0.0), ink(*c, f.unwrap_or(0.0)), look)?;
+            say(&short(*c), 13.0, 600, cx, cy, 0.5, 50.0, look.fg)?;
+            say(&pct(f), 20.0, 400, cx, cy + 56.0, 0.5, pitch, look.fg)?;
         }
         let s = &self.wid.sys;
         let (x, wide) = (EDGE, rc.w - 2.0 * EDGE);
@@ -443,13 +445,13 @@ impl App {
             say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNetwork), 13.0, 600, x, y + 18.0, 0.0, 100.0, look.fg)?;
             say(&format!("{down}   {up}"), 12.0, 500, x + wide, y + 18.0, 1.0, wide - 100.0, quiet)?;
             let got: Vec<f64> = s.down.iter().copied().collect();
-            self.graph(dc, &got, Some(got.iter().copied().fold(64_000.0f64, f64::max)), Rect::new(x, y + 32.0, wide, h - 40.0), own(Cell::Net).unwrap_or_else(|| tinted(super::glass::BLUE, look)))
+            self.graph(dc, &got, Some(got.iter().copied().fold(64_000.0f64, f64::max)), Rect::new(x + 1.0, y + 32.0, wide - 2.0, h - 40.0), own(Cell::Net).unwrap_or_else(|| tinted(super::glass::BLUE, look)))
         };
         if size != "l" {
             return match (shown.net, meters.is_empty()) {
                 (false, _) => Ok(()),
                 (_, true) => network(8.0, rc.h - 12.0),
-                _ => say(&format!("{down}   {up}"), 11.0, 500, rc.w / 2.0, 146.0, 0.5, rc.w - 2.0 * EDGE, quiet).map(|_| ()),
+                _ => say(&format!("{down}   {up}"), 11.0, 500, rc.w / 2.0, 135.5, 0.5, rc.w - 2.0 * EDGE, quiet).map(|_| ()),
             };
         }
         let line = |y: f32| r::fill_rect(dc, r::rect(x, y, wide, 1.0 / self.scale.max(1.0)), alpha(look.fg, 0.2));
@@ -462,7 +464,7 @@ impl App {
             say(deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WProcessor), 13.0, 600, x, y + 18.0, 0.0, wide - 60.0, look.fg)?;
             say(&pct(part(Cell::Cpu)), 13.0, 600, x + wide, y + 18.0, 1.0, 60.0, quiet)?;
             let cpu: Vec<f64> = s.cpu.iter().map(|v| f64::from(*v)).collect();
-            self.graph(dc, &cpu, Some(1.0), Rect::new(x, y + 32.0, wide, h - 42.0), own(Cell::Cpu).unwrap_or_else(|| tinted(GREEN, look)))?;
+            self.graph(dc, &cpu, Some(1.0), Rect::new(x + 1.0, y + 32.0, wide - 2.0, h - 42.0), own(Cell::Cpu).unwrap_or_else(|| tinted(GREEN, look)))?;
             y += h;
         }
         if shown.net {

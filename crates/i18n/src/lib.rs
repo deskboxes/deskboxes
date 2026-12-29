@@ -1098,6 +1098,7 @@ const WIDGET_STRINGS: &[(&str, &str, &str)] = &[
     ("wScreenSettingsDesc", "Counts the app you are using. Stops after two minutes without mouse or keyboard input.", "Liczy czas aplikacji, której używasz. Zatrzymuje się po dwóch minutach bez użycia myszy i klawiatury."),
     ("wDoneOf", "{a} of {n} done", "Zrobione: {a} z {n}"),
     ("wDrives", "USB drives", "Dyski USB"),
+    ("wDarkMode", "Dark mode", "Tryb ciemny"),
     ("wDarkOn", "Turn on dark mode", "Włącz tryb ciemny"),
     ("wDarkOff", "Turn off dark mode", "Wyłącz tryb ciemny"),
     ("wMute", "Mute", "Wycisz"),

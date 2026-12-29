@@ -106,6 +106,9 @@ pub(super) struct State {
     open: Option<u32>,
     /// The slider held, or let go last.
     held: Option<(u32, Slider)>,
+    /// The same on glass, and how far it is pulled past an end.
+    grip: Option<win::Grip>,
+    pull: f32,
     brightness: Option<u8>,
     got_audio: bool,
     got_hardware: bool,
@@ -771,12 +774,19 @@ struct Plan {
     gap: f32,
     sliders: usize,
     items: Vec<(Item, f32)>,
-    /// In the style Glass: a title over each slider, an icon at each of its ends.
-    glass: bool,
+    /// In the style Glass: sound and display one under the other, each its title, its slider under that, and a round
+    /// button at the slider's end.
+    glass: Option<Sections>,
 }
 
-/// A title and its slider on glass: how high, and where the slider's middle is in that.
-const SECTION: (f32, f32) = (53.0, 36.0);
+/// Those two: the middle of the first title, from it to its slider, and from one title to the next.
+#[derive(Clone, Copy, Debug)]
+struct Sections {
+    first: f32,
+    drop: f32,
+    pitch: f32,
+}
+
 
 impl Plan {
     fn small(rc: Rect) -> bool {
@@ -798,24 +808,48 @@ impl Plan {
         let fit = of(all).clamp(least, ROW.1);
         let (row, item) = if Self::large(rc) || open { (ROW.1, if Self::small(rc) { least } else { LIST_ROW }) } else { (fit, fit) };
         let items = what.into_iter().map(|i| (i, if matches!(i, Item::Label(_)) { LABEL } else { item })).collect();
-        Plan { rc, row: if open { 0.0 } else { row }, gap, sliders, items, glass: false }
+        Plan { rc, row: if open { 0.0 } else { row }, gap, sliders, items, glass: None }
     }
 
     /// The same as the style Glass has it.
     fn on_glass(mut self) -> Plan {
-        if self.row > 0.0 {
-            self.glass = true;
-            let (left, n) = (self.view().h, self.items.len().max(1) as f32);
-            if !Plan::large(self.rc) {
-                self.items.iter_mut().for_each(|i| i.1 = (left / n).max(28.0));
+        if self.row <= 0.0 {
+            // (The outputs a little closer together, if all of them can be seen then.)
+            let each = self.view().h / self.items.len().max(1) as f32;
+            if each >= 34.0 {
+                self.items.iter_mut().for_each(|i| i.1 = i.1.min(each));
             }
+            return self;
+        }
+        // (The output's name is beside the title of its slider.)
+        self.items.retain(|i| !matches!(i.0, Item::Now(_)));
+        let large = Plan::large(self.rc);
+        self.glass = Some(match (large, self.items.is_empty()) {
+            (true, _) => Sections { first: 24.0, drop: 27.0, pitch: 62.0 },
+            // (As much room over them as under them.)
+            (_, true) => {
+                let (drop, h) = (28.0, self.rc.h);
+                let pitch = (h * 0.44).round();
+                Sections { first: ((h + CAP - pitch - drop - win::DISC / 2.0) / 2.0).round(), drop, pitch }
+            }
+            _ => Sections { first: 21.0, drop: 25.0, pitch: 53.0 },
+        });
+        if !large {
+            let (left, n) = (self.view().h, self.items.len().max(1) as f32);
+            self.items.iter_mut().for_each(|i| i.1 = (left / n).max(28.0));
         }
         self
     }
 
+    /// The round button at the end of slider `i` on glass.
+    fn disc(&self, i: usize) -> Rect {
+        let at = self.slider(i);
+        Rect::new(self.rc.w - EDGE - win::DISC, at.y + (at.h - win::DISC) / 2.0, win::DISC, win::DISC)
+    }
+
     fn slider_row(&self, i: usize) -> Rect {
-        if self.glass {
-            return Rect::new(0.0, 8.0 + i as f32 * SECTION.0, self.rc.w, SECTION.0);
+        if let Some(s) = self.glass {
+            return Rect::new(0.0, s.first - 10.0 + i as f32 * s.pitch, self.rc.w, s.pitch);
         }
         Rect::new(0.0, HEADER + i as f32 * (self.row + self.gap), self.rc.w, self.row)
     }
@@ -823,8 +857,8 @@ impl Plan {
     /// The icon before a slider: the speaker mutes.
     fn slider_button(&self, i: usize) -> Rect {
         let at = self.slider_row(i);
-        if self.glass {
-            return Rect::new(EDGE - 4.0, at.y + SECTION.1 - 12.0, 24.0, 24.0);
+        if let Some(s) = self.glass {
+            return Rect::new(EDGE - 5.0, at.y + 10.0 + s.drop - 12.0, 24.0, 24.0);
         }
         let h = at.h.min(BUTTON);
         Rect::new(ICON - BUTTON / 2.0, at.y + (at.h - h) / 2.0, BUTTON, h)
@@ -833,9 +867,11 @@ impl Plan {
     /// The slider itself (its thumb never leaves it); the value stands after it where there is room.
     fn slider(&self, i: usize) -> Rect {
         let at = self.slider_row(i);
-        if self.glass {
-            let x = EDGE + 25.0;
-            return Rect::new(x, at.y + SECTION.1 - 12.0, self.rc.w - 2.0 * x, 24.0);
+        if let Some(s) = self.glass {
+            // (Between its icons. The small one has only the first.)
+            let x = EDGE + SIGN_W + 6.0;
+            let right = self.rc.w - EDGE - win::DISC - 10.0 - if Self::small(self.rc) { 0.0 } else { SIGN_W + 6.0 };
+            return Rect::new(x, at.y + 10.0 + s.drop - 12.0, right - x, 24.0);
         }
         let x = TEXT + 4.0;
         let right = self.rc.w - EDGE - if Self::small(self.rc) { 0.0 } else { 40.0 };
@@ -845,7 +881,12 @@ impl Plan {
 
     /// Where the items show.
     fn view(&self) -> Rect {
-        let y = if self.row > 0.0 { self.slider_row(self.sliders).y } else { HEADER };
+        let y = match self.glass {
+            // (Both are always there: without a screen that can be made darker, the second is for the dark mode.)
+            Some(_) => self.disc(1).bottom() + if Plan::large(self.rc) { 10.0 } else { 4.0 },
+            None if self.row > 0.0 => self.slider_row(self.sliders).y,
+            None => HEADER,
+        };
         // (A list of tiles goes on to where tiles end, also where it is cut off.)
         Rect::new(0.0, y, self.rc.w, self.rc.h - if self.tiles() { win::TILE } else { EDGE } - y)
     }
@@ -866,10 +907,14 @@ impl Plan {
         // (One of the outputs is filled: a tile. The others only while pointed at.)
         let x = if matches!(self.items[i].0, Item::Output(_)) { win::TILE } else { 4.0 };
         // (They end before the scroll bar; it lies on tiles.)
-        let bar = if !self.tiles() && self.stops().len() > 1 { win::BAR_ROOM } else { 0.0 };
+        let bar = if !self.tiles() && self.glass.is_none() && self.stops().len() > 1 { win::BAR_ROOM } else { 0.0 };
         Rect::new(x, y, self.rc.w - 2.0 * x - bar, self.items[i].1)
     }
 }
+
+/// Half as high as a title's capital letters are, and how wide an icon beside a slider is.
+const CAP: f32 = 4.7;
+const SIGN_W: f32 = 13.0;
 
 /// The icon button at the header's right.
 fn mode_rect(rc: Rect) -> Rect {
@@ -933,7 +978,7 @@ impl App {
     pub(super) fn controls_track(&self, w: &Widget, rc: Rect) -> Option<Track> {
         let plan = self.control_plan(w.id, rc);
         let (view, max) = (plan.view(), plan.stops().pop()?);
-        Track::right(win::bar_edge(rc, plan.tiles()), view.y, view.h, view.h, max, self.scrolled(w.id, max))
+        win::track(w, rc, plan.tiles(), (view.y, view.h), max, self.scrolled(w.id, max))
     }
 
     /// The outputs to choose from shown in widget `w`, or what they took the place of.
@@ -951,6 +996,12 @@ impl App {
         self.widget_redraw();
     }
 
+    /// What the round button beside the volume does: it opens the outputs to choose from, or without a choice (or with
+    /// all of them under it) it mutes.
+    fn sound_disc(&self, rc: Rect) -> Part {
+        if Plan::large(rc) || self.wid.controls.outputs.choice().is_none() { Part::Tool(0) } else { Part::Tool(2) }
+    }
+
     /// The wheel over the list, a row a notch.
     pub(super) fn controls_wheel(&mut self, w: &Widget, notches: f32) -> bool {
         let (width, height) = super::inner_dims(w);
@@ -963,7 +1014,12 @@ impl App {
         let state = &self.wid.controls;
         let plan = self.control_plan(w.id, rc);
         if plan.row > 0.0 {
-            parts.push((mode_rect(rc), Part::Tool(1)));
+            if plan.glass.is_some() {
+                parts.push((plan.disc(1), Part::Tool(1)));
+                parts.push((plan.disc(0), self.sound_disc(rc)));
+            } else {
+                parts.push((mode_rect(rc), Part::Tool(1)));
+            }
             if state.volume.is_some() {
                 parts.push((plan.slider_button(0), Part::Tool(0)));
             }
@@ -994,17 +1050,25 @@ impl App {
     /// A slider is held at `x`, or was just let go there. (`widget`: where the widget's inside is.)
     pub(super) fn control_slide(&mut self, id: u32, slider: Slider, widget: Rect, x: f32) {
         let plan = self.control_plan(id, Rect::new(0.0, 0.0, widget.w, widget.h));
-        let value = (win::slider_value(plan.slider(slider as usize), x - widget.x) * 100.0).round() as u8;
-        if self.wid.controls.set(slider, value) {
+        let of = if plan.glass.is_some() { win::line_value } else { win::slider_value };
+        let value = (of(plan.slider(slider as usize), x - widget.x) * 100.0).round() as u8;
+        // (On glass the line can be pulled a little past its ends.)
+        let pull = if plan.glass.is_some() { win::pull(plan.slider(slider as usize), x - widget.x) } else { 0.0 };
+        let pulled = std::mem::replace(&mut self.wid.controls.pull, pull) != pull;
+        if self.wid.controls.set(slider, value) || pulled {
             self.widget_redraw();
         }
     }
 
     /// A slider's thumb is held, or let go: its dot gets smaller, and larger again.
-    pub(super) fn control_held(&mut self, id: u32, slider: Slider) {
+    pub(super) fn control_held(&mut self, id: u32, slider: Slider, down: bool) {
+        let was = self.wid.controls.grip.filter(|_| self.wid.controls.held == Some((id, slider)));
         self.wid.controls.held = Some((id, slider));
-        if self.widget_by_id(id).cloned().is_some_and(|w| self.moves(&w)) {
-            self.anim_start(id, "thumb", crate::pace::NORMAL);
+        let Some(w) = self.widget_by_id(id).cloned() else { return };
+        let moves = self.moves(&w);
+        self.wid.controls.grip = Some(win::Grip::new(down, was, moves));
+        if moves {
+            self.anim_start(id, "thumb", if super::is_glass(&w) { crate::pace::LARGE } else { crate::pace::NORMAL });
         }
         self.widget_redraw();
     }
@@ -1043,6 +1107,7 @@ impl App {
         Some(match part {
             Part::Tool(0) => if self.wid.controls.volume?.mute { "wUnmute" } else { "wMute" },
             Part::Tool(1) => if self.light { "wDarkOn" } else { "wDarkOff" },
+            Part::Tool(2) => "wOutput",
             Part::Drive(_) => "wEject",
             _ => return None,
         })
@@ -1050,30 +1115,48 @@ impl App {
 
     /// Sound and display, each its title over a slider with a small and a large sign at its ends.
     fn paint_glass_sliders(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
+        use super::gfx::Face;
         let state = &self.wid.controls;
-        let mode = mode_rect(plan.rc);
-        let dark = !self.light;
-        r::fill_round(dc, super::rf(mode.inflate(-3.0)), mode.h / 2.0 - 3.0, if dark && !look.light { r::rgba(255, 255, 255, 1.0) } else { super::gfx::alpha(look.fg, 0.10 + 0.06 * self.widget_hot(w.id, Part::Tool(1))) })?;
-        let (mx, my) = (mode.x + mode.w / 2.0, mode.y + mode.h / 2.0);
-        super::gfx::scaled(dc, mx, my, 0.76, 0.76, || self.icon(dc, if dark { &icons::MOON_ON } else { &icons::MOON }, mx, my, if dark && look.mono && !look.light { r::rgba(0x1C, 0x1C, 0x1E, 1.0) } else if dark { r::rgba(0x5E, 0x5C, 0xE6, 1.0) } else { look.fg }))?;
-        for (i, slider) in [Slider::Volume, Slider::Brightness].into_iter().enumerate().take(plan.sliders) {
-            let (row, at) = (plan.slider_row(i), plan.slider(i));
-            let (cy, title) = (at.y + at.h / 2.0, if i == 0 { "wSound" } else { "wScreen" });
-            self.text(dc, self.widget_label(title), super::gfx::Face::Text, 13.0, 600, EDGE, row.y + 18.0, 0.0, mode.x - EDGE - 8.0, look.fg)?;
+        let right = plan.rc.w - EDGE;
+        for (i, slider) in [Slider::Volume, Slider::Brightness].into_iter().enumerate() {
+            let (row, at, disc) = (plan.slider_row(i), plan.slider(i), plan.disc(i));
+            let (cy, title) = (at.y + at.h / 2.0, self.widget_label(if i == 0 { "wSound" } else { "wScreen" }));
+            let base = row.y + 10.0 + CAP;
+            let tw = self.text(dc, title, Face::Text, 13.0, 600, EDGE, base, 0.0, right - EDGE, look.fg)?;
+            let percent = state.percent(slider);
+            if i == 0 {
+                // (What plays it, at the end of the line. The large one has the whole list.)
+                if let Some(now) = state.outputs.now.filter(|n| *n < state.outputs.list.len() && !Plan::large(plan.rc)) {
+                    self.text(dc, state.outputs.short(now), Face::Text, 12.0, 400, right, base, 1.0, right - EDGE - tw - 10.0, look.fg2)?;
+                }
+                let part = self.sound_disc(plan.rc);
+                let mute = state.volume.is_some_and(|v| v.mute);
+                let (icon, kind) = match state.outputs.choice().filter(|_| part == Part::Tool(2)) {
+                    Some(o) => (output_icon(o), win::Sign::Disc),
+                    None => (&icons::SPEAKER_MUTE, win::Sign::Lit(mute)),
+                };
+                if state.volume.is_some() || part == Part::Tool(2) {
+                    self.win_sign(dc, (w.id, part), disc, icon, kind, look)?;
+                }
+            } else {
+                self.win_sign(dc, (w.id, Part::Tool(1)), disc, &icons::CONTRAST, win::Sign::Lit(!self.light), look)?;
+            }
+            if percent.is_none() {
+                let said = if i == 1 { "wDarkMode" } else if state.got_audio { "wNoAudio" } else { "wLoading" };
+                self.text(dc, self.widget_label(said), Face::Text, 12.0, 400, EDGE, cy + 4.2, 0.0, disc.x - EDGE - 8.0, look.fg2)?;
+                continue;
+            }
             let mute = i == 0 && state.volume.is_some_and(|v| v.mute);
             let ends = if i == 0 { (if mute { &icons::SPEAKER_MUTE } else { &icons::SPEAKER_0 }, &icons::SPEAKER_2) } else { (&icons::BRIGHTNESS, &icons::BRIGHTNESS) };
-            let quiet = super::gfx::alpha(look.fg, 0.72);
-            if i == 0 {
-                self.win_row(dc, plan.slider_button(0), self.widget_hot(w.id, Part::Tool(0)), false, look)?;
+            // (Each its drawing as wide as the other's, from the edge on; the sun at the left is a smaller one.)
+            let hot = if i == 0 { self.widget_hot(w.id, Part::Tool(0)) } else { 0.0 };
+            // (Pulled past an end, they go with the line's ends.)
+            let (from, to) = win::pulled_line(at, self.slider_grip(w.id, slider).1);
+            self.icon_sized(dc, ends.0, if i == 0 { 16.0 } else { 13.0 }, EDGE + SIGN_W / 2.0 + from - at.x, cy, super::gfx::mix(look.fg2, look.fg, hot))?;
+            if !Plan::small(plan.rc) {
+                self.icon_sized(dc, ends.1, 16.0, to + 6.0 + SIGN_W / 2.0, cy, look.fg2)?;
             }
-            let small = |icon: &super::icons::Icon, x: f32, k: f32| super::gfx::scaled(dc, x, cy, k, k, || self.icon(dc, icon, x, cy, quiet));
-            small(ends.0, EDGE + 8.0, if i == 0 { 0.85 } else { 0.68 })?;
-            small(ends.1, plan.rc.w - EDGE - 8.0, 0.92)?;
-            if state.percent(slider).is_some() {
-                self.paint_slider(dc, w, plan, slider, look)?;
-            } else {
-                self.text(dc, self.widget_label(if state.got_audio { "wNoAudio" } else { "wLoading" }), super::gfx::Face::Text, 12.0, 400, at.x, cy + 4.0, 0.0, at.w, look.fg2)?;
-            }
+            self.paint_slider(dc, w, plan, slider, look)?;
         }
         Ok(())
     }
@@ -1084,9 +1167,16 @@ impl App {
         let e = crate::app::ease_out(self.anim_t(w.id, "outputs"));
         self.coming_in(dc, Rect::new(0.0, 0.0, rc.w, rc.h), e, if open { -SLIDE } else { SLIDE }, 0.0, || {
             if open {
-                self.win_button(dc, back_rect(), &icons::ARROW_LEFT, self.widget_hot(w.id, Part::Tool(2)), false, look)?;
-                self.win_text(dc, self.widget_label("wOutput"), win::Type::Caption, TEXT, HEADER / 2.0, 0.0, rc.w - EDGE - TEXT, look.fg)?;
-            } else if plan.glass {
+                if look.glass {
+                    // (Back: only an arrow, where everything begins, and the name of the page.)
+                    let at = back_rect().offset(-6.0, 0.0);
+                    self.win_sign(dc, (w.id, Part::Tool(2)), at, &icons::CHEVRON_LEFT, win::Sign::Bare, look)?;
+                    self.win_text(dc, self.widget_label("wOutput"), win::Type::Strong, EDGE + 18.0, HEADER / 2.0, 0.0, rc.w - 2.0 * EDGE - 18.0, look.fg)?;
+                } else {
+                    self.win_button(dc, back_rect(), &icons::ARROW_LEFT, self.widget_hot(w.id, Part::Tool(2)), false, look)?;
+                    self.win_text(dc, self.widget_label("wOutput"), win::Type::Caption, TEXT, HEADER / 2.0, 0.0, rc.w - EDGE - TEXT, look.fg)?;
+                }
+            } else if plan.glass.is_some() {
                 self.paint_glass_sliders(dc, w, &plan, look)?;
             } else {
                 let mode = mode_rect(rc);
@@ -1128,14 +1218,23 @@ impl App {
         self.paint_slider(dc, w, plan, Slider::Volume, look)
     }
 
+    /// How a slider's thumb on glass is now, and how far it is pulled past an end.
+    fn slider_grip(&self, id: u32, slider: Slider) -> (win::Lens, f32) {
+        let state = &self.wid.controls;
+        state.grip.filter(|_| state.held == Some((id, slider))).map_or_else(Default::default, |g| (g.lens(), g.pulled(state.pull)))
+    }
+
     fn paint_slider(&self, dc: &Dc, w: &Widget, plan: &Plan, slider: Slider, look: &Look) -> r::R<()> {
         let state = &self.wid.controls;
         let Some(pct) = state.percent(slider) else { return Ok(()) };
         let at = plan.slider(slider as usize);
+        if look.glass {
+            return self.glass_slider(dc, at, f32::from(pct) / 100.0, self.widget_hot(w.id, Part::Slider(slider)), self.slider_grip(w.id, slider), look);
+        }
         let down = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.part == Some(Part::Slider(slider)));
         let e = if state.held == Some((w.id, slider)) { crate::app::ease_out(self.anim_t(w.id, "thumb")) } else { 1.0 };
         self.win_slider(dc, at, f32::from(pct) / 100.0, self.widget_hot(w.id, Part::Slider(slider)), if down { e } else { 1.0 - e }, look)?;
-        if !Plan::small(plan.rc) && !plan.glass {
+        if !Plan::small(plan.rc) && plan.glass.is_none() {
             self.win_text(dc, &format!("{pct}%"), win::Type::Caption, plan.rc.w - EDGE, at.y + at.h / 2.0, 1.0, 40.0, look.fg2)?;
         }
         Ok(())
@@ -1143,7 +1242,9 @@ impl App {
 
     fn paint_items(&self, dc: &Dc, w: &Widget, plan: &Plan, look: &Look) -> r::R<()> {
         let (view, off) = (to_edge(plan.view(), plan.rc.h), self.control_off(w.id, plan));
-        super::gfx::cut_off(dc, view, || {
+        let max = plan.stops().pop().unwrap_or(0.0);
+        let view = if look.glass { Rect { h: plan.rc.h - view.y, ..view } } else { view };
+        self.scrolling(dc, view, plan.rc.h, off, max, look, || {
             for (i, (item, _)) in plan.items.iter().enumerate() {
                 let row = plan.item(i).offset(0.0, -off);
                 if in_view(row, view).is_some() {
@@ -1153,7 +1254,7 @@ impl App {
             Ok(())
         })?;
         match self.controls_track(w, plan.rc) {
-            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, self.bar_there(w.id, look), 0.0),
             None => Ok(()),
         }
     }
@@ -1189,6 +1290,19 @@ impl App {
                 }
                 body(name, end).map(|_| ())
             }
+            Item::Output(i) if look.glass => {
+                // (Its sign on a disc, blue while it is the one in use, as a device's in the Bluetooth widget.)
+                let Some(o) = state.outputs.list.get(i) else { return Ok(()) };
+                let (now, part) = (state.outputs.now == Some(i), Part::Output(o.key()));
+                self.win_row(dc, inner_row(row), self.widget_hot(w.id, part), false, look)?;
+                let c = if now { super::glass::tinted(super::glass::BLUE, look) } else { super::gfx::alpha(look.fg, if look.light { 0.09 } else { 0.17 } * look.fg.a) };
+                let x = EDGE + win::DISC / 2.0;
+                dc.fill(r::Shape::Circle(x, cy, win::DISC / 2.0), c)?;
+                let ink = if !now { look.fg } else if look.mono { look.on_accent } else { r::rgba(255, 255, 255, 1.0) };
+                self.icon_sized(dc, output_icon(o), win::SIGN, x, cy, ink)?;
+                let from = EDGE + win::DISC + 10.0;
+                self.win_text(dc, state.outputs.short(i), win::Type::Body, from, cy, 0.0, right - from, look.fg).map(|_| ())
+            }
             Item::Output(i) => {
                 let Some(o) = state.outputs.list.get(i) else { return Ok(()) };
                 self.win_row(dc, inner_row(row), self.widget_hot(w.id, Part::Output(o.key())), state.outputs.now == Some(i), look)?;
@@ -1202,6 +1316,9 @@ impl App {
                 let name = if Plan::small(plan.rc) && !d.label.is_empty() { d.label.clone() } else if d.label.is_empty() { format!("{}:", d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let eject = eject_rect(row);
                 body(&name, eject.x)?;
+                if look.glass {
+                    return self.win_sign(dc, (w.id, Part::Drive(d.id())), eject, &icons::EJECT, win::Sign::Bare, look);
+                }
                 self.win_button(dc, eject, &icons::EJECT, self.widget_hot(w.id, Part::Drive(d.id())), false, look)
             }
         }

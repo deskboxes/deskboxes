@@ -50,7 +50,7 @@ fn add_at(w: &Widget, rc: Rect) -> Rect {
     match size_of(w) {
         "m" if super::is_glass(w) => Rect::new(EDGE + 38.0, 19.0, BUTTON, BUTTON),
         "l" if super::is_glass(w) => Rect::new(rc.w - EDGE - 31.0 - 8.0 - BUTTON, 19.0, BUTTON, BUTTON),
-        _ => win::head_button(rc, 0),
+        _ => win::head_button_on(rc, 0, super::is_glass(w)),
     }
 }
 
@@ -58,7 +58,7 @@ fn add_at(w: &Widget, rc: Rect) -> Rect {
 /// (medium) or under that (large).
 fn list_at(w: &Widget) -> (f32, f32) {
     match size_of(w) {
-        "m" if super::is_glass(w) => (110.0, 8.0),
+        "m" if super::is_glass(w) => (110.0, 11.0),
         "l" if super::is_glass(w) => (0.0, 82.0),
         _ => (0.0, HEADER),
     }
@@ -170,13 +170,22 @@ impl App {
 
     // The outline remains visible as the fill contracts. Both shapes use the
     // same stroke and tick, with a round checkbox for tasks and a square for notes.
-    fn paint_check(&self, dc: &Dc, center: (f32, f32), shape: CheckShape, amount: f32, hot: f32, look: &Look) -> r::R<()> {
+    fn paint_check(&self, dc: &Dc, center: (f32, f32), shape: CheckShape, list: Option<Color>, (amount, hot): (f32, f32), look: &Look) -> r::R<()> {
         let (cx, cy) = center;
         let (side, corner) = match shape {
             CheckShape::Task => (20.0, 10.0),
             CheckShape::Note(side) => (side, if look.glass { side * 0.5 } else { 4.0 }),
         };
         let half = side * 0.5;
+        if let (Some(c), CheckShape::Task) = (list, shape) {
+            // (A ring, and once it is done a dot in it, both in the list's color.)
+            let ring = mix(alpha(look.fg, if look.light { 0.30 } else { 0.36 } + 0.2 * hot), c, amount);
+            dc.stroke(r::Shape::Circle(cx, cy, half - 0.75), ring, 1.5, None)?;
+            if amount > 0.0 {
+                dc.fill(r::Shape::Circle(cx, cy, (half - 3.5) * (0.4 + 0.6 * crate::app::ease_out(amount))), alpha(c, c.a * amount))?;
+            }
+            return Ok(());
+        }
         if amount < 1.0 {
             let ring = alpha(mix(win::strong(look.light), look.fg2, hot), 1.0 - amount);
             r::stroke_round(dc, r::rect(cx - half + 0.5, cy - half + 0.5, side - 1.0, side - 1.0), corner - 0.5, ring, 1.0)?;
@@ -467,12 +476,12 @@ impl App {
             return None;
         }
         let (view, max) = if w.kind == "todo" { (self.todo_view(w), self.todo_max(w.id)) } else { self.note_view(w, rc).map(|v| (v.1, v.3))? };
-        Track::right(win::bar_edge(rc, false), view.y, view.h, view.h, max, self.scrolled(w.id, max))
+        win::track(w, rc, false, (view.y, view.h), max, self.scrolled(w.id, max))
     }
 
     fn paint_notes_bar(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         match self.notes_track(w, rc) {
-            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, self.bar_there(w.id, look), 0.0),
             None => Ok(()),
         }
     }
@@ -539,8 +548,8 @@ impl App {
     }
 
     /// The header's buttons (shown while pointed at): write in it, copy it.
-    fn note_tools(rc: Rect) -> [(Rect, u8, &'static icons::Icon); 2] {
-        [(win::head_button(rc, 1), 0, &icons::EDIT), (win::head_button(rc, 0), 1, &icons::COPY)]
+    fn note_tools(rc: Rect, glass: bool) -> [(Rect, u8, &'static icons::Icon); 2] {
+        [(win::head_button_on(rc, 1, glass), 0, &icons::EDIT), (win::head_button_on(rc, 0, glass), 1, &icons::COPY)]
     }
 
     /// Where its title is (`Part::Title`), as wide as it takes.
@@ -634,7 +643,16 @@ impl App {
             }
         }
         if hovered > 0.0 {
-            for (b, k, g) in Self::note_tools(rc) {
+            let tools = Self::note_tools(rc, look.glass);
+            if look.glass {
+                // (On one tray, in the color of what is on the bar.)
+                let on = Look { fg: on_bar, fg2: on_bar, light: bar && look.light, ..look.clone() };
+                r::push_layer(dc, super::gfx::rf(Rect::new(0.0, 0.0, rc.w, HEAD_H)), hovered * reveal)?;
+                let done = self.glass_tray(dc, tools[0].0, tools[1].0, 1.0, &on).and_then(|()| tools.iter().try_for_each(|(b, k, g)| self.win_sign(dc, (w.id, Part::Tool(*k)), *b, g, win::Sign::Bare, &on)));
+                r::pop_layer(dc);
+                done?;
+            }
+            for (b, k, g) in tools.into_iter().filter(|_| !look.glass) {
                 let hot = self.widget_hot(w.id, Part::Tool(k)) * hovered;
                 r::fill_round(dc, super::gfx::rf(b), look.button_rad(b), alpha(look.fg, 0.06 * hot * reveal))?;
                 self.icon(dc, g, b.x + b.w / 2.0, b.y + b.h / 2.0, alpha(on_bar, hovered * reveal))?;
@@ -704,7 +722,7 @@ impl App {
                 }
                 let cy = top + b.y;
                 if cy + side >= view.y && cy - side <= view.bottom() {
-                    self.paint_check(dc, (b.x, cy), CheckShape::Note(side), amount, self.widget_hot(w.id, Part::Check(b.line)), look)?;
+                    self.paint_check(dc, (b.x, cy), CheckShape::Note(side), None, (amount, self.widget_hot(w.id, Part::Check(b.line))), look)?;
                 }
             }
             Ok(())
@@ -715,7 +733,7 @@ impl App {
     /// A note's title and header buttons, its check boxes, then the rest of it (a click there
     /// writes in it).
     pub(super) fn note_parts(&self, w: &Widget, rc: Rect) -> Vec<(Rect, Part)> {
-        let mut v: Vec<(Rect, Part)> = Self::note_tools(rc).iter().map(|(b, k, _)| (*b, Part::Tool(*k))).collect();
+        let mut v: Vec<(Rect, Part)> = Self::note_tools(rc, super::is_glass(w)).iter().map(|(b, k, _)| (*b, Part::Tool(*k))).collect();
         v.push((self.note_title_rect(w, rc), Part::Title));
         if let Some((nl, view, top, _)) = self.note_view(w, rc) {
             let side = (nl.size * 0.98).round() + 10.0;
@@ -873,7 +891,7 @@ impl App {
 
     /// Where a task's room ends: at the frame, or before the scroll bar.
     fn todo_right(&self, w: &Widget, rc: Rect) -> f32 {
-        rc.w - PAD - if self.todo_max(w.id) > 0.0 { win::BAR_ROOM } else { 0.0 }
+        rc.w - PAD - if self.todo_max(w.id) > 0.0 && !super::is_glass(w) { win::BAR_ROOM } else { 0.0 }
     }
 
     /// Where its rows show.
@@ -1052,7 +1070,11 @@ impl App {
         let here = if look.glass { self.hover_alpha(w.id) } else { 1.0 };
         if here > 0.0 {
             r::push_layer(dc, super::gfx::rf(add.inflate(4.0)), here)?;
-            let done = self.win_button(dc, add, &icons::ADD, if self.todo_adds(w.id) { 0.0 } else { self.widget_hot(w.id, Part::Setup) }, false, look);
+            let done = if look.glass {
+                self.win_sign(dc, (w.id, Part::Setup), add, &icons::ADD, win::Sign::Disc, look)
+            } else {
+                self.win_button(dc, add, &icons::ADD, if self.todo_adds(w.id) { 0.0 } else { self.widget_hot(w.id, Part::Setup) }, false, look)
+            };
             r::pop_layer(dc);
             done?;
         }
@@ -1081,7 +1103,8 @@ impl App {
             .map(|(y, i)| (*y, *i, false))
             .chain(dragged.as_ref().filter(|t| t.from < all.len()).map(|t| (t.y.clamp(ly, lowest.max(ly)), Some(t.from), true)))
             .collect();
-        r::translated(dc, lx, 0.0, || super::gfx::cut_off(dc, to_edge(view, super::dims(w).1), || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
+        let list = look.glass.then(|| super::glass::list_color(w, look));
+        r::translated(dc, lx, 0.0, || self.scrolling(dc, to_edge(view, super::dims(w).1), whole.h, off, max, look, || draw.iter().try_for_each(|(y, i, held)| -> r::R<()> {
             let (y, mid) = (*y, *y + rh / 2.0);
             let row = Rect::new(4.0, y + 1.0, rc.w - 8.0, rh - 2.0);
             let hot = if dragged.is_some() { 0.0 } else { self.widget_hot(w.id, i.map_or(Part::Setup, Part::Row)) };
@@ -1097,13 +1120,13 @@ impl App {
             match i {
                 None => {
                     // (The task being added: its box, and its words are typed beside that.)
-                    self.paint_check(dc, (PAD + 10.0, mid), CheckShape::Task, 0.0, 0.0, look)?;
+                    self.paint_check(dc, (PAD + 10.0, mid), CheckShape::Task, list, (0.0, 0.0), look)?;
                 }
                 Some(i) => {
                     let (done, t) = all[*i];
                     let amount = self.check_amount(w.id, *i, done);
                     // (The circle starts where the icons do, and is wider.)
-                    self.paint_check(dc, (PAD + 10.0, mid), CheckShape::Task, amount, self.widget_hot(w.id, Part::Check(*i)), look)?;
+                    self.paint_check(dc, (PAD + 10.0, mid), CheckShape::Task, list, (amount, self.widget_hot(w.id, Part::Check(*i))), look)?;
                     if editing == Some(EditWhat::Task(Some(*i))) {
                         return Ok(());
                     }

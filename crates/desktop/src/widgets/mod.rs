@@ -317,6 +317,7 @@ pub struct WidState {
     text: RefCell<gfx::TextCache>,
     shadows: RefCell<HashMap<(usize, u32), (String, ID2D1CommandList)>>,
     shapes: RefCell<Option<gfx::Shapes>>,
+    down: Option<motion::Down>,
     press: Option<Press>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
@@ -1601,8 +1602,9 @@ impl App {
         }
         let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
         self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, moving: None, resize: None, task: None });
+        self.widget_pressed_on(w.id, part);
         if let Some(Part::Slider(slider)) = part {
-            self.control_held(w.id, slider);
+            self.control_held(w.id, slider, true);
             self.control_slide(w.id, slider, inner(&w, at), p.x);
         }
         self.invalidate_local();
@@ -1688,6 +1690,7 @@ impl App {
 
     /// Esc, or the mouse went to another window, while a widget was held: it stays as it was.
     pub fn widget_press_lost(&mut self) {
+        self.widget_let_go();
         let Some(pr) = self.wid.press.take() else { return };
         self.set_widget_hover(None);
         self.preview_loose = None;
@@ -1703,6 +1706,7 @@ impl App {
 
     /// The left button let go: a widget dropped where it was dragged, or clicked.
     pub fn widget_up(&mut self, p: Pt) -> bool {
+        self.widget_let_go();
         let Some(pr) = self.wid.press.take() else { return false };
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
@@ -1719,7 +1723,7 @@ impl App {
         if let Some(Part::Slider(slider)) = pr.part {
             let at = self.widget_by_id(pr.id).map_or(pr.rect, |w| inner(w, pr.rect));
             self.control_slide(pr.id, slider, at, p.x);
-            self.control_held(pr.id, slider);
+            self.control_held(pr.id, slider, false);
             self.widget_move(p);
             return true;
         }
@@ -2998,11 +3002,11 @@ impl App {
                 self.widget_redraw();
             }
             "theme" => self.widget_own_style(id, &s),
+            "wxstyle" => self.weather_own_style(id, &s),
             "matchBoxes" => {
                 self.settings.widget_match_boxes = s == "1";
                 crate::app::set_look_metrics(&self.settings);
                 self.save_settings_soon();
-            "wxstyle" => self.weather_own_style(id, &s),
                 self.widget_redraw();
                 if self.multi_screen() {
                     self.for_each_screen(|a| a.ensure_backdrops());
@@ -3293,15 +3297,17 @@ impl App {
     fn widget_refresh(&self, dc: &Dc, id: u32, at: Rect, hot: f32, look: &Look) -> r::R<()> {
         let t = self.anim_t(id, "refresh");
         if t >= 1.0 {
-            return self.win_button(dc, at, &icons::REFRESH, hot, false, look);
+            return if look.glass { self.win_sign(dc, (id, if self.widget_by_id(id).is_some_and(|w| w.kind == "ai") { Part::Tool(2) } else { Part::Tool(0) }), at, &icons::REFRESH, win::Sign::Bare, look) } else { self.win_button(dc, at, &icons::REFRESH, hot, false, look) };
         }
-        self.win_row(dc, at, hot, false, look)?;
+        if !look.glass {
+            self.win_row(dc, at, hot, false, look)?;
+        }
         let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
         let (s, c) = (std::f32::consts::TAU * ease_in_out(t)).sin_cos();
         dc.moved(&windows_numerics::Matrix3x2 {
             M11: c, M12: s, M21: -s, M22: c,
             M31: x - c * x + s * y, M32: y - s * x - c * y,
-        }, || self.icon(dc, &icons::REFRESH, x, y, look.fg))
+        }, || if look.glass { self.icon_sized(dc, &icons::REFRESH, win::SIGN, x, y, look.fg) } else { self.icon(dc, &icons::REFRESH, x, y, look.fg) })
     }
 
     /// Nothing to show: what is so (`widget_text`), in the middle under the header.

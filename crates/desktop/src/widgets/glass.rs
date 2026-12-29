@@ -127,7 +127,7 @@ impl App {
         let n = (cal::days(ny, nm, 1) - first) as u32;
         let lead = (cal::weekday(y, m, 1) + u32::from(self.sunday_first())) % 7;
         let rows = (lead + n).div_ceil(7).max(5) as f32;
-        let (x0, cw) = (rc.x + 9.0, (rc.w - 18.0) / 7.0);
+        let (x0, cw) = month_columns(rc);
         let (top, rh) = (rc.y + 52.0, (rc.h - 52.0 - 12.0) / rows);
         (0..n).map(|i| ((lead + i) % 7, (lead + i) / 7, i)).map(|(c, l, i)| (Rect::new(x0 + c as f32 * cw, top + l as f32 * rh, cw, rh), first + i64::from(i), i + 1)).collect()
     }
@@ -141,8 +141,8 @@ impl App {
         let gray = alpha(look.fg, 0.5);
         let cells = self.month_cells(rc, today);
         let Some(first) = cells.first() else { return Ok(()) };
-        let (cw, x0) = (first.0.w, rc.x + 9.0);
-        pen.say(&data::month_name(m).to_uppercase(), 11.0, 700, x0 + cw / 2.0 - 4.0, rc.y + 23.0, 0.0, rc.w - 30.0, read(look, red))?;
+        let (cw, x0) = (first.0.w, month_columns(rc).0);
+        pen.say(&data::month_name(m).to_uppercase(), 11.0, 700, rc.x + EDGE_IN, rc.y + 23.0, 0.0, rc.w - 30.0, read(look, red))?;
         let sunday = self.sunday_first();
         for i in 0..7u32 {
             // (0 is Monday.)
@@ -203,7 +203,7 @@ impl App {
         let x = rc.x + EDGE_IN + 1.0;
         let wide = rc.w * 0.5 - 24.0;
         pen.say(&data::date_text(&day(today), "dddd").to_uppercase(), 12.5, 600, x, rc.y + 24.5, 0.0, wide, read(look, accent(w, tinted(RED, look))))?;
-        pen.say(&day(today).d.to_string(), 33.0, 400, x - 1.0, rc.y + 48.5, 0.0, wide, look.fg)?;
+        self.figure(dc, &day(today).d.to_string(), 33.0, 400, x, rc.y + 48.5 + 33.0 * 0.352, 0.0, wide, look.fg)?;
         let own = self.day_items(today);
         if own.is_empty() {
             pen.say(self.widget_label("wNoEventsToday"), 15.0, 400, x, rc.y + 109.0, 0.0, wide + 14.0, quiet)?;
@@ -317,20 +317,19 @@ impl App {
         };
         if small {
             place(rc.w - 2.0 * EDGE_IN)?;
-            pen.say(&deg(wx.temp), 42.0, 300, x - 1.0, rc.y + 53.0, 0.0, rc.w - 2.0 * EDGE_IN, fg)?;
-            sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, x + 8.5, rc.bottom() - 62.0, 17.0, fg)?;
+            self.figure(dc, &deg(wx.temp), 42.0, 300, x, rc.y + 53.0 + 42.0 * 0.352, 0.0, rc.w - 2.0 * EDGE_IN, fg)?;
+            sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, x + 11.5, rc.bottom() - 62.0, 17.0, fg)?;
             let old = self.weather_old_words(w, rc.w - 2.0 * EDGE_IN);
             pen.say(old.as_deref().unwrap_or(cond), 14.0, 500, x, rc.bottom() - 41.0, 0.0, rc.w - 2.0 * EDGE_IN, fg)?;
             return pen.say(&hl, 14.0, 500, x, rc.bottom() - 23.0, 0.0, rc.w - 2.0 * EDGE_IN, fg).map(|_| ());
         }
         place(rc.w * 0.5)?;
-        pen.say(&deg(wx.temp), 42.0, 300, x - 1.0, rc.y + 53.0, 0.0, rc.w * 0.5, fg)?;
-        sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, right - 9.0, rc.y + 22.0, 18.0, fg)?;
+        self.figure(dc, &deg(wx.temp), 42.0, 300, x, rc.y + 53.0 + 42.0 * 0.352, 0.0, rc.w * 0.5, fg)?;
+        sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, right - 9.5, rc.y + 26.5, 18.0, fg)?;
         let old = self.weather_old_words(w, rc.w * 0.45);
         pen.say(old.as_deref().unwrap_or(cond), 14.0, 500, right, rc.y + 46.0, 1.0, rc.w * 0.5, fg)?;
         pen.say(&hl, 14.0, 500, right, rc.y + 62.5, 1.0, rc.w * 0.5, fg)?;
         // The next hours, the days or what else there is to say about now, as chosen.
-        let cw = (rc.w - 2.0 * EDGE_IN + 14.0) / 6.0;
         let top = rc.y + 92.0;
         let facts = if w.opt("detail") == "details" { self.weather_facts(w, &wx.more) } else { vec![] };
         for (i, (label, value)) in facts.iter().take(3).enumerate() {
@@ -339,20 +338,28 @@ impl App {
             pen.say(value, 17.0, 600, fx, top + 30.0, 0.0, 96.0, fg)?;
         }
         let daily = w.opt("detail") == "daily";
-        for i in 0..if facts.is_empty() { 6 } else { 0 } {
-            let (label, code, day, temp) = if daily {
-                let Some(d) = wx.days.get(i) else { break };
+        let columns: Vec<(String, u32, bool, String)> = if !facts.is_empty() {
+            vec![]
+        } else if daily {
+            wx.days.iter().take(6).map(|d| {
                 let (y, mo, dd) = d.date;
-                (data::day_name(data::Now { y, mo, d: dd, ..Default::default() }.weekday(), false), d.code, true, d.max)
-            } else {
-                let Some(h) = wx.hours.get(i) else { break };
-                (if i == 0 { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNow).to_string() } else { weather::card::column_hour(h.h) }, h.code, h.day, h.temp)
-            };
-            let c = x - 7.0 + (i as f32 + 0.5) * cw;
-            self.coming_in(dc, Rect::new(c - cw / 2.0, top, cw, 62.0), step(i + 1), 0.0, 8.0, || {
-                pen.say(&label, 12.5, 600, c, top - 2.0, 0.5, cw, quiet)?;
-                sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, code, day, c, top + 21.5, 20.0, fg)?;
-                pen.say(&deg(temp), 14.0, 600, c + 1.5, top + 46.0, 0.5, cw, fg).map(|_| ())
+                (data::day_name(data::Now { y, mo, d: dd, ..Default::default() }.weekday(), false).to_string(), d.code, true, deg(d.max))
+            }).collect()
+        } else {
+            let hour = |i: usize, h: u32| if i == 0 { deskboxes_i18n::t(self.lang, deskboxes_i18n::S::WNow).to_string() } else { weather::card::column_hour(h) };
+            wx.hours.iter().take(6).enumerate().map(|(i, h)| (hour(i, h.h), h.code, h.day, deg(h.temp))).collect()
+        };
+        // (The first begins and the last ends where all else does, with as much room between any two.)
+        let wide: Vec<f32> = columns.iter().map(|(label, _, _, temp)| self.text_width(label, Face::Text, 12.5, 600).max(self.text_width(temp, Face::Text, 14.0, 600)).max(24.0)).collect();
+        let gap = (right - x - wide.iter().sum::<f32>()) / (columns.len().max(2) - 1) as f32;
+        let mut left = x;
+        for (i, ((label, code, day, temp), cw)) in columns.iter().zip(wide).enumerate() {
+            let c = left + cw / 2.0;
+            left += cw + gap;
+            self.coming_in(dc, Rect::new(c - cw / 2.0 - 2.0, top, cw + 4.0, 62.0), step(i + 1), 0.0, 8.0, || {
+                pen.say(label, 12.5, 600, c, top - 2.0, 0.5, cw + 4.0, quiet)?;
+                sky_symbol(dc, !colored, &self.gpu.factory, &self.shapes()?.round, *code, *day, c, top + 21.5, 20.0, fg)?;
+                pen.say(temp, 14.0, 600, c + 1.5, top + 46.0, 0.5, cw + 4.0, fg).map(|_| ())
             })?;
         }
         if size_of(w) != "l" {
@@ -384,6 +391,14 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// The columns of a small month: where the first begins, how wide each is. (The two figures of a day in the first and in
+/// the last one end where everything else does.)
+fn month_columns(rc: Rect) -> (f32, f32) {
+    const TWO: f32 = 13.5;
+    let cw = (rc.w - 2.0 * EDGE_IN - TWO) / 6.0;
+    (rc.x + EDGE_IN + (TWO - cw) / 2.0, cw)
 }
 
 fn disc(dc: &Dc, x: f32, y: f32, rad: f32, c: Color) -> r::R<()> {

@@ -125,7 +125,8 @@ pub(super) struct State {
     // The old worker writes its final tally before a restarted worker reads the file again.
     writer: Option<Arc<Mutex<()>>>,
     snapshot: Option<Snapshot>,
-    icons: std::cell::RefCell<std::collections::HashMap<String, r::Bitmap>>,
+    /// In color, and in gray.
+    icons: std::cell::RefCell<std::collections::HashMap<(String, bool), r::Bitmap>>,
 }
 
 impl State {
@@ -559,11 +560,11 @@ impl App {
         let (n, step) = (4, if size == "m" { (strip.h - 26.0) / 4.0 } else { (strip.h - 16.0) / 4.0 });
         for (i, a) in s.top.iter().take(n).enumerate() {
             let cy = strip.y + (strip.h - step * n as f32) / 2.0 + (i as f32 + 0.5) * step;
-            let x = strip.x + if size == "m" { 14.0 } else { EDGE };
+            let x = strip.x + if size == "m" { 12.0 } else { EDGE };
             self.screen_icon(dc, a, x, cy, look)?;
             let spent = brief(a.millis);
             if size == "m" {
-                self.text(dc, &spent, Face::Text, 12.0, 400, x + 28.0, cy + 4.3, 0.0, strip.right() - x - 28.0 - 6.0, look.fg2)?;
+                self.text(dc, &spent, Face::Text, 12.0, 400, x + 28.0, cy + 4.3, 0.0, strip.right() - x - 28.0 - 14.0, look.fg2)?;
                 continue;
             }
             // (Its share of the day, in the color it has in the bars.)
@@ -581,12 +582,12 @@ impl App {
     fn screen_icon(&self, dc: &Dc, a: &AppTotal, x: f32, cy: f32, look: &Look) -> r::R<()> {
         let at = r::rect(x, r::on_pixel(cy - 10.0, self.scale), 20.0, 20.0);
         if let Some((app, img)) = a.app.as_ref().and_then(|s| Some((&s.0, s.0.icon.as_ref()?))) {
-            let known = self.wid.screentime.icons.borrow().get(&app.path).cloned();
+            let known = self.wid.screentime.icons.borrow().get(&(app.path.clone(), look.mono)).cloned();
             let b = match known {
                 Some(b) => b,
                 None => {
-                    let b = self.gpu.bitmap(img)?;
-                    self.wid.screentime.icons.borrow_mut().insert(app.path.clone(), b.clone());
+                    let b = if look.mono { self.gpu.bitmap(&super::gfx::grayed(img))? } else { self.gpu.bitmap(img)? };
+                    self.wid.screentime.icons.borrow_mut().insert((app.path.clone(), look.mono), b.clone());
                     b
                 }
             };

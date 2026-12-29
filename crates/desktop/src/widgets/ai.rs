@@ -725,7 +725,7 @@ impl App {
         if !Service::ALL.iter().any(|s| s.wanted(w)) {
             return vec![(self.win_ask_places(win::under_header(rc), self.widget_label("wAiOff"), self.widget_label("wOpenSettings")).3, Part::Setup)];
         }
-        vec![(win::head_button(rc, 0), Part::Tool(2))]
+        vec![(win::head_button_on(rc, 0, super::is_glass(w)), Part::Tool(2))]
     }
 
     pub(super) fn ai_click(&mut self, w: &Widget, part: Part) {
@@ -742,7 +742,7 @@ impl App {
 
     pub(super) fn paint_ai(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
         let services = self.ai_shown(w);
-        let button = win::head_button(rc, 0);
+        let button = win::head_button_on(rc, 0, look.glass);
         self.win_header(dc, &icons::SPARKLE, self.widget_label("wAi"), button.x, look)?;
         let compact = size_of(w) == "s";
         let under = Rect::new(0.0, HEADER, rc.w, rc.h - HEADER - EDGE);

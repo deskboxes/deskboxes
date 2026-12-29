@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FROM = "https://raw.githubusercontent.com/microsoft/fluentui-system-icons/main/"
 ICONS = {
     "ADD": "add_20_regular", "ARROW_LEFT": "arrow_left_20_regular", "BLUETOOTH": "bluetooth_20_regular", "BRIGHTNESS": "brightness_high_20_regular",
-    "CHART": "data_trending_20_regular", "CHEVRON_DOWN": "chevron_down_20_regular", "CHEVRON_LEFT": "chevron_left_20_regular",
+    "CHART": "data_trending_20_regular", "CONTRAST": "dark_theme_20_filled", "CHEVRON_DOWN": "chevron_down_20_regular", "CHEVRON_LEFT": "chevron_left_20_regular",
     "CHEVRON_NEXT": "chevron_right_20_regular", "CHEVRON_RIGHT": "chevron_right_12_regular", "CHEVRON_UP": "chevron_up_20_regular", "CLIPBOARD": "clipboard_20_regular",
     "CLOCK": "clock_20_regular", "CLOCK_SMALL": "clock_16_regular", "CODE": "code_20_regular", "COPY": "copy_20_regular", "DELETE": "delete_20_regular", "DISMISS": "dismiss_16_regular", 
     "DOCUMENT": "document_20_regular", "EDIT": "edit_20_regular", "FILTER": "filter_20_regular", "IMAGE": "image_20_regular", "LINK": "link_20_regular", "LIST": "list_20_regular", "TEXT_T": "text_t_20_regular", "EJECT": "arrow_eject_20_regular", "EYE_OFF": "eye_off_20_regular", "GAMEPAD": "xbox_controller_20_regular", "HEADPHONES": "headphones_20_regular", 
@@ -26,10 +26,13 @@ ICONS = {
 WEATHER = [f"weather_{n}_20_regular" for n in ("sunny", "partly_cloudy_day", "cloudy", "fog", "drizzle", "rain", "snow", "thunderstorm")]
 # Our own, 20 by 20: the arrows Windows' own calendar has are not in the list.
 OWN = {
+    # Two triangles beside each other: the next song and the one before, on glass.
+    "BACKWARD": "M19 5.3C19 4.3 17.9 3.7 17.05 4.25L10.4 8.95C9.65 9.45 9.65 10.55 10.4 11.05L17.05 15.75C17.9 16.3 19 15.7 19 14.7V5.3ZM10 5.3C10 4.3 8.9 3.7 8.05 4.25L1.4 8.95C0.65 9.45 0.65 10.55 1.4 11.05L8.05 15.75C8.9 16.3 10 15.7 10 14.7V5.3Z",
     "CARET_DOWN": "M6.6 7H13.4C14 7 14.2 7.6 13.8 8.1L11.1 12.4C10.6 13.2 9.4 13.2 8.9 12.4L6.2 8.1C5.8 7.6 6 7 6.6 7Z",
     "CARET_LEFT": "M14 3.9C14 2.6 12.5 1.9 11.5 2.7L4.7 8.5C3.8 9.3 3.8 10.7 4.7 11.5L11.5 17.3C12.5 18.1 14 17.4 14 16.1Z",
     "CARET_RIGHT": "M6 3.9C6 2.6 7.5 1.9 8.5 2.7L15.3 8.5C16.2 9.3 16.2 10.7 15.3 11.5L8.5 17.3C7.5 18.1 6 17.4 6 16.1Z",
     "CARET_UP": "M6.6 13H13.4C14 13 14.2 12.4 13.8 11.9L11.1 7.6C10.6 6.8 9.4 6.8 8.9 7.6L6.2 11.9C5.8 12.4 6 13 6.6 13Z",
+    "FORWARD": "M1 5.3C1 4.3 2.1 3.7 2.95 4.25L9.6 8.95C10.35 9.45 10.35 10.55 9.6 11.05L2.95 15.75C2.1 16.3 1 15.7 1 14.7V5.3ZM10 5.3C10 4.3 11.1 3.7 11.95 4.25L18.6 8.95C19.35 9.45 19.35 10.55 18.6 11.05L11.95 15.75C11.1 16.3 10 15.7 10 14.7V5.3Z",
 }
 BATTERY = [f"battery_{i}_20_regular" for i in range(11)]
 HEAD = '''//! Icons from Microsoft's Fluent System Icons (github.com/microsoft/fluentui-system-icons, MIT
@@ -61,6 +64,17 @@ impl App {
             return self.glyph(dc, icon.d, 16.0, cx, cy, c);
         }
         self.icon_sized(dc, icon, icon.size, cx, cy, c)
+    }
+
+    /// `icon` with its drawing starting in the pixel at `x`, whatever room its square has before it: never a
+    /// faint one before that.
+    pub(crate) fn icon_from(&self, dc: &Dc, icon: &Icon, x: f32, cy: f32, c: Color) -> r::R<()> {
+        let (mut left, size) = (2.0, if icon.size > 0.0 { icon.size } else { 20.0 });
+        if icon.size > 0.0 {
+            left = unsafe { gfx::svg_path(&self.gpu.factory, icon.d, icon.size)?.g.GetBounds(None)? }.left;
+        }
+        let at = (x * self.scale).round() - (left * self.scale + 0.01).floor();
+        self.icon(dc, icon, at / self.scale + size / 2.0, cy, c)
     }
 
     /// The same `size` large instead of as large as it was drawn.

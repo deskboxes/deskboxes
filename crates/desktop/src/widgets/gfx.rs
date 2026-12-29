@@ -233,6 +233,16 @@ impl App {
         self.gpu.label(&tf, s, width, line_h, most, true).ok()
     }
 
+    /// A large number, at `x` by what is seen of it: a "1" has much room on both sides, and would stand apart from
+    /// the lines over and under it. Its width as `text` gives it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn figure(&self, dc: &Dc, s: &str, size: f32, weight: i32, x: f32, y: f32, align: f32, max_w: f32, c: Color) -> R<f32> {
+        // (Small letters have a little room too.)
+        const ROOM: f32 = 0.8;
+        let off = self.line(s, Face::Display, size, weight, max_w).map_or(0.0, |l| (1.0 - align) * (ROOM - l.ink.0) + align * (l.w - l.ink.2 - ROOM));
+        self.text(dc, s, Face::Display, size, weight, x + off, y, align, max_w, c)
+    }
+
     pub(crate) fn text_width(&self, s: &str, face: Face, size: f32, weight: i32) -> f32 {
         self.line(s, face, size, weight, 10_000.0).map(|l| l.w).unwrap_or(0.0)
     }
@@ -518,6 +528,18 @@ pub fn fill_round_b(dc: &Dc, rc: Rect, rad: f32, p: &Paint) -> R<()> {
 
 pub fn fill_circle_b(dc: &Dc, cx: f32, cy: f32, rad: f32, p: &Paint) -> R<()> {
     dc.fill(Shape::Circle(cx, cy, rad), p.clone())
+}
+
+/// The same picture without its colors. (The clear look of the style Glass has none.)
+pub fn grayed(img: &deskboxes_core::snapshot::IconImage) -> deskboxes_core::snapshot::IconImage {
+    let mut img = img.clone();
+    img.bgra.chunks_exact_mut(4).for_each(|p| {
+        let l = (u32::from(p[0]) * 29 + u32::from(p[1]) * 150 + u32::from(p[2]) * 77) / 256;
+        // (Never more than its opacity: they are multiplied by that.)
+        let l = l.min(u32::from(p[3])) as u8;
+        p[..3].fill(l);
+    });
+    img
 }
 
 /// What `f` draws, kept inside the rounded rect `rc` (corners `rad`).

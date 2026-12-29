@@ -384,7 +384,8 @@ pub(super) struct State {
     shows: HashMap<u32, Show>,
     /// The rows' small pictures and the apps' icons on the graphics device.
     thumbs: RefCell<HashMap<u64, r::Bitmap>>,
-    apps: RefCell<HashMap<String, r::Bitmap>>,
+    /// The icons of the apps, in color and in gray.
+    apps: RefCell<HashMap<(String, bool), r::Bitmap>>,
     /// Whether a text takes two lines, by its row and the room it has.
     long: RefCell<HashMap<(u64, u32), bool>>,
     /// The rows whose small picture was asked for.
@@ -1286,18 +1287,18 @@ fn list_view(rc: Rect, room: f32) -> Rect {
 }
 
 /// The button that opens the history with a search field.
-fn find_rect(rc: Rect) -> Rect {
-    win::head_button(rc, 0)
+fn find_rect(rc: Rect, glass: bool) -> Rect {
+    win::head_button_on(rc, 0, glass)
 }
 
 /// The button that clears it, beside that one.
-fn clear_rect(rc: Rect) -> Rect {
-    win::head_button(rc, 1)
+fn clear_rect(rc: Rect, glass: bool) -> Rect {
+    win::head_button_on(rc, 1, glass)
 }
 
 /// The medium widget's button for what it shows: the large one has the filters themselves.
-fn show_rect(rc: Rect) -> Rect {
-    win::head_button(rc, 2)
+fn show_rect(rc: Rect, glass: bool) -> Rect {
+    win::head_button_on(rc, 2, glass)
 }
 
 impl App {
@@ -1372,7 +1373,7 @@ impl App {
             return None;
         }
         let (room, max) = self.clip_room(w.id, rc);
-        Track::right(win::bar_edge(rc, true), list_y(rc), room, room, max, self.scrolled(w.id, max))
+        win::track(w, rc, true, (list_y(rc), room), max, self.scrolled(w.id, max))
     }
 
     /// What widget `id` shows of it (one without a background is drawn again only when this changes).
@@ -1449,11 +1450,11 @@ impl App {
                 parts.push((self.find_field(rc).0, Part::Tool(find::FIELD)));
             } else {
                 if !is_small(rc) {
-                    parts.push((clear_rect(rc), Part::Tool(0)));
+                    parts.push((clear_rect(rc, super::is_glass(w)), Part::Tool(0)));
                 }
-                parts.push((find_rect(rc), Part::Tool(1)));
+                parts.push((find_rect(rc, super::is_glass(w)), Part::Tool(1)));
                 if !is_small(rc) && !is_large(rc) {
-                    parts.push((show_rect(rc), Part::Tool(2)));
+                    parts.push((show_rect(rc, super::is_glass(w)), Part::Tool(2)));
                 }
             }
             if is_large(rc) {
@@ -1534,14 +1535,14 @@ impl App {
     }
 
     /// The icon of the app a row is from, its left edge at `x` and its middle at `cy`. Where what follows begins.
-    fn clip_app_icon(&self, dc: &Dc, row: &Row, x: f32, cy: f32) -> r::R<f32> {
+    fn clip_app_icon(&self, dc: &Dc, row: &Row, x: f32, cy: f32, gray: bool) -> r::R<f32> {
         let Some((app, img)) = row.app.as_ref().and_then(|a| Some((a, a.icon.as_ref()?))) else { return Ok(x) };
-        let known = self.wid.clip.apps.borrow().get(&app.path).cloned();
+        let known = self.wid.clip.apps.borrow().get(&(app.path.clone(), gray)).cloned();
         let icon = match known {
             Some(b) => b,
             None => {
-                let b = self.gpu.bitmap(img)?;
-                self.wid.clip.apps.borrow_mut().insert(app.path.clone(), b.clone());
+                let b = if gray { self.gpu.bitmap(&super::gfx::grayed(img))? } else { self.gpu.bitmap(img)? };
+                self.wid.clip.apps.borrow_mut().insert((app.path.clone(), gray), b.clone());
                 b
             }
         };
@@ -1552,7 +1553,7 @@ impl App {
     /// All that in one line with the app's icon before it, its middle at `cy` (quick paste).
     pub(crate) fn clip_about_line(&self, dc: &Dc, row: &Row, x: f32, cy: f32, right: f32, ink: r::Color) -> r::R<()> {
         let (app, old, size) = self.clip_about(row);
-        let x = self.clip_app_icon(dc, row, x, cy)?;
+        let x = self.clip_app_icon(dc, row, x, cy, false)?;
         let all = app.into_iter().chain([old]).chain(size).collect::<Vec<_>>().join(" \u{B7} ");
         self.win_text(dc, &all, Type::Caption, x, cy, 0.0, right - x, ink).map(|_| ())
     }
@@ -1761,7 +1762,7 @@ impl App {
     fn clip_show_open(&mut self, id: u32) {
         let Some(w) = self.widget_by_id(id) else { return };
         let at = super::inner(w, self.widget_rect(w));
-        let button = show_rect(Rect::new(0.0, 0.0, at.w, at.h));
+        let button = show_rect(Rect::new(0.0, 0.0, at.w, at.h), super::is_glass(w));
         let under = Pt { x: at.x + button.x, y: at.y + button.bottom() + 4.0 };
         self.pages.menu_own = Some(self.clip_show_menu(id));
         self.show_menu(crate::app::Hit::Empty, under, false, None);
@@ -1800,7 +1801,7 @@ impl App {
         self.win_row(dc, pin, hot, false, look)?;
         self.icon_sized(dc, icon, 16.0, pin.x + PIN / 2.0, cy, ink)?;
 
-        let mut x = self.clip_app_icon(dc, row, left, cy)?;
+        let mut x = self.clip_app_icon(dc, row, left, cy, look.mono)?;
         // (The small one has only room for the app's icon.)
         if !small {
             if row.link {
@@ -1866,7 +1867,8 @@ impl App {
         let find = !self.clip_hidden() && !self.wid.clip.snapshot.rows.is_empty();
         // (The small one has its name instead of the button that clears it: that is in its settings too.)
         let (small, large, show) = (is_small(rc), is_large(rc), self.clip_shows(w.id));
-        let last = if small { find_rect(rc) } else if large { clear_rect(rc) } else { show_rect(rc) };
+        let g = look.glass;
+        let last = if small { find_rect(rc, g) } else if large { clear_rect(rc, g) } else { show_rect(rc, g) };
         // (Searched: the field takes the place of its buttons, and of its name where there is not room for both.)
         let out = if find { self.clip_find_out(w.id) } else { 0.0 };
         let (field, whole) = self.find_field(rc);
@@ -1879,10 +1881,17 @@ impl App {
             self.paint_clip_find(dc, w, rc, out, look)?;
         }
         if find {
-            for (at, part, icon, there) in [(clear_rect(rc), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc), Part::Tool(2), &icons::FILTER, !small && !large)] {
+            // (On glass they are on one tray, the search of the small one on a disc.)
+            if g && !small && out < 1.0 {
+                self.glass_tray(dc, last, find_rect(rc, g), 1.0 - (out * 3.0).min(1.0), look)?;
+            }
+            for (at, part, icon, there) in [(clear_rect(rc, g), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc, g), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc, g), Part::Tool(2), &icons::FILTER, !small && !large)] {
                 // (The field coming out of the search button covers the others.)
                 let free = if part == Part::Tool(1) { out < 0.3 } else { out <= 0.0 || at.right() <= field.right() - field.h - (field.w - field.h) * out };
-                if there && free {
+                if there && free && g {
+                    let kind = if part == Part::Tool(2) && show != Show::All { win::Sign::Lit(true) } else if small { win::Sign::Disc } else { win::Sign::Bare };
+                    self.win_sign(dc, (w.id, part), at, icon, kind, look)?;
+                } else if there && free {
                     self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
                 }
             }
@@ -1899,7 +1908,7 @@ impl App {
         }
         let (room, max) = self.clip_room(w.id, rc);
         let off = self.scrolled(w.id, max);
-        super::gfx::cut_off(dc, list_view(rc, room), || self.paint_clip_rows(dc, w, rc, off, room, look))?;
+        self.scrolling(dc, list_view(rc, room), rc.h, off, max, look, || self.paint_clip_rows(dc, w, rc, off, if g { rc.h - list_y(rc) } else { room }, look))?;
         if self.clip_list(w.id).is_empty() {
             // (Coming once the last rows are nearly gone, not over them.)
             let whole = Rect::new(0.0, 0.0, rc.w, rc.h);
@@ -1910,7 +1919,7 @@ impl App {
             self.win_lines(dc, self.widget_label(message), EDGE, rc.h - 22.0, rc.w - 2.0 * EDGE, 2, look.fg2)?;
         }
         match self.clip_track(w, rc) {
-            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(crate::scrollbar::Bar::Widget(w.id)), look.fg, 1.0, 0.0)?,
+            Some(t) => self.paint_scroll(dc, &t, self.bar_grown(crate::scrollbar::Bar::Widget(w.id)), look.fg, self.bar_there(w.id, look), 0.0)?,
             None => {}
         }
         self.paint_clip_copied(dc, w, rc, look)

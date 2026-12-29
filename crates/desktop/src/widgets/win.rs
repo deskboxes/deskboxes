@@ -155,6 +155,114 @@ pub fn head_button(rc: Rect, i: usize) -> Rect {
     Rect::new(rc.w - EDGE + 6.0 - BUTTON - i as f32 * (BUTTON + 4.0), (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
 }
 
+/// The same in the style Glass: as far from the right as from the top, one beside the other.
+pub fn head_button_on(rc: Rect, i: usize, glass: bool) -> Rect {
+    if !glass {
+        return head_button(rc, i);
+    }
+    Rect::new(rc.w - HEADER / 2.0 - BUTTON / 2.0 - i as f32 * BUTTON, (HEADER - BUTTON) / 2.0, BUTTON, BUTTON)
+}
+
+/// What a button that is only a sign is on glass.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sign {
+    /// Something small beside what the widget shows (refresh, eject), or one of several on a tray: only its sign.
+    Bare,
+    /// What belongs to the widget itself: on a disc.
+    Disc,
+    /// The same that is on or off: filled while it is on.
+    Lit(bool),
+}
+
+/// The disc of such a button, and its sign.
+pub const DISC: f32 = 26.0;
+pub const SIGN: f32 = 16.0;
+
+/// A thumb of glass that is held: how far it has grown (a little more than it will be, on the way), and how far it is
+/// clear. White at rest.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Lens {
+    pub grown: f32,
+    pub clear: f32,
+}
+
+/// One that is held or was just let go.
+#[derive(Clone, Copy, Debug)]
+pub struct Grip {
+    since: std::time::Instant,
+    from: Lens,
+    held: bool,
+    moves: bool,
+}
+
+/// From 0 to 1, a tenth further on the way.
+fn over(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + u * u * (2.7 * u + 1.7)
+}
+
+impl Grip {
+    pub fn new(held: bool, was: Option<Grip>, moves: bool) -> Grip {
+        Grip { since: std::time::Instant::now(), from: was.map(|g| g.lens()).unwrap_or_default(), held, moves }
+    }
+
+    fn passed(&self) -> f32 {
+        if self.moves { self.since.elapsed().as_secs_f32() } else { 1.0 }
+    }
+
+    pub fn lens(&self) -> Lens {
+        self.lens_after(self.passed())
+    }
+
+    fn lens_after(&self, s: f32) -> Lens {
+        use crate::pace::{LARGE, NORMAL, QUICK};
+        let to = if self.held { 1.0 } else { 0.0 };
+        // (Clear at once. White again a little slower, as it shrinks.)
+        let clear = smooth(s / if self.held { QUICK } else { NORMAL });
+        Lens { grown: self.from.grown + (to - self.from.grown) * over(s / LARGE), clear: self.from.clear + (to - self.from.clear) * clear }
+    }
+
+    /// What is left of how far it was pulled past the end.
+    pub fn pulled(&self, by: f32) -> f32 {
+        if self.held { by } else { by * (1.0 - over(self.passed() / crate::pace::LARGE)) }
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The line a thumb of glass is on: from where to where, how far it is filled, how thick, its two colors.
+struct Line {
+    from: f32,
+    to: f32,
+    at: f32,
+    h: f32,
+    full: Color,
+    rest: Color,
+}
+
+/// How much of a clear thumb's width bends what is under it, at each end.
+const LENS_END: f32 = 0.15;
+
+/// How large a thumb on glass is.
+const GLASS_THUMB: (f32, f32) = (21.5, 14.0);
+
+/// The scroll bar of a list from `y` to `y + h` of widget `w`. On glass it lies over the list, beside its text, and
+/// ends before the round corner.
+pub fn track(w: &deskboxes_core::Widget, rc: Rect, tiles: bool, (y, h): (f32, f32), max: f32, s: f32) -> Option<crate::scrollbar::Track> {
+    use crate::scrollbar::Track;
+    if !super::is_glass(w) {
+        return Track::right(bar_edge(rc, tiles), y, h, h, max, s);
+    }
+    let inner = (super::widget_radius(w) - OVER).max(0.0);
+    let corner = super::widget_radius(w) - (super::widget_radius(w).powi(2) - inner.powi(2)).max(0.0).sqrt();
+    Track::over(rc.w - OVER, y, (rc.h - corner - 3.0 - y).min(h + EDGE).max(24.0), h, max, s)
+}
+/// How far from the widget's edge it is there.
+const OVER: f32 = 3.0;
+
 /// How high the rows of a list are: four fill the small and the medium widget, nine the large one.
 pub fn row_h(rc: Rect) -> f32 {
     let room = content(rc).h;
@@ -164,6 +272,26 @@ pub fn row_h(rc: Rect) -> f32 {
 /// Where on a slider's track `at` (its middle line, all the way) the thumb's middle is.
 fn thumb_x(at: Rect, value: f32) -> f32 {
     at.x + THUMB / 2.0 + (at.w - THUMB) * value.clamp(0.0, 1.0)
+}
+
+/// How far a slider's line can be pulled past its end.
+pub const PULL: f32 = 7.0;
+
+/// How far it is, with the pointer at `x`.
+pub fn pull(at: Rect, x: f32) -> f32 {
+    let past = if x > at.right() { x - at.right() } else { (x - at.x).min(0.0) };
+    past.signum() * PULL * (1.0 - (-past.abs() / 36.0).exp())
+}
+
+/// Where the line of a slider at `at` begins and ends then: the end that is pulled goes along, the other a third of it.
+pub fn pulled_line(at: Rect, pull: f32) -> (f32, f32) {
+    let (near, far) = if pull < 0.0 { (pull, 0.35 * pull) } else { (0.35 * pull, pull) };
+    (at.x + near, at.right() + far)
+}
+
+/// The value (0 to 1) of one on glass, where its line ends at `x`.
+pub fn line_value(at: Rect, x: f32) -> f32 {
+    ((x - at.x) / at.w.max(1.0)).clamp(0.0, 1.0)
 }
 
 /// The value (0 to 1) with the thumb's middle at `x`.
@@ -371,14 +499,14 @@ impl App {
     }
 
     /// WinUI's switch, 40 by 20. `lit`: how far it is on.
-    pub(crate) fn win_switch(&self, dc: &Dc, at: Rect, lit: f32, hot: f32, look: &Look) -> r::R<()> {
+    pub(crate) fn win_switch(&self, dc: &Dc, at: Rect, lit: f32, (hot, down): (f32, f32), look: &Look) -> r::R<()> {
         let rad = at.h / 2.0;
         if look.glass {
             // (A thumb wider than it is high, in a track without a line.)
             r::fill_round(dc, super::rf(at), rad, mix(on(look.light, (255, 0.24), (0, 0.16)), if look.mono { alpha(look.fg, 0.5) } else { super::glass::color(super::glass::GREEN, look.light) }, lit))?;
             let (tw, room) = (at.h * 1.28, 2.0);
             let x = at.x + room + (at.w - tw - 2.0 * room) * lit;
-            return self.glass_thumb(dc, Rect::new(x, at.y + room, tw, at.h - 2.0 * room));
+            return self.glass_thumb(dc, (x + tw / 2.0, at.y + rad), (tw, at.h - 2.0 * room), 1.0, Lens { grown: down, clear: down }, None, look);
         }
         r::fill_round(dc, super::rf(at), rad, alpha(on(look.light, (0, 0.1), (0, 0.024)), 1.0 - lit))?;
         r::stroke_round(dc, super::rf(at.inflate(-0.5)), rad - 0.5, alpha(strong(look.light), 1.0 - lit), 1.0)?;
@@ -387,13 +515,94 @@ impl App {
         dc.fill(Shape::Circle(x, at.y + rad, 6.0 + hot), mix(look.fg2, look.on_accent, lit))
     }
 
-    /// The white thumb of a switch or a slider on glass, with the shadow it throws.
-    fn glass_thumb(&self, dc: &Dc, at: Rect) -> r::R<()> {
-        let rad = at.h / 2.0;
+    /// The white thumb of a switch or a slider on glass, `size` large around (`cx`, `cy`), with the shadow it throws
+    /// (`there`: how far it is there). While it is held it is half as large again and clear: what is under it shows
+    /// through, the ends of the line it is on go out along its edge, in blue and orange as through any thick lens.
+    #[allow(clippy::too_many_arguments)]
+    fn glass_thumb(&self, dc: &Dc, (cx, cy): (f32, f32), size: (f32, f32), there: f32, lens: Lens, line: Option<Line>, look: &Look) -> r::R<()> {
+        let k = (0.55 + 0.45 * there) * (1.0 + 0.54 * lens.grown);
+        let (w, h, clear) = (size.0 * k, size.1 * k, lens.clear.clamp(0.0, 1.0));
+        let (at, rad) = (Rect::new(cx - w / 2.0, cy - h / 2.0, w, h), h / 2.0);
         for (grow, down, a) in [(1.5, 1.5, 0.06), (0.75, 1.0, 0.10)] {
-            r::fill_round(dc, super::rf(Rect::new(at.x - grow, at.y - grow + down, at.w + 2.0 * grow, at.h + 2.0 * grow)), rad + grow, rgba(0, 0, 0, a))?;
+            r::fill_round(dc, super::rf(Rect::new(at.x - grow, at.y - grow + down, at.w + 2.0 * grow, at.h + 2.0 * grow)), rad + grow, rgba(0, 0, 0, a * there * (1.0 - 0.7 * clear)))?;
         }
-        r::fill_round(dc, super::rf(at), rad, rgba(255, 255, 255, 1.0))
+        if clear > 0.0 {
+            let glass = |top: f32, foot: f32| Paint::linear(cx, at.y, cx, at.bottom(), &[(0.0, rgba(255, 255, 255, top * clear)), (1.0, rgba(255, 255, 255, foot * clear))]);
+            super::gfx::fill_round_b(dc, at, rad, &if look.light { glass(0.45, 0.25) } else if look.mono { glass(0.08, 0.15) } else { glass(0.05, 0.08) })?;
+            if let Some(l) = &line {
+                // (In the middle of the lens the line is as it is.)
+                let deep = at.w * LENS_END;
+                r::push_clip(dc, r::rect(at.x + deep, cy - l.h, at.w - 2.0 * deep, 2.0 * l.h));
+                let inside = if l.at > l.from + 0.5 { r::fill_round(dc, r::rect(l.from, cy - l.h / 2.0, (l.at - l.from).max(l.h), l.h), l.h / 2.0, alpha(l.full, l.full.a * clear)) } else { Ok(()) };
+                r::pop_clip(dc);
+                inside?;
+                for side in [-1.0, 1.0] {
+                    self.lens_end(dc, at, side, l, clear)?;
+                }
+            }
+        }
+        r::fill_round(dc, super::rf(at), rad, rgba(255, 255, 255, there * (1.0 - clear)))?;
+        if clear <= 0.0 {
+            return Ok(());
+        }
+        // (Its edge is brightest below, and as thin as a line can be.)
+        let thin = 1.0 / self.scale.max(1.0);
+        let rim = |a: f32| if look.light { rgba(0, 0, 0, 0.45 * a * clear) } else { rgba(255, 255, 255, a * clear) };
+        let edge = Paint::linear(cx, at.y, cx, at.bottom(), &[(0.0, rim(0.2)), (0.5, rim(0.45)), (1.0, rim(0.62))]);
+        dc.stroke(Shape::Round(super::rf(at.inflate(-thin / 2.0)), rad - thin / 2.0), edge, thin, None)
+    }
+
+    /// Where line `l` goes into the lens `at` on one `side` (-1 left, 1 right).
+    fn lens_end(&self, dc: &Dc, at: Rect, side: f32, l: &Line, clear: f32) -> r::R<()> {
+        let rim = at.x + at.w / 2.0 + side * at.w / 2.0;
+        if (side < 0.0 && rim < l.from + 1.0) || (side > 0.0 && rim > l.to - 1.0) {
+            return Ok(());
+        }
+        const N: usize = 8;
+        let (rad, deep) = (at.h / 2.0, at.w * LENS_END);
+        // (From the edge in: how high the line is there, never more than the lens. Around the middle of the edge: the
+        // same shapes wherever the lens is.)
+        let half = |i: usize, more: f32| {
+            let u = i as f32 / N as f32;
+            let d = u * deep;
+            (l.h / 2.0 * (1.0 + 1.7 * more * (1.0 - u).powf(2.2))).min(((rad * rad - (rad - d).powi(2)).max(0.0)).sqrt() - 0.3).max(0.0)
+        };
+        let x = |i: usize| -side * i as f32 / N as f32 * deep;
+        let shape = |a: &dyn Fn(usize) -> f32, b: &dyn Fn(usize) -> f32| -> r::R<_> {
+            let pts: Vec<(f32, f32)> = (0..=N).map(|i| (x(i), a(i))).chain((0..=N).rev().map(|i| (x(i), b(i)))).collect();
+            super::gfx::polyline(&self.gpu.factory, &pts, true)
+        };
+        // (What is left of a faint line there is a little lighter than it, and its colors are faint too.)
+        let filled = l.at > rim;
+        let (c, much) = if filled { (l.full, 0.8) } else { (alpha(l.rest, (l.rest.a * 2.2).min(1.0)), 0.3) };
+        let (blue, orange) = (rgba(0x3A, 0x9B, 0xFF, much * clear), rgba(0xFF, 0xA8, 0x3A, much * clear));
+        let (above, below) = if side < 0.0 { (blue, orange) } else { (orange, blue) };
+        r::translated(dc, rim, at.y + rad, || {
+            super::gfx::fill_c(dc, &shape(&|i| -half(i, 1.7), &|i| -half(i, 1.0))?, above)?;
+            super::gfx::fill_c(dc, &shape(&|i| half(i, 1.0), &|i| half(i, 1.7))?, below)?;
+            super::gfx::fill_c(dc, &shape(&|i| -half(i, 1.0), &|i| half(i, 1.0))?, alpha(c, c.a * clear))
+        })
+    }
+
+    /// A slider on glass: white as far as it goes, the rest a little darker than the glass. Its thumb is there only
+    /// while it is pointed at or held. Pulled `pull` past an end, the line goes along and gets thinner.
+    pub(crate) fn glass_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, (lens, pull): (Lens, f32), look: &Look) -> r::R<()> {
+        let (from, to) = pulled_line(at, pull);
+        let (cy, h, w) = (at.y + at.h / 2.0, 4.0 * (1.0 - 0.04 * pull.abs().min(8.0)), GLASS_THUMB.0);
+        let x = from + (to - from) * value.clamp(0.0, 1.0);
+        let rest = if look.mono && !look.light { rgba(0, 0, 0, 0.26) } else { on(look.light, (255, 0.17), (0, 0.11)) };
+        let full = if look.light { alpha(look.fg, 0.8) } else { rgba(255, 255, 255, 1.0) };
+        r::fill_round(dc, r::rect(from, cy - h / 2.0, to - from, h), h / 2.0, rest)?;
+        if x > from + 0.5 {
+            r::fill_round(dc, r::rect(from, cy - h / 2.0, (x - from).max(h), h), h / 2.0, full)?;
+        }
+        let there = hot.max(lens.clear).max(lens.grown).min(1.0);
+        if there <= 0.01 {
+            return Ok(());
+        }
+        // (Never past the ends of the line at rest.)
+        let cx = x.clamp(from + w / 2.0, to - w / 2.0);
+        self.glass_thumb(dc, (cx, cy), GLASS_THUMB, there, lens, Some(Line { from, to, at: x, h, full, rest }), look)
     }
 
     /// WinUI's button with words on it.
@@ -500,18 +709,50 @@ impl App {
     /// A button that is only an icon: nothing around it until it is pointed at, the accent color
     /// under it while what it stands for is on.
     pub(crate) fn win_button(&self, dc: &Dc, at: Rect, icon: &Icon, hot: f32, lit: bool, look: &Look) -> r::R<()> {
-        if look.glass && !lit {
-            // (A disc under it, always there.)
-            let rad = at.w.min(at.h) / 2.0 - 2.0;
-            let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0);
-            r::fill_round(dc, r::rect(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, alpha(look.fg, 0.10 + 0.10 * hot))?;
-            return super::gfx::scaled(dc, cx, cy, 0.8, 0.8, || self.icon(dc, icon, cx, cy, look.fg));
-        }
         // (`AccentFillColorSecondary` pointed at: nine tenths of it.)
         let over = if look.glass { on(look.light, (255, 0.16), (0, 0.08)) } else { subtle(look.light) };
         let fill = if lit { alpha(look.accent, 1.0 - 0.1 * hot) } else { alpha(over, hot) };
         r::fill_round(dc, super::rf(at), look.button_rad(at), fill)?;
         self.icon(dc, icon, at.x + at.w / 2.0, at.y + at.h / 2.0, if lit { look.on_accent } else { look.fg })
+    }
+
+    /// A button on glass that is only a sign, each drawn as what it is (`Sign`): it lights up under the pointer, and
+    /// swells while it is pressed.
+    pub(crate) fn win_sign(&self, dc: &Dc, (id, part): (u32, super::Part), at: Rect, icon: &Icon, kind: Sign, look: &Look) -> r::R<()> {
+        let (hot, down) = (self.widget_hot(id, part), self.widget_pressed(id, part));
+        let (cx, cy, k) = (at.x + at.w / 2.0, at.y + at.h / 2.0, 1.0 + 0.07 * down);
+        let lit = kind == Sign::Lit(true);
+        let plate = if lit { 0.95 - 0.08 * hot } else { (if kind == Sign::Bare { 0.0 } else { 0.17 }) + 0.08 * hot + 0.12 * down };
+        if plate > 0.0 {
+            // (Black needs less than white to be seen.)
+            let a = plate * if look.light && !lit { 0.55 } else { 1.0 } * look.fg.a;
+            dc.fill(Shape::Circle(cx, cy, DISC / 2.0 * k), alpha(look.fg, a))?;
+        }
+        let ink = match (lit, look.light) {
+            (true, _) if look.mono => look.on_accent,
+            (true, true) => rgba(255, 255, 255, 1.0),
+            (true, false) => rgba(0x1C, 0x1C, 0x1E, 1.0),
+            _ if kind == Sign::Bare => mix(look.fg2, look.fg, hot.max(down)),
+            _ => look.fg,
+        };
+        if k > 1.0 { super::gfx::scaled(dc, cx, cy, k, k, || self.icon_sized(dc, icon, SIGN, cx, cy, ink)) } else { self.icon_sized(dc, icon, SIGN, cx, cy, ink) }
+    }
+
+    /// What several of them that belong together are on (`first` at the left, `last` at the right).
+    pub(crate) fn glass_tray(&self, dc: &Dc, first: Rect, last: Rect, much: f32, look: &Look) -> r::R<()> {
+        let at = Rect::new(first.x + (first.w - DISC) / 2.0, first.y + (first.h - DISC) / 2.0, last.right() - first.x - (first.w - DISC), DISC);
+        r::fill_round(dc, super::rf(at), DISC / 2.0, alpha(look.fg, if look.light { 0.085 } else { 0.15 } * much * look.fg.a))
+    }
+
+    /// What scrolls, `off` of `max` down, in `view` of a widget `h` high: cut off at its ends, or on glass going out
+    /// softly under the header, and at the widget's foot while there is more.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scrolling(&self, dc: &Dc, view: Rect, h: f32, off: f32, max: f32, look: &Look, draw: impl FnOnce() -> r::R<()>) -> r::R<()> {
+        if !look.glass {
+            return super::gfx::cut_off(dc, view, draw);
+        }
+        let all = Rect::new(view.x, view.y, view.w, (h - view.y).max(view.h));
+        super::gfx::faded_by(dc, all, off.clamp(0.0, 14.0), if max - off > 0.5 { 22.0 } else { 0.0 }, draw)
     }
 
     /// What is behind a row pointed at, and one that is chosen (with the accent's line before it).
@@ -529,17 +770,6 @@ impl App {
     /// held.
     pub(crate) fn win_slider(&self, dc: &Dc, at: Rect, value: f32, hot: f32, held: f32, look: &Look) -> r::R<()> {
         let (cy, x) = (at.y + at.h / 2.0, thumb_x(at, value));
-        if look.glass {
-            // (White as far as it goes, the thumb a capsule: a little larger while it is held.)
-            const H: f32 = 5.0;
-            r::fill_round(dc, r::rect(at.x, cy - H / 2.0, at.w, H), H / 2.0, on(look.light, (255, 0.2), (0, 0.12)))?;
-            if x > at.x {
-                r::fill_round(dc, r::rect(at.x, cy - H / 2.0, (x - at.x).max(H), H), H / 2.0, if look.light { alpha(look.fg, 0.78) } else { rgba(255, 255, 255, 1.0) })?;
-            }
-            let (w, h) = (21.0 + 4.0 * held, 14.0 + 3.0 * held);
-            let left = (x - w / 2.0).clamp(at.x - 3.0, at.right() - w + 3.0);
-            return self.glass_thumb(dc, Rect::new(left, cy - h / 2.0, w, h));
-        }
         // (The accent color a little fainter as it is pointed at and held.)
         let accent = alpha(look.accent, 1.0 - 0.1 * hot.max(held) - 0.1 * held);
         let track = |x0: f32, x1: f32, c: Color| if x1 - x0 > 0.5 { r::fill_round(dc, r::rect(x0, cy - 2.0, x1 - x0, 4.0), 2.0, c) } else { Ok(()) };
@@ -573,6 +803,45 @@ pub(super) fn set_text(look: &mut Look) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Held it is larger and clear, let go it is white and as large as before; nothing jumps when it is let go at once.
+    #[test]
+    fn a_thumb_of_glass_grows_and_comes_back() {
+        let held = Grip::new(true, None, true);
+        assert_eq!(held.lens_after(0.0), Lens::default());
+        assert_eq!(held.lens_after(1.0), Lens { grown: 1.0, clear: 1.0 });
+        let most = (0..100).map(|i| held.lens_after(i as f32 / 200.0).grown).fold(0.0, f32::max);
+        assert!((1.05..1.15).contains(&most), "a little further on the way: {most}");
+        let gone = Grip { from: Lens { grown: 0.4, clear: 0.7 }, held: false, ..held };
+        assert_eq!(gone.lens_after(0.0), Lens { grown: 0.4, clear: 0.7 });
+        assert_eq!(gone.lens_after(1.0), Lens::default());
+        // (Without motion it is there at once.)
+        assert_eq!(Grip::new(true, None, false).lens(), Lens { grown: 1.0, clear: 1.0 });
+    }
+
+    /// The line of a slider goes along a little when it is pulled past an end, and never far.
+    #[test]
+    fn a_line_is_pulled_only_past_its_ends() {
+        let at = Rect::new(35.0, 40.0, 200.0, 24.0);
+        assert_eq!((pull(at, 35.0), pull(at, 120.0), pull(at, 235.0)), (0.0, 0.0, 0.0));
+        assert_eq!(pulled_line(at, 0.0), (35.0, 235.0));
+        let (some, far) = (pull(at, 245.0), pull(at, 2000.0));
+        assert!(some > 0.5 && some < far && far <= PULL && pull(at, -2000.0) >= -PULL);
+        let (from, to) = pulled_line(at, far);
+        assert!(from > 35.0 && to - 235.0 > from - 35.0);
+        assert_eq!((line_value(at, 35.0), line_value(at, 135.0), line_value(at, 400.0)), (0.0, 0.5, 1.0));
+    }
+
+    /// The buttons of a header on glass are as far from the right as from the top.
+    #[test]
+    fn header_buttons_on_glass_are_in_the_corner_evenly() {
+        let rc = Rect::new(0.0, 0.0, 344.0, 164.0);
+        let b = head_button_on(rc, 0, true);
+        let disc = b.inflate((DISC - BUTTON) / 2.0);
+        assert_eq!((disc.y, rc.w - disc.right()), (9.0, 9.0));
+        assert_eq!(head_button_on(rc, 1, true).right(), b.x);
+        assert_eq!(head_button_on(rc, 0, false), head_button(rc, 0));
+    }
 
     #[test]
     fn a_slider_ends_with_its_thumb_inside_its_track() {

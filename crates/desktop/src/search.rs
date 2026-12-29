@@ -194,6 +194,8 @@ pub struct Search {
     /// The pill is open (wide); since when.
     pub open: bool,
     pub open_t: Instant,
+    /// How far it was open then.
+    open_from: f32,
     /// Keep a width chosen while open until the next search opens.
     pub open_width: Option<f32>,
     /// Since when non-matches are fading (a query was typed).
@@ -274,6 +276,7 @@ impl Default for Search {
             hover_t: past,
             open: false,
             open_t: past,
+            open_from: 0.0,
             open_width: None,
             dim_t: None,
             caret_on: true,
@@ -425,6 +428,13 @@ fn eased(on: bool, t0: Instant, s: f32) -> f32 {
     } else {
         1.0 - e
     }
+}
+
+/// From 0 to 1 as something heavy moves: it starts slowly and comes to rest without a jerk.
+fn swell(t: f32) -> f32 {
+    const K: f32 = 9.0;
+    let at = |t: f32| 1.0 - (1.0 + K * t) * (-K * t).exp();
+    at(t.clamp(0.0, 1.0)) / at(1.0)
 }
 
 /// Restart a reversible animation from where it is now.
@@ -582,8 +592,14 @@ impl App {
 
     /// How far it is open (0..1, eased).
     fn pill_open(&self) -> f32 {
-        let t = ease_out(self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S);
-        if self.search.open { t } else { 1.0 - t }
+        let t = self.search.open_t.elapsed().as_secs_f32() / self.pill_s();
+        let (from, to) = (self.search.open_from, if self.search.open { 1.0 } else { 0.0 });
+        from + (to - from) * if self.pill_glass() { swell(t) } else { ease_out(t) }
+    }
+
+    /// How long that takes. (On glass longer: all of it is one piece that grows.)
+    fn pill_s(&self) -> f32 {
+        if self.pill_glass() { crate::pace::SCREEN } else { PILL_ANIM_S }
     }
 
     /// Its height now: on glass it grows as it is opened.
@@ -994,9 +1010,9 @@ impl App {
                 self.search.open_width = None;
             }
             // Reverse from where the width is now.
-            let done = (self.search.open_t.elapsed().as_secs_f32() / PILL_ANIM_S).min(1.0);
+            self.search.open_from = self.pill_open();
             self.search.open = open;
-            self.search.open_t = Instant::now() - Duration::from_secs_f32((1.0 - done) * PILL_ANIM_S);
+            self.search.open_t = Instant::now();
             crate::anim::set(true);
         }
     }
@@ -1337,7 +1353,7 @@ impl App {
         self.search.motion.is_some()
             || self.search.panel_t.elapsed().as_secs_f32() < PANEL_S
             || self.search.hide_t.elapsed().as_secs_f32() < HIDE_S
-            || self.search.open_t.elapsed().as_secs_f32() < PILL_ANIM_S
+            || self.search.open_t.elapsed().as_secs_f32() < self.pill_s()
             || self.search.in_boxes.values().any(|(.., t0)| t0.elapsed().as_secs_f32() < crate::app::HDR_ROOM_S)
             || self.search.hover_t.elapsed().as_secs_f32() < PILL_FADE_S
             || self.search.dim_t.map(|t| t.elapsed().as_secs_f32() < DIM_S).unwrap_or(false)
@@ -2228,7 +2244,12 @@ impl App {
         let pl = self.panel_layout()?;
         let l = pl.list?;
         let max = (pl.count.saturating_sub(pl.rows)) as f32 * self.row_h();
-        crate::scrollbar::Track::right(l.right() - 1.0, l.y, l.h, l.h, max, self.search_scroll_shown())
+        use crate::scrollbar::Track;
+        if self.pill_glass() {
+            // (Beside the rows, over the sheet's edge.)
+            return Track::over(l.right() - 3.0, l.y, l.h, l.h, max, self.search_scroll_shown());
+        }
+        Track::right(l.right() - 1.0, l.y, l.h, l.h, max, self.search_scroll_shown())
     }
 
     /// The results scrolled to `s` at once (their bar held).
@@ -2474,7 +2495,7 @@ impl App {
             let mid = tr.y + tr.h / 2.0;
             self.win_text(dc, t(self.lang, S::SearchHideOthers), Type::Body, tr.right() - 52.0, mid, 1.0, tr.w, look.fg)?;
             let lit = eased(self.settings.search.hide, self.search.hide_t, HIDE_S);
-            self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, hot(PanelCtl::Toggle), look)?;
+            self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, (hot(PanelCtl::Toggle), 0.0), look)?;
         }
         // Type filters.
         let grown = crate::app::ease_out(self.search.filter_t.elapsed().as_secs_f32() / FILTER_S);

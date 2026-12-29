@@ -473,7 +473,7 @@ impl App {
             let plan = self.github_plan(w, rc);
             parts.extend(inbox.latest.iter().take(plan.cards).enumerate().map(|(i, n)| (plan.card(rc, i), Part::Notify(n.id))));
         }
-        parts.push((win::head_button(rc, 0), Part::Tool(0)));
+        parts.push((win::head_button_on(rc, 0, super::is_glass(w)), Part::Tool(0)));
         parts
     }
 
@@ -504,7 +504,7 @@ impl App {
     }
 
     pub(super) fn paint_github(&self, dc: &Dc, w: &Widget, rc: Rect, look: &Look) -> r::R<()> {
-        let refresh = win::head_button(rc, 0);
+        let refresh = win::head_button_on(rc, 0, look.glass);
         if let Some(wants) = self.github_wants() {
             self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), rc.w - EDGE, look)?;
             return self.win_ask(dc, win::under_header(rc), &icons::KEY, wants, self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);

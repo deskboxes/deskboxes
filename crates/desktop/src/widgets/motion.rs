@@ -44,6 +44,15 @@ fn targets(part: Option<Part>) -> impl Iterator<Item = Option<Part>> {
     std::iter::once(None).chain(part.into_iter().chain(parent).map(Some))
 }
 
+/// A button that is pressed, or was just let go.
+#[derive(Clone, Copy)]
+pub(super) struct Down {
+    id: u32,
+    part: Part,
+    since: Instant,
+    until: Option<Instant>,
+}
+
 #[derive(Default)]
 pub(super) struct Hover {
     pub current: Option<(u32, Option<Part>)>,
@@ -229,6 +238,34 @@ impl App {
 
     pub(super) fn hover_alpha(&self, id: u32) -> f32 {
         if self.paint_inactive { 0.0 } else { self.wid.hover.amount(id, None, Instant::now) }
+    }
+
+    /// The button is pressed on `part` of `w`. (Only glass shows it.)
+    pub(super) fn widget_pressed_on(&mut self, id: u32, part: Option<Part>) {
+        let shows = self.widget_by_id(id).is_some_and(|w| super::is_glass(w) && self.moves(w));
+        self.wid.down = part.filter(|_| shows).map(|part| Down { id, part, since: Instant::now(), until: None });
+        if self.wid.down.is_some() {
+            self.anim_start(id, "down", crate::pace::NORMAL);
+        }
+    }
+
+    /// It is let go.
+    pub(super) fn widget_let_go(&mut self) {
+        if let Some(d) = self.wid.down.as_mut().filter(|d| d.until.is_none()) {
+            d.until = Some(Instant::now());
+            let id = d.id;
+            self.anim_start(id, "down", crate::pace::LARGE + crate::pace::QUICK);
+        }
+    }
+
+    /// How far `part` is pressed (0 to 1).
+    pub(super) fn widget_pressed(&self, id: u32, part: Part) -> f32 {
+        self.wid.down.filter(|d| d.id == id && d.part == part).map_or(0.0, |d| crate::glasstabs::lifted(d.since, d.until))
+    }
+
+    /// How far the scroll bar of a list is there: always, or on glass while the widget is pointed at.
+    pub(super) fn bar_there(&self, id: u32, look: &super::Look) -> f32 {
+        if look.glass { self.hover_alpha(id) } else { 1.0 }
     }
 
     pub(super) fn widget_hot(&self, id: u32, part: Part) -> f32 {

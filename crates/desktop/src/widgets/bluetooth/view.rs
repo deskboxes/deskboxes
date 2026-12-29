@@ -1,7 +1,7 @@
 //! How the Bluetooth widget looks and moves. Small shows one device, the others all of them, as a list
 //! or as tiles (option "view"). A click connects or disconnects one that can be from here.
 
-use super::super::gfx::{alpha, cut_off, faded_by, mix, polyline, Face};
+use super::super::gfx::{alpha, faded_by, mix, polyline, Face};
 use super::super::icons::{self, Icon};
 use super::super::motion::{in_view, list_stops, to_edge, Tween};
 use super::super::win::{self, Type, BUTTON, EDGE, HEADER};
@@ -205,7 +205,7 @@ impl Plan {
         let room = if tiles { win::tiles(rc) } else { win::content(rc) }.h;
         let mut plan = Plan { tiles, columns, rows: n.div_ceil(columns), w: rc.w, room, step: if tiles { TILE.0 + TILE.1 } else if super::super::is_glass(w) { GLASS_ROW } else { win::row_h(rc) } };
         // (Rows end before the scroll bar; it lies on the tiles.)
-        if !tiles && plan.stops().len() > 1 {
+        if !tiles && !super::super::is_glass(w) && plan.stops().len() > 1 {
             plan.w -= win::BAR_ROOM;
         }
         plan
@@ -299,7 +299,7 @@ impl App {
         }
         let plan = self.bluetooth_plan(w, rc);
         let max = plan.stops().pop().unwrap_or(0.0);
-        Track::right(win::bar_edge(rc, plan.tiles), HEADER, plan.room, plan.room, max, self.scrolled(w.id, max))
+        win::track(w, rc, plan.tiles, (HEADER, plan.room), max, self.scrolled(w.id, max))
     }
 
     pub(in crate::widgets) fn bluetooth_wheel(&mut self, w: &Widget, notches: f32) -> bool {
@@ -364,9 +364,13 @@ impl App {
         self.win_header(dc, &icons::BLUETOOTH, self.widget_label("wBluetooth"), right - 2.0, look)?;
         if tools {
             let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(Instant::now()) } else { t.to });
-            self.win_switch(dc, power_rect(rc), lit, self.widget_hot(w.id, Part::Tool(0)), look)?;
+            self.win_switch(dc, power_rect(rc), lit, (self.widget_hot(w.id, Part::Tool(0)), self.widget_pressed(w.id, Part::Tool(0))), look)?;
             if !small && adds(s) {
-                self.win_button(dc, add_rect(rc), &icons::ADD, self.widget_hot(w.id, Part::Tool(1)), false, look)?;
+                if look.glass {
+                    self.win_sign(dc, (w.id, Part::Tool(1)), add_rect(rc), &icons::ADD, win::Sign::Disc, look)?;
+                } else {
+                    self.win_button(dc, add_rect(rc), &icons::ADD, self.widget_hot(w.id, Part::Tool(1)), false, look)?;
+                }
             }
         }
         if !s.known {
@@ -390,7 +394,7 @@ impl App {
             let plan = self.bluetooth_plan(w, rc);
             let max = plan.stops().pop().unwrap_or(0.0);
             let off = self.scrolled(w.id, max);
-            cut_off(dc, to_edge(plan.view(), rc.h), || {
+            self.scrolling(dc, to_edge(plan.view(), rc.h), rc.h, off, max, look, || {
                 // (One that goes away is under those that take its place.)
                 let mut all: Vec<_> = self.wid.bluetooth.marks.iter().collect();
                 all.sort_by(|a, b| (a.here.to + a.on.to).total_cmp(&(b.here.to + b.on.to)));
@@ -406,7 +410,7 @@ impl App {
                 })
             })?;
             match self.bluetooth_track(w, rc) {
-                Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, 1.0, 0.0),
+                Some(t) => self.paint_scroll(dc, &t, self.bar_grown(Bar::Widget(w.id)), look.fg, self.bar_there(w.id, look), 0.0),
                 None => Ok(()),
             }
         })
