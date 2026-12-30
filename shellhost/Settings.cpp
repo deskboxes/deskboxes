@@ -5928,17 +5928,23 @@ namespace dbx
             Send(L"style", 0, key, JsonValue::CreateStringValue(to), false);
         }
 
-        void WireStyle(mux::FrameworkElement const& root)
+        // The style in use has the frame: Glass once all of it is.
+        void PaintStyle(mux::FrameworkElement const& root)
         {
+            if (!root || !g.data) return;
             auto st = g.data.GetNamedObject(L"deskStyle", JsonObject());
             int on = 0;
             for (auto const& part : kStyleParts) on += st.GetNamedBoolean(part.key, false);
             for (auto id : kDeskStyles)
                 if (auto b = Find<muxc::Button>(root, std::wstring(L"DeskStyle_") + id))
-                {
                     MarkTile(b, std::wstring_view(id) == L"glass" ? on == (int)std::size(kStyleParts) : !on);
-                    b.Click(Here([id](auto&&, auto&&) { SendStyle(L"all", id); }));
-                }
+        }
+
+        void WireStyle(mux::FrameworkElement const& root)
+        {
+            PaintStyle(root);
+            for (auto id : kDeskStyles)
+                if (auto b = Find<muxc::Button>(root, std::wstring(L"DeskStyle_") + id)) b.Click(Here([id](auto&&, auto&&) { SendStyle(L"all", id); }));
             for (auto const& part : kStyleParts)
                 if (auto t = Find<muxc::ToggleSwitch>(root, std::wstring(L"DeskPart_") + part.key))
                     t.Toggled(Here([key = part.key](auto&& sender, auto&&)
@@ -9419,6 +9425,7 @@ namespace dbx
                 if (focus) focus.Focus(mux::FocusState::Programmatic);
                 Log(L"settings: page %s changed, its cards made again", g.page.c_str());
             }
+            PaintStyle(shown);
             PaintSel();
             PaintMenu();
             PaintNums();
@@ -9828,6 +9835,7 @@ namespace dbx
                 return false;
             if (!Refresh()) return false;
             // (Colors painted from code take the new accent and grays too.)
+            PaintStyle(root);
             PaintSel();
             PaintMenu();
             PaintNums();
