@@ -890,6 +890,8 @@ pub struct App {
     pub glass_up: bool,
     /// Windows shows plain colors in place of its materials (`plain_glass`).
     pub glass_plain: bool,
+    /// How often it is still looked whether Explorer has the keyboard (`keys_due`).
+    keys_tries: u16,
     /// To be told when it is (`draw_screen_only`).
     pub glass_asked: bool,
     /// How many times the compositor was asked about the glass without an answer (`glass_late`).
@@ -1991,6 +1993,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         backdrops: HashMap::new(),
         glass_up: false,
         glass_plain: plain_glass(),
+        keys_tries: 0,
         glass_asked: false,
         glass_late_n: 0,
         wall_pending: None,
@@ -10201,10 +10204,21 @@ impl App {
     }
 
     /// `take_keys` when Explorer's icons get the keyboard, too.
-    pub fn watch_keys(&self) {
+    pub fn watch_keys(&mut self) {
         if self.desktop_mode && !self.args.no_hide {
             events::watch_keys(unsafe { GetAncestor(hide::host(), GA_ROOT) });
-            // (They have it from the start, and nothing tells of that. Our window is there by then.)
+            // (They have it from the start, and nothing tells of that, nor when the desktop first comes to the front.)
+            self.keys_tries = 600;
+            unsafe {
+                let _ = SetTimer(Some(self.msg_hwnd), T_KEYS, 1000, None);
+            }
+        }
+    }
+
+    /// After the start once a second until it is with ours, ten minutes at most.
+    fn keys_due(&mut self) {
+        self.keys_tries = if self.take_keys() { 0 } else { self.keys_tries.saturating_sub(1) };
+        if self.keys_tries > 0 {
             unsafe {
                 let _ = SetTimer(Some(self.msg_hwnd), T_KEYS, 1000, None);
             }
@@ -10221,26 +10235,26 @@ impl App {
 
     /// The desktop is in front without a click on it (Start closed, Win+D): Explorer gives the keyboard to its own
     /// icons, which are hidden. It comes to ours, so that arrows, Delete and typing to search work.
-    fn take_keys(&self) {
+    /// Whether it is with ours now.
+    fn take_keys(&self) -> bool {
         if self.args.no_hide || self.is_above() || self.menu.is_some() || self.rename.is_some() {
-            return;
+            return false;
         }
         unsafe {
             let desk = GetAncestor(hide::host(), GA_ROOT);
             if desk.is_invalid() || GetForegroundWindow() != desk {
-                return;
+                return false;
             }
             let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
             let mut explorer = 0u32;
             let thread = GetWindowThreadProcessId(desk, Some(&mut explorer));
             if GetGUIThreadInfo(thread, &mut info).is_err() || info.flags.contains(GUI_INMENUMODE) {
-                return;
+                return false;
             }
             let mut of = 0u32;
             GetWindowThreadProcessId(info.hwndFocus, Some(&mut of));
-            if info.hwndFocus.is_invalid() || of == explorer {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
-            }
+            let theirs = info.hwndFocus.is_invalid() || of == explorer;
+            !theirs || windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd)).is_ok()
         }
     }
 
@@ -11137,7 +11151,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     T_SAVE_SETTINGS => app.flush_settings(),
                     T_TASKBAR => keep_taskbar_on_top(),
-                    T_KEYS => app.take_keys(),
+                    T_KEYS => app.keys_due(),
                     T_OVER_ICONS => app.over_icons(),
                     T_LIVE => app.live_check(),
                     T_WATCH => {
