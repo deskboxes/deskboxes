@@ -2839,7 +2839,7 @@ namespace dbx
             x += Card(L"&#xE8A9;", Str(L"blendBoxes"), Str(L"blendBoxesDesc"), Toggle(L"IconBlendBoxes", ic.GetNamedBoolean(L"blendBoxes", true)));
             layout.Customize(L"BlendRestoreGrp", L"&#xE7C9;", L"lookRestore");
             x += Card(L"&#xE7C9;", Str(L"fullHover"), L"", Toggle(L"IconFullHover", ic.GetNamedBoolean(L"fullHover", true)));
-            x += Card(L"&#xE7F8;", Str(L"fullActive"), Str(L"fullActiveDesc"), Toggle(L"IconFullActive", ic.GetNamedBoolean(L"fullActive", true)));
+            x += Card(L"&#xE7F8;", Str(L"fullActive"), Str(L"fullActiveDesc"), Toggle(L"IconFullActive", ic.GetNamedBoolean(L"fullActive", false)));
             return layout.Finish() + Caption(Str(L"blendScopeNote"));
         }
 

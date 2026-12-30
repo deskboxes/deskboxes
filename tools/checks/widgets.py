@@ -732,11 +732,41 @@ def part_lines():
     assert found["calendar"] < 0.35, f"the line crosses the calendar ({found['calendar']:.0%})"
 
 
-def part_blended():
-    """A box that blends in stays so while a widget is used: a slider dragged, a button clicked. A click on the desktop shows its full colors."""
+def blended_box(i, x):
     style = {"material": "Mica", "color": {"r": 46, "g": 160, "b": 60, "a": 255}, "opacity": 0.9, "blur": 60, "title_color": None, "tab_accent": None}
-    box = {"id": 1, "rect": {"x": 24, "y": 224, "w": 344, "h": 164}, "style": style, "tabs": [{"id": 51, "title": "Games", "items": []}], "active_tab": 0, "blend": "on"}
-    a = App([widget(1, 24, 24, "m", "controls"), widget(2, 384, 24, "m", "bluetooth"), widget(3, 744, 24, "m", "calendar")], env={"DBX_CONTROLS": str(controls()), "DBX_BLUETOOTH": str(bluetooth())}, boxes=[box])
+    return {"id": i, "rect": {"x": x, "y": 224, "w": 344, "h": 164}, "style": style, "tabs": [{"id": 50 + i, "title": "Games", "items": []}], "active_tab": 0, "blend": "on"}
+
+
+def part_blend_hover():
+    """By default only the box under the pointer shows its colors, even after a desktop click."""
+    a = App([], boxes=[blended_box(1, 24), blended_box(2, 424)])
+
+    def colors():
+        time.sleep(0.9)
+        shot = a.shot()
+        return np.array([np.asarray(shot.crop((x, 300, x + 250, 370))).mean(axis=(0, 1)) for x in (60, 460)])
+
+    try:
+        time.sleep(1.8)
+        a.mouse(0x200, 700, 500)
+        rest = colors()
+        a.mouse(0x201, 700, 500, 1)
+        time.sleep(0.15)
+        a.mouse(0x202, 700, 500)
+        assert np.abs(colors() - rest).max() < 4, "a desktop click revealed a box"
+        a.mouse(0x200, 140, 268)
+        first, second = np.abs(colors() - rest).max(axis=1)
+        assert first > 12 and second < 4, "pointing at the first box should reveal it alone"
+        a.mouse(0x200, 700, 500)
+        assert np.abs(colors() - rest).max() < 4, "the box did not blend back in"
+    finally:
+        a.close()
+
+
+def part_blended():
+    """With full color on desktop use enabled, clicking the desktop reveals the box. Using widgets leaves it blended."""
+    a = App([widget(1, 24, 24, "m", "controls"), widget(2, 384, 24, "m", "bluetooth"), widget(3, 744, 24, "m", "calendar")],
+            settings={"icons": {"full_when_active": True}}, env={"DBX_CONTROLS": str(controls()), "DBX_BLUETOOTH": str(bluetooth())}, boxes=[blended_box(1, 24)])
     color = lambda: np.asarray(a.shot().crop((60, 300, 330, 370)).convert("RGB")).astype(float).mean(axis=(0, 1))
     apart = lambda p, q: float(np.abs(p - q).max())
 

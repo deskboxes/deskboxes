@@ -1848,7 +1848,7 @@ impl Default for IconSettings {
             desktop: false,
             blend_boxes: true,
             full_on_hover: true,
-            full_when_active: true,
+            full_when_active: false,
             fx_v: 2,
         }
     }
@@ -2525,6 +2525,17 @@ mod beta_ping_tests {
 #[cfg(test)]
 mod look_preset_tests {
     use super::*;
+
+    #[test]
+    fn blended_boxes_show_full_color_on_hover_by_default() {
+        let old: Settings = serde_json::from_str(r#"{"icons":{"blend":true}}"#).unwrap();
+        for icons in [Settings::default().icons, old.icons] {
+            assert!(icons.full_on_hover);
+            assert!(!icons.full_when_active);
+        }
+        let saved: Settings = serde_json::from_str(r#"{"icons":{"full_when_active":true}}"#).unwrap();
+        assert!(saved.icons.full_when_active);
+    }
 
     #[test]
     fn box_styles_keep_tabs_typography_and_palette_independent() {

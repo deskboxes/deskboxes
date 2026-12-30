@@ -6570,7 +6570,7 @@ impl App {
                     "desktop" => ic.desktop = val.as_bool().unwrap_or(false),
                     "blendBoxes" => ic.blend_boxes = val.as_bool().unwrap_or(true),
                     "fullHover" => ic.full_on_hover = val.as_bool().unwrap_or(true),
-                    "fullActive" => ic.full_when_active = val.as_bool().unwrap_or(true),
+                    "fullActive" => ic.full_when_active = val.as_bool().unwrap_or(false),
                     _ => {}
                 }
                 if k == "blend" {
