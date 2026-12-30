@@ -72,8 +72,8 @@ unsafe extern "system" fn on_keys(_: windows::Win32::UI::Accessibility::HWINEVEN
     let _ = PostMessageW(Some(HWND(FG_TARGET.load(Ordering::SeqCst) as _)), WM_APP_FOCUS, WPARAM(1), LPARAM(0));
 }
 
-/// Tell the window of `watch_foreground` whenever a window of Explorer's in `desk`, its desktop, gets the keyboard.
-/// (Again for a new `desk`: the old one's hook goes.)
+/// Tell the window of `watch_foreground` whenever a window of Explorer's gets the keyboard. (Win+D gives it to `desk`, its
+/// desktop, from another thread than the desktop's. Again for a new `desk`: the old one's hook goes.)
 pub fn watch_keys(desk: HWND) {
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, EVENT_OBJECT_FOCUS, WINEVENT_OUTOFCONTEXT};
@@ -81,7 +81,7 @@ pub fn watch_keys(desk: HWND) {
     unsafe {
         let mut explorer = 0u32;
         let thread = GetWindowThreadProcessId(desk, Some(&mut explorer));
-        let new = if thread == 0 { HWINEVENTHOOK::default() } else { SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_keys), explorer, thread, WINEVENT_OUTOFCONTEXT) };
+        let new = if thread == 0 { HWINEVENTHOOK::default() } else { SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_keys), explorer, 0, WINEVENT_OUTOFCONTEXT) };
         if new.is_invalid() {
             log::warn!("not told when Explorer's icons get the keyboard");
         }

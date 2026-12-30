@@ -81,6 +81,8 @@ const T_SAVE_SETTINGS: usize = 41;
 const T_WALLPAPER: usize = 42;
 /// The taskbar check again, after Explorer has settled its window order.
 const T_TASKBAR: usize = 43;
+/// Whether Explorer took the keyboard back (`keys_soon`).
+const T_KEYS: usize = 76;
 /// Explorer's desktop view was not there to hide its icons (at sign-in): asked again.
 const T_HIDE_RETRY: usize = 44;
 /// The desktop as it is now is kept as a picture (`still.rs`).
@@ -10093,6 +10095,10 @@ impl App {
         log::info!("TaskbarCreated: Explorer restarted; recreating the surface");
         self.set_above(false);
         self.front_forget();
+        // (A dialog over the old desktop went with it, unanswered: the next one may come.)
+        if let Some((_, ask)) = self.pages.dialog.take() {
+            log::info!("dialog {ask:?} closed with Explorer");
+        }
         // (A frame drawn while the desktop was gone found no live glass: tried again on the new windows.)
         self.live.windows_anew(self.gpu.software);
         self.watch_keys();
@@ -10157,7 +10163,7 @@ impl App {
         if desktop && self.desktop_mode {
             // Correct the ordering before refreshing widgets or the live wallpaper.
             self.check_taskbar();
-            self.take_keys();
+            self.keys_soon();
         }
         // (It may have covered, or uncovered, what moves.)
         self.widgets_look();
@@ -10198,13 +10204,25 @@ impl App {
     pub fn watch_keys(&self) {
         if self.desktop_mode && !self.args.no_hide {
             events::watch_keys(unsafe { GetAncestor(hide::host(), GA_ROOT) });
+            // (They have it from the start, and nothing tells of that. Our window is there by then.)
+            unsafe {
+                let _ = SetTimer(Some(self.msg_hwnd), T_KEYS, 1000, None);
+            }
+        }
+    }
+
+    /// `take_keys` now and a little later: Explorer can give the keyboard to its icons twice, and tells of it once.
+    fn keys_soon(&self) {
+        self.take_keys();
+        unsafe {
+            let _ = SetTimer(Some(self.msg_hwnd), T_KEYS, 200, None);
         }
     }
 
     /// The desktop is in front without a click on it (Start closed, Win+D): Explorer gives the keyboard to its own
     /// icons, which are hidden. It comes to ours, so that arrows, Delete and typing to search work.
     fn take_keys(&self) {
-        if self.args.no_hide || self.is_above() || self.menu.is_some() || self.rename.is_some() || self.pages.dialog.is_some() {
+        if self.args.no_hide || self.is_above() || self.menu.is_some() || self.rename.is_some() {
             return;
         }
         unsafe {
@@ -10548,7 +10566,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             app.set_desk_active(m == WM_SETFOCUS);
         }
         if m == crate::events::WM_APP_FOCUS && w.0 == 1 {
-            app.take_keys();
+            app.keys_soon();
             return Some(LRESULT(0));
         }
         if m == crate::events::WM_APP_FOCUS {
@@ -11114,6 +11132,7 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
                     }
                     T_SAVE_SETTINGS => app.flush_settings(),
                     T_TASKBAR => keep_taskbar_on_top(),
+                    T_KEYS => app.take_keys(),
                     T_OVER_ICONS => app.over_icons(),
                     T_LIVE => app.live_check(),
                     T_WATCH => {
