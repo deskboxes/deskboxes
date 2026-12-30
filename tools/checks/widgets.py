@@ -645,6 +645,63 @@ def part_boxes():
     im.save(OUT / "boxes.png")
 
 
+def part_lines():
+    """The line a dragged widget lines up with goes on behind it when it has no background, and stops at it when it has one."""
+    a = App([widget(1, 100, 100, "l", "clock"), widget(2, 100, 500, "m", "calendar")])
+    try:
+        time.sleep(1.5)
+        r = wt.RECT()
+        u.GetClientRect(a.hwnd, ct.byref(r))
+        mid, found = r.right // 2, {}
+        for name, x, y, w, h in (("clock", 100, 100, 344, 344), ("calendar", 100, 500, 344, 164)):
+            to = mid - w // 2 + 2
+            a.mouse(0x200, x + 20, y + 12), a.mouse(0x201, x + 20, y + 12, 1)
+            for i in range(1, 13):
+                a.mouse(0x200, x + 20 + (to - x) * i // 12, y + 12, 1), time.sleep(0.03)
+            time.sleep(0.5)
+            p = np.asarray(a.shot(f"lines-{name}").convert("RGB")).astype(int)
+            a.mouse(0x202, to + 20, y + 12), time.sleep(0.5)
+            # (Beside the line: what is there without it. A widget pointed at is a shade lighter.)
+            lit = np.abs(p[:, mid - 1 : mid + 2].mean(axis=1) - (p[:, mid - 9 : mid - 5].mean(axis=1) + p[:, mid + 6 : mid + 10].mean(axis=1)) / 2).max(axis=1) > 14
+            assert lit[10:60].mean() > 0.9, f"no line above the {name}"
+            found[name] = lit[y + 6 : y + h - 6].mean()
+    finally:
+        a.close()
+    assert found["clock"] > 0.75, f"the line is behind {found['clock']:.0%} of the clock"
+    assert found["calendar"] < 0.35, f"the line crosses the calendar ({found['calendar']:.0%})"
+
+
+def part_blended():
+    """A box that blends in stays so while a widget is used: a slider dragged, a button clicked. A click on the desktop shows its full colors."""
+    style = {"material": "Mica", "color": {"r": 46, "g": 160, "b": 60, "a": 255}, "opacity": 0.9, "blur": 60, "title_color": None, "tab_accent": None}
+    box = {"id": 1, "rect": {"x": 24, "y": 224, "w": 344, "h": 164}, "style": style, "tabs": [{"id": 51, "title": "Games", "items": []}], "active_tab": 0, "blend": "on"}
+    a = App([widget(1, 24, 24, "m", "controls"), widget(2, 384, 24, "m", "bluetooth"), widget(3, 744, 24, "m", "calendar")], env={"DBX_CONTROLS": str(controls()), "DBX_BLUETOOTH": str(bluetooth())}, boxes=[box])
+    color = lambda: np.asarray(a.shot().crop((60, 300, 330, 370)).convert("RGB")).astype(float).mean(axis=(0, 1))
+    apart = lambda p, q: float(np.abs(p - q).max())
+
+    def press(x, y, to=None, right=False):
+        a.mouse(0x200, x, y), time.sleep(0.1)
+        a.mouse(0x204 if right else 0x201, x, y, 2 if right else 1), time.sleep(0.15)
+        for i in range(6 if to else 0):
+            a.mouse(0x200, x + (to - x) * (i + 1) / 6, y, 1), time.sleep(0.03)
+        a.mouse(0x205 if right else 0x202, to or x, y), time.sleep(0.8)
+
+    try:
+        time.sleep(1.8)
+        a.mouse(0x200, 700, 500), time.sleep(0.6)
+        rest, bad = color(), []
+        for what, x, y, to in (("a slider", 24 + 200, 94, 24 + 150), ("a button", 48, 94, None), ("a switch", 384 + 344 - 36, 46, None), ("a day", 900, 130, None)):
+            press(x, y, to)
+            if apart(color(), rest) > 4:
+                bad.append(what)
+        press(700, 500)
+        used = color()
+    finally:
+        a.close()
+    assert not bad, f"the box no longer blends in after a click on {', '.join(bad)}"
+    assert apart(used, rest) > 12, "a click on the desktop does not show its full colors"
+
+
 def part_titles():
     """In a box's title the plus and the magnifier are as high as each other, and level with the tabs' names."""
     cases = [("tabs", 3, {}), ("tabs, compact", 3, {"compact": True}), ("underlined", 3, {"tabStyle": "underline"}),
