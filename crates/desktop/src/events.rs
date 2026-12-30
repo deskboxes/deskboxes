@@ -35,6 +35,9 @@ pub const WM_APP_LIVE: u32 = WM_APP + 14;
 pub const WM_APP_GLASS: u32 = WM_APP + 15;
 /// The live wallpaper under Glass has a new picture (`App::wall_moved`).
 pub const WM_APP_LIQUID: u32 = WM_APP + 17;
+/// The keyboard went to a window of the desktop, or away, while the App was busy: it looks now. wParam 1: Explorer
+/// gave it to its own icons (`watch_keys`).
+pub const WM_APP_FOCUS: u32 = WM_APP + 18;
 /// File types changed (`icons::watch_types`).
 pub const WM_APP_TYPES: u32 = WM_APP + 16;
 /// The wallpaper settings in the registry changed (see `watch_wallpaper`).
@@ -61,6 +64,30 @@ pub fn watch_foreground(hwnd: HWND) {
         let h = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if h.is_invalid() {
             log::warn!("foreground hook failed");
+        }
+    }
+}
+
+unsafe extern "system" fn on_keys(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let _ = PostMessageW(Some(HWND(FG_TARGET.load(Ordering::SeqCst) as _)), WM_APP_FOCUS, WPARAM(1), LPARAM(0));
+}
+
+/// Tell the window of `watch_foreground` whenever a window of Explorer's in `desk`, its desktop, gets the keyboard.
+/// (Again for a new `desk`: the old one's hook goes.)
+pub fn watch_keys(desk: HWND) {
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, EVENT_OBJECT_FOCUS, WINEVENT_OUTOFCONTEXT};
+    static HOOK: AtomicIsize = AtomicIsize::new(0);
+    unsafe {
+        let mut explorer = 0u32;
+        let thread = GetWindowThreadProcessId(desk, Some(&mut explorer));
+        let new = if thread == 0 { HWINEVENTHOOK::default() } else { SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_keys), explorer, thread, WINEVENT_OUTOFCONTEXT) };
+        if new.is_invalid() {
+            log::warn!("not told when Explorer's icons get the keyboard");
+        }
+        let old = HWINEVENTHOOK(HOOK.swap(new.0 as isize, Ordering::SeqCst) as _);
+        if !old.is_invalid() {
+            let _ = UnhookWinEvent(old);
         }
     }
 }

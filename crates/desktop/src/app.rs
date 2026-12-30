@@ -2196,6 +2196,7 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
     let _ = app.worker.send(Req::Scan);
     // (A live wallpaper first: over one, the first frame need not wait for the picture.)
     app.live_start();
+    app.watch_keys();
     app.start_wallpaper();
     let t_wall = t0.elapsed().as_secs_f64() * 1000.0;
     app.draw();
@@ -10094,6 +10095,7 @@ impl App {
         self.front_forget();
         // (A frame drawn while the desktop was gone found no live glass: tried again on the new windows.)
         self.live.windows_anew(self.gpu.software);
+        self.watch_keys();
         if self.multi_screen() || !self.screens.is_empty() {
             let ms = self.find_monitors();
             if !ms.is_empty() {
@@ -10155,6 +10157,7 @@ impl App {
         if desktop && self.desktop_mode {
             // Correct the ordering before refreshing widgets or the live wallpaper.
             self.check_taskbar();
+            self.take_keys();
         }
         // (It may have covered, or uncovered, what moves.)
         self.widgets_look();
@@ -10189,6 +10192,38 @@ impl App {
         }
         self.sel.set.clear();
         self.invalidate();
+    }
+
+    /// `take_keys` when Explorer's icons get the keyboard, too.
+    pub fn watch_keys(&self) {
+        if self.desktop_mode && !self.args.no_hide {
+            events::watch_keys(unsafe { GetAncestor(hide::host(), GA_ROOT) });
+        }
+    }
+
+    /// The desktop is in front without a click on it (Start closed, Win+D): Explorer gives the keyboard to its own
+    /// icons, which are hidden. It comes to ours, so that arrows, Delete and typing to search work.
+    fn take_keys(&self) {
+        if self.args.no_hide || self.is_above() || self.menu.is_some() || self.rename.is_some() || self.pages.dialog.is_some() {
+            return;
+        }
+        unsafe {
+            let desk = GetAncestor(hide::host(), GA_ROOT);
+            if desk.is_invalid() || GetForegroundWindow() != desk {
+                return;
+            }
+            let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let mut explorer = 0u32;
+            let thread = GetWindowThreadProcessId(desk, Some(&mut explorer));
+            if GetGUIThreadInfo(thread, &mut info).is_err() || info.flags.contains(GUI_INMENUMODE) {
+                return;
+            }
+            let mut of = 0u32;
+            GetWindowThreadProcessId(info.hwndFocus, Some(&mut of));
+            if info.hwndFocus.is_invalid() || of == explorer {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.hwnd));
+            }
+        }
     }
 
     fn check_taskbar(&self) {
@@ -10511,6 +10546,15 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
         }
         if is_surface && (m == WM_SETFOCUS || m == WM_KILLFOCUS) {
             app.set_desk_active(m == WM_SETFOCUS);
+        }
+        if m == crate::events::WM_APP_FOCUS && w.0 == 1 {
+            app.take_keys();
+            return Some(LRESULT(0));
+        }
+        if m == crate::events::WM_APP_FOCUS {
+            let on = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+            app.set_desk_active(on == app.hwnd || app.screen_of_hwnd(on).is_some());
+            return Some(LRESULT(0));
         }
         if m == app.taskbar_created && m != 0 {
             // (Explorer is who tells: the one asked before is gone, or was not there yet.)
@@ -11273,6 +11317,10 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
             _ => None,
         }
     });
+    // (`SetFocus` tells the window at once, inside the App's own call.)
+    if r.is_none() && matches!(m, WM_SETFOCUS | WM_KILLFOCUS) {
+        let _ = PostMessageW(Some(h), crate::events::WM_APP_FOCUS, WPARAM(0), LPARAM(0));
+    }
     if let After::OleDrag(paths, ghost) = after {
         with(|app| app.above_drag_begin());
         ole_drag(h, paths, ghost);
