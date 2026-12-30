@@ -4,6 +4,7 @@
 //! moves only it is made again.
 
 use crate::app::{ease_out, undo_names, App};
+use crate::flex::Pressed;
 use crate::widgets::{gfx, win, Look};
 use deskboxes_core::{Pt, Rect};
 use deskboxes_i18n::{t, S};
@@ -299,6 +300,9 @@ impl App {
             unsafe {
                 SetCapture(self.hwnd);
             }
+            if self.undo_bar_glass() {
+                self.glass_press(0, Pressed::Undo, s.button, s.button, false, p);
+            }
             self.invalidate_local();
         }
         true
@@ -399,9 +403,16 @@ impl App {
         r::draw_text(dc, text, card.x + 44.0, (mid - r::text_height(text) / 2.0).round(), look.fg)?;
         let lit = b.lit(now);
         // (Pressed: its words a shade fainter, as WinUI's.)
-        let words = if b.down && b.hot { Look { fg: look.fg2, ..look.clone() } } else { look };
-        self.win_text_button(dc, "", at, lit, &words)?;
-        r::draw_text(dc, button, at.x + (at.w - r::text_width(button)) / 2.0, (at.y + (at.h - r::text_height(button)) / 2.0).round(), words.fg)
+        let words = if b.down && b.hot { Look { fg: look.fg2, ..look.clone() } } else { look.clone() };
+        let words_at = |c: Color| r::draw_text(dc, button, at.x + (at.w - r::text_width(button)) / 2.0, (at.y + (at.h - r::text_height(button)) / 2.0).round(), c);
+        if look.glass {
+            return self.flexed(dc, (0, Pressed::Undo), at, look.button_rad(at), || {
+                win::glass_plate(dc, at, look.button_rad(at), lit, look.light)?;
+                words_at(gfx::alpha(look.fg, look.fg.a * self.sign_alpha(0, Pressed::Undo)))
+            });
+        }
+        self.win_text_button(dc, "", at, (lit, 0, Pressed::Undo), &words)?;
+        words_at(words.fg)
     }
 }
 

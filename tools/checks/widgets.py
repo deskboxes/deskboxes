@@ -541,6 +541,64 @@ def part_switch():
     assert not bad, "; ".join(bad)
 
 
+def part_gives():
+    """Buttons on glass come up when they are pressed and stretch after the pointer, but not a sign with nothing behind it. The widget stays, and let go beside it a button does nothing. A slider's thumb goes past the end of its line."""
+    glass = {"theme": "glass", "tone": "dark", "bg": "glass", "material": "liquid", "radius": "22"}
+    ws = [widget(1, 24, 24, "m", "bluetooth", **glass), widget(2, 24, 224, "m", "controls", **glass), widget(3, 384, 24, "l", "calendar", **glass), widget(4, 384, 384, "m", "notes", note="Milk", **glass)]
+    a, bad = App(ws, env={"DBX_BLUETOOTH": str(bluetooth()), "DBX_CONTROLS": str(controls())}), []
+    whole = lambda: np.asarray(a.shot().convert("RGB")).astype(int)
+
+    def off(p, q, area=(0, 0, 752, 572)):
+        d = np.abs(p - q).max(axis=2)[area[1]:area[3], area[0]:area[2]] > 10
+        ys, xs = np.nonzero(d)
+        return (0, 0) if not len(xs) else (int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
+
+    def go(m, x, y, keys, s):
+        a.mouse(m, x, y, keys)
+        time.sleep(s)
+        return whole()
+
+    try:
+        time.sleep(1.8)
+        # Its middle, and how large it is at rest.
+        for name, x, y, size in (("plus", 278, 46, 26), ("dark mode", 339, 352, 26), ("next month", 702, 46, 28), ("edit", 678, 406, 54)):
+            go(0x200, x, y, 0, 0.6)
+            rest = go(0x200, x, y, 0, 0.3)
+            down = go(0x201, x, y, 1, 0.5)
+            side, up = go(0x200, x + 250, y, 1, 0.6), go(0x200, x, y + 250, 1, 0.6)
+            a.mouse(0x202, x, y + 250)
+            back = go(0x200, x, y, 0, 1.6)
+            Image.fromarray(np.hstack([p[y - 40:y + 50, x - 60:min(x + 60, 752)] for p in (rest, down, side, up, back)]).astype("uint8")).save(OUT / f"gives-{name}.png")
+            if name == "next month":
+                if max(max(off(rest, p)) for p in (down, side, up)) > size:
+                    bad.append(f"{name}: it gives way, {off(rest, down)} {off(rest, side)} {off(rest, up)}")
+                if off(rest, back) != (0, 0):
+                    bad.append(f"{name}: not as before once it is let go, {off(rest, back)}")
+                continue
+            for what, p, least in (("pressed", down, size * 1.12), ("pulled to the side", side, size * 1.2)):
+                if off(rest, p)[0] < least:
+                    bad.append(f"{name} {what}: only {off(rest, p)[0]} wide")
+            if off(rest, up)[1] < 26 * 1.3:
+                bad.append(f"{name} pulled down: only {off(rest, up)[1]} high")
+            if max(off(rest, side)) > 90 or max(off(rest, up)) > 90:
+                bad.append(f"{name}: more moves than the button, {off(rest, side)} {off(rest, up)}")
+            if off(rest, back) != (0, 0):
+                bad.append(f"{name}: not as before once it is let go, {off(rest, back)}")
+        # The thumb of a slider, pulled far to the right: its line goes along a little, and comes back.
+        y = 280
+        go(0x200, 208, y, 0, 0.5)
+        a.mouse(0x201, 208, y, 1)
+        far = go(0x200, 700, y, 1, 0.9)
+        end = go(0x202, 700, y, 0, 1.2)
+        left = lambda p: int(np.nonzero((p[y, 54:330] > 150).all(axis=1))[0].min()) + 54
+        Image.fromarray(np.vstack([p[y - 20:y + 20, 30:370] for p in (far, end)]).astype("uint8")).save(OUT / "gives-slider.png")
+        if not 2 <= left(far) - left(end) <= 4:
+            bad.append(f"the line of a slider begins at {left(far)} pulled and at {left(end)} let go")
+    finally:
+        a.close()
+    assert not bad, "; ".join(bad)
+
+
 def part_selection():
     """In the style Glass a selected icon has a shade behind it and its name a label, gray while the desktop is not in use. Pointing at it changes nothing."""
     look = {"shape": "apart", "color": "#0058D0", "hover_color": "", "radius": 5.0, "hover": 0.0, "strength": 0.3, "outline": "selected", "outline_w": 1.0, "anim": "none", "drop": True, "brighten": False}

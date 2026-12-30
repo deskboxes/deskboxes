@@ -339,7 +339,7 @@ impl App {
 
     /// The compositor's panes are gone from the desktop.
     pub fn front_clear(&mut self) {
-        let mut each = |f: &mut Option<Front>| {
+        let each = |f: &mut Option<Front>| {
             if let Some(f) = f.as_mut().filter(|f| f.panes) {
                 (f.panes, f.clear) = (false, Some(Instant::now()));
             }

@@ -507,7 +507,7 @@ impl App {
         let refresh = win::head_button_on(rc, 0, look.glass);
         if let Some(wants) = self.github_wants() {
             self.win_header(dc, &icons::CODE, self.widget_label("wGithub"), rc.w - EDGE, look)?;
-            return self.win_ask(dc, win::under_header(rc), &icons::KEY, wants, self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
+            return self.win_ask(dc, win::under_header(rc), &icons::KEY, wants, self.widget_label("wOpenSettings"), w.id, look);
         }
         self.widget_refresh(dc, w.id, refresh, self.widget_hot(w.id, Part::Tool(0)), look)?;
         let small = rc.w < 200.0;

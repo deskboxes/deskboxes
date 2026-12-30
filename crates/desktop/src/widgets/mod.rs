@@ -41,6 +41,7 @@ pub use sidebar::T_SIDEBAR;
 
 use crate::beat::Gone;
 use crate::appearance::{ink, readable};
+use crate::flex::Pressed;
 use crate::moving::Moved;
 use crate::app::{accent_on, ease_out, widget_default_radius, App, Drag, Hit};
 use deskboxes_core::model::Surface;
@@ -239,6 +240,8 @@ struct Press {
     start: Pt,
     rect: Rect,
     part: Option<Part>,
+    /// Where that is.
+    on: Rect,
     /// The timeline pointer while previewing a seek.
     scrub_x: Option<f32>,
     /// A switch that is dragged, not clicked.
@@ -253,6 +256,13 @@ struct Press {
 /// Whether `part` of `w` is a switch, which can be dragged.
 fn is_switch(w: &Widget, part: Option<Part>) -> bool {
     w.kind == "bluetooth" && part == Some(Part::Tool(0))
+}
+
+/// Whether `part`, at `on`, is a button: not something the widget is held by when it is dragged. (The two sides of a
+/// photo turn the page, and are nearly all there is of it.)
+fn is_button(part: Part, on: Rect) -> bool {
+    let what = matches!(part, Part::Tool(_) | Part::Setup | Part::Drive(_) | Part::Prev | Part::Next | Part::Today | Part::Play | Part::Check(_) | Part::Del(_) | Part::Clip(_, true));
+    what && on.h <= 48.0 && on.w <= 240.0
 }
 
 #[derive(Default)]
@@ -325,7 +335,6 @@ pub struct WidState {
     text: RefCell<gfx::TextCache>,
     shadows: RefCell<HashMap<(usize, u32), (String, ID2D1CommandList)>>,
     shapes: RefCell<Option<gfx::Shapes>>,
-    down: Option<motion::Down>,
     press: Option<Press>,
     /// A widget gliding to a new size: which, the rect it was drawn at, since.
     glide: Option<(u32, Rect, Instant)>,
@@ -1199,6 +1208,7 @@ impl App {
             .filter(|w| {
                 self.wid.live_frames.contains(&(self.cur, w.id))
                     || self.anim_running(w.id)
+                    || self.widget_flexing(w.id)
                     || (flashing && w.kind == "stocks")
                     || (w.kind == "clock" && ((self.rolling(w.id) && !self.effects_paused(w.id)) || (clock::springing(w) && self.springs(w))))
                     || (w.kind == "photos" && self.wid.photos.get(&(self.cur, w.id)).is_some_and(|p| p.prev.is_some() && p.shown_at.is_some_and(|t| t.gone() < photos::FADE_S)))
@@ -1607,6 +1617,21 @@ impl App {
 
     // ---------------------------------------------------------------- the pointer
 
+    /// The button goes down at `p` on `part` of `w`, which is `at`: a button on glass gives way. (With all that is on its
+    /// tray.)
+    fn widget_pressed_on(&mut self, w: &Widget, at: Rect, part: Option<Part>, p: Pt) {
+        let Some(part) = part.filter(|_| is_glass(w) && self.moves(w)) else { return };
+        let Some((on, _)) = self.part_on(w, at, p).filter(|(on, _)| is_button(part, *on)) else { return };
+        let inn = inner(w, at);
+        let tray = match (w.kind.as_str(), part) {
+            ("clipboard", Part::Tool(_)) => clip::tray_at(Rect::new(0.0, 0.0, inn.w, inn.h)),
+            ("notes", Part::Tool(_)) => Some(Self::note_tray(Rect::new(0.0, 0.0, inn.w, inn.h))),
+            _ => None,
+        };
+        let glass = tray.map(|t| t.offset(inn.x, inn.y)).unwrap_or(if on.w.max(on.h) <= win::BUTTON + 2.0 && w.kind != "media" { win::disc(on) } else { on });
+        self.glass_press(w.id, Pressed::Part(part), glass, on, tray.is_some(), p);
+    }
+
     /// A press of the left button: on a widget, taken (a drag, or a click on a part of it).
     pub fn widget_down(&mut self, p: Pt, dbl: bool) -> bool {
         if !self.over_widget_layer(p) {
@@ -1648,14 +1673,15 @@ impl App {
             return true;
         }
         let scrub_x = (part == Some(Part::Timeline) && self.media_can_seek()).then_some(p.x);
-        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, scrub_x, slid: false, moving: None, resize: None, task: None });
-        self.widget_pressed_on(w.id, part);
+        self.wid.press = Some(Press { id: w.id, grab: Pt { x: p.x - at.x, y: p.y - at.y }, start: p, rect: at, part, on: part.and_then(|_| self.part_on(&w, at, p)).map_or(Rect::default(), |(r, _)| r), scrub_x, slid: false, moving: None, resize: None, task: None });
+        self.widget_pressed_on(&w, at, part, p);
         if let Some(Part::Slider(slider)) = part {
             self.control_held(w.id, slider, true);
+            self.control_grab(w.id, slider, inner(&w, at), p.x);
             self.control_slide(w.id, slider, inner(&w, at), p.x);
         }
         if switch {
-            self.bluetooth_hold();
+            self.bluetooth_hold(w.id);
         }
         self.invalidate_local();
         true
@@ -1693,6 +1719,10 @@ impl App {
             let slid = pr.slid || by.abs() > 4.0;
             self.wid.press.as_mut().unwrap().slid = slid;
             self.bluetooth_drag(id, by);
+            return true;
+        }
+        // A button that is held: on glass it stretches (`glass_pull`), and nowhere it takes the widget along.
+        if self.wid.press.as_ref().is_some_and(|pr| pr.moving.is_none() && pr.part.is_some_and(|part| is_button(part, pr.on))) {
             return true;
         }
         // A task held and moved: it goes up or down the list (the widget stays).
@@ -1748,10 +1778,10 @@ impl App {
 
     /// Esc, or the mouse went to another window, while a widget was held: it stays as it was.
     pub fn widget_press_lost(&mut self) {
-        self.widget_let_go();
+        self.glass_up();
         let Some(pr) = self.wid.press.take() else { return };
         if self.widget_by_id(pr.id).is_some_and(|w| is_switch(w, pr.part)) {
-            self.bluetooth_lost();
+            self.bluetooth_lost(pr.id);
         }
         self.set_widget_hover(None);
         self.preview_loose = None;
@@ -1767,7 +1797,7 @@ impl App {
 
     /// The left button let go: a widget dropped where it was dragged, or clicked.
     pub fn widget_up(&mut self, p: Pt) -> bool {
-        self.widget_let_go();
+        self.glass_up();
         let Some(pr) = self.wid.press.take() else { return false };
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
@@ -1789,7 +1819,7 @@ impl App {
             return true;
         }
         if self.widget_by_id(pr.id).is_some_and(|w| is_switch(w, pr.part)) {
-            self.bluetooth_let_go(pr.slid);
+            self.bluetooth_let_go(pr.id, pr.slid);
             self.widget_move(p);
             return true;
         }
@@ -2060,6 +2090,7 @@ impl App {
         self.wid.scroll.remove(&id);
         self.wid.note_lays.borrow_mut().remove(&id);
         self.wid.feedback.remove(&id);
+        self.flex_forget(id);
         if self.wid.press.as_ref().is_some_and(|p| p.id == id) {
             self.wid.press = None;
         }
@@ -2862,7 +2893,9 @@ impl App {
                 WidgetUpdate::Kind("ai")
             }
             Got::Controls(gen, snapshot) => {
+                let was = self.wid.controls.percents();
                 if !self.wid.controls.got(gen, snapshot) { return; }
+                self.controls_follow(was);
                 WidgetUpdate::Kind("controls")
             }
             Got::Clipboard(gen, snapshot) => {

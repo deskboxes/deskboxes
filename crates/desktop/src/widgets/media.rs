@@ -26,6 +26,7 @@ use super::icons;
 use super::gfx::{alpha, rf, round_clipped, Face};
 use super::{on, size_of, Look, Part};
 use crate::app::{ease_out, App};
+use crate::flex::Pressed;
 use deskboxes_core::snapshot::IconImage;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Dc};
@@ -1093,7 +1094,6 @@ impl App {
             } else {
                 alpha(look.fg, if tiles { 0.07 + 0.05 * hot } else { 0.09 * hot })
             };
-            r::fill_round(dc, r::rect(x - hw, cy - hh, 2.0 * hw, 2.0 * hh), if pill || look.glass { hh } else { 4.0 }, back)?;
             let color = match (available, primary) {
                 (true, true) => style::on_fill(look.accent),
                 (true, false) => look.fg,
@@ -1109,7 +1109,13 @@ impl App {
             };
             let size = if size_of(w) == "l" { 20.0 } else { 16.0 } * f32::from(button_scale(w)) / 100.0;
             let size = if ly.signs > 0.0 { ly.signs * if play { 1.12 } else { 1.0 } } else { size };
-            self.icon_sized(dc, icon, size, x, cy, color)?;
+            let (at, rad, press) = (Rect::new(x - hw, cy - hh, 2.0 * hw, 2.0 * hh), if pill || look.glass { hh } else { 4.0 }, (w.id, Pressed::Part(part)));
+            let draw = || {
+                r::fill_round(dc, rf(at), rad, back)?;
+                self.icon_sized(dc, icon, size, x, cy, alpha(color, color.a * self.sign_alpha(press.0, press.1)))
+            };
+            // (Only a sign with something behind it gives way.)
+            if tiles || primary { self.flexed(dc, press, at, rad, draw)? } else { draw()? }
         }
         Ok(())
     }

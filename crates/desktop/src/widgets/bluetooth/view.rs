@@ -8,6 +8,7 @@ use super::super::motion::{in_view, list_stops, to_edge, Tween};
 use super::super::win::{self, Type, BUTTON, EDGE, HEADER};
 use super::super::{rf, size_of, App, Look, Part};
 use super::{Device, Do, Power, Snapshot, State};
+use crate::flex::{ThumbOf, PHONE};
 use crate::scrollbar::{Bar, Track};
 use deskboxes_core::model::Widget;
 use deskboxes_core::Rect;
@@ -144,7 +145,7 @@ impl State {
 
     /// The switch goes to `on` from where it is. True: that turns it.
     fn turn(&mut self, on: bool, now: Instant, seconds: f32) -> bool {
-        self.held = None;
+        (self.held, self.slid) = (None, None);
         if let Some(lit) = &mut self.lit {
             lit.retarget(f32::from(u8::from(on)), now, seconds);
         }
@@ -169,9 +170,23 @@ impl State {
         }
     }
 
+    /// The same on glass, `by` DIPs away from where it was taken hold of: it turns a little past its other end, and
+    /// back again as far from there. What it shows then, if that is something else.
+    fn slide(&mut self, by: f32) -> Option<bool> {
+        let (from, shows, _) = *self.slid.get_or_insert((0.0, self.is_on(), false));
+        let on = (by - from).abs() > 25.0 / PHONE && (by > from) != shows;
+        on.then(|| {
+            self.slid = Some((by, !shows, true));
+            !shows
+        })
+    }
+
     /// Where it goes when it is let go: to the nearer side, or after a click to the other one.
     fn goes_to(&self, dragged: bool) -> bool {
-        if dragged { self.lit.is_some_and(|l| l.to >= 0.5) } else { !self.is_on() }
+        if let Some((_, shows, true)) = self.slid {
+            return shows;
+        }
+        if dragged && self.slid.is_none() { self.lit.is_some_and(|l| l.to >= 0.5) } else { !self.is_on() }
     }
 
     /// What a click on a device does (`widget_text`).
@@ -302,7 +317,13 @@ impl App {
 
     fn bluetooth_show(&mut self, s: Snapshot) {
         let seconds = if crate::pages::windows_animates() { MOVE_S } else { 0.0 };
+        let lit = |a: &App| a.wid.bluetooth.lit.map(|l| l.to >= 0.5);
+        let was = lit(self);
         let other = self.wid.bluetooth.moved(&s, Instant::now(), seconds);
+        let now = lit(self);
+        if let (Some(_), Some(on)) = (was.filter(|w| Some(*w) != now), now) {
+            self.bluetooth_thumbs(on, false);
+        }
         let busy = s.devices.iter().any(|d| d.busy.is_some());
         self.wid.bluetooth.now = s;
         // (Another one can be under a pointer that rests: what a click does is said of that one.)
@@ -325,6 +346,8 @@ impl App {
     /// Bluetooth is turned on or off with the switch, or with the button for it.
     fn bluetooth_turn(&mut self, on: bool) {
         let seconds = if crate::pages::windows_animates() { MOVE_S } else { 0.0 };
+        let same = self.wid.bluetooth.lit.is_none_or(|l| (l.to >= 0.5) == on);
+        self.bluetooth_thumbs(on, same);
         if self.wid.bluetooth.turn(on, Instant::now(), seconds) {
             self.wid.bluetooth.ask(Do::Radio(on));
         }
@@ -335,23 +358,58 @@ impl App {
         self.widget_redraw();
     }
 
+    /// The switches on glass show that it is `on`. (`same`: they did, all but one that was dragged.)
+    fn bluetooth_thumbs(&mut self, on: bool, same: bool) {
+        let ids: Vec<(u32, bool)> = self.shown_widgets().filter(|w| w.kind == "bluetooth" && super::super::is_glass(w)).map(|w| (w.id, self.moves(w))).collect();
+        let at = power_rect(Rect::default());
+        for (id, moves) in ids {
+            if !same || self.thumb(ThumbOf::Switch(id)).is_some() {
+                self.thumb_lit(ThumbOf::Switch(id), win::switch_way(at, true), win::switch_thumb(at), on, moves);
+            }
+        }
+    }
+
+    /// The thumb of the switch on glass goes `by` from where it is at rest.
+    fn bluetooth_thumb(&mut self, id: u32, by: f32, held: bool) {
+        let Some(w) = self.widget_by_id(id).filter(|w| super::super::is_glass(w)) else { return };
+        let (moves, at) = (self.moves(w), power_rect(Rect::default()));
+        let way = win::switch_way(at, true);
+        let rest = if self.wid.bluetooth.is_on() { way } else { 0.0 };
+        self.thumb_go(ThumbOf::Switch(id), rest, way, win::switch_thumb(at), rest + by, held, moves);
+    }
+
     /// The switch is held, dragged (how far, in DIPs) or let go. The widget stays where it is meanwhile.
-    pub(in crate::widgets) fn bluetooth_hold(&mut self) {
+    pub(in crate::widgets) fn bluetooth_hold(&mut self, id: u32) {
         self.wid.bluetooth.hold(Instant::now());
+        if self.widget_by_id(id).is_some_and(super::super::is_glass) {
+            self.wid.bluetooth.slide(0.0);
+            self.bluetooth_thumb(id, 0.0, true);
+        }
     }
 
     pub(in crate::widgets) fn bluetooth_drag(&mut self, id: u32, by: f32) {
-        let glass = self.widget_by_id(id).is_some_and(super::super::is_glass);
-        self.wid.bluetooth.drag(by / win::switch_way(power_rect(Rect::default()), glass), Instant::now());
+        if self.widget_by_id(id).is_some_and(super::super::is_glass) {
+            let shows = self.wid.bluetooth.slide(by);
+            self.bluetooth_thumb(id, by, true);
+            if let Some(on) = shows {
+                let at = power_rect(Rect::default());
+                self.thumb_lit(ThumbOf::Switch(id), win::switch_way(at, true), win::switch_thumb(at), on, crate::pages::windows_animates());
+            }
+        } else {
+            self.wid.bluetooth.drag(by / win::switch_way(power_rect(Rect::default()), false), Instant::now());
+        }
         self.widget_redraw();
     }
 
-    pub(in crate::widgets) fn bluetooth_let_go(&mut self, dragged: bool) {
-        self.bluetooth_turn(self.wid.bluetooth.goes_to(dragged));
+    pub(in crate::widgets) fn bluetooth_let_go(&mut self, id: u32, dragged: bool) {
+        let on = self.wid.bluetooth.goes_to(dragged);
+        self.bluetooth_thumb(id, 0.0, false);
+        self.bluetooth_turn(on);
     }
 
     /// It is no longer held, but not let go either (Esc): it is as it was.
-    pub(in crate::widgets) fn bluetooth_lost(&mut self) {
+    pub(in crate::widgets) fn bluetooth_lost(&mut self, id: u32) {
+        self.bluetooth_thumb(id, 0.0, false);
         self.bluetooth_turn(self.wid.bluetooth.is_on());
     }
 
@@ -417,7 +475,7 @@ impl App {
     pub(in crate::widgets) fn bluetooth_click(&mut self, part: Part) {
         let s = &self.wid.bluetooth.now;
         match part {
-            Part::Tool(0) => self.bluetooth_let_go(false),
+            Part::Tool(0) => self.bluetooth_turn(!self.wid.bluetooth.is_on()),
             Part::Setup if s.power == Power::Off => self.bluetooth_turn(true),
             Part::Tool(1) | Part::Setup => super::super::data::open_file(std::path::Path::new("ms-settings:bluetooth")),
             Part::Device(k) => {
@@ -443,7 +501,7 @@ impl App {
         self.win_header(dc, &icons::BLUETOOTH, self.widget_label("wBluetooth"), right - 2.0, look)?;
         if tools {
             let lit = self.wid.bluetooth.lit.map_or(0.0, |t| if self.moves(w) { t.at(crate::beat::now()) } else { t.to });
-            self.win_switch(dc, power_rect(rc), lit, (self.widget_hot(w.id, Part::Tool(0)), self.widget_pressed(w.id, Part::Tool(0))), look)?;
+            self.win_switch(dc, power_rect(rc), lit, self.widget_hot(w.id, Part::Tool(0)), self.thumb(ThumbOf::Switch(w.id)), look)?;
             if !small && adds(s) {
                 if look.glass {
                     self.win_sign(dc, (w.id, Part::Tool(1)), add_rect(rc), &icons::ADD, win::Sign::Disc, look)?;
@@ -459,10 +517,10 @@ impl App {
         self.coming_in(dc, Rect::new(0.0, HEADER, rc.w, rc.h - HEADER), e, 0.0, 6.0, || {
             if let Some((text, button)) = empty(s) {
                 let Some(b) = button else { return self.widget_empty(dc, &icons::BLUETOOTH, text, rc, look) };
-                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label(text), self.widget_label(b), self.widget_hot(w.id, Part::Setup), look);
+                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label(text), self.widget_label(b), w.id, look);
             }
             if self.bluetooth_gone(w) {
-                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label("wBtGone"), self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
+                return self.win_ask(dc, win::under_header(rc), &icons::BLUETOOTH, self.widget_label("wBtGone"), self.widget_label("wOpenSettings"), w.id, look);
             }
             let (now, moves) = (Instant::now(), self.moves(w));
             let v = |t: Tween| if moves { t.at(now) } else { t.to };

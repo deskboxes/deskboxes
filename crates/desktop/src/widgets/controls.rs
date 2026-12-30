@@ -10,6 +10,7 @@ use super::{
     win::{self, BUTTON, EDGE, HEADER, ICON, TEXT},
     Look, Part,
 };
+use crate::flex::ThumbOf;
 use crate::app::App;
 use crate::scrollbar::{Bar, Track};
 use deskboxes_core::{Rect, Widget};
@@ -106,9 +107,8 @@ pub(super) struct State {
     open: Option<u32>,
     /// The slider held, or let go last.
     held: Option<(u32, Slider)>,
-    /// The same on glass, and how far it is pulled past an end.
-    grip: Option<win::Grip>,
-    pull: f32,
+    /// On glass: how far from the middle of its thumb it was taken hold of.
+    grab: f32,
     brightness: Option<u8>,
     got_audio: bool,
     got_hardware: bool,
@@ -183,6 +183,10 @@ impl State {
             self.pending[slider as usize] = Some((self.seq, value));
         }
         sent
+    }
+
+    pub(super) fn percents(&self) -> [Option<u8>; 2] {
+        [Slider::Volume, Slider::Brightness].map(|s| self.percent(s))
     }
 
     /// What did not go through, said at the bottom.
@@ -1053,28 +1057,71 @@ impl App {
         parts
     }
 
-    /// A slider is held at `x`, or was just let go there. (`widget`: where the widget's inside is.)
+    /// A slider is taken hold of at `x`: by its thumb, which stays there, or beside it, and that comes. (`widget`: where the
+    /// widget's inside is.)
+    pub(super) fn control_grab(&mut self, id: u32, slider: Slider, widget: Rect, x: f32) {
+        let at = self.control_plan(id, Rect::new(0.0, 0.0, widget.w, widget.h)).slider(slider as usize);
+        let Some(percent) = self.wid.controls.percent(slider) else { return };
+        let thumb = widget.x + at.x + win::GLASS_THUMB.0 / 2.0 + win::slider_way(at) * f32::from(percent) / 100.0;
+        self.wid.controls.grab = if (x - thumb).abs() <= win::GLASS_THUMB.0 / 2.0 + 3.0 { x - thumb } else { 0.0 };
+    }
+
+    /// A slider is held at `x`, or was just let go there.
     pub(super) fn control_slide(&mut self, id: u32, slider: Slider, widget: Rect, x: f32) {
         let plan = self.control_plan(id, Rect::new(0.0, 0.0, widget.w, widget.h));
-        let of = if plan.glass.is_some() { win::line_value } else { win::slider_value };
-        let value = (of(plan.slider(slider as usize), x - widget.x) * 100.0).round() as u8;
-        // (On glass the line can be pulled a little past its ends.)
-        let pull = if plan.glass.is_some() { win::pull(plan.slider(slider as usize), x - widget.x) } else { 0.0 };
-        let pulled = std::mem::replace(&mut self.wid.controls.pull, pull) != pull;
-        if self.wid.controls.set(slider, value) || pulled {
-            self.widget_redraw();
+        let (at, x) = (plan.slider(slider as usize), x - widget.x);
+        if plan.glass.is_none() {
+            if self.wid.controls.set(slider, (win::slider_value(at, x) * 100.0).round() as u8) {
+                self.widget_redraw();
+            }
+            return;
+        }
+        // (On glass its thumb can be pulled a little past the ends, and goes after the pointer on a spring.)
+        let way = win::slider_way(at);
+        let to = x - at.x - win::GLASS_THUMB.0 / 2.0 - self.wid.controls.grab;
+        let was = self.wid.controls.percents();
+        self.wid.controls.set(slider, ((to / way).clamp(0.0, 1.0) * 100.0).round() as u8);
+        let moves = self.widget_by_id(id).is_some_and(|w| self.moves(w));
+        self.thumb_go(ThumbOf::Slider(id, slider as u8), way * f32::from(was[slider as usize].unwrap_or(0)) / 100.0, way, win::GLASS_THUMB, to, true, moves);
+        self.controls_follow(was);
+        self.widget_redraw();
+    }
+
+    /// The sound or the screen is another than it `was`: the thumbs on glass that nobody holds go there.
+    pub(super) fn controls_follow(&mut self, was: [Option<u8>; 2]) {
+        let now = self.wid.controls.percents();
+        let all: Vec<Widget> = self.shown_widgets().filter(|w| w.kind == "controls" && super::is_glass(w)).cloned().collect();
+        for (i, (was, now)) in was.into_iter().zip(now).enumerate() {
+            let (Some(was), Some(now)) = (was, now) else { continue };
+            for w in all.iter().filter(|_| was != now) {
+                let of = ThumbOf::Slider(w.id, i as u8);
+                if self.thumb(of).is_some_and(|t| t.is_held()) {
+                    continue;
+                }
+                let (width, height) = super::inner_dims(w);
+                let plan = self.control_plan(w.id, Rect::new(0.0, 0.0, width, height));
+                if plan.row > 0.0 {
+                    let way = win::slider_way(plan.slider(i));
+                    self.thumb_go(of, way * f32::from(was) / 100.0, way, win::GLASS_THUMB, way * f32::from(now) / 100.0, false, self.moves(w));
+                }
+            }
         }
     }
 
-    /// A slider's thumb is held, or let go: its dot gets smaller, and larger again.
+    /// A slider's thumb is held, or let go: its dot gets smaller, and larger again. On glass it is let go where its value is.
     pub(super) fn control_held(&mut self, id: u32, slider: Slider, down: bool) {
-        let was = self.wid.controls.grip.filter(|_| self.wid.controls.held == Some((id, slider)));
         self.wid.controls.held = Some((id, slider));
         let Some(w) = self.widget_by_id(id).cloned() else { return };
         let moves = self.moves(&w);
-        self.wid.controls.grip = Some(win::Grip::new(down, was, moves));
-        if moves {
-            self.anim_start(id, "thumb", if super::is_glass(&w) { crate::pace::THUMB } else { crate::pace::NORMAL });
+        if super::is_glass(&w) {
+            let (width, height) = super::inner_dims(&w);
+            let way = win::slider_way(self.control_plan(id, Rect::new(0.0, 0.0, width, height)).slider(slider as usize));
+            if let Some(percent) = self.wid.controls.percent(slider).filter(|_| !down) {
+                let to = way * f32::from(percent) / 100.0;
+                self.thumb_go(ThumbOf::Slider(id, slider as u8), to, way, win::GLASS_THUMB, to, false, moves);
+            }
+        } else if moves {
+            self.anim_start(id, "thumb", crate::pace::NORMAL);
         }
         self.widget_redraw();
     }
@@ -1157,7 +1204,7 @@ impl App {
             // (Each its drawing as wide as the other's, from the edge on; the sun at the left is a smaller one.)
             let hot = if i == 0 { self.widget_hot(w.id, Part::Tool(0)) } else { 0.0 };
             // (Pulled past an end, they go with the line's ends.)
-            let (from, to) = win::pulled_line(at, self.slider_grip(w.id, slider).1);
+            let (from, to, _) = win::pulled_line(at, self.thumb(ThumbOf::Slider(w.id, slider as u8)).map_or(0.0, |t| t.place().1));
             self.icon_sized(dc, ends.0, if i == 0 { 16.0 } else { 13.0 }, EDGE + SIGN_W / 2.0 + from - at.x, cy, super::gfx::mix(look.fg2, look.fg, hot))?;
             if !Plan::small(plan.rc) {
                 self.icon_sized(dc, ends.1, 16.0, to + 6.0 + SIGN_W / 2.0, cy, look.fg2)?;
@@ -1224,18 +1271,12 @@ impl App {
         self.paint_slider(dc, w, plan, Slider::Volume, look)
     }
 
-    /// How a slider's thumb on glass is now, and how far it is pulled past an end.
-    fn slider_grip(&self, id: u32, slider: Slider) -> (win::Lens, f32) {
-        let state = &self.wid.controls;
-        state.grip.filter(|_| state.held == Some((id, slider))).map_or_else(Default::default, |g| (g.lens(), g.pulled(state.pull)))
-    }
-
     fn paint_slider(&self, dc: &Dc, w: &Widget, plan: &Plan, slider: Slider, look: &Look) -> r::R<()> {
         let state = &self.wid.controls;
         let Some(pct) = state.percent(slider) else { return Ok(()) };
         let at = plan.slider(slider as usize);
         if look.glass {
-            return self.glass_slider(dc, at, f32::from(pct) / 100.0, self.slider_grip(w.id, slider), look);
+            return self.glass_slider(dc, at, f32::from(pct) / 100.0, self.thumb(ThumbOf::Slider(w.id, slider as u8)), look);
         }
         let down = self.wid.press.as_ref().is_some_and(|p| p.id == w.id && p.part == Some(Part::Slider(slider)));
         let e = if state.held == Some((w.id, slider)) { crate::app::ease_out(self.anim_t(w.id, "thumb")) } else { 1.0 };

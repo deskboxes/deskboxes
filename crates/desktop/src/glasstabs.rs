@@ -2,12 +2,12 @@
 //! the middle, thin lines between those that are closed. The open one is a lighter pill, 2 inside the channel, with a
 //! bright edge. The buttons beside it are on circles of their own, as high as the channel and 4 apart.
 
-use crate::beat::Gone;
-use crate::app::{ease_out, App, Hit, TAB_ANIM_S};
-use crate::pace::{LARGE, NORMAL, QUICK};
+use crate::app::{App, TAB_ANIM_S};
+use crate::flex::Pressed;
+use crate::pace::LARGE;
 use crate::widgets::gfx::rf;
 use deskboxes_core::model::BoxModel;
-use deskboxes_core::{Pt, Rect};
+use deskboxes_core::Rect;
 use deskboxes_render::{self as r, rgba, Color, Dc, Paint, Shape};
 use std::time::{Duration, Instant};
 
@@ -62,92 +62,19 @@ pub fn button_alpha(k: f32) -> f32 {
     smooth(0.62, 1.0, k)
 }
 
-/// Something of glass that is pressed: a button of a box's title, a tab.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Press {
-    pub id: u32,
-    pub what: Pressed,
-    since: Instant,
-    until: Option<Instant>,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pressed {
-    /// As in `App::hdr_btn`.
-    Title(u8),
-    /// As in `App::title_btn_hover`.
-    Right(u8),
-    Tab,
-}
-
-/// How far something of glass is lifted that is pressed since `since`, and was let go at `until`.
-pub fn lifted(since: Instant, until: Option<Instant>) -> f32 {
-    let up = ease_out(since.gone() / NORMAL);
-    let down = until.map_or(0.0, |t| {
-        let from = t.max(since + Duration::from_secs_f32(QUICK));
-        smooth(0.0, 1.0, Instant::now().saturating_duration_since(from).as_secs_f32() / LARGE)
-    });
-    up * (1.0 - down)
-}
-
-impl Press {
-    /// How far it is lifted. (A quick click shows all of it, too.)
-    fn much(&self) -> f32 {
-        lifted(self.since, self.until)
-    }
-
-    fn over(&self) -> bool {
-        self.until.is_some_and(|t| t.gone() > LARGE + QUICK)
-    }
-}
-
 impl App {
-    /// The mouse button goes down at `p`: what of glass is under it swells and lights up until it is let go.
-    pub fn glass_down(&mut self, p: Pt) {
-        let title = self.hdr_btn.map(|(id, k, _)| (id, Pressed::Title(k)));
-        let at = title.or_else(|| self.title_btn_at(p).map(|(id, k)| (id, Pressed::Right(k))));
-        let at = at.or_else(|| match self.hit_test(p) {
-            Hit::Header { id, tab: Some(_), add: false } => Some((id, Pressed::Tab)),
-            _ => None,
-        });
-        let glass = at.filter(|(id, _)| crate::pages::windows_animates() && self.box_by_id(*id).is_some_and(|b| self.glass_title(b)));
-        self.pressed = glass.map(|(id, what)| Press { id, what, since: Instant::now(), until: None });
-    }
-
-    /// It is let go. (Also when the pointer moves with no button down: let go where nobody told.)
-    pub fn glass_up(&mut self) {
-        if let Some(p) = self.pressed.as_mut().filter(|p| p.until.is_none()) {
-            p.until = Some(crate::beat::now());
-        }
-    }
-
-    pub fn glass_held(&self) -> bool {
-        self.pressed.is_some_and(|p| p.until.is_none())
-    }
-
-    /// Before a frame: what was pressed and is as it was.
-    pub fn glass_settle(&mut self) {
-        self.pressed = self.pressed.filter(|p| !p.over());
-    }
-
-    pub fn glass_moving(&self) -> bool {
-        self.pressed.is_some_and(|p| p.until.is_some() || p.since.gone() < NORMAL)
-    }
-
-    pub fn glass_pressed(&self, id: u32, what: Pressed) -> f32 {
-        self.pressed.filter(|p| p.id == id && p.what == what).map_or(0.0, |p| p.much())
-    }
-
     /// Whether the title of `b` is in the style "Glass".
     pub fn glass_title(&self, b: &BoxModel) -> bool {
         self.tab_style_of(b) == "glass"
     }
 
-    /// A button of it, on a circle of glass that lights up under the pointer, and grows and glows while it is pressed.
-    pub fn glass_button(&self, dc: &Dc, at: Rect, light: bool, (hover, pressed): (f32, f32), glyph: &str, c: Color) -> r::R<()> {
-        let at = at.inflate(1.5 * pressed);
-        raised(dc, at, light, c.a)?;
-        self.glass_sign(dc, at, light, (hover, pressed), glyph, c)
+    /// A button of it, on a circle of glass that lights up under the pointer, and gives way while it is `pressed`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_button(&self, dc: &Dc, pressed: (u32, Pressed), at: Rect, light: bool, hover: f32, glyph: &str, c: Color) -> r::R<()> {
+        self.flexed(dc, pressed, at, at.h / 2.0, || {
+            raised(dc, at, light, c.a)?;
+            self.glass_sign(dc, pressed, at, light, hover, glyph, c)
+        })
     }
 
     /// Two that belong together are on one capsule, a line between them.
@@ -158,16 +85,13 @@ impl App {
     }
 
     /// The sign of a button, and the light on it.
-    pub fn glass_sign(&self, dc: &Dc, at: Rect, light: bool, (hover, pressed): (f32, f32), glyph: &str, c: Color) -> r::R<()> {
-        let a = (0.09 * hover + 0.10 * pressed) * c.a;
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_sign(&self, dc: &Dc, (id, what): (u32, Pressed), at: Rect, light: bool, hover: f32, glyph: &str, c: Color) -> r::R<()> {
+        let a = 0.09 * hover * c.a;
         if a > 0.0 {
             r::fill_round(dc, rf(at), at.h / 2.0, if light { rgba(0, 0, 0, 0.7 * a) } else { rgba(255, 255, 255, a) })?;
         }
-        let k = 1.0 + 0.14 * pressed;
-        if k == 1.0 {
-            return self.title_glyph(dc, glyph, at, c);
-        }
-        crate::widgets::gfx::scaled(dc, at.x + at.w / 2.0, at.y + at.h / 2.0, k, k, || self.title_glyph(dc, glyph, at, c))
+        self.title_glyph(dc, glyph, at, Color { a: c.a * self.sign_alpha(id, what), ..c })
     }
 
     pub fn glass_tabs(&self, b: &BoxModel) -> bool {

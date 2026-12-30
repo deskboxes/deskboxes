@@ -552,6 +552,12 @@ impl App {
         [(win::head_button_on(rc, 1, glass), 0, &icons::EDIT), (win::head_button_on(rc, 0, glass), 1, &icons::COPY)]
     }
 
+    /// What they are on in the style Glass.
+    pub(super) fn note_tray(rc: Rect) -> Rect {
+        let [a, b] = Self::note_tools(rc, true);
+        win::tray(a.0, b.0)
+    }
+
     /// Where its title is (`Part::Title`), as wide as it takes.
     fn note_title_rect(&self, w: &Widget, rc: Rect) -> Rect {
         let (x, t) = note_title_at(w);
@@ -647,8 +653,8 @@ impl App {
             if look.glass {
                 // (On one tray, in the color of what is on the bar.)
                 let on = Look { fg: on_bar, fg2: on_bar, light: bar && look.light, ..look.clone() };
-                r::push_layer(dc, super::gfx::rf(Rect::new(0.0, 0.0, rc.w, HEAD_H)), hovered * reveal)?;
-                let done = self.glass_tray(dc, tools[0].0, tools[1].0, 1.0, &on).and_then(|()| tools.iter().try_for_each(|(b, k, g)| self.win_sign(dc, (w.id, Part::Tool(*k)), *b, g, win::Sign::Bare, &on)));
+                r::push_layer(dc, super::gfx::rf(Rect::new(0.0, 0.0, rc.w, HEAD_H).inflate(16.0)), hovered * reveal)?;
+                let done = self.glass_tray(dc, w.id, tools[0].0, tools[1].0, 1.0, &on, || tools.iter().try_for_each(|(b, k, g)| self.win_sign(dc, (w.id, Part::Tool(*k)), *b, g, win::Sign::Tray(false), &on)));
                 r::pop_layer(dc);
                 done?;
             }

@@ -88,6 +88,7 @@ impl App {
             start: p,
             rect: at,
             part: None,
+            on: Rect::default(),
             scrub_x: None,
             slid: false,
             moving: None,

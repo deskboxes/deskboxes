@@ -52,8 +52,6 @@ pub const LENS_DOWN: (f32, f32) = (0.4, 1.0);
 pub const LENS_OVER: (f32, f32) = (0.4, 0.85);
 pub const THUMB_UP: (f32, f32) = (0.27, 0.625);
 pub const THUMB_DOWN: (f32, f32) = (0.5, 0.7);
-/// Until a thumb is still.
-pub const THUMB: f32 = 0.7;
 
 /// Something that swings to its place, a little past it if it is damped less than wholly.
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +87,8 @@ impl Swing {
 }
 
 /// The same from 0 to 1 by the clock, `t` seconds in.
-pub fn swing(t: f32, how: (f32, f32)) -> f32 {
+#[cfg(test)]
+fn swing(t: f32, how: (f32, f32)) -> f32 {
     let mut s = Swing::resting(0.0);
     s.step(1.0, how, t.max(0.0), 1.0);
     s.at

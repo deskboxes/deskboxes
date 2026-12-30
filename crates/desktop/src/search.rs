@@ -19,7 +19,8 @@ use crate::beat::Gone;
 use crate::app::{ease_out, header_h, App, Drag, Hit, PAD};
 use crate::moving::Moved;
 use crate::textedit::TextEdit;
-use crate::widgets::win::{BoxLine, Type};
+use crate::flex::{Pressed, ThumbOf};
+use crate::widgets::win::{switch_thumb, switch_way, BoxLine, Type};
 use crate::appearance::{glass_alpha, ink, mix, readable};
 use deskboxes_core::find::{Folded, Query, Scratch};
 use deskboxes_core::*;
@@ -2179,8 +2180,16 @@ impl App {
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
         }
+        let pl = self.panel_layout().filter(|_| self.pill_glass());
+        let on = pl.and_then(|pl| [pl.make, pl.mv, pl.cancel].into_iter().enumerate().find_map(|(i, r)| r.filter(|r| r.contains(p)).map(|r| (i, r))));
+        if let Some((i, r)) = on {
+            self.glass_press(0, Pressed::Panel(i as u8), r, r, false, p);
+        }
         match self.panel_ctl_at(p) {
-            Some(PanelCtl::Toggle) => self.set_search_hide(!self.settings.search.hide),
+            Some(PanelCtl::Toggle) => {
+                self.set_search_hide(!self.settings.search.hide);
+                self.thumb_pop(ThumbOf::Others);
+            }
             Some(PanelCtl::Chip(c)) => {
                 if self.search.filter != c {
                     self.search.filter = c;
@@ -2281,6 +2290,10 @@ impl App {
         }
         self.settings.search.hide = on;
         flip(&mut self.search.hide_t, HIDE_S);
+        if self.search.panel && self.pill_glass() {
+            let at = Rect::new(0.0, 0.0, 40.0, 20.0);
+            self.thumb_lit(ThumbOf::Others, switch_way(at, true), switch_thumb(at), on, crate::pages::windows_animates());
+        }
         self.sync_search_hide();
         self.save_settings_soon();
         self.settings_sent = self.settings_sig();
@@ -2496,7 +2509,7 @@ impl App {
             let mid = tr.y + tr.h / 2.0;
             self.win_text(dc, t(self.lang, S::SearchHideOthers), Type::Body, tr.right() - 52.0, mid, 1.0, tr.w, look.fg)?;
             let lit = eased(self.settings.search.hide, self.search.hide_t, HIDE_S);
-            self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, (hot(PanelCtl::Toggle), 0.0), look)?;
+            self.win_switch(dc, Rect::new(tr.right() - 40.0, mid - 10.0, 40.0, 20.0), lit, hot(PanelCtl::Toggle), self.thumb(ThumbOf::Others), look)?;
         }
         // Type filters.
         let grown = crate::app::ease_out(self.search.filter_t.gone() / FILTER_S);
@@ -2568,12 +2581,13 @@ impl App {
             }
         }
         // Buttons.
-        for (at, ctl, s) in [(pl.make, PanelCtl::Make, S::SearchMakeBox), (pl.mv, PanelCtl::Move, S::SearchMoveToBox), (pl.cancel, PanelCtl::Cancel, S::Cancel)] {
+        for (i, (at, ctl, s)) in [(pl.make, PanelCtl::Make, S::SearchMakeBox), (pl.mv, PanelCtl::Move, S::SearchMoveToBox), (pl.cancel, PanelCtl::Cancel, S::Cancel)].into_iter().enumerate() {
             let Some(at) = at.map(o) else { continue };
+            let state = (hot(ctl), 0, Pressed::Panel(i as u8));
             if ctl == PanelCtl::Make && !look.glass {
-                self.win_accent_button(dc, t(self.lang, s), at, hot(ctl), look)?;
+                self.win_accent_button(dc, t(self.lang, s), at, state, look)?;
             } else {
-                self.win_text_button(dc, t(self.lang, s), at, hot(ctl), look)?;
+                self.win_text_button(dc, t(self.lang, s), at, state, look)?;
             }
         }
         Ok(())

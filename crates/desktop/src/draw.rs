@@ -6,7 +6,7 @@
 
 use crate::beat::Gone;
 use crate::widgets::gfx;
-use crate::glasstabs::Pressed;
+use crate::flex::Pressed;
 use crate::app::{ease_out, header_of, radius_of, App, Behind, Drag, TAB_ANIM_S};
 use crate::appearance::{glass_alpha, ink, mix, readable, tab_hover};
 use deskboxes_core::pages;
@@ -337,7 +337,6 @@ impl App {
         self.scrolls_settle();
         self.side_before_frame();
         self.update_glides();
-        self.glass_settle();
         if self.tab_anim.map(|(_, t0)| t0.gone() >= self.tab_anim_len()).unwrap_or(false) {
             self.tab_anim = None;
             self.tab_departing.clear();
@@ -601,6 +600,7 @@ impl App {
         self.step_search_change();
         self.step_blend(t);
         self.lens_step();
+        self.flex_step();
         self.update_highlights(t);
         self.widgets_before_frame();
         self.undo_bar_step();
@@ -2405,7 +2405,7 @@ impl App {
             }
             let (glyph, a) = if back { ("\u{E72B}", if hv { 1.0 } else { 0.85 }) } else { ("\u{E8B7}", 0.6) };
             if glass_title && back {
-                self.glass_button(dc, g, light, (if hv { 1.0 } else { 0.0 }, 0.0), glyph, glyph_color(1.0))?;
+                self.glass_button(dc, (b.id, Pressed::Back), g, light, if hv { 1.0 } else { 0.0 }, glyph, glyph_color(1.0))?;
             } else {
                 self.title_glyph(dc, glyph, g, glyph_color(a))?;
             }
@@ -2422,25 +2422,24 @@ impl App {
             let d = self.dock(b);
             let rolled = !self.want_open(b);
             let down = rolled != (d.bottom && !d.top && self.rolls_up(b));
+            let glyph = |i: usize| match (i, down) {
+                (0, false) => "\u{E70E}",
+                (0, true) => "\u{E70D}",
+                _ => "\u{E712}",
+            };
+            let hv = |i: usize| self.title_btn_hover == Some((b.id, i as u8));
             if glass_title {
-                self.glass_pair(dc, btns, light, bt)?;
+                let [a, z] = btns;
+                self.flexed_tray(dc, b.id, false, Rect::new(a.x, a.y, z.right() - a.x, a.h), a.h / 2.0, || {
+                    self.glass_pair(dc, btns, light, bt)?;
+                    btns.iter().enumerate().try_for_each(|(i, g)| self.glass_sign(dc, (b.id, Pressed::Right(i as u8)), *g, light, if hv(i) { 1.0 } else { 0.0 }, glyph(i), button(1.0)))
+                })?;
             }
-            for (i, g) in btns.iter().enumerate() {
-                let hv = self.title_btn_hover == Some((b.id, i as u8));
-                if hv && !glass_title {
+            for (i, g) in btns.iter().enumerate().filter(|_| !glass_title) {
+                if hv(i) {
                     r::fill_round(dc, rf(*g), btn_rad, hover_fill)?;
                 }
-                let glyph = match (i, down) {
-                    (0, false) => "\u{E70E}",
-                    (0, true) => "\u{E70D}",
-                    _ => "\u{E712}",
-                };
-                if glass_title {
-                    let on = (if hv { 1.0 } else { 0.0 }, self.glass_pressed(b.id, Pressed::Right(i as u8)));
-                    self.glass_sign(dc, *g, light, on, glyph, button(1.0))?;
-                    continue;
-                }
-                self.title_glyph(dc, glyph, *g, button(1.0))?;
+                self.title_glyph(dc, glyph(i), *g, button(1.0))?;
             }
         }
         // The magnifier: search this box.
@@ -2448,7 +2447,7 @@ impl App {
             let a = self.header_search_rect(b);
             let hv = self.btn_hover(b.id, 1);
             if glass_title {
-                self.glass_button(dc, a, light, (hv, self.glass_pressed(b.id, Pressed::Title(1))), "\u{E721}", button(1.0))?;
+                self.glass_button(dc, (b.id, Pressed::Title(1)), a, light, hv, "\u{E721}", button(1.0))?;
             } else {
                 if hv > 0.0 {
                     r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;
@@ -2461,7 +2460,7 @@ impl App {
             let a = hl.add;
             let hv = self.btn_hover(b.id, 2);
             if glass_title {
-                self.glass_button(dc, a, light, (hv, self.glass_pressed(b.id, Pressed::Title(2))), "\u{E710}", button(1.0))?;
+                self.glass_button(dc, (b.id, Pressed::Title(2)), a, light, hv, "\u{E710}", button(1.0))?;
             } else {
                 if hv > 0.0 {
                     r::fill_round(dc, rf(a), btn_rad, Color { a: hover_fill.a * hv, ..hover_fill })?;

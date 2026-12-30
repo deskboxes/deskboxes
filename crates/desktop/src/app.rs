@@ -1143,7 +1143,8 @@ pub struct App {
     pub tab_background: (Option<Rgba>, Option<deskboxes_render::Material>),
     /// Visible icons of the outgoing tab, in the box's layout coordinates.
     pub tab_departing: Vec<(ItemKey, Rect, f32)>,
-    pub pressed: Option<crate::glasstabs::Press>,
+    pub pressed: Vec<crate::flex::Press>,
+    pub thumbs: Vec<crate::flex::Thumb>,
     /// The settings before and after the last change of the desktop style, for its step in the undo history.
     pub style_steps: Option<(Box<Settings>, Box<Settings>)>,
     /// A roll animation is running.
@@ -2133,7 +2134,8 @@ unsafe fn run_inner(args: Args, paths: Paths, t0: Instant, ahead: crate::ahead::
         tab_from: 0,
         tab_background: (None, None),
         tab_departing: Vec::new(),
-        pressed: None,
+        pressed: vec![],
+        thumbs: vec![],
         style_steps: None,
         anim_roll: false,
         tip: None,
@@ -8973,6 +8975,7 @@ impl App {
     }
 
     fn on_mouse_move(&mut self, p: Pt) -> After {
+        self.glass_pull(p);
         // (On the undo bar the pointer is on nothing below it. What is dragged goes under it.)
         let free = matches!(self.drag, Drag::None) && !self.widget_held() && !self.pill_moving();
         let p = if self.undo_bar_pointer(free.then_some(p)) { Pt { x: -1.0e6, y: -1.0e6 } } else { p };
@@ -9068,7 +9071,8 @@ impl App {
                             self.set_active_tab(id, tab);
                             Drag::Tab { id, tab, start, cur: p }
                         }
-                        Hit::Header { add: true, .. } => Drag::None,
+                        // (Let go on it, it still adds a tab.)
+                        Hit::Header { add: true, .. } => Drag::Pending { start, hit, ctrl, shift, was_selected },
                         Hit::Header { id, .. } if self.locks_of(id).position => Drag::None,
                         Hit::Header { id, .. } => {
                             let orig = self.box_by_id(id).map(|b| b.rect).unwrap_or_default();
@@ -9432,7 +9436,7 @@ impl App {
                         self.sel.clear();
                     }
                 }
-                Hit::Header { id, add: true, .. } => self.add_tab(id),
+                Hit::Header { id, add: true, .. } if matches!(self.hit_test(p), Hit::Header { id: over, add: true, .. } if over == id) => self.add_tab(id),
                 _ => {}
             },
             Drag::Items { keys, start, cur } => self.drop_items(keys, start, cur),

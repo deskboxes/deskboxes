@@ -9,6 +9,7 @@ use super::gfx::{alpha, mix};
 use super::win::{self, Type, EDGE, HEADER};
 use super::{data, icons, on, size_of, Look, Part};
 use crate::app::{ease_out, App};
+use crate::flex::Pressed;
 use deskboxes_core::cal;
 use deskboxes_core::{Rect, Widget};
 use deskboxes_render::{self as r, Color, Dc};
@@ -645,7 +646,8 @@ impl App {
         for (i, part, icon) in [(1, Part::Prev, &icons::CARET_UP), (0, Part::Next, &icons::CARET_DOWN)] {
             let (at, hot) = (Self::cal_button(rc, i), self.widget_hot(w.id, part));
             self.win_row(dc, at, hot, false, look)?;
-            self.icon(dc, icon, at.x + at.w / 2.0, at.y + at.h / 2.0, mix(win::strong(look.light), look.fg2, hot))?;
+            let ink = mix(win::strong(look.light), look.fg2, hot);
+            self.icon(dc, icon, at.x + at.w / 2.0, at.y + at.h / 2.0, alpha(ink, ink.a * self.sign_alpha(w.id, Pressed::Part(part))))?;
         }
         // Back to today: comes and goes.
         let te = if moves { ease_out(self.anim_t(w.id, "cal_today")) } else { 1.0 };
@@ -655,7 +657,8 @@ impl App {
             let hot = if s.off { self.widget_hot(w.id, Part::Today) } else { 0.0 };
             self.coming_in(dc, at, te, 0.0, 0.0, || {
                 self.win_row(dc, at, hot, false, look)?;
-                self.win_text(dc, self.today_word(), Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w, mix(look.fg2, look.fg, hot)).map(|_| ())
+                let ink = mix(look.fg2, look.fg, hot);
+                self.win_text(dc, self.today_word(), Type::Body, at.x + at.w / 2.0, at.y + at.h / 2.0, 0.5, at.w, alpha(ink, ink.a * self.sign_alpha(w.id, Pressed::Part(Part::Today)))).map(|_| ())
             })?;
         }
         match zoom {

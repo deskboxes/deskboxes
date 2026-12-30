@@ -125,7 +125,7 @@ impl App {
             gfx::card_shadow(dc, at, rad, shade * super::REST_SHADOW)?;
             self.glass(dc, at, rad, look)?;
             return match st.filter(|s| s.listed && s.files.is_empty()) {
-                Some(st) => self.win_ask(dc, at, &icons::IMAGES, &self.photos_none(st), self.widget_label("wChooseFolder"), self.widget_hot(w.id, Part::Setup), look),
+                Some(st) => self.win_ask(dc, at, &icons::IMAGES, &self.photos_none(st), self.widget_label("wChooseFolder"), w.id, look),
                 None => self.icon(dc, &icons::IMAGES, at.x + at.w / 2.0, at.y + at.h / 2.0, look.fg2),
             };
         };

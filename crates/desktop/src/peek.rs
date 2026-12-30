@@ -594,7 +594,7 @@ impl App {
             }
             let on = *b == Btn::Pin && pinned;
             if *b == Btn::Open {
-                self.win_text_button(dc, "", *at, if over { 1.0 } else { 0.0 }, look)?;
+                self.win_text_button(dc, "", *at, (if over { 1.0 } else { 0.0 }, 0, crate::flex::Pressed::Undo), look)?;
             } else if over || on {
                 r::fill_round(dc, r::rect(at.x, at.y, at.w, at.h), 4.0, win::subtle(look.light))?;
             }

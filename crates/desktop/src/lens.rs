@@ -4,7 +4,7 @@
 
 use crate::app::{App, Drag};
 use crate::beat::Gone;
-use crate::glasstabs::Pressed;
+use crate::flex::Stretch;
 use crate::pace::{Swing, LENS, LENS_DOWN, LENS_OVER};
 use deskboxes_core::model::BoxModel;
 use deskboxes_core::Rect;
@@ -22,6 +22,7 @@ pub struct TabLens {
     w: Swing,
     grown: Swing,
     lift: Swing,
+    stretch: Stretch,
     /// Lifted the last time, and moved on.
     up: Instant,
     last: Instant,
@@ -30,7 +31,7 @@ pub struct TabLens {
 impl TabLens {
     fn at(id: u32, tab: Rect, left: f32) -> TabLens {
         let now = crate::beat::now();
-        TabLens { id, x: Swing::resting(tab.x + tab.w / 2.0 - left), w: Swing::resting(tab.w), grown: Swing::resting(0.0), lift: Swing::resting(0.0), up: now, last: now }
+        TabLens { id, x: Swing::resting(tab.x + tab.w / 2.0 - left), w: Swing::resting(tab.w), grown: Swing::resting(0.0), lift: Swing::resting(0.0), stretch: Stretch::resting(), up: now, last: now }
     }
 }
 
@@ -48,7 +49,7 @@ impl App {
 
     /// Before a frame: it goes on.
     pub fn lens_step(&mut self) {
-        let held = self.pressed_tab().filter(|_| matches!(self.drag, Drag::None | Drag::Pending { .. }) && crate::pages::windows_animates());
+        let held = self.held_tab().filter(|_| matches!(self.drag, Drag::None | Drag::Pending { .. }) && crate::pages::windows_animates());
         if let Some(id) = held {
             self.lens_lift(id);
         }
@@ -60,7 +61,7 @@ impl App {
         l.last = now;
         let up = held == Some(l.id) || l.up.gone() < HANG;
         let end = if up { 1.0 } else { 0.0 };
-        let moving = [l.x.step(to, LENS_OVER, dt, tab.w), l.w.step(tab.w, LENS_OVER, dt, tab.w), l.grown.step(end, LENS, dt, 1.0), l.lift.step(end, if up { LENS } else { LENS_DOWN }, dt, 1.0)];
+        let moving = [l.x.step(to, LENS_OVER, dt, tab.w), l.w.step(tab.w, LENS_OVER, dt, tab.w), l.grown.step(end, LENS, dt, 1.0), l.lift.step(end, if up { LENS } else { LENS_DOWN }, dt, 1.0), l.stretch.step(l.x.at, (l.w.at + LARGER.0 * tab.h * l.grown.at, tab.h * (1.0 + LARGER.1 * l.grown.at)), dt)];
         if up || moving.contains(&true) {
             self.tab_lens = Some(l);
         }
@@ -70,11 +71,6 @@ impl App {
     pub fn lens_of(&self, b: &BoxModel, tab: Rect) -> Option<(Rect, f32)> {
         let l = self.tab_lens.as_ref().filter(|l| l.id == b.id)?;
         let (w, h) = (l.w.at + LARGER.0 * tab.h * l.grown.at, tab.h * (1.0 + LARGER.1 * l.grown.at));
-        Some((Rect::new(self.shown_rect(b).x + l.x.at - w / 2.0, tab.y + (tab.h - h) / 2.0, w, h), l.lift.at.clamp(0.0, 1.0)))
-    }
-
-    /// The box whose open tab is held down.
-    fn pressed_tab(&self) -> Option<u32> {
-        self.pressed.filter(|p| p.what == Pressed::Tab && self.glass_held()).map(|p| p.id)
+        Some((l.stretch.of(Rect::new(self.shown_rect(b).x + l.x.at - w / 2.0, tab.y + (tab.h - h) / 2.0, w, h)), l.lift.at.clamp(0.0, 1.0)))
     }
 }

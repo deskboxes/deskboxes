@@ -835,7 +835,7 @@ impl App {
                 if logos {
                     self.ai_marks(dc, &Service::ALL, body.x + body.w / 2.0, top + 10.0, look)?;
                 }
-                self.win_ask(dc, body, &icons::NONE, text, button, self.widget_hot(w.id, Part::Setup), look)
+                self.win_ask(dc, body, &icons::NONE, text, button, w.id, look)
             }
             _ if wanted.iter().any(|s| self.wid.ai.looking(*s)) => self.ai_empty(dc, "wLoading", "", body, look, &wanted),
             [one] => self.ai_empty(dc, one.sign_in(), "", body, look, &wanted),

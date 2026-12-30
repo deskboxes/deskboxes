@@ -238,7 +238,7 @@ impl App {
             self.win_header(dc, &icons::CHART, title, right, look)?;
         }
         if let Some(wants) = self.stocks_wants(w) {
-            return self.win_ask(dc, win::under_header(rc), &icons::CHART, wants, self.widget_label("wOpenSettings"), self.widget_hot(w.id, Part::Setup), look);
+            return self.win_ask(dc, win::under_header(rc), &icons::CHART, wants, self.widget_label("wOpenSettings"), w.id, look);
         }
         let qs = got.filter(|q| !q.is_empty());
         let at = win::content(rc);

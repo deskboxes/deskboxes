@@ -1296,6 +1296,12 @@ fn clear_rect(rc: Rect, glass: bool) -> Rect {
     win::head_button_on(rc, 1, glass)
 }
 
+/// What they are on in the style Glass (the small one has a disc).
+pub(super) fn tray_at(rc: Rect) -> Option<Rect> {
+    let first = if is_large(rc) { clear_rect(rc, true) } else { show_rect(rc, true) };
+    (!is_small(rc)).then(|| win::tray(first, find_rect(rc, true)))
+}
+
 /// The medium widget's button for what it shows: the large one has the filters themselves.
 fn show_rect(rc: Rect, glass: bool) -> Rect {
     win::head_button_on(rc, 2, glass)
@@ -1882,18 +1888,23 @@ impl App {
         }
         if find {
             // (On glass they are on one tray, the search of the small one on a disc.)
-            if g && !small && out < 1.0 {
-                self.glass_tray(dc, last, find_rect(rc, g), 1.0 - (out * 3.0).min(1.0), look)?;
-            }
-            for (at, part, icon, there) in [(clear_rect(rc, g), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc, g), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc, g), Part::Tool(2), &icons::FILTER, !small && !large)] {
-                // (The field coming out of the search button covers the others.)
-                let free = if part == Part::Tool(1) { out < 0.3 } else { out <= 0.0 || at.right() <= field.right() - field.h - (field.w - field.h) * out };
-                if there && free && g {
-                    let kind = if part == Part::Tool(2) && show != Show::All { win::Sign::Lit(true) } else if small { win::Sign::Disc } else { win::Sign::Bare };
-                    self.win_sign(dc, (w.id, part), at, icon, kind, look)?;
-                } else if there && free {
-                    self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
+            let signs = || {
+                for (at, part, icon, there) in [(clear_rect(rc, g), Part::Tool(0), &icons::DELETE, !small), (find_rect(rc, g), Part::Tool(1), &icons::SEARCH, true), (show_rect(rc, g), Part::Tool(2), &icons::FILTER, !small && !large)] {
+                    // (The field coming out of the search button covers the others.)
+                    let free = if part == Part::Tool(1) { out < 0.3 } else { out <= 0.0 || at.right() <= field.right() - field.h - (field.w - field.h) * out };
+                    if there && free && g {
+                        let kind = if small { win::Sign::Disc } else { win::Sign::Tray(part == Part::Tool(2) && show != Show::All) };
+                        self.win_sign(dc, (w.id, part), at, icon, kind, look)?;
+                    } else if there && free {
+                        self.win_button(dc, at, icon, self.widget_hot(w.id, part), part == Part::Tool(2) && show != Show::All, look)?;
+                    }
                 }
+                Ok(())
+            };
+            if g && !small && out < 1.0 {
+                self.glass_tray(dc, w.id, last, find_rect(rc, g), 1.0 - (out * 3.0).min(1.0), look, signs)?;
+            } else {
+                signs()?;
             }
             if large {
                 self.paint_clip_shows(dc, w, look)?;

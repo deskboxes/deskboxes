@@ -43,6 +43,7 @@ mod droptarget;
 mod events;
 mod highlight;
 mod iconfx;
+mod flex;
 mod lens;
 mod liquid;
 mod live;

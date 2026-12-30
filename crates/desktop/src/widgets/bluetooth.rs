@@ -126,6 +126,8 @@ pub(super) struct State {
     lit: Option<super::motion::Tween>,
     /// It is held: how far on it was when it was grabbed.
     held: Option<f32>,
+    /// The same on glass, where it turns while it is dragged: from where, what it shows, and whether it turned.
+    slid: Option<(f32, bool, bool)>,
     /// Which way it was turned, until Windows says the same.
     wanted: Option<bool>,
 }
