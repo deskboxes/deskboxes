@@ -299,7 +299,7 @@ impl Drop for Watcher {
 }
 
 /// A program's name in the Start menu (Firefox tells who it is by a number only).
-fn start_menu_name(aumid: &str) -> Option<String> {
+pub(super) fn start_menu_name(aumid: &str) -> Option<String> {
     use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
     let path = windows::core::HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
     unsafe {

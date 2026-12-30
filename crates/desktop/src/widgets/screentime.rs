@@ -17,12 +17,13 @@ use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, PROPERTYKEY, WPARAM};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::*, SystemInformation::GetTickCount64, Threading::*};
 use windows::Win32::UI::{
     Accessibility::*,
     Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+    Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
     WindowsAndMessaging::*,
 };
 
@@ -338,6 +339,7 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
     let mut previous = Sample::now(active);
     let mut previous_window = HWND::default();
     let mut previous_pid = 0;
+    let mut retry = false;
     let mut previous_app: Option<(String, String)> = None;
     let before = history.len();
     prune(&mut history, previous.day);
@@ -359,29 +361,34 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
             hwnd = next;
         }
         let sample = Sample::now(active);
-        if !session_changed {
-            if let Some((path, name)) = &previous_app {
-                for (day, millis) in elapsed(previous, sample).into_iter().filter(|(_, millis)| *millis != 0) {
-                    let total =
-                        history.entry(date(day)).or_default().entry(path.clone()).or_insert_with(|| AppTotal { name: name.clone(), millis: 0, app: None });
-                    total.millis = total.millis.saturating_add(millis);
-                    dirty = true;
-                }
-            }
-        } else {
+        let mut pid = 0;
+        if sample.active {
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        }
+        let changed = previous_window != hwnd || previous_pid != pid;
+        if session_changed {
             FOREGROUND.set(None);
+        } else {
+            if retry && !changed {
+                if let Some(app) = web_app(hwnd, &mut apps) {
+                    previous_app = Some(app);
+                }
+                retry = false;
+            }
+            if let Some(app) = &previous_app {
+                dirty |= record(&mut history, app, previous, sample);
+            }
         }
         if sample.day != previous.day {
             prune(&mut history, sample.day);
             dirty = true;
         }
         previous = sample;
-        let mut pid = 0;
-        if sample.active {
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        }
-        if previous_window != hwnd || previous_pid != pid {
-            previous_app = app_identity(pid, &mut apps);
+        if changed {
+            previous_app = app_identity(hwnd, pid, &mut apps);
+            // Chromium can set the taskbar ID just after showing a window. Check again before
+            // charging the first interval to the browser. No continuous polling of the shell.
+            retry = pid != 0 && !previous_app.as_ref().is_some_and(|(key, _)| key.starts_with(WEB_APP_PREFIX));
             previous_window = hwnd;
             previous_pid = pid;
         }
@@ -405,9 +412,54 @@ fn track(gen: u64, path: &Path, stop: mpsc::Receiver<()>) {
     }
 }
 
-fn app_identity(pid: u32, names: &mut BTreeMap<String, String>) -> Option<(String, String)> {
+fn record(history: &mut History, (key, name): &(String, String), from: Sample, to: Sample) -> bool {
+    let mut dirty = false;
+    for (day, millis) in elapsed(from, to).into_iter().filter(|(_, millis)| *millis != 0) {
+        let total = history.entry(date(day)).or_default().entry(key.clone()).or_insert_with(|| AppTotal { name: name.clone(), millis: 0, app: None });
+        total.millis = total.millis.saturating_add(millis);
+        dirty = true;
+    }
+    dirty
+}
+
+const WEB_APP_PREFIX: &str = r"shell:AppsFolder\";
+
+// System.AppUserModel.ID and System.AppUserModel.RelaunchDisplayNameResource.
+const APP_ID: PROPERTYKEY = PROPERTYKEY {
+    fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5,
+};
+const APP_NAME: PROPERTYKEY = PROPERTYKEY { pid: 4, ..APP_ID };
+
+/// Chromium shares a process between the browser and its installed apps. The window's taskbar
+/// ID matches its Start menu entry, even when the relaunch command is missing. Keep it intact:
+/// Chromium can shorten the app component to make room for a profile suffix.
+fn web_app(hwnd: HWND, names: &mut BTreeMap<String, String>) -> Option<(String, String)> {
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd) }.ok()?;
+    let id = unsafe { store.GetValue(&APP_ID) }.ok()?.to_string();
+    let app = id.split_once("._crx_")?.1.split('.').next()?;
+    if app.is_empty() || !app.bytes().all(|b| matches!(b, b'a'..=b'p')) || id.contains(['\\', '/', ':']) {
+        return None;
+    }
+    // A shell parsing name doubles as the history key and the icon source, including after a restart.
+    let path = format!("{WEB_APP_PREFIX}{id}");
+    if let Some(name) = names.get(&path) {
+        return Some((path, name.clone()));
+    }
+    let name = super::media::start_menu_name(&id).or_else(|| {
+        let text = unsafe { store.GetValue(&APP_NAME) }.ok()?.to_string();
+        let text = text.trim();
+        (!text.is_empty() && !text.starts_with('@')).then(|| text.to_owned())
+    })?;
+    names.insert(path.clone(), name.clone());
+    Some((path, name))
+}
+
+fn app_identity(hwnd: HWND, pid: u32, names: &mut BTreeMap<String, String>) -> Option<(String, String)> {
     if pid == 0 {
         return None;
+    }
+    if let Some(app) = web_app(hwnd, names) {
+        return Some(app);
     }
     let path = process_path(pid)?;
     let name = names
@@ -677,6 +729,54 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_process_can_have_browser_and_web_app_windows() {
+        let _com = deskboxes_shell::com_mta();
+        let pid = std::process::id();
+        let mut names = BTreeMap::new();
+        let mut identify = |h| app_identity(h, pid, &mut names).unwrap();
+        unsafe {
+            let window = || CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+            let browser = window();
+            let app = window();
+            let plain: IPropertyStore = SHGetPropertyStoreForWindow(browser).unwrap();
+            plain.SetValue(&APP_ID, &"Chrome.UserData.Profile2".into()).unwrap();
+            let original = identify(browser);
+            assert_eq!(original.0, process_path(pid).unwrap());
+            assert_eq!(identify(app), original); // Chromium may set the properties after showing its window.
+            let props: IPropertyStore = SHGetPropertyStoreForWindow(app).unwrap();
+            props.SetValue(&APP_ID, &"Chrome._crx_aaaaaaaaaaaaaaa.UserData.Profile2".into()).unwrap();
+            props.SetValue(&APP_NAME, &"YouTube".into()).unwrap();
+            let youtube = identify(app);
+            props.SetValue(&APP_ID, &"MSEdge._crx_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()).unwrap();
+            props.SetValue(&APP_NAME, &"Discord".into()).unwrap();
+            let discord = identify(app);
+            assert_eq!(identify(browser), original);
+            drop((plain, props));
+            DestroyWindow(browser).unwrap();
+            DestroyWindow(app).unwrap();
+            assert_eq!(youtube.1, "YouTube");
+            assert_eq!(discord.1, "Discord");
+            assert_ne!(youtube.0, discord.0);
+            assert_ne!(youtube.0, original.0);
+            assert_ne!(discord.0, original.0);
+
+            let mut history = History::new();
+            let at = |tick| Sample { tick, input: tick, day: 50, day_ms: tick, active: true };
+            for (i, app) in [&original, &youtube, &discord, &youtube].into_iter().enumerate() {
+                let t = i as u64 * 2_000;
+                assert!(record(&mut history, app, at(t), at(t + 2_000)));
+            }
+            let saved = serde_json::to_vec(&history).unwrap();
+            let restored: History = serde_json::from_slice(&saved).unwrap();
+            let totals = &restored[&date(50)];
+            assert_eq!(totals[&original.0].millis, 2_000);
+            assert_eq!(totals[&discord.0].millis, 2_000);
+            let frame = snapshot(&restored, 50, None, false);
+            assert_eq!((frame.top[0].name.as_str(), frame.top[0].millis, frame.today), ("YouTube", 4_000, 8_000));
+        }
+    }
 
     #[test]
     fn splits_at_midnight_and_keeps_seven_dates() {

@@ -614,3 +614,7 @@ its own (not yours). `DBX_CLIP_SAMPLES=1` (Debug) shows made-up clipboard rows, 
      a full title still has room between + and the magnifier to move the box by; the field grows as it is opened, the
      results grow out of it and go back in without a jump. Every widget in the looks clear, dark and light (**Widget colors**). Each widget's own **Style** is another one than that of all.
      Energy saver on: plain colors. `python tools\checks\options.py dark glass` tries every option in this style.
+113. Screen time, with a fresh fixture. In Chrome or Edge, open an installed web app such as YouTube and the
+     same site in a normal tab. Alternate between them for ten seconds each. The large widget should show two
+     names with separate times. The medium Glass widget should show the two different icons. Restart Deskboxes
+     with the same fixture and check both entries again. Repeat with a second web app and a non-default profile.
