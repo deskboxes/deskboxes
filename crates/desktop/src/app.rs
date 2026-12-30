@@ -8850,6 +8850,10 @@ impl App {
         if self.page_lbutton_down(p, dbl) {
             return;
         }
+        // (A widget is used by itself: what blends into the wallpaper stays so.)
+        if !self.on_a_widget(p) {
+            self.desk_used();
+        }
         if let Some(id) = self.folder_back_at(p) {
             self.end_rename(true);
             self.folder_back(id);
@@ -10075,6 +10079,7 @@ impl App {
             },
             _ => return false,
         }
+        self.desk_used();
         self.invalidate();
         true
     }
@@ -10575,11 +10580,6 @@ unsafe fn dispatch(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<Option<LRESU
         }
         if is_surface && app.input_at.is_none() && matches!(m, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN | WM_CHAR) {
             app.input_at = Some((Instant::now(), crate::anim::requests()));
-        }
-        // (Not by a key that does nothing alone, such as the one of Win+D.)
-        let alone = |vk: u16| ![VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|k| k.0 == vk);
-        if is_surface && (matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN) || m == WM_KEYDOWN && alone(w.0 as u16)) {
-            app.desk_used();
         }
         if is_surface && (m == WM_SETFOCUS || m == WM_KILLFOCUS) {
             app.set_desk_active(m == WM_SETFOCUS);

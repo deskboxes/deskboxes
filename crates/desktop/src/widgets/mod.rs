@@ -1540,6 +1540,11 @@ impl App {
         self.side_covers(p) || matches!(self.hit_test(p), Hit::Empty | Hit::Item { in_box: None, .. })
     }
 
+    /// Whether `p` is on a widget, or on the sidebar beside them.
+    pub fn on_a_widget(&self, p: Pt) -> bool {
+        self.side_covers(p) || self.over_widget_layer(p) && self.widget_at(p).is_some()
+    }
+
     /// The widget under `p` (on top first), if widgets are shown: over the sidebar, its own.
     pub fn widget_at(&self, p: Pt) -> Option<u32> {
         if !self.settings.show_icons {

@@ -64,7 +64,7 @@ pub struct BlendMotion {
     hovered: Option<u32>,
     /// The desktop has the keyboard.
     pub keys: bool,
-    /// It was clicked, or a key pressed, since it has.
+    /// An icon, a box or an empty spot was clicked, or a key pressed for the icons, since it has.
     used: bool,
     /// Both: it is in use, and what blends in shows its full colors.
     focused: bool,
@@ -417,7 +417,7 @@ impl App {
         self.blend_motion.pointer_on(id)
     }
 
-    /// The desktop was clicked, or a key pressed there.
+    /// An icon, a box or an empty spot of the desktop was clicked, or a key pressed for the icons.
     pub fn desk_used(&mut self) {
         if !self.blend_motion.used {
             self.blend_motion.used = true;
