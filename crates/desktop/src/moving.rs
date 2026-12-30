@@ -147,7 +147,7 @@ impl App {
         let mut others: Vec<Rect> = self.layout.boxes.iter().filter(|b| who != Moved::Box(b.id) && !self.is_tucked(Some(b))).map(|b| self.rest_rect(b)).collect();
         // (Boxes above windows: the desktop's widgets are not there.)
         if !self.is_above() {
-            others.extend(self.layout.widgets.iter().filter(|w| who != Moved::Widget(w.id)).map(|w| self.widget_rest(w)));
+            others.extend(self.layout.widgets.iter().filter(|w| who != Moved::Widget(w.id) && self.widget_tuck_alpha(w) >= 0.5).map(|w| self.widget_rest(w)));
         }
         if who != Moved::Search && self.pill_shown() {
             others.push(self.pill_rect());

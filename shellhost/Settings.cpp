@@ -2208,6 +2208,7 @@ namespace dbx
             {
                 Need need(side, NeedOff(L"wInSide"));
                 x += Card(L"&#xE72E;", Str(L"wLock"), L"", Toggle(p + L"Lock", locked));
+                x += Card(L"&#xE7B3;", Str(L"bsStay"), Str(L"wStayDesc"), Toggle(p + L"Stay", opt(L"stayVisible") == L"1"));
             }
             x += Card(L"&#xE74D;", Str(L"wRemove"), L"", Btn(p + L"Remove", Str(L"wRemoveButton")));
             return x;
@@ -2952,6 +2953,12 @@ namespace dbx
         {
             auto h = g.data.GetNamedObject(L"hide", JsonObject());
             std::wstring x = Card(L"&#xE91B;", Str(L"hideDbl"), L"", Toggle(L"HideDbl", h.GetNamedBoolean(L"doubleClick", false)));
+            x += Section(Str(L"hideTargets"));
+            x += Card(L"&#xE80A;", Str(L"hideIcons"), L"", Toggle(L"HideIcons", h.GetNamedBoolean(L"icons", true)));
+            x += Card(L"&#xE8B7;", Str(L"hideBoxes"), L"", Toggle(L"HideBoxes", h.GetNamedBoolean(L"boxes", true)));
+            x += Card(L"&#xECA5;", Str(L"hideWidgets"), L"", Toggle(L"HideWidgets", h.GetNamedBoolean(L"widgets", true)));
+            x += Card(L"&#xE8A0;", Str(L"hideSidebar"), L"", Toggle(L"HideSidebar", h.GetNamedBoolean(L"sidebar", true)));
+            x += Card(L"&#xE721;", Str(L"hideSearch"), L"", Toggle(L"HideSearch", h.GetNamedBoolean(L"search", true)));
             return x;
         }
 
@@ -3974,7 +3981,6 @@ namespace dbx
             if (!multi) x += iconLock;
             x += lockCard(L"&#xE8F1;", L"bsLockTabs", L"bsLockTabsDesc", L"BsLock_tabs", tabsLocked);
             {
-                Need need(!g.data.GetNamedObject(L"hide", JsonObject()).GetNamedBoolean(L"doubleClick", false), NeedOn(L"hideDbl", L"pageHide"));
                 x += Card(L"&#xE7B3;", Str(L"bsStay"), Str(L"bsStayDesc"), Toggle(L"Stay" + n, o.GetNamedBoolean(L"stayVisible", false)));
             }
             if (o.GetNamedBoolean(L"atEdge", false) || o.GetNamedBoolean(L"keepOpen", false))
@@ -7040,7 +7046,7 @@ namespace dbx
                 OnSlider(root, p + name, [id, key = key](double v) { Send(L"widget", id, key, JsonValue::CreateNumberValue(v)); },
                          [id, key = key] { Send(L"widget", id, key, JsonValue::CreateStringValue(L"")); });
             for (auto [name, key] : { P{ L"Seconds", L"opt.seconds" }, P{ L"Date", L"opt.date" }, P{ L"Numbers", L"opt.numbers" }, P{ L"Weeks", L"opt.weeks" }, P{ L"Red", L"opt.red" },
-                                      P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Bg", L"background" },
+                                      P{ L"Sky", L"opt.sky" }, P{ L"Shuffle", L"opt.shuffle" }, P{ L"Sub", L"opt.sub" }, P{ L"Caption", L"opt.caption" }, P{ L"Lock", L"locked" }, P{ L"Stay", L"opt.stayVisible" }, P{ L"Bg", L"background" },
                                       P{ L"Shadow", L"opt.shadow" }, P{ L"Anim", L"opt.anim" }, P{ L"Effects", L"opt.effects" }, P{ L"HideDone", L"opt.hidedone" },
                                       P{ L"Cpu", L"opt.cpu" }, P{ L"Gpu", L"opt.gpu" }, P{ L"Mem", L"opt.mem" }, P{ L"Disk", L"opt.disk" }, P{ L"Net", L"opt.net" }, P{ L"Art", L"opt.art" }, P{ L"Progress", L"opt.progress" }, P{ L"Count", L"opt.count" }, P{ L"AppName", L"opt.appname" }, P{ L"Stamp", L"opt.stamp" },
                                       P{ L"Artist", L"opt.artist" }, P{ L"Lyrics", L"opt.lyrics" }, P{ L"LyricsWords", L"opt.lyricswords" }, P{ L"Timestamps", L"opt.timestamps" }, P{ L"ArtAccent", L"opt.artaccent" } })
@@ -8210,11 +8216,11 @@ namespace dbx
             else if (p == L"hide")
             {
                 OnToggle(root, L"HideDbl", L"hide", L"doubleClick");
-                for (auto const& bx : g.data.GetNamedArray(L"boxes", JsonArray()))
-                {
-                    double id = bx.GetObject().GetNamedNumber(L"id");
-                    OnToggle(root, L"Stay" + std::to_wstring((long long)id), L"box", L"stayVisible", id);
-                }
+                OnToggle(root, L"HideIcons", L"hide", L"icons");
+                OnToggle(root, L"HideBoxes", L"hide", L"boxes");
+                OnToggle(root, L"HideWidgets", L"hide", L"widgets");
+                OnToggle(root, L"HideSidebar", L"hide", L"sidebar");
+                OnToggle(root, L"HideSearch", L"hide", L"search");
             }
             else if (p == L"folder")
             {

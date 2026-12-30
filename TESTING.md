@@ -374,9 +374,12 @@ Run B.1–B.9 there, plus:
 
 ### B.16 Round 8 additions (2026-11-20)
 
-68. Settings › Hide all on: double-click empty desktop: boxes, icons and the search field fade
-    away; double-click again (or type) brings them back. Off: double-click does nothing.
-69. Box settings › Stay visible when hiding all: that box stays when everything else hides.
+68. In Settings › Desktop › Hide on double-click, choose which items to hide. Double-click
+    an empty spot and check that only those items disappear. Double-click again or start
+    a search to bring them back. With the switch off, double-clicking changes nothing.
+69. Choose Stay visible for one box and one desktop widget. Check the right-click menus
+    and their settings agree. Both stay on screen and respond while other items are hidden.
+    Run `python tools/checks/combos.py hide` with the `settings-check` build for all 32 combinations.
 70. Deskboxes › Saved layouts › Save the layout now; change something (A–Z off); Saved layouts ›
     the time: the box is back as it was. Undo takes the restore back.
 71. Settings › Saved layouts: Save adds a row; the bin deletes it; a daily backup's "Go back to

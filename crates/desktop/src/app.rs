@@ -1166,7 +1166,7 @@ pub struct App {
     pub blend_motion: crate::iconfx::BlendMotion,
     /// The box whose blended (true) or normal look is being painted: on its way it is both.
     pub blend_look: std::cell::Cell<Option<(u32, bool)>>,
-    /// Everything hidden with a double-click on the desktop (Settings › Hide all), since.
+    /// Double-click visibility and the time it last changed.
     pub tucked: (bool, Instant),
     /// Sampled once for all screens in a frame.
     privacy_anim: Option<PrivacyFade>,
@@ -3033,11 +3033,15 @@ impl App {
     /// Every visible item with its cell rect and box, in display order (loose grid in
     /// column-major order, then boxes).
     pub fn visible_cells(&self) -> Vec<(ItemKey, Rect, Option<u32>)> {
-        let mut loose: Vec<(&ItemKey, &Cell)> = self.layout.loose.iter().filter(|(k, _)| self.items.contains_key(*k)).collect();
+        let mut loose: Vec<(&ItemKey, &Cell)> = if self.is_tucked(None) {
+            Vec::new()
+        } else {
+            self.layout.loose.iter().filter(|(k, _)| self.items.contains_key(*k)).collect()
+        };
         loose.sort_by_key(|(_, c)| self.grid.index_of(**c));
         let mut v: Vec<(ItemKey, Rect, Option<u32>)> = loose.into_iter().map(|(k, c)| (k.clone(), self.grid.cell_rect(*c), None)).collect();
         for b in &self.layout.boxes {
-            if !self.fully_open(b) {
+            if self.is_tucked(Some(b)) || !self.fully_open(b) {
                 continue;
             }
             v.extend(self.box_item_cells(b).into_iter().map(|(k, r)| (k, r, Some(b.id))));
@@ -6075,7 +6079,10 @@ impl App {
             "menu": self.settings.menu.settings_json(!reg::apps_use_light_theme()),
             "window": self.window_json(),
             "search": self.search_json(),
-            "hide": { "doubleClick": self.settings.hide.double_click },
+            "hide": {
+                "doubleClick": self.settings.hide.double_click, "icons": self.settings.hide.icons, "boxes": self.settings.hide.boxes,
+                "widgets": self.settings.hide.widgets, "sidebar": self.settings.hide.sidebar, "search": self.settings.hide.search
+            },
             "telemetry": { "on": self.settings.telemetry.on, "payload": crate::telemetry::shown_payload(&self.settings.telemetry, t(self.lang, S::TelemetryNoId), crate::telemetry::sends_crashes(self.settings.update.beta).then_some(self.paths.update.as_path())), "beta": self.settings.update.beta },
             "update": {
                 "auto": self.settings.update.auto,
@@ -6750,13 +6757,26 @@ impl App {
                 self.send_settings(false, None);
                 self.invalidate();
             }
-            ("hide", _) => {
-                self.settings.hide.double_click = val.as_bool().unwrap_or(false);
-                if !self.settings.hide.double_click {
+            ("hide", key) => {
+                let Some(on) = val.as_bool() else { return };
+                let h = &mut self.settings.hide;
+                match key {
+                    "doubleClick" => h.double_click = on,
+                    "icons" => h.icons = on,
+                    "boxes" => h.boxes = on,
+                    "widgets" => h.widgets = on,
+                    "sidebar" => h.sidebar = on,
+                    "search" => h.search = on,
+                    _ => return,
+                }
+                if !h.enabled() {
                     self.set_tucked(false);
+                } else if self.tucked.0 {
+                    self.sel.clear();
+                    self.end_rename(true);
                 }
                 self.save_settings_soon();
-                self.settings_sent = self.settings_sig();
+                self.send_settings(false, None);
                 self.invalidate();
             }
             ("box", "keepOpen") => {
@@ -7067,6 +7087,9 @@ impl App {
             push(json!({ "id": "dbx.folderexplore", "text": t(l, S::FolderOpenExplorer), "glyph": "\u{EC50}", "placement": "top" }));
         }
         push(json!({ "id": "dbx.lock:place", "text": t(l, S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": locks.position && locks.size, "enabled": !self.settings.lock_all, "placement": "top" }));
+        if self.settings.hide.double_click && self.settings.hide.boxes {
+            push(json!({ "id": "dbx.stayvisible", "text": t(l, S::StayVisible), "checkable": true, "checked": b.stays_visible(), "placement": "top" }));
+        }
         if let Some(v) = remove_entry(l, b, at_tab, locks.tabs, self.hides_titles()) {
             push(v);
         }
@@ -8929,7 +8952,7 @@ impl App {
                 self.close_search();
             } else if let (Hit::Header { id, add: false, .. }, true) = (&hit, self.settings.rollup.double_click) {
                 self.toggle_box_roll_mode(*id);
-            } else if matches!(hit, Hit::Empty) && self.settings.hide.double_click {
+            } else if matches!(hit, Hit::Empty) && self.settings.hide.enabled() {
                 let on = !self.tucked.0;
                 self.set_tucked(on);
             }

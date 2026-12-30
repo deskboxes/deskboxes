@@ -1128,6 +1128,10 @@ pub struct Widget {
 }
 
 impl Widget {
+    pub fn stays_visible(&self) -> bool {
+        self.opt("stayVisible") == "1"
+    }
+
     /// Option `k`, or "" when not set.
     pub fn opt(&self, k: &str) -> &str {
         self.opts.get(k).map(|s| s.as_str()).unwrap_or("")
@@ -1271,7 +1275,7 @@ pub struct Settings {
     pub band: crate::select::BandSettings,
     /// How the context menu Deskboxes draws looks (not Windows' classic menu).
     pub menu: crate::menulook::MenuLook,
-    /// Hide all with a double-click on the bare desktop.
+    /// What a double-click on the bare desktop hides.
     pub hide: HideSettings,
     /// Saved layouts.
     pub saved: SavedSettings,
@@ -1668,12 +1672,68 @@ impl Default for SavedSettings {
     }
 }
 
-/// Settings › Hide all.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Settings › Hide on double-click. Older profiles only stored the master switch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HideSettings {
-    /// Double-clicking the bare desktop hides the boxes and icons (and brings them back).
     pub double_click: bool,
+    pub icons: bool,
+    pub boxes: bool,
+    pub widgets: bool,
+    pub sidebar: bool,
+    pub search: bool,
+}
+
+impl Default for HideSettings {
+    fn default() -> Self {
+        Self { double_click: false, icons: true, boxes: true, widgets: true, sidebar: true, search: true }
+    }
+}
+
+impl HideSettings {
+    pub fn enabled(&self) -> bool {
+        self.double_click && (self.icons || self.boxes || self.widgets || self.sidebar || self.search)
+    }
+
+    pub fn hides_box(&self, b: &BoxModel) -> bool {
+        self.boxes && !b.stays_visible()
+    }
+
+    pub fn hides_widget(&self, w: &Widget) -> bool {
+        self.widgets && !w.stays_visible()
+    }
+}
+
+#[test]
+fn double_click_defaults_and_exceptions_survive_reload() {
+    let mut profile: Settings = serde_json::from_str(r#"{"hide":{"double_click":true}}"#).unwrap();
+    let h = &mut profile.hide;
+    assert_eq!(*h, HideSettings { double_click: true, ..Default::default() });
+    assert!(!HideSettings::default().enabled());
+    assert!(h.enabled() && h.icons && h.boxes && h.widgets && h.sidebar && h.search);
+    let mut layout = MonitorLayout::default();
+    crate::layout::create_box(&mut layout, Rect::new(0.0, 0.0, 200.0, 200.0), "Apps", BoxStyle::default());
+    let b = &mut layout.boxes[0];
+    assert!(h.hides_box(b));
+    b.set_stay_visible(0, true);
+    assert!(!h.hides_box(b));
+    b.set_stay_visible(0, false);
+    h.boxes = false;
+    assert!(!h.hides_box(b));
+    let mut w = Widget::default();
+    assert!(h.hides_widget(&w));
+    w.opts.insert("stayVisible".into(), "1".into());
+    let saved: Widget = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+    assert!(!h.hides_widget(&saved));
+    h.widgets = false;
+    h.sidebar = false;
+    assert!(!h.hides_widget(&Widget::default()));
+    let mut restored: Settings = serde_json::from_str(&serde_json::to_string(&profile).unwrap()).unwrap();
+    assert_eq!(restored.hide, profile.hide);
+    restored.hide.icons = false;
+    restored.hide.boxes = false;
+    restored.hide.search = false;
+    assert!(!restored.hide.enabled());
 }
 
 #[test]

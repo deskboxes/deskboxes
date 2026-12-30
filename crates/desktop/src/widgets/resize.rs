@@ -35,7 +35,6 @@ impl App {
             }
             &self.layout.sidebar.widgets
         } else if self.is_above()
-            || self.tuck_alpha(None) < 0.5
             || !matches!(self.hit_test(p), Hit::Empty | Hit::Item { in_box: None, .. })
         {
             return None;
@@ -43,6 +42,9 @@ impl App {
             &self.layout.widgets
         };
         for w in widgets.iter().rev() {
+            if !side && self.widget_tuck_alpha(w) < 0.5 {
+                continue;
+            }
             let at = self.widget_rect(w);
             if !at.inflate(EDGE_OUT).contains(p) {
                 continue;

@@ -1168,6 +1168,89 @@ impl App {
         self.clip_for_test(0);
     }
 
+    /// One bit per category. In each pair, the second box and widget always stay visible.
+    fn check_visibility(&mut self, mask: u64) -> Vec<(&'static str, String)> {
+        let mut bad = vec![];
+        self.layout = MonitorLayout::default();
+        self.settings.show_icons = true;
+        self.settings.search.field = true;
+        self.settings.lock_all = false;
+        self.layout.sidebar.on = true;
+        self.layout.sidebar.pinned = true;
+        self.layout.sidebar.left = false;
+        self.set_tucked(false);
+        for i in 0..2 {
+            let x = 120.0 + 190.0 * i as f32;
+            let mut w = Widget { id: 900 + i, size: "s".into(), kind: "clock".into(), ..Default::default() };
+            let (ww, wh) = crate::widgets::dims(&w);
+            w.rect = Rect::new(x, 90.0, ww, wh);
+            self.layout.widgets.push(w);
+            let id = layout::create_box(&mut self.layout, Rect::new(x, 290.0, 170.0, 120.0), "Test", self.settings.default_style.clone());
+            if i == 1 {
+                self.apply_setting(&json!({ "scope": "box", "box": id, "key": "stayVisible", "value": true }));
+                self.apply_setting(&json!({ "scope": "widget", "box": 901, "key": "opt.stayVisible", "value": true }));
+            }
+        }
+        let keys: Vec<_> = self.items.keys().cloned().collect();
+        layout::reconcile(&mut self.layout, &keys, &self.grid);
+        self.apply_setting(&json!({ "scope": "hide", "key": "doubleClick", "value": true }));
+        for (i, key) in ["icons", "boxes", "widgets", "sidebar", "search"].iter().enumerate() {
+            self.apply_setting(&json!({ "scope": "hide", "key": key, "value": mask & (1 << i) != 0 }));
+        }
+        // Settings and both menus agree before and after toggling an exception.
+        let id = self.layout.boxes[1].id;
+        let checked = |entries: &[Value], cmd: &str| entries.iter().find(|e| e["id"] == cmd).and_then(|e| e["checked"].as_bool());
+        for selected in [true, false] {
+            let b = &self.layout.boxes[1];
+            if checked(&self.box_menu(b, None), "dbx.stayvisible") != self.settings.hide.boxes.then_some(selected) {
+                bad.push(("box menu", format!("mask {mask} selected {selected}")));
+            }
+            if self.settings.hide.boxes {
+                self.on_command("dbx.stayvisible", Some(MenuCtx { at: Pt::default(), hit: Hit::BoxBody { id }, new_rect: None }));
+            }
+            let cmd = "dbx.w.stayvisible:901";
+            self.widget_menu(901, Pt::default());
+            let entries = self.pages.menu_own.take().unwrap_or_default();
+            self.menu_replay = None;
+            if checked(&entries, cmd) != self.settings.hide.widgets.then_some(selected) {
+                bad.push(("widget menu", format!("mask {mask} selected {selected}")));
+            }
+            if self.settings.hide.widgets {
+                self.on_command(cmd, None);
+            }
+        }
+        self.at_rest();
+        for hiding in [true, false] {
+            let p = Pt { x: 100.0, y: 420.0 };
+            self.on_lbutton_down(p, false);
+            self.on_lbutton_up(p);
+            self.on_lbutton_down(p, true);
+            self.on_lbutton_up(p);
+            self.at_rest();
+            let shown = |n: u64| !hiding || mask & n == 0;
+            let mut check = |ok: bool, name: &'static str| if !ok { bad.push((name, format!("mask {mask} hiding {hiding}"))); };
+            check(self.tucked.0 == (hiding && mask != 0), "state");
+            check((self.tuck_alpha(None) == 1.0) == shown(1), "loose");
+            check(self.visible_cells().iter().any(|a| a.2.is_none()) == shown(1), "selection");
+            for i in 0..2 {
+                let b = &self.layout.boxes[i];
+                let w = &self.layout.widgets[i];
+                check((self.tuck_alpha(Some(b)) == 1.0) == (i == 1 || shown(2)), "box drawn");
+                let at = Pt { x: b.rect.x + 30.0, y: b.rect.y + 10.0 };
+                check(self.box_at(at, 0.0, None).is_some() == (i == 1 || shown(2)), "box hit");
+                check(self.drawn_widgets().any(|other| other.id == w.id) == (i == 1 || shown(4)), "widget updates");
+                check((self.widget_tuck_alpha(w) == 1.0) == (i == 1 || shown(4)), "widget drawn");
+                check(self.widget_at(Pt { x: w.rect.x + 40.0, y: w.rect.y + 40.0 }).is_some() == (i == 1 || shown(4)), "widget hit");
+                check(self.widget_edge_at(Pt { x: w.rect.x, y: w.rect.y + 40.0 }).is_some() == (i == 1 || shown(4)), "widget resize");
+            }
+            check(self.side_shown() == shown(8), "sidebar");
+            check(self.pill_shown() == shown(16), "search");
+            let (width, height) = self.size_dip;
+            check(deskboxes_render::List::new(&self.gpu.rdc.clone(), width, height, |dc| self.paint_frame(dc)).is_ok(), "frame");
+        }
+        bad
+    }
+
     /// Combinations `from`..`to`: what is wrong, how often, and the first combination each shows in.
     pub fn check_combos(&mut self, dir: &std::path::Path) {
         let ask: Value = std::fs::read(dir.join("combos.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -1179,6 +1262,7 @@ impl App {
         // (What is done here reaches no file, no clipboard and no other program.)
         let act = ask["act"].as_bool().unwrap_or(false);
         let snap = ask["snap"].as_bool().unwrap_or(false);
+        let hide = ask["hide"].as_bool().unwrap_or(false);
         let mut ids = BTreeSet::new();
         self.worker = worker::nowhere();
         if snap && from == 0 {
@@ -1192,7 +1276,7 @@ impl App {
             }
             let mut said = BTreeSet::new();
             // (A crash is told with its combination; what comes after it is not looked at.)
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if snap { let mut v = self.drag_across(seed, &base, &mut ids); v.extend(self.ways_back(seed, &base)); v } else if act { self.play(seed, &base, &mut ids) } else { self.combo(seed, &base) }));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if snap { let mut v = self.drag_across(seed, &base, &mut ids); v.extend(self.ways_back(seed, &base)); v } else if act { self.play(seed, &base, &mut ids) } else if hide { self.check_visibility(seed) } else { self.combo(seed, &base) }));
             let crashed = r.is_err();
             for (what, how) in r.unwrap_or_else(|_| vec![("IT CRASHED", "see the log".into())]) {
                 let e = found.entry(what).or_insert((0, seed, how));

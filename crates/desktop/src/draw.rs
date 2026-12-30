@@ -1041,8 +1041,11 @@ impl App {
             let sz = unsafe { w.GetPixelSize() };
             r::draw_bitmap(dc, w, r::rect(ox, oy, sz.width as f32 / self.scale, sz.height as f32 / self.scale), 1.0);
         }
-        if !self.settings.show_icons || self.tuck_alpha(None) < 0.5 {
+        if !self.settings.show_icons {
             return Ok(());
+        }
+        if self.is_tucked(None) {
+            return self.paint_widgets(dc);
         }
         let dt = self.desktop_theme();
         let desk = self.metrics(None);
@@ -1194,7 +1197,7 @@ impl App {
     fn paint_content(&self, dc: &Dc, current: bool) -> r::R<()> {
         let above = self.is_above();
         let dt = self.desktop_theme();
-        // Hidden with a double-click (Settings › Hide all): fading away or back.
+        // Loose icons fade independently of widgets and boxes.
         let all = rf(Rect::new(-self.pages.paint_dx, 0.0, self.size_dip.0, self.size_dip.1));
         let ta = if above { 0.0 } else { self.tuck_alpha(None) };
         if ta > 0.002 {
@@ -1237,14 +1240,8 @@ impl App {
         }
         // The widgets, over the loose icons (which keep clear of them, and glide under them while
         // they make way) and that band, under the boxes.
-        if ta > 0.002 {
-            if ta < 0.998 {
-                r::push_layer(dc, all, ta)?;
-            }
+        if !above {
             self.paint_widgets(dc)?;
-            if ta < 0.998 {
-                r::pop_layer(dc);
-            }
         }
         // Boxes, in z-order.
         for b in self.boxes_in_z_order() {

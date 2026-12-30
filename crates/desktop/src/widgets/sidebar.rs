@@ -134,7 +134,7 @@ impl App {
 
     /// It is here and shown (above windows: unless left out there).
     pub fn side_shown(&self) -> bool {
-        self.sidebar_here() && (!self.is_above() || self.settings.above.sidebar)
+        self.sidebar_here() && (!self.is_above() || self.settings.above.sidebar) && self.sidebar_tuck_alpha() > 0.002
     }
 
     /// It stays out (always visible; not above windows, where it is rolled up).
@@ -212,7 +212,7 @@ impl App {
 
     /// The sidebar is out at `p` and takes the pointer there (over the boxes and icons).
     pub fn side_covers(&self, p: Pt) -> bool {
-        self.side_out() > 0.98 && (self.is_above() || self.tuck_alpha(None) > 0.5) && self.side_strip().is_some_and(|s| s.contains(p))
+        self.side_out() > 0.98 && self.sidebar_tuck_alpha() > 0.5 && self.side_strip().is_some_and(|s| s.contains(p))
     }
 
     /// The tab of a rolled-up sidebar: the part of it that shows, from the screen's edge in.
@@ -916,10 +916,7 @@ impl App {
         if !self.side_shown() {
             return Ok(());
         }
-        let ta = if self.is_above() { 1.0 } else { self.tuck_alpha(None) };
-        if ta <= 0.002 {
-            return Ok(());
-        }
+        let ta = self.sidebar_tuck_alpha();
         if let Some(h) = self.side_handle() {
             let out = self.side_out();
             let a = (1.0 - out).max(0.0).sqrt() * ta;

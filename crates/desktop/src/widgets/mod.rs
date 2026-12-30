@@ -811,9 +811,11 @@ impl App {
     /// desktop's icons hidden, or (the page's) while the boxes are above the windows. The others
     /// keep their time and data, and ask for no frames.
     pub fn drawn_widgets(&self) -> impl Iterator<Item = &Widget> + '_ {
-        let desktop = !self.is_above() && self.tuck_alpha(None) > 0.002;
+        let desktop = !self.is_above();
         let side_out = self.side_out() > 0.0;
-        self.shown_widgets().filter(move |w| self.settings.show_icons && if self.in_sidebar(w.id) { side_out } else { desktop })
+        self.shown_widgets().filter(move |w| {
+            self.settings.show_icons && if self.in_sidebar(w.id) { side_out } else { desktop && self.widget_tuck_alpha(w) > 0.002 }
+        })
     }
 
     /// Where widget `w` is drawn: where it is (in the sidebar: as far out as that is), or where
@@ -1234,11 +1236,22 @@ impl App {
     pub fn paint_widgets(&self, dc: &Dc) -> r::R<()> {
         let held = self.wid.press.as_ref().filter(|p| p.moving.is_some()).map(|p| p.id);
         for w in self.layout.widgets.iter().filter(|w| Some(w.id) != held) {
-            self.paint_one(dc, w)?;
+            let alpha = self.widget_tuck_alpha(w);
+            if alpha <= 0.002 {
+                continue;
+            }
+            if alpha < 0.998 {
+                r::push_layer(dc, rf(self.widget_rect(w).inflate(40.0)), alpha)?;
+                let result = self.paint_one(dc, w);
+                r::pop_layer(dc);
+                result?;
+            } else {
+                self.paint_one(dc, w)?;
+            }
         }
         // (Those removed, on their way out.)
         for (w, t0) in &self.wid.gone {
-            let left = 1.0 - ease_out(t0.gone() / crate::pace::NORMAL);
+            let left = (1.0 - ease_out(t0.gone() / crate::pace::NORMAL)) * self.widget_tuck_alpha(w);
             let (at, k) = (self.widget_rest(w), 0.95 + 0.05 * left);
             if left > 0.002 {
                 r::push_layer(dc, rf(at.inflate(40.0)), left)?;
@@ -1560,14 +1573,18 @@ impl App {
         if !self.settings.show_icons {
             return None;
         }
-        let list: &[Widget] = if self.side_covers(p) {
+        let side = self.side_covers(p);
+        let list: &[Widget] = if side {
             &self.layout.sidebar.widgets
-        } else if self.is_above() || self.tuck_alpha(None) < 0.5 {
+        } else if self.is_above() {
             return None;
         } else {
             &self.layout.widgets
         };
         for w in list.iter().rev() {
+            if !side && self.widget_tuck_alpha(w) < 0.5 {
+                continue;
+            }
             let at = self.widget_rect(w);
             if analog(w) {
                 let (dx, dy) = (p.x - (at.x + at.w / 2.0), p.y - (at.y + at.h / 2.0));
@@ -2323,6 +2340,9 @@ impl App {
             }
         }
         if !side {
+            if self.settings.hide.double_click && self.settings.hide.widgets {
+                v.push(json!({ "id": c("stayvisible"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::StayVisible), "checkable": true, "checked": w.stays_visible() }));
+            }
             v.push(json!({ "id": c("lock"), "text": deskboxes_i18n::t(l, deskboxes_i18n::S::LockInPlace), "glyph": "\u{E72E}", "checkable": true, "checked": w.locked, "enabled": !self.settings.lock_all }));
         }
         v.push(json!({ "separator": true }));
@@ -2341,7 +2361,7 @@ impl App {
         let Some((what, id)) = rest.rsplit_once(':') else { return };
         let Ok(id) = id.parse::<u32>() else { return };
         let Some(w) = self.widget_by_id(id).cloned() else { return };
-        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock") && !what.starts_with("size.") && !what.starts_with("topage.") {
+        if self.widget_hidden(&w) && !matches!(what, "customize" | "remove" | "toside" | "todesk" | "lock" | "stayvisible") && !what.starts_with("size.") && !what.starts_with("topage.") {
             return;
         }
         match what {
@@ -2358,6 +2378,7 @@ impl App {
                 });
                 self.widget_changed();
             }
+            "stayvisible" if !self.in_sidebar(id) => self.widget_set_opt(id, "stayVisible", if w.stays_visible() { "" } else { "1" }),
             "face" => self.widget_set_opt(id, "face", if analog(&w) { "" } else { "analog" }),
             "seconds" => {
                 let v = if on(&w, "seconds", analog(&w)) { "0" } else { "1" };

@@ -4,6 +4,7 @@
     python tools/checks/combos.py [combinations] [processes] [first]
     python tools/checks/combos.py act [desktops] [processes] [first]
     python tools/checks/combos.py snap [desktops] [processes] [first] (pictures: DBX_PICTURES=<folder>)
+    python tools/checks/combos.py hide  (all 32 double-click visibility combinations)
 
 The second does 30 things at random to each desktop, as with a mouse and a keyboard. The third drags
 a box, a widget and the search field across each one: all must line up by the same rules, and every
@@ -17,7 +18,10 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf8")
 ROOT = Path(__file__).resolve().parents[2]
 act, snap = sys.argv[1:2] == ["act"], sys.argv[1:2] == ["snap"]
-if act or snap:
+hide = sys.argv[1:2] == ["hide"]
+if hide:
+    sys.argv[1:] = ["32", "1", "0"]
+elif act or snap:
     del sys.argv[1]
 many, procs, first = (int(a) for a in (sys.argv[1:] + ["8000", "4", "0"][len(sys.argv) - 1:]))
 exe = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug/deskboxes.exe"
@@ -50,12 +54,16 @@ for i in range(procs):
     (prof / "files").mkdir()
     (prof / "files/a.txt").write_text("x")
     (prof / "settings.json").write_text(json.dumps({"language": "en", "update": {"auto": False}, "setup_offered": True, "welcomed": True}))
-    (prof / "combos.json").write_text(json.dumps({"from": first + i * each, "to": first + (i + 1) * each, "seconds": 50, "act": act, "snap": snap}))
+    (prof / "combos.json").write_text(json.dumps({"from": first + i * each, "to": first + (i + 1) * each, "seconds": 50, "act": act, "snap": snap, "hide": hide}))
     env = dict(os.environ, LOCALAPPDATA=str(prof), APPDATA=str(prof), DESKBOXES_WARP="1")
     block = ct.create_unicode_buffer("\0".join(f"{a}={b}" for a, b in sorted(env.items())) + "\0")
     args = [str(exe), "--window", "--desktop-dir", str(prof / "files"), "--profile", str(prof), "--no-host", "--exit-after", "1500"]
     si, pi = Startup(), Process()
     si.cb, si.desk = ct.sizeof(si), name
+    if hide and not desk:
+        # A restricted session may deny CreateDesktopW. Keep the isolated test window hidden.
+        si.desk = None
+        si.rest[7], si.show = subprocess.STARTF_USESHOWWINDOW, subprocess.SW_HIDE
     # (Below normal priority: it takes a processor each.)
     assert k.CreateProcessW(None, ct.create_unicode_buffer(subprocess.list2cmdline(args)), None, None, False, 0x08004404, block, None, ct.byref(si), ct.byref(pi)), ct.get_last_error()
     assert k.AssignProcessToJobObject(job, wt.HANDLE(pi.hp)), ct.get_last_error()
@@ -91,4 +99,4 @@ if snap:
 if act:
     print(f"  frames made in parts and compared: {parts}")
     print("  menu entries seen: " + " ".join(sorted(ids)))
-sys.exit(bool(found) or not total)
+sys.exit(bool(found) or not total or (hide and total != 32))

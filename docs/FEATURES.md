@@ -16,7 +16,7 @@ Everything Deskboxes does. New here? Start with the [README](../README.md).
 - **Boxes above windows.** A shortcut or a hot corner brings the boxes over your apps; drag from them into an app.
 - **Search.** Type anywhere on the desktop to find an icon, filter the results by type, hide the rest or make a box of them.
 - **Preview with Space.** Select an icon and press Space to see its picture, text, PDF or thumbnail in a window; the arrow keys go through the icons around it. Nothing is downloaded from the cloud for it.
-- **Hide all.** Double-click an empty spot to show only the wallpaper.
+- **Hide on double-click.** Double-click an empty spot to hide or restore the desktop items you choose. By default this includes loose icons, boxes, desktop widgets, the sidebar and the search field. Right-click a box or desktop widget and choose **Stay visible** to keep it on screen. You can also set this in its settings.
 - **Icon looks.** Tint icons, or let them blend into the wallpaper until you point at them.
 - **Selection styles.** Choose how icons look when you point at them and select them: seven styles, or your own colors, corners, outline and animation.
 - **Saved layouts.** Save how your boxes are arranged, under a name and with a picture of it, and go back to it, or to any of the last seven days.

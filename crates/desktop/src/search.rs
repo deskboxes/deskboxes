@@ -946,7 +946,7 @@ impl App {
     /// The pill is on the desktop: always, or (Settings › Search › field off) only while the
     /// desktop is being searched.
     pub(crate) fn pill_shown(&self) -> bool {
-        self.settings.show_icons && !self.tucked.0 && (self.settings.search.field || (self.search.scope.is_none() && (self.search.open || self.search.focused)))
+        self.settings.show_icons && !(self.tucked.0 && self.settings.hide.search) && (self.settings.search.field || (self.search.scope.is_none() && (self.search.open || self.search.focused)))
     }
 
     /// The field of a box being searched: its title area.
