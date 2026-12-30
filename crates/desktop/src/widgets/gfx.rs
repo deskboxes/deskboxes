@@ -302,6 +302,32 @@ pub fn polyline(f: &ID2D1Factory1, pts: &[(f32, f32)], closed: bool) -> R<Path> 
     })
 }
 
+/// `lines` one under the other as one shape, each as wide as it is: a corner that sticks out is round.
+pub fn stepped(f: &ID2D1Factory1, lines: &[Rect], rad: f32) -> R<Path> {
+    // (Down the right side, up the left one.)
+    let side = |r: &Rect, right: bool| if right { r.right() } else { r.x };
+    let mut pts: Vec<(f32, f32)> = lines.iter().flat_map(|r| [(side(r, true), r.y), (side(r, true), r.bottom())]).collect();
+    pts.extend(lines.iter().rev().flat_map(|r| [(side(r, false), r.bottom()), (side(r, false), r.y)]));
+    pts.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01);
+    let key = pts.iter().fold(Hash::new(23).f(rad), |h, (x, y)| h.f(*x).f(*y)).done();
+    let n = pts.len();
+    let mut steps = vec![];
+    for i in 0..n {
+        let (a, p, b) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let ((ux, uy), (vx, vy)) = ((p.0 - a.0, p.1 - a.1), (b.0 - p.0, b.1 - p.1));
+        let (la, lb) = (ux.hypot(uy), vx.hypot(vy));
+        // (Clockwise: a turn to the right sticks out.)
+        let r = if ux * vy - uy * vx > 0.0 { rad.min(la / 2.0).min(lb / 2.0) } else { 0.0 };
+        let (from, to) = ((p.0 - ux / la * r, p.1 - uy / la * r), (p.0 + vx / lb * r, p.1 + vy / lb * r));
+        steps.push(if i == 0 { Step::Move(from.0, from.1) } else { Step::Line(from.0, from.1) });
+        if r > 0.0 {
+            steps.push(Step::Arc { r: (r, r), turn: 0.0, large: false, clockwise: true, to });
+        }
+    }
+    steps.push(Step::Close);
+    steps_path(f, key, around(&pts), &steps, false)
+}
+
 /// One step of an SVG path, in absolute coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {

@@ -13,6 +13,11 @@ use deskboxes_render::Dc;
 /// How much the icon pointed at grows ("grow").
 const GROW: f32 = 0.07;
 
+/// How much of a shade is behind a selected icon in a box, of the one there is on the wallpaper.
+const IN_BOX: f32 = 0.43;
+/// The line around it on the wallpaper.
+const EDGE: f32 = 0.24;
+
 /// How far an icon is pointed at and selected, fading.
 struct Level {
     hover: Ramp,
@@ -45,11 +50,22 @@ pub struct Mark {
     pub bright: f32,
     /// The mark is gray (white on dark, black on light).
     pub gray: bool,
+    /// Else its color, all of it.
+    pub pick: Option<Color>,
 }
 
 /// `color` at strength `a`.
 fn at(c: Color, a: f32) -> Color {
     Color { a: a.clamp(0.0, 1.0), ..c }
+}
+
+/// `c`, darker where white letters on it would be hard to read.
+fn under_white(c: Color) -> Color {
+    let mut k = 1.0f32;
+    while k > 0.2 && 1.05 / (crate::appearance::luminance(Color { r: c.r * k, g: c.g * k, b: c.b * k, a: 1.0 }) + 0.05) < 4.5 {
+        k -= 0.01;
+    }
+    Color { r: c.r * k, g: c.g * k, b: c.b * k, a: 1.0 }
 }
 
 /// The gray at the theme's own strength, scaled.
@@ -77,6 +93,7 @@ pub fn mark_colors(s: &SelectSettings, grays: [Color; 3], pick: Option<Color>, h
         hover_line,
         bright: if s.brighten { pick.map_or(sel_fill.a * 0.3, |_| 0.08) } else { 0.0 },
         gray: pick.is_none(),
+        pick,
     }
 }
 
@@ -109,6 +126,64 @@ impl App {
     pub fn mark_for(&self, grays: [Color; 3], b: Option<&BoxModel>) -> Mark {
         let s = &self.settings.select;
         mark_colors(s, grays, Self::mark_pick(&s.color, b), Self::mark_pick(s.hover_pick(), b))
+    }
+
+    /// The desktop is what is being used: it has the keyboard, or a menu or a drag of its own.
+    pub fn desk_in_use(&self) -> bool {
+        self.blend_motion.focused || self.menu.is_some() || !matches!(self.drag, crate::app::Drag::None)
+    }
+
+    /// Whether the label behind the name of `k` has its color now (else it is gray, or there is none).
+    pub fn label_lit(&self, k: &ItemKey) -> bool {
+        self.settings.select.apart() && self.sel.is_selected(k) && self.desk_in_use()
+    }
+
+    /// The label behind a selected name, and its letters.
+    pub fn name_label(&self, k: &ItemKey, th: &Theme) -> (Color, Color) {
+        match th.mark.pick.filter(|_| self.label_lit(k)) {
+            Some(c) => (under_white(c), rgba(255, 255, 255, 1.0)),
+            None => (rgba(220, 220, 220, 1.0), rgba(80, 80, 80, 1.0)),
+        }
+    }
+
+    /// The shade behind an icon marked apart from its name.
+    pub fn icon_shade(icon: Rect) -> Rect {
+        icon.inflate((icon.w.max(icon.h) / 16.0).clamp(2.0, 4.0))
+    }
+
+    /// An icon marked apart from its name, pointed at by `h` and selected by `s`: a shade behind it with a thin line
+    /// around, and the lines of its name on a label (`lines`: none, there is no name to see).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_mark_apart(&self, dc: &Dc, k: &ItemKey, icon: Rect, lines: &[Rect], label: Color, th: &Theme, on_wall: bool, (h, s): (f32, f32)) -> r::R<()> {
+        let (m, st) = (&th.mark, &self.settings.select);
+        let shade = Self::icon_shade(icon);
+        // (Darker on the wallpaper. In a box as its letters are, and fainter.)
+        let (fill, line) = if on_wall {
+            (rgba(0, 0, 0, st.strength), rgba(255, 255, 255, EDGE))
+        } else {
+            let c = Color { a: 1.0, ..th.text };
+            (at(c, st.strength * IN_BOX), at(c, EDGE * IN_BOX))
+        };
+        let rad = self.mark_radius(shade);
+        let c = mix_mark(m.hover, fill, m.bright, h, s);
+        if c.a > 0.002 {
+            r::fill_round(dc, rf(shade), rad, c)?;
+        }
+        if st.outline != "none" {
+            let hl = if st.outline == "always" { m.hover_line } else { Color { a: 0.0, ..m.hover_line } };
+            let (c, w) = (mix_mark(hl, line, 0.0, h, s), st.outline_w);
+            if c.a > 0.002 {
+                r::stroke_round(dc, rf(shade.inflate(w / 2.0)), rad + w / 2.0, c, w)?;
+            }
+        }
+        if self.sel.focus.as_ref() == Some(k) && !self.sel.is_selected(k) {
+            r::stroke_round(dc, rf(shade.inflate(0.5)), rad + 0.5, m.sel_line, 1.0)?;
+        }
+        if s > 0.0 && !lines.is_empty() {
+            let shape = crate::widgets::gfx::stepped(&self.gpu.factory, lines, st.radius.min(8.0))?;
+            crate::widgets::gfx::fill_c(dc, &shape, at(label, s))?;
+        }
+        Ok(())
     }
 
     /// Start the fades of icons pointed at, selected, or no longer (before a frame, with the

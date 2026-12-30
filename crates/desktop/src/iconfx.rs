@@ -62,7 +62,7 @@ impl Soft {
 #[derive(Default)]
 pub struct BlendMotion {
     hovered: Option<u32>,
-    focused: bool,
+    pub focused: bool,
     boxes: Vec<(u32, Ramp, Soft)>,
     /// The desktop has the keyboard: all of them are out.
     focus: Option<Soft>,
@@ -415,6 +415,10 @@ impl App {
     pub fn set_desk_active(&mut self, on: bool) {
         if self.blend_motion.focused != on {
             self.blend_motion.focused = on;
+            // (The labels of selected names are gray while something else is used.)
+            if self.settings.select.apart() && !self.sel.set.is_empty() {
+                self.invalidate();
+            }
             if self.settings.icons.full_when_active && (self.blends(None) || self.layout.boxes.iter().any(|b| self.blends(Some(b)))) {
                 self.invalidate();
             } else {

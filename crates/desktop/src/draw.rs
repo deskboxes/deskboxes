@@ -156,9 +156,12 @@ struct ItemDrawn {
     opacity: f32,
     fx: crate::iconfx::IconFx,
     m: crate::views::Metrics,
-    /// How far it was pointed at and selected, and there (it may be just coming in).
-    state: std::cell::Cell<((f32, f32), f32)>,
+    /// How far it was pointed at and selected, and there (it may be just coming in), and whether the label behind its
+    /// name had its color.
+    state: std::cell::Cell<ItemState>,
 }
+
+type ItemState = ((f32, f32), f32, bool);
 
 /// The icons of the frame a screen shows, in the order drawn: each a part of its list.
 #[derive(Default)]
@@ -1072,7 +1075,8 @@ impl App {
         let (ar, ag, ab) = accent_on(self.light);
         if let Some(t) = onto {
             if let Some((_, cell, bx)) = cells.iter().find(|(k, _, _)| *k == t) {
-                let hr = self.hit_rect(&t, *cell, &self.metrics_of(*bx));
+                let m = self.metrics_of(*bx);
+                let hr = if self.settings.select.apart() && !m.row() { App::icon_shade(self.item_parts(&t, *cell, false, &m).0) } else { self.hit_rect(&t, *cell, &m) };
                 let th = bx.and_then(|id| self.box_by_id(id)).map_or_else(|| self.wall_mark(&self.desktop_theme(), hr), |b| self.box_theme(b));
                 self.paint_drop_mark(dc, hr, &th)?;
             }
@@ -1420,7 +1424,7 @@ impl App {
         let part = {
             let mut d = self.items_drawn.borrow_mut();
             d.making.then(|| {
-                d.v.push(ItemDrawn { key: k.clone(), cell, th: *th, shadow, on_wall, opacity, fx, m: *m, state: (self.highlight_of(k), self.appear_t(k)).into() });
+                d.v.push(ItemDrawn { key: k.clone(), cell, th: *th, shadow, on_wall, opacity, fx, m: *m, state: self.item_state(k).into() });
                 ITEM_PART | (d.v.len() - 1) as u64
             })
         };
@@ -1430,13 +1434,17 @@ impl App {
         }
     }
 
+    fn item_state(&self, k: &ItemKey) -> ItemState {
+        (self.highlight_of(k), self.appear_t(k), self.label_lit(k))
+    }
+
     /// The parts of the frame shown that are icons to be drawn again: pointed at, selected or there
     /// more or less than they were. None: too many.
     fn item_parts_changed(&self) -> Option<Vec<u64>> {
         let d = self.items_drawn.borrow();
         let mut out = vec![];
         for (i, x) in d.v.iter().enumerate() {
-            if x.state.get() != (self.highlight_of(&x.key), self.appear_t(&x.key)) {
+            if x.state.get() != self.item_state(&x.key) {
                 out.push(ITEM_PART | i as u64);
                 if out.len() > MANY_ITEMS {
                     return None;
@@ -1451,7 +1459,7 @@ impl App {
     fn paint_item_part(&self, dc: &Dc, i: usize) -> r::R<()> {
         let d = self.items_drawn.borrow();
         let Some(x) = d.v.get(i) else { return Ok(()) };
-        x.state.set((self.highlight_of(&x.key), self.appear_t(&x.key)));
+        x.state.set(self.item_state(&x.key));
         // (A loose icon's blending goes with the pointer; a box's icons blend together.)
         let fx = if x.fx.backing == crate::iconfx::Backing::Desktop { self.desktop_icon_fx(&x.key) } else { x.fx };
         self.paint_item_now(dc, &x.key, x.cell, &x.th, x.shadow, x.on_wall, x.opacity, fx, &x.m)
@@ -1471,14 +1479,27 @@ impl App {
         let lay = self.labels.get(&lk);
         let (icon, label) = self.item_parts_with(cell, m, || self.height_of(lay, full));
         let marked = self.highlight_of(k);
-        if marked.0 > 0.0 || marked.1 > 0.0 || self.sel.focus.as_ref() == Some(k) {
-            let hit = self.hit_rect(k, cell, m);
-            let desktop = on_wall.then(|| self.wall_mark(th, hit));
-            self.paint_mark(dc, k, hit, desktop.as_ref().unwrap_or(th), (marked.0 * opacity, marked.1 * opacity))?;
-        }
         let lay = lay.map(|l| &l.l);
         // (Privacy mode coming or going: the icon and its name fading over to the other.)
         let (visible, masked) = self.privacy_opacity(self.settings.privacy.names);
+        let (name_c, letters) = self.name_label(k, th);
+        let apart = self.settings.select.apart();
+        if marked.0 > 0.0 || marked.1 > 0.0 || self.sel.focus.as_ref() == Some(k) {
+            let hit = self.hit_rect(k, cell, m);
+            let desktop = on_wall.then(|| self.wall_mark(th, hit));
+            let (th, by) = (desktop.as_ref().unwrap_or(th), (marked.0 * opacity, marked.1 * opacity));
+            if !apart {
+                self.paint_mark(dc, k, hit, th, by)?;
+            } else if m.row() {
+                // (A row is its own label.)
+                let row = Theme { mark: crate::highlight::Mark { sel: name_c, sel_line: Color { a: 0.0, ..name_c }, bright: 0.0, ..th.mark }, ..*th };
+                self.paint_mark(dc, k, hit, &row, by)?;
+            } else {
+                let named = visible > 0.0 && self.rename.as_ref().map(|r| &r.key) != Some(k);
+                let lines = lay.filter(|_| named).map_or(vec![], |l| label_lines(l, label, self.scale));
+                self.paint_mark_apart(dc, k, icon, &lines, Color { a: visible, ..name_c }, th, on_wall, by)?;
+            }
+        }
         // Pointed at: the icon a little bigger (Settings › Look › Selection).
         let lift = self.highlight_grow(marked.0);
         let cut_ghost = if it.attrs & 0x2 != 0 { 0.55 } else { 1.0 }; // hidden items are drawn faded, as Explorer does
@@ -1571,6 +1592,13 @@ impl App {
         } else {
             // (On a box: faint. All of it is for the wallpaper, as Explorer's own.)
             (th.text, rgba(0, 0, 0, opacity * if on_wall { 1.0 } else if m.glass { FAINT_GLASS } else { FAINT }))
+        };
+        // (On its label.)
+        let (text_c, shadow_c) = if apart && marked.1 > 0.0 {
+            let m = |a: f32, b: f32| a + (b - a) * marked.1;
+            (Color { r: m(text_c.r, letters.r), g: m(text_c.g, letters.g), b: m(text_c.b, letters.b), a: m(text_c.a, 1.0) }, Color { a: shadow_c.a * (1.0 - marked.1), ..shadow_c })
+        } else {
+            (text_c, shadow_c)
         };
         // Its name is being edited: the field (drawn on top) shows it.
         if self.rename.as_ref().map(|r| &r.key) == Some(k) {
@@ -2643,6 +2671,48 @@ fn fit_icon(b: &r::Bitmap, icon: Rect) -> Rect {
 thread_local! {
     /// Time spent making labels: (layouts, shadow pictures), ms (the first frame's report).
     static PREP_MS: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// The label behind a name (drawn at `label`): for each line it shows, as wide as its letters and a little more, on
+/// whole pixels.
+fn label_lines(l: &r::TextLayout, label: Rect, scale: f32) -> Vec<Rect> {
+    use windows::Win32::Graphics::DirectWrite::{DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS};
+    const ROOM: f32 = 5.0;
+    let mut n = 0u32;
+    unsafe {
+        let _ = l.GetLineMetrics(None, &mut n);
+    }
+    let mut m = vec![DWRITE_LINE_METRICS::default(); n as usize];
+    if n == 0 || unsafe { l.GetLineMetrics(Some(&mut m), &mut n) }.is_err() {
+        return vec![];
+    }
+    let snap = |v: f32| (v * scale).round() / scale;
+    let room = unsafe { l.GetMaxHeight() }.min(label.h.max(1.0));
+    let (mut out, mut at, mut top): (Vec<Rect>, u32, f32) = (vec![], 0, 0.0);
+    for lm in &m {
+        // (The lines cut off after the ellipsis come with no height.)
+        if lm.height <= 0.0 || top > 0.0 && top + lm.height > room + 1.0 {
+            break;
+        }
+        let mut hits = [DWRITE_HIT_TEST_METRICS::default(); 8];
+        let mut count = 0;
+        // (Text both ways round is several pieces. A cut-off line is as wide as the ellipsis goes.)
+        let ok = unsafe { l.HitTestTextRange(at, lm.length.saturating_sub(lm.trailingWhitespaceLength).max(1), label.x, label.y, Some(&mut hits), &mut count) }.is_ok();
+        let hits = &hits[..if ok { count.min(8) as usize } else { 0 }];
+        let (l, r) = hits.iter().filter(|h| h.width > 0.0).fold((f32::MAX, f32::MIN), |(l, r), h| (l.min(h.left), r.max(h.left + h.width)));
+        if r > l {
+            let y = out.last().map_or_else(|| snap(label.y + top - 1.0), |p| p.bottom());
+            // (Not beyond its place: at the edge of the screen it would be cut off.)
+            let (x, end) = (snap((l - ROOM).max(label.x - 2.0)), snap((r + ROOM).min(label.right() + 2.0)));
+            out.push(Rect::new(x, y, end - x, snap(label.y + top + lm.height) - y));
+        }
+        at += lm.length;
+        top += lm.height;
+    }
+    if let Some(p) = out.last_mut() {
+        p.h += snap(1.0).max(1.0 / scale);
+    }
+    out
 }
 
 /// Privacy mode's lines of a name: for each line the name shows, how long its words are and the

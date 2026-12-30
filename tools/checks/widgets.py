@@ -541,6 +541,43 @@ def part_switch():
     assert not bad, "; ".join(bad)
 
 
+def part_selection():
+    """In the style Glass a selected icon has a shade behind it and its name a label, gray while the desktop is not in use. Pointing at it changes nothing."""
+    look = {"shape": "apart", "color": "#0058D0", "hover_color": "", "radius": 5.0, "hover": 0.0, "strength": 0.3, "outline": "selected", "outline_w": 1.0, "anim": "none", "drop": True, "brighten": False}
+    wall = OUT / "selection-wall.png"
+    Image.new("RGB", (u.GetSystemMetrics(0), u.GetSystemMetrics(1)), (200, 140, 100)).save(wall)
+    a = App([], settings={"select": look}, env={"DESKBOXES_WALLPAPER": str(wall)})
+    pic = lambda: np.asarray(a.shot().crop((0, 0, 200, 110)).convert("RGB")).astype(int)
+    of = lambda p, c, d=6: (np.abs(p - np.array(c)).max(axis=2) <= d)
+    try:
+        time.sleep(1.5)
+        a.mouse(0x200, 180, 60)
+        time.sleep(0.4)
+        rest = pic()
+        a.mouse(0x200, 37, 30)
+        time.sleep(0.4)
+        over = pic()
+        a.mouse(0x201, 37, 30, 1), a.mouse(0x202, 37, 30)
+        u.PostMessageW(a.hwnd, 7, 0, 0)
+        time.sleep(0.5)
+        on = pic()
+        u.PostMessageW(a.hwnd, 8, 0, 0)
+        time.sleep(0.5)
+        away = pic()
+    finally:
+        a.close()
+    Image.fromarray(np.hstack([rest, over, on, away]).astype("uint8")).save(OUT / "selection.png")
+    assert (np.abs(over - rest) > 8).sum() == 0, "pointing at an icon changes it"
+    shade, label = of(on, (140, 98, 70)), of(on, (0, 88, 208))
+    ys, xs = np.nonzero(shade)
+    assert len(ys) > 800 and xs.max() - xs.min() in range(50, 57) and ys.max() - ys.min() in range(50, 57), f"no shade 54 px large: {len(ys)} px"
+    ly, lx = np.nonzero(label)
+    assert len(ly) > 150 and ly.min() >= ys.max() + 2 and ly.max() - ly.min() in range(13, 20), "no label under it"
+    assert abs((lx.min() + lx.max()) - (xs.min() + xs.max())) <= 2, "the label is not under the middle of the icon"
+    assert of(away, (0, 88, 208)).sum() == 0 and of(away, (220, 220, 220)).sum() > 150, "the label is not gray while the desktop is not in use"
+    assert (of(away, (140, 98, 70)) == shade).all(), "the shade changes when the desktop is left"
+
+
 def part_undo():
     """The message with Undo is Acrylic: what is behind it shows through."""
     acrylic = {"bg": "glass", "material": "acrylic", "clear": "0.5"}

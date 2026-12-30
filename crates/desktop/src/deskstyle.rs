@@ -70,6 +70,7 @@ impl App {
         (now.look, now.default_style, now.tabs.style) = (s.look.clone(), s.default_style.clone(), s.tabs.style.clone());
         (now.widget_defaults, now.widget_match_boxes, now.widget_theme) = (s.widget_defaults.clone(), s.widget_match_boxes, s.widget_theme.clone());
         (now.search.look, now.menu, now.before_glass) = (s.search.look.clone(), s.menu.clone(), s.before_glass.clone());
+        (now.select, now.band) = (s.select.clone(), s.band.clone());
         self.style_changed();
     }
 

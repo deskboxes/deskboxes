@@ -1,7 +1,8 @@
 //! The style of everything on the desktop (Settings › Desktop style): the usual one, or "Glass". Boxes, widgets, the
-//! search field and the menus each have it or not.
+//! search field, the menus and the selected icons each have it or not.
 
 use crate::menulook::MenuLook;
+use crate::select::{BandSettings, SelectSettings};
 use crate::model::{BoxLook, BoxModel, BoxStyle, LookSettings, MonitorLayout, Settings, Surface, Widget, WidgetDefaults, LOOK_PRESETS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,9 +14,11 @@ pub enum Part {
     Widgets,
     Search,
     Menus,
+    /// How selected icons are marked.
+    Icons,
 }
 
-pub const PARTS: [(Part, &str); 4] = [(Part::Boxes, "boxes"), (Part::Widgets, "widgets"), (Part::Search, "search"), (Part::Menus, "menus")];
+pub const PARTS: [(Part, &str); 5] = [(Part::Boxes, "boxes"), (Part::Widgets, "widgets"), (Part::Search, "search"), (Part::Menus, "menus"), (Part::Icons, "icons")];
 
 /// The corners of boxes and widgets in the style "Glass".
 pub const GLASS_RADIUS: f32 = 22.0;
@@ -32,6 +35,8 @@ pub struct BeforeGlass {
     pub search: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub menus: Option<MenuLook>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icons: Option<(SelectSettings, BandSettings)>,
 }
 
 impl Settings {
@@ -41,6 +46,7 @@ impl Settings {
             Part::Widgets => self.widget_theme == "glass",
             Part::Search => self.search.look("style") == "glass",
             Part::Menus => self.menu.glass,
+            Part::Icons => self.select.apart(),
         }
     }
 
@@ -89,6 +95,11 @@ impl Settings {
                 // (Its older look is a choice on its own page: "Default" is Windows'.)
                 self.search.look.remove("style");
             }
+            Part::Icons if on => {
+                self.before_glass.icons = Some((self.select.clone(), self.band.clone()));
+                (self.select, self.band) = (SelectSettings::of("glass"), BandSettings::glass());
+            }
+            Part::Icons => (self.select, self.band) = self.before_glass.icons.take().unwrap_or((new.select, new.band)),
             Part::Menus if on => {
                 self.before_glass.menus = Some(self.menu.clone());
                 self.menu.apply("design", &"liquid".into());
@@ -109,7 +120,7 @@ impl Settings {
             Some(Part::Widgets) => self.widget_style().clear.unwrap_or(usual),
             Some(Part::Search) => self.search.look_num("clear", usual, 0.0, 1.0),
             Some(Part::Menus) => self.menu.clear,
-            None => usual,
+            Some(Part::Icons) | None => usual,
         }
     }
 
@@ -133,6 +144,7 @@ impl Settings {
                     };
                 }
                 Part::Menus => self.menu.clear = clear,
+                Part::Icons => {}
             }
         }
     }

@@ -10,6 +10,8 @@ pub const BASE_STRENGTH: f32 = 0.25;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SelectSettings {
+    /// "" = one mark around an icon and its name, "apart" = a shade behind the icon and its name on a label.
+    pub shape: String,
     /// Color of a selected icon's mark: "" = gray, "accent", "box" (the box's color) or "#RRGGBB".
     pub color: String,
     /// Color while pointing at an icon: "same" = the selected color, else as `color`.
@@ -35,6 +37,7 @@ pub struct SelectSettings {
 /// A style preset.
 pub struct SelectPreset {
     pub id: &'static str,
+    pub shape: &'static str,
     pub color: &'static str,
     pub hover_color: &'static str,
     pub radius: f32,
@@ -49,17 +52,19 @@ pub struct SelectPreset {
 
 /// The presets, in the order the settings window shows them. "classic" is Explorer's look.
 pub const SELECT_PRESETS: &[SelectPreset] = &[
-    SelectPreset { id: "classic", color: "", hover_color: "same", radius: 0.0, hover: BASE_HOVER, strength: BASE_STRENGTH, outline: "selected", outline_w: 1.0, anim: "none", drop: false, brighten: false },
-    SelectPreset { id: "modern", color: "", hover_color: "same", radius: 8.0, hover: BASE_HOVER, strength: BASE_STRENGTH, outline: "none", outline_w: 1.0, anim: "fade", drop: true, brighten: true },
-    SelectPreset { id: "accent", color: "accent", hover_color: "same", radius: 8.0, hover: 0.28, strength: 0.55, outline: "selected", outline_w: 1.0, anim: "fade", drop: true, brighten: true },
-    SelectPreset { id: "outline", color: "accent", hover_color: "same", radius: 8.0, hover: 0.04, strength: 0.12, outline: "always", outline_w: 1.5, anim: "fade", drop: true, brighten: true },
-    SelectPreset { id: "frame", color: "accent", hover_color: "", radius: 4.0, hover: 0.06, strength: 0.06, outline: "selected", outline_w: 2.0, anim: "fade", drop: true, brighten: true },
-    SelectPreset { id: "lift", color: "accent", hover_color: "", radius: 12.0, hover: 0.10, strength: 0.40, outline: "none", outline_w: 1.0, anim: "grow", drop: true, brighten: true },
+    SelectPreset { id: "classic", shape: "", color: "", hover_color: "same", radius: 0.0, hover: BASE_HOVER, strength: BASE_STRENGTH, outline: "selected", outline_w: 1.0, anim: "none", drop: false, brighten: false },
+    SelectPreset { id: "modern", shape: "", color: "", hover_color: "same", radius: 8.0, hover: BASE_HOVER, strength: BASE_STRENGTH, outline: "none", outline_w: 1.0, anim: "fade", drop: true, brighten: true },
+    SelectPreset { id: "accent", shape: "", color: "accent", hover_color: "same", radius: 8.0, hover: 0.28, strength: 0.55, outline: "selected", outline_w: 1.0, anim: "fade", drop: true, brighten: true },
+    SelectPreset { id: "outline", shape: "", color: "accent", hover_color: "same", radius: 8.0, hover: 0.04, strength: 0.12, outline: "always", outline_w: 1.5, anim: "fade", drop: true, brighten: true },
+    SelectPreset { id: "frame", shape: "", color: "accent", hover_color: "", radius: 4.0, hover: 0.06, strength: 0.06, outline: "selected", outline_w: 2.0, anim: "fade", drop: true, brighten: true },
+    SelectPreset { id: "lift", shape: "", color: "accent", hover_color: "", radius: 12.0, hover: 0.10, strength: 0.40, outline: "none", outline_w: 1.0, anim: "grow", drop: true, brighten: true },
+    SelectPreset { id: "glass", shape: "apart", color: "accent", hover_color: "", radius: 5.0, hover: 0.0, strength: 0.30, outline: "selected", outline_w: 1.0, anim: "none", drop: true, brighten: false },
 ];
 
 impl From<&SelectPreset> for SelectSettings {
     fn from(p: &SelectPreset) -> Self {
         SelectSettings {
+            shape: p.shape.into(),
             color: p.color.into(),
             hover_color: p.hover_color.into(),
             radius: p.radius,
@@ -87,7 +92,8 @@ impl SelectSettings {
         SELECT_PRESETS
             .iter()
             .find(|p| {
-                p.color == self.color
+                p.shape == self.shape
+                    && p.color == self.color
                     && p.hover_color == self.hover_color
                     && near(p.radius, self.radius)
                     && near(p.hover, self.hover)
@@ -99,6 +105,16 @@ impl SelectSettings {
                     && p.brighten == self.brighten
             })
             .map(|p| p.id)
+    }
+
+    /// An icon and its name are marked each by itself.
+    pub fn apart(&self) -> bool {
+        self.shape == "apart"
+    }
+
+    /// The preset `id`.
+    pub fn of(id: &str) -> SelectSettings {
+        SELECT_PRESETS.iter().find(|p| p.id == id).map_or_else(Default::default, Into::into)
     }
 
     pub fn animates(&self) -> bool {
@@ -132,6 +148,13 @@ pub struct BandSettings {
 impl Default for BandSettings {
     fn default() -> Self {
         BandSettings { color: "accent".into(), strength: 0.30, radius: 2.0, line: true }
+    }
+}
+
+impl BandSettings {
+    /// The one that goes with the style Glass: a light haze with a thin line, and square.
+    pub fn glass() -> BandSettings {
+        BandSettings { color: String::new(), strength: 0.24, radius: 0.0, line: true }
     }
 }
 

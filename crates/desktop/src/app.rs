@@ -3152,7 +3152,9 @@ impl App {
         // the label 3 DIPs under it.
         let icon = Rect::new(cell.x + (cell.w - m.icon) / 2.0, cell.y + 7.0, m.icon, m.icon);
         let lw = cell.w - 4.0;
-        (icon, Rect::new(cell.x + 2.0, icon.bottom() + 3.0, lw, height()))
+        // (A shade of its own behind the icon needs room above its name.)
+        let gap = if self.settings.select.apart() { 7.0 } else { 3.0 };
+        (icon, Rect::new(cell.x + 2.0, icon.bottom() + gap, lw, height()))
     }
 
     pub fn label_height(&self, key: &ItemKey, w: f32, full: bool, glass: bool) -> f32 {
@@ -5873,7 +5875,7 @@ impl App {
         let n = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
         let one = |s: &SelectSettings| {
             json!({
-                "color": s.color, "hoverColor": s.hover_color, "radius": n(s.radius), "hover": n(s.hover), "strength": n(s.strength),
+                "shape": s.shape, "color": s.color, "hoverColor": s.hover_color, "radius": n(s.radius), "hover": n(s.hover), "strength": n(s.strength),
                 "outline": s.outline, "outlineW": n(s.outline_w), "anim": s.anim, "drop": s.drop, "brighten": s.brighten,
             })
         };
@@ -6571,12 +6573,14 @@ impl App {
                 let text = || val.as_str().unwrap_or("").to_string();
                 let part = |d: f64| val.as_f64().unwrap_or(d).clamp(0.0, 1.0) as f32;
                 let st = &mut self.settings.select;
+                let unseen = st.hover <= 0.0;
                 match k {
                     "preset" => {
                         if let Some(p) = deskboxes_core::select::SELECT_PRESETS.iter().find(|p| Some(p.id) == val.as_str()) {
                             *st = p.into();
                         }
                     }
+                    "shape" => st.shape = text(),
                     "color" => st.color = text(),
                     "hoverColor" => st.hover_color = text(),
                     "radius" => st.radius = val.as_f64().unwrap_or(8.0).clamp(0.0, 20.0) as f32,
@@ -6595,7 +6599,8 @@ impl App {
                 }
                 self.save_settings_soon();
                 self.settings_sent = self.settings_sig();
-                if k == "preset" {
+                // (The color of icons pointed at is grayed out while nothing of it shows.)
+                if k == "preset" || k == "outline" || unseen != (self.settings.select.hover <= 0.0) {
                     self.send_settings(false, None);
                 }
                 self.invalidate();

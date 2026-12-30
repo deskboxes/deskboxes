@@ -2534,6 +2534,7 @@ namespace dbx
         struct StylePart { const wchar_t* key; const wchar_t* title; const wchar_t* glyph; };
         constexpr StylePart kStyleParts[] = {
             { L"boxes", L"pageBoxes", L"&#xE8A9;" }, { L"widgets", L"pageWidgets", L"&#xECA5;" }, { L"search", L"styleSearch", L"&#xE721;" }, { L"menus", L"pageMenus", L"&#xE700;" },
+            { L"icons", L"pageSelect", L"&#xE8B3;" },
         };
 
         std::wstring PageStyle()
@@ -2543,7 +2544,8 @@ namespace dbx
             for (auto id : kDeskStyles) tiles.push_back(PictureTile(std::wstring(L"DeskStyle_") + id, Str((std::wstring(L"style_") + id).c_str()), std::wstring(L"style_") + id));
             std::wstring x = TileGrid(tiles, 2, 180);
             bool any = false;
-            for (auto const& part : kStyleParts) any |= st.GetNamedBoolean(part.key, false);
+            // (Selected icons are not made of it.)
+            for (auto const& part : kStyleParts) any |= std::wstring_view(part.key) != L"icons" && st.GetNamedBoolean(part.key, false);
             {
                 Need need(!any, NeedPick(L"pageStyle", Str(L"style_glass")));
                 x += Card(L"&#xE81E;", Str(L"frost"), L"", FrostSlider(L"DeskFrost", 1 - st.GetNamedNumber(L"frost", 0.5), 0.5));
@@ -2674,6 +2676,23 @@ namespace dbx
         // The mark of an icon pointed at or selected, as `paint_mark` (highlight.rs) draws it on
         // the desktop: fill and line as #AARRGGBB.
         struct SelMark { std::wstring fill, line; double width, radius; };
+        bool SelApart(JsonObject const& s) { return s.GetNamedString(L"shape", L"") == L"apart"; }
+
+        // The label behind a selected name: `rgb`, darker where white letters would be hard to read (`under_white`).
+        std::wstring SelLabel(JsonObject const& s)
+        {
+            std::wstring rgb = SelRgb(s.GetNamedString(L"color", L"").c_str());
+            if (rgb.empty()) return L"#FFDCDCDC";
+            const long v = wcstol(rgb.c_str(), nullptr, 16);
+            const double c[3] = { (v >> 16 & 255) / 255.0, (v >> 8 & 255) / 255.0, (v & 255) / 255.0 };
+            auto lin = [](double s) { return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4); };
+            double k = 1;
+            while (k > 0.2 && 1.05 / (0.2126 * lin(c[0] * k) + 0.7152 * lin(c[1] * k) + 0.0722 * lin(c[2] * k) + 0.05) < 4.5) k -= 0.01;
+            wchar_t b[16];
+            swprintf_s(b, L"#FF%02X%02X%02X", (int)std::lround(c[0] * k * 255), (int)std::lround(c[1] * k * 255), (int)std::lround(c[2] * k * 255));
+            return b;
+        }
+
         SelMark SelMarkOf(JsonObject const& s, bool selected, bool bright)
         {
             std::wstring color = s.GetNamedString(L"color", L"").c_str(), hover = s.GetNamedString(L"hoverColor", L"same").c_str();
@@ -2685,7 +2704,10 @@ namespace dbx
             bool line = ol == L"always" || (ol == L"selected" && selected);
             double la = !line ? 0.0 : gray ? (selected ? 0.376 : 0.226) : (selected ? 0.9 : 0.55);
             const wchar_t* c = gray ? L"FFFFFF" : rgb.c_str();
-            return { Argb(a, c), Argb(la, c), line ? s.GetNamedNumber(L"outlineW", 1.0) : 0.0, s.GetNamedNumber(L"radius", 8.0) };
+            const double width = line ? s.GetNamedNumber(L"outlineW", 1.0) : 0.0, radius = s.GetNamedNumber(L"radius", 8.0);
+            // (`paint_mark_apart`: a shade behind the icon alone.)
+            if (selected && SelApart(s)) return { Argb(a, L"000000"), Argb(line ? 0.24 : 0.0, L"FFFFFF"), width, radius };
+            return { Argb(a, c), Argb(la, c), width, radius };
         }
 
         std::wstring IconSample()
@@ -2724,6 +2746,14 @@ namespace dbx
             {
                 auto m = SelMarkOf(p, selected, false);
                 bool grow = !selected && p.GetNamedString(L"anim", L"") == L"grow";
+                if (SelApart(p))
+                {
+                    auto name = DesktopName(Str((L"selS" + std::to_wstring(i + 1)).c_str()), 10.5);
+                    auto on = [&](const std::wstring& s) { return selected ? s : std::wstring(); };
+                    return L"<StackPanel Width=\"58\" Height=\"70\" Spacing=\"3\"><Grid Width=\"43\" Height=\"43\" Margin=\"0,2,0,0\">" +
+                           on(L"<Border CornerRadius=\"" + Num(m.radius * 0.8) + L"\" Background=\"" + m.fill + L"\" BorderBrush=\"" + m.line + L"\" BorderThickness=\"" + Num(m.width) + L"\"/>") + SelIcon(i, 35, L"") +
+                           L"</Grid><Grid HorizontalAlignment=\"Center\">" + on(L"<Border CornerRadius=\"" + Num(m.radius * 0.8) + L"\" Margin=\"-4,-1,-4,0\" Background=\"" + SelLabel(p) + L"\"/>") + name + L"</Grid></StackPanel>";
+                }
                 return L"<Grid Width=\"58\" Height=\"70\"><Border CornerRadius=\"" + Num(m.radius * 0.8) + L"\" Background=\"" + m.fill + L"\" BorderBrush=\"" + m.line + L"\" BorderThickness=\"" + Num(m.width) +
                        L"\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"3\">" + SelIcon(i, grow ? 38 : 35, L"") + DesktopName(Str((L"selS" + std::to_wstring(i + 1)).c_str()), 10.5) + L"</StackPanel></Grid>";
             };
@@ -2745,7 +2775,7 @@ namespace dbx
                 std::wstring n = std::to_wstring(i);
                 auto label = Str((L"selS" + std::to_wstring(i + 1)).c_str());
                 sample += L"<Button x:Name=\"SelItem" + n + L"\" AutomationProperties.Name=\"" + label + L"\" Style=\"{StaticResource DbxSampleButtonStyle}\"><Grid Width=\"92\" MinHeight=\"100\" Background=\"Transparent\"><Border x:Name=\"SelHov" + n + L"\" Opacity=\"0\"/><Border x:Name=\"SelOn" + n + L"\" Opacity=\"0\"/><StackPanel VerticalAlignment=\"Center\" Spacing=\"7\">" +
-                     SelIcon(i, 48, L"SelIcon" + n) + DesktopName(label, 12) + L"</StackPanel></Grid></Button>";
+                     SelIcon(i, 48, L"SelIcon" + n) + L"<Grid HorizontalAlignment=\"Center\"><Border x:Name=\"SelName" + n + L"\" Opacity=\"0\" Margin=\"-5,-1,-5,0\"/>" + DesktopName(label, 12) + L"</Grid></StackPanel></Grid></Button>";
             }
             x = PreviewBack(L"select", L"x:Name=\"SelSample\" MinHeight=\"180\"", sample + L"</StackPanel></Viewbox>") + Caption(Str(L"selTry"), L"1,2,0,0");
             x += Section(Str(L"lookStyle"));
@@ -2758,9 +2788,13 @@ namespace dbx
             x += Card(L"&#xE706;", Str(L"selStrength"), L"", pct(L"SelStrength", L"strength", 0.25));
             x += Card(L"&#xE7C9;", Str(L"selBright"), L"", Toggle(L"SelBright", s.GetNamedBoolean(L"brighten", true)));
             layout.Customize(L"SelOverGrp", L"&#xE7C9;", L"selSecHover");
-            x += Card(L"&#xE790;", Str(L"selHoverColor"), L"", SelColorBox(L"SelHoverColor", s.GetNamedString(L"hoverColor", L"same").c_str(), true));
+            {
+                Need need(s.GetNamedNumber(L"hover", 0.12) <= 0 && ol != L"always", NeedAbove(L"selHoverS"));
+                x += Card(L"&#xE790;", Str(L"selHoverColor"), L"", SelColorBox(L"SelHoverColor", s.GetNamedString(L"hoverColor", L"same").c_str(), true));
+            }
             x += Card(L"&#xE706;", Str(L"selHoverS"), L"", pct(L"SelHover", L"hover", 0.12));
             layout.Customize(L"SelShapeGrp", L"&#xE71A;", L"selSecShape");
+            x += Card(L"&#xE8B3;", Str(L"selShape"), L"", Combo(L"SelShape", s.GetNamedString(L"shape", L"").c_str(), { { L"", Str(L"selShapeOne") }, { L"apart", Str(L"selShapeApart") } }));
             x += Card(L"&#xE71A;", Str(L"selRadius"), L"", px(L"SelRadius", L"radius", 8.0, 0, 20, 1));
             x += Card(L"&#xE739;", Str(L"outline"), L"",
                       Combo(L"SelOutline", ol, { { L"none", Str(L"outlineNone") }, { L"selected", Str(L"selOlSel") }, { L"always", Str(L"selOlAll") } }));
@@ -5379,7 +5413,7 @@ namespace dbx
         // ------------------------------------------------------------ Look > Selection
         bool SelIs(JsonObject const& s, JsonObject const& p)
         {
-            for (const wchar_t* k : { L"color", L"hoverColor", L"outline", L"anim" })
+            for (const wchar_t* k : { L"shape", L"color", L"hoverColor", L"outline", L"anim" })
                 if (s.GetNamedString(k, L"") != p.GetNamedString(k, L"")) return false;
             for (const wchar_t* k : { L"radius", L"hover", L"strength" })
                 if (std::fabs(s.GetNamedNumber(k, 0) - p.GetNamedNumber(k, 0)) > 0.005) return false;
@@ -5390,7 +5424,7 @@ namespace dbx
         // The page owns its preview elements. Its event handlers hold the preview weakly.
         struct SelView
         {
-            struct Item { muxc::Button button{ nullptr }; muxc::Border hover{ nullptr }, on{ nullptr }, icon{ nullptr }; bool over = false, selected = false; };
+            struct Item { muxc::Button button{ nullptr }; muxc::Border hover{ nullptr }, on{ nullptr }, icon{ nullptr }, name{ nullptr }; bool over = false, selected = false; };
             std::vector<Item> items;
             std::vector<std::pair<std::wstring, muxc::Button>> presets;
             muxc::Border band{ nullptr };
@@ -5410,6 +5444,16 @@ namespace dbx
                 b.BorderBrush(mux::Media::SolidColorBrush(ArgbColor(m.line)));
                 b.BorderThickness(mux::ThicknessHelper::FromUniformLength(m.width));
                 b.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(m.radius));
+                // (Apart from the name: 4 px around the icon, its line outside.)
+                const bool apart = SelApart(s) && b != it.name;
+                if (b != it.name)
+                {
+                    b.Width(apart ? 54 + 2 * m.width : std::nan(""));
+                    b.Height(apart ? 54 + 2 * m.width : std::nan(""));
+                    b.VerticalAlignment(apart ? mux::VerticalAlignment::Center : mux::VerticalAlignment::Stretch);
+                    // (The icon is above the middle by half of its name and the gap.)
+                    b.Margin(mux::ThicknessHelper::FromLengths(0, 0, 0, apart ? 24 : 0));
+                }
                 double to = on ? 1.0 : 0.0;
                 if (b.Opacity() == to) return;
                 mux::ScalarTransition t{ nullptr };
@@ -5420,6 +5464,7 @@ namespace dbx
             if (it.button) mux::Automation::AutomationProperties::SetItemStatus(it.button, it.selected ? Unesc(Str(L"lookSelected")) : L"");
             set(it.hover, SelMarkOf(s, false, false), it.over && !it.selected);
             set(it.on, SelMarkOf(s, true, it.over), it.selected);
+            set(it.name, { SelLabel(s), L"#00000000", 0, (std::min)(s.GetNamedNumber(L"radius", 8.0), 8.0) }, it.selected && SelApart(s));
             if (auto ic = it.icon)
             {
                 mux::Vector3Transition t{ nullptr };
@@ -5483,6 +5528,7 @@ namespace dbx
                 it.hover = Find<muxc::Border>(root, L"SelHov" + n);
                 it.on = Find<muxc::Border>(root, L"SelOn" + n);
                 it.icon = Find<muxc::Border>(root, L"SelIcon" + n);
+                it.name = Find<muxc::Border>(root, L"SelName" + n);
                 it.selected = i == 1;
                 auto item = it.button = Find<muxc::Button>(root, L"SelItem" + n);
                 view->items.push_back(it);
@@ -5561,6 +5607,7 @@ namespace dbx
             num(L"SelOutlineW", L"outlineW", 1);
             num(L"SelBandStrength", L"bandStrength", 100);
             num(L"SelBandRadius", L"bandRadius", 1);
+            OnCombo(root, L"SelShape", [](std::wstring v) { SetSel(L"shape", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"SelOutline", [](std::wstring v) { SetSel(L"outline", JsonValue::CreateStringValue(v)); });
             OnCombo(root, L"SelAnim", [](std::wstring v) { SetSel(L"anim", JsonValue::CreateStringValue(v)); });
             auto flag = [&](const wchar_t* name, const wchar_t* key)

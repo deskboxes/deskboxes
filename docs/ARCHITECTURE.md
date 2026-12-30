@@ -453,7 +453,7 @@ Targets (warm, 1,000 items): first paint < 250 ms, reconciliation < 1 s.
   - While the boxes are above other windows, a picture of those windows lies over the wallpaper's (`App::liquid_over_windows`).
   - The menus have what one brush can do (`shellhost/MenuGlass.h`): no bent edge.
   - Letters are dark or light by how bright the glass is there (`liquid::dark_letters`), with a soft halo on clear glass.
-- **Desktop style** (`core/src/deskstyle.rs`, `desktop/src/deskstyle.rs`): each of boxes, widgets, the search field and the menus is
+- **Desktop style** (`core/src/deskstyle.rs`, `desktop/src/deskstyle.rs`): each of boxes, widgets, the search field, the menus and the selected icons is
   glass or not. What a part looked like before is kept in `Settings.before_glass` and comes back with the usual style. A
   widget can have a style of its own (its option "theme"). In the style Glass the shared controls (`widgets/win.rs`) have
   other shapes (`Look::glass`), and so do a box's title (`glasstabs.rs`: equal tabs in a channel, a bright pill for the

@@ -18,14 +18,14 @@ Everything Deskboxes does. New here? Start with the [README](../README.md).
 - **Preview with Space.** Select an icon and press Space to see its picture, text, PDF or thumbnail in a window; the arrow keys go through the icons around it. Nothing is downloaded from the cloud for it.
 - **Hide all.** Double-click an empty spot to show only the wallpaper.
 - **Icon looks.** Tint icons, or let them blend into the wallpaper until you point at them.
-- **Selection styles.** Choose how icons look when you point at them and select them: five styles, or your own colors, corners, outline and animation.
+- **Selection styles.** Choose how icons look when you point at them and select them: seven styles, or your own colors, corners, outline and animation.
 - **Saved layouts.** Save how your boxes are arranged, under a name and with a picture of it, and go back to it, or to any of the last seven days.
 - **Export and import.** Save boxes, pages, rules, widgets and settings to one file, and load it on this PC or another one.
 - **Locks.** Lock everything at once, or the position, size, icons and tabs of one box.
 - **Privacy mode.** Hides icons and their names, box titles, the city in the weather widget, and the contents of widgets such as notes, calendar, photos and clipboard. Choose what it hides in Settings › Desktop › Privacy mode.
 - **Undo.** Ctrl+Z undoes layout changes and file moves, deletes, copies and renames. Ctrl+Y redoes them. After a big change (sorting, restoring a layout, removing a box) an Undo button shows at the bottom of the screen, and Settings offers Undo after it removes or resets something.
 - **Windows menus.** Right-clicking an icon or the desktop shows Windows' own menu, including the commands other apps add to it, plus Deskboxes' own. Dragging icons with the right mouse button asks whether to copy, move or make shortcuts.
-- **Glass.** Turn boxes, widgets, the search field and menus into glass that bends the wallpaper at its edges. Tabs, search, menus and every widget have their own design there, and widgets come in three looks: clear, dark and light. Settings › Appearance › Desktop style does all of it with one click, or one part at a time. A slider goes from clear to frosted. It works over live wallpapers too.
+- **Glass.** Turn boxes, widgets, the search field and menus into glass that bends the wallpaper at its edges. Selected icons get a style that goes with it. Tabs, search, menus and every widget have their own design there, and widgets come in three looks: clear, dark and light. Settings › Appearance › Desktop style does all of it with one click, or one part at a time. A slider goes from clear to frosted. It works over live wallpapers too.
 - **Menu appearance.** In Settings › Appearance › Menus, combine a color palette (including Catppuccin) with a design preset, then adjust colors, corners, outlines, spacing, text, icons and background. Use Reset to restore the default Windows look.
 - **Classic menus and Nilesoft Shell.** Use File Explorer's classic menus instead; if you have [Nilesoft Shell](https://nilesoft.org), it draws them.
 - **Accessible.** Narrator reads the boxes and icons; Tab and F6 move between boxes. Settings has a search box.
