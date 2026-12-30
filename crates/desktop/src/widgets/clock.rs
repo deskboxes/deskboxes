@@ -32,7 +32,7 @@ impl App {
             _ => data::h24(),
         };
         let size = size_of(w);
-        let (mut big, datesz, labsz, pad) = match size {
+        let (mut big, mut datesz, labsz, pad) = match size {
             "s" => (50.0, 14.0, 12.0, 14.0),
             "l" => (118.0, 24.0, 18.0, 28.0),
             _ => (86.0, 18.0, 14.0, 22.0),
@@ -71,6 +71,11 @@ impl App {
         } else {
             data::long_date(&n)
         };
+        // (A long one, "Wednesday, December 30", is smaller, not cut off.)
+        let wide = self.text_width(&date, Face::Text, datesz, 400) + 1.0;
+        if wide > avail {
+            datesz *= (avail / wide).max(0.6);
+        }
         // Stacked and centered as one: the city, the time, the date. (All of it within Windows' margins,
         // what hangs under the date's line too.)
         let part = |s: &str, size: f32| if s.is_empty() { 0.0 } else { size };
