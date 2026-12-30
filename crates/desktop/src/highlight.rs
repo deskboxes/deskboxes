@@ -130,7 +130,7 @@ impl App {
 
     /// The desktop is what is being used: it has the keyboard, or a menu or a drag of its own.
     pub fn desk_in_use(&self) -> bool {
-        self.blend_motion.focused || self.menu.is_some() || !matches!(self.drag, crate::app::Drag::None)
+        self.blend_motion.keys || self.menu.is_some() || !matches!(self.drag, crate::app::Drag::None)
     }
 
     /// Whether the label behind the name of `k` has its color now (else it is gray, or there is none).

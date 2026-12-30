@@ -135,7 +135,7 @@ impl App {
             self.hover = f["item_hover"].as_str().map(|name| ItemKey(name.into()));
             self.sel.clear();
             // (Someone uses the desktop: the label of a selected name has its color.)
-            self.blend_motion.focused = true;
+            self.blend_motion.keys = true;
             if let Some(name) = f["item_selected"].as_str() {
                 // (Lit at once: no frames before this one.)
                 self.settings.select.anim = "none".into();

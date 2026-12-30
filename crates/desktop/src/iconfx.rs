@@ -62,7 +62,12 @@ impl Soft {
 #[derive(Default)]
 pub struct BlendMotion {
     hovered: Option<u32>,
-    pub focused: bool,
+    /// The desktop has the keyboard.
+    pub keys: bool,
+    /// It was clicked, or a key pressed, since it has.
+    used: bool,
+    /// Both: it is in use, and what blends in shows its full colors.
+    focused: bool,
     boxes: Vec<(u32, Ramp, Soft)>,
     /// The desktop has the keyboard: all of them are out.
     focus: Option<Soft>,
@@ -412,13 +417,29 @@ impl App {
         self.blend_motion.pointer_on(id)
     }
 
+    /// The desktop was clicked, or a key pressed there.
+    pub fn desk_used(&mut self) {
+        if !self.blend_motion.used {
+            self.blend_motion.used = true;
+            // (Else the click brings the keyboard, in a moment.)
+            if self.blend_motion.keys {
+                self.set_desk_active(true);
+            }
+        }
+    }
+
+    /// The desktop has the keyboard, or no longer.
     pub fn set_desk_active(&mut self, on: bool) {
+        // (The labels of selected names are gray while something else is used.)
+        if self.blend_motion.keys != on && self.settings.select.apart() && !self.sel.set.is_empty() {
+            self.invalidate();
+        }
+        self.blend_motion.keys = on;
+        // (It also gets it by itself, as when Start closes: nobody uses it yet.)
+        self.blend_motion.used &= on;
+        let on = on && self.blend_motion.used;
         if self.blend_motion.focused != on {
             self.blend_motion.focused = on;
-            // (The labels of selected names are gray while something else is used.)
-            if self.settings.select.apart() && !self.sel.set.is_empty() {
-                self.invalidate();
-            }
             if self.settings.icons.full_when_active && (self.blends(None) || self.layout.boxes.iter().any(|b| self.blends(Some(b)))) {
                 self.invalidate();
             } else {
